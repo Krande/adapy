@@ -302,6 +302,16 @@ const stressWithBeam = (): FeaManifestField => {
     return field;
 };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+// What a load or a store change starts can finish after more than one tick: the beam sections (and
+// their edges) come out of the async expandBeamSolids chain, which under a full suite's load had not
+// finished after the one tick these tests used to wait (#589). Wait for the state itself, bounded.
+const until = async (ok: () => unknown, what: string, ticks = 250): Promise<void> => {
+    for (let i = 0; i < ticks; i++) {
+        if (ok()) return;
+        await tick();
+    }
+    assert.fail(`timed out waiting for ${what}`);
+};
 
 const load = (field: FeaManifestField | null, over: Partial<Parameters<typeof loadFeaOnLayers>[0]> = {}) =>
     loadFeaOnLayers(
@@ -618,7 +628,7 @@ test("beam sections are drawn when asked for, coloured and moved as their beams'
     assert.equal(viewport.layers.length, 1, "not drawn until they are asked for");
 
     useFeaAnimationStore.getState().setBeamSolidsVisible(true);
-    await tick();
+    await until(() => viewport.layers[1]?.colors?.length && viewport.layers[1]?.displacement?.length, "the sections' layer, painted and displaced");
     const solids = viewport.layers[1];
     assert.ok(solids, "a layer of their own");
     assert.deepEqual([...solids.data.positions], [3, 0, 0, 3, 2, 0, 3, 4, 0]);
@@ -634,7 +644,7 @@ test("beam sections are drawn when asked for, coloured and moved as their beams'
     assert.equal(solids.influence, viewport.layers[0].influence, "scaled with the faces");
 
     useFeaAnimationStore.getState().setBeamSolidsVisible(false);
-    await tick();
+    await until(() => solids.visible === false, "the sections to be hidden");
     assert.equal(solids.visible, false);
     assert.equal(solids.removed, false, "kept for the next time");
 });
@@ -651,8 +661,12 @@ test("an element field paints each beam section with its beam's value, in place 
     assert.equal(line.visible, true);
 
     useFeaAnimationStore.getState().setBeamSolidsVisible(true);
-    await tick();
-    const solids = viewport.layers.filter((l) => l.data.topology === "triangles" && l.data.positions.length === 9).at(-1)!;
+    const sectionLayer = () => viewport.layers.filter((l) => l.data.topology === "triangles" && l.data.positions.length === 9).at(-1);
+    await until(
+        () => sectionLayer()?.colors?.length && viewport.layers.filter((l) => l.data.topology === "lines").at(-1)?.visible === false,
+        "the sections, and the beam's line put away",
+    );
+    const solids = sectionLayer()!;
     assert.ok(solids, "the sections, element-local");
     assert.equal(solids.removed, false);
     for (const corner of [0, 1, 2]) assert.deepEqual(solids.colors.slice(corner * 3, corner * 3 + 3), colorAt(0.5));
@@ -670,9 +684,9 @@ test("the edges of the beam sections are lines over them, moving with them and g
         {sourceName: "deck.frd", manifest: manifest([displacement()], BEAM_MESH), fieldName: "displacement", stepIndex: 0, reduction: "magnitude", sliderFactor: 1},
         {fea, compute: section},
     );
-    await tick();
     // The one section is one triangle: its three sides, as pairs of its vertices.
     const edges = () => viewport.layers.filter((l) => l.data.topology === "lines" && l.data.positions.length === 9 && !l.removed).at(-1)!;
+    await until(() => edges()?.data.indices?.length && edges()?.displacement?.length, "the sections' edges, displaced");
     assert.ok(edges(), "a layer of lines over the sections' own vertices");
     assert.equal(edges().data.indices!.length, 6);
     assert.equal(edges().visible, true);
@@ -687,12 +701,16 @@ test("the edges of the beam sections are lines over them, moving with them and g
     // The beam hidden: its edges are pairs of one vertex, so nothing of it is drawn.
     viewport.hidden.add("E20");
     useVisibilityStore.getState().bump();
-    await tick();
+    const collapsedNow = () => {
+        const pairs = [...edges().data.indices!];
+        return pairs.every((v, i) => i % 2 === 0 || v === pairs[i - 1]);
+    };
+    await until(collapsedNow, "the hidden beam's edges to collapse");
     const pairs = [...edges().data.indices!];
     assert.ok(pairs.every((v, i) => i % 2 === 0 || v === pairs[i - 1]), `collapsed: ${pairs}`);
 
     useFeaAnimationStore.getState().setBeamSolidsVisible(false);
-    await tick();
+    await until(() => edges().visible === false, "the edges to go with the sections");
     assert.equal(edges().visible, false, "they go with the sections");
 });
 
@@ -706,7 +724,10 @@ test("a time history can be loaded ahead of playing it; other results offer no s
     const start = useFeaAnimationStore.getState().startFramePreload;
     assert.ok(start, "offered for a transient field of more than one step");
     start();
-    await tick();
+    await until(() => {
+        const p = useFeaAnimationStore.getState().framePreload;
+        return p && p.loaded === p.total;
+    }, "every frame to be loaded");
     const progress = useFeaAnimationStore.getState().framePreload;
     assert.ok(progress && progress.loaded === progress.total, `every frame loaded: ${JSON.stringify(progress)}`);
 });
@@ -1050,15 +1071,15 @@ test("the edges of hidden beam sections stay while the rest of an isolation is d
         {sourceName: "deck.frd", manifest: manifest([displacement()], BEAM_MESH), fieldName: "displacement", stepIndex: 0, reduction: "magnitude", sliderFactor: 1},
         {fea, compute: section},
     );
-    await tick();
     const edges = () => viewport.layers.filter((l) => l.data.topology === "lines" && l.data.positions.length === 9 && !l.removed).at(-1)!;
+    await until(() => edges()?.data.indices?.length, "the sections' edges");
     const collapsed = () => {
         const pairs = [...edges().data.indices!];
         return pairs.every((v, i) => i % 2 === 0 || v === pairs[i - 1]);
     };
     viewport.hidden.add("E20");
     useVisibilityStore.getState().bump();
-    await tick();
+    await until(collapsed, "the hidden beam's edges to collapse");
     assert.equal(collapsed(), true, "hidden outright");
     setLayerHiddenEdgesKept(true);
     assert.equal(collapsed(), false, "kept as the wireframe of the rest");
