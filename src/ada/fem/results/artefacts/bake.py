@@ -181,37 +181,48 @@ def bake_fea_artefacts_from_source(
 LAZY_BASE_HINT = "Load combinations are computed on request; open the result in a current viewer to see them."
 
 
-def _combination_steps(reader, baked_steps, step_names, result_cases) -> list[dict] | None:
-    """The ``combination_steps`` entries for the combinations ``baked_steps`` left out."""
+#: The ``baked_steps_hint`` of a bake that holds its first stored case only and
+#: lists the others (``lazy_steps``) to be baked on request.
+LAZY_STEPS_HINT = "Other result cases are baked on request: select one in the step picker of a current viewer."
+
+
+def _combination_steps(reader, baked_steps, step_names, result_cases, lazy_steps=None) -> list[dict] | None:
+    """The ``combination_steps`` entries for the combinations ``baked_steps`` left out,
+    and for the stored cases in ``lazy_steps`` (see :func:`~.combine.stored_case_entry`),
+    in case-number order."""
     if baked_steps is None:
         return None
+    from .combine import combination_entry, stored_case_entry
+
+    baked = {float(v) for v in baked_steps}
+    entries = []
+    for n in lazy_steps or ():
+        if float(n) not in baked:
+            entries.append(stored_case_entry(n, name=(step_names or {}).get(int(n))))
     try:
         offered = reader.try_combination_recipes()
     except (AttributeError, NotImplementedError):
-        return None
-    if not offered or not offered.get("recipes"):
-        return None
-    from .combine import combination_entry
-
-    baked = {float(v) for v in baked_steps}
-    makeups = {
-        int(c["n"]): c.get("makeup") for c in (result_cases or []) if isinstance(c, dict) and c.get("combination")
-    }
-    entries = []
-    for n, (complex_, terms) in sorted(offered["recipes"].items()):
-        if float(n) in baked or not terms:
-            continue
-        entries.append(
-            combination_entry(
-                n,
-                complex_,
-                terms,
-                complex_basics=offered.get("complex_cases") or (),
-                baked=baked_steps,
-                name=(step_names or {}).get(int(n)),
-                makeup=makeups.get(int(n)),
+        offered = None
+    if offered and offered.get("recipes"):
+        makeups = {
+            int(c["n"]): c.get("makeup") for c in (result_cases or []) if isinstance(c, dict) and c.get("combination")
+        }
+        stored = {float(n) for n in lazy_steps or ()}
+        for n, (complex_, terms) in sorted(offered["recipes"].items()):
+            if float(n) in baked or float(n) in stored or not terms:
+                continue
+            entries.append(
+                combination_entry(
+                    n,
+                    complex_,
+                    terms,
+                    complex_basics=offered.get("complex_cases") or (),
+                    baked=baked_steps,
+                    name=(step_names or {}).get(int(n)),
+                    makeup=makeups.get(int(n)),
+                )
             )
-        )
+    entries.sort(key=lambda e: int(e["n"]))
     return entries or None
 
 
@@ -334,6 +345,7 @@ def bake_artefacts(
     steps_hint: str | None = None,
     partial_manifests: bool = False,
     stamp_extra: dict | None = None,
+    lazy_steps: Iterable[int] | None = None,
 ) -> BakeResult:
     """Drive the streaming bake end-to-end.
 
@@ -446,7 +458,16 @@ def bake_artefacts(
     uploader) lets a viewer draw the model long before the bake ends. Implies the
     field-by-field order. ``stamp_extra``: merged into every stamp written (the
     worker records its job id, which the API reads to tell a running bake's
-    preliminary manifest from an abandoned one)."""
+    preliminary manifest from an abandoned one).
+
+    ``lazy_steps`` (with ``steps``): stored result cases the bake leaves out on
+    purpose, to be baked on request. Each is listed in ``combination_steps`` as
+    the trivial recipe ``1.0 x`` itself, ``stored: true`` and ``needs_raw`` (its
+    values are in no baked stride), so whatever materialises a raw combination --
+    the server's ``fea_case`` job, or a browser baking from the source -- bakes it
+    from the source records into a case overlay (:func:`~.combine.stored_case_entry`).
+    The base manifest is never rewritten for it: the overlay, written last, is the
+    unit a viewer merges. A step in both ``steps`` and ``lazy_steps`` is baked."""
 
     out_dir = pathlib.Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -455,6 +476,8 @@ def bake_artefacts(
     if steps is not None:
         reader = restrict_to_steps(reader, steps)
         baked_steps = [int(v) if v.is_integer() else v for v in normalize_steps(steps)]
+    elif lazy_steps:
+        raise ValueError("lazy_steps needs steps: a bake of every step leaves none to bake on request")
 
     def emit(path: pathlib.Path) -> None:
         if on_artefact is not None:
@@ -840,7 +863,7 @@ def bake_artefacts(
         legacy_glb_url_template=legacy_glb_url_template,
         baked_steps=baked_steps,
         baked_steps_hint=steps_hint if baked_steps is not None else None,
-        combination_steps=_combination_steps(reader, baked_steps, step_names, result_cases),
+        combination_steps=_combination_steps(reader, baked_steps, step_names, result_cases, lazy_steps),
     )
     # The manifest goes out as a compact index plus its sidecars (per-field
     # element tables, sets, node ids, the freshness stamp), emitted in write

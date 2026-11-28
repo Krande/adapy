@@ -171,7 +171,6 @@ def test_the_overlay_needs_its_blobs_first(client, tmp_path):
     [
         (f"cases/7-{HASH[:8]}/{BLOB}", 404),  # not a combination of the bake
         (f"cases/101-deadbeef/{BLOB}", 409),  # a recipe the bake does not have
-        (f"cases/102-{RAW_HASH[:8]}/{BLOB}", 422),  # only the raw path can do it
         (f"cases/101-{HASH[:8]}/fea.props.thickness.bin", 400),  # a property field
         (f"cases/101-{HASH[:8]}/fea.other.bin", 400),  # not a blob of the bake
         (f"cases/101-{HASH[:8]}/../fea.manifest.json", 400),  # traversal: not a case name at all
@@ -231,3 +230,12 @@ def test_case_file_names():
         assert parse_case_file_name(bad) is None, bad
     with pytest.raises(CaseUploadError):
         validate_case_blob(_manifest("s"), cf, b"")
+
+
+def test_a_raw_case_is_accepted_from_a_browser_that_baked_it_from_the_source(client, tmp_path):
+    """A needs_raw case (a stored case the bake left out, or a combination the strides
+    cannot superpose) is baked in the browser from the range-streamed source records
+    (Pyodide), as the server's fea_case job would: its files pass the same checks."""
+    src = _source(client, tmp_path)
+    r = _post(client, src, f"cases/102-{RAW_HASH[:8]}/{BLOB}", _afbl())
+    assert r.status_code == 201, r.text

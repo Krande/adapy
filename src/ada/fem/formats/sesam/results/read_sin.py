@@ -1484,6 +1484,8 @@ class SinStreamReader:
         self._steps = list(self._stream.steps)
         self._offered = list(self._steps)  # every case, before any narrowing
         self._rep = None  # FEAResultStreamAdapter over the first step (geometry/specs/beams)
+        # A field-less adapter over the stream's header, for the mesh alone (see read_mesh_geometry).
+        self._mesh_adapter = None
         # The step whose RV cards were decoded last, as (step index, {card: adapter}).
         self._step_cache: "tuple[int, dict[str | None, object]] | None" = None
         # No step chosen on purpose (``steps=[]``): geometry only, no RV* record read.
@@ -1515,6 +1517,17 @@ class SinStreamReader:
         self._geometry_only = not wanted
         self._rep = None
         self._step_cache = None
+
+    def stored_steps(self) -> list[int]:
+        """The result cases the deck STORES as RV* records (every superelement's), ascending.
+
+        Cheap: each RV* record's first word, read when the reader opened -- no result
+        value. The other cases the reader offers are load combinations to superpose.
+        """
+        stored: set[int] = set()
+        for part in self._stream._parts:
+            stored |= set(part.cases.stored)
+        return sorted(stored)
 
     # ── lifecycle ─────────────────────────────────────────────────────
     def close(self) -> None:
@@ -1643,7 +1656,19 @@ class SinStreamReader:
 
     # ── FEAStreamReader protocol ──────────────────────────────────────
     def read_mesh_geometry(self):
-        return self._adapter_for(0).read_mesh_geometry()
+        """The mesh, without decoding a case.
+
+        The mesh is the stream header's whatever case is read, so it is taken from a
+        field-less adapter over the header when the first case is not decoded yet: a
+        bake then writes and ships the mesh (and a preliminary manifest) before the
+        first case's RV* records -- most of a large deck's bytes -- are read."""
+        if self._rep is not None:
+            return self._rep.read_mesh_geometry()
+        if self._mesh_adapter is None:
+            from ada.fem.results.artefacts import FEAResultStreamAdapter
+
+            self._mesh_adapter = FEAResultStreamAdapter(self._result([]))
+        return self._mesh_adapter.read_mesh_geometry()
 
     def field_specs(self):
         return self._with_global_steps(self._adapter_for(0).field_specs())

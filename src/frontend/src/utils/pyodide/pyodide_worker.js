@@ -1041,7 +1041,14 @@ function syncRangeFetch(url, headers) {
 // syncRangeFetch. PagedByteSource / the bake sink call into this synchronously
 // from inside Python, so it must be a sync XHR (allowed in a Worker). `urlBase`
 // already carries ?source=…; we append &name=… per file.
-function syncArtefactUpload(urlBase, headers) {
+//
+// Every manifest uploaded (the preliminary ones a bake ships mesh first, and the
+// final one) is also posted to the page as a "fea-manifest" message for the
+// request, so the page draws the model while the bake runs -- the browser's
+// counterpart of the worker bake's manifest poll. A case file the server already
+// holds (409: another viewer, or the server's own job, stored that case first)
+// answers false, which tells adapy to stop shipping the case (first writer wins).
+function syncArtefactUpload(urlBase, headers, reqId) {
     return (name, bytes) => {
         const sep = urlBase.includes("?") ? "&" : "?";
         const url = `${urlBase}${sep}name=${encodeURIComponent(name)}`;
@@ -1050,9 +1057,15 @@ function syncArtefactUpload(urlBase, headers) {
         xhr.setRequestHeader("Content-Type", "application/octet-stream");
         if (headers) for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
         xhr.send(bytes);
+        if (xhr.status === 409 && String(name).startsWith("cases/")) return false;
         if (xhr.status !== 201 && xhr.status !== 200) {
             throw new Error(`artefact upload ${xhr.status} ${xhr.statusText} for ${name}`);
         }
+        if (name === "fea.manifest.json" && reqId !== undefined) {
+            const copy = new Uint8Array(bytes);
+            self.postMessage({type: "fea-manifest", reqId, bytes: copy}, [copy.buffer]);
+        }
+        return true;
     };
 }
 
@@ -1116,19 +1129,36 @@ _wc.run_stream(
     }
 }
 
-// Stream a FEA bake from a range-capable source URL AND ship each baked
-// artefact file straight to the server as it lands — so neither the source nor
-// the output tree is ever held whole in wasm memory. Returns the JSON summary
-// string from wasm_convert (count + manifest), not a blob: the files are
-// already uploaded.
-async function runFeaBakeStream(reqId, ext, url, size, headers, uploadUrlBase, uploadHeaders, srcKey) {
+// A FEA bake that ships each baked artefact file straight to the server as it
+// lands (`job.uploadUrl`, one sync POST per file) — so the output tree is never
+// held whole in wasm memory, and every manifest reaches the page as it is
+// uploaded (see syncArtefactUpload). The source is range-streamed from `job.url`
+// when `job.stream` (neither the source nor the tree is then held whole), else
+// it is `job.bytes`, staged on MEMFS. `job.format`: "fea" (the bake: the mesh
+// and the first stored case by default, the rest listed on request) or
+// "fea_case" (one lazy case of the base bake `job.manifest`, number `job.caseN`,
+// shipped under cases/<n>-<hash8>/). Returns the JSON summary string from
+// wasm_convert, not a blob: the files are already uploaded.
+async function runFeaBakeStream(reqId, job) {
     await ensureStacks("fea", "glb");
-    const total = typeof size === "number" && size > 0 ? size : headContentLength(url, headers);
-    pyodide.globals.set("_wcs_fetch", syncRangeFetch(url, headers));
-    pyodide.globals.set("_wcs_size", total);
-    pyodide.globals.set("_wcs_upload", syncArtefactUpload(uploadUrlBase, uploadHeaders));
-    pyodide.globals.set("_wcs_ext", (ext || "sin").toLowerCase());
-    pyodide.globals.set("_wcs_src_key", srcKey || null);
+    const stream = !!job.stream;
+    const ext = (job.ext || "sin").toLowerCase();
+    let inPath = null;
+    if (stream) {
+        const total = typeof job.size === "number" && job.size > 0 ? job.size : headContentLength(job.url, job.headers);
+        pyodide.globals.set("_wcs_fetch", syncRangeFetch(job.url, job.headers));
+        pyodide.globals.set("_wcs_size", total);
+    } else {
+        inPath = `/tmp/input.${ext}`;
+        pyodide.FS.writeFile(inPath, new Uint8Array(job.bytes));
+    }
+    pyodide.globals.set("_wcs_src", inPath);
+    pyodide.globals.set("_wcs_fmt", job.format === "fea_case" ? "fea_case" : "fea");
+    pyodide.globals.set("_wcs_upload", syncArtefactUpload(job.uploadUrl, job.uploadHeaders, reqId));
+    pyodide.globals.set("_wcs_ext", ext);
+    pyodide.globals.set("_wcs_src_key", job.srcKey || null);
+    pyodide.globals.set("_wcs_manifest", typeof job.manifest === "string" ? job.manifest : null);
+    pyodide.globals.set("_wcs_case", typeof job.caseN === "number" ? job.caseN : null);
     pyodide.globals.set("_wcs_progress", conversionProgress(reqId));
     try {
         const result = await pyodide.runPythonAsync(`${PROGRESS_KW_PY}
@@ -1151,18 +1181,36 @@ class _JsRangeFetcher:
 
 def _upload(name, data):
     # Ship one artefact via the host's sync POST. Any error raises through
-    # bake_artefacts and aborts the bake rather than dropping a file silently.
-    _wcs_upload(name, to_js(data))
+    # bake_artefacts and aborts the bake rather than dropping a file silently;
+    # False: the server already holds this case (first writer wins).
+    return bool(_wcs_upload(name, to_js(data)))
 
-_wc.run_stream(
-    "fea", _wcs_ext, "glb", _JsRangeFetcher(_wcs_fetch, _wcs_size), upload=_upload, src_key=_wcs_src_key,
-    **_wc_progress_kw(_wc.run_stream, _wcs_progress),
-)
+_wcs_kw = {"upload": _upload, "src_key": _wcs_src_key}
+if _wcs_fmt == "fea_case":
+    _wcs_kw.update(manifest=_wcs_manifest, case=int(_wcs_case))
+if _wcs_src is None:
+    _wcs_out = _wc.run_stream(
+        _wcs_fmt, _wcs_ext, "glb", _JsRangeFetcher(_wcs_fetch, _wcs_size), **_wcs_kw,
+        **_wc_progress_kw(_wc.run_stream, _wcs_progress),
+    )
+else:
+    _wcs_out = _wc.run(_wcs_fmt, _wcs_ext, "glb", _wcs_src, **_wcs_kw, **_wc_progress_kw(_wc.run, _wcs_progress))
+_wcs_out
 `);
-        // run_stream returns a Python str (json.dumps) → a JS string here.
+        // run / run_stream return a Python str (json.dumps) → a JS string here.
         return typeof result === "string" ? result : String(result);
     } finally {
-        for (const g of ["_wcs_fetch", "_wcs_size", "_wcs_upload", "_wcs_ext", "_wcs_src_key", "_wcs_progress"]) {
+        if (inPath) {
+            try {
+                pyodide.FS.unlink(inPath);
+            } catch (_) {
+                /* fine */
+            }
+        }
+        for (const g of [
+            "_wcs_fetch", "_wcs_size", "_wcs_src", "_wcs_fmt", "_wcs_upload", "_wcs_ext", "_wcs_src_key",
+            "_wcs_manifest", "_wcs_case", "_wcs_progress",
+        ]) {
             try {
                 pyodide.globals.delete(g);
             } catch (_) {
@@ -1320,10 +1368,10 @@ self.onmessage = async (e) => {
             // ship each baked artefact to the server as it lands, so the output
             // tree is never held whole; the JSON summary comes back as bytes.
             let bytes;
-            if (data.stream && data.uploadUrl) {
-                const summary = await runFeaBakeStream(
-                    reqId, data.ext, data.url, data.size, data.headers, data.uploadUrl, data.uploadHeaders, data.srcKey,
-                );
+            if (data.uploadUrl) {
+                // An FEA bake (or one lazy case of it) shipped file by file, the
+                // source range-streamed (data.stream) or buffered (data.bytes).
+                const summary = await runFeaBakeStream(reqId, data);
                 bytes = new TextEncoder().encode(summary);
             } else if (data.stream) {
                 bytes = await runConversionStream(reqId, format, data.ext, target, data.url, data.size, data.headers);

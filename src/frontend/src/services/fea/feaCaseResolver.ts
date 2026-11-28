@@ -184,11 +184,65 @@ const autoEngine: CaseEngine = {
     },
 };
 
+let _rawEngine: Promise<CaseEngine> | null = null;
+
+/** The engine for a case that needs the source records (a stored case the bake
+ *  left out, or a combination the strides cannot superpose): baked in the
+ *  browser's Pyodide worker where the "fea_bake" policy puts the browser first,
+ *  the server's ``fea_case`` job as the explicit fallback (feaRawEngine.ts). */
+function rawEngine(): Promise<CaseEngine> {
+    if (!_rawEngine) {
+        _rawEngine = (async () => {
+            try {
+                const [{defaultRawEngineDeps, makeRawCaseEngine}, {withRunOnWorker}] = await Promise.all([
+                    import("./feaRawEngine"),
+                    import("../api/client"),
+                ]);
+                const server = (explicitWorker: boolean): CaseEngine => {
+                    if (!explicitWorker) return serverEngine();
+                    return {
+                        kind: "server",
+                        async resolve(req, onStatus) {
+                            const d = await defaultServerDeps();
+                            const fetcher = withRunOnWorker(d.fetcher as unknown as Parameters<typeof withRunOnWorker>[0]);
+                            return serverCaseEngine({...d, fetcher: fetcher as unknown as Fetcher}).resolve(req, onStatus);
+                        },
+                    };
+                };
+                return makeRawCaseEngine(await defaultRawEngineDeps(server));
+            } catch (err) {
+                console.warn("[fea] browser raw-case engine unavailable", err);
+                return serverEngine();
+            }
+        })();
+    }
+    return _rawEngine;
+}
+
+const autoRawEngine: CaseEngine = {
+    kind: "local",
+    async resolve(req, onStatus) {
+        return (await rawEngine()).resolve(req, onStatus);
+    },
+};
+
+/** Use ``engine`` for the cases that need the source records (tests; undefined =
+ *  back to the default wiring). */
+export function setRawCaseEngine(engine: CaseEngine | undefined): void {
+    _rawEngine = engine === undefined ? null : Promise.resolve(engine);
+}
+
 /** The engine a case is materialised with: the server, or (for a recipe the
  *  browser may superpose, where a Worker exists) the local engine, which
- *  itself falls back to the server. */
+ *  itself falls back to the server. A case that needs the source records goes
+ *  to the raw engine: the browser's Pyodide bake where the policy allows, the
+ *  server's job otherwise. */
 export function chooseCaseEngine(manifest: FeaManifest, step: FeaCombinationStep): CaseEngine {
-    if (!manifest.lazy_cases?.client_tier_a || step.needs_raw) return serverEngine();
+    if (step.needs_raw) {
+        if (typeof Worker === "undefined" && !_rawEngine) return serverEngine();
+        return autoRawEngine;
+    }
+    if (!manifest.lazy_cases?.client_tier_a) return serverEngine();
     if (typeof Worker === "undefined" && !_localEngine) return serverEngine();
     return autoEngine;
 }
@@ -368,8 +422,10 @@ export function resolveEnvelope(
     fieldName: string,
     deps?: ServerEngineDeps,
 ): Promise<FeaEnvelope | null> {
-    if (!manifest.combination_steps?.length) return Promise.resolve(null);
-    const key = `${source.sourceKey.replace(/^\/+/, "")}#${fieldName}#${manifest.combination_steps.length}`;
+    // A stored case the bake left out is not a combination: never enveloped.
+    const combinations = (manifest.combination_steps ?? []).filter((c) => !c.stored);
+    if (!combinations.length) return Promise.resolve(null);
+    const key = `${source.sourceKey.replace(/^\/+/, "")}#${fieldName}#${combinations.length}`;
     let p = ENVELOPES.get(key);
     if (!p) {
         p = (async () => {

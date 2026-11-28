@@ -69,7 +69,13 @@ export function useFeaFieldView({
         if (!sourceName) return out;
         for (const s of stepSlots) {
             if (s.kind !== "combination" || !s.recipeHash) continue;
-            out.set(s.slot, caseStatusText(caseStatus(sourceName, {n: s.value, recipe_hash: s.recipeHash})));
+            out.set(
+                s.slot,
+                caseStatusText(
+                    caseStatus(sourceName, {n: s.value, recipe_hash: s.recipeHash}),
+                    s.storedOnRequest ? {value: s.value} : null,
+                ),
+            );
         }
         return out;
     }, [stepSlots, sourceName, caseStatusTick]);

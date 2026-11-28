@@ -15,8 +15,12 @@ import {
     convertViaPyodide,
     convertViaPyodideStream,
     convertViaPyodideFeaBakeStream,
+    convertViaPyodideFeaCase,
+    type FeaBakeSource,
+    type FeaCaseBakeSummary,
 } from "@/utils/pyodide/pyodide_converter";
-import {viewerApi, ScopeUrl, TargetFormat} from "@/services/viewerApi";
+import {viewerApi, ScopeUrl, TargetFormat, type FeaManifest} from "@/services/viewerApi";
+import {preliminaryManifestFeed} from "./preliminaryManifests";
 import {detectWasmFormat, isWasmFeaSource, wasmSupportsConversion} from "./wasmSupport";
 import {BROWSER_BANDS, BROWSER_HINT, browserJobProgress, currentJob} from "./browserProgress";
 
@@ -190,7 +194,15 @@ function feaExt(sourceKey: string): string {
 export async function convertViaPyodideFeaBake(
     scope: ScopeUrl,
     sourceKey: string,
-    opts?: {auditRunId?: string | null; execution?: ExecutionAuditInfo},
+    opts?: {
+        auditRunId?: string | null;
+        execution?: ExecutionAuditInfo;
+        /** Mesh first: each PRELIMINARY manifest the bake uploads (the model, then a
+         * field at a time), as the worker bake's manifest poll hands them on. Called
+         * in order, one at a time; the final manifest is not passed (the caller reads
+         * it from storage once this resolves). A failing call is logged, not fatal. */
+        onPartial?: (manifest: FeaManifest) => void | Promise<void>;
+    },
 ): Promise<void> {
     if (!isWasmFeaSource(sourceKey)) {
         throw new Error(`pyodide FEA bake does not support source: ${sourceKey}`);
@@ -256,28 +268,41 @@ export async function convertViaPyodideFeaBake(
 
         const cleanSrc = sourceKey.replace(/^\/+|\/+$/g, "");
         const manifestKey = `_derived/${cleanSrc}.fea/fea.manifest.json`;
+        const partials = opts?.onPartial ? preliminaryManifestFeed(opts.onPartial) : null;
         let readBytes: number;
         let writeBytes: number;
-        if (downloadUrl) {
-            // Fully-bounded path: range-stream the source AND ship each baked
-            // artefact straight to the server as it lands (per-file POST), then
-            // free it. Neither the source nor the output tree (nor a zip of it)
-            // is ever held whole in wasm memory.
-            progress.stage(`preparing browser runtime for the FEA bake (streamed)${BROWSER_HINT}`, BROWSER_BANDS.setup[0]);
+        if (downloadUrl || ext === "sin") {
+            // Ship each baked artefact straight to the server as it lands (per-file
+            // POST), then free it, so the output tree (or a zip of it) is never held
+            // whole in wasm memory -- and every manifest the bake uploads reaches the
+            // page as it lands: the model draws long before the bake ends. With a
+            // presigned URL the source is range-streamed too (fully bounded);
+            // without one (local-disk backends) it is buffered.
             const target = viewerApi.feaArtefactUploadTarget(scope, sourceKey);
-            const summary = await convertViaPyodideFeaBakeStream(downloadUrl.url, target.url, {
+            let sourceBuf: ArrayBuffer | undefined;
+            if (downloadUrl) {
+                progress.stage(`preparing browser runtime for the FEA bake (streamed)${BROWSER_HINT}`, BROWSER_BANDS.setup[0]);
+                readBytes = downloadUrl.size; // source size; only a fraction is actually fetched
+            } else {
+                sourceBuf = await viewerApi.getBlob(scope, sourceKey);
+                readBytes = sourceBuf.byteLength;
+                progress.stage(`preparing browser runtime for the FEA bake${BROWSER_HINT}`, BROWSER_BANDS.setup[0]);
+            }
+            const summary = await convertViaPyodideFeaBakeStream(downloadUrl?.url ?? null, target.url, {
                 ext,
-                size: downloadUrl.size,
+                size: downloadUrl?.size,
+                bytes: sourceBuf,
                 uploadHeaders: target.headers,
                 srcKey: cleanSrc,
                 onLog,
                 onProgress,
+                onManifest: partials?.push,
             });
-            readBytes = downloadUrl.size; // source size; only a fraction is actually fetched
+            await partials?.drain();
             writeBytes = summary.bytes;
             progress.dispose();
         } else {
-            // No presign (local-disk backends): buffer the source, bake to a
+            // Other FEA sources without presign: buffer the source, bake to a
             // zip, and upload the whole tree at once.
             const sourceBuf = await viewerApi.getBlob(scope, sourceKey);
             readBytes = sourceBuf.byteLength;
@@ -327,6 +352,88 @@ export async function convertViaPyodideFeaBake(
             status: "error",
             duration_ms: Date.now() - startedAt,
             error: msg,
+        });
+        throw err;
+    }
+}
+
+/**
+ * Bake ONE lazy case of a base bake in the browser: a stored result case the bake left
+ * out (``combination_steps[].stored``), or a load combination that needs the raw records
+ * (``needs_raw``). The source is range-streamed from a presigned URL (buffered where the
+ * backend cannot presign), the case is baked from its records exactly as the server's
+ * ``fea_case`` job bakes it, and its single-step blobs and ``fea.case.json`` -- last -- go
+ * to the server's case cache under ``cases/<n>-<hash8>/`` (the upload route validates
+ * them against the base manifest, and answers 409 to a case it already holds: the first
+ * writer wins, and ``already_cached`` says so). The base manifest is never rewritten.
+ * Records an audit row like the other browser jobs.
+ */
+export async function bakeFeaCaseInBrowser(
+    scope: ScopeUrl,
+    sourceKey: string,
+    manifest: FeaManifest,
+    caseN: number,
+    opts?: {
+        execution?: ExecutionAuditInfo;
+        onProgress?: (stage: string, fraction: number) => void;
+        onLog?: (msg: string) => void;
+    },
+): Promise<FeaCaseBakeSummary> {
+    if (!isWasmFeaSource(sourceKey) || feaExt(sourceKey) !== "sin") {
+        throw new Error(`the browser bakes a lazy case from a .sin only, not ${sourceKey}`);
+    }
+    const startedAt = Date.now();
+    let auditJobId: string | null = null;
+    try {
+        auditJobId = await viewerApi.auditLocalCreate(scope, {
+            key: sourceKey,
+            target_format: "fea_case",
+            image_tag: WASM_IMAGE_TAG,
+            execution: opts?.execution,
+        });
+    } catch {
+        /* proceed without an audit row */
+    }
+    const finishAudit = async (body: Parameters<typeof viewerApi.auditLocalUpdate>[2]) => {
+        if (!auditJobId) return;
+        try {
+            await viewerApi.auditLocalUpdate(scope, auditJobId, body);
+        } catch {
+            /* best-effort */
+        }
+    };
+    try {
+        let source: FeaBakeSource;
+        let readBytes: number;
+        try {
+            const dl = await viewerApi.requestDownloadUrl(scope, sourceKey);
+            source = {url: dl.url, size: dl.size};
+            readBytes = dl.size;
+        } catch {
+            const bytes = await viewerApi.getBlob(scope, sourceKey);
+            readBytes = bytes.byteLength;
+            source = {bytes};
+        }
+        const target = viewerApi.feaArtefactUploadTarget(scope, sourceKey);
+        const summary = await convertViaPyodideFeaCase(source, target.url, JSON.stringify(manifest), caseN, {
+            ext: "sin",
+            uploadHeaders: target.headers,
+            srcKey: sourceKey.replace(/^\/+|\/+$/g, ""),
+            onProgress: opts?.onProgress,
+            onLog: opts?.onLog,
+        });
+        await finishAudit({
+            status: "done",
+            duration_ms: Date.now() - startedAt,
+            read_bytes: readBytes,
+            write_bytes: summary.bytes,
+        });
+        return summary;
+    } catch (err) {
+        await finishAudit({
+            status: "error",
+            duration_ms: Date.now() - startedAt,
+            error: err instanceof Error ? err.message : String(err),
         });
         throw err;
     }

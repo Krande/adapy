@@ -20,6 +20,7 @@ import { FIELD_CONTROL, TRANSPORT_BUTTON, TRANSPORT_BUTTON_ON } from "../control
 import DeformScaleIcon from "../../icons/DeformScaleIcon";
 import type { ControlPanelProps, ResultControlsOptions } from "./types";
 import { useFeaFieldView } from "./useFeaFieldView";
+import { onRequestText } from "@/utils/scene/fea/caseSteps";
 
 export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultControlsOptions}> = ({onToggleData, display = {}}) => {
     const {layout = "panel", showWarpToggle = true, showBeamSolids = true, showColorToggle = false} = display;
@@ -226,7 +227,7 @@ export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultCont
                                         title={s.makeup ? `${s.name ?? s.label} = ${s.makeup}` : undefined}
                                     >
                                         {s.slot + 1}/{nSteps} · {s.name ?? s.label}
-                                        {s.kind === "combination" ? ` (${slotStatus.get(s.slot) ?? "computed on request"})` : ""}
+                                        {s.kind === "combination" ? ` (${slotStatus.get(s.slot) ?? onRequestText(s)})` : ""}
                                     </option>
                                 ))}
                             </select>
@@ -240,14 +241,14 @@ export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultCont
                     data-testid="fea-case-makeup"
                     title={activeSlot.makeup ? `${activeSlot.name ?? activeSlot.label} = ${activeSlot.makeup}` : undefined}
                 >
-                    {slotStatus.get(activeSlot.slot) ?? "computed on request"}
+                    {slotStatus.get(activeSlot.slot) ?? onRequestText(activeSlot)}
                 </span>
             ) : (
                 <div className="text-xs text-gray-300 min-w-0 break-words" data-testid="fea-case-makeup">
-                    Load combination {activeSlot.name ?? activeSlot.label}
+                    {activeSlot.storedOnRequest ? "Result case" : "Load combination"} {activeSlot.name ?? activeSlot.label}
                     {activeSlot.makeup ? ` = ${activeSlot.makeup}` : ""}
                     {" · "}
-                    {slotStatus.get(activeSlot.slot) ?? "computed on request"}
+                    {slotStatus.get(activeSlot.slot) ?? onRequestText(activeSlot)}
                 </div>
             ))}
             {/* Inline there is no room for the sentence: its first clause, the whole as the tooltip. */}

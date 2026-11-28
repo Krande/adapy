@@ -247,12 +247,19 @@ export interface FeaCombinationStep {
    *  coefficients every engine applies, so none recomputes a cosine. */
   coefficients: [number, number][];
   /** True when the case cannot be superposed from the baked strides (a
-   *  complex basic case at a non-zero phase): only the server's raw path can
-   *  build it. */
+   *  complex basic case at a non-zero phase, a basic case the bake left out,
+   *  or a stored case itself): it is baked from the source records -- by the
+   *  server's raw path, or in the browser (Pyodide) where the execution policy
+   *  lets the browser bake the source. */
   needs_raw: boolean;
   raw_reason?: string;
   /** sha256 of the recipe (64 hex); the case cache key is ``<n>-<hash[:8]>``. */
   recipe_hash: string;
+  /** A STORED result case the bake left out on purpose (the browser bake holds
+   *  the mesh and the first stored case only), listed as the trivial recipe
+   *  ``1.0 x n`` and baked from the source records on request. Not a load
+   *  combination: never enveloped, labelled "baked on request". */
+  stored?: boolean;
 }
 
 export interface FeaLazyCases {

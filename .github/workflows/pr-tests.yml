@@ -533,6 +533,24 @@ jobs:
             ADA_WASM_PARITY_DIR: ${{ runner.temp }}/wasm/parity
           run: pixi run -e tests python -m pytest tests/core/visit/test_glb_export_parity.py -v -rs -k pyodide
 
+        # The browser's lazy SIN bake under Pyodide -- the mesh and the first stored case, the rest
+        # listed on request, then one stored case baked on request -- on a synthetic multi-case deck,
+        # then held to the same calls on the native stack.
+        - name: Bake a SIN lazily under Pyodide
+          if: steps.scope.outputs.run == 'true'
+          run: |
+            mkdir -p "$RUNNER_TEMP/wasm/sinlazy"
+            pixi run -e tests python -c "import pathlib, sys; sys.path.insert(0, '.'); from tests.core.fem.results.lazy_cases.synthetic_sin import build_synthetic_deck; build_synthetic_deck(pathlib.Path(sys.argv[1]))" "$RUNNER_TEMP/wasm/sinlazy/deck.SIN"
+            pixi run -e test-pyodide test-pyodide-sin-lazy-bake "$RUNNER_TEMP/wasm/sinlazy/deck.SIN" "$RUNNER_TEMP/wasm/sinlazy/out"
+
+        - name: Compare the Pyodide lazy bake with the native one
+          if: steps.scope.outputs.run == 'true'
+          env:
+            ADA_WASM_SIN_LAZY_DECK: ${{ runner.temp }}/wasm/sinlazy/deck.SIN
+            ADA_WASM_SIN_LAZY_DIR: ${{ runner.temp }}/wasm/sinlazy/out
+            PYTHONPATH: ${{ github.workspace }}/src
+          run: pixi run -e tests python -m pytest tests/core/fem/results/lazy_cases/test_browser_lazy_bake.py -v -rs -k pyodide
+
     # Build the conda package the way conda-forge does, from THIS checkout.
     #
     # Everything else in this workflow runs from a checkout, so nothing else can see what the

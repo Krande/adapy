@@ -1,0 +1,366 @@
+"""The browser's SIN bake: the mesh and the first stored case first, everything else on request.
+
+``ada.cadit.wasm_convert.run_stream("fea", ...)`` is what the Pyodide worker runs for a SIN
+streamed from a range URL, each artefact shipped as it lands. These tests drive it the same
+way -- a range fetcher over the deck, an ``upload`` sink -- and hold:
+
+* only the first stored case is baked; the other stored cases are listed in
+  ``combination_steps`` as ``stored`` entries to be baked on request, and the load
+  combinations stay lazy;
+* a PRELIMINARY manifest is shipped before any field blob, the final one last;
+* a long bake is never silent: every range fetch is a heartbeat;
+* the on-request bake of one stored case (``fea_case``) ships exactly that case under
+  ``cases/<n>-<recipeHash8>/``, its overlay last, and its blobs hold the values the eager
+  bake of every case holds for it -- element for element;
+* a case the server already holds (HTTP 409) is not shipped twice.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+
+import numpy as np
+import pytest
+
+from ada.cadit import wasm_convert
+from ada.fem.results.artefacts.combine import (
+    CASE_OVERLAY_NAME,
+    STORED_CASE_REASON,
+    _buckets,
+    case_dir_name,
+    combinations_only,
+    local_stride_fetcher,
+    materialise_case_from_source,
+    recipe_hash,
+)
+
+
+class _FileFetcher:
+    """``size()`` / ``fetch(offset, length)`` over a local file, counting the reads."""
+
+    def __init__(self, path: pathlib.Path) -> None:
+        self._data = path.read_bytes()
+        self.calls = 0
+
+    def size(self) -> int:
+        return len(self._data)
+
+    def fetch(self, offset: int, length: int) -> bytes:
+        self.calls += 1
+        return self._data[offset : offset + length]
+
+
+class _Sink:
+    """The host's ``upload(name, bytes)``: keeps every file in order."""
+
+    def __init__(self, conflict_prefix: str | None = None) -> None:
+        self.files: dict[str, bytes] = {}
+        self.order: list[str] = []
+        self.manifests: list[dict] = []
+        self.conflict_prefix = conflict_prefix
+
+    def __call__(self, name: str, data) -> bool | None:
+        if self.conflict_prefix and name.startswith(self.conflict_prefix):
+            return False
+        data = bytes(data)
+        self.files[name] = data
+        self.order.append(name)
+        if name.endswith("fea.manifest.json"):
+            self.manifests.append(json.loads(data))
+        return None
+
+
+def _stored(deck) -> list[int]:
+    return sorted(deck.basics + deck.complex_basics)
+
+
+@pytest.fixture(scope="module")
+def browser_bake(synthetic_deck):
+    sink = _Sink()
+    progress: list[tuple[str, float]] = []
+    fetcher = _FileFetcher(synthetic_deck.deck.path)
+    summary = json.loads(
+        wasm_convert.run_stream(
+            "fea",
+            "sin",
+            "glb",
+            fetcher,
+            upload=sink,
+            src_key="results/deck.sin",
+            on_progress=lambda s, f: progress.append((s, f)),
+        )
+    )
+    return sink, summary, progress, fetcher
+
+
+def test_only_the_first_stored_case_is_baked(browser_bake, synthetic_deck):
+    sink, summary, _, _ = browser_bake
+    final = sink.manifests[-1]
+    stored = _stored(synthetic_deck.deck)
+    assert final["baked_steps"] == stored[:1]
+    assert final["baked_steps_hint"]
+    for field in final["fields"]:
+        if field.get("category") == "property":
+            continue
+        assert [s["value"] for s in field["steps"]] == [float(stored[0])], field["name_canonical"]
+    assert summary["manifest"] == "fea.manifest.json"
+    assert summary["count"] == len(sink.order)
+
+
+def test_the_other_stored_cases_are_listed_to_bake_on_request(browser_bake, synthetic_deck):
+    final = browser_bake[0].manifests[-1]
+    stored = _stored(synthetic_deck.deck)
+    lazy = [e for e in final["combination_steps"] if e.get("stored")]
+    assert [e["n"] for e in lazy] == stored[1:]
+    for e in lazy:
+        assert e["needs_raw"] is True
+        assert e["raw_reason"] == STORED_CASE_REASON
+        assert e["terms"] == [[e["n"], 1.0, 0.0]]
+        assert e["recipe_hash"] == recipe_hash(e["n"], False, [(e["n"], 1.0, 0.0)])
+    # The whole list stays in case-number order, the stored entries among the combinations.
+    ns = [e["n"] for e in final["combination_steps"]]
+    assert ns == sorted(ns)
+
+
+def test_combinations_stay_lazy(browser_bake, synthetic_deck):
+    final = browser_bake[0].manifests[-1]
+    combos = combinations_only(final)
+    assert sorted(e["n"] for e in combos) == sorted(synthetic_deck.deck.combinations)
+    baked = set(final["baked_steps"])
+    for e in combos:
+        # A combination over a basic case that is not baked can only be made from the records.
+        if any(int(t[0]) not in baked for t in e["terms"]):
+            assert e["needs_raw"], e
+    assert final["lazy_cases"]["cases_prefix"] == "cases/"
+
+
+def test_a_preliminary_manifest_ships_before_the_fields(browser_bake):
+    sink = browser_bake[0]
+    order = sink.order
+    first_manifest = order.index("fea.manifest.json")
+    blobs = [i for i, n in enumerate(order) if n.endswith(".bin") and not n.startswith("fea.mesh.")]
+    blobs = [i for i in blobs if not order[i].startswith("fea.beam_solids.")]
+    assert blobs, "the bake must ship field blobs"
+    assert first_manifest < min(blobs), "the model's manifest must go out before any field"
+    assert order.index("fea.mesh.glb") < first_manifest
+    assert sink.manifests[0].get("preliminary") is True
+    assert sink.manifests[0]["fields"] == []
+    assert len(sink.manifests) >= 3, "mesh first, then a manifest per field, then the final one"
+    assert "preliminary" not in sink.manifests[-1]
+    assert order[-1] == "fea.stamp.json" and order[-2] == "fea.manifest.json"
+
+
+def test_the_bake_reports_progress_and_heartbeats(browser_bake):
+    _, _, progress, fetcher = browser_bake
+    assert fetcher.calls > 0
+    assert progress[-1] == ("done", 1.0)
+    fractions = [f for _, f in progress]
+    assert fractions == sorted(fractions)
+    stages = [s for s, _ in progress]
+    assert any("baking + uploading FEA artefacts" in s for s in stages)
+
+
+def test_heartbeats_are_throttled_and_keep_the_fraction():
+    from ada.cadit.wasm_progress import ConversionProgress
+
+    now = [0.0]
+    seen: list[tuple[str, float]] = []
+    prog = ConversionProgress(lambda s, f: seen.append((s, f)), clock=lambda: now[0])
+    prog("decoding", 0.4)
+    prog.heartbeat("1 MB")  # too soon after a real report
+    now[0] = 1.5
+    prog.heartbeat("2 MB")
+    prog.heartbeat("3 MB")  # too soon after the last heartbeat
+    now[0] = 3.0
+    prog.heartbeat("4 MB")
+    assert seen == [("decoding", 0.4), ("decoding (2 MB)", 0.4), ("decoding (4 MB)", 0.4)]
+
+
+@pytest.fixture(scope="module")
+def step_bake(browser_bake, synthetic_deck):
+    final = browser_bake[0].manifests[-1]
+    entry = next(e for e in final["combination_steps"] if e.get("stored"))
+    sink = _Sink()
+    out = json.loads(
+        wasm_convert.run_stream(
+            "fea_case",
+            "sin",
+            "glb",
+            _FileFetcher(synthetic_deck.deck.path),
+            upload=sink,
+            manifest=json.dumps(final),
+            case=entry["n"],
+        )
+    )
+    return final, entry, sink, out
+
+
+def test_an_on_request_step_bake_ships_exactly_that_step(step_bake):
+    final, entry, sink, out = step_bake
+    prefix = f"cases/{case_dir_name(entry)}/"
+    assert out["case_dir"] == case_dir_name(entry)
+    assert out["already_cached"] is False
+    assert all(n.startswith(prefix) for n in sink.order)
+    assert sink.order[-1] == prefix + CASE_OVERLAY_NAME, "the overlay goes up last"
+    overlay = json.loads(sink.files[prefix + CASE_OVERLAY_NAME])
+    assert overlay == out["overlay"]
+    assert overlay["kind"] == "fea_case"
+    assert overlay["case"]["n"] == entry["n"]
+    assert overlay["case"]["recipe_hash"] == entry["recipe_hash"]
+    assert overlay["producer"]["tier"] == "raw"
+    base_names = {f["name_canonical"] for f in final["fields"] if f.get("category") != "property"}
+    assert {f["name_canonical"] for f in overlay["fields"]} == base_names
+    for field in overlay["fields"]:
+        assert field["n_steps"] == 1
+        assert [s["value"] for s in field["steps"]] == [float(entry["n"])]
+    # No mesh, no manifest: a case is its blobs and its overlay.
+    assert not any(n.endswith(("fea.mesh.glb", "fea.manifest.json")) for n in sink.order)
+
+
+def test_the_baked_step_matches_the_eager_bake_element_for_element(step_bake, synthetic_deck):
+    _, entry, sink, out = step_bake
+    eager = synthetic_deck.eager
+    fetch = local_stride_fetcher(synthetic_deck.eager_dir)
+    prefix = f"cases/{out['case_dir']}/"
+    checked = 0
+    for field in out["overlay"]["fields"]:
+        name = field["name_canonical"]
+        efield = next(f for f in eager["fields"] if f["name_canonical"] == name)
+        step = next(s["i"] for s in efield["steps"] if s["value"] == entry["n"])
+        for b in field.get("per_type") or [{"elem_type": None, "blob": field["blob"]}]:
+            bucket = next(x for x in _buckets(eager, efield) if x.elem_type == b["elem_type"])
+            want = np.frombuffer(fetch(bucket.blob, step), dtype="<f4")
+            data = sink.files[prefix + b["blob"]["url"]]
+            got = np.frombuffer(data[b["blob"]["header_bytes"] :], dtype="<f4")
+            assert got.tobytes() == want.tobytes(), f"step {entry['n']} {name} {b['elem_type']}"
+            checked += 1
+    assert checked
+
+
+def test_the_browser_step_bake_equals_the_servers(step_bake, synthetic_deck, tmp_path):
+    """The worker's ``fea_case`` job bakes the same case from the source path: same files."""
+    final, entry, sink, out = step_bake
+    server = materialise_case_from_source(synthetic_deck.deck.path, final, entry["n"], tmp_path)
+    assert server["fields"] == out["overlay"]["fields"]
+    prefix = f"cases/{out['case_dir']}/"
+    for name, data in sink.files.items():
+        if name.endswith(CASE_OVERLAY_NAME):
+            continue
+        assert (tmp_path / name[len(prefix) :]).read_bytes() == data, name
+
+
+def test_a_case_the_server_already_holds_is_not_shipped_twice(step_bake, synthetic_deck):
+    final, entry, _, _ = step_bake
+    sink = _Sink(conflict_prefix="cases/")
+    out = json.loads(
+        wasm_convert.run_stream(
+            "fea_case",
+            "sin",
+            "glb",
+            _FileFetcher(synthetic_deck.deck.path),
+            upload=sink,
+            manifest=final,
+            case=entry["n"],
+        )
+    )
+    assert out["already_cached"] is True
+    assert sink.order == []
+
+
+def test_the_buffered_bake_is_the_streamed_one(browser_bake, synthetic_deck):
+    """``run("fea", ...)`` over a staged .sin with ``upload``: the same lazy bake."""
+    sink = _Sink()
+    json.loads(
+        wasm_convert.run("fea", "sin", "glb", str(synthetic_deck.deck.path), src_key="results/deck.sin", upload=sink)
+    )
+    streamed = browser_bake[0]
+    assert sink.order == streamed.order
+    assert sink.manifests[0].get("preliminary") is True
+    for name, data in streamed.files.items():
+        assert sink.files[name] == data, name
+
+
+def test_bake_steps_all_bakes_every_stored_case(synthetic_deck):
+    sink = _Sink()
+    wasm_convert.run_stream("fea", "sin", "glb", _FileFetcher(synthetic_deck.deck.path), upload=sink, bake_steps="all")
+    final = sink.manifests[-1]
+    assert final["baked_steps"] == _stored(synthetic_deck.deck)
+    assert not [e for e in final["combination_steps"] if e.get("stored")]
+
+
+def test_the_envelope_ignores_stored_entries(browser_bake):
+    from ada.fem.results.artefacts.combine import envelope
+
+    sink = browser_bake[0]
+    final = sink.manifests[-1]
+
+    def fetch(blob, i):
+        start = int(blob["header_bytes"]) + i * int(blob["stride_bytes"])
+        return sink.files[blob["url"]][start : start + int(blob["stride_bytes"])]
+
+    field = next(f["name_canonical"] for f in final["fields"] if f.get("category") != "property")
+    env = envelope(final, fetch, field)
+    stored = {e["n"] for e in final["combination_steps"] if e.get("stored")}
+    assert not stored & set(env.cases)
+
+
+# ── the same bake under real Pyodide (the wasm-parity PR job) ─────────────────────────────────
+#
+# scripts/testing/pyodide-test/test_pyodide_sin_lazy_bake.js runs both calls under Pyodide on the
+# synthetic deck written to ADA_WASM_SIN_LAZY_DECK and leaves every shipped file in
+# ADA_WASM_SIN_LAZY_DIR (base/ and case/); this holds them to the native run of the same calls.
+
+_WASM_DIR = os.environ.get("ADA_WASM_SIN_LAZY_DIR")
+_WASM_DECK = os.environ.get("ADA_WASM_SIN_LAZY_DECK")
+
+
+def _blob_values(data: bytes) -> np.ndarray:
+    from ada.fem.results.artefacts.formats import (
+        BLOB_HEADER_BYTES,
+        ELEM_FIELD_HEADER_BYTES,
+    )
+
+    header = BLOB_HEADER_BYTES if data[:4] == b"AFBL" else ELEM_FIELD_HEADER_BYTES
+    return np.frombuffer(data[header:], dtype="<f4")
+
+
+@pytest.mark.skipif(not (_WASM_DIR and _WASM_DECK), reason="set ADA_WASM_SIN_LAZY_DIR / ADA_WASM_SIN_LAZY_DECK")
+def test_the_pyodide_lazy_bake_matches_the_native_one():
+    wasm = pathlib.Path(_WASM_DIR)
+    deck = pathlib.Path(_WASM_DECK)
+    native = _Sink()
+    wasm_convert.run_stream("fea", "sin", "glb", _FileFetcher(deck), upload=native, src_key="results/deck.sin")
+    final = native.manifests[-1]
+    theirs = json.loads((wasm / "base" / "fea.manifest.json").read_text(encoding="utf-8"))
+    assert theirs["baked_steps"] == final["baked_steps"]
+    assert theirs["combination_steps"] == final["combination_steps"]
+    assert [f["name_canonical"] for f in theirs["fields"]] == [f["name_canonical"] for f in final["fields"]]
+    checked = 0
+    for name, data in native.files.items():
+        if not (name.endswith(".bin") and not name.startswith(("fea.mesh.", "fea.beam_solids."))):
+            continue
+        if data[:4] not in (b"AFBL", b"AFEL"):
+            continue
+        got, want = _blob_values((wasm / "base" / name).read_bytes()), _blob_values(data)
+        assert np.array_equal(got, want, equal_nan=True), name
+        checked += 1
+    assert checked
+
+    case = json.loads((wasm / "case.json").read_text())
+    sink = _Sink()
+    out = json.loads(
+        wasm_convert.run_stream(
+            "fea_case", "sin", "glb", _FileFetcher(deck), upload=sink, manifest=final, case=int(case["n"])
+        )
+    )
+    assert out["case_dir"] == case["case_dir"]
+    prefix = f"cases/{out['case_dir']}/"
+    wasm_overlay = json.loads((wasm / "case" / CASE_OVERLAY_NAME).read_text(encoding="utf-8"))
+    assert wasm_overlay["fields"] == out["overlay"]["fields"]
+    for name, data in sink.files.items():
+        if name.endswith(CASE_OVERLAY_NAME):
+            continue
+        got = _blob_values((wasm / "case" / name[len(prefix) :]).read_bytes())
+        assert np.array_equal(got, _blob_values(data), equal_nan=True), name
