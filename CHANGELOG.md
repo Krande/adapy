@@ -2,6 +2,15 @@
 
 
 
+## v0.180.0 (2026-11-28)
+
+### Feature
+
+* feat(ifc): native IFC backend: members, no ifcopenshell at runtime, parity corpus (#614)
+
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt; ([`737f651`](https://github.com/Krande/adapy/commit/737f65176d90f6413aa82b6d62c74922b28b9af3))
+
+
 ## v0.179.0 (2026-11-28)
 
 ### Feature
