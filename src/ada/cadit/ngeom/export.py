@@ -90,20 +90,42 @@ def _object_color_rgba(obj) -> list[float] | None:
     return [float(r), float(g), float(b), float(a)]
 
 
+def _geometry_transforms(obj) -> list | None:
+    """The per-instance 4x4s the object's geometry carries beside its body (``Geometry.transforms``;
+    for a lazily-loaded shape, its store record's, read without hydrating). A native IFC read folds
+    the file's length unit into these (a millimetre file's products sit in metres through them), an
+    IfcMappedItem instanced N times is N of them."""
+    from ada.api.shapes import ShapeProxy
+
+    if isinstance(obj, ShapeProxy):
+        try:
+            return obj._shape_store.record(obj._store_index).transforms or None
+        except Exception:  # noqa: BLE001 - a record without transforms: none
+            return None
+    geom = getattr(obj, "_geom", None)
+    return getattr(geom, "transforms", None) or None
+
+
 def _world_transforms(obj) -> list[list[float]] | None:
-    """The object's world placement as the records' transform slot (one column-major 4x4), or
-    None for the identity. ``solid_geom()`` is in the object's local system; the Python scene
-    writer moves each mesh to the world by the same matrix (``BatchTessellator.batch_tessellate``),
-    so without it an object in a placed part landed at its local position."""
-    try:
-        m = obj.world_matrix()
-    except Exception:  # noqa: BLE001 - an object without a placement is at the origin
-        return None
-    if m is None:
-        return None
+    """The object's world placements as the records' transform slot (column-major 4x4s, one per
+    instance), or None for a single identity. ``solid_geom()`` is in the object's local system and
+    leaves out the geometry's own instance transforms; the Python scene writer bakes each instance
+    transform (``_emit_with_geom_transforms``) and then the object's world matrix
+    (``BatchTessellator.batch_tessellate``), so the records compose the same. Without them an object
+    in a placed part landed at its local position, and a natively read millimetre IFC came out a
+    thousand times too large."""
     import numpy as np
 
-    return [[float(v) for v in np.asarray(m, dtype=float).T.ravel()]]
+    try:
+        world = obj.world_matrix()
+    except Exception:  # noqa: BLE001 - an object without a placement is at the origin
+        world = None
+    inst = _geometry_transforms(obj)
+    if world is None and not inst:
+        return None
+    w = np.eye(4) if world is None else np.asarray(world, dtype=float)
+    mats = [w @ np.asarray(t, dtype=float).reshape(4, 4) for t in inst] if inst else [w]
+    return [[float(v) for v in m.T.ravel()] for m in mats]
 
 
 def collect_ngeom_records(
@@ -150,9 +172,14 @@ def collect_ngeom_records(
         blob, transforms = got
         fallbacks[reason] = fallbacks.get(reason, 0) + 1
         kinds["TRI_MESH (scene-writer tessellation)"] = kinds.get("TRI_MESH (scene-writer tessellation)", 0) + 1
-        records.append((str(obj.name), blob, _object_color_rgba(obj), transforms, [_path_for(obj)]))
+        records.append((str(obj.name), blob, _object_color_rgba(obj), transforms, _paths_for(obj, transforms)))
         owners.append(obj)
         return True
+
+    def _paths_for(obj, transforms) -> list:
+        # One spatial path per instance, parallel to the transforms (one when there are none).
+        path = _path_for(obj)
+        return [path] * (len(transforms) if transforms else 1)
 
     def _path_for(obj) -> list[tuple[int, str]]:
         # Root-first (rep_id, name) levels; the last level is the object's own (leaf) product.
@@ -190,7 +217,9 @@ def collect_ngeom_records(
             blob = obj.ngeom_blob() if not obj.is_bare_curve() else None
             if blob is not None:
                 kinds["stored NGEOM buffer"] = kinds.get("stored NGEOM buffer", 0) + 1
-                records.append((str(obj.name), bytes(blob), _object_color_rgba(obj), transforms, [_path_for(obj)]))
+                records.append(
+                    (str(obj.name), bytes(blob), _object_color_rgba(obj), transforms, _paths_for(obj, transforms))
+                )
                 owners.append(obj)
                 continue
         try:
@@ -208,7 +237,7 @@ def collect_ngeom_records(
         blob = enc.finish([(idx, str(obj.name))])
         inner = getattr(geom, "geometry", geom)
         kinds[type(inner).__name__] = kinds.get(type(inner).__name__, 0) + 1
-        records.append((str(obj.name), blob, _object_color_rgba(obj), transforms, [_path_for(obj)]))
+        records.append((str(obj.name), blob, _object_color_rgba(obj), transforms, _paths_for(obj, transforms)))
         owners.append(obj)
 
     if progress is not None:

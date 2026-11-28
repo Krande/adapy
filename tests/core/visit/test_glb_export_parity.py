@@ -253,3 +253,26 @@ def test_pyodide_glb_matches_to_gltf(reference, fixture, tmp_path):
         pytest.skip(skipped.read_text() if skipped.exists() else f"the wasm run wrote no {path.name}")
     tol = STEP_READERS if fixture.startswith("step") else WASM
     _assert_same_geometry(reference[fixture][1], _meshes(path.read_bytes(), tmp_path, "wasm"), tol, "pyodide")
+
+
+def test_record_writer_applies_the_geometrys_instance_transforms(tmp_path):
+    """A geometry's own instance transform (``Geometry.transforms`` -- where a native IFC read puts a
+    millimetre file's unit scale) is drawn by the record writer as by the scene writer, under the
+    object's world placement. (The writers name a second instance differently -- ``name/2`` on the
+    record writer -- so one instance is what an element-by-name comparison can hold to.)"""
+    import numpy as np
+
+    import ada
+    from ada.geom import Geometry
+    from ada.geom.placement import Axis2Placement3D
+    from ada.geom.solids import Box
+
+    scale = np.diag([0.001, 0.001, 0.001, 1.0])
+    box = Box(Axis2Placement3D(), 1000.0, 2000.0, 500.0)
+    shp = ada.Shape("scaled", Geometry("scaled", box, None, transforms=[scale]))
+    model = ada.Assembly("a") / (ada.Part("p", placement=ada.Placement((0, 0, 1.0))) / shp)
+    native = _meshes(_to_gltf(model, writer="native"), tmp_path, "native")
+    scene = _meshes(_to_gltf(model, writer="python"), tmp_path, "scene")
+    (pos, _tri) = native["scaled"]
+    assert np.allclose(pos.min(0), (0.0, 0.0, 1.0), atol=1e-6) and np.allclose(pos.max(0), (1.0, 2.0, 1.5), atol=1e-6)
+    _assert_same_geometry(scene, native, EXACT, "instances")
