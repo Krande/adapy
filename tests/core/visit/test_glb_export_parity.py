@@ -48,20 +48,6 @@ EXPECTED_WRITER = {name: "native" for name in FIXTURES}
 EXPECTED_WRITER["fem-deck"] = "python"  # FEM elements: drawn by the scene writer (see glb_export)
 
 
-def _tri_mesh_records() -> bool:
-    from ada.cadit.ngeom.serialize import tri_mesh_supported
-
-    return tri_mesh_supported()
-
-
-def _adacpp_sews_pcurve_free_faces() -> bool:
-    """ada-cpp builds a B-spline face bounded by 3D curves only as a valid face (the same change
-    that added the TRI_MESH record query). Before it, the backend leg drew a thick curved shell flat."""
-    import adacpp.cad
-
-    return hasattr(adacpp.cad, "ngeom_mesh_record_tags")
-
-
 #: Legs that share the record writer / stream kernel with to_gltf: the same triangles up to float
 #: noise. The CAD backend (OCC BRepMesh) meshes the same surfaces with its own density.
 EXACT = dict(hausdorff=1e-4, area=1e-4)
@@ -193,10 +179,7 @@ def reference(tmp_path_factory):
 def test_to_gltf_takes_the_record_writer(reference, fixture):
     _model, meshes, report = reference[fixture]
     assert meshes, f"{fixture}: to_gltf drew nothing"
-    expected = EXPECTED_WRITER[fixture]
-    if fixture == "ifc-polygonal-mesh" and not _tri_mesh_records():
-        expected = "python"  # a mesh body needs ada-cpp's TRI_MESH record
-    assert report.writer == expected, f"{fixture}: {report}"
+    assert report.writer == EXPECTED_WRITER[fixture], f"{fixture}: {report}"
 
 
 @pytest.mark.parametrize("fixture", [f for f in FIXTURES if f != "procedural"])
@@ -235,8 +218,6 @@ def test_scene_writer_stream_leg_matches(reference, fixture, tmp_path):
 @pytest.mark.parametrize("fixture", list(FIXTURES))
 def test_scene_writer_backend_leg_matches(reference, fixture, tmp_path):
     """The CAD backend's own meshing (the last fallback): the same surfaces, its own density."""
-    if fixture == "genie-curved-shell" and not _adacpp_sews_pcurve_free_faces():
-        pytest.xfail("this ada-cpp sews a thick curved shell's pcurve-free side walls away")
     model, ref, _ = reference[fixture]
     got = _meshes(_to_gltf(model, writer="python", glb_tess_engine="occ-builtin"), tmp_path, "backend")
     _assert_same_geometry(ref, got, BACKEND, "scene-backend")

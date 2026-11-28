@@ -420,7 +420,7 @@ test-compat = { cmd = "pytest tests -m pyocc --ignore=tests/profiling --ignore=t
 # and the member scan returns cuts, profile curves and property sets (`ifc_member_records_version`).
 # KEEP IN STEP with ADACPP_BASE_IMAGE in deploy/Dockerfile.viewer: the browser runs the
 # same release's wasm build of this same code.
-ada-cpp = ">=0.48.0,<0.50"
+ada-cpp = ">=0.49.0,<0.50"
 
 # ada-cpp CAD backend (AdacppBackend) with ADAPY_CAD_BACKEND=adacpp set explicitly --
 # native CPython build of the wasm-capable kernel. Brings its own occt (8.0.1 since the
@@ -515,7 +515,7 @@ ada-cpp = ">=0.48.0,<0.50"
 # from a member description, and the member scan returns what the native reader rebuilds them from.
 # REQUIRED for the usual reason: both sides gate on `ifc_member_records_version()` and fall back
 # without it, so a lower pin would leave the member path untested here while looking green.
-ada-cpp = ">=0.48.0,<0.50"
+ada-cpp = ">=0.49.0,<0.50"
 
 [feature.adacpp.activation.env]
 ADAPY_CAD_BACKEND = "adacpp"
