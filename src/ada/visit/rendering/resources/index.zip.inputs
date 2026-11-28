@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 e199619129a4a31be21b119c25b4fd01ae92a6f89ef7cb9ad8682688b1675a90
-bundle-sha256 f4051ad85d43331a509bdfafe12d6c7c0b40a74faad4b28ff4cce9eeb2fe7f46
+inputs-sha256 6baa5c4cef6fd3f45e60eabe6fd3b4c756541a290a1dba60ea4082f478a14bbf
+bundle-sha256 bd6e385866a667c5f96bb0026eb159f3aedb171a8edb8cf6496b00e603aa28f5
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -391,11 +391,11 @@ src/frontend/src/components/simulation/SimulationControls.tsx 4312f79205ff3c3b7c
 src/frontend/src/components/simulation/SimulationDataInfoPanel.tsx afb657f4285da469dd99dbaf7a433f504a990f43
 src/frontend/src/components/simulation/controlStyles.ts 303df62cd364488d67ef031ba9c2e618c8bec41a
 src/frontend/src/components/simulation/simPanelTabs.ts 44b406f38e6d2c6e832dc7979afdeb4ac9c4393d
-src/frontend/src/components/simulation/simulationControls/FeaModeControls.tsx c1a8744527884d78c519749ecf2b91d6a4546649
+src/frontend/src/components/simulation/simulationControls/FeaModeControls.tsx aa10c3e677a8bdbcc52b18b2c15dab36f53001dd
 src/frontend/src/components/simulation/simulationControls/GltfClipControls.tsx b8c6aea1dafc47820d20fd22767ba2baf575a0d4
 src/frontend/src/components/simulation/simulationControls/tabs.tsx d74d060abb684e5e8c458ca91ebb367050fcb45a
 src/frontend/src/components/simulation/simulationControls/types.ts c08a5664bdda60ca12f24bcd9910117f8a8406af
-src/frontend/src/components/simulation/simulationControls/useFeaFieldView.ts 97ec5ecd80029ef994dc276d187d4201c4f2109e
+src/frontend/src/components/simulation/simulationControls/useFeaFieldView.ts 889cc4331ebc6356f0ddc81139ac1f1acf469eef
 src/frontend/src/components/simulation/simulationControls/useSimulationTabs.ts 2d5fa3c00e0939c4a11a5ca2129564575269d03e
 src/frontend/src/components/simulations/RunAdmin.tsx 5883991379dc4230f9d9bda2d03e30431f0f8fd6
 src/frontend/src/components/simulations/RunConsole.tsx 9398d0654d142f9d63a7bdd210ef788cab065db7
@@ -783,7 +783,7 @@ src/frontend/src/services/api/conversion.ts 416a396f994f329882980502feb531a05944
 src/frontend/src/services/api/devConnections.ts a3b6f477f85cd6e8bf8a26b2ced17aa126d880c3
 src/frontend/src/services/api/elementLinks.ts 169e91397557f618ecfd3edbedd9f3b23ad85980
 src/frontend/src/services/api/equipmentTypes.ts fae2a1072c784acdc6e62bfdc946b6373d24f844
-src/frontend/src/services/api/fea.ts 46c7d3450d77830a9b790dfb25508f8c0badfac0
+src/frontend/src/services/api/fea.ts a1064f0b91e06f07680bbb515dd6e29c16aaac81
 src/frontend/src/services/api/files.ts 62a4cb9b0d83bfe4bd74a44f0b6d4a44ea52c5a4
 src/frontend/src/services/api/geometryCompare.ts 130336a08b2439cafc55e46b70e1c7e4fba24f84
 src/frontend/src/services/api/localJobs.ts 380c7c76c7dc160ce2b7abdb9ac4d64285e7d052
@@ -835,10 +835,11 @@ src/frontend/src/services/compute/proceduralIo.ts f7e684809a05baffefe760eb5e4668
 src/frontend/src/services/compute/workerAccess.ts dac06a83c02d2e730a666207b0065630a03a9b28
 src/frontend/src/services/connectionScopes.ts 62aad2eeeb80610b74e844e1dcbbe8fcb3e7915a
 src/frontend/src/services/conversion/browserProgress.ts 3e41cd08b907d3bd3db419394f9aae9a50920d94
-src/frontend/src/services/conversion/index.ts 58b426d7a90a3bbf81cc21438c52d6a29e353342
+src/frontend/src/services/conversion/index.ts 194a2e4222813cc4ea9514696865913f732e38d3
 src/frontend/src/services/conversion/nativeBrepWriterPipeline.ts 72333f1b30b2cfd373329156cfe8d290acfbd4a8
 src/frontend/src/services/conversion/nativeCadGlbPipeline.ts 377fea7d9c7415ac997b8639eb392bac0b76573c
-src/frontend/src/services/conversion/pyodidePipeline.ts 1a7e37a58ed4703718a29bfcda879ad3eb528cba
+src/frontend/src/services/conversion/preliminaryManifests.ts 32976e0b30b632f121f6d932976dcedab479a6bb
+src/frontend/src/services/conversion/pyodidePipeline.ts ab8eecade813c2c70e2d32c29600e69875234b34
 src/frontend/src/services/conversion/serializerMatrix.ts 36b7ace58405963d5ed559c9cc852a107a6055a8
 src/frontend/src/services/conversion/serverPipeline.ts 03a443eaa63970724735801de83b29dab46bce57
 src/frontend/src/services/conversion/wasmSupport.ts 7c76d55217c55859426b512f81c0607ad6075862
@@ -850,13 +851,14 @@ src/frontend/src/services/externalModelTypes.ts 94e4f4b81b964e2cce0a835f2d6957a2
 src/frontend/src/services/externalModelUpload.ts 4ea09b8f7f414639917fd7ea8dfde8e2c4d04a9f
 src/frontend/src/services/externalModels.ts fc5edba9c63ee927b35a162fde21faf9ed4c7148
 src/frontend/src/services/fea/feaCasePlan.ts 9abceeac9a79028ef3c7f276e3a70d4a5e2ec034
-src/frontend/src/services/fea/feaCaseResolver.ts bf5d3addc895eb31bd24294b4f56e1f4b3e23e45
+src/frontend/src/services/fea/feaCaseResolver.ts 09f7b6c3ed681f1a567a926ec4010c414a9cea22
 src/frontend/src/services/fea/feaEngineChoice.ts bd3a9e196ed58868f2f389030948e927d71dc6eb
 src/frontend/src/services/fea/feaEngineClient.ts 3a2f0bb21d1808a19b0f73804b1f402f6b50557e
 src/frontend/src/services/fea/feaEngineCore.ts 54564aa8824c4e836c581e650829e1ad2cfa2b73
 src/frontend/src/services/fea/feaFetcher.ts 1f95d98646cacd3a6971fb5f51711226e4b178a2
 src/frontend/src/services/fea/feaFieldDetail.ts 00917c68c88d18c4d8c8457d02702f7963f6a0e7
 src/frontend/src/services/fea/feaLocalEngine.ts de9030a90c977ac4c622bcb5fb383b051c1f248e
+src/frontend/src/services/fea/feaRawEngine.ts 301caaf89a2d694c3f3d8f0a455f77a600a4fca0
 src/frontend/src/services/fea/feaStepRef.ts c1b5891c00335d91991932f6e13080d00c005906
 src/frontend/src/services/fea/opfsFeaStore.ts 10c98eb742ad7fb8a03608ec637a9026d937c92d
 src/frontend/src/services/fea/stepCache.ts 8708da4644f00388d25fee7d419105df5e42fd5e
@@ -1195,9 +1197,10 @@ src/frontend/src/utils/openedByRunLink.ts 9e7dfbbf17e691b82133abc8bba7c4c3247484
 src/frontend/src/utils/overlays/overlayController.ts c2ec0f0da0def6b007ed55181170a9123cbb8db0
 src/frontend/src/utils/overlays/overlayModel.ts 9b0e2c6b404c7ad72926a9d9a1e2d919b6750106
 src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
+src/frontend/src/utils/pyodide/jobWatchdog.ts 6a1f2ac76445e3a6ee5f27571a991c3228eb6346
 src/frontend/src/utils/pyodide/pluginWheels.ts 090bf13ab0995be5819923ce7ea0a844bc9cfe20
-src/frontend/src/utils/pyodide/pyodide_converter.ts 6130f2edea20b5f6a4a945085ce9347f9aada754
-src/frontend/src/utils/pyodide/pyodide_worker.js 3ba78ad92b2c0a8308330fb138887b1d1741a712
+src/frontend/src/utils/pyodide/pyodide_converter.ts 637f15d7cf80e465f44ef7fbaa1035fc6acdc4e4
+src/frontend/src/utils/pyodide/pyodide_worker.js 8eb243aed661cde08150b1a4ff74c4db4964cdf4
 src/frontend/src/utils/robots.ts fcfba20891e067065a9d668fe9b04ceb7cc8de2d
 src/frontend/src/utils/scene/analysis/colorize_vector_data.ts 920799c2eaf55682d540d0a402db876d11b11e5c
 src/frontend/src/utils/scene/animations/AnimationController.ts 1e1b6eb137863c08e2b8ea98bdf228e7261b5988
@@ -1243,7 +1246,7 @@ src/frontend/src/utils/scene/fea/beamSolidEdgesInWorker.ts 6c196ed00aaeab3b3bff8
 src/frontend/src/utils/scene/fea/beamSolidFeatureEdges.ts ac14f6e4e2c3f78aa5c8f77da5f44a200555585a
 src/frontend/src/utils/scene/fea/beamSolidNodalColors.ts 899d17227f256bd32015bc5252eee8498357070c
 src/frontend/src/utils/scene/fea/beamSolidWarp.ts 022c42fc6b12003ec44aa2dfeab8a0848fb07560
-src/frontend/src/utils/scene/fea/caseSteps.ts dcd02d8465cb9db4b560ee992c5f8a363ca02e59
+src/frontend/src/utils/scene/fea/caseSteps.ts c02f00a615c1a125bbb1646fe555ccd48e095595
 src/frontend/src/utils/scene/fea/colormaps.ts 0760f68d2d6152ed83ea806efec2366def4d0a12
 src/frontend/src/utils/scene/fea/contourScale.ts 0d1d2740e15ae4a74d60b402f25f27eda2be6b06
 src/frontend/src/utils/scene/fea/deformationGate.ts 8421d8d9cc93d7ccb8577589fb46ee341672ac6a
@@ -1316,7 +1319,7 @@ src/frontend/src/utils/scene/fea/streaming/layerLines.ts 29fd6dca6931f1713be3975
 src/frontend/src/utils/scene/fea/streaming/layerOverlayTarget.ts 1b544b20bdb238f952b2b95f9d5f79978e5b5dbc
 src/frontend/src/utils/scene/fea/streaming/layerSession.ts 02fa25dff5d9ed775d27530eaffd49c057155025
 src/frontend/src/utils/scene/fea/streaming/legendSync.ts 63d46221d1a56c43bd62bc6ae6df3dea66a634c2
-src/frontend/src/utils/scene/fea/streaming/loadWithDefaults.ts 4ee2788d1a25008c3be10f8355c8a06338e4f6e4
+src/frontend/src/utils/scene/fea/streaming/loadWithDefaults.ts fa77ed03c84d76da3c7824557310b318b06c1e6c
 src/frontend/src/utils/scene/fea/streaming/manifestStores.ts 4e3ed949a0259271fa74ffd7bfb0650875f7b2b0
 src/frontend/src/utils/scene/fea/streaming/meshFirst.ts 47313501ab62e60583d9870d18227490bc221e82
 src/frontend/src/utils/scene/fea/streaming/paintElemField.ts 538445e30b3ae272342f2a4f17082a289996dd02
