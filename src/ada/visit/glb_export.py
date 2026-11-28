@@ -447,7 +447,6 @@ def export_glb(
         reason = native_blocker(model, params=params, merge_meshes=merge_meshes, pipeline=pipeline, writer=writer)
         if reason is None:
             from ada.cadit.ngeom.export import NativeExportUnsupported
-
             from ada.visit.tessellate import (
                 _TESSELLATION_FAILURES,
                 collect_tessellation_failures,
