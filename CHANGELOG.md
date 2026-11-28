@@ -2,6 +2,16 @@
 
 
 
+## v0.181.0 (2026-11-28)
+
+### Feature
+
+* feat(export): one glTF/GLB export path, native NGEOM writer first (#615)
+
+Co-authored-by: adapy-bundle-bot &lt;adapy-bundle-bot@users.noreply.github.com&gt;
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt; ([`55aa739`](https://github.com/Krande/adapy/commit/55aa739b09f52f46d0b0e6523c4a404ed348cc06))
+
+
 ## v0.180.0 (2026-11-28)
 
 ### Feature
