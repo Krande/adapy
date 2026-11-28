@@ -448,12 +448,23 @@ def export_glb(
         if reason is None:
             from ada.cadit.ngeom.export import NativeExportUnsupported
 
+            from ada.visit.tessellate import (
+                _TESSELLATION_FAILURES,
+                collect_tessellation_failures,
+            )
+
+            outer_failures = _TESSELLATION_FAILURES.get()
             tmp = pathlib.Path(tempfile.mkdtemp(prefix="ada_glb_")) / "out.glb"
             try:
-                _write_native(model, tmp, pipeline, meshopt=meshopt, report=report, extra_meshes=extra_meshes)
-                _finish_native(model, tmp, params)
-                data = tmp.read_bytes()
+                # The objects this leg could not draw are reported only if its GLB is the one
+                # written: on a fall back the scene writer meets (and reports) them again.
+                with collect_tessellation_failures() as native_failures:
+                    _write_native(model, tmp, pipeline, meshopt=meshopt, report=report, extra_meshes=extra_meshes)
+                    _finish_native(model, tmp, params)
+                    data = tmp.read_bytes()
                 report.writer = "native"
+                if outer_failures is not None:
+                    outer_failures.extend(native_failures)
             except NativeExportUnsupported as exc:
                 reason = str(exc)
             except Exception as exc:  # noqa: BLE001 - the scene writer is always there to fall back on
