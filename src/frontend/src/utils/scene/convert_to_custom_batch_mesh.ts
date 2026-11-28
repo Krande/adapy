@@ -68,6 +68,11 @@ export function convert_to_custom_batch_mesh(original: THREE.Mesh, drawRanges: M
     }
     claimedGeometries.add(geometry);
     ensureIndexed(geometry);
+    // adacpp's record and STEP/IFC writers write no NORMAL attribute. The mesh itself is drawn flat
+    // (normals from derivatives), but what shares its attributes with another material -- the
+    // selection overlay once the mesh is drawn by vertex colour (a user recolour) -- is lit by
+    // the normals and drew nothing visible without them.
+    if (!geometry.getAttribute("normal")) geometry.computeVertexNormals();
 
     const customMesh = new CustomBatchedMesh(
         geometry,
