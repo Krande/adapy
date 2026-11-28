@@ -1,7 +1,11 @@
-// The browser's lazy SIN bake under real Pyodide: ada.cadit.wasm_convert.run_stream("fea", ...,
-// upload=...) over a range fetcher -- the call the browser worker makes for a SIN streamed from a
-// presigned URL -- then run_stream("fea_case", ...) for one stored case the bake left out, the
-// call the viewer makes when that step is selected.
+// The browser's lazy SIN bake under real Pyodide, through the WORKER'S OWN Python cell
+// (runFeaBakeStream in src/frontend/src/utils/pyodide/pyodide_worker.js, extracted from its source
+// and run here with its globals set the way the worker sets them): the streamed bake
+// (run_stream("fea", ..., upload=...) over a range fetcher, as for a SIN streamed from a presigned
+// URL), then run_stream("fea_case", ...) for one stored case the bake left out, the call the viewer
+// makes when that step is selected. The base bake hands the cell raw JS nulls for its absent values
+// (no staged source, no key), which Pyodide turns into jsnull and not None: the cell must still take
+// the streamed path.
 //
 // Self-checks under Pyodide:
 //   * only the first stored case is baked, the others are listed as `stored` entries of
@@ -64,53 +68,52 @@ function fail(msg) {
 
     const fd = fs.openSync(deck, "r");
     const size = fs.statSync(deck).size;
-    globalThis.hostRead = (offset, length) => {
-        const buf = Buffer.allocUnsafe(length);
-        const n = fs.readSync(fd, buf, 0, length, offset);
-        return new Uint8Array(buf.buffer, buf.byteOffset, n);
-    };
+
+    // The worker's FEA bake cell, its progress-keyword helper and its pyOpt, from the worker source.
+    const worker = fs.readFileSync(path.join(REPO, "src/frontend/src/utils/pyodide/pyodide_worker.js"), "utf8").replace(/\r\n/g, "\n");
+    const kwStart = worker.indexOf("const PROGRESS_KW_PY = `") + "const PROGRESS_KW_PY = `".length;
+    const PROGRESS_KW_PY = worker.slice(kwStart, worker.indexOf("`;", kwStart));
+    const cellHead = "runPythonAsync(`${PROGRESS_KW_PY}\nimport ada.cadit.wasm_convert as _wc\nfrom pyodide.ffi import to_js\n";
+    const cellStart = worker.indexOf(cellHead);
+    if (cellStart < 0) fail("the worker's FEA bake cell was not found");
+    const bodyStart = cellStart + "runPythonAsync(`${PROGRESS_KW_PY}".length;
+    const CELL = PROGRESS_KW_PY + worker.slice(bodyStart, worker.indexOf("`);", bodyStart));
+    const pyOptSrc = worker.match(/function pyOpt\(v\) \{[\s\S]*?\n\}/);
+    if (!pyOptSrc) fail("the worker's pyOpt was not found");
+    const pyOpt = new Function(`${pyOptSrc[0]}; return pyOpt;`)();
+
     let sink = [];
-    globalThis.hostUpload = (name, bytes) => {
+    const upload = (name, bytes) => {
         sink.push({name: String(name), bytes: Buffer.from(bytes)});
         return true;
     };
     let progress = [];
-    globalThis.hostProgress = (stage, fraction) => progress.push([String(stage), Number(fraction)]);
-    py.globals.set("HOST_SIZE", size);
-    py.runPython(`
-import json
-from js import hostRead, hostUpload, hostProgress
-from pyodide.ffi import to_js
-import ada.cadit.wasm_convert as wc
+    const onProgress = (stage, fraction) => progress.push([String(stage), Number(fraction)]);
+    const fetch = (offset, length) => {
+        const buf = Buffer.allocUnsafe(length);
+        const n = fs.readSync(fd, buf, 0, length, offset);
+        return new Uint8Array(buf.buffer, buf.byteOffset, n);
+    };
+    const runCell = (globals) => {
+        for (const [k, v] of Object.entries(globals)) py.globals.set(k, v);
+        try {
+            const out = py.runPython(CELL);
+            return typeof out === "string" ? out : String(out);
+        } finally {
+            for (const k of Object.keys(globals)) py.globals.delete(k);
+        }
+    };
+    const common = {_wcs_fetch: fetch, _wcs_size: size, _wcs_upload: upload, _wcs_ext: "sin", _wcs_progress: onProgress};
 
-class JsRangeFetcher:
-    def __init__(self, size):
-        self._size = int(size)
-    def size(self):
-        return self._size
-    def fetch(self, off, length):
-        if length <= 0:
-            return b""
-        return bytes(hostRead(off, length).to_py())
-    def close(self):
-        pass
-
-def _upload(name, data):
-    return bool(hostUpload(name, to_js(data)))
-
-def _progress(stage, fraction):
-    hostProgress(str(stage), float(fraction))
-`);
-
-    // ── the base bake ────────────────────────────────────────────────────────────
+    // ── the base bake: raw JS nulls for the absent values, as a careless caller would pass them ──
     let t0 = Date.now();
     const summary = JSON.parse(
-        py.runPython(`wc.run_stream("fea", "sin", "glb", JsRangeFetcher(HOST_SIZE), upload=_upload,
-                     src_key="results/deck.sin", on_progress=_progress)`),
+        runCell({...common, _wcs_src: null, _wcs_fmt: "fea", _wcs_src_key: null, _wcs_manifest: null, _wcs_case: null}),
     );
     console.log(`base bake: ${summary.count} files, ${summary.bytes} B, ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     const base = sink;
     const names = base.map((f) => f.name);
+    if (names.length !== summary.count) fail(`summary says ${summary.count} files, ${names.length} shipped`);
     const manifests = base.filter((f) => f.name === "fea.manifest.json").map((f) => JSON.parse(f.bytes.toString("utf8")));
     if (manifests.length < 3) fail(`expected preliminary manifests then the final one, got ${manifests.length}`);
     if (manifests[0].preliminary !== true) fail("the first manifest shipped is not preliminary");
@@ -132,12 +135,18 @@ def _progress(stage, fraction):
     const entry = lazy[0];
     sink = [];
     progress = [];
-    py.globals.set("MANIFEST", JSON.stringify(final));
-    py.globals.set("CASE_N", entry.n);
+
     t0 = Date.now();
+    // As the worker sets them: pyOpt for what may be absent.
     const caseOut = JSON.parse(
-        py.runPython(`wc.run_stream("fea_case", "sin", "glb", JsRangeFetcher(HOST_SIZE), upload=_upload,
-                     manifest=MANIFEST, case=int(CASE_N), on_progress=_progress)`),
+        runCell({
+            ...common,
+            _wcs_src: pyOpt(null),
+            _wcs_fmt: "fea_case",
+            _wcs_src_key: pyOpt("results/deck.sin"),
+            _wcs_manifest: JSON.stringify(final),
+            _wcs_case: entry.n,
+        }),
     );
     console.log(`step ${entry.n} on request: ${sink.length} files, ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     const prefix = `cases/${caseOut.case_dir}/`;

@@ -539,8 +539,9 @@ jobs:
         - name: Bake a SIN lazily under Pyodide
           if: steps.scope.outputs.run == 'true'
           run: |
+            set -euo pipefail
             mkdir -p "$RUNNER_TEMP/wasm/sinlazy"
-            pixi run -e tests python -c "import pathlib, sys; sys.path.insert(0, '.'); from tests.core.fem.results.lazy_cases.synthetic_sin import build_synthetic_deck; build_synthetic_deck(pathlib.Path(sys.argv[1]))" "$RUNNER_TEMP/wasm/sinlazy/deck.SIN"
+            pixi run -e tests python -c "import pathlib, sys; sys.path[:0] = ['src', '.']; from tests.core.fem.results.lazy_cases.synthetic_sin import build_synthetic_deck; build_synthetic_deck(pathlib.Path(sys.argv[1]))" "$RUNNER_TEMP/wasm/sinlazy/deck.SIN"
             pixi run -e test-pyodide test-pyodide-sin-lazy-bake "$RUNNER_TEMP/wasm/sinlazy/deck.SIN" "$RUNNER_TEMP/wasm/sinlazy/out"
 
         - name: Compare the Pyodide lazy bake with the native one

@@ -49,6 +49,7 @@ class ConversionProgress:
         self._clock = clock
         self._fraction = 0.0
         self._stage: str | None = None
+        self._phase: str | None = None
         self._last_post = float("-inf")
 
     @property
@@ -76,6 +77,18 @@ class ConversionProgress:
         except Exception:  # noqa: BLE001 - progress must never fail a conversion
             pass
 
+    def phase(self, text: str | None) -> None:
+        """Name the part of the work now running ("reading the mesh", "reading case 1:
+        displacements"), told at once at the current fraction; heartbeats then say it
+        instead of the last stage. ``None`` goes back to the stage."""
+        self._phase = text
+        if text and self._callback is not None:
+            self._last_post = self._clock()
+            try:
+                self._callback(text, self._fraction)
+            except Exception:  # noqa: BLE001 - progress must never fail a conversion
+                pass
+
     def heartbeat(self, detail: str | None = None) -> None:
         """Re-tell the current stage and fraction, with ``detail``: the job is alive.
 
@@ -92,7 +105,7 @@ class ConversionProgress:
         if now - self._last_post < max(self._min_interval, HEARTBEAT_INTERVAL):
             return
         self._last_post = now
-        stage = self._stage or "working"
+        stage = self._phase or self._stage or "working"
         text = f"{stage} ({detail})" if detail else stage
         try:
             self._callback(text, self._fraction)

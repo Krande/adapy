@@ -1302,9 +1302,7 @@ def stored_result_cases(sin: SinFile) -> set[int]:
     for rv in _RV_TYPE_NAMES:
         if rv not in sin.type_blocks:
             continue
-        ires = sin.gather_first_words(rv)
-        if ires.size:
-            steps.update(int(x) for x in np.unique(ires.astype(np.int64)).tolist())
+        steps.update(sin.first_word_values(rv))
     return steps
 
 

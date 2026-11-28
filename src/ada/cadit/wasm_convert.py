@@ -539,7 +539,8 @@ class _ActivityFetcher:
     def fetch(self, offset: int, length: int) -> bytes:
         data = self._fetcher.fetch(offset, length)
         self.read_bytes += len(data)
-        self._prog.heartbeat(f"{self.read_bytes / 1e6:.0f} MB of the source read")
+        size = self._fetcher.size() or 1
+        self._prog.heartbeat(f"{self.read_bytes / 1e6:.0f} MB read, {self.read_bytes / size:.2f}x the source")
         return data
 
     def close(self) -> None:
@@ -630,7 +631,7 @@ def _bake_sin_reader(
 
     steps, lazy, hint = _sin_bake_plan(reader, bake_steps)
     return bake_artefacts(
-        reader,
+        _PhasedReader(reader, prog),
         out_dir,
         src=src,
         steps=steps,
@@ -784,11 +785,68 @@ def _streamed_sin_result(fetcher, step: int | None = None, *, pick_first_step: b
 
 
 def _open_streamed_sin(fetcher, prog: ConversionProgress):
-    """A :class:`SinStreamReader` over a range fetcher, every fetch a heartbeat."""
+    """A :class:`SinStreamReader` over a range fetcher, every fetch a heartbeat.
+
+    Opening it is one pass over the file's record index: every record's width and first
+    word (its result case), read with the pointer tables and kept, so no later step sweeps
+    the file for them again (see ``sin_reader._decode_type_block``)."""
     from ada.fem.formats.sesam.results.byte_source import PagedByteSource
     from ada.fem.formats.sesam.results.read_sin import SinStreamReader
 
+    prog.phase("indexing the result records")
     return SinStreamReader(PagedByteSource(_ActivityFetcher(fetcher, prog)))
+
+
+class _PhasedReader:
+    """A stream reader that names, in ``prog``, the part of the bake each call is for --
+    the mesh, the beam solids, the result case and field being read -- so the page (and
+    every heartbeat) says what is running, not only how much has been read."""
+
+    _PHASES = {
+        "read_mesh_geometry": "reading the mesh",
+        "try_solid_beams": "building the beam solids",
+        "field_specs": "reading the first result case",
+        "element_field_specs": "reading the first result case",
+        "try_element_properties": "reading the element properties",
+    }
+
+    def __init__(self, reader, prog: ConversionProgress) -> None:
+        self._reader = reader
+        self._prog = prog
+
+    def __getattr__(self, name: str):
+        import functools
+
+        attr = getattr(self._reader, name)
+        phase = self._PHASES.get(name)
+        if name in ("iter_field_steps", "iter_element_field_steps"):
+
+            def phase_of(arg):
+                field = getattr(arg, "name", arg)
+                cases = getattr(self._reader, "_steps", None) or []
+                case = f"case {cases[0]}" if len(cases) == 1 else "the result cases"
+                return f"reading {case}: {field}"
+
+        elif phase is not None:
+
+            def phase_of(_arg=None):
+                return phase
+
+        else:
+            return attr
+
+        @functools.wraps(attr)
+        def call(*args, **kwargs):
+            self._prog.phase(phase_of(args[0] if args else None))
+            return attr(*args, **kwargs)
+
+        return call
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._reader.close()
 
 
 def _streamed_sin_bake(
@@ -876,7 +934,7 @@ def _bake_case(reader, upload, manifest, case, prog: ConversionProgress) -> str:
     out_dir = tempfile.mkdtemp(prefix="wasm-fea-case-")
     prog(f"baking step {int(entry['n'])}", 0.05)
     overlay = materialise_case_from_reader(
-        reader,
+        _PhasedReader(reader, prog),
         manifest,
         entry,
         out_dir,

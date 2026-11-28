@@ -364,3 +364,83 @@ def test_the_pyodide_lazy_bake_matches_the_native_one():
             continue
         got = _blob_values((wasm / "case" / name[len(prefix) :]).read_bytes())
         assert np.array_equal(got, _blob_values(data), equal_nan=True), name
+
+
+# ── what a streamed bake fetches ───────────────────────────────────────────────────────────────
+#
+# A large deck is far bigger than the range source's page cache (256 MB against a few GB), so a
+# bake that sweeps the file once per question -- the record index at open, the stored cases, the
+# case index (record widths, then first words), a block's widths again before its values -- fetches
+# the file several times over: 3.8x on this deck before the record words were kept from the one
+# pass that reads them. Scaled down here: 16 KB pages and a cache of a tenth of the file.
+
+
+class _CountingFetcher(_FileFetcher):
+    def __init__(self, path: pathlib.Path) -> None:
+        super().__init__(path)
+        self.bytes = 0
+        self.per_offset: dict[int, int] = {}
+
+    def fetch(self, offset: int, length: int) -> bytes:
+        data = super().fetch(offset, length)
+        self.bytes += len(data)
+        self.per_offset[offset] = self.per_offset.get(offset, 0) + 1
+        return data
+
+
+@pytest.fixture(scope="module")
+def large_deck(tmp_path_factory):
+    from .synthetic_sin import build_synthetic_deck
+
+    return build_synthetic_deck(
+        tmp_path_factory.mktemp("lazy-large") / "deck.SIN", nx=60, ny=40, n_real=6, n_complex=2, n_combinations=10
+    )
+
+
+@pytest.fixture
+def small_page_cache(monkeypatch, large_deck):
+    from ada.fem.formats.sesam.results import byte_source
+
+    init = byte_source.PagedByteSource.__init__
+    cache = large_deck.path.stat().st_size // 10
+
+    def scaled(self, fetcher, page_bits=20, max_resident_bytes=256 << 20):
+        init(self, fetcher, page_bits=14, max_resident_bytes=cache)
+
+    monkeypatch.setattr(byte_source.PagedByteSource, "__init__", scaled)
+
+
+#: The most a streamed bake may fetch, as a multiple of the file: ONE pass over the record index
+#: (a word of every record: every page) and then the bytes the bake needs -- the mesh tables,
+#: one case's records -- once. 1.30x on this deck; was 3.81x.
+MAX_FETCHED_PER_FILE = 1.45
+
+
+def test_a_streamed_bake_fetches_the_file_about_once(large_deck, small_page_cache):
+    size = large_deck.path.stat().st_size
+    fetcher = _CountingFetcher(large_deck.path)
+    sink = _Sink()
+    stages: list[str] = []
+    wasm_convert.run_stream("fea", "sin", "glb", fetcher, upload=sink, on_progress=lambda s, f: stages.append(s))
+    assert fetcher.bytes <= MAX_FETCHED_PER_FILE * size, f"{fetcher.bytes / size:.2f}x the file"
+    # No page is read over and over: once by the index pass, once by the read that needs it.
+    assert max(fetcher.per_offset.values()) <= 4
+    # What is running is said, not only how much has been read.
+    for phase in ("indexing the result records", "reading the mesh", "reading case"):
+        assert any(s.startswith(phase) for s in stages), phase
+
+    entry = next(e for e in sink.manifests[-1]["combination_steps"] if e.get("stored"))
+    case_fetcher = _CountingFetcher(large_deck.path)
+    stages.clear()
+    wasm_convert.run_stream(
+        "fea_case",
+        "sin",
+        "glb",
+        case_fetcher,
+        upload=_Sink(),
+        manifest=sink.manifests[-1],
+        case=entry["n"],
+        on_progress=lambda s, f: stages.append(s),
+    )
+    assert case_fetcher.bytes <= MAX_FETCHED_PER_FILE * size, f"{case_fetcher.bytes / size:.2f}x the file"
+    assert any(s.startswith(f"reading case {entry['n']}") for s in stages)

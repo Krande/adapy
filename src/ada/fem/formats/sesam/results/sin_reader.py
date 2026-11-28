@@ -110,7 +110,7 @@ _PTR_READ_SLOTS = 1 << 16  # 64 K slots / 512 KiB per value-read block
 _PTR_FINE_SLOTS = 256  # NFIELD-validation granularity (bounds garbage faults)
 
 
-def _first_invalid(source: ByteSource, ptrs: Any, file_end: int) -> int:
+def _first_invalid(source: ByteSource, ptrs: Any, file_end: int, words: "list | None" = None) -> int:
     """Index of the first non-zero invalid pointer in *ptrs*.
 
     A pointer is valid iff it is 0 (sparse slot) or its NFIELD word (at
@@ -131,6 +131,14 @@ def _first_invalid(source: ByteSource, ptrs: Any, file_end: int) -> int:
     Stopping at the first invalid step touches only the real records' pages
     plus the single step that straddles the cutoff (see the range-IO
     backend notes; the mmap path benefits identically — fewer faults).
+
+    ``words`` (a list): also collect, per slot up to the cutoff, the NFIELD word
+    and the record's FIRST data word (IRES for an RV* table), read in the same
+    gather -- the two words are adjacent, so they cost no page the NFIELD check
+    does not already fetch. Appended as ``(nfields, firsts)`` float32 pairs (NaN
+    where a slot has no such word in the file). A range-streamed reader groups
+    each RV* table's records by case from these (:class:`_CaseIndex`) instead
+    of sweeping the whole table again for them.
     """
     import numpy as np
 
@@ -148,7 +156,13 @@ def _first_invalid(source: ByteSource, ptrs: Any, file_end: int) -> int:
         # Word index 0 is a safe placeholder for out-of-bounds/zero rows so
         # the gather can't raise — they get masked out below.
         word_idx = np.where(in_bounds & nonzero, nfield_bytes // 4, 0).astype(np.int64)
-        nfield_at = source.gather_f32(word_idx)
+        if words is None:
+            nfield_at = source.gather_f32(word_idx)
+        else:
+            has_first = in_bounds & nonzero & (seg * 4 + 4 <= file_end)
+            first_idx = np.where(has_first, seg, 0).astype(np.int64)
+            both = source.gather_f32(np.concatenate((word_idx, first_idx)))
+            nfield_at, first_at = both[: seg.size], both[seg.size :]
         # NFIELD must be a positive integer in [1, 1024]. NaN/inf compare
         # False; casting to int32 then back catches non-integer floats.
         # The cast warns on NaN/inf — expected (garbage tail) and masked
@@ -157,8 +171,13 @@ def _first_invalid(source: ByteSource, ptrs: Any, file_end: int) -> int:
             nfield_int = nfield_at.astype(np.int32).astype(np.float32)
         nfield_like = (nfield_at == nfield_int) & (nfield_at >= 1.0) & (nfield_at <= 1024.0)
         invalid = nonzero & ~(in_bounds & nfield_like)
-        if invalid.any():
-            return s + int(np.argmax(invalid))
+        cut = int(np.argmax(invalid)) if invalid.any() else seg.size
+        if words is not None:
+            nf = np.where(in_bounds & nonzero, nfield_at, np.nan).astype(np.float32)
+            fw = np.where(has_first, first_at, np.nan).astype(np.float32)
+            words.append((nf[:cut], fw[:cut]))
+        if cut < seg.size:
+            return s + cut
     return total
 
 
@@ -175,7 +194,7 @@ def _truncate_pointer_table(source: Any, ptrs: Any) -> int:
     return _first_invalid(source, ptrs, source.size())
 
 
-def _read_pointer_table(source: ByteSource, offset: int, max_slots: int) -> Any:
+def _read_pointer_table(source: ByteSource, offset: int, max_slots: int, words: "list | None" = None) -> Any:
     """Stream a block's pointer table, validating in fine steps and
     stopping at the real cutoff.
 
@@ -202,7 +221,7 @@ def _read_pointer_table(source: ByteSource, offset: int, max_slots: int) -> Any:
         n = min(_PTR_READ_SLOTS, max_slots - pos)
         u32 = source.frombuffer(np.uint32, n * 2, offset + pos * SLOT_STRIDE)
         ptrs = u32[1::2].astype(np.int64)  # value half of each 8-byte slot
-        cut = _first_invalid(source, ptrs, file_end)
+        cut = _first_invalid(source, ptrs, file_end, words)
         pieces.append(ptrs[:cut])
         if cut < ptrs.size:
             break
@@ -725,13 +744,19 @@ def _decode_type_block(source: ByteSource, preamble_off: int, next_preamble: int
     # records live at slots[1..N]. dims=(N,) therefore needs N+1 slots,
     # otherwise the last record (id N) falls off the end — multi-super-
     # element files would lose one node/element per SE.
-    pointer_table = _read_pointer_table(source, pointer_table_offset, read_cap)
+    # On a range-streamed source the words this read fetches anyway (see _first_invalid)
+    # are kept: an RV* table's records are grouped by case from them, and any other
+    # table keeps its NFIELD words. Every other way of finding one case's records -- the
+    # stored-case list, the case index -- or a table's record widths would sweep the
+    # whole table again, and a table of a large deck is far bigger than the page cache.
+    words: list | None = [] if _is_range_source(source) else None
+    pointer_table = _read_pointer_table(source, pointer_table_offset, read_cap, words)
     pointer_table = _trim_stale_packed_tail(pointer_table, type_flag, dims)
     total_records = int(pointer_table.size)
 
     records_start = pointer_table_offset + total_records * SLOT_STRIDE
 
-    return TypeBlock(
+    block = TypeBlock(
         preamble_offset=preamble_off,
         name=name,
         nfield=nfield,
@@ -744,6 +769,36 @@ def _decode_type_block(source: ByteSource, preamble_off: int, next_preamble: int
         pointer_table=pointer_table,
         records_start=records_start,
     )
+    if words is not None:
+        import numpy as np
+
+        if words:
+            nfields = np.concatenate([w[0] for w in words])[:total_records]
+            firsts = np.concatenate([w[1] for w in words])[:total_records]
+        else:
+            nfields = firsts = np.empty(0, dtype=np.float32)
+        if nfields.size == total_records:
+            if name.startswith("RV"):
+                block._case_index = _CaseIndex.from_words(pointer_table, nfields, firsts, source.size())
+            else:
+                # Every record's NFIELD, for the readers that would gather them again.
+                block._nfields = nfields
+    return block
+
+
+def _stashed_nfields(block: Any, ptrs: Any, keep: Any) -> Any:
+    """``block``'s NFIELD words for ``ptrs = block.pointer_table[keep]``, as the pointer-table
+    read collected them on a range source (see _decode_type_block), else None."""
+    nfields = getattr(block, "_nfields", None)
+    if nfields is None or nfields.size != block.pointer_table.size or keep.shape != nfields.shape:
+        return None
+    return nfields[keep]
+
+
+def _is_range_source(source: Any) -> bool:
+    """A source whose every page read is a fetch (the page-cached range source), where
+    reading a table twice costs its bytes twice; not an mmap, which the OS pages in."""
+    return sin_native.buffer(source) is None and hasattr(source, "page_bits") and hasattr(source, "bytes_fetched")
 
 
 def _prefilter_pointers(source: ByteSource, pointers: Any, file_end: int, where_first_word, where_second_word):
@@ -805,18 +860,53 @@ class _CaseIndex:
         nz = ptrs[(ptrs >= 1) & (ptrs <= file_end // 4)]
         if nz.size == 0:
             return cls(nz, {}, None, None)
-        nfields = source.gather_f32(nz - 1)
+        testable = nz[nz * 4 + 4 <= file_end]
+        # The NFIELD and first data words in ONE gather: they are adjacent, so every
+        # page is fetched once, not once for each (on a range source, twice the table).
+        both = source.gather_f32(np.concatenate((nz - 1, testable)))
+        nfields, first = both[: nz.size], both[nz.size :].astype(np.int64)
+        del both
         nfield = float(nfields[0]) if np.all(nfields == nfields[0]) else None
         del nfields
-        testable = nz[nz * 4 + 4 <= file_end]
-        first = source.gather_f32(testable).astype(np.int64)
+        return cls._grouped(testable, first, nfield, int(nz.min()))
+
+    @classmethod
+    def from_words(cls, pointer_table: Any, nfields: Any, firsts: Any, file_end: int) -> "_CaseIndex":
+        """The index from the NFIELD and first data words the pointer-table read
+        collected (see :func:`_first_invalid`), aligned with ``pointer_table`` -- no read."""
+        import numpy as np
+
+        ptrs = np.asarray(pointer_table, dtype=np.int64)
+        in_file = (ptrs >= 1) & (ptrs <= file_end // 4)
+        nz = ptrs[in_file]
+        if nz.size == 0:
+            return cls(nz, {}, None, None)
+        nf = np.asarray(nfields, dtype=np.float32)[in_file]
+        nfield = float(nf[0]) if np.all(nf == nf[0]) else None
+        has_first = in_file & (ptrs * 4 + 4 <= file_end)
+        first = np.asarray(firsts, dtype=np.float32)[has_first].astype(np.int64)
+        return cls._grouped(ptrs[has_first], first, nfield, int(nz.min()))
+
+    @classmethod
+    def _grouped(cls, testable: Any, first: Any, nfield: float | None, min_pointer: int) -> "_CaseIndex":
+        import numpy as np
+
         order = np.argsort(first, kind="stable")
         keys, starts, counts = np.unique(first[order], return_index=True, return_counts=True)
         spans = {int(k): (int(s), int(s + c)) for k, s, c in zip(keys, starts, counts)}
         pointers = testable[order]
         if pointers.size and int(pointers.max()) <= np.iinfo(np.int32).max:
             pointers = pointers.astype(np.int32)  # half the memory; widened again per case
-        return cls(pointers, spans, nfield, int(nz.min()))
+        return cls(pointers, spans, nfield, min_pointer)
+
+    def first_words(self) -> Any:
+        """Every indexed record's first data word (as :meth:`SinFile.gather_first_words`
+        gives them, grouped by value rather than in table order)."""
+        import numpy as np
+
+        keys = np.fromiter(self.spans.keys(), dtype=np.int64, count=len(self.spans))
+        counts = np.fromiter((e - s for s, e in self.spans.values()), dtype=np.int64, count=len(self.spans))
+        return np.repeat(keys, counts).astype(np.float32)
 
     def case(self, word: int) -> Any:
         import numpy as np
@@ -1517,6 +1607,20 @@ class SinFile:
                 continue
             yield src.f32(data_byte)
 
+    def first_word_values(self, name: str) -> set[int]:
+        """The distinct first data words of a type's records (the result cases an RV*
+        table stores): from the case index when there is one, which costs no read."""
+        import numpy as np
+
+        block = self.type_blocks.get(name)
+        if block is None:
+            return set()
+        index = getattr(block, "_case_index", None)
+        if isinstance(index, _CaseIndex):
+            return {int(k) for k in index.spans}
+        words = self.gather_first_words(name)
+        return {int(x) for x in np.unique(words.astype(np.int64)).tolist()} if words.size else set()
+
     def gather_first_words(self, name: str):
         """Return a numpy ``float32`` array of every populated record's
         first data word — the bulk-IRES gather for RV* result types.
@@ -1534,6 +1638,11 @@ class SinFile:
         block = self.type_blocks.get(name)
         if block is None:
             return np.empty(0, dtype=np.float32)
+        # Already read with the pointer table (a range source, see _decode_type_block):
+        # sweeping the table again for them would fetch it all again.
+        index = getattr(block, "_case_index", None)
+        if isinstance(index, _CaseIndex):
+            return index.first_words()
         # pointer_table is already a numpy int64 array (see
         # _decode_type_block). Filter out unused slots + EOF-overrun
         # pointers via vectorised masks.
@@ -1622,13 +1731,15 @@ class SinFile:
         index = _case_index(self, block) if where_first_word is not None else None
         if index is not None:
             return _gather_case(src, index, int(where_first_word))
-        nz = ptrs[ptrs > 0]
         # Drop pointers whose NFIELD prefix word ((wp-1)*4) is out of
         # bounds before we touch the buffer.
-        nz = nz[(nz >= 1) & (nz <= file_end // 4)]
+        keep = (ptrs > 0) & (ptrs <= file_end // 4)
+        nz = ptrs[keep]
         if nz.size == 0:
             return empty
-        nfields = src.gather_f32(nz - 1)
+        nfields = _stashed_nfields(block, ptrs, keep)
+        if nfields is None:
+            nfields = src.gather_f32(nz - 1)
         # Only vectorise truly fixed-width tables; a varying NFIELD
         # means the per-record path is the only correct reader.
         if not np.all(nfields == nfields[0]):
@@ -1838,17 +1949,23 @@ class SinFile:
         src = self.source
         file_end = src.size()
         ptrs = np.asarray(block.pointer_table, dtype=np.int64)
+        whole = True
         index = _case_index(self, block) if where_first_word is not None and where_second_word is None else None
         if index is not None:
-            ptrs = index.case(int(where_first_word))
+            ptrs, whole = index.case(int(where_first_word)), False
         elif where_first_word is not None or where_second_word is not None:
-            ptrs = _prefilter_pointers(src, ptrs, file_end, where_first_word, where_second_word)
+            ptrs, whole = _prefilter_pointers(src, ptrs, file_end, where_first_word, where_second_word), False
         buf = sin_native.buffer(src)
         if buf is not None:
             return sin_native.kernels().gather_ragged(buf, sin_native.int64s(ptrs))
         # iter_records' per-record checks, in its order.
-        ptrs = ptrs[(ptrs != 0) & (ptrs >= 1) & ((ptrs - 1) * 4 + 4 <= file_end)]
-        n_data = src.gather_f32(ptrs - 1).astype(np.int64) - 1 if ptrs.size else np.empty(0, dtype=np.int64)
+        keep = (ptrs != 0) & (ptrs >= 1) & ((ptrs - 1) * 4 + 4 <= file_end)
+        stashed = _stashed_nfields(block, ptrs, keep) if whole else None
+        ptrs = ptrs[keep]
+        if stashed is not None:
+            n_data = stashed.astype(np.int64) - 1
+        else:
+            n_data = src.gather_f32(ptrs - 1).astype(np.int64) - 1 if ptrs.size else np.empty(0, dtype=np.int64)
         keep = (n_data > 0) & (ptrs * 4 + n_data * 4 <= file_end)
         ptrs, n_data = ptrs[keep], n_data[keep]
         total = int(n_data.sum())

@@ -914,7 +914,7 @@ await micropip.install(_pc_wheel_url)
         effectiveEngine = wheel.entrypoint;
     }
     pyodide.globals.set("_pc_doc", docJson);
-    pyodide.globals.set("_pc_engine", effectiveEngine);
+    pyodide.globals.set("_pc_engine", pyOpt(effectiveEngine));
     pyodide.globals.set("_pc_lod", lod === "detail" ? "detail" : "sim");
     try {
         const result = await pyodide.runPythonAsync(`
@@ -953,6 +953,13 @@ async function ensureStacks(format, target) {
         await ensureSatStack();
     }
     if (format === "ifc" || tgt === "ifc") await ensureIfcStack();
+}
+
+// A value for a Python global that may be absent. Pyodide turns a JS `null` into
+// `pyodide.ffi.jsnull` -- not None -- and only `undefined` into None, so an absent value is
+// handed over as `undefined` (`_wc_src_key=None`, never the string 'jsnull').
+function pyOpt(v) {
+    return v === null || v === undefined || v === "" ? undefined : v;
 }
 
 // A conversion's progress, as the page gets it: adapy's wasm_convert calls this with
@@ -996,7 +1003,7 @@ async function runConversion(reqId, format, bytes, ext, target, srcKey) {
     pyodide.globals.set("_wc_ext", e);
     pyodide.globals.set("_wc_target", (target || "glb").toLowerCase());
     pyodide.globals.set("_wc_src", inPath);
-    pyodide.globals.set("_wc_src_key", srcKey || null);
+    pyodide.globals.set("_wc_src_key", pyOpt(srcKey));
     pyodide.globals.set("_wc_progress", conversionProgress(reqId));
     try {
         const result = await pyodide.runPythonAsync(`${PROGRESS_KW_PY}
@@ -1152,13 +1159,13 @@ async function runFeaBakeStream(reqId, job) {
         inPath = `/tmp/input.${ext}`;
         pyodide.FS.writeFile(inPath, new Uint8Array(job.bytes));
     }
-    pyodide.globals.set("_wcs_src", inPath);
+    pyodide.globals.set("_wcs_src", pyOpt(inPath));
     pyodide.globals.set("_wcs_fmt", job.format === "fea_case" ? "fea_case" : "fea");
     pyodide.globals.set("_wcs_upload", syncArtefactUpload(job.uploadUrl, job.uploadHeaders, reqId));
     pyodide.globals.set("_wcs_ext", ext);
-    pyodide.globals.set("_wcs_src_key", job.srcKey || null);
-    pyodide.globals.set("_wcs_manifest", typeof job.manifest === "string" ? job.manifest : null);
-    pyodide.globals.set("_wcs_case", typeof job.caseN === "number" ? job.caseN : null);
+    pyodide.globals.set("_wcs_src_key", pyOpt(job.srcKey));
+    pyodide.globals.set("_wcs_manifest", typeof job.manifest === "string" ? job.manifest : undefined);
+    pyodide.globals.set("_wcs_case", typeof job.caseN === "number" ? job.caseN : undefined);
     pyodide.globals.set("_wcs_progress", conversionProgress(reqId));
     try {
         const result = await pyodide.runPythonAsync(`${PROGRESS_KW_PY}
@@ -1185,9 +1192,14 @@ def _upload(name, data):
     # False: the server already holds this case (first writer wins).
     return bool(_wcs_upload(name, to_js(data)))
 
-_wcs_kw = {"upload": _upload, "src_key": _wcs_src_key}
+def _wcs_opt(v):
+    # A JS null arrives as pyodide's jsnull, not None (only undefined becomes None).
+    return None if v is None or type(v).__name__ == "JsNull" else v
+
+_wcs_src = _wcs_opt(_wcs_src)
+_wcs_kw = {"upload": _upload, "src_key": _wcs_opt(_wcs_src_key)}
 if _wcs_fmt == "fea_case":
-    _wcs_kw.update(manifest=_wcs_manifest, case=int(_wcs_case))
+    _wcs_kw.update(manifest=_wcs_opt(_wcs_manifest), case=int(_wcs_case))
 if _wcs_src is None:
     _wcs_out = _wc.run_stream(
         _wcs_fmt, _wcs_ext, "glb", _JsRangeFetcher(_wcs_fetch, _wcs_size), **_wcs_kw,
