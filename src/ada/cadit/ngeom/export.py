@@ -313,6 +313,36 @@ _GLB_MAGIC = b"glTF"
 _GLB_JSON_CHUNK = b"JSON"
 
 
+def _linear_to_srgb(c: float) -> float:
+    if c <= 0.0:
+        return 0.0
+    if c >= 1.0:
+        return 1.0
+    return c * 12.92 if c <= 0.0031308 else 1.055 * c ** (1.0 / 2.4) - 0.055
+
+
+def _match_scene_writer_materials(doc: dict) -> None:
+    """Give the record writer's materials the colours the scene writer's carry.
+
+    The C++ writer converts each colour from sRGB to linear before it writes ``baseColorFactor``
+    (right for a STEP colour, which OCC's XCAF reads the same way); the scene writer writes an
+    ada colour as it is, and the viewer's look -- its default grey, recolouring, highlights --
+    is set against that. Undoing the conversion here makes an object the same colour whichever
+    writer drew it. Black is drawn light grey, as the scene writer does."""
+    from ada.visit.colors import color_dict
+
+    grey = [c / 255.0 for c in color_dict["light-gray"]]
+    for mat in doc.get("materials") or []:
+        pbr = mat.get("pbrMetallicRoughness")
+        factor = pbr.get("baseColorFactor") if isinstance(pbr, dict) else None
+        if not isinstance(factor, list) or len(factor) != 4:
+            continue
+        rgb = [_linear_to_srgb(float(c)) for c in factor[:3]]
+        if all(c == 0.0 for c in rgb):
+            rgb = list(grey)
+        pbr["baseColorFactor"] = [*(round(c, 6) for c in rgb), float(factor[3])]
+
+
 def _match_scene_writer_hierarchy(doc: dict) -> None:
     """Give the record writer's ``id_hierarchy`` the shape the scene writer's has: the C++ writer
     puts a synthetic ``root`` above the model's own top part and writes parent ids as numbers;
@@ -368,6 +398,7 @@ def _add_design_extension(
         raise ValueError("first GLB chunk is not JSON")
     doc = json.loads(data[20 : 20 + json_len].decode("utf-8"))
     _match_scene_writer_hierarchy(doc)
+    _match_scene_writer_materials(doc)
     ada_ext = doc.setdefault("extensions", {}).setdefault("ADA_EXT_data", {})
     if not ada_ext.get("design_objects"):
         face_nodes = [n["name"] for n in doc.get("nodes", []) if "mesh" in n and n.get("name")]

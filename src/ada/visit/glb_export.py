@@ -506,9 +506,10 @@ def _write_scene(model, params, merge_meshes: bool, extra_meshes=None) -> bytes:
     return conv.build_glb()
 
 
-def native_glb_bytes(model, params: RenderParams | None = None) -> bytes | None:
+def native_glb_bytes(model, params: RenderParams | None = None, *, meshopt: bool = False) -> bytes | None:
     """The record writer's GLB of ``model`` under ``params``, or None where only the scene writer
-    can draw it (the caller then builds its trimesh scene as before)."""
+    can draw it (the caller then builds its trimesh scene as before). Plain buffers by default:
+    the viewer's websocket server reads the scene it is sent with trimesh."""
     from ada import Part
 
     if not isinstance(model, Part):
@@ -517,7 +518,7 @@ def native_glb_bytes(model, params: RenderParams | None = None) -> bytes | None:
     if native_blocker(model, params=params, merge_meshes=merge, pipeline=resolve_stream_pipeline()) is not None:
         return None
     try:
-        return export_glb(model, None, params=params, merge_meshes=merge, writer="native")
+        return export_glb(model, None, params=params, merge_meshes=merge, writer="native", meshopt=meshopt)
     except RuntimeError as exc:
         logger.debug("record writer unavailable for %r: %s", getattr(model, "name", model), exc)
         return None
