@@ -415,12 +415,20 @@ export async function bakeFeaCaseInBrowser(
             source = {bytes};
         }
         const target = viewerApi.feaArtefactUploadTarget(scope, sourceKey);
+        const clean = sourceKey.replace(/^\/+|\/+$/g, "");
+        // The source's record index the base bake wrote beside its manifest: the SIN is
+        // opened from it, and only this case's records are fetched (no scan of the file).
+        const si = manifest.source_index;
+        const index = si?.url
+            ? {url: viewerApi.blobUrl(scope, `_derived/${clean}.fea/${si.url}`), size: si.bytes, headers: target.headers}
+            : undefined;
         const summary = await convertViaPyodideFeaCase(source, target.url, JSON.stringify(manifest), caseN, {
             ext: "sin",
             uploadHeaders: target.headers,
-            srcKey: sourceKey.replace(/^\/+|\/+$/g, ""),
+            srcKey: clean,
             onProgress: opts?.onProgress,
             onLog: opts?.onLog,
+            index,
         });
         await finishAudit({
             status: "done",

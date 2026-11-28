@@ -89,4 +89,19 @@ describe("browser bake wiring", () => {
     assert.match(pipe, /onManifest: partials\?\.push/);
     assert.match(pipe, /await partials\?\.drain\(\)/);
   });
+
+  it("artefacts are uploaded from their MEMFS path, never converted from Python bytes", () => {
+    const src = read("utils/pyodide/pyodide_worker.js");
+    assert.match(src, /pyodide\.globals\.set\("_wcs_upload", \(name, path\) => uploadOne\(String\(name\), pyodide\.FS\.readFile\(String\(path\)\)\)\)/);
+    assert.match(src, /_upload\.takes_path = True/);
+    assert.doesNotMatch(src, /_wcs_upload\(name, to_js\(data\)\)/);
+  });
+
+  it("a one-case bake hands the worker the base bake's record index", () => {
+    const pipe = read("services/conversion/pyodidePipeline.ts");
+    assert.match(pipe, /const si = manifest\.source_index;/);
+    assert.match(pipe, /_derived\/\$\{clean\}\.fea\/\$\{si\.url\}/);
+    const src = read("utils/pyodide/pyodide_worker.js");
+    assert.match(src, /_wcs_kw\["index"\] = _JsRangeFetcher\(_wcs_index_fetch, _wcs_index_size\)/);
+  });
 });

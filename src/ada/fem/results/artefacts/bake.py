@@ -130,6 +130,7 @@ def bake_fea_artefacts_from_source(
     on_artefact: Callable[[pathlib.Path], None] | None = None,
     partial_manifests: bool = False,
     stamp_extra: dict | None = None,
+    write_source_index: bool = True,
 ) -> "BakeResult":
     """End-to-end bake from a source file path. Picks the right
     reader for the extension and drives the streaming bake. Raises
@@ -146,10 +147,14 @@ def bake_fea_artefacts_from_source(
     :func:`~.readers.lazy_base_steps`) is baked for the stored cases only -- the
     "base bake" -- and the manifest lists the combinations as
     ``combination_steps`` for :mod:`.combine` to materialise on request. Off, or
-    for any other source, every step is baked as before."""
+    for any other source, every step is baked as before.
+
+    ``write_source_index`` (default on): a ``.sin`` source's record index is written beside
+    the bake and listed as the manifest's ``source_index`` (see :func:`_write_source_index`)."""
 
     src_path = pathlib.Path(src_path)
     src = src_key or src_path.stem
+    source_index = _write_source_index(src_path, out_dir, on_artefact) if write_source_index else None
     if steps is None and lazy_combinations:
         from .readers import lazy_base_steps
 
@@ -173,7 +178,35 @@ def bake_fea_artefacts_from_source(
             on_artefact=on_artefact,
             partial_manifests=partial_manifests,
             stamp_extra=stamp_extra,
+            source_index=source_index,
         )
+
+
+def _write_source_index(src_path: pathlib.Path, out_dir, on_artefact) -> dict | None:
+    """A Sesam SIN's record index beside the bake (``fea.sin_index.bin``), emitted first: a
+    browser that later bakes one case of this source on request opens it from there instead
+    of scanning the whole file (:mod:`ada.fem.formats.sesam.results.sin_index`). Other
+    formats have none; a SIN whose index cannot be built bakes without one."""
+    if src_path.suffix.lower() != ".sin":
+        return None
+    try:
+        from ada.fem.formats.sesam.results.sin_index import write_index_artefact
+        from ada.fem.formats.sesam.results.sin_reader import open_sin
+
+        pathlib.Path(out_dir).mkdir(parents=True, exist_ok=True)
+        with open_sin(str(src_path)) as sin:
+            written = write_index_artefact(sin, out_dir)
+    except Exception:  # noqa: BLE001 - an optimisation for later readers, never a failed bake
+        from ada.config import get_logger
+
+        get_logger().warning("SIN record index not written for %s", src_path.name, exc_info=True)
+        return None
+    if written is None:
+        return None
+    path, entry = written
+    if on_artefact is not None:
+        on_artefact(path)
+    return entry
 
 
 #: The ``baked_steps_hint`` of a lazy base bake: what a viewer that does not
@@ -346,6 +379,7 @@ def bake_artefacts(
     partial_manifests: bool = False,
     stamp_extra: dict | None = None,
     lazy_steps: Iterable[int] | None = None,
+    source_index: "dict | Callable[[], dict | None] | None" = None,
 ) -> BakeResult:
     """Drive the streaming bake end-to-end.
 
@@ -467,7 +501,12 @@ def bake_artefacts(
     the server's ``fea_case`` job, or a browser baking from the source -- bakes it
     from the source records into a case overlay (:func:`~.combine.stored_case_entry`).
     The base manifest is never rewritten for it: the overlay, written last, is the
-    unit a viewer merges. A step in both ``steps`` and ``lazy_steps`` is baked."""
+    unit a viewer merges. A step in both ``steps`` and ``lazy_steps`` is baked.
+
+    ``source_index``: the manifest's ``source_index`` entry, when the caller wrote the
+    source's record index beside the bake (:mod:`ada.fem.formats.sesam.results.sin_index`) -- or a
+    callable that writes it and returns that entry, called once the model (the mesh and the
+    first preliminary manifest) is out, so writing it never delays the model."""
 
     out_dir = pathlib.Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -558,6 +597,8 @@ def bake_artefacts(
             baked_steps=baked_steps,
             baked_steps_hint=steps_hint if baked_steps is not None else None,
         )
+        if source_index and not callable(source_index):
+            partial["source_index"] = dict(source_index)
         # ``preliminary`` (and the bake's job id) right after the stamps at the top: a
         # server that finds this manifest without its stamp (the moment between the
         # two uploads) reads its first bytes only, and must still see what it is.
@@ -582,6 +623,9 @@ def bake_artefacts(
     solid_beams = None
     if partial_manifests:
         write_partial([], [], None, None)
+    if callable(source_index):
+        # Written now, the model already shipped: the manifests from here on list it.
+        source_index = source_index()
 
     # Beam-solid mesh — optional, depends on whether the reader has
     # section + axis info per beam (SIF via FEAResultStreamAdapter
@@ -865,6 +909,10 @@ def bake_artefacts(
         baked_steps_hint=steps_hint if baked_steps is not None else None,
         combination_steps=_combination_steps(reader, baked_steps, step_names, result_cases, lazy_steps),
     )
+    if source_index:
+        # The source's record index, written beside the manifest (sesam.results.sin_index):
+        # a later reader of the same source opens it from there instead of scanning it.
+        manifest["source_index"] = dict(source_index)
     # The manifest goes out as a compact index plus its sidecars (per-field
     # element tables, sets, node ids, the freshness stamp), emitted in write
     # order: sidecars, manifest, stamp -- see write_manifest_tree. The inline

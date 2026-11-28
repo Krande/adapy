@@ -1,21 +1,14 @@
-// The browser's lazy SIN bake under real Pyodide, through the WORKER'S OWN Python cell
-// (runFeaBakeStream in src/frontend/src/utils/pyodide/pyodide_worker.js, extracted from its source
-// and run here with its globals set the way the worker sets them): the streamed bake
-// (run_stream("fea", ..., upload=...) over a range fetcher, as for a SIN streamed from a presigned
-// URL), then run_stream("fea_case", ...) for one stored case the bake left out, the call the viewer
-// makes when that step is selected. The base bake hands the cell raw JS nulls for its absent values
-// (no staged source, no key), which Pyodide turns into jsnull and not None: the cell must still take
-// the streamed path.
+// The browser's lazy SIN bake under real Pyodide, through the WORKER'S OWN CODE: runFeaBakeStream
+// and its host side (syncRangeFetch, syncArtefactUpload, ...) out of
+// src/frontend/src/utils/pyodide/pyodide_worker.js, over a mock XMLHttpRequest that serves the
+// deck's byte ranges and records every artefact POST (worker_fea_harness.js). So the Python cell,
+// every Python <-> JS crossing and the upload path are the browser's.
 //
-// Self-checks under Pyodide:
-//   * only the first stored case is baked, the others are listed as `stored` entries of
-//     combination_steps, the load combinations stay lazy;
-//   * a preliminary manifest is shipped before any field blob, the final manifest last but
-//     for its stamp;
-//   * the step bake ships exactly `cases/<n>-<hash8>/` files, its overlay last;
-//   * progress is reported throughout (the browser's inactivity timer lives on it).
+//   1. the base bake: the mesh and the first stored case, the other cases listed on request, the
+//      deck's record index shipped beside it;
+//   2. one stored case on request, opened from that index (no scan of the source).
 //
-// Then writes every shipped file under <out>/base/ and <out>/case/, for
+// Self-checks, then writes every POSTed file under <out>/base/ and <out>/case/ for
 // tests/core/fem/results/lazy_cases/test_browser_lazy_bake.py (ADA_WASM_SIN_LAZY_DIR) to hold
 // byte for byte to the same calls on the native stack.
 //
@@ -27,6 +20,7 @@
 const fs = require("fs");
 const path = require("path");
 const {loadPyodide} = require("pyodide");
+const {loadWorkerFeaBake} = require("./worker_fea_harness");
 
 const REPO = path.resolve(__dirname, "..", "..", "..");
 
@@ -66,59 +60,27 @@ function fail(msg) {
     await mp.install(["trimesh", "pyquaternion"]);
     for (const w of wheels) await mp.install("emfs:/dist/" + path.basename(w), false);
 
-    const fd = fs.openSync(deck, "r");
     const size = fs.statSync(deck).size;
+    const keep = () => true;
 
-    // The worker's FEA bake cell, its progress-keyword helper and its pyOpt, from the worker source.
-    const worker = fs.readFileSync(path.join(REPO, "src/frontend/src/utils/pyodide/pyodide_worker.js"), "utf8").replace(/\r\n/g, "\n");
-    const kwStart = worker.indexOf("const PROGRESS_KW_PY = `") + "const PROGRESS_KW_PY = `".length;
-    const PROGRESS_KW_PY = worker.slice(kwStart, worker.indexOf("`;", kwStart));
-    const cellHead = "runPythonAsync(`${PROGRESS_KW_PY}\nimport ada.cadit.wasm_convert as _wc\nfrom pyodide.ffi import to_js\n";
-    const cellStart = worker.indexOf(cellHead);
-    if (cellStart < 0) fail("the worker's FEA bake cell was not found");
-    const bodyStart = cellStart + "runPythonAsync(`${PROGRESS_KW_PY}".length;
-    const CELL = PROGRESS_KW_PY + worker.slice(bodyStart, worker.indexOf("`);", bodyStart));
-    const pyOptSrc = worker.match(/function pyOpt\(v\) \{[\s\S]*?\n\}/);
-    if (!pyOptSrc) fail("the worker's pyOpt was not found");
-    const pyOpt = new Function(`${pyOptSrc[0]}; return pyOpt;`)();
-
-    let sink = [];
-    const upload = (name, bytes) => {
-        sink.push({name: String(name), bytes: Buffer.from(bytes)});
-        return true;
-    };
-    let progress = [];
-    const onProgress = (stage, fraction) => progress.push([String(stage), Number(fraction)]);
-    const fetch = (offset, length) => {
-        const buf = Buffer.allocUnsafe(length);
-        const n = fs.readSync(fd, buf, 0, length, offset);
-        return new Uint8Array(buf.buffer, buf.byteOffset, n);
-    };
-    const runCell = (globals) => {
-        for (const [k, v] of Object.entries(globals)) py.globals.set(k, v);
-        try {
-            const out = py.runPython(CELL);
-            return typeof out === "string" ? out : String(out);
-        } finally {
-            for (const k of Object.keys(globals)) py.globals.delete(k);
-        }
-    };
-    const common = {_wcs_fetch: fetch, _wcs_size: size, _wcs_upload: upload, _wcs_ext: "sin", _wcs_progress: onProgress};
-
-    // ── the base bake: raw JS nulls for the absent values, as a careless caller would pass them ──
+    // ── the base bake ────────────────────────────────────────────────────────────
+    let gets = 0;
+    const base = loadWorkerFeaBake(py, {file: deck, keep, onGet: (lo, n) => (gets += n)});
     let t0 = Date.now();
-    const summary = JSON.parse(
-        runCell({...common, _wcs_src: null, _wcs_fmt: "fea", _wcs_src_key: null, _wcs_manifest: null, _wcs_case: null}),
-    );
-    console.log(`base bake: ${summary.count} files, ${summary.bytes} B, ${((Date.now() - t0) / 1000).toFixed(1)}s`);
-    const base = sink;
-    const names = base.map((f) => f.name);
-    if (names.length !== summary.count) fail(`summary says ${summary.count} files, ${names.length} shipped`);
-    const manifests = base.filter((f) => f.name === "fea.manifest.json").map((f) => JSON.parse(f.bytes.toString("utf8")));
+    const summary = JSON.parse(await base.run({format: "fea", srcKey: "results/deck.sin"}));
+    console.log(`base bake: ${summary.count} files, ${summary.bytes} B, ${((Date.now() - t0) / 1000).toFixed(1)}s, ` +
+        `${(gets / size).toFixed(2)}x the source read`);
+    const posts = base.posts;
+    const names = posts.map((f) => f.name);
+    if (names.length !== summary.count) fail(`summary says ${summary.count} files, ${names.length} POSTed`);
+    if (!posts.every((p) => p.size === p.bytes.length)) fail("a POST body does not match its size");
+    const manifests = base.messages
+        .filter((m) => m.type === "fea-manifest")
+        .map((m) => JSON.parse(Buffer.from(m.bytes).toString("utf8")));
     if (manifests.length < 3) fail(`expected preliminary manifests then the final one, got ${manifests.length}`);
     if (manifests[0].preliminary !== true) fail("the first manifest shipped is not preliminary");
     const firstManifest = names.indexOf("fea.manifest.json");
-    const firstField = names.findIndex((n) => n.endsWith(".bin") && !/^fea\.(mesh|beam_solids)\./.test(n));
+    const firstField = names.findIndex((n) => n.endsWith(".bin") && !/^fea\.(mesh|beam_solids|sin_index)\./.test(n));
     if (firstField < 0 || firstManifest > firstField) fail(`a manifest must ship before the first field: ${names.join(", ")}`);
     if (names[names.length - 2] !== "fea.manifest.json") fail(`the final manifest ships last but for its stamp: ${names.join(", ")}`);
     const final = manifests[manifests.length - 1];
@@ -126,48 +88,51 @@ function fail(msg) {
     if (!Array.isArray(final.baked_steps) || final.baked_steps.length !== 1) fail(`baked_steps ${JSON.stringify(final.baked_steps)}`);
     const lazy = (final.combination_steps || []).filter((e) => e.stored);
     if (!lazy.length) fail("no stored case listed to bake on request");
-    if (!lazy.every((e) => e.needs_raw && e.n > final.baked_steps[0])) fail("stored entries malformed");
     const combos = (final.combination_steps || []).filter((e) => !e.stored);
     if (!combos.length) fail("the deck's combinations are not listed");
-    if (!progress.length || progress[progress.length - 1][0] !== "done") fail("no progress reported");
+    if (!final.source_index || !names.includes(final.source_index.url)) fail("the record index is not shipped and listed");
+    const progress = base.messages.filter((m) => m.type === "progress");
+    if (!progress.length || progress[progress.length - 1].message !== "done") fail("no progress reported");
 
-    // ── one stored case on request ───────────────────────────────────────────────
+    // ── one stored case on request, opened from the record index ──────────────────
     const entry = lazy[0];
-    sink = [];
-    progress = [];
-
+    const indexFile = path.join(outDir, "index", final.source_index.url);
+    fs.mkdirSync(path.dirname(indexFile), {recursive: true});
+    fs.writeFileSync(indexFile, posts.filter((p) => p.name === final.source_index.url).pop().bytes);
+    let caseGets = 0;
+    const indexUrl = "http://host/index.bin";
+    const one = loadWorkerFeaBake(py, {file: deck, files: {[indexUrl]: indexFile}, keep, onGet: (lo, n) => (caseGets += n)});
     t0 = Date.now();
-    // As the worker sets them: pyOpt for what may be absent.
     const caseOut = JSON.parse(
-        runCell({
-            ...common,
-            _wcs_src: pyOpt(null),
-            _wcs_fmt: "fea_case",
-            _wcs_src_key: pyOpt("results/deck.sin"),
-            _wcs_manifest: JSON.stringify(final),
-            _wcs_case: entry.n,
+        await one.run({
+            format: "fea_case",
+            manifest: JSON.stringify(final),
+            caseN: entry.n,
+            srcKey: "results/deck.sin",
+            indexUrl,
+            indexSize: fs.statSync(indexFile).size,
         }),
     );
-    console.log(`step ${entry.n} on request: ${sink.length} files, ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    console.log(`step ${entry.n} on request: ${one.posts.length} files, ${((Date.now() - t0) / 1000).toFixed(1)}s, ` +
+        `${(caseGets / size).toFixed(2)}x the source read`);
     const prefix = `cases/${caseOut.case_dir}/`;
     if (caseOut.already_cached) fail("the case was reported cached");
-    if (!sink.every((f) => f.name.startsWith(prefix))) fail(`case files outside ${prefix}`);
-    if (sink[sink.length - 1].name !== prefix + "fea.case.json") fail("the overlay must ship last");
+    if (!one.posts.every((f) => f.name.startsWith(prefix))) fail(`case files outside ${prefix}`);
+    if (one.posts[one.posts.length - 1].name !== prefix + "fea.case.json") fail("the overlay must ship last");
     if (caseOut.overlay.case.n !== entry.n || caseOut.overlay.case.recipe_hash !== entry.recipe_hash) fail("overlay of the wrong case");
-    if (!progress.some(([s]) => /baking step/.test(s))) fail("the step bake reported no progress");
+    // (1 MB pages: on a deck of a few MB any read is the whole file; the Python test bounds it.)
+    if (size > (64 << 20) && caseGets > 0.6 * size) fail(`the case opened from the index read ${(caseGets / size).toFixed(2)}x the source`);
 
-    for (const [dir, files] of [["base", base], ["case", sink]]) {
+    for (const [dir, files, strip] of [["base", posts, ""], ["case", one.posts, prefix]]) {
         const root = path.join(outDir, dir);
         fs.mkdirSync(root, {recursive: true});
         // The last copy of a name wins (the manifest is shipped several times).
-        for (const f of files) {
-            const p = path.join(root, f.name.startsWith(prefix) ? f.name.slice(prefix.length) : f.name);
-            fs.writeFileSync(p, f.bytes);
-        }
+        for (const f of files) fs.writeFileSync(path.join(root, strip ? f.name.slice(strip.length) : f.name), f.bytes);
     }
     fs.writeFileSync(path.join(outDir, "case.json"), JSON.stringify({n: entry.n, case_dir: caseOut.case_dir}));
-    console.log(`OK -- lazy SIN bake under Pyodide: mesh + case ${final.baked_steps[0]} first, ${lazy.length} stored ` +
-        `case(s) and ${combos.length} combination(s) on request; step ${entry.n} baked on request. Files in ${outDir}`);
+    console.log(`OK -- lazy SIN bake under Pyodide through the worker's code: mesh + case ${final.baked_steps[0]} first, ` +
+        `${lazy.length} stored case(s) and ${combos.length} combination(s) on request; step ${entry.n} baked on request ` +
+        `from the record index. Files in ${outDir}`);
 })().catch((e) => {
     console.error(e);
     process.exit(1);

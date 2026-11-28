@@ -1091,8 +1091,9 @@ class _CaseIndex:
         nfields, first = both[: nz.size], both[nz.size :].astype(np.int64)
         del both
         nfield = float(nfields[0]) if np.all(nfields == nfields[0]) else None
+        widths = nfields[nz * 4 + 4 <= file_end].astype(np.uint16)
         del nfields
-        return cls._grouped(testable, first, nfield, int(nz.min()))
+        return cls._grouped(testable, first, nfield, int(nz.min()), widths)
 
     @classmethod
     def from_words(cls, pointer_table: Any, nfields: Any, firsts: Any, file_end: int) -> "_CaseIndex":

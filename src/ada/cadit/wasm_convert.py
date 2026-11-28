@@ -560,7 +560,13 @@ class _Shipper:
     ``upload`` returning ``False`` says the server already holds what is being shipped (a
     case another viewer or the server stored first: HTTP 409); :attr:`exists` is then set
     and nothing more is sent. Any other failure must raise, so the bake aborts rather than
-    silently dropping a file."""
+    silently dropping a file.
+
+    An ``upload`` with ``takes_path = True`` is handed the file's PATH instead of its bytes:
+    the browser worker reads it straight from MEMFS on the JS side (``pyodide.FS.readFile``)
+    and posts that. Handing bytes over meant converting every artefact Python -> JS
+    (``to_js``), which Pyodide refused for some field blobs ("Unknown typed array type
+    'Uint8Array'"), failing the bake on its first one."""
 
     def __init__(self, upload, prog: ConversionProgress | None = None, prefix: str = "") -> None:
         self._upload = upload
@@ -576,13 +582,20 @@ class _Shipper:
         if self.exists:
             return
         name = os.path.basename(str(path))
-        with open(path, "rb") as fh:
-            data = fh.read()
-        if self._upload(self._prefix + name, data) is False:
+        if getattr(self._upload, "takes_path", False):
+            size = os.path.getsize(path)
+            status = self._upload(self._prefix + name, str(path))
+        else:
+            with open(path, "rb") as fh:
+                data = fh.read()
+            size = len(data)
+            status = self._upload(self._prefix + name, data)
+            del data
+        if status is False:
             self.exists = True
             return
         self.shipped.append(name)
-        self.bytes += len(data)
+        self.bytes += size
         if self._prog is not None:
             self._prog.heartbeat(f"uploaded {name}")
         if remove:
@@ -626,10 +639,30 @@ def _bake_sin_reader(
     """A browser bake of a SIN stream reader, on par with the worker's: the mesh and a
     preliminary manifest first (``partial_manifests``), the fields as they land, the load
     combinations listed for on-request materialisation -- and, by default, the first stored
-    case only, the others listed to be baked on request (:func:`_sin_bake_plan`)."""
+    case only, the others listed to be baked on request (:func:`_sin_bake_plan`).
+
+    The source's record index goes out first (``fea.sin_index.bin``, the manifest's
+    ``source_index``): what opening the SIN found, so a later bake of one case opens it from
+    there instead of scanning the file again (:mod:`~ada.fem.formats.sesam.results.sin_index`)."""
+    from ada.fem.formats.sesam.results.sin_index import write_index_artefact
     from ada.fem.results.artefacts import bake_artefacts
 
     steps, lazy, hint = _sin_bake_plan(reader, bake_steps)
+    sin = getattr(reader, "sin", None)
+
+    def source_index():
+        # Called by the bake once the model is out (the mesh and a preliminary manifest).
+        if sin is None:
+            return None
+        prog.phase("writing the record index")
+        written = write_index_artefact(sin, out_dir)
+        if written is None:
+            return None
+        path, entry = written
+        if on_artefact is not None:
+            on_artefact(path)
+        return entry
+
     return bake_artefacts(
         _PhasedReader(reader, prog),
         out_dir,
@@ -640,6 +673,7 @@ def _bake_sin_reader(
         partial_manifests=True,
         on_artefact=on_artefact,
         on_progress=prog.labelled(label, 0.1, 0.98),
+        source_index=source_index,
     )
 
 
@@ -804,17 +838,32 @@ def _stored_case_prefetch(manifest, case):
         return None
 
 
-def _open_streamed_sin(fetcher, prog: ConversionProgress, prefetch_case=None):
+def _open_streamed_sin(fetcher, prog: ConversionProgress, prefetch_case=None, index=None):
     """A :class:`SinStreamReader` over a range fetcher, every fetch a heartbeat.
 
     Opening it is one pass over the file's record index: every record's width and first
     word (its result case), read with the pointer tables and kept, so no later step sweeps
-    the file for them again (see ``sin_reader._decode_type_block``)."""
+    the file for them again (see ``sin_reader._decode_type_block``).
+
+    ``index``: the source's persisted record index (bytes, or a range fetcher of the
+    ``fea.sin_index.bin`` a base bake wrote): opened from it, no pass at all. One that is
+    not this source's (or unreadable) is logged and the file scanned as without one."""
     from ada.fem.formats.sesam.results.byte_source import PagedByteSource
     from ada.fem.formats.sesam.results.read_sin import SinStreamReader
+    from ada.fem.formats.sesam.results.sin_index import read_index
 
-    prog.phase("indexing the result records")
-    return SinStreamReader(PagedByteSource(_ActivityFetcher(fetcher, prog)), prefetch_case=prefetch_case)
+    idx = None
+    if index is not None:
+        prog.phase("reading the record index")
+        try:
+            idx = read_index(index)
+        except Exception as why:  # noqa: BLE001 - IndexMismatch, or a failed fetch: scan instead
+            from ada.config import logger
+
+            logger.warning("SIN record index not used (%s); scanning the source", why)
+    if idx is None:
+        prog.phase("indexing the result records")
+    return SinStreamReader(PagedByteSource(_ActivityFetcher(fetcher, prog)), prefetch_case=prefetch_case, index=idx)
 
 
 class _PhasedReader:
@@ -1008,6 +1057,7 @@ def run_stream(
     bake_steps=None,
     manifest=None,
     case: int | None = None,
+    index=None,
 ):
     """Streamed counterpart of :func:`run` — convert from a *range fetcher*
     rather than a fully-staged source file.
@@ -1031,7 +1081,9 @@ def run_stream(
     that needs the raw records) -- that one case is baked from the source records and
     shipped through ``upload`` as ``cases/<n>-<recipeHash8>/<file>``, its overlay last.
     ``upload`` returning ``False`` means the server already holds the case. Returns the
-    JSON of :func:`_bake_case`.
+    JSON of :func:`_bake_case`. ``index``: the source's persisted record index (bytes, or a
+    range fetcher of the ``fea.sin_index.bin`` the base bake wrote, its manifest's
+    ``source_index``): the SIN is opened from it and only the case's records are read.
 
     ``on_progress(stage, fraction)``: told as the conversion goes (see :func:`run`). Every
     range fetch is a heartbeat too (:meth:`ConversionProgress.heartbeat`), so a long
@@ -1044,12 +1096,14 @@ def run_stream(
 
     # Long CPU-bound loops tick (ada.core.heartbeat): the page hears the bake is alive.
     with listening(prog.heartbeat):
-        out = _run_stream(fmt, target, fetcher, step, upload, src_key, prog, bake_steps, manifest, case)
+        out = _run_stream(fmt, target, fetcher, step, upload, src_key, prog, bake_steps, manifest, case, index)
     prog("done", 1.0)
     return out
 
 
-def _run_stream(fmt, target, fetcher, step, upload, src_key, prog: ConversionProgress, bake_steps, manifest, case):
+def _run_stream(
+    fmt, target, fetcher, step, upload, src_key, prog: ConversionProgress, bake_steps, manifest, case, index=None
+):
     if fmt == "fea":
         if upload is not None:
             return _streamed_sin_bake_to(fetcher, upload, src_key, prog, bake_steps)
@@ -1058,7 +1112,7 @@ def _run_stream(fmt, target, fetcher, step, upload, src_key, prog: ConversionPro
         if upload is None or manifest is None or case is None:
             raise RuntimeError("wasm_convert: fea_case needs upload, manifest and case")
         prog("reading FEA result (streamed)", 0.02)
-        with _open_streamed_sin(fetcher, prog, _stored_case_prefetch(manifest, case)) as reader:
+        with _open_streamed_sin(fetcher, prog, _stored_case_prefetch(manifest, case), index) as reader:
             return _bake_case(reader, upload, manifest, int(case), prog)
     if fmt == "fea_glb":
         prog("reading FEA result (streamed)", 0.02)

@@ -51,6 +51,9 @@ class _FileFetcher:
         self.calls += 1
         return self._data[offset : offset + length]
 
+    def close(self) -> None:
+        pass
+
 
 class _Sink:
     """The host's ``upload(name, bytes)``: keeps every file in order."""
@@ -141,7 +144,7 @@ def test_a_preliminary_manifest_ships_before_the_fields(browser_bake):
     order = sink.order
     first_manifest = order.index("fea.manifest.json")
     blobs = [i for i, n in enumerate(order) if n.endswith(".bin") and not n.startswith("fea.mesh.")]
-    blobs = [i for i in blobs if not order[i].startswith("fea.beam_solids.")]
+    blobs = [i for i in blobs if not order[i].startswith("fea.beam_solids.") and order[i] != "fea.sin_index.bin"]
     assert blobs, "the bake must ship field blobs"
     assert first_manifest < min(blobs), "the model's manifest must go out before any field"
     assert order.index("fea.mesh.glb") < first_manifest
@@ -279,6 +282,8 @@ def test_the_buffered_bake_is_the_streamed_one(browser_bake, synthetic_deck):
     assert sink.order == streamed.order
     assert sink.manifests[0].get("preliminary") is True
     for name, data in streamed.files.items():
+        if name == "fea.sin_index.bin":
+            continue  # the mmap reader's index and the range reader's are laid out apart
         assert sink.files[name] == data, name
 
 
@@ -481,3 +486,162 @@ def test_the_range_source_decodes_what_the_mmap_does(large_deck, small_page_cach
                 if a is not None:
                     assert np.array_equal(a, b, equal_nan=True), name
                 assert list(paged.iter_records(name)) == list(mapped.iter_records(name)), name
+
+
+# ── the persisted record index ─────────────────────────────────────────────────────────────────
+
+
+def _index_from_bake(sink: _Sink) -> bytes:
+    from ada.fem.formats.sesam.results.sin_index import INDEX_NAME
+
+    assert INDEX_NAME in sink.files, "the base bake ships its source's record index"
+    assert sink.manifests[-1]["source_index"]["url"] == INDEX_NAME
+    return sink.files[INDEX_NAME]
+
+
+def test_a_reader_opened_from_the_index_reads_what_a_scan_reads(large_deck, small_page_cache):
+    from ada.fem.formats.sesam.results.byte_source import PagedByteSource
+    from ada.fem.formats.sesam.results.sin_index import open_with_index, read_index
+    from ada.fem.formats.sesam.results.sin_reader import open_sin
+
+    sink = _Sink()
+    wasm_convert.run_stream("fea", "sin", "glb", _FileFetcher(large_deck.path), upload=sink)
+    data = _index_from_bake(sink)
+    fetcher = _CountingFetcher(large_deck.path)
+    indexed = open_with_index(PagedByteSource(fetcher), read_index(data))
+    indexed.index_cases = True
+    # Opening it read the identity (head and tail) and the header area -- no block.
+    assert fetcher.bytes <= 0.1 * large_deck.path.stat().st_size
+    with open_sin(str(large_deck.path)) as mapped:
+        assert sorted(indexed.type_blocks) == sorted(mapped.type_blocks)
+        for name, block in mapped.type_blocks.items():
+            mine = indexed.type_blocks[name]
+            assert np.array_equal(mine.pointer_table, block.pointer_table), name
+            assert (mine.nfield, mine.dims, mine.records_start) == (block.nfield, block.dims, block.records_start)
+            if name.startswith("RV"):
+                assert indexed.first_word_values(name) == mapped.first_word_values(name), name
+                for case in sorted(mapped.first_word_values(name)):
+                    a = indexed.gather_ragged_records(name, where_first_word=case)
+                    b = mapped.gather_ragged_records(name, where_first_word=case)
+                    assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1], equal_nan=True), (name, case)
+            else:
+                assert list(indexed.iter_records(name)) == list(mapped.iter_records(name)), name
+
+
+def test_the_worker_bake_writes_the_same_index(large_deck, tmp_path):
+    """The worker's bake (from a path, mmap) lists an index a range reader can open."""
+    from ada.fem.formats.sesam.results.byte_source import (
+        FileRangeSource,
+        PagedByteSource,
+    )
+    from ada.fem.formats.sesam.results.sin_index import (
+        INDEX_NAME,
+        open_with_index,
+        read_index,
+    )
+    from ada.fem.results.artefacts import bake_fea_artefacts_from_source, read_manifest
+
+    bake = bake_fea_artefacts_from_source(large_deck.path, tmp_path, steps=[large_deck.basics[0]])
+    assert read_manifest(bake.manifest_path)["source_index"]["url"] == INDEX_NAME
+    sin = open_with_index(
+        PagedByteSource(FileRangeSource(str(large_deck.path))), read_index((tmp_path / INDEX_NAME).read_bytes())
+    )
+    assert sin.type_blocks
+
+
+def test_an_index_of_another_source_is_refused_and_the_file_scanned(large_deck, synthetic_deck, caplog):
+    from ada.fem.formats.sesam.results.byte_source import PagedByteSource
+    from ada.fem.formats.sesam.results.read_sin import SinStreamReader
+    from ada.fem.formats.sesam.results.sin_index import (
+        INDEX_VERSION,
+        IndexMismatch,
+        open_with_index,
+        read_index,
+    )
+
+    sink = _Sink()
+    wasm_convert.run_stream("fea", "sin", "glb", _FileFetcher(large_deck.path), upload=sink)
+    data = _index_from_bake(sink)
+    other = PagedByteSource(_FileFetcher(synthetic_deck.deck.path))
+    with pytest.raises(IndexMismatch):
+        open_with_index(other, read_index(data))
+    # A changed source of the same size: its head digest differs.
+    changed = bytearray(large_deck.path.read_bytes())
+    changed[100] ^= 0xFF
+
+    class _Bytes:
+        def size(self):
+            return len(changed)
+
+        def fetch(self, o, n):
+            return bytes(changed[o : o + n])
+
+    with pytest.raises(IndexMismatch):
+        open_with_index(PagedByteSource(_Bytes()), read_index(data))
+    # Another format version is not read.
+    bumped = data[:4] + (INDEX_VERSION + 1).to_bytes(4, "little") + data[8:]
+    with pytest.raises(IndexMismatch):
+        read_index(bumped)
+    # The reader logs it and scans instead.
+    with SinStreamReader(other, index=read_index(data)) as reader:
+        assert reader.stored_steps() == sorted(synthetic_deck.deck.basics + synthetic_deck.deck.complex_basics)
+
+
+#: The most a lazy case bake may fetch with the index, as a multiple of the file: the case's
+#: own records (an eighth of this deck's result records) and the identity and header pages.
+MAX_INDEXED_CASE_PER_FILE = 0.35
+
+
+def test_a_lazy_case_with_the_index_reads_only_that_case(large_deck, small_page_cache):
+    size = large_deck.path.stat().st_size
+    sink = _Sink()
+    wasm_convert.run_stream("fea", "sin", "glb", _FileFetcher(large_deck.path), upload=sink)
+    data = _index_from_bake(sink)
+    final = sink.manifests[-1]
+    entry = next(e for e in final["combination_steps"] if e.get("stored"))
+    with_index = _CountingFetcher(large_deck.path)
+    case_sink = _Sink()
+    out = json.loads(
+        wasm_convert.run_stream(
+            "fea_case", "sin", "glb", with_index, upload=case_sink, manifest=final, case=entry["n"], index=data
+        )
+    )
+    assert with_index.bytes <= MAX_INDEXED_CASE_PER_FILE * size, f"{with_index.bytes / size:.2f}x the file"
+    # The same files as without the index.
+    plain_sink = _Sink()
+    wasm_convert.run_stream(
+        "fea_case", "sin", "glb", _FileFetcher(large_deck.path), upload=plain_sink, manifest=final, case=entry["n"]
+    )
+    assert case_sink.order == plain_sink.order
+    for name, blob in plain_sink.files.items():
+        assert case_sink.files[name] == blob, name
+    assert out["overlay"]["case"]["n"] == entry["n"]
+
+
+def test_a_path_upload_ships_a_large_file_without_reading_it(tmp_path, monkeypatch):
+    """The browser's upload takes the artefact's path (it reads MEMFS on the JS side):
+    a blob of hundreds of MB is never read into Python, let alone converted."""
+    import builtins
+
+    big = tmp_path / "fea.big.bin"
+    with open(big, "wb") as fh:
+        fh.truncate(400 << 20)
+    seen: list[tuple[str, int]] = []
+
+    def upload(name, path):
+        seen.append((name, pathlib.Path(path).stat().st_size))
+        return True
+
+    upload.takes_path = True
+    real_open = builtins.open
+
+    def guarded(file, *a, **k):
+        if pathlib.Path(str(file)) == big:
+            raise AssertionError("the blob was read in Python")
+        return real_open(file, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", guarded)
+    shipper = wasm_convert._Shipper(upload)
+    shipper.ship(big)
+    assert seen == [("fea.big.bin", 400 << 20)]
+    assert shipper.bytes == 400 << 20 and not big.exists()

@@ -1463,13 +1463,28 @@ class SinStreamReader:
         steps: "Iterable[int] | None" = None,
         super_element: SuperElementSpec | None = None,
         prefetch_case: "int | str | None" = None,
+        index=None,
     ) -> None:
         from ada.fem.formats.sesam.results.sin_field_stream import SinFieldStream
         from ada.fem.formats.sesam.results.sin_reader import SinFile
 
+        self.sin = None
         if isinstance(source, SinFile):
             self.sin = source
-        else:
+        elif index is not None:
+            # A persisted record index of this source (sin_index): open from it, no scan.
+            from ada.fem.formats.sesam.results.sin_index import (
+                IndexMismatch,
+                open_with_index,
+            )
+
+            try:
+                self.sin = open_with_index(source, index)
+            except IndexMismatch as why:
+                from ada.config import logger
+
+                logger.warning("SIN record index not used (%s); scanning the source", why)
+        if self.sin is None:
             # With a selection, skip decoding the default entry on the way. ``prefetch_case``
             # (a case number, or "first"): on a range source the pointer tables' read keeps
             # that case's records as it passes them (SinFile.prefetch_case), so the bake

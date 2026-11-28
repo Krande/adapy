@@ -480,6 +480,10 @@ export interface FeaManifest {
   combination_steps?: FeaCombinationStep[];
   /** bake_version 4+: what can materialise ``combination_steps``. */
   lazy_cases?: FeaLazyCases;
+  /** A Sesam SIN's record index, written beside the manifest by the base bake
+   *  (``fea.sin_index.bin``): a one-case bake opens the source from it instead of
+   *  scanning the whole file. */
+  source_index?: { url: string; format: string; version: number; bytes?: number };
   /** The step values a bake of chosen steps holds; absent for a bake of every
    *  step. Empty: the model only, with no result field. */
   baked_steps?: number[];

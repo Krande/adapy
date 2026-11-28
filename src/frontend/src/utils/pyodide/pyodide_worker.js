@@ -1161,12 +1161,24 @@ async function runFeaBakeStream(reqId, job) {
     }
     pyodide.globals.set("_wcs_src", pyOpt(inPath));
     pyodide.globals.set("_wcs_fmt", job.format === "fea_case" ? "fea_case" : "fea");
-    pyodide.globals.set("_wcs_upload", syncArtefactUpload(job.uploadUrl, job.uploadHeaders, reqId));
+    // Each artefact is shipped from its MEMFS path, read here on the JS side: handing its
+    // bytes over from Python (to_js) is a conversion Pyodide refused for field blobs
+    // ("Unknown typed array type 'Uint8Array'"), which failed a large bake on its first one.
+    const uploadOne = syncArtefactUpload(job.uploadUrl, job.uploadHeaders, reqId);
+    pyodide.globals.set("_wcs_upload", (name, path) => uploadOne(String(name), pyodide.FS.readFile(String(path))));
     pyodide.globals.set("_wcs_ext", ext);
     pyodide.globals.set("_wcs_src_key", pyOpt(job.srcKey));
     pyodide.globals.set("_wcs_manifest", typeof job.manifest === "string" ? job.manifest : undefined);
     pyodide.globals.set("_wcs_case", typeof job.caseN === "number" ? job.caseN : undefined);
     pyodide.globals.set("_wcs_progress", conversionProgress(reqId));
+    // A one-case bake: the source's persisted record index (the base bake's
+    // fea.sin_index.bin), read over the same sync range reader.
+    const hasIndex = !!job.indexUrl;
+    pyodide.globals.set("_wcs_index_fetch", hasIndex ? syncRangeFetch(job.indexUrl, job.indexHeaders) : undefined);
+    pyodide.globals.set(
+        "_wcs_index_size",
+        hasIndex ? (typeof job.indexSize === "number" && job.indexSize > 0 ? job.indexSize : headContentLength(job.indexUrl, job.indexHeaders)) : undefined,
+    );
     try {
         const result = await pyodide.runPythonAsync(`${PROGRESS_KW_PY}
 import ada.cadit.wasm_convert as _wc
@@ -1186,11 +1198,14 @@ class _JsRangeFetcher:
     def close(self):
         pass
 
-def _upload(name, data):
-    # Ship one artefact via the host's sync POST. Any error raises through
-    # bake_artefacts and aborts the bake rather than dropping a file silently;
-    # False: the server already holds this case (first writer wins).
-    return bool(_wcs_upload(name, to_js(data)))
+def _upload(name, path):
+    # Ship one artefact via the host's sync POST, the host reading it from its MEMFS
+    # path (no Python -> JS copy of the bytes). Any error raises through bake_artefacts
+    # and aborts the bake rather than dropping a file silently; False: the server
+    # already holds this case (first writer wins).
+    return bool(_wcs_upload(name, path))
+
+_upload.takes_path = True
 
 def _wcs_opt(v):
     # A JS null arrives as pyodide's jsnull, not None (only undefined becomes None).
@@ -1201,6 +1216,8 @@ _wcs_kw = {"upload": _upload, "src_key": _wcs_opt(_wcs_src_key)}
 if _wcs_fmt == "fea_case":
     _wcs_kw.update(manifest=_wcs_opt(_wcs_manifest), case=int(_wcs_case))
 if _wcs_src is None:
+    if _wcs_fmt == "fea_case" and _wcs_opt(globals().get("_wcs_index_fetch")) is not None:
+        _wcs_kw["index"] = _JsRangeFetcher(_wcs_index_fetch, _wcs_index_size)
     _wcs_out = _wc.run_stream(
         _wcs_fmt, _wcs_ext, "glb", _JsRangeFetcher(_wcs_fetch, _wcs_size), **_wcs_kw,
         **_wc_progress_kw(_wc.run_stream, _wcs_progress),
@@ -1221,7 +1238,7 @@ _wcs_out
         }
         for (const g of [
             "_wcs_fetch", "_wcs_size", "_wcs_src", "_wcs_fmt", "_wcs_upload", "_wcs_ext", "_wcs_src_key",
-            "_wcs_manifest", "_wcs_case", "_wcs_progress",
+            "_wcs_manifest", "_wcs_case", "_wcs_progress", "_wcs_index_fetch", "_wcs_index_size",
         ]) {
             try {
                 pyodide.globals.delete(g);

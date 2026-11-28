@@ -427,6 +427,9 @@ export interface FeaUploadBakeOptions {
     uploadHeaders?: Record<string, string>;
     /** The source's storage key, recorded as the manifest's ``src``. */
     srcKey?: string;
+    /** A one-case bake: the source's persisted record index (the manifest's
+     *  ``source_index``), read by the worker so the SIN opens without a scan. */
+    index?: {url: string; size?: number; headers?: Record<string, string>};
 }
 
 async function runFeaUploadJob(
@@ -452,6 +455,9 @@ async function runFeaUploadJob(
         srcKey: opts.srcKey,
         manifest: job.manifest,
         caseN: job.caseN,
+        indexUrl: opts.index?.url,
+        indexSize: opts.index?.size,
+        indexHeaders: opts.index?.headers,
     };
     if ("bytes" in source) {
         worker.postMessage({...common, stream: false, bytes: source.bytes}, [source.bytes]);
