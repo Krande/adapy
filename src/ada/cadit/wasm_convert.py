@@ -784,7 +784,27 @@ def _streamed_sin_result(fetcher, step: int | None = None, *, pick_first_step: b
         sin.close()
 
 
-def _open_streamed_sin(fetcher, prog: ConversionProgress):
+def _first_case_prefetch(bake_steps):
+    """The `prefetch_case` of a base bake: its first stored case, when that is all it bakes."""
+    choice = BROWSER_BAKE_STEPS if bake_steps is None else bake_steps
+    return "first" if choice == "first" else None
+
+
+def _stored_case_prefetch(manifest, case):
+    """The `prefetch_case` of a one-case bake: that case, when it is a stored case (a
+    combination is read from its basic cases' records, which it does not name)."""
+    import json
+
+    from ada.fem.results.artefacts.combine import find_combination
+
+    try:
+        doc = json.loads(manifest) if isinstance(manifest, (str, bytes, bytearray)) else manifest
+        return int(case) if find_combination(doc, int(case)).get("stored") else None
+    except Exception:  # noqa: BLE001 - a hint; the bake reports a bad manifest itself
+        return None
+
+
+def _open_streamed_sin(fetcher, prog: ConversionProgress, prefetch_case=None):
     """A :class:`SinStreamReader` over a range fetcher, every fetch a heartbeat.
 
     Opening it is one pass over the file's record index: every record's width and first
@@ -794,7 +814,7 @@ def _open_streamed_sin(fetcher, prog: ConversionProgress):
     from ada.fem.formats.sesam.results.read_sin import SinStreamReader
 
     prog.phase("indexing the result records")
-    return SinStreamReader(PagedByteSource(_ActivityFetcher(fetcher, prog)))
+    return SinStreamReader(PagedByteSource(_ActivityFetcher(fetcher, prog)), prefetch_case=prefetch_case)
 
 
 class _PhasedReader:
@@ -866,7 +886,7 @@ def _streamed_sin_bake(
     prog = as_progress(prog)
     prog("reading FEA result (streamed)", 0.02)
     out_dir = _fresh_bake_dir()
-    with _open_streamed_sin(fetcher, prog) as reader:
+    with _open_streamed_sin(fetcher, prog, _first_case_prefetch(bake_steps)) as reader:
         _bake_sin_reader(reader, out_dir, src_key or "remote", prog, "baking FEA artefacts", None, bake_steps)
     prog("zipping artefacts", 0.96)
     return _zip_bake_dir(out_dir)
@@ -901,7 +921,7 @@ def _streamed_sin_bake_to(
     prog = as_progress(prog)
     shipper = _Shipper(upload, prog)
     prog("reading FEA result (streamed)", 0.02)
-    with _open_streamed_sin(fetcher, prog) as reader:
+    with _open_streamed_sin(fetcher, prog, _first_case_prefetch(bake_steps)) as reader:
         _bake_sin_reader(
             reader, out_dir, src_key or "remote", prog, "baking + uploading FEA artefacts", shipper, bake_steps
         )
@@ -1020,26 +1040,30 @@ def run_stream(
     fmt = (fmt or "").lower()
     target = (target or "glb").lower()
     prog = as_progress(on_progress)
+    from ada.core.heartbeat import listening
+
+    # Long CPU-bound loops tick (ada.core.heartbeat): the page hears the bake is alive.
+    with listening(prog.heartbeat):
+        out = _run_stream(fmt, target, fetcher, step, upload, src_key, prog, bake_steps, manifest, case)
+    prog("done", 1.0)
+    return out
+
+
+def _run_stream(fmt, target, fetcher, step, upload, src_key, prog: ConversionProgress, bake_steps, manifest, case):
     if fmt == "fea":
         if upload is not None:
-            out = _streamed_sin_bake_to(fetcher, upload, src_key, prog, bake_steps)
-        else:
-            out = _streamed_sin_bake(fetcher, src_key, prog, bake_steps)
-    elif fmt == "fea_case":
+            return _streamed_sin_bake_to(fetcher, upload, src_key, prog, bake_steps)
+        return _streamed_sin_bake(fetcher, src_key, prog, bake_steps)
+    if fmt == "fea_case":
         if upload is None or manifest is None or case is None:
             raise RuntimeError("wasm_convert: fea_case needs upload, manifest and case")
         prog("reading FEA result (streamed)", 0.02)
-        with _open_streamed_sin(fetcher, prog) as reader:
-            out = _bake_case(reader, upload, manifest, int(case), prog)
-    elif fmt == "fea_glb":
+        with _open_streamed_sin(fetcher, prog, _stored_case_prefetch(manifest, case)) as reader:
+            return _bake_case(reader, upload, manifest, int(case), prog)
+    if fmt == "fea_glb":
         prog("reading FEA result (streamed)", 0.02)
-        out = _fea_result_glb_bytes(_streamed_sin_result(fetcher, step=step, pick_first_step=True), prog)
-    else:
-        raise RuntimeError(
-            f"wasm_convert: streaming source not supported for fmt={fmt!r} (only fea / fea_case / fea_glb)"
-        )
-    prog("done", 1.0)
-    return out
+        return _fea_result_glb_bytes(_streamed_sin_result(fetcher, step=step, pick_first_step=True), prog)
+    raise RuntimeError(f"wasm_convert: streaming source not supported for fmt={fmt!r} (only fea / fea_case / fea_glb)")
 
 
 def _run(fmt: str, ext: str, target: str, src: str, src_key: str | None, prog: ConversionProgress, **fea):
@@ -1101,6 +1125,11 @@ def run(
     fmt = (fmt or "").lower()
     target = (target or "glb").lower()
     prog = as_progress(on_progress)
-    out = _run(fmt, ext, target, src, src_key, prog, upload=upload, bake_steps=bake_steps, manifest=manifest, case=case)
+    from ada.core.heartbeat import listening
+
+    with listening(prog.heartbeat):
+        out = _run(
+            fmt, ext, target, src, src_key, prog, upload=upload, bake_steps=bake_steps, manifest=manifest, case=case
+        )
     prog("done", 1.0)
     return out

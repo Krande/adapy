@@ -412,8 +412,8 @@ def small_page_cache(monkeypatch, large_deck):
 
 #: The most a streamed bake may fetch, as a multiple of the file: ONE pass over the record index
 #: (a word of every record: every page) and then the bytes the bake needs -- the mesh tables,
-#: one case's records -- once. 1.30x on this deck; was 3.81x.
-MAX_FETCHED_PER_FILE = 1.45
+#: one case's records -- once, and those read with the index pass. 1.12x on this deck; was 3.81x.
+MAX_FETCHED_PER_FILE = 1.25
 
 
 def test_a_streamed_bake_fetches_the_file_about_once(large_deck, small_page_cache):
@@ -444,3 +444,40 @@ def test_a_streamed_bake_fetches_the_file_about_once(large_deck, small_page_cach
     )
     assert case_fetcher.bytes <= MAX_FETCHED_PER_FILE * size, f"{case_fetcher.bytes / size:.2f}x the file"
     assert any(s.startswith(f"reading case {entry['n']}") for s in stages)
+
+
+def test_the_range_source_decodes_what_the_mmap_does(large_deck, small_page_cache):
+    """The merged pointer-table read (runs of every table in file order, the cutoff found
+    afterwards) and the words it keeps give what the per-block mmap decode gives."""
+    from ada.fem.formats.sesam.results.byte_source import (
+        FileRangeSource,
+        PagedByteSource,
+    )
+    from ada.fem.formats.sesam.results.sin_reader import SinFile, open_sin
+
+    paged = SinFile(source=PagedByteSource(FileRangeSource(str(large_deck.path))), prefetch_case="first")
+    paged.index_cases = True
+    with open_sin(str(large_deck.path)) as mapped:
+        assert sorted(paged.type_blocks) == sorted(mapped.type_blocks)
+        for name, block in mapped.type_blocks.items():
+            mine = paged.type_blocks[name]
+            assert np.array_equal(mine.pointer_table, block.pointer_table), name
+            assert mine.records_start == block.records_start, name
+            if name.startswith("RV"):
+                assert paged.first_word_values(name) == mapped.first_word_values(name), name
+                for case in sorted(paged.first_word_values(name))[:2]:
+                    a, b = paged.gather_records(name, where_first_word=case), mapped.gather_records(
+                        name, where_first_word=case
+                    )
+                    assert (a is None) == (b is None), (name, case)
+                    if a is not None:
+                        assert np.array_equal(a, b, equal_nan=True), (name, case)
+                    ra = paged.gather_ragged_records(name, where_first_word=case)
+                    rb = mapped.gather_ragged_records(name, where_first_word=case)
+                    assert np.array_equal(ra[0], rb[0]) and np.array_equal(ra[1], rb[1], equal_nan=True), (name, case)
+            else:
+                a, b = paged.gather_records(name), mapped.gather_records(name)
+                assert (a is None) == (b is None), name
+                if a is not None:
+                    assert np.array_equal(a, b, equal_nan=True), name
+                assert list(paged.iter_records(name)) == list(mapped.iter_records(name)), name

@@ -1560,7 +1560,8 @@ def get_nodal_results(
     # record with 3 components. In a model that also has 6-dof nodes (shells, beams, a coupling's reference node)
     # the rows would not stack; the rotations it does not have are reported as zero.
     n_comp = len(comps)
-    lengths = np.minimum(table.lengths, n_comp)
+    # As intp: np.repeat refuses an int64 count on a 32-bit build (wasm32, the browser).
+    lengths = np.minimum(table.lengths, n_comp).astype(np.intp)
     row_of = np.repeat(np.arange(n_rows), lengths)
     within = np.arange(int(lengths.sum()), dtype=np.int64) - np.repeat(np.cumsum(lengths) - lengths, lengths)
     data = np.zeros((n_rows, 1 + n_comp), dtype=float)

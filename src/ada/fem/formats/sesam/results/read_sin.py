@@ -346,9 +346,12 @@ class SinReader(SifReader):
         we synthesise the super-header. Always emit it even when the block
         has no rows — Sif2Mesh does ``get_result(name)[0]`` and would crash
         on a card missing from results."""
+        from ada.core.heartbeat import tick
+
         block = self.sin.type_blocks.get(card.name)
         if block is None:
             return None
+        tick(f"reading {card.name}")
         super_header = [-float(block.ndim), float(block.ndim)] + [float(d) for d in block.dims]
         # Big RV* tables (RVNODDIS/RVSTRESS/RVFORCES — up to tens of
         # millions of rows) dominate the read's heap. Materialise them as
@@ -951,7 +954,7 @@ def _present_complex_ragged(card, rows: _RaggedRows, complex_steps, phase: float
 
     # Word positions of the complex rows' (R, I) pairs only -- a table may be mostly real.
     complex_rows = np.flatnonzero(is_complex)
-    pairs = lengths[complex_rows] // 2
+    pairs = (lengths[complex_rows] // 2).astype(np.intp)  # np.repeat counts: intp on wasm32
     pairs_before = np.cumsum(pairs) - pairs  # pairs (= imaginary words dropped) in earlier complex rows
     j = np.arange(int(pairs.sum()), dtype=np.int64) - np.repeat(pairs_before, pairs)
     real_pos = np.repeat(rows.offsets[complex_rows], pairs) + 2 * j
@@ -1459,6 +1462,7 @@ class SinStreamReader:
         complex_phase: float = 0.0,
         steps: "Iterable[int] | None" = None,
         super_element: SuperElementSpec | None = None,
+        prefetch_case: "int | str | None" = None,
     ) -> None:
         from ada.fem.formats.sesam.results.sin_field_stream import SinFieldStream
         from ada.fem.formats.sesam.results.sin_reader import SinFile
@@ -1466,8 +1470,11 @@ class SinStreamReader:
         if isinstance(source, SinFile):
             self.sin = source
         else:
-            # With a selection, skip decoding the default entry on the way.
-            self.sin = SinFile(source=source, _decode_default=super_element is None)
+            # With a selection, skip decoding the default entry on the way. ``prefetch_case``
+            # (a case number, or "first"): on a range source the pointer tables' read keeps
+            # that case's records as it passes them (SinFile.prefetch_case), so the bake
+            # about to read it does not fetch its pages again.
+            self.sin = SinFile(source=source, _decode_default=super_element is None, prefetch_case=prefetch_case)
         # The cases are read and mapped by the same stream as a full read, an assembly's
         # superelements placed and merged. Phase (radians) at which complex result cases
         # are presented: see :attr:`SinReader.complex_phase`. ``forces_elements``: an
