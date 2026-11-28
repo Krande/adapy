@@ -25,6 +25,9 @@ WORKER = (
 )
 _HEAD = "runPythonAsync(`${PROGRESS_KW_PY}\nimport ada.cadit.wasm_convert as _wc\nfrom pyodide.ffi import to_js\n"
 
+# The worker is the frontend's: a checkout has it, an installed package's test files do not.
+pytestmark = pytest.mark.skipif(not WORKER.exists(), reason="the frontend's Pyodide worker is not in this tree")
+
 
 def _cell() -> str:
     src = WORKER.read_text(encoding="utf-8").replace("\r\n", "\n")
