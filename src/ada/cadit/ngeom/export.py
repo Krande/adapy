@@ -343,6 +343,38 @@ def _match_scene_writer_materials(doc: dict) -> None:
         pbr["baseColorFactor"] = [*(round(c, 6) for c in rgb), float(factor[3])]
 
 
+def _match_scene_writer_nodes(doc: dict) -> None:
+    """Drop the record writer's wrapper node, so that node ``k`` is the one ``draw_ranges_node<k>``
+    names, as in the scene writer's GLB.
+
+    The C++ writer puts every per-material mesh node under one meshless ``root`` node at index 0,
+    which shifts the mesh nodes by one: the viewer reads ``draw_ranges_node<k>`` as node INDEX
+    ``k`` (which objects have no colour of their own, what a selection highlights), so it looked
+    one node off -- at the wrapper -- and found nothing. Materials get the scene writer's names
+    (``mat<k>``) too."""
+    nodes = doc.get("nodes") or []
+    scenes = doc.get("scenes") or []
+    if (
+        nodes
+        and "mesh" not in nodes[0]
+        and nodes[0].get("name") == "root"
+        and all(s.get("nodes") == [0] for s in scenes)
+        and not doc.get("animations")
+        and not doc.get("skins")
+        and not any(0 in (n.get("children") or []) for n in nodes[1:])
+    ):
+        top = [c - 1 for c in nodes[0].get("children") or []]
+        if not any(k in nodes[0] for k in ("matrix", "translation", "rotation", "scale")):
+            del nodes[0]
+            for n in nodes:
+                if "children" in n:
+                    n["children"] = [c - 1 for c in n["children"]]
+            for s in scenes:
+                s["nodes"] = top
+    for i, mat in enumerate(doc.get("materials") or []):
+        mat.setdefault("name", f"mat{i}")
+
+
 def _match_scene_writer_hierarchy(doc: dict) -> None:
     """Give the record writer's ``id_hierarchy`` the shape the scene writer's has: the C++ writer
     puts a synthetic ``root`` above the model's own top part and writes parent ids as numbers;
@@ -399,6 +431,7 @@ def _add_design_extension(
     doc = json.loads(data[20 : 20 + json_len].decode("utf-8"))
     _match_scene_writer_hierarchy(doc)
     _match_scene_writer_materials(doc)
+    _match_scene_writer_nodes(doc)
     ada_ext = doc.setdefault("extensions", {}).setdefault("ADA_EXT_data", {})
     if not ada_ext.get("design_objects"):
         face_nodes = [n["name"] for n in doc.get("nodes", []) if "mesh" in n and n.get("name")]
