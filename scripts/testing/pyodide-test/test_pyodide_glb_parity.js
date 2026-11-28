@@ -6,9 +6,9 @@
 // This script only PRODUCES the wasm GLBs, as <out_dir>/<fixture>.glb;
 // tests/core/visit/test_glb_export_parity.py (test_pyodide_glb_matches_to_gltf, with
 // ADA_WASM_PARITY_DIR=<out_dir>) compares each, element by element, with what `to_gltf` writes on
-// the native ada-cpp. A fixture the browser stack cannot load here (the IFC ones when no
-// ifcopenshell wheel is given) is written as <fixture>.skipped with the reason; any other failure
-// fails the script.
+// the native ada-cpp. An IFC fixture runs through adacpp's native IFC reader when no ifcopenshell
+// wheel is given (the browser's own selection); one that reader cannot read is written as
+// <fixture>.skipped with the reason. Any other failure fails the script.
 //
 //   node test_pyodide_glb_parity.js <out_dir>
 //
@@ -53,7 +53,7 @@ function resolveWheel(envVar, dir, label, optional = false) {
     const ifcWheel = resolveWheel("IFCOPENSHELL_WHEEL", null, "ifcopenshell", true);
     console.log(`adacpp wheel: ${adacppWheel}`);
     console.log(`adapy  wheel: ${adapyWheel}`);
-    console.log(`ifcopenshell wheel: ${ifcWheel || "(none: IFC fixtures are skipped)"}`);
+    console.log(`ifcopenshell wheel: ${ifcWheel || "(none: IFC fixtures go through the native IFC reader)"}`);
 
     const py = await loadPyodide();
     py.FS.mkdirTree("/dist");
@@ -75,11 +75,9 @@ function resolveWheel(envVar, dir, label, optional = false) {
     fs.mkdirSync(path.resolve(outDir), {recursive: true});
     let failed = 0;
     for (const [name, [fmt, ext]] of Object.entries(FIXTURES)) {
-        if (fmt === "ifc" && !ifcWheel) {
-            fs.writeFileSync(path.join(outDir, `${name}.skipped`), "no ifcopenshell pyodide wheel given (IFCOPENSHELL_WHEEL)");
-            console.log(`SKIP ${name}: no ifcopenshell wheel`);
-            continue;
-        }
+        // Without an ifcopenshell wheel an IFC fixture still runs where adacpp's native IFC reader
+        // covers it (the browser's own selection); one it does not cover is reported skipped.
+        const nativeIfcOnly = fmt === "ifc" && !ifcWheel;
         try {
             py.globals.set("_fmt", fmt);
             py.globals.set("_ext", ext);
@@ -102,6 +100,11 @@ _out
             fs.writeFileSync(path.join(outDir, `${name}.glb`), glb);
             console.log(`OK ${name}: ${glb.length} bytes`);
         } catch (e) {
+            if (nativeIfcOnly) {
+                fs.writeFileSync(path.join(outDir, `${name}.skipped`), `no ifcopenshell wheel, and the native IFC path failed: ${e}`);
+                console.log(`SKIP ${name}: no ifcopenshell wheel, native IFC path failed (${e})`);
+                continue;
+            }
             failed += 1;
             console.error(`FAIL ${name}: ${e}`);
         }
