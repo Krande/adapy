@@ -117,7 +117,7 @@ def _worker_progress(prog: ConversionProgress, lo: float, hi: float):
     return _report
 
 
-def _assembly_glb(asm, prog: ConversionProgress | None = None) -> bytes:
+def _assembly_glb(asm, prog: ConversionProgress | None = None, meshopt: bool = True) -> bytes:
     """GLB of a loaded Assembly through adapy's one GLB export path.
 
     :func:`ada.visit.glb_export.export_glb` is what the worker's converter (``_export_with_ada``)
@@ -147,7 +147,7 @@ def _assembly_glb(asm, prog: ConversionProgress | None = None) -> bytes:
 
     try:
         with report_tessellation_progress(_tessellation_reporter(prog)), report_record_progress(records):
-            out = export_glb(asm, None, params=RenderParams(stream_from_ifc_store=False))
+            out = export_glb(asm, None, params=RenderParams(stream_from_ifc_store=False), meshopt=meshopt)
     except ValueError as exc:
         if _is_empty_scene(exc):
             raise RuntimeError(_NO_GEOMETRY_MSG) from exc
@@ -164,7 +164,6 @@ def _worker_mesh(src: str, fmt: str, target: str, prog: ConversionProgress | Non
     anyway (the native record writer for Genie, ``to_trimesh_scene`` otherwise).
     """
     import os
-    import pathlib
 
     from ada.comms.rest.converters.mesh_step import _via_ada_to_trimesh
 
@@ -204,12 +203,14 @@ def _tessellation_reporter(prog: ConversionProgress):
     return _report
 
 
-def _export_assembly(asm, target: str, fmt: str | None = None, prog: ConversionProgress | None = None) -> bytes:
+def _export_assembly(
+    asm, target: str, fmt: str | None = None, prog: ConversionProgress | None = None, meshopt: bool = True
+) -> bytes:
     """Write an Assembly to a single-blob target."""
     target = target.lower()
     prog = as_progress(prog)
     if target == "glb":
-        out = _assembly_glb(asm, prog)
+        out = _assembly_glb(asm, prog, meshopt=meshopt)
     elif target in ("obj", "stl"):
         prog(f"writing {target.upper()}", _READ_END)
         try:
@@ -248,7 +249,7 @@ def _export_assembly(asm, target: str, fmt: str | None = None, prog: ConversionP
     return out
 
 
-def _step_to_glb_native(src: str) -> bytes | None:
+def _step_to_glb_native(src: str, meshopt: bool = True) -> bytes | None:
     """STEP→GLB through the worker's default STEP leg (``adacpp-native``: adacpp's C++ STEP reader,
     libtess2 and the record GLB writer), or None where this adacpp lacks it."""
     import os
@@ -263,7 +264,7 @@ def _step_to_glb_native(src: str) -> bytes | None:
         return None
     out_path = new_temp_path(suffix=".glb")
     try:
-        native_step_to_glb(src, out_path)
+        native_step_to_glb(src, out_path, meshopt=meshopt)
         with open(out_path, "rb") as fh:
             return fh.read()
     except Exception as exc:  # noqa: BLE001 - the OCAF path below is the fallback, as on the worker
@@ -289,39 +290,6 @@ def _step_to_glb(data: bytes) -> bytes:
 
     backend = ada.cad.select_backend(prefer="adacpp")
     return backend.step_bytes_to_glb_bytes(data)
-
-
-def _native_ifc_to_glb(src: str, prog: ConversionProgress, meshopt: bool = True) -> bytes | None:
-    """IFC→GLB through the IFC backend's native tessellation (adacpp ``stream_ifc_to_glb``), or None
-    where there is none or it fails. Its GLB carries the same scene-extras hierarchy
-    (``id_hierarchy`` + draw ranges) the selection tree and picking read, and needs no ifcopenshell."""
-    import tempfile
-
-    from ada.cadit.ifc.backend import (
-        CAP_TESSELLATE_GLB,
-        OP_TESSELLATE,
-        select_ifc_backend,
-    )
-
-    try:
-        backend = select_ifc_backend(operation=OP_TESSELLATE, require={CAP_TESSELLATE_GLB})
-    except ImportError:
-        return None
-    if backend.name != "native":
-        return None
-    # One call into adacpp: it reads, tessellates and writes before it returns.
-    prog("reading IFC and converting to GLB (adacpp)", 0.05)
-    with tempfile.TemporaryDirectory() as tmp:
-        out = pathlib.Path(tmp) / "out.glb"
-        try:
-            backend.tessellate(src, out, meshopt=meshopt)
-            data = out.read_bytes()
-        except Exception as exc:  # noqa: BLE001 - the adapy and ifcopenshell paths follow
-            print(f"wasm_convert: native IFC->GLB failed ({exc!r}); using the adapy path")
-            return None
-    if data:
-        prog("writing GLB", _TESS_END)
-    return data or None
 
 
 def _ifc_to_glb(src: str, prog: ConversionProgress | None = None) -> bytes:
@@ -379,15 +347,14 @@ def _to_glb(fmt: str, src: str, prog: ConversionProgress | None = None, meshopt:
     """Produce GLB for a geometry source via its most reliable path."""
     prog = as_progress(prog)
     if fmt == "ifc":
-        # The native tessellation first (no ifcopenshell; the same scene-extras hierarchy), then
-        # adapy's own path: it writes the hierarchy (``id_hierarchy`` + draw ranges) the selection
-        # tree and picking read, as the server's IFC conversion does. The bare ifcopenshell
-        # iterator writes none, so it is only the fallback for what adapy cannot load.
-        native = _native_ifc_to_glb(src, prog, meshopt=meshopt)
-        if native is not None:
-            return native
+        # The one GLB path, as the worker's IFC->GLB and to_gltf of an IFC-read model: the IFC
+        # backend reads the file (adacpp's native reader where it covers it -- no ifcopenshell --
+        # else ifcopenshell), then export_glb draws the model (the native record writer first). A
+        # direct IFC->GLB tessellation here drew a different mesh from the worker's for the same
+        # file. The bare ifcopenshell iterator writes no hierarchy, so it is only the fallback for
+        # what adapy cannot load.
         try:
-            return _export_assembly(_read_source("ifc", src, prog), "glb", "ifc", prog)
+            return _export_assembly(_read_source("ifc", src, prog), "glb", "ifc", prog, meshopt=meshopt)
         except Exception as exc:  # noqa: BLE001 -- any adapy failure falls back
             print(f"wasm_convert: adapy IFC path failed ({exc!r}); using the ifcopenshell fast path")
             # The fallback starts over; its stages report on from where the bar is.
@@ -396,7 +363,7 @@ def _to_glb(fmt: str, src: str, prog: ConversionProgress | None = None, meshopt:
         # One call into adacpp (its native STEP->GLB, else its OCAF pipeline): it reports
         # nothing until it returns.
         prog("converting STEP → GLB (adacpp)", 0.05)
-        native = _step_to_glb_native(src)
+        native = _step_to_glb_native(src, meshopt=meshopt)
         if native is not None:
             return native
         with open(src, "rb") as fh:
@@ -410,8 +377,8 @@ def _to_glb(fmt: str, src: str, prog: ConversionProgress | None = None, meshopt:
         prog(f"reading {_label(fmt)}", 0.02)
         asm = ada.from_fem(src)
         prog("building scene", _READ_END)
-        return _export_assembly(asm, "glb", fmt, prog)
-    return _export_assembly(_read_source(fmt, src, prog), "glb", fmt, prog)
+        return _export_assembly(asm, "glb", fmt, prog, meshopt=meshopt)
+    return _export_assembly(_read_source(fmt, src, prog), "glb", fmt, prog, meshopt=meshopt)
 
 
 def _without_meshopt(glb: bytes) -> bytes:
