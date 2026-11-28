@@ -454,10 +454,12 @@ def test_crud_roundtrip_and_revision_conflict(pg_client: TestClient):
         log_base = f"/api/scopes/shared/procedural-models/{model_id}/compile-log"
         assert pg_client.get(log_base).status_code == 400  # no key
         assert pg_client.get(log_base, params={"key": "_procedural/other/r1.glb"}).status_code == 400
-        r = pg_client.get(log_base, params={"key": f"_procedural/{model_id}/r1.glb"})
+        # A revision that is never compiled: the in-process compile started above may
+        # already have persisted r1's log by now, so r1 cannot stand for "no log".
+        r = pg_client.get(log_base, params={"key": f"_procedural/{model_id}/r999.glb"})
         assert r.status_code == 200, r.text
         assert r.headers["content-type"].startswith("text/plain")
-        assert r.text == ""  # nothing compiled yet -> no log persisted
+        assert r.text == ""  # nothing compiled for that revision -> no log persisted
     finally:
         assert pg_client.delete(f"/api/scopes/shared/procedural-models/{model_id}").status_code == 200
     # archived models disappear from list + get
