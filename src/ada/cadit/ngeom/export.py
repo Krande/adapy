@@ -90,21 +90,96 @@ def _object_color_rgba(obj) -> list[float] | None:
     return [float(r), float(g), float(b), float(a)]
 
 
-def collect_ngeom_records(part: Part) -> tuple[list[tuple], dict]:
+def _geometry_transforms(obj) -> list | None:
+    """The per-instance 4x4s the object's geometry carries beside its body (``Geometry.transforms``;
+    for a lazily-loaded shape, its store record's, read without hydrating). A native IFC read folds
+    the file's length unit into these (a millimetre file's products sit in metres through them), an
+    IfcMappedItem instanced N times is N of them."""
+    from ada.api.shapes import ShapeProxy
+
+    if isinstance(obj, ShapeProxy):
+        try:
+            return obj._shape_store.record(obj._store_index).transforms or None
+        except Exception:  # noqa: BLE001 - a record without transforms: none
+            return None
+    geom = getattr(obj, "_geom", None)
+    return getattr(geom, "transforms", None) or None
+
+
+def _world_transforms(obj) -> list[list[float]] | None:
+    """The object's world placements as the records' transform slot (column-major 4x4s, one per
+    instance), or None for a single identity. ``solid_geom()`` is in the object's local system and
+    leaves out the geometry's own instance transforms; the Python scene writer bakes each instance
+    transform (``_emit_with_geom_transforms``) and then the object's world matrix
+    (``BatchTessellator.batch_tessellate``), so the records compose the same. Without them an object
+    in a placed part landed at its local position, and a natively read millimetre IFC came out a
+    thousand times too large."""
+    import numpy as np
+
+    try:
+        world = obj.world_matrix()
+    except Exception:  # noqa: BLE001 - an object without a placement is at the origin
+        world = None
+    inst = _geometry_transforms(obj)
+    if world is None and not inst:
+        return None
+    w = np.eye(4) if world is None else np.asarray(world, dtype=float)
+    mats = [w @ np.asarray(t, dtype=float).reshape(4, 4) for t in inst] if inst else [w]
+    return [[float(v) for v in m.T.ravel()] for m in mats]
+
+
+def collect_ngeom_records(
+    part: Part,
+    *,
+    mesh_kinds: bool = False,
+    on_unsupported=None,
+    stats_out: dict | None = None,
+) -> tuple[list[tuple], dict]:
     """Serialize every physical object under ``part`` to one NGEOM record.
 
-    Returns ``(records, stats)`` where records are ``(name, blob, rgba|None, None, [path])``
-    tuples for the adacpp emitters and stats counts the walk. Raises
+    Returns ``(records, stats)`` where records are ``(name, blob, rgba|None, transforms|None,
+    [path])`` tuples for the adacpp emitters and stats counts the walk. Raises
     :class:`NativeExportUnsupported` if any geometric object can't be serialized (listing the
     per-type reasons), so the caller can fall back wholesale to the Python writer.
+
+    ``mesh_kinds``: also emit TRI_MESH for geometry that is already a mesh (the mesh writers
+    draw it, the STEP / IFC writers do not). ``on_unsupported(obj, reason)``: asked for a record
+    of its own for an object with no parametric record (the GLB writer tessellates it through
+    the scene writer's own legs into a TRI_MESH record) -- returns ``(blob, transforms)`` or None,
+    and only a None counts the object as unsupported. ``stats_out`` receives
+    ``{"record_kinds": {kind: n}, "fallbacks": {reason: n}, "objects": [obj per record]}``.
     """
     from ada.api.mass import MassPoint
+    from ada.api.shapes import ShapeProxy
     from ada.cadit.ngeom.serialize import _Encoder, _Unsupported
 
     records: list[tuple] = []
     unsupported: dict[str, int] = {}
     part_ids: dict[int, int] = {}  # id(Part) -> stable per-run int for the path rep-id slot
     n_objects = 0
+    kinds: dict[str, int] = {}
+    fallbacks: dict[str, int] = {}
+    owners: list = []
+
+    def _fallback(obj, reason: str) -> bool:
+        if on_unsupported is None:
+            unsupported[reason] = unsupported.get(reason, 0) + 1
+            return False
+        got = on_unsupported(obj, reason)
+        if got is None:
+            unsupported[reason] = unsupported.get(reason, 0) + 1
+            return False
+        blob, transforms = got
+        fallbacks[reason] = fallbacks.get(reason, 0) + 1
+        kinds["TRI_MESH (scene-writer tessellation)"] = kinds.get("TRI_MESH (scene-writer tessellation)", 0) + 1
+        records.append((str(obj.name), blob, _object_color_rgba(obj), transforms, _paths_for(obj, transforms)))
+        owners.append(obj)
+        return True
+
+    def _paths_for(obj, transforms) -> list:
+        # One spatial path per instance, parallel to the transforms (one when there are none).
+        path = _path_for(obj)
+        return [path] * (len(transforms) if transforms else 1)
 
     def _path_for(obj) -> list[tuple[int, str]]:
         # Root-first (rep_id, name) levels; the last level is the object's own (leaf) product.
@@ -135,26 +210,40 @@ def collect_ngeom_records(part: Part) -> tuple[list[tuple], dict]:
         if isinstance(obj, MassPoint):
             continue  # no geometry — the Python writers skip these too
         n_objects += 1
+        transforms = _world_transforms(obj)
+        if isinstance(obj, ShapeProxy):
+            # A lazily-loaded shape already holds its body as an NGEOM buffer: hand it over as is
+            # (no hydration, no re-encode), unless it is a bare curve -- the GLB has no lines.
+            blob = obj.ngeom_blob() if not obj.is_bare_curve() else None
+            if blob is not None:
+                kinds["stored NGEOM buffer"] = kinds.get("stored NGEOM buffer", 0) + 1
+                records.append(
+                    (str(obj.name), bytes(blob), _object_color_rgba(obj), transforms, _paths_for(obj, transforms))
+                )
+                owners.append(obj)
+                continue
         try:
             geom = obj.solid_geom()
         except Exception as ex:  # no parametric solid_geom (e.g. raw-OCC import)
-            unsupported[f"{type(obj).__name__}: {type(ex).__name__}: {ex}"] = (
-                unsupported.get(f"{type(obj).__name__}: {type(ex).__name__}: {ex}", 0) + 1
-            )
+            _fallback(obj, f"{type(obj).__name__}: no solid_geom ({type(ex).__name__})")
             continue
-        enc = _Encoder()
+        enc = _Encoder(mesh_kinds=mesh_kinds)
         try:
             idx = enc.root(geom)
         except _Unsupported as ex:
             inner = getattr(geom, "geometry", geom)
-            key = f"{type(inner).__name__}: {ex}"
-            unsupported[key] = unsupported.get(key, 0) + 1
+            _fallback(obj, f"{type(inner).__name__}: {ex}")
             continue
         blob = enc.finish([(idx, str(obj.name))])
-        records.append((str(obj.name), blob, _object_color_rgba(obj), None, [_path_for(obj)]))
+        inner = getattr(geom, "geometry", geom)
+        kinds[type(inner).__name__] = kinds.get(type(inner).__name__, 0) + 1
+        records.append((str(obj.name), blob, _object_color_rgba(obj), transforms, _paths_for(obj, transforms)))
+        owners.append(obj)
 
     if progress is not None:
         progress(total, total)
+    if stats_out is not None:
+        stats_out.update(record_kinds=kinds, fallbacks=fallbacks, objects=owners)
     if unsupported:
         n_bad = sum(unsupported.values())
         raise NativeExportUnsupported(
@@ -253,7 +342,99 @@ _GLB_MAGIC = b"glTF"
 _GLB_JSON_CHUNK = b"JSON"
 
 
-def _add_design_extension(part: Part, glb_path: pathlib.Path) -> None:
+def _linear_to_srgb(c: float) -> float:
+    if c <= 0.0:
+        return 0.0
+    if c >= 1.0:
+        return 1.0
+    return c * 12.92 if c <= 0.0031308 else 1.055 * c ** (1.0 / 2.4) - 0.055
+
+
+def _match_scene_writer_materials(doc: dict) -> None:
+    """Give the record writer's materials the colours the scene writer's carry.
+
+    The C++ writer converts each colour from sRGB to linear before it writes ``baseColorFactor``
+    (right for a STEP colour, which OCC's XCAF reads the same way); the scene writer writes an
+    ada colour as it is, and the viewer's look -- its default grey, recolouring, highlights --
+    is set against that. Undoing the conversion here makes an object the same colour whichever
+    writer drew it. Black is drawn light grey, as the scene writer does."""
+    from ada.visit.colors import color_dict
+
+    grey = [c / 255.0 for c in color_dict["light-gray"]]
+    for mat in doc.get("materials") or []:
+        pbr = mat.get("pbrMetallicRoughness")
+        factor = pbr.get("baseColorFactor") if isinstance(pbr, dict) else None
+        if not isinstance(factor, list) or len(factor) != 4:
+            continue
+        rgb = [_linear_to_srgb(float(c)) for c in factor[:3]]
+        if all(c == 0.0 for c in rgb):
+            rgb = list(grey)
+        pbr["baseColorFactor"] = [*(round(c, 6) for c in rgb), float(factor[3])]
+
+
+def _match_scene_writer_nodes(doc: dict) -> None:
+    """Drop the record writer's wrapper node, so that node ``k`` is the one ``draw_ranges_node<k>``
+    names, as in the scene writer's GLB.
+
+    The C++ writer puts every per-material mesh node under one meshless ``root`` node at index 0,
+    which shifts the mesh nodes by one: the viewer reads ``draw_ranges_node<k>`` as node INDEX
+    ``k`` (which objects have no colour of their own, what a selection highlights), so it looked
+    one node off -- at the wrapper -- and found nothing. Materials get the scene writer's names
+    (``mat<k>``) too."""
+    nodes = doc.get("nodes") or []
+    scenes = doc.get("scenes") or []
+    if (
+        nodes
+        and "mesh" not in nodes[0]
+        and nodes[0].get("name") == "root"
+        and all(s.get("nodes") == [0] for s in scenes)
+        and not doc.get("animations")
+        and not doc.get("skins")
+        and not any(0 in (n.get("children") or []) for n in nodes[1:])
+    ):
+        top = [c - 1 for c in nodes[0].get("children") or []]
+        if not any(k in nodes[0] for k in ("matrix", "translation", "rotation", "scale")):
+            del nodes[0]
+            for n in nodes:
+                if "children" in n:
+                    n["children"] = [c - 1 for c in n["children"]]
+            for s in scenes:
+                s["nodes"] = top
+    for i, mat in enumerate(doc.get("materials") or []):
+        mat.setdefault("name", f"mat{i}")
+
+
+def _match_scene_writer_hierarchy(doc: dict) -> None:
+    """Give the record writer's ``id_hierarchy`` the shape the scene writer's has: the C++ writer
+    puts a synthetic ``root`` above the model's own top part and writes parent ids as numbers;
+    the scene writer's tree starts at the model (parent ``"*"``) and its parent ids are strings.
+    Anything that addresses an element by its path below the model's root row (saved groups,
+    element links, the selection tree) then reads the same tree from either writer."""
+    for scene in doc.get("scenes") or []:
+        h = (scene.get("extras") or {}).get("id_hierarchy")
+        if not isinstance(h, dict):
+            continue
+        for k, v in h.items():
+            if isinstance(v, list) and len(v) >= 2 and v[1] != "*":
+                v[1] = str(v[1])
+        roots = [k for k, v in h.items() if isinstance(v, list) and len(v) >= 2 and v[1] == "*"]
+        if len(roots) != 1 or h[roots[0]][0] != "root":
+            continue
+        children = [k for k, v in h.items() if isinstance(v, list) and len(v) >= 2 and v[1] == str(roots[0])]
+        if len(children) != 1:
+            continue
+        del h[roots[0]]
+        h[children[0]][1] = "*"
+
+
+def _add_design_extension(
+    part: Part,
+    glb_path: pathlib.Path,
+    *,
+    embed_metadata: bool = True,
+    assembly_guid: str | None = None,
+    asset_extras: dict | None = None,
+) -> None:
     """Give a native GLB the design block of its ``ADA_EXT_data`` the Python writer gives its own.
 
     The C++ emitter writes geometry, names and colours and leaves ``design_objects`` empty, which
@@ -277,21 +458,37 @@ def _add_design_extension(part: Part, glb_path: pathlib.Path) -> None:
     if chunk_type != _GLB_JSON_CHUNK:
         raise ValueError("first GLB chunk is not JSON")
     doc = json.loads(data[20 : 20 + json_len].decode("utf-8"))
+    _match_scene_writer_hierarchy(doc)
+    _match_scene_writer_materials(doc)
+    _match_scene_writer_nodes(doc)
     ada_ext = doc.setdefault("extensions", {}).setdefault("ADA_EXT_data", {})
-    if ada_ext.get("design_objects"):
-        return
-
-    face_nodes = [n["name"] for n in doc.get("nodes", []) if "mesh" in n and n.get("name")]
-    design = build_design_data_extension(part, face_nodes=face_nodes)
-    if _unit_scale(part) != 1.0 and design.fem_concepts is not None:
-        logger.info("native NGEOM->GLB: FEM concepts left out of a model not in metres")
-        design.fem_concepts = None
-    ada_ext["design_objects"] = [design.model_dump(mode="json", exclude_none=True)]
+    if not ada_ext.get("design_objects"):
+        face_nodes = [n["name"] for n in doc.get("nodes", []) if "mesh" in n and n.get("name")]
+        design = build_design_data_extension(part, face_nodes=face_nodes, embed_metadata=embed_metadata)
+        if _unit_scale(part) != 1.0 and design.fem_concepts is not None:
+            logger.info("native NGEOM->GLB: FEM concepts left out of a model not in metres")
+            design.fem_concepts = None
+        ada_ext["design_objects"] = [design.model_dump(mode="json", exclude_none=True)]
+    if assembly_guid and not ada_ext.get("assembly_guid"):
+        # The lineage anchor derived files (CAD GLB + FEA GLBs) are matched by, as the scene writer
+        # stamps it.
+        ada_ext["assembly_guid"] = assembly_guid
+    if asset_extras:
+        asset = doc.setdefault("asset", {})
+        extras = asset.get("extras") or {}
+        extras.update(asset_extras)
+        asset["extras"] = extras
     used = doc.setdefault("extensionsUsed", [])
     if "ADA_EXT_data" not in used:
         used.append("ADA_EXT_data")
 
-    body = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+    def _plain(v):  # numpy scalars / arrays a take-off may carry
+        tolist = getattr(v, "tolist", None)
+        if callable(tolist):
+            return tolist()
+        raise TypeError(f"{type(v).__name__} is not JSON serializable")
+
+    body = json.dumps(doc, separators=(",", ":"), default=_plain).encode("utf-8")
     body += b" " * (-len(body) % 4)  # JSON chunks pad with spaces
     rest = data[20 + json_len :]
     out = bytearray(_GLB_MAGIC)
