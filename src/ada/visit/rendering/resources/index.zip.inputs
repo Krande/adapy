@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 073bfb7d8d2fd43cd6db4ff15580ee788f22055f01f0c9a882d2cd41c6854882
-bundle-sha256 6b0c3491dd62dfe072845745583c38e09956156ab97217587b6dba5fdf66e4da
+inputs-sha256 e199619129a4a31be21b119c25b4fd01ae92a6f89ef7cb9ad8682688b1675a90
+bundle-sha256 f4051ad85d43331a509bdfafe12d6c7c0b40a74faad4b28ff4cce9eeb2fe7f46
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -1222,7 +1222,7 @@ src/frontend/src/utils/scene/colorBy.ts 37a5ec0f9e19541d39ff9f98d78bbde829c6739d
 src/frontend/src/utils/scene/connectionOverlay.ts 74160507398f73393af8e014192f36b50e2a2565
 src/frontend/src/utils/scene/connectionWeldMarks.ts 431b5fc7858ba74705a8d20b2c2f97c8ee959aaf
 src/frontend/src/utils/scene/connectionWeldTint.ts 64022df4b31cb69b0d512132f50e9d9c509e6fb7
-src/frontend/src/utils/scene/convert_to_custom_batch_mesh.ts 6585ce6312236ea0cbb125222ad5bc4020b2291c
+src/frontend/src/utils/scene/convert_to_custom_batch_mesh.ts b0e88c1e0a395a3e7242474b215235fe9ecf366d
 src/frontend/src/utils/scene/crossModelSelect.ts 23d9490453a5f3b63e67ae6093756603451cf4ca
 src/frontend/src/utils/scene/defaultBlackColor.ts 26fe7d616d948a81b99a5ba910f73e3139432e16
 src/frontend/src/utils/scene/directStoreProbe.ts f318309ae10cda7876d03937506d0f2c5b94db01
