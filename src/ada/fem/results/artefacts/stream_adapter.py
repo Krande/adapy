@@ -810,7 +810,11 @@ class FEAResultStreamAdapter:
         # detect before OCC sees the geometry. Bucketing them by
         # category here keeps the bake's coverage summary informative.
         extra_skip: dict[str, int] = {}
-        for elem in line_elems:
+        from ada.core.heartbeat import tick
+
+        for k, elem in enumerate(line_elems):
+            if k % 2000 == 0:
+                tick(f"beams {k}/{len(line_elems)}")
             n0_node = elem.nodes[0]
             n1_node = elem.nodes[-1]
             try:

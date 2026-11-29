@@ -346,9 +346,12 @@ class SinReader(SifReader):
         we synthesise the super-header. Always emit it even when the block
         has no rows — Sif2Mesh does ``get_result(name)[0]`` and would crash
         on a card missing from results."""
+        from ada.core.heartbeat import tick
+
         block = self.sin.type_blocks.get(card.name)
         if block is None:
             return None
+        tick(f"reading {card.name}")
         super_header = [-float(block.ndim), float(block.ndim)] + [float(d) for d in block.dims]
         # Big RV* tables (RVNODDIS/RVSTRESS/RVFORCES — up to tens of
         # millions of rows) dominate the read's heap. Materialise them as
@@ -951,7 +954,7 @@ def _present_complex_ragged(card, rows: _RaggedRows, complex_steps, phase: float
 
     # Word positions of the complex rows' (R, I) pairs only -- a table may be mostly real.
     complex_rows = np.flatnonzero(is_complex)
-    pairs = lengths[complex_rows] // 2
+    pairs = (lengths[complex_rows] // 2).astype(np.intp)  # np.repeat counts: intp on wasm32
     pairs_before = np.cumsum(pairs) - pairs  # pairs (= imaginary words dropped) in earlier complex rows
     j = np.arange(int(pairs.sum()), dtype=np.int64) - np.repeat(pairs_before, pairs)
     real_pos = np.repeat(rows.offsets[complex_rows], pairs) + 2 * j
@@ -1302,9 +1305,7 @@ def stored_result_cases(sin: SinFile) -> set[int]:
     for rv in _RV_TYPE_NAMES:
         if rv not in sin.type_blocks:
             continue
-        ires = sin.gather_first_words(rv)
-        if ires.size:
-            steps.update(int(x) for x in np.unique(ires.astype(np.int64)).tolist())
+        steps.update(sin.first_word_values(rv))
     return steps
 
 
@@ -1461,15 +1462,34 @@ class SinStreamReader:
         complex_phase: float = 0.0,
         steps: "Iterable[int] | None" = None,
         super_element: SuperElementSpec | None = None,
+        prefetch_case: "int | str | None" = None,
+        index=None,
     ) -> None:
         from ada.fem.formats.sesam.results.sin_field_stream import SinFieldStream
         from ada.fem.formats.sesam.results.sin_reader import SinFile
 
+        self.sin = None
         if isinstance(source, SinFile):
             self.sin = source
-        else:
-            # With a selection, skip decoding the default entry on the way.
-            self.sin = SinFile(source=source, _decode_default=super_element is None)
+        elif index is not None:
+            # A persisted record index of this source (sin_index): open from it, no scan.
+            from ada.fem.formats.sesam.results.sin_index import (
+                IndexMismatch,
+                open_with_index,
+            )
+
+            try:
+                self.sin = open_with_index(source, index)
+            except IndexMismatch as why:
+                from ada.config import logger
+
+                logger.warning("SIN record index not used (%s); scanning the source", why)
+        if self.sin is None:
+            # With a selection, skip decoding the default entry on the way. ``prefetch_case``
+            # (a case number, or "first"): on a range source the pointer tables' read keeps
+            # that case's records as it passes them (SinFile.prefetch_case), so the bake
+            # about to read it does not fetch its pages again.
+            self.sin = SinFile(source=source, _decode_default=super_element is None, prefetch_case=prefetch_case)
         # The cases are read and mapped by the same stream as a full read, an assembly's
         # superelements placed and merged. Phase (radians) at which complex result cases
         # are presented: see :attr:`SinReader.complex_phase`. ``forces_elements``: an
@@ -1484,6 +1504,8 @@ class SinStreamReader:
         self._steps = list(self._stream.steps)
         self._offered = list(self._steps)  # every case, before any narrowing
         self._rep = None  # FEAResultStreamAdapter over the first step (geometry/specs/beams)
+        # A field-less adapter over the stream's header, for the mesh alone (see read_mesh_geometry).
+        self._mesh_adapter = None
         # The step whose RV cards were decoded last, as (step index, {card: adapter}).
         self._step_cache: "tuple[int, dict[str | None, object]] | None" = None
         # No step chosen on purpose (``steps=[]``): geometry only, no RV* record read.
@@ -1508,13 +1530,26 @@ class SinStreamReader:
             if not value.is_integer():
                 raise ValueError(f"SIN result steps are case numbers; got {s!r}")
             wanted.add(int(value))
-        missing = sorted(wanted - set(self._steps))
+        # Against every case the deck offers, not the last selection: a reader kept open
+        # between bakes (the browser's session) is narrowed to one case after another.
+        missing = sorted(wanted - set(self._offered))
         if missing:
             raise ValueError(f"result cases not in this SIN: {missing}")
         self._steps = sorted(wanted)
         self._geometry_only = not wanted
         self._rep = None
         self._step_cache = None
+
+    def stored_steps(self) -> list[int]:
+        """The result cases the deck STORES as RV* records (every superelement's), ascending.
+
+        Cheap: each RV* record's first word, read when the reader opened -- no result
+        value. The other cases the reader offers are load combinations to superpose.
+        """
+        stored: set[int] = set()
+        for part in self._stream._parts:
+            stored |= set(part.cases.stored)
+        return sorted(stored)
 
     # ── lifecycle ─────────────────────────────────────────────────────
     def close(self) -> None:
@@ -1643,7 +1678,19 @@ class SinStreamReader:
 
     # ── FEAStreamReader protocol ──────────────────────────────────────
     def read_mesh_geometry(self):
-        return self._adapter_for(0).read_mesh_geometry()
+        """The mesh, without decoding a case.
+
+        The mesh is the stream header's whatever case is read, so it is taken from a
+        field-less adapter over the header when the first case is not decoded yet: a
+        bake then writes and ships the mesh (and a preliminary manifest) before the
+        first case's RV* records -- most of a large deck's bytes -- are read."""
+        if self._rep is not None:
+            return self._rep.read_mesh_geometry()
+        if self._mesh_adapter is None:
+            from ada.fem.results.artefacts import FEAResultStreamAdapter
+
+            self._mesh_adapter = FEAResultStreamAdapter(self._result([]))
+        return self._mesh_adapter.read_mesh_geometry()
 
     def field_specs(self):
         return self._with_global_steps(self._adapter_for(0).field_specs())

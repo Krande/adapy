@@ -488,20 +488,126 @@ def _fresh_bake_dir() -> str:
     return out_dir
 
 
-def bake_fea(src: str, ext: str, src_key: str | None = None, on_progress=None) -> bytes:
-    """FEA result → streaming-viewer artefact tree, returned as a zip.
+#: Which result cases a browser SIN bake bakes up front (``bake_steps`` of :func:`run` /
+#: :func:`run_stream`): ``"first"`` -- the mesh and the FIRST stored case, every other stored
+#: case listed to be baked on request and every load combination left to be computed on
+#: request (the default: a large deck's model is on screen in the time of one case, not of
+#: all of them); ``"all"`` -- every stored case, the combinations left lazy, as the worker's
+#: bake does; or a list of case numbers, the deck's other stored cases listed on request.
+BROWSER_BAKE_STEPS = "first"
 
-    Registers the pure-Python stdlib ``sqlite3`` stream reader for ``.sqlite``
-    databases (already-converted Abaqus results) so they bake in-browser
-    without a native Abaqus exporter. Native ``.odb`` conversion remains
-    server-worker only (``abaqus`` capability).
 
-    ``src_key``: the source's storage key, recorded as the manifest's ``src`` as the worker's
-    bake records it. Without one the manifest names the staged file's stem, which in the
-    browser is a temporary name (``input``).
-    """
-    from ada.fem.results.artefacts import bake_fea_artefacts_from_source
+def _sin_bake_plan(reader, bake_steps=None) -> "tuple[list[int] | None, list[int], str | None]":
+    """``(steps, lazy_steps, steps_hint)`` of a browser bake of a SIN stream reader.
 
+    Cheap: the stored cases come from each RV* record's first word, read when the
+    reader opened (:meth:`SinStreamReader.stored_steps`); no result value is read.
+    ``steps`` None bakes every case (a deck without combinations, ``"all"``)."""
+    from ada.fem.results.artefacts.bake import LAZY_BASE_HINT, LAZY_STEPS_HINT
+
+    stored = list(reader.stored_steps())
+    choice = BROWSER_BAKE_STEPS if bake_steps is None else bake_steps
+    if choice == "all":
+        unstored = [n for n in getattr(reader, "_offered", []) if n not in set(stored)]
+        if not unstored:
+            return None, [], None
+        return stored, [], LAZY_BASE_HINT
+    if choice == "first":
+        steps = stored[:1]
+    else:
+        steps = sorted({int(s) for s in choice})
+    lazy = [n for n in stored if n not in set(steps)]
+    return steps, lazy, (LAZY_STEPS_HINT if lazy else LAZY_BASE_HINT)
+
+
+class _ActivityFetcher:
+    """A range fetcher that tells ``prog`` about every fetch (:meth:`ConversionProgress.heartbeat`).
+
+    Decoding one large result case is minutes of range reads with no bake unit
+    finishing in between; each read is a heartbeat, so the browser's inactivity
+    timer never takes a healthy bake for a hung one, and the page shows how much
+    of the source has been read."""
+
+    def __init__(self, fetcher, prog: ConversionProgress) -> None:
+        self._fetcher = fetcher
+        self._prog = prog
+        self.read_bytes = 0
+
+    def size(self) -> int:
+        return self._fetcher.size()
+
+    def fetch(self, offset: int, length: int) -> bytes:
+        data = self._fetcher.fetch(offset, length)
+        self.read_bytes += len(data)
+        size = self._fetcher.size() or 1
+        self._prog.heartbeat(f"{self.read_bytes / 1e6:.0f} MB read, {self.read_bytes / size:.2f}x the source")
+        return data
+
+    def close(self) -> None:
+        close = getattr(self._fetcher, "close", None)
+        if callable(close):
+            close()
+
+    def __getattr__(self, name: str):
+        return getattr(self._fetcher, name)
+
+
+class _Shipper:
+    """``on_artefact`` of a bake that ships each file as it lands: ``upload(name, bytes)``,
+    then the file is freed from MEMFS (the manifest is built from in-memory metas and never
+    re-reads a blob). ``prefix`` goes before every uploaded name (``cases/<n>-<hash8>/``).
+
+    ``upload`` returning ``False`` says the server already holds what is being shipped (a
+    case another viewer or the server stored first: HTTP 409); :attr:`exists` is then set
+    and nothing more is sent. Any other failure must raise, so the bake aborts rather than
+    silently dropping a file.
+
+    An ``upload`` with ``takes_path = True`` is handed the file's PATH instead of its bytes:
+    the browser worker reads it straight from MEMFS on the JS side (``pyodide.FS.readFile``)
+    and posts that. Handing bytes over meant converting every artefact Python -> JS
+    (``to_js``), which Pyodide refused for some field blobs ("Unknown typed array type
+    'Uint8Array'"), failing the bake on its first one."""
+
+    def __init__(self, upload, prog: ConversionProgress | None = None, prefix: str = "") -> None:
+        self._upload = upload
+        self._prog = prog
+        self._prefix = prefix
+        self.shipped: list[str] = []
+        self.bytes = 0
+        self.exists = False
+
+    def ship(self, path, *, remove: bool = True) -> None:
+        import os
+
+        if self.exists:
+            return
+        name = os.path.basename(str(path))
+        if getattr(self._upload, "takes_path", False):
+            size = os.path.getsize(path)
+            status = self._upload(self._prefix + name, str(path))
+        else:
+            with open(path, "rb") as fh:
+                data = fh.read()
+            size = len(data)
+            status = self._upload(self._prefix + name, data)
+            del data
+        if status is False:
+            self.exists = True
+            return
+        self.shipped.append(name)
+        self.bytes += size
+        if self._prog is not None:
+            self._prog.heartbeat(f"uploaded {name}")
+        if remove:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    __call__ = ship
+
+
+def _register_fea_reader(ext: str) -> None:
     if (ext or "").lower().lstrip(".") == "sqlite":
         from ada.fem.formats.abaqus.results.sqlite_stream import (
             register as _register_sqlite,
@@ -511,12 +617,119 @@ def bake_fea(src: str, ext: str, src_key: str | None = None, on_progress=None) -
         # no browser has — registering it here would only defer the failure.
         _register_sqlite(odb=False)
 
+
+def _bake_summary(shipper: _Shipper) -> str:
+    import json
+
+    if "fea.manifest.json" not in shipper.shipped:
+        raise RuntimeError("FEA bake produced no manifest")
+    return json.dumps(
+        {
+            "count": len(shipper.shipped),
+            "files": shipper.shipped,
+            "manifest": "fea.manifest.json",
+            "bytes": shipper.bytes,
+        }
+    )
+
+
+def _bake_sin_reader(
+    reader, out_dir, src: str, prog: ConversionProgress, label: str, on_artefact=None, bake_steps=None
+):
+    """A browser bake of a SIN stream reader, on par with the worker's: the mesh and a
+    preliminary manifest first (``partial_manifests``), the fields as they land, the load
+    combinations listed for on-request materialisation -- and, by default, the first stored
+    case only, the others listed to be baked on request (:func:`_sin_bake_plan`).
+
+    The source's record index goes out first (``fea.sin_index.bin``, the manifest's
+    ``source_index``): what opening the SIN found, so a later bake of one case opens it from
+    there instead of scanning the file again (:mod:`~ada.fem.formats.sesam.results.sin_index`)."""
+    from ada.fem.formats.sesam.results.sin_index import write_index_artefact
+    from ada.fem.results.artefacts import bake_artefacts
+
+    steps, lazy, hint = _sin_bake_plan(reader, bake_steps)
+    sin = getattr(reader, "sin", None)
+
+    def source_index():
+        # Called by the bake once the model is out (the mesh and a preliminary manifest).
+        if sin is None:
+            return None
+        prog.phase("writing the record index")
+        written = write_index_artefact(sin, out_dir)
+        if written is None:
+            return None
+        path, entry = written
+        if on_artefact is not None:
+            on_artefact(path)
+        return entry
+
+    return bake_artefacts(
+        _PhasedReader(reader, prog),
+        out_dir,
+        src=src,
+        steps=steps,
+        lazy_steps=lazy,
+        steps_hint=hint,
+        partial_manifests=True,
+        on_artefact=on_artefact,
+        on_progress=prog.labelled(label, 0.1, 0.98),
+        source_index=source_index,
+        partial_manifest_interval=BROWSER_PARTIAL_MANIFEST_INTERVAL,
+    )
+
+
+#: The browser bake re-writes its preliminary manifest as fields land at most this often
+#: (seconds): every field's was most of a large deck's writing time, for a viewer that adds
+#: fields as fast as it can load them anyway.
+BROWSER_PARTIAL_MANIFEST_INTERVAL = 3.0
+
+
+def bake_fea(
+    src: str, ext: str, src_key: str | None = None, on_progress=None, upload=None, bake_steps=None
+) -> "bytes | str":
+    """FEA result → streaming-viewer artefact tree, returned as a zip -- or, with ``upload``,
+    shipped file by file as it lands (see :func:`_streamed_sin_bake_to`) and a JSON summary
+    returned.
+
+    Registers the pure-Python stdlib ``sqlite3`` stream reader for ``.sqlite``
+    databases (already-converted Abaqus results) so they bake in-browser
+    without a native Abaqus exporter. Native ``.odb`` conversion remains
+    server-worker only (``abaqus`` capability).
+
+    A ``.sin`` bakes like the streamed one: the mesh first, then (by default) the first
+    stored case only, the others listed to be baked on request (``bake_steps``, see
+    :data:`BROWSER_BAKE_STEPS`). Other formats bake every step, the load combinations of a
+    deck that defines them left lazy.
+
+    ``src_key``: the source's storage key, recorded as the manifest's ``src`` as the worker's
+    bake records it. Without one the manifest names the staged file's stem, which in the
+    browser is a temporary name (``input``).
+    """
+    from ada.fem.results.artefacts import bake_fea_artefacts_from_source
+
+    _register_fea_reader(ext)
     prog = as_progress(on_progress)
     prog("reading FEA result", 0.02)
     out_dir = _fresh_bake_dir()
-    bake_fea_artefacts_from_source(
-        src, out_dir, src_key=src_key or "", on_progress=prog.labelled("baking FEA artefacts", 0.1, 0.95)
-    )
+    shipper = _Shipper(upload, prog) if upload is not None else None
+    label = "baking + uploading FEA artefacts" if shipper else "baking FEA artefacts"
+    if (ext or "").lower().lstrip(".") == "sin":
+        from ada.fem.formats.sesam.results.read_sin import SinStreamReader
+        from ada.fem.formats.sesam.results.sin_reader import open_sin
+
+        with SinStreamReader(open_sin(str(src))) as reader:
+            _bake_sin_reader(reader, out_dir, src_key or pathlib.Path(src).stem, prog, label, shipper, bake_steps)
+    else:
+        bake_fea_artefacts_from_source(
+            src,
+            out_dir,
+            src_key=src_key or "",
+            on_progress=prog.labelled(label, 0.1, 0.95),
+            on_artefact=shipper,
+            partial_manifests=shipper is not None,
+        )
+    if shipper is not None:
+        return _bake_summary(shipper)
     prog("zipping artefacts", 0.96)
     return _zip_bake_dir(out_dir)
 
@@ -612,7 +825,120 @@ def _streamed_sin_result(fetcher, step: int | None = None, *, pick_first_step: b
         sin.close()
 
 
-def _streamed_sin_bake(fetcher, src_key: str | None = None, prog: ConversionProgress | None = None) -> bytes:
+def _first_case_prefetch(bake_steps):
+    """The `prefetch_case` of a base bake: its first stored case, when that is all it bakes."""
+    choice = BROWSER_BAKE_STEPS if bake_steps is None else bake_steps
+    return "first" if choice == "first" else None
+
+
+def _stored_case_prefetch(manifest, case):
+    """The `prefetch_case` of a one-case bake: that case, when it is a stored case (a
+    combination is read from its basic cases' records, which it does not name)."""
+    import json
+
+    from ada.fem.results.artefacts.combine import find_combination
+
+    try:
+        doc = json.loads(manifest) if isinstance(manifest, (str, bytes, bytearray)) else manifest
+        return int(case) if find_combination(doc, int(case)).get("stored") else None
+    except Exception:  # noqa: BLE001 - a hint; the bake reports a bad manifest itself
+        return None
+
+
+def _open_streamed_sin(fetcher, prog: ConversionProgress, prefetch_case=None, index=None):
+    """A :class:`SinStreamReader` over a range fetcher, every fetch a heartbeat.
+
+    Opening it is one pass over the file's record index: every record's width and first
+    word (its result case), read with the pointer tables and kept, so no later step sweeps
+    the file for them again (see ``sin_reader._decode_type_block``).
+
+    ``index``: the source's persisted record index (bytes, or a range fetcher of the
+    ``fea.sin_index.bin`` a base bake wrote): opened from it, no pass at all. One that is
+    not this source's (or unreadable) is logged and the file scanned as without one."""
+    from ada.fem.formats.sesam.results.byte_source import PagedByteSource
+    from ada.fem.formats.sesam.results.read_sin import SinStreamReader
+    from ada.fem.formats.sesam.results.sin_index import read_index
+
+    idx = None
+    if index is not None:
+        prog.phase("reading the record index")
+        try:
+            idx = read_index(index)
+        except Exception as why:  # noqa: BLE001 - IndexMismatch, or a failed fetch: scan instead
+            from ada.config import logger
+
+            logger.warning("SIN record index not used (%s); scanning the source", why)
+    if idx is None:
+        prog.phase("indexing the result records")
+    return SinStreamReader(
+        PagedByteSource(_ActivityFetcher(fetcher, prog), max_resident_bytes=BROWSER_PAGE_CACHE_BYTES),
+        prefetch_case=prefetch_case,
+        index=idx,
+    )
+
+
+#: The page cache of a browser read (PagedByteSource), in the wasm heap. Small: a pass reads
+#: each page about once (the pointer tables are walked in file order, a case's records page
+#: by page), the worker keeps the source's pages in OPFS for the next pass, and the heap a
+#: session keeps growing never shrinks.
+BROWSER_PAGE_CACHE_BYTES = 64 << 20
+
+
+class _PhasedReader:
+    """A stream reader that names, in ``prog``, the part of the bake each call is for --
+    the mesh, the beam solids, the result case and field being read -- so the page (and
+    every heartbeat) says what is running, not only how much has been read."""
+
+    _PHASES = {
+        "read_mesh_geometry": "reading the mesh",
+        "try_solid_beams": "building the beam solids",
+        "field_specs": "reading the first result case",
+        "element_field_specs": "reading the first result case",
+        "try_element_properties": "reading the element properties",
+    }
+
+    def __init__(self, reader, prog: ConversionProgress) -> None:
+        self._reader = reader
+        self._prog = prog
+
+    def __getattr__(self, name: str):
+        import functools
+
+        attr = getattr(self._reader, name)
+        phase = self._PHASES.get(name)
+        if name in ("iter_field_steps", "iter_element_field_steps"):
+
+            def phase_of(arg):
+                field = getattr(arg, "name", arg)
+                cases = getattr(self._reader, "_steps", None) or []
+                case = f"case {cases[0]}" if len(cases) == 1 else "the result cases"
+                return f"reading {case}: {field}"
+
+        elif phase is not None:
+
+            def phase_of(_arg=None):
+                return phase
+
+        else:
+            return attr
+
+        @functools.wraps(attr)
+        def call(*args, **kwargs):
+            self._prog.phase(phase_of(args[0] if args else None))
+            return attr(*args, **kwargs)
+
+        return call
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._reader.close()
+
+
+def _streamed_sin_bake(
+    fetcher, src_key: str | None = None, prog: ConversionProgress | None = None, bake_steps=None
+) -> bytes:
     """Bake a SIN → streaming-viewer artefact tree (zip), reading the source
     over a range fetcher and **one step at a time**.
 
@@ -623,23 +949,24 @@ def _streamed_sin_bake(fetcher, src_key: str | None = None, prog: ConversionProg
     multi-step result. This buffered variant still gathers the whole
     artefact tree on MEMFS and zips it — see :func:`_streamed_sin_bake_to`
     for the per-file streaming-upload variant that bounds the output side
-    too."""
-    from ada.fem.formats.sesam.results.byte_source import PagedByteSource
-    from ada.fem.formats.sesam.results.read_sin import SinStreamReader
-    from ada.fem.results.artefacts import bake_artefacts
-
+    too. Which cases are baked: see :data:`BROWSER_BAKE_STEPS`."""
     prog = as_progress(prog)
     prog("reading FEA result (streamed)", 0.02)
     out_dir = _fresh_bake_dir()
-    with SinStreamReader(PagedByteSource(fetcher)) as reader:
-        bake_artefacts(
-            reader, out_dir, src=src_key or "remote", on_progress=prog.labelled("baking FEA artefacts", 0.1, 0.95)
-        )
+    with _open_streamed_sin(fetcher, prog, _first_case_prefetch(bake_steps)) as reader:
+        _bake_sin_reader(reader, out_dir, src_key or "remote", prog, "baking FEA artefacts", None, bake_steps)
     prog("zipping artefacts", 0.96)
     return _zip_bake_dir(out_dir)
 
 
-def _streamed_sin_bake_to(fetcher, upload, src_key: str | None = None, prog: ConversionProgress | None = None) -> str:
+def _streamed_sin_bake_to(
+    fetcher,
+    upload,
+    src_key: str | None = None,
+    prog: ConversionProgress | None = None,
+    bake_steps=None,
+    session: bool = False,
+) -> str:
     """Bake a SIN → artefact tree, shipping **each file as it lands** via
     ``upload(name, bytes)`` and freeing it from MEMFS immediately.
 
@@ -652,49 +979,143 @@ def _streamed_sin_bake_to(fetcher, upload, src_key: str | None = None, prog: Con
     POST of one artefact; it must raise on failure so the bake aborts
     rather than silently dropping a file.
 
+    On par with the worker's bake: the mesh and a PRELIMINARY manifest ship before
+    any result record is decoded, then each field as it lands (``partial_manifests``),
+    so the host can draw the model while the bake runs. By default only the first
+    stored case is baked; the others and the load combinations are listed in
+    ``combination_steps`` to be baked / computed on request (:data:`BROWSER_BAKE_STEPS`,
+    :func:`run_stream`'s ``fea_case``).
+
     Returns a small JSON summary (file count + manifest filename) — there
     is no aggregate blob to hand back, the host already has every file.
     """
-    import json
-    import os
-
-    from ada.fem.formats.sesam.results.byte_source import PagedByteSource
-    from ada.fem.formats.sesam.results.read_sin import SinStreamReader
-    from ada.fem.results.artefacts import bake_artefacts
-
     out_dir = _fresh_bake_dir()
-    shipped: list[str] = []
-    total_bytes = 0
+    prog = as_progress(prog)
+    shipper = _Shipper(upload, prog)
+    prog("reading FEA result (streamed)", 0.02)
+    reader = _open_streamed_sin(fetcher, prog, _first_case_prefetch(bake_steps))
+    try:
+        _bake_sin_reader(
+            reader, out_dir, src_key or "remote", prog, "baking + uploading FEA artefacts", shipper, bake_steps
+        )
+    except BaseException:
+        reader.close()
+        raise
+    if session:
+        # Kept open: the cases baked next (on request, or in the background) skip opening it.
+        _keep_session(src_key, fetcher, reader)
+    else:
+        reader.close()
+    return _bake_summary(shipper)
 
-    def _ship(path) -> None:
-        nonlocal total_bytes
-        name = os.path.basename(str(path))
-        with open(path, "rb") as fh:
-            data = fh.read()
-        upload(name, data)
-        shipped.append(name)
-        total_bytes += len(data)
-        # Free the artefact the instant it's shipped — the manifest is
-        # built from in-memory metas, never re-reads the blob bytes.
+
+#: The reader of the source this (browser) worker baked last, kept open between bakes when
+#: the host asks (``session``): ``{"key": (source key, size), "reader": SinStreamReader}``.
+#: Opening a large SIN -- even from its record index -- is most of a one-case bake (the
+#: mesh of every superelement, the static tables); a kept reader bakes the next case from
+#: the records alone. One source at a time; a bake of another replaces it.
+_SESSION: dict = {}
+
+
+def _session_reader(src_key, fetcher, prog: ConversionProgress):
+    """The kept reader of ``src_key``, its byte source now reading through ``fetcher`` (a
+    new request's: the last one's presigned URL may have expired), or None."""
+    key = (src_key, int(fetcher.size()))
+    if not src_key or _SESSION.get("key") != key:
+        return None
+    reader = _SESSION["reader"]
+    reader.sin.source._fetcher = _ActivityFetcher(fetcher, prog)
+    return reader
+
+
+def _keep_session(src_key, fetcher, reader) -> None:
+    old = _SESSION.get("reader")
+    if old is not None and old is not reader:
+        close_session()
+    # What the last bake decoded is not kept: the next one selects its own case.
+    reader._rep = None
+    reader._step_cache = None
+    _SESSION.clear()
+    _SESSION.update(key=(src_key, int(fetcher.size())), reader=reader)
+
+
+def close_session() -> None:
+    """Close the kept reader, if any (the host is done with this source)."""
+    reader = _SESSION.pop("reader", None)
+    _SESSION.clear()
+    if reader is not None:
         try:
-            os.remove(path)
-        except OSError:
+            reader.close()
+        except Exception:  # noqa: BLE001 - closing a kept reader is best-effort
             pass
 
-    prog = as_progress(prog)
-    prog("reading FEA result (streamed)", 0.02)
-    with SinStreamReader(PagedByteSource(fetcher)) as reader:
-        bake_artefacts(
-            reader,
-            out_dir,
-            src=src_key or "remote",
-            on_artefact=_ship,
-            on_progress=prog.labelled("baking + uploading FEA artefacts", 0.1, 0.98),
-        )
 
-    if "fea.manifest.json" not in shipped:
-        raise RuntimeError("FEA bake produced no manifest")
-    return json.dumps({"count": len(shipped), "files": shipped, "manifest": "fea.manifest.json", "bytes": total_bytes})
+def _bake_case(reader, upload, manifest, case, prog: ConversionProgress) -> str:
+    """One lazy case of a base bake (a stored case it left out, or a combination needing the
+    raw records) baked from ``reader`` and shipped under ``cases/<n>-<recipeHash8>/``: the
+    single-step blobs first, ``fea.case.json`` last, so the server's case cache only ever
+    holds complete cases. Returns ``{"overlay", "case_dir", "files", "bytes",
+    "already_cached"}`` as JSON; ``already_cached``: the server held the case already
+    (another viewer, or the server's own job, stored it first -- first writer wins) and the
+    host reads that one instead."""
+    import json
+    import os
+    import tempfile
+
+    from ada.fem.results.artefacts.combine import (
+        CASE_OVERLAY_NAME,
+        case_dir_name,
+        find_combination,
+        materialise_case_from_reader,
+    )
+
+    if isinstance(manifest, (str, bytes, bytearray)):
+        manifest = json.loads(manifest)
+    entry = find_combination(manifest, int(case))
+    case_dir = case_dir_name(entry)
+    out_dir = tempfile.mkdtemp(prefix="wasm-fea-case-")
+    prog(f"baking step {int(entry['n'])}", 0.05)
+    overlay = materialise_case_from_reader(
+        _PhasedReader(reader, prog),
+        manifest,
+        entry,
+        out_dir,
+        on_progress=prog.labelled(f"baking step {int(entry['n'])}", 0.1, 0.9),
+    )
+    shipper = _Shipper(upload, prog, prefix=f"cases/{case_dir}/")
+    names = sorted(n for n in os.listdir(out_dir) if n != CASE_OVERLAY_NAME)
+    prog("uploading the step", 0.92)
+    for name in [*names, CASE_OVERLAY_NAME]:
+        shipper.ship(os.path.join(out_dir, name))
+        if shipper.exists:
+            break
+    for name in os.listdir(out_dir):
+        try:
+            os.remove(os.path.join(out_dir, name))
+        except OSError:
+            pass
+    return json.dumps(
+        {
+            "overlay": overlay,
+            "case_dir": case_dir,
+            "files": shipper.shipped,
+            "bytes": shipper.bytes,
+            "already_cached": shipper.exists,
+        }
+    )
+
+
+def bake_fea_case(src: str, ext: str, upload, manifest, case: int, on_progress=None) -> str:
+    """:func:`_bake_case` over a staged source file (the browser's buffered path)."""
+    from ada.fem.formats.sesam.results.read_sin import SinStreamReader
+    from ada.fem.formats.sesam.results.sin_reader import open_sin
+
+    if (ext or "").lower().lstrip(".") != "sin":
+        raise RuntimeError(f"wasm_convert: a lazy case is baked in the browser from a .sin only, not {ext!r}")
+    prog = as_progress(on_progress)
+    prog("reading FEA result", 0.02)
+    with SinStreamReader(open_sin(str(src))) as reader:
+        return _bake_case(reader, upload, manifest, case, prog)
 
 
 def run_stream(
@@ -706,6 +1127,11 @@ def run_stream(
     upload=None,
     src_key: str | None = None,
     on_progress=None,
+    bake_steps=None,
+    manifest=None,
+    case: int | None = None,
+    index=None,
+    session: bool = False,
 ):
     """Streamed counterpart of :func:`run` — convert from a *range fetcher*
     rather than a fully-staged source file.
@@ -713,37 +1139,96 @@ def run_stream(
     Used by the browser worker for sources too large to hold in wasm memory:
     the host bridges an HTTP-``Range`` / ``fetch`` reader as ``fetcher``
     (``size()`` / ``fetch(offset, length) -> bytes``) and this streams over
-    it. Supports ``fea_glb`` (Sesam ``.sin`` → single-step GLB) and ``fea``
-    (``.sin`` → artefact-tree bake); other formats stay on the buffered
-    :func:`run` path.
+    it. Supports ``fea_glb`` (Sesam ``.sin`` → single-step GLB), ``fea``
+    (``.sin`` → artefact-tree bake) and ``fea_case`` (one lazy case of a base
+    bake); other formats stay on the buffered :func:`run` path.
 
     For ``fea``: pass an ``upload(name, bytes)`` callback to stream each
     artefact file out as it bakes (returns a JSON summary string); omit it
     to get the whole tree back as a single zip (``bytes``). ``src_key``: the source's
     storage key, recorded as the manifest's ``src`` (see :func:`bake_fea`).
+    ``bake_steps``: which cases are baked up front (:data:`BROWSER_BAKE_STEPS`; by
+    default the first stored case, the rest listed to be baked on request).
 
-    ``on_progress(stage, fraction)``: told as the conversion goes (see :func:`run`).
+    For ``fea_case``: ``manifest`` (the base manifest, JSON or a dict) and ``case`` (an
+    entry of its ``combination_steps``: a stored case the bake left out, or a combination
+    that needs the raw records) -- that one case is baked from the source records and
+    shipped through ``upload`` as ``cases/<n>-<recipeHash8>/<file>``, its overlay last.
+    ``upload`` returning ``False`` means the server already holds the case. Returns the
+    JSON of :func:`_bake_case`. ``index``: the source's persisted record index (bytes, or a
+    range fetcher of the ``fea.sin_index.bin`` the base bake wrote, its manifest's
+    ``source_index``): the SIN is opened from it and only the case's records are read.
+    ``session``: keep the reader open after the bake (``fea``, ``fea_case``) and bake from the
+    one kept for this source when there is one (``fea_case``): see :data:`_SESSION`.
+
+    ``on_progress(stage, fraction)``: told as the conversion goes (see :func:`run`). Every
+    range fetch is a heartbeat too (:meth:`ConversionProgress.heartbeat`), so a long
+    decode of one case is never silent.
     """
     fmt = (fmt or "").lower()
     target = (target or "glb").lower()
     prog = as_progress(on_progress)
-    if fmt == "fea":
-        if upload is not None:
-            out = _streamed_sin_bake_to(fetcher, upload, src_key, prog)
-        else:
-            out = _streamed_sin_bake(fetcher, src_key, prog)
-    elif fmt == "fea_glb":
-        prog("reading FEA result (streamed)", 0.02)
-        out = _fea_result_glb_bytes(_streamed_sin_result(fetcher, step=step, pick_first_step=True), prog)
-    else:
-        raise RuntimeError(f"wasm_convert: streaming source not supported for fmt={fmt!r} (only fea / fea_glb)")
+    from ada.core.heartbeat import listening
+
+    # Long CPU-bound loops tick (ada.core.heartbeat): the page hears the bake is alive.
+    with listening(prog.heartbeat):
+        out = _run_stream(fmt, target, fetcher, step, upload, src_key, prog, bake_steps, manifest, case, index, session)
     prog("done", 1.0)
     return out
 
 
-def _run(fmt: str, ext: str, target: str, src: str, src_key: str | None, prog: ConversionProgress):
+def _run_stream(
+    fmt,
+    target,
+    fetcher,
+    step,
+    upload,
+    src_key,
+    prog: ConversionProgress,
+    bake_steps,
+    manifest,
+    case,
+    index=None,
+    session=False,
+):
     if fmt == "fea":
-        return bake_fea(src, ext, src_key, on_progress=prog)
+        if upload is not None:
+            return _streamed_sin_bake_to(fetcher, upload, src_key, prog, bake_steps, session)
+        return _streamed_sin_bake(fetcher, src_key, prog, bake_steps)
+    if fmt == "fea_case":
+        if upload is None or manifest is None or case is None:
+            raise RuntimeError("wasm_convert: fea_case needs upload, manifest and case")
+        prog("reading FEA result (streamed)", 0.02)
+        reader = _session_reader(src_key, fetcher, prog) if session else None
+        if reader is not None:
+            prog.phase("reading from the open source")
+        else:
+            reader = _open_streamed_sin(fetcher, prog, _stored_case_prefetch(manifest, case), index)
+        try:
+            out = _bake_case(reader, upload, manifest, int(case), prog)
+        except BaseException:
+            if _SESSION.get("reader") is reader:
+                _SESSION.clear()
+            reader.close()
+            raise
+        if session:
+            _keep_session(src_key, fetcher, reader)
+        else:
+            reader.close()
+        return out
+    if fmt == "fea_glb":
+        prog("reading FEA result (streamed)", 0.02)
+        return _fea_result_glb_bytes(_streamed_sin_result(fetcher, step=step, pick_first_step=True), prog)
+    raise RuntimeError(f"wasm_convert: streaming source not supported for fmt={fmt!r} (only fea / fea_case / fea_glb)")
+
+
+def _run(fmt: str, ext: str, target: str, src: str, src_key: str | None, prog: ConversionProgress, **fea):
+    if fmt == "fea":
+        return bake_fea(src, ext, src_key, on_progress=prog, upload=fea.get("upload"), bake_steps=fea.get("bake_steps"))
+    if fmt == "fea_case":
+        if fea.get("upload") is None or fea.get("manifest") is None or fea.get("case") is None:
+            raise RuntimeError("wasm_convert: fea_case needs upload, manifest and case")
+        return bake_fea_case(src, ext, fea["upload"], fea["manifest"], int(fea["case"]), on_progress=prog)
     if fmt == "fea_glb":
         return fea_result_to_glb(src, on_progress=prog)
     if fmt == "mesh":
@@ -771,13 +1256,21 @@ def run(
     src: str,
     src_key: str | None = None,
     on_progress=None,
-) -> bytes:
+    upload=None,
+    bake_steps=None,
+    manifest=None,
+    case: int | None = None,
+) -> "bytes | str":
     """Convert ``src`` (a path on the pyodide FS) and return the output bytes.
 
     ``fmt`` is the wasm source-format class (sat/ifc/step/fem/genie/mesh/fea/
-    fea_glb); ``ext`` the source file extension; ``target`` the requested
+    fea_case/fea_glb); ``ext`` the source file extension; ``target`` the requested
     output format. ``src_key``: the source's storage key, which an FEA bake records as its
     manifest's ``src`` (see :func:`bake_fea`); the other formats ignore it.
+
+    ``upload``, ``bake_steps``, ``manifest``, ``case``: an FEA bake's, as for
+    :func:`run_stream` -- with ``upload`` the bake ships file by file and returns its JSON
+    summary instead of a zip; ``fea_case`` bakes one lazy case.
 
     ``on_progress(stage, fraction)``: told as the conversion goes -- reading the source,
     building the scene, tessellating (with an ``i/N objects`` count), writing the output,
@@ -788,6 +1281,11 @@ def run(
     fmt = (fmt or "").lower()
     target = (target or "glb").lower()
     prog = as_progress(on_progress)
-    out = _run(fmt, ext, target, src, src_key, prog)
+    from ada.core.heartbeat import listening
+
+    with listening(prog.heartbeat):
+        out = _run(
+            fmt, ext, target, src, src_key, prog, upload=upload, bake_steps=bake_steps, manifest=manifest, case=case
+        )
     prog("done", 1.0)
     return out

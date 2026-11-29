@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import type { FeaCaseOverlay, FeaCombinationStep, FeaEnvelope, FeaManifest } from "../../services/api/fea";
 import {
   chooseCaseEngine,
+  setRawCaseEngine,
   clearCaseCache,
   resolveCase,
   resolveEnvelope,
@@ -231,8 +232,15 @@ describe("local case engine", () => {
     assert.deepEqual(env?.scalar_range, { X: [-2, 3] });
   });
 
-  it("chooseCaseEngine: the server for needs_raw, the local engine for a Tier-A recipe", () => {
+  it("chooseCaseEngine: the raw engine for needs_raw, the local engine for a Tier-A recipe", () => {
+    // A Worker exists here: a needs_raw case goes to the raw engine (the browser's Pyodide
+    // bake where the fea_bake policy allows, the server's job otherwise -- feaRawEngine.ts).
+    setRawCaseEngine(undefined);
+    assert.equal(chooseCaseEngine(MANIFEST, RAW).kind, "local");
+    const w = g.Worker;
+    delete g.Worker;
     assert.equal(chooseCaseEngine(MANIFEST, RAW).kind, "server");
+    g.Worker = w;
     assert.equal(chooseCaseEngine({ ...MANIFEST, lazy_cases: undefined } as FeaManifest, STEP).kind, "server");
     assert.equal(chooseCaseEngine(MANIFEST, STEP).kind, "local");
   });

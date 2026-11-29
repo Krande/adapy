@@ -322,6 +322,47 @@ def combination_entry(
     return entry
 
 
+#: ``raw_reason`` of a stored case a bake left out (:func:`stored_case_entry`).
+STORED_CASE_REASON = "stored case not baked; baked from the source records on request"
+
+
+def stored_case_entry(n: int, *, name: str | None = None) -> dict:
+    """The ``combination_steps`` entry of a STORED case a bake left out on purpose.
+
+    A stored case is the trivial combination of itself, ``1.0 x n`` at phase 0, so
+    it is listed with the combinations and materialised by the same machinery:
+    ``stored: true`` says what it is, and ``needs_raw`` is always set -- none of its
+    values are in a baked stride, so Tier A cannot superpose it and every engine
+    bakes it from the source records (:func:`materialise_case_from_source`, or a
+    browser baking from a range-streamed source). Its overlay is a case overlay
+    like any other, under ``cases/<n>-<recipeHash8>/``, keyed by the recipe hash
+    of that trivial recipe. A viewer that predates ``stored`` shows it as a
+    combination computed on request, and gets it right.
+    """
+    terms = [(int(n), 1.0, 0.0)]
+    entry: dict = {"n": int(n)}
+    if name:
+        entry["name"] = str(name)
+    entry.update(
+        {
+            "stored": True,
+            "complex": False,
+            "terms": [[b, f, p] for b, f, p in terms],
+            "coefficients": [list(term_coefficients(1.0, 0.0))],
+            "needs_raw": True,
+            "recipe_hash": recipe_hash(n, False, terms),
+            "raw_reason": STORED_CASE_REASON,
+        }
+    )
+    return entry
+
+
+def combinations_only(manifest: Mapping) -> list[dict]:
+    """The ``combination_steps`` entries that are load combinations (not a stored
+    case the bake left out, :func:`stored_case_entry`)."""
+    return [e for e in manifest.get("combination_steps") or [] if not e.get("stored")]
+
+
 def case_dir_name(entry: Mapping) -> str:
     """``<n>-<recipeHash8>``, the case's directory under :data:`CASES_PREFIX`."""
     return f"{int(entry['n'])}-{str(entry['recipe_hash'])[:8]}"
@@ -739,23 +780,60 @@ def materialise_case_from_source(
     field blobs ARE the case's blobs (same names, same header); only the
     per-case fields are kept, and the overlay is written last.
     """
+    from .readers import make_stream_reader
+
+    entry = find_combination(manifest, case)
+    with make_stream_reader(src_path, steps=[int(entry["n"])]) as reader:
+        return materialise_case_from_reader(reader, manifest, entry, out_dir, work_dir=work_dir)
+
+
+#: The bake's mesh artefacts: a one-case bake writes them too, and a case needs none.
+_MESH_ARTEFACT_PREFIXES = ("fea.mesh.", "fea.beam_solids.")
+
+
+def materialise_case_from_reader(
+    reader,
+    manifest: Mapping,
+    case: int | Mapping,
+    out_dir: os.PathLike,
+    *,
+    work_dir: os.PathLike | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
+) -> dict:
+    """:func:`materialise_case_from_source` over an open stream reader.
+
+    The browser's raw path: the reader is a SIN stream reader over a
+    range-streamed source, so the case is read from the records without the file
+    ever being staged. The bake of the one case runs exactly as from a path (same
+    reader class, same writers), its mesh artefacts are dropped as they land, and
+    its single-step blobs and the overlay go into ``out_dir``. ``on_progress``:
+    the bake's (see :func:`~.bake.bake_artefacts`).
+    """
     import shutil
     import tempfile
 
-    from .bake import bake_fea_artefacts_from_source
+    from .bake import bake_artefacts
 
     entry = find_combination(manifest, case)
     out_dir = pathlib.Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="fea-case-raw-", dir=work_dir))
+
+    def _drop_mesh(path: pathlib.Path) -> None:
+        # Not needed by a case, and on a large model the biggest files of the bake.
+        if path.name.startswith(_MESH_ARTEFACT_PREFIXES):
+            path.unlink(missing_ok=True)
+
     try:
-        bake = bake_fea_artefacts_from_source(
-            src_path,
+        bake = bake_artefacts(
+            reader,
             tmp,
-            src_key=str(manifest.get("src", "")),
+            src=str(manifest.get("src", "")),
             include_beam_solids=False,
             steps=[int(entry["n"])],
-            lazy_combinations=False,
+            on_artefact=_drop_mesh,
+            mesh_artefacts=False,
+            on_progress=on_progress,
         )
         single = json.loads(bake.manifest_path.read_text(encoding="utf-8"))
         wanted = set(case_fields(manifest))
@@ -844,8 +922,9 @@ def envelope(
 
     Each case is materialised by :func:`superpose_case` (so derived components
     are enveloped after derivation, not superposed). Cases needing the raw
-    records are skipped unless named explicitly, which raises."""
-    entries = manifest.get("combination_steps") or []
+    records are skipped unless named explicitly, which raises. A stored case the
+    bake left out (``stored``) is not a combination and is never enveloped."""
+    entries = combinations_only(manifest)
     if cases is None:
         chosen = [int(e["n"]) for e in entries if not e.get("needs_raw")]
     else:
@@ -935,7 +1014,7 @@ def write_envelope(
                 "governing_url": gov_name,
             }
         )
-    all_cases = [int(e["n"]) for e in manifest.get("combination_steps") or []]
+    all_cases = [int(e["n"]) for e in combinations_only(manifest)]
     doc = {
         "version": LAZY_CASES_VERSION,
         "kind": "fea_envelope",
@@ -967,12 +1046,16 @@ __all__ = [
     "case_fields",
     "case_overlay",
     "classify_fields",
+    "STORED_CASE_REASON",
     "combination_entry",
+    "combinations_only",
     "derivation_ops_table",
     "envelope",
     "local_stride_fetcher",
     "materialise_case",
+    "materialise_case_from_reader",
     "materialise_case_from_source",
+    "stored_case_entry",
     "recipe_hash",
     "superpose",
     "superpose_case",

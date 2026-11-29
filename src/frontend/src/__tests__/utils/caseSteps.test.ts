@@ -9,6 +9,8 @@ import {
   legendScopeFor,
   mergeCaseSteps,
   nextCaseToPrefetch,
+  onRequestText,
+  combinationsOnly,
   slotCount,
   slotRef,
 } from "../../utils/scene/fea/caseSteps";
@@ -144,4 +146,38 @@ test("legend scope: case, stored, envelope, or nothing to say", () => {
     legendScopeFor({ hasCombinations: true, isCase: false, envelopeMode: true, envelopeAvailable: true }),
     { scope: "envelope", label: "over all combinations" },
   );
+});
+
+test("a stored step the bake left out is a slot baked on request, never prefetched", () => {
+  const lazy: Pick<FeaManifest, "result_cases" | "baked_steps" | "combination_steps"> = {
+    baked_steps: [1],
+    result_cases: [{ n: 1 }, { n: 2 }, { n: 101, combination: true }],
+    combination_steps: [
+      combo(2, { stored: true, needs_raw: true, terms: [[2, 1, 0]], coefficients: [[1, 0]] }),
+      combo(101, { needs_raw: true }),
+    ],
+  };
+  const slots = mergeCaseSteps(lazy, field("stress", 1));
+  assert.deepEqual(slots.map((s) => [s.kind, s.value, !!s.storedOnRequest]), [
+    ["stored", 1, false],
+    ["combination", 2, true],
+    ["combination", 101, false],
+  ]);
+  assert.deepEqual(slotRef(lazy, field("stress", 1), 1), { case: 2 });
+  assert.equal(onRequestText(slots[1]), "baked on request");
+  assert.equal(onRequestText(slots[2]), "computed on request");
+  // Walking the list never starts a bake of the source for a step nobody chose.
+  assert.equal(nextCaseToPrefetch(slots, 0), null);
+  assert.equal(nextCaseToPrefetch(slots, 1), 101);
+  assert.deepEqual(combinationsOnly(lazy.combination_steps).map((c) => c.n), [101]);
+});
+
+test("status text of a stored step baked on request", () => {
+  const s = { value: 7 };
+  assert.equal(caseStatusText(undefined, s), "baked on request");
+  assert.equal(caseStatusText({ status: "computing", progress: 0.3 }, s), "baking step 7… 30%");
+  assert.equal(caseStatusText({ status: "computing" }, s), "baking step 7…");
+  assert.equal(caseStatusText({ status: "ready", computed: true }, s), "baked");
+  assert.equal(caseStatusText({ status: "ready", computed: false }, s), "cached");
+  assert.equal(caseStatusText({ status: "error", error: "x" }, s), "bake failed");
 });

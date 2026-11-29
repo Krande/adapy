@@ -287,7 +287,7 @@ def _bake(path, out, monkeypatch, *, streamed: bool) -> dict:
 
     monkeypatch.delenv("ADA_FEA_SIN_FIELD_CACHE", raising=False)
     monkeypatch.setenv("ADA_FEA_SIN_STREAMER", "on" if streamed else "off")
-    bake_fea_artefacts_from_source(path, out, src_key="s")
+    bake_fea_artefacts_from_source(path, out, src_key="s", write_source_index=False)
     return _bake_digests(out)
 
 

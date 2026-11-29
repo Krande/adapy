@@ -200,6 +200,7 @@ describe("Pyodide worker progress wiring", () => {
   it("forwards a request's progress messages to the caller of a conversion", () => {
     const src = read("utils/pyodide/pyodide_converter.ts");
     assert.match(src, /data\.type === "progress"[\s\S]*?data\.reqId === reqId[\s\S]*?onProgress\?\.\(data\.message, data\.fraction\)/);
-    assert.equal((src.match(/awaitWorkerResult\(worker, reqId, opts\?\.onLog, opts\?\.onProgress\)/g) || []).length, 3);
+    assert.equal((src.match(/awaitWorkerResult\(worker, reqId, opts\?\.onLog, opts\?\.onProgress\)/g) || []).length, 2);
+    assert.match(src, /awaitWorkerResult\(worker, reqId, opts\.onLog, opts\.onProgress, opts\.onManifest\)/);
   });
 });

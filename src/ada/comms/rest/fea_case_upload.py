@@ -10,10 +10,11 @@ through ``POST /scopes/{scope}/fea/artefact`` with ``name`` =
 Nothing here trusts the client beyond the bytes it computed. Every file is
 checked against the FRESH base manifest the route reads:
 
-* the path: ``cases/<n>-<hash8>/fea.*``, where ``n`` is a Tier-A combination of
-  the manifest (not ``needs_raw``) and ``hash8`` its recipe hash's first eight
-  hex digits -- a recipe that changed since the client read the manifest is
-  refused;
+* the path: ``cases/<n>-<hash8>/fea.*``, where ``n`` is a lazy case of the
+  manifest (a combination, or a stored case the bake left out -- computed by
+  Tier A, or baked from the source records by the Pyodide raw path) and
+  ``hash8`` its recipe hash's first eight hex digits -- a recipe that changed
+  since the client read the manifest is refused;
 * a blob: one of the filenames the manifest gives the case fields' base blobs,
   exactly ``header_bytes + stride_bytes`` long (one step), with the right magic
   and a header that says one step of that stride;
@@ -86,8 +87,10 @@ def combination_entry(manifest: dict, cf: CaseFile) -> dict:
         raise CaseUploadError(
             409, f"case {cf.n}: recipe {cf.hash8} is not the bake's ({str(entry['recipe_hash'])[:8]})"
         )
-    if entry.get("needs_raw"):
-        raise CaseUploadError(422, f"case {cf.n} needs the raw records; only the server can materialise it")
+    # A ``needs_raw`` case (a stored case the bake left out, or a combination the
+    # strides cannot superpose) is accepted too: a browser bakes it from the
+    # range-streamed source records (the Pyodide raw path), as the server's own
+    # fea_case job would. The checks below are the same either way.
     return entry
 
 
