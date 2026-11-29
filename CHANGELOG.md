@@ -2,6 +2,16 @@
 
 
 
+## v0.182.0 (2026-11-29)
+
+### Feature
+
+* feat(fea): lazy browser SIN bake — mesh and first step first, other steps on request (#616)
+
+Co-authored-by: adapy-bundle-bot &lt;adapy-bundle-bot@users.noreply.github.com&gt;
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt; ([`8897a86`](https://github.com/Krande/adapy/commit/8897a86256724b1d772022935e9b2addf28d5932))
+
+
 ## v0.181.0 (2026-11-28)
 
 ### Feature
