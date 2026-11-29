@@ -2,7 +2,7 @@
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
 inputs-sha256 4086845b1cc976070e1d2201d35a20b53f0531ad1f9dcf5e8732c2e14964cf4a
-bundle-sha256 a12f0625e5c4ebdc14ccc60db5a728d1c3ba1ce020b934558de90e4c86550354
+bundle-sha256 9f445248a7574cc41e103e81e0c6bb36c4f2c541bb9a312852ab1d3868524a4d
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
