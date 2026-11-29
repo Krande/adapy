@@ -124,7 +124,6 @@ const ControlsProfileOptions: React.FC = () => {
                 </div>
             )}
             {message && <div className="text-gray-300" data-profile-message="">{message}</div>}
-            <SettingsProfileOptions/>
         </div>
     );
 };
@@ -132,9 +131,10 @@ const ControlsProfileOptions: React.FC = () => {
 /**
  * The settings profile -- today just the cell builder's grid step / snap distance (and whatever
  * else registers a section, `utils/settings/settingsProfile.ts`; the controls + shortcuts profile
- * above is its own, separate mechanism -- see `state/settingsProfileStore.ts`'s header). Lives
- * beside the controls profile (both are "a profile of settings"), simplest for now; it would read
- * just as well as its own Settings page once there is more than one section to show.
+ * above is its own, separate mechanism -- see `state/settingsProfileStore.ts`'s header). Its own
+ * Settings page ("Settings profiles", `components/settings/settingsSections.tsx`) now that there
+ * is more than one section to show -- the Controls page above keeps only the controls-and-
+ * shortcuts profile, which it edits directly.
  *
  * "Save as new..." and "Export" both capture the settings AS THEY ARE NOW, never a stale snapshot
  * from when the active profile was made or chosen: `confirmName` calls `createFromCurrent`, which
