@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 4086845b1cc976070e1d2201d35a20b53f0531ad1f9dcf5e8732c2e14964cf4a
-bundle-sha256 9f445248a7574cc41e103e81e0c6bb36c4f2c541bb9a312852ab1d3868524a4d
+inputs-sha256 a7fdcf55559fbc91f51d41d77f55510911cda215c40e4d207e819d22ea66238d
+bundle-sha256 a18136394b60ccba1750d2556e0c7ac090617b95eab66a63e96ca8fa16a3ada7
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -920,7 +920,7 @@ src/frontend/src/state/cellbuilder/bounds.ts a6fea44b90c665cdb521a9e1ac9b47e5d75
 src/frontend/src/state/cellbuilder/builderDefaults.ts a046b95b68e70e5ca2641494b7ee1466937368f8
 src/frontend/src/state/cellbuilder/builderVisibility.ts 8f3f5a14134af7b84832e3b7408a2f45440d7891
 src/frontend/src/state/cellbuilder/catalogsSlice.ts 74cd119a74778644989dc2583069407c2e842562
-src/frontend/src/state/cellbuilder/cellsSlice.ts 2066da1207b0ea4db05842d78520eda3f685779c
+src/frontend/src/state/cellbuilder/cellsSlice.ts f95e317c5f3924e0de945a26a7be7920ad880c50
 src/frontend/src/state/cellbuilder/compileFailures.ts 3e7f66bb03877ae41eac30a4a662443f8ec4e3ff
 src/frontend/src/state/cellbuilder/compileJobRunner.ts 9eaa4169dd7ca2bbc6b7b12ad1c28badcbb620ea
 src/frontend/src/state/cellbuilder/detailingSlice.ts 3ce217e0b5dffbb14f5ffef3092aec7727ed4586
