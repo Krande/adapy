@@ -314,3 +314,49 @@ test("insertEquipmentAtLocal (placementSlice) clears a stale ref selection", () 
     assert.equal(st().selection?.kind, "cell");
   });
 });
+
+// ── requestExtrude / clearExtrudeRequest -- the context menu's "Extrude"/"Extend" item, which
+// (unlike the keyboard's E) has no scene context of its own to start the tool with, so it only
+// selects the target and leaves a request for initScene.ts's subscription (which does hold the
+// scene) to fulfil and clear.
+
+test("requestExtrude (with a face) selects that face, closes the context menu, and leaves the request", () => {
+  withModel(() => {
+    const s1 = cellId("S1");
+    st().openContextMenu(10, 10, s1, 2);
+    st().requestExtrude(s1, 2);
+    assert.deepEqual(st().selection, { kind: "face", cellId: s1, faceIndex: 2 }, "the same pick E would act on");
+    assert.deepEqual(st().selectedCellIds, [s1]);
+    assert.deepEqual(st().selectedRefIds, []);
+    assert.equal(st().contextMenu, null, "the menu that asked for it closes, like every other menu action");
+    assert.deepEqual(st().extrudeRequest, { cellId: s1, faceIndex: 2 });
+  });
+});
+
+test("requestExtrude with no face selects the cell itself -- a loft member's Extend needs none", () => {
+  withModel(() => {
+    const s1 = cellId("S1");
+    st().requestExtrude(s1);
+    assert.deepEqual(st().selection, { kind: "cell", cellId: s1 });
+    assert.deepEqual(st().extrudeRequest, { cellId: s1, faceIndex: undefined });
+  });
+});
+
+test("requestExtrude is a no-op for a cell id that no longer exists (a stale menu)", () => {
+  withModel(() => {
+    const before = { selection: st().selection, extrudeRequest: st().extrudeRequest };
+    st().requestExtrude("no-such-cell", 0);
+    assert.deepEqual(st().selection, before.selection);
+    assert.deepEqual(st().extrudeRequest, before.extrudeRequest);
+  });
+});
+
+test("clearExtrudeRequest drops a fulfilled or abandoned request", () => {
+  withModel(() => {
+    const s1 = cellId("S1");
+    st().requestExtrude(s1, 0);
+    assert.notEqual(st().extrudeRequest, null);
+    st().clearExtrudeRequest();
+    assert.equal(st().extrudeRequest, null);
+  });
+});

@@ -34,6 +34,7 @@ import {disposeCellDimensions, disposeMoveMeasure} from "./cellDimensions";
 import {clearLongPress, onContextMenu, onPointerCancel, onPointerDown, onPointerMove, onPointerUp} from "./pointerTools";
 import {itemIncludeState} from "@/utils/cellbuilder/include";
 import {refIncludeState} from "@/utils/cellbuilder/refInclude";
+import {startCellExtrude, startLoftExtend} from "./insertTools";
 
 type BuilderState = ReturnType<typeof useCellBuilderStore.getState>;
 
@@ -257,6 +258,21 @@ export function initCellBuilderScene(host: BuilderViewHost): () => void {
             (s.mirrorDraft && (s.cells !== prev.cells || s.groups !== prev.groups || s.gridStep !== prev.gridStep))
         ) {
             rebuildMirrorPreview(ctx);
+        }
+        // The context menu's "Extrude"/"Extend" item: it already selected the target (and left
+        // its own face selected, for a box cell) when it set this, so starting the interactive
+        // tool here is exactly what pressing E would have done next -- this is simply the one
+        // place outside keyboard.ts that holds `ctx`, which `startCellExtrude`/`startLoftExtend`
+        // need for the live preview. Cleared either way: a target that vanished underneath the
+        // request (deleted, undone) is dropped rather than retried.
+        if (s.extrudeRequest && s.extrudeRequest !== prev.extrudeRequest) {
+            const {cellId, faceIndex} = s.extrudeRequest;
+            const cell = s.cells[cellId];
+            if (cell) {
+                if (cell.kind === "loft") startLoftExtend(ctx, cell);
+                else if (faceIndex !== undefined) startCellExtrude(ctx, cell, faceIndex);
+            }
+            useCellBuilderStore.getState().clearExtrudeRequest();
         }
         if (
             s.selection !== prev.selection ||

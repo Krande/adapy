@@ -9,17 +9,21 @@ import { useEquipmentCatalogStore } from "@/state/equipmentCatalogStore";
 import { CORE_PANEL_IDS, reveal } from "@/layout/panelActions";
 import { equipmentCadFitted, resizeRefusal } from "@/utils/cellbuilder/cellResize";
 import { itemStructure } from "@/utils/cellbuilder/include";
+import { bandFaceIds } from "@/utils/cellbuilder/loft";
 import { BOX_FACE_SIDES } from "@/utils/cellbuilder/snap";
 import { builderCellMenuItemsFor } from "@/plugins/builderCellMenuItems";
 
 // The cell context menu, opened by a long-press (touch) or right-click
-// (desktop) over a builder cell — see CellBuilderController. It offers the two
+// (desktop) over a builder cell — see CellBuilderController. It offers the
 // direct-manipulation gizmos (Move, Resize for spaces, openings and equipment,
-// Rotate for equipment), a jump to the parameter panel, Rename, what can be added
-// to it (a space: equipment, and a door / window / hatch on the side clicked; any
-// item of a structure: another space in that structure), and delete. Rendered via the
-// shared PositionedMenu portal so it clears the canvas/overlay stacking
-// contexts.
+// Rotate for equipment), the keyboard-only actions that act on a picked target
+// (Extrude/Extend, exclude/include a loft panel, Duplicate), a jump to the
+// parameter panel, Rename, what can be added to it (a space: equipment, and a
+// door / window / hatch on the side clicked; any item of a structure: another
+// space in that structure), the info-overlay toggle (a view setting, not tied
+// to the target, but there is nowhere else with a mouse this close to it) and
+// delete. Rendered via the shared PositionedMenu portal so it clears the
+// canvas/overlay stacking contexts.
 const CellBuilderContextMenu: React.FC = () => {
   const menu = useCellBuilderStore((s) => s.contextMenu);
   const cells = useCellBuilderStore((s) => s.cells);
@@ -34,6 +38,8 @@ const CellBuilderContextMenu: React.FC = () => {
   const equipmentTypes = useCellBuilderStore((s) => s.equipmentTypes);
   const groups = useCellBuilderStore((s) => s.groups);
   const loftMembers = useCellBuilderStore((s) => s.loftMembers);
+  const infoLabel = useCellBuilderStore((s) => s.infoLabel);
+  const setInfoLabel = useCellBuilderStore((s) => s.setInfoLabel);
 
   if (!menu) return null;
   const cell = cells[menu.cellId];
@@ -97,6 +103,71 @@ const CellBuilderContextMenu: React.FC = () => {
           },
         ]
       : []),
+    // E: interactive extrude (a box cell's picked face) or extend (a loft band's whole
+    // member, up its spine) — keyboard.ts's own E branch, started here through a request
+    // the scene subscription fulfils (`requestExtrude`): the menu has no scene context of
+    // its own, unlike the key handler. A box cell needs the right-clicked FACE (no face under
+    // the pointer = no-op there too); a loft band needs none.
+    ...(cell.kind === "loft"
+      ? [
+          {
+            key: "extend",
+            label: "Extend",
+            shortcut: "E",
+            onClick: () => st().requestExtrude(menu.cellId),
+          },
+        ]
+      : cell.kind === "cell" && menu.faceIndex !== undefined
+        ? [
+            {
+              key: "extrude",
+              label: "Extrude face",
+              shortcut: "E",
+              onClick: () => st().requestExtrude(menu.cellId, menu.faceIndex!),
+            },
+          ]
+        : []),
+    // Shift+X: exclude/include the right-clicked panel of a loft band (drops its plate on
+    // recompile) — the context-menu twin of keyboard.ts's Shift+X, which needs a FACE
+    // selected first; here the right-clicked face (menu.faceIndex, the same box materialIndex
+    // bandFaceIds maps from) stands in for it. No item for a face-less pick, same as the key.
+    ...(cell.kind === "loft" && cell.loft && menu.faceIndex !== undefined
+      ? (() => {
+          const loft = cell.loft!;
+          const { edges, caps } = bandFaceIds(loft);
+          const faceId = [...edges, caps[0], caps[1]][menu.faceIndex!];
+          if (!faceId) return [];
+          const excluded = loft.excludeFaces.includes(faceId);
+          return [
+            {
+              key: "loft-panel-include",
+              label: excluded ? "Include this panel" : "Exclude this panel",
+              shortcut: "Shift+X",
+              onClick: () => st().setLoftFaceExcluded(loft.member, faceId, !excluded),
+            },
+          ];
+        })()
+      : []),
+    // Shift+D: duplicate the pick in place (cells whole, a loft member with every bay, or a
+    // ref through its own plugin) and arm the move gizmo on the copies, exactly as the key
+    // does — unlike Move/Resize/Rotate above, this is offered for a loft band too.
+    {
+      key: "duplicate",
+      label: "Duplicate",
+      shortcut: "Shift+D",
+      onClick: () => {
+        pick();
+        st().duplicateSelection();
+      },
+    },
+    {
+      key: "toggle-info",
+      label: infoLabel ? "Hide info overlay" : "Show info overlay",
+      shortcut: "I",
+      separatorBefore: true,
+      title: "The selection's dimensions and mass beside it — a view setting, not only this item's",
+      onClick: () => setInfoLabel(!infoLabel),
+    },
     {
       key: "edit",
       // Equipment size/ports come from its type — edit the type in the catalog

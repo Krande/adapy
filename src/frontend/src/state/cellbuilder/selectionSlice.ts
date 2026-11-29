@@ -70,6 +70,19 @@ export interface SelectionSlice {
   /** Right-click-a-port menu (choose Move / Rotate for that equipment port):
    * screen position + which port on which equipment it was opened on. */
   portMenu: { x: number; y: number; cellId: string; portName: string } | null;
+  /** A request to start the interactive extrude tool (the context menu's "Extrude"/"Extend"
+   * item) on `cellId` -- `faceIndex` for a box cell's face, omitted for a loft member (which
+   * extends along its own spine). The keyboard's E key starts the tool directly because the
+   * controller that handles it already holds the scene context; the menu (a plain React
+   * component) does not, so it leaves this request for `initScene.ts`'s store subscription --
+   * which does hold it -- to pick up and clear on its next tick. Selects the target first, the
+   * same way E acts on whatever is already selected. */
+  extrudeRequest: { cellId: string; faceIndex?: number } | null;
+  /** Select `cellId` (and its face, if given) and leave an `extrudeRequest` for the scene to
+   * start. No-op if the cell no longer exists (the menu's data went stale). */
+  requestExtrude: (cellId: string, faceIndex?: number) => void;
+  /** Clear a fulfilled (or abandoned) extrude request. */
+  clearExtrudeRequest: () => void;
   /** The equipment port currently being edited with a direct-manipulation
    * gizmo (translate = move the nozzle position, rotate = spin the outward
    * direction about the port anchor), or null. Independent of the cell gizmo
@@ -201,6 +214,7 @@ export const createSelectionSlice: CellBuilderSlice<SelectionSlice> = (set, get)
     insertMenu: null,
     portMenu: null,
     portGizmo: null,
+    extrudeRequest: null,
     focusedSystemName: null,
     placingCopyIds: null,
     setPlacingCopyIds: (placingCopyIds) => set({ placingCopyIds }),
@@ -370,6 +384,23 @@ export const createSelectionSlice: CellBuilderSlice<SelectionSlice> = (set, get)
     openPortMenu: (x, y, cellId, portName) =>
       set({ portMenu: { x, y, cellId, portName }, contextMenu: null }),
     closePortMenu: () => set({ portMenu: null }),
+    requestExtrude: (cellId, faceIndex) =>
+      set((s) => {
+        const cell = s.cells[cellId];
+        if (!cell) return {};
+        const selection: BuilderSelection =
+          cell.kind !== "loft" && faceIndex !== undefined
+            ? { kind: "face", cellId, faceIndex }
+            : { kind: "cell", cellId };
+        return {
+          selection,
+          selectedCellIds: [cellId],
+          selectedRefIds: [],
+          contextMenu: null,
+          extrudeRequest: { cellId, faceIndex },
+        };
+      }),
+    clearExtrudeRequest: () => set({ extrudeRequest: null }),
     startPortGizmo: (cellId, portName, mode) =>
       // Starting a port edit clears the cell gizmo + the menu it came from.
       set({
