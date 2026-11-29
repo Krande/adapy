@@ -26,7 +26,7 @@ from ..config import Settings
 from ..converter import is_supported_source, merge_option_into
 from ..job_transport import JobTransport, local_advertisement
 from ..qualification import CAPABILITY_REQUIREMENTS_KEY
-from ..queue import JobQueue
+from ..queue import JobQueue, capability_token
 from ..scope import Scope
 from ..scope import can_access as scope_can_access
 from ..storage import Storage
@@ -529,6 +529,12 @@ def _merge_spec(base: dict, other: dict) -> None:
             _union(have, add)
 
 
+# Worker ids this process has already warned about once (see `live_worker_specs`): a worker
+# whose heartbeat carries no `capabilities` list predates pool reporting, and a request-scoped
+# function would otherwise log that on every single `/api/plugins` poll.
+_WARNED_NO_CAPABILITY_LIST: set[str] = set()
+
+
 async def live_worker_specs(queue: JobQueue, field: str, fallback_field: str | None = None) -> dict[str, dict]:
     """Catalog-shaped specs advertised by non-stale workers of ``queue``, keyed by slug.
     Falls back to a bare slug-list field for older workers that advertise
@@ -552,6 +558,20 @@ async def live_worker_specs(queue: JobQueue, field: str, fallback_field: str | N
     quietly combine things that are per-worker facts rather than collective
     ones (a worker's own conversions, its own extension allowlist), and
     produce a spec describing a worker that does not exist.
+
+    A SPEC NAMING A ``worker_capability`` nobody actually LISTENS to is also
+    carried through as unavailable, the same way a qualification-withheld one
+    is. Registering a plugin (``ADA_WORKER_PRELOAD`` importing it) only puts it
+    in this process's registry; whether a job for it ever runs depends on
+    ``ADA_WORKER_CAPABILITIES`` naming its pool too, and a deployment that
+    forgets the second half had its plugin's jobs queue forever with nothing
+    anywhere saying why (see worker/pools.py's ``_declared_capabilities``
+    docstring for the same drift on the conversion side). A worker that
+    reports no ``capabilities`` list at all predates this check and is read as
+    before -- it cannot be told apart from one that lists its pools, so
+    nothing here can tell "listens" from "doesn't"; logged once per worker id
+    rather than failing closed, since the alternative is every plugin from an
+    un-upgraded fleet going dark.
     """
     import time as _time
 
@@ -580,6 +600,23 @@ async def live_worker_specs(queue: JobQueue, field: str, fallback_field: str | N
             for x in (w.get("withheld") or [])
             if isinstance(x, dict) and x.get("capability")
         }
+        # The pools this worker actually FETCHES FROM, post-qualification --
+        # ``None`` only when the field is missing outright (a worker that
+        # predates pool reporting); an empty list is a real, if unusual,
+        # verdict ("every capability was disabled") and still gates below.
+        raw_served = w.get("capabilities")
+        if isinstance(raw_served, list):
+            served: set[str] | None = {t for c in raw_served if isinstance(c, str) and (t := capability_token(c))}
+        else:
+            served = None
+            worker_id = str(w.get("worker_id") or "")
+            if worker_id not in _WARNED_NO_CAPABILITY_LIST:
+                _WARNED_NO_CAPABILITY_LIST.add(worker_id)
+                logger.warning(
+                    "api: worker %s reports no 'capabilities' list; cannot verify it actually "
+                    "listens to the pools its specs name, so treating them as before",
+                    worker_id or "<unknown>",
+                )
         specs = w.get(field)
         if isinstance(specs, list):
             for s in specs:
@@ -587,6 +624,12 @@ async def live_worker_specs(queue: JobQueue, field: str, fallback_field: str | N
                     slug = s["slug"]
                     cap = str(s.get("worker_capability") or "").strip().lower()
                     reason = withheld.get(cap) if cap else None
+                    if reason is None and cap and served is not None and cap not in served:
+                        # Registered (this worker advertised the spec) but not
+                        # SERVED (its own pool list never names the capability)
+                        # -- a job for it would be published to a subject
+                        # nothing here consumes and sit, silently, forever.
+                        reason = f"no worker listens to pool {cap!r}"
                     entry = dict(s)
                     if reason:
                         entry["available"] = False
