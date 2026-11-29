@@ -78,6 +78,53 @@ test("moveCellAndRiders: a move carries the equipment AND every opening, in one 
   assert.deepEqual(st().cells[minusX.id].origin, minusXStart);
 });
 
+test("translateCellAlongAxis (the Blender G,X,2,Enter numeric nudge): a move carries the equipment AND every opening too", () => {
+  // A door added through a row menu's own side item ("Add door (+X side)") -- which goes
+  // through this same insertOpeningOnFace -- was not carried when its space moved by typing a
+  // distance into the gizmo HUD's locked-axis field (CellBuilderGizmoHud.tsx ->
+  // translateCellAlongAxis), even though the identical drag/modal-move paths
+  // (moveCellAndRiders) already carry it. The opening's own SPACE_NAME/SPACE_SIDE were never
+  // the problem -- translateCellAlongAxis simply never looked at riders at all.
+  model();
+  const plusX = doorOn("X");
+  const minusX = doorOn("-X");
+  const pumpStart = [...st().cells.pump.origin];
+  const plusXStart = [...st().cells[plusX.id].origin];
+  const minusXStart = [...st().cells[minusX.id].origin];
+
+  st().translateCellAlongAxis("room", 1, 2); // 2 m along Y, as the e2e scenario does
+
+  assert.deepEqual(st().cells.room.origin, [0, 2, 0]);
+  assert.deepEqual(st().cells.pump.origin, [pumpStart[0], pumpStart[1] + 2, pumpStart[2]], "the equipment rode along");
+  assert.deepEqual(st().cells[plusX.id].origin, [plusXStart[0], plusXStart[1] + 2, plusXStart[2]], "the +X door rode along");
+  assert.deepEqual(st().cells[minusX.id].origin, [minusXStart[0], minusXStart[1] + 2, minusXStart[2]], "the -X door rode along");
+  // SPACE_NAME/SPACE_SIDE still agree with the moved space.
+  assert.equal(st().cells[plusX.id].params?.SPACE_SIDE, "X");
+  assert.equal(st().cells[minusX.id].params?.SPACE_SIDE, "-X");
+
+  st().undo();
+  assert.deepEqual(st().cells.room.origin, [0, 0, 0]);
+  assert.deepEqual(st().cells.pump.origin, pumpStart);
+  assert.deepEqual(st().cells[plusX.id].origin, plusXStart);
+  assert.deepEqual(st().cells[minusX.id].origin, minusXStart);
+});
+
+test("translateCellAlongAxis: with 'Move equipment and openings with the space' off, a move carries nothing", () => {
+  model();
+  const plusX = doorOn("X");
+  const pumpStart = [...st().cells.pump.origin];
+  const plusXStart = [...st().cells[plusX.id].origin];
+
+  useCellBuilderStore.setState({ moveRidersWithCell: false } as never);
+  st().translateCellAlongAxis("room", 1, 2);
+
+  assert.deepEqual(st().cells.room.origin, [0, 2, 0], "the space itself still moves");
+  assert.deepEqual(st().cells.pump.origin, pumpStart, "its equipment does not follow");
+  assert.deepEqual(st().cells[plusX.id].origin, plusXStart, "nor its door");
+
+  useCellBuilderStore.setState({ moveRidersWithCell: true } as never);
+});
+
 test("resizeCellWithOpenings (applyFaceExtension): only the DRAGGED side's opening shifts", () => {
   model();
   const plusX = doorOn("X");

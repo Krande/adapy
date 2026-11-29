@@ -16,7 +16,7 @@ import {isItemIncluded, itemStructure, placedCells, withInclude} from "@/utils/c
 import {rehomeEquipmentParams} from "@/utils/cellbuilder/equipmentHost";
 import {PORT_OVERRIDES_KEY, readPortOverrides, withPortOverride} from "@/utils/cellbuilder/ports";
 import {BOX_FACE_SIDES, applyFaceOffset, nearestFaceStraddled, quantize, quantizeVec, withAxisLength, type Vec3} from "@/utils/cellbuilder/snap";
-import {openingRidersOnSide} from "@/utils/cellbuilder/spaceRiders";
+import {equipmentRiders, openingRiders, openingRidersOnSide} from "@/utils/cellbuilder/spaceRiders";
 import type {BuilderCell} from "./types";
 import type {CellBuilderSlice} from "./state";
 import {makeWithHistory} from "./historySlice";
@@ -157,11 +157,34 @@ export const createCellsSlice: CellBuilderSlice<CellsSlice> = (set, get) => {
         // later from a stale name that still happens to resolve to SOME space.
         if (isGlobalOpening(next)) next = { ...next, params: rehomeGlobalOpeningParams(s.cells, next) };
         else if (next.kind === "equipment") next = { ...next, params: rehomeEquipmentParams(s.cells, next, s.groups, s.loftMembers) };
+        let cells: Record<string, BuilderCell> = { ...s.cells, [id]: next };
+        // A SPACE carries its own equipment and openings along for free (moveRidersWithCell,
+        // spaceRiders.ts) on a gizmo drag/modal move (moveCellAndRiders) -- but this
+        // Blender-style numeric "G, X, 2, Enter" nudge moved only the space itself, stranding
+        // every door/window/equipment it hosts, however it was created (core's own 3D face menu
+        // or a plugin's row-menu side item both end in the same insertOpeningOnFace, so the gap
+        // was here, not in how the opening's params were written). Riders are read off `cur`
+        // (its pre-move origin), the same moment equipmentRiders/openingRiders are captured for
+        // a drag.
+        if (cur.kind === "cell" && s.moveRidersWithCell) {
+          const d: Vec3 = [0, 0, 0];
+          d[axis] = origin[axis] - cur.origin[axis];
+          if (d[axis]) {
+            for (const rid of equipmentRiders(s, cur)) {
+              const e = s.cells[rid];
+              if (e) cells[rid] = { ...e, origin: [e.origin[0] + d[0], e.origin[1] + d[1], e.origin[2] + d[2]] };
+            }
+            for (const rid of openingRiders(s, cur).keys()) {
+              const o = s.cells[rid];
+              if (!o) continue;
+              let moved: BuilderCell = { ...o, origin: [o.origin[0] + d[0], o.origin[1] + d[1], o.origin[2] + d[2]] };
+              if (isGlobalOpening(moved)) moved = { ...moved, params: rehomeGlobalOpeningParams(cells, moved) };
+              cells = { ...cells, [rid]: moved };
+            }
+          }
+        }
         return {
-          cells: {
-            ...s.cells,
-            [id]: next,
-          },
+          cells,
           dirty: true,
         };
       }),
