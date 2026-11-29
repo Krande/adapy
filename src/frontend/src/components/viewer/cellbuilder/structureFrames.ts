@@ -87,7 +87,7 @@ export const placeStructure = (st: St): string | undefined =>
 /** Move every frame to its structure's origin as the store has it now. */
 export const syncStructureFrames = (ctx: CellBuilderScene): void => {
     const st = useCellBuilderStore.getState();
-    for (const parent of [ctx.cellsGroup, ctx.refsGroup, ctx.portsGroup, ctx.cadPreviewGroup, ctx.cogGroup]) {
+    for (const parent of [ctx.cellsGroup, ctx.refsGroup, ctx.portsGroup, ctx.cadPreviewGroup, ctx.cogGroup, ctx.mirrorPreviewGroup]) {
         for (const frame of parent.children) {
             const key = frame.userData[FRAME_KEY];
             if (typeof key === "string") frame.position.set(...structureOrigin(st.groups, key));
@@ -147,7 +147,7 @@ export const movedStructureOrigin = (
 /** Draw structure `name` at `origin` while its gizmo drags it, ahead of the store: its frames under
  *  the cells, refs, ports and CAD previews. The edit frame (the gizmo's own) stays where it is. */
 export const moveStructureFrames = (ctx: CellBuilderScene, name: string, origin: readonly [number, number, number]): void => {
-    for (const parent of [ctx.cellsGroup, ctx.refsGroup, ctx.portsGroup, ctx.cadPreviewGroup, ctx.cogGroup]) {
+    for (const parent of [ctx.cellsGroup, ctx.refsGroup, ctx.portsGroup, ctx.cadPreviewGroup, ctx.cogGroup, ctx.mirrorPreviewGroup]) {
         for (const frame of parent.children) if (frame.userData[FRAME_KEY] === name) frame.position.set(...origin);
     }
 };

@@ -56,9 +56,10 @@ export interface PlacementSlice {
     structure?: string | null,
   ) => void;
   /** Insert a door/window opening straddling a selected cell FACE, sized to a
-   * sensible default (door: 0.9x2.1 at the floor; window: 1.2x1.0 at a 1.0 m
-   * sill; a floor/roof face gets a 0.9x0.9 hatch). The new opening becomes the
-   * selection. No-op unless the face belongs to a space cell. */
+   * fixed default (door: 1.3x2.6 at the floor; window: 1.2x1.0 at a 1.0 m
+   * sill; a floor/roof face gets a 1.95x1.95 hatch). The size is never
+   * rounded to the grid; only the opening's position snaps. The new opening
+   * becomes the selection. No-op unless the face belongs to a space cell. */
   insertOpeningOnFace: (
     cellId: string,
     faceIndex: number,
@@ -280,7 +281,7 @@ export const createPlacementSlice: CellBuilderSlice<PlacementSlice> = (set) => {
         const size: Vec3 = [0, 0, 0];
         if (side.axis === 2) {
           // Floor/roof face → a hatch: sized in X/Y, thin through the deck.
-          const w = 0.9;
+          const w = 1.95;
           origin[0] = fc[0] - w / 2;
           origin[1] = fc[1] - w / 2;
           origin[2] = fc[2] - THK / 2;
@@ -291,8 +292,8 @@ export const createPlacementSlice: CellBuilderSlice<PlacementSlice> = (set) => {
           // Vertical wall face → a door/window: width along the other horizontal
           // axis, height along Z, seated from the cell base.
           const horiz = side.axis === 0 ? 1 : 0;
-          const width = subtype === "door" ? 0.9 : 1.2;
-          const height = subtype === "door" ? 2.1 : 1.0;
+          const width = subtype === "door" ? 1.3 : 1.2;
+          const height = subtype === "door" ? 2.6 : 1.0;
           const z0 = cell.origin[2] + (subtype === "door" ? 0 : 1.0);
           origin[side.axis] = fc[side.axis] - THK / 2;
           origin[horiz] = fc[horiz] - width / 2;
@@ -301,20 +302,17 @@ export const createPlacementSlice: CellBuilderSlice<PlacementSlice> = (set) => {
           size[horiz] = width;
           size[2] = height;
         }
-        // On the grid in the face's plane, at least one step wide; THROUGH the face it keeps its
-        // thickness and straddles the face plane exactly. Snapped there too, a coarse grid (a 1.3 m
-        // one) rounded the 0.3 m to nothing: an opening lying in the face plane, which the engine
-        // could not cut (OCCT Standard_DomainError).
+        // The size stays exact (a fixed default, never rounded to the grid --
+        // a coarse grid, e.g. 1.3 m, used to round a 0.9 m door down to 0.65 m,
+        // or a width smaller than the grid step to nothing). Only the position
+        // snaps: on the grid in the face's plane, and THROUGH the face it
+        // keeps its thickness and straddles the face plane exactly (a coarse
+        // grid rounding the 0.3 m thickness to nothing left an opening lying
+        // in the face plane, which the engine could not cut -- OCCT
+        // Standard_DomainError).
         const q = quantizeVec(origin, s.gridStep);
-        const qs = quantizeVec(size, s.gridStep);
-        for (const a of [0, 1, 2] as const) {
-          if (a === side.axis) {
-            q[a] = origin[a];
-            qs[a] = size[a];
-          } else if (!(qs[a] > 0)) {
-            qs[a] = s.gridStep > 0 ? s.gridStep : size[a];
-          }
-        }
+        q[side.axis] = origin[side.axis];
+        const qs = size;
         const id = nextId();
         const opening: BuilderCell = {
           id,

@@ -11,12 +11,33 @@
 
 import {ProceduralCommitConflictError, capabilities} from "@/services/capabilities";
 import type {ProceduralDoc} from "@/services/viewerApi";
+import {activeShellMode} from "@/layout/shellModes";
 import {groupToStructureName, normalizeGroups} from "@/utils/cellbuilder/groups";
 import type {CellBuilderSlice} from "./state";
 import {currentScopePart} from "./shared";
 import {makeWithHistory} from "./historySlice";
 import {runBeforeCommit} from "./beforeCommit";
 import {BUILDER_DOC_KEYS, OPENING_SIDES, localOpeningColumns, type OpeningSide, unplacedOpeningsFromDoc, cellsFromDoc, containingCellName, DOC_SCHEMA_VERSION, docExtras, groupsFromDoc, loftMembersFromDoc, systemsFromDoc} from "./docCodec";
+
+/** Why the model now open in the builder got there, when a shell needs to tell one open from
+ *  another -- today just `"restore"` (see `lastOpenOrigin` below). A plain module-level flag,
+ *  not store state: it has exactly one reader (a shell's own "a model just opened" effect,
+ *  which runs in the same tick as the `open()` call that set it) and putting it in
+ *  `CellBuilderState` would need this slice to import the composed store back, circularly. */
+export type OpenOrigin = "restore";
+
+let openOrigin: OpenOrigin | null = null;
+
+/** "restore" when the model now open in the builder was reopened by the page's own reload
+ *  restore (`utils/scene/sceneRestore.ts`'s `restoreProcedural`, which calls `open(..., {reveal:
+ *  false, origin: "restore"})`); null for every other open (a Storage row, a brand-new model, a
+ *  template, the `?procedural=` deep link). A restore only wants the SAME model and mode back,
+ *  never a mode switch on top of it -- unlike an explicit Storage open, which a moded shell may
+ *  still want to switch for. Exported so a shell's own "a model opened" handling can tell the
+ *  two apart; feature-detect with `typeof lastOpenOrigin === "function"` on an older core. */
+export function lastOpenOrigin(): OpenOrigin | null {
+  return openOrigin;
+}
 
 /** Is a procedural document loaded for VIEWING with no editable session behind
  * it -- the GLB-embedded document on the websocket path (`loadFromDoc`)?
@@ -79,6 +100,17 @@ export interface DocumentSlice {
     name: string,
     revision: number,
     doc: ProceduralDoc,
+    opts?: {
+      /** Show the Builder panel. Default: true in core's own UI (no shell modes); in a moded
+       *  shell, the panel's state is left exactly as it was -- the shell decides whether opening
+       *  a model from Storage (or restoring one from a scene restore) should switch to it. */
+      reveal?: boolean;
+      /** Why this open is happening, for a shell that needs to tell one open from another --
+       *  see `lastOpenOrigin` above. Omitted for an ordinary open (a Storage row, a brand-new
+       *  model, a template, the `?procedural=` deep link); the one caller today that passes
+       *  `"restore"` is `utils/scene/sceneRestore.ts`'s `restoreProcedural`. */
+      origin?: OpenOrigin;
+    },
   ) => void;
   close: () => void;
   toDoc: () => ProceduralDoc;
@@ -108,7 +140,16 @@ export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) =
     blueprintIsDefault: false,
     committing: false,
     conflict: null,
-    open: (modelId, name, revision, doc) => {
+    open: (modelId, name, revision, doc, opts) => {
+      openOrigin = opts?.origin ?? null;
+      // In core's own UI (no shell modes) a model always reveals the Builder panel, as it
+      // always has (every existing caller -- a Storage row click, a new-from-template, the
+      // ?procedural= deep link -- passes no `opts` and keeps that). In a moded shell the
+      // DEFAULT instead leaves the panel's state exactly as it is: the shell decides whether
+      // opening a model from Storage should switch to it (a follow-up for shells to make their
+      // own call on). A caller that must say so explicitly either way (a scene restore always
+      // asks for `{reveal: false}`, so F5 never pops the panel open on top of whatever the shell shows).
+      const reveal = opts?.reveal ?? activeShellMode() === null;
       // A freshly loaded model starts a new editing session — history resets.
       set({
         // A real session supersedes any view-only document that was loaded
@@ -159,7 +200,7 @@ export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) =
         compileLog: null,
         compileLogRunId: null,
         compileLogIsCurrentRun: false,
-        panelVisible: true,
+        panelVisible: reveal ? true : get().panelVisible,
         hiddenCellIds: [],
         hiddenRefIds: [],
         // Reset the VIEW state to a clean topology view. Without this, a session
@@ -197,6 +238,7 @@ export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) =
       void get().fetchBlueprints();
     },
     close: () => {
+      openOrigin = null;
       get().hideResult();
       get().hideDetail();
       set({

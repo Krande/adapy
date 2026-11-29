@@ -5,7 +5,8 @@
  * Blender-style modal move (lock an axis, the cell tracks the pointer, click
  * confirms / Escape cancels), the move measure (how far the moved cell has
  * come, drawn by cellDimensions.ts), pointer-driven vertex magnetism with its
- * on-screen marker, and carrying a space cell's contained equipment along.
+ * on-screen marker, and carrying a space cell's equipment and openings along
+ * (spaceRiders.ts).
  */
 
 import * as THREE from "three";
@@ -13,11 +14,12 @@ import {useCellBuilderStore, type BuilderCell} from "@/state/cellBuilderStore";
 import {boxMoves, boxTarget, selectedBox, writeBox, type GizmoBox} from "./gizmoBox";
 import {requestRender} from "@/state/perfStore";
 import {axesOfHandle, boxCorners, movedOrigin, quantize, type CellBox, type Vec3} from "@/utils/cellbuilder/snap";
+import {equipmentRiders, openingRiders} from "@/utils/cellbuilder/spaceRiders";
 import {gizmoMoveStep} from "@/utils/gizmo/transformKeys";
 import {freeMove, snapStep} from "@/utils/gizmo/freeMove";
 import {HANDLE_AXIS_COLOR, SNAP_PX} from "./sceneConstants";
 import {offsetVec, type CellBuilderScene, type FrameAt} from "./sceneContext";
-import {boxOrigin, boxStructure, movedStructureOrigin, moveStructureFrames, pickedStructure} from "./structureFrames";
+import {boxOrigin, movedStructureOrigin, moveStructureFrames, pickedStructure} from "./structureFrames";
 import {structureOrigin} from "@/utils/cellbuilder/groups";
 import {builderCamera} from "./viewHost";
 import {boxFrameMatrix} from "@/utils/cellbuilder/cellResize";
@@ -91,31 +93,24 @@ export const cellCenterModel = (ctx: CellBuilderScene, cell: CellBox): Vec3 => [
 // two floors of a stacked model don't grab each other's units) — these ride
 // along when the space cell is translated. Captured once at drag start.
 // Only its own structure's: another structure's numbers are in another frame.
+// `spaceRiders.ts`'s shared rule, gated here on the "Move equipment and openings
+// with the space" toggle.
 export const equipContainedIn = (ctx: CellBuilderScene, cell: BuilderCell): string[] => {
     const st = useCellBuilderStore.getState();
-    if (cell.kind !== "cell" || !st.moveEquipWithCell) return [];
-    const [ox, oy, oz] = cell.origin;
-    const [dx, dy, dz] = cell.size;
-    // A duplicate (Shift+D) lands exactly on top of its original, so the original's own
-    // equipment also tests as "centre inside" the copy's box. While `placingCopyIds` names the
-    // just-placed copies, only equipment that is ITSELF one of them may ride along.
-    const placing = st.placingCopyIds;
-    const ids: string[] = [];
-    for (const c of Object.values(st.cells)) {
-        if (c.kind !== "equipment" || boxStructure(st, {cell: c}) !== cell.group) continue;
-        if (placing && !placing.includes(c.id)) continue;
-        const cx = c.origin[0] + c.size[0] / 2;
-        const cy = c.origin[1] + c.size[1] / 2;
-        const cz = c.origin[2] + c.size[2] / 2;
-        if (cx >= ox && cx <= ox + dx && cy >= oy && cy <= oy + dy && cz >= oz && cz <= oz + dz)
-            ids.push(c.id);
-    }
-    return ids;
+    if (cell.kind !== "cell" || !st.moveRidersWithCell) return [];
+    return equipmentRiders(st, cell);
+};
+// Openings that belong to `cell` (every side) — ride along when the space cell is translated,
+// the same gate and the same `placingCopyIds` scoping as `equipContainedIn`.
+export const openingsRidingWith = (ctx: CellBuilderScene, cell: BuilderCell): string[] => {
+    const st = useCellBuilderStore.getState();
+    if (cell.kind !== "cell" || !st.moveRidersWithCell) return [];
+    return [...openingRiders(st, cell).keys()];
 };
 export const applyCellTranslate = (ctx: CellBuilderScene, cell: BuilderCell, origin: Vec3) => {
     const st = useCellBuilderStore.getState();
-    if (cell.kind === "cell" && ctx.translateEquip.length)
-        st.moveCellAndEquipment(cell.id, origin, ctx.translateEquip);
+    if (cell.kind === "cell" && (ctx.translateEquip.length || ctx.translateOpenings.length))
+        st.moveCellAndRiders(cell.id, origin, ctx.translateEquip, ctx.translateOpenings);
     else st.updateCell(cell.id, { origin });
 };
 
@@ -240,15 +235,16 @@ export const endModalMove = (ctx: CellBuilderScene, cancel: boolean) => {
             writeBox({id: mm.cellId, ref: useCellBuilderStore.getState().refs[mm.cellId] ?? null}, mm.startBox);
         } else if (cancel) {
             const st = useCellBuilderStore.getState();
-            // Revert the cell — and any equipment that rode along — together.
-            if (ctx.translateEquip.length)
-                st.moveCellAndEquipment(mm.cellId, [...mm.startBox.origin], ctx.translateEquip);
+            // Revert the cell — and any equipment/openings that rode along — together.
+            if (ctx.translateEquip.length || ctx.translateOpenings.length)
+                st.moveCellAndRiders(mm.cellId, [...mm.startBox.origin], ctx.translateEquip, ctx.translateOpenings);
             else
                 st.updateCell(mm.cellId, {origin: [...mm.startBox.origin], size: [...mm.startBox.size]});
         }
         useCellBuilderStore.getState().endTransaction();
     }
     ctx.translateEquip = [];
+    ctx.translateOpenings = [];
     endMoveMeasure(ctx);
     ctx.gizmo.enabled = true;
     ctx.guideLine.visible = false;
@@ -338,10 +334,12 @@ export function installCellGizmo(ctx: CellBuilderScene): void {
                 if (multiSet.blockedRefIds.length)
                     st.setToolHint(`${multiSet.blockedRefIds.length} item${multiSet.blockedRefIds.length > 1 ? "s" : ""} not moved`);
                 ctx.translateEquip = [];
+                ctx.translateOpenings = [];
             } else {
-                // Capture the equipment sitting in the cell so they ride along.
+                // Capture the equipment and openings sitting in/on the cell so they ride along.
                 const box = selectedBox(st);
                 ctx.translateEquip = box?.cell && st.gizmoMode === "translate" ? equipContainedIn(ctx, box.cell) : [];
+                ctx.translateOpenings = box?.cell && st.gizmoMode === "translate" ? openingsRidingWith(ctx, box.cell) : [];
                 if (box && st.gizmoMode === "translate") beginMoveMeasure(ctx, box);
                 // A structure picked on its own: the drag moves the whole structure.
                 const structure = !box && st.gizmoMode === "translate" ? pickedStructure(st) : undefined;
@@ -363,9 +361,10 @@ export function installCellGizmo(ctx: CellBuilderScene): void {
             st.endTransaction();
             ctx.loftDragLast = null;
             ctx.translateEquip = [];
+            ctx.translateOpenings = [];
             // The copy this drag was placing has now been placed -- the next drag (even one
-            // that picks the original space back up) must not have its equipment riders narrowed
-            // to the copy's ids again.
+            // that picks the original space back up) must not have its equipment/opening riders
+            // narrowed to the copy's ids again.
             if (st.placingCopyIds) st.setPlacingCopyIds(null);
             showSnapMarker(ctx, null); // drag ended — clear the snap indicator
             endMoveMeasure(ctx);

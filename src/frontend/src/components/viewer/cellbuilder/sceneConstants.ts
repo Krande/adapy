@@ -83,3 +83,10 @@ export const SNAP_PX = 22;
 export const REF_COLOR = 0xa855f7;
 export const REF_OPACITY = 0.12;
 export const REF_SELECTED_OPACITY = 0.3;
+
+/** The Mirror panel's live preview (mirrorPreviewOverlay.ts): the plane itself -- a translucent
+ * rectangle, sky blue so it reads apart from the green placement/duplicate ghost its item copies
+ * reuse -- and how far it extends past the mirrored selection's own bounds on each side. */
+export const MIRROR_PLANE_COLOR = 0x38bdf8;
+export const MIRROR_PLANE_OPACITY = 0.25;
+export const MIRROR_PLANE_MARGIN = 0.5; // m

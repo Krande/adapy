@@ -539,3 +539,33 @@ export interface SceneFace {
   start: number;
   length: number;
 }
+
+// ── Builder cell-menu items: a plugin's rows in the builder's 3D right-click menu for a picked
+// SPACE SIDE (e.g. a shell plugin's per-side "Add modification…"). Registration is
+// `registerBuilderCellMenuItems` on `@/viewer-core` directly (plugins/builderCellMenuItems.ts),
+// not `ctx.scene` -- it needs no live scene handle, only these types, so it stays in the
+// dependency-free entry point alongside the rest of the plugin-declaration surface. ──────────
+
+/** What a builder cell-menu item provider gets: the space cell's id, the box face index the
+ *  menu opened on, and that face as `BOX_FACE_SIDES` (utils/cellbuilder/snap.ts) describes it. */
+export interface BuilderCellMenuContext {
+  cellId: string;
+  faceIndex: number;
+  side: { axis: 0 | 1 | 2; positive: boolean; label: string };
+}
+
+/** One plugin-contributed row in the builder's 3D right-click menu for a space side. */
+export interface BuilderCellMenuItem {
+  key: string;
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  title?: string;
+}
+
+/** A plugin's source of builder cell-menu items (`registerBuilderCellMenuItems`). Called every
+ *  time the menu opens on a space's face; an empty return offers nothing for that pick. */
+export interface BuilderCellMenuItemProvider {
+  owner: string;
+  items(ctx: BuilderCellMenuContext): BuilderCellMenuItem[];
+}

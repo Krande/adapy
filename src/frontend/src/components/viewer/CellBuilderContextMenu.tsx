@@ -10,6 +10,7 @@ import { CORE_PANEL_IDS, reveal } from "@/layout/panelActions";
 import { equipmentCadFitted, resizeRefusal } from "@/utils/cellbuilder/cellResize";
 import { itemStructure } from "@/utils/cellbuilder/include";
 import { BOX_FACE_SIDES } from "@/utils/cellbuilder/snap";
+import { builderCellMenuItemsFor } from "@/plugins/builderCellMenuItems";
 
 // The cell context menu, opened by a long-press (touch) or right-click
 // (desktop) over a builder cell — see CellBuilderController. It offers the two
@@ -135,6 +136,17 @@ const CellBuilderContextMenu: React.FC = () => {
             label: "Rename…",
             onClick: () => st().openRenamePrompt(menu.x, menu.y, menu.cellId),
           },
+          // Mirror: picked from this item alone (its own selection becomes the explicit
+          // selection a Mirror targets) -- a space's own equipment and openings come along
+          // too, mirrored, even though they are not picked here themselves.
+          {
+            key: "mirror",
+            label: "Mirror…",
+            onClick: () => {
+              pick();
+              st().openMirror();
+            },
+          },
         ]),
     ...(cell.kind === "cell"
       ? [
@@ -153,6 +165,18 @@ const CellBuilderContextMenu: React.FC = () => {
             : side
               ? [{ key: "add-hatch", label: `Add hatch (${side.positive ? "roof" : "floor"})`, onClick: addOpening("opening") }]
               : []),
+          // A plugin's own rows for this picked SIDE (registerBuilderCellMenuItems, e.g. a
+          // shell plugin's per-side "Add modification…"); none for a face-less pick (the row
+          // itself, not a side of it, was clicked).
+          ...(side
+            ? builderCellMenuItemsFor({ cellId: menu.cellId, faceIndex: menu.faceIndex!, side }).map(({ owner, item }) => ({
+                key: `plugin-${owner}-${item.key}`,
+                label: item.label,
+                disabled: item.disabled,
+                title: item.title,
+                onClick: item.onClick,
+              }))
+            : []),
         ]
       : []),
     // Another space in this item's structure: it becomes the active one, and
