@@ -286,6 +286,35 @@ test("a crashed chrome slot resets on an in-place switch to a different shell, i
   }
 });
 
+test("a shell with both a header and a footer draws them without two children sharing one key", async () => {
+  const spec: import("@/plugins/uiShells").UiShellSpec = {
+    id: "t-two-slots",
+    label: "Two slots",
+    chrome: { header: header("data-two-header"), footer: header("data-two-footer") },
+  };
+  const errors: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    errors.push(args.map(String).join(" "));
+  };
+  const el = dom.container();
+  const root = createRoot(el as unknown as Element);
+  try {
+    await act(async () => root.render(React.createElement(ComposedLayout, { spec }, React.createElement("div", { "data-body": "" }))));
+    await flush();
+    assert.ok(el.querySelector("[data-two-header]") && el.querySelector("[data-two-footer]"), "both slots are drawn");
+    assert.deepEqual(
+      errors.filter((e) => e.includes("same key")),
+      [],
+      "each slot's boundary has a key of its own",
+    );
+  } finally {
+    console.error = origError;
+    await act(async () => root.unmount());
+    U.resetUiShells();
+  }
+});
+
 test("a mode switch keeps the layout mounted and the model and the selection as they were (the canvas, and its camera, is never remounted)", async () => {
   const desk: import("@/plugins/uiShells").UiShellSpec = {
     id: "t-modes",

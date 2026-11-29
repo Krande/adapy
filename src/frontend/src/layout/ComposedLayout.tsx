@@ -367,12 +367,13 @@ export default function ComposedLayout({spec, children}: {spec: UiShellSpec | nu
         <C />
       </Suspense>
     );
-    // `key={spec.id}`: without it, switching IN PLACE from one non-core shell to another keeps
-    // the same ChromeSlotBoundary instance (same position in the tree, same slot name), so a
+    // The key names the shell: without it, switching IN PLACE from one non-core shell to another
+    // keeps the same ChromeSlotBoundary instance (same position in the tree, same slot name), so a
     // boundary that had already crashed for the shell just left stayed crashed -- rendering
-    // nothing for the new shell's own Header/Footer/Rail even though it never threw.
+    // nothing for the new shell's own Header/Footer/Rail even though it never threw. It names the
+    // slot too: Header, Footer and StatusBar are siblings, and two siblings must not share a key.
     return spec ? (
-      <ChromeSlotBoundary key={spec.id} slot={name}>
+      <ChromeSlotBoundary key={`${spec.id}:${name}`} slot={name}>
         {suspended}
       </ChromeSlotBoundary>
     ) : (
@@ -393,7 +394,7 @@ export default function ComposedLayout({spec, children}: {spec: UiShellSpec | nu
       {slot("Footer", Footer)}
       {statusItems &&
         (spec ? (
-          <ChromeSlotBoundary key={spec.id} slot="StatusBar">
+          <ChromeSlotBoundary key={`${spec.id}:StatusBar`} slot="StatusBar">
             <Suspense fallback={null}>
               <StatusBar items={statusItems} />
             </Suspense>
