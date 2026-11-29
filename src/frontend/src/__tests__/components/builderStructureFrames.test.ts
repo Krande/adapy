@@ -78,6 +78,7 @@ function makeCtx() {
     portsGroup: group(),
     cadPreviewGroup: group(),
     cogGroup: group(),
+    mirrorPreviewGroup: group(),
     editFrame: group(),
     placeFrame: group(),
     portFrame: group(),

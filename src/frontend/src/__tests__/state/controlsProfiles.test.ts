@@ -14,13 +14,13 @@ const {
 } = await import("@/utils/camera/controlProfiles");
 const { useCameraControlsStore, migrateStoredMapping } = await import("@/state/cameraControlsStore");
 const { useControlsProfileStore, allProfiles, currentKeys } = await import("@/state/controlsProfileStore");
-const { layoutStore } = await import("@/layout/layoutStore");
+const { layoutStore, memoryLayoutPersistence } = await import("@/layout/layoutStore");
 const { refuseChord, normaliseChord } = await import("@/layout/keyBindings");
 const { CORE_SHORTCUTS } = await import("@/layout/coreShortcutTable");
 const { pointerGestures } = await import("@/components/options/ShortcutsModal");
 
 function reset() {
-  useControlsProfileStore.setState({ custom: [], activeId: DEFAULT_PROFILE_ID });
+  useControlsProfileStore.setState({ custom: [], activeId: DEFAULT_PROFILE_ID, appliedKeys: undefined });
   useCameraControlsStore.getState().setMapping(cloneMapping(DEFAULT_CAMERA_MAPPING));
   layoutStore.getState().resetKeyOverrides();
 }
@@ -43,11 +43,22 @@ test("GeniE's mouse, as its user documentation has it (2.2.4, 2.2.5, 3.3.3)", ()
 
 test("GeniE's keys are ones a page gets, and take no key another core shortcut or a reserved widget key keeps", () => {
   const overridden = new Set(Object.keys(GENIE_KEYS));
+  const byId = new Map(CORE_SHORTCUTS.map((s) => [s.id, s]));
   for (const [id, keys] of Object.entries(GENIE_KEYS)) {
-    assert.ok(CORE_SHORTCUTS.some((s) => s.id === id), `${id} is a core shortcut`);
+    const def = byId.get(id);
+    assert.ok(def, `${id} is a core shortcut`);
     assert.equal(refuseChord(keys!), null, `${keys} can be assigned`);
-    // A widget's own key counts when it reserves it (F6 moves the focus between the viewer's areas).
-    const clash = CORE_SHORTCUTS.find((s) => (!s.local || s.reserves) && !overridden.has(s.id) && normaliseChord(s.keys) === normaliseChord(keys!));
+    const clash = CORE_SHORTCUTS.find((s) => {
+      if (overridden.has(s.id) || normaliseChord(s.keys) !== normaliseChord(keys!)) return false;
+      // A REBINDABLE local key (the builder's Next/Prev face) is moved off its default by this very
+      // profile, so it only clashes with something that stays live regardless -- a dispatched
+      // key. It never takes a chord from (or gives one up to) another widget's own local key,
+      // same as any local key: the two are never both read at once (`shortcuts.ts`'s own rule).
+      if (def!.local) return !s.local;
+      // A key this profile dispatches globally must be free of every other global key and of a
+      // widget's own key that reserves its chord against everything (F6, Escape, ...).
+      return !s.local || s.reserves;
+    });
     assert.equal(clash, undefined, `${keys} is free`);
   }
   // F5 (GeniE's isometric view) reloads the page, F6 (its view from X) is the viewer's focus key: not in the profile.
@@ -73,6 +84,60 @@ test("a built-in profile is never changed: edited, it reads as modified", () => 
   const genie = BUILT_IN_PROFILES.find((p) => p.id === GENIE_PROFILE_ID)!;
   assert.equal(genie.mapping.wheel.inverted, false);
   assert.ok(!profileMatches(genie, useCameraControlsStore.getState().mapping, currentKeys()));
+});
+
+test("a profile's keys are re-applied once the layout prefs hydrate, without choosing it again", async () => {
+  reset();
+  // As the browser remembers it from before (`ada-controls-profiles`, kept per origin): GeniE
+  // chosen, its mouse already in force (the camera controls store persists on its own) -- but a
+  // fresh per-workbook server storage comes back with none of its keys, and this page has not
+  // chosen the profile itself this session (`appliedKeys` is still unset).
+  useControlsProfileStore.setState({ activeId: GENIE_PROFILE_ID, appliedKeys: undefined });
+  useCameraControlsStore.getState().setMapping(cloneMapping(CAMERA_PRESETS.genie.mapping));
+  assert.deepEqual(currentKeys(), {}, "the keys are not in force yet (the old bug: Shift+A, not GeniE's F9, under GeniE)");
+  layoutStore.setState({ hydrated: false });
+  await layoutStore.getState().hydrate(memoryLayoutPersistence(null));
+  assert.equal(useControlsProfileStore.getState().activeId, GENIE_PROFILE_ID, "no profile switch happened");
+  assert.deepEqual(currentKeys(), GENIE_KEYS, "the keys are applied without choosing the profile again");
+  reset();
+});
+
+test("empty server prefs (a fresh per-workbook storage) re-apply the chosen profile's keys even with a stale appliedKeys from an earlier document on this browser/origin", async () => {
+  reset();
+  // As the browser remembers it: GeniE chosen, and its keys WERE applied successfully for an
+  // earlier document on this same browser/origin (appliedKeys persisted from back then) -- but
+  // this document's own server-side storage is brand new, so it hydrates with no keys at all.
+  useControlsProfileStore.setState({ activeId: GENIE_PROFILE_ID, appliedKeys: { ...GENIE_KEYS } });
+  layoutStore.setState({ hydrated: false });
+  await layoutStore.getState().hydrate(memoryLayoutPersistence(null));
+  assert.deepEqual(currentKeys(), GENIE_KEYS, "an empty hydrate is a fresh document, not a user edit: the keys are (re)applied");
+  reset();
+});
+
+test("hydrating the layout prefs no longer overwrites a custom profile's own keys", async () => {
+  reset();
+  useControlsProfileStore.getState().choose(GENIE_PROFILE_ID);
+  const id = useControlsProfileStore.getState().createFromCurrent("Desk", true);
+  assert.deepEqual(allProfiles().find((p) => p.id === id)!.keys, GENIE_KEYS);
+  // The old bug: hydrate's prefs change ran straight into `follow()`, which overwrote the active
+  // custom profile's `keys` with whatever the (possibly empty) server copy held.
+  layoutStore.setState({ hydrated: false });
+  await layoutStore.getState().hydrate(memoryLayoutPersistence(null));
+  assert.deepEqual(allProfiles().find((p) => p.id === id)!.keys, GENIE_KEYS, "the custom profile's keys are untouched");
+  assert.deepEqual(currentKeys(), GENIE_KEYS, "and are themselves re-applied");
+  reset();
+});
+
+test("a key the user changed since the last apply survives a hydrate (it reads as modified, not reset)", async () => {
+  reset();
+  useControlsProfileStore.getState().choose(GENIE_PROFILE_ID);
+  layoutStore.getState().setKeyOverride("core:fit-all", "F2");
+  const genie = BUILT_IN_PROFILES.find((p) => p.id === GENIE_PROFILE_ID)!;
+  assert.ok(!profileMatches(genie, useCameraControlsStore.getState().mapping, currentKeys()), "modified");
+  layoutStore.setState({ hydrated: false });
+  await layoutStore.getState().hydrate(memoryLayoutPersistence({ v: 1, docs: {}, keyOverrides: currentKeys() }));
+  assert.equal(currentKeys()["core:fit-all"], "F2", "the user's own change is not stomped by the hydrate");
+  reset();
 });
 
 test("my profile: made from the settings in force, it follows changes while chosen; renamed, deleted", () => {

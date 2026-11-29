@@ -1,0 +1,167 @@
+// Mirror: a window to pick the plane (openMirror/setMirrorDraft), Apply makes a mirrored COPY
+// (incl. a mirrored space's own equipment and openings) and ends in Move exactly as
+// Duplicate does; Cancel/Esc leaves no change. One undo step for the whole thing. Modelled on
+// duplicateSlice.test.ts.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+await import("../fixtures/panelRealm");
+
+const { useCellBuilderStore } = await import("@/state/cellBuilderStore");
+
+const st = () => useCellBuilderStore.getState();
+
+function model() {
+  useCellBuilderStore.setState({
+    active: { modelId: "m", name: "demo/demo", revision: 1 },
+    cells: {
+      room: { id: "room", name: "Room", kind: "cell", group: "Hull", origin: [0, 0, 0], size: [4, 4, 3] },
+      pump: { id: "pump", name: "Pump", kind: "equipment", origin: [1, 1, 0], size: [1, 1, 1], rotation: [10, 20, 30], params: {} },
+    },
+    groups: [{ name: "Hull", blueprint: "bp" }],
+    loftMembers: [],
+    activeGroup: null,
+    selection: null,
+    selectedCellIds: [],
+    selectedRefIds: [],
+    placingCopyIds: null,
+    mirrorDraft: null,
+  } as never);
+  const s = useCellBuilderStore.getState();
+  s.insertOpeningOnFace("room", 0, "door"); // +X wall
+  s.insertOpeningOnFace("room", 1, "door"); // -X wall
+}
+
+const opening = (side: "X" | "-X") => Object.values(st().cells).find((c) => c.kind === "opening" && c.params?.SPACE_SIDE === side)!;
+
+test("openMirror seeds a default draft for the selection; false with nothing selected", () => {
+  model();
+  st().setSelection(null);
+  assert.equal(st().openMirror(), false);
+  assert.equal(st().mirrorDraft, null);
+
+  st().selectItems(["room"], "only");
+  assert.equal(st().openMirror(), true);
+  assert.deepEqual(st().mirrorDraft, { axis: 0, planeMode: "centre", offset: 0 });
+});
+
+test("setMirrorDraft patches the open draft; no-op when the panel is closed", () => {
+  model();
+  st().setMirrorDraft({ axis: 1 }); // panel not open yet
+  assert.equal(st().mirrorDraft, null);
+
+  st().selectItems(["room"], "only");
+  st().openMirror();
+  st().setMirrorDraft({ axis: 2, offset: 1.5 });
+  assert.deepEqual(st().mirrorDraft, { axis: 2, planeMode: "centre", offset: 1.5 });
+});
+
+test("cancelMirror (Esc) leaves no change at all", () => {
+  model();
+  st().selectItems(["room"], "only");
+  st().openMirror();
+  st().setMirrorDraft({ axis: 1, planeMode: "custom", offset: 99 });
+  const past = st().past.length;
+  const cellsBefore = Object.keys(st().cells).length;
+
+  st().cancelMirror();
+
+  assert.equal(st().mirrorDraft, null);
+  assert.equal(Object.keys(st().cells).length, cellsBefore, "no cell added");
+  assert.equal(st().past.length, past, "no undo step for opening/editing/cancelling the panel");
+});
+
+test("applyMirror mirrors the space about a custom plane, incl. its equipment AND openings, one undo step", () => {
+  model();
+  const plusXBefore = { ...opening("X") };
+  const minusXBefore = { ...opening("-X") };
+  const pumpBefore = { ...st().cells.pump };
+  const past = st().past.length;
+
+  st().selectItems(["room"], "only"); // the space alone -- its riders are not independently selected
+  st().openMirror();
+  st().setMirrorDraft({ axis: 0, planeMode: "custom", offset: 10 }); // plane at X = 10
+
+  const ids = st().applyMirror();
+
+  assert.ok(ids && ids.length === 4, "the space, its equipment and both of its openings: 4 copies");
+  assert.equal(st().mirrorDraft, null, "the panel closes");
+  assert.equal(st().past.length, past + 1, "one undo step for the space and everything it carried");
+
+  // The space: far face (x=4) reflects to 2*10-4=16, so the new origin is 2*10-(0+4)=16.
+  const roomCopy = Object.values(st().cells).find((c) => c.name === "Room_01")!;
+  assert.deepEqual(roomCopy.origin, [16, 0, 0]);
+  assert.deepEqual(roomCopy.size, [4, 4, 3]);
+
+  // The equipment: position mirrors the same way; rotation about the OTHER two axes negates.
+  const pumpCopy = Object.values(st().cells).find((c) => c.name === "Pump_01")!;
+  assert.equal(pumpCopy.origin[0], 2 * 10 - (pumpBefore.origin[0] + pumpBefore.size[0]));
+  assert.deepEqual(pumpCopy.rotation, [10, -20, -30]);
+
+  // Both openings: position mirrors the same way, SPACE_SIDE flips (an X-axis mirror flips an
+  // X-axis side), and SPACE_NAME is retargeted to the COPY's own name, never the original's.
+  // ids (new copies only) excludes the two untouched originals, so matching by id is unambiguous
+  // even though a flipped SPACE_SIDE now reads the same as an untouched opening on the other side.
+  const plusXCopy = ids!.map((id) => st().cells[id]).find((c) => c.kind === "opening" && c.params?.SPACE_SIDE === "-X")!;
+  assert.equal(plusXCopy.origin[0], 2 * 10 - (plusXBefore.origin[0] + plusXBefore.size[0]));
+  assert.equal(plusXCopy.params?.SPACE_NAME, "Room_01");
+  const minusXCopy = ids!.map((id) => st().cells[id]).find((c) => c.kind === "opening" && c.params?.SPACE_SIDE === "X")!;
+  assert.equal(minusXCopy.origin[0], 2 * 10 - (minusXBefore.origin[0] + minusXBefore.size[0]));
+  assert.equal(minusXCopy.params?.SPACE_NAME, "Room_01");
+
+  // Selected and armed to Move, exactly as Duplicate ends.
+  assert.deepEqual(st().selectedCellIds.sort(), ids!.sort());
+  assert.equal(st().gizmoMode, "translate");
+  assert.deepEqual(st().placingCopyIds?.sort(), ids!.sort());
+
+  // The originals are entirely untouched.
+  assert.deepEqual(st().cells.room.origin, [0, 0, 0]);
+  assert.deepEqual(st().cells.pump, pumpBefore);
+});
+
+test("undo reverts the mirrored space and everything it carried, in one step", () => {
+  model();
+  const cellCountBefore = Object.keys(st().cells).length;
+  st().selectItems(["room"], "only");
+  st().openMirror();
+  st().setMirrorDraft({ axis: 0, planeMode: "custom", offset: 10 });
+  st().applyMirror();
+  assert.equal(Object.keys(st().cells).length, cellCountBefore + 4);
+
+  st().undo();
+  assert.equal(Object.keys(st().cells).length, cellCountBefore, "every copy gone in one undo");
+  assert.deepEqual(st().cells.room.origin, [0, 0, 0]);
+});
+
+test("mirroring about the selection's own centre lands the copy exactly on top (ready to drag away)", () => {
+  model();
+  st().selectItems(["room"], "only");
+  st().openMirror(); // default draft: axis X, planeMode centre
+  st().applyMirror();
+  const roomCopy = Object.values(st().cells).find((c) => c.name === "Room_01")!;
+  assert.deepEqual(roomCopy.origin, [0, 0, 0], "a box mirrored about its own centre maps onto itself");
+  assert.deepEqual(roomCopy.size, [4, 4, 3]);
+});
+
+test("applyMirror with nothing selected (or a stale selection) returns null and opens no transaction", () => {
+  model();
+  st().setSelection(null);
+  st().selectItems([], "only");
+  assert.equal(st().openMirror(), false);
+  // Calling applyMirror with no draft open at all:
+  const past = st().past.length;
+  assert.equal(st().applyMirror(), null);
+  assert.equal(st().past.length, past);
+});
+
+test("mirroring equipment selected on its own (without its space) copies just the equipment", () => {
+  model();
+  st().selectItems(["pump"], "only");
+  st().openMirror();
+  st().setMirrorDraft({ axis: 0, planeMode: "custom", offset: 10 });
+  const ids = st().applyMirror();
+  assert.equal(ids?.length, 1);
+  assert.equal(st().cells[ids![0]].kind, "equipment");
+  assert.equal(Object.values(st().cells).filter((c) => c.kind === "cell").length, 1, "no space was copied");
+});

@@ -89,7 +89,7 @@ function stubState(selection: unknown, extra: Record<string, unknown> = {}) {
         "setGizmoMode", "setGizmoAxisLock", "addLoftMember", "cycleSelectMode", "selectAdjacentCell", "setSelection",
         "cycleSelectionElement", "setLoftStationType", "cycleCellType", "setSelectedCellType", "closePortMenu", "stopPortGizmo",
         "closeContextMenu", "insertEquipmentAtLocal", "setToolHint", "setSelectedEquipmentType", "addCell", "setInfoLabel",
-        "duplicateSelection",
+        "duplicateSelection", "openMirror",
       ].map((n) => [n, noop]),
     ),
     ...extra,

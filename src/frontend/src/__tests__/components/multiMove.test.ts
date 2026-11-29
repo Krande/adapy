@@ -90,18 +90,18 @@ test("an equipment independently selected alongside its own space rides for free
   });
 });
 
-test("moveEquipWithCell off: equipment never rides for free, so it counts on its own when selected", () => {
+test("moveRidersWithCell off: equipment never rides for free, so it counts on its own when selected", () => {
   withModel(() => {
     const s1 = cellId("S1");
     const e1 = cellId("E1");
-    useCellBuilderStore.setState({ selectedCellIds: [s1, e1], moveEquipWithCell: false } as never);
+    useCellBuilderStore.setState({ selectedCellIds: [s1, e1], moveRidersWithCell: false } as never);
     try {
       const set = movableSet(st());
       assert.equal(movableCount(set), 2);
       assert.deepEqual(set.riderIds, []);
     } finally {
       // A store-wide toggle, not doc state `close()` resets -- restore it for every later test.
-      useCellBuilderStore.setState({ moveEquipWithCell: true } as never);
+      useCellBuilderStore.setState({ moveRidersWithCell: true } as never);
     }
   });
 });
@@ -141,7 +141,7 @@ test("a selected space plus its own (also selected) equipment is 2 SELECTED item
   withModel(() => {
     const s1 = cellId("S1");
     const e1 = cellId("E1");
-    useCellBuilderStore.setState({ selectedCellIds: [s1, e1], moveEquipWithCell: true } as never);
+    useCellBuilderStore.setState({ selectedCellIds: [s1, e1], moveRidersWithCell: true } as never);
     assert.equal(movableCount(movableSet(st())), 1, "the equipment rides for free, it is not independently movable");
     assert.ok(multiMoveActive(st()), "2+ SELECTED items, at least one movable: G still arms the multi path");
   });

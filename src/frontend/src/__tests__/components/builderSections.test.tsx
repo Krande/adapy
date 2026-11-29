@@ -212,7 +212,7 @@ test("Settings has a Grid & snapping page, and core:builder-grid-settings opens 
   assert.equal(page!.title, "Grid & snapping");
   assert.equal(page!.available(), true);
   const html = inViewer(React.createElement(SettingsBody, { initialTab: "grid" }));
-  for (const t of ["Grid step", "Snap distance", "Select", "Vertex snap", "Move equipment with cell", "Drag faces to resize"]) {
+  for (const t of ["Grid step", "Snap distance", "Select", "Vertex snap", "Move equipment and openings with the space", "Drag faces to resize"]) {
     assert.match(html, new RegExp(t), t);
   }
   assert.equal(CORE_COMMAND_IDS.builderGridSettings, "core:builder-grid-settings");
