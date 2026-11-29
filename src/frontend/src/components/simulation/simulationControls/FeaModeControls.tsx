@@ -94,6 +94,7 @@ export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultCont
         slotStatus,
         activeSlot,
         unbakedNote,
+        backgroundNote,
         isElemField,
         layerOptions,
         hasExactSurface,
@@ -261,6 +262,12 @@ export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultCont
                     {unbakedNote}
                 </div>
             ))}
+            {/* The remaining stored cases, baked in the background: unobtrusive, never blocking. */}
+            {backgroundNote && (
+                <span className="shrink-0 max-w-56 truncate text-xs text-gray-400" data-testid="fea-background-bake" title={backgroundNote}>
+                    {backgroundNote}
+                </span>
+            )}
 
             {/* Row 2 — Scrub slider + period + scale-factor knobs.
                 Visually grouped because they all shape the

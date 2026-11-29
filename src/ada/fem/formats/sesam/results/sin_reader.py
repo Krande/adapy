@@ -815,8 +815,9 @@ def _finish_type_block(source: ByteSource, h: _BlockHeader, pointer_table: Any, 
         if nfields.size == total_records:
             if h.name.startswith("RV"):
                 block._case_index = _CaseIndex.from_words(pointer_table, nfields, firsts, source.size())
-            else:
-                # Every record's NFIELD, for the readers that would gather them again.
+            elif h.name in _PREFETCH_TABLES:
+                # Every record's NFIELD, for the whole-table reads that would gather them again (only
+                # the tables read whole: a load table of millions of records is never read).
                 block._nfields = nfields
     return block
 

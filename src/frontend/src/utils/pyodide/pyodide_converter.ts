@@ -235,6 +235,40 @@ export type PyodideSourceFormat = "ifc" | "step" | "mesh" | "sat" | "fea" | "fea
  * (returns a zip of the streaming-viewer artefact tree, ``ext`` =
  * rmed/med/sif/sin); fea_glb → SIF/SIN result → single tessellated GLB
  * (FEAResult.to_gltf, the registry's lone target for those sources). */
+// Jobs in flight on the worker, and who wants to hear when that changes: the FEA background
+// bake (services/fea/feaBackgroundBake.ts) does not start its next case while another job runs.
+let activeJobs = 0;
+const jobListeners = new Set<() => void>();
+
+function jobsChanged(delta: number): void {
+    activeJobs = Math.max(0, activeJobs + delta);
+    for (const l of [...jobListeners]) {
+        try {
+            l();
+        } catch {
+            /* a listener's failure is its own */
+        }
+    }
+}
+
+function trackJob<T>(p: Promise<T>): Promise<T> {
+    jobsChanged(1);
+    return p.finally(() => jobsChanged(-1));
+}
+
+/** Jobs in flight on the Pyodide worker. */
+export function pyodideActiveJobs(): number {
+    return activeJobs;
+}
+
+/** Be told when the number of jobs in flight changes. */
+export function onPyodideJobsChange(listener: () => void): () => void {
+    jobListeners.add(listener);
+    return () => {
+        jobListeners.delete(listener);
+    };
+}
+
 // Shared result/error/timeout plumbing for one worker job. Attaches its
 // listeners synchronously (so they're live before the caller posts), and
 // resolves with the result bytes / rejects on handled error, crash, or
@@ -248,7 +282,7 @@ function awaitWorkerResult(
     onProgress?: (stage: string, fraction: number) => void,
     onManifest?: (bytes: Uint8Array) => void,
 ): Promise<Uint8Array> {
-    return new Promise<Uint8Array>((resolve, reject) => {
+    return trackJob(new Promise<Uint8Array>((resolve, reject) => {
         let settled = false;
         const cleanup = () => {
             worker.removeEventListener("message", onMessage);
@@ -310,7 +344,7 @@ function awaitWorkerResult(
         const watchdog = startJobWatchdog((message) => fail(message, true), {label: "conversion"});
         worker.addEventListener("message", onMessage);
         worker.addEventListener("error", onError);
-    });
+    }));
 }
 
 export async function convertViaPyodide(
@@ -430,6 +464,24 @@ export interface FeaUploadBakeOptions {
     /** A one-case bake: the source's persisted record index (the manifest's
      *  ``source_index``), read by the worker so the SIN opens without a scan. */
     index?: {url: string; size?: number; headers?: Record<string, string>};
+    /** Keep the source's reader open in the worker after this bake, and bake from the one
+     *  kept for this source (the cases baked after a base bake skip opening it). */
+    session?: boolean;
+    /** The source's storage key: its pages are kept in an OPFS copy and read from there
+     *  on the next pass (pyodide_worker.js openSourceCache). */
+    cacheKey?: string;
+    /** Where the pass read the source from, once it is done. */
+    onSourceCache?: (stats: {networkBytes: number; cacheBytes: number; writable: boolean}) => void;
+}
+
+// A worker that keeps a FEA source open for the next bake (`session`) is not recycled at
+// RECYCLE_HEAP_BYTES -- that would throw away the open source -- but only past this.
+const SESSION_RECYCLE_HEAP_BYTES = 3_200_000_000;
+
+/** Tell the worker to close the FEA source it keeps open (the scene moved on). */
+export function closePyodideFeaSession(): void {
+    if (!workerPromise) return;
+    workerPromise.then((w) => w.postMessage({type: "fea-close-session"})).catch(() => {});
 }
 
 async function runFeaUploadJob(
@@ -438,12 +490,22 @@ async function runFeaUploadJob(
     opts: FeaUploadBakeOptions,
     job: {format: "fea" | "fea_case"; manifest?: string; caseN?: number},
 ): Promise<unknown> {
-    if (workerPromise && lastHeapBytes > RECYCLE_HEAP_BYTES) {
+    if (workerPromise && lastHeapBytes > (opts.session ? SESSION_RECYCLE_HEAP_BYTES : RECYCLE_HEAP_BYTES)) {
         killWorker();
     }
     const worker = await ensurePyodideWorker(opts.onLog);
     const reqId = nextReqId++;
     const result = awaitWorkerResult(worker, reqId, opts.onLog, opts.onProgress, opts.onManifest);
+    if (opts.onSourceCache) {
+        const onCache = (e: MessageEvent<WorkerMessage>) => {
+            const d = e.data as unknown as {type?: string; reqId?: number; networkBytes?: number; cacheBytes?: number; writable?: boolean};
+            if (d.type !== "fea-source-cache" || d.reqId !== reqId) return;
+            worker.removeEventListener("message", onCache);
+            opts.onSourceCache?.({networkBytes: d.networkBytes ?? 0, cacheBytes: d.cacheBytes ?? 0, writable: !!d.writable});
+        };
+        worker.addEventListener("message", onCache);
+        void result.finally(() => worker.removeEventListener("message", onCache)).catch(() => {});
+    }
     const common = {
         type: "convert",
         reqId,
@@ -458,6 +520,8 @@ async function runFeaUploadJob(
         indexUrl: opts.index?.url,
         indexSize: opts.index?.size,
         indexHeaders: opts.index?.headers,
+        session: opts.session,
+        cacheKey: opts.cacheKey,
     };
     if ("bytes" in source) {
         worker.postMessage({...common, stream: false, bytes: source.bytes}, [source.bytes]);
@@ -536,7 +600,7 @@ export async function runPluginJobViaPyodide(opts: {
     if (!plans) throw new Error(`No browser wheel registered in plugin-wheels-manifest.json for "${opts.pluginId}"`);
     const worker = await ensurePyodideWorker(opts.onLog);
     const reqId = nextReqId++;
-    const resultPromise = new Promise<PluginJobResult>((resolve, reject) => {
+    const resultPromise = trackJob(new Promise<PluginJobResult>((resolve, reject) => {
         let settled = false;
         const cleanup = () => {
             worker.removeEventListener("message", onMessage);
@@ -582,7 +646,7 @@ export async function runPluginJobViaPyodide(opts: {
         const watchdog = startJobWatchdog((message) => fail(message, true), {label: "plugin job"});
         worker.addEventListener("message", onMessage);
         worker.addEventListener("error", onError);
-    });
+    }));
     worker.postMessage({
         type: "run-plugin-job",
         reqId,
@@ -631,7 +695,7 @@ export async function runCoreJobViaPyodide(
     const plans = plugins.length ? planPluginsInstall(manifest, plugins) : [];
     const worker = await ensurePyodideWorker(opts.onLog);
     const reqId = nextReqId++;
-    const result = new Promise<{status: string; outputs: Array<{name: string; bytes: Uint8Array}>}>((resolve, reject) => {
+    const result = trackJob(new Promise<{status: string; outputs: Array<{name: string; bytes: Uint8Array}>}>((resolve, reject) => {
         let settled = false;
         const cleanup = () => {
             worker.removeEventListener("message", onMessage);
@@ -671,7 +735,7 @@ export async function runCoreJobViaPyodide(
         const watchdog = startJobWatchdog((message) => fail(message, true), {label: "core job"});
         worker.addEventListener("message", onMessage);
         worker.addEventListener("error", onError);
-    });
+    }));
     worker.postMessage({
         type: "run-core-job",
         reqId,

@@ -645,3 +645,77 @@ def test_a_path_upload_ships_a_large_file_without_reading_it(tmp_path, monkeypat
     shipper.ship(big)
     assert seen == [("fea.big.bin", 400 << 20)]
     assert shipper.bytes == 400 << 20 and not big.exists()
+
+
+def test_a_kept_session_bakes_cases_without_opening_the_source_again(large_deck, small_page_cache):
+    """The browser keeps the base bake's reader open (``session``); each case baked from it
+    then reads only its own records, and is the same case a fresh open bakes."""
+    try:
+        sink = _Sink()
+        wasm_convert.run_stream(
+            "fea", "sin", "glb", _FileFetcher(large_deck.path), upload=sink, src_key="d", session=True
+        )
+        final = sink.manifests[-1]
+        stored = [e for e in final["combination_steps"] if e.get("stored")]
+        assert wasm_convert._SESSION.get("reader") is not None
+        for entry in stored[:3]:
+            kept_fetch = _CountingFetcher(large_deck.path)
+            kept = _Sink()
+            wasm_convert.run_stream(
+                "fea_case",
+                "sin",
+                "glb",
+                kept_fetch,
+                upload=kept,
+                manifest=final,
+                case=entry["n"],
+                src_key="d",
+                session=True,
+            )
+            fresh = _Sink()
+            wasm_convert.run_stream(
+                "fea_case", "sin", "glb", _FileFetcher(large_deck.path), upload=fresh, manifest=final, case=entry["n"]
+            )
+            assert kept.order == fresh.order
+            for name, blob in fresh.files.items():
+                assert kept.files[name] == blob, name
+            # Not the record index again, nor the mesh: the case's records.
+            assert kept_fetch.bytes <= MAX_INDEXED_CASE_PER_FILE * large_deck.path.stat().st_size
+    finally:
+        wasm_convert.close_session()
+    assert not wasm_convert._SESSION
+
+
+def test_the_background_pass_holds_one_case_at_a_time_in_a_bounded_heap(large_deck):
+    """The background pass bakes every remaining stored case from one kept reader, one case
+    per job (k = 1): its page cache never holds more than the browser's cap, and no case's
+    records outlive its job -- so the heap a long pass needs is the base bake's, not that
+    plus one case per case baked."""
+    try:
+        sink = _Sink()
+        wasm_convert.run_stream(
+            "fea", "sin", "glb", _FileFetcher(large_deck.path), upload=sink, src_key="d", session=True
+        )
+        final = sink.manifests[-1]
+        reader = wasm_convert._SESSION["reader"]
+        source = reader.sin.source
+        assert source._max_pages * source.page_size <= wasm_convert.BROWSER_PAGE_CACHE_BYTES
+        for entry in [e for e in final["combination_steps"] if e.get("stored")]:
+            wasm_convert.run_stream(
+                "fea_case",
+                "sin",
+                "glb",
+                _FileFetcher(large_deck.path),
+                upload=_Sink(),
+                manifest=final,
+                case=entry["n"],
+                src_key="d",
+                session=True,
+            )
+            assert wasm_convert._SESSION["reader"] is reader
+            assert len(source._cache) <= source._max_pages
+            # What the case decoded is dropped with its job.
+            assert reader._rep is None and reader._step_cache is None
+            assert not getattr(reader.sin, "_case_cache", None)
+    finally:
+        wasm_convert.close_session()

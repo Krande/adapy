@@ -5,6 +5,7 @@
 
 import { useMemo, useSyncExternalStore } from "react";
 
+import { backgroundBakeStatus, backgroundBakeText, backgroundBakeVersion, subscribeBackgroundBake } from "@/services/fea/feaBackgroundBake";
 import { caseStatus, caseStatusVersion, subscribeCaseStatus } from "@/services/fea/feaCaseResolver";
 import type { useFeaAnimationStore } from "@/state/feaAnimationStore";
 import { unbakedStepsNote } from "@/utils/scene/fea/bakedSteps";
@@ -84,6 +85,12 @@ export function useFeaFieldView({
     // pickers below cannot list what is not there: say so, once. A bake that
     // offers its combinations on request lists them instead, so it needs no note.
     const unbakedNote = useMemo(() => (lazyCases ? null : unbakedStepsNote(manifest)), [manifest, lazyCases]);
+    // The stored cases baked in the background after the base bake (feaBackgroundBake.ts).
+    const backgroundTick = useSyncExternalStore(subscribeBackgroundBake, backgroundBakeVersion, backgroundBakeVersion);
+    const backgroundNote = useMemo(() => {
+        void backgroundTick;
+        return sourceName ? backgroundBakeText(backgroundBakeStatus(sourceName)) : null;
+    }, [sourceName, backgroundTick]);
 
     // Element-field path: expose Surface/layer and IP reduction pickers when
     // the active field has per_type buckets. Exact selectable surfaces omit
@@ -112,6 +119,7 @@ export function useFeaFieldView({
         slotStatus,
         activeSlot,
         unbakedNote,
+        backgroundNote,
         isElemField,
         layerOptions,
         hasExactSurface,

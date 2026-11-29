@@ -299,6 +299,52 @@ export function clearCaseCache(): void {
     ENVELOPES.clear();
     statusVersion++;
     for (const l of [...LISTENERS]) l();
+    for (const l of [...CLEARED]) l();
+}
+
+const CLEARED = new Set<() => void>();
+
+/** Be told when the case cache is cleared (the scene moved on): the background bake stops. */
+export function onCaseCacheCleared(listener: () => void): () => void {
+    CLEARED.add(listener);
+    return () => {
+        CLEARED.delete(listener);
+    };
+}
+
+// The foreground: case requests a person is waiting for (a step chosen in the picker), as
+// opposed to the background bake's. The background bake holds back while any is in flight.
+let foreground = 0;
+const FOREGROUND = new Set<() => void>();
+
+/** How many foreground case requests are in flight. */
+export function foregroundCaseRequests(): number {
+    return foreground;
+}
+
+/** Be told when the number of foreground case requests changes. */
+export function onForegroundChange(listener: () => void): () => void {
+    FOREGROUND.add(listener);
+    return () => {
+        FOREGROUND.delete(listener);
+    };
+}
+
+function setForeground(delta: number): void {
+    foreground = Math.max(0, foreground + delta);
+    for (const l of [...FOREGROUND]) {
+        try {
+            l();
+        } catch (err) {
+            console.warn("[fea] foreground listener failed", err);
+        }
+    }
+}
+
+/** Whether ``caseN`` of ``sourceKey`` is resolved, or being resolved, in this page. */
+export function caseKnown(sourceKey: string, step: Pick<FeaCombinationStep, "n" | "recipe_hash">): boolean {
+    const key = caseCacheKey(sourceKey, step.n, step.recipe_hash);
+    return RESOLVED.has(key) || INFLIGHT.has(key);
 }
 
 export function findCombinationStep(
@@ -326,6 +372,8 @@ export interface ResolveCaseOptions {
     /** Override the engine (tests; P2's policy otherwise picks). */
     engine?: CaseEngine;
     onStatus?: (info: CaseStatusInfo) => void;
+    /** The background bake's request (feaBackgroundBake.ts), not one a person waits for. */
+    background?: boolean;
 }
 
 /** Materialise (or fetch the cached materialisation of) combination ``caseN``. */
@@ -334,6 +382,22 @@ export async function resolveCase(
     source: {scope: ScopeUrl; sourceKey: string},
     caseN: number,
     opts: ResolveCaseOptions = {},
+): Promise<CaseResolution> {
+    if (opts.background) return resolveCaseInner(manifest, source, caseN, opts);
+    // Counted while it is waited for: the background bake holds back meanwhile.
+    setForeground(1);
+    try {
+        return await resolveCaseInner(manifest, source, caseN, opts);
+    } finally {
+        setForeground(-1);
+    }
+}
+
+async function resolveCaseInner(
+    manifest: FeaManifest,
+    source: {scope: ScopeUrl; sourceKey: string},
+    caseN: number,
+    opts: ResolveCaseOptions,
 ): Promise<CaseResolution> {
     const step = findCombinationStep(manifest, caseN);
     if (!step) {

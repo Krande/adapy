@@ -674,7 +674,14 @@ def _bake_sin_reader(
         on_artefact=on_artefact,
         on_progress=prog.labelled(label, 0.1, 0.98),
         source_index=source_index,
+        partial_manifest_interval=BROWSER_PARTIAL_MANIFEST_INTERVAL,
     )
+
+
+#: The browser bake re-writes its preliminary manifest as fields land at most this often
+#: (seconds): every field's was most of a large deck's writing time, for a viewer that adds
+#: fields as fast as it can load them anyway.
+BROWSER_PARTIAL_MANIFEST_INTERVAL = 3.0
 
 
 def bake_fea(
@@ -863,7 +870,18 @@ def _open_streamed_sin(fetcher, prog: ConversionProgress, prefetch_case=None, in
             logger.warning("SIN record index not used (%s); scanning the source", why)
     if idx is None:
         prog.phase("indexing the result records")
-    return SinStreamReader(PagedByteSource(_ActivityFetcher(fetcher, prog)), prefetch_case=prefetch_case, index=idx)
+    return SinStreamReader(
+        PagedByteSource(_ActivityFetcher(fetcher, prog), max_resident_bytes=BROWSER_PAGE_CACHE_BYTES),
+        prefetch_case=prefetch_case,
+        index=idx,
+    )
+
+
+#: The page cache of a browser read (PagedByteSource), in the wasm heap. Small: a pass reads
+#: each page about once (the pointer tables are walked in file order, a case's records page
+#: by page), the worker keeps the source's pages in OPFS for the next pass, and the heap a
+#: session keeps growing never shrinks.
+BROWSER_PAGE_CACHE_BYTES = 64 << 20
 
 
 class _PhasedReader:
@@ -942,7 +960,12 @@ def _streamed_sin_bake(
 
 
 def _streamed_sin_bake_to(
-    fetcher, upload, src_key: str | None = None, prog: ConversionProgress | None = None, bake_steps=None
+    fetcher,
+    upload,
+    src_key: str | None = None,
+    prog: ConversionProgress | None = None,
+    bake_steps=None,
+    session: bool = False,
 ) -> str:
     """Bake a SIN → artefact tree, shipping **each file as it lands** via
     ``upload(name, bytes)`` and freeing it from MEMFS immediately.
@@ -970,11 +993,61 @@ def _streamed_sin_bake_to(
     prog = as_progress(prog)
     shipper = _Shipper(upload, prog)
     prog("reading FEA result (streamed)", 0.02)
-    with _open_streamed_sin(fetcher, prog, _first_case_prefetch(bake_steps)) as reader:
+    reader = _open_streamed_sin(fetcher, prog, _first_case_prefetch(bake_steps))
+    try:
         _bake_sin_reader(
             reader, out_dir, src_key or "remote", prog, "baking + uploading FEA artefacts", shipper, bake_steps
         )
+    except BaseException:
+        reader.close()
+        raise
+    if session:
+        # Kept open: the cases baked next (on request, or in the background) skip opening it.
+        _keep_session(src_key, fetcher, reader)
+    else:
+        reader.close()
     return _bake_summary(shipper)
+
+
+#: The reader of the source this (browser) worker baked last, kept open between bakes when
+#: the host asks (``session``): ``{"key": (source key, size), "reader": SinStreamReader}``.
+#: Opening a large SIN -- even from its record index -- is most of a one-case bake (the
+#: mesh of every superelement, the static tables); a kept reader bakes the next case from
+#: the records alone. One source at a time; a bake of another replaces it.
+_SESSION: dict = {}
+
+
+def _session_reader(src_key, fetcher, prog: ConversionProgress):
+    """The kept reader of ``src_key``, its byte source now reading through ``fetcher`` (a
+    new request's: the last one's presigned URL may have expired), or None."""
+    key = (src_key, int(fetcher.size()))
+    if not src_key or _SESSION.get("key") != key:
+        return None
+    reader = _SESSION["reader"]
+    reader.sin.source._fetcher = _ActivityFetcher(fetcher, prog)
+    return reader
+
+
+def _keep_session(src_key, fetcher, reader) -> None:
+    old = _SESSION.get("reader")
+    if old is not None and old is not reader:
+        close_session()
+    # What the last bake decoded is not kept: the next one selects its own case.
+    reader._rep = None
+    reader._step_cache = None
+    _SESSION.clear()
+    _SESSION.update(key=(src_key, int(fetcher.size())), reader=reader)
+
+
+def close_session() -> None:
+    """Close the kept reader, if any (the host is done with this source)."""
+    reader = _SESSION.pop("reader", None)
+    _SESSION.clear()
+    if reader is not None:
+        try:
+            reader.close()
+        except Exception:  # noqa: BLE001 - closing a kept reader is best-effort
+            pass
 
 
 def _bake_case(reader, upload, manifest, case, prog: ConversionProgress) -> str:
@@ -1058,6 +1131,7 @@ def run_stream(
     manifest=None,
     case: int | None = None,
     index=None,
+    session: bool = False,
 ):
     """Streamed counterpart of :func:`run` — convert from a *range fetcher*
     rather than a fully-staged source file.
@@ -1084,6 +1158,8 @@ def run_stream(
     JSON of :func:`_bake_case`. ``index``: the source's persisted record index (bytes, or a
     range fetcher of the ``fea.sin_index.bin`` the base bake wrote, its manifest's
     ``source_index``): the SIN is opened from it and only the case's records are read.
+    ``session``: keep the reader open after the bake (``fea``, ``fea_case``) and bake from the
+    one kept for this source when there is one (``fea_case``): see :data:`_SESSION`.
 
     ``on_progress(stage, fraction)``: told as the conversion goes (see :func:`run`). Every
     range fetch is a heartbeat too (:meth:`ConversionProgress.heartbeat`), so a long
@@ -1096,24 +1172,50 @@ def run_stream(
 
     # Long CPU-bound loops tick (ada.core.heartbeat): the page hears the bake is alive.
     with listening(prog.heartbeat):
-        out = _run_stream(fmt, target, fetcher, step, upload, src_key, prog, bake_steps, manifest, case, index)
+        out = _run_stream(fmt, target, fetcher, step, upload, src_key, prog, bake_steps, manifest, case, index, session)
     prog("done", 1.0)
     return out
 
 
 def _run_stream(
-    fmt, target, fetcher, step, upload, src_key, prog: ConversionProgress, bake_steps, manifest, case, index=None
+    fmt,
+    target,
+    fetcher,
+    step,
+    upload,
+    src_key,
+    prog: ConversionProgress,
+    bake_steps,
+    manifest,
+    case,
+    index=None,
+    session=False,
 ):
     if fmt == "fea":
         if upload is not None:
-            return _streamed_sin_bake_to(fetcher, upload, src_key, prog, bake_steps)
+            return _streamed_sin_bake_to(fetcher, upload, src_key, prog, bake_steps, session)
         return _streamed_sin_bake(fetcher, src_key, prog, bake_steps)
     if fmt == "fea_case":
         if upload is None or manifest is None or case is None:
             raise RuntimeError("wasm_convert: fea_case needs upload, manifest and case")
         prog("reading FEA result (streamed)", 0.02)
-        with _open_streamed_sin(fetcher, prog, _stored_case_prefetch(manifest, case), index) as reader:
-            return _bake_case(reader, upload, manifest, int(case), prog)
+        reader = _session_reader(src_key, fetcher, prog) if session else None
+        if reader is not None:
+            prog.phase("reading from the open source")
+        else:
+            reader = _open_streamed_sin(fetcher, prog, _stored_case_prefetch(manifest, case), index)
+        try:
+            out = _bake_case(reader, upload, manifest, int(case), prog)
+        except BaseException:
+            if _SESSION.get("reader") is reader:
+                _SESSION.clear()
+            reader.close()
+            raise
+        if session:
+            _keep_session(src_key, fetcher, reader)
+        else:
+            reader.close()
+        return out
     if fmt == "fea_glb":
         prog("reading FEA result (streamed)", 0.02)
         return _fea_result_glb_bytes(_streamed_sin_result(fetcher, step=step, pick_first_step=True), prog)

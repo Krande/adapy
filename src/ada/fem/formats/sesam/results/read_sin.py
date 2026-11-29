@@ -1530,7 +1530,9 @@ class SinStreamReader:
             if not value.is_integer():
                 raise ValueError(f"SIN result steps are case numbers; got {s!r}")
             wanted.add(int(value))
-        missing = sorted(wanted - set(self._steps))
+        # Against every case the deck offers, not the last selection: a reader kept open
+        # between bakes (the browser's session) is narrowed to one case after another.
+        missing = sorted(wanted - set(self._offered))
         if missing:
             raise ValueError(f"result cases not in this SIN: {missing}")
         self._steps = sorted(wanted)

@@ -297,6 +297,10 @@ export async function convertViaPyodideFeaBake(
                 onLog,
                 onProgress,
                 onManifest: partials?.push,
+                // Kept open for the cases baked after it, and its pages kept in OPFS (streamed).
+                session: true,
+                cacheKey: downloadUrl ? cleanSrc : undefined,
+                onSourceCache: logSourceCache(cleanSrc),
             });
             await partials?.drain();
             writeBytes = summary.bytes;
@@ -429,6 +433,11 @@ export async function bakeFeaCaseInBrowser(
             onProgress: opts?.onProgress,
             onLog: opts?.onLog,
             index,
+            // From the reader the base bake (or the last case) kept open, the source's pages
+            // from its OPFS copy: a case then costs its own decode.
+            session: true,
+            cacheKey: "url" in source ? clean : undefined,
+            onSourceCache: logSourceCache(clean),
         });
         await finishAudit({
             status: "done",
@@ -445,4 +454,13 @@ export async function bakeFeaCaseInBrowser(
         });
         throw err;
     }
+}
+
+/** Where a browser bake read its source from (the network, or the source's OPFS copy). */
+function logSourceCache(sourceKey: string) {
+    return (s: {networkBytes: number; cacheBytes: number}) =>
+        console.info(
+            `[fea] ${sourceKey}: ${(s.networkBytes / 1e6).toFixed(0)} MB from the network, ` +
+                `${(s.cacheBytes / 1e6).toFixed(0)} MB from its OPFS copy`,
+        );
 }

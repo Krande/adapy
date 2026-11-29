@@ -832,6 +832,7 @@ def materialise_case_from_reader(
             include_beam_solids=False,
             steps=[int(entry["n"])],
             on_artefact=_drop_mesh,
+            mesh_artefacts=False,
             on_progress=on_progress,
         )
         single = json.loads(bake.manifest_path.read_text(encoding="utf-8"))

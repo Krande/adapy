@@ -307,6 +307,13 @@ export async function loadFeaWithDefaults(
             startedAt,
         });
         fireResultSidecarLoaders();
+        // The stored cases the bake left out, baked in the background now that the model is
+        // on screen (where the policy and the browser allow; see feaBackgroundBake.ts).
+        if (fea.transport === "rest") {
+            void import("@/services/fea/feaBackgroundBake")
+                .then(({startBackgroundBakeFor}) => startBackgroundBakeFor(manifest, {scope, sourceKey: sourceName}))
+                .catch((err) => console.warn("[fea] background bake not started", err));
+        }
     } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") {
             // User cancelled (or server-side cancel via the kill

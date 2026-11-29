@@ -1044,6 +1044,187 @@ function syncRangeFetch(url, headers) {
     };
 }
 
+// ── OPFS copy of a streamed source ─────────────────────────────────────────
+// A large SIN is read in passes: the base bake's (every page, once), then one per case baked
+// after it. Over the network each pass is the file again; with a copy in the Origin Private
+// File System, only the first is. The copy is paged (1 MiB, PagedByteSource's page) and
+// sparse: ``data`` holds the bytes at their offsets, ``pages`` one byte per page (1 = held).
+// Every read is served from it where all its pages are held, else fetched and written in.
+//
+// Synchronous, as the reads are (PagedByteSource.fetch is called deep in the decoder): OPFS
+// sync access handles, which a dedicated worker has. Opening is async (before Python runs).
+//
+// Identity: a copy is of one source, keyed by the source's storage key; it is checked at
+// open against the source's size and its first and last page fetched afresh (the same
+// head/tail identity the record index uses) and dropped when they differ -- a deck solved
+// again under the same name. Quota: the copy is made only where the origin's free quota
+// holds the rest of the file; other sources' copies are evicted, least recently used first,
+// to make room. Anything failing (no OPFS, no sync handles, the quota, a write) leaves the
+// read a plain network read.
+
+const SOURCE_CACHE_DIR = "adapy-source-cache-v1";
+const SOURCE_CACHE_PAGE = 1 << 20;
+
+function sourceCacheName(key) {
+    return String(key).replace(/[^A-Za-z0-9._-]/g, (c) => `_${c.charCodeAt(0).toString(16)}_`).slice(0, 200);
+}
+
+async function readCacheMeta(dir) {
+    try {
+        const f = await (await dir.getFileHandle("meta.json")).getFile();
+        return JSON.parse(await f.text());
+    } catch (_) {
+        return null;
+    }
+}
+
+async function writeCacheMeta(dir, meta) {
+    try {
+        const h = await dir.getFileHandle("meta.json", {create: true});
+        const w = await h.createWritable();
+        await w.write(JSON.stringify(meta));
+        await w.close();
+    } catch (_) {
+        /* the copy works without fresh metadata; it is only LRU bookkeeping */
+    }
+}
+
+// Make ``need`` bytes of room: evict other sources' copies, least recently used first.
+async function makeCacheRoom(storage, root, keepName, need) {
+    const est = await storage.estimate();
+    let free = (est.quota ?? 0) - (est.usage ?? 0);
+    if (free >= need) return true;
+    const others = [];
+    for await (const [name, handle] of root.entries()) {
+        if (name === keepName || handle.kind !== "directory") continue;
+        const meta = await readCacheMeta(handle);
+        others.push({name, lastAccess: meta?.lastAccess ?? 0, bytes: meta?.cachedBytes ?? 0});
+    }
+    others.sort((a, b) => a.lastAccess - b.lastAccess);
+    for (const o of others) {
+        if (free >= need) break;
+        await root.removeEntry(o.name, {recursive: true});
+        free += o.bytes;
+    }
+    return free >= need;
+}
+
+/**
+ * The OPFS copy of source ``key`` (``size`` bytes), read through ``fetchRange(offset, length)``
+ * where it does not hold a range. ``storage``: ``navigator.storage``. Null when there is no
+ * usable OPFS (or no room). Returns ``{read, stats, close}``: ``read`` is a drop-in range
+ * fetcher; ``stats`` counts the bytes read from the network and from the copy.
+ */
+async function openSourceCache(storage, key, size, fetchRange) {
+    if (!storage || typeof storage.getDirectory !== "function" || !key || !(size > 0)) return null;
+    try {
+        const root = await (await storage.getDirectory()).getDirectoryHandle(SOURCE_CACHE_DIR, {create: true});
+        const name = sourceCacheName(key);
+        let dir = await root.getDirectoryHandle(name, {create: true});
+        const nPages = Math.ceil(size / SOURCE_CACHE_PAGE);
+        const lastStart = (nPages - 1) * SOURCE_CACHE_PAGE;
+        const head = fetchRange(0, Math.min(SOURCE_CACHE_PAGE, size));
+        const tail = fetchRange(lastStart, size - lastStart);
+        let meta = await readCacheMeta(dir);
+        const open = async () => {
+            const data = await (await dir.getFileHandle("data", {create: true})).createSyncAccessHandle();
+            const pagesH = await (await dir.getFileHandle("pages", {create: true})).createSyncAccessHandle();
+            return {data, pagesH};
+        };
+        let handles = await open();
+        const map = new Uint8Array(nPages);
+        const same = (cachedPage, bytes, start) => {
+            if (!cachedPage) return true;
+            const got = new Uint8Array(bytes.length);
+            handles.data.read(got, {at: start});
+            for (let i = 0; i < got.length; i++) if (got[i] !== bytes[i]) return false;
+            return true;
+        };
+        let valid = meta && meta.size === size && meta.page === SOURCE_CACHE_PAGE;
+        if (valid) {
+            handles.pagesH.read(map, {at: 0});
+            valid = same(map[0], head, 0) && same(map[nPages - 1], tail, lastStart);
+        }
+        if (!valid) {
+            // Another source (or another version of this one) under this key: start over.
+            handles.data.close();
+            handles.pagesH.close();
+            await root.removeEntry(name, {recursive: true});
+            dir = await root.getDirectoryHandle(name, {create: true});
+            map.fill(0);
+            meta = {key: String(key), size, page: SOURCE_CACHE_PAGE, cachedBytes: 0};
+            if (!(await makeCacheRoom(storage, root, name, size))) {
+                await root.removeEntry(name, {recursive: true});
+                return null;
+            }
+            handles = await open();
+            handles.pagesH.truncate(nPages);
+        } else {
+            const held = map.reduce((a, v) => a + v, 0) * SOURCE_CACHE_PAGE;
+            if (!(await makeCacheRoom(storage, root, name, Math.max(0, size - held)))) {
+                // No room for the rest: read what is held, write nothing more.
+                meta.readOnly = true;
+            }
+        }
+        const stats = {networkBytes: head.length + tail.length, cacheBytes: 0, writable: !meta.readOnly};
+        const put = (offset, bytes) => {
+            if (!stats.writable) return;
+            try {
+                handles.data.write(bytes, {at: offset});
+                const p0 = Math.floor(offset / SOURCE_CACHE_PAGE);
+                const p1 = Math.floor((offset + bytes.length - 1) / SOURCE_CACHE_PAGE);
+                let changed = false;
+                for (let p = p0; p <= p1; p++) {
+                    const start = p * SOURCE_CACHE_PAGE;
+                    const end = Math.min(size, start + SOURCE_CACHE_PAGE);
+                    if (!map[p] && start >= offset && end <= offset + bytes.length) {
+                        map[p] = 1;
+                        changed = true;
+                    }
+                }
+                if (changed) handles.pagesH.write(map.subarray(p0, p1 + 1), {at: p0});
+            } catch (_) {
+                stats.writable = false; // the quota, most likely: go on reading from the network
+            }
+        };
+        put(0, head);
+        put(lastStart, tail);
+        const read = (offset, length) => {
+            const p0 = Math.floor(offset / SOURCE_CACHE_PAGE);
+            const p1 = Math.floor((offset + length - 1) / SOURCE_CACHE_PAGE);
+            let held = true;
+            for (let p = p0; p <= p1 && held; p++) held = map[p] === 1;
+            if (held) {
+                const buf = new Uint8Array(length);
+                const n = handles.data.read(buf, {at: offset});
+                if (n === length) {
+                    stats.cacheBytes += length;
+                    return buf;
+                }
+            }
+            const bytes = fetchRange(offset, length);
+            stats.networkBytes += bytes.length;
+            put(offset, bytes);
+            return bytes;
+        };
+        const close = async () => {
+            try {
+                handles.data.flush();
+                handles.pagesH.flush();
+            } catch (_) {
+                /* fine */
+            }
+            handles.data.close();
+            handles.pagesH.close();
+            const cachedBytes = map.reduce((a, v) => a + v, 0) * SOURCE_CACHE_PAGE;
+            await writeCacheMeta(dir, {...meta, readOnly: undefined, cachedBytes, lastAccess: Date.now()});
+        };
+        return {read, stats, close};
+    } catch (err) {
+        return null;
+    }
+}
+
 // Synchronous POST of one baked artefact file — the upload analogue of
 // syncRangeFetch. PagedByteSource / the bake sink call into this synchronously
 // from inside Python, so it must be a sync XHR (allowed in a Worker). `urlBase`
@@ -1151,9 +1332,22 @@ async function runFeaBakeStream(reqId, job) {
     const stream = !!job.stream;
     const ext = (job.ext || "sin").toLowerCase();
     let inPath = null;
+    let cache = null;
+    // Each range read reaches Python through a MEMFS file, not as a converted Uint8Array:
+    // that conversion (to_py) fails once a long session's wasm heap passes 2 GiB ("offset is
+    // out of bounds", "Unknown typed array type"), the same limit the uploads avoid by path.
+    const viaMemfs = (fetch) => (offset, length, path) => {
+        const data = fetch(offset, length);
+        pyodide.FS.writeFile(String(path), data);
+        return data.length;
+    };
     if (stream) {
         const total = typeof job.size === "number" && job.size > 0 ? job.size : headContentLength(job.url, job.headers);
-        pyodide.globals.set("_wcs_fetch", syncRangeFetch(job.url, job.headers));
+        const net = syncRangeFetch(job.url, job.headers);
+        // The source's OPFS copy (job.cacheKey: its storage key): later passes over it -- the
+        // cases baked after the base bake, a reload -- read it locally instead.
+        cache = job.cacheKey ? await openSourceCache(self.navigator && self.navigator.storage, job.cacheKey, total, net) : null;
+        pyodide.globals.set("_wcs_fetch", viaMemfs(cache ? cache.read : net));
         pyodide.globals.set("_wcs_size", total);
     } else {
         inPath = `/tmp/input.${ext}`;
@@ -1170,11 +1364,13 @@ async function runFeaBakeStream(reqId, job) {
     pyodide.globals.set("_wcs_src_key", pyOpt(job.srcKey));
     pyodide.globals.set("_wcs_manifest", typeof job.manifest === "string" ? job.manifest : undefined);
     pyodide.globals.set("_wcs_case", typeof job.caseN === "number" ? job.caseN : undefined);
+    // Keep the source's reader open after this bake, and bake from the kept one (wasm_convert._SESSION).
+    pyodide.globals.set("_wcs_session", job.session ? true : undefined);
     pyodide.globals.set("_wcs_progress", conversionProgress(reqId));
     // A one-case bake: the source's persisted record index (the base bake's
     // fea.sin_index.bin), read over the same sync range reader.
     const hasIndex = !!job.indexUrl;
-    pyodide.globals.set("_wcs_index_fetch", hasIndex ? syncRangeFetch(job.indexUrl, job.indexHeaders) : undefined);
+    pyodide.globals.set("_wcs_index_fetch", hasIndex ? viaMemfs(syncRangeFetch(job.indexUrl, job.indexHeaders)) : undefined);
     pyodide.globals.set(
         "_wcs_index_size",
         hasIndex ? (typeof job.indexSize === "number" && job.indexSize > 0 ? job.indexSize : headContentLength(job.indexUrl, job.indexHeaders)) : undefined,
@@ -1185,7 +1381,9 @@ import ada.cadit.wasm_convert as _wc
 from pyodide.ffi import to_js
 
 class _JsRangeFetcher:
-    """Range fetcher backed by the host's sync-XHR reader (see runConversionStream)."""
+    """Range fetcher backed by the host's sync-XHR reader (or the source's OPFS copy); the
+    host writes each read to a MEMFS file (viaMemfs) and it is read back from there."""
+    _PATH = "/tmp/_wcs_range"
     def __init__(self, fetch, size):
         self._fetch = fetch
         self._size = int(size)
@@ -1194,7 +1392,12 @@ class _JsRangeFetcher:
     def fetch(self, offset, length):
         if length <= 0:
             return b""
-        return bytes(self._fetch(offset, length).to_py())
+        n = int(self._fetch(offset, length, self._PATH))
+        with open(self._PATH, "rb") as f:
+            data = f.read()
+        if len(data) != n:
+            raise OSError(f"range read of {length} bytes at {offset}: {len(data)} staged, {n} fetched")
+        return data
     def close(self):
         pass
 
@@ -1218,6 +1421,8 @@ if _wcs_fmt == "fea_case":
 if _wcs_src is None:
     if _wcs_fmt == "fea_case" and _wcs_opt(globals().get("_wcs_index_fetch")) is not None:
         _wcs_kw["index"] = _JsRangeFetcher(_wcs_index_fetch, _wcs_index_size)
+    if _wcs_opt(globals().get("_wcs_session")):
+        _wcs_kw["session"] = True
     _wcs_out = _wc.run_stream(
         _wcs_fmt, _wcs_ext, "glb", _JsRangeFetcher(_wcs_fetch, _wcs_size), **_wcs_kw,
         **_wc_progress_kw(_wc.run_stream, _wcs_progress),
@@ -1229,6 +1434,11 @@ _wcs_out
         // run / run_stream return a Python str (json.dumps) → a JS string here.
         return typeof result === "string" ? result : String(result);
     } finally {
+        if (cache) {
+            await cache.close();
+            // Where this pass read the source from: the network, or its OPFS copy.
+            self.postMessage({type: "fea-source-cache", reqId, ...cache.stats});
+        }
         if (inPath) {
             try {
                 pyodide.FS.unlink(inPath);
@@ -1238,7 +1448,7 @@ _wcs_out
         }
         for (const g of [
             "_wcs_fetch", "_wcs_size", "_wcs_src", "_wcs_fmt", "_wcs_upload", "_wcs_ext", "_wcs_src_key",
-            "_wcs_manifest", "_wcs_case", "_wcs_progress", "_wcs_index_fetch", "_wcs_index_size",
+            "_wcs_manifest", "_wcs_case", "_wcs_progress", "_wcs_index_fetch", "_wcs_index_size", "_wcs_session",
         ]) {
             try {
                 pyodide.globals.delete(g);
@@ -1261,6 +1471,16 @@ self.onmessage = async (e) => {
     try {
         await bootPromise;
     } catch {
+        return;
+    }
+
+    if (data.type === "fea-close-session") {
+        // The host is done with the source whose reader the last FEA bake kept open.
+        try {
+            pyodide.runPython("import ada.cadit.wasm_convert as _wc\n_wc.close_session()");
+        } catch (_) {
+            /* an older adapy wheel keeps none */
+        }
         return;
     }
 

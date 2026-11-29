@@ -43,12 +43,15 @@ class JsNull:
         return False
 
 
-class _JsBytes:
-    def __init__(self, data: bytes) -> None:
-        self._data = data
+def _staged(data: bytes):
+    """The worker's range read (viaMemfs): the bytes written to the MEMFS path the cell names."""
 
-    def to_py(self) -> bytes:
-        return self._data
+    def fetch(offset: int, length: int, path: str) -> int:
+        chunk = data[offset : offset + length]
+        pathlib.Path(path).write_bytes(chunk)
+        return len(chunk)
+
+    return fetch
 
 
 @pytest.fixture
@@ -67,12 +70,15 @@ def _run(cell: str, **globals_) -> dict:
     return json.loads(g["_wcs_out"])
 
 
-def test_the_cell_bakes_streamed_when_its_absent_values_arrive_as_jsnull(fake_pyodide, synthetic_deck):
+def test_the_cell_bakes_streamed_when_its_absent_values_arrive_as_jsnull(fake_pyodide, synthetic_deck, tmp_path):
     data = synthetic_deck.deck.path.read_bytes()
     shipped: list[str] = []
+    # MEMFS's /tmp is the test's own directory here.
+    cell = _cell().replace('"/tmp/_wcs_range"', repr((tmp_path / "range").as_posix()))
+    assert tmp_path.as_posix() in cell
     out = _run(
-        _cell(),
-        _wcs_fetch=lambda offset, length: _JsBytes(data[offset : offset + length]),
+        cell,
+        _wcs_fetch=_staged(data),
         _wcs_size=len(data),
         _wcs_upload=lambda name, payload: shipped.append(str(name)) or True,
         _wcs_ext="sin",

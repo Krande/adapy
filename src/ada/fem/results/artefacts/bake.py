@@ -380,6 +380,8 @@ def bake_artefacts(
     stamp_extra: dict | None = None,
     lazy_steps: Iterable[int] | None = None,
     source_index: "dict | Callable[[], dict | None] | None" = None,
+    mesh_artefacts: bool = True,
+    partial_manifest_interval: float = 0.0,
 ) -> BakeResult:
     """Drive the streaming bake end-to-end.
 
@@ -506,7 +508,14 @@ def bake_artefacts(
     ``source_index``: the manifest's ``source_index`` entry, when the caller wrote the
     source's record index beside the bake (:mod:`ada.fem.formats.sesam.results.sin_index`) -- or a
     callable that writes it and returns that entry, called once the model (the mesh and the
-    first preliminary manifest) is out, so writing it never delays the model."""
+    first preliminary manifest) is out, so writing it never delays the model.
+
+    ``mesh_artefacts=False``: the fields only -- the mesh geometry is read, its artefacts (GLB,
+    edge and element sidecars, element properties) are not written. For a bake of one case
+    of a base bake that already shipped them (:func:~.combine.materialise_case_from_reader).
+
+    ``partial_manifest_interval``: with ``partial_manifests``, re-write the manifest as a field
+    completes at most once per this many seconds (0, the default: after every field)."""
 
     out_dir = pathlib.Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -530,45 +539,54 @@ def bake_artefacts(
     # single pass are non-trivial and the AFEM ranges have to come
     # out of the same iteration order as the GLB faces or selection
     # would target the wrong triangles.
-    topology = _compute_topology(geom)
+    if mesh_artefacts:
+        topology = _compute_topology(geom)
 
-    mesh_glb_path = out_dir / "fea.mesh.glb"
-    write_mesh_glb(geom, mesh_glb_path, faces=topology.faces)
-    emit(mesh_glb_path)
+        mesh_glb_path = out_dir / "fea.mesh.glb"
+        write_mesh_glb(geom, mesh_glb_path, faces=topology.faces)
+        emit(mesh_glb_path)
 
-    # Element edges (deduped) — frontend renders them as a
-    # LineSegments overlay sharing the mesh's position attribute,
-    # so the wireframe shows actual element boundaries (not the
-    # arbitrary diagonals from quad-face triangulation) and follows
-    # the deformation automatically.
-    #
-    # Less the line elements whose node-to-node line is not the element: GeniE's
-    # dummy-mass beams run, node to node, from each footprint node to one COG node,
-    # and drawn that way they are a web of lines into a point that the model does
-    # not have (the element is a short stub; the rest is a rigid offset).
-    suppressed = getattr(reader, "try_suppressed_line_edges", lambda: None)()
-    mesh_edges_path = out_dir / "fea.mesh.edges.bin"
-    n_edges = write_mesh_edges(geom, mesh_edges_path, edges=topology.edges, drop=suppressed)
-    emit(mesh_edges_path)
+        # Element edges (deduped) — frontend renders them as a
+        # LineSegments overlay sharing the mesh's position attribute,
+        # so the wireframe shows actual element boundaries (not the
+        # arbitrary diagonals from quad-face triangulation) and follows
+        # the deformation automatically.
+        #
+        # Less the line elements whose node-to-node line is not the element: GeniE's
+        # dummy-mass beams run, node to node, from each footprint node to one COG node,
+        # and drawn that way they are a web of lines into a point that the model does
+        # not have (the element is a short stub; the rest is a rigid offset).
+        suppressed = getattr(reader, "try_suppressed_line_edges", lambda: None)()
+        mesh_edges_path = out_dir / "fea.mesh.edges.bin"
+        n_edges = write_mesh_edges(geom, mesh_edges_path, edges=topology.edges, drop=suppressed)
+        emit(mesh_edges_path)
 
-    # Which of those edges are beams, so the viewer can draw them in their own
-    # colour instead of losing them in the shell grid. Omitted entirely when the
-    # model has no line elements.
-    mesh_line_edges_path = out_dir / "fea.mesh.line_edges.bin"
-    n_line_edges = write_mesh_line_edges(geom, mesh_line_edges_path, drop=suppressed)
-    if n_line_edges:
-        emit(mesh_line_edges_path)
+        # Which of those edges are beams, so the viewer can draw them in their own
+        # colour instead of losing them in the shell grid. Omitted entirely when the
+        # model has no line elements.
+        mesh_line_edges_path = out_dir / "fea.mesh.line_edges.bin"
+        n_line_edges = write_mesh_line_edges(geom, mesh_line_edges_path, drop=suppressed)
+        if n_line_edges:
+            emit(mesh_line_edges_path)
+        else:
+            mesh_line_edges_path.unlink(missing_ok=True)
+            mesh_line_edges_path = None
+
+        # Per-element draw ranges — frontend hydrates these into
+        # userdata.id_hierarchy + userdata.draw_ranges_<meshName> so the
+        # FEA mesh enters the existing CustomBatchedMesh pick + highlight
+        # pipeline without a parallel selection path.
+        mesh_elements_path = out_dir / "fea.mesh.elements.bin"
+        n_elements = write_mesh_elements(geom, mesh_elements_path, element_ranges=topology.element_ranges)
+        emit(mesh_elements_path)
     else:
-        mesh_line_edges_path.unlink(missing_ok=True)
+        # A bake for its fields alone (one case of a base bake): the mesh it would write is
+        # the base bake's, already shipped -- its geometry is read, not written again.
+        mesh_glb_path = out_dir / "fea.mesh.glb"
+        mesh_edges_path = out_dir / "fea.mesh.edges.bin"
         mesh_line_edges_path = None
-
-    # Per-element draw ranges — frontend hydrates these into
-    # userdata.id_hierarchy + userdata.draw_ranges_<meshName> so the
-    # FEA mesh enters the existing CustomBatchedMesh pick + highlight
-    # pipeline without a parallel selection path.
-    mesh_elements_path = out_dir / "fea.mesh.elements.bin"
-    n_elements = write_mesh_elements(geom, mesh_elements_path, element_ranges=topology.element_ranges)
-    emit(mesh_elements_path)
+        mesh_elements_path = out_dir / "fea.mesh.elements.bin"
+        n_edges = n_line_edges = n_elements = 0
 
     def write_partial(field_metas_done, elem_metas_done, pending: list[str] | None, n_total: int | None) -> None:
         """A preliminary manifest: the mesh artefacts written so far plus the fields
@@ -780,9 +798,20 @@ def bake_artefacts(
             elem_count[es.name] += 1
         field_names = [j.spec.name for j in nodal_jobs] + list(dict.fromkeys(es.name for es in elem_specs))
 
+        last_partial = [float("-inf")]
+
         def field_done() -> None:
             if not partial_manifests:
                 return
+            import time
+
+            # At most one re-written manifest per ``partial_manifest_interval`` seconds: on a
+            # large model the index, re-split and re-serialised per field, cost more than the
+            # fields themselves. The final manifest follows regardless.
+            now = time.monotonic()
+            if now - last_partial[0] < partial_manifest_interval:
+                return
+            last_partial[0] = now
             seen: dict[str, int] = defaultdict(int)
             for em in elem_field_metas:
                 seen[em.spec.name] += 1
@@ -819,7 +848,7 @@ def bake_artefacts(
     # reader that knows (the Sesam ones). After the fields, not with the mesh: the
     # thickness comes from a property field, and asking for it first would make a
     # deferred reader decode every field before the mesh could be shipped.
-    element_props = getattr(reader, "try_element_properties", lambda: None)()
+    element_props = getattr(reader, "try_element_properties", lambda: None)() if mesh_artefacts else None
     element_props_path = None
     if element_props is not None:
         element_props_path = out_dir / "fea.mesh.element_props.bin"
