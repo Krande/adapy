@@ -86,6 +86,8 @@ def test_opening_types_builtin_without_db(app_client: TestClient):
     assert types["door"]["subtype"] == "door"
     assert types["window"]["subtype"] == "window"
     assert types["opening"]["subtype"] == "opening"  # generic third option
+    # The door's default box: 1.3 m wide (X/Y, reoriented on placement), 2.6 m high.
+    assert types["door"]["size"] == [1.3, 1.3, 2.6]
     for t in types.values():
         assert t["origin"] == "code"
         assert len(t["size"]) == 3
@@ -106,6 +108,7 @@ def test_builtin_cell_opening_specs_are_announced():
     openings = {s["slug"]: s for s in procedural_opening_type_specs()}
     assert set(openings) >= {"door", "window"}
     assert openings["door"]["subtype"] == "door"
+    assert openings["door"]["size"] == [1.3, 1.3, 2.6]
 
 
 def test_register_procedural_cell_and_opening_types_are_idempotent():

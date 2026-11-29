@@ -124,7 +124,7 @@ register_procedural_opening_type(
     "door",
     "Door",
     "door",
-    (0.9, 0.9, 2.1),
+    (1.3, 1.3, 2.6),
     description="A full-height doorway cut to the floor (jambs + lintel + threshold).",
 )
 register_procedural_opening_type(
