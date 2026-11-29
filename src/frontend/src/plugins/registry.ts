@@ -659,7 +659,9 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          profile. Keys: the builder's next/prev-element shortcuts are rebindable
 //          (`CoreShortcutDef.rebindable`). A scene restore's reopen of the Topology Input model
 //          is marked so a shell can skip its own mode switch for it: `lastOpenOrigin()` reads
-//          "restore" | null (`open()`'s new `origin` option).
+//          "restore" | null (`open()`'s new `origin` option). `PositionedMenu`'s `KebabMenuItem`
+//          (`/layout`) gains an optional `shortcut` -- a plugin's own cell-menu rows can show a
+//          key hint the same way core's now do.
 export const PLUGIN_API_VERSION = "1.43.0";
 
 /** What the Simulations panel writes on a run's open-result button. */

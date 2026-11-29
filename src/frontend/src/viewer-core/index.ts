@@ -815,8 +815,10 @@
 //          section registry (`registerSettingsSection`, `registeredSettingsSectionIds`,
 //          `captureSections`, `applySections`, `defaultSections`, type `SettingsSection`). On
 //          `/scene`: `getAssetExtras(sourceName)`. On `/app`: `lastOpenOrigin()` and the type
-//          `OpenOrigin` ("restore" | null, set by `open()`'s new `origin` option). See
-//          PLUGIN_API_VERSION's 1.43.0 note.
+//          `OpenOrigin` ("restore" | null, set by `open()`'s new `origin` option). On `/layout`:
+//          `KebabMenuItem` gains an optional `shortcut` (a key hint rendered right-aligned,
+//          muted, in `PositionedMenu` -- the builder's cell context menu uses it for the actions
+//          that used to be keyboard-only). See PLUGIN_API_VERSION's 1.43.0 note.
 export const VIEWER_CORE_API_VERSION = "1.43.0";
 
 // ---------------------------------------------------------------------------
