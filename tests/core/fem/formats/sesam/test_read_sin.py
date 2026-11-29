@@ -464,7 +464,7 @@ def test_sin_stream_reader_bake_matches_full(tmp_path):
         return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(d.iterdir()) if p.is_file()}
 
     full_dir = tmp_path / "full"
-    bake_fea_artefacts_from_source(SIN_PATH, full_dir, src_key="cantilever")
+    bake_fea_artefacts_from_source(SIN_PATH, full_dir, src_key="cantilever", write_source_index=False)
 
     stream_dir = tmp_path / "stream"
     with SinStreamReader(PagedByteSource(FileRangeSource(str(SIN_PATH)))) as reader:

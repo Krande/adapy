@@ -130,6 +130,7 @@ def bake_fea_artefacts_from_source(
     on_artefact: Callable[[pathlib.Path], None] | None = None,
     partial_manifests: bool = False,
     stamp_extra: dict | None = None,
+    write_source_index: bool = True,
 ) -> "BakeResult":
     """End-to-end bake from a source file path. Picks the right
     reader for the extension and drives the streaming bake. Raises
@@ -146,10 +147,14 @@ def bake_fea_artefacts_from_source(
     :func:`~.readers.lazy_base_steps`) is baked for the stored cases only -- the
     "base bake" -- and the manifest lists the combinations as
     ``combination_steps`` for :mod:`.combine` to materialise on request. Off, or
-    for any other source, every step is baked as before."""
+    for any other source, every step is baked as before.
+
+    ``write_source_index`` (default on): a ``.sin`` source's record index is written beside
+    the bake and listed as the manifest's ``source_index`` (see :func:`_write_source_index`)."""
 
     src_path = pathlib.Path(src_path)
     src = src_key or src_path.stem
+    source_index = _write_source_index(src_path, out_dir, on_artefact) if write_source_index else None
     if steps is None and lazy_combinations:
         from .readers import lazy_base_steps
 
@@ -173,7 +178,35 @@ def bake_fea_artefacts_from_source(
             on_artefact=on_artefact,
             partial_manifests=partial_manifests,
             stamp_extra=stamp_extra,
+            source_index=source_index,
         )
+
+
+def _write_source_index(src_path: pathlib.Path, out_dir, on_artefact) -> dict | None:
+    """A Sesam SIN's record index beside the bake (``fea.sin_index.bin``), emitted first: a
+    browser that later bakes one case of this source on request opens it from there instead
+    of scanning the whole file (:mod:`ada.fem.formats.sesam.results.sin_index`). Other
+    formats have none; a SIN whose index cannot be built bakes without one."""
+    if src_path.suffix.lower() != ".sin":
+        return None
+    try:
+        from ada.fem.formats.sesam.results.sin_index import write_index_artefact
+        from ada.fem.formats.sesam.results.sin_reader import open_sin
+
+        pathlib.Path(out_dir).mkdir(parents=True, exist_ok=True)
+        with open_sin(str(src_path)) as sin:
+            written = write_index_artefact(sin, out_dir)
+    except Exception:  # noqa: BLE001 - an optimisation for later readers, never a failed bake
+        from ada.config import get_logger
+
+        get_logger().warning("SIN record index not written for %s", src_path.name, exc_info=True)
+        return None
+    if written is None:
+        return None
+    path, entry = written
+    if on_artefact is not None:
+        on_artefact(path)
+    return entry
 
 
 #: The ``baked_steps_hint`` of a lazy base bake: what a viewer that does not
@@ -181,37 +214,48 @@ def bake_fea_artefacts_from_source(
 LAZY_BASE_HINT = "Load combinations are computed on request; open the result in a current viewer to see them."
 
 
-def _combination_steps(reader, baked_steps, step_names, result_cases) -> list[dict] | None:
-    """The ``combination_steps`` entries for the combinations ``baked_steps`` left out."""
+#: The ``baked_steps_hint`` of a bake that holds its first stored case only and
+#: lists the others (``lazy_steps``) to be baked on request.
+LAZY_STEPS_HINT = "Other result cases are baked on request: select one in the step picker of a current viewer."
+
+
+def _combination_steps(reader, baked_steps, step_names, result_cases, lazy_steps=None) -> list[dict] | None:
+    """The ``combination_steps`` entries for the combinations ``baked_steps`` left out,
+    and for the stored cases in ``lazy_steps`` (see :func:`~.combine.stored_case_entry`),
+    in case-number order."""
     if baked_steps is None:
         return None
+    from .combine import combination_entry, stored_case_entry
+
+    baked = {float(v) for v in baked_steps}
+    entries = []
+    for n in lazy_steps or ():
+        if float(n) not in baked:
+            entries.append(stored_case_entry(n, name=(step_names or {}).get(int(n))))
     try:
         offered = reader.try_combination_recipes()
     except (AttributeError, NotImplementedError):
-        return None
-    if not offered or not offered.get("recipes"):
-        return None
-    from .combine import combination_entry
-
-    baked = {float(v) for v in baked_steps}
-    makeups = {
-        int(c["n"]): c.get("makeup") for c in (result_cases or []) if isinstance(c, dict) and c.get("combination")
-    }
-    entries = []
-    for n, (complex_, terms) in sorted(offered["recipes"].items()):
-        if float(n) in baked or not terms:
-            continue
-        entries.append(
-            combination_entry(
-                n,
-                complex_,
-                terms,
-                complex_basics=offered.get("complex_cases") or (),
-                baked=baked_steps,
-                name=(step_names or {}).get(int(n)),
-                makeup=makeups.get(int(n)),
+        offered = None
+    if offered and offered.get("recipes"):
+        makeups = {
+            int(c["n"]): c.get("makeup") for c in (result_cases or []) if isinstance(c, dict) and c.get("combination")
+        }
+        stored = {float(n) for n in lazy_steps or ()}
+        for n, (complex_, terms) in sorted(offered["recipes"].items()):
+            if float(n) in baked or float(n) in stored or not terms:
+                continue
+            entries.append(
+                combination_entry(
+                    n,
+                    complex_,
+                    terms,
+                    complex_basics=offered.get("complex_cases") or (),
+                    baked=baked_steps,
+                    name=(step_names or {}).get(int(n)),
+                    makeup=makeups.get(int(n)),
+                )
             )
-        )
+    entries.sort(key=lambda e: int(e["n"]))
     return entries or None
 
 
@@ -334,6 +378,10 @@ def bake_artefacts(
     steps_hint: str | None = None,
     partial_manifests: bool = False,
     stamp_extra: dict | None = None,
+    lazy_steps: Iterable[int] | None = None,
+    source_index: "dict | Callable[[], dict | None] | None" = None,
+    mesh_artefacts: bool = True,
+    partial_manifest_interval: float = 0.0,
 ) -> BakeResult:
     """Drive the streaming bake end-to-end.
 
@@ -446,7 +494,28 @@ def bake_artefacts(
     uploader) lets a viewer draw the model long before the bake ends. Implies the
     field-by-field order. ``stamp_extra``: merged into every stamp written (the
     worker records its job id, which the API reads to tell a running bake's
-    preliminary manifest from an abandoned one)."""
+    preliminary manifest from an abandoned one).
+
+    ``lazy_steps`` (with ``steps``): stored result cases the bake leaves out on
+    purpose, to be baked on request. Each is listed in ``combination_steps`` as
+    the trivial recipe ``1.0 x`` itself, ``stored: true`` and ``needs_raw`` (its
+    values are in no baked stride), so whatever materialises a raw combination --
+    the server's ``fea_case`` job, or a browser baking from the source -- bakes it
+    from the source records into a case overlay (:func:`~.combine.stored_case_entry`).
+    The base manifest is never rewritten for it: the overlay, written last, is the
+    unit a viewer merges. A step in both ``steps`` and ``lazy_steps`` is baked.
+
+    ``source_index``: the manifest's ``source_index`` entry, when the caller wrote the
+    source's record index beside the bake (:mod:`ada.fem.formats.sesam.results.sin_index`) -- or a
+    callable that writes it and returns that entry, called once the model (the mesh and the
+    first preliminary manifest) is out, so writing it never delays the model.
+
+    ``mesh_artefacts=False``: the fields only -- the mesh geometry is read, its artefacts (GLB,
+    edge and element sidecars, element properties) are not written. For a bake of one case
+    of a base bake that already shipped them (:func:~.combine.materialise_case_from_reader).
+
+    ``partial_manifest_interval``: with ``partial_manifests``, re-write the manifest as a field
+    completes at most once per this many seconds (0, the default: after every field)."""
 
     out_dir = pathlib.Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -455,6 +524,8 @@ def bake_artefacts(
     if steps is not None:
         reader = restrict_to_steps(reader, steps)
         baked_steps = [int(v) if v.is_integer() else v for v in normalize_steps(steps)]
+    elif lazy_steps:
+        raise ValueError("lazy_steps needs steps: a bake of every step leaves none to bake on request")
 
     def emit(path: pathlib.Path) -> None:
         if on_artefact is not None:
@@ -468,45 +539,54 @@ def bake_artefacts(
     # single pass are non-trivial and the AFEM ranges have to come
     # out of the same iteration order as the GLB faces or selection
     # would target the wrong triangles.
-    topology = _compute_topology(geom)
+    if mesh_artefacts:
+        topology = _compute_topology(geom)
 
-    mesh_glb_path = out_dir / "fea.mesh.glb"
-    write_mesh_glb(geom, mesh_glb_path, faces=topology.faces)
-    emit(mesh_glb_path)
+        mesh_glb_path = out_dir / "fea.mesh.glb"
+        write_mesh_glb(geom, mesh_glb_path, faces=topology.faces)
+        emit(mesh_glb_path)
 
-    # Element edges (deduped) — frontend renders them as a
-    # LineSegments overlay sharing the mesh's position attribute,
-    # so the wireframe shows actual element boundaries (not the
-    # arbitrary diagonals from quad-face triangulation) and follows
-    # the deformation automatically.
-    #
-    # Less the line elements whose node-to-node line is not the element: GeniE's
-    # dummy-mass beams run, node to node, from each footprint node to one COG node,
-    # and drawn that way they are a web of lines into a point that the model does
-    # not have (the element is a short stub; the rest is a rigid offset).
-    suppressed = getattr(reader, "try_suppressed_line_edges", lambda: None)()
-    mesh_edges_path = out_dir / "fea.mesh.edges.bin"
-    n_edges = write_mesh_edges(geom, mesh_edges_path, edges=topology.edges, drop=suppressed)
-    emit(mesh_edges_path)
+        # Element edges (deduped) — frontend renders them as a
+        # LineSegments overlay sharing the mesh's position attribute,
+        # so the wireframe shows actual element boundaries (not the
+        # arbitrary diagonals from quad-face triangulation) and follows
+        # the deformation automatically.
+        #
+        # Less the line elements whose node-to-node line is not the element: GeniE's
+        # dummy-mass beams run, node to node, from each footprint node to one COG node,
+        # and drawn that way they are a web of lines into a point that the model does
+        # not have (the element is a short stub; the rest is a rigid offset).
+        suppressed = getattr(reader, "try_suppressed_line_edges", lambda: None)()
+        mesh_edges_path = out_dir / "fea.mesh.edges.bin"
+        n_edges = write_mesh_edges(geom, mesh_edges_path, edges=topology.edges, drop=suppressed)
+        emit(mesh_edges_path)
 
-    # Which of those edges are beams, so the viewer can draw them in their own
-    # colour instead of losing them in the shell grid. Omitted entirely when the
-    # model has no line elements.
-    mesh_line_edges_path = out_dir / "fea.mesh.line_edges.bin"
-    n_line_edges = write_mesh_line_edges(geom, mesh_line_edges_path, drop=suppressed)
-    if n_line_edges:
-        emit(mesh_line_edges_path)
+        # Which of those edges are beams, so the viewer can draw them in their own
+        # colour instead of losing them in the shell grid. Omitted entirely when the
+        # model has no line elements.
+        mesh_line_edges_path = out_dir / "fea.mesh.line_edges.bin"
+        n_line_edges = write_mesh_line_edges(geom, mesh_line_edges_path, drop=suppressed)
+        if n_line_edges:
+            emit(mesh_line_edges_path)
+        else:
+            mesh_line_edges_path.unlink(missing_ok=True)
+            mesh_line_edges_path = None
+
+        # Per-element draw ranges — frontend hydrates these into
+        # userdata.id_hierarchy + userdata.draw_ranges_<meshName> so the
+        # FEA mesh enters the existing CustomBatchedMesh pick + highlight
+        # pipeline without a parallel selection path.
+        mesh_elements_path = out_dir / "fea.mesh.elements.bin"
+        n_elements = write_mesh_elements(geom, mesh_elements_path, element_ranges=topology.element_ranges)
+        emit(mesh_elements_path)
     else:
-        mesh_line_edges_path.unlink(missing_ok=True)
+        # A bake for its fields alone (one case of a base bake): the mesh it would write is
+        # the base bake's, already shipped -- its geometry is read, not written again.
+        mesh_glb_path = out_dir / "fea.mesh.glb"
+        mesh_edges_path = out_dir / "fea.mesh.edges.bin"
         mesh_line_edges_path = None
-
-    # Per-element draw ranges — frontend hydrates these into
-    # userdata.id_hierarchy + userdata.draw_ranges_<meshName> so the
-    # FEA mesh enters the existing CustomBatchedMesh pick + highlight
-    # pipeline without a parallel selection path.
-    mesh_elements_path = out_dir / "fea.mesh.elements.bin"
-    n_elements = write_mesh_elements(geom, mesh_elements_path, element_ranges=topology.element_ranges)
-    emit(mesh_elements_path)
+        mesh_elements_path = out_dir / "fea.mesh.elements.bin"
+        n_edges = n_line_edges = n_elements = 0
 
     def write_partial(field_metas_done, elem_metas_done, pending: list[str] | None, n_total: int | None) -> None:
         """A preliminary manifest: the mesh artefacts written so far plus the fields
@@ -535,6 +615,8 @@ def bake_artefacts(
             baked_steps=baked_steps,
             baked_steps_hint=steps_hint if baked_steps is not None else None,
         )
+        if source_index and not callable(source_index):
+            partial["source_index"] = dict(source_index)
         # ``preliminary`` (and the bake's job id) right after the stamps at the top: a
         # server that finds this manifest without its stamp (the moment between the
         # two uploads) reads its first bytes only, and must still see what it is.
@@ -559,6 +641,9 @@ def bake_artefacts(
     solid_beams = None
     if partial_manifests:
         write_partial([], [], None, None)
+    if callable(source_index):
+        # Written now, the model already shipped: the manifests from here on list it.
+        source_index = source_index()
 
     # Beam-solid mesh — optional, depends on whether the reader has
     # section + axis info per beam (SIF via FEAResultStreamAdapter
@@ -713,9 +798,20 @@ def bake_artefacts(
             elem_count[es.name] += 1
         field_names = [j.spec.name for j in nodal_jobs] + list(dict.fromkeys(es.name for es in elem_specs))
 
+        last_partial = [float("-inf")]
+
         def field_done() -> None:
             if not partial_manifests:
                 return
+            import time
+
+            # At most one re-written manifest per ``partial_manifest_interval`` seconds: on a
+            # large model the index, re-split and re-serialised per field, cost more than the
+            # fields themselves. The final manifest follows regardless.
+            now = time.monotonic()
+            if now - last_partial[0] < partial_manifest_interval:
+                return
+            last_partial[0] = now
             seen: dict[str, int] = defaultdict(int)
             for em in elem_field_metas:
                 seen[em.spec.name] += 1
@@ -752,7 +848,7 @@ def bake_artefacts(
     # reader that knows (the Sesam ones). After the fields, not with the mesh: the
     # thickness comes from a property field, and asking for it first would make a
     # deferred reader decode every field before the mesh could be shipped.
-    element_props = getattr(reader, "try_element_properties", lambda: None)()
+    element_props = getattr(reader, "try_element_properties", lambda: None)() if mesh_artefacts else None
     element_props_path = None
     if element_props is not None:
         element_props_path = out_dir / "fea.mesh.element_props.bin"
@@ -840,8 +936,12 @@ def bake_artefacts(
         legacy_glb_url_template=legacy_glb_url_template,
         baked_steps=baked_steps,
         baked_steps_hint=steps_hint if baked_steps is not None else None,
-        combination_steps=_combination_steps(reader, baked_steps, step_names, result_cases),
+        combination_steps=_combination_steps(reader, baked_steps, step_names, result_cases, lazy_steps),
     )
+    if source_index:
+        # The source's record index, written beside the manifest (sesam.results.sin_index):
+        # a later reader of the same source opens it from there instead of scanning it.
+        manifest["source_index"] = dict(source_index)
     # The manifest goes out as a compact index plus its sidecars (per-field
     # element tables, sets, node ids, the freshness stamp), emitted in write
     # order: sidecars, manifest, stamp -- see write_manifest_tree. The inline

@@ -119,7 +119,21 @@ class FemNodes:
         if isinstance(node_id, Iterable) is False:
             node_id = [node_id]
 
-        node_indices = [np.where(self.identifiers == x)[0][0] for x in node_id]
+        # A row lookup built once per identifiers array: a search of the whole array per
+        # node made resolving every beam of a large model (tens of thousands of line
+        # elements over a hundred thousand nodes) most of a browser bake's time.
+        key = (id(self.identifiers), len(self.identifiers))
+        rows = getattr(self, "_row_of_id", None)
+        if rows is None or rows[0] != key:
+            first: dict[int, int] = {}
+            for i, x in enumerate(np.asarray(self.identifiers).tolist()):
+                first.setdefault(int(x), i)
+            rows = (key, first)
+            self._row_of_id = rows
+        try:
+            node_indices = [rows[1][int(x)] for x in node_id]
+        except (KeyError, TypeError, ValueError):
+            node_indices = [np.where(self.identifiers == x)[0][0] for x in node_id]
         return [Node(x, int(node_id[i])) for i, x in enumerate(self.coords[node_indices])]
 
     def get_node_by_index(self, row_indices) -> list[Node]:
@@ -531,6 +545,7 @@ class Mesh:
 
     def get_line_elems(self) -> list[Elem]:
         from ada.base.types import GeomRepr
+        from ada.core.heartbeat import tick
         from ada.fem import Elem, FemSection, FemSet
         from ada.fem.shapes.definitions import LineShapes
 
@@ -547,6 +562,8 @@ class Mesh:
 
             # Iterate elements in this block
             for idx_in_block, node_ids in enumerate(block.node_refs):
+                if idx_in_block % 2000 == 0:
+                    tick(f"beams {idx_in_block}/{len(block.node_refs)}")
                 elem_id = int(block.identifiers[idx_in_block])
 
                 # Resolve nodes — array-substrate blocks carry row indices, id-based producers

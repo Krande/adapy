@@ -370,7 +370,9 @@ async function browserBakedManifest(scope: ScopeUrl, sourceKey: string, ctx: Att
     const key = `_derived/${sourceKey.replace(/^\/+|\/+$/g, "")}.fea/fea.manifest.json`;
     const read = async () => JSON.parse(new TextDecoder().decode(await viewerApi.getBlob(scope, key))) as FeaManifest;
     try {
-        return await read();
+        const stored = await read();
+        // A preliminary manifest stored is the leftover of a bake that did not finish.
+        if (!stored.preliminary) return stored;
     } catch {
         // Not stored yet: bake it.
     }

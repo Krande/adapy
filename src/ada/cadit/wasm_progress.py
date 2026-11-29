@@ -24,6 +24,9 @@ ProgressFn = Callable[[str, float], None]
 #: At most this many reports per second within one stage (the page redraws no faster).
 DEFAULT_MIN_INTERVAL = 0.1
 
+#: At most one heartbeat (:meth:`ConversionProgress.heartbeat`) per this many seconds.
+HEARTBEAT_INTERVAL = 1.0
+
 
 class ConversionProgress:
     """Monotonic, throttled ``(stage, fraction)`` reporting over a host callback.
@@ -46,6 +49,7 @@ class ConversionProgress:
         self._clock = clock
         self._fraction = 0.0
         self._stage: str | None = None
+        self._phase: str | None = None
         self._last_post = float("-inf")
 
     @property
@@ -70,6 +74,41 @@ class ConversionProgress:
         text = f"{stage} ({detail})" if detail else stage
         try:
             self._callback(text, f)
+        except Exception:  # noqa: BLE001 - progress must never fail a conversion
+            pass
+
+    def phase(self, text: str | None) -> None:
+        """Name the part of the work now running ("reading the mesh", "reading case 1:
+        displacements"), told at once at the current fraction; heartbeats then say it
+        instead of the last stage. ``None`` goes back to the stage."""
+        self._phase = text
+        if text and self._callback is not None:
+            self._last_post = self._clock()
+            try:
+                self._callback(text, self._fraction)
+            except Exception:  # noqa: BLE001 - progress must never fail a conversion
+                pass
+
+    def heartbeat(self, detail: str | None = None) -> None:
+        """Re-tell the current stage and fraction, with ``detail``: the job is alive.
+
+        For work that runs long between two real reports -- decoding one large result
+        case, say, where every byte read is a range fetch -- so the host's inactivity
+        timer (the browser kills a worker that has said nothing for a while) hears it
+        and the page shows what is going on. The fraction does not move. Throttled to
+        one per :data:`HEARTBEAT_INTERVAL`, and never sooner than ``min_interval``
+        after a real report.
+        """
+        if self._callback is None:
+            return
+        now = self._clock()
+        if now - self._last_post < max(self._min_interval, HEARTBEAT_INTERVAL):
+            return
+        self._last_post = now
+        stage = self._phase or self._stage or "working"
+        text = f"{stage} ({detail})" if detail else stage
+        try:
+            self._callback(text, self._fraction)
         except Exception:  # noqa: BLE001 - progress must never fail a conversion
             pass
 

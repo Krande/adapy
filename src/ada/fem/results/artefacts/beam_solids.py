@@ -488,7 +488,7 @@ def write_beam_solids_edges(
     group_starts = np.flatnonzero(is_new_group)
     # Append n so np.diff gives the size of the final group.
     group_starts_ext = np.concatenate([group_starts, np.array([key_sorted.shape[0]], dtype=group_starts.dtype)])
-    group_sizes = np.diff(group_starts_ext)
+    group_sizes = np.diff(group_starts_ext).astype(np.intp)  # np.repeat counts: intp on wasm32
 
     # Vectorized "does any label in this group differ from the first?":
     # repeat the first label across each group, compare to the per-row

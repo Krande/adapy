@@ -20,6 +20,7 @@ import {
     type BootRuntimeWheel,
     type PluginInstallPlan,
 } from "./pluginWheels";
+import {startJobWatchdog} from "./jobWatchdog";
 
 let workerPromise: Promise<Worker> | null = null;
 // Who hears the boot's log lines (loading Pyodide, numpy, ...): every caller waiting on the
@@ -35,9 +36,9 @@ let prewarmedPlugins = new Set<string>();
 // abort mid-conversion.
 let lastHeapBytes = 0;
 
-// A single in-browser conversion that runs longer than this is treated as hung
-// (or thrashing against the memory limit) and its worker is killed.
-const JOB_TIMEOUT_MS = 300_000;
+// A job that says nothing for JOB_INACTIVITY_MS (or runs past JOB_MAX_MS however much
+// it reports) is treated as hung, or thrashing against the memory limit, and its worker
+// is killed. See jobWatchdog.ts for why it is inactivity and not a wall clock.
 // Recycle the worker once its heap crosses this (~1.4 GB) — comfortably under
 // the ~2 GB emscripten/wasm32 ceiling, leaving room for one more conversion's
 // working set before a fresh worker is spawned.
@@ -60,6 +61,8 @@ type WorkerMessage =
     | {type: "log"; message: string}
     | {type: "ready"}
     | {type: "progress"; reqId: number; message: string; fraction: number}
+    /** A FEA bake uploaded a manifest (preliminary or final): its bytes. */
+    | {type: "fea-manifest"; reqId: number; bytes: Uint8Array}
     | {type: "result"; reqId: number; bytes: Uint8Array; heap?: number}
     | {
           type: "plugin-result";
@@ -232,22 +235,59 @@ export type PyodideSourceFormat = "ifc" | "step" | "mesh" | "sat" | "fea" | "fea
  * (returns a zip of the streaming-viewer artefact tree, ``ext`` =
  * rmed/med/sif/sin); fea_glb → SIF/SIN result → single tessellated GLB
  * (FEAResult.to_gltf, the registry's lone target for those sources). */
+// Jobs in flight on the worker, and who wants to hear when that changes: the FEA background
+// bake (services/fea/feaBackgroundBake.ts) does not start its next case while another job runs.
+let activeJobs = 0;
+const jobListeners = new Set<() => void>();
+
+function jobsChanged(delta: number): void {
+    activeJobs = Math.max(0, activeJobs + delta);
+    for (const l of [...jobListeners]) {
+        try {
+            l();
+        } catch {
+            /* a listener's failure is its own */
+        }
+    }
+}
+
+function trackJob<T>(p: Promise<T>): Promise<T> {
+    jobsChanged(1);
+    return p.finally(() => jobsChanged(-1));
+}
+
+/** Jobs in flight on the Pyodide worker. */
+export function pyodideActiveJobs(): number {
+    return activeJobs;
+}
+
+/** Be told when the number of jobs in flight changes. */
+export function onPyodideJobsChange(listener: () => void): () => void {
+    jobListeners.add(listener);
+    return () => {
+        jobListeners.delete(listener);
+    };
+}
+
 // Shared result/error/timeout plumbing for one worker job. Attaches its
 // listeners synchronously (so they're live before the caller posts), and
 // resolves with the result bytes / rejects on handled error, crash, or
-// timeout. Caller posts the request message after calling this.
+// inactivity (jobWatchdog.ts: every message from the worker restarts the timer).
+// Caller posts the request message after calling this. ``onManifest``: each FEA
+// manifest the job uploads (a bake's preliminary ones, then the final one).
 function awaitWorkerResult(
     worker: Worker,
     reqId: number,
     onLog?: (msg: string) => void,
     onProgress?: (stage: string, fraction: number) => void,
+    onManifest?: (bytes: Uint8Array) => void,
 ): Promise<Uint8Array> {
-    return new Promise<Uint8Array>((resolve, reject) => {
+    return trackJob(new Promise<Uint8Array>((resolve, reject) => {
         let settled = false;
         const cleanup = () => {
             worker.removeEventListener("message", onMessage);
             worker.removeEventListener("error", onError);
-            clearTimeout(timer);
+            watchdog.clear();
         };
         // kill=true tears down the worker (used when it's crashed/hung/OOM);
         // a handled conversion error keeps the warm worker for the next job.
@@ -260,12 +300,24 @@ function awaitWorkerResult(
         };
         const onMessage = (e: MessageEvent<WorkerMessage>) => {
             const data = e.data;
+            // Anything the worker says while this job waits shows it is alive.
+            watchdog.touch();
             if (data.type === "log") {
                 onLog?.(data.message);
                 return;
             }
             if (data.type === "progress") {
                 if (data.reqId === reqId && !settled) onProgress?.(data.message, data.fraction);
+                return;
+            }
+            if (data.type === "fea-manifest") {
+                if (data.reqId === reqId && !settled) {
+                    try {
+                        onManifest?.(data.bytes);
+                    } catch (err) {
+                        console.warn("[pyodide] manifest listener failed", err);
+                    }
+                }
                 return;
             }
             if ((data.type === "result" || data.type === "error") && data.reqId !== reqId) {
@@ -289,13 +341,10 @@ function awaitWorkerResult(
         const onError = () => fail("wasm worker crashed (likely out-of-memory); it was restarted", true);
         // Hung or thrashing against the memory limit: terminate the worker so it
         // can't wedge the engine; the next conversion gets a fresh one.
-        const timer = setTimeout(
-            () => fail(`wasm conversion exceeded ${JOB_TIMEOUT_MS / 1000}s; worker terminated`, true),
-            JOB_TIMEOUT_MS,
-        );
+        const watchdog = startJobWatchdog((message) => fail(message, true), {label: "conversion"});
         worker.addEventListener("message", onMessage);
         worker.addEventListener("error", onError);
-    });
+    }));
 }
 
 export async function convertViaPyodide(
@@ -398,48 +447,136 @@ export async function convertViaPyodideStream(
     return result;
 }
 
+/** The source of a browser FEA bake that ships file by file: a range-capable URL
+ * (streamed: the source is never held whole) or the source's bytes (buffered). */
+export type FeaBakeSource = {url: string; size?: number; headers?: Record<string, string>} | {bytes: ArrayBuffer};
+
+export interface FeaUploadBakeOptions {
+    onLog?: (msg: string) => void;
+    onProgress?: (stage: string, fraction: number) => void;
+    /** Each manifest the bake uploads: the preliminary ones (mesh first, then a
+     * field at a time), then the final one. The bytes are the manifest JSON. */
+    onManifest?: (bytes: Uint8Array) => void;
+    ext?: string;
+    uploadHeaders?: Record<string, string>;
+    /** The source's storage key, recorded as the manifest's ``src``. */
+    srcKey?: string;
+    /** A one-case bake: the source's persisted record index (the manifest's
+     *  ``source_index``), read by the worker so the SIN opens without a scan. */
+    index?: {url: string; size?: number; headers?: Record<string, string>};
+    /** Keep the source's reader open in the worker after this bake, and bake from the one
+     *  kept for this source (the cases baked after a base bake skip opening it). */
+    session?: boolean;
+    /** The source's storage key: its pages are kept in an OPFS copy and read from there
+     *  on the next pass (pyodide_worker.js openSourceCache). */
+    cacheKey?: string;
+    /** Where the pass read the source from, once it is done. */
+    onSourceCache?: (stats: {networkBytes: number; cacheBytes: number; writable: boolean}) => void;
+}
+
+// A worker that keeps a FEA source open for the next bake (`session`) is not recycled at
+// RECYCLE_HEAP_BYTES -- that would throw away the open source -- but only past this.
+const SESSION_RECYCLE_HEAP_BYTES = 3_200_000_000;
+
+/** Tell the worker to close the FEA source it keeps open (the scene moved on). */
+export function closePyodideFeaSession(): void {
+    if (!workerPromise) return;
+    workerPromise.then((w) => w.postMessage({type: "fea-close-session"})).catch(() => {});
+}
+
+async function runFeaUploadJob(
+    source: FeaBakeSource,
+    uploadUrl: string,
+    opts: FeaUploadBakeOptions,
+    job: {format: "fea" | "fea_case"; manifest?: string; caseN?: number},
+): Promise<unknown> {
+    if (workerPromise && lastHeapBytes > (opts.session ? SESSION_RECYCLE_HEAP_BYTES : RECYCLE_HEAP_BYTES)) {
+        killWorker();
+    }
+    const worker = await ensurePyodideWorker(opts.onLog);
+    const reqId = nextReqId++;
+    const result = awaitWorkerResult(worker, reqId, opts.onLog, opts.onProgress, opts.onManifest);
+    if (opts.onSourceCache) {
+        const onCache = (e: MessageEvent<WorkerMessage>) => {
+            const d = e.data as unknown as {type?: string; reqId?: number; networkBytes?: number; cacheBytes?: number; writable?: boolean};
+            if (d.type !== "fea-source-cache" || d.reqId !== reqId) return;
+            worker.removeEventListener("message", onCache);
+            opts.onSourceCache?.({networkBytes: d.networkBytes ?? 0, cacheBytes: d.cacheBytes ?? 0, writable: !!d.writable});
+        };
+        worker.addEventListener("message", onCache);
+        void result.finally(() => worker.removeEventListener("message", onCache)).catch(() => {});
+    }
+    const common = {
+        type: "convert",
+        reqId,
+        uploadUrl,
+        uploadHeaders: opts.uploadHeaders,
+        format: job.format,
+        ext: opts.ext,
+        target: "glb",
+        srcKey: opts.srcKey,
+        manifest: job.manifest,
+        caseN: job.caseN,
+        indexUrl: opts.index?.url,
+        indexSize: opts.index?.size,
+        indexHeaders: opts.index?.headers,
+        session: opts.session,
+        cacheKey: opts.cacheKey,
+    };
+    if ("bytes" in source) {
+        worker.postMessage({...common, stream: false, bytes: source.bytes}, [source.bytes]);
+    } else {
+        worker.postMessage({...common, stream: true, url: source.url, size: source.size, headers: source.headers});
+    }
+    return JSON.parse(new TextDecoder().decode(await result));
+}
+
 /** Stream a FEA bake from a range-capable source URL AND have the worker ship
  * each baked artefact file straight to the server (`uploadUrl`, one POST per
  * file) as it lands — so neither the multi-GB source nor the whole output tree
  * (nor a zip of it) is ever held in wasm memory. Resolves to the bake summary
  * (`{count, files, manifest}`); the artefacts are already uploaded under
- * `_derived/<source>.fea/`. `uploadUrl` must already carry `?source=…`. */
+ * `_derived/<source>.fea/`. `uploadUrl` must already carry `?source=…`.
+ * ``opts.bytes`` instead of a URL: the source buffered, the output still shipped
+ * file by file (so the model still draws before the bake ends). */
 export async function convertViaPyodideFeaBakeStream(
-    url: string,
+    url: string | null,
     uploadUrl: string,
-    opts?: {
-        onLog?: (msg: string) => void;
-        onProgress?: (stage: string, fraction: number) => void;
-        ext?: string;
-        size?: number;
-        headers?: Record<string, string>;
-        uploadHeaders?: Record<string, string>;
-        /** The source's storage key, recorded as the manifest's ``src``. */
-        srcKey?: string;
-    },
+    opts?: FeaUploadBakeOptions & {size?: number; headers?: Record<string, string>; bytes?: ArrayBuffer},
 ): Promise<{count: number; files: string[]; manifest: string; bytes: number}> {
-    if (workerPromise && lastHeapBytes > RECYCLE_HEAP_BYTES) {
-        killWorker();
-    }
-    const worker = await ensurePyodideWorker(opts?.onLog);
-    const reqId = nextReqId++;
-    const result = awaitWorkerResult(worker, reqId, opts?.onLog, opts?.onProgress);
-    worker.postMessage({
-        type: "convert",
-        reqId,
-        stream: true,
-        url,
-        uploadUrl,
-        uploadHeaders: opts?.uploadHeaders,
-        size: opts?.size,
-        headers: opts?.headers,
-        format: "fea",
-        ext: opts?.ext,
-        target: "glb",
-        srcKey: opts?.srcKey,
-    });
-    const bytes = await result;
-    return JSON.parse(new TextDecoder().decode(bytes));
+    const source: FeaBakeSource = opts?.bytes
+        ? {bytes: opts.bytes}
+        : {url: url ?? "", size: opts?.size, headers: opts?.headers};
+    return (await runFeaUploadJob(source, uploadUrl, opts ?? {}, {format: "fea"})) as {
+        count: number;
+        files: string[];
+        manifest: string;
+        bytes: number;
+    };
+}
+
+/** What a browser bake of one lazy case answers (ada.cadit.wasm_convert._bake_case). */
+export interface FeaCaseBakeSummary {
+    overlay: unknown;
+    case_dir: string;
+    files: string[];
+    bytes: number;
+    /** The server held the case already (first writer wins): read its copy. */
+    already_cached: boolean;
+}
+
+/** Bake ONE lazy case of a base bake in the browser -- a stored case the bake left out,
+ * or a combination that needs the raw records -- from the source records, and ship its
+ * single-step blobs and ``fea.case.json`` (last) under ``cases/<n>-<hash8>/`` through
+ * ``uploadUrl``. ``manifest``: the base manifest's JSON. */
+export async function convertViaPyodideFeaCase(
+    source: FeaBakeSource,
+    uploadUrl: string,
+    manifest: string,
+    caseN: number,
+    opts: FeaUploadBakeOptions = {},
+): Promise<FeaCaseBakeSummary> {
+    return (await runFeaUploadJob(source, uploadUrl, opts, {format: "fea_case", manifest, caseN})) as FeaCaseBakeSummary;
 }
 
 /** Run a plugin job_entrypoint in the browser Pyodide worker against
@@ -463,12 +600,12 @@ export async function runPluginJobViaPyodide(opts: {
     if (!plans) throw new Error(`No browser wheel registered in plugin-wheels-manifest.json for "${opts.pluginId}"`);
     const worker = await ensurePyodideWorker(opts.onLog);
     const reqId = nextReqId++;
-    const resultPromise = new Promise<PluginJobResult>((resolve, reject) => {
+    const resultPromise = trackJob(new Promise<PluginJobResult>((resolve, reject) => {
         let settled = false;
         const cleanup = () => {
             worker.removeEventListener("message", onMessage);
             worker.removeEventListener("error", onError);
-            clearTimeout(timer);
+            watchdog.clear();
         };
         const fail = (message: string, kill: boolean) => {
             if (settled) return;
@@ -479,6 +616,7 @@ export async function runPluginJobViaPyodide(opts: {
         };
         const onMessage = (e: MessageEvent<WorkerMessage>) => {
             const data = e.data;
+            watchdog.touch();
             if (data.type === "log") {
                 opts.onLog?.(data.message);
                 return;
@@ -505,13 +643,10 @@ export async function runPluginJobViaPyodide(opts: {
             }
         };
         const onError = () => fail("wasm worker crashed (likely out-of-memory); it was restarted", true);
-        const timer = setTimeout(
-            () => fail(`wasm plugin job exceeded ${JOB_TIMEOUT_MS / 1000}s; worker terminated`, true),
-            JOB_TIMEOUT_MS,
-        );
+        const watchdog = startJobWatchdog((message) => fail(message, true), {label: "plugin job"});
         worker.addEventListener("message", onMessage);
         worker.addEventListener("error", onError);
-    });
+    }));
     worker.postMessage({
         type: "run-plugin-job",
         reqId,
@@ -560,12 +695,12 @@ export async function runCoreJobViaPyodide(
     const plans = plugins.length ? planPluginsInstall(manifest, plugins) : [];
     const worker = await ensurePyodideWorker(opts.onLog);
     const reqId = nextReqId++;
-    const result = new Promise<{status: string; outputs: Array<{name: string; bytes: Uint8Array}>}>((resolve, reject) => {
+    const result = trackJob(new Promise<{status: string; outputs: Array<{name: string; bytes: Uint8Array}>}>((resolve, reject) => {
         let settled = false;
         const cleanup = () => {
             worker.removeEventListener("message", onMessage);
             worker.removeEventListener("error", onError);
-            clearTimeout(timer);
+            watchdog.clear();
         };
         const fail = (message: string, kill: boolean) => {
             if (settled) return;
@@ -576,6 +711,7 @@ export async function runCoreJobViaPyodide(
         };
         const onMessage = (e: MessageEvent<WorkerMessage>) => {
             const data = e.data;
+            watchdog.touch();
             if (data.type === "log") {
                 opts.onLog?.(data.message);
                 return;
@@ -596,13 +732,10 @@ export async function runCoreJobViaPyodide(
             }
         };
         const onError = () => fail("wasm worker crashed (likely out-of-memory); it was restarted", true);
-        const timer = setTimeout(
-            () => fail(`wasm core job exceeded ${JOB_TIMEOUT_MS / 1000}s; worker terminated`, true),
-            JOB_TIMEOUT_MS,
-        );
+        const watchdog = startJobWatchdog((message) => fail(message, true), {label: "core job"});
         worker.addEventListener("message", onMessage);
         worker.addEventListener("error", onError);
-    });
+    }));
     worker.postMessage({
         type: "run-core-job",
         reqId,

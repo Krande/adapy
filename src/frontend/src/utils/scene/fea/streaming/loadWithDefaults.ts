@@ -17,6 +17,7 @@ import {planExecution, runWithFallback} from "@/services/compute/executionPolicy
 import {sourceQualifier} from "@/services/compute/executionPolicyModel";
 import {refreshAccessIfStale} from "@/services/compute/workerAccess";
 import {isWasmFeaSource} from "@/services/conversion/wasmSupport";
+import {isFinishedManifest} from "@/services/conversion/preliminaryManifests";
 import type {FeaManifest, ScopeUrl} from "@/services/viewerApi";
 import type {SidecarFetcher} from "@/plugins/registry";
 import {runResultSidecarLoaders} from "@/plugins/sidecarLoaders";
@@ -35,18 +36,25 @@ function feaBakePlan(sourceName: string) {
     );
 }
 
-/** Bake ``sourceName`` in the browser unless its manifest is already stored
- * (``_derived/<source>.fea/fea.manifest.json``, where both bakes write it). */
-async function bakeInBrowserUnlessStored(scope: ScopeUrl, sourceName: string): Promise<void> {
+/** Bake ``sourceName`` in the browser unless its finished manifest is already stored
+ * (``_derived/<source>.fea/fea.manifest.json``, where both bakes write it).
+ * ``onPartial``: each preliminary manifest the browser bake uploads -- the model
+ * first, then a field at a time -- exactly as the worker bake's manifest poll hands
+ * them on, so the model is on screen while the bake runs. */
+async function bakeInBrowserUnlessStored(
+    scope: ScopeUrl,
+    sourceName: string,
+    onPartial?: (manifest: FeaManifest) => void | Promise<void>,
+): Promise<void> {
     const clean = sourceName.replace(/^\/+|\/+$/g, "");
     try {
-        await capabilities.files.fetchBlob(scope, `_derived/${clean}.fea/fea.manifest.json`);
-        return;
+        const stored = await capabilities.files.fetchBlob(scope, `_derived/${clean}.fea/fea.manifest.json`);
+        if (isFinishedManifest(stored)) return;
     } catch {
         // Not stored yet: bake it.
     }
     const {convertViaPyodideFeaBake} = await import("@/services/conversion/pyodidePipeline");
-    await convertViaPyodideFeaBake(scope, sourceName);
+    await convertViaPyodideFeaBake(scope, sourceName, {onPartial});
 }
 
 /** Toggle entry point: fetch the manifest, pick sensible defaults
@@ -164,7 +172,7 @@ export async function loadFeaWithDefaults(
                 plan,
                 {
                     pyodide: async () => {
-                        await bakeInBrowserUnlessStored(scope, sourceName);
+                        await bakeInBrowserUnlessStored(scope, sourceName, (partial) => loadPartial(partial));
                         return null;
                     },
                     // The manifest request below runs the worker bake.
@@ -299,6 +307,13 @@ export async function loadFeaWithDefaults(
             startedAt,
         });
         fireResultSidecarLoaders();
+        // The stored cases the bake left out, baked in the background now that the model is
+        // on screen (where the policy and the browser allow; see feaBackgroundBake.ts).
+        if (fea.transport === "rest") {
+            void import("@/services/fea/feaBackgroundBake")
+                .then(({startBackgroundBakeFor}) => startBackgroundBakeFor(manifest, {scope, sourceKey: sourceName}))
+                .catch((err) => console.warn("[fea] background bake not started", err));
+        }
     } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") {
             // User cancelled (or server-side cancel via the kill

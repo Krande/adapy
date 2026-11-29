@@ -235,7 +235,11 @@ def collect_beam_solid_instances(
     if total_beams is None:
         total_beams = len(beams) + sum(skip_reasons.values())
 
-    for beam, elem_id, n0_idx, n1_idx, _n0_pos, _n1_pos in beams:
+    from ada.core.heartbeat import tick
+
+    for k, (beam, elem_id, n0_idx, n1_idx, _n0_pos, _n1_pos) in enumerate(beams):
+        if k % 2000 == 0:
+            tick(f"beam solids {k}/{len(beams)}")
         reason = unsupported_reason(beam)
         outline = outlines.get(beam.section) if reason is None else None
         if reason is None and outline is None:

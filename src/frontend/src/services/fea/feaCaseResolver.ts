@@ -184,11 +184,65 @@ const autoEngine: CaseEngine = {
     },
 };
 
+let _rawEngine: Promise<CaseEngine> | null = null;
+
+/** The engine for a case that needs the source records (a stored case the bake
+ *  left out, or a combination the strides cannot superpose): baked in the
+ *  browser's Pyodide worker where the "fea_bake" policy puts the browser first,
+ *  the server's ``fea_case`` job as the explicit fallback (feaRawEngine.ts). */
+function rawEngine(): Promise<CaseEngine> {
+    if (!_rawEngine) {
+        _rawEngine = (async () => {
+            try {
+                const [{defaultRawEngineDeps, makeRawCaseEngine}, {withRunOnWorker}] = await Promise.all([
+                    import("./feaRawEngine"),
+                    import("../api/client"),
+                ]);
+                const server = (explicitWorker: boolean): CaseEngine => {
+                    if (!explicitWorker) return serverEngine();
+                    return {
+                        kind: "server",
+                        async resolve(req, onStatus) {
+                            const d = await defaultServerDeps();
+                            const fetcher = withRunOnWorker(d.fetcher as unknown as Parameters<typeof withRunOnWorker>[0]);
+                            return serverCaseEngine({...d, fetcher: fetcher as unknown as Fetcher}).resolve(req, onStatus);
+                        },
+                    };
+                };
+                return makeRawCaseEngine(await defaultRawEngineDeps(server));
+            } catch (err) {
+                console.warn("[fea] browser raw-case engine unavailable", err);
+                return serverEngine();
+            }
+        })();
+    }
+    return _rawEngine;
+}
+
+const autoRawEngine: CaseEngine = {
+    kind: "local",
+    async resolve(req, onStatus) {
+        return (await rawEngine()).resolve(req, onStatus);
+    },
+};
+
+/** Use ``engine`` for the cases that need the source records (tests; undefined =
+ *  back to the default wiring). */
+export function setRawCaseEngine(engine: CaseEngine | undefined): void {
+    _rawEngine = engine === undefined ? null : Promise.resolve(engine);
+}
+
 /** The engine a case is materialised with: the server, or (for a recipe the
  *  browser may superpose, where a Worker exists) the local engine, which
- *  itself falls back to the server. */
+ *  itself falls back to the server. A case that needs the source records goes
+ *  to the raw engine: the browser's Pyodide bake where the policy allows, the
+ *  server's job otherwise. */
 export function chooseCaseEngine(manifest: FeaManifest, step: FeaCombinationStep): CaseEngine {
-    if (!manifest.lazy_cases?.client_tier_a || step.needs_raw) return serverEngine();
+    if (step.needs_raw) {
+        if (typeof Worker === "undefined" && !_rawEngine) return serverEngine();
+        return autoRawEngine;
+    }
+    if (!manifest.lazy_cases?.client_tier_a) return serverEngine();
     if (typeof Worker === "undefined" && !_localEngine) return serverEngine();
     return autoEngine;
 }
@@ -245,6 +299,52 @@ export function clearCaseCache(): void {
     ENVELOPES.clear();
     statusVersion++;
     for (const l of [...LISTENERS]) l();
+    for (const l of [...CLEARED]) l();
+}
+
+const CLEARED = new Set<() => void>();
+
+/** Be told when the case cache is cleared (the scene moved on): the background bake stops. */
+export function onCaseCacheCleared(listener: () => void): () => void {
+    CLEARED.add(listener);
+    return () => {
+        CLEARED.delete(listener);
+    };
+}
+
+// The foreground: case requests a person is waiting for (a step chosen in the picker), as
+// opposed to the background bake's. The background bake holds back while any is in flight.
+let foreground = 0;
+const FOREGROUND = new Set<() => void>();
+
+/** How many foreground case requests are in flight. */
+export function foregroundCaseRequests(): number {
+    return foreground;
+}
+
+/** Be told when the number of foreground case requests changes. */
+export function onForegroundChange(listener: () => void): () => void {
+    FOREGROUND.add(listener);
+    return () => {
+        FOREGROUND.delete(listener);
+    };
+}
+
+function setForeground(delta: number): void {
+    foreground = Math.max(0, foreground + delta);
+    for (const l of [...FOREGROUND]) {
+        try {
+            l();
+        } catch (err) {
+            console.warn("[fea] foreground listener failed", err);
+        }
+    }
+}
+
+/** Whether ``caseN`` of ``sourceKey`` is resolved, or being resolved, in this page. */
+export function caseKnown(sourceKey: string, step: Pick<FeaCombinationStep, "n" | "recipe_hash">): boolean {
+    const key = caseCacheKey(sourceKey, step.n, step.recipe_hash);
+    return RESOLVED.has(key) || INFLIGHT.has(key);
 }
 
 export function findCombinationStep(
@@ -272,6 +372,8 @@ export interface ResolveCaseOptions {
     /** Override the engine (tests; P2's policy otherwise picks). */
     engine?: CaseEngine;
     onStatus?: (info: CaseStatusInfo) => void;
+    /** The background bake's request (feaBackgroundBake.ts), not one a person waits for. */
+    background?: boolean;
 }
 
 /** Materialise (or fetch the cached materialisation of) combination ``caseN``. */
@@ -280,6 +382,22 @@ export async function resolveCase(
     source: {scope: ScopeUrl; sourceKey: string},
     caseN: number,
     opts: ResolveCaseOptions = {},
+): Promise<CaseResolution> {
+    if (opts.background) return resolveCaseInner(manifest, source, caseN, opts);
+    // Counted while it is waited for: the background bake holds back meanwhile.
+    setForeground(1);
+    try {
+        return await resolveCaseInner(manifest, source, caseN, opts);
+    } finally {
+        setForeground(-1);
+    }
+}
+
+async function resolveCaseInner(
+    manifest: FeaManifest,
+    source: {scope: ScopeUrl; sourceKey: string},
+    caseN: number,
+    opts: ResolveCaseOptions,
 ): Promise<CaseResolution> {
     const step = findCombinationStep(manifest, caseN);
     if (!step) {
@@ -368,8 +486,10 @@ export function resolveEnvelope(
     fieldName: string,
     deps?: ServerEngineDeps,
 ): Promise<FeaEnvelope | null> {
-    if (!manifest.combination_steps?.length) return Promise.resolve(null);
-    const key = `${source.sourceKey.replace(/^\/+/, "")}#${fieldName}#${manifest.combination_steps.length}`;
+    // A stored case the bake left out is not a combination: never enveloped.
+    const combinations = (manifest.combination_steps ?? []).filter((c) => !c.stored);
+    if (!combinations.length) return Promise.resolve(null);
+    const key = `${source.sourceKey.replace(/^\/+/, "")}#${fieldName}#${combinations.length}`;
     let p = ENVELOPES.get(key);
     if (!p) {
         p = (async () => {

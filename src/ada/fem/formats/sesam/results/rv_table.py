@@ -90,7 +90,7 @@ class _RaggedRows:
         n = len(n_data)
         n_head = value_start - 1  # header words after NFIELD
         offsets = np.cumsum(n_data) - n_data
-        within = np.arange(int(n_data.sum()), dtype=np.int64) - np.repeat(offsets, n_data)
+        within = np.arange(int(n_data.sum()), dtype=np.int64) - np.repeat(offsets, n_data.astype(np.intp))
         heads = np.empty((n, value_start), dtype=np.float64)
         heads[:, 0] = n_data + 1
         heads[:, 1:] = words[within < n_head].reshape(n, n_head)

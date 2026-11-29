@@ -30,6 +30,10 @@ export interface CaseStepSlot {
     makeup?: string;
     needsRaw?: boolean;
     recipeHash?: string;
+    /** A stored result case the bake left out (``combination_steps[].stored``),
+     *  baked from the source records when it is selected. Read like a
+     *  combination (a case overlay), labelled as a step baked on request. */
+    storedOnRequest?: boolean;
 }
 
 /** Whether the manifest offers combinations to compute on request. */
@@ -84,9 +88,16 @@ export function mergeCaseSteps(
             ...(makeup ? {makeup} : {}),
             needsRaw: !!c.needs_raw,
             recipeHash: c.recipe_hash,
+            ...(c.stored ? {storedOnRequest: true} : {}),
         });
     }
     return out;
+}
+
+/** The entries of ``combination_steps`` that are load combinations: not a stored
+ *  case the bake left out to bake on request. */
+export function combinationsOnly<T extends {stored?: boolean}>(steps: readonly T[] | null | undefined): T[] {
+    return (steps ?? []).filter((c) => !c.stored);
 }
 
 /** How many slots ``field`` offers: its own steps plus the combinations. */
@@ -125,15 +136,30 @@ export function clampSlot(
     return Math.min(slot, Math.max(slotCount(manifest, field) - 1, 0));
 }
 
-/** The picker's status text for a combination. */
-export function caseStatusText(info: CaseStatusInfo | null | undefined): string {
-    switch (info?.status) {
-        case "computing": {
-            const pct = typeof info.progress === "number" && info.progress > 0
-                ? ` ${Math.round(info.progress * 100)}%`
-                : "";
-            return `computing…${pct}`;
+/** The picker's status text for a combination -- or, with ``stored``, for a stored
+ *  step the bake left out: "baked on request", then "baking step N… 42%" while its
+ *  bake runs, then "baked". */
+export function caseStatusText(
+    info: CaseStatusInfo | null | undefined,
+    stored?: {value: number} | null,
+): string {
+    const pctOf = (i: CaseStatusInfo) =>
+        typeof i.progress === "number" && i.progress > 0 ? ` ${Math.round(i.progress * 100)}%` : "";
+    if (stored) {
+        switch (info?.status) {
+            case "computing":
+                return `baking step ${stored.value}…${pctOf(info)}`;
+            case "ready":
+                return info.computed ? "baked" : "cached";
+            case "error":
+                return "bake failed";
+            default:
+                return "baked on request";
         }
+    }
+    switch (info?.status) {
+        case "computing":
+            return `computing…${pctOf(info)}`;
         case "ready":
             return info.computed ? "computed" : "cached";
         case "error":
@@ -143,12 +169,20 @@ export function caseStatusText(info: CaseStatusInfo | null | undefined): string 
     }
 }
 
+/** What the picker says of a lazy slot nobody has asked for yet. */
+export function onRequestText(slot: Pick<CaseStepSlot, "storedOnRequest"> | null | undefined): string {
+    return slot?.storedOnRequest ? "baked on request" : "computed on request";
+}
+
 /** The combination to warm up after ``slot`` while playing through the list:
- *  the next slot (wrapping), when it is a combination. */
+ *  the next slot (wrapping), when it is a combination. A stored step the bake
+ *  left out is not warmed up: baking it reads the source, which only an explicit
+ *  choice of that step should cost. */
 export function nextCaseToPrefetch(slots: readonly CaseStepSlot[], slot: number): number | null {
     if (slots.length < 2) return null;
     const next = slots[(slot + 1) % slots.length];
-    return next && next.kind === "combination" && "case" in next.ref ? next.ref.case : null;
+    if (!next || next.kind !== "combination" || next.storedOnRequest) return null;
+    return "case" in next.ref ? next.ref.case : null;
 }
 
 /** What the colour scale is measured over, and how the legend says so. */
