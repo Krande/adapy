@@ -121,6 +121,8 @@ INT_LOCATIONS = {
         (7, 2, 0.5),
     ],
     15: [(0, 0), (1, 0.5), (2, 1)],
+    # BTSS (three-node curved beam): its RVFORCES record holds the forces at the two end nodes.
+    23: [(0, 0), (1, 1)],
     # FQUS8: a 2x2 Gauss grid per surface (RDIELCOR ±1/√3), the first in-plane
     # coordinate running fastest; the lower surface's four points come first, as
     # its RDPOINTS coordinates show.
@@ -128,6 +130,9 @@ INT_LOCATIONS = {
     # FTRS6: the three-point triangle rule per surface, lower surface first.
     26: [(i + 3 * k, _TRI3[i], z) for k, z in enumerate((-0.5, 0.5)) for i in range(3)],
 }
+#: The element types whose RVFORCES records are beam section forces (G-FORCE, and B-STRESS from them).
+_LINE_FORCE_TYPES = frozenset({15, 23})
+
 OTHER_CARDS = [
     cards.UNITS,
     cards.BNDOF,
@@ -1244,7 +1249,9 @@ class Sif2Mesh:
         for ires, group_nsp, group_type, irforc, rows in _element_groups(
             table.heads[:, ires_i], nsp, elem_type, table.heads[:, irforc_i]
         ):
-            if group_type not in (15,):
+            # The beams: BEAS and the three-node BTSS (a curved-beam model can be mostly BTSS).
+            # A spring's (GSPR) forces are not a beam's section forces.
+            if group_type not in _LINE_FORCE_TYPES:
                 continue
             field_data = self._get_line_field_data(table, rows, int(ires), int(irforc), group_type, group_nsp)
             field_results.append(field_data)
@@ -1273,6 +1280,7 @@ class Sif2Mesh:
         ielno_i = cards.RVFORCES.get_indices_from_names(["ielno"])
         data = _per_point_rows(table, rows, ielno_i, nsp, len(rdforces_map[irforc]), "RVFORCES")
         elem_type_ada = sesam_eltype_2_general(elem_type)
+        positions = INT_LOCATIONS.get(elem_type)
         return ElementFieldData(
             "FORCES",
             int(ires),
@@ -1280,7 +1288,8 @@ class Sif2Mesh:
             elem_type=elem_type_ada,
             values=data,
             field_pos=ElementFieldData.field_pos.INT,
-            int_positions=INT_LOCATIONS[elem_type],
+            # The listed points when the record has as many; else spaced along the beam downstream.
+            int_positions=positions if positions is not None and len(positions) == nsp else None,
         )
 
     def get_field_shell_data(self):

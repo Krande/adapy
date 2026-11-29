@@ -28,8 +28,8 @@ import numpy as np
 
 from ada.fem.formats.sesam.results.sin_writer import SinDeck, write_sin
 
-QUAD, TRI, BEAM = 24, 25, 15
-QUAD_NSP, TRI_NSP, BEAM_NSP = 10, 8, 3
+QUAD, TRI, BEAM, CURVED_BEAM = 24, 25, 15, 23
+QUAD_NSP, TRI_NSP, BEAM_NSP, CURVED_BEAM_NSP = 10, 8, 3, 2
 
 
 @dataclass
@@ -42,6 +42,7 @@ class SyntheticDeck:
     n_shells: int
     n_beams: int
     names: dict[int, str] = field(default_factory=dict)
+    n_curved_beams: int = 0
 
 
 def _rdpoints_shell(elem: int, eltyp: int, nsp: int) -> list[float]:
@@ -83,8 +84,11 @@ def build_synthetic_deck(
     n_complex: int = 2,
     n_combinations: int = 14,
     seed: int = 7,
+    n_curved_beams: int = 0,
 ) -> SyntheticDeck:
-    """Write the deck to ``path``. ``n_tri_cols`` columns of the plate are three-node shells."""
+    """Write the deck to ``path``. ``n_tri_cols`` columns of the plate are three-node shells;
+    ``n_curved_beams`` three-node curved beams (BTSS, forces at their two ends) run along the
+    far edge. Their RDPOINTS are left out, as a force-only run leaves them out."""
     rng = np.random.default_rng(seed)
     deck = SinDeck()
     dx, dy, dz = 1.0, 0.8, 0.7
@@ -142,12 +146,28 @@ def build_synthetic_deck(
     for i in range(nx):
         beams.append((elem, [plate_node(i, 0), plate_node(i + 1, 0)]))
         elem += 1
+    # Three-node curved beams (BTSS) along the far edge, each with a mid node of its own.
+    curved: list[tuple[int, list[int]]] = []
+    for i in range(min(n_curved_beams, nx)):
+        mid = next_node
+        coords[mid] = ((i + 0.5) * dx, ny * dy, 0.0)
+        next_node += 1
+        curved.append((elem, [plate_node(i, ny), mid, plate_node(i + 1, ny)]))
+        elem += 1
+    if curved:
+        node_ids = sorted(coords)
+        for _, (_, m, _) in curved:
+            deck.add("GNODE", [m, m, 6, 123456])
+            deck.add("GCOORD", [m, *coords[m]])
 
     for e, eltyp, nodes, geono in shells:
         deck.add("GELMNT1", [e, e, eltyp, 0, *nodes])
         deck.add("GELREF1", [e, 1, 0, 0, 0, 0, 0, 0, geono, 0, 0, 0])
     for e, nodes in beams:
         deck.add("GELMNT1", [e, e, BEAM, 0, *nodes])
+        deck.add("GELREF1", [e, 1, 0, 0, 0, 0, 0, 0, 10, 0, 0, 1])
+    for e, nodes in curved:
+        deck.add("GELMNT1", [e, e, CURVED_BEAM, 0, *nodes])
         deck.add("GELREF1", [e, 1, 0, 0, 0, 0, 0, 0, 10, 0, 0, 1])
     deck.add("GELTH", [1, 0.012, 0])
     deck.add("GELTH", [2, 0.010, 0])
@@ -172,6 +192,8 @@ def build_synthetic_deck(
         deck.add("RDPOINTS", _rdpoints_beam(e))
     deck.add("RDSTRESS", [24, 3, 1, 2, 4])
     deck.add("RDFORCES", [15, 6, 1, 2, 3, 10, 11, 12])
+    if curved:
+        deck.add("RDFORCES", [CURVED_BEAM, 6, 1, 2, 3, 10, 11, 12])
     deck.add("RDIELCOR", [24, 0, -1, 1, -1, 0, 1, -1, 0, 1])
     deck.add("RDIELCOR", [25, 0, 0, 1, 0, 0, 1, 0, 0, 1])
     deck.add("RDIELCOR", [15, 0, 0, 0, -1, 0, 1])
@@ -234,6 +256,10 @@ def build_synthetic_deck(
         forces = values(4, (len(beams), BEAM_NSP * 6), 2.0e5)
         for k, (e, _) in enumerate(beams):
             deck.add("RVFORCES", [b, e, 1, 15, *forces[k]])
+        if curved:
+            curved_forces = values(5, (len(curved), CURVED_BEAM_NSP * 6), 1.5e5)
+            for k, (e, _) in enumerate(curved):
+                deck.add("RVFORCES", [b, e, 1, CURVED_BEAM, *curved_forces[k]])
 
     # ── combinations (not stored) ──────────────────────────────────────
     combinations: dict[int, tuple[bool, list[tuple[int, float, float]]]] = {}
@@ -291,6 +317,7 @@ def build_synthetic_deck(
         n_shells=len(shells),
         n_beams=len(beams),
         names=names,
+        n_curved_beams=len(curved),
     )
 
 
