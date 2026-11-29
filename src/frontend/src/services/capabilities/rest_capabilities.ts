@@ -182,14 +182,23 @@ export class RESTProceduralModelCapability implements ProceduralModelCapability 
   async fetchModel(source: ProceduralModelSource): Promise<ProceduralModelResult> {
     const { scope, modelId } = source;
     if (!scope || !modelId) return { available: false };
+    const { viewerApi, ApiError } = await api();
     try {
-      const { viewerApi } = await api();
       const detail = await viewerApi.getProceduralModel(scope, modelId);
-      return { available: Boolean(detail?.doc), doc: detail?.doc ?? null };
-    } catch {
+      // id/name/revision: already read above, passed on for a consumer that must REOPEN the
+      // model (a scene restore), not merely show its document.
+      return {
+        available: Boolean(detail?.doc),
+        doc: detail?.doc ?? null,
+        ...(detail ? { id: detail.id, name: detail.name, revision: detail.revision } : {}),
+      };
+    } catch (e) {
       // A model that cannot be fetched is reported absent rather than thrown: the panels degrade
-      // to empty, exactly as they do for an assembly that never had a procedural document.
-      return { available: false };
+      // to empty, exactly as they do for an assembly that never had a procedural document. But
+      // `gone` only goes on a genuine 404 -- a transport failure (a slow server at startup, a
+      // dropped connection, a 500) gets no such label, so a caller keeping its own "is this still
+      // around" record (a scene restore) can tell "it is not there" from "could not ask".
+      return { available: false, ...(e instanceof ApiError && e.status === 404 ? { gone: true } : {}) };
     }
   }
 

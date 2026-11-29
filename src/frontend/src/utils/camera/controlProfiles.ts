@@ -29,15 +29,24 @@ export const GENIE_PROFILE_ID = "genie";
  * with Visible Model). GeniE's "View from Y / Z" looks along -Y / -Z: the viewer's back and top views. Not
  * here, because a browser does not hand the key to the page, the viewer keeps it, or the viewer has no
  * such command: View from X (F6 moves the focus between the viewer's areas; the right view keeps Alt + 6),
- * Isometric View (F5 reloads the page), Camera Back / Forward (Alt + arrows go back and forward in the
- * browser's history), Rotate / Zoom / Pan as tools (F2 / F3 / F4: the right button does all three) and
- * Spin Model (F10). Add selection (Alt + Plus) is the viewer's Show selected, and Show complement
- * (Alt + Q, `core:show-complement`) is listed explicitly below even though it is also every profile's
- * BASE default (`coreShortcutTable.ts`) -- GeniE never had a key free for it before. Undo (Ctrl + Z) and
- * Redo (Ctrl + Y) are the viewer's keys already.
+ * Camera Back / Forward (Alt + arrows go back and forward in the browser's history), Rotate / Zoom / Pan
+ * as tools (F2 / F3 / F4: the right button does all three) and Spin Model (F10). Add selection
+ * (Alt + Plus) is the viewer's Show selected, and Show complement (Alt + Q, `core:show-complement`) is
+ * listed explicitly below even though it is also every profile's BASE default (`coreShortcutTable.ts`) --
+ * GeniE never had a key free for it before. Undo (Ctrl + Z) and Redo (Ctrl + Y) are the viewer's keys
+ * already.
+ *
+ * Fit all moves off GeniE's own F9 to F (freeing F9, and matching the shorter key most other
+ * tools use for it), and Commands (the command palette, nearest the GeniE command line) to C. The
+ * builder's own Next / Prev face (`core:builder-next-element` / `-prev-element`, otherwise
+ * hard-coded to F / D) move to ] / [ so F means Fit all with the builder open too, not Next face --
+ * these two are `rebindable` (`coreShortcutTable.ts`), the only local keys a profile may move.
  */
 export const GENIE_KEYS: Readonly<KeyOverrides> = {
-    "core:fit-all": "F9",
+    "core:fit-all": "F",
+    "core:command-palette": "C",
+    "core:builder-next-element": "]",
+    "core:builder-prev-element": "[",
     "core:fit-selection": "Alt+Z",
     "core:view.back": "F7",
     "core:view.top": "F8",
@@ -129,7 +138,8 @@ export function importProfiles(text: string, newId: () => string): ControlsProfi
     return out;
 }
 
-const sameKeys = (a: KeyOverrides, b: KeyOverrides): boolean => {
+/** Whether `a` and `b` hold exactly the same overrides (same ids, same chord or null each). */
+export const sameKeys = (a: KeyOverrides, b: KeyOverrides): boolean => {
     const ka = Object.keys(a), kb = Object.keys(b);
     return ka.length === kb.length && ka.every((k) => k in b && a[k] === b[k]);
 };

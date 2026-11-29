@@ -806,7 +806,18 @@
 //          `SceneOverlayFrame` and the `SceneHandle`/`SceneLines`/`SceneLabelOptions` fields it
 //          gates, `SelectionSnapshot.selectionSource`, `fieldLabel`/`useFieldLabel`) -- all
 //          already exported from here, newly given a version note.
-export const VIEWER_CORE_API_VERSION = "1.42.0";
+//   1.43.0 Kept in step with PLUGIN_API_VERSION 1.43.0. Additive: on this entry,
+//          `registerBuilderCellMenuItems`/`releaseBuilderCellMenuItems` and the types
+//          `BuilderCellMenuContext`, `BuilderCellMenuItem`, `BuilderCellMenuItemProvider`;
+//          `setIncludeParents` and the type `IncludeParentsRule`, with `IncludeState` gaining
+//          "excluded-by-space" and "excluded-by-parent" and `refIncludeState` an optional `cells`;
+//          `newModelSeed` and `BuilderDefaults.newModelDoc` (type `NewModelSeed`); the settings-profile
+//          section registry (`registerSettingsSection`, `registeredSettingsSectionIds`,
+//          `captureSections`, `applySections`, `defaultSections`, type `SettingsSection`). On
+//          `/scene`: `getAssetExtras(sourceName)`. On `/app`: `lastOpenOrigin()` and the type
+//          `OpenOrigin` ("restore" | null, set by `open()`'s new `origin` option). See
+//          PLUGIN_API_VERSION's 1.43.0 note.
+export const VIEWER_CORE_API_VERSION = "1.43.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —
@@ -1059,9 +1070,13 @@ export type { ToastSlotSpec } from "@/layout/toastSlots";
 // Buttons in the playback transport, beside play and the run's Console (dependency-free).
 export { notifyPlaybackActionsChanged, registerPlaybackAction, unregisterPlaybackAction } from "@/layout/playbackActions";
 export type { PlaybackActionSpec } from "@/layout/playbackActions";
-// The Builder's default engine and blueprint for a model whose doc names none (dependency-free).
-export { setBuilderDefaults } from "@/state/cellbuilder/builderDefaults";
-export type { BuilderDefaults } from "@/state/cellbuilder/builderDefaults";
+// The Builder's default engine and blueprint for a model whose doc names none, and (1.43.0)
+// what to seed a brand-new model with in
+// place of today's empty doc -- `BuilderDefaults.newModelDoc`, read by core's own
+// `createAndOpenProceduralModel` through `newModelSeed`. All dependency-free (the imported
+// `ProceduralDoc` on `NewModelSeed` is a type-only import, erased).
+export { newModelSeed, setBuilderDefaults } from "@/state/cellbuilder/builderDefaults";
+export type { BuilderDefaults, NewModelSeed } from "@/state/cellbuilder/builderDefaults";
 export type { ViewportAnchor, ViewportOverlaySpec } from "@/layout/viewportOverlays";
 // Shortcuts a shell or plugin adds; core's own keys are reserved (dependency-free).
 export {
@@ -1229,10 +1244,28 @@ export { DEFAULT_MODEL_VIEW, MODEL_VIEWS, buildModelTree, nodeItemIds } from "@/
 export type { GroupNode as ModelGroupNode, IncludeMark, ItemNode, ModelNode, ModelTreeInput, ModelView, RefNode as ModelRefNode } from "@/utils/cellbuilder/modelTree";
 // Builder refs (1.31.0): the shape of a plugin's ref and of its provider; `registerBuilderRefs` is on /app.
 export type { BuilderRef, BuilderRefEdit, BuilderRefProvider, BuilderRefSpec } from "@/state/cellbuilder/refsSlice";
+// Builder cell-menu items (1.43.0): a plugin's rows in the
+// builder's 3D right-click menu for a picked space SIDE (e.g. a shell's per-side "Add
+// modification…"). Unlike builder refs this needs no live scene handle or store, so the
+// registration itself (not just its types) lives here rather than on /app. Core's own menu
+// (CellBuilderContextMenu.tsx) reads the registered items through
+// `@/plugins/builderCellMenuItems`'s `builderCellMenuItemsFor` directly -- not part of the
+// public surface, so it is not re-exported here.
+export { registerBuilderCellMenuItems, releaseBuilderCellMenuItems } from "@/plugins/builderCellMenuItems";
+export type { BuilderCellMenuContext, BuilderCellMenuItem, BuilderCellMenuItemProvider } from "@/plugins/registryTypes/scene";
 export { isItemIncluded, itemIncludeState } from "@/utils/cellbuilder/include";
 export type { IncludeState } from "@/utils/cellbuilder/include";
 export { refIncludeState } from "@/utils/cellbuilder/refInclude";
 export type { RefInclude } from "@/utils/cellbuilder/refInclude";
+// Ref exclusion by a parent core does not know the shape of (1.43.0): `IncludeState` gained "excluded-by-space" (a ref's or an equipment/opening's
+// own SPACE has its own INCLUDE false -- the space's checkbox no longer cascades onto it, Classic
+// included) and "excluded-by-parent" (`refIncludeState` folds in the answer of a plugin's
+// registered rule, for a reason core never reads itself -- a plugin's own "conditions", say: a ref
+// names conditions, left out when every one it names is unticked). `setIncludeParents` is the
+// seam: a plugin registers its rule, `refIncludeState` reads it on every call. Feature-detect with
+// `typeof setIncludeParents === "function"` on an older core.
+export { setIncludeParents } from "@/utils/cellbuilder/refInclude";
+export type { IncludeParentsRule } from "@/utils/cellbuilder/refInclude";
 export { blueprintColour, blueprintsInUse, structureColour } from "@/utils/cellbuilder/blueprintColours";
 // (1.29.0) Weld types as people read them: a weld type's ISO 2553 symbol as an SVG icon (generated from
 // `ada.api.weld_symbols`, drawn in the browser, the same markup as the server's `to_svg`) and its short name.
@@ -1292,3 +1325,24 @@ export type {
   ZoneKind,
   ZoneState,
 } from "@/layout/layout";
+
+// ---------------------------------------------------------------------------
+// Settings profiles (1.43.0) -- a named bundle of the settings several
+// features register a SECTION for (today: the cell builder's grid step and
+// snap distance -- the one thing nothing else persists; the camera mapping and
+// the shortcut keys are `state/controlsProfileStore.ts`'s own, separate
+// "controls and shortcuts profile", never a section here), applied only on an
+// explicit user action (never at boot), kept across reloads as one versioned
+// document in the browser. `registerSettingsSection` is the extension point: a
+// plugin with its own per-user setting to carry across a reload adds a section
+// the same way core's own does, without this module (or the one store that
+// persists the named profiles) knowing about it. Dependency-free.
+// ---------------------------------------------------------------------------
+export {
+  applySections,
+  captureSections,
+  defaultSections,
+  registerSettingsSection,
+  registeredSettingsSectionIds,
+} from "@/utils/settings/settingsProfile";
+export type { SettingsSection } from "@/utils/settings/settingsProfile";

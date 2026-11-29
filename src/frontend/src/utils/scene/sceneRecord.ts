@@ -69,6 +69,19 @@ export interface RecordedDetail {
 }
 
 /**
+ * The procedural model (Topology Input) open in the builder, by id -- not a file or a
+ * published node, so it is its own block rather than a `RecordedModel` kind (there is no "scene
+ * name" for it to be deduped or looked up by the way the file/asset models are). Restoring fetches
+ * the model again and reopens it at whatever revision the server now has -- its LAST SAVED
+ * revision: unsaved edits are not a draft kept anywhere, so they are not restored either.
+ */
+export interface RecordedProcedural {
+    modelId: string;
+    /** The name shown while it reloads, before the server confirms it. */
+    name?: string;
+}
+
+/**
  * What the scene shows, as far as it can be loaded again: the record a reload restores, and a saved
  * scene state (`./savedSceneStates`). Every block past `models` is optional, so a record written
  * before a block existed still reads, and a reader that does not know a block leaves it alone.
@@ -84,6 +97,7 @@ export interface SceneRecord {
     members?: GroupMember[];
     clash?: RecordedClash | null;
     detail?: RecordedDetail | null;
+    procedural?: RecordedProcedural | null;
 }
 
 export const EMPTY_SCENE_RECORD: SceneRecord = {v: 1, models: [], camera: null};
@@ -300,6 +314,11 @@ export function parseRecordedDetail(raw: unknown): RecordedDetail | null {
     return {glbKey: raw.glbKey, statsKey: raw.statsKey, ...(nonEmpty(raw.spec) ? {spec: raw.spec} : {})};
 }
 
+export function parseRecordedProcedural(raw: unknown): RecordedProcedural | null {
+    if (!isRecord(raw) || !nonEmpty(raw.modelId)) return null;
+    return {modelId: raw.modelId, ...(nonEmpty(raw.name) ? {name: raw.name} : {})};
+}
+
 /** The record in a parsed document, or null when it is not one. Never throws: malformed models are
  *  dropped, and a model recorded twice is kept once, at its first place. */
 export function sceneRecordFrom(doc: unknown): SceneRecord | null {
@@ -313,6 +332,7 @@ export function sceneRecordFrom(doc: unknown): SceneRecord | null {
     const members = parseRecordedMembers(doc.members);
     const clash = parseRecordedClash(doc.clash);
     const detail = parseRecordedDetail(doc.detail);
+    const procedural = parseRecordedProcedural(doc.procedural);
     return {
         v: 1,
         models,
@@ -321,6 +341,7 @@ export function sceneRecordFrom(doc: unknown): SceneRecord | null {
         ...(members.length ? {members} : {}),
         ...(clash ? {clash} : {}),
         ...(detail ? {detail} : {}),
+        ...(procedural ? {procedural} : {}),
     };
 }
 
@@ -347,6 +368,7 @@ export function sceneRecordDoc(r: SceneRecord): Record<string, unknown> {
         ...(r.members?.length ? {members: r.members} : {}),
         ...(r.clash ? {clash: r.clash} : {}),
         ...(r.detail ? {detail: r.detail} : {}),
+        ...(r.procedural ? {procedural: r.procedural} : {}),
     };
 }
 
@@ -356,7 +378,7 @@ export function serialiseSceneRecord(r: SceneRecord): string {
 
 /** Whether a record holds anything to restore. */
 export function sceneRecordEmpty(r: SceneRecord): boolean {
-    return !r.models.length && !r.members?.length && !r.clash && !r.detail;
+    return !r.models.length && !r.members?.length && !r.clash && !r.detail && !r.procedural;
 }
 
 /** `models` with `m` appended, unless a model of the same scene name is already there. */
@@ -419,11 +441,12 @@ export function readSceneRecord(scope: string, storage: KeyValueStorage | undefi
     }
 }
 
-/** Store `r` for `scope`; a record with no models removes the entry. Storage failures are
- *  swallowed. */
+/** Store `r` for `scope`; a record with nothing to restore (`sceneRecordEmpty`) removes the
+ *  entry instead -- not just an empty `models`, since `procedural` (and `clash`/`detail`)
+ *  can be the only thing a record holds. Storage failures are swallowed. */
 export function writeSceneRecord(scope: string, r: SceneRecord, storage: KeyValueStorage | undefined = defaultStorage()): void {
     try {
-        if (r.models.length === 0) storage?.removeItem(sceneRecordKey(scope));
+        if (sceneRecordEmpty(r)) storage?.removeItem(sceneRecordKey(scope));
         else storage?.setItem(sceneRecordKey(scope), serialiseSceneRecord(r));
     } catch {
         // Private mode or a full store: nothing is restored after a reload.

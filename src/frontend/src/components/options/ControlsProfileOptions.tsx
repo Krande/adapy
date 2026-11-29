@@ -2,9 +2,11 @@ import React, {useRef, useState} from "react";
 
 import {useCameraControlsStore} from "@/state/cameraControlsStore";
 import {allProfiles, currentKeys, profileById, useControlsProfileStore} from "@/state/controlsProfileStore";
+import {allSettingsProfiles, exportSettingsProfiles, settingsProfileById, useSettingsProfileStore} from "@/state/settingsProfileStore";
 import {layoutStore} from "@/layout/layoutStore";
 import {useStore} from "zustand";
 import {exportProfiles, profileMatches} from "@/utils/camera/controlProfiles";
+import {captureSections} from "@/utils/settings/settingsProfile";
 
 const SELECT = "bg-gray-700 text-white text-xs rounded-sm px-1 py-0.5";
 const BUTTON = "bg-gray-700 hover:bg-gray-600 disabled:opacity-40 text-white text-xs rounded-sm px-1.5 py-0.5";
@@ -68,7 +70,7 @@ const ControlsProfileOptions: React.FC = () => {
     return (
         <div className="space-y-2 text-xs" data-controls-profile="">
             <label className="block space-y-1">
-                <span className="text-gray-300">Controls profile</span>
+                <span className="text-gray-300">Controls and shortcuts profile</span>
                 <select className={`${SELECT} w-full`} data-option="controls-profile" value={activeId}
                     onChange={(e) => { setMessage(null); store.choose(e.target.value); }}>
                     {profiles.map((p) => (
@@ -118,6 +120,102 @@ const ControlsProfileOptions: React.FC = () => {
                         onClick={() => saveFile("my.controls.json", exportProfiles(custom))}>Export mine</button>
                     <button type="button" className={BUTTON} data-profile-action="import" onClick={() => fileRef.current?.click()}>Import…</button>
                     <input ref={fileRef} type="file" accept=".json,application/json" className="hidden" data-option="controls-profile-import"
+                        onChange={(e) => void onImport(e.target.files?.[0])}/>
+                </div>
+            )}
+            {message && <div className="text-gray-300" data-profile-message="">{message}</div>}
+            <SettingsProfileOptions/>
+        </div>
+    );
+};
+
+/**
+ * The settings profile -- today just the cell builder's grid step / snap distance (and whatever
+ * else registers a section, `utils/settings/settingsProfile.ts`; the controls + shortcuts profile
+ * above is its own, separate mechanism -- see `state/settingsProfileStore.ts`'s header). Lives
+ * beside the controls profile (both are "a profile of settings"), simplest for now; it would read
+ * just as well as its own Settings page once there is more than one section to show.
+ *
+ * "Save as new..." and "Export" both capture the settings AS THEY ARE NOW, never a stale snapshot
+ * from when the active profile was made or chosen: `confirmName` calls `createFromCurrent`, which
+ * captures live; `Export` below re-captures live too, rather than exporting `active.sections` (an
+ * older bug), so the file reflects any edit made since. Only `choose()` (the dropdown) runs the
+ * other way, writing a stored profile's values onto the live stores -- there is no "live follow"
+ * of a chosen profile the way the controls profile above follows the camera controls while it is
+ * active: an edit after choosing a settings profile stays live-only until "Save as new...",
+ * "Update" or "Export" names it. "Update" (`store.updateActive`) is the in-place twin of "Save as
+ * new...": it overwrites the active profile's own stored sections instead of adding another
+ * profile, and is disabled for Default/built-in exactly like "Delete" is.
+ */
+export const SettingsProfileOptions: React.FC = () => {
+    const custom = useSettingsProfileStore((s) => s.custom);
+    const activeId = useSettingsProfileStore((s) => s.activeId);
+    const store = useSettingsProfileStore.getState();
+    const profiles = allSettingsProfiles(custom);
+    const active = settingsProfileById(activeId, custom);
+    const [naming, setNaming] = useState(false);
+    const [name, setName] = useState("");
+    const [message, setMessage] = useState<string | null>(null);
+    const fileRef = useRef<HTMLInputElement>(null);
+
+    const startNaming = () => {
+        setNaming(true);
+        setMessage(null);
+        setName(active ? `${active.name} (mine)` : "My settings");
+    };
+    const confirmName = () => {
+        store.createFromCurrent(name);
+        setNaming(false);
+    };
+    const onImport = async (file: File | undefined) => {
+        if (!file) return;
+        try {
+            const n = store.importText(await file.text());
+            setMessage(`Imported ${n} profile${n === 1 ? "" : "s"}.`);
+        } catch (e) {
+            setMessage(e instanceof Error ? e.message : String(e));
+        }
+        if (fileRef.current) fileRef.current.value = "";
+    };
+
+    return (
+        <div className="space-y-2 text-xs border-t border-gray-700 pt-2" data-settings-profile="">
+            <label className="block space-y-1">
+                <span className="text-gray-300">Settings profile</span>
+                <select className={`${SELECT} w-full`} data-option="settings-profile" value={activeId}
+                    onChange={(e) => { setMessage(null); store.choose(e.target.value); }}>
+                    {profiles.map((p) => (
+                        <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                </select>
+            </label>
+            <div className="text-gray-400">
+                Saves the controls and shortcuts profile above, and the cell builder&apos;s grid step and
+                snap distance, together under one name -- export it to carry them to another browser. A
+                profile you choose here comes back as it was after a reload; further edits need
+                &quot;Update&quot; or &quot;Save as new…&quot; to be remembered too.
+            </div>
+            {naming ? (
+                <div className="flex items-center gap-1">
+                    <input className={INPUT} aria-label="Settings profile name" data-option="settings-profile-name" value={name} autoFocus
+                        onChange={(e) => setName(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === "Enter") confirmName(); if (e.key === "Escape") setNaming(false); }}/>
+                    <button type="button" className={BUTTON} onClick={confirmName}>Save</button>
+                    <button type="button" className={BUTTON} onClick={() => setNaming(false)}>Cancel</button>
+                </div>
+            ) : (
+                <div className="flex flex-wrap gap-1">
+                    <button type="button" className={BUTTON} data-profile-action="settings-new" onClick={startNaming}>Save as new…</button>
+                    <button type="button" className={BUTTON} data-profile-action="settings-update" disabled={!active || active.builtIn}
+                        onClick={() => { store.updateActive(); if (active) setMessage(`Updated "${active.name}".`); }}>Update</button>
+                    <button type="button" className={BUTTON} data-profile-action="settings-delete" disabled={!active || active.builtIn}
+                        onClick={() => { if (active) { store.remove(active.id); setMessage(`Deleted "${active.name}".`); } }}>Delete</button>
+                    <button type="button" className={BUTTON} data-profile-action="settings-export" disabled={!active}
+                        onClick={() => active && saveFile(fileNameOf(active.name).replace(".controls.", ".settings."), exportSettingsProfiles([{...active, sections: captureSections()}]))}>Export</button>
+                    <button type="button" className={BUTTON} data-profile-action="settings-export-all" disabled={!custom.length}
+                        onClick={() => saveFile("my.settings.json", exportSettingsProfiles(custom))}>Export mine</button>
+                    <button type="button" className={BUTTON} data-profile-action="settings-import" onClick={() => fileRef.current?.click()}>Import…</button>
+                    <input ref={fileRef} type="file" accept=".json,application/json" className="hidden" data-option="settings-profile-import"
                         onChange={(e) => void onImport(e.target.files?.[0])}/>
                 </div>
             )}

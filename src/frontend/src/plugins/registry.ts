@@ -646,7 +646,21 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          | "scene" | "any": which kind of pick a panel shows); `fieldLabel`/`useFieldLabel` (the
 //          engine catalog's `<list>.labels` sibling entry, alongside `fieldHelp`/`useFieldHelp`).
 //          All additive.
-export const PLUGIN_API_VERSION = "1.42.0";
+//   1.43.0 Additive, all feature-detectable. The builder's 3D right-click menu takes a plugin's
+//          rows for a picked space side: `registerBuilderCellMenuItems(provider)` /
+//          `releaseBuilderCellMenuItems(owner)` (`BuilderCellMenuContext` = `{cellId, faceIndex, side}`).
+//          A space's checkbox is its own flag only: it no longer writes INCLUDE onto its children;
+//          they read as `"excluded-by-space"` instead, and `setIncludeParents(rule)` lets a plugin
+//          leave refs out for a reason of its own (`"excluded-by-parent"`). A brand-new procedural
+//          model can be seeded by `BuilderDefaults.newModelDoc` (falls back to the empty doc). A
+//          compiled source's glTF `asset.extras` is readable with `getAssetExtras` (`/scene`), e.g.
+//          an engine's generated grid. Settings: a settings-profile section registry
+//          (`registerSettingsSection` and helpers) so a plugin's settings travel in one exported
+//          profile. Keys: the builder's next/prev-element shortcuts are rebindable
+//          (`CoreShortcutDef.rebindable`). A scene restore's reopen of the Topology Input model
+//          is marked so a shell can skip its own mode switch for it: `lastOpenOrigin()` reads
+//          "restore" | null (`open()`'s new `origin` option).
+export const PLUGIN_API_VERSION = "1.43.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(

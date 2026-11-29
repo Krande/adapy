@@ -52,6 +52,9 @@ export interface RegisteredShortcut extends ShortcutSpec {
   requires?: "customisable-panels";
   /** What the dialog shows in place of `keys`: a run of keys ("1–9", core's `range`). */
   keysLabel?: string;
+  /** A local key the user's overrides may still move (`CoreShortcutDef.rebindable`); moot on a
+   *  dispatched one, which is always rebindable. */
+  rebindable?: boolean;
 }
 
 interface Chord {
@@ -97,6 +100,7 @@ for (const def of CORE_SHORTCUTS) {
     group: def.group,
     owner: "core",
     local: def.local,
+    rebindable: def.rebindable,
     requires: def.requires,
     ...(def.range?.length ? { keysLabel: `${def.range[0]}–${def.range[def.range.length - 1]}` } : {}),
     repeat: true,
@@ -191,18 +195,22 @@ function withOverrides(list: RegisteredShortcut[]): RegisteredShortcut[] {
   const out: RegisteredShortcut[] = [];
   for (const s of list) {
     const o = _overrides[s.id];
-    if (s.local || o === undefined) out.push(s);
+    // A local key stays on its default UNLESS it opted in (`rebindable`): the widget that owns it
+    // reads the moved chord back from `coreShortcutKeys`, same as a dispatched one's `run`.
+    if ((s.local && !s.rebindable) || o === undefined) out.push(s);
     else if (o !== null && parseShortcut(o)) out.push({ ...s, keys: o });
+    // o === null or an unparsable chord: unbound, dropped -- as unbinding a dispatched one already is.
   }
   return out;
 }
 
-/** The chord of core shortcut `id` (what a command with `shortcut: id` shows), if there is one: the user's, else the default. */
+/** The chord of core shortcut `id` (what a command with `shortcut: id` shows), if there is one: the
+ *  user's, else the default. A local key answers its default unless it is `rebindable`. */
 export function coreShortcutKeys(id: string): ShortcutKeys | undefined {
   const base = _core.get(id);
   if (!base) return undefined;
   const o = _overrides[id];
-  if (o === undefined || base.local) return base.keys;
+  if (o === undefined || (base.local && !base.rebindable)) return base.keys;
   return o === null || !parseShortcut(o) ? undefined : o;
 }
 

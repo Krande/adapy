@@ -191,6 +191,12 @@ export function keyRows(
   };
   const dflt = (sid: string, c?: RegisteredCommand): ShortcutKeys | undefined =>
     defaults.get(sid)?.keys ?? (c?.shortcut ? defaultCoreShortcutKeys(c.shortcut) : undefined) ?? c?.keys;
+  // A local key is editable (not `locked`) only once it opts in (`rebindable`): the widget
+  // that owns it then reads the moved chord back itself (`coreShortcutKeys`), same as this row.
+  const locked = (sid: string): boolean => {
+    const d = defaults.get(sid);
+    return !!d?.local && !d.rebindable;
+  };
   // A command's own chord (`cmd:<id>`) where the row is the core key it names: one row, the alias beside it.
   const folded = new Set<string>();
   for (const c of listCommands({ toggle: toggleFn, isOpen })) {
@@ -199,7 +205,7 @@ export function keyRows(
     const alias = `cmd:${c.id}`;
     const hasAlias = alias !== sid && defaults.has(alias);
     if (hasAlias) folded.add(alias);
-    const keys = defaults.get(sid)?.local ? defaults.get(sid)?.keys : keysOf(sid);
+    const keys = locked(sid) ? defaults.get(sid)?.keys : keysOf(sid);
     const aliasKeys = hasAlias ? keysOf(alias) : undefined;
     rows.set(sid, {
       shortcutId: sid,
@@ -209,8 +215,8 @@ export function keyRows(
       keywords: c.keywords ?? [],
       keys,
       defaultKeys: dflt(sid, c),
-      overridden: !defaults.get(sid)?.local && sid in overrides,
-      locked: !!defaults.get(sid)?.local,
+      overridden: !locked(sid) && sid in overrides,
+      locked: locked(sid),
       ...(defaults.get(sid)?.keysLabel ? { keysLabel: defaults.get(sid)!.keysLabel } : {}),
       ...(aliasKeys && normaliseChord(aliasKeys) !== normaliseChord(keys ?? "") ? { extraKeys: [aliasKeys] } : {}),
     });
@@ -224,10 +230,10 @@ export function keyRows(
       label: s.label,
       group: s.group ?? "Shell and plugins",
       keywords: [],
-      keys: s.local ? s.keys : keysOf(s.id),
+      keys: locked(s.id) ? s.keys : keysOf(s.id),
       defaultKeys: s.keys,
-      overridden: !s.local && s.id in overrides,
-      locked: !!s.local,
+      overridden: !locked(s.id) && s.id in overrides,
+      locked: locked(s.id),
       ...(s.keysLabel ? { keysLabel: s.keysLabel } : {}),
     });
   }

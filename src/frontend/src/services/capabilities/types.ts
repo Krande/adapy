@@ -164,6 +164,24 @@ export interface ProceduralModelSource {
 export interface ProceduralModelResult {
   available: boolean;
   doc?: ProceduralDoc | null;
+  /** The stored model's id, name and revision -- present on REST (it already reads the full
+   * detail to answer this), absent on the websocket transport (there is no numeric revision
+   * there; see `commitModel`'s docstring). A scene restore needs these to REOPEN a model, not
+   * merely show its document, so it is the one consumer that must check they are there rather
+   * than just `available`. */
+  id?: string;
+  name?: string;
+  revision?: number;
+  /** True only when the model is POSITIVELY confirmed not to exist any more (REST's 404) --
+   * never set for `available: true`. Absent (or false) alongside `available: false` means the
+   * fetch simply did not succeed for some other reason (a slow server at startup, a dropped
+   * connection, a 500, the websocket transport's own disconnected/unknown-id case, which does
+   * not distinguish the two): a caller that keeps its own "is this still around" record (a scene
+   * restore) treats THAT case as "try again next time", the same as a stored file this scope's
+   * server could not be asked about, and only drops the record once `gone` says so. `fetchModel`
+   * itself never throws either way -- this is how the one resolved shape still carries the
+   * difference. */
+  gone?: boolean;
 }
 
 /** One entry in a local-disk model browser listing (``LIST_PROCEDURAL_MODELS``).

@@ -3,7 +3,11 @@
  *
  * RECORDING follows the two UI load paths a reload can repeat: the storage browser's load queue
  * (a stored file, by key) and the asset browser's loads (a published node, by node ref). A model
- * leaving the scene leaves the record. The camera is added when the page is hidden.
+ * leaving the scene leaves the record. The camera is added when the page is hidden. The
+ * procedural model (Topology Input) open in the builder is recorded by id too, following
+ * `useCellBuilderStore`'s `active` -- the ?procedural= deep link's own record only lives in the
+ * URL, which is stripped once read, so without this a reload restored the Output model but lost
+ * the Input.
  *
  * The hidden objects and the selection are recorded too, by element id per model, a moment after
  * each change and when the page is hidden (utils/scene/sceneViewRestore).
@@ -11,18 +15,22 @@
  * RESTORING loads the recorded models through those same paths, one at a time, skipping any
  * already in the scene, then hides and selects again what was hidden and selected. A model that does not load stays in the record and is tried again on the
  * next reload; "Forget restored scene" clears it. Gated by
- * `useSceneRestoreStore.enabled`; with it off, the previous page's record is discarded.
+ * `useSceneRestoreStore.enabled`; with it off, the previous page's record is discarded. The
+ * recorded procedural model (if any) is reopened the same way, at whatever revision the server
+ * now has (its last SAVED revision -- unsaved edits are not kept anywhere to restore).
  *
  * REST mode only: elsewhere nothing is recorded.
  */
 
 import {useAssetBrowserStore} from "@/state/assetBrowserStore";
+import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import {useModelState} from "@/state/modelState";
 import {requestRender} from "@/state/perfStore";
 import {useSceneRestoreStore} from "@/state/sceneRestoreStore";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {useVisibilityStore} from "@/state/visibilityStore";
+import {capabilities} from "@/services/capabilities";
 import {applyLoadingView, beginBulkLoad, captureLoadingView, endBulkLoad} from "@/utils/scene/loadingView";
 import {applyRecordedView, captureView} from "@/utils/scene/sceneViewRestore";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
@@ -47,6 +55,7 @@ import {
     withoutNames,
     writeSceneRecord,
     type RecordedModel,
+    type RecordedProcedural,
     type SceneRecord,
 } from "./sceneRecord";
 
@@ -152,6 +161,16 @@ export function startSceneRecording(): void {
         }
     });
 
+    // The procedural model (Topology Input) open in the builder, by id -- whichever one is
+    // ACTIVE now (opening another one, or closing, replaces or clears it; there is only ever one).
+    useCellBuilderStore.subscribe((s, prev) => {
+        if (s.active === prev.active) return;
+        updateSceneRecord(currentScope(), (r) => ({
+            ...r,
+            procedural: s.active ? {modelId: s.active.modelId, name: s.active.name} : null,
+        }));
+    });
+
     // Imported lazily: the queue pulls in the streaming loaders.
     void import("@/state/loadQueueStore")
         .then(({useLoadQueueStore}) => {
@@ -243,6 +262,61 @@ async function loadAsset(scope: string, m: Extract<RecordedModel, {kind: "asset"
     return useModelState.getState().loadedSourceNames.has(recordedSourceName(m));
 }
 
+/**
+ * Reopen the recorded procedural model, if one is recorded and not already the builder's
+ * active one (a deep link, `?procedural=`, may have gotten there first on the very page this
+ * restore runs on). Fetches it fresh, so it reopens at its LAST SAVED revision -- never a
+ * draft of unsaved edits, which nothing keeps a copy of to restore. `{reveal: false, origin:
+ * "restore"}` (`open()`'s own options): a reload must not pop the Builder panel open over
+ * whatever a moded shell was already showing, nor read as a reason for a moded shell to switch
+ * its own mode the way an explicit Storage open does -- `origin` is how a shell tells the two
+ * apart (`lastOpenOrigin`). Not fetched through `viewerApi` directly -- `utils/scene` is on the
+ * capability seam -- but through `capabilities.procedural.fetchModel`, whose REST
+ * implementation already reads the full detail and now passes `id`/`name`/`revision` on for
+ * exactly this (ws has none of these: this restore is REST-only already, like the rest of this
+ * module). Drops the record (the same "no longer in storage" note a gone file gets) on a
+ * definite "gone" (`ProceduralModelResult.gone`, REST's 404 -- the model has actually been
+ * deleted or never existed) or on a response that resolved but is structurally unusable
+ * (`available: true` with no doc or no revision -- a transport that can never answer with one,
+ * e.g. the websocket path; retrying changes nothing). A response that simply did NOT succeed for
+ * some other reason -- `available: false` with no `gone`: a transport failure, a slow server
+ * still starting up -- is neither of those, and leaves the record alone to be tried again on the
+ * next load, exactly like a stored file this scope's server could not be asked about
+ * (`storedKeys`, null: every recorded file is tried). `fetchModel` itself never throws
+ * (documented on both its implementations), but a defensive `catch` here treats a stray throw
+ * the same conservative way: keep the record, say nothing.
+ *
+ * Exported (unlike the file/asset loaders beside it) so a test can exercise it directly:
+ * `restoreScene` itself runs once per page (`restoreStarted`), which a test calling it more than
+ * once -- the success path, then the gone-model path -- cannot do.
+ */
+export async function restoreProcedural(rec: SceneRecord, scope: string): Promise<string | null> {
+    const wanted: RecordedProcedural | null | undefined = rec.procedural;
+    if (!wanted) return null;
+    if (useCellBuilderStore.getState().active?.modelId === wanted.modelId) return null;
+    let result: Awaited<ReturnType<typeof capabilities.procedural.fetchModel>>;
+    try {
+        result = await capabilities.procedural.fetchModel({scope, modelId: wanted.modelId});
+    } catch (e) {
+        console.info("scene restore: could not reach the server for the procedural model, keeping it recorded to try again:", wanted.modelId, e);
+        return null;
+    }
+    if (result.available && result.doc && result.revision !== undefined) {
+        useCellBuilderStore.getState().open(result.id ?? wanted.modelId, result.name ?? wanted.name ?? wanted.modelId, result.revision, result.doc, {reveal: false, origin: "restore"});
+        return null;
+    }
+    // A resolved-but-unusable "available: true" (missing doc or revision) is the same dead end
+    // whichever time it is asked, so it counts as gone too, same as before this fix.
+    const confirmedGone = result.gone || result.available;
+    if (!confirmedGone) {
+        console.info("scene restore: could not fetch the procedural model this time (no 404), keeping it recorded to try again:", wanted.modelId);
+        return null;
+    }
+    console.info("scene restore: the procedural model is no longer in storage, left out of the restored scene:", wanted.modelId);
+    updateSceneRecord(scope, (r) => (r.procedural?.modelId === wanted.modelId ? {...r, procedural: null} : r));
+    return `the procedural model "${wanted.name ?? wanted.modelId}" is no longer in storage`;
+}
+
 /** Load the current scope's recorded models, once per page. `skip`: scene names something else
  *  is loading. Never throws. */
 export async function restoreScene(skip: ReadonlySet<string> = new Set()): Promise<void> {
@@ -261,6 +335,7 @@ export async function restoreScene(skip: ReadonlySet<string> = new Set()): Promi
             writeSceneRecord(scope, EMPTY_SCENE_RECORD);
             return;
         }
+        const proceduralNote = await restoreProcedural(rec, scope);
         const live = useModelState.getState().loadedSourceNames;
         for (const m of rec.models) {
             const name = recordedSourceName(m);
@@ -279,7 +354,7 @@ export async function restoreScene(skip: ReadonlySet<string> = new Set()): Promi
         const plan = restorePlan(rec, live, skip).filter((m) => !gone.includes(recordedSourceName(m)));
         if (!plan.length) {
             const viewNote = await restoreView(rec.view, scope);
-            const note = [leftOut, viewNote].filter(Boolean).join("; ") || null;
+            const note = [leftOut, proceduralNote, viewNote].filter(Boolean).join("; ") || null;
             if (note) setProgress({total: 0, done: 0, failed: 0, running: false, note});
             return;
         }
@@ -332,7 +407,7 @@ export async function restoreScene(skip: ReadonlySet<string> = new Set()): Promi
         }
         // The models are in: hide and select again what was hidden and selected before.
         const viewNote = await restoreView(rec.view, scope);
-        const note = [leftOut, viewNote].filter(Boolean).join("; ") || null;
+        const note = [leftOut, proceduralNote, viewNote].filter(Boolean).join("; ") || null;
         releaseOp();
         setProgress({...progress, running: false, note});
         // The restored scene is where the undo history starts: its loads are not steps to undo.
