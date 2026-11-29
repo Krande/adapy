@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 15eb6003c0ba70d1f2875beac489bc000f71d37265a80b325cf569b7845d6aa6
-bundle-sha256 453d1cf8c2b1bb50d4c68fe9b5db610bca10e0b6a79f65b00fe013da729894d2
+inputs-sha256 82baf2a5139bb9d1a4ae8f82cf035a59b3e89c39c958d668b99eb30c807bea8d
+bundle-sha256 0d809b3c3e2d47030522b2d299a851a4baf0b27ea43936b3920e5048cd826ae7
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -626,7 +626,7 @@ src/frontend/src/layout/CellBuilderOverlays.tsx 9fadfabeb6f0d95597805eaae5653636
 src/frontend/src/layout/ColorByLegend.tsx 53c61c67bcb5929d586a774717ef7fc14e5508c2
 src/frontend/src/layout/CommandButton.tsx 6b723d47d96bf4aab535891593d236e85f97fc56
 src/frontend/src/layout/CommandPalette.tsx 4b9c57969e0724062e5a9f9d531637df348e5e07
-src/frontend/src/layout/ComposedLayout.tsx 40496567748156ee16144f81ab87e5d63282957b
+src/frontend/src/layout/ComposedLayout.tsx 2852e139e1553c6394198bd2aaa7aa9cea7a5995
 src/frontend/src/layout/CoreDialogsHost.tsx 1e16feb894b296e8833cfd4dcecbe55cacc328fd
 src/frontend/src/layout/FloatLayer.tsx 3ae568a25aa7761ee4574e4683ddc08917d01c7f
 src/frontend/src/layout/LayoutHost.tsx 67eb1a931d197dcfe01e66fcb9cefacc3f1d980d
