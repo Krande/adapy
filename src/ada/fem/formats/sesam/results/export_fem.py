@@ -12,9 +12,11 @@ silently lost.
 
 Two record families, per the manual:
 
-* text records (``TD*``, ``DATE``, ``TEXT``, ``TSLAYER``) carry
+* text records (``TD*``, ``TEXT``, ``TSLAYER``) carry
   ``NFIELD ID CODNAM CODTXT`` followed by the name on its own line —
-  NFIELD is a LOGICAL field there;
+  NFIELD is a LOGICAL field there. ``DATE`` is the one exception: its
+  head is ``TYPE SUBTYPE NRECS NBYTE`` (no NFIELD) followed by NRECS
+  fixed-width banner lines;
 * every other input record is plain numeric fields with no NFIELD (the
   NFIELD word in the SIN is a storage prefix, which the record iterator
   already strips).
@@ -46,7 +48,19 @@ _RESULT_TYPES = {"TDRESREF"}
 
 #: Emitted first, in this order, when present — the header banner an input
 #: file leads with. Everything else keeps the SIN's own on-disk block order.
-_HEADER_TYPES = ("DATE", "IDENT", "TEXT", "TDSUPNAM", "UNITS")
+#: IDENT before DATE: an input file's banner opens with IDENT, then DATE.
+_HEADER_TYPES = ("IDENT", "DATE", "TEXT", "TDSUPNAM", "UNITS")
+
+#: DNV's fixed line width for the DATE record's banner text (NBYTE in the
+#: record head; [89-7012]'s DATE is always four 72-character lines).
+_DATE_LINE_WIDTH = 72
+
+#: The 4-byte word that leads every one of DATE's banner lines in the SIN's own encoding of the
+#: record (confirmed against a real SESTRA file: present ahead of each of the four lines, never
+#: inside one). Not part of the text -- a generic text-record decode that knows nothing of this
+#: per-line convention (``SinFile.iter_text_records``, written for the single-string TD* layout)
+#: hands the whole blob back with these words still embedded in it.
+_DATE_LINE_MARKER = "\x13H\x00\x00"
 
 #: Records whose LOGICAL first field is NFIELD, per the manual — for most
 #: records the SIN's NFIELD word is a storage prefix the iterator strips,
@@ -69,8 +83,59 @@ def _is_text_type(name: str) -> bool:
     return name == "DATE" or name == "TEXT" or name == "TSLAYER" or name.startswith("TD")
 
 
+def _date_lines(text: str) -> list[str]:
+    """Split a DATE record's decoded banner text into Sesam's fixed 72-character lines.
+
+    The SIN packs DATE's four banner lines (``DATE:``/``TIME:``, ``PROGRAM:``/``VERSION:``,
+    ``COMPUTER:``/``INSTALLATION:``, ``USER:``/``ACCOUNT:``) back to back, each led by
+    :data:`_DATE_LINE_MARKER` rather than by a stored line break; splitting on that marker is
+    what recovers the real lines. A blind rewrap at 72 characters instead -- as an earlier
+    version of this function did, after only dropping non-printable bytes -- leaves the marker's
+    printable byte (an ASCII "H") IN the text: a stray "H" opens every line but the first, and
+    every following line's columns are off by the marker's width. Each recovered line already
+    carries its own leading 8 blanks (part of the line itself, as SESTRA writes it) and is at
+    most 72 characters; the trailing one may be shorter than that (the whole blob is ``rstrip``-ed
+    only at its very end by :meth:`SinFile.iter_text_records`, so only the LAST line ever loses
+    trailing padding) -- callers write every line verbatim, with no re-indent.
+    """
+    parts = text.split(_DATE_LINE_MARKER)
+    if len(parts) > 1:
+        # The marker leads every line, including the first, so splitting on it leaves one
+        # leading empty part ahead of line 1.
+        return parts[1:] or [""]
+    # No marker found: a SIN whose DATE banner is not encoded this way. Fall back to a blind
+    # rewrap, at least keeping the record column-correct, after dropping whatever is not
+    # printable ASCII (a marker's own non-printable bytes, had this file had one, would
+    # otherwise end up in the text; a printable byte sequence such as a username is kept).
+    clean = "".join(ch for ch in text if ch.isprintable() and ord(ch) < 128)
+    lines = [clean[i : i + _DATE_LINE_WIDTH] for i in range(0, len(clean), _DATE_LINE_WIDTH)]
+    return lines or [""]
+
+
 def _write_text_records(sin: SinFile, name: str, out: TextIO) -> None:
+    date_written = False
     for prefix, text in sin.iter_text_records(name):
+        if name == "DATE":
+            if date_written:
+                # One banner is enough; a stray second DATE record (seen on a
+                # real SESTRA file) would otherwise land ahead of IDENT and
+                # confuse a column-strict reader.
+                continue
+            date_written = True
+            lines = _date_lines(text)
+            type_ = float(prefix[0]) if len(prefix) >= 1 else 1.0
+            subtype = float(prefix[1]) if len(prefix) >= 2 else 0.0
+            # DATE's head is TYPE SUBTYPE NRECS NBYTE — no NFIELD word (that
+            # SIN storage convention does not apply to DATE), and NRECS is
+            # the real number of lines written, not hard-coded to one.
+            head = (type_, subtype, float(len(lines)), float(_DATE_LINE_WIDTH))
+            for line in _format_record_line(name, head):
+                out.write(line + "\n")
+            for text_line in lines:
+                # Verbatim: each line already carries its own leading 8 blanks (see
+                # `_date_lines`), so indenting here again would double it.
+                out.write(f"{text_line}\n")
+            continue
         if not text or len(prefix) != 3:
             # No text payload decoded — emit the numeric fields as-is rather
             # than invent an empty name line the reader would mis-consume.
@@ -78,17 +143,11 @@ def _write_text_records(sin: SinFile, name: str, out: TextIO) -> None:
             for line in _format_record_line(name, row):
                 out.write(line + "\n")
             continue
-        if name == "DATE":
-            # DATE: NFIELD TYPE SUBTYPE NRECS + NRECS text lines. The reader
-            # hands back one collapsed string, so NRECS is forced to the one
-            # line actually written.
-            head = (4.0, float(prefix[0]), float(prefix[1]), 1.0)
-        else:
-            # TD*: NFIELD ID CODNAM CODTXT + name (+ comment lines). CODNAM
-            # re-derived for the emitted name; comments are dropped, so
-            # CODTXT says none.
-            codnam = 100.0 + float(len(text))
-            head = (4.0, float(prefix[0]), codnam, 0.0)
+        # TD*: NFIELD ID CODNAM CODTXT + name (+ comment lines). CODNAM
+        # re-derived for the emitted name; comments are dropped, so
+        # CODTXT says none.
+        codnam = 100.0 + float(len(text))
+        head = (4.0, float(prefix[0]), codnam, 0.0)
         for line in _format_record_line(name, head):
             out.write(line + "\n")
         out.write(f"        {text}\n")
@@ -138,8 +197,9 @@ def write_fem(sin: SinFile, out: TextIO, omit: frozenset[str] = frozenset()) -> 
         # An input file leads with IDENT; a SIN without one (some solvers'
         # output) still needs the banner for downstream readers. Same
         # top-level values sin_to_sif emits: superelement level 1, type 1,
-        # 3D analysis.
-        out.write("IDENT       1.00000000E+00  1.00000000E+00  3.00000000E+00  0.00000000E+00\n")
+        # 3D analysis. Fixed Sesam columns (A8 + 4x16): "IDENT" padded to 8,
+        # then four 16-wide fields — matches sin_to_sif's own header line.
+        out.write("IDENT     1.00000000E+00  1.00000000E+00  3.00000000E+00  0.00000000E+00\n")
 
     for name in ordered:
         if _is_text_type(name):
@@ -153,8 +213,9 @@ def write_fem(sin: SinFile, out: TextIO, omit: frozenset[str] = frozenset()) -> 
                 out.write(line + "\n")
 
     # The input file's terminator. Not a type block in the SIN (NORSAM has its
-    # own control records), so it is emitted rather than copied.
-    out.write("IEND        0.00000000E+00  0.00000000E+00  0.00000000E+00  0.00000000E+00\n")
+    # own control records), so it is emitted rather than copied. Fixed Sesam
+    # columns, as the synthesised IDENT line above.
+    out.write("IEND      0.00000000E+00  0.00000000E+00  0.00000000E+00  0.00000000E+00\n")
     return omitted
 
 
