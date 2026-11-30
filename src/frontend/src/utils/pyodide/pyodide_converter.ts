@@ -471,7 +471,17 @@ export interface FeaUploadBakeOptions {
      *  on the next pass (pyodide_worker.js openSourceCache). */
     cacheKey?: string;
     /** Where the pass read the source from, once it is done. */
-    onSourceCache?: (stats: {networkBytes: number; cacheBytes: number; writable: boolean}) => void;
+    onSourceCache?: (stats: SourceCacheStats) => void;
+}
+
+/** Where a pass read its source from (pyodide_worker.js openSourceCache). `filledBytes`: what
+ *  was downloaded into the OPFS copy before the pass read anything, in `fillMs`. */
+export interface SourceCacheStats {
+    networkBytes: number;
+    cacheBytes: number;
+    writable: boolean;
+    filledBytes: number;
+    fillMs: number;
 }
 
 // A worker that keeps a FEA source open for the next bake (`session`) is not recycled at
@@ -498,10 +508,16 @@ async function runFeaUploadJob(
     const result = awaitWorkerResult(worker, reqId, opts.onLog, opts.onProgress, opts.onManifest);
     if (opts.onSourceCache) {
         const onCache = (e: MessageEvent<WorkerMessage>) => {
-            const d = e.data as unknown as {type?: string; reqId?: number; networkBytes?: number; cacheBytes?: number; writable?: boolean};
+            const d = e.data as unknown as {type?: string; reqId?: number} & Partial<SourceCacheStats>;
             if (d.type !== "fea-source-cache" || d.reqId !== reqId) return;
             worker.removeEventListener("message", onCache);
-            opts.onSourceCache?.({networkBytes: d.networkBytes ?? 0, cacheBytes: d.cacheBytes ?? 0, writable: !!d.writable});
+            opts.onSourceCache?.({
+                networkBytes: d.networkBytes ?? 0,
+                cacheBytes: d.cacheBytes ?? 0,
+                writable: !!d.writable,
+                filledBytes: d.filledBytes ?? 0,
+                fillMs: d.fillMs ?? 0,
+            });
         };
         worker.addEventListener("message", onCache);
         void result.finally(() => worker.removeEventListener("message", onCache)).catch(() => {});

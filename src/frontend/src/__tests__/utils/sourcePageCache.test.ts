@@ -18,7 +18,12 @@ function declaration(src: string, head: string): string {
 
 type Cache = {
   read(offset: number, length: number): Uint8Array;
-  stats: { networkBytes: number; cacheBytes: number; writable: boolean };
+  fill(
+    fetchAsync: (o: number, n: number) => Promise<Uint8Array>,
+    onProgress?: (done: number, total: number) => void,
+    opts?: { chunk?: number; parallel?: number },
+  ): Promise<void>;
+  stats: { networkBytes: number; cacheBytes: number; filledBytes: number; writable: boolean };
   close(): Promise<void>;
 } | null;
 
@@ -26,6 +31,8 @@ const src = fs.readFileSync(WORKER, "utf8").replace(/\r\n/g, "\n");
 const code = [
   "const SOURCE_CACHE_DIR",
   "const SOURCE_CACHE_PAGE",
+  "const SOURCE_FILL_CHUNK",
+  "const SOURCE_FILL_PARALLEL",
   "function sourceCacheName(",
   "async function readCacheMeta(",
   "async function writeCacheMeta(",
@@ -239,6 +246,60 @@ describe("the OPFS copy of a streamed source", () => {
     assert.equal(await openSourceCache({}, "x.sin", PAGE, source(PAGE).fetch), null);
     const broken = { getDirectory: async () => { throw new Error("SecurityError"); }, estimate: storage.estimate };
     assert.equal(await openSourceCache(broken, "x.sin", PAGE, source(PAGE).fetch), null);
+  });
+
+  it("a fill downloads every page it does not hold, a few large ranges at a time; the reads are then local", async () => {
+    root = new MemDir();
+    const size = 9 * PAGE + 77;
+    const s = source(size);
+    const c = (await openSourceCache(storage, "fill.sin", size, s.fetch))!;
+    const asked: Array<[number, number]> = [];
+    let inFlight = 0;
+    let most = 0;
+    const fetchAsync = async (o: number, n: number) => {
+      asked.push([o, n]);
+      inFlight++;
+      most = Math.max(most, inFlight);
+      await new Promise((r) => setTimeout(r, 1));
+      inFlight--;
+      return s.bytes.slice(o, o + n);
+    };
+    const progress: number[] = [];
+    await c.fill(fetchAsync, (done) => progress.push(done), { chunk: 3 * PAGE, parallel: 2 });
+    // Head and tail were fetched to check the copy: the ranges holding only those are skipped.
+    assert.deepEqual(asked.map(([o]) => o).sort((a, b) => a - b), [0, 3 * PAGE, 6 * PAGE]);
+    assert.equal(most, 2, "two at a time");
+    assert.equal(progress.at(-1), c.stats.filledBytes);
+    const before = s.network;
+    assert.deepEqual(await readAll(c, size), s.bytes);
+    assert.equal(s.network, before, "nothing read synchronously after the fill");
+    assert.equal(c.stats.cacheBytes, size);
+    await c.close();
+
+    // The next open holds every page: nothing to fill.
+    const again = (await openSourceCache(storage, "fill.sin", size, s.fetch))!;
+    asked.length = 0;
+    await again.fill(fetchAsync);
+    assert.equal(asked.length, 0);
+    await again.close();
+  });
+
+  it("a fill that fails part way is not a failed read: what it did not fetch is fetched as before", async () => {
+    root = new MemDir();
+    const size = 6 * PAGE;
+    const s = source(size);
+    const c = (await openSourceCache(storage, "broken-fill.sin", size, s.fetch))!;
+    let n = 0;
+    await c.fill(async (o, len) => {
+      if (n++ === 1) throw new Error("network gone");
+      return s.bytes.slice(o, o + len);
+    }, undefined, { chunk: 2 * PAGE, parallel: 1 });
+    assert.deepEqual(await readAll(c, size), s.bytes);
+    await c.close();
+  });
+
+  it("the worker fills the copy before a base bake reads it, not before a case bake", () => {
+    assert.match(src, /if \(cache && job\.format !== "fea_case"\) \{[\s\S]*?await cache\.fill\(asyncRangeFetch\(job\.url, job\.headers\)/);
   });
 
   it("the worker wires it in front of the range reader of a streamed FEA bake", () => {

@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 5339e6205b7555677b9ccbe1d277024aebb5503016ad3b0cd972637d8dad9d26
-bundle-sha256 8b21b8a4ac72611f02007f8fede1accac557ba829746612a1d8219d03f99a7e9
+inputs-sha256 fa359a13f441043437168a310ee6df6ca9e5dfda3b28e8aa9a9b3e42ba0cb6c5
+bundle-sha256 56e8a54e9c0e949fe31826285d9222ebce64f189fb8013ffad00086140415e66
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -839,7 +839,7 @@ src/frontend/src/services/conversion/index.ts 194a2e4222813cc4ea9514696865913f73
 src/frontend/src/services/conversion/nativeBrepWriterPipeline.ts 72333f1b30b2cfd373329156cfe8d290acfbd4a8
 src/frontend/src/services/conversion/nativeCadGlbPipeline.ts 377fea7d9c7415ac997b8639eb392bac0b76573c
 src/frontend/src/services/conversion/preliminaryManifests.ts 32976e0b30b632f121f6d932976dcedab479a6bb
-src/frontend/src/services/conversion/pyodidePipeline.ts 59f94270bf46829ebec6c12153706087a48be1dc
+src/frontend/src/services/conversion/pyodidePipeline.ts ee4b94ac62b0461c1df903bb7363a1c355f31837
 src/frontend/src/services/conversion/serializerMatrix.ts 36b7ace58405963d5ed559c9cc852a107a6055a8
 src/frontend/src/services/conversion/serverPipeline.ts 03a443eaa63970724735801de83b29dab46bce57
 src/frontend/src/services/conversion/wasmSupport.ts 7c76d55217c55859426b512f81c0607ad6075862
@@ -1200,8 +1200,8 @@ src/frontend/src/utils/overlays/overlayModel.ts 9b0e2c6b404c7ad72926a9d9a1e2d919
 src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
 src/frontend/src/utils/pyodide/jobWatchdog.ts 6a1f2ac76445e3a6ee5f27571a991c3228eb6346
 src/frontend/src/utils/pyodide/pluginWheels.ts 090bf13ab0995be5819923ce7ea0a844bc9cfe20
-src/frontend/src/utils/pyodide/pyodide_converter.ts f7620420f3d3bd4ff54b00ee2297ccbe77b82f0e
-src/frontend/src/utils/pyodide/pyodide_worker.js 5431ef806a33a71cc6653dbec6900198c1575c44
+src/frontend/src/utils/pyodide/pyodide_converter.ts 5e416ef71af80c936c7cf35fd936ad6e506eae0e
+src/frontend/src/utils/pyodide/pyodide_worker.js b51b9388336b5c6618fdbad5ddd8c8b222d3a774
 src/frontend/src/utils/robots.ts fcfba20891e067065a9d668fe9b04ceb7cc8de2d
 src/frontend/src/utils/scene/analysis/colorize_vector_data.ts 920799c2eaf55682d540d0a402db876d11b11e5c
 src/frontend/src/utils/scene/animations/AnimationController.ts 1e1b6eb137863c08e2b8ea98bdf228e7261b5988
