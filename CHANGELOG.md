@@ -2,6 +2,16 @@
 
 
 
+## v0.183.0 (2026-11-30)
+
+### Feature
+
+* feat(fea): download a SIN into its OPFS copy before the browser base bake opens it (#620)
+
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+Co-authored-by: adapy-bundle-bot &lt;adapy-bundle-bot@users.noreply.github.com&gt; ([`d8781f1`](https://github.com/Krande/adapy/commit/d8781f1d8d8c5c7e7720cd1ba7162682e38fe82d))
+
+
 ## v0.182.1 (2026-11-30)
 
 ### Fix
