@@ -263,10 +263,14 @@ export const createCatalogsSlice: CellBuilderSlice<CatalogsSlice> = (set, get) =
       const refresh = opts?.refresh;
       // Read before the lists, never after: a list fetched after its revision is at least as new
       // as the revision says, so a change between the two is still seen by the next poll.
-      const revision =
-        opts?.revision !== undefined
-          ? opts.revision
-          : await capabilities.procedural.advertisementRevision().catch(() => null);
+      let revision = opts?.revision;
+      if (revision === undefined) {
+        try {
+          revision = await capabilities.procedural.advertisementRevision();
+        } catch {
+          revision = null; // not known: the lists are fetched anyway, and the next poll catches up
+        }
+      }
       set({ advertisementRevision: revision });
       const g = get();
       const results = await Promise.allSettled([
