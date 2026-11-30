@@ -5,6 +5,8 @@ import { useCellBuilderStore } from "@/state/cellBuilderStore";
 import { mirrorPreview } from "./cellbuilder/mirrorPreview";
 import { axisLabel } from "@/utils/cellbuilder/snap";
 import type { MirrorPlaneMode } from "@/utils/cellbuilder/mirror";
+import { clampRect, type WindowRect } from "@/assets/floatingWindow";
+import { usePointerDrag } from "@/components/ui/FloatingWindow";
 
 const MODES: { value: MirrorPlaneMode; label: string; offsetLabel: string }[] = [
   { value: "centre", label: "Through the centre", offsetLabel: "Offset" },
@@ -21,23 +23,39 @@ function fmt(v: number): string {
   return `${Object.is(r, -0) ? 0 : r}`;
 }
 
+const CloseIcon: React.FC = () => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="w-3.5 h-3.5" aria-hidden="true">
+    <path d="M6 6l12 12M18 6L6 18" />
+  </svg>
+);
+
 // The Mirror window: pick the plane (an axis plus where along it -- the selection's own
 // centre/near/far face, the nearest grid line, or a typed coordinate), see a live readout of
-// where the copy would land, then Apply (a mirrored copy, selected and armed to Move, exactly as
-// Duplicate ends) or Cancel/Escape (no change at all). Opened from the 3D context menu's
-// "Mirror…", or `openMirror()` directly (a keyboard shortcut).
+// where the copy would land, tick which rider kinds (equipment/openings/plugin rows) come
+// along, then Apply (a mirrored copy, selected and armed to Move, exactly as Duplicate ends) or
+// Cancel/Escape (no change at all). Opened from the 3D context menu's "Mirror…", or
+// `openMirror()` directly (a keyboard shortcut).
+//
+// Non-modal and floating: dragged by its header (clamped to the viewport), closed by its X
+// button or Escape -- NEVER by a click/mousedown elsewhere, so the viewer behind it stays fully
+// interactive (rotate, pick, a gizmo drag) while the panel is open.
 const CellBuilderMirrorPanel: React.FC = () => {
   const draft = useCellBuilderStore((s) => s.mirrorDraft);
   const gridStep = useCellBuilderStore((s) => s.gridStep);
-  // mirrorSelection()/applyMirror()/cancelMirror() read the LIVE store on every call, so they are
-  // called directly rather than kept as a subscribed value -- there is nothing on the store to
-  // subscribe to besides mirrorDraft/cells/gridStep, already read above.
+  // mirrorSelection()/mirrorRiderKinds()/applyMirror()/cancelMirror() read the LIVE store on
+  // every call, so they are called directly rather than kept as a subscribed value -- there is
+  // nothing on the store to subscribe to besides mirrorDraft/cells/gridStep, already read above.
   const cells = useCellBuilderStore((s) => s.cells);
   const setDraft = useCellBuilderStore((s) => s.setMirrorDraft);
+  const setRiderEnabled = useCellBuilderStore((s) => s.setMirrorRiderEnabled);
   const boxRef = React.useRef<HTMLDivElement>(null);
+  const [rect, setRect] = React.useState<WindowRect | null>(null);
 
   React.useEffect(() => {
-    if (!draft) return;
+    if (!draft) {
+      setRect(null); // closed: re-centre the next time it opens
+      return;
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -45,21 +63,29 @@ const CellBuilderMirrorPanel: React.FC = () => {
         useCellBuilderStore.getState().cancelMirror();
       }
     };
-    const onDown = (e: Event) => {
-      if (!boxRef.current?.contains(e.target as Node)) useCellBuilderStore.getState().cancelMirror();
-    };
     window.addEventListener("keydown", onKey, true);
-    document.addEventListener("mousedown", onDown);
-    return () => {
-      window.removeEventListener("keydown", onKey, true);
-      document.removeEventListener("mousedown", onDown);
-    };
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [draft]);
+
+  const move = usePointerDrag<WindowRect>((start, dx, dy) => {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const moved = { x: start.x + dx, y: start.y + dy, width: start.width, height: start.height };
+    setRect(clampRect(moved, viewport, { width: start.width, height: start.height }));
+  });
+
+  const onHeaderDown = (e: React.PointerEvent) => {
+    const box = boxRef.current;
+    if (!box) return;
+    const r = box.getBoundingClientRect();
+    const start: WindowRect = rect ?? { x: r.left, y: r.top, width: r.width, height: r.height };
+    move.begin(e, start);
+  };
 
   if (!draft) return null;
 
   const selected = useCellBuilderStore.getState().mirrorSelection();
   const preview = mirrorPreview(selected, draft, gridStep);
+  const riderKinds = useCellBuilderStore.getState().mirrorRiderKinds();
   void cells; // re-renders this panel when the doc changes under it (riders can come and go)
   const mode = MODES.find((m) => m.value === draft.planeMode) ?? MODES[0];
   const hasEquipment = selected.some((c) => c.kind === "equipment");
@@ -69,10 +95,33 @@ const CellBuilderMirrorPanel: React.FC = () => {
       ref={boxRef}
       role="dialog"
       aria-label="Mirror"
-      className="fixed left-1/2 top-1/2 z-[70] w-80 -translate-x-1/2 -translate-y-1/2 rounded-sm border border-gray-700 bg-gray-800 p-3 text-xs text-gray-100 shadow-lg"
+      className={
+        "fixed z-[70] w-80 rounded-sm border border-gray-700 bg-gray-800 p-3 text-xs text-gray-100 shadow-lg" +
+        (rect ? "" : " left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2")
+      }
+      style={rect ? { left: rect.x, top: rect.y } : undefined}
       onContextMenu={(e) => e.preventDefault()}
     >
-      <div className="mb-2 font-medium text-gray-200">Mirror</div>
+      <div
+        className="mb-2 flex items-center justify-between gap-2 font-medium text-gray-200 cursor-move select-none touch-none"
+        onPointerDown={onHeaderDown}
+        onPointerMove={move.onPointerMove}
+        onPointerUp={move.onPointerUp}
+        onPointerCancel={move.onPointerCancel}
+      >
+        <span>Mirror</span>
+        <button
+          type="button"
+          aria-label="Close"
+          title="Close"
+          className="rounded-sm p-0.5 text-gray-400 hover:bg-gray-700 hover:text-gray-100"
+          // Stop the pointerdown here from reaching the header's own drag handler.
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => useCellBuilderStore.getState().cancelMirror()}
+        >
+          <CloseIcon />
+        </button>
+      </div>
       <div className="mb-2 flex items-center gap-1">
         <span className="mr-1 text-gray-400">Plane axis</span>
         {([0, 1, 2] as const).map((a) => (
@@ -125,6 +174,23 @@ const CellBuilderMirrorPanel: React.FC = () => {
               </li>
             ))}
           </ul>
+        </div>
+      )}
+      {riderKinds.length > 0 && (
+        <div className="mb-2 rounded-sm border border-gray-700 bg-gray-900 p-2">
+          <div className="mb-1 text-gray-400">Also mirror</div>
+          {riderKinds.map((k) => (
+            <label key={k.id} className="flex items-center gap-1.5 py-0.5">
+              <input
+                type="checkbox"
+                checked={k.enabled}
+                onChange={(e) => setRiderEnabled(k.id, e.target.checked)}
+              />
+              <span className="text-gray-300">
+                {k.label} <span className="text-gray-500">({k.count})</span>
+              </span>
+            </label>
+          ))}
         </div>
       )}
       {hasEquipment && (
