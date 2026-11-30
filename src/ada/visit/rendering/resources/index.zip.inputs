@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 ca42675893d4db9fbe8690bc94cd1b3392d07c4bf65715de1b480d28dbd22cc4
-bundle-sha256 3b2c4f1484fed8979ae7638eb79d45ae8be06e458b855a821d3da853139e9ebc
+inputs-sha256 283d778ac6b38c05fe25ff93f16e8bf005801f06e455bc17fdb3392d3ee54201
+bundle-sha256 571fcb1e09e3a5fb0acdfdf2b03fc4dd7f0890a72a1b4b683b8adef7c440dfdf
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -460,7 +460,7 @@ src/frontend/src/components/viewer/CellBuilderContextMenu.tsx 2f59b80586f073af59
 src/frontend/src/components/viewer/CellBuilderController.tsx 5ae49c175812a442d5fdbd9880cd35fa47e24fb5
 src/frontend/src/components/viewer/CellBuilderGizmoHud.tsx 992af8e59f890edff95bca9ab0f9fccc08c5db8d
 src/frontend/src/components/viewer/CellBuilderInsertMenu.tsx d2f78d9f04ddfca872bdbfd1d5139301efa14e57
-src/frontend/src/components/viewer/CellBuilderMirrorPanel.tsx b208d283d4dd0fc19dbe0ab0ec42330aa47b2543
+src/frontend/src/components/viewer/CellBuilderMirrorPanel.tsx 46bf2e4da62c749f75f682e6cc31ca3831bdc781
 src/frontend/src/components/viewer/CellBuilderPanel.tsx 1ce753f855b601dd7508042fca5cb8ce54d72a90
 src/frontend/src/components/viewer/CellBuilderPortMenu.tsx 4f1ae85ccc1b9466da513f41850fa224f4d35aaf
 src/frontend/src/components/viewer/CellBuilderRenamePrompt.tsx 87d694d8bfa10a050fc5c3ef5ff49dc5266e354a
