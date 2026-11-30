@@ -77,10 +77,17 @@ class ConversionProgress:
         except Exception:  # noqa: BLE001 - progress must never fail a conversion
             pass
 
-    def phase(self, text: str | None) -> None:
+    def phase(self, text: str | None, fraction: float | None = None) -> None:
         """Name the part of the work now running ("reading the mesh", "reading case 1:
-        displacements"), told at once at the current fraction; heartbeats then say it
-        instead of the last stage. ``None`` goes back to the stage."""
+        displacements"), told at once at the current fraction -- or at ``fraction``, where
+        the caller knows where on the bar that part starts (it lifts the fraction as a
+        report would); heartbeats then say it instead of the last stage. ``None`` goes back
+        to the stage."""
+        if fraction is not None:
+            try:
+                self._fraction = min(1.0, max(self._fraction, float(fraction)))
+            except (TypeError, ValueError):
+                pass
         self._phase = text
         if text and self._callback is not None:
             self._last_post = self._clock()
@@ -89,18 +96,25 @@ class ConversionProgress:
             except Exception:  # noqa: BLE001 - progress must never fail a conversion
                 pass
 
-    def heartbeat(self, detail: str | None = None) -> None:
+    def heartbeat(self, detail: str | None = None, fraction: float | None = None) -> None:
         """Re-tell the current stage and fraction, with ``detail``: the job is alive.
 
         For work that runs long between two real reports -- decoding one large result
         case, say, where every byte read is a range fetch -- so the host's inactivity
         timer (the browser kills a worker that has said nothing for a while) hears it
-        and the page shows what is going on. The fraction does not move. Throttled to
-        one per :data:`HEARTBEAT_INTERVAL`, and never sooner than ``min_interval``
-        after a real report.
+        and the page shows what is going on. ``fraction``: how far that work has come,
+        when the caller can tell (bytes read of a known total); it lifts the fraction as
+        a report would, and is kept even when this heartbeat is throttled. Without it the
+        fraction does not move. Throttled to one per :data:`HEARTBEAT_INTERVAL`, and never
+        sooner than ``min_interval`` after a real report.
         """
         if self._callback is None:
             return
+        if fraction is not None:
+            try:
+                self._fraction = min(1.0, max(self._fraction, float(fraction)))
+            except (TypeError, ValueError):
+                pass
         now = self._clock()
         if now - self._last_post < max(self._min_interval, HEARTBEAT_INTERVAL):
             return

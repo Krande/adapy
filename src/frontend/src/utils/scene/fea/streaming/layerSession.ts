@@ -62,6 +62,7 @@ import {RangeAccumulator} from "../rangeAccumulator";
 import {isTimeHistory} from "../timeHistory";
 import {feaUnpaintedColor, onFeaUnpaintedColorChange} from "../unpaintedColor";
 import {recordLayerValues} from "../visibleValues";
+import {manifestHasBeamSolids} from "./beamSolidsToggle";
 import {loadBeamSolidData, type BeamSolidData} from "./layerBeamSolids";
 import {framesKey} from "./framesKey";
 import {colorsFromBytes, LayerFrameRecorder} from "./layerFrames";
@@ -822,6 +823,22 @@ function toggleSolids(s: LayerSession): void {
     }
 }
 
+/** The beam sections of a manifest that arrived after the session opened (a running bake's later
+ *  manifest): loaded and drawn as they would have been at open. The caller paints the step. */
+async function addLaterBeamSolids(
+    s: LayerSession,
+    fetcher: FeaFetcher,
+    compute?: Parameters<typeof loadBeamSolidData>[3],
+): Promise<void> {
+    const solids = await loadBeamSolidData(fetcher, s.manifest, s.basePositions, compute);
+    // Another source opened meanwhile, or another load of this one got there first.
+    if (!solids || session !== s || s.solids) return;
+    s.solids = solids;
+    s.shownNodes = null;
+    if (solidsOn(s)) ensureSolidsLayer(s);
+    applyView(s);
+}
+
 const hiddenRefresh = new WeakMap<LayerSession, ReturnType<typeof setTimeout>>();
 
 /** Elements were hidden or shown: once per burst of changes (an isolation hides and shows many
@@ -1293,8 +1310,15 @@ export async function loadFeaOnLayers(
     if (!active || active.sourceName !== sourceName || active.results !== results) {
         active = await openLayerSession({results, fetcher, sourceName, manifest, stage, throwIfAborted, compute: opts.compute});
     } else if (active.manifest !== manifest) {
-        // A later manifest of a running bake: the mesh is the same file.
+        // A later manifest of a running bake: the mesh is the same file. What it can add is the
+        // beam sections, which the bake builds after the mesh: the manifest this session opened
+        // on may not name them yet, and nothing else loads them later.
+        const previous = active.manifest;
         active.manifest = manifest;
+        if (!active.solids && !manifestHasBeamSolids(previous) && manifestHasBeamSolids(manifest)) {
+            await addLaterBeamSolids(active, fetcher, opts.compute);
+            throwIfAborted();
+        }
     }
     const opened = active;
     // A newer load opened another source while this one was fetching: its picture stands.

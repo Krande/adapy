@@ -649,6 +649,37 @@ test("beam sections are drawn when asked for, coloured and moved as their beams'
     assert.equal(solids.removed, false, "kept for the next time");
 });
 
+test("beam sections a running bake's later manifest adds are loaded, and drawn when asked for", async () => {
+    const viewport = fakeViewport();
+    withdraw = viewport.withdraw;
+    // The bake's first manifest: the mesh, before the sections are built.
+    const early = {...manifest([displacement()], {elements_url: BEAM_MESH.elements_url}), preliminary: true};
+    await load(displacement(), {manifest: early, sliderFactor: 1});
+    // A later one names them: the same session, the same mesh.
+    await load(displacement(), {manifest: manifest([displacement()], BEAM_MESH), sliderFactor: 1});
+    assert.equal(viewport.layers.length, 1, "not drawn until they are asked for");
+
+    useFeaAnimationStore.getState().setBeamSolidsVisible(true);
+    await until(() => viewport.layers[1]?.colors?.length && viewport.layers[1]?.displacement?.length, "the sections' layer, painted and displaced");
+    const solids = viewport.layers[1];
+    assert.deepEqual([...solids.data.positions], [3, 0, 0, 3, 2, 0, 3, 4, 0]);
+    assert.deepEqual(solids.colors.slice(6, 9), colorAt(1));
+    assert.deepEqual([solids.displacement[2], solids.displacement[5], solids.displacement[8]], [0, 0.5, 1]);
+});
+
+test("beam sections a later manifest adds while they are switched on are drawn with it", async () => {
+    const viewport = fakeViewport();
+    withdraw = viewport.withdraw;
+    useFeaAnimationStore.setState({beamSolidsVisible: true});
+    const early = {...manifest([displacement()], {elements_url: BEAM_MESH.elements_url}), preliminary: true};
+    await load(displacement(), {manifest: early, sliderFactor: 1});
+    assert.equal(viewport.layers.length, 1, "none to draw yet");
+
+    await load(displacement(), {manifest: manifest([displacement()], BEAM_MESH), sliderFactor: 1});
+    await until(() => viewport.layers[1]?.colors?.length, "the sections' layer, painted");
+    assert.deepEqual(viewport.layers[1].colors.slice(0, 3), colorAt(0));
+});
+
 test("an element field paints each beam section with its beam's value, in place of its coloured line", async () => {
     const viewport = fakeViewport();
     withdraw = viewport.withdraw;
