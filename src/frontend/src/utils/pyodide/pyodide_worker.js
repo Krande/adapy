@@ -59,6 +59,25 @@ function log(message) {
     self.postMessage({type: "log", message});
 }
 
+// Every loadPackage goes through here. Pyodide reports each package it fetches and loads
+// through these callbacks; left at their defaults the lines go to the worker's console only,
+// and the main thread's job watchdog (jobWatchdog.ts), which counts posted messages, saw a
+// healthy but slow cold install as silence and killed the worker after JOB_INACTIVITY_MS.
+const LOAD_PACKAGE_LOGGING = {messageCallback: log, errorCallback: log};
+
+function loadPackages(names) {
+    return pyodide.loadPackage(names, LOAD_PACKAGE_LOGGING);
+}
+
+// Posts a line when a long install step finishes, so the watchdog (and the progress bar)
+// hear from the worker between the steps of a cold install, not only before each one.
+async function logDone(label, step) {
+    const t0 = performance.now();
+    const out = await step();
+    log(`${label} done in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+    return out;
+}
+
 // config: {version, indexURL, lockFileContents?, runtimeWheels?} from the boot
 // message. lockFileContents is Pyodide's own lock with baked packages pointed at
 // /wheels/; Pyodide still resolves their dependencies and checks their sha256.
@@ -84,7 +103,7 @@ async function bootstrap(config) {
     // export (SAT/IFC) fails in trimesh._append_material. Loading Pillow up
     // front makes this order-independent across cells in the shared instance.
     log("Loading numpy + Pillow + micropip…");
-    await pyodide.loadPackage(["micropip", "numpy", "Pillow"]);
+    await loadPackages(["micropip", "numpy", "Pillow"]);
     self.postMessage({type: "ready"});
 }
 
@@ -94,16 +113,16 @@ async function installRuntimeWheel(name) {
     const baked = runtimeWheels[name];
     if (baked && baked.file) {
         log(`Installing baked ${baked.file}…`);
-        await micropipInstallNoDeps(await stageBakedFile(baked.file, baked.sha256));
+        await logDone(`Installing ${name}`, async () => micropipInstallNoDeps(await stageBakedFile(baked.file, baked.sha256)));
         return;
     }
     log(`Installing ${name}…`);
     pyodide.globals.set("_pw_runtime_name", name);
     try {
-        await pyodide.runPythonAsync(`
+        await logDone(`Installing ${name}`, () => pyodide.runPythonAsync(`
             import micropip
             await micropip.install(_pw_runtime_name)
-        `);
+        `));
     } finally {
         try { pyodide.globals.delete("_pw_runtime_name"); } catch (_) { /* fine */ }
     }
@@ -126,17 +145,17 @@ async function ensureTrimesh() {
 async function installIfcopenshell() {
     const baked = runtimeWheels.ifcopenshell;
     if (baked && baked.file) {
-        if (Array.isArray(baked.pyodide) && baked.pyodide.length) await pyodide.loadPackage(baked.pyodide);
+        if (Array.isArray(baked.pyodide) && baked.pyodide.length) await loadPackages(baked.pyodide);
         for (const dep of Array.isArray(baked.depends) ? baked.depends : []) await installRuntimeWheel(dep);
         log(`Installing baked ${baked.file}…`);
-        await micropipInstallNoDeps(await stageBakedFile(baked.file, baked.sha256));
+        await logDone("Installing ifcopenshell", async () => micropipInstallNoDeps(await stageBakedFile(baked.file, baked.sha256)));
         return;
     }
     log("Installing ifcopenshell (WASM wheel)…");
-    await pyodide.runPythonAsync(`
+    await logDone("Installing ifcopenshell", () => pyodide.runPythonAsync(`
         import micropip
         await micropip.install("${IFC_WASM_WHEEL}")
-    `);
+    `));
 }
 
 // Lazy IFC stack — only loaded when an IFC conversion is requested.
@@ -212,10 +231,10 @@ async function ensureAdacppWheel() {
             const fsPath = await fetchWheelToFs(ADACPP_MANIFEST_URL, "adacpp");
             pyodide.globals.set("_adacpp_wheel_emfs", `emfs:${fsPath}`);
             try {
-                await pyodide.runPythonAsync(`
+                await logDone("Installing adacpp", () => pyodide.runPythonAsync(`
                     import micropip
                     await micropip.install(_adacpp_wheel_emfs)
-                `);
+                `));
             } finally {
                 try {
                     pyodide.globals.delete("_adacpp_wheel_emfs");
@@ -239,10 +258,10 @@ async function ensureAdapyWheel() {
             const fsPath = await fetchWheelToFs(ADAPY_MANIFEST_URL, "adapy");
             pyodide.globals.set("_adapy_wheel_emfs", `emfs:${fsPath}`);
             try {
-                await pyodide.runPythonAsync(`
+                await logDone("Installing adapy", () => pyodide.runPythonAsync(`
                     import micropip
                     await micropip.install(_adapy_wheel_emfs, deps=False)
-                `);
+                `));
             } finally {
                 try {
                     pyodide.globals.delete("_adapy_wheel_emfs");
@@ -317,27 +336,27 @@ function ensurePluginWheel(plan) {
         const names = plan.pyodidePackages || [];
         if (names.length > 0) {
             log(`Loading Pyodide packages for ${pluginId}: ${names.join(", ")}…`);
-            await pyodide.loadPackage(names);
+            await logDone(`Loading Pyodide packages for ${pluginId}`, () => loadPackages(names));
         }
         for (const pkg of plan.bakedWheels || []) {
             log(`Installing baked ${pkg.file} for ${pluginId}…`);
-            await micropipInstallNoDeps(await stageBakedFile(pkg.file, pkg.sha256));
+            await logDone(`Installing ${pkg.file}`, async () => micropipInstallNoDeps(await stageBakedFile(pkg.file, pkg.sha256)));
         }
         const micropipPkgs = plan.micropip || [];
         if (micropipPkgs.length > 0) {
             log(`Installing Python deps for ${pluginId}: ${micropipPkgs.join(", ")}…`);
             pyodide.globals.set("_pw_deps_json", JSON.stringify(micropipPkgs));
             try {
-                await pyodide.runPythonAsync(`
+                await logDone(`Installing Python deps for ${pluginId}`, () => pyodide.runPythonAsync(`
                     import json, micropip
                     await micropip.install(json.loads(_pw_deps_json))
-                `);
+                `));
             } finally {
                 try { pyodide.globals.delete("_pw_deps_json"); } catch (_) { /* fine */ }
             }
         }
         log(`Fetching plugin wheel ${plan.wheel}…`);
-        await micropipInstallNoDeps(await stageBakedFile(plan.wheel, plan.wheelSha256));
+        await logDone(`Installing ${plan.wheel}`, async () => micropipInstallNoDeps(await stageBakedFile(plan.wheel, plan.wheelSha256)));
         if (plan.register) {
             pyodide.globals.set("_pw_register_spec", plan.register);
             try {
@@ -662,7 +681,7 @@ let coreJobStackPromise = null;
 async function ensureCoreJobStack() {
     if (!coreJobStackPromise) {
         coreJobStackPromise = (async () => {
-            await pyodide.loadPackage(["pydantic", "Pillow", "sqlite3"]);
+            await loadPackages(["pydantic", "Pillow", "sqlite3"]);
             await ensureTrimesh();
             await ensurePyquaternion();
             await ensureAdacppWheel();
@@ -812,7 +831,7 @@ async function ensureSatStack() {
     if (!satStackPromise) {
         satStackPromise = (async () => {
             log("Installing SAT stack (pydantic + Pillow)…");
-            await pyodide.loadPackage(["pydantic", "Pillow"]);
+            await loadPackages(["pydantic", "Pillow"]);
             await ensureTrimesh();
             await ensurePyquaternion();
             await ensureAdacppWheel();
@@ -844,7 +863,7 @@ async function ensureFemStack() {
             // it from the standard library, so without it every FEM cell failed
             // with ModuleNotFoundError: sqlite3.
             log("Installing FEM stack (h5py + pydantic + Pillow + sqlite3)…");
-            await pyodide.loadPackage(["h5py", "pydantic", "Pillow", "sqlite3"]);
+            await loadPackages(["h5py", "pydantic", "Pillow", "sqlite3"]);
             await ensureTrimesh();
             await ensurePyquaternion();
             await ensureAdacppWheel();
@@ -869,7 +888,7 @@ async function ensureProceduralStack() {
     if (!proceduralStackPromise) {
         proceduralStackPromise = (async () => {
             log("Installing procedural stack (pydantic + trimesh + adacpp)…");
-            await pyodide.loadPackage(["pydantic", "Pillow"]);
+            await loadPackages(["pydantic", "Pillow"]);
             await ensureTrimesh();
             await ensurePyquaternion();
             await ensureAdacppWheel();
@@ -899,13 +918,13 @@ async function compileProcedural(docJson, engine, wheel, lod) {
         pyodide.globals.set("_pc_wheel_url", wheel.url);
         pyodide.globals.set("_pc_wheel_deps_json", JSON.stringify(wheel.deps || []));
         try {
-            await pyodide.runPythonAsync(`
+            await logDone("Installing external engine wheel", () => pyodide.runPythonAsync(`
 import json, micropip
 _deps = json.loads(_pc_wheel_deps_json)
 if _deps:
     await micropip.install(_deps)
 await micropip.install(_pc_wheel_url)
-`);
+`));
         } finally {
             try { pyodide.globals.delete("_pc_wheel_url"); } catch (_) { /* fine */ }
             try { pyodide.globals.delete("_pc_wheel_deps_json"); } catch (_) { /* fine */ }

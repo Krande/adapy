@@ -6,7 +6,8 @@ ships the normal ada-py source tree verbatim — including the real
 ``ada/__init__.py``. A static trace of the module-level import graph (every
 module ``import ada`` touches, parent ``__init__``s included, TYPE_CHECKING
 and function-local imports excluded) shows the eager surface is only
-``numpy`` + ``pyquaternion`` + ``trimesh`` — all wasm-available. The
+``numpy`` + ``pyquaternion`` — both wasm-available (trimesh is imported by
+the operations that build a trimesh scene, not at import). The
 CadBackend abstraction and lazy-meshing refactors already moved every
 native-only dep (pythonocc-core / gmsh / ifcopenshell / kaleido) off the
 import path, so the full ``import ada`` loads under emscripten and any
@@ -19,8 +20,9 @@ of drift.
 
 IMPORTANT: because the real init is eager, *any* stack that does
 ``import ada`` (incl. ``import ada.cad``, which runs ``ada/__init__.py``
-first) must have numpy + pyquaternion + trimesh present. Provide
-numpy/h5py via loadPackage and trimesh/pyquaternion via micropip; the
+first) must have numpy + pyquaternion present; the GLB scene writer and
+the mesh conversions also need trimesh. Provide numpy/h5py via
+loadPackage and trimesh/pyquaternion via micropip; the
 wheel's metadata intentionally declares no deps (install with
 ``micropip.install(..., deps=False)``).
 
