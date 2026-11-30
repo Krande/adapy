@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 97fc4d6d0dbe3f3d09961ab0eb39bbeb546c8d35d52421ebb857ed69d57287c1
-bundle-sha256 35b8be52a6541cd875f777c57cd5e1d52bb53e6fc2d08899b1d96a3420ac4282
+inputs-sha256 5a66e33a7a0a6c93a83270ee16f666cbf2328c1770325043fdff15d5b7ed46a4
+bundle-sha256 0f16ca967b1c4011a37592861676249311311c36edc52a1c8e190ff163d4b0ea
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -1318,7 +1318,7 @@ src/frontend/src/utils/scene/fea/streaming/layerGroup.ts 651e16e9f4f12870ad97bb3
 src/frontend/src/utils/scene/fea/streaming/layerLinePick.ts b5f06cc255c2581b7339f81420396d1464d1cd21
 src/frontend/src/utils/scene/fea/streaming/layerLines.ts 29fd6dca6931f1713be3975229b6b72065160e54
 src/frontend/src/utils/scene/fea/streaming/layerOverlayTarget.ts 1b544b20bdb238f952b2b95f9d5f79978e5b5dbc
-src/frontend/src/utils/scene/fea/streaming/layerSession.ts 02fa25dff5d9ed775d27530eaffd49c057155025
+src/frontend/src/utils/scene/fea/streaming/layerSession.ts 3e014593614055edd620e6617ed54ec4252b4a2e
 src/frontend/src/utils/scene/fea/streaming/legendSync.ts 63d46221d1a56c43bd62bc6ae6df3dea66a634c2
 src/frontend/src/utils/scene/fea/streaming/loadWithDefaults.ts 8be41e66aa28fa5b2ddba9c3b63c5b46eac76c03
 src/frontend/src/utils/scene/fea/streaming/manifestStores.ts 4e3ed949a0259271fa74ffd7bfb0650875f7b2b0
