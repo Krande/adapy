@@ -5,6 +5,7 @@
 
 import React from "react";
 import { useCellBuilderStore, type BuilderCell, type BuilderSelection } from "@/state/cellBuilderStore";
+import { useFieldHelp, useFieldLabel } from "@/state/cellbuilder/fieldHelp";
 import { BOX_FACE_SIDES, nextSpaceExcludeParams, spaceSideExcluded } from "@/utils/cellbuilder/snap";
 import { ParamCheck, ParamCombo, ParamNumber, ParamSelect, ParamText, btn, lengthStep } from "./fields";
 import { Field, FieldCheck, propertyInputCls, type PropertyItemGroup } from "./PropertyItemLayout";
@@ -57,6 +58,18 @@ export function useSpaceGroups(cell: BuilderCell, selection: BuilderSelection): 
   const enclosedCells = React.useMemo(() => (blueprintOptions as { enclosed_cells?: string[] }).enclosed_cells ?? [], [blueprintOptions]);
   const [extendBy, setExtendBy] = React.useState(0.5);
   const side = selection.kind === "face" && selection.faceIndex !== undefined ? BOX_FACE_SIDES[selection.faceIndex] : null;
+  // SWITCH_BM_DIR_VERTICAL/HORIZONTAL always show (a plain checkbox either way); their own
+  // checkbox text is the engine's field label when it has one, else a short, engine-agnostic
+  // fallback that still says what the column does.
+  const switchVerticalLabel = useFieldLabel("spaces", "SWITCH_BM_DIR_VERTICAL") ?? "Walls: girders horizontal";
+  const switchHorizontalLabel = useFieldLabel("spaces", "SWITCH_BM_DIR_HORIZONTAL") ?? "Decks: girders along Y";
+  // FLIP_FLOOR and the FB0..FB5 "Flip beams" side row are each shown only when the SELECTED
+  // engine actually documents that column for spaces -- core names no engine; an engine that has
+  // not defined FB0 at all simply gets no row for it, and one with no FLIP_FLOOR entry gets no
+  // standalone Floor checkbox either (whether both, one or neither appear is entirely the
+  // engine's own field help, read the same way every other column's help already is).
+  const hasFlipFloor = useFieldHelp("spaces", "FLIP_FLOOR") !== undefined;
+  const hasFlipBeams = useFieldHelp("spaces", "FB0") !== undefined;
   // "Room / plated walls" toggles blueprintOptions.enclosed_cells, the built-in engine's own
   // blueprint option: a non-built-in engine never reads it, so the toggle is pointless -- and
   // confusing -- on a model built by one.
@@ -93,13 +106,30 @@ export function useSpaceGroups(cell: BuilderCell, selection: BuilderSelection): 
       title: "Beams",
       fields: (
         <>
-          <Field label="Switch" inline help={{ list: "spaces", column: "SWITCH_BM_DIR_VERTICAL" }}>
-            <ParamCheck cell={cell} column="SWITCH_BM_DIR_VERTICAL" label="vert." />
-            <ParamCheck cell={cell} column="SWITCH_BM_DIR_HORIZONTAL" label="horiz." />
+          {/* Each checkbox carries its OWN per-column help (ParamCheck), not one borrowed
+              help text shared by both -- they are two different columns with two different
+              meanings (walls' default orientation vs decks'). */}
+          <Field label="Directions" inline>
+            <ParamCheck cell={cell} column="SWITCH_BM_DIR_VERTICAL" label={switchVerticalLabel} />
+            <ParamCheck cell={cell} column="SWITCH_BM_DIR_HORIZONTAL" label={switchHorizontalLabel} />
           </Field>
-          <Field label="Floor" inline help={{ list: "spaces", column: "FLIP_FLOOR" }}>
-            <ParamCheck cell={cell} column="FLIP_FLOOR" label="flip" />
-          </Field>
+          {hasFlipFloor && (
+            <Field label="Floor" inline help={{ list: "spaces", column: "FLIP_FLOOR" }}>
+              <ParamCheck cell={cell} column="FLIP_FLOOR" label="flip" />
+            </Field>
+          )}
+          {hasFlipBeams && (
+            // Same layout as "Exclude side" below: the six named views, the picked face's side
+            // marked -- but FB0..FB5 are a plain boolean column each (no combined list column
+            // the way SE0..SE5's own SE list is), so a plain ParamCheck covers it exactly.
+            <Field label="Flip beams" inline>
+              {SPACE_EXCLUDE_SIDES.map(({ se, label }) => (
+                <span key={se} className={side?.se === se ? "rounded-sm bg-blue-900/60 px-0.5" : ""}>
+                  <ParamCheck cell={cell} column={`FB${se}`} label={label} />
+                </span>
+              ))}
+            </Field>
+          )}
         </>
       ),
     },

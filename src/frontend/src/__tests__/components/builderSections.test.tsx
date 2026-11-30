@@ -206,6 +206,100 @@ test("a field's label carries the engine's help for its column as a tooltip, the
   }
 });
 
+// ── the space's Beams group: Directions (was Switch), Floor flip and Flip beams gated by the
+// SELECTED engine's own field help, no engine named in core ────────────────────────────────
+
+/** Opens `doc`, selects "room", renders its Properties panel with `fieldHelp` as the selected
+ *  engine's field_help (merged over `{}` when a key is omitted), and returns the HTML. */
+function beamsHtml(fieldHelp: Record<string, Record<string, string>>): string {
+  st().open("m", "Model", 1, doc);
+  useCellBuilderStore.setState({
+    engines: [{ id: "x", slug: st().selectedEngine, name: "x", description: "", revision: 0, field_help: fieldHelp }],
+  });
+  const room = Object.values(st().cells).find((c) => c.name === "room")!;
+  st().setSelection({ kind: "cell", cellId: room.id });
+  return inViewer(React.createElement(ObjectInfoBody));
+}
+
+test("Beams/Directions: no engine field help at all -> the row is still there, under its new label, with the plain fallback text", () => {
+  try {
+    const html = beamsHtml({});
+    assert.match(html, /data-field="Directions">/, "'Switch' is gone, 'Directions' is the row's label");
+    assert.doesNotMatch(html, /data-field="Switch"/);
+    assert.match(html, /aria-label="Walls: girders horizontal \(SWITCH_BM_DIR_VERTICAL\)"/);
+    assert.match(html, /aria-label="Decks: girders along Y \(SWITCH_BM_DIR_HORIZONTAL\)"/);
+    // Each checkbox carries its own per-column help now, not one borrowed from the first column.
+    assert.doesNotMatch(html, /aria-label="vert\./, "the old short labels are gone");
+    // FLIP_FLOOR and FB0 are both undeclared: no Floor row, no Flip beams row at all.
+    assert.doesNotMatch(html, /data-field="Floor"/);
+    assert.doesNotMatch(html, /data-field="Flip beams"/);
+  } finally {
+    st().close();
+  }
+});
+
+test("Beams/Directions: the selected engine's own field labels win over the fallback text", () => {
+  try {
+    const html = beamsHtml({
+      spaces: {},
+      "spaces.labels": {
+        SWITCH_BM_DIR_VERTICAL: "Walls: primary girders horizontal (default vertical)",
+        SWITCH_BM_DIR_HORIZONTAL: "Decks: primary girders along Y (default along X)",
+      },
+    });
+    assert.match(html, /aria-label="Walls: primary girders horizontal \(default vertical\) \(SWITCH_BM_DIR_VERTICAL\)"/);
+    assert.match(html, /aria-label="Decks: primary girders along Y \(default along X\) \(SWITCH_BM_DIR_HORIZONTAL\)"/);
+  } finally {
+    st().close();
+  }
+});
+
+test("Beams/Floor flip: shown only when the selected engine's field help lists FLIP_FLOOR for spaces", () => {
+  try {
+    assert.doesNotMatch(beamsHtml({}), /data-field="Floor"/, "no engine field help at all: hidden");
+    st().close();
+    const html = beamsHtml({ spaces: { FLIP_FLOOR: "Flip the floor's beam direction." } });
+    assert.match(html, /data-field="Floor">[\s\S]*?aria-label="flip \(FLIP_FLOOR\)"/);
+  } finally {
+    st().close();
+  }
+});
+
+test("Beams/Flip beams: shown only when the selected engine's field help lists FB0 for spaces, same six sides and order as Exclude side, the picked face's side marked", () => {
+  try {
+    assert.doesNotMatch(beamsHtml({}), /data-field="Flip beams"/, "no FB0 in the field help at all: hidden");
+    st().close();
+    const html = beamsHtml({ spaces: { FB0: "Flip the beam direction on the bottom (-Z) side." } });
+    assert.match(
+      html,
+      /data-field="Flip beams">[\s\S]*?aria-label="Top \(Z\) \(FB1\)"[\s\S]*?aria-label="Bottom \(-Z\) \(FB0\)"[\s\S]*?aria-label="Front \(-Y\) \(FB2\)"[\s\S]*?aria-label="Back \(Y\) \(FB3\)"[\s\S]*?aria-label="Left \(-X\) \(FB4\)"[\s\S]*?aria-label="Right \(X\) \(FB5\)"/,
+      "Top/Bottom/Front/Back/Left/Right, same order as Exclude side's SE0..SE5",
+    );
+  } finally {
+    st().close();
+  }
+});
+
+test("Beams/Flip beams: a picked face's side is marked, the same way Exclude side marks it", () => {
+  try {
+    st().open("m", "Model", 1, doc);
+    useCellBuilderStore.setState({
+      engines: [{ id: "x", slug: st().selectedEngine, name: "x", description: "", revision: 0, field_help: { spaces: { FB0: "x" } } }],
+    });
+    const room = Object.values(st().cells).find((c) => c.name === "room")!;
+    // faceIndex 4 is BOX_FACE_SIDES' +Z (se 1, "Top").
+    st().setSelection({ kind: "face", cellId: room.id, faceIndex: 4 });
+    const html = inViewer(React.createElement(ObjectInfoBody));
+    assert.match(
+      html,
+      /data-field="Flip beams">[\s\S]*?<span class="rounded-sm bg-blue-900\/60 px-0\.5"><label[^>]*><input type="checkbox"[^>]*aria-label="Top \(Z\) \(FB1\)"/,
+      "the Top checkbox (the picked face's own side) is highlighted",
+    );
+  } finally {
+    st().close();
+  }
+});
+
 test("builderSummary false leaves the summary out for a builder pick", () => {
   st().open("m", "Model", 1, doc);
   try {
