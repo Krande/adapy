@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 363f72ae33227779ffb0c110fbd81ea3b12f554b037131b9bd4958fbb4934e5e
-bundle-sha256 7a2fb1cc8a994fc7d39ba219e0430edc0ad971d968f2c7c798d03d4c04c38d36
+inputs-sha256 ca42675893d4db9fbe8690bc94cd1b3392d07c4bf65715de1b480d28dbd22cc4
+bundle-sha256 3b2c4f1484fed8979ae7638eb79d45ae8be06e458b855a821d3da853139e9ebc
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -655,7 +655,7 @@ src/frontend/src/layout/classicBodies.ts fcc039af38e9f7a58305197359eafa1b14c887b
 src/frontend/src/layout/commandIcons.tsx 40cdcd288ed0d501b36539cac8886df2a88d70fe
 src/frontend/src/layout/commands.ts aa760beedaf53303835c1c243e45a51574eac5be
 src/frontend/src/layout/connectionsTabActions.ts 275800809774b2f370d8bfc7d1f049830e71c2df
-src/frontend/src/layout/controller.ts da65d4e9659b02307f8d4e40b87b4c2709042861
+src/frontend/src/layout/controller.ts 2cc17aac57a2408dfc3cf7d8398bead42f4a6951
 src/frontend/src/layout/coreCommandIds.ts 1220ab59b66c01ca5d44e7c3187b0a82b7e63a57
 src/frontend/src/layout/coreCommands.ts 6df2f8405235e508d5927220748cc5535fa9d4af
 src/frontend/src/layout/coreDialogs.ts a16ab64efdd5353bc5063164c5d3c69c3ed59327
@@ -689,7 +689,7 @@ src/frontend/src/layout/popout.ts 4c16398d3cabfbaecf7a68f8469aed87e82c7405
 src/frontend/src/layout/presets/classic.tsx bc6feef27c316b7954a6a4be19c2344905717533
 src/frontend/src/layout/presets/classicGrid.tsx b5415b27a1c4c996446545a6a52e73ed9b258d49
 src/frontend/src/layout/presets/classicMemory.ts 572734caabfa35cbf205b26e1555205742cefce9
-src/frontend/src/layout/presets/classicPlace.tsx 6f28dd14f99db0c87162207c0bc3c1b9b6482a7c
+src/frontend/src/layout/presets/classicPlace.tsx 97f3af13a45b8081e480338c78c562392e7a4be0
 src/frontend/src/layout/presets/classicRules.tsx 42a7f5de753bee54656ee43228564cebc915677b
 src/frontend/src/layout/presets/classicShell.ts 3304de35b3eb5f7a0e1b7b7122e321d41ba6bf8f
 src/frontend/src/layout/presets/classicUndock.tsx fd46a1ed6396267254bd43399c02eda1fcb91dd2
