@@ -248,8 +248,95 @@ class GmshSession:
         else:
             split_intersecting_beams(self)
 
-    def partition_plates(self):
-        """Split plates that are intersecting each other"""
+    def partition_plates(self, pairwise: bool = False):
+        """Make the plates and beams conformal: split each plate where another plate or a beam meets it.
+
+        By default this is one OCC fragment (General Fuse) of every plate and beam entity in the model
+        (:meth:`fragment_plates_and_beams`): every place where they meet is imprinted on all of them at once, and the
+        entities each object had are replaced by the pieces they were split into.
+
+        ``pairwise=True`` runs the earlier pass instead: it pairs the plates (edge- and mid-span-connected, by an
+        exact distance per candidate pair) and the plates with the in-plane beams inside them, and fragments one pair
+        at a time. Each of those fragments keeps its inputs, so the model is left with a superseded copy of every
+        entity it split; they belong to no object and are hidden from the mesher
+        (:meth:`hide_entities_of_no_object`).
+        """
+        if not pairwise:
+            self.fragment_plates_and_beams()
+            return
+        self._partition_plates_pairwise()
+        self.hide_entities_of_no_object()
+
+    def fragment_plates_and_beams(self) -> None:
+        """Fragment every plate and beam entity against all the others in one OCC boolean, and give each object the
+        pieces of its own entities.
+
+        A piece two objects share (the curve a beam and a plate edge now have in common, the edge between two plates)
+        is listed under both, so they share its mesh nodes. The inputs are replaced, not kept: after this, every
+        surface and curve in the model belongs to an object or bounds one.
+
+        Shapes (solids) are not fragmented with them, as before.
+        """
+        plate_beam = [d for o, d in self.model_map.items() if type(o) in (Plate, Beam)]
+        if not any(type(d.obj) is Plate for d in plate_beam):
+            # No plate to split. Beams alone are split by ``partition_beams``.
+            return
+
+        seen: set[tuple[int, int]] = set()
+        entities: list[tuple[int, int]] = []
+        for d in plate_beam:
+            for e in d.entities:
+                if e not in seen:
+                    seen.add(e)
+                    entities.append(e)
+        if len(entities) < 2:
+            return
+
+        occ = self.model.occ
+        _, res_map = occ.fragment(entities, [])
+        pieces_of = dict(zip(entities, res_map))
+        owned: set[tuple[int, int]] = set()
+        for d in plate_beam:
+            pieces: list[tuple[int, int]] = []
+            got: set[tuple[int, int]] = set()
+            for e in d.entities:
+                for piece in pieces_of[e]:
+                    if piece in got:
+                        continue
+                    got.add(piece)
+                    if piece in owned:
+                        # Two objects overlap here (a doubler plate on a plate, two beams along one line): each keeps
+                        # a piece of its own, as the pairwise pass left them, so neither loses its elements (and its
+                        # section and mass) to the other.
+                        piece = occ.copy([piece])[0]
+                    owned.add(piece)
+                    pieces.append(piece)
+            d.entities = pieces
+
+        self.model.occ.synchronize()
+        self.check_model_entities()
+
+    def hide_entities_of_no_object(self) -> list[tuple[int, int]]:
+        """Hide every entity that belongs to no object in ``model_map`` and bounds none, and mesh only the visible ones
+        (``Mesh.MeshOnlyVisible``). Returns the hidden entities.
+
+        gmsh meshes every entity in the model. Left visible, such entities (e.g. copies a fragment kept of its inputs)
+        are meshed and then dropped by :meth:`get_fem`, which takes the elements of the objects' own entities only.
+        """
+        model = self.model
+        model.occ.synchronize()
+        keep = {e for d in self.model_map.values() for e in d.entities}
+        for dim in (3, 2, 1):
+            level = [e for e in keep if e[0] == dim]
+            if level:
+                keep |= {(d, abs(t)) for d, t in model.getBoundary(level, combined=False, oriented=False)}
+        hidden = [e for e in model.getEntities() if e not in keep]
+        if hidden:
+            model.setVisibility(hidden, 0)
+            self.gmsh.option.setNumber("Mesh.MeshOnlyVisible", 1)
+        return hidden
+
+    def _partition_plates_pairwise(self):
         from ada.core.clash_check import find_edge_connected_perpendicular_plates
         from ada.fem.meshing.partitioning.partition_plates import (
             fragment_plates,

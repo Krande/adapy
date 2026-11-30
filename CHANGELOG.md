@@ -2,6 +2,15 @@
 
 
 
+## v0.184.0 (2026-11-30)
+
+### Feature
+
+* feat(fea): the browser&#39;s SIN base bake opens from a record index it is given, and ships it (#621)
+
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt; ([`f1e9c1d`](https://github.com/Krande/adapy/commit/f1e9c1d1893d1bc2378b3ebbae215fb547de9c44))
+
+
 ## v0.183.0 (2026-11-30)
 
 ### Feature

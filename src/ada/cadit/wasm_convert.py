@@ -662,21 +662,35 @@ def _bake_sin_reader(
     The source's record index goes out first (``fea.sin_index.bin``, the manifest's
     ``source_index``): what opening the SIN found, so a later bake of one case opens it from
     there instead of scanning the file again (:mod:`~ada.fem.formats.sesam.results.sin_index`).
+    A reader opened from an index ships that index as it is, not one rebuilt from the file.
 
     ``fields_from``: where on the bar writing the fields starts (they fill it up to 0.98), and
     ``milestones`` where the parts before it start: a streamed bake's
     (:data:`STREAMED_SIN_MILESTONES`), whose fields are a sliver of its time."""
     milestones = milestones or {}
-    from ada.fem.formats.sesam.results.sin_index import write_index_artefact
+    from ada.fem.formats.sesam.results.sin_index import (
+        INDEX_NAME,
+        index_manifest_entry,
+        write_index_artefact,
+    )
     from ada.fem.results.artefacts import bake_artefacts
 
     steps, lazy, hint = _sin_bake_plan(reader, bake_steps)
     sin = getattr(reader, "sin", None)
+    given = getattr(reader, "source_index", None)
 
     def source_index():
         # Called by the bake once the model is out (the mesh and a preliminary manifest).
         if sin is None:
             return None
+        if given is not None:
+            # Opened from an index (one a worker or the browser's native index builder made, or
+            # an earlier bake's): the same bytes, without decoding every superelement to rebuild them.
+            path = pathlib.Path(out_dir) / INDEX_NAME
+            path.write_bytes(given.data)
+            if on_artefact is not None:
+                on_artefact(path)
+            return index_manifest_entry(len(given.data))
         prog.phase("writing the record index", milestones.get("source_index"))
         written = write_index_artefact(sin, out_dir)
         if written is None:
@@ -884,22 +898,23 @@ def _open_streamed_sin(fetcher, prog: ConversionProgress, prefetch_case=None, in
     from ada.fem.formats.sesam.results.read_sin import SinStreamReader
     from ada.fem.formats.sesam.results.sin_index import read_index
 
+    source = PagedByteSource(_ActivityFetcher(fetcher, prog, read_band), max_resident_bytes=BROWSER_PAGE_CACHE_BYTES)
     idx = None
     if index is not None:
         prog.phase("reading the record index")
         try:
             idx = read_index(index)
+            # Checked here, not only where it is opened: one that is not this source's means a
+            # walk, and the phase shown says so.
+            idx.check(source)
         except Exception as why:  # noqa: BLE001 - IndexMismatch, or a failed fetch: scan instead
             from ada.config import logger
 
             logger.warning("SIN record index not used (%s); scanning the source", why)
+            idx = None
     if idx is None:
         prog.phase("indexing the result records")
-    return SinStreamReader(
-        PagedByteSource(_ActivityFetcher(fetcher, prog, read_band), max_resident_bytes=BROWSER_PAGE_CACHE_BYTES),
-        prefetch_case=prefetch_case,
-        index=idx,
-    )
+    return SinStreamReader(source, prefetch_case=prefetch_case, index=idx)
 
 
 #: The page cache of a browser read (PagedByteSource), in the wasm heap. Small: a pass reads
@@ -1028,6 +1043,7 @@ def _streamed_sin_bake_to(
     prog: ConversionProgress | None = None,
     bake_steps=None,
     session: bool = False,
+    index=None,
 ) -> str:
     """Bake a SIN → artefact tree, shipping **each file as it lands** via
     ``upload(name, bytes)`` and freeing it from MEMFS immediately.
@@ -1050,12 +1066,18 @@ def _streamed_sin_bake_to(
 
     Returns a small JSON summary (file count + manifest filename) — there
     is no aggregate blob to hand back, the host already has every file.
+
+    ``index``: the source's record index, when the host has one (bytes, or a range fetcher of
+    it): the SIN is opened from it instead of walked, and it is the index shipped. One that is
+    not this source's is logged and the file walked as without one.
     """
     out_dir = _fresh_bake_dir()
     prog = as_progress(prog)
     shipper = _Shipper(upload, prog)
     prog("reading FEA result (streamed)", STREAMED_SIN_READ_BAND[0])
-    reader = _open_streamed_sin(fetcher, prog, _first_case_prefetch(bake_steps), read_band=STREAMED_SIN_READ_BAND)
+    reader = _open_streamed_sin(
+        fetcher, prog, _first_case_prefetch(bake_steps), index, read_band=STREAMED_SIN_READ_BAND
+    )
     try:
         _bake_sin_reader(
             reader,
@@ -1263,7 +1285,7 @@ def _run_stream(
 ):
     if fmt == "fea":
         if upload is not None:
-            return _streamed_sin_bake_to(fetcher, upload, src_key, prog, bake_steps, session)
+            return _streamed_sin_bake_to(fetcher, upload, src_key, prog, bake_steps, session, index)
         return _streamed_sin_bake(fetcher, src_key, prog, bake_steps)
     if fmt == "fea_case":
         if upload is None or manifest is None or case is None:
