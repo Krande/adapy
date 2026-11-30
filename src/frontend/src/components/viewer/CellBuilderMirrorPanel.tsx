@@ -29,6 +29,22 @@ const CloseIcon: React.FC = () => (
   </svg>
 );
 
+/**
+ * Should Escape, pressed while this (non-modal) panel is open, cancel it: yes with focus inside
+ * the panel itself, or on the canvas/page body generally -- no with focus in another
+ * input/textarea/select/contenteditable OUTSIDE the panel, where Escape belongs to that field
+ * (clearing it, closing ITS OWN dropdown, ...), not to a background dialog it has no idea is
+ * open. The panel's own capture-phase listener used to cancel on every Escape anywhere on the
+ * page, stealing the key from whatever the user was actually typing into elsewhere.
+ */
+export function shouldCancelMirrorOnEscape(target: Element | null, panel: Element | null): boolean {
+  if (panel?.contains(target)) return true;
+  if (!target) return true;
+  if (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT") return false;
+  if ((target as HTMLElement).isContentEditable) return false;
+  return true;
+}
+
 // The Mirror window: pick the plane (an axis plus where along it -- the selection's own
 // centre/near/far face, the nearest grid line, or a typed coordinate), see a live readout of
 // where the copy would land, tick which rider kinds (equipment/openings/plugin rows) come
@@ -37,8 +53,9 @@ const CloseIcon: React.FC = () => (
 // `openMirror()` directly (a keyboard shortcut).
 //
 // Non-modal and floating: dragged by its header (clamped to the viewport), closed by its X
-// button or Escape -- NEVER by a click/mousedown elsewhere, so the viewer behind it stays fully
-// interactive (rotate, pick, a gizmo drag) while the panel is open.
+// button or Escape (see shouldCancelMirrorOnEscape: not when the user is typing Escape into
+// another field elsewhere on the page) -- NEVER by a click/mousedown elsewhere, so the viewer
+// behind it stays fully interactive (rotate, pick, a gizmo drag) while the panel is open.
 const CellBuilderMirrorPanel: React.FC = () => {
   const draft = useCellBuilderStore((s) => s.mirrorDraft);
   const gridStep = useCellBuilderStore((s) => s.gridStep);
@@ -57,11 +74,11 @@ const CellBuilderMirrorPanel: React.FC = () => {
       return;
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        useCellBuilderStore.getState().cancelMirror();
-      }
+      if (e.key !== "Escape") return;
+      if (!shouldCancelMirrorOnEscape(e.target as Element | null, boxRef.current)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      useCellBuilderStore.getState().cancelMirror();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
