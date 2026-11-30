@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
-import trimesh
-import trimesh.visual
-from trimesh.path.entities import Line
 
 from ada.config import logger
 from ada.visit.colors import Color, color_dict
 from ada.visit.gltf.graph import GraphNode, GraphStore
 from ada.visit.gltf.meshes import MergedMesh, MeshStore, MeshType
 from ada.visit.utils import m4x4_z_up_rot
+
+if TYPE_CHECKING:
+    import trimesh
 
 
 def merged_mesh_to_trimesh_scene(
@@ -20,6 +22,12 @@ def merged_mesh_to_trimesh_scene(
     graph_store: GraphStore = None,
     apply_transform: bool = False,
 ):
+    # trimesh is imported on use: this module sits on the native GLB writer's import path, which
+    # never builds a trimesh scene.
+    import trimesh
+    import trimesh.visual
+    from trimesh.path.entities import Line
+
     vertices = merged_mesh.position.reshape(int(len(merged_mesh.position) / 3), 3)
     if merged_mesh.type == MeshType.TRIANGLES:
         indices = merged_mesh.indices.reshape(int(len(merged_mesh.indices) / 3), 3)
