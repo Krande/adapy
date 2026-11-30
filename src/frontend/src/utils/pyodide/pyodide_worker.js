@@ -1044,6 +1044,21 @@ function syncRangeFetch(url, headers) {
     };
 }
 
+// The async counterpart: a range fetch the page awaits, for reads made before Python runs
+// (the source's parallel download into its OPFS copy, SourceCache.fill).
+function asyncRangeFetch(url, headers) {
+    return async (offset, length) => {
+        const h = {Range: `bytes=${offset}-${offset + length - 1}`, ...(headers || {})};
+        const r = await fetch(url, {headers: h});
+        // A server that ignores Range answers 200 with the whole object: not what was asked.
+        if (r.status !== 206 && !(r.status === 200 && offset === 0)) {
+            throw new Error(`range fetch ${r.status} ${r.statusText} for ${url}`);
+        }
+        const bytes = new Uint8Array(await r.arrayBuffer());
+        return bytes.length > length ? bytes.subarray(0, length) : bytes;
+    };
+}
+
 // ── OPFS copy of a streamed source ─────────────────────────────────────────
 // A large SIN is read in passes: the base bake's (every page, once), then one per case baked
 // after it. Over the network each pass is the file again; with a copy in the Origin Private
@@ -1064,6 +1079,11 @@ function syncRangeFetch(url, headers) {
 
 const SOURCE_CACHE_DIR = "adapy-source-cache-v1";
 const SOURCE_CACHE_PAGE = 1 << 20;
+// The source's download into its copy (SourceCache.fill): ranges of this many bytes, this many
+// at once. 16 MiB x 4 took a 2.7 GB deck from a local store at ~570 MB/s, against ~120 MB/s
+// (and 45 MB/s in a browser, writing its copy) for the 1 MiB pages read one at a time.
+const SOURCE_FILL_CHUNK = 16 << 20;
+const SOURCE_FILL_PARALLEL = 4;
 
 function sourceCacheName(key) {
     return String(key).replace(/[^A-Za-z0-9._-]/g, (c) => `_${c.charCodeAt(0).toString(16)}_`).slice(0, 200);
@@ -1166,7 +1186,7 @@ async function openSourceCache(storage, key, size, fetchRange) {
                 meta.readOnly = true;
             }
         }
-        const stats = {networkBytes: head.length + tail.length, cacheBytes: 0, writable: !meta.readOnly};
+        const stats = {networkBytes: head.length + tail.length, cacheBytes: 0, filledBytes: 0, writable: !meta.readOnly};
         const put = (offset, bytes) => {
             if (!stats.writable) return;
             try {
@@ -1207,6 +1227,47 @@ async function openSourceCache(storage, key, size, fetchRange) {
             put(offset, bytes);
             return bytes;
         };
+        // Download every page the copy does not hold, in large ranges a few at a time, before the
+        // bake reads any: opening a SIN (the walk over its record index) reads ~93% of the file,
+        // in an order no read-ahead can follow, one synchronous page at a time -- most of a large
+        // deck's first open spent waiting on the network, its decode idle. Fetched in parallel it
+        // is a fraction of that, and every read after it is local. A failed fill is not a failed
+        // bake: what it did not fetch is read as before.
+        const fill = async (fetchAsync, onProgress, {chunk = SOURCE_FILL_CHUNK, parallel = SOURCE_FILL_PARALLEL} = {}) => {
+            if (!stats.writable) return;
+            const step = Math.max(1, Math.floor(chunk / SOURCE_CACHE_PAGE)) * SOURCE_CACHE_PAGE;
+            const todo = [];
+            for (let start = 0; start < size; start += step) {
+                const end = Math.min(size, start + step);
+                const p0 = start / SOURCE_CACHE_PAGE;
+                const p1 = Math.floor((end - 1) / SOURCE_CACHE_PAGE);
+                let held = true;
+                for (let p = p0; p <= p1 && held; p++) held = map[p] === 1;
+                if (!held) todo.push([start, end]);
+            }
+            const total = todo.reduce((a, [s, e]) => a + e - s, 0);
+            let next = 0;
+            let done = 0;
+            const lane = async () => {
+                while (next < todo.length && stats.writable) {
+                    const [start, end] = todo[next++];
+                    const bytes = await fetchAsync(start, end - start);
+                    if (bytes.length !== end - start) throw new Error(`source fill: ${bytes.length} of ${end - start} bytes at ${start}`);
+                    put(start, bytes);
+                    stats.networkBytes += bytes.length;
+                    stats.filledBytes += bytes.length;
+                    done += bytes.length;
+                    onProgress?.(done, total);
+                }
+            };
+            const t0 = Date.now();
+            try {
+                await Promise.all(Array.from({length: Math.min(parallel, todo.length)}, lane));
+                stats.fillMs = Date.now() - t0;
+            } catch (err) {
+                console.warn("[fea] source download into OPFS stopped; the bake reads the rest as it goes", err);
+            }
+        };
         const close = async () => {
             try {
                 handles.data.flush();
@@ -1219,7 +1280,7 @@ async function openSourceCache(storage, key, size, fetchRange) {
             const cachedBytes = map.reduce((a, v) => a + v, 0) * SOURCE_CACHE_PAGE;
             await writeCacheMeta(dir, {...meta, readOnly: undefined, cachedBytes, lastAccess: Date.now()});
         };
-        return {read, stats, close};
+        return {read, fill, stats, close};
     } catch (err) {
         return null;
     }
@@ -1347,6 +1408,19 @@ async function runFeaBakeStream(reqId, job) {
         // The source's OPFS copy (job.cacheKey: its storage key): later passes over it -- the
         // cases baked after the base bake, a reload -- read it locally instead.
         cache = job.cacheKey ? await openSourceCache(self.navigator && self.navigator.storage, job.cacheKey, total, net) : null;
+        if (cache && job.format !== "fea_case") {
+            // The base bake opens the source (a walk over nearly all of it): the file is
+            // downloaded into the copy first, in parallel, and read locally from then on. A case
+            // bake reads only its own records (from the record index) and is not.
+            const post = conversionProgress(reqId);
+            let lastPost = 0;
+            await cache.fill(asyncRangeFetch(job.url, job.headers), (done, all) => {
+                const now = Date.now();
+                if (done < all && now - lastPost < 250) return;
+                lastPost = now;
+                post(`downloading the source (${Math.round(done / 1e6)} of ${Math.round(all / 1e6)} MB)`, 0.02);
+            });
+        }
         pyodide.globals.set("_wcs_fetch", viaMemfs(cache ? cache.read : net));
         pyodide.globals.set("_wcs_size", total);
     } else {
