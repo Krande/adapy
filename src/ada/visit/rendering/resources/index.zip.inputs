@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 5f245572d173cbf482120c748e4037d41bb2dfd413df90af66d6515bb263ac5d
-bundle-sha256 6d9c721f5eb3568d975e84bf6b135c2d5d65b3461653474fe07a5b6b251767a6
+inputs-sha256 dfb78e1a19357fda5164573bd52379ff9c1dbe985b5b7175f4b0620fffd9000e
+bundle-sha256 7abd2fa651a7697a40aed8159dae49446da8d024b6d4d2f39c0d4e1baf266085
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -653,14 +653,14 @@ src/frontend/src/layout/bodyPalette.ts ecf7aab328f9e7e56f5a9048445094f59fde2276
 src/frontend/src/layout/breakpoints.ts 417d9f694c9e606c3f50552e3686d3ca418e7860
 src/frontend/src/layout/classicBodies.ts fcc039af38e9f7a58305197359eafa1b14c887b6
 src/frontend/src/layout/commandIcons.tsx 40cdcd288ed0d501b36539cac8886df2a88d70fe
-src/frontend/src/layout/commands.ts 1043309e329d181990ea9f6d97a85d1356716069
+src/frontend/src/layout/commands.ts aa760beedaf53303835c1c243e45a51574eac5be
 src/frontend/src/layout/connectionsTabActions.ts 275800809774b2f370d8bfc7d1f049830e71c2df
 src/frontend/src/layout/controller.ts da65d4e9659b02307f8d4e40b87b4c2709042861
 src/frontend/src/layout/coreCommandIds.ts 1220ab59b66c01ca5d44e7c3187b0a82b7e63a57
 src/frontend/src/layout/coreCommands.ts 6df2f8405235e508d5927220748cc5535fa9d4af
 src/frontend/src/layout/coreDialogs.ts a16ab64efdd5353bc5063164c5d3c69c3ed59327
 src/frontend/src/layout/corePanelIds.ts 59f244df434543492ef0cfd8722359f7bb50a2f5
-src/frontend/src/layout/corePanels.ts 05833a4b04c7a8db25554f1759e8562fe90293e8
+src/frontend/src/layout/corePanels.ts 8f9a0c475c56f0a380b81d76ed6b787ae28a4c14
 src/frontend/src/layout/coreShortcutTable.ts b674918a7600252706e9b03ce72af2dfbdd3bbad
 src/frontend/src/layout/customisable.ts 7252d406eddf475b3a2c3e95d5cfc18eb933ab40
 src/frontend/src/layout/desktop/DesktopHeader.tsx 6b72ac9f600a37b1865bafac65643295afa7e72d
@@ -679,7 +679,7 @@ src/frontend/src/layout/measureActions.ts 54fdd419b53fa4d27e5034110c9aa17a9263c9
 src/frontend/src/layout/modeRequirements.ts dd3d65fc3176ae6f1b0e1f38dbd46836b64a7bc4
 src/frontend/src/layout/modes.ts 9902ae1d149c89d97d696fa8d1a5ffda9d4ec864
 src/frontend/src/layout/optionCommands.ts 81674f2860267b11cd2f7bde7df52efa77952119
-src/frontend/src/layout/panel.ts 10d4a5bd410ec4ba26bd275355de9f192717902b
+src/frontend/src/layout/panel.ts e0ce17bb21c36ea42a56b5e5ae8f981ec1cf1ed8
 src/frontend/src/layout/panelActions.ts 2e121b00e28e5c1e5a0061aa8723e2a881e5b40f
 src/frontend/src/layout/panelStates.ts 0784b5edc483e5ff3d5fefb78b43a431a5c1a255
 src/frontend/src/layout/placedElsewhere.ts d08317f5a5457309141e5c83df7530ff2a0d0db0
@@ -697,9 +697,9 @@ src/frontend/src/layout/presets/columnSlot.tsx 0267e5751b413379ed23fba94f933c5dc
 src/frontend/src/layout/presets/groupCompact.ts da1c46651c483556cb6dd2fd1c6694e4b65741f9
 src/frontend/src/layout/presets/viewSide.ts 5c81b83e77c22c159cfef463e209d2f5f63c23f6
 src/frontend/src/layout/reducers.ts 4e1936a7c9e19719426f3366a9cf5a95b6262681
-src/frontend/src/layout/registry.ts 158648730da5aff953d7893949b9c853df5c93fb
+src/frontend/src/layout/registry.ts 437563a9c23ba0e00b7d886b4c295eaf67c2e338
 src/frontend/src/layout/resultViewActions.ts 31c754fb43e2ef80e6f95f2ab1caafdb957af268
-src/frontend/src/layout/reveal.ts c6daf9ca1da3ad342b556c7fce77f4bffdad86a6
+src/frontend/src/layout/reveal.ts c172bbec069b1144c8828f3ef4b0bf1fa111ce3f
 src/frontend/src/layout/sceneActions.ts cf32895a14093d991dbf723d01d3586d51ecc18a
 src/frontend/src/layout/sceneInfoActions.ts e77686d1e2a3f81e85ade56c52f5242948b80693
 src/frontend/src/layout/sceneInfoMirror.ts db471ee7ee1d17da239142c180f49dbcbcada773
@@ -750,7 +750,7 @@ src/frontend/src/plugins/pluginUiStore.ts 964311171a9ea8c32114d52b7f901abc2c24f1
 src/frontend/src/plugins/propertyProviders.ts 0b4cd1fcadaef8183cf2ef30d3b35025914822dd
 src/frontend/src/plugins/registry.generated.css 65b0f00a8c6dd85ec7550f5e38bd7d4679f56066
 src/frontend/src/plugins/registry.generated.ts a16322ca6cc5ded5f53b9333634397e460569d5e
-src/frontend/src/plugins/registry.ts 4cce9351768c4948a399d43fe0fa02ecb0c206f9
+src/frontend/src/plugins/registry.ts b2c4377995f35b3e45c315c34e14597674051ee2
 src/frontend/src/plugins/registryTypes/playback.ts 3971fca8b3a69ab0b9d4e0b5055d0240a2fff3c0
 src/frontend/src/plugins/registryTypes/scene.ts 82bb6cf8acae825c5a16bbbdf2aff12ca9b6faa4
 src/frontend/src/plugins/registryTypes/slots.ts bf364c1eaa5da00e4a18b0336054f63b34dab5b2
@@ -769,7 +769,7 @@ src/frontend/src/plugins/sidecarLoaders.ts 9fb03af55889c64f28a963e2360698a451090
 src/frontend/src/plugins/uiShells.ts 27f5720550c02c8f310f9ab8de08d787c1d76013
 src/frontend/src/plugins/urlParams.ts 6ce1057ed16b5b6197e66321ff5a96ffc875a10f
 src/frontend/src/register.tsx e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-src/frontend/src/runtime/config.ts 2c0334f9d602d42f0c63e1413bda8d602d9ef5e6
+src/frontend/src/runtime/config.ts 5ee15ee9ed8c110bd4ae258b0b5f4fa26a8b257e
 src/frontend/src/runtime/embedBuild.ts 758922ca736eb6fd788427d63975a7b8c985458b
 src/frontend/src/services/api/adminAudit.ts 4f331f982edbe16966f51227a0ae9a38d8e1fe9a
 src/frontend/src/services/api/adminCorpus.ts e7cc208203c431713f308f9c7b51b9d7db2cef0a
@@ -1472,7 +1472,7 @@ src/frontend/src/utils/weldSymbols.ts 5591f36077c474b3cb2fc0075b60a81f1a7c80e9
 src/frontend/src/utils/weldTypeNames.ts 44a66f31d3a44606fde7a8da308c5b2c4c3d667d
 src/frontend/src/vendor-gifenc.d.ts a1eedc5ae72023ac9cd0f251d9ab8e7cc664ffdd
 src/frontend/src/viewer-core/app.ts 5524c70c9a62a8abbedd1b32c5007c2cbacb7fe4
-src/frontend/src/viewer-core/index.ts d0700ddd46e35fbc4ca04180203b5bca372a6d7b
+src/frontend/src/viewer-core/index.ts 194021104f654412749933b871a33c77d550dc62
 src/frontend/src/viewer-core/layout.ts c2f25228fb67e388b3a6f65098f958d858c9e19e
 src/frontend/src/viewer-core/plugins.ts ba538bd6eeeee5a6a245836f202caf20c8677530
 src/frontend/src/viewer-core/scene.ts defb52bd938eeef410709bc9ac4982f81cdcc13c
