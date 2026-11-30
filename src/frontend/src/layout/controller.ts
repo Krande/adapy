@@ -9,10 +9,11 @@
 
 import type { StoreApi } from "zustand/vanilla";
 
-import type { ZoneDef } from "./layout";
+import { CLASSIC_PRESET_ID, type ZoneDef } from "./layout";
 import type { LayoutStoreState } from "./layoutStore";
 import { placementFor, type PanelId, type PresetId, type RegisteredPanel } from "./panel";
 import { closePanel, gridOf, isOpenIn, openPanel, raiseFloat, restorePanel, updateGrid } from "./reducers";
+import { dockForReveal } from "./presets/classicPlace";
 import { getPanel, listPanels } from "./registry";
 import type { PanelController } from "./reveal";
 import { groupOf, setActiveTab, setGroupCollapsed } from "./splitTree";
@@ -55,19 +56,29 @@ export function createLayoutController({ preset, zones, store, context, exclusiv
       for (const other of rivals(p)) close(other);
       // Revealing a minimised panel brings it back out of the tray.
       if (doc().minimised.includes(p.id)) update((d) => restorePanel(d, p.id));
-      if (p.binding) {
-        p.binding.setOpen(true);
-        return true;
-      }
-      // Already docked in the grid: brought to the front where it is (its tab
-      // made active, its group expanded), never moved out to its zone.
+      // A composed shell's current mode may never have placed this panel anywhere at all --
+      // core's own panels, almost always (adoptDockedPanels only ever adopts a PLUGIN panel
+      // that names its own dock). Dock it into the document now, so the checks below always
+      // have somewhere to find it instead of falling through to no placement at all. A no-op
+      // in core's own UI and for any other preset (dockForReveal itself is also a no-op with no
+      // composed shell served).
+      if (preset === CLASSIC_PRESET_ID) update((d) => dockForReveal(d, p.id));
+      // In the grid (freshly docked just above, or already there, BOUND panels included): bring
+      // its group to the front -- its tab made active, its group expanded -- never moved out to
+      // its own zone. A bound panel's flag is still the truth of whether it is open at all.
       const group = groupOf(gridOf(doc()), p.id);
       if (group) {
         update((d) => updateGrid(d, (g) => setGroupCollapsed(setActiveTab(g, p.id), group.id, false)));
+        p.binding?.setOpen(true);
         return true;
       }
       if (doc().floats[p.id]) {
         update((d) => raiseFloat(d, p.id));
+        p.binding?.setOpen(true);
+        return true;
+      }
+      if (p.binding) {
+        p.binding.setOpen(true);
         return true;
       }
       const placement = placementFor(p, preset);
