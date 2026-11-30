@@ -149,7 +149,10 @@ declare global {
     }
 }
 
-const w = (): Window => window;
+// Safe with no `window` at all (a panel's `available()`, say, called from a plain `node --test`
+// with no DOM shim): every `runtime.*` reads a config flag that is simply absent there, not an
+// error -- the empty fallback answers exactly as a real page with none of these globals set would.
+const w = (): Window => (typeof window !== "undefined" ? window : ({} as Window));
 
 /** ADA_VIEWER_CONTROL's modes, as /config.js tells them. */
 export type ViewerControlMode = "off" | "opt-in" | "auto";
