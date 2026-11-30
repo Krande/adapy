@@ -181,6 +181,63 @@ def test_heartbeats_are_throttled_and_keep_the_fraction():
     assert seen == [("decoding", 0.4), ("decoding (2 MB)", 0.4), ("decoding (4 MB)", 0.4)]
 
 
+def test_a_heartbeat_or_a_phase_that_knows_how_far_it_has_come_moves_the_bar():
+    from ada.cadit.wasm_progress import ConversionProgress
+
+    now = [0.0]
+    seen: list[tuple[str, float]] = []
+    prog = ConversionProgress(lambda s, f: seen.append((s, f)), clock=lambda: now[0])
+    prog("reading", 0.02)
+    prog.heartbeat("1 MB", 0.3)  # throttled, but the fraction is kept
+    now[0] = 1.5
+    prog.heartbeat("2 MB", 0.2)  # lower than before: the bar does not go back
+    prog.phase("reading the mesh", 0.7)
+    prog.phase("reading the mesh again")  # no fraction: where it is
+    assert seen == [
+        ("reading", 0.02),
+        ("reading (2 MB)", 0.3),
+        ("reading the mesh", 0.7),
+        ("reading the mesh again", 0.7),
+    ]
+    assert prog.fraction == 0.7
+
+
+def test_the_bar_moves_while_the_source_is_read_not_only_while_fields_are_written(browser_bake):
+    # Opening a SIN (the walk over its record index), its mesh and its beam solids are nearly
+    # all of a large deck's bake; the bar used to sit at 0.02 through all of them.
+    progress = browser_bake[2]
+    first_field = next(i for i, (s, _) in enumerate(progress) if s.startswith("baking + uploading FEA artefacts"))
+    before = progress[:first_field]
+    mesh = next(f for s, f in before if s.startswith("reading the mesh"))
+    assert mesh == wasm_convert.STREAMED_SIN_MILESTONES["read_mesh_geometry"]
+    assert max(f for _, f in before) >= wasm_convert.STREAMED_SIN_MILESTONES["field_specs"]
+    assert progress[first_field][1] >= wasm_convert.STREAMED_SIN_FIELDS_FROM
+
+
+def test_reading_the_source_fills_its_band_by_bytes_read():
+    from ada.cadit.wasm_progress import ConversionProgress
+
+    seen: list[float] = []
+    now = [0.0]
+    prog = ConversionProgress(lambda s, f: seen.append(f), clock=lambda: now[0])
+
+    class _Bytes:
+        def size(self):
+            return 100
+
+        def fetch(self, offset, length):
+            return b"x" * length
+
+    fetcher = wasm_convert._ActivityFetcher(_Bytes(), prog, band=(0.1, 0.5))
+    for _ in range(3):
+        now[0] += 2.0
+        fetcher.fetch(0, 25)
+    assert seen == pytest.approx([0.2, 0.3, 0.4])
+    now[0] += 2.0
+    fetcher.fetch(0, 200)  # past the size (pages read twice): the top of the band, no further
+    assert seen[-1] == pytest.approx(0.5)
+
+
 @pytest.fixture(scope="module")
 def step_bake(browser_bake, synthetic_deck):
     final = browser_bake[0].manifests[-1]
@@ -526,6 +583,58 @@ def test_a_reader_opened_from_the_index_reads_what_a_scan_reads(large_deck, smal
                     assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1], equal_nan=True), (name, case)
             else:
                 assert list(indexed.iter_records(name)) == list(mapped.iter_records(name)), name
+
+
+def test_a_base_bake_given_the_index_opens_from_it_and_ships_it(large_deck, small_page_cache):
+    """The browser's base bake, handed the source's record index (built natively from its OPFS
+    copy, or a worker's): the SIN is opened from it -- no walk -- the bake is the one a walk
+    gives, and the index shipped is the one given, not rebuilt."""
+    from ada.fem.formats.sesam.results.sin_index import INDEX_NAME
+
+    walked = _Sink()
+    wasm_convert.run_stream("fea", "sin", "glb", _FileFetcher(large_deck.path), upload=walked)
+    data = _index_from_bake(walked)
+
+    sink = _Sink()
+    fetcher = _CountingFetcher(large_deck.path)
+    stages: list[str] = []
+    wasm_convert.run_stream(
+        "fea", "sin", "glb", fetcher, upload=sink, index=data, on_progress=lambda s, f: stages.append(s)
+    )
+    assert sink.files[INDEX_NAME] == data
+    assert not any(s.startswith("indexing the result records") for s in stages), "no walk"
+    assert not any(s.startswith("writing the record index") for s in stages), "not rebuilt"
+    # The same bake: the same manifest, the same blobs.
+    a, b = walked.manifests[-1], sink.manifests[-1]
+    for key in ("fields", "combination_steps", "baked_steps", "source_index", "mesh"):
+        assert a.get(key) == b.get(key), key
+    for name, blob in walked.files.items():
+        if name.endswith(".bin") and name != INDEX_NAME:
+            assert sink.files.get(name) == blob, name
+    # Without the walk, the file is not read whole: only what the mesh and the first case need.
+    assert fetcher.bytes < large_deck.path.stat().st_size
+
+
+def test_a_base_bake_given_another_sources_index_walks_the_file(large_deck, synthetic_deck):
+    from ada.fem.formats.sesam.results.sin_index import INDEX_NAME
+
+    other = _Sink()
+    wasm_convert.run_stream("fea", "sin", "glb", _FileFetcher(synthetic_deck.deck.path), upload=other)
+    wrong = _index_from_bake(other)
+    sink = _Sink()
+    stages: list[str] = []
+    wasm_convert.run_stream(
+        "fea",
+        "sin",
+        "glb",
+        _FileFetcher(large_deck.path),
+        upload=sink,
+        index=wrong,
+        on_progress=lambda s, f: stages.append(s),
+    )
+    assert any(s.startswith("indexing the result records") for s in stages), "refused: the file is walked"
+    assert sink.files[INDEX_NAME] != wrong, "the index shipped is the one the walk built"
+    assert sink.manifests[-1]["fields"]
 
 
 def test_the_worker_bake_writes_the_same_index(large_deck, tmp_path):

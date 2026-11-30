@@ -210,6 +210,11 @@ class SinIndex:
         self._data = data
         self._base = 12 + n
 
+    @property
+    def data(self) -> bytes:
+        """The index as it was read: what :data:`INDEX_NAME` holds."""
+        return self._data
+
     def array(self, entry: dict):
         import numpy as np
 

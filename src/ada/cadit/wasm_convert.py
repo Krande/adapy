@@ -526,11 +526,17 @@ class _ActivityFetcher:
     Decoding one large result case is minutes of range reads with no bake unit
     finishing in between; each read is a heartbeat, so the browser's inactivity
     timer never takes a healthy bake for a hung one, and the page shows how much
-    of the source has been read."""
+    of the source has been read.
 
-    def __init__(self, fetcher, prog: ConversionProgress) -> None:
+    ``band``: ``(lo, hi)`` of the bar that reading the source fills, by the bytes read
+    against the source's size -- for a bake whose reading is most of its time (a base
+    bake opening a large SIN), which would otherwise hold the bar still until the first
+    field is written. Without one the bar does not move on a read."""
+
+    def __init__(self, fetcher, prog: ConversionProgress, band: tuple[float, float] | None = None) -> None:
         self._fetcher = fetcher
         self._prog = prog
+        self._band = band
         self.read_bytes = 0
 
     def size(self) -> int:
@@ -540,7 +546,11 @@ class _ActivityFetcher:
         data = self._fetcher.fetch(offset, length)
         self.read_bytes += len(data)
         size = self._fetcher.size() or 1
-        self._prog.heartbeat(f"{self.read_bytes / 1e6:.0f} MB read, {self.read_bytes / size:.2f}x the source")
+        fraction = None
+        if self._band is not None:
+            lo, hi = self._band
+            fraction = lo + (hi - lo) * min(1.0, self.read_bytes / size)
+        self._prog.heartbeat(f"{self.read_bytes / 1e6:.0f} MB read, {self.read_bytes / size:.2f}x the source", fraction)
         return data
 
     def close(self) -> None:
@@ -634,7 +644,15 @@ def _bake_summary(shipper: _Shipper) -> str:
 
 
 def _bake_sin_reader(
-    reader, out_dir, src: str, prog: ConversionProgress, label: str, on_artefact=None, bake_steps=None
+    reader,
+    out_dir,
+    src: str,
+    prog: ConversionProgress,
+    label: str,
+    on_artefact=None,
+    bake_steps=None,
+    fields_from: float = 0.1,
+    milestones: dict[str, float] | None = None,
 ):
     """A browser bake of a SIN stream reader, on par with the worker's: the mesh and a
     preliminary manifest first (``partial_manifests``), the fields as they land, the load
@@ -643,18 +661,37 @@ def _bake_sin_reader(
 
     The source's record index goes out first (``fea.sin_index.bin``, the manifest's
     ``source_index``): what opening the SIN found, so a later bake of one case opens it from
-    there instead of scanning the file again (:mod:`~ada.fem.formats.sesam.results.sin_index`)."""
-    from ada.fem.formats.sesam.results.sin_index import write_index_artefact
+    there instead of scanning the file again (:mod:`~ada.fem.formats.sesam.results.sin_index`).
+    A reader opened from an index ships that index as it is, not one rebuilt from the file.
+
+    ``fields_from``: where on the bar writing the fields starts (they fill it up to 0.98), and
+    ``milestones`` where the parts before it start: a streamed bake's
+    (:data:`STREAMED_SIN_MILESTONES`), whose fields are a sliver of its time."""
+    milestones = milestones or {}
+    from ada.fem.formats.sesam.results.sin_index import (
+        INDEX_NAME,
+        index_manifest_entry,
+        write_index_artefact,
+    )
     from ada.fem.results.artefacts import bake_artefacts
 
     steps, lazy, hint = _sin_bake_plan(reader, bake_steps)
     sin = getattr(reader, "sin", None)
+    given = getattr(reader, "source_index", None)
 
     def source_index():
         # Called by the bake once the model is out (the mesh and a preliminary manifest).
         if sin is None:
             return None
-        prog.phase("writing the record index")
+        if given is not None:
+            # Opened from an index (one a worker or the browser's native index builder made, or
+            # an earlier bake's): the same bytes, without decoding every superelement to rebuild them.
+            path = pathlib.Path(out_dir) / INDEX_NAME
+            path.write_bytes(given.data)
+            if on_artefact is not None:
+                on_artefact(path)
+            return index_manifest_entry(len(given.data))
+        prog.phase("writing the record index", milestones.get("source_index"))
         written = write_index_artefact(sin, out_dir)
         if written is None:
             return None
@@ -664,7 +701,7 @@ def _bake_sin_reader(
         return entry
 
     return bake_artefacts(
-        _PhasedReader(reader, prog),
+        _PhasedReader(reader, prog, milestones),
         out_dir,
         src=src,
         steps=steps,
@@ -672,7 +709,7 @@ def _bake_sin_reader(
         steps_hint=hint,
         partial_manifests=True,
         on_artefact=on_artefact,
-        on_progress=prog.labelled(label, 0.1, 0.98),
+        on_progress=prog.labelled(label, fields_from, 0.98),
         source_index=source_index,
         partial_manifest_interval=BROWSER_PARTIAL_MANIFEST_INTERVAL,
     )
@@ -845,7 +882,7 @@ def _stored_case_prefetch(manifest, case):
         return None
 
 
-def _open_streamed_sin(fetcher, prog: ConversionProgress, prefetch_case=None, index=None):
+def _open_streamed_sin(fetcher, prog: ConversionProgress, prefetch_case=None, index=None, read_band=None):
     """A :class:`SinStreamReader` over a range fetcher, every fetch a heartbeat.
 
     Opening it is one pass over the file's record index: every record's width and first
@@ -854,27 +891,30 @@ def _open_streamed_sin(fetcher, prog: ConversionProgress, prefetch_case=None, in
 
     ``index``: the source's persisted record index (bytes, or a range fetcher of the
     ``fea.sin_index.bin`` a base bake wrote): opened from it, no pass at all. One that is
-    not this source's (or unreadable) is logged and the file scanned as without one."""
+    not this source's (or unreadable) is logged and the file scanned as without one.
+
+    ``read_band``: the part of the bar the reads fill (see :class:`_ActivityFetcher`)."""
     from ada.fem.formats.sesam.results.byte_source import PagedByteSource
     from ada.fem.formats.sesam.results.read_sin import SinStreamReader
     from ada.fem.formats.sesam.results.sin_index import read_index
 
+    source = PagedByteSource(_ActivityFetcher(fetcher, prog, read_band), max_resident_bytes=BROWSER_PAGE_CACHE_BYTES)
     idx = None
     if index is not None:
         prog.phase("reading the record index")
         try:
             idx = read_index(index)
+            # Checked here, not only where it is opened: one that is not this source's means a
+            # walk, and the phase shown says so.
+            idx.check(source)
         except Exception as why:  # noqa: BLE001 - IndexMismatch, or a failed fetch: scan instead
             from ada.config import logger
 
             logger.warning("SIN record index not used (%s); scanning the source", why)
+            idx = None
     if idx is None:
         prog.phase("indexing the result records")
-    return SinStreamReader(
-        PagedByteSource(_ActivityFetcher(fetcher, prog), max_resident_bytes=BROWSER_PAGE_CACHE_BYTES),
-        prefetch_case=prefetch_case,
-        index=idx,
-    )
+    return SinStreamReader(source, prefetch_case=prefetch_case, index=idx)
 
 
 #: The page cache of a browser read (PagedByteSource), in the wasm heap. Small: a pass reads
@@ -882,6 +922,28 @@ def _open_streamed_sin(fetcher, prog: ConversionProgress, prefetch_case=None, in
 #: by page), the worker keeps the source's pages in OPFS for the next pass, and the heap a
 #: session keeps growing never shrinks.
 BROWSER_PAGE_CACHE_BYTES = 64 << 20
+
+# Where a streamed SIN base bake's parts sit on the bar. Its fields are a sliver of its time:
+# timed natively on a 2.7 GB deck, walking the record index (opening the file) took ~70% of
+# the bake, the mesh ~5%, writing the index ~4%, the beam solids ~17%, and the first case
+# with all its fields ~2% -- so the bar no longer waits for the fields to move.
+
+#: The part of the bar opening the source fills, by bytes read against its size (the walk
+#: reads a little more than the file, so the bar reaches the top shortly before it ends).
+STREAMED_SIN_READ_BAND = (0.02, 0.68)
+
+#: Where each later part starts, by the reader call (or ``source_index``, the record index
+#: written) that begins it.
+STREAMED_SIN_MILESTONES = {
+    "read_mesh_geometry": 0.70,
+    "source_index": 0.74,
+    "try_solid_beams": 0.77,
+    "field_specs": 0.94,
+    "element_field_specs": 0.94,
+}
+
+#: Where writing the fields starts (they fill the bar to 0.98).
+STREAMED_SIN_FIELDS_FROM = 0.95
 
 
 class _PhasedReader:
@@ -897,15 +959,18 @@ class _PhasedReader:
         "try_element_properties": "reading the element properties",
     }
 
-    def __init__(self, reader, prog: ConversionProgress) -> None:
+    def __init__(self, reader, prog: ConversionProgress, milestones: dict[str, float] | None = None) -> None:
         self._reader = reader
         self._prog = prog
+        # Where on the bar the part a call begins starts (STREAMED_SIN_MILESTONES).
+        self._milestones = milestones or {}
 
     def __getattr__(self, name: str):
         import functools
 
         attr = getattr(self._reader, name)
         phase = self._PHASES.get(name)
+        at = self._milestones.get(name)
         if name in ("iter_field_steps", "iter_element_field_steps"):
 
             def phase_of(arg):
@@ -924,7 +989,7 @@ class _PhasedReader:
 
         @functools.wraps(attr)
         def call(*args, **kwargs):
-            self._prog.phase(phase_of(args[0] if args else None))
+            self._prog.phase(phase_of(args[0] if args else None), at)
             return attr(*args, **kwargs)
 
         return call
@@ -951,10 +1016,22 @@ def _streamed_sin_bake(
     for the per-file streaming-upload variant that bounds the output side
     too. Which cases are baked: see :data:`BROWSER_BAKE_STEPS`."""
     prog = as_progress(prog)
-    prog("reading FEA result (streamed)", 0.02)
+    prog("reading FEA result (streamed)", STREAMED_SIN_READ_BAND[0])
     out_dir = _fresh_bake_dir()
-    with _open_streamed_sin(fetcher, prog, _first_case_prefetch(bake_steps)) as reader:
-        _bake_sin_reader(reader, out_dir, src_key or "remote", prog, "baking FEA artefacts", None, bake_steps)
+    with _open_streamed_sin(
+        fetcher, prog, _first_case_prefetch(bake_steps), read_band=STREAMED_SIN_READ_BAND
+    ) as reader:
+        _bake_sin_reader(
+            reader,
+            out_dir,
+            src_key or "remote",
+            prog,
+            "baking FEA artefacts",
+            None,
+            bake_steps,
+            fields_from=STREAMED_SIN_FIELDS_FROM,
+            milestones=STREAMED_SIN_MILESTONES,
+        )
     prog("zipping artefacts", 0.96)
     return _zip_bake_dir(out_dir)
 
@@ -966,6 +1043,7 @@ def _streamed_sin_bake_to(
     prog: ConversionProgress | None = None,
     bake_steps=None,
     session: bool = False,
+    index=None,
 ) -> str:
     """Bake a SIN → artefact tree, shipping **each file as it lands** via
     ``upload(name, bytes)`` and freeing it from MEMFS immediately.
@@ -988,15 +1066,29 @@ def _streamed_sin_bake_to(
 
     Returns a small JSON summary (file count + manifest filename) — there
     is no aggregate blob to hand back, the host already has every file.
+
+    ``index``: the source's record index, when the host has one (bytes, or a range fetcher of
+    it): the SIN is opened from it instead of walked, and it is the index shipped. One that is
+    not this source's is logged and the file walked as without one.
     """
     out_dir = _fresh_bake_dir()
     prog = as_progress(prog)
     shipper = _Shipper(upload, prog)
-    prog("reading FEA result (streamed)", 0.02)
-    reader = _open_streamed_sin(fetcher, prog, _first_case_prefetch(bake_steps))
+    prog("reading FEA result (streamed)", STREAMED_SIN_READ_BAND[0])
+    reader = _open_streamed_sin(
+        fetcher, prog, _first_case_prefetch(bake_steps), index, read_band=STREAMED_SIN_READ_BAND
+    )
     try:
         _bake_sin_reader(
-            reader, out_dir, src_key or "remote", prog, "baking + uploading FEA artefacts", shipper, bake_steps
+            reader,
+            out_dir,
+            src_key or "remote",
+            prog,
+            "baking + uploading FEA artefacts",
+            shipper,
+            bake_steps,
+            fields_from=STREAMED_SIN_FIELDS_FROM,
+            milestones=STREAMED_SIN_MILESTONES,
         )
     except BaseException:
         reader.close()
@@ -1193,7 +1285,7 @@ def _run_stream(
 ):
     if fmt == "fea":
         if upload is not None:
-            return _streamed_sin_bake_to(fetcher, upload, src_key, prog, bake_steps, session)
+            return _streamed_sin_bake_to(fetcher, upload, src_key, prog, bake_steps, session, index)
         return _streamed_sin_bake(fetcher, src_key, prog, bake_steps)
     if fmt == "fea_case":
         if upload is None or manifest is None or case is None:

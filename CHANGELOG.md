@@ -2,6 +2,44 @@
 
 
 
+## v0.184.1 (2026-11-30)
+
+### Fix
+
+* fix(meshing): partition plates in one OCC fragment; gmsh no longer meshes superseded surfaces (#623)
+
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt; ([`9d54703`](https://github.com/Krande/adapy/commit/9d54703c14904d60c95be34f21c1f42b88f769c1))
+
+
+## v0.184.0 (2026-11-30)
+
+### Feature
+
+* feat(fea): the browser&#39;s SIN base bake opens from a record index it is given, and ships it (#621)
+
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt; ([`f1e9c1d`](https://github.com/Krande/adapy/commit/f1e9c1d1893d1bc2378b3ebbae215fb547de9c44))
+
+
+## v0.183.0 (2026-11-30)
+
+### Feature
+
+* feat(fea): download a SIN into its OPFS copy before the browser base bake opens it (#620)
+
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+Co-authored-by: adapy-bundle-bot &lt;adapy-bundle-bot@users.noreply.github.com&gt; ([`d8781f1`](https://github.com/Krande/adapy/commit/d8781f1d8d8c5c7e7720cd1ba7162682e38fe82d))
+
+
+## v0.182.1 (2026-11-30)
+
+### Fix
+
+* fix(fea): solid beams from a later manifest, unloaded results stay unloaded, SIN bake progress follows its reading (#619)
+
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+Co-authored-by: adapy-bundle-bot &lt;adapy-bundle-bot@users.noreply.github.com&gt; ([`9050a15`](https://github.com/Krande/adapy/commit/9050a157f2f5fec0eae88a664e428b8eb73d75ee))
+
+
 ## v0.182.0 (2026-11-29)
 
 ### Feature

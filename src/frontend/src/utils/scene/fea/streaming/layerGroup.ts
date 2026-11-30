@@ -18,6 +18,8 @@ export class ResultGroup implements ResultMeshLayer {
     private readonly members = new Map<ResultMeshLayer, boolean>();
     private influence = 0;
     private visible = true;
+    /** Taken off the viewport for good (the session closed). */
+    private removed = false;
     /** The member that carries the result's colours, when there is one. */
     faces: ResultMeshLayer | null = null;
     /** Where a displacement in the mesh's own node numbering goes: each member takes it its own
@@ -34,6 +36,13 @@ export class ResultGroup implements ResultMeshLayer {
     }
 
     add<T extends ResultMeshLayer>(layer: T, shown = true): T {
+        if (this.removed) {
+            // A paint that finished after the session closed (its lines made again, say): drawn,
+            // it would stay on the viewport with nothing left to take it off -- the result's
+            // lines still on screen after it was unloaded.
+            layer.remove();
+            return layer;
+        }
         this.members.set(layer, shown);
         layer.setInfluence(this.influence);
         layer.setVisible(this.visible && shown);
@@ -84,6 +93,7 @@ export class ResultGroup implements ResultMeshLayer {
     }
 
     remove(): void {
+        this.removed = true;
         for (const layer of this.members.keys()) layer.remove();
         this.members.clear();
         this.faces = null;

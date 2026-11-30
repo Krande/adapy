@@ -598,7 +598,12 @@ export class NativeScene {
      *  with their selection, hidden state and animation. The grid and helpers stay. */
     clearModels(): void {
         for (const key of [...this.models.keys()]) this.dropModel(key);
-        this.detachResultLayers();
+        // The result layers no model holds (a result's element edges, its undeformed outline):
+        // removed, not detached. Detaching is for when the renderer drops everything it draws; it
+        // does not here, so a detached layer stayed on screen -- and, dead, could no longer be
+        // removed by its owner either (an unloaded result's edges, there for good).
+        for (const layer of [...this.resultLayers]) layer.remove();
+        this.resultLayers.clear();
         // The fade named the models just taken off (their ghosts went with them).
         this.fade = null;
         this.offsetValid = false;
