@@ -23,8 +23,17 @@ export type RiderState = {
   placingCopyIds: readonly string[] | null;
 };
 
-/** Equipment cells whose CENTRE sits inside `cell`'s box (all 3 axes, so the two floors of a
- * stacked model don't grab each other's units), in `cell`'s own structure only. */
+/** Equipment belonging to `cell`: by its own SPACE_NAME when it names this cell (the seat
+ * recorded by insertEquipmentIntoCell/insertEquipmentAtLocal — see docCodec's
+ * `containingCellName`, the same authority the exporter uses), or — for one with no seat
+ * recorded — geometrically, its CENTRE inside `cell`'s box (all 3 axes, so the two floors of a
+ * stacked model don't grab each other's units). Named-but-pointed-elsewhere never falls back to
+ * geometry here, matching `openingRiders`.
+ *
+ * The geometric-only rule this replaced missed every roof/floor-mounted unit: equipment seated
+ * ONTO a roof (or hung below a floor) has its centre OUTSIDE the host cell's Z range on purpose
+ * (`placeInCell`'s "top"/"bottom" sides), so it never counted as that space's rider — a space
+ * mirrored (or moved) its openings but left its roof equipment behind. */
 export function equipmentRiders(st: RiderState, cell: BuilderCell): string[] {
   if (cell.kind !== "cell") return [];
   const [ox, oy, oz] = cell.origin;
@@ -35,6 +44,12 @@ export function equipmentRiders(st: RiderState, cell: BuilderCell): string[] {
     if (c.kind !== "equipment") continue;
     if (itemStructure(c, st.cells, st.groups, st.loftMembers) !== cell.group) continue;
     if (placing && !placing.includes(c.id)) continue;
+    const named = c.params?.SPACE_NAME;
+    if (named === cell.name) {
+      ids.push(c.id);
+      continue;
+    }
+    if (named !== undefined && named !== "") continue; // seated elsewhere: never this cell's rider
     const cx = c.origin[0] + c.size[0] / 2;
     const cy = c.origin[1] + c.size[1] / 2;
     const cz = c.origin[2] + c.size[2] / 2;

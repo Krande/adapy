@@ -50,6 +50,53 @@ test("equipmentRiders/openingRiders: everything belonging to the space, by struc
   assert.deepEqual(openingRidersOnSide(st(), room, 1), [minusX.id]);
 });
 
+test("equipmentRiders: a unit seated onto the ROOF rides along too, by its own SPACE_NAME, not geometry", () => {
+  // Reproduces the report "mirroring a space mirrors its openings but not its equipments":
+  // equipment seated onto a roof (or hung below a floor) has its centre OUTSIDE the host
+  // cell's box on purpose (placeInCell's "top"/"bottom" sides) -- a pure centre-inside-the-box
+  // rule missed it even though its SPACE_NAME names this room.
+  model();
+  const room = st().cells.room;
+  useCellBuilderStore.setState({
+    cells: {
+      ...st().cells,
+      fan: {
+        id: "fan",
+        name: "Fan",
+        kind: "equipment",
+        // Sits ON TOP of the room's roof (z = room top = 3): its centre (z=3.5) is above the
+        // room's own Z range [0,3], so the old geometric-only rule never matched it.
+        origin: [1, 1, 3],
+        size: [1, 1, 1],
+        params: { SPACE_NAME: "Room", SPACE_LOC: "ROOF" },
+      },
+    },
+  } as never);
+  const ids = equipmentRiders(st(), room);
+  assert.ok(ids.includes("fan"), "the roof-mounted unit rides with its named space");
+  assert.ok(ids.includes("pump"), "the geometric (unnamed) unit still rides too");
+});
+
+test("equipmentRiders: a unit named to a DIFFERENT space never falls back to this one's geometry", () => {
+  model();
+  const room = st().cells.room;
+  useCellBuilderStore.setState({
+    cells: {
+      ...st().cells,
+      // Geometrically inside "room", but explicitly seated elsewhere: must not ride with "room".
+      elsewhere: {
+        id: "elsewhere",
+        name: "Elsewhere",
+        kind: "equipment",
+        origin: [1, 1, 0],
+        size: [1, 1, 1],
+        params: { SPACE_NAME: "SomeOtherRoom" },
+      },
+    },
+  } as never);
+  assert.ok(!equipmentRiders(st(), room).includes("elsewhere"));
+});
+
 test("moveCellAndRiders: a move carries the equipment AND every opening, in one undo step", () => {
   model();
   const plusX = doorOn("X");
