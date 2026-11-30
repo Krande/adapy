@@ -1,5 +1,6 @@
-"""Plugin + catalog listing routes: ``GET /api/plugins`` and the seven
-``/api/scopes/{scope}/procedural-models/<catalog>`` dropdown listings.
+"""Plugin + catalog listing routes: ``GET /api/plugins``, the seven
+``/api/scopes/{scope}/procedural-models/<catalog>`` dropdown listings, and
+``GET /api/advertisements/revision``, which says when those listings have moved.
 
 Every listing is the same union (``ada.comms.rest.catalog.merge_catalog_specs``):
 static built-ins, what live workers advertise (``live_worker_specs``), and —
@@ -143,6 +144,19 @@ async def api_plugins(request: Request, ctx: RestContext = Depends(rest_context)
     for slug, spec in by_slug.items():
         spec["requires_admin"] = bool(spec.get("requires_admin")) or gated is None or slug in gated
     return JSONResponse({"plugins": list(by_slug.values())})
+
+
+@router.get("/advertisements/revision")
+async def api_advertisement_revision(ctx: RestContext = Depends(rest_context)) -> JSONResponse:
+    """A fingerprint of what workers advertise right now (``{"revision": "<hex>"}``), for a
+    client to tell whether the listings it holds are still current without refetching them.
+
+    Every listing in this module, and the engine list, is read off live workers' advertisements
+    each time it is asked for, so one fetched while a worker was still starting (or briefly
+    stale) misses that worker's engines, blueprints and types. The viewer polls this while a
+    procedural model is open and refetches its catalogs when it moves. Not scoped: an
+    advertisement is worker-global, and a scope only gates which listings a caller may read."""
+    return JSONResponse({"revision": await ctx.jobs.advertisement_revision()}, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/scopes/{scope}/procedural-models/equipment-types")

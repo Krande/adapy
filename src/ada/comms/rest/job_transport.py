@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import logging
 import pathlib
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal, NoReturn, Protocol, runtime_checkable
@@ -65,6 +66,11 @@ from .worker_access import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: How long a queue transport reuses its last :meth:`JobTransport.advertisement_revision`.
+#: Short against the viewer's poll and a worker's heartbeat, so a change still shows within
+#: seconds; long enough that many open viewers cost one registry read between them.
+ADVERTISEMENT_REVISION_TTL_S = 2.0
 
 #: A capability a transport either has or has not. Every one of these except
 #: ``plugin_jobs`` needs a worker pool, which is the whole content of the
@@ -334,6 +340,14 @@ class JobTransport(Protocol):
     async def advertised_specs(self, spec_field: str, fallback_field: str | None = None) -> dict[str, dict]:
         """Catalog-shaped specs advertised by live workers, keyed by slug."""
 
+    async def advertisement_revision(self) -> str:
+        """A short fingerprint of everything :meth:`advertised_specs` can answer from right now.
+
+        It changes when what is advertised changes (a worker comes up, re-registers, goes stale)
+        and stays put otherwise, so a client can ask for it cheaply and refetch its catalogs only
+        when it moves. A content hash rather than a counter: every API replica computes the same
+        value from the same registry, with nothing to keep in step between them."""
+
     def local_specs(self) -> list[dict] | None:
         """Specs registered in THIS process, or None when a pool is what
         decides what is online. See :func:`.plugin_registry.locally_registered_specs`."""
@@ -378,6 +392,8 @@ class QueueJobTransport(_BaseTransport):
         self._queue = queue
         self._registry = worker_registry
         self._pool = pool
+        #: ``(monotonic time, revision)`` of the last advertisement_revision answer.
+        self._revision_cache: tuple[float, str] | None = None
 
     @property
     def queue(self) -> JobQueue:
@@ -502,6 +518,20 @@ class QueueJobTransport(_BaseTransport):
         from .routes.deps import live_worker_specs
 
         return await live_worker_specs(self._queue, spec_field, fallback_field)
+
+    async def advertisement_revision(self) -> str:
+        # Read off the live registry, as advertised_specs is, not the cached snapshot (refreshed
+        # every 15 s): a revision older than the lists it describes would tell a client nothing
+        # changed while the lists already had. Memoized briefly, since every open Builder asks.
+        from .routes.deps import live_advertisement_revision
+
+        now = time.monotonic()
+        cached = self._revision_cache
+        if cached is not None and now - cached[0] < ADVERTISEMENT_REVISION_TTL_S:
+            return cached[1]
+        revision = await live_advertisement_revision(self._queue)
+        self._revision_cache = (now, revision)
+        return revision
 
     def local_specs(self) -> list[dict] | None:
         # Behind a queue a job goes to a worker, so a spec this API process
@@ -1017,6 +1047,14 @@ class LocalJobTransport(_BaseTransport):
         return {
             s["slug"]: dict(s) for s in specs if isinstance(s, dict) and isinstance(s.get("slug"), str) and s["slug"]
         }
+
+    async def advertisement_revision(self) -> str:
+        # What this process answers for: the procedural catalogs it serves itself and the plugin
+        # specs it registered. A tool registering more after boot moves it, as a worker's would.
+        from .routes.deps import advertisement_fingerprint
+
+        catalogs = {f: await self.advertised_specs(f) for f in sorted(_LOCAL_PROCEDURAL_SPECS)}
+        return advertisement_fingerprint([catalogs, self.local_specs()])
 
     def local_specs(self) -> list[dict] | None:
         from .plugin_registry import locally_registered_specs

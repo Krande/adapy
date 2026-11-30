@@ -30,6 +30,11 @@ export interface BlueprintsSlice {
   /** Selected structural blueprint slug the compiler dispatches on; round-trips
    * as doc.blueprint_name. Null until the (engine-scoped) list is fetched. */
   selectedBlueprint: string | null;
+  /** The blueprint the open doc named, or the user last picked (null: neither). The selection
+   * returns to it whenever the engine offers it: a list fetched while the worker advertising it
+   * was not up resolves the selection to the engine's default, and the next fetch that has it
+   * (`refreshAdvertisedCatalogs`) puts it back rather than keeping the stand-in. */
+  requestedBlueprint: string | null;
   /** Available structural blueprints for the Blueprint dropdown, scoped to the
    * selected engine (built-in ∪ engine-advertised). Refetched on engine change. */
   blueprints: ProceduralBlueprintOption[];
@@ -51,9 +56,13 @@ export interface BlueprintsSlice {
   /** Set one advertised blueprint parameter into doc.blueprint (e.g. a section
    * profile like `girder_sec`); marks the model dirty so a recompile picks it up. */
   setBlueprintOption: (name: string, value: unknown) => void;
-  /** Fetch the blueprints the SELECTED engine offers and reconcile the current
-   * selection (keep it if still offered, else the engine's default). */
-  fetchBlueprints: () => Promise<void>;
+  /** Fetch the blueprints the SELECTED engine offers and reconcile the selection: the
+   * requested one if offered, else the current one if still offered, else the engine's default
+   * (a doc on its default: the shell's default for the engine, when offered).
+   *
+   * `refresh`: fetched again because what workers advertise moved (`refreshAdvertisedCatalogs`);
+   * a failure then keeps the list it had, and is thrown for the caller to try again. */
+  fetchBlueprints: (opts?: { refresh?: boolean }) => Promise<void>;
   /** Add a new cell group (auto-named; blueprint defaults to the engine's
    * default / current selection). It becomes the active structure. Undoable;
    * marks the model dirty. Returns the new name. */
@@ -94,6 +103,7 @@ export const createBlueprintsSlice: CellBuilderSlice<BlueprintsSlice> = (set, ge
     blueprintOptions: {},
     equipmentCad: false,
     selectedBlueprint: null,
+    requestedBlueprint: null,
     blueprints: [],
     groups: [],
     activeGroup: null,
@@ -115,7 +125,7 @@ export const createBlueprintsSlice: CellBuilderSlice<BlueprintsSlice> = (set, ge
       set((s) =>
         slug === s.selectedBlueprint
           ? {}
-          : { selectedBlueprint: slug, dirty: true, blueprintIsDefault: false },
+          : { selectedBlueprint: slug, requestedBlueprint: slug, dirty: true, blueprintIsDefault: false },
       ),
 
     setBlueprintOption: (name, value) =>
@@ -124,7 +134,7 @@ export const createBlueprintsSlice: CellBuilderSlice<BlueprintsSlice> = (set, ge
         dirty: true,
       })),
 
-    fetchBlueprints: async () => {
+    fetchBlueprints: async (opts) => {
       const engine = get().selectedEngine;
       try {
         const blueprints = await capabilities.procedural.listBlueprints(
@@ -133,15 +143,24 @@ export const createBlueprintsSlice: CellBuilderSlice<BlueprintsSlice> = (set, ge
         );
         // The engine changed while this was in flight: its own fetch answers.
         if (get().selectedEngine !== engine) return;
-        set((s) => ({
-          blueprints,
-          // A doc that names no blueprint takes the shell's default for this engine.
-          selectedBlueprint:
-            (s.blueprintIsDefault ? defaultBlueprint(s.selectedEngine, blueprints) : null) ??
-            resolveSelectedBlueprint(blueprints, s.selectedBlueprint),
-        }));
+        set((s) => {
+          const requested =
+            s.requestedBlueprint && blueprints.some((b) => b.slug === s.requestedBlueprint)
+              ? s.requestedBlueprint
+              : s.selectedBlueprint;
+          return {
+            blueprints,
+            selectedBlueprint:
+              // A doc that names no blueprint takes the shell's default for this engine.
+              (s.blueprintIsDefault ? defaultBlueprint(s.selectedEngine, blueprints) : null) ??
+              resolveSelectedBlueprint(blueprints, requested),
+          };
+        });
       } catch (e) {
         console.warn("cellbuilder: blueprints fetch failed", e);
+        // A refresh that failed leaves the list it was refreshing (it was right a moment ago) and
+        // passes the failure on, for refreshAdvertisedCatalogs to try again.
+        if (opts?.refresh) throw e;
         set({ blueprints: [] });
       }
     },

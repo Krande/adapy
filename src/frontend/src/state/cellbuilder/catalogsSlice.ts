@@ -41,9 +41,19 @@ export interface CatalogsSlice {
   selectedEngine: string;
   /** Available procedural engines for the engine dropdown (built-ins ∪ DB). */
   engines: ProceduralEngineSummary[];
+  /** The workers' advertisement revision the catalogs below were last fetched at
+   * (`refreshAdvertisedCatalogs`); null before that, or from a server that reports none. */
+  advertisementRevision: string | null;
   setDesignRules: (slug: string) => void;
   setSelectedEngine: (slug: string) => void;
-  fetchEngines: () => Promise<void>;
+  /** `refresh` (here and on the other fetches): a refetch because the advertisements moved,
+   * which keeps the list it had when the fetch fails rather than emptying it. */
+  fetchEngines: (opts?: RefreshOpts) => Promise<void>;
+  /** Fetch every catalog workers advertise -- engines, the selected engine's blueprints,
+   * equipment/cell/opening/system types, design rulesets -- reading the advertisement revision
+   * FIRST, so the lists are never older than the revision recorded for them. `revision`: one the
+   * caller already read (the advertisement watch). `refresh`: see `fetchBlueprints`. */
+  refreshAdvertisedCatalogs: (opts?: RefreshOpts & { revision?: string | null }) => Promise<void>;
   setSelectedEquipmentType: (t: string | null) => void;
   setSelectedCellType: (t: string | null) => void;
   setSelectedOpeningType: (t: string | null) => void;
@@ -52,11 +62,11 @@ export interface CatalogsSlice {
   /** Step the active equipment type through the advertised catalog (keyboard
    * equipment-insert mode). */
   cycleEquipmentType: (dir: 1 | -1) => void;
-  fetchEquipmentTypes: () => Promise<void>;
-  fetchCellTypes: () => Promise<void>;
-  fetchOpeningTypes: () => Promise<void>;
-  fetchSystemTypes: () => Promise<void>;
-  fetchDesignRulesets: () => Promise<void>;
+  fetchEquipmentTypes: (opts?: RefreshOpts) => Promise<void>;
+  fetchCellTypes: (opts?: RefreshOpts) => Promise<void>;
+  fetchOpeningTypes: (opts?: RefreshOpts) => Promise<void>;
+  fetchSystemTypes: (opts?: RefreshOpts) => Promise<void>;
+  fetchDesignRulesets: (opts?: RefreshOpts) => Promise<void>;
   /** Persist a code-origin type into the scope's DB catalog, then refresh. */
   syncEquipmentTypeToDb: (slug: string) => Promise<void>;
   syncSystemTypeToDb: (slug: string) => Promise<void>;
@@ -79,8 +89,20 @@ export interface CatalogsSlice {
   dismissResyncSummary: () => void;
 }
 
+export interface RefreshOpts {
+  refresh?: boolean;
+}
+
 export const createCatalogsSlice: CellBuilderSlice<CatalogsSlice> = (set, get) => {
   const withHistory = makeWithHistory(set);
+  /** A catalog fetch failed: say so, and empty the list -- unless this was a refresh, when the
+   *  list it has is the one it had a moment ago and still the best answer, and the failure is
+   *  passed on for `refreshAdvertisedCatalogs` to try again. */
+  const failed = (what: string, e: unknown, opts: RefreshOpts | undefined, empty: Partial<CatalogsSlice>) => {
+    console.warn(`cellbuilder: ${what} fetch failed`, e);
+    if (opts?.refresh) throw e;
+    set(empty);
+  };
 
   return {
     equipmentTypes: [],
@@ -96,6 +118,7 @@ export const createCatalogsSlice: CellBuilderSlice<CatalogsSlice> = (set, get) =
     designRulesets: [],
     selectedEngine: "adapy-default",
     engines: [],
+    advertisementRevision: null,
     setDesignRules: (designRules) =>
       withHistory(() => ({ designRules, dirty: true })),
     setSelectedEquipmentType: (selectedEquipmentType) =>
@@ -121,7 +144,7 @@ export const createCatalogsSlice: CellBuilderSlice<CatalogsSlice> = (set, get) =
           slugs.length;
         return { selectedEquipmentType: slugs[ni] };
       }),
-    fetchEquipmentTypes: async () => {
+    fetchEquipmentTypes: async (opts) => {
       try {
         const types = await capabilities.procedural.listCatalog(
           currentScopePart(),
@@ -136,12 +159,11 @@ export const createCatalogsSlice: CellBuilderSlice<CatalogsSlice> = (set, get) =
               : (types[0]?.slug ?? null),
         }));
       } catch (e) {
-        console.warn("cellbuilder: equipment-types fetch failed", e);
-        set({ equipmentTypes: [] });
+        failed("equipment-types", e, opts, { equipmentTypes: [] });
       }
     },
 
-    fetchCellTypes: async () => {
+    fetchCellTypes: async (opts) => {
       try {
         const types = await capabilities.procedural.listCatalog(
           currentScopePart(),
@@ -156,12 +178,11 @@ export const createCatalogsSlice: CellBuilderSlice<CatalogsSlice> = (set, get) =
               : (types[0]?.slug ?? null),
         }));
       } catch (e) {
-        console.warn("cellbuilder: cell-types fetch failed", e);
-        set({ cellTypes: [] });
+        failed("cell-types", e, opts, { cellTypes: [] });
       }
     },
 
-    fetchOpeningTypes: async () => {
+    fetchOpeningTypes: async (opts) => {
       try {
         const types = await capabilities.procedural.listCatalog(
           currentScopePart(),
@@ -176,12 +197,11 @@ export const createCatalogsSlice: CellBuilderSlice<CatalogsSlice> = (set, get) =
               : (types[0]?.slug ?? null),
         }));
       } catch (e) {
-        console.warn("cellbuilder: opening-types fetch failed", e);
-        set({ openingTypes: [] });
+        failed("opening-types", e, opts, { openingTypes: [] });
       }
     },
 
-    fetchSystemTypes: async () => {
+    fetchSystemTypes: async (opts) => {
       try {
         const types = await capabilities.procedural.listCatalog(
           currentScopePart(),
@@ -189,12 +209,11 @@ export const createCatalogsSlice: CellBuilderSlice<CatalogsSlice> = (set, get) =
         );
         set({ systemTypes: types });
       } catch (e) {
-        console.warn("cellbuilder: system-types fetch failed", e);
-        set({ systemTypes: [] });
+        failed("system-types", e, opts, { systemTypes: [] });
       }
     },
 
-    fetchDesignRulesets: async () => {
+    fetchDesignRulesets: async (opts) => {
       try {
         const rulesets = await capabilities.procedural.listCatalog(
           currentScopePart(),
@@ -202,8 +221,7 @@ export const createCatalogsSlice: CellBuilderSlice<CatalogsSlice> = (set, get) =
         );
         set({ designRulesets: rulesets });
       } catch (e) {
-        console.warn("cellbuilder: design-rulesets fetch failed", e);
-        set({ designRulesets: [] });
+        failed("design-rulesets", e, opts, { designRulesets: [] });
       }
     },
 
@@ -219,14 +237,17 @@ export const createCatalogsSlice: CellBuilderSlice<CatalogsSlice> = (set, get) =
       void get().fetchBlueprints();
     },
 
-    fetchEngines: async () => {
+    fetchEngines: async (opts) => {
       try {
         const engines = await capabilities.procedural.listCatalog(
           currentScopePart(),
           "engines",
         );
         set({ engines });
-        // A model whose doc names no engine takes the shell's default, when offered.
+        // A model whose doc names no engine takes the shell's default, when offered. On a
+        // refresh too: a model still on its default follows it as reopening it would. One whose
+        // engine was named (by its doc or the user) is never switched, and an offered default
+        // that disappears again switches nothing back.
         const s = get();
         const preferred = s.active && s.engineIsDefault ? defaultEngine(engines) : null;
         if (preferred && preferred !== s.selectedEngine) {
@@ -234,8 +255,39 @@ export const createCatalogsSlice: CellBuilderSlice<CatalogsSlice> = (set, get) =
           void get().fetchBlueprints();
         }
       } catch (e) {
-        console.warn("cellbuilder: engines fetch failed", e);
-        set({ engines: [] });
+        failed("engines", e, opts, { engines: [] });
+      }
+    },
+
+    refreshAdvertisedCatalogs: async (opts) => {
+      const refresh = opts?.refresh;
+      // Read before the lists, never after: a list fetched after its revision is at least as new
+      // as the revision says, so a change between the two is still seen by the next poll.
+      let revision = opts?.revision;
+      if (revision === undefined) {
+        try {
+          revision = await capabilities.procedural.advertisementRevision();
+        } catch {
+          revision = null; // not known: the lists are fetched anyway, and the next poll catches up
+        }
+      }
+      set({ advertisementRevision: revision });
+      const g = get();
+      const results = await Promise.allSettled([
+        g.fetchEquipmentTypes({ refresh }),
+        g.fetchCellTypes({ refresh }),
+        g.fetchOpeningTypes({ refresh }),
+        g.fetchSystemTypes({ refresh }),
+        g.fetchDesignRulesets({ refresh }),
+        g.fetchEngines({ refresh }),
+        // Concurrently with the engines: should they switch a defaulted model's engine, that
+        // fetches its own blueprints and this answer, for the old engine, is dropped.
+        g.fetchBlueprints({ refresh }),
+      ]);
+      // A refresh that did not get through is tried again by the next poll, which a revision
+      // recorded as current would stop.
+      if (results.some((r) => r.status === "rejected") && get().advertisementRevision === revision) {
+        set({ advertisementRevision: null });
       }
     },
 

@@ -98,6 +98,7 @@ CONTRACT = (
     "cancel",
     "capabilities",
     "advertised_specs",
+    "advertisement_revision",
     "local_specs",
     "worker_image_tag",
 )

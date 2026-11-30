@@ -447,6 +447,11 @@ export class WSProceduralModelCapability implements ProceduralModelCapability {
     return this.unavailable("listBlueprints");
   }
 
+  /** No catalogs here, so nothing for them to go stale against. */
+  async advertisementRevision(): Promise<string | null> {
+    return null;
+  }
+
   async syncCatalogEntry(
     _scope: string,
     kind: ProceduralSyncableCatalogKind,

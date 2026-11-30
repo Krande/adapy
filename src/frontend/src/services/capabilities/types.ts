@@ -269,6 +269,11 @@ export interface ProceduralModelCapability {
   /** Blueprints are engine-scoped, so they take the engine the compile will dispatch to. */
   listBlueprints(scope: string, engine: string): Promise<ProceduralBlueprintOption[]>;
 
+  /** A fingerprint of what the catalogs above are built from (workers' advertisements): it moves
+   *  when they do. Null when this transport has none to report -- nothing then tells the catalogs
+   *  went stale, and they are fetched only when a model opens. */
+  advertisementRevision(): Promise<string | null>;
+
   /** Upsert one code archetype (`slug`) into the scope's database catalog. */
   syncCatalogEntry(scope: string, kind: ProceduralSyncableCatalogKind, slug: string): Promise<ProceduralCatalogSyncResult>;
 

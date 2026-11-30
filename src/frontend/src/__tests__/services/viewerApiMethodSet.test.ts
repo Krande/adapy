@@ -35,7 +35,7 @@ const { viewerApi } = await import("@/services/viewerApi");
 // shows up here as an ADDED/REMOVED diff instead of a runtime "undefined is
 // not a function" three files away from the actual mistake.
 const EXPECTED_METHODS = [
-  "adminAddMember", "adminArchiveProject", "adminAssetScheduleChoices", "adminAssetSchedules",
+  "adminAddMember", "adminArchiveProject", "advertisementRevision", "adminAssetScheduleChoices", "adminAssetSchedules",
   "adminAudit", "adminAuditActive",
   "adminAuditCellHistory", "adminAuditClientMetrics", "adminAuditIssueRecheck",
   "adminAuditIssues", "adminAuditIssuesRecheckAll", "adminAuditLogSyncIssue",
