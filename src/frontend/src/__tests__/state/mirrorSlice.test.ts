@@ -4,11 +4,14 @@
 // duplicateSlice.test.ts.
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, afterEach } from "node:test";
 
 await import("../fixtures/panelRealm");
 
 const { useCellBuilderStore } = await import("@/state/cellBuilderStore");
+const { registerBuilderMirrorRiders, resetBuilderMirrorRiders } = await import("@/plugins/builderMirrorRiders");
+
+afterEach(() => resetBuilderMirrorRiders());
 
 const st = () => useCellBuilderStore.getState();
 
@@ -164,4 +167,107 @@ test("mirroring equipment selected on its own (without its space) copies just th
   assert.equal(ids?.length, 1);
   assert.equal(st().cells[ids![0]].kind, "equipment");
   assert.equal(Object.values(st().cells).filter((c) => c.kind === "cell").length, 1, "no space was copied");
+});
+
+test("mirrorRiderKinds: the builtin Equipments/Openings kinds are present with counts, default ticked", () => {
+  model();
+  st().selectItems(["room"], "only");
+  st().openMirror();
+  const kinds = st().mirrorRiderKinds();
+  const equip = kinds.find((k) => k.id === "equipments")!;
+  const open = kinds.find((k) => k.id === "openings")!;
+  assert.equal(equip.count, 1);
+  assert.equal(equip.enabled, true);
+  assert.equal(open.count, 2);
+  assert.equal(open.enabled, true);
+});
+
+test("mirrorRiderKinds: empty while the panel is closed", () => {
+  model();
+  st().selectItems(["room"], "only");
+  assert.deepEqual(st().mirrorRiderKinds(), []);
+});
+
+test("setMirrorRiderEnabled: unticking 'equipments' leaves the pump out of the mirror and off the kind list", () => {
+  model();
+  st().selectItems(["room"], "only");
+  st().openMirror();
+  st().setMirrorRiderEnabled("equipments", false);
+  assert.deepEqual(st().mirrorDraft?.disabledRiders, ["equipments"]);
+  assert.equal(st().mirrorRiderKinds().find((k) => k.id === "equipments")!.enabled, false);
+
+  st().setMirrorDraft({ axis: 0, planeMode: "custom", offset: 10 });
+  const ids = st().applyMirror();
+  assert.ok(ids && ids.length === 3, "the space and its two openings, but NOT the pump");
+  assert.equal(ids!.map((id) => st().cells[id].kind).filter((k) => k === "equipment").length, 0);
+});
+
+test("setMirrorRiderEnabled toggled back on re-includes the kind", () => {
+  model();
+  st().selectItems(["room"], "only");
+  st().openMirror();
+  st().setMirrorRiderEnabled("openings", false);
+  st().setMirrorRiderEnabled("openings", true);
+  assert.equal(st().mirrorDraft?.disabledRiders, undefined, "ticking every kind back on clears the list entirely");
+});
+
+test("a registered plugin mirror rider's apply() runs in the SAME undo step as the mirror", () => {
+  model();
+  let seenStructure: string | null | undefined;
+  let seenSpaceMap: Map<string, string> | undefined;
+  const off = registerBuilderMirrorRiders({
+    id: "test-config",
+    label: "Test config",
+    count: (c) => (c.spaceNameMap.has("Room") ? 1 : 0),
+    apply: (c) => {
+      seenStructure = c.structure;
+      seenSpaceMap = new Map(c.spaceNameMap);
+      return { ...c.docExtras, testConfig: [{ NAME: "row1", SPACE_NAME: c.spaceNameMap.get("Room") }] };
+    },
+  });
+  try {
+    st().selectItems(["room"], "only");
+    st().openMirror();
+    const kinds = st().mirrorRiderKinds();
+    assert.equal(kinds.find((k) => k.id === "test-config")?.count, 1, "the panel shows the plugin kind, ticked by default");
+
+    const past = st().past.length;
+    st().setMirrorDraft({ axis: 0, planeMode: "custom", offset: 10 });
+    st().applyMirror();
+
+    assert.equal(st().past.length, past + 1, "still one undo step for the mirror AND the rider's docExtras patch");
+    assert.deepEqual(st().docExtras.testConfig, [{ NAME: "row1", SPACE_NAME: "Room_01" }]);
+    assert.equal(seenStructure, "Hull");
+    assert.deepEqual(seenSpaceMap && [...seenSpaceMap], [["Room", "Room_01"]]);
+
+    st().undo();
+    assert.deepEqual(st().docExtras.testConfig, undefined, "the rider's patch is undone with the rest of the mirror");
+  } finally {
+    off();
+  }
+});
+
+test("unticking a plugin rider's kind skips its apply()", () => {
+  model();
+  let applied = false;
+  const off = registerBuilderMirrorRiders({
+    id: "test-config",
+    label: "Test config",
+    count: (c) => (c.spaceNameMap.has("Room") ? 1 : 0),
+    apply: (c) => {
+      applied = true;
+      return { ...c.docExtras, testConfig: [{ NAME: "row1" }] };
+    },
+  });
+  try {
+    st().selectItems(["room"], "only");
+    st().openMirror();
+    st().setMirrorRiderEnabled("test-config", false);
+    st().setMirrorDraft({ axis: 0, planeMode: "custom", offset: 10 });
+    st().applyMirror();
+    assert.equal(applied, false);
+    assert.equal(st().docExtras.testConfig, undefined);
+  } finally {
+    off();
+  }
 });

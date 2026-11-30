@@ -15,6 +15,8 @@
 import {mirrorBox, mirrorPlanePosition, mirrorRotation, mirrorSpaceSide, unionBounds, type MirrorPlaneMode} from "@/utils/cellbuilder/mirror";
 import {equipmentRiders, openingRiders} from "@/utils/cellbuilder/spaceRiders";
 import {nextFreeName} from "@/utils/cellbuilder/names";
+import {groupToStructureName} from "@/utils/cellbuilder/groups";
+import {builderMirrorRiders, type BuilderMirrorRiderContext} from "@/plugins/builderMirrorRiders";
 import type {BuilderCell} from "./types";
 import type {CellBuilderSlice} from "./state";
 import {nextId} from "./shared";
@@ -25,6 +27,21 @@ export interface MirrorDraft {
   /** Added to the plane's own position for `planeMode` ("custom": the plane's absolute
    * coordinate, bounds ignored). */
   offset: number;
+  /** Rider kinds the user has UNticked in the panel: the builtin "equipments"/"openings" ids,
+   * or a registered plugin rider's own id. Absent (or empty) while every present kind is still
+   * ticked -- the default, and the shape `openMirror`/a plain axis-or-offset edit leaves a
+   * freshly-opened draft in (`{axis, planeMode, offset}`, no extra key). */
+  disabledRiders?: string[];
+}
+
+/** One rider kind the Mirror panel can show a checkbox for: present means it has at least one
+ * row among the spaces the open draft would mirror. `mirrorRiderKinds()`'s own return shape. */
+export interface MirrorRiderKind {
+  /** "equipments" | "openings" | a registered plugin rider's own id. */
+  id: string;
+  label: string;
+  count: number;
+  enabled: boolean;
 }
 
 /** `name` without a trailing `_NN` -- `nextFreeName` numbers the copy again (duplicateSlice.ts's
@@ -45,12 +62,21 @@ export interface MirrorSlice {
   /** Patch the open draft -- a live preview reads it back (mirrorPreview.ts). No-op when the
    * panel is not open. */
   setMirrorDraft: (patch: Partial<MirrorDraft>) => void;
+  /** Tick/untick one rider kind ("equipments", "openings", or a plugin rider's id) in the open
+   * draft. No-op when the panel is not open. */
+  setMirrorRiderEnabled: (id: string, enabled: boolean) => void;
   /** Close the panel without applying anything. */
   cancelMirror: () => void;
   /** The cells the open draft would mirror: the explicit selection plus, for each selected
-   * space, its own equipment and openings (not themselves necessarily selected) -- what the
-   * live preview and `applyMirror` both read. Empty when the panel is not open. */
+   * space, its own equipment and openings (not themselves necessarily selected, and only for a
+   * kind not UNticked in the draft) -- what the live preview and `applyMirror` both read. Empty
+   * when the panel is not open. */
   mirrorSelection: () => BuilderCell[];
+  /** The rider kinds actually present for the open draft's selection (count > 0): the builtin
+   * "Equipments"/"Openings" plus every registered plugin rider (`registerBuilderMirrorRiders`)
+   * with its own non-zero count -- what the Mirror panel renders one checkbox per. Empty when
+   * the panel is not open, or nothing selected has riders of any kind. */
+  mirrorRiderKinds: () => MirrorRiderKind[];
   /** Make the mirrored copy (the explicit selection, plus a mirrored space's own equipment and
    * openings), select it and arm the move gizmo, exactly as `duplicateSelection` does; close the
    * panel. One undo step. Returns the new ids, or null when there was nothing to mirror. */
@@ -68,6 +94,50 @@ function explicitSelection(s: {selectedCellIds: string[]; selection: {kind: stri
   return ids.map((id) => s.cells[id]).filter((c): c is BuilderCell => !!c && c.kind !== "loft");
 }
 
+/** The post-mirror name each of `selected`'s own SPACE cells would get: the same nameStem +
+ * nextFreeName rule `applyMirror` names them with, in order, run against a probe copy of
+ * `cells` extended as each name is picked (so two selected spaces sharing a stem still predict
+ * distinct names) -- without mirroring anything. Equipment/openings are never keyed by this
+ * map; a plugin rider only ever re-targets a SPACE_NAME. Used for both the panel's rider-count
+ * preview and (recomputed fresh, from the real mirror) `applyMirror` itself. */
+function predictedSpaceNameMap(selected: readonly BuilderCell[], cells: Readonly<Record<string, BuilderCell>>): Map<string, string> {
+  const map = new Map<string, string>();
+  let probe: Record<string, {name: string}> = cells;
+  let n = 0;
+  for (const c of selected) {
+    if (c.kind !== "cell") continue;
+    const name = nextFreeName(nameStem(c.name), probe);
+    map.set(c.name, name);
+    probe = {...probe, [`__mirror_probe_${n++}`]: {name}};
+  }
+  return map;
+}
+
+/** The STRUCTURE_NAME of the first SPACE in `selected`, or null for one in the open (no
+ * structure) -- `BuilderMirrorRiderContext.structure`. */
+function selectionStructure(selected: readonly BuilderCell[]): string | null {
+  const group = selected.find((c) => c.kind === "cell")?.group;
+  return groupToStructureName(group) ?? null;
+}
+
+/** `ctx` for every registered mirror rider's `count`/`apply`: the plane geometry plus a
+ * (predicted, for a live preview; real, from the actual mirror) space-name map. */
+function riderContext(
+  docExtras: Readonly<Record<string, unknown>>,
+  spaceNameMap: ReadonlyMap<string, string>,
+  selected: readonly BuilderCell[],
+  draft: MirrorDraft,
+  planePosition: number,
+): BuilderMirrorRiderContext {
+  return {
+    spaceNameMap,
+    axis: draft.axis,
+    planePosition,
+    structure: selectionStructure(selected),
+    docExtras,
+  };
+}
+
 export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
   return {
     mirrorDraft: null,
@@ -78,33 +148,85 @@ export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
       return true;
     },
     setMirrorDraft: (patch) => set((s) => (s.mirrorDraft ? {mirrorDraft: {...s.mirrorDraft, ...patch}} : {})),
+    setMirrorRiderEnabled: (id, enabled) =>
+      set((s) => {
+        if (!s.mirrorDraft) return {};
+        const disabled = new Set(s.mirrorDraft.disabledRiders ?? []);
+        if (enabled) disabled.delete(id);
+        else disabled.add(id);
+        const {axis, planeMode, offset} = s.mirrorDraft;
+        const next: MirrorDraft = {axis, planeMode, offset};
+        if (disabled.size) next.disabledRiders = [...disabled];
+        return {mirrorDraft: next};
+      }),
     cancelMirror: () => set({mirrorDraft: null}),
     mirrorSelection: () => {
       const s = get();
       if (!s.mirrorDraft) return [];
+      const disabled = new Set(s.mirrorDraft.disabledRiders ?? []);
       const selected = explicitSelection(s);
       const ids = new Set(selected.map((c) => c.id));
       const out = [...selected];
       for (const cell of selected) {
         if (cell.kind !== "cell") continue;
-        for (const id of equipmentRiders(s, cell)) {
-          if (ids.has(id)) continue;
-          const c = s.cells[id];
-          if (c) {
-            ids.add(id);
-            out.push(c);
+        if (!disabled.has("equipments")) {
+          for (const id of equipmentRiders(s, cell)) {
+            if (ids.has(id)) continue;
+            const c = s.cells[id];
+            if (c) {
+              ids.add(id);
+              out.push(c);
+            }
           }
         }
-        for (const id of openingRiders(s, cell).keys()) {
-          if (ids.has(id)) continue;
-          const c = s.cells[id];
-          if (c) {
-            ids.add(id);
-            out.push(c);
+        if (!disabled.has("openings")) {
+          for (const id of openingRiders(s, cell).keys()) {
+            if (ids.has(id)) continue;
+            const c = s.cells[id];
+            if (c) {
+              ids.add(id);
+              out.push(c);
+            }
           }
         }
       }
       return out;
+    },
+    mirrorRiderKinds: () => {
+      const s = get();
+      const draft = s.mirrorDraft;
+      if (!draft) return [];
+      const disabled = new Set(draft.disabledRiders ?? []);
+      const selected = explicitSelection(s);
+      const kinds: MirrorRiderKind[] = [];
+
+      let equipCount = 0;
+      let openCount = 0;
+      for (const cell of selected) {
+        if (cell.kind !== "cell") continue;
+        equipCount += equipmentRiders(s, cell).length;
+        openCount += openingRiders(s, cell).size;
+      }
+      if (equipCount > 0) kinds.push({id: "equipments", label: "Equipments", count: equipCount, enabled: !disabled.has("equipments")});
+      if (openCount > 0) kinds.push({id: "openings", label: "Openings", count: openCount, enabled: !disabled.has("openings")});
+
+      const plugins = builderMirrorRiders();
+      if (plugins.length && selected.some((c) => c.kind === "cell")) {
+        const bounds = unionBounds(selected);
+        const planePosition = mirrorPlanePosition(bounds, draft.axis, draft.planeMode, draft.offset, s.gridStep);
+        const spaceNameMap = predictedSpaceNameMap(selected, s.cells);
+        const ctx = riderContext(s.docExtras, spaceNameMap, selected, draft, planePosition);
+        for (const rider of plugins) {
+          let count = 0;
+          try {
+            count = rider.count(ctx);
+          } catch (err) {
+            console.warn(`[builder mirror] rider "${rider.id}" count() threw -- treated as 0`, err);
+          }
+          if (count > 0) kinds.push({id: rider.id, label: rider.label, count, enabled: !disabled.has(rider.id)});
+        }
+      }
+      return kinds;
     },
     applyMirror: () => {
       const s0 = get();
@@ -116,6 +238,10 @@ export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
       }
       const bounds = unionBounds(selected);
       const planePos = mirrorPlanePosition(bounds, draft.axis, draft.planeMode, draft.offset, s0.gridStep);
+      const disabled = new Set(draft.disabledRiders ?? []);
+      // Filled in by the mirror set() below with the REAL (committed) names, for the plugin
+      // riders that run right after it, in the same transaction.
+      const committedSpaceNameMap = new Map<string, string>();
 
       get().beginTransaction();
       try {
@@ -126,7 +252,7 @@ export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
           // copy's new name, so a mirrored rider's SPACE_NAME is retargeted to the copy, never
           // left pointing at the original.
           const idMap = new Map<string, string>();
-          const spaceNameMap = new Map<string, string>();
+          const spaceNameMap = committedSpaceNameMap;
 
           const mirrorOne = (cell: BuilderCell): void => {
             const box = mirrorBox(cell, draft.axis, planePos);
@@ -149,7 +275,10 @@ export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
             // A mirrored space's own equipment and openings come along too, mirrored --
             // even when they were not themselves part of the explicit selection.
             if (cell.kind !== "cell") continue;
-            const riderIds = new Set<string>([...equipmentRiders(s, cell), ...openingRiders(s, cell).keys()]);
+            const riderIds = new Set<string>([
+              ...(disabled.has("equipments") ? [] : equipmentRiders(s, cell)),
+              ...(disabled.has("openings") ? [] : [...openingRiders(s, cell).keys()]),
+            ]);
             for (const rid of riderIds) {
               if (idMap.has(rid)) continue; // independently selected too: already copied
               const rc = s.cells[rid];
@@ -173,6 +302,25 @@ export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
           set({mirrorDraft: null});
           return null;
         }
+
+        // Plugin mirror riders: every TICKED one runs now, after the mirrored copies (and their
+        // SPACE_NAME retargeting) are already committed above -- same transaction, so it lands
+        // in the SAME undo step as the mirror itself.
+        const plugins = builderMirrorRiders().filter((r) => !disabled.has(r.id));
+        if (plugins.length) {
+          set((s) => {
+            let docExtras = s.docExtras;
+            for (const rider of plugins) {
+              try {
+                docExtras = rider.apply(riderContext(docExtras, committedSpaceNameMap, selected, draft, planePos));
+              } catch (err) {
+                console.warn(`[builder mirror] rider "${rider.id}" apply() threw -- its rows were not carried over`, err);
+              }
+            }
+            return docExtras === s.docExtras ? {} : {docExtras, dirty: true};
+          });
+        }
+
         set({
           selection: {kind: "cell", cellId: newIds[newIds.length - 1]},
           selectedCellIds: newIds,

@@ -155,6 +155,8 @@ test("the root entry point re-exports only the dependency-free leaves", () => {
     // Builder cell-menu items: a plain module-level registry, no store or DOM (unlike builder
     // refs, which need the store to refresh their projection).
     "@/plugins/builderCellMenuItems",
+    // Builder mirror riders: same shape -- a plain module-level registry, no store or DOM.
+    "@/plugins/builderMirrorRiders",
     "@/plugins/registryTypes/scene",
     // Weld types as people read them: the symbols (generated geometry, no imports) and the short names.
     "@/utils/weldSymbols",

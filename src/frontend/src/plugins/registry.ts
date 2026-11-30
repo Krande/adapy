@@ -662,7 +662,17 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          "restore" | null (`open()`'s new `origin` option). `PositionedMenu`'s `KebabMenuItem`
 //          (`/layout`) gains an optional `shortcut` -- a plugin's own cell-menu rows can show a
 //          key hint the same way core's now do.
-export const PLUGIN_API_VERSION = "1.43.0";
+//   1.44.0 Additive, all feature-detectable. The builder's Mirror panel takes a plugin's own
+//          rider kind: `registerBuilderMirrorRiders(rider)` / `releaseBuilderMirrorRiders(id)`
+//          (`BuilderMirrorRider` = `{id, label, count(ctx), apply(ctx)}`, `BuilderMirrorRiderContext`
+//          = `{spaceNameMap, axis, planePosition, structure, docExtras}`). The panel shows one
+//          checkbox per rider kind actually present for the mirrored spaces (built-in
+//          Equipments/Openings plus every registered plugin rider with a non-zero count),
+//          default ticked, with the count; unticking a kind leaves it out of the mirror. A
+//          ticked rider's `apply` runs in the SAME undo step as the mirror itself, once the
+//          mirrored copies already exist, and returns the next docExtras (the full object, not
+//          a partial merge).
+export const PLUGIN_API_VERSION = "1.44.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(

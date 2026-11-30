@@ -819,7 +819,13 @@
 //          `KebabMenuItem` gains an optional `shortcut` (a key hint rendered right-aligned,
 //          muted, in `PositionedMenu` -- the builder's cell context menu uses it for the actions
 //          that used to be keyboard-only). See PLUGIN_API_VERSION's 1.43.0 note.
-export const VIEWER_CORE_API_VERSION = "1.43.0";
+//   1.44.0 Kept in step with PLUGIN_API_VERSION 1.44.0. Additive: on this entry,
+//          `registerBuilderMirrorRiders`/`releaseBuilderMirrorRiders` and the types
+//          `BuilderMirrorRider`, `BuilderMirrorRiderContext` -- a plugin's own rider kind for the
+//          builder's Mirror panel, carried over (its `apply`, in the SAME undo step as the
+//          mirror) alongside the builtin Equipments/Openings riders. See PLUGIN_API_VERSION's
+//          1.44.0 note.
+export const VIEWER_CORE_API_VERSION = "1.44.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —
@@ -1255,6 +1261,13 @@ export type { BuilderRef, BuilderRefEdit, BuilderRefProvider, BuilderRefSpec } f
 // public surface, so it is not re-exported here.
 export { registerBuilderCellMenuItems, releaseBuilderCellMenuItems } from "@/plugins/builderCellMenuItems";
 export type { BuilderCellMenuContext, BuilderCellMenuItem, BuilderCellMenuItemProvider } from "@/plugins/registryTypes/scene";
+// Builder mirror riders (1.44.0): a plugin's own rider kind for the builder's Mirror panel (e.g.
+// a shell's per-space config rows), carried over alongside the builtin Equipments/Openings
+// riders. Same shape as the cell-menu items above: registration lives here directly, and
+// mirrorSlice.ts reads the registered riders through `@/plugins/builderMirrorRiders`'s own
+// `builderMirrorRiders()` -- not part of the public surface, so it is not re-exported here.
+export { registerBuilderMirrorRiders, releaseBuilderMirrorRiders } from "@/plugins/builderMirrorRiders";
+export type { BuilderMirrorRider, BuilderMirrorRiderContext } from "@/plugins/registryTypes/scene";
 export { isItemIncluded, itemIncludeState } from "@/utils/cellbuilder/include";
 export type { IncludeState } from "@/utils/cellbuilder/include";
 export { refIncludeState } from "@/utils/cellbuilder/refInclude";
