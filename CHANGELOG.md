@@ -2,6 +2,16 @@
 
 
 
+## v0.182.1 (2026-11-30)
+
+### Fix
+
+* fix(fea): solid beams from a later manifest, unloaded results stay unloaded, SIN bake progress follows its reading (#619)
+
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+Co-authored-by: adapy-bundle-bot &lt;adapy-bundle-bot@users.noreply.github.com&gt; ([`9050a15`](https://github.com/Krande/adapy/commit/9050a157f2f5fec0eae88a664e428b8eb73d75ee))
+
+
 ## v0.182.0 (2026-11-29)
 
 ### Feature
