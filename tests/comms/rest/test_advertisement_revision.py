@@ -21,7 +21,12 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from ada.comms.rest import job_transport  # noqa: E402
 from ada.comms.rest.app import create_app  # noqa: E402
-from ada.comms.rest.config import AuthConfig, LocalConfig, QueueConfig, Settings  # noqa: E402
+from ada.comms.rest.config import (  # noqa: E402
+    AuthConfig,
+    LocalConfig,
+    QueueConfig,
+    Settings,
+)
 from ada.comms.rest.queue import JobQueue  # noqa: E402
 
 
