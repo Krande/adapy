@@ -2,6 +2,15 @@
 
 
 
+## v0.184.1 (2026-11-30)
+
+### Fix
+
+* fix(meshing): partition plates in one OCC fragment; gmsh no longer meshes superseded surfaces (#623)
+
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt; ([`9d54703`](https://github.com/Krande/adapy/commit/9d54703c14904d60c95be34f21c1f42b88f769c1))
+
+
 ## v0.184.0 (2026-11-30)
 
 ### Feature
