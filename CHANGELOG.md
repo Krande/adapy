@@ -2,6 +2,26 @@
 
 
 
+## v0.185.0 (2026-11-30)
+
+### Feature
+
+* feat: faster Pyodide cold start: trimesh off the import ada path, install progress counted by the job watchdog (#625)
+
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+Co-authored-by: adapy-bundle-bot &lt;adapy-bundle-bot@users.noreply.github.com&gt; ([`f5a2968`](https://github.com/Krande/adapy/commit/f5a2968c6bae60541cb8f5d449c6f2d526d8ee35))
+
+
+## v0.184.2 (2026-11-30)
+
+### Fix
+
+* fix(viewer): refetch worker-advertised catalogs when the advertisements move (#624)
+
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+Co-authored-by: adapy-bundle-bot &lt;adapy-bundle-bot@users.noreply.github.com&gt; ([`6433443`](https://github.com/Krande/adapy/commit/6433443955f277089a9a11fe2f1102a1b3eba544))
+
+
 ## v0.184.1 (2026-11-30)
 
 ### Fix

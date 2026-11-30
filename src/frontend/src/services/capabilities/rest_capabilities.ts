@@ -230,6 +230,11 @@ export class RESTProceduralModelCapability implements ProceduralModelCapability 
     return await viewerApi.proceduralBlueprints(scope, engine);
   }
 
+  async advertisementRevision(): Promise<string | null> {
+    const { viewerApi } = await api();
+    return await viewerApi.advertisementRevision();
+  }
+
   async syncCatalogEntry(
     scope: string,
     kind: ProceduralSyncableCatalogKind,

@@ -129,3 +129,44 @@ describe("Pyodide converter wiring", () => {
     assert.equal((src.match(/watchdog\.clear\(\);/g) || []).length, 3);
   });
 });
+
+describe("Pyodide worker install progress", () => {
+  const src = fs
+    .readFileSync(path.resolve(import.meta.dirname, "../../utils/pyodide/pyodide_worker.js"), "utf8")
+    .replace(/\r\n/g, "\n");
+  // The worker's own log/loadPackages/logDone, run against a stand-in pyodide and postMessage.
+  const start = src.indexOf("function log(");
+  const helpers = src.slice(start, src.indexOf("\n}\n", src.indexOf("async function logDone(", start)) + 3);
+
+  function load(loadPackage: (names: string[], opts: Record<string, (m: string) => void>) => Promise<void>) {
+    const posted: { type: string; message: string }[] = [];
+    const self = { postMessage: (m: { type: string; message: string }) => posted.push(m) };
+    const make = new Function("self", "pyodide", `${helpers}; return {loadPackages, logDone};`);
+    return { posted, ...(make(self, { loadPackage }) as { loadPackages: (n: string[]) => Promise<void>; logDone: (l: string, s: () => Promise<unknown>) => Promise<unknown> }) };
+  }
+
+  it("posts Pyodide's per-package lines and errors, which the watchdog counts as progress", async () => {
+    const w = load(async (names, opts) => {
+      for (const n of names) opts.messageCallback(`Loading ${n}`);
+      opts.errorCallback("a warning");
+    });
+    await w.loadPackages(["pandas", "scipy"]);
+    assert.deepEqual(
+      w.posted.map((m) => [m.type, m.message]),
+      [["log", "Loading pandas"], ["log", "Loading scipy"], ["log", "a warning"]],
+    );
+  });
+
+  it("posts a line when a long install step finishes", async () => {
+    const w = load(async () => {});
+    assert.equal(await w.logDone("Installing trimesh", async () => 7), 7);
+    assert.equal(w.posted.length, 1);
+    assert.match(w.posted[0].message, /^Installing trimesh done in \d+\.\d s$/);
+  });
+
+  it("loads every package through the logging helper", () => {
+    assert.equal((src.match(/pyodide\.loadPackage\(/g) || []).length, 1);
+    assert.match(src, /return pyodide\.loadPackage\(names, LOAD_PACKAGE_LOGGING\);/);
+    assert.match(src, /const LOAD_PACKAGE_LOGGING = \{messageCallback: log, errorCallback: log\};/);
+  });
+});

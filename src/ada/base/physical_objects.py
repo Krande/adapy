@@ -3,8 +3,6 @@ from __future__ import annotations
 import pathlib
 from typing import TYPE_CHECKING, Callable, Iterable, Literal
 
-import trimesh
-
 from ada.api.transforms import Placement
 from ada.base.root import Root
 from ada.base.types import GeomRepr
@@ -16,6 +14,7 @@ from ada.visit.config import ExportConfig
 
 if TYPE_CHECKING:
     import numpy as np
+    import trimesh
 
     from ada import FEM, Boolean, BoolHalfSpace, Point
     from ada.cad import ShapeHandle
