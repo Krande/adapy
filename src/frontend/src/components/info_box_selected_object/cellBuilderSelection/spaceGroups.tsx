@@ -207,7 +207,7 @@ export function useSpaceGroups(cell: BuilderCell, selection: BuilderSelection): 
             <button
               className={btn}
               onClick={() => insertOpeningOnFace(cell.id, selection.faceIndex!, "window")}
-              title="Add a window opening straddling this face (1.2 × 1.0 m, 1.0 m sill)"
+              title="Add a window opening straddling this face (1.3 × 1.3 m, 1.3 m sill)"
             >
               + Window
             </button>
