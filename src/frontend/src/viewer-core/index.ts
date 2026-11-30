@@ -823,8 +823,15 @@
 //          `registerBuilderMirrorRiders`/`releaseBuilderMirrorRiders` and the types
 //          `BuilderMirrorRider`, `BuilderMirrorRiderContext` -- a plugin's own rider kind for the
 //          builder's Mirror panel, carried over (its `apply`, in the SAME undo step as the
-//          mirror) alongside the builtin Equipments/Openings riders. See PLUGIN_API_VERSION's
-//          1.44.0 note.
+//          mirror) alongside the builtin Equipments/Openings riders.
+//          Also: `basePanelTitle(id)` (a panel's own core/plugin-registered title, never a
+//          shell's override -- so the command palette keeps matching a renamed panel by its
+//          original name too); `isTopLevelPanel`/`listTopLevelPanels(env)` (every registered
+//          panel that is not a tab/section hosted inside another, for a shell's own "every
+//          panel" listing); `revealPanel(id, {tab})` (opens a panel and switches it to one of
+//          its declared `PanelSpec.tabs`, through the panel's own `selectTab`); the type
+//          `PanelTab` (`{id, label, aliases?, available?}`) and `PanelSpec`'s new `aliases`,
+//          `tabs` and `selectTab` fields. See PLUGIN_API_VERSION's 1.44.0 note.
 export const VIEWER_CORE_API_VERSION = "1.44.0";
 
 // ---------------------------------------------------------------------------
@@ -1229,18 +1236,22 @@ export type {
   PanelPlacements,
   PanelProps,
   PanelSpec,
+  PanelTab,
   PresetId,
   RegisteredPanel,
   ZoneId,
 } from "@/layout/panel";
 export {
+  basePanelTitle,
   getPanel,
   isPanelAvailable,
+  isTopLevelPanel,
   listPanels,
   listToolbarPanels,
+  listTopLevelPanels,
   registerPanel,
 } from "@/layout/registry";
-export { hide, isPanelOpen, reveal, setRevealElsewhere, toggle } from "@/layout/reveal";
+export { hide, isPanelOpen, reveal, revealPanel, setRevealElsewhere, toggle } from "@/layout/reveal";
 // A shell that shows Settings in its own window registers it here, so core's "open this setting" commands
 // and the Options panel's Settings button open that window (on the setting's page). Light: no panels.
 export { setSettingsHost } from "@/components/settings/settingsTab";

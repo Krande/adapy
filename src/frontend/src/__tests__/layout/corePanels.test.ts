@@ -391,3 +391,42 @@ test("the Layers panel has no top-bar button: it is opened from beside what draw
   assert.equal(useLayersPanelStore.getState().panelOpen, true);
   useLayersPanelStore.setState({ panelOpen: false });
 });
+
+// ── the Selection tree panel's declared tabs (Scene/Systems/Sources) and aliases ────────────
+
+test("the Selection tree panel is findable as 'outliner' even on core's own UI, and declares its Scene/Systems/Sources tabs", () => {
+  const tree = getPanel(CORE_PANEL_IDS.tree)!;
+  assert.ok(tree.aliases?.includes("outliner"));
+  assert.deepEqual(tree.tabs?.map((t) => t.id), ["files", "systems", "assets"]);
+  assert.equal(tree.tabs?.find((t) => t.id === "assets")?.label, "Sources");
+});
+
+test("the Storage panel has aliases for how users actually refer to it", () => {
+  assert.ok(getPanel(CORE_PANEL_IDS.storage)!.aliases?.includes("files"));
+});
+
+test("revealPanel({tab: 'assets'}) opens the tree panel and switches the real asset browser store to Sources", async () => {
+  const { useAssetBrowserStore } = await import("@/state/assetBrowserStore");
+  const { revealPanel } = await import("@/layout/reveal");
+  const win = globalThis.window as unknown as { COMMS_MODE?: string };
+  const wasMode = win.COMMS_MODE;
+  win.COMMS_MODE = "rest";
+  useAssetBrowserStore.setState({ tab: "files" });
+  try {
+    assert.equal(useTreeViewStore.getState().isTreeCollapsed, true);
+    assert.equal(revealPanel(CORE_PANEL_IDS.tree, { tab: "assets" }), true);
+    assert.equal(useTreeViewStore.getState().isTreeCollapsed, false, "the panel itself opened");
+    assert.equal(useAssetBrowserStore.getState().tab, "assets", "and switched to Sources");
+  } finally {
+    useAssetBrowserStore.setState({ tab: "files" });
+    win.COMMS_MODE = wasMode;
+  }
+});
+
+test("the tree panel's selectTab warns (no throw) on an id it does not recognise, and leaves the store untouched", async () => {
+  const { useAssetBrowserStore } = await import("@/state/assetBrowserStore");
+  useAssetBrowserStore.setState({ tab: "files" });
+  const tree = getPanel(CORE_PANEL_IDS.tree)!;
+  assert.doesNotThrow(() => tree.selectTab?.("not-a-real-tab"));
+  assert.equal(useAssetBrowserStore.getState().tab, "files");
+});

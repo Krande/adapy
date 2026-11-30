@@ -672,6 +672,15 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          ticked rider's `apply` runs in the SAME undo step as the mirror itself, once the
 //          mirrored copies already exist, and returns the next docExtras (the full object, not
 //          a partial merge).
+//          Also: a panel's command is found by the command palette under its own core title
+//          (`basePanelTitle`) AND any shell's override title, and under declared `PanelSpec.aliases`
+//          (e.g. "outliner" for the Selection tree panel) -- a shell renaming a panel for display no
+//          longer makes it unfindable by its original name. A panel's own inner tabs (`PanelSpec.tabs`:
+//          `PanelTab` = `{id, label, aliases?, available?}`) each get their own palette command,
+//          revealing the panel on that tab via the new `revealPanel(id, {tab})` (`PanelSpec.selectTab`
+//          is the panel's own write side-channel for it). `isTopLevelPanel` and `listTopLevelPanels`
+//          pull out the "not a tab/section of another panel" rule the palette's panel commands already
+//          used, so a shell's own "every panel" listing (a View menu, say) agrees with the palette.
 export const PLUGIN_API_VERSION = "1.44.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
