@@ -458,9 +458,10 @@ export async function bakeFeaCaseInBrowser(
 
 /** Where a browser bake read its source from (the network, or the source's OPFS copy). */
 function logSourceCache(sourceKey: string) {
-    return (s: {networkBytes: number; cacheBytes: number}) =>
+    return (s: {networkBytes: number; cacheBytes: number; filledBytes: number; fillMs: number}) =>
         console.info(
             `[fea] ${sourceKey}: ${(s.networkBytes / 1e6).toFixed(0)} MB from the network, ` +
-                `${(s.cacheBytes / 1e6).toFixed(0)} MB from its OPFS copy`,
+                `${(s.cacheBytes / 1e6).toFixed(0)} MB from its OPFS copy` +
+                (s.filledBytes ? ` (${(s.filledBytes / 1e6).toFixed(0)} MB downloaded into it first, in ${(s.fillMs / 1000).toFixed(1)}s)` : ""),
         );
 }

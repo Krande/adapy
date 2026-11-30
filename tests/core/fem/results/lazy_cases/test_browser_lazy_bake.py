@@ -585,6 +585,58 @@ def test_a_reader_opened_from_the_index_reads_what_a_scan_reads(large_deck, smal
                 assert list(indexed.iter_records(name)) == list(mapped.iter_records(name)), name
 
 
+def test_a_base_bake_given_the_index_opens_from_it_and_ships_it(large_deck, small_page_cache):
+    """The browser's base bake, handed the source's record index (built natively from its OPFS
+    copy, or a worker's): the SIN is opened from it -- no walk -- the bake is the one a walk
+    gives, and the index shipped is the one given, not rebuilt."""
+    from ada.fem.formats.sesam.results.sin_index import INDEX_NAME
+
+    walked = _Sink()
+    wasm_convert.run_stream("fea", "sin", "glb", _FileFetcher(large_deck.path), upload=walked)
+    data = _index_from_bake(walked)
+
+    sink = _Sink()
+    fetcher = _CountingFetcher(large_deck.path)
+    stages: list[str] = []
+    wasm_convert.run_stream(
+        "fea", "sin", "glb", fetcher, upload=sink, index=data, on_progress=lambda s, f: stages.append(s)
+    )
+    assert sink.files[INDEX_NAME] == data
+    assert not any(s.startswith("indexing the result records") for s in stages), "no walk"
+    assert not any(s.startswith("writing the record index") for s in stages), "not rebuilt"
+    # The same bake: the same manifest, the same blobs.
+    a, b = walked.manifests[-1], sink.manifests[-1]
+    for key in ("fields", "combination_steps", "baked_steps", "source_index", "mesh"):
+        assert a.get(key) == b.get(key), key
+    for name, blob in walked.files.items():
+        if name.endswith(".bin") and name != INDEX_NAME:
+            assert sink.files.get(name) == blob, name
+    # Without the walk, the file is not read whole: only what the mesh and the first case need.
+    assert fetcher.bytes < large_deck.path.stat().st_size
+
+
+def test_a_base_bake_given_another_sources_index_walks_the_file(large_deck, synthetic_deck):
+    from ada.fem.formats.sesam.results.sin_index import INDEX_NAME
+
+    other = _Sink()
+    wasm_convert.run_stream("fea", "sin", "glb", _FileFetcher(synthetic_deck.deck.path), upload=other)
+    wrong = _index_from_bake(other)
+    sink = _Sink()
+    stages: list[str] = []
+    wasm_convert.run_stream(
+        "fea",
+        "sin",
+        "glb",
+        _FileFetcher(large_deck.path),
+        upload=sink,
+        index=wrong,
+        on_progress=lambda s, f: stages.append(s),
+    )
+    assert any(s.startswith("indexing the result records") for s in stages), "refused: the file is walked"
+    assert sink.files[INDEX_NAME] != wrong, "the index shipped is the one the walk built"
+    assert sink.manifests[-1]["fields"]
+
+
 def test_the_worker_bake_writes_the_same_index(large_deck, tmp_path):
     """The worker's bake (from a path, mmap) lists an index a range reader can open."""
     from ada.fem.formats.sesam.results.byte_source import (
