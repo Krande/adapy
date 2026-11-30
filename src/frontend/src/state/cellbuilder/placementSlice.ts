@@ -15,7 +15,7 @@
 import {activeStructure, groupToStructureName, structureNameToGroup} from "@/utils/cellbuilder/groups";
 import {hostSpaceForLocation} from "@/utils/cellbuilder/equipmentHost";
 import {equipmentNameStem, nextFreeName} from "@/utils/cellbuilder/names";
-import {BOX_FACE_SIDES, extrudeBox, faceCenter, farFaceAfterExtrude, placeInCell, quantizeVec, type CellSide, type CellSurface, type Vec3} from "@/utils/cellbuilder/snap";
+import {BOX_FACE_SIDES, extrudeBox, faceCenter, farFaceAfterExtrude, placeInCell, quantize, quantizeVec, type CellSide, type CellSurface, type Vec3} from "@/utils/cellbuilder/snap";
 import type {BuilderCell} from "./types";
 import type {CellBuilderSlice} from "./state";
 import {nextId} from "./shared";
@@ -156,11 +156,13 @@ export const createPlacementSlice: CellBuilderSlice<PlacementSlice> = (set) => {
         const name = nextFreeName(equipmentNameStem(eqType), s.cells);
         const size: Vec3 = [1, 1, 1];
         // Cell-local (X,Y) -> world origin (the cells map stores world coords);
-        // seat on the cell floor (origin z = cell floor).
-        const origin = quantizeVec(
-          [cell.origin[0] + local[0], cell.origin[1] + local[1], cell.origin[2]],
-          s.gridStep,
-        );
+        // seat on the cell floor (origin z = cell floor, EXACT — not grid-quantized,
+        // so the seat always touches the floor even when the floor itself is off-grid).
+        const origin: Vec3 = [
+          quantize(cell.origin[0] + local[0], s.gridStep),
+          quantize(cell.origin[1] + local[1], s.gridStep),
+          cell.origin[2],
+        ];
         const eqCell: BuilderCell = {
           id,
           name,

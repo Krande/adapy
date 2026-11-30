@@ -248,7 +248,12 @@ export type CellSide = "top" | "bottom";
  *   roof+bottom → into the cell, hung from the ceiling
  *   floor+top   → into the cell, standing on the floor
  *   floor+bottom→ under the cell, hung below the floor
- * All grid-quantized.
+ * X/Y are grid-quantized (the footprint centring). Z is NOT: it is derived
+ * from the cell's own (already-placed) surface coordinate exactly, so the
+ * equipment's seat always touches the surface. Quantizing z to the grid step
+ * used to float the seat off the surface whenever the surface itself was not
+ * an exact multiple of the step (e.g. a roof at 7.0 with a 0.65 step rounded
+ * to 7.15, leaving a 0.15 m gap).
  */
 export function placeInCell(
     cell: CellBox,
@@ -262,7 +267,7 @@ export function placeInCell(
     return [
         quantize(cell.origin[0] + cell.size[0] / 2 - size[0] / 2, step),
         quantize(cell.origin[1] + cell.size[1] / 2 - size[1] / 2, step),
-        quantize(z, step),
+        z,
     ];
 }
 
