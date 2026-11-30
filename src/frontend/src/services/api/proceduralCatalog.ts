@@ -283,6 +283,16 @@ export const proceduralCatalogApi = {
     return body.blueprints;
   },
 
+  /** A fingerprint of what workers advertise right now: it moves when a worker comes up,
+   * re-advertises or goes stale, and only then. Polled to tell when the worker-advertised
+   * catalogs above are worth fetching again. Null from a server that does not report one. */
+  async advertisementRevision(): Promise<string | null> {
+    const r = await authedFetch(`${runtime.apiBase()}/advertisements/revision`);
+    if (r.status === 404) return null;
+    const body = await jsonOrThrow<{ revision?: unknown }>(r, "advertisementRevision");
+    return typeof body.revision === "string" && body.revision ? body.revision : null;
+  },
+
   /** Space-cell types for the cellbuilder's + Cell picker: the union of the
    * built-in blueprints and any advertised by live workers, each tagged with its
    * origin and default size. */

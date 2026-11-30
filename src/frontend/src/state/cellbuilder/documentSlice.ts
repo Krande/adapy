@@ -16,6 +16,7 @@ import type {CellBuilderSlice} from "./state";
 import {currentScopePart} from "./shared";
 import {makeWithHistory} from "./historySlice";
 import {runBeforeCommit} from "./beforeCommit";
+import {startAdvertisementWatch, stopAdvertisementWatch} from "./advertisementWatch";
 import {BUILDER_DOC_KEYS, OPENING_SIDES, localOpeningColumns, type OpeningSide, unplacedOpeningsFromDoc, cellsFromDoc, containingCellName, DOC_SCHEMA_VERSION, docExtras, groupsFromDoc, loftMembersFromDoc, systemsFromDoc} from "./docCodec";
 
 /** Is a procedural document loaded for VIEWING with no editable session behind
@@ -129,6 +130,7 @@ export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) =
         // without one defaults to steel_stru); reconciled against the engine's
         // offered list by fetchBlueprints below.
         selectedBlueprint: doc.blueprint_name ?? "steel_stru",
+        requestedBlueprint: doc.blueprint_name ?? null,
         // Reflect the engine this model was built for in the dropdown (a
         // capability-engine example opens on that engine, not the adapy-default default).
         selectedEngine: doc.engine || "adapy-default",
@@ -176,10 +178,12 @@ export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) =
       // over from a previously-open model, so fit-all (Shift+A) and empty-space
       // cell placement use THIS model's bounds, not the last one's.
       get().recenterModel();
-      void get().fetchEquipmentTypes();
-      void get().fetchCellTypes();
-      void get().fetchOpeningTypes();
-      void get().fetchSystemTypes();
+      // Everything workers advertise: engines, this model's engine's blueprints (reconciling the
+      // selection loaded above against what the engine actually offers), the type pickers and
+      // design rulesets. Fetched again while the model is open whenever the advertisements move
+      // (a worker that finished starting after this, say): see advertisementWatch.
+      void get().refreshAdvertisedCatalogs();
+      startAdvertisementWatch(get);
       // Auto-update the catalog from code on open: if a code archetype changed
       // (new port, corrected height), refresh the scope's synced entries so a
       // recompile uses them. Quiet unless something actually changed.
@@ -189,14 +193,10 @@ export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) =
           if (res && res.updated.length + res.created.length > 0)
             void get().fetchEquipmentTypes();
         });
-      void get().fetchDesignRulesets();
-      void get().fetchEngines();
       void get().fetchDetailingEngines();
-      // Blueprints are engine-scoped; fetch for this model's engine and reconcile
-      // the selection loaded above against what the engine actually offers.
-      void get().fetchBlueprints();
     },
     close: () => {
+      stopAdvertisementWatch();
       get().hideResult();
       get().hideDetail();
       set({
@@ -393,6 +393,7 @@ export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) =
         equipmentCad: Boolean(doc.equipment_cad),
         designRules: doc.design_rules ?? "standard",
         selectedBlueprint: doc.blueprint_name ?? "steel_stru",
+        requestedBlueprint: doc.blueprint_name ?? null,
         selectedDetailing: doc.detailing ?? "none",
         past: [],
         future: [],

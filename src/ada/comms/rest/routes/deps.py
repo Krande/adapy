@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import pathlib
 import time
@@ -612,6 +613,35 @@ async def live_worker_specs(queue: JobQueue, field: str, fallback_field: str | N
                     if isinstance(slug, str) and slug and slug not in out:
                         out[slug] = {"slug": slug, "name": slug.replace("_", " ").title()}
     return out
+
+
+#: Registry-row keys that change on every heartbeat while what the worker advertises does not.
+#: Left out of the advertisement revision, which would otherwise move every heartbeat.
+_PER_HEARTBEAT_KEYS = frozenset({"last_heartbeat"})
+
+
+def advertisement_fingerprint(advertisements: object) -> str:
+    """A short, stable hash of ``advertisements`` (any JSON-able value): equal input, equal
+    answer, in every process. What :meth:`JobTransport.advertisement_revision` reports."""
+    payload = json.dumps(advertisements, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+async def live_advertisement_revision(queue: JobQueue) -> str:
+    """The advertisement revision behind a queue: a fingerprint of every LIVE worker's
+    registry row, the same set :func:`live_worker_specs` reads, less what changes on every
+    heartbeat. A worker coming up, re-registering a spec or going stale moves it; a heartbeat
+    that says nothing new does not."""
+    if not queue.enabled:
+        return advertisement_fingerprint([])
+    now = time.time()
+    rows = []
+    for w in sorted(await queue.list_workers(), key=lambda w: str(w.get("worker_id") or "")):
+        hb = w.get("last_heartbeat")
+        if not (isinstance(hb, (int, float)) and (now - hb) <= queue.WORKER_STALE_AFTER_S):
+            continue
+        rows.append({k: v for k, v in w.items() if k not in _PER_HEARTBEAT_KEYS})
+    return advertisement_fingerprint(rows)
 
 
 async def worker_advertised_exts(queue: JobQueue, worker_registry: dict) -> list[str]:
