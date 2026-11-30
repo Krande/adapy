@@ -9,7 +9,7 @@ import { OPENING_SIDES } from "@/state/cellbuilder/docCodec";
 import { equipmentCadFitted, resizeRefusal } from "@/utils/cellbuilder/cellResize";
 import { asMetaObject } from "@/utils/cellbuilder/metadata";
 import { LoftInfo } from "./LoftInfo";
-import { ParamNumber, ParamSelect, ParamText } from "./fields";
+import { lengthStep, ParamNumber, ParamSelect, ParamText } from "./fields";
 import { EquipmentSystems } from "./EquipmentSystems";
 import { MetadataFields } from "./MetadataFields";
 import { Field, PropertyItemLayout, propertyInputCls, type PropertyItemGroup, type PropertyItemParents } from "./PropertyItemLayout";
@@ -183,6 +183,8 @@ export const SelectionSection: React.FC<{ selection: BuilderSelection; place: { 
   // Whether an equipment's box follows its CAD model (no resize then).
   const equipmentCad = useCellBuilderStore((s) => s.equipmentCad);
   const equipmentTypes = useCellBuilderStore((s) => s.equipmentTypes);
+  const gridStep = useCellBuilderStore((s) => s.gridStep);
+  const step = lengthStep(gridStep);
   const cell = selection.kind === "ref" ? undefined : cells[selection.cellId];
   const parents = useItemParents(place, cell?.id);
   // Every kind's hooks run on every render (the rules of hooks); only the cell's kind is shown.
@@ -226,6 +228,7 @@ export const SelectionSection: React.FC<{ selection: BuilderSelection; place: { 
       geometry={{
         origin: cell.origin,
         size: cell.size,
+        step,
         ...(isEquipment ? { rotation: cell.rotation ?? [0, 0, 0] } : {}),
         onChange: ({ origin, size, rotation }) => {
           // Rotation and origin/size go through different store actions (setCellRotation vs
@@ -246,6 +249,7 @@ export const SelectionSection: React.FC<{ selection: BuilderSelection; place: { 
                   key: "cog",
                   label: "COG",
                   value: [Number(cell.params.COGx) || 0, Number(cell.params.COGy) || 0, Number(cell.params.COGz) || 0],
+                  step,
                   onChange: ([x, y, z]) => {
                     beginTransaction();
                     setCellParam(cell.id, "COGx", x);

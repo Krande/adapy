@@ -135,6 +135,59 @@ test("a picked equipment: where it is first (its space and structure), then its 
   }
 });
 
+test("length/coordinate fields step by the builder's own grid step, non-length fields keep their own", () => {
+  st().open("m", "Model", 1, doc);
+  st().setGridStep(0.65);
+  try {
+    const pump = Object.values(st().cells).find((c) => c.name === "pump")!;
+    st().setSelection({ kind: "cell", cellId: pump.id });
+    const html = inViewer(React.createElement(ObjectInfoBody));
+    // Position/Size (the Geometry grid) and COG: lengths, step the grid.
+    assert.match(html, /step="0\.65"[^>]*aria-label="Position X"/);
+    assert.match(html, /step="0\.65"[^>]*aria-label="Size X"/);
+    assert.match(html, /step="0\.65"[^>]*aria-label="COG X"/);
+    // Rotation is degrees, not a length: unaffected.
+    assert.match(html, /step="15"[^>]*aria-label="Rotation° Z"/);
+    // Mass (kg) is not a length: its own explicit step, unaffected.
+    assert.match(html, /step="100"[^>]*aria-label="Dry \[kg\] \(massDry\)"/);
+
+    const room = Object.values(st().cells).find((c) => c.name === "room")!;
+    st().setSelection({ kind: "cell", cellId: room.id });
+    const own = inViewer(React.createElement(ObjectInfoBody));
+    assert.match(own, /step="0\.65"[^>]*aria-label="Position X"/);
+    // Priority is unitless: its own explicit step, unaffected.
+    assert.match(own, /step="1"[^>]*aria-label="Priority \(PRIORITY\)"/);
+
+    // A structure's own Position (BuilderStructureSection, nothing picked): also a length.
+    st().setSelection(null);
+    st().setActiveGroup("Upper");
+    const idle = inViewer(React.createElement(ObjectInfoBody));
+    assert.match(idle, /step="0\.65"[^>]*aria-label="Structure Upper position X"/);
+
+    // A picked face's "Extend by" (spaceGroups.tsx): also a length.
+    st().setSelection({ kind: "face", cellId: room.id, faceIndex: 0 });
+    const faced = inViewer(React.createElement(ObjectInfoBody));
+    assert.match(faced, /step="0\.65"[^>]*aria-label="Extend by"/);
+  } finally {
+    st().close();
+    st().setGridStep(0.1);
+  }
+});
+
+test("gridStep 0 (no snap) falls back to a step of 0.1 for a length field, not step 0", () => {
+  st().open("m", "Model", 1, doc);
+  st().setGridStep(0);
+  try {
+    const pump = Object.values(st().cells).find((c) => c.name === "pump")!;
+    st().setSelection({ kind: "cell", cellId: pump.id });
+    const html = inViewer(React.createElement(ObjectInfoBody));
+    assert.match(html, /step="0\.1"[^>]*aria-label="Position X"/);
+  } finally {
+    st().close();
+    st().setGridStep(0.1);
+  }
+});
+
 test("a field's label carries the engine's help for its column as a tooltip, the column named first", () => {
   st().open("m", "Model", 1, doc);
   const engines = st().engines;

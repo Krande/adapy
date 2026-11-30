@@ -6,7 +6,7 @@
 import React from "react";
 import { useCellBuilderStore, type BuilderCell, type BuilderSelection } from "@/state/cellBuilderStore";
 import { BOX_FACE_SIDES, nextSpaceExcludeParams, spaceSideExcluded } from "@/utils/cellbuilder/snap";
-import { ParamCheck, ParamCombo, ParamNumber, ParamSelect, ParamText, btn } from "./fields";
+import { ParamCheck, ParamCombo, ParamNumber, ParamSelect, ParamText, btn, lengthStep } from "./fields";
 import { Field, FieldCheck, propertyInputCls, type PropertyItemGroup } from "./PropertyItemLayout";
 
 // The six side-exclude checkboxes, named and ordered by the viewer's own named views (Alt+1..6,
@@ -45,6 +45,7 @@ export function useSpaceGroups(cell: BuilderCell, selection: BuilderSelection): 
   const setCellGroup = useCellBuilderStore((s) => s.setCellGroup);
   const engines = useCellBuilderStore((s) => s.engines);
   const selectedEngine = useCellBuilderStore((s) => s.selectedEngine);
+  const gridStep = useCellBuilderStore((s) => s.gridStep);
   const supportsGrouping = Boolean(engines.find((e) => e.slug === selectedEngine)?.supports_grouping);
   // Select the stable blueprintOptions reference and derive the enclosed-cells
   // list in a memo. Returning ``... ?? []`` straight from the selector produced a
@@ -160,7 +161,7 @@ export function useSpaceGroups(cell: BuilderCell, selection: BuilderSelection): 
       fields: (
         <>
           <Field label="Extend by" help="Extend (negative contracts) this face outward">
-            <input type="number" step={0.1} className={`${propertyInputCls} w-20`} value={extendBy} aria-label="Extend by" onChange={(e) => setExtendBy(Number(e.target.value))} />
+            <input type="number" step={lengthStep(gridStep)} className={`${propertyInputCls} w-20`} value={extendBy} aria-label="Extend by" onChange={(e) => setExtendBy(Number(e.target.value))} />
             <button className={btn} onClick={() => applyFaceExtension(cell.id, selection.faceIndex!, extendBy)}>
               Apply
             </button>
