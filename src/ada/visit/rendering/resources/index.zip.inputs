@@ -1,13 +1,13 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 283d778ac6b38c05fe25ff93f16e8bf005801f06e455bc17fdb3392d3ee54201
-bundle-sha256 571fcb1e09e3a5fb0acdfdf2b03fc4dd7f0890a72a1b4b683b8adef7c440dfdf
+inputs-sha256 4b4b5be1160592dabeeba4fde3c3c29483309c0e9dc3b9d823f7c959658dee14
+bundle-sha256 c02b65319a3d2135b0e4d375b0b011bf3a9429e916052fff417ffd4b679cce99
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
 src/frontend/embed-script.cjs 1685f9c36e13c27adc7576ed6c84970dad32cdfb
-src/frontend/package-lock.json 58269235f77415180bca67ab50b3010cb3bc22e6
+src/frontend/package-lock.json f664c03066da693a5ea64e58f5e9a9d8ac9789eb
 src/frontend/package.json d9c6cef283aa09925a4599dfcb55af6b7c72d1f2
 src/frontend/packages/plugins/demo/package.json 460ae9409c0611500dab6d78f1171ce3ad688e16
 src/frontend/packages/plugins/demo/plugin.manifest.json 133c6e0f0b54b94ac9675c03896a392b4490bc55
@@ -331,7 +331,7 @@ src/frontend/src/components/info_box_selected_object/cellBuilderSelection/Metada
 src/frontend/src/components/info_box_selected_object/cellBuilderSelection/PropertyItemLayout.tsx c4f5a3899dd032375bf929baa3f003b35ee29a9a
 src/frontend/src/components/info_box_selected_object/cellBuilderSelection/SelectionSection.tsx cad27a181b13b9398d7ae142bd26af547dd883b3
 src/frontend/src/components/info_box_selected_object/cellBuilderSelection/fields.tsx b297492db236562fbea6276a1c2fde096504d65a
-src/frontend/src/components/info_box_selected_object/cellBuilderSelection/spaceGroups.tsx 8e8d02a5b9f80a6a10cead19df4aedec2ef37cba
+src/frontend/src/components/info_box_selected_object/cellBuilderSelection/spaceGroups.tsx a0de4addb307ec3ce0d2be70650a481a2471bb27
 src/frontend/src/components/info_box_selected_object/coreSections/cellbuilder.tsx 6c32b3e8a907efc41fd52470e134348821be46dd
 src/frontend/src/components/info_box_selected_object/coreSections/clashContact.tsx 1beb5e2dea04a74beeb66f32f53270a87958be26
 src/frontend/src/components/info_box_selected_object/coreSections/elementLinks.tsx 1bc6da3502b126318f24295750fd38d2a6ee6c9f
@@ -844,7 +844,7 @@ src/frontend/src/services/conversion/index.ts 194a2e4222813cc4ea9514696865913f73
 src/frontend/src/services/conversion/nativeBrepWriterPipeline.ts 72333f1b30b2cfd373329156cfe8d290acfbd4a8
 src/frontend/src/services/conversion/nativeCadGlbPipeline.ts 377fea7d9c7415ac997b8639eb392bac0b76573c
 src/frontend/src/services/conversion/preliminaryManifests.ts 32976e0b30b632f121f6d932976dcedab479a6bb
-src/frontend/src/services/conversion/pyodidePipeline.ts 59f94270bf46829ebec6c12153706087a48be1dc
+src/frontend/src/services/conversion/pyodidePipeline.ts ee4b94ac62b0461c1df903bb7363a1c355f31837
 src/frontend/src/services/conversion/serializerMatrix.ts 36b7ace58405963d5ed559c9cc852a107a6055a8
 src/frontend/src/services/conversion/serverPipeline.ts 03a443eaa63970724735801de83b29dab46bce57
 src/frontend/src/services/conversion/wasmSupport.ts 7c76d55217c55859426b512f81c0607ad6075862
@@ -940,7 +940,7 @@ src/frontend/src/state/cellbuilder/jobsSlice.ts 2076e7687696f526b6079f87cccd6a06
 src/frontend/src/state/cellbuilder/loftCells.ts 73255b57c593140150fb926989ac77d0a3a85832
 src/frontend/src/state/cellbuilder/loftSlice.ts 2fe546e29f6a4072cd64314d033bdcf050a09fb5
 src/frontend/src/state/cellbuilder/mirrorSlice.ts 405ce28b9c609284da3b99d6fa5d34c636d48d95
-src/frontend/src/state/cellbuilder/placementSlice.ts d77ef6912a751e8b6e2d3a9e64047a85054c5abd
+src/frontend/src/state/cellbuilder/placementSlice.ts 52a9492878e89ab4bfab106129377466adc2d852
 src/frontend/src/state/cellbuilder/proceduralIoSupport.ts d256a3955368f2784ffaec22dbd5efcb3d9a942c
 src/frontend/src/state/cellbuilder/refsSlice.ts 9a2c2e70da198beb5f80680e1e08500fb294e6eb
 src/frontend/src/state/cellbuilder/relocationsSlice.ts 30bb20c7e72d15ecf2ac24553e0ef79ac9a79a3c
@@ -1210,8 +1210,8 @@ src/frontend/src/utils/overlays/overlayModel.ts 9b0e2c6b404c7ad72926a9d9a1e2d919
 src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
 src/frontend/src/utils/pyodide/jobWatchdog.ts 6a1f2ac76445e3a6ee5f27571a991c3228eb6346
 src/frontend/src/utils/pyodide/pluginWheels.ts 090bf13ab0995be5819923ce7ea0a844bc9cfe20
-src/frontend/src/utils/pyodide/pyodide_converter.ts f7620420f3d3bd4ff54b00ee2297ccbe77b82f0e
-src/frontend/src/utils/pyodide/pyodide_worker.js 5431ef806a33a71cc6653dbec6900198c1575c44
+src/frontend/src/utils/pyodide/pyodide_converter.ts 5e416ef71af80c936c7cf35fd936ad6e506eae0e
+src/frontend/src/utils/pyodide/pyodide_worker.js b51b9388336b5c6618fdbad5ddd8c8b222d3a774
 src/frontend/src/utils/robots.ts fcfba20891e067065a9d668fe9b04ceb7cc8de2d
 src/frontend/src/utils/scene/analysis/colorize_vector_data.ts 920799c2eaf55682d540d0a402db876d11b11e5c
 src/frontend/src/utils/scene/animations/AnimationController.ts 1e1b6eb137863c08e2b8ea98bdf228e7261b5988
@@ -1322,15 +1322,16 @@ src/frontend/src/utils/scene/fea/streaming/edgeVisibility.ts 042d230c83f1ce496af
 src/frontend/src/utils/scene/fea/streaming/elementEdges.ts a22eb5d2e859fb0eeebd41f0bead85a37c654a4e
 src/frontend/src/utils/scene/fea/streaming/frameRecording.ts 647b9c780d4f2f22f7e26fa7f703b9008b68b210
 src/frontend/src/utils/scene/fea/streaming/framesKey.ts 643481118829d82559a04abb8b750155a273ea34
+src/frontend/src/utils/scene/fea/streaming/inFlightLoads.ts 91580b242d1c65393deea478127f348966abde28
 src/frontend/src/utils/scene/fea/streaming/layerBeamSolids.ts cf0f2a639df8b771d5e685031fd516d0d847bb0a
 src/frontend/src/utils/scene/fea/streaming/layerFrames.ts acabf7d0ca0ccaec94eef37c7d211c2f7b183602
-src/frontend/src/utils/scene/fea/streaming/layerGroup.ts 651e16e9f4f12870ad97bb3a10cd31e3606d5c28
+src/frontend/src/utils/scene/fea/streaming/layerGroup.ts 4f3b94358a5815635f660a51768c01f7781c9686
 src/frontend/src/utils/scene/fea/streaming/layerLinePick.ts b5f06cc255c2581b7339f81420396d1464d1cd21
 src/frontend/src/utils/scene/fea/streaming/layerLines.ts 29fd6dca6931f1713be3975229b6b72065160e54
 src/frontend/src/utils/scene/fea/streaming/layerOverlayTarget.ts 1b544b20bdb238f952b2b95f9d5f79978e5b5dbc
-src/frontend/src/utils/scene/fea/streaming/layerSession.ts 02fa25dff5d9ed775d27530eaffd49c057155025
+src/frontend/src/utils/scene/fea/streaming/layerSession.ts 3e014593614055edd620e6617ed54ec4252b4a2e
 src/frontend/src/utils/scene/fea/streaming/legendSync.ts 63d46221d1a56c43bd62bc6ae6df3dea66a634c2
-src/frontend/src/utils/scene/fea/streaming/loadWithDefaults.ts 8be41e66aa28fa5b2ddba9c3b63c5b46eac76c03
+src/frontend/src/utils/scene/fea/streaming/loadWithDefaults.ts a8a654fe24d828b54dfc590c669f5ab61c1384ac
 src/frontend/src/utils/scene/fea/streaming/manifestStores.ts 4e3ed949a0259271fa74ffd7bfb0650875f7b2b0
 src/frontend/src/utils/scene/fea/streaming/meshFirst.ts 47313501ab62e60583d9870d18227490bc221e82
 src/frontend/src/utils/scene/fea/streaming/paintElemField.ts 538445e30b3ae272342f2a4f17082a289996dd02
@@ -1364,7 +1365,7 @@ src/frontend/src/utils/scene/frameCells.ts 74d8a24d965b7a8d381c3fca9cd11e724ca70
 src/frontend/src/utils/scene/galleryWalk.ts c1d47ed3040e51c766ca169ba4ee00ba21b61fe4
 src/frontend/src/utils/scene/handlers/append_to_scene_from_message.ts 9c7aae13f5259baed2151001960937cb82935a6c
 src/frontend/src/utils/scene/handlers/clear_loaded_model.ts 99c34c678a6ea030078a1554e9beac9ffa849e60
-src/frontend/src/utils/scene/handlers/clear_scene.ts 1d7ef821f3381df52500a382bdf1792e48e59534
+src/frontend/src/utils/scene/handlers/clear_scene.ts 2c843499374effc29c5a27eb5406ad7de5eaedfb
 src/frontend/src/utils/scene/handlers/load_fea_streaming.ts 06f107d7d07e523aecb95d1250fbf2fcd545cb26
 src/frontend/src/utils/scene/handlers/localOpenPlan.ts 203d8cd9aef3a532c34154d6e0f6bd37f8c7b8be
 src/frontend/src/utils/scene/handlers/model_translate.ts e307bf6c6f270e404c2bb0988eb5258349df2d25
@@ -1522,7 +1523,7 @@ src/frontend/src/viewport/native/nativeImages.ts 56dd94125cf9034aa41504da4cdcc84
 src/frontend/src/viewport/native/nativeModel.ts 50fad5116618b8bfc4875bb8830e178dd2c56bb7
 src/frontend/src/viewport/native/nativeOverlays.ts c38f5b7af3772753b50ebf48c8b94f12f6796083
 src/frontend/src/viewport/native/nativeResultLayer.ts f7dc7a0c7afcc3b01f403c7322be7cdefa82f3c1
-src/frontend/src/viewport/native/nativeScene.ts 6a9c6911a5098cc127f45f119123b3b89210302c
+src/frontend/src/viewport/native/nativeScene.ts 4c76be7281f4efb944ab2d255a61c55559651b55
 src/frontend/src/viewport/native/nativeViewportApi.ts 42465ad5ec78c8457e4b3f327fded19ef7ce59c9
 src/frontend/src/viewport/native/nativeViewportHistory.ts c094a08cce5fd0f158d53f83ed8fa5c480f9040a
 src/frontend/src/viewport/native/nodePlacement.ts c41034464a0fd19af49620b4317e8274b730210c
