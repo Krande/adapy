@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 2e20c63d9da65b837c92994311949263787612a68ccf4304f4bdac3cdc23014b
-bundle-sha256 92df9e05492fbbe7788fd079add88e9bbb6d3dd94f8ffddf752efb99b8488826
+inputs-sha256 5339e6205b7555677b9ccbe1d277024aebb5503016ad3b0cd972637d8dad9d26
+bundle-sha256 8b21b8a4ac72611f02007f8fede1accac557ba829746612a1d8219d03f99a7e9
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -1512,7 +1512,7 @@ src/frontend/src/viewport/native/nativeImages.ts 56dd94125cf9034aa41504da4cdcc84
 src/frontend/src/viewport/native/nativeModel.ts 50fad5116618b8bfc4875bb8830e178dd2c56bb7
 src/frontend/src/viewport/native/nativeOverlays.ts c38f5b7af3772753b50ebf48c8b94f12f6796083
 src/frontend/src/viewport/native/nativeResultLayer.ts f7dc7a0c7afcc3b01f403c7322be7cdefa82f3c1
-src/frontend/src/viewport/native/nativeScene.ts 6a9c6911a5098cc127f45f119123b3b89210302c
+src/frontend/src/viewport/native/nativeScene.ts 4c76be7281f4efb944ab2d255a61c55559651b55
 src/frontend/src/viewport/native/nativeViewportApi.ts 42465ad5ec78c8457e4b3f327fded19ef7ce59c9
 src/frontend/src/viewport/native/nativeViewportHistory.ts c094a08cce5fd0f158d53f83ed8fa5c480f9040a
 src/frontend/src/viewport/native/nodePlacement.ts c41034464a0fd19af49620b4317e8274b730210c
