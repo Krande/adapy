@@ -1,13 +1,13 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 4b4b5be1160592dabeeba4fde3c3c29483309c0e9dc3b9d823f7c959658dee14
-bundle-sha256 c02b65319a3d2135b0e4d375b0b011bf3a9429e916052fff417ffd4b679cce99
+inputs-sha256 6a74c64033812ba27b86f1fa51c1d3b4d2f4828b7147030ed4afba7c5d646b49
+bundle-sha256 1c7188475fb35e1ed167dbbbbb4e3d8fe780c9f9fa45f435ebb8c6ad9acdf03c
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
 src/frontend/embed-script.cjs 1685f9c36e13c27adc7576ed6c84970dad32cdfb
-src/frontend/package-lock.json f664c03066da693a5ea64e58f5e9a9d8ac9789eb
+src/frontend/package-lock.json 1ad1120a758bd29d34bd6e4206aa396a90f481ce
 src/frontend/package.json d9c6cef283aa09925a4599dfcb55af6b7c72d1f2
 src/frontend/packages/plugins/demo/package.json 460ae9409c0611500dab6d78f1171ce3ad688e16
 src/frontend/packages/plugins/demo/plugin.manifest.json 133c6e0f0b54b94ac9675c03896a392b4490bc55
@@ -1232,7 +1232,7 @@ src/frontend/src/utils/scene/clashJointFocus.ts a7d5b8d51ba66766daa9269e948626a6
 src/frontend/src/utils/scene/clashJointMarkers.ts a9f91b3d8c55eef97afe9e9ed2932e4bb4e7c140
 src/frontend/src/utils/scene/clashOverlayPicks.ts 6bef198311411c07dd775ad6fe5b01324d3a3d04
 src/frontend/src/utils/scene/clearThreeSceneModels.ts f9095e6748c5c3dd82486d1d0e61e7655b85784a
-src/frontend/src/utils/scene/colorBy.ts 37a5ec0f9e19541d39ff9f98d78bbde829c6739d
+src/frontend/src/utils/scene/colorBy.ts d21ec6db21460ea767b1d327cf133a8eab6bd489
 src/frontend/src/utils/scene/connectionOverlay.ts 74160507398f73393af8e014192f36b50e2a2565
 src/frontend/src/utils/scene/connectionWeldMarks.ts 431b5fc7858ba74705a8d20b2c2f97c8ee959aaf
 src/frontend/src/utils/scene/connectionWeldTint.ts 64022df4b31cb69b0d512132f50e9d9c509e6fb7
