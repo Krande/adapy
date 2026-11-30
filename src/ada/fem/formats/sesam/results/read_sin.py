@@ -1469,6 +1469,9 @@ class SinStreamReader:
         from ada.fem.formats.sesam.results.sin_reader import SinFile
 
         self.sin = None
+        #: The record index this reader was opened from (a SinIndex), or None when the file was
+        #: scanned: a bake that writes the index again ships this one instead of rebuilding it.
+        self.source_index = None
         if isinstance(source, SinFile):
             self.sin = source
         elif index is not None:
@@ -1480,6 +1483,7 @@ class SinStreamReader:
 
             try:
                 self.sin = open_with_index(source, index)
+                self.source_index = index
             except IndexMismatch as why:
                 from ada.config import logger
 
