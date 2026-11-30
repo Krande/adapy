@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 6a74c64033812ba27b86f1fa51c1d3b4d2f4828b7147030ed4afba7c5d646b49
-bundle-sha256 1c7188475fb35e1ed167dbbbbb4e3d8fe780c9f9fa45f435ebb8c6ad9acdf03c
+inputs-sha256 dde712f63279120d413508c0d35a5d384c2254c7d2aa28a5b5fe3ae1f6ac62bd
+bundle-sha256 3590cf3de230e34aa1494f4d4e10b2644c65c4f417964032f8418505d18c9aac
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -799,7 +799,7 @@ src/frontend/src/services/api/pluginAccess.ts b210166704684d6a0c38e2f7fa4fe044d8
 src/frontend/src/services/api/plugins.ts 4c51d95b8533376961bd1825dbabbc24bdacd091
 src/frontend/src/services/api/preferences.ts 9ebaeb668d5d1681b54b483c2ae8fc58f4099597
 src/frontend/src/services/api/procedural.ts e0d39c8928280f8daa5d7310ab099c18fc356955
-src/frontend/src/services/api/proceduralCatalog.ts 27946d8a21b4038fc7df54786176f66b7b58f843
+src/frontend/src/services/api/proceduralCatalog.ts f715b85f4f36eb6e5032454c0bee45c04912a3ad
 src/frontend/src/services/api/providerGrants.ts 885a4e3b322284018422a2e40a96c7030a910a7f
 src/frontend/src/services/api/referenceData.ts fb96b0c0abb9c0d6e6e6c49f604e6e889b07b8d7
 src/frontend/src/services/api/robotBundles.ts dfbfd042a2f673dbebd2978bd2e0d2fab19ae50f
@@ -819,9 +819,9 @@ src/frontend/src/services/assets.ts 5aa618bc75f15a02d86755c542e04920dc6d85bd
 src/frontend/src/services/audit/wasmSweep.ts 0606b25383ef8f32cc03c1bbc1a4ea6b22cfa311
 src/frontend/src/services/auth/oidc.ts f3cbdaaa7aa853d8dda3b9fb28ac962d862f7069
 src/frontend/src/services/capabilities/index.ts 93810f5190aa7b35a9a5d789b286ec0852c5560c
-src/frontend/src/services/capabilities/rest_capabilities.ts 449c54165f2e553211f8a8d478d3c6e52e814c13
-src/frontend/src/services/capabilities/types.ts aff06ed2e186a280d89ae18409d091932ae506ea
-src/frontend/src/services/capabilities/ws_capabilities.ts 5c3c83ee82b3faafa8390cb768fcb4c0c1847562
+src/frontend/src/services/capabilities/rest_capabilities.ts 6e562c3247f81870bbe112bbbcf52be2068c5444
+src/frontend/src/services/capabilities/types.ts 032521aa4efc6db22b4735a327394860381686b6
+src/frontend/src/services/capabilities/ws_capabilities.ts fe8dd4959ed8593bd15bb6e50c149f0855a09698
 src/frontend/src/services/clash/browserClashCheck.ts b7f83bf44c716eb7f9e671e7d1778bb896ccd99e
 src/frontend/src/services/clash/contactRuns.ts 23c81d8f4cd4aad43868fa6610644706155db4c0
 src/frontend/src/services/clashSpecProviders.ts 7b03e19f9fec35fcd8e8b2929969fff72400cb3c
@@ -918,18 +918,19 @@ src/frontend/src/state/bboxSelectionStore.ts dfa1fb962addec6cb94991ff2cbccf3833d
 src/frontend/src/state/boxRequestStore.ts f3a9ea516c77fba89ca4040e2c23d6c1372d33d0
 src/frontend/src/state/cameraControlsStore.ts c3b0df4e31e06633777045efbb88243d27353fd9
 src/frontend/src/state/cellBuilderStore.ts a6c7d2e77ef8fe4c68d573b013c5ea5226015192
+src/frontend/src/state/cellbuilder/advertisementWatch.ts c6debbdc49f1c6dfeb17fb06a692f6dc3c659fee
 src/frontend/src/state/cellbuilder/beforeCommit.ts 371f0c9f52c73604b43f830b98260a92ef6b8142
-src/frontend/src/state/cellbuilder/blueprintsSlice.ts 64b7b73fc0267d3a48bf44f7a850c1b7fb432d59
+src/frontend/src/state/cellbuilder/blueprintsSlice.ts 3555934b579bc0f33a7b199d55a7c9b0a33535ac
 src/frontend/src/state/cellbuilder/bounds.ts a6fea44b90c665cdb521a9e1ac9b47e5d752b172
 src/frontend/src/state/cellbuilder/builderDefaults.ts a046b95b68e70e5ca2641494b7ee1466937368f8
 src/frontend/src/state/cellbuilder/builderVisibility.ts 8f3f5a14134af7b84832e3b7408a2f45440d7891
-src/frontend/src/state/cellbuilder/catalogsSlice.ts 74cd119a74778644989dc2583069407c2e842562
+src/frontend/src/state/cellbuilder/catalogsSlice.ts 207c6ab81e74ea8c2ed78e4226e13885dc73de16
 src/frontend/src/state/cellbuilder/cellsSlice.ts f95e317c5f3924e0de945a26a7be7920ad880c50
 src/frontend/src/state/cellbuilder/compileFailures.ts 3e7f66bb03877ae41eac30a4a662443f8ec4e3ff
 src/frontend/src/state/cellbuilder/compileJobRunner.ts 9eaa4169dd7ca2bbc6b7b12ad1c28badcbb620ea
 src/frontend/src/state/cellbuilder/detailingSlice.ts 3ce217e0b5dffbb14f5ffef3092aec7727ed4586
 src/frontend/src/state/cellbuilder/docCodec.ts aab4dff247e8d1403752d0f84e59bf68f88e3c5d
-src/frontend/src/state/cellbuilder/documentSlice.ts 3fbe376b944c0b8fbccaa5f716f7c1bcf645a11a
+src/frontend/src/state/cellbuilder/documentSlice.ts f6c5f1709c2d8e0b42332a4d1b86b96bca407270
 src/frontend/src/state/cellbuilder/duplicateSlice.ts 2f5bed2a80ccf2e36b33c112b43a3986c03230d9
 src/frontend/src/state/cellbuilder/exportImportSlice.ts 76e1b3234fd26159415e52372ddc08c76db698c8
 src/frontend/src/state/cellbuilder/fieldHelp.ts 92ca4f5686aa7a4546ffc9202e722a179d4ca185
@@ -1211,7 +1212,7 @@ src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
 src/frontend/src/utils/pyodide/jobWatchdog.ts 6a1f2ac76445e3a6ee5f27571a991c3228eb6346
 src/frontend/src/utils/pyodide/pluginWheels.ts 090bf13ab0995be5819923ce7ea0a844bc9cfe20
 src/frontend/src/utils/pyodide/pyodide_converter.ts 5e416ef71af80c936c7cf35fd936ad6e506eae0e
-src/frontend/src/utils/pyodide/pyodide_worker.js b51b9388336b5c6618fdbad5ddd8c8b222d3a774
+src/frontend/src/utils/pyodide/pyodide_worker.js 9086bd7d0d11364b9a00a3e435868e457ec2b212
 src/frontend/src/utils/robots.ts fcfba20891e067065a9d668fe9b04ceb7cc8de2d
 src/frontend/src/utils/scene/analysis/colorize_vector_data.ts 920799c2eaf55682d540d0a402db876d11b11e5c
 src/frontend/src/utils/scene/animations/AnimationController.ts 1e1b6eb137863c08e2b8ea98bdf228e7261b5988
