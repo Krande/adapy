@@ -20,11 +20,11 @@ import {isWasmFeaSource} from "@/services/conversion/wasmSupport";
 import {isFinishedManifest} from "@/services/conversion/preliminaryManifests";
 import type {FeaManifest, ScopeUrl} from "@/services/viewerApi";
 import type {SidecarFetcher} from "@/plugins/registry";
-import {runResultSidecarLoaders} from "@/plugins/sidecarLoaders";
 import {useConversionStore} from "@/state/conversionStore";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import type {LoadFeaStreaming} from "./types";
+import {trackFeaLoad} from "./inFlightLoads";
 import {feaOpening} from "./meshFirst";
 
 /** The "fea_bake" plan for ``sourceName``: Pyodide where the browser can bake it
@@ -116,11 +116,22 @@ export async function loadFeaWithDefaults(
     // onProgress callback re-inserts the toast row 600 ms after the
     // user dismissed it (the "flash, comes back" UX bug).
     const controller = new AbortController();
-    const unsubscribe = useConversionStore.subscribe((state, prev) => {
+    const unsubscribeToast = useConversionStore.subscribe((state, prev) => {
         if (prev.jobs[storeKey] && !state.jobs[storeKey]) {
             controller.abort();
         }
     });
+    // And when the scene is emptied under the load (the source unchecked in Storage, Remove all,
+    // a scope switch): a later manifest would otherwise open the result again on the empty scene.
+    // Its toast row goes with it, as a Kill's does.
+    const untrack = trackFeaLoad(() => {
+        controller.abort();
+        useConversionStore.getState().clearJob(storeKey);
+    });
+    const unsubscribe = () => {
+        unsubscribeToast();
+        untrack();
+    };
 
     // The toast covers three phases: queue+convert (server-side bake,
     // polled by feaManifest) → mesh-load (client fetches GLB + sidecars)
@@ -232,7 +243,11 @@ export async function loadFeaWithDefaults(
                     bytes: async (rel, range) =>
                         range ? (await rangeFetcher(keyOf(rel), range.start, range.end)).buf : fetcher(keyOf(rel)),
                 };
-                void runResultSidecarLoaders({manifest, fetcher: sidecar, scope, sourceName});
+                // Imported when a load gets here: the plugin registry it reads is not this loader's
+                // to pull in (it brings the model cache's worker with it).
+                void import("@/plugins/sidecarLoaders")
+                    .then(({runResultSidecarLoaders}) => runResultSidecarLoaders({manifest, fetcher: sidecar, scope, sourceName}))
+                    .catch((err) => console.warn("[fea] plugin result-sidecar loaders failed (non-fatal)", err));
             } catch (err) {
                 console.warn("[fea] plugin result-sidecar loaders failed (non-fatal)", err);
             }

@@ -50,6 +50,7 @@ import {clearThreeSceneModels} from "@/utils/scene/clearThreeSceneModels";
 import {clearWeldTint} from "@/utils/scene/connectionWeldTint";
 import {sceneOverlays} from "@/viewport/api/overlayManager";
 import {activeViewport} from "@/viewport/api/viewportApi";
+import {abortFeaLoads} from "@/utils/scene/fea/streaming/inFlightLoads";
 import {clearActiveFeaStreaming} from "./load_fea_streaming";
 
 export interface ClearSceneOptions {
@@ -115,6 +116,10 @@ export async function clearScene(options: ClearSceneOptions = {}): Promise<void>
     // orphans ("N selected" with nothing highlighted).
     useSelectedObjectStore.getState().clearSelectedObjects();
 
+    // An FEA load still running would draw its result again into the scene just emptied (a bake
+    // ships the mesh first, then manifests for minutes): stopped, unless this clear is a load's
+    // own replace (the three.js loader replaces the scene part way through its load).
+    if (!replacing) abortFeaLoads();
     // The FEA streaming session is tied to the mesh just removed: the result controls flip back.
     clearActiveFeaStreaming();
     // The GLTF SimulationDataExtension panel reads this ref; left dangling it crashes when open.

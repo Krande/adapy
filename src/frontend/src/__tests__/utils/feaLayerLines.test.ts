@@ -51,9 +51,10 @@ interface Made {
     removed: boolean;
 }
 
-function pointsLayer(): {layer: PaintedPointsLayer; made: Made[]} {
+function pointsLayer(): {layer: PaintedPointsLayer; made: Made[]; group: ResultGroup} {
     const made: Made[] = [];
-    const layer = new PaintedPointsLayer(new ResultGroup(), (points) => {
+    const group = new ResultGroup();
+    const layer = new PaintedPointsLayer(group, (points) => {
         const m: Made = {points, colors: [], removed: false};
         made.push(m);
         return {
@@ -68,8 +69,23 @@ function pointsLayer(): {layer: PaintedPointsLayer; made: Made[]} {
             remove: () => void (m.removed = true),
         } satisfies ResultMeshLayer;
     });
-    return {layer, made};
+    return {layer, made, group};
 }
+
+test("a paint that lands after its result's group was removed draws nothing", () => {
+    // The result unloaded (closeLayerSession removes its group) while a paint was under way: the
+    // lines that paint makes again must not stay on the viewport with nothing to take them off.
+    const {layer, made, group} = pointsLayer();
+    layer.show(threeLines().lines);
+    group.remove();
+    assert.equal(made[0].removed, true);
+
+    const moved = threeLines().lines;
+    moved.positions[0] = 9;
+    layer.show(moved);
+    assert.equal(made.length, 2);
+    assert.equal(made[1].removed, true, "taken off as soon as it is made");
+});
 
 test("points that stay where they were keep their layer; moved ones get a new one before the old goes", () => {
     const {layer, made} = pointsLayer();
