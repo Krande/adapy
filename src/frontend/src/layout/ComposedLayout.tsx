@@ -340,6 +340,16 @@ class ChromeSlotBoundary extends React.Component<{slot: string; children: React.
 }
 
 /**
+ * The React key of shell `shellId`'s chrome slot `slot`. Header, Footer and the status bar are
+ * siblings under one element, so the key must differ per slot as well as per shell: with the
+ * shell's id alone on all three, React saw duplicate keys, and an in-place switch to a shell
+ * without that chrome (core's own UI) left one of them, the header, mounted on screen.
+ */
+function slotKey(shellId: string, slot: string): string {
+  return `${shellId}:${slot}`;
+}
+
+/**
  * Core's layout dressed as shell `spec`, or as core's own UI for null. An
  * in-place switch hands in another `spec` (`UiShellHost`, `CoreShellRoot`):
  * the elements around the layout keep their places, so the layout (and the 3D
@@ -371,8 +381,10 @@ export default function ComposedLayout({spec, children}: {spec: UiShellSpec | nu
     // the same ChromeSlotBoundary instance (same position in the tree, same slot name), so a
     // boundary that had already crashed for the shell just left stayed crashed -- rendering
     // nothing for the new shell's own Header/Footer/Rail even though it never threw.
+    // The key names the slot as well as the shell (`slotKey`): Header, Footer and the status bar
+    // are siblings, and with one key between them React could not tell them apart.
     return spec ? (
-      <ChromeSlotBoundary key={spec.id} slot={name}>
+      <ChromeSlotBoundary key={slotKey(spec.id, name)} slot={name}>
         {suspended}
       </ChromeSlotBoundary>
     ) : (
@@ -393,7 +405,7 @@ export default function ComposedLayout({spec, children}: {spec: UiShellSpec | nu
       {slot("Footer", Footer)}
       {statusItems &&
         (spec ? (
-          <ChromeSlotBoundary key={spec.id} slot="StatusBar">
+          <ChromeSlotBoundary key={slotKey(spec.id, "StatusBar")} slot="StatusBar">
             <Suspense fallback={null}>
               <StatusBar items={statusItems} />
             </Suspense>
