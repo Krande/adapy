@@ -2,6 +2,16 @@
 
 
 
+## v0.187.0 (2026-12-01)
+
+### Feature
+
+* feat: database purge and cross-provider precedence, Kill for browser jobs, face highlight and hidden derived namespaces (#628)
+
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+Co-authored-by: adapy-bundle-bot &lt;adapy-bundle-bot@users.noreply.github.com&gt; ([`02059e9`](https://github.com/Krande/adapy/commit/02059e92a32ffeedaaec6657ad56f42214786974))
+
+
 ## v0.186.0 (2026-12-01)
 
 ### Feature
