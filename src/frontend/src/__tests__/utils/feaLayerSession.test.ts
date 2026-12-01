@@ -22,6 +22,10 @@ const {onModelLoaded, setActiveViewport} = await import("@/viewport/api/viewport
 const {useVisibilityStore} = await import("@/state/visibilityStore");
 const {topLevelName} = await import("@/utils/tree_view/rootLabels");
 const overlays = await import("@/plugins/sceneOverlays");
+// The scene frame is held at the origin for this file, so a result's own coordinates are the scene's
+// and the drawing assertions read plainly. Where a result is placed is sceneFrameLifecycle.test.ts's.
+const {pinSceneFrame} = await import("@/state/sceneFrameStore");
+pinSceneFrame("feaLayerSession tests", {offset: [0, 0, 0]});
 const {runBeforeDraw} = await import("@/viewport/api/beforeDraw");
 import type {Billboard} from "@/viewport/api/billboards";
 import type {OverlayLines} from "@/viewport/api/overlayLayer";

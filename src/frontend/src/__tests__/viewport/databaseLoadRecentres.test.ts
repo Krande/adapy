@@ -12,15 +12,8 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 
 await import("../fixtures/panelRealm");
-const g = globalThis as unknown as Record<string, unknown>;
-g.ResizeObserver ??= class {
-    observe() {}
-    disconnect() {}
-};
-g.requestAnimationFrame = () => 1;
-g.cancelAnimationFrame = () => {};
-
-const {NativeScene} = await import("@/viewport/native/nativeScene");
+const {nativeSceneStandIn} = await import("../fixtures/nativeSceneStandIn");
+const {resetSceneFrame} = await import("@/state/sceneFrameStore");
 const {nativeLoadOptions, useNativeViewport} = await import("@/viewport/native/nativeModel");
 const {recentreTranslation} = await import("@/viewport/api/sceneFrame");
 const {useOptionsStore} = await import("@/state/optionsStore");
@@ -38,47 +31,7 @@ const FAR_BOX = [400000, 6500000, 10, 400200, 6500040, 50];
 /** The model on screen before it: near the origin, so its offset is nowhere near FAR_BOX's. */
 const NEAR_BOX = [-5, -5, 0, 5, 5, 3];
 
-/** A NativeScene over a stand-in renderer: `glbBounds` answers the box of the next file loaded,
- *  and every load's offset is recorded (as nativeSceneFrame.test.ts does). */
-function makeScene() {
-    const heap = new ArrayBuffer(1 << 20);
-    const loads: {offset?: number[]}[] = [];
-    let fileBox = NEAR_BOX;
-    let geometry = 0;
-    let instance = 0;
-    const module = {
-        _malloc: () => 1024, _free: () => {},
-        HEAPU8: new Uint8Array(heap), HEAPU32: new Uint32Array(heap), HEAPF32: new Float32Array(heap),
-        glbBounds: () => fileBox,
-    };
-    const own = {
-        loadGlb: (_p: number, _n: number, opts: {offset?: number[]}) => {
-            loads.push(opts);
-            const o = opts.offset ?? [0, 0, 0];
-            const box = [0, 1, 2, 3, 4, 5].map((k) => fileBox[k] + o[k % 3]);
-            return {
-                bounds: box, extras: "", adaExtData: "", featureEdges: 0, nodeObjects: false,
-                geometries: [{geometry: ++geometry, instance: ++instance, topology: 0, vertexCount: 3, vertexColors: false, featureEdges: false, segmentObjects: Int32Array.from([0])}],
-                objects: {
-                    count: 1, ids: ["a"], names: ["a"], parents: Int32Array.from([-1]), bounds: Float32Array.from(box),
-                    triangles: new Uint32Array(1), segmentOffsets: Uint32Array.from([0, 1]), segments: Uint32Array.from([instance, 0]),
-                },
-            };
-        },
-        addGeometry: () => ++geometry,
-        addInstance: () => ++instance,
-        cameraPose: () => ({eye: [-5, 5, 5], target: [0, 0, 0], up: [0, 0, 1], fov: 60, orthographic: false, orthoHeight: 0, azimuth: 0, elevation: 0, roll: 0, distance: 1}),
-        cameraUpdate: () => false,
-    };
-    const renderer = new Proxy(own, {get: (target, name) => (target as Record<string | symbol, unknown>)[name] ?? (() => undefined)});
-    const input = {addEventListener: () => {}, removeEventListener: () => {}, setPointerCapture: () => {}};
-    const container = {clientWidth: 800, clientHeight: 600};
-    const canvas = {width: 800, height: 600, remove: () => {}, getBoundingClientRect: () => ({left: 0, top: 0, width: 800, height: 600})};
-    const device = {lost: new Promise(() => {}), destroy: () => {}};
-    const Ctor = NativeScene as unknown as new (...args: unknown[]) => Scene;
-    const scene = new Ctor(container, input, canvas, module, renderer, device);
-    return {scene, loads, setFileBox: (b: number[]) => void (fileBox = b)};
-}
+const makeScene = () => nativeSceneStandIn(NEAR_BOX);
 
 /** What NativeViewport does with the model a load handed over: the same options, the same rule. */
 function showHandedOver(scene: Scene, key: string): void {
@@ -101,6 +54,7 @@ function stubBrowser(): () => void {
     useOptionsStore.setState({lockTranslation: false, autoFit: true});
     useModelState.getState().clearLoadedSources();
     clearModelJournal();
+    resetSceneFrame();
     return () => {
         globalThis.fetch = realFetch;
         Object.assign(files, saved);
@@ -143,6 +97,8 @@ test("a database load of far-off geometry is recentred exactly like a Files-tab 
 
         // The search hit's Load, the same geometry, into a scene left the same way.
         clearModelJournal();
+        useModelState.getState().clearLoadedSources();
+        resetSceneFrame();
         const db = makeScene();
         await loadAndUnloadNearModel(db.scene, db.setFileBox);
         await databaseLoad("far-node");

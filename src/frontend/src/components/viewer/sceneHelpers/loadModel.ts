@@ -19,6 +19,7 @@ import {capabilities} from "@/services/capabilities";
 import type {PresignedDownload} from "@/services/capabilities/types";
 import {localDerivedBytes, noteDerivedShown} from "@/services/conversion/localDerived";
 import {useModelState} from "@/state/modelState";
+import {pinSceneFrame, sceneOffset} from "@/state/sceneFrameStore";
 import {duringSceneReplace} from "@/state/sceneReplace";
 import {directStoreReachable} from "@/utils/scene/directStoreProbe";
 import {beginLoadMetrics} from "@/utils/scene/loadMetrics";
@@ -86,6 +87,14 @@ export interface LoadModelSource {
     presignFallbackWarning?: string;
 }
 
+/** Whether this load joins the scene frame on screen (state/sceneFrameStore) rather than establishing
+ *  one from its own box: the caller's `translate`, else by placement -- a model added beside others
+ *  (an overlay, a "replaceSource" that keeps the rest) joins, a replace starts afresh. Decided here,
+ *  once, and handed to whichever viewport loads it, so both place a model the same way. */
+export function joinsFrame(source: Pick<LoadModelSource, "translate">, treatAsReplace: boolean): boolean {
+    return source.translate ?? !treatAsReplace;
+}
+
 /** Unload this source's own earlier load, if one is on screen, leaving every other loaded source
  *  (another model, a streamed FEA result, the other LOD's result) untouched. Used by
  *  "replaceSource" instead of `unload_any_source`, whose streaming-FEA branch would `clearScene`. */
@@ -133,7 +142,7 @@ async function loadFrom(
                 source.displayName,
                 source.posable,
                 source.autoFitOverride === false,
-                source.translate,
+                joinsFrame(source, treatAsReplace),
                 () => ticket?.abandoned === true,
             );
         if (treatAsReplace) {
@@ -173,7 +182,7 @@ async function loadFrom(
         if (isReplaceSource) await unloadSameSource(sourceName);
         return await setupModelLoaderAsync({
             modelUrl: url,
-            translate: source.translate ?? true,
+            translate: joinsFrame(source, treatAsReplace),
             prepareHook: source.prepareHook,
             sourceName,
             displayName: source.displayName,
@@ -194,7 +203,7 @@ async function loadFrom(
         prepareHook: source.prepareHook,
         sourceName,
         displayName: source.displayName,
-        translate: source.translate ?? false,
+        translate: joinsFrame(source, treatAsReplace),
         requestHeaders,
         metrics,
         autoFitOverride: source.autoFitOverride,
@@ -394,12 +403,29 @@ export async function loadModel(source: LoadModelSource): Promise<THREE.Group | 
     return await run;
 }
 
+/** A load that joins the frame on screen holds it until the model is registered: its own teardown (a
+ *  replace's clear, a "replaceSource" unloading its earlier result) would otherwise release the frame
+ *  it is about to be placed in, and the model would shift under a still camera. */
 async function loadAndRegister(source: LoadModelSource, ticket?: ReplaceTicket): Promise<THREE.Group | undefined> {
-    const {sourceName, bytes, placement = "replace"} = source;
-    // Snapshotted before any of this load's bytes are fetched: a "replaceSource" load that finds
-    // the scene already empty behaves exactly like "replace" (fresh translation, fresh frame)
-    // rather than unloading-then-overlaying onto nothing.
-    const treatAsReplace = placement === "replace" || (placement === "replaceSource" && useModelState.getState().loadedSourceNames.size === 0);
+    const release = joinsFrame(source, treatsAsReplace(source)) && sceneOffset() ? pinSceneFrame(`loading ${source.sourceName || "a model"}`) : null;
+    try {
+        return await loadAndRegisterInFrame(source, ticket);
+    } finally {
+        release?.();
+    }
+}
+
+/** Snapshotted before any of a load's bytes are fetched: a "replaceSource" load that finds the scene
+ *  already empty behaves exactly like "replace" (fresh frame) rather than unloading-then-overlaying
+ *  onto nothing. */
+function treatsAsReplace(source: LoadModelSource): boolean {
+    const placement = source.placement ?? "replace";
+    return placement === "replace" || (placement === "replaceSource" && useModelState.getState().loadedSourceNames.size === 0);
+}
+
+async function loadAndRegisterInFrame(source: LoadModelSource, ticket?: ReplaceTicket): Promise<THREE.Group | undefined> {
+    const {sourceName, bytes} = source;
+    const treatAsReplace = treatsAsReplace(source);
     const stored = bytes.from === "storage";
     const metrics = (source.metrics ?? stored)
         ? beginLoadMetrics({

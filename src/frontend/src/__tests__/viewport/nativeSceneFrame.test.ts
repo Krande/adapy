@@ -26,12 +26,15 @@ const {useOptionsStore} = await import("@/state/optionsStore");
 const {DEFAULT_VIEW} = await import("@/viewport/api/cameraFrame");
 const {GROUND_GRID, groundGridLines} = await import("@/viewport/api/groundGrid");
 const {recentreTranslation} = await import("@/viewport/api/sceneFrame");
+const {noteSceneContent, resetSceneFrame} = await import("@/state/sceneFrameStore");
 type Scene = import("@/viewport/native/nativeScene").NativeScene;
 
 /** The box the GLB reports before it is loaded: far from the origin. */
 const FILE_BOX = [400000, 6500000, 10, 400200, 6500040, 50];
 
 function makeScene(cameraUp: number[] = [0, 0, 1]) {
+    // Each test starts on an empty scene frame (state/sceneFrameStore), which this viewport shares.
+    resetSceneFrame();
     const heap = new ArrayBuffer(1 << 20);
     const loads: {offset?: number[]}[] = [];
     const lines: {count: number; flags: number}[] = [];
@@ -179,12 +182,10 @@ test("translate: false overrides a stray keepCamera: the offset is recomputed fr
     assert.deepEqual(loads[1].offset, want, "translate: false takes over from keepCamera");
 });
 
-test("a load keyed on translate reuses the offset after the only other source was unloaded", () => {
-    // The "replaceSource" fallback to the overlay path (loadModel.ts) unloads this same-named
-    // source first; when it was the only thing on screen, `this.models` is empty by the time this
-    // load gets here, so `hadModels` alone would miss the reuse and the model would jump to a
-    // freshly recentred offset under a still camera. `offsetValid` (set once a model has ever been
-    // placed, left alone by `unloadSource`) covers it.
+test("the frame outlives the viewport's own unload while content still holds it, and goes with the last", () => {
+    // The viewport keeps no offset of its own: unloading here changes nothing about the frame. What
+    // releases it is the loaded sources running out (state/modelState -> noteSceneContent), unless a
+    // pin (a "replaceSource" result) holds it across its own unload -- see sceneFrameLifecycle.test.ts.
     useOptionsStore.setState({lockTranslation: false, autoFit: true});
     const {scene, loads, setFileBox} = makeScene();
     scene.load(new Uint8Array(8), "m1", {sourceName: "A", translate: true});
@@ -193,8 +194,13 @@ test("a load keyed on translate reuses the offset after the only other source wa
     const secondBox = [500000, 6600000, 20, 500100, 6600030, 60];
     setFileBox(secondBox);
     scene.load(new Uint8Array(8), "m1", {sourceName: "A", translate: true});
-    assert.deepEqual(loads[1].offset, firstOffset, "the offset is reused, not recomputed from the new box");
-    assert.deepEqual(scene.sceneOffset, firstOffset);
+    assert.deepEqual(loads[1].offset, firstOffset, "still the frame: reused, not recomputed from the new box");
+    assert.equal(scene.unloadSource("A"), true);
+    noteSceneContent(false); // the last loaded source left
+    scene.load(new Uint8Array(8), "m1", {sourceName: "B", translate: true});
+    const want = recentreTranslation(secondBox as unknown as Parameters<typeof recentreTranslation>[0], true);
+    assert.deepEqual(loads[2].offset, want, "an emptied scene recentres on what comes next");
+    assert.deepEqual(scene.sceneOffset, want);
 });
 
 test("a first-ever load with keepCamera still recentres: there is no prior offset to reuse", () => {

@@ -10,14 +10,13 @@
  *  - takes from the viewport's camera the presses the builder makes a drag of (a gizmo handle,
  *    a face, a resize handle) and, while the cells are edited, the selection rectangle, which
  *    selects cells there as it does on the three.js viewport (setupPointerHandler);
- *  - places the cells by the viewport's model offset, as the three.js viewport's model loader does
- *    for its own (sceneHelpers/setupModelLoader writes the offset the builder follows).
+ *  - places the cells by the scene frame's offset (state/sceneFrameStore), which this viewport and
+ *    the three.js one both place their models in.
  */
 
 import * as THREE from "three";
 import {useCameraControlsStore} from "@/state/cameraControlsStore";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
-import {useModelState} from "@/state/modelState";
 import {onRenderRequest} from "@/state/perfStore";
 import {ndcRect, screenBoxMode} from "@/utils/bboxSelection/screenBox";
 import {drawMarquee, marqueeElement} from "@/utils/bboxSelection/marquee";
@@ -181,18 +180,9 @@ function bindNativeView(
     ctx.gizmo.addEventListener("change", schedule);
     ctx.portGizmo.addEventListener("change", schedule);
 
-    // The model offset: what the viewport placed the model that replaced what it showed by. The
-    // three.js viewport's loader writes its own the same way, and the cells follow it (syncOffset).
-    const followOffset = (sourceName: string): boolean => {
-        const o = viewport.sourceOrigin(sourceName);
-        if (!o) return false;
-        const t = useModelState.getState().translation;
-        if (!t || t.x !== o[0] || t.y !== o[1] || t.z !== o[2]) useModelState.getState().setTranslation(new THREE.Vector3(o[0], o[1], o[2]));
-        return true;
-    };
-    for (const sourceName of useModelState.getState().loadedSourceNames) if (followOffset(sourceName)) break;
-    const offLoaded = onModelLoaded((info) => {
-        if (!info.added) followOffset(info.sourceName);
+    // The model offset needs nothing here: this viewport places its models in the scene frame both
+    // viewports share (state/sceneFrameStore), and the cells follow that frame (syncOffset).
+    const offLoaded = onModelLoaded(() => {
         // A CAD-backed equipment box fits the model just loaded (initScene refits on the loaded
         // sources too, which may be told before this viewport has the model).
         if (useCellBuilderStore.getState().equipmentCad) requestAnimationFrame(() => void (live && rebuild(ctx)));
