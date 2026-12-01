@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 07e8e71926def3c3aa56cd6de07c3c932348e2f243b5739899eebd196902d259
-bundle-sha256 fb6c83daed60ee92f6a6863d4c13fb9882fa1d57b8a44b98de69c1e138baffb9
+inputs-sha256 0bd21c23042ff78b6bbe7481989c82f891d1882f77ae14dc417defebd54957c7
+bundle-sha256 9c834edacd44bf18f51dc8a8ee69a3d9b847bc8c02a2d43787b43849f7ef828a
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -63,6 +63,7 @@ src/frontend/src/assets/treeServerSearch.ts ebe4ded69e2c1783df44fe3b938509b8387a
 src/frontend/src/assets/treeSets.ts 21b4a3d0c1444cf6d4f562a0a85b2675d11be3e8
 src/frontend/src/assets/treeView.ts 58a412483eb148bb7186c703a25cec1f023d5f14
 src/frontend/src/assets/types.ts 537bb863f650f53adb266f5ff9a17f15ae361d0a
+src/frontend/src/assets/valueSuggestions.ts a62f4e24f83cc6d890fcca18a9064e06228245e6
 src/frontend/src/components/OptionsComponent.tsx f6266bc4631a3600fc88d9fd16a427f95c0e5b05
 src/frontend/src/components/ViewerWindow.tsx a9568e397344f73ead0c6606e829783590878ce5
 src/frontend/src/components/WebsocketStatusMenu.tsx a5beec21340fa1f2f16f21cd86a8033cf1ff955b
@@ -109,7 +110,7 @@ src/frontend/src/components/admin/adminStorage/FolderRows.tsx 68b01d9f2ee253a693
 src/frontend/src/components/admin/adminStorage/OverridesPanel.tsx 9479c1d9fa3b31186b9da6c7b88130d1ab1a146d
 src/frontend/src/components/admin/adminStorage/SourceCard.tsx 92b573a6054a489ad814bd98f6c0fb3f32187e7e
 src/frontend/src/components/admin/adminStorage/SourceRow.tsx 5adaf1dcbfb649abf829d6029eea364878551b1f
-src/frontend/src/components/admin/adminStorage/StorageTab.tsx 9afc9593a355fe00c2905b70e45a265b6f76761a
+src/frontend/src/components/admin/adminStorage/StorageTab.tsx ac154b79ca95ec7d83c0b2a0cfb5e6f1c533bf84
 src/frontend/src/components/admin/adminStorage/StorageToolbar.tsx 9d37b0b163f81c5f6d1f4e7abada6920d8f26063
 src/frontend/src/components/admin/adminStorage/conversionOverrides.ts 5b72c288f718d05e80c0867aa104bfc2b83c6720
 src/frontend/src/components/admin/adminStorage/format.tsx 8569f02a509e44c073fb6f10e5155ef6dfb74a6b
@@ -147,11 +148,14 @@ src/frontend/src/components/admin/corpus/NewCorpusForm.tsx bf9f377e76dac1b6e6a14
 src/frontend/src/components/admin/corpus/UploadFailuresDialog.tsx 50c3af4a6a53f856e3fd7f78fbf318cd44f6ca6b
 src/frontend/src/components/admin/corpus/shared.tsx 01fcb481df0f31e998dbf00b82fa90ca2991a7c1
 src/frontend/src/components/admin/corpus/useCorpusFiles.ts e77451fc45c15e918a02504ed0070839bf90d08f
-src/frontend/src/components/admin/database/DatabaseTab.tsx cc8ff8a9ce91e1ff5e0df54fe16892671a67d5dd
+src/frontend/src/components/admin/database/CrossProviderSection.tsx fcc6fe9c7b1c243847ea388ea85cc8a182d6e599
+src/frontend/src/components/admin/database/DatabaseTab.tsx 23599310ed1734f30474f5873a639fac3976649f
 src/frontend/src/components/admin/database/DuplicatesSection.tsx 6d922e7154a8b49271a235864f59f3a2c10af106
+src/frontend/src/components/admin/database/PurgeSection.tsx 6ec1e7bfedb5d8e49f8fa9a0f6a355bb8e70c4a3
 src/frontend/src/components/admin/database/TableRowsView.tsx cc4055c6403c19540cc0c046e6c0fcd69d9ea9c8
 src/frontend/src/components/admin/database/dbRows.ts 334b074301abcd82cdcb8e1a4451744886c287b4
 src/frontend/src/components/admin/database/dbStorage.ts 31ca7b6405ae02ac7ca90a2ba5a586f8cf321710
+src/frontend/src/components/admin/database/purge.ts 8dea07051f5d4bc94034217f00e7e3b068e06b72
 src/frontend/src/components/admin/execution/ExecutionPolicyTab.tsx 106fce4182406f4b07bf15a78109a43e7b0ef589
 src/frontend/src/components/admin/execution/ExecutionPolicyTable.tsx 5612135bd720f46229ab8b5b7d295ef975fe3b3a
 src/frontend/src/components/admin/execution/UserExecutionOverride.tsx 89c01c5eb338dca7cb5c9a39985d08e6c9569c48
@@ -171,7 +175,7 @@ src/frontend/src/components/asset_browser/AssetBrowser.tsx c88e578aa7981326b74bf
 src/frontend/src/components/asset_browser/AssetFiles.tsx 02b903872e2974b362ea9f513ee079323259c66c
 src/frontend/src/components/asset_browser/AssetTree.tsx e423de79ed45e0ea2794ef46648455cee72efd93
 src/frontend/src/components/asset_browser/AssetsTab.tsx bfc4451a8b392162a0e05dc55bbb3aae0a034364
-src/frontend/src/components/asset_browser/AttributeSearchPanel.tsx 7f100767b1dcccee073862bb9bcee41571aa6a3a
+src/frontend/src/components/asset_browser/AttributeSearchPanel.tsx b25573ed9a469bc83e6874184174ee5c4588abd4
 src/frontend/src/components/asset_browser/AttributeSearchSection.tsx 9f66cc8b6cd5fde4598e97280173608e15529c18
 src/frontend/src/components/asset_browser/AttributeSearchWindow.tsx 664bb0d9d1312a24429c2c5b8aae01c804046222
 src/frontend/src/components/asset_browser/ChangeRunsPanel.tsx c9153dcddec750bcc5e0a1bf19d397d941ab6000
@@ -181,6 +185,7 @@ src/frontend/src/components/asset_browser/RequestCollection.tsx e988c98b3052b2c2
 src/frontend/src/components/asset_browser/SearchExportDialog.tsx 6a271b5e04d1bc61665507c62a0dfc9b2a76c2ab
 src/frontend/src/components/asset_browser/SearchExportRuns.tsx 64c393ddf8965495b3e7ed26c0f773af974da753
 src/frontend/src/components/asset_browser/SourcesSearchBox.tsx 0ea435e103dfc0c31f5a3427663fb6d73edcb26c
+src/frontend/src/components/asset_browser/SuggestionStatus.tsx afa5b92d1ba6506441c995f2d5c0b13e68edd519
 src/frontend/src/components/asset_browser/SystemsTab.tsx 1c095ed4fb8d5cc97a036a303f5e833f014d9a6e
 src/frontend/src/components/asset_browser/TreeLegend.tsx b59faa1e99baffeb5dd4071717a645728f03b159
 src/frontend/src/components/asset_browser/TreeOptionsPanel.tsx 71da6f8b607d659e75d0c6c3eaf2cd503bb8f1c0
@@ -768,13 +773,13 @@ src/frontend/src/runtime/config.ts 2c0334f9d602d42f0c63e1413bda8d602d9ef5e6
 src/frontend/src/runtime/embedBuild.ts 758922ca736eb6fd788427d63975a7b8c985458b
 src/frontend/src/services/api/adminAudit.ts 4f331f982edbe16966f51227a0ae9a38d8e1fe9a
 src/frontend/src/services/api/adminCorpus.ts e7cc208203c431713f308f9c7b51b9d7db2cef0a
-src/frontend/src/services/api/adminDb.ts c6476543d235ec5a067052cd24146d42acc4907d
+src/frontend/src/services/api/adminDb.ts 46ab5326906b82500c1d201ae4f38754c786357b
 src/frontend/src/services/api/adminProjects.ts 9b17e65014ad038a75bf4146d78dc1873679dd56
 src/frontend/src/services/api/adminStorage.ts 876bfae91e89de6e2bab9d720f589f92b7c120f8
 src/frontend/src/services/api/adminUsers.ts d83f7cea824196aed0f217df739542733266ecbb
 src/frontend/src/services/api/assetSchedules.ts 8570cbf18c2d6d4f416980519dc778165d2914a1
 src/frontend/src/services/api/assets.ts a5bec4ae2fcbb103ec421565333ea28209105180
-src/frontend/src/services/api/attributeSearch.ts d14be7a7c6bdbe11510b22ed150dc4cb0a8f7710
+src/frontend/src/services/api/attributeSearch.ts 653027037025cdaef94b4393a95365546ee275d3
 src/frontend/src/services/api/auth.ts e284808556c4231159e39c8a99f9ed8e136da12b
 src/frontend/src/services/api/clashCheck.ts 81a4790e0d7e678c09107bf1a5c4f8dc22693257
 src/frontend/src/services/api/client.ts 302282d6a62b09a0d7a80599ce33c21592ca033b
@@ -891,7 +896,7 @@ src/frontend/src/services/simulations/schemaForm.ts a6dfb0fbe08e0034e688ed717660
 src/frontend/src/services/sweepTracking.ts a46c50184a2822613bb0e3fa718893de3520adea
 src/frontend/src/services/transport.ts 3073a48c1dc02347859f8a3bccdcb184697e799f
 src/frontend/src/services/treeSets.ts 80efd31f057f07b6b76f00d5fff099da545bc69c
-src/frontend/src/services/viewerApi.ts 41a42cedba35b9457fe61f1e42ba9a983805a1f6
+src/frontend/src/services/viewerApi.ts e226bd544fe41d256165dec1746ff30f83c87b13
 src/frontend/src/services/viewerControl/answer.ts cfa797841f7f57a0ab21a9a764b14cc545c9f1b7
 src/frontend/src/services/viewerControl/commands.ts 4c72ce5e05ad9e408ededea2e8a044f2cf09c62d
 src/frontend/src/services/viewerControl/desktop.ts f4157bbbfbae6f699d5df1b6fd8eb79201a82919
