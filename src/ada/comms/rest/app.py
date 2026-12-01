@@ -4,7 +4,7 @@ import asyncio
 import pathlib
 from contextlib import asynccontextmanager
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
 from ada.config import logger
@@ -640,14 +640,18 @@ def _wire_spa_fallback(app: FastAPI, static_dir: pathlib.Path) -> None:
     4. Anything else → return ``index.html`` and let the SPA router
        consume the URL.
 
-    Caching: ``index.html`` is ``no-cache`` (always revalidated, so a deploy is
-    picked up), and the content-hashed files under ``assets/`` are immutable.
+    Caching (:func:`_static_cache_control`): ``index.html`` is ``no-cache`` (always revalidated,
+    so a deploy is picked up); the content-hashed files under ``assets/`` and the versioned
+    wheels under ``wheels/`` are immutable; the rest of ``wheels/`` and ``wasm/`` (fixed names
+    whose content changes with a deploy) are ``no-cache``, revalidated by ETag. Scripts, wasm,
+    JSON and styles go to a client that accepts it gzip-compressed (:func:`_static_response`).
 
     Must register *after* every explicit route the API exposes; the
     path-converter pattern matches anything that didn't already match.
     """
     static_root = static_dir.resolve()
     asset_suffixes = {".js", ".mjs", ".css", ".wasm", ".map"}
+    gzip_cache = _GzipCache()
 
     def _index_response() -> FileResponse:
         # Grant the JS Self-Profiling API on the SPA document. This is an
@@ -664,7 +668,7 @@ def _wire_spa_fallback(app: FastAPI, static_dir: pathlib.Path) -> None:
         )
 
     @app.get("/{full_path:path}", include_in_schema=False)
-    async def spa_fallback(full_path: str) -> FileResponse:
+    async def spa_fallback(full_path: str, request: Request) -> Response:
         # Don't paper over API mistakes by returning the SPA shell.
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404)
@@ -681,13 +685,141 @@ def _wire_spa_fallback(app: FastAPI, static_dir: pathlib.Path) -> None:
                 # the profiling permission on it too.
                 if candidate.name == "index.html":
                     return _index_response()
-                if full_path.startswith("assets/"):
-                    # Vite names these by content hash: a name never changes meaning.
-                    return FileResponse(candidate, headers={"Cache-Control": "public, max-age=31536000, immutable"})
-                return FileResponse(candidate)
+                return _static_response(request, candidate, _static_cache_control(full_path), gzip_cache)
             if full_path.startswith(("assets/", "wasm/")) or pathlib.PurePosixPath(full_path).suffix in asset_suffixes:
                 raise HTTPException(status_code=404)
         return _index_response()
+
+
+#: A year: what an immutable static file is cached for.
+_IMMUTABLE = "public, max-age=31536000, immutable"
+
+#: Static files worth compressing on the way out: text, and wasm (about a third of its size
+#: gzipped). Wheels, images and GLBs are compressed already.
+_GZIP_SUFFIXES = frozenset({".js", ".mjs", ".css", ".wasm", ".json", ".map", ".svg", ".txt"})
+
+#: Smaller files are sent as they are: the header costs more than it saves.
+_GZIP_MIN_BYTES = 1024
+
+
+def _static_cache_control(full_path: str) -> str | None:
+    """The ``Cache-Control`` of a static file, by where it lives.
+
+    * ``assets/``: Vite names these by content hash -- a name never changes meaning: immutable.
+    * ``wheels/*.whl``: a wheel's file name carries its version (PEP 427), and a rebuilt wheel
+      is named anew in the manifests: immutable. The baked Pyodide packages are wheels too.
+    * the rest of ``wheels/`` (the manifests, a staged Pyodide runtime, its lock file) and
+      ``wasm/`` (``adacpp_*.js`` / ``.wasm``, fixed names): ``no-cache`` -- kept, and revalidated
+      by ETag on every use, so a deploy is picked up and an unchanged file costs a 304.
+    * anything else: no header, as before.
+    """
+    if full_path.startswith("assets/"):
+        return _IMMUTABLE
+    if full_path.startswith("wheels/"):
+        return _IMMUTABLE if full_path.lower().endswith(".whl") else "no-cache"
+    if full_path.startswith("wasm/"):
+        return "no-cache"
+    return None
+
+
+class _GzipCache:
+    """Gzipped static files, kept in memory by (path, mtime, size) up to ``max_bytes`` of
+    compressed bytes, least recently used dropped first: a file is compressed once per deploy,
+    not once per request."""
+
+    def __init__(self, max_bytes: int = 64 << 20) -> None:
+        import collections
+        import threading
+
+        self._max = max_bytes
+        self._held = 0
+        self._items: collections.OrderedDict[tuple, bytes] = collections.OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, path: pathlib.Path, stat) -> bytes:
+        import gzip
+
+        key = (str(path), stat.st_mtime_ns, stat.st_size)
+        with self._lock:
+            data = self._items.get(key)
+            if data is not None:
+                self._items.move_to_end(key)
+                return data
+        data = gzip.compress(path.read_bytes(), compresslevel=6, mtime=0)
+        with self._lock:
+            if key not in self._items and len(data) <= self._max:
+                self._items[key] = data
+                self._held += len(data)
+                while self._held > self._max:
+                    _, old = self._items.popitem(last=False)
+                    self._held -= len(old)
+        return data
+
+
+def _accepts_gzip(request: Request) -> bool:
+    """Whether ``Accept-Encoding`` admits gzip (named, or ``*``, with a non-zero q)."""
+    for part in request.headers.get("accept-encoding", "").lower().split(","):
+        coding, _, params = part.strip().partition(";")
+        if coding.strip() in ("gzip", "*"):
+            q = params.strip()
+            if q.startswith("q="):
+                try:
+                    return float(q[2:]) > 0
+                except ValueError:
+                    return False
+            return True
+    return False
+
+
+def _etag_matches(request: Request, etag: str) -> bool:
+    inm = request.headers.get("if-none-match")
+    if not inm:
+        return False
+    tags = [t.strip() for t in inm.split(",")]
+    return "*" in tags or etag in [t[2:] if t.startswith("W/") else t for t in tags]
+
+
+def _static_response(
+    request: Request, path: pathlib.Path, cache_control: str | None, gzip_cache: _GzipCache
+) -> Response:
+    """A static file as :class:`FileResponse` serves it (its ETag and Last-Modified, byte
+    ranges), or -- to a client that accepts gzip, for a compressible type and a whole-file
+    request -- its gzipped bytes under their own ETag (the file's, suffixed ``-gzip``), with
+    ``Vary: Accept-Encoding``. A ``Range`` request always gets the file's own bytes: a range of a
+    gzip body is not a range of the file. A matching ``If-None-Match`` is answered 304."""
+    import hashlib
+    from email.utils import formatdate
+
+    headers: dict[str, str] = {}
+    if cache_control:
+        headers["Cache-Control"] = cache_control
+    suffix = path.suffix.lower()
+    compressible = suffix in _GZIP_SUFFIXES
+    if compressible:
+        headers["Vary"] = "Accept-Encoding"
+    stat = path.stat()
+    # FileResponse's own ETag (md5 of "mtime-size"); the gzip body's is suffixed: the two
+    # encodings are different representations and must not validate each other.
+    base = hashlib.md5(f"{stat.st_mtime}-{stat.st_size}".encode(), usedforsecurity=False).hexdigest()
+    gzipped = (
+        compressible and stat.st_size >= _GZIP_MIN_BYTES and "range" not in request.headers and _accepts_gzip(request)
+    )
+    etag = f'"{base}-gzip"' if gzipped else f'"{base}"'
+    if "range" not in request.headers and _etag_matches(request, etag):
+        return Response(status_code=304, headers={**headers, "ETag": etag})
+    if not gzipped:
+        return FileResponse(path, headers=headers, stat_result=stat)
+    import mimetypes
+
+    media_type = "application/wasm" if suffix == ".wasm" else mimetypes.guess_type(path.name)[0]
+    headers.update(
+        {
+            "ETag": etag,
+            "Last-Modified": formatdate(stat.st_mtime, usegmt=True),
+            "Content-Encoding": "gzip",
+        }
+    )
+    return Response(gzip_cache.get(path, stat), media_type=media_type or "application/octet-stream", headers=headers)
 
 
 app = create_app()

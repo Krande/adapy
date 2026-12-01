@@ -17,6 +17,7 @@ import {currentScopePart} from "./shared";
 import {makeWithHistory} from "./historySlice";
 import {runBeforeCommit} from "./beforeCommit";
 import {startAdvertisementWatch, stopAdvertisementWatch} from "./advertisementWatch";
+import {releaseCellBuilderFrame} from "./cellFrame";
 import {BUILDER_DOC_KEYS, OPENING_SIDES, localOpeningColumns, type OpeningSide, unplacedOpeningsFromDoc, cellsFromDoc, containingCellName, DOC_SCHEMA_VERSION, docExtras, groupsFromDoc, loftMembersFromDoc, systemsFromDoc} from "./docCodec";
 
 /** Is a procedural document loaded for VIEWING with no editable session behind
@@ -196,6 +197,8 @@ export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) =
       void get().fetchDetailingEngines();
     },
     close: () => {
+      // The builder's claim on the scene frame ends with the model (cellFrame.ts).
+      releaseCellBuilderFrame();
       stopAdvertisementWatch();
       get().hideResult();
       get().hideDetail();

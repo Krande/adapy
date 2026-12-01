@@ -12,8 +12,8 @@
 // The user can replace it with the current view at any time, or clear it. Kept per user, in this
 // browser, keyed by scope and project.
 //
-// SOURCE SPACE. Every model is shifted by the scene's recentring offset (`modelState.translation`,
-// taken from whichever model loaded first). A camera saved in world coordinates would only line up
+// SOURCE SPACE. Every model is shifted by the scene frame's offset (state/sceneFrameStore, set by
+// whichever model loaded first). A camera saved in world coordinates would only line up
 // when the same model happened to load first again, so the view is saved relative to that offset,
 // with the offset itself: a later load into an empty scene pins the same offset, and one into a
 // scene that already has another adds whatever offset is there.
@@ -23,7 +23,7 @@ import CameraControls from "camera-controls";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls";
 
 import { applyAdaptiveClipping } from "@/components/viewer/sceneHelpers/adaptiveClipping";
-import { useModelState } from "@/state/modelState";
+import { pinSceneFrame, sceneOffset as frameOffset } from "@/state/sceneFrameStore";
 import { useOptionsStore } from "@/state/optionsStore";
 import { requestRender } from "@/state/perfStore";
 import { getViewerRuntime } from "@/state/viewerRuntime";
@@ -98,9 +98,25 @@ export function fitView(
   return { position, target: sphere.center.clone(), radius: sphere.radius };
 }
 
-/** The offset models are shifted by now (zero when none was set, or translation is locked). */
+/** The scene frame's offset now (zero when there is no frame). */
 function sceneOffset(): THREE.Vector3 {
-  return useModelState.getState().translation?.clone() ?? new THREE.Vector3();
+  const o = frameOffset();
+  return o ? new THREE.Vector3(o[0], o[1], o[2]) : new THREE.Vector3();
+}
+
+/** The view's frame, held for the models about to load (state/sceneFrameStore): released once the
+ *  first of them is placed (it holds the frame from then on), or when the bulk load ends. */
+let viewPin: (() => void) | null = null;
+
+function pinViewFrame(view: LoadingView): void {
+  if (frameOffset() || !view.translation || useOptionsStore.getState().lockTranslation) return;
+  viewPin?.();
+  viewPin = pinSceneFrame("loading view", { offset: view.translation, untilContent: true });
+}
+
+function releaseViewFrame(): void {
+  viewPin?.();
+  viewPin = null;
 }
 
 /** The viewport on screen when it is not the three.js one: its camera is its own, reached through
@@ -115,10 +131,7 @@ function otherViewport(): ViewportApi | null {
 export function applyLoadingView(view: LoadingView): boolean {
   const vp = otherViewport();
   if (vp) {
-    const models = useModelState.getState();
-    if (!models.translation && view.translation && !useOptionsStore.getState().lockTranslation) {
-      models.setTranslation(new THREE.Vector3(...view.translation));
-    }
+    pinViewFrame(view);
     const offset = sceneOffset();
     const position = new THREE.Vector3(...view.position).add(offset);
     const target = new THREE.Vector3(...view.target).add(offset);
@@ -130,10 +143,7 @@ export function applyLoadingView(view: LoadingView): boolean {
   const camera = rt.camera.current as THREE.PerspectiveCamera | null;
   const controls = rt.controls.current as OrbitControls | CameraControls | null;
   if (!camera || !controls) return false;
-  const models = useModelState.getState();
-  if (!models.translation && view.translation && !useOptionsStore.getState().lockTranslation) {
-    models.setTranslation(new THREE.Vector3(...view.translation));
-  }
+  pinViewFrame(view);
   const offset = sceneOffset();
   const position = new THREE.Vector3(...view.position).add(offset);
   const target = new THREE.Vector3(...view.target).add(offset);
@@ -153,7 +163,7 @@ export function captureLoadingView(): LoadingView | null {
     const offset = sceneOffset();
     return {
       v: 1,
-      translation: useModelState.getState().translation ? vec(offset) : null,
+      translation: frameOffset() ? vec(offset) : null,
       position: vec(new THREE.Vector3(...pose.eye).sub(offset)),
       target: vec(new THREE.Vector3(...pose.target).sub(offset)),
       up: pose.up,
@@ -167,7 +177,7 @@ export function captureLoadingView(): LoadingView | null {
   const target = controlTarget(controls);
   return {
     v: 1,
-    translation: useModelState.getState().translation ? vec(offset) : null,
+    translation: frameOffset() ? vec(offset) : null,
     position: vec(camera.position.clone().sub(offset)),
     target: vec(target.sub(offset)),
     up: vec(camera.up),
@@ -267,6 +277,8 @@ export function endBulkLoad(handle: object): void {
   if (session !== handle) return;
   const s = session;
   session = null;
+  // A view's frame no model arrived to take over (a load cancelled, nothing to draw) is let go.
+  releaseViewFrame();
   if (!s.save || s.loaded === 0 || readLoadingView(s.scope, s.project)) return;
   const camera = getViewerRuntime().camera.current as THREE.PerspectiveCamera | null;
   if (!camera) return;
@@ -275,7 +287,7 @@ export function endBulkLoad(handle: object): void {
   const offset = sceneOffset();
   writeLoadingView(s.scope, s.project, {
     v: 1,
-    translation: useModelState.getState().translation ? vec(offset) : null,
+    translation: frameOffset() ? vec(offset) : null,
     position: vec(fit.position.sub(offset)),
     target: vec(fit.target.sub(offset)),
     up: vec(camera.up),

@@ -1,6 +1,7 @@
 import * as THREE from "three";
 
-import {loadedSourceGroups, useModelState} from "@/state/modelState";
+import {loadedSourceGroups} from "@/state/modelState";
+import {sceneOffset} from "@/state/sceneFrameStore";
 import {requestRender} from "@/state/perfStore";
 import {nextModelOffsetX, type PlacedModel} from "@/utils/cellbuilder/modelPlacement";
 
@@ -28,8 +29,8 @@ export interface SourceOffset {
 const ZERO: SourceOffset = {x: 0, y: 0, z: 0};
 
 function baseTranslation(): SourceOffset {
-    const t = useModelState.getState().translation;
-    return {x: t?.x ?? 0, y: t?.y ?? 0, z: t?.z ?? 0};
+    const t = sceneOffset();
+    return {x: t?.[0] ?? 0, y: t?.[1] ?? 0, z: t?.[2] ?? 0};
 }
 
 /** The offset currently applied to a source, or zero when it is not loaded. */

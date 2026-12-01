@@ -328,8 +328,8 @@ export class SceneSync {
         this.pushClipPlanes();
         this.pushSectionCaps();
         const heap = this.module.HEAPF32;
-        heap.set(camera.matrixWorldInverse.elements, this.viewPtr >> 2);
-        heap.set(camera.projectionMatrix.elements, this.projPtr >> 2);
+        heap.set(camera.matrixWorldInverse.elements, this.viewPtr >>> 2);
+        heap.set(camera.projectionMatrix.elements, this.projPtr >>> 2);
         // The three.js viewport's camera may draw orthographically (orthographicProjection.ts).
         this.r.setCamera(this.viewPtr, this.projPtr, isOrthographic(camera));
         this.lastSyncMs = performance.now() - t0;
@@ -341,7 +341,7 @@ export class SceneSync {
         if (key === this.planesKey) return;
         this.planesKey = key;
         const heap = this.module.HEAPF32;
-        planes.forEach((p, i) => heap.set([p.normal.x, p.normal.y, p.normal.z, p.constant], (this.planesPtr >> 2) + i * 4));
+        planes.forEach((p, i) => heap.set([p.normal.x, p.normal.y, p.normal.z, p.constant], (this.planesPtr >>> 2) + i * 4));
         this.r.setClipPlanes(this.planesPtr, planes.length);
     }
 
@@ -423,7 +423,7 @@ export class SceneSync {
         let texture = this.textures.get(map.uuid);
         if (!texture || texture.version !== map.version) {
             const p = this.module._malloc(image.data.length);
-            this.module.HEAPU8.set(image.data, p);
+            this.module.HEAPU8.set(image.data, p >>> 0);
             try {
                 if (texture) this.r.updateTexture(texture.id, p, image.width, image.height);
                 else texture = {id: this.r.addPlainTexture(p, image.width, image.height), version: 0, seen: 0};
@@ -452,7 +452,7 @@ export class SceneSync {
             for (const plane of mat.clippingPlanes) this.framePlanes.add(plane);
         }
         quadMatrix(this.imageRect, mesh.matrixWorld.elements, this.imageMatrix);
-        this.module.HEAPF32.set(this.imageMatrix, this.matrixPtr >> 2);
+        this.module.HEAPF32.set(this.imageMatrix, this.matrixPtr >>> 2);
         this.r.setQuad(quad.id, texture.id, this.matrixPtr, 1, 1, 1, mat.opacity, flags, mesh.renderOrder);
         return true;
     }
@@ -471,10 +471,10 @@ export class SceneSync {
         const pixels = this.readPixels(map.image);
         if (!pixels) return t ? ((t.seen = this.frame), t.id) : NO_TEXTURE;
         const p = this.module._malloc(pixels.data.length);
-        this.module.HEAPU8.set(pixels.data, p);
+        this.module.HEAPU8.set(pixels.data, p >>> 0);
         if (map.colorSpace !== THREE.SRGBColorSpace) {
             const heap = this.module.HEAPU8;
-            for (let i = p, end = p + pixels.data.length; i < end; i += 4) {
+            for (let i = p >>> 0, end = (p >>> 0) + pixels.data.length; i < end; i += 4) {
                 heap[i] = LINEAR_TO_SRGB[heap[i]];
                 heap[i + 1] = LINEAR_TO_SRGB[heap[i + 1]];
                 heap[i + 2] = LINEAR_TO_SRGB[heap[i + 2]];
@@ -553,9 +553,9 @@ export class SceneSync {
             const M = this.module;
             const pPos = M._malloc(positions.length * 4), pIdx = M._malloc(indices.byteLength);
             const pMorph = morph.length ? M._malloc(morph.length * 4) : 0;
-            M.HEAPF32.set(positions, pPos >> 2);
-            M.HEAPU32.set(indices, pIdx >> 2);
-            if (pMorph) M.HEAPF32.set(morph, pMorph >> 2);
+            M.HEAPF32.set(positions, pPos >>> 2);
+            M.HEAPU32.set(indices, pIdx >>> 2);
+            if (pMorph) M.HEAPF32.set(morph, pMorph >>> 2);
             let geom: number;
             try {
                 geom = this.r.addGeometry(Topology.Triangles, pPos, local.size, 0, 0, pMorph, pIdx, indices.length, 0, 0, 0);
@@ -584,7 +584,7 @@ export class SceneSync {
             flags |= InstanceFlag.Clipped;
             for (const p of planes) this.framePlanes.add(p);
         }
-        this.module.HEAPF32.set(obj.matrixWorld.elements, this.matrixPtr >> 2);
+        this.module.HEAPF32.set(obj.matrixWorld.elements, this.matrixPtr >>> 2);
         // Matte, as three.js lights the selection material.
         this.r.setInstance(e.instances[0], this.matrixPtr, color.r, color.g, color.b, 1, flags,
             face.overlay.morphTargetInfluences?.[0] ?? 0, 0, 1, true, 1, 0, 0);
@@ -640,7 +640,7 @@ export class SceneSync {
             const n = colorAttr.count;
             const p = this.module._malloc(n * 4);
             try {
-                packColorsInto(colorAttr, this.module.HEAPU32, p >> 2);
+                packColorsInto(colorAttr, this.module.HEAPU32, p >>> 2);
                 this.r.updateColors(e.geometry, p, n);
             } finally {
                 this.module._free(p);
@@ -777,7 +777,7 @@ export class SceneSync {
         const alloc = (a: Float32Array | Uint32Array | null): number => {
             if (!a || a.length === 0) return 0;
             const p = M._malloc(a.byteLength);
-            (a instanceof Float32Array ? M.HEAPF32 : M.HEAPU32).set(a, p >> 2);
+            (a instanceof Float32Array ? M.HEAPF32 : M.HEAPU32).set(a, p >>> 2);
             return p;
         };
         const ptrs = [positions, normals, colors, morph, indices, segments, distances].map(alloc);
@@ -859,9 +859,9 @@ export class SceneSync {
             if (inst.isInstancedMesh) {
                 inst.getMatrixAt(i, this.tmpMatrix);
                 this.tmpMatrix.premultiply(obj.matrixWorld);
-                heap.set(this.tmpMatrix.elements, this.matrixPtr >> 2);
+                heap.set(this.tmpMatrix.elements, this.matrixPtr >>> 2);
             } else {
-                heap.set(obj.matrixWorld.elements, this.matrixPtr >> 2);
+                heap.set(obj.matrixWorld.elements, this.matrixPtr >>> 2);
             }
             this.r.setInstance(
                 e.instances[i], this.matrixPtr, color.r * tint, color.g * tint, color.b * tint, opacity, flags, influence,
@@ -948,11 +948,11 @@ export class SceneSync {
         }
         if (!packed) return;
         const p = this.module._malloc(packed.byteLength);
-        this.module.HEAPU32.set(packed, p >> 2);
+        this.module.HEAPU32.set(packed, p >>> 2);
         try {
             for (const id of e.instances) this.r.setSegmentStates(id, p, packed.length / 2);
             if (ghostStates && e.ghost !== undefined) {
-                this.module.HEAPU32.set(ghostStates, p >> 2);
+                this.module.HEAPU32.set(ghostStates, p >>> 2);
                 this.r.setSegmentStates(e.ghost, p, ghostStates.length / 2);
             }
         } finally {
@@ -962,7 +962,7 @@ export class SceneSync {
 
     private withF32(a: Float32Array, fn: (ptr: number, count: number) => void): void {
         const p = this.module._malloc(a.byteLength);
-        this.module.HEAPF32.set(a, p >> 2);
+        this.module.HEAPF32.set(a, p >>> 2);
         try {
             fn(p, a.length);
         } finally {

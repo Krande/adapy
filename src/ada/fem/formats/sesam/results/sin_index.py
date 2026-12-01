@@ -109,10 +109,72 @@ def _narrow(ptrs):
 
 
 def build_index(sin) -> bytes:
-    """The index of an open :class:`~.sin_reader.SinFile`: every superelement decoded (here,
-    if it is not yet), each RV* table's records grouped by case, the static result tables'
-    records read -- from what the range-source open kept where it did, from the source
-    otherwise."""
+    """The index of an open :class:`~.sin_reader.SinFile`.
+
+    Built by adacpp (``adacpp.fea.sin.build_index``, :func:`_build_native`) when the installed
+    adacpp has it and the source holds its bytes as a buffer (a mapped file, bytes in memory),
+    else here (:func:`_build_python`). Both write the same bytes. One line is logged (INFO)
+    naming the builder that ran and, for Python, why adacpp did not."""
+    import time
+
+    from ada.config import logger
+
+    t0 = time.perf_counter()
+    data, why = _try_native(sin)
+    if data is not None:
+        logger.info(
+            "SIN record index: built natively (adacpp), %d bytes in %.0f ms",
+            len(data),
+            1e3 * (time.perf_counter() - t0),
+        )
+        return data
+    t0 = time.perf_counter()
+    data = _build_python(sin)
+    logger.info(
+        "SIN record index: built in Python (%s), %d bytes in %.0f ms", why, len(data), 1e3 * (time.perf_counter() - t0)
+    )
+    return data
+
+
+def _build_native(sin) -> "bytes | None":
+    """adacpp's index of ``sin``'s source, or None where it cannot build one (see :func:`_try_native`)."""
+    return _try_native(sin)[0]
+
+
+def _try_native(sin) -> "tuple[bytes | None, str]":
+    """``(adacpp's index of sin's source, "")``, or ``(None, why not)``: no ``build_index`` in
+    the installed adacpp (or ``ADA_SIN_NATIVE=0``), or a source without a buffer to view -- a
+    range-streamed one, which is never read whole for this. A file that adacpp refuses is left
+    to the Python builder, which raises or not on its own terms.
+
+    The native builder opens the file itself, so the superelement this reader has selected
+    is passed on as the index's default, as the Python builder records it."""
+    import os
+
+    from ada.fem.results import sin_native
+
+    native = sin_native.kernels()
+    if native is None:
+        off = os.environ.get("ADA_SIN_NATIVE", "1") == "0"
+        return None, "ADA_SIN_NATIVE=0" if off else "no adacpp.fea.sin"
+    build = getattr(native, "build_index", None)
+    if build is None:
+        return None, "this adacpp has no fea.sin.build_index (needs ada-cpp >= 0.50)"
+    buf = sin_native.buffer(sin.source)
+    if buf is None:
+        return None, "a range-streamed source"
+    active = sin._active_iref
+    try:
+        return bytes(build(buf, None if active is None else int(active))), ""
+    except Exception as exc:  # noqa: BLE001 - the Python builder is the reference; let it decide
+        return None, f"adacpp refused the file: {exc}"
+
+
+def _build_python(sin) -> bytes:
+    """The index of an open :class:`~.sin_reader.SinFile`, built from it: every superelement
+    decoded (here, if it is not yet), each RV* table's records grouped by case, the static
+    result tables' records read -- from what the range-source open kept where it did, from
+    the source otherwise."""
     import numpy as np
 
     from .sin_reader import _PREFETCH_TABLES, _CaseIndex
@@ -303,6 +365,107 @@ def open_with_index(source, index: SinIndex, **kwargs):
     return sin
 
 
+#: The page a prefetch plan is aligned to: the browser keeps its copy of a source in pages of
+#: this size (pyodide_worker.js SOURCE_CACHE_PAGE, and PagedByteSource's page).
+PREFETCH_PAGE = 1 << 20
+
+#: How far past its start a record of a table whose record widths the index does not hold (a
+#: model table: nodes, elements, properties) is assumed to run, at most, when the next record
+#: does not start sooner.
+_STATIC_RECORD_SPAN = 64 << 10
+
+
+def stored_cases(index: SinIndex) -> list[int]:
+    """The result cases the source stores as RV* records, ascending: every RV* table's case
+    keys, as :meth:`SinStreamReader.stored_steps` gives them from an index-opened reader."""
+    import numpy as np
+
+    cases: set[int] = set()
+    for e in index.meta.get("blocks", []):
+        ci = e.get("case_index")
+        if ci is not None:
+            cases |= {int(k) for k in np.asarray(index.array(ci["keys"])).tolist()}
+    return sorted(cases)
+
+
+def prefetch_ranges(index, *, case: "int | str | None" = "first", page: int = PREFETCH_PAGE) -> list[tuple[int, int]]:
+    """The byte ranges ``[start, end)`` of the source that a bake opened from ``index`` reads,
+    as whole ``page``-aligned runs, merged and ascending: what a host can download in parallel
+    before the bake starts, instead of the bake fetching them a page at a time.
+
+    Read from the index alone, no byte of the source: every record of each model table (one
+    whose record words the index does not already hold) and, of each RV* result table, the
+    records of ``case`` (``"first"``: the first stored case, which a base bake reads; None: no
+    result records). A plan, not a promise: a read it misses is fetched as before, and a page
+    it names that the bake never reads costs only its download.
+    """
+    import numpy as np
+
+    idx = index if isinstance(index, SinIndex) else SinIndex(bytes(index))
+    size = int((idx.meta.get("identity") or {}).get("size", 0))
+    if size <= 0:
+        return []
+    word_end = size // 4
+    if case == "first":
+        stored = stored_cases(idx)
+        case = stored[0] if stored else None
+    starts: list = []
+    ends: list = []
+    for e in idx.meta.get("blocks", []):
+        if e.get("records") is not None:
+            continue  # its record words are in the index: never read
+        ci = e.get("case_index")
+        if ci is not None:
+            if case is None:
+                continue
+            keys = np.asarray(idx.array(ci["keys"]), dtype=np.int64)
+            hit = np.flatnonzero(keys == int(case))
+            if not hit.size:
+                continue
+            s, t = (int(v) for v in np.asarray(idx.array(ci["spans"])).reshape(-1, 2)[hit[0]])
+            ptrs = np.asarray(idx.array(ci["pointers"]), dtype=np.int64)[s:t]
+            if "nfields" in ci:
+                widths = np.asarray(idx.array(ci["nfields"]), dtype=np.int64)[s:t]
+            elif ci.get("nfield"):
+                widths = np.full(ptrs.size, int(ci["nfield"]), dtype=np.int64)
+            else:
+                widths = np.full(ptrs.size, _STATIC_RECORD_SPAN // 4, dtype=np.int64)
+            ok = (ptrs >= 1) & (ptrs <= word_end)
+            ptrs, widths = ptrs[ok], widths[ok]
+            # NFIELD at word p-1, then its data words: [(p-1)*4, (p-1+nfield)*4).
+            starts.append((ptrs - 1) * 4)
+            ends.append((ptrs - 1 + np.maximum(widths, 1)) * 4)
+            continue
+        ptrs = np.asarray(idx.array(e["pointer_table"]), dtype=np.int64)
+        ptrs = np.unique(ptrs[(ptrs >= 1) & (ptrs <= word_end)])
+        if not ptrs.size:
+            continue
+        s = (ptrs - 1) * 4
+        # A model table's records follow one another: each runs to the next one's start, and
+        # at most _STATIC_RECORD_SPAN.
+        nxt = np.append(s[1:], s[-1] + _STATIC_RECORD_SPAN)
+        starts.append(s)
+        ends.append(np.minimum(nxt, s + _STATIC_RECORD_SPAN))
+    if not starts:
+        return []
+    s = np.concatenate(starts)
+    e = np.minimum(np.concatenate(ends), size)
+    first_page = s // page
+    last_page = np.maximum(e - 1, s) // page
+    # Every page from each record's first to its last. The repeat counts are intp: int32 on
+    # wasm32 (Pyodide), where numpy refuses int64 ones.
+    n = (last_page - first_page + 1).astype(np.intp)
+    offsets = (np.cumsum(n) - n).astype(np.int64)
+    within = np.arange(int(n.sum()), dtype=np.int64) - np.repeat(offsets, n)
+    pages = np.unique(np.repeat(first_page.astype(np.int64), n) + within)
+    if not pages.size:
+        return []
+    breaks = np.flatnonzero(np.diff(pages) != 1)
+    run_start = np.concatenate(([pages[0]], pages[breaks + 1]))
+    run_end = np.concatenate((pages[breaks], [pages[-1]])) + 1
+    return [(int(a) * page, min(size, int(b) * page)) for a, b in zip(run_start, run_end)]
+
+
 def index_manifest_entry(nbytes: int) -> dict:
     """The manifest's ``source_index``: where the index is and what it is."""
     return {"url": INDEX_NAME, "format": INDEX_FORMAT, "version": INDEX_VERSION, "bytes": int(nbytes)}
@@ -332,8 +495,11 @@ __all__ = [
     "IndexMismatch",
     "SinIndex",
     "build_index",
+    "PREFETCH_PAGE",
     "index_manifest_entry",
     "open_with_index",
+    "prefetch_ranges",
+    "stored_cases",
     "read_index",
     "source_identity",
     "write_index_artefact",

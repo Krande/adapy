@@ -349,8 +349,11 @@ export interface SceneHandle {
   // `sourceName` is the identity the model is registered under (defaults to the
   // URL's filename) and the handle `unloadModel` takes. `headers` are passed to
   // the loader for a URL that needs auth; omit for an already-signed one.
-  // `translate` (default true) reuses the first-loaded model's recentering frame
-  // so an overlay lands aligned rather than re-derived from its own bbox.
+  // `translate` left out places the model exactly as core's storage-browser load
+  // places a file (the loader's own overlay rule): it lands in the recentering
+  // frame of the models on screen, or recentres on its own box when there is no
+  // frame to join. `true` asks for the scene's last frame even where the loader
+  // would start a fresh one; `false` re-derives the frame from this model's box.
   //
   // `sourceUpAxis` names the up axis of the file's OWN coordinates. It defaults
   // to "z", meaning the content already matches this viewer's Z-up world — what

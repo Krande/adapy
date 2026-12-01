@@ -5,7 +5,7 @@ import {SceneOperations} from "../flatbuffers/scene/scene-operations";
 import {FilePurpose} from "../flatbuffers/base/file-purpose";
 import {useLineageStore} from './lineageStore';
 import {loadedSourceGroups, useModelSessionStore} from './modelSession';
-import {setSceneOffset} from './sceneFrameStore';
+import {noteSceneContent, setSceneOffset, useSceneFrameStore, type SceneOffset} from './sceneFrameStore';
 import {setSourceExtension} from './sourceExtensions';
 
 export interface ModelState {
@@ -13,6 +13,8 @@ export interface ModelState {
     scene_action: SceneOperations | null;
     model_type: FilePurpose | null;
     userdata: any;
+    /** The scene frame's offset (world = model + translation), mirrored from state/sceneFrameStore,
+     *  which owns it. Read it there (`sceneOffset()`); place content with `placeInSceneFrame`. */
     translation: THREE.Vector3 | null;
     boundingBox: THREE.Box3 | null;
     zIsUp: boolean;
@@ -33,6 +35,8 @@ export interface ModelState {
         url: string | null,
         scene_action: SceneOperations | null,
     ) => void;
+    /** Sets the frame's offset outright (handed to state/sceneFrameStore). Older code and tests;
+     *  work that holds the frame on purpose pins it there instead (`pinSceneFrame`). */
     setTranslation: (translation: THREE.Vector3) => void;
     setBoundingBox: (boundingBox: THREE.Box3) => void;
     setUserData: (userdata: any) => void;
@@ -199,7 +203,25 @@ export const useModelState = create<ModelState>((set) => ({
     },
 }));
 
-// The recentring offset as plain numbers, for what must not depend on three.js (state/sceneFrameStore).
+// `translation` MIRRORS the scene frame (state/sceneFrameStore), which owns the offset and its
+// lifecycle: the frame's changes are copied here, and a write here (older code, a test) is handed to
+// the frame. Compared by value both ways, so neither copy echoes back.
+const sameOffset = (t: THREE.Vector3 | null, o: SceneOffset | null): boolean =>
+    t === null ? o === null : o !== null && t.x === o[0] && t.y === o[1] && t.z === o[2];
+
+useSceneFrameStore.subscribe((s, prev) => {
+    if (s.offset === prev.offset) return;
+    if (sameOffset(useModelState.getState().translation, s.offset)) return;
+    useModelState.setState({translation: s.offset ? new THREE.Vector3(s.offset[0], s.offset[1], s.offset[2]) : null});
+});
+
 useModelState.subscribe((s, prev) => {
-    if (s.translation !== prev.translation) setSceneOffset(s.translation ? [s.translation.x, s.translation.y, s.translation.z] : null);
+    if (s.translation !== prev.translation && !sameOffset(s.translation, useSceneFrameStore.getState().offset)) {
+        setSceneOffset(s.translation ? [s.translation.x, s.translation.y, s.translation.z] : null);
+    }
+    // The frame lasts as long as content placed in it is on screen (unless pinned): the last loaded
+    // source leaving, by whatever route, releases it.
+    if (s.loadedSourceNames !== prev.loadedSourceNames && (s.loadedSourceNames.size > 0) !== (prev.loadedSourceNames.size > 0)) {
+        noteSceneContent(s.loadedSourceNames.size > 0);
+    }
 });

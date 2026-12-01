@@ -18,6 +18,7 @@ const paint = () => new Proxy({} as Record<string | symbol, unknown>, {get: (t, 
 const THREE = await import("three");
 const {useCellBuilderStore} = await import("@/state/cellBuilderStore");
 const {useModelState} = await import("@/state/modelState");
+const {placeInSceneFrame, sceneOffset} = await import("@/state/sceneFrameStore");
 const {initCellBuilderScene} = await import("@/components/viewer/cellbuilder/initScene");
 const {followViewportCamera, nativeViewHost} = await import("@/components/viewer/cellbuilder/nativeViewHost");
 const {patchRaycaster, updateProjection} = await import("@/utils/scene/orthographicProjection");
@@ -213,9 +214,13 @@ test("on the three.js-free viewport the builder draws its cells, takes its drags
         // A select drag (Shift + left) while the cells are edited is the builder's rectangle.
         assert.ok(take!(press(2, 2, {shiftKey: true})), "the rectangle selects cells, not the model's objects");
 
-        // A model that replaced what the viewport shows: the cells follow its offset.
+        // A model the viewport placed in the shared scene frame (state/sceneFrameStore): the builder
+        // reads that one frame, and copies no offset of the viewport's own into it.
+        placeInSceneFrame([0, 1, 2, 2, 3, 4], {zIsUp: true, locked: false, reuse: false});
+        const placed = sceneOffset();
         notifyModelLoaded({model: "k", sourceName: "result.glb", sceneExtras: ""});
-        assert.deepEqual(useModelState.getState().translation?.toArray(), [1, 2, 3]);
+        assert.deepEqual(sceneOffset(), placed, "loading told the builder nothing that moves the frame");
+        assert.deepEqual(useModelState.getState().translation?.toArray(), [...placed!], "the three.js mirror follows");
         runBeforeDraw();
     } finally {
         teardown();

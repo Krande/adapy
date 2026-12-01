@@ -50,6 +50,56 @@ let pyquaternionPromise = null;
 let adacppWheelPromise = null;
 let adapyWheelPromise = null;
 const pluginWheelPromises = new Map();
+
+// Jobs first, background installs after. Pyodide loads one package set at a time (its package
+// manager holds a lock), and every install shares the user's link: a plugin prewarm that starts
+// installing scipy, pandas and ifcopenshell just before a job asks for h5py makes the job wait
+// for all of it. So the background installs (prewarmPlugins) start nothing new while a job is
+// in flight -- between plugins, and between the steps of one plugin's install -- unless a job
+// itself asked for that plugin (it then waits on that very install, which must go on).
+function createJobGate() {
+    let active = 0;
+    const claimed = new Set();
+    let waiters = [];
+    const wake = () => {
+        const w = waiters;
+        waiters = [];
+        for (const resolve of w) resolve();
+    };
+    return {
+        started() {
+            active++;
+        },
+        ended() {
+            active = Math.max(0, active - 1);
+            if (active === 0) wake();
+        },
+        /** A job needs plugin `id`: its background install may go on. */
+        claim(id) {
+            claimed.add(id);
+            wake();
+        },
+        active: () => active,
+        /** Resolves when no job is in flight, or a job claimed plugin `id`. */
+        async wait(id) {
+            while (active > 0 && !(id && claimed.has(id))) {
+                await new Promise((resolve) => waiters.push(resolve));
+            }
+        },
+    };
+}
+
+const jobGate = createJobGate();
+
+// The messages that are jobs (not boot, prewarm, or a reply to the worker): counted by jobGate.
+const JOB_MESSAGE_TYPES = new Set([
+    "convert",
+    "procedural-compile",
+    "run-procedural-engine",
+    "run-procedural-io",
+    "run-core-job",
+    "run-plugin-job",
+]);
 // Baked wheels for the pure-Python stacks (trimesh, pyquaternion), from the boot
 // config: {name: {file, sha256?}}. A stack named here installs from /wheels/;
 // otherwise micropip resolves it from Pyodide's index or PyPI, as before.
@@ -324,24 +374,33 @@ async function ensureRuntimeDep(dep) {
 // from /wheels/ through the boot lock file), baked wheels (deps=False, in order),
 // unbaked deps through micropip (Pyodide's index, then PyPI), the plugin wheel
 // itself (deps=False), then its register hook.
-function ensurePluginWheel(plan) {
+//
+// `background` (the prewarm): between its steps the install waits while a job is in flight
+// (jobGate), unless a job asks for this plugin -- which a job's own call says (claim).
+function ensurePluginWheel(plan, {background = false} = {}) {
     const pluginId = plan.id;
+    if (!background) jobGate.claim(pluginId);
     if (pluginWheelPromises.has(pluginId)) {
         return pluginWheelPromises.get(pluginId);
     }
+    const turn = () => (background ? jobGate.wait(pluginId) : undefined);
     const p = (async () => {
         for (const dep of plan.runtime || []) {
+            await turn();
             await ensureRuntimeDep(dep);
         }
         const names = plan.pyodidePackages || [];
         if (names.length > 0) {
+            await turn();
             log(`Loading Pyodide packages for ${pluginId}: ${names.join(", ")}…`);
             await logDone(`Loading Pyodide packages for ${pluginId}`, () => loadPackages(names));
         }
         for (const pkg of plan.bakedWheels || []) {
+            await turn();
             log(`Installing baked ${pkg.file} for ${pluginId}…`);
             await logDone(`Installing ${pkg.file}`, async () => micropipInstallNoDeps(await stageBakedFile(pkg.file, pkg.sha256)));
         }
+        await turn();
         const micropipPkgs = plan.micropip || [];
         if (micropipPkgs.length > 0) {
             log(`Installing Python deps for ${pluginId}: ${micropipPkgs.join(", ")}…`);
@@ -397,13 +456,16 @@ async function ensurePluginPlans(pluginId, plans) {
 }
 
 // Background install of the plugins the main thread selected (enabled where the
-// user is, Pyodide first in their execution order), one after another so a job
-// that starts meanwhile is not starved. A failure is logged and the next plugin
-// still installs; a job for the failed one retries the install.
+// user is, Pyodide first in their execution order), one after another, and none
+// started while a job is in flight (jobGate): a job that starts meanwhile is not
+// starved. A failure is logged and the next plugin still installs; a job for the
+// failed one retries the install.
 async function prewarmPlugins(plans) {
     for (const plan of plans) {
         try {
-            await ensurePluginWheel(plan);
+            if (jobGate.active() > 0) log(`plugin ${plan.id} prewarm waits for the running job`);
+            await jobGate.wait(plan.id);
+            await ensurePluginWheel(plan, {background: true});
             log(`plugin ${plan.id} pre-installed`);
         } catch (err) {
             log(`plugin ${plan.id} prewarm failed: ${String((err && err.message) || err)}`);
@@ -424,6 +486,51 @@ function syncBlobGet(apiBase, scope, key, headers) {
     }
     return new Uint8Array(xhr.response);
 }
+
+// A blob crosses between JS and Python through a MEMFS file, never as a converted typed array:
+// that conversion (to_py / to_js) addresses the wasm heap with a signed 32-bit pointer, so once a
+// long session's heap passes 2 GiB it throws "RangeError: offset is out of bounds" (or "Unknown
+// typed array type") on a blob of any size -- the limit the FEA bake's range reads (viaMemfs) and
+// uploads already avoid. stageBlob writes `bytes` at `path` for Python to read; takeBlob reads
+// back a file Python wrote. MEMFS keeps a file's contents in a JS array, outside the heap.
+function stageBlob(fs, path, bytes) {
+    fs.writeFile(String(path), bytes);
+    return bytes.length;
+}
+
+function takeBlob(fs, path) {
+    return fs.readFile(String(path));
+}
+
+// A cell's answer (or input) staged at a path of its own: a cell's result is read back after an
+// await, when another job's cell may already have run, so a fixed path could hand over its bytes.
+let blobSeq = 0;
+function blobPath(tag) {
+    blobSeq += 1;
+    return `/tmp/_blob_${tag}_${blobSeq}`;
+}
+
+// The file a cell wrote at `path`, read back (takeBlob) and removed.
+function takeStagedBlob(fs, path) {
+    try {
+        return takeBlob(fs, path);
+    } finally {
+        try { fs.unlink(String(path)); } catch (_) { /* fine */ }
+    }
+}
+
+// Prepended to a cell that answers bytes: `_blob_out(data, path)` writes them (a str as UTF-8,
+// None as nothing) to the MEMFS path the JS half then reads with takeStagedBlob.
+const BLOB_OUT_PY = `
+def _blob_out(data, path):
+    if data is None:
+        data = b""
+    elif isinstance(data, str):
+        data = data.encode("utf-8")
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+`;
 
 function syncListScopeKeys(apiBase, scope, headers) {
     const url = `${apiBase}/scopes/${encodeURIComponent(scope)}/files?include_derived=1`;
@@ -474,9 +581,10 @@ async function runPluginJob(reqId, pluginId, plans, scope, options, authHeaders,
     }
     const base = (apiBase || "/api").replace(/\/+$/, "");
     const written = new Map();
-    const jsGetBytes = (key) => {
-        if (written.has(key)) return written.get(key).bytes;
-        return syncBlobGet(base, scope, key, authHeaders);
+    // Blobs cross through MEMFS files (stageBlob / takeBlob), not as converted typed arrays.
+    const jsGetBytes = (key, path) => {
+        const bytes = written.has(key) ? written.get(key).bytes : syncBlobGet(base, scope, key, authHeaders);
+        return stageBlob(pyodide.FS, path, bytes);
     };
     const jsListKeys = (prefix) => {
         const remote = syncListScopeKeys(base, scope, authHeaders);
@@ -484,8 +592,8 @@ async function runPluginJob(reqId, pluginId, plans, scope, options, authHeaders,
         const p = String(prefix || "");
         return Array.from(all).filter((k) => !p || k.startsWith(p)).sort();
     };
-    const jsPutBytes = (key, data, contentEncoding) => {
-        const copy = new Uint8Array(data);
+    const jsPutPath = (key, path, contentEncoding) => {
+        const copy = takeBlob(pyodide.FS, path);
         written.set(String(key), {
             key: String(key),
             bytes: copy,
@@ -508,14 +616,16 @@ async function runPluginJob(reqId, pluginId, plans, scope, options, authHeaders,
     pyodide.globals.set("_pj_derived_prefix", derivedPrefix || "");
     pyodide.globals.set("_pj_get_bytes", jsGetBytes);
     pyodide.globals.set("_pj_list_keys", jsListKeys);
-    pyodide.globals.set("_pj_put_bytes", jsPutBytes);
+    pyodide.globals.set("_pj_put_path", jsPutPath);
     pyodide.globals.set("_pj_on_progress", jsProgress);
 
     try {
         const summaryJson = await pyodide.runPythonAsync(`
-import importlib, inspect, json, pathlib, threading
+import importlib, inspect, json, os, pathlib, threading
 from dataclasses import dataclass
-from pyodide.ffi import to_js
+
+# Where a blob crosses to and from JS (stageBlob / takeBlob): a MEMFS file, not a typed array.
+_PJ_STAGE = "/tmp/_pj_blob"
 
 @dataclass(frozen=True)
 class _BrowserScope:
@@ -536,25 +646,32 @@ class BrowserStorageFacade:
         return list(_pj_list_keys(prefix).to_py())
 
     def get_bytes(self, key: str) -> bytes:
-        return bytes(_pj_get_bytes(key).to_py())
+        _pj_get_bytes(key, _PJ_STAGE)
+        try:
+            return pathlib.Path(_PJ_STAGE).read_bytes()
+        finally:
+            os.unlink(_PJ_STAGE)
 
     def fetch_to_path(self, key: str, dest):
         p = pathlib.Path(dest)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(self.get_bytes(key))
+        _pj_get_bytes(key, os.path.abspath(p))
         return dest
 
     def provider_denial(self, key: str):
         return None
 
     def put_bytes(self, key: str, data: bytes, content_encoding: str | None = None, pre_compressed: bool = False) -> None:
-        raw = bytes(data)
-        _pj_put_bytes(key, to_js(raw), content_encoding)
+        pathlib.Path(_PJ_STAGE).write_bytes(bytes(data))
+        try:
+            _pj_put_path(key, _PJ_STAGE, content_encoding)
+        finally:
+            os.unlink(_PJ_STAGE)
 
     def put_path(self, key: str, src, content_encoding: str | None = None, pre_compressed: bool = False) -> dict:
-        raw = pathlib.Path(src).read_bytes()
-        self.put_bytes(key, raw, content_encoding=content_encoding, pre_compressed=pre_compressed)
-        return {"key": key, "size": len(raw)}
+        path = os.path.abspath(src)
+        _pj_put_path(key, path, content_encoding)
+        return {"key": key, "size": os.path.getsize(path)}
 
 _mod_name, _fn_name = _pj_entrypoint.split(":", 1)
 _fn = getattr(importlib.import_module(_mod_name), _fn_name)
@@ -594,7 +711,7 @@ json.dumps(_res if isinstance(_res, dict) else {"result": _res})
             "_pj_derived_prefix",
             "_pj_get_bytes",
             "_pj_list_keys",
-            "_pj_put_bytes",
+            "_pj_put_path",
             "_pj_on_progress",
         ]) {
             try { pyodide.globals.delete(g); } catch (_) { /* fine */ }
@@ -654,21 +771,26 @@ async function runProceduralIo(action, payloadJson, data, engineId, plans) {
         /* the Python side reports a bad payload */
     }
     if (action === "export_model" && format === "ifc") await ensureIfcStack();
+    // The workbook in and the file out cross through MEMFS files (stageBlob / takeStagedBlob).
+    const inPath = blobPath("pio_in");
+    const outPath = blobPath("pio_out");
+    stageBlob(pyodide.FS, inPath, data ? new Uint8Array(data) : new Uint8Array(0));
     pyodide.globals.set("_pio_action", action);
     pyodide.globals.set("_pio_payload", payloadJson);
-    pyodide.globals.set("_pio_data", data ? new Uint8Array(data) : new Uint8Array(0));
+    pyodide.globals.set("_pio_in_path", inPath);
+    pyodide.globals.set("_pio_out_path", outPath);
     try {
-        const result = await pyodide.runPythonAsync(`
+        await pyodide.runPythonAsync(`${BLOB_OUT_PY}
 import ada.topo_model.wasm_io as _pio
-_pio_bytes = bytes(_pio_data.to_py())
-_pio_out = _pio.run(_pio_action, _pio_payload, _pio_bytes or None)
-_pio_out.encode("utf-8") if isinstance(_pio_out, str) else _pio_out
+with open(_pio_in_path, "rb") as _pio_f:
+    _pio_bytes = _pio_f.read()
+_blob_out(_pio.run(_pio_action, _pio_payload, _pio_bytes or None), _pio_out_path)
 `);
-        const arr = result.toJs({create_proxies: false});
-        result.destroy();
-        return arr;
+        return takeStagedBlob(pyodide.FS, outPath);
     } finally {
-        for (const g of ["_pio_action", "_pio_payload", "_pio_data", "_pio_bytes", "_pio_out"]) {
+        try { pyodide.FS.unlink(inPath); } catch (_) { /* fine */ }
+        try { pyodide.FS.unlink(outPath); } catch (_) { /* fine */ }
+        for (const g of ["_pio_action", "_pio_payload", "_pio_in_path", "_pio_out_path", "_pio_bytes", "_pio_f"]) {
             try { pyodide.globals.delete(g); } catch (_) { /* fine */ }
         }
     }
@@ -721,7 +843,9 @@ async function runCoreJob(reqId, claimJson, plans, apiBase, authHeaders) {
     const scope = String(claim.scope || "shared");
     const base = (apiBase || "/api").replace(/\/+$/, "");
     pyodide.globals.set("_cj_claim", claimJson);
-    pyodide.globals.set("_cj_get_bytes", (key) => syncBlobGet(base, scope, key, authHeaders));
+    pyodide.globals.set("_cj_out_prefix", blobPath("cj_out"));
+    // Through a MEMFS file (stageBlob), not as a converted typed array.
+    pyodide.globals.set("_cj_get_bytes", (key, path) => stageBlob(pyodide.FS, path, syncBlobGet(base, scope, key, authHeaders)));
     pyodide.globals.set("_cj_list_keys", (prefix) => {
         const p = String(prefix || "");
         return syncListScopeKeys(base, scope, authHeaders).filter((k) => !p || k.startsWith(p)).sort();
@@ -730,19 +854,29 @@ async function runCoreJob(reqId, claimJson, plans, apiBase, authHeaders) {
         self.postMessage({type: "progress", reqId, message: String(stage || ""), fraction: typeof fraction === "number" ? fraction : 0}),
     );
     try {
-        const status = await pyodide.runPythonAsync(`
-import pathlib
+        const status = await pyodide.runPythonAsync(`${BLOB_OUT_PY}
+import os, pathlib
+
+# Where a blob crosses from JS (stageBlob): a MEMFS file, not a typed array.
+_CJ_STAGE = "/tmp/_cj_blob"
 
 class _CoreJobStorage:
     """The synchronous facade a worker hands a handler, over the API's blob GETs."""
 
-    def get_bytes(self, key):
+    def _stage(self, key, path):
         try:
-            return bytes(_cj_get_bytes(key).to_py())
+            _cj_get_bytes(key, path)
         except Exception as exc:
             if "GET 404 " in str(exc):
                 raise FileNotFoundError(key) from exc
             raise
+
+    def get_bytes(self, key):
+        self._stage(key, _CJ_STAGE)
+        try:
+            return pathlib.Path(_CJ_STAGE).read_bytes()
+        finally:
+            os.unlink(_CJ_STAGE)
 
     def list_keys(self, prefix=""):
         return list(_cj_list_keys(prefix).to_py())
@@ -759,31 +893,29 @@ class _CoreJobStorage:
     def fetch_to_path(self, key, dest):
         p = pathlib.Path(dest)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(self.get_bytes(key))
+        self._stage(key, os.path.abspath(p))
         return dest
 
     def provider_denial(self, key):
         return None
 
+import json as _cj_json
 import ada.comms.rest.wasm_jobs as _wj
 _cj_status, _cj_outputs = _wj.run_json(_cj_claim, _CoreJobStorage(), lambda s, f=0.0: _cj_progress(str(s), float(f)))
+# Each output crosses back through a MEMFS file of its own (takeStagedBlob), by name.
+_cj_written = _cj_json.dumps(
+    [[str(_n), _blob_out(_v, f"{_cj_out_prefix}_{_i}")] for _i, (_n, _v) in enumerate((_cj_outputs or {}).items())]
+)
 _cj_status
 `);
-        const outputs = [];
-        const proxy = pyodide.globals.get("_cj_outputs");
-        try {
-            for (const name of proxy.keys()) {
-                const value = proxy.get(name);
-                const bytes = value && typeof value.toJs === "function" ? value.toJs() : value;
-                outputs.push({name: String(name), bytes: new Uint8Array(bytes)});
-                if (value && typeof value.destroy === "function") value.destroy();
-            }
-        } finally {
-            proxy.destroy();
-        }
+        const written = JSON.parse(String(pyodide.globals.get("_cj_written")));
+        const outputs = written.map(([name, path]) => ({name: String(name), bytes: takeStagedBlob(pyodide.FS, path)}));
         return {status: String(status), outputs};
     } finally {
-        for (const g of ["_cj_claim", "_cj_get_bytes", "_cj_list_keys", "_cj_progress", "_cj_status", "_cj_outputs"]) {
+        for (const g of [
+            "_cj_claim", "_cj_get_bytes", "_cj_list_keys", "_cj_progress", "_cj_status", "_cj_outputs",
+            "_cj_out_prefix", "_cj_written",
+        ]) {
             try { pyodide.globals.delete(g); } catch (_) { /* fine */ }
         }
     }
@@ -935,18 +1067,20 @@ await micropip.install(_pc_wheel_url)
     pyodide.globals.set("_pc_doc", docJson);
     pyodide.globals.set("_pc_engine", pyOpt(effectiveEngine));
     pyodide.globals.set("_pc_lod", lod === "detail" ? "detail" : "sim");
+    // The GLB crosses back through a MEMFS file (takeStagedBlob), not as a converted typed array.
+    const outPath = blobPath("pc_out");
+    pyodide.globals.set("_pc_out_path", outPath);
     try {
-        const result = await pyodide.runPythonAsync(`
+        await pyodide.runPythonAsync(`${BLOB_OUT_PY}
 import ada.topo_model.wasm_compile as _pc
-_pc.compile_doc(_pc_doc, engine=_pc_engine, lod=_pc_lod)
+_blob_out(_pc.compile_doc(_pc_doc, engine=_pc_engine, lod=_pc_lod), _pc_out_path)
 `);
-        const arr = result.toJs({create_proxies: false});
-        result.destroy();
-        return arr;
+        return takeStagedBlob(pyodide.FS, outPath);
     } finally {
-        try { pyodide.globals.delete("_pc_doc"); } catch (_) { /* fine */ }
-        try { pyodide.globals.delete("_pc_engine"); } catch (_) { /* fine */ }
-        try { pyodide.globals.delete("_pc_lod"); } catch (_) { /* fine */ }
+        try { pyodide.FS.unlink(outPath); } catch (_) { /* fine */ }
+        for (const g of ["_pc_doc", "_pc_engine", "_pc_lod", "_pc_out_path"]) {
+            try { pyodide.globals.delete(g); } catch (_) { /* fine */ }
+        }
     }
 }
 
@@ -1024,16 +1158,21 @@ async function runConversion(reqId, format, bytes, ext, target, srcKey) {
     pyodide.globals.set("_wc_src", inPath);
     pyodide.globals.set("_wc_src_key", pyOpt(srcKey));
     pyodide.globals.set("_wc_progress", conversionProgress(reqId));
+    // The output crosses back through a MEMFS file (takeStagedBlob), not as a converted typed array.
+    const outPath = blobPath("wc_out");
+    pyodide.globals.set("_wc_out_path", outPath);
     try {
-        const result = await pyodide.runPythonAsync(`${PROGRESS_KW_PY}
+        await pyodide.runPythonAsync(`${PROGRESS_KW_PY}${BLOB_OUT_PY}
 import ada.cadit.wasm_convert as _wc
-_wc.run(_wc_fmt, _wc_ext, _wc_target, _wc_src, src_key=_wc_src_key, **_wc_progress_kw(_wc.run, _wc_progress))
+_blob_out(
+    _wc.run(_wc_fmt, _wc_ext, _wc_target, _wc_src, src_key=_wc_src_key, **_wc_progress_kw(_wc.run, _wc_progress)),
+    _wc_out_path,
+)
 `);
-        const arr = result.toJs({create_proxies: false});
-        result.destroy();
-        return arr;
+        return takeStagedBlob(pyodide.FS, outPath);
     } finally {
-        for (const g of ["_wc_fmt", "_wc_ext", "_wc_target", "_wc_src", "_wc_src_key", "_wc_progress"]) {
+        try { pyodide.FS.unlink(outPath); } catch (_) { /* fine */ }
+        for (const g of ["_wc_fmt", "_wc_ext", "_wc_target", "_wc_src", "_wc_src_key", "_wc_progress", "_wc_out_path"]) {
             try { pyodide.globals.delete(g); } catch (_) { /* fine */ }
         }
     }
@@ -1048,33 +1187,162 @@ _wc.run(_wc_fmt, _wc_ext, _wc_target, _wc_src, src_key=_wc_src_key, **_wc_progre
 // Worker — not async fetch(). This is the browser analogue of the node test's
 // fs.readSync fetcher; in production `url` is a presigned / Range-capable URL.
 
-function syncRangeFetch(url, headers) {
+// A URL for a message: without its query, which for a presigned URL is its signature.
+function urlForLog(url) {
+    const s = String(url);
+    const q = s.indexOf("?");
+    return q < 0 ? s : `${s.slice(0, q)}?…`;
+}
+
+// ── the source's download URL, renewed before (or when) it expires ─────────
+// A presigned URL lives for a set time (15 min by default; the bake asks for longer), and a
+// multi-GB source read over a slow link can outlast it. The store answers a request on an
+// expired URL with an error that carries no CORS headers, so the browser does not even show
+// it: a fetch() fails with "Failed to fetch", a synchronous XHR with a NetworkError -- never
+// a readable 403. So a URL the host can renew is renewed shortly before it expires, and any
+// failed or refused request on it (a network error, 400/401/403) renews it and is tried once
+// more, before the read is called failed.
+//
+// `renew` comes from the host: `renewAsync()` asks the page for a fresh URL (the page holds a
+// current login), `renewSync()` asks the API directly with the credentials the job was given
+// (for the synchronous reads, which cannot wait for the page). Each answers {url,
+// expiresInSeconds} or throws.
+
+/** Renew this long before the URL's stated expiry. */
+const SOURCE_URL_RENEW_MARGIN_MS = 120_000;
+/** At most this many renewals per read of a source (a URL refused for another reason than
+ *  its age is not renewed forever). */
+const SOURCE_URL_MAX_RENEWALS = 24;
+/** Statuses a presigned URL is refused with when it has expired (or its signature no longer
+ *  holds): renewed and tried again. */
+const SOURCE_URL_REFUSED = new Set([0, 400, 401, 403]);
+
+function renewableSourceUrl(url, {expiresInSeconds, renewAsync, renewSync, now = () => Date.now(), say = log} = {}) {
+    const src = {
+        url: String(url),
+        expiresAt: expiresInSeconds > 0 ? now() + expiresInSeconds * 1000 : null,
+        renewals: 0,
+        _pending: null,
+        canRenew() {
+            return !!(renewAsync || renewSync) && src.renewals < SOURCE_URL_MAX_RENEWALS;
+        },
+        due() {
+            return src.expiresAt != null && now() > src.expiresAt - SOURCE_URL_RENEW_MARGIN_MS;
+        },
+        _take(fresh, why) {
+            if (!fresh || !fresh.url) throw new Error("no URL in the renewal");
+            src.url = String(fresh.url);
+            src.expiresAt = fresh.expiresInSeconds > 0 ? now() + fresh.expiresInSeconds * 1000 : null;
+            src.renewals++;
+            say(`[fea] the source's download URL ${why}: renewed it (${src.renewals}) and reading on`);
+        },
+        /** Renew `stale` (the URL a failed read used) now, synchronously. True: read again. */
+        renewSyncNow(stale, why) {
+            if (src.url !== stale) return true; // another read renewed it meanwhile
+            if (!src.canRenew() || !renewSync) return false;
+            try {
+                src._take(renewSync(), why);
+                return true;
+            } catch (err) {
+                say(`[fea] the source's download URL ${why} and could not be renewed: ${String((err && err.message) || err)}`);
+                return false;
+            }
+        },
+        /** Renew `stale` now; concurrent callers share one renewal. True: read again. */
+        async renewNow(stale, why) {
+            if (src.url !== stale) return true;
+            if (!src.canRenew()) return false;
+            if (!src._pending) {
+                src._pending = (async () => {
+                    try {
+                        src._take(renewAsync ? await renewAsync() : renewSync(), why);
+                        return true;
+                    } catch (err) {
+                        say(`[fea] the source's download URL ${why} and could not be renewed: ${String((err && err.message) || err)}`);
+                        return false;
+                    } finally {
+                        src._pending = null;
+                    }
+                })();
+            }
+            return src._pending;
+        },
+        /** The URL to read from now (renewed first when it is about to expire). */
+        getSync() {
+            if (src.due()) src.renewSyncNow(src.url, "is about to expire");
+            return src.url;
+        },
+        async get() {
+            if (src.due()) await src.renewNow(src.url, "is about to expire");
+            return src.url;
+        },
+    };
+    return src;
+}
+
+const REFUSED_WHY =
+    "expired or was refused (an expired presigned URL is answered without CORS headers, so the browser reports a network or CORS error)";
+
+function syncRangeFetch(source, headers) {
+    const src = typeof source === "string" ? null : source;
     return (offset, length) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open("GET", url, false); // sync: PagedByteSource.fetch is synchronous
-        xhr.responseType = "arraybuffer";
-        xhr.setRequestHeader("Range", `bytes=${offset}-${offset + length - 1}`);
-        if (headers) for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
-        xhr.send();
-        if (xhr.status !== 206 && xhr.status !== 200) {
-            throw new Error(`range fetch ${xhr.status} ${xhr.statusText} for ${url}`);
+        for (let attempt = 0; ; attempt++) {
+            const url = src ? src.getSync() : source;
+            const xhr = new XMLHttpRequest();
+            xhr.open("GET", url, false); // sync: PagedByteSource.fetch is synchronous
+            xhr.responseType = "arraybuffer";
+            xhr.setRequestHeader("Range", `bytes=${offset}-${offset + length - 1}`);
+            if (headers) for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+            let failure = null;
+            try {
+                xhr.send();
+            } catch (err) {
+                failure = err;
+            }
+            const status = failure ? 0 : xhr.status;
+            if (status === 206 || status === 200) return new Uint8Array(xhr.response);
+            if (attempt === 0 && src && SOURCE_URL_REFUSED.has(status) && src.renewSyncNow(url, REFUSED_WHY)) continue;
+            const err = new Error(
+                failure
+                    ? `range fetch failed for ${urlForLog(url)}: ${String((failure && failure.message) || failure)}`
+                    : `range fetch ${status} ${xhr.statusText} for ${urlForLog(url)}`,
+            );
+            err.sourceRefused = SOURCE_URL_REFUSED.has(status);
+            throw err;
         }
-        return new Uint8Array(xhr.response);
     };
 }
 
 // The async counterpart: a range fetch the page awaits, for reads made before Python runs
 // (the source's parallel download into its OPFS copy, SourceCache.fill).
-function asyncRangeFetch(url, headers) {
+function asyncRangeFetch(source, headers) {
+    const src = typeof source === "string" ? null : source;
     return async (offset, length) => {
-        const h = {Range: `bytes=${offset}-${offset + length - 1}`, ...(headers || {})};
-        const r = await fetch(url, {headers: h});
-        // A server that ignores Range answers 200 with the whole object: not what was asked.
-        if (r.status !== 206 && !(r.status === 200 && offset === 0)) {
-            throw new Error(`range fetch ${r.status} ${r.statusText} for ${url}`);
+        for (let attempt = 0; ; attempt++) {
+            const url = src ? await src.get() : source;
+            const h = {Range: `bytes=${offset}-${offset + length - 1}`, ...(headers || {})};
+            let r = null;
+            let failure = null;
+            try {
+                r = await fetch(url, {headers: h});
+            } catch (err) {
+                failure = err; // "Failed to fetch": the network, or an expired URL (no CORS headers)
+            }
+            const status = r ? r.status : 0;
+            // A server that ignores Range answers 200 with the whole object: not what was asked.
+            if (r && (status === 206 || (status === 200 && offset === 0))) {
+                const bytes = new Uint8Array(await r.arrayBuffer());
+                return bytes.length > length ? bytes.subarray(0, length) : bytes;
+            }
+            if (attempt === 0 && src && SOURCE_URL_REFUSED.has(status) && (await src.renewNow(url, REFUSED_WHY))) continue;
+            const err = new Error(
+                failure
+                    ? `range fetch failed for ${urlForLog(url)}: ${String((failure && failure.message) || failure)}`
+                    : `range fetch ${status} ${r.statusText} for ${urlForLog(url)}`,
+            );
+            err.sourceRefused = SOURCE_URL_REFUSED.has(status);
+            throw err;
         }
-        const bytes = new Uint8Array(await r.arrayBuffer());
-        return bytes.length > length ? bytes.subarray(0, length) : bytes;
     };
 }
 
@@ -1091,10 +1359,14 @@ function asyncRangeFetch(url, headers) {
 // Identity: a copy is of one source, keyed by the source's storage key; it is checked at
 // open against the source's size and its first and last page fetched afresh (the same
 // head/tail identity the record index uses) and dropped when they differ -- a deck solved
-// again under the same name. Quota: the copy is made only where the origin's free quota
-// holds the rest of the file; other sources' copies are evicted, least recently used first,
-// to make room. Anything failing (no OPFS, no sync handles, the quota, a write) leaves the
-// read a plain network read.
+// again under the same name -- and against the object's version (its ETag) when the host
+// knows it. Quota: the copy is made only where the origin's free quota holds the rest of the
+// file; other sources' copies are evicted, least recently used first, to make room. Anything
+// failing (no OPFS, no sync handles, the quota, a write) leaves the read a plain network read.
+//
+// Resumable: ``meta.json`` is written as the copy is started, and the page map with every
+// chunk the fill writes, so a download cut short -- a reload, a closed tab, a worker that was
+// killed -- resumes where it stopped on the next open instead of starting over.
 
 const SOURCE_CACHE_DIR = "adapy-source-cache-v1";
 const SOURCE_CACHE_PAGE = 1 << 20;
@@ -1151,10 +1423,12 @@ async function makeCacheRoom(storage, root, keepName, need) {
 /**
  * The OPFS copy of source ``key`` (``size`` bytes), read through ``fetchRange(offset, length)``
  * where it does not hold a range. ``storage``: ``navigator.storage``. Null when there is no
- * usable OPFS (or no room). Returns ``{read, stats, close}``: ``read`` is a drop-in range
- * fetcher; ``stats`` counts the bytes read from the network and from the copy.
+ * usable OPFS (or no room). Returns ``{read, fill, stats, close}``: ``read`` is a drop-in range
+ * fetcher; ``stats`` counts the bytes read from the network and from the copy. ``etag``: the
+ * object's version as the store reports it, when the host knows it: a copy made of another
+ * version is dropped.
  */
-async function openSourceCache(storage, key, size, fetchRange) {
+async function openSourceCache(storage, key, size, fetchRange, {etag = null} = {}) {
     if (!storage || typeof storage.getDirectory !== "function" || !key || !(size > 0)) return null;
     try {
         const root = await (await storage.getDirectory()).getDirectoryHandle(SOURCE_CACHE_DIR, {create: true});
@@ -1179,7 +1453,7 @@ async function openSourceCache(storage, key, size, fetchRange) {
             for (let i = 0; i < got.length; i++) if (got[i] !== bytes[i]) return false;
             return true;
         };
-        let valid = meta && meta.size === size && meta.page === SOURCE_CACHE_PAGE;
+        let valid = meta && meta.size === size && meta.page === SOURCE_CACHE_PAGE && !(meta.etag && etag && meta.etag !== etag);
         if (valid) {
             handles.pagesH.read(map, {at: 0});
             valid = same(map[0], head, 0) && same(map[nPages - 1], tail, lastStart);
@@ -1191,14 +1465,18 @@ async function openSourceCache(storage, key, size, fetchRange) {
             await root.removeEntry(name, {recursive: true});
             dir = await root.getDirectoryHandle(name, {create: true});
             map.fill(0);
-            meta = {key: String(key), size, page: SOURCE_CACHE_PAGE, cachedBytes: 0};
+            meta = {key: String(key), size, page: SOURCE_CACHE_PAGE, etag: etag || null, cachedBytes: 0};
             if (!(await makeCacheRoom(storage, root, name, size))) {
                 await root.removeEntry(name, {recursive: true});
                 return null;
             }
             handles = await open();
             handles.pagesH.truncate(nPages);
+            // Written now, not only at close: a copy whose download is cut short (a reload, a
+            // killed worker: close never runs) is found again, and resumed, on the next open.
+            await writeCacheMeta(dir, {...meta, lastAccess: Date.now()});
         } else {
+            if (etag && !meta.etag) meta.etag = etag;
             const held = map.reduce((a, v) => a + v, 0) * SOURCE_CACHE_PAGE;
             if (!(await makeCacheRoom(storage, root, name, Math.max(0, size - held)))) {
                 // No room for the rest: read what is held, write nothing more.
@@ -1246,25 +1524,36 @@ async function openSourceCache(storage, key, size, fetchRange) {
             put(offset, bytes);
             return bytes;
         };
-        // Download every page the copy does not hold, in large ranges a few at a time, before the
-        // bake reads any: opening a SIN (the walk over its record index) reads ~93% of the file,
-        // in an order no read-ahead can follow, one synchronous page at a time -- most of a large
-        // deck's first open spent waiting on the network, its decode idle. Fetched in parallel it
-        // is a fraction of that, and every read after it is local. A failed fill is not a failed
-        // bake: what it did not fetch is read as before.
-        const fill = async (fetchAsync, onProgress, {chunk = SOURCE_FILL_CHUNK, parallel = SOURCE_FILL_PARALLEL} = {}) => {
-            if (!stats.writable) return;
+        // Download every page the copy does not hold -- or, with ``ranges``, every page of those
+        // ``[start, end)`` byte ranges it does not hold -- in large ranges a few at a time, before
+        // the bake reads any. Opening a SIN without its record index (the walk over the records)
+        // reads ~93% of the file, in an order no read-ahead can follow, one synchronous page at a
+        // time; opened from the index, a base bake reads the model tables and one case, and the
+        // index says where (sin_index.prefetch_ranges): those are the ``ranges``. Fetched in
+        // parallel it is a fraction of the time, and every read after it is local. A failed fill
+        // is not a failed bake: what it did not fetch is read as before. Answers ``{ok, error}``.
+        const fill = async (
+            fetchAsync,
+            onProgress,
+            {chunk = SOURCE_FILL_CHUNK, parallel = SOURCE_FILL_PARALLEL, ranges = null} = {},
+        ) => {
+            if (!stats.writable) return {ok: false, error: "the copy is read-only"};
             const step = Math.max(1, Math.floor(chunk / SOURCE_CACHE_PAGE)) * SOURCE_CACHE_PAGE;
+            const spans = ranges ? ranges.map(([a, b]) => [Math.max(0, a), Math.min(size, b)]) : [[0, size]];
             const todo = [];
-            for (let start = 0; start < size; start += step) {
-                const end = Math.min(size, start + step);
-                const p0 = start / SOURCE_CACHE_PAGE;
-                const p1 = Math.floor((end - 1) / SOURCE_CACHE_PAGE);
-                let held = true;
-                for (let p = p0; p <= p1 && held; p++) held = map[p] === 1;
-                if (!held) todo.push([start, end]);
+            for (const [a, b] of spans) {
+                // Page-aligned chunks of the span; a chunk the copy holds whole is skipped.
+                for (let start = Math.floor(a / SOURCE_CACHE_PAGE) * SOURCE_CACHE_PAGE; start < b; start += step) {
+                    const end = Math.min(size, start + step, Math.ceil(b / SOURCE_CACHE_PAGE) * SOURCE_CACHE_PAGE);
+                    const p0 = start / SOURCE_CACHE_PAGE;
+                    const p1 = Math.floor((end - 1) / SOURCE_CACHE_PAGE);
+                    let held = true;
+                    for (let p = p0; p <= p1 && held; p++) held = map[p] === 1;
+                    if (!held) todo.push([start, end]);
+                }
             }
             const total = todo.reduce((a, [s, e]) => a + e - s, 0);
+            stats.plannedBytes = total;
             let next = 0;
             let done = 0;
             const lane = async () => {
@@ -1273,6 +1562,12 @@ async function openSourceCache(storage, key, size, fetchRange) {
                     const bytes = await fetchAsync(start, end - start);
                     if (bytes.length !== end - start) throw new Error(`source fill: ${bytes.length} of ${end - start} bytes at ${start}`);
                     put(start, bytes);
+                    // The page map is what a resumed download goes by: on disk with each chunk.
+                    try {
+                        handles.pagesH.flush();
+                    } catch (_) {
+                        /* flushed at close */
+                    }
                     stats.networkBytes += bytes.length;
                     stats.filledBytes += bytes.length;
                     done += bytes.length;
@@ -1283,8 +1578,18 @@ async function openSourceCache(storage, key, size, fetchRange) {
             try {
                 await Promise.all(Array.from({length: Math.min(parallel, todo.length)}, lane));
                 stats.fillMs = Date.now() - t0;
+                return {ok: true};
             } catch (err) {
-                console.warn("[fea] source download into OPFS stopped; the bake reads the rest as it goes", err);
+                stats.fillMs = Date.now() - t0;
+                const why = String((err && err.message) || err);
+                if (err && err.sourceRefused) {
+                    console.warn(
+                        `[fea] source download into OPFS stopped: the source's download URL expired or was refused, and renewing it did not help (${why}); the bake reads the rest as it goes`,
+                    );
+                } else {
+                    console.warn(`[fea] source download into OPFS stopped (${why}); the bake reads the rest as it goes`);
+                }
+                return {ok: false, error: why};
             }
         };
         const close = async () => {
@@ -1302,6 +1607,63 @@ async function openSourceCache(storage, key, size, fetchRange) {
         return {read, fill, stats, close};
     } catch (err) {
         return null;
+    }
+}
+
+// The SIN record index (fea.sin_index.bin) built by adacpp's `adacpp_sin` module, from the
+// source's local copy, before Python opens the source. Python then opens the SIN from the index
+// and ships it, so it skips the walk over the file that would otherwise build it in Pyodide.
+// The module writes the bytes adapy's sin_index.build_index writes. Loaded like the other
+// /wasm/adacpp_* modules (an ES module whose default export is the factory), once per worker.
+const SIN_INDEX_WASM_URL = "/wasm/adacpp_sin.js";
+let sinIndexModulePromise = null;
+
+function loadSinIndexModule() {
+    if (!sinIndexModulePromise) {
+        // Made absolute against the origin: a worker started from a blob: URL cannot resolve a
+        // root-relative specifier (utils/wasm/emscriptenLoader.ts resolveModuleUrl).
+        const origin = self.location && self.location.origin;
+        const url = origin && origin !== "null" ? `${origin}${SIN_INDEX_WASM_URL}` : SIN_INDEX_WASM_URL;
+        sinIndexModulePromise = import(/* @vite-ignore */ url).then((mod) => (mod.default ?? mod)());
+        // A failed load is not kept: the next bake tries again.
+        sinIndexModulePromise.catch(() => {
+            sinIndexModulePromise = null;
+        });
+    }
+    return sinIndexModulePromise;
+}
+
+// The index bytes of a ``size``-byte SIN read through ``read(offset, length)`` (synchronous),
+// or null when the module is missing, has no buildSinIndex, throws or refuses the file. A null
+// is not an error: the bake then builds the index in Pyodide as before. Either way one line says
+// which (the worker's console, and the job log): "[fea] SIN record index: built natively ..." or
+// "[fea] SIN record index: not built natively (why); Pyodide builds it".
+async function buildNativeSinIndex(size, read, loadModule = loadSinIndexModule) {
+    const say = (m) => {
+        console.info(m);
+        log(m);
+    };
+    const fallback = (why) => {
+        say(`[fea] SIN record index: not built natively (${why}); Pyodide builds it`);
+        return null;
+    };
+    let mod;
+    try {
+        mod = await loadModule();
+    } catch (err) {
+        return fallback(`adacpp_sin did not load: ${err}`);
+    }
+    if (!mod || typeof mod.buildSinIndex !== "function") return fallback("adacpp_sin has no buildSinIndex");
+    try {
+        const t0 = Date.now();
+        const r = mod.buildSinIndex(size, read);
+        if (r && r.ok && r.bytes && r.bytes.length > 0) {
+            say(`[fea] SIN record index: built natively (adacpp_sin), ${r.bytes.length} bytes in ${Date.now() - t0} ms`);
+            return r.bytes;
+        }
+        return fallback(`adacpp_sin refused the source: ${r && r.error}`);
+    } catch (err) {
+        return fallback(`adacpp_sin failed: ${err}`);
     }
 }
 
@@ -1353,19 +1715,27 @@ function headContentLength(url, headers) {
 async function runConversionStream(reqId, format, ext, target, url, size, headers) {
     await ensureStacks(format, target);
     const total = typeof size === "number" && size > 0 ? size : headContentLength(url, headers);
-    pyodide.globals.set("_wcs_fetch", syncRangeFetch(url, headers));
+    // Each range read and the output cross through MEMFS files (stageBlob / takeStagedBlob), not
+    // as converted typed arrays. A range is written and read back within one synchronous call.
+    const net = syncRangeFetch(url, headers);
+    const outPath = blobPath("wcs_out");
+    pyodide.globals.set("_wcs_fetch", (offset, length, path) => stageBlob(pyodide.FS, path, net(offset, length)));
     pyodide.globals.set("_wcs_size", total);
     pyodide.globals.set("_wcs_fmt", format);
     pyodide.globals.set("_wcs_ext", (ext || "bin").toLowerCase());
     pyodide.globals.set("_wcs_target", (target || "glb").toLowerCase());
     pyodide.globals.set("_wcs_progress", conversionProgress(reqId));
+    pyodide.globals.set("_wcs_out_path", outPath);
     try {
-        const result = await pyodide.runPythonAsync(`${PROGRESS_KW_PY}
+        await pyodide.runPythonAsync(`${PROGRESS_KW_PY}${BLOB_OUT_PY}
+import os
 import ada.cadit.wasm_convert as _wc
 
 class _JsRangeFetcher:
     """Range fetcher backed by the host's sync-XHR reader — the in-browser
-    fetch path. adapy stays host-agnostic; the js bridge lives only here."""
+    fetch path. adapy stays host-agnostic; the js bridge lives only here. The host
+    writes each read to a MEMFS file and it is read back from there."""
+    _PATH = "/tmp/_wcs_stream_range"
     def __init__(self, fetch, size):
         self._fetch = fetch
         self._size = int(size)
@@ -1374,26 +1744,135 @@ class _JsRangeFetcher:
     def fetch(self, offset, length):
         if length <= 0:
             return b""
-        return bytes(self._fetch(offset, length).to_py())
+        n = int(self._fetch(offset, length, self._PATH))
+        try:
+            with open(self._PATH, "rb") as f:
+                data = f.read()
+        finally:
+            os.unlink(self._PATH)
+        if len(data) != n:
+            raise OSError(f"range read of {length} bytes at {offset}: {len(data)} staged, {n} fetched")
+        return data
     def close(self):
         pass
 
-_wc.run_stream(
-    _wcs_fmt, _wcs_ext, _wcs_target, _JsRangeFetcher(_wcs_fetch, _wcs_size),
-    **_wc_progress_kw(_wc.run_stream, _wcs_progress),
+_blob_out(
+    _wc.run_stream(
+        _wcs_fmt, _wcs_ext, _wcs_target, _JsRangeFetcher(_wcs_fetch, _wcs_size),
+        **_wc_progress_kw(_wc.run_stream, _wcs_progress),
+    ),
+    _wcs_out_path,
 )
 `);
-        const arr = result.toJs({create_proxies: false});
-        result.destroy();
-        return arr;
+        return takeStagedBlob(pyodide.FS, outPath);
     } finally {
-        for (const g of ["_wcs_fetch", "_wcs_size", "_wcs_fmt", "_wcs_ext", "_wcs_target", "_wcs_progress"]) {
+        try {
+            pyodide.FS.unlink(outPath);
+        } catch (_) {
+            /* fine */
+        }
+        for (const g of ["_wcs_fetch", "_wcs_size", "_wcs_fmt", "_wcs_ext", "_wcs_target", "_wcs_progress", "_wcs_out_path"]) {
             try {
                 pyodide.globals.delete(g);
             } catch (_) {
                 /* fine */
             }
         }
+    }
+}
+
+// ── a streamed bake's source URL and record index, from the job ────────────
+// Renewals the page was asked for, by id: {resolve, reject}. The page answers a
+// "renew-source-url" message with "source-url" (pyodide_converter.ts runFeaUploadJob).
+const pendingSourceUrls = new Map();
+let nextRenewId = 1;
+
+function askPageForSourceUrl(reqId) {
+    return new Promise((resolve, reject) => {
+        const renewId = nextRenewId++;
+        const timer = setTimeout(() => {
+            pendingSourceUrls.delete(renewId);
+            reject(new Error("the page did not answer"));
+        }, 60_000);
+        pendingSourceUrls.set(renewId, {
+            resolve: (v) => {
+                clearTimeout(timer);
+                resolve(v);
+            },
+            reject: (e) => {
+                clearTimeout(timer);
+                reject(e);
+            },
+        });
+        self.postMessage({type: "renew-source-url", reqId, renewId});
+    });
+}
+
+// A fresh presigned URL straight from the API (`r`: {url, body, headers}, the download-url
+// request the job was given), synchronously: for the reads that cannot wait for the page.
+function renewSourceUrlSync(r) {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", r.url, false);
+    xhr.setRequestHeader("Content-Type", "application/json");
+    if (r.headers) for (const [k, v] of Object.entries(r.headers)) xhr.setRequestHeader(k, v);
+    xhr.send(JSON.stringify(r.body || {}));
+    if (xhr.status !== 200) throw new Error(`download-url answered ${xhr.status} ${xhr.statusText}`);
+    const j = JSON.parse(xhr.responseText);
+    return {url: j.url, expiresInSeconds: j.expires_in_seconds};
+}
+
+// The job's source URL, renewable: by the page (`job.renewViaPage`), else by the API with the
+// job's credentials (`job.urlRenewal`), or not at all (a URL that does not expire).
+function sourceUrlOf(reqId, job) {
+    const r = job.urlRenewal;
+    return renewableSourceUrl(job.url, {
+        expiresInSeconds: job.urlExpiresInSeconds,
+        renewAsync: job.renewViaPage ? () => askPageForSourceUrl(reqId) : null,
+        renewSync: r && r.url ? () => renewSourceUrlSync(r) : null,
+    });
+}
+
+// The source's record index the server keeps (`si`: {url, headers?}, fea.sin_index.bin) on
+// MEMFS, and from it the byte ranges a base bake opened from it reads
+// (sin_index.prefetch_ranges, in Pyodide: the adapy runtime is the first thing the FEA stack
+// installs). `{path, ranges}`, or null when there is none to use: the whole source is then
+// downloaded and indexed here, as without one.
+async function sourceIndexPlan(si, post) {
+    const path = "/tmp/_wcs_native_index.bin";
+    try {
+        post("reading the record index", 0.02);
+        const r = await fetch(si.url, {headers: si.headers || {}});
+        if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+        const bytes = new Uint8Array(await r.arrayBuffer());
+        await ensureAdapyRuntime();
+        pyodide.FS.writeFile(path, bytes);
+        pyodide.globals.set("_wcs_plan_index", path);
+        try {
+            const out = await pyodide.runPythonAsync(`
+import json as _json
+from ada.fem.formats.sesam.results.sin_index import prefetch_ranges as _prefetch_ranges
+with open(_wcs_plan_index, "rb") as _f:
+    _wcs_plan = _json.dumps(_prefetch_ranges(_f.read()))
+_wcs_plan
+`);
+            const ranges = JSON.parse(String(out));
+            log(`[fea] SIN record index: the server's (${bytes.length} bytes), ${ranges.length} ranges to download`);
+            return {path, ranges};
+        } finally {
+            try {
+                pyodide.globals.delete("_wcs_plan_index");
+            } catch (_) {
+                /* fine */
+            }
+        }
+    } catch (err) {
+        log(`[fea] SIN record index: the server's was not used (${String((err && err.message) || err)}); the whole source is downloaded`);
+        try {
+            pyodide.FS.unlink(path);
+        } catch (_) {
+            /* never written */
+        }
+        return null;
     }
 }
 
@@ -1407,12 +1886,21 @@ _wc.run_stream(
 // "fea_case" (one lazy case of the base bake `job.manifest`, number `job.caseN`,
 // shipped under cases/<n>-<hash8>/). Returns the JSON summary string from
 // wasm_convert, not a blob: the files are already uploaded.
+//
+// The source's download and the install of the FEA stack run side by side: both take minutes
+// on a slow link and a cold browser, and the download is plain fetches into OPFS that need no
+// Python. With `job.sourceIndex` (the source's record index, `fea.sin_index.bin`, kept on the
+// server) a base bake downloads only the ranges the index says it reads, not the whole file.
 async function runFeaBakeStream(reqId, job) {
-    await ensureStacks("fea", "glb");
+    const stacks = ensureStacks("fea", "glb");
+    stacks.catch(() => {}); // awaited below, where a failed install fails the bake
     const stream = !!job.stream;
     const ext = (job.ext || "sin").toLowerCase();
     let inPath = null;
     let cache = null;
+    // The SIN record index (a MEMFS path) the bake opens the source from, if any: the one the
+    // server keeps (job.sourceIndex), or the one adacpp_sin built from the source's local copy.
+    let nativeIndexPath = null;
     // Each range read reaches Python through a MEMFS file, not as a converted Uint8Array:
     // that conversion (to_py) fails once a long session's wasm heap passes 2 GiB ("offset is
     // out of bounds", "Unknown typed array type"), the same limit the uploads avoid by path.
@@ -1422,27 +1910,72 @@ async function runFeaBakeStream(reqId, job) {
         return data.length;
     };
     if (stream) {
-        const total = typeof job.size === "number" && job.size > 0 ? job.size : headContentLength(job.url, job.headers);
-        const net = syncRangeFetch(job.url, job.headers);
+        const src = sourceUrlOf(reqId, job);
+        const total = typeof job.size === "number" && job.size > 0 ? job.size : headContentLength(src.getSync(), job.headers);
+        const net = syncRangeFetch(src, job.headers);
         // The source's OPFS copy (job.cacheKey: its storage key): later passes over it -- the
         // cases baked after the base bake, a reload -- read it locally instead.
-        cache = job.cacheKey ? await openSourceCache(self.navigator && self.navigator.storage, job.cacheKey, total, net) : null;
+        cache = job.cacheKey
+            ? await openSourceCache(self.navigator && self.navigator.storage, job.cacheKey, total, net, {etag: job.etag || null})
+            : null;
         if (cache && job.format !== "fea_case") {
-            // The base bake opens the source (a walk over nearly all of it): the file is
-            // downloaded into the copy first, in parallel, and read locally from then on. A case
-            // bake reads only its own records (from the record index) and is not.
+            // The base bake opens the source. From its record index it reads the model tables and
+            // one case: those ranges are downloaded into the copy first. Without one it walks
+            // nearly all of the file: the whole file is downloaded first. Either way in parallel,
+            // and read locally from then on. A case bake reads only its own records (from the
+            // record index) and is not filled.
             const post = conversionProgress(reqId);
-            let lastPost = 0;
-            await cache.fill(asyncRangeFetch(job.url, job.headers), (done, all) => {
-                const now = Date.now();
-                if (done < all && now - lastPost < 250) return;
-                lastPost = now;
-                post(`downloading the source (${Math.round(done / 1e6)} of ${Math.round(all / 1e6)} MB)`, 0.02);
-            });
+            const fetchAsync = asyncRangeFetch(src, job.headers);
+            const progress = (say) => {
+                let lastPost = 0;
+                return (done, all) => {
+                    const now = Date.now();
+                    if (done < all && now - lastPost < 250) return;
+                    lastPost = now;
+                    post(say(Math.round(done / 1e6), Math.round(all / 1e6)), 0.02);
+                };
+            };
+            const planned = ext === "sin" && job.sourceIndex ? await sourceIndexPlan(job.sourceIndex, post) : null;
+            if (planned) {
+                nativeIndexPath = planned.path;
+                const filled = await cache.fill(
+                    fetchAsync,
+                    progress((done, all) => `downloading the records the bake reads (${done} of ${all} MB of a ${Math.round(total / 1e6)} MB source)`),
+                    {ranges: planned.ranges},
+                );
+                log(
+                    `[fea] opened from the record index: ${Math.round((cache.stats.plannedBytes || 0) / 1e6)} MB of the ${Math.round(total / 1e6)} MB source downloaded first` +
+                        (filled.ok ? "" : ` (stopped: ${filled.error})`),
+                );
+            } else {
+                await cache.fill(fetchAsync, progress((done, all) => `downloading the source (${done} of ${all} MB)`));
+                if (ext === "sin") {
+                    // The record index from the local copy, natively: the base bake opens the SIN
+                    // from it instead of walking the file in Pyodide. Without it (no module, a
+                    // refusal), the walk builds it as before.
+                    post("indexing the result records (native)", 0.03);
+                    const index = await buildNativeSinIndex(total, cache.read);
+                    if (index) {
+                        nativeIndexPath = "/tmp/_wcs_native_index.bin";
+                        pyodide.FS.writeFile(nativeIndexPath, index);
+                    }
+                }
+            }
+        }
+        // A URL that is about to expire is renewed now, while the page can still answer: what
+        // follows reads synchronously and can only renew it with the job's own credentials.
+        if (src.due()) await src.renewNow(src.url, "is about to expire");
+        try {
+            await stacks;
+        } catch (err) {
+            // The copy's sync handles lock its files: release them, or the next bake cannot open it.
+            if (cache) await cache.close();
+            throw err;
         }
         pyodide.globals.set("_wcs_fetch", viaMemfs(cache ? cache.read : net));
         pyodide.globals.set("_wcs_size", total);
     } else {
+        await stacks;
         inPath = `/tmp/input.${ext}`;
         pyodide.FS.writeFile(inPath, new Uint8Array(job.bytes));
     }
@@ -1462,6 +1995,7 @@ async function runFeaBakeStream(reqId, job) {
     pyodide.globals.set("_wcs_progress", conversionProgress(reqId));
     // A one-case bake: the source's persisted record index (the base bake's
     // fea.sin_index.bin), read over the same sync range reader.
+    pyodide.globals.set("_wcs_native_index", pyOpt(nativeIndexPath));
     const hasIndex = !!job.indexUrl;
     pyodide.globals.set("_wcs_index_fetch", hasIndex ? viaMemfs(syncRangeFetch(job.indexUrl, job.indexHeaders)) : undefined);
     pyodide.globals.set(
@@ -1514,6 +2048,11 @@ if _wcs_fmt == "fea_case":
 if _wcs_src is None:
     if _wcs_fmt == "fea_case" and _wcs_opt(globals().get("_wcs_index_fetch")) is not None:
         _wcs_kw["index"] = _JsRangeFetcher(_wcs_index_fetch, _wcs_index_size)
+    if _wcs_fmt == "fea" and _wcs_opt(globals().get("_wcs_native_index")) is not None:
+        # adacpp_sin's index of the source: opened from it, and shipped (one that is not this
+        # source's is refused there and the file walked as without one).
+        with open(str(_wcs_native_index), "rb") as _wcs_f:
+            _wcs_kw["index"] = _wcs_f.read()
     if _wcs_opt(globals().get("_wcs_session")):
         _wcs_kw["session"] = True
     _wcs_out = _wc.run_stream(
@@ -1532,9 +2071,10 @@ _wcs_out
             // Where this pass read the source from: the network, or its OPFS copy.
             self.postMessage({type: "fea-source-cache", reqId, ...cache.stats});
         }
-        if (inPath) {
+        for (const p of [inPath, nativeIndexPath]) {
+            if (!p) continue;
             try {
-                pyodide.FS.unlink(inPath);
+                pyodide.FS.unlink(p);
             } catch (_) {
                 /* fine */
             }
@@ -1542,6 +2082,7 @@ _wcs_out
         for (const g of [
             "_wcs_fetch", "_wcs_size", "_wcs_src", "_wcs_fmt", "_wcs_upload", "_wcs_ext", "_wcs_src_key",
             "_wcs_manifest", "_wcs_case", "_wcs_progress", "_wcs_index_fetch", "_wcs_index_size", "_wcs_session",
+            "_wcs_native_index",
         ]) {
             try {
                 pyodide.globals.delete(g);
@@ -1552,7 +2093,49 @@ _wcs_out
     }
 }
 
-self.onmessage = async (e) => {
+// The stacks a prewarm readies when its message names none: the CAD stack, and the FEA stack
+// on top of it -- h5py and sqlite3 and the bake's imports are a few MB, and without them the
+// first result file opened cold-installs them while the user waits.
+const DEFAULT_PREWARM_STACKS = ["sat", "fem"];
+
+const PREWARM_STACKS = {
+    sat: () => ensureSatStack(),
+    fem: async () => {
+        await ensureFemStack();
+        // The native SIN record index builder a browser bake runs first (small; a failure is
+        // the bake's to report, which then builds the index in Pyodide).
+        await loadSinIndexModule().catch(() => {});
+    },
+    step: () => ensureStepStack(),
+    ifc: () => ensureIfcStack(),
+    mesh: () => ensureMeshStack(),
+};
+
+async function prewarmStacks(names) {
+    for (const name of names) {
+        const ready = PREWARM_STACKS[name];
+        if (!ready) {
+            log(`prewarm: no stack "${name}"`);
+            continue;
+        }
+        await logDone(`Pre-warmed the ${name} stack`, ready);
+    }
+}
+
+// Every message: jobs are counted while they run (jobGate), so the background installs
+// give way to them.
+self.onmessage = (e) => {
+    const isJob = !!(e.data && JOB_MESSAGE_TYPES.has(e.data.type));
+    if (isJob) jobGate.started();
+    const handled = handleMessage(e);
+    if (isJob) {
+        const end = () => jobGate.ended();
+        handled.then(end, end);
+    }
+    return handled;
+};
+
+async function handleMessage(e) {
     const data = e.data;
     if (!bootPromise) {
         // The first message is the boot message (pyodide_converter.ts spawnWorker).
@@ -1577,15 +2160,27 @@ self.onmessage = async (e) => {
         return;
     }
 
+    if (data.type === "source-url") {
+        // The page's answer to a "renew-source-url" (see askPageForSourceUrl).
+        const pending = pendingSourceUrls.get(data.renewId);
+        if (pending) {
+            pendingSourceUrls.delete(data.renewId);
+            if (data.url) pending.resolve({url: data.url, expiresInSeconds: data.expiresInSeconds});
+            else pending.reject(new Error(data.error || "no URL"));
+        }
+        return;
+    }
+
     if (data.type === "prewarm") {
-        // Pre-load the CAD stack (adacpp + adapy + OCCT) in the background when
-        // the engine is enabled, so the first conversion after toggling on is
-        // instant instead of cold-loading on file open. IFC (ifcopenshell, a
-        // large wheel) and FEA (h5py) add their extras lazily on first use.
+        // Pre-load the stacks in the background when the engine is enabled, so the
+        // first conversion after toggling on is instant instead of cold-loading on
+        // file open: data.stacks, by default the CAD stack (adacpp + adapy + OCCT)
+        // and the FEA stack (h5py, sqlite3, the bake's imports). IFC (ifcopenshell,
+        // a large wheel) adds its extras lazily on first use.
         // data.plugins: install plans of plugins to pre-install once the core
-        // stack is warm (see prewarmPlugins).
+        // stacks are warm (see prewarmPlugins).
         try {
-            await ensureSatStack();
+            await prewarmStacks(Array.isArray(data.stacks) ? data.stacks : DEFAULT_PREWARM_STACKS);
             self.postMessage({type: "log", message: "WASM engine pre-warmed"});
         } catch (err) {
             self.postMessage({type: "log", message: `prewarm failed: ${String(err.message || err)}`});
@@ -1741,4 +2336,4 @@ self.onmessage = async (e) => {
             });
         }
     }
-};
+}

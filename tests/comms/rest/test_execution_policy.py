@@ -49,6 +49,9 @@ def test_defaults_are_todays_routing():
             assert d[op][ext] == ["native", "pyodide", "worker"]
     for op in ("fea_bake", "procedural_compile", "plugin_job", "procedural_io", "asset_build", "core_job"):
         assert d[op] == {"*": ["pyodide", "worker"]}
+    # A result file's record index reads the whole file: the worker reads it over the store's
+    # network, the browser over the user's link.
+    assert d["fea_index"] == {"*": ["worker", "pyodide"]}
     # A copy: mutating it leaves the module default alone.
     d["convert"]["*"].append("native")
     assert ep.DEFAULT_POLICY["convert"]["*"] == ["pyodide", "worker"]
@@ -128,6 +131,9 @@ def test_job_operation_mapping():
     assert ep.job_operation("bake", source_key="r.rmed") == ("fea_bake", ".rmed")
     # A result file's inventory comes from its bake: choosing the worker for it is the bake's choice.
     assert ep.job_operation("result_meta", source_key="r/deck.SIF") == ("fea_bake", ".sif")
+    # The record index alone is its own operation, named by the request.
+    assert ep.job_operation("bake", source_key="r/deck.SIN", requested="fea_index") == ("fea_index", ".sin")
+    assert ep.job_operation("result_meta", source_key="r/deck.SIN", requested="fea_index") == ("fea_bake", ".sin")
     assert ep.job_operation("engine_build", source_key="_synthetic/engine-build/e/r1") is None
     assert ep.job_operation("procedural_build", conversion_options={"engine": "Raw-Box"}) == (
         "procedural_compile",

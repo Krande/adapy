@@ -17,6 +17,7 @@ import {
 import {nativeCadToGlbSharded} from "@/utils/nativeConvert/cadGlbShardPool";
 import {shardWorkerCount} from "@/utils/nativeConvert/shardSchedule";
 import {browserJobProgress} from "./browserProgress";
+import {storeDerived, type BackgroundStore} from "./derivedCache";
 
 // Distinguishes the native embind module from the pyodide path in the audit panel.
 const WASM_IMAGE_TAG = "wasm:native-cadglb";
@@ -59,7 +60,7 @@ export async function convertViaWasmNativeAndUpload(
     scope: ScopeUrl,
     sourceKey: string,
     targetFormat: TargetFormat = "glb",
-    opts?: {auditRunId?: string | null; execution?: ExecutionAuditInfo},
+    opts?: {auditRunId?: string | null; execution?: ExecutionAuditInfo} & BackgroundStore,
 ): Promise<string> {
     const kind = cadKindFor(sourceKey);
     if (targetFormat !== "glb" || !kind) {
@@ -185,10 +186,12 @@ export async function convertViaWasmNativeAndUpload(
         store.setJob(storeKey, {
             ...(store.jobs[storeKey] || job),
             progress: 0.9,
-            stage: `uploading derived (${products.toLocaleString()} products, ${Math.round(ms)} ms)`,
+            stage: opts?.background
+                ? `converted (${products.toLocaleString()} products, ${Math.round(ms)} ms)`
+                : `uploading derived (${products.toLocaleString()} products, ${Math.round(ms)} ms)`,
         });
 
-        const derivedKey = await viewerApi.putDerivedBlob(scope, sourceKey, targetFormat, outBytes);
+        const derivedKey = await storeDerived(scope, sourceKey, targetFormat, outBytes, opts);
 
         store.setJob(storeKey, {
             ...(store.jobs[storeKey] || job),

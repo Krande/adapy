@@ -5,7 +5,7 @@ import CameraControls from "camera-controls";
 
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import {placedCells} from "@/utils/cellbuilder/include";
-import {useModelState} from "@/state/modelState";
+import {sceneOffset} from "@/state/sceneFrameStore";
 import {center_on_bounding_box} from "./centerViewOnSelection";
 
 // Frame the camera on procedural cellbuilder boxes. The regular camera helpers
@@ -48,7 +48,7 @@ export function cellsWorldBox(cellIds: string[] | "all"): THREE.Box3 | null {
         any = true;
     }
     if (!any) return null;
-    const t = useModelState.getState().translation;
-    if (t) box.translate(t);
+    const t = sceneOffset();
+    if (t) box.translate(new THREE.Vector3(t[0], t[1], t[2]));
     return box;
 }
