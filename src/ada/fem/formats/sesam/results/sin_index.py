@@ -452,10 +452,12 @@ def prefetch_ranges(index, *, case: "int | str | None" = "first", page: int = PR
     e = np.minimum(np.concatenate(ends), size)
     first_page = s // page
     last_page = np.maximum(e - 1, s) // page
-    # Every page from each record's first to its last.
-    n = (last_page - first_page + 1).astype(np.int64)
-    offsets = np.cumsum(n) - n
-    pages = np.unique(np.repeat(first_page, n) + (np.arange(int(n.sum())) - np.repeat(offsets, n)))
+    # Every page from each record's first to its last. The repeat counts are intp: int32 on
+    # wasm32 (Pyodide), where numpy refuses int64 ones.
+    n = (last_page - first_page + 1).astype(np.intp)
+    offsets = (np.cumsum(n) - n).astype(np.int64)
+    within = np.arange(int(n.sum()), dtype=np.int64) - np.repeat(offsets, n)
+    pages = np.unique(np.repeat(first_page.astype(np.int64), n) + within)
     if not pages.size:
         return []
     breaks = np.flatnonzero(np.diff(pages) != 1)
