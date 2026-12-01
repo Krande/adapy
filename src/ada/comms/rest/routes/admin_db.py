@@ -32,6 +32,27 @@
                                   when the newest is shared, skipped (unless include_narrowing)
                                   when it lies in a narrower scope; a DRY RUN unless told otherwise
 
+``POST /api/admin/db/purge``      ``{kinds: [unlisted|shadowed|asset_revisions|staging|zombie_runs|
+                                  build_tables], scope?, provider?, collection?, older_than_days?,
+                                  dry_run: true}`` -- purge out-of-date data (``db/db_purge.py``). A
+                                  preview answers counts and bytes per kind and per collection and
+                                  a ``token``; the confirm resends the IDENTICAL spec with
+                                  ``dry_run: false`` and that ``token``, and runs exactly that plan
+``GET  /api/admin/db/attr-overlaps?refresh=1&collection=``  the same collection indexed by several
+                                  providers: measured coverage both ways, rows, bytes, revisions
+                                  (``db/attr_precedence.py``); ``refresh`` measures again first
+``GET/PUT /api/admin/db/attr-precedence``  ``{rules: [{scope_pattern, collection?, providers,
+                                  mode, min_coverage?}]}`` -- which provider's copy wins; PUT
+                                  replaces every rule
+``POST /api/admin/db/attr-resolve``  ``{collections: [..] | all: true, keep_provider, mode,
+                                  min_coverage?, scope?, dry_run}`` -- every other provider's copy
+                                  of each collection loses to ``keep_provider``'s (shadowed or
+                                  dropped), the provider grants the losers' scopes need created
+                                  first; a DRY RUN unless told otherwise
+``POST /api/admin/db/attr-values-backfill``  ``{scope?, provider?, collection?, max_seconds?,
+                                  dry_run?}`` -- top-N value histograms for high-cardinality keys
+                                  ingested before they existed; call again until ``remaining`` is 0
+
 Scopes in a share are storage prefixes, as the storage report prints them (``shared``,
 ``projects/<uuid>``, ``users/<sub>``). A share target must be one of those three kinds, and a
 project must exist; the partition must exist. Sharing grants nobody anything: a search reads a
@@ -56,10 +77,12 @@ from ada.config import logger
 from .. import auth as auth_module
 from .. import db as db_module
 from ..auth import User
+from ..db import attr_precedence as ap
+from ..db import db_purge as dp
 from ..db import storage_insight as si
 from ..db import table_rows as tr
 from ..scope import Scope
-from .deps import require_pool
+from .deps import RestContext, require_pool, rest_context
 
 router = APIRouter()
 
@@ -398,6 +421,164 @@ async def admin_db_attr_prune_revisions(
             ", narrowing included" if spec["include_narrowing"] else "",
             f", {len(result['errors'])} error(s)" if result["errors"] else "",
         )
+    return JSONResponse(result)
+
+
+# --- purging out-of-date data -------------------------------------------------------------------
+
+
+@router.post("/db/purge")
+async def admin_db_purge(
+    request: Request,
+    user: User = Depends(auth_module.current_user),
+    ctx: RestContext = Depends(rest_context),
+) -> JSONResponse:
+    """Preview (default) or confirm a purge (``db/db_purge.py``). Only an explicit ``dry_run:
+    false`` with the preview's ``token`` deletes anything."""
+    pool = require_pool(request)
+    body = await _body(request)
+    try:
+        spec = dp.parse_spec(body)
+    except dp.PurgeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if body.get("dry_run") is not False:
+        return JSONResponse(await dp.preview(pool, ctx.storage, spec, user=user.sub))
+    token = body.get("token")
+    if not isinstance(token, str) or not token:
+        raise HTTPException(status_code=400, detail="a confirm names the preview's 'token': preview first")
+    try:
+        result = await dp.confirm(pool, ctx.storage, spec, token, user=user.sub, vacuum=body.get("vacuum") is not False)
+    except (dp.PurgeConflict, si.PruneBusy) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return JSONResponse(result)
+
+
+# --- one copy per collection across providers ---------------------------------------------------
+
+
+@router.get("/db/attr-overlaps")
+async def admin_db_attr_overlaps(
+    request: Request, refresh: bool = False, collection: str | None = None
+) -> JSONResponse:
+    """The collections several providers index, with their measured overlap. ``refresh`` measures
+    (a ~1% sample of each side looked up in the other) before answering."""
+    pool = require_pool(request)
+    refreshed = None
+    if refresh:
+        refreshed = await ap.refresh_overlaps(pool, collections=[collection] if collection else None)
+    out = await ap.list_overlaps(pool)
+    out["refreshed"] = refreshed
+    return JSONResponse(out)
+
+
+@router.get("/db/attr-precedence")
+async def admin_db_attr_precedence(request: Request) -> JSONResponse:
+    pool = require_pool(request)
+    async with pool.acquire() as conn:
+        rules = await ap.get_rules(conn)
+    return JSONResponse({"rules": [r.doc() for r in rules]})
+
+
+@router.put("/db/attr-precedence")
+async def admin_db_attr_precedence_set(
+    request: Request, user: User = Depends(auth_module.current_user)
+) -> JSONResponse:
+    pool = require_pool(request)
+    body = await _body(request)
+    try:
+        rules = ap.parse_rules(body.get("rules"))
+    except ap.PrecedenceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    saved = await ap.set_rules(pool, rules, set_by=user.sub)
+    logger.info("attr precedence set by %s: %d rule(s)", user.sub, len(saved))
+    return JSONResponse({"rules": [r.doc() for r in saved]})
+
+
+def parse_resolve(body: dict) -> dict:
+    """``{collections | all, keep_provider, mode, min_coverage?, scope?, dry_run?}`` checked (400s).
+    Exactly one of ``collections`` (names) and ``all: true``; only an explicit ``dry_run: false``
+    changes anything."""
+    keep = body.get("keep_provider")
+    if not isinstance(keep, str) or not keep.strip():
+        raise HTTPException(status_code=400, detail="'keep_provider' is required (a non-empty string)")
+    collections = body.get("collections")
+    every = body.get("all") is True
+    if every == (collections is not None):
+        raise HTTPException(status_code=400, detail="name the 'collections', or 'all': true -- one of them")
+    if collections is not None and (
+        not isinstance(collections, list)
+        or not collections
+        or not all(isinstance(c, str) and c.strip() for c in collections)
+    ):
+        raise HTTPException(status_code=400, detail="'collections' must be a list of collection names")
+    mode = body.get("mode", "shadow")
+    if mode not in ap.MODES:
+        raise HTTPException(status_code=400, detail=f"'mode' is one of {', '.join(ap.MODES)}")
+    cov = body.get("min_coverage")
+    if cov is not None:
+        if isinstance(cov, bool) or not isinstance(cov, (int, float)) or not 0 < cov <= 1:
+            raise HTTPException(status_code=400, detail="'min_coverage' is a fraction in (0, 1]")
+        cov = float(cov)
+    scope = body.get("scope")
+    if scope is not None:
+        try:
+            Scope.from_prefix(scope)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=f"'scope': {exc}") from exc
+    return {
+        "keep_provider": keep.strip(),
+        "collections": None if every else [c.strip() for c in collections],
+        "mode": mode,
+        "min_coverage": cov,
+        "scope": scope,
+        "dry_run": body.get("dry_run") is not False,
+    }
+
+
+@router.post("/db/attr-resolve")
+async def admin_db_attr_resolve(request: Request, user: User = Depends(auth_module.current_user)) -> JSONResponse:
+    """Keep one provider's copy of each named collection (``db/attr_precedence.py``, ``resolve``)."""
+    pool = require_pool(request)
+    spec = parse_resolve(await _body(request))
+    try:
+        result = await ap.resolve(pool, **spec, resolved_by=user.sub)
+    except ap.PrecedenceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not spec["dry_run"]:
+        try:
+            await db_module.insert_audit(
+                pool,
+                user_sub=user.sub,
+                scope_kind="shared",
+                scope_id=spec["scope"],
+                action="attr_resolve",
+                key=f"attr_resolve/{spec['keep_provider']}:{spec['mode']}:{result['resolved']}",
+                status="error" if result["errors"] else "done",
+                error="; ".join(result["errors"])[:2000] or None,
+            )
+        except Exception:  # noqa: BLE001 - the resolve itself is recorded in attr_resolutions
+            logger.exception("attr resolve: the audit row could not be written")
+    return JSONResponse(result)
+
+
+@router.post("/db/attr-values-backfill")
+async def admin_db_attr_values_backfill(request: Request) -> JSONResponse:
+    """Top-N value histograms for keys ingested before they existed, a bounded slice per call
+    (``db/attribute_index.py``, ``backfill_value_histograms``)."""
+    pool = require_pool(request)
+    body = await _body(request)
+    try:
+        max_seconds = float(body.get("max_seconds", 20))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="'max_seconds' is a number") from exc
+    result = await db_module.backfill_value_histograms(
+        pool,
+        scope=body.get("scope") or None,
+        provider=body.get("provider") or None,
+        collection=body.get("collection") or None,
+        max_seconds=max(1.0, min(max_seconds, 50.0)),
+        dry_run=body.get("dry_run") is True,
+    )
     return JSONResponse(result)
 
 

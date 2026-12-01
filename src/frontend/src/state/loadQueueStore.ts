@@ -3,6 +3,7 @@ import {overlay_file_in_scene} from "@/utils/scene/handlers/overlay_file_in_scen
 import {load_fea_with_defaults} from "@/utils/scene/handlers/load_fea_streaming";
 import {canLoadIntoSceneLegacy, isStreamingFEAResult} from "@/utils/scene/fileKinds";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
+import {isUserCancel} from "@/services/compute/browserJobs";
 
 // Sequential scene-load queue. overlay_file_in_scene shares loader
 // state, so concurrent loads corrupt the scene — but that's an
@@ -93,6 +94,8 @@ async function runNext(): Promise<void> {
             await overlay_file_in_scene(next.name);
         }
     } catch (err) {
+        // Killed by the user (services/compute/browserJobs.ts): its row said "Cancelled"; not a failure.
+        if (isUserCancel(err)) return;
         console.error("queued load failed", next.name, err);
         store.setState((s) => ({
             errors: [

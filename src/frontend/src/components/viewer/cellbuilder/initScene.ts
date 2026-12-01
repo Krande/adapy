@@ -19,7 +19,7 @@ import {requestRender} from "@/state/perfStore";
 import type {BuilderViewHost} from "./viewHost";
 import {createCellBuilderScene, syncOffset} from "./sceneContext";
 import {disposeBuilderGrid, syncBuilderGrid} from "./builderGrid";
-import {disposeMesh, refreshEdgeOverlays, refreshFaceStyles} from "./overlays";
+import {disposeMesh, faceHighlightToggled, refreshEdgeOverlays, refreshFaceStyles} from "./overlays";
 import {applyCellVisibility, rebuild, rebuildCompanions} from "./meshRebuild";
 import {applyRefVisibility, disposeRefs, rebuildRefs, refreshRefStyles} from "./refsOverlay";
 import {rebuildCadPreviews} from "./cadPreview";
@@ -298,6 +298,10 @@ export function initCellBuilderScene(host: BuilderViewHost): () => void {
             refreshEdgeOverlays(ctx);
             requestRender();
         }
+        // The selected-face highlight lives outside the cell layer (an always-on-top quad in the
+        // edit frame, drawn by both renderers through it): it follows the representation and the
+        // cell layer, not only the pick (overlays.ts faceHighlightOn).
+        if (faceHighlightToggled(s, prev)) refreshFaceStyles(ctx);
         if (s.hiddenCellIds !== prev.hiddenCellIds) {
             applyCellVisibility(ctx);
             requestRender();

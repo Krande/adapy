@@ -57,7 +57,10 @@ test("the browser build is local only", () => {
   assert.ok(start >= 0 && end > start);
   assert.match(b, /compileProceduralViaPyodide\(/);
   // An engine a baked plugin wheel registers runs through that plugin's install plan.
-  assert.match(b, /route\.kind === "baked"[\s\S]*?runProceduralEngineViaPyodide\(route\.engine, doc, \{ onLog, lod \}\)/);
+  assert.match(b, /route\.kind === "baked"[\s\S]*?runProceduralEngineViaPyodide\(route\.engine, doc, \{ onLog, lod, signal \}\)/);
+  // Kill on its toast row stops it, and a killed build is not handed to the next engine.
+  assert.match(b, /registerBrowserJob\(\{ storeKey: proceduralToastKey\(label\) \}\)/);
+  assert.match(jobs, /if \(outcome === "cancelled"\) return null;/);
   assert.match(b, /load_glb_from_bytes\(bytes, sourceName, false, "replaceSource"\)/);
   // Each LOD loads under its own source, as the server results do (viewResult).
   assert.match(b, /lod === "detail" \? `procedural-detail:\$\{active\.name\}` : `procedural:\$\{active\.name\}`/);

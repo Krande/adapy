@@ -12,6 +12,7 @@ import CadGlbShardWorker from "./cadGlbShard.worker.ts?worker&inline";
 import type {CadGlbShardAPI, ShardOpenInfo} from "./cadGlbShard.worker";
 import type {CadKind, NativeCadGlbResult} from "./cadGlbConverter.worker";
 import {ShardScheduler, type ShardTask} from "./shardSchedule";
+import {abortable, isUserCancel, throwIfCancelled} from "@/services/compute/browserJobs";
 
 /** This browser / adacpp release can't shard (no `glbShards`, no OPFS sync access handles, or no
  *  shared read-only handles): use the single-worker converter instead. */
@@ -69,7 +70,7 @@ async function spawn(): Promise<ShardWorker> {
     throw new ShardingUnavailable(`could not start a shard worker: ${last}`);
 }
 
-const call = <T>(w: ShardWorker, p: Promise<T>): Promise<T> => Promise.race([p, w.crashed]);
+const callOn = <T>(w: ShardWorker, p: Promise<T>): Promise<T> => Promise.race([p, w.crashed]);
 
 async function jobsRoot(): Promise<FileSystemDirectoryHandle> {
     const root = await navigator.storage.getDirectory();
@@ -123,11 +124,13 @@ export async function nativeCadToGlbSharded(
     nworkers: number,
     opts: {deflection: number; angularDeg: number; meshopt: boolean},
     onProgress?: (p: ShardedProgress) => void,
+    signal?: AbortSignal,
 ): Promise<ShardedResult> {
     if (typeof navigator === "undefined" || !navigator.storage?.getDirectory) {
         throw new ShardingUnavailable("no OPFS in this browser");
     }
-    const run = () => convert(kind, source, nworkers, opts, onProgress);
+    throwIfCancelled(signal);
+    const run = () => convert(kind, source, nworkers, opts, onProgress, signal);
     return navigator.locks ? navigator.locks.request(LOCK, run) : run();
 }
 
@@ -137,7 +140,11 @@ async function convert(
     n: number,
     opts: {deflection: number; angularDeg: number; meshopt: boolean},
     onProgress?: (p: ShardedProgress) => void,
+    signal?: AbortSignal,
 ): Promise<ShardedResult> {
+    // Kill: every pending call rejects at once, and the finally below terminates the workers (their
+    // OPFS handles go with them) and removes the job directory.
+    const call = <T>(w: ShardWorker, p: Promise<T>): Promise<T> => abortable(callOn(w, p), signal);
     const t0 = performance.now();
     const phases = {} as ShardedPhases;
     let tp = t0;
@@ -151,7 +158,10 @@ async function convert(
     const input = `in.${kind === "ifc" ? "ifc" : "step"}`;
     const ws: ShardWorker[] = [];
     try {
-        for (let k = 0; k < n; k++) ws.push(await spawn());
+        for (let k = 0; k < n; k++) {
+            ws.push(await spawn());
+            throwIfCancelled(signal);
+        }
         const ok = await Promise.all(ws.map((w) => call(w, w.api.init(kind))));
         if (!ok.every(Boolean)) throw new ShardingUnavailable("this adacpp module or browser cannot shard");
         if (!(await call(ws[0], ws[0].api.canShareReads()))) {
@@ -172,6 +182,7 @@ async function convert(
                 ws.map((w, k) => call(w, w.api.open(job, input, k, opts, n * BATCHES_PER_WORKER))),
             );
         } catch (e) {
+            if (isUserCancel(e)) throw e;
             throw new ShardingUnavailable(`workers cannot share the input: ${e}`);
         }
         if (infos.some((i) => i.roots < 0)) throw new Error("a shard could not read the index");

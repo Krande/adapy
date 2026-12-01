@@ -63,7 +63,7 @@ async def api_scope_files(
         is_image_asset_key,
         supported_targets_for,
     )
-    from ..converters.keys import is_file_sidecar_key
+    from ..converters.keys import is_derived_data_key, is_file_sidecar_key
 
     storage = ctx.storage
 
@@ -136,8 +136,9 @@ async def api_scope_files(
                     "last_modified": f.last_modified,
                 }
             )
-        elif is_file_sidecar_key(f.key) or is_image_asset_key(f.key):
-            # a sibling of a file, or an image kept in the scope: nothing to convert
+        elif is_file_sidecar_key(f.key) or is_image_asset_key(f.key) or is_derived_data_key(f.key):
+            # a sibling of a file, an image kept in the scope, or derived / system data other than
+            # the convert cache (the connection tool's joints, overlays, staging, ...): nothing to convert
             continue
         else:
             sources[f.key] = {

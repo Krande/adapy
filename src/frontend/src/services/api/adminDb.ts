@@ -65,6 +65,146 @@ export interface DbAttributePartition {
   /** The scopes its whole (scope, provider) group is shared into (migration 040): it is searched
    *  there too, whether or not it has a share of its own. */
   shared_with_group?: string[];
+  /** What the provider's listing said at the last sweep (`unlisted`: no longer offered). */
+  source_status?: "listed" | "unlisted" | null;
+  source_checked_at?: string | null;
+  /** Resolved in favour of this provider's copy of the same collection: never searched. */
+  shadowed_by?: string | null;
+}
+
+/** What "Purge out-of-date" can remove (db/db_purge.py). */
+export type DbPurgeKind = "unlisted" | "shadowed" | "asset_revisions" | "staging" | "zombie_runs" | "build_tables";
+
+export interface DbPurgeSpec {
+  kinds: DbPurgeKind[];
+  scope?: string | null;
+  provider?: string | null;
+  collection?: string | null;
+  older_than_days?: number;
+}
+
+export interface DbPurgeKindResult {
+  count: number;
+  bytes: number;
+  rows: number;
+  /** Old enough, but in flight or still named: never removed. */
+  protected: number;
+  items: Record<string, unknown>[];
+  protected_items: Record<string, unknown>[];
+  /** Confirm only: what changed since the preview and was left alone. */
+  skipped: Record<string, unknown>[];
+  errors: string[];
+}
+
+export interface DbPurgeResult {
+  dry_run: boolean;
+  /** The preview's token: the confirm sends it with the identical spec. */
+  token: string;
+  expires_at?: string;
+  spec: Required<Pick<DbPurgeSpec, "kinds">> & DbPurgeSpec;
+  kinds: Partial<Record<DbPurgeKind, DbPurgeKindResult>>;
+  collections: { kind: DbPurgeKind; scope: string | null; provider: string | null; collection: string; rows: number; bytes: number; items: number }[];
+  bytes: number;
+  rows: number;
+  vacuum?: { ran: string[]; errors: string[] };
+  took_ms: number;
+}
+
+export interface DbOverlapMember {
+  scope: string;
+  provider: string;
+  revision: string | null;
+  rows: number;
+  bytes: number;
+  ingested_at: string | null;
+  shadowed_by: string | null;
+  match_key: string | null;
+  coverage_hint: Record<string, number> | null;
+}
+
+export interface DbOverlapGroup {
+  collection: string;
+  providers: string[];
+  members: DbOverlapMember[];
+  pairs: {
+    a: { scope: string; provider: string };
+    b: { scope: string; provider: string };
+    /** Share of A's sampled nodes that B holds too (by full_name, else source_ref). */
+    a_in_b: number | null;
+    b_in_a: number | null;
+    sample_a: number;
+    sample_b: number;
+    match_key: string | null;
+    note: string | null;
+    computed_at: string | null;
+  }[];
+  resolutions: { loser: string; winner: string; mode: string; coverage: number | null; resolved_by: string | null; resolved_at: string | null }[];
+  bytes: number;
+}
+
+export interface DbOverlaps {
+  groups: DbOverlapGroup[];
+  computed_at: string | null;
+  refreshed: { measured: number; errors: string[]; took_ms: number } | null;
+}
+
+export interface DbPrecedenceRule {
+  scope_pattern: string;
+  collection: string | null;
+  providers: string[];
+  mode: "shadow" | "drop";
+  min_coverage: number;
+  set_by?: string | null;
+  set_at?: string | null;
+}
+
+export interface DbResolveSpec {
+  keep_provider: string;
+  collections?: string[];
+  all?: boolean;
+  mode: "shadow" | "drop";
+  min_coverage?: number;
+  scope?: string;
+}
+
+export interface DbResolveEntry {
+  collection: string;
+  scope: string;
+  provider: string;
+  rows: number;
+  bytes: number;
+  revision: string | null;
+  ingested_at: string | null;
+  keep?: { scope: string; provider: string; rows: number; revision: string | null; ingested_at: string | null };
+  coverage?: number | null;
+  min_coverage?: number;
+  action?: "shadow" | "drop";
+  /** The provider grant created first, so the loser's scope reads the winner. */
+  grant?: { target_scope: string; provider: string; collection: string } | null;
+  frees_bytes?: number;
+  reason?: string;
+}
+
+export interface DbResolveResult {
+  dry_run: boolean;
+  keep_provider: string;
+  mode: "shadow" | "drop";
+  collections: DbResolveEntry[];
+  refused: DbResolveEntry[];
+  missing: string[];
+  grants: { target_scope: string; provider: string; collection: string }[];
+  resolved: number;
+  rows: number;
+  bytes: number;
+  frees_bytes: number;
+  errors: string[];
+}
+
+export interface DbValuesBackfillResult {
+  dry_run: boolean;
+  done: { provider: string; collection: string; scope: string; key: string; values: number }[];
+  remaining: number;
+  errors?: string[];
 }
 
 /** A whole (scope, provider) group made searchable from another scope, later collections included. */
@@ -306,5 +446,42 @@ export const adminDbApi = {
   async adminDbPruneAttrRevisions(spec: DbPruneRevisionsSpec, dryRun: boolean): Promise<DbPruneRevisionsResult> {
     const r = await authedFetch(`${runtime.apiBase()}/admin/db/attr-prune-revisions`, json("POST", { ...spec, dry_run: dryRun }));
     return jsonOrThrow(r, "adminDbPruneAttrRevisions");
+  },
+
+  /** Purge out-of-date data. Without `token`: a preview (counts, bytes and a token). With the
+   *  preview's token and the IDENTICAL spec: runs exactly what was previewed. */
+  async adminDbPurge(spec: DbPurgeSpec, token?: string): Promise<DbPurgeResult> {
+    const body = token ? { ...spec, dry_run: false, token } : { ...spec, dry_run: true };
+    const r = await authedFetch(`${runtime.apiBase()}/admin/db/purge`, json("POST", body));
+    return jsonOrThrow(r, "adminDbPurge");
+  },
+
+  /** The collections several providers index, with their measured overlap; `refresh` measures first. */
+  async adminDbAttrOverlaps(refresh = false): Promise<DbOverlaps> {
+    const r = await authedFetch(`${runtime.apiBase()}/admin/db/attr-overlaps${refresh ? "?refresh=1" : ""}`);
+    return jsonOrThrow(r, "adminDbAttrOverlaps");
+  },
+
+  async adminDbAttrPrecedence(): Promise<DbPrecedenceRule[]> {
+    const r = await authedFetch(`${runtime.apiBase()}/admin/db/attr-precedence`);
+    return (await jsonOrThrow<{ rules: DbPrecedenceRule[] }>(r, "adminDbAttrPrecedence")).rules;
+  },
+
+  /** Replace every precedence rule. */
+  async adminDbSetAttrPrecedence(rules: DbPrecedenceRule[]): Promise<DbPrecedenceRule[]> {
+    const r = await authedFetch(`${runtime.apiBase()}/admin/db/attr-precedence`, json("PUT", { rules }));
+    return (await jsonOrThrow<{ rules: DbPrecedenceRule[] }>(r, "adminDbSetAttrPrecedence")).rules;
+  },
+
+  /** Keep one provider's copy; a dry run unless `dryRun` is false. */
+  async adminDbAttrResolve(spec: DbResolveSpec, dryRun: boolean): Promise<DbResolveResult> {
+    const r = await authedFetch(`${runtime.apiBase()}/admin/db/attr-resolve`, json("POST", { ...spec, dry_run: dryRun }));
+    return jsonOrThrow(r, "adminDbAttrResolve");
+  },
+
+  /** One bounded slice of the value-histogram backfill; call again while `remaining` drops. */
+  async adminDbAttrValuesBackfill(dryRun = false): Promise<DbValuesBackfillResult> {
+    const r = await authedFetch(`${runtime.apiBase()}/admin/db/attr-values-backfill`, json("POST", { dry_run: dryRun }));
+    return jsonOrThrow(r, "adminDbAttrValuesBackfill");
   },
 };

@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { useMeStore } from "@/state/meStore";
 import { useScopeStore, scopeUrlPart } from "@/state/scopeStore";
 import { viewerApi } from "@/services/viewerApi";
+import { cancelBrowserJob } from "@/services/compute/browserJobs";
 
 // Shared dismiss button. Hit area is 28×28 (Apple HIG min is 44 but
 // the toast is dense; 28 still beats the 24 we shipped with and stays
@@ -78,6 +79,12 @@ export const InfoButton: React.FC<{title?: string}> = ({
     );
 };
 
+/** Kill a job from its toast row: a job running in THIS browser (Pyodide, a native wasm module)
+ *  is stopped here and its row says "Cancelled" (true); anything else is a server job (false). */
+export function killBrowserJob(storeKey: string | undefined, jobId: string): boolean {
+    return cancelBrowserJob(storeKey) || cancelBrowserJob(jobId);
+}
+
 export const CancelButton: React.FC<{
     sourceKey: string;
     jobId: string;
@@ -85,7 +92,9 @@ export const CancelButton: React.FC<{
     onCancelled: () => void;
     /** An operation: Kill stops it and every job under it, and says so. */
     operation?: boolean;
-}> = ({sourceKey, jobId, status, onCancelled, operation}) => {
+    /** The row's store key: a browser job is registered under it (services/compute/browserJobs). */
+    storeKey?: string;
+}> = ({sourceKey, jobId, status, onCancelled, operation, storeKey}) => {
     const [confirming, setConfirming] = useState(false);
     const [busy, setBusy] = useState(false);
     const current = useScopeStore((s) => s.current);
@@ -98,6 +107,11 @@ export const CancelButton: React.FC<{
           : "Kill this running conversion?";
 
     const doCancel = async () => {
+        // A job running in this browser: stopped here, its row says "Cancelled" and then goes.
+        if (!operation && killBrowserJob(storeKey, jobId)) {
+            setConfirming(false);
+            return;
+        }
         setBusy(true);
         try {
             if (jobId && current) {

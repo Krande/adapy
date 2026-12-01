@@ -142,6 +142,11 @@ function loadWorkerFeaBake(pyodide, {file, files, keep, conflict, onGet, opfsDir
         "const REFUSED_WHY",
         "function syncRangeFetch(",
         "function asyncRangeFetch(",
+        // Kill: what the artefact upload checks before it ships a file.
+        "const CANCELLED_BY_USER",
+        "const cancelledJobs",
+        "let interruptBuffer",
+        "function killRequested(",
         "function syncArtefactUpload(",
         "function headContentLength(",
         "const SOURCE_CACHE_DIR = ",

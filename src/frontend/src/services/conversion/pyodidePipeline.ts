@@ -30,6 +30,14 @@ import {preliminaryManifestFeed} from "./preliminaryManifests";
 import {detectWasmFormat, isWasmFeaSource, wasmSupportsConversion} from "./wasmSupport";
 import {BROWSER_BANDS, BROWSER_HINT, browserJobProgress, currentJob} from "./browserProgress";
 import {storeDerived, type BackgroundStore} from "./derivedCache";
+import {
+    abortable,
+    CANCELLED_BY_USER,
+    isUserCancel,
+    markCancelled,
+    registerBrowserJob,
+    throwIfCancelled,
+} from "@/services/compute/browserJobs";
 
 // Identifies in-browser conversions in the audit panel (worker_image_tag
 // prefix "wasm:" → "WASM" badge).
@@ -67,6 +75,9 @@ export async function convertViaPyodideAndUpload(
         startedAt,
     };
     store.setJob(storeKey, job);
+    // Kill on the toast row reaches this job (services/compute/browserJobs.ts).
+    const kill = registerBrowserJob({storeKey});
+    const signal = kill.signal;
     // The worker's boot / install log lines and adapy's own reports move the bar from here.
     const progress = browserJobProgress(storeKey, job);
     const onLog = (msg: string) => progress.setupLog(msg);
@@ -116,6 +127,7 @@ export async function convertViaPyodideAndUpload(
                 downloadUrl = null; // presign unavailable → buffered fallback
             }
         }
+        throwIfCancelled(signal);
 
         let outBytes: Uint8Array;
         let readBytes: number;
@@ -127,10 +139,11 @@ export async function convertViaPyodideAndUpload(
                 size: downloadUrl.size,
                 onLog,
                 onProgress,
+                signal,
             });
             readBytes = downloadUrl.size; // source size; only a fraction is actually fetched
         } else {
-            const sourceBuf = await viewerApi.getBlob(scope, sourceKey);
+            const sourceBuf = await abortable(viewerApi.getBlob(scope, sourceKey), signal);
             readBytes = sourceBuf.byteLength; // capture before the buffer is transferred to the worker
 
             progress.stage(`preparing browser runtime for ${format} → ${targetFormat}${BROWSER_HINT}`, BROWSER_BANDS.setup[0]);
@@ -140,8 +153,11 @@ export async function convertViaPyodideAndUpload(
                 target: targetFormat,
                 onLog,
                 onProgress,
+                signal,
             });
         }
+        // Killed as it finished: nothing is stored.
+        throwIfCancelled(signal);
 
         if (!opts?.background) progress.stage(`uploading derived${BROWSER_HINT}`, BROWSER_BANDS.upload);
         progress.dispose();
@@ -168,6 +184,10 @@ export async function convertViaPyodideAndUpload(
         return derivedKey;
     } catch (err) {
         progress.dispose();
+        if (isUserCancel(err)) {
+            await endCancelled(storeKey, finishAudit, startedAt);
+            throw err;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         store.setJob(storeKey, {
             ...currentJob(storeKey, job),
@@ -181,7 +201,20 @@ export async function convertViaPyodideAndUpload(
             error: msg,
         });
         throw err;
+    } finally {
+        kill.done();
     }
+}
+
+/** A killed browser job: its row says "Cancelled" (not "Failed") and its audit row "cancelled".
+ *  Rethrown by the caller as it is: an AbortError, so no other engine takes it up. */
+async function endCancelled(
+    storeKey: string,
+    finishAudit: (body: Parameters<typeof viewerApi.auditLocalUpdate>[2]) => Promise<void>,
+    startedAt: number,
+): Promise<void> {
+    markCancelled(storeKey);
+    await finishAudit({status: "cancelled", duration_ms: Date.now() - startedAt, error: CANCELLED_BY_USER});
 }
 
 function feaExt(sourceKey: string): string {
@@ -230,6 +263,8 @@ export async function convertViaPyodideFeaBake(
         startedAt,
     };
     store.setJob(storeKey, job);
+    const kill = registerBrowserJob({storeKey});
+    const signal = kill.signal;
     const progress = browserJobProgress(storeKey, job);
     const onLog = (msg: string) => progress.setupLog(msg);
     const onProgress = (stage: string, fraction: number) => progress.convert(stage, fraction);
@@ -297,11 +332,16 @@ export async function convertViaPyodideFeaBake(
                     sourceIndexDeps(scope, sourceKey, (stage) => progress.stage(`${stage}${BROWSER_HINT}`, BROWSER_BANDS.setup[0])),
                 );
             } else {
-                sourceBuf = await viewerApi.getBlob(scope, sourceKey);
+                sourceBuf = await abortable(viewerApi.getBlob(scope, sourceKey), signal);
                 readBytes = sourceBuf.byteLength;
                 progress.stage(`preparing browser runtime for the FEA bake${BROWSER_HINT}`, BROWSER_BANDS.setup[0]);
             }
+            throwIfCancelled(signal);
+            // Killed mid-bake: the worker ships nothing more (pyodide_worker.js killRequested). What it
+            // shipped before is a PRELIMINARY tree, which the next open bakes again
+            // (conversion/index.ts browserBakedManifest), never the final manifest.
             const summary = await convertViaPyodideFeaBakeStream(downloadUrl?.url ?? null, target.url, {
+                signal,
                 ext,
                 size: downloadUrl?.size,
                 bytes: sourceBuf,
@@ -323,7 +363,7 @@ export async function convertViaPyodideFeaBake(
         } else {
             // Other FEA sources without presign: buffer the source, bake to a
             // zip, and upload the whole tree at once.
-            const sourceBuf = await viewerApi.getBlob(scope, sourceKey);
+            const sourceBuf = await abortable(viewerApi.getBlob(scope, sourceKey), signal);
             readBytes = sourceBuf.byteLength;
 
             progress.stage(`preparing browser runtime for the FEA bake${BROWSER_HINT}`, BROWSER_BANDS.setup[0]);
@@ -335,7 +375,10 @@ export async function convertViaPyodideFeaBake(
                 srcKey: cleanSrc,
                 onLog,
                 onProgress,
+                signal,
             });
+            // Killed as it finished: the tree is not uploaded.
+            throwIfCancelled(signal);
 
             progress.stage(`uploading artefacts${BROWSER_HINT}`, BROWSER_BANDS.upload);
             progress.dispose();
@@ -360,6 +403,10 @@ export async function convertViaPyodideFeaBake(
         });
     } catch (err) {
         progress.dispose();
+        if (isUserCancel(err)) {
+            await endCancelled(storeKey, finishAudit, startedAt);
+            throw err;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         store.setJob(storeKey, {
             ...currentJob(storeKey, job),
@@ -373,6 +420,8 @@ export async function convertViaPyodideFeaBake(
             error: msg,
         });
         throw err;
+    } finally {
+        kill.done();
     }
 }
 
@@ -396,6 +445,8 @@ export async function bakeFeaCaseInBrowser(
         execution?: ExecutionAuditInfo;
         onProgress?: (stage: string, fraction: number) => void;
         onLog?: (msg: string) => void;
+        /** Kill: the case bake stops (services/compute/browserJobs.ts). */
+        signal?: AbortSignal;
     },
 ): Promise<FeaCaseBakeSummary> {
     if (!isWasmFeaSource(sourceKey) || feaExt(sourceKey) !== "sin") {
@@ -449,6 +500,7 @@ export async function bakeFeaCaseInBrowser(
             srcKey: clean,
             onProgress: opts?.onProgress,
             onLog: opts?.onLog,
+            signal: opts?.signal,
             index,
             // From the reader the base bake (or the last case) kept open, the source's pages
             // from its OPFS copy: a case then costs its own decode.

@@ -58,7 +58,7 @@ const ConversionProgress: React.FC<ConversionProgressProps> = ({isClaimed: hostC
     const galleryBarHeight = useGalleryStore((s) => s.mobileBarHeight);
 
     // Which jobs the toast lists, and what the load row shows (`./conversionProgress/toastRows`).
-    const {inProgress, errored, operationRunning, loadJob, loadName} = toastRows(jobs, {
+    const {inProgress, errored, operationRunning, loadJob, loadJobKey, loadName} = toastRows(jobs, {
         loadCurrentName,
         currentClaimed: shownLoad.currentClaimed,
         isClaimed,
@@ -112,6 +112,7 @@ const ConversionProgress: React.FC<ConversionProgressProps> = ({isClaimed: hostC
                 onClearJob={clearJob}
                 loadName={operationRunning ? null : loadName}
                 loadJob={operationRunning ? undefined : loadJob}
+                loadJobKey={operationRunning ? undefined : loadJobKey}
                 loadQueued={operationRunning ? [] : loadQueued}
                 loadErrors={loadErrors}
                 onRemoveQueued={removeQueued}
