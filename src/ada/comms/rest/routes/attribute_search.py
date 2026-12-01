@@ -694,12 +694,15 @@ async def api_asset_search_values(
     collection: str | None = None,
     all_scopes: bool = False,
 ) -> JSONResponse:
-    """The commonest values of one key (as text), optionally starting with ``prefix``."""
+    """The commonest values of one key (as text), optionally starting with ``prefix``:
+    ``{values, complete, truncated, partial}`` (``db/attribute_index.py``, ``attr_values``) --
+    ``complete`` says the list is every value, so the client filters it by prefix itself;
+    ``partial`` that some high-cardinality partitions were sampled or not reached in time."""
     pool = require_pool(request)
     if not key:
         raise HTTPException(status_code=400, detail="'key' is required")
     origins = await _origins_or_403(pool, scope_obj, user, all_scopes)
-    values = await db_module.list_attr_values(
+    res = await db_module.attr_values(
         pool,
         scope=scope_obj.prefix(),
         key=key,
@@ -711,4 +714,4 @@ async def api_asset_search_values(
         read_from=origins.read_from,
         granted=origins.granted,
     )
-    return JSONResponse({"values": values})
+    return JSONResponse(res)

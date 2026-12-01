@@ -395,6 +395,41 @@ async def update_asset_sweep_item(pool: asyncpg.Pool, run_id: str, position: int
     )
 
 
+def covered_message(covered: dict) -> str:
+    """The message of an item skipped because another provider's copy takes precedence."""
+    return f"skipped (covered by {covered['provider']})"
+
+
+async def skip_covered_asset_sweep_item(
+    pool: asyncpg.Pool, run_id: str, position: int, *, provider: str, collection: str
+) -> Optional[dict]:
+    """Provider precedence for a sweep (``db/attr_precedence.py``): when another provider's copy of
+    ``collection`` in the provider store -- where every sweep publishes -- outranks ``provider``'s
+    (an admin resolved it, or a rule with measured coverage), the item is not run: it ends
+    ``skipped`` with ``skipped (covered by <provider>)``. Returns the cover, or None (run it). A
+    failed lookup runs the item: a sweep is never lost to a precedence check."""
+    from .attr_precedence import covering_provider
+    from .attribute_index import PROVIDER_STORE_SCOPE
+
+    try:
+        async with pool.acquire() as conn:
+            covered = await covering_provider(
+                conn, scope=PROVIDER_STORE_SCOPE, provider=provider, collection=collection
+            )
+    except Exception:  # noqa: BLE001 - run the item as usual
+        return None
+    if covered is None:
+        return None
+    await pool.execute(
+        "UPDATE asset_sweep_items SET status = 'skipped', message = $3, worker_slot = FALSE, finished_at = NOW() "
+        "WHERE run_id = $1 AND position = $2",
+        run_id,
+        position,
+        covered_message(covered),
+    )
+    return covered
+
+
 async def skip_pending_asset_sweep_items(pool: asyncpg.Pool, run_id: str, reason: str) -> None:
     # `excluded` items stay `excluded`: they were never going to run, and saying "cancelled"
     # over them would lose who left them out.

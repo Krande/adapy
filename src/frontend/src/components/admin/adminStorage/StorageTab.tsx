@@ -3,6 +3,7 @@ import {collectFolderPaths} from "@/utils/storage/fileTree";
 import FolderPickerModal from "@/components/common/FolderPickerModal";
 import {DataTable, DataTableColumn} from "@/components/common/DataTable";
 import AdminTabShell from "../AdminTabShell";
+import PurgeSection from "../database/PurgeSection";
 import OverridesPanel from "./OverridesPanel";
 import StorageToolbar from "./StorageToolbar";
 import SourceRow from "./SourceRow";
@@ -94,12 +95,21 @@ const StorageTab: React.FC = () => {
                     hiddenCount={st.hiddenFiles.length}
                 />
             }
-            subheader={st.overrideOpen && (
-                <OverridesPanel
-                    overrides={st.overrides}
-                    onChange={(key, v) => st.setOverrides((o) => ({...o, [key]: v}))}
-                />
-            )}
+            subheader={
+                <>
+                    {st.overrideOpen && (
+                        <OverridesPanel
+                            overrides={st.overrides}
+                            onChange={(key, v) => st.setOverrides((o) => ({...o, [key]: v}))}
+                        />
+                    )}
+                    {/* Superseded asset revisions and old staging, in the provider store and Shared
+                        (db/db_purge.py): preview, then confirm exactly that. */}
+                    <div className="px-3 sm:px-4 py-1">
+                        <PurgeSection where="objects" label="Purge out-of-date objects…" onDone={() => void st.reload()}/>
+                    </div>
+                </>
+            }
             error={st.error}
             loadingLabel={null}
         >

@@ -94,7 +94,16 @@ AREAS: tuple[Area, ...] = (
         "Searchable source attributes: one partition per provider collection, its value histogram, "
         "its catalogue row and the scopes it is shared with. Rebuilt by the next attribute sweep of "
         "that collection.",
-        tables=("attr_nodes", "attr_collections", "attr_values", "attr_shares", "attr_provider_shares"),
+        tables=(
+            "attr_nodes",
+            "attr_collections",
+            "attr_values",
+            "attr_shares",
+            "attr_provider_shares",
+            "attr_provider_precedence",
+            "attr_overlaps",
+            "attr_resolutions",
+        ),
         prefixes=("attr_p_", "attr_n_"),
         prune="collections",
         prune_note="Dropped collections disappear from attribute search until they are swept again. "
@@ -226,6 +235,9 @@ TS_COLUMNS: dict[str, str] = {
     "attr_collections": "ingested_at",
     "attr_shares": "shared_at",
     "attr_provider_shares": "shared_at",
+    "attr_overlaps": "computed_at",
+    "attr_resolutions": "resolved_at",
+    "attr_provider_precedence": "set_at",
     "source_nodes": "observed_at",
     "users": "last_seen_at",
     "app_settings": "updated_at",
@@ -363,7 +375,8 @@ async def storage_report(pool: asyncpg.Pool) -> dict:
             {
                 r["partition_name"]: r
                 for r in await conn.fetch(
-                    "SELECT scope, provider, collection, revision, rows, ingested_at, partition_name FROM attr_collections"
+                    "SELECT scope, provider, collection, revision, rows, ingested_at, partition_name, source_status, "
+                    "source_checked_at, shadowed_by FROM attr_collections"
                 )
             }
             if "attr_collections" in {r["relname"] for r in rows}
@@ -431,6 +444,11 @@ async def storage_report(pool: asyncpg.Pool) -> dict:
                         "revision": c["revision"] if c else None,
                         "indexed_rows": int(c["rows"]) if c else None,
                         "ingested_at": _iso(c["ingested_at"]) if c else None,
+                        # What the provider's listing said at the last sweep, and whether an admin
+                        # resolved this copy in favour of another provider's (migration 059).
+                        "source_status": c["source_status"] if c else None,
+                        "source_checked_at": _iso(c["source_checked_at"]) if c else None,
+                        "shadowed_by": c["shadowed_by"] if c else None,
                         "shared_with": shared_with.get((c["scope"], c["provider"], c["collection"]), []) if c else [],
                         "shared_with_group": shared_with_group.get((c["scope"], c["provider"]), []) if c else [],
                     }

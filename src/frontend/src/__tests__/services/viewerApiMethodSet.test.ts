@@ -103,6 +103,9 @@ const EXPECTED_METHODS = [
   "adminDbFoldAttr", "adminDbPrune", "adminDbPruneAttrRevisions", "adminDbSetRetention",
   "adminDbShareAttrCollection", "adminDbShareAttrProvider", "adminDbStorage", "adminDbTableRows",
   "adminDbUnshareAttrCollection", "adminDbUnshareAttrProvider",
+  // Purge out-of-date, cross-provider duplicates and precedence, the value-histogram backfill.
+  "adminDbPurge", "adminDbAttrOverlaps", "adminDbAttrPrecedence", "adminDbSetAttrPrecedence",
+  "adminDbAttrResolve", "adminDbAttrValuesBackfill",
   // Provider grants (providerGrants): which scopes read which of the provider store's datasets.
   "adminProviderGrants", "adminRevokeProviderGrant", "adminSetProviderGrant", "adminSetProviderGrantCollections",
   "scopeProviderGrants",

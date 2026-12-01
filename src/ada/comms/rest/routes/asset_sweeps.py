@@ -326,6 +326,12 @@ async def start_sweep(
     # claimed by one run at a time and the provider's workers shared (module docstring).
     chosen = collections is not None
     offered = _all_collections(specs, await load_splits(pool, provider))
+    # The listing step: what the provider offers now marks each of its indexed sets listed or
+    # unlisted (migration 059) -- what "Purge out-of-date" finds sets no longer offered by.
+    try:
+        await db_module.record_source_listing(pool, provider=provider, offered=offered)
+    except Exception as exc:  # noqa: BLE001 - bookkeeping; the sweep goes on
+        logger.warning("asset sweep: could not record %s's listing: %s", provider, exc)
     if chosen:
         collections, unknown = offered_names(offered, collections)
         if unknown:
@@ -606,6 +612,7 @@ async def _drive(
         # (routes/geometry_compare.py): no provider job, so no provider worker slot either.
         from .geometry_compare import compare_one as one  # noqa: F811
 
+    precedence_applies = entry.get("kind") in (SWEEP, APPLY_CHANGES)
     # Collections another live run is working on wait here (`waiting`) and are tried again once the
     # lanes have nothing else to start; one still held after BUSY_WAIT_S ends `busy`.
     deferred: dict[int, tuple[str, float]] = {}
@@ -670,6 +677,14 @@ async def _drive(
                         pool, run_id, position, status="waiting", message=f"waiting: {text}"
                     )
                 deferred[position] = (collection, started)
+                continue
+            # Provider precedence: a collection another provider's copy outranks in the store is not
+            # fetched again only to be hidden -- a sweep, an apply-changes run and a named-collection
+            # run alike, so none of them brings a resolved copy back. Not a geometry comparison: it
+            # reads both providers on purpose.
+            if precedence_applies and await db_module.skip_covered_asset_sweep_item(
+                pool, run_id, position, provider=provider, collection=collection
+            ):
                 continue
             if not await one(
                 ctx, pool, run, position, collection, scope_obj=scope_obj, spec=spec, entry=entry, user=user
