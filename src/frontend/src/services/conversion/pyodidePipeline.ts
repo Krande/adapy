@@ -29,6 +29,7 @@ import {
 import {preliminaryManifestFeed} from "./preliminaryManifests";
 import {detectWasmFormat, isWasmFeaSource, wasmSupportsConversion} from "./wasmSupport";
 import {BROWSER_BANDS, BROWSER_HINT, browserJobProgress, currentJob} from "./browserProgress";
+import {storeDerived, type BackgroundStore} from "./derivedCache";
 
 // Identifies in-browser conversions in the audit panel (worker_image_tag
 // prefix "wasm:" → "WASM" badge).
@@ -38,7 +39,7 @@ export async function convertViaPyodideAndUpload(
     scope: ScopeUrl,
     sourceKey: string,
     targetFormat: TargetFormat = "glb",
-    opts?: {auditRunId?: string | null; execution?: ExecutionAuditInfo},
+    opts?: {auditRunId?: string | null; execution?: ExecutionAuditInfo} & BackgroundStore,
 ): Promise<string> {
     const detected = detectWasmFormat(sourceKey);
     if (!detected) {
@@ -142,12 +143,13 @@ export async function convertViaPyodideAndUpload(
             });
         }
 
-        progress.stage(`uploading derived${BROWSER_HINT}`, BROWSER_BANDS.upload);
+        if (!opts?.background) progress.stage(`uploading derived${BROWSER_HINT}`, BROWSER_BANDS.upload);
         progress.dispose();
 
         // putDerivedBlob computes the canonical derived key server-side
-        // (and skips its own auto-audit via managed_audit=1).
-        const derivedKey = await viewerApi.putDerivedBlob(scope, sourceKey, targetFormat, outBytes);
+        // (and skips its own auto-audit via managed_audit=1). Opened for
+        // viewing, the upload runs in the background after the model is shown.
+        const derivedKey = await storeDerived(scope, sourceKey, targetFormat, outBytes, opts);
 
         store.setJob(storeKey, {
             ...currentJob(storeKey, job),

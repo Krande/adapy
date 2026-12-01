@@ -67,7 +67,7 @@ const EXPECTED_METHODS = [
   "componentsProfiles", "componentsSpecs", "convert", "convertStatus", "convertTargets",
   "copyEquipmentCadFromScope", "createEquipmentType", "createProceduralEngine",
   "createProceduralModel", "createSystemTemplate", "deleteBlob", "deleteEquipmentType",
-  "deleteProceduralEngine", "deleteProceduralModel", "deleteSystemTemplate", "downloadBlob",
+  "deleteProceduralEngine", "deleteProceduralModel", "deleteSystemTemplate", "derivedStatus", "downloadBlob",
   "downloadBlobViaApi",  "downloadStatsExport", "downloadUrlRenewal", "exportProceduralModel", "exportProceduralModelXlsx",
   "feaArtefactBlobUrl", "feaArtefactUploadTarget", "feaCase", "feaManifest", "feaSourceIndex", "fetchModelStats",
   "fetchProceduralImportResult", "fetchProceduralRelocations", "getBlob", "getBlobRange",

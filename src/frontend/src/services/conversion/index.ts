@@ -21,6 +21,7 @@ import {
 import {sourceQualifier} from "@/services/compute/executionPolicyModel";
 import {refreshAccessIfStale} from "@/services/compute/workerAccess";
 import {convertViaServer} from "./serverPipeline";
+import {lookupStoredDerived, type BackgroundStore} from "./derivedCache";
 import {wasmSupportsConversion, isWasmFeaSource, nativeSupportsConversion} from "./wasmSupport";
 import {serializerSchemaFor, normalizeSelection, SerializerSelection} from "./serializerMatrix";
 
@@ -79,14 +80,26 @@ export function workerOptInPlan(plan: ExecutionPlan, what: string): ExecutionPla
     return {...plan, engines: ["worker"]};
 }
 
-async function runNative(scope: ScopeUrl, sourceKey: string, targetFormat: TargetFormat, ctx: AttemptContext) {
+async function runNative(
+    scope: ScopeUrl,
+    sourceKey: string,
+    targetFormat: TargetFormat,
+    ctx: AttemptContext,
+    store?: BackgroundStore,
+) {
     const {convertViaWasmNativeAndUpload} = await import("./nativeCadGlbPipeline");
-    return convertViaWasmNativeAndUpload(scope, sourceKey, targetFormat, {execution: executionAudit(ctx)});
+    return convertViaWasmNativeAndUpload(scope, sourceKey, targetFormat, {execution: executionAudit(ctx), ...store});
 }
 
-async function runPyodide(scope: ScopeUrl, sourceKey: string, targetFormat: TargetFormat, ctx: AttemptContext) {
+async function runPyodide(
+    scope: ScopeUrl,
+    sourceKey: string,
+    targetFormat: TargetFormat,
+    ctx: AttemptContext,
+    store?: BackgroundStore,
+) {
     const {convertViaPyodideAndUpload} = await import("./pyodidePipeline");
-    return convertViaPyodideAndUpload(scope, sourceKey, targetFormat, {execution: executionAudit(ctx)});
+    return convertViaPyodideAndUpload(scope, sourceKey, targetFormat, {execution: executionAudit(ctx), ...store});
 }
 
 function requireServerConversion(): void {
@@ -142,11 +155,26 @@ export async function ensureConverted(
     const {operation: _op, workerOptIn: _optIn, ...serverOpts} = opts ?? {};
     void _op;
     void _optIn;
+    // A file opened for viewing that a browser engine would convert: load the copy whoever
+    // opened it before stored, when it is still the product of the source as it is now. The
+    // worker answers the same question itself (POST /convert's stored-copy short-circuit).
+    // Options (a picked FEA step, worker knobs) make a different product: no lookup for those.
+    let store: BackgroundStore | undefined;
+    if (operation === "read" && !opts?.workerOptIn && !opts?.conversionOptions && opts?.step == null && opts?.field == null
+        && plan.engines.some((e) => e !== "worker")) {
+        const stored = await lookupStoredDerived(scope, sourceKey, targetFormat);
+        if (stored?.valid) {
+            console.info(`[derived] ${sourceKey} -> ${stored.key}: loading the stored copy, not converting`);
+            return stored.key;
+        }
+        // Converted here: shown at once, stored on the server in the background for the next open.
+        store = {background: true, sourceEtag: stored?.sourceEtag ?? null};
+    }
     const {value} = await runWithFallback(
         plan,
         {
-            native: (ctx) => runNative(scope, sourceKey, targetFormat, ctx),
-            pyodide: (ctx) => runPyodide(scope, sourceKey, targetFormat, ctx),
+            native: (ctx) => runNative(scope, sourceKey, targetFormat, ctx, store),
+            pyodide: (ctx) => runPyodide(scope, sourceKey, targetFormat, ctx, store),
             worker: (ctx) => {
                 requireServerConversion();
                 return convertViaServer(scope, sourceKey, targetFormat, {

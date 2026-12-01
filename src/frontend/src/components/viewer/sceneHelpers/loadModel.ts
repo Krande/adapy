@@ -17,6 +17,7 @@ import * as THREE from "three";
 
 import {capabilities} from "@/services/capabilities";
 import type {PresignedDownload} from "@/services/capabilities/types";
+import {localDerivedBytes, noteDerivedShown} from "@/services/conversion/localDerived";
 import {useModelState} from "@/state/modelState";
 import {duringSceneReplace} from "@/state/sceneReplace";
 import {directStoreReachable} from "@/utils/scene/directStoreProbe";
@@ -214,6 +215,20 @@ async function loadStoredBlob(
     ticket?: ReplaceTicket,
 ): Promise<THREE.Group | undefined> {
     const {scope, glbKey} = source.bytes;
+    // Converted in this browser and not yet stored (its upload runs once this load has shown it):
+    // the bytes are here already, so nothing is fetched (services/conversion/localDerived.ts).
+    const local = localDerivedBytes(scope, glbKey);
+    if (local) {
+        if (ticket?.abandoned) return undefined;
+        const objectUrl = URL.createObjectURL(new Blob([local as BlobPart], {type: "model/gltf-binary"}));
+        metrics?.setTransport("blob");
+        try {
+            return await loadFrom(source, objectUrl, undefined, metrics, treatAsReplace, ticket);
+        } finally {
+            URL.revokeObjectURL(objectUrl);
+            noteDerivedShown(scope, glbKey);
+        }
+    }
     const {files} = capabilities;
     const fallBack = (reason: string, detail?: unknown) => {
         if (source.presignFallbackWarning) console.warn(source.presignFallbackWarning, reason, detail ?? "");

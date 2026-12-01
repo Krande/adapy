@@ -661,9 +661,12 @@ async def api_scope_derived_put(
 
     Body: raw bytes of the derived blob.
     Query: ``source`` (existing source key in the scope), ``target``
-    (default ``glb``).
+    (default ``glb``), optional ``source_etag``: the source revision the
+    conversion read (``GET /derived`` hands it out). When the source has
+    changed since, the copy is of an old source and is refused with 409.
     """
     from ..converter import derived_key_for
+    from ..derived_cache import source_changed_since
 
     storage = ctx.storage
 
@@ -690,6 +693,9 @@ async def api_scope_derived_put(
             status_code=404,
             detail=f"source not found in scope: {source}",
         )
+    source_etag = (request.query_params.get("source_etag") or "").strip() or None
+    if await source_changed_since(storage, scope_obj, source, source_etag):
+        raise HTTPException(status_code=409, detail=f"source changed since it was converted: {source}")
 
     # Same direct-upload guardrail as the source PUT path.
     cl = request.headers.get("content-length")
@@ -740,6 +746,34 @@ async def api_scope_derived_put(
             status="done",
         )
     return JSONResponse({"key": derived_key, "size": len(data)}, status_code=201)
+
+
+@router.get("/scopes/{scope}/derived")
+async def api_scope_derived_status(
+    request: Request,
+    scope_obj: Scope = Depends(scope_from_path),
+    ctx: RestContext = Depends(rest_context),
+) -> JSONResponse:
+    """Is there a stored derived product of ``source`` the viewer can load instead of converting?
+
+    The lookup a browser conversion makes first (and before its background upload, to skip a
+    copy someone else stored meanwhile). Query: ``source``, ``target`` (default ``glb``).
+    Answers ``{key, exists, valid, reason, size, last_modified, source_etag, ...}`` (see
+    :func:`~ada.comms.rest.derived_cache.derived_cache_state`); a copy older than its source is
+    ``exists`` but not ``valid``. Read access to the scope is all it needs, as reading the blob is.
+    """
+    from ..converter import UnsupportedFormat, derived_key_for
+    from ..derived_cache import derived_cache_state
+
+    source = (request.query_params.get("source") or "").strip().strip("/")
+    target = (request.query_params.get("target") or "glb").strip().lstrip(".").lower()
+    if not source:
+        raise HTTPException(status_code=400, detail="source query param required")
+    try:
+        derived_key = derived_key_for(source, target)
+    except UnsupportedFormat as exc:
+        raise HTTPException(status_code=415, detail=str(exc)) from exc
+    return JSONResponse(await derived_cache_state(ctx.storage, scope_obj, source, derived_key))
 
 
 @router.post("/scopes/{scope}/upload-url")

@@ -48,6 +48,21 @@ export function downloadUrlBody(
   return { key, ...rest, ...(expiresInSeconds ? { expires_in_seconds: expiresInSeconds } : {}) };
 }
 
+/** `GET /scopes/{scope}/derived`: the stored derived product of a source, and whether it is
+ * still the product of the source as it is now. */
+export interface DerivedStatus {
+  key: string;
+  source: string;
+  source_exists: boolean;
+  source_etag: string | null;
+  source_last_modified: string | null;
+  exists: boolean;
+  valid: boolean;
+  size: number | null;
+  last_modified: string | null;
+  reason: string | null;
+}
+
 export const filesApi = {
   /** Direct URL for the addressable blob endpoint. Includes scope.
    * Only safe to use as `<a href download>` when auth is disabled —
@@ -372,13 +387,17 @@ export const filesApi = {
     sourceKey: string,
     target: TargetFormat,
     body: BodyInit,
+    /** The source revision the conversion read (derivedStatus's `source_etag`): the server
+     * refuses the copy (409) when the source has changed since. */
+    opts?: { sourceEtag?: string | null },
   ): Promise<string> {
     // managed_audit=1: the WASM pipeline records its own metrics-rich
     // audit row via auditLocalCreate/Update, so tell the derived-PUT
     // not to also auto-audit (which would double-count the conversion).
     const url =
       `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/derived` +
-      `?source=${encodeURIComponent(sourceKey)}&target=${encodeURIComponent(target)}&managed_audit=1`;
+      `?source=${encodeURIComponent(sourceKey)}&target=${encodeURIComponent(target)}&managed_audit=1` +
+      (opts?.sourceEtag ? `&source_etag=${encodeURIComponent(opts.sourceEtag)}` : "");
     const r = await authedFetch(url, {
       method: "PUT",
       body,
@@ -393,6 +412,20 @@ export const filesApi = {
     }
     const j: { key: string; size: number } = await r.json();
     return j.key;
+  },
+
+  /** Is a derived product of `sourceKey` stored that is still the product of the source as it
+   * is now? GET /api/scopes/{scope}/derived: `valid` is false for a copy written before its
+   * source was last written. `source_etag` is the revision to hand back with putDerivedBlob. */
+  async derivedStatus(
+    scope: ScopeUrl,
+    sourceKey: string,
+    target: TargetFormat,
+  ): Promise<DerivedStatus> {
+    const url =
+      `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/derived` +
+      `?source=${encodeURIComponent(sourceKey)}&target=${encodeURIComponent(target)}`;
+    return jsonOrThrow(await authedFetch(url), `derivedStatus(${sourceKey})`);
   },
 
   /** Request a presigned PUT URL for a too-large-to-buffer upload.
