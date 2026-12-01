@@ -47,11 +47,15 @@
 # 0.33.0 carries the sharded STEP/IFC->GLB verbs (StepGlbShard / IfcGlbShard + mergeGlbLanes and
 # Module.glbShards, adacpp#72): one browser conversion split across several workers.
 #
+# 0.50.0 adds adacpp_sin (`buildSinIndex`, adacpp#93): the SIN record index as a standalone module,
+# promoted to /wasm/ with the rest by the glob below. 0.50.1 makes a clash contact patch independent
+# of a mesh's vertex order (adacpp#94), which the browser's adacpp_clash shares with the worker.
+#
 # KEEP IN STEP WITH `ada-cpp` in pixi.toml, so the module running in the browser
 # and the package in the conda envs are the same adacpp release. They drifted
 # once already (this said 0.25.3 while pixi.toml had moved to 0.29), which is
 # survivable only until the browser needs a verb the older base lacks.
-ARG ADACPP_BASE_IMAGE=ghcr.io/krande/adacpp-wasm-base:0.49.0
+ARG ADACPP_BASE_IMAGE=ghcr.io/krande/adacpp-wasm-base:0.50.1
 FROM ${ADACPP_BASE_IMAGE} AS adacpp-wheel
 
 # Stage 0b: build the pure-python adapy wheel for pyodide. The browser
