@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 663316d8cc8b1efb2d4d5e78fd97ab76893f4a7e54ea2232ccce86ac95b92d35
-bundle-sha256 a182012d617538648da1c800dd82b3cf2d05221a4f8ed36764054bb8b35ece99
+inputs-sha256 88dc5aad0d12c7720084f2bd768ade9ea86183362e1b8841a984d7b7d9b7ae93
+bundle-sha256 27a8db363bdea859a484920d5e917f23923e92a77ba052af9d66623878b7a82d
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -783,8 +783,8 @@ src/frontend/src/services/api/conversion.ts 416a396f994f329882980502feb531a05944
 src/frontend/src/services/api/devConnections.ts a3b6f477f85cd6e8bf8a26b2ced17aa126d880c3
 src/frontend/src/services/api/elementLinks.ts 169e91397557f618ecfd3edbedd9f3b23ad85980
 src/frontend/src/services/api/equipmentTypes.ts fae2a1072c784acdc6e62bfdc946b6373d24f844
-src/frontend/src/services/api/fea.ts d5646c4aa607b53eb82aa538658d602d8b67d4af
-src/frontend/src/services/api/files.ts 62a4cb9b0d83bfe4bd74a44f0b6d4a44ea52c5a4
+src/frontend/src/services/api/fea.ts aaebbf81dbfb3bdad82d1726ecfe0710f7d51eac
+src/frontend/src/services/api/files.ts ce5c572a7f8cc69da28cf115b7ff4f85f5d1c060
 src/frontend/src/services/api/geometryCompare.ts 130336a08b2439cafc55e46b70e1c7e4fba24f84
 src/frontend/src/services/api/localJobs.ts 380c7c76c7dc160ce2b7abdb9ac4d64285e7d052
 src/frontend/src/services/api/metrics.ts 21a548edc37fdeb46d89df8c05084ec1c9954cba
@@ -826,7 +826,7 @@ src/frontend/src/services/compute/assetBuild.ts 809b1a2772ffafbab23cec45e672d58f
 src/frontend/src/services/compute/browserBeamSolids.ts 7c1002ad36deb0e5be941a862fd5d6e8b9882391
 src/frontend/src/services/compute/coreJobs.ts 39422017ff21028d733b9002bd3eab5cc6472659
 src/frontend/src/services/compute/executionPolicy.ts 63ff4ac1a407271502a10506f3a0d3b40072b22c
-src/frontend/src/services/compute/executionPolicyModel.ts b425081c75691b0d518edbe78f776f2187e97f00
+src/frontend/src/services/compute/executionPolicyModel.ts ab0f16bf44261495c2a7ffd18a47a8721fd15a54
 src/frontend/src/services/compute/localArtefactStore.ts 09d09788709dcebdd484488077dfbc2485cb7da8
 src/frontend/src/services/compute/pluginJobRouter.ts d8cc1227666a66bc71571731be0b6add93fe7589
 src/frontend/src/services/compute/pluginPrewarm.ts 16037e6e15bff19e5a53e22f02988ba2fd3fe98a
@@ -839,7 +839,7 @@ src/frontend/src/services/conversion/index.ts 194a2e4222813cc4ea9514696865913f73
 src/frontend/src/services/conversion/nativeBrepWriterPipeline.ts 72333f1b30b2cfd373329156cfe8d290acfbd4a8
 src/frontend/src/services/conversion/nativeCadGlbPipeline.ts 377fea7d9c7415ac997b8639eb392bac0b76573c
 src/frontend/src/services/conversion/preliminaryManifests.ts 32976e0b30b632f121f6d932976dcedab479a6bb
-src/frontend/src/services/conversion/pyodidePipeline.ts ee4b94ac62b0461c1df903bb7363a1c355f31837
+src/frontend/src/services/conversion/pyodidePipeline.ts 70f13fcdba26f5461af87d157c7e080e0c5c4247
 src/frontend/src/services/conversion/serializerMatrix.ts 36b7ace58405963d5ed559c9cc852a107a6055a8
 src/frontend/src/services/conversion/serverPipeline.ts 03a443eaa63970724735801de83b29dab46bce57
 src/frontend/src/services/conversion/wasmSupport.ts 7c76d55217c55859426b512f81c0607ad6075862
@@ -862,6 +862,7 @@ src/frontend/src/services/fea/feaLocalEngine.ts de9030a90c977ac4c622bcb5fb383b05
 src/frontend/src/services/fea/feaRawEngine.ts 301caaf89a2d694c3f3d8f0a455f77a600a4fca0
 src/frontend/src/services/fea/feaStepRef.ts c1b5891c00335d91991932f6e13080d00c005906
 src/frontend/src/services/fea/opfsFeaStore.ts 10c98eb742ad7fb8a03608ec637a9026d937c92d
+src/frontend/src/services/fea/sourceIndex.ts e7c72d0b48c0c5822e690e15d09bd29c28a8e33e
 src/frontend/src/services/fea/stepCache.ts 8708da4644f00388d25fee7d419105df5e42fd5e
 src/frontend/src/services/feaBeamSolidsCompact.ts c7b778d41d85451bbb908179216993db14b61914
 src/frontend/src/services/feaBeamSolidsWarp.ts 625fdafe7eaf6d2f4b51340ae7aae11ed131670d
@@ -1201,8 +1202,8 @@ src/frontend/src/utils/overlays/overlayModel.ts 9b0e2c6b404c7ad72926a9d9a1e2d919
 src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
 src/frontend/src/utils/pyodide/jobWatchdog.ts 6a1f2ac76445e3a6ee5f27571a991c3228eb6346
 src/frontend/src/utils/pyodide/pluginWheels.ts 090bf13ab0995be5819923ce7ea0a844bc9cfe20
-src/frontend/src/utils/pyodide/pyodide_converter.ts 5e416ef71af80c936c7cf35fd936ad6e506eae0e
-src/frontend/src/utils/pyodide/pyodide_worker.js 4ac6426b213e8dafa74738b94acdb930cad84879
+src/frontend/src/utils/pyodide/pyodide_converter.ts fd6d17bbda3d442270261206c041f6a0f2a838ec
+src/frontend/src/utils/pyodide/pyodide_worker.js 40887138439dbc55c116b2ac38f8571f9a93b0b1
 src/frontend/src/utils/robots.ts fcfba20891e067065a9d668fe9b04ceb7cc8de2d
 src/frontend/src/utils/scene/analysis/colorize_vector_data.ts 920799c2eaf55682d540d0a402db876d11b11e5c
 src/frontend/src/utils/scene/animations/AnimationController.ts 1e1b6eb137863c08e2b8ea98bdf228e7261b5988
