@@ -2,6 +2,16 @@
 
 
 
+## v0.187.1 (2026-12-01)
+
+### Fix
+
+* fix: the Pyodide job watchdog tells a slow install from a stuck one (#629)
+
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+Co-authored-by: adapy-bundle-bot &lt;adapy-bundle-bot@users.noreply.github.com&gt; ([`fc1d926`](https://github.com/Krande/adapy/commit/fc1d92646f749e13246675ff39ba7928b3b1e474))
+
+
 ## v0.187.0 (2026-12-01)
 
 ### Feature
