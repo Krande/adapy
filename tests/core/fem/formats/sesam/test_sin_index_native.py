@@ -134,6 +134,40 @@ def test_ada_sin_native_0_builds_in_python(decks, monkeypatch):
         assert sin_index.build_index(mapped)[:4] == sin_index.INDEX_MAGIC
 
 
+@pytest.fixture
+def ada_log():
+    """The lines the ``ada`` logger emits (it does not propagate, so caplog does not see them)."""
+    import logging
+
+    lines: list[str] = []
+
+    class _Keep(logging.Handler):
+        def emit(self, record):
+            lines.append(record.getMessage())
+
+    log = logging.getLogger("ada")
+    handler, level = _Keep(level=logging.INFO), log.level
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    yield lines
+    log.removeHandler(handler)
+    log.setLevel(level)
+
+
+def test_one_line_names_the_builder_that_ran(decks, monkeypatch, ada_log):
+    with open_sin(str(decks["plate"])) as mapped:
+        sin_index.build_index(mapped)
+    sin_index.build_index(SinFile(source=PagedByteSource(_Fetcher(decks["plate"]))))
+    monkeypatch.setenv("ADA_SIN_NATIVE", "0")
+    with open_sin(str(decks["plate"])) as mapped:
+        sin_index.build_index(mapped)
+    lines = [m for m in ada_log if m.startswith("SIN record index: built")]
+    assert len(lines) == 3, ada_log
+    assert lines[0].startswith("SIN record index: built natively (adacpp)")
+    assert lines[1].startswith("SIN record index: built in Python (a range-streamed source)")
+    assert lines[2].startswith("SIN record index: built in Python (ADA_SIN_NATIVE=0)")
+
+
 def test_a_native_failure_falls_back_to_python(decks, monkeypatch):
     real = sin_native.kernels()
 

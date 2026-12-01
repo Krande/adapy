@@ -113,36 +113,61 @@ def build_index(sin) -> bytes:
 
     Built by adacpp (``adacpp.fea.sin.build_index``, :func:`_build_native`) when the installed
     adacpp has it and the source holds its bytes as a buffer (a mapped file, bytes in memory),
-    else here (:func:`_build_python`). Both write the same bytes."""
-    data = _build_native(sin)
-    return data if data is not None else _build_python(sin)
+    else here (:func:`_build_python`). Both write the same bytes. One line is logged (INFO)
+    naming the builder that ran and, for Python, why adacpp did not."""
+    import time
+
+    from ada.config import logger
+
+    t0 = time.perf_counter()
+    data, why = _try_native(sin)
+    if data is not None:
+        logger.info(
+            "SIN record index: built natively (adacpp), %d bytes in %.0f ms",
+            len(data),
+            1e3 * (time.perf_counter() - t0),
+        )
+        return data
+    t0 = time.perf_counter()
+    data = _build_python(sin)
+    logger.info(
+        "SIN record index: built in Python (%s), %d bytes in %.0f ms", why, len(data), 1e3 * (time.perf_counter() - t0)
+    )
+    return data
 
 
 def _build_native(sin) -> "bytes | None":
-    """adacpp's index of ``sin``'s source, or None where it cannot build one: no
-    ``build_index`` in the installed adacpp (or ``ADA_SIN_NATIVE=0``), or a source without a
-    buffer to view -- a range-streamed one, which is never read whole for this. A file that
-    adacpp refuses is left to the Python builder, which raises or not on its own terms.
+    """adacpp's index of ``sin``'s source, or None where it cannot build one (see :func:`_try_native`)."""
+    return _try_native(sin)[0]
+
+
+def _try_native(sin) -> "tuple[bytes | None, str]":
+    """``(adacpp's index of sin's source, "")``, or ``(None, why not)``: no ``build_index`` in
+    the installed adacpp (or ``ADA_SIN_NATIVE=0``), or a source without a buffer to view -- a
+    range-streamed one, which is never read whole for this. A file that adacpp refuses is left
+    to the Python builder, which raises or not on its own terms.
 
     The native builder opens the file itself, so the superelement this reader has selected
     is passed on as the index's default, as the Python builder records it."""
+    import os
+
     from ada.fem.results import sin_native
 
     native = sin_native.kernels()
-    build = getattr(native, "build_index", None) if native is not None else None
+    if native is None:
+        off = os.environ.get("ADA_SIN_NATIVE", "1") == "0"
+        return None, "ADA_SIN_NATIVE=0" if off else "no adacpp.fea.sin"
+    build = getattr(native, "build_index", None)
     if build is None:
-        return None
+        return None, "this adacpp has no fea.sin.build_index (needs ada-cpp >= 0.50)"
     buf = sin_native.buffer(sin.source)
     if buf is None:
-        return None
+        return None, "a range-streamed source"
     active = sin._active_iref
     try:
-        return bytes(build(buf, None if active is None else int(active)))
-    except Exception:  # noqa: BLE001 - the Python builder is the reference; let it decide
-        from ada.config import logger
-
-        logger.debug("adacpp SIN record index failed; building it in Python", exc_info=True)
-        return None
+        return bytes(build(buf, None if active is None else int(active))), ""
+    except Exception as exc:  # noqa: BLE001 - the Python builder is the reference; let it decide
+        return None, f"adacpp refused the file: {exc}"
 
 
 def _build_python(sin) -> bytes:
