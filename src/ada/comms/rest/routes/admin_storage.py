@@ -47,14 +47,17 @@ async def admin_storage_list(
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     from ..converter import is_derived_key, supported_targets_for
+    from ..converters.keys import is_derived_data_key
 
     files = await ctx.storage.list(scope_obj)
     sources: dict[str, dict] = {}
     derived_index: dict[str, list[dict]] = {}
 
     for f in files:
-        if f.key.lstrip("/").startswith("_overlays/"):
-            continue  # auto-disposed utility overlays (merge-preview/diff) — not user files
+        if is_derived_data_key(f.key) and not is_derived_key(f.key):
+            # Derived or system data other than the convert cache (utility overlays, the
+            # connection tool's joints, staging, ...): not user files, not a source's products.
+            continue
         if is_derived_key(f.key):
             parsed = derived_source_of(f.key)
             if parsed is None:
