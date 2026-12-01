@@ -152,15 +152,34 @@ export interface SearchValueCount {
   count: number;
 }
 
-/** One key's values, and how far they can be trusted (`routes/attribute_search.py`). */
+/** `browse`: the key's values can be listed and scrolled. `search`: a per-element key (names,
+ *  ids) or one too varied to list -- nothing comes back until something is typed. */
+export type SearchValueMode = "browse" | "search";
+
+/** One page of a key's values, most frequent first, and how far they can be trusted
+ *  (`routes/attribute_search.py`). */
 export interface SearchValueList {
   values: SearchValueCount[];
-  /** Every value of the key, fewer than the limit: filter it by prefix locally, never ask again. */
+  /** The next page's cursor; null on the last page. */
+  next_cursor: string | null;
+  mode: SearchValueMode;
+  /** Every matching value was counted exactly: paging reaches all of them. */
   complete: boolean;
   /** Some partition keeps only its commonest values of this key (a high-cardinality key). */
   truncated: boolean;
   /** Some partition was sampled, or not read within the server's time budget. */
   partial: boolean;
+}
+
+/** What a value page asks for, beside the partition filter. */
+export interface SearchValuePageOpts {
+  /** Matched case-insensitively at the value's start (or anywhere, with `match: "contains"`). */
+  prefix?: string;
+  match?: "prefix" | "contains";
+  /** 50 by default, at most 200. */
+  limit?: number;
+  /** The previous page's `next_cursor`. */
+  cursor?: string | null;
 }
 
 /** Narrow a key/value lookup to one partition; both optional. */
@@ -243,20 +262,30 @@ export const attributeSearchApi = {
     return (await jsonOrThrow<{ keys: string[] }>(r, "searchKeys")).keys;
   },
 
-  /** One key's values with their counts, those starting with `prefix` when given. */
+  /** One page of a key's values with their counts, most frequent first; those matching `prefix`
+   *  when given. Pass the previous page's `next_cursor` for the next one. */
   async searchValues(
     scope: ScopeUrl,
     key: string,
-    opts: SearchPartitionFilter & { prefix?: string; limit?: number } = {},
+    opts: SearchPartitionFilter & SearchValuePageOpts = {},
     signal?: AbortSignal,
   ): Promise<SearchValueList> {
     const q = partitionParams(new URLSearchParams({ key }), opts);
     if (opts.prefix) q.set("prefix", opts.prefix);
+    if (opts.prefix && opts.match && opts.match !== "prefix") q.set("match", opts.match);
     if (opts.limit) q.set("limit", String(opts.limit));
+    if (opts.cursor) q.set("cursor", opts.cursor);
     const r = await authedFetch(`${searchBase(scope)}/values?${q}`, { signal });
     const body = await jsonOrThrow<Partial<SearchValueList> & { values: SearchValueCount[] }>(r, "searchValues");
-    // A server from before the flags: its list is whatever it is, and never known to be complete.
-    return { values: body.values, complete: body.complete === true, truncated: body.truncated === true, partial: body.partial === true };
+    // A server from before paging: one page, browsable, never known to be complete.
+    return {
+      values: body.values,
+      next_cursor: typeof body.next_cursor === "string" ? body.next_cursor : null,
+      mode: body.mode === "search" ? "search" : "browse",
+      complete: body.complete === true,
+      truncated: body.truncated === true,
+      partial: body.partial === true,
+    };
   },
 
   /** One node of one (provider, collection), by its node id or its exact full name. */

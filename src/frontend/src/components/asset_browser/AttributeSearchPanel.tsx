@@ -23,7 +23,7 @@
 // The collection picker lists PARTITIONS (one per origin of a collection name, `partitionKey`), so
 // one scope's copy can be left out while another's is kept; the pick is remembered per scope.
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import {
   FILTER_OPS,
@@ -56,17 +56,10 @@ import {
   type SearchCollection,
   type SearchHit,
   type SearchValueCount,
-  type SearchValueList,
 } from "@/services/api/attributeSearch";
-import {
-  filterByPrefix,
-  needsServer,
-  SHOWN,
-  suggestionNote,
-  valueCacheKey,
-  WHOLE_LIST_LIMIT,
-} from "@/assets/valueSuggestions";
+import { EMPTY_PAGER_STATE, PAGE_SIZE, suggestionNote, ValuePager } from "@/assets/valueSuggestions";
 import SuggestionStatus from "./SuggestionStatus";
+import ValueCombobox from "./ValueCombobox";
 import { getSingletonViewerStores } from "@/state/AdaViewerContext";
 import { useAttributeSearchStore } from "@/state/attributeSearchStore";
 import { scopeUrlPart } from "@/state/scopeStore";
@@ -195,89 +188,46 @@ const MultiPick: React.FC<{
 };
 
 const LOOKUP_IDLE = { loading: false, error: null, note: null };
-
-// Whole value lists per (scope, partition, key), shared by every filter row; kept briefly, since
-// a reingest may change them.
-const WHOLE_LIST_TTL_MS = 5 * 60_000;
-const wholeLists = new Map<string, { list: SearchValueList; at: number }>();
-
-function wholeValueList(ck: string): SearchValueList | undefined {
-  const hit = wholeLists.get(ck);
-  if (!hit || Date.now() - hit.at > WHOLE_LIST_TTL_MS) return undefined;
-  return hit.list;
-}
-
-function rememberValueList(ck: string, list: SearchValueList): void {
-  if (wholeLists.size > 200) wholeLists.delete(wholeLists.keys().next().value as string);
-  wholeLists.set(ck, { list, at: Date.now() });
-}
+const noSubscribe = () => () => {};
+const noState = () => EMPTY_PAGER_STATE;
 
 /** One filter row: key, operator, value -- key and value suggested by the index. */
 const FilterRowEditor: React.FC<{
   row: FilterRow;
   scope: string;
   keysListId: string;
-  partition: { provider?: string; collection?: string };
+  partition: { provider?: string; collection?: string; allScopes?: boolean };
   onChange: (row: FilterRow) => void;
   onRemove: (() => void) | null;
   onSubmit: () => void;
 }> = ({ row, scope, keysListId, partition, onChange, onRemove, onSubmit }) => {
-  const [suggestions, setSuggestions] = useState<SearchValueCount[]>([]);
-  const [lookup, setLookup] = useState<{ loading: boolean; error: string | null; note: string | null }>(LOOKUP_IDLE);
-  // Bumped when a key's whole list lands in the cache, so the lookup below runs again against it.
-  const [cacheTick, setCacheTick] = useState(0);
   const token = activeToken(row.op, row.value);
   const key = row.key.trim();
+  // One pager per (scope, partition, key): page 1 when the list opens, the next while scrolling,
+  // the list again from the server per typed prefix (assets/valueSuggestions.ts).
+  // Made in an effect, not a memo: its cleanup disposes it, and a remount needs a live one.
+  const { provider, collection, allScopes } = partition;
+  const [pager, setPager] = useState<ValuePager | null>(null);
   useEffect(() => {
     if (!key) {
-      setSuggestions([]);
-      setLookup(LOOKUP_IDLE);
+      setPager(null);
       return;
     }
-    // Once per key: its whole list. A complete one is filtered here for every prefix after that;
-    // only an incomplete one (a high-cardinality key) asks the server per prefix, debounced.
-    const ck = valueCacheKey(scope, partition, key);
-    const whole = wholeValueList(ck);
-    if (whole && !needsServer(whole, token)) {
-      setSuggestions(filterByPrefix(whole.values, token));
-      setLookup({ loading: false, error: null, note: suggestionNote(whole) });
-      return;
-    }
-    const wantWhole = !whole;
-    const ctl = new AbortController();
-    const t = setTimeout(
-      () => {
-        setLookup((s) => ({ ...s, loading: true, error: null }));
-        attributeSearchApi
-          .searchValues(
-            scope,
-            key,
-            wantWhole ? { ...partition, limit: WHOLE_LIST_LIMIT } : { ...partition, prefix: token || undefined, limit: SHOWN },
-            ctl.signal,
-          )
-          .then((list) => {
-            if (ctl.signal.aborted) return;
-            setSuggestions(filterByPrefix(list.values, token));
-            setLookup({ loading: false, error: null, note: suggestionNote(list) });
-            if (wantWhole) {
-              rememberValueList(ck, list);
-              if (!list.complete && token) setCacheTick((n) => n + 1);
-            }
-          })
-          .catch((e: unknown) => {
-            if (ctl.signal.aborted) return;
-            // Suggestions only: the search still runs. Say so instead of staying silent.
-            setLookup({ loading: false, error: e instanceof Error ? e.message : String(e), note: null });
-          });
-      },
-      wantWhole ? 150 : 300,
+    const p = new ValuePager(({ prefix, cursor }, signal) =>
+      attributeSearchApi.searchValues(
+        scope,
+        key,
+        { provider, collection, allScopes, prefix: prefix || undefined, cursor, limit: PAGE_SIZE },
+        signal,
+      ),
     );
-    return () => {
-      clearTimeout(t);
-      ctl.abort();
-    };
-  }, [scope, key, token, partition.provider, partition.collection, cacheTick]);
-  const listId = `attr-search-values-${row.id}`;
+    setPager(p);
+    return () => p.dispose();
+  }, [scope, key, provider, collection, allScopes]);
+  const pagerState = useSyncExternalStore(pager?.subscribe ?? noSubscribe, pager?.getSnapshot ?? noState, pager?.getSnapshot ?? noState);
+  const lookup = pager
+    ? { loading: pagerState.loading, error: pagerState.error, note: suggestionNote(pagerState.loaded ? pagerState : null) }
+    : LOOKUP_IDLE;
   // For a list, each suggestion completes the LAST item, keeping the ones before it.
   const head = opTakesList(row.op) && row.value.includes(",") ? row.value.slice(0, row.value.lastIndexOf(",") + 1) + " " : "";
   const takesValue = opTakesValue(row.op);
@@ -305,26 +255,21 @@ const FilterRowEditor: React.FC<{
         ))}
       </select>
       {takesValue ? (
-        <input
-          aria-label="Value"
-          className={`${CONTROL} flex-1 min-w-0`}
-          list={listId}
-          placeholder={opTakesList(row.op) ? "Values, comma separated" : "Value"}
+        <ValueCombobox
+          id={`attr-search-values-${row.id}`}
+          pager={pager}
           value={row.value}
-          onChange={(e) => onChange(withTyped(row, e.target.value, suggestions))}
-          onKeyDown={(e) => e.key === "Enter" && onSubmit()}
+          query={token}
+          className={`${CONTROL} w-full`}
+          placeholder={opTakesList(row.op) ? "Values, comma separated" : "Value"}
+          onInput={(text) => onChange(withTyped(row, text, pagerState.items))}
+          onPick={(s) => onChange(withTyped(row, head + valueText(s.value), [s]))}
+          onSubmit={onSubmit}
         />
       ) : (
         <span className="flex-1 min-w-0 truncate px-2 text-gray-500">{row.op === "exists" ? "any value" : "not set on the node"}</span>
       )}
       {takesValue && <SuggestionStatus {...lookup} />}
-      <datalist id={listId}>
-        {takesValue && suggestions.map((s) => (
-          <option key={valueText(s.value)} value={head + valueText(s.value)}>
-            {`${valueText(s.value)} (${s.count})`}
-          </option>
-        ))}
-      </datalist>
       <button
         type="button"
         className="h-7 w-7 shrink-0 rounded-md text-gray-400 hover:text-white hover:bg-gray-700 disabled:opacity-30"

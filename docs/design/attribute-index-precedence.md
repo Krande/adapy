@@ -61,7 +61,18 @@ that stored plan once, each item re-checked just before it goes.
 
 ## Value suggestions
 
-A key with more than 2000 distinct values keeps a top-2000 histogram (`truncated_keys`). The
-values endpoint answers `{values, complete, truncated, partial}`; scans of partitions without a
-full histogram stop at a time budget and say `partial`. `POST /api/admin/db/attr-values-backfill`
-gives sets ingested before this their top-N histograms, a bounded slice per call.
+A key with at most 10,000 distinct values keeps its whole histogram in `attr_values`. One with
+more is either near-unique -- its distinct values exceed half the rows carrying it (names, ids):
+no histogram, listed in `near_unique_keys` -- or a large category that keeps a top-2000
+histogram (`truncated_keys`).
+
+`GET .../assets/search/values?key=&prefix=&match=&limit=&cursor=` answers one page (50 by
+default, at most 200) as `{values, next_cursor, mode, complete, truncated, partial}`, ordered by
+count desc, then value, with counts summed over partitions and scopes. The cursor is a keyset
+position. The prefix matches case-insensitively, by a range on `lower(value)` (migration 060).
+`mode: "browse"` keys page through their histograms. `mode: "search"` keys (truncated,
+near-unique, or with no histogram) answer nothing without a prefix. With one, the partitions
+without a whole histogram are scanned within a time budget, and the answer says `partial` when
+they could not all be read. `POST /api/admin/db/attr-values-backfill` brings older sets to these
+rules, a bounded slice per call: it covers keys with no histogram, and truncated keys of sets
+built under the old 2000 cap (`value_stats_cap`).

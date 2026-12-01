@@ -689,29 +689,50 @@ async def api_asset_search_values(
     scope_obj: Scope = Depends(scope_from_path),
     user: User = Depends(auth_module.current_user),
     prefix: str | None = None,
+    match: str = "prefix",
     limit: int = 50,
+    cursor: str | None = None,
     provider: str | None = None,
     collection: str | None = None,
     all_scopes: bool = False,
 ) -> JSONResponse:
-    """The commonest values of one key (as text), optionally starting with ``prefix``:
-    ``{values, complete, truncated, partial}`` (``db/attribute_index.py``, ``attr_values``) --
-    ``complete`` says the list is every value, so the client filters it by prefix itself;
-    ``partial`` that some high-cardinality partitions were sampled or not reached in time."""
+    """One page of one key's values (as text) with their counts, summed over every partition read
+    here and ordered by count desc, then value: ``{values: [{value, count}], next_cursor, mode,
+    complete, truncated, partial}`` (``db/attribute_index.py``, ``attr_values``).
+
+    ``prefix`` matches case-insensitively at the value's start (``match=contains``: anywhere);
+    ``limit`` is 50 by default, at most 200; ``cursor`` is the previous page's ``next_cursor`` (null:
+    the last page), refused (400) when edited or replayed against another listing.
+
+    ``mode: "search"`` -- a truncated or near-unique key (names, ids) -- answers nothing without a
+    ``prefix``: the client asks the user to type. With one it may scan, within a time budget,
+    and says ``partial`` when it could not read everything. ``complete``: every matching value was
+    counted exactly."""
     pool = require_pool(request)
     if not key:
         raise HTTPException(status_code=400, detail="'key' is required")
+    if limit < 1:
+        raise HTTPException(status_code=400, detail="'limit' must be at least 1")
     origins = await _origins_or_403(pool, scope_obj, user, all_scopes)
-    res = await db_module.attr_values(
-        pool,
-        scope=scope_obj.prefix(),
-        key=key,
-        prefix=prefix or None,
-        limit=limit,
-        provider=provider or None,
-        collection=collection or None,
-        shared_from=origins.shared_from,
-        read_from=origins.read_from,
-        granted=origins.granted,
-    )
+    try:
+        res = await db_module.attr_values(
+            pool,
+            scope=scope_obj.prefix(),
+            key=key,
+            prefix=prefix or None,
+            match=match,
+            limit=limit,
+            cursor=cursor or None,
+            provider=provider or None,
+            collection=collection or None,
+            shared_from=origins.shared_from,
+            read_from=origins.read_from,
+            granted=origins.granted,
+        )
+    except SearchQueryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except asyncpg.QueryCanceledError as exc:
+        raise HTTPException(
+            status_code=504, detail=f"the value listing did not finish within {SEARCH_STATEMENT_TIMEOUT}"
+        ) from exc
     return JSONResponse(res)
