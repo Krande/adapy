@@ -127,17 +127,71 @@ function log(message) {
 // healthy but slow cold install as silence and killed the worker after JOB_INACTIVITY_MS.
 const LOAD_PACKAGE_LOGGING = {messageCallback: log, errorCallback: log};
 
+// PHASES and the HEARTBEAT. Pyodide's own lines do not make a long install audible: one
+// loadPackage posts "Loading pandas, pytz, scipy" when it starts and "Loaded ..." when it ends,
+// and between the two a cold scipy on a busy machine can outlast the watchdog's window -- a CI
+// run lost a healthy Excel export to exactly that (120 s on that one line, then killed). So
+// the long steps run in a phase: the page is told which one ({type: "phase"}), and while any
+// phase is open a timer posts {type: "heartbeat"} every HEARTBEAT_MS. The heartbeat is a timer
+// on this worker's event loop, so it beats only while the step is at an await (a download, a
+// wasm compile, micropip) and stops by itself when the loop is blocked -- a synchronous Python
+// call, a tight loop, a hang. The page (jobWatchdog.ts) counts a beat as life only within the
+// phase's budget, so a download that stalls for good is still caught.
+const HEARTBEAT_MS = 10_000;
+const openPhases = [];
+let heartbeatTimer = null;
+
+function currentPhase() {
+    const p = openPhases[openPhases.length - 1];
+    return p ? {kind: p.kind, label: p.label} : null;
+}
+
+function heartbeat() {
+    const p = openPhases[openPhases.length - 1];
+    if (!p) return;
+    self.postMessage({type: "heartbeat", phase: {kind: p.kind, label: p.label}, elapsedMs: Math.round(performance.now() - p.t0)});
+}
+
+/** Run `step` as a phase of `kind` ("install": awaits downloads and installs; "import": a
+ *  synchronous Python import, which cannot beat) named `label`, for the page's watchdog. */
+async function inPhase(kind, label, step) {
+    const entry = {kind, label, t0: performance.now()};
+    openPhases.push(entry);
+    self.postMessage({type: "phase", phase: currentPhase()});
+    if (heartbeatTimer === null) heartbeatTimer = setInterval(heartbeat, HEARTBEAT_MS);
+    try {
+        return await step();
+    } finally {
+        // By identity: a prewarm's phases and a job's may interleave, not only nest.
+        const i = openPhases.lastIndexOf(entry);
+        if (i >= 0) openPhases.splice(i, 1);
+        if (openPhases.length === 0 && heartbeatTimer !== null) {
+            clearInterval(heartbeatTimer);
+            heartbeatTimer = null;
+        }
+        self.postMessage({type: "phase", phase: currentPhase()});
+    }
+}
+
 function loadPackages(names) {
-    return pyodide.loadPackage(names, LOAD_PACKAGE_LOGGING);
+    return inPhase("install", `Loading ${names.join(", ")}`, () => pyodide.loadPackage(names, LOAD_PACKAGE_LOGGING));
 }
 
 // Posts a line when a long install step finishes, so the watchdog (and the progress bar)
-// hear from the worker between the steps of a cold install, not only before each one.
-async function logDone(label, step) {
+// hear from the worker between the steps of a cold install, not only before each one. The
+// step runs as a phase (inPhase), so the worker beats while it awaits.
+async function logDone(label, step, kind = "install") {
     const t0 = performance.now();
-    const out = await step();
+    const out = await inPhase(kind, label, step);
     log(`${label} done in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
     return out;
+}
+
+// A stack's first imports, run as an "import" phase: one synchronous Python call, during
+// which the heartbeat cannot speak, so the watchdog gives it a longer window of silence.
+function verifyImports(label, code) {
+    log(`${label}…`);
+    return inPhase("import", label, () => pyodide.runPythonAsync(code));
 }
 
 // config: {version, indexURL, lockFileContents?, runtimeWheels?} from the boot
@@ -230,8 +284,7 @@ async function ensureIfcStack() {
         ifcStackPromise = (async () => {
             await ensureTrimesh();
             await installIfcopenshell();
-            log("Verifying ifc imports…");
-            await pyodide.runPythonAsync(`
+            await verifyImports("Verifying ifc imports", `
                 import ifcopenshell
                 import ifcopenshell.geom
                 import trimesh
@@ -294,7 +347,7 @@ async function ensureAdacppWheel() {
     if (!adacppWheelPromise) {
         adacppWheelPromise = (async () => {
             log("Fetching adacpp wasm wheel…");
-            const fsPath = await fetchWheelToFs(ADACPP_MANIFEST_URL, "adacpp");
+            const fsPath = await inPhase("install", "Fetching adacpp wasm wheel", () => fetchWheelToFs(ADACPP_MANIFEST_URL, "adacpp"));
             pyodide.globals.set("_adacpp_wheel_emfs", `emfs:${fsPath}`);
             try {
                 await logDone("Installing adacpp", () => pyodide.runPythonAsync(`
@@ -321,7 +374,7 @@ async function ensureAdapyWheel() {
     if (!adapyWheelPromise) {
         adapyWheelPromise = (async () => {
             log("Fetching adapy (pyodide) wheel…");
-            const fsPath = await fetchWheelToFs(ADAPY_MANIFEST_URL, "adapy");
+            const fsPath = await inPhase("install", "Fetching adapy (pyodide) wheel", () => fetchWheelToFs(ADAPY_MANIFEST_URL, "adapy"));
             pyodide.globals.set("_adapy_wheel_emfs", `emfs:${fsPath}`);
             try {
                 await logDone("Installing adapy", () => pyodide.runPythonAsync(`
@@ -435,7 +488,8 @@ function ensurePluginWheel(plan, {background = false} = {}) {
         if (plan.register) {
             pyodide.globals.set("_pw_register_spec", plan.register);
             try {
-                await pyodide.runPythonAsync(`
+                // The plugin's first import (an engine plugin may pull in pandas, scipy, ...).
+                await logDone(`Registering ${pluginId}`, () => pyodide.runPythonAsync(`
                     import importlib
                     _spec = _pw_register_spec
                     if ":" in _spec:
@@ -444,7 +498,7 @@ function ensurePluginWheel(plan, {background = false} = {}) {
                         getattr(_mod, _fn_name)()
                     else:
                         importlib.import_module(_spec)
-                `);
+                `), "import");
             } finally {
                 try { pyodide.globals.delete("_pw_register_spec"); } catch (_) { /* fine */ }
             }
@@ -961,8 +1015,7 @@ async function ensureStepStack() {
             await ensurePyquaternion();
             await ensureAdacppWheel();
             await ensureAdapyWheel();
-            log("Verifying adapy.cad backend…");
-            await pyodide.runPythonAsync(`
+            await verifyImports("Verifying adapy.cad backend", `
                 import ada.cad
                 backend = ada.cad.select_backend(prefer="adacpp")
                 print(f"step stack ready: backend={backend.name}")
@@ -984,8 +1037,7 @@ async function ensureSatStack() {
             await ensurePyquaternion();
             await ensureAdacppWheel();
             await ensureAdapyWheel();
-            log("Verifying SAT stack…");
-            await pyodide.runPythonAsync(`
+            await verifyImports("Verifying SAT stack", `
                 import ada.cad
                 ada.cad.select_backend(prefer="adacpp")
                 import ada  # ada.from_acis resolved lazily by the pyodide init
@@ -1016,8 +1068,7 @@ async function ensureFemStack() {
             await ensurePyquaternion();
             await ensureAdacppWheel();
             await ensureAdapyWheel();
-            log("Verifying FEM stack…");
-            await pyodide.runPythonAsync(`
+            await verifyImports("Verifying FEM stack", `
                 import ada.cad
                 ada.cad.select_backend(prefer="adacpp")
                 from ada.fem.results.artefacts import bake_fea_artefacts_from_source
@@ -1041,8 +1092,7 @@ async function ensureProceduralStack() {
             await ensurePyquaternion();
             await ensureAdacppWheel();
             await ensureAdapyWheel();
-            log("Verifying procedural stack…");
-            await pyodide.runPythonAsync(`
+            await verifyImports("Verifying procedural stack", `
                 import ada.cad
                 ada.cad.select_backend(prefer="adacpp")
                 import ada.topo_model.wasm_compile  # entrypoint resolved
