@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 7f62e9f7fe70302b0cd017d9837993f602586673429471903a84333ac9752bec
-bundle-sha256 3424f9a3e05276f7719a1ed754af990c5a9d9fa98baf5b49f306e0de09d9cefb
+inputs-sha256 26a7f2d913719f1971b57741ca80d2cfdc40ecd78ac1dbc588ef7fb279454352
+bundle-sha256 0d7cb6b24e062f48f4e84d274c1baef188a42c80a6845023bcd4870ba6972fca
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -535,7 +535,7 @@ src/frontend/src/components/viewer/sceneHelpers/cameraHomeOnEmpty.ts 26148489a68
 src/frontend/src/components/viewer/sceneHelpers/cameraKeys.ts b8d6d7f937db8e104ab6cf30153be29c00ed3da9
 src/frontend/src/components/viewer/sceneHelpers/dracoDecoder.ts 4c011a33de10240e91f79d158fd3aad3b1f3ec8b
 src/frontend/src/components/viewer/sceneHelpers/dracoDecoderFiles.ts fed1e168940a3a289620d1d273ee8131ef7ee3dc
-src/frontend/src/components/viewer/sceneHelpers/loadModel.ts 94ccbe8862d195c4a03da46da1ef4deab45724c7
+src/frontend/src/components/viewer/sceneHelpers/loadModel.ts 0bd9f2926d04041b81636b3db7b446ce41ec5e97
 src/frontend/src/components/viewer/sceneHelpers/loadedModelJournal.ts a837d97f49fd1a6c60e7635f2ff44c43bbb018ca
 src/frontend/src/components/viewer/sceneHelpers/namedViews.ts 4802cb1101adc3d3e1dcc6ae1f06576ccf3a65de
 src/frontend/src/components/viewer/sceneHelpers/prepareLoadedModel.ts e821dc4546cccb7bbf414edf2655c261f49277db
@@ -784,7 +784,7 @@ src/frontend/src/services/api/devConnections.ts a3b6f477f85cd6e8bf8a26b2ced17aa1
 src/frontend/src/services/api/elementLinks.ts 169e91397557f618ecfd3edbedd9f3b23ad85980
 src/frontend/src/services/api/equipmentTypes.ts fae2a1072c784acdc6e62bfdc946b6373d24f844
 src/frontend/src/services/api/fea.ts aaebbf81dbfb3bdad82d1726ecfe0710f7d51eac
-src/frontend/src/services/api/files.ts ce5c572a7f8cc69da28cf115b7ff4f85f5d1c060
+src/frontend/src/services/api/files.ts f9ca0545d8854958c806c1d7ffbd629e8d783c4f
 src/frontend/src/services/api/geometryCompare.ts 130336a08b2439cafc55e46b70e1c7e4fba24f84
 src/frontend/src/services/api/localJobs.ts 380c7c76c7dc160ce2b7abdb9ac4d64285e7d052
 src/frontend/src/services/api/metrics.ts 21a548edc37fdeb46d89df8c05084ec1c9954cba
@@ -835,11 +835,13 @@ src/frontend/src/services/compute/proceduralIo.ts f7e684809a05baffefe760eb5e4668
 src/frontend/src/services/compute/workerAccess.ts dac06a83c02d2e730a666207b0065630a03a9b28
 src/frontend/src/services/connectionScopes.ts 62aad2eeeb80610b74e844e1dcbbe8fcb3e7915a
 src/frontend/src/services/conversion/browserProgress.ts 3e41cd08b907d3bd3db419394f9aae9a50920d94
-src/frontend/src/services/conversion/index.ts 194a2e4222813cc4ea9514696865913f732e38d3
+src/frontend/src/services/conversion/derivedCache.ts f86b827660aa861a80882f641230f6c8bf278e57
+src/frontend/src/services/conversion/index.ts 22975a09c23cd860f40887a3a017939b5d1507a1
+src/frontend/src/services/conversion/localDerived.ts 68fd4aaf6cc11d6488b2fe40879e2f13db89139e
 src/frontend/src/services/conversion/nativeBrepWriterPipeline.ts 72333f1b30b2cfd373329156cfe8d290acfbd4a8
-src/frontend/src/services/conversion/nativeCadGlbPipeline.ts 377fea7d9c7415ac997b8639eb392bac0b76573c
+src/frontend/src/services/conversion/nativeCadGlbPipeline.ts 60e8d496235f05679d93e5590a1d4bf45f1db913
 src/frontend/src/services/conversion/preliminaryManifests.ts 32976e0b30b632f121f6d932976dcedab479a6bb
-src/frontend/src/services/conversion/pyodidePipeline.ts 70f13fcdba26f5461af87d157c7e080e0c5c4247
+src/frontend/src/services/conversion/pyodidePipeline.ts 9c5db17c0595a55e5f68f5a0bd5ed7d677dddaed
 src/frontend/src/services/conversion/serializerMatrix.ts 36b7ace58405963d5ed559c9cc852a107a6055a8
 src/frontend/src/services/conversion/serverPipeline.ts 03a443eaa63970724735801de83b29dab46bce57
 src/frontend/src/services/conversion/wasmSupport.ts 7c76d55217c55859426b512f81c0607ad6075862
@@ -1203,7 +1205,7 @@ src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
 src/frontend/src/utils/pyodide/jobWatchdog.ts 6a1f2ac76445e3a6ee5f27571a991c3228eb6346
 src/frontend/src/utils/pyodide/pluginWheels.ts 090bf13ab0995be5819923ce7ea0a844bc9cfe20
 src/frontend/src/utils/pyodide/pyodide_converter.ts fd6d17bbda3d442270261206c041f6a0f2a838ec
-src/frontend/src/utils/pyodide/pyodide_worker.js 7a4202b90a9a548a0b8d821feb16f25445b999f8
+src/frontend/src/utils/pyodide/pyodide_worker.js 166efbc321b7153d295839e862ce0ff83df13bd8
 src/frontend/src/utils/robots.ts fcfba20891e067065a9d668fe9b04ceb7cc8de2d
 src/frontend/src/utils/scene/analysis/colorize_vector_data.ts 920799c2eaf55682d540d0a402db876d11b11e5c
 src/frontend/src/utils/scene/animations/AnimationController.ts 1e1b6eb137863c08e2b8ea98bdf228e7261b5988
