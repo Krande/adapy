@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 8a5cc37bd1025835dde14e715c3b4e05c37d510a392c19624dc543056b09c99e
-bundle-sha256 ce657dbc5b3c86d8d2f516fc5a1b8afcb2652cedb63a853ebd36064711196128
+inputs-sha256 43112cbf3690a961cf737b13056e7f8e36a41545ad843d7ebdbde3e9c0e122a1
+bundle-sha256 0c69925c128b1610c42c102297051cc70708d1944b45dac9f99ab6516f726ff7
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -455,7 +455,7 @@ src/frontend/src/components/upload/UploadContextMenu.tsx f1fc9dd200a42788f0b8645
 src/frontend/src/components/viewer/BBoxSelectionController.tsx e29ad20530b009d80950d64e5e94f321a44ce31a
 src/frontend/src/components/viewer/BBoxSelectionMenu.tsx f19765a4b68bb7e6e05558ae8a854144e371c9fb
 src/frontend/src/components/viewer/BoxRequestSection.tsx 87546de217ac1ee2617a1422a27f7bcb33e44c0d
-src/frontend/src/components/viewer/CanvasWrapper.tsx 29b1ab6f9714763c4aa9b720e1f4b5a210be1882
+src/frontend/src/components/viewer/CanvasWrapper.tsx a4cb2953afd8bcb293f7ca1a34f1d5b8260fe10b
 src/frontend/src/components/viewer/CellBuilderContextMenu.tsx 2f59b80586f073af59fdda8de563f1e25157f699
 src/frontend/src/components/viewer/CellBuilderController.tsx 5ae49c175812a442d5fdbd9880cd35fa47e24fb5
 src/frontend/src/components/viewer/CellBuilderGizmoHud.tsx 992af8e59f890edff95bca9ab0f9fccc08c5db8d
@@ -750,7 +750,7 @@ src/frontend/src/plugins/pluginUiStore.ts 964311171a9ea8c32114d52b7f901abc2c24f1
 src/frontend/src/plugins/propertyProviders.ts 0b4cd1fcadaef8183cf2ef30d3b35025914822dd
 src/frontend/src/plugins/registry.generated.css 65b0f00a8c6dd85ec7550f5e38bd7d4679f56066
 src/frontend/src/plugins/registry.generated.ts a16322ca6cc5ded5f53b9333634397e460569d5e
-src/frontend/src/plugins/registry.ts b2c4377995f35b3e45c315c34e14597674051ee2
+src/frontend/src/plugins/registry.ts c25bf09b13c8bef72f8aa3b4afd75cdb1047cb85
 src/frontend/src/plugins/registryTypes/playback.ts 3971fca8b3a69ab0b9d4e0b5055d0240a2fff3c0
 src/frontend/src/plugins/registryTypes/scene.ts 82bb6cf8acae825c5a16bbbdf2aff12ca9b6faa4
 src/frontend/src/plugins/registryTypes/slots.ts bf364c1eaa5da00e4a18b0336054f63b34dab5b2
@@ -1474,10 +1474,10 @@ src/frontend/src/utils/weldSymbols.ts 5591f36077c474b3cb2fc0075b60a81f1a7c80e9
 src/frontend/src/utils/weldTypeNames.ts 44a66f31d3a44606fde7a8da308c5b2c4c3d667d
 src/frontend/src/vendor-gifenc.d.ts a1eedc5ae72023ac9cd0f251d9ab8e7cc664ffdd
 src/frontend/src/viewer-core/app.ts 5524c70c9a62a8abbedd1b32c5007c2cbacb7fe4
-src/frontend/src/viewer-core/index.ts 194021104f654412749933b871a33c77d550dc62
+src/frontend/src/viewer-core/index.ts d095b7e5adb246d5dabd7f44ee9e9ea6c1ee491e
 src/frontend/src/viewer-core/layout.ts c2f25228fb67e388b3a6f65098f958d858c9e19e
 src/frontend/src/viewer-core/plugins.ts ba538bd6eeeee5a6a245836f202caf20c8677530
-src/frontend/src/viewer-core/scene.ts defb52bd938eeef410709bc9ac4982f81cdcc13c
+src/frontend/src/viewer-core/scene.ts 7b73f8ac6455e4a52318b6e2125ee15fec9293b5
 src/frontend/src/viewer-core/theme.ts ea22faadc2520371ef6149b97437359f63a109b5
 src/frontend/src/viewport/adacpp/adacppViewport.ts 8fdacdef15c82334c6da6a048f6bc8697d2c55ef
 src/frontend/src/viewport/adacpp/rendererModule.ts 020e4cf8dac6c39ddcc6262420a69c920e1f661a
