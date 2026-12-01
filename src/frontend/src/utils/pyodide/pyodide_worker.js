@@ -100,6 +100,18 @@ const JOB_MESSAGE_TYPES = new Set([
     "run-core-job",
     "run-plugin-job",
 ]);
+// Kill (pyodide_converter.ts): the jobs the page cancelled, by reqId, and the interrupt buffer it
+// shares when it can (Int32Array over a SharedArrayBuffer; 2 = SIGINT asked for).
+const CANCELLED_BY_USER = "cancelled by user";
+const cancelledJobs = new Set();
+let interruptBuffer = null;
+
+/** Has the page asked this job to stop? Read by the synchronous paths Python calls into (the
+ *  artefact uploads), so a killed bake ships nothing more even before Python notices. */
+function killRequested(reqId) {
+    return cancelledJobs.has(reqId) || (!!interruptBuffer && Atomics.load(interruptBuffer, 0) === 2);
+}
+
 // Baked wheels for the pure-Python stacks (trimesh, pyquaternion), from the boot
 // config: {name: {file, sha256?}}. A stack named here installs from /wheels/;
 // otherwise micropip resolves it from Pyodide's index or PyPI, as before.
@@ -131,10 +143,11 @@ async function logDone(label, step) {
 // config: {version, indexURL, lockFileContents?, runtimeWheels?} from the boot
 // message. lockFileContents is Pyodide's own lock with baked packages pointed at
 // /wheels/; Pyodide still resolves their dependencies and checks their sha256.
-async function bootstrap(config) {
+async function bootstrap(config, sharedInterrupt) {
     if (!config || !config.indexURL) {
         throw new Error("no Pyodide boot config in the first message");
     }
+    if (sharedInterrupt) interruptBuffer = new Int32Array(sharedInterrupt);
     runtimeWheels = config.runtimeWheels && typeof config.runtimeWheels === "object" ? config.runtimeWheels : {};
     log(`Loading Pyodide v${config.version} from ${config.indexURL}…`);
     importScripts(`${config.indexURL}pyodide.js`);
@@ -145,6 +158,9 @@ async function bootstrap(config) {
         options.packageBaseUrl = config.indexURL;
     }
     pyodide = await loadPyodide(options);
+    // Kill: the page writes 2 (SIGINT) here and Python raises KeyboardInterrupt between two
+    // bytecodes (a cross-origin isolated page only: it needs memory shared with the page).
+    if (interruptBuffer) pyodide.setInterruptBuffer(interruptBuffer);
     // Pillow is loaded here, before ANY `import ada` (and therefore before the
     // first `import trimesh` the real ada init triggers). trimesh decides
     // whether it has image/texture support at import time by probing for PIL;
@@ -1680,6 +1696,8 @@ async function buildNativeSinIndex(size, read, loadModule = loadSinIndexModule) 
 // answers false, which tells adapy to stop shipping the case (first writer wins).
 function syncArtefactUpload(urlBase, headers, reqId) {
     return (name, bytes) => {
+        // Killed: nothing more is shipped (Python is being interrupted, or the worker terminated).
+        if (killRequested(reqId)) throw new Error(CANCELLED_BY_USER);
         const sep = urlBase.includes("?") ? "&" : "?";
         const url = `${urlBase}${sep}name=${encodeURIComponent(name)}`;
         const xhr = new XMLHttpRequest();
@@ -2129,7 +2147,10 @@ self.onmessage = (e) => {
     if (isJob) jobGate.started();
     const handled = handleMessage(e);
     if (isJob) {
-        const end = () => jobGate.ended();
+        const end = () => {
+            jobGate.ended();
+            cancelledJobs.delete(e.data.reqId);
+        };
         handled.then(end, end);
     }
     return handled;
@@ -2137,9 +2158,16 @@ self.onmessage = (e) => {
 
 async function handleMessage(e) {
     const data = e.data;
+    if (data && data.type === "cancel") {
+        // Kill from the page (pyodide_converter.ts watchCancel). Heard only while no Python runs:
+        // a job at an await (an install, a fetch) stops at its next check; one inside Python is
+        // stopped by the interrupt buffer, or by the page terminating this worker.
+        cancelledJobs.add(data.reqId);
+        return;
+    }
     if (!bootPromise) {
         // The first message is the boot message (pyodide_converter.ts spawnWorker).
-        bootPromise = bootstrap(data && data.pyodide).catch((err) => {
+        bootPromise = bootstrap(data && data.pyodide, data && data.interruptBuffer).catch((err) => {
             self.postMessage({type: "error", message: `bootstrap failed: ${err}`});
             throw err;
         });
@@ -2147,6 +2175,12 @@ async function handleMessage(e) {
     try {
         await bootPromise;
     } catch {
+        return;
+    }
+    if (data && JOB_MESSAGE_TYPES.has(data.type) && cancelledJobs.has(data.reqId)) {
+        // Killed before it started: it never runs.
+        cancelledJobs.delete(data.reqId);
+        self.postMessage({type: "error", reqId: data.reqId, message: CANCELLED_BY_USER});
         return;
     }
 

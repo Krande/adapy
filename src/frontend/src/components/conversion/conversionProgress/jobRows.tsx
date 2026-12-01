@@ -7,6 +7,7 @@ import ExtendJobButton from "../ExtendJobButton";
 import { stageText } from "../stageText";
 import { hasRunView, parentRunOf, requeueSweepItems, sweepRequeueTargets, toastSkipAction, viewToastRun, workerLabel } from "@/services/sweepTracking";
 import type { ConversionJob } from "@/state/conversionStore";
+import { isBrowserJob } from "@/services/compute/browserJobs";
 import { CancelButton } from "./buttons";
 
 export const STATUS_LABEL: Record<string, string> = {
@@ -14,6 +15,7 @@ export const STATUS_LABEL: Record<string, string> = {
     running: "Converting",
     done: "Ready",
     error: "Failed",
+    cancelled: "Cancelled",
 };
 
 // Single in-progress job row inside the unified toast. Pulled out so
@@ -136,6 +138,7 @@ const JobRow: React.FC<{
                             if (!(isOperation && cancelOperation(storeKey!))) onCancel();
                         }}
                         operation={isOperation}
+                        storeKey={storeKey}
                     />
                 )}
             </div>
@@ -156,6 +159,10 @@ const JobRow: React.FC<{
 };
 
 export const basename = (key: string) => key.split("/").pop() ?? key;
+
+/** A job id the server knows (not a browser engine's placeholder, not a crash leftover's ""). */
+const isServerJobId = (jobId: string | undefined) =>
+    !!jobId && jobId !== "pyodide" && jobId !== "wasm-native" && !jobId.startsWith("browser-");
 
 /** An operation's own entry (`op:<id>`), not one of its steps (`op:<id>#<job>`). */
 const isOperationKey = (key: string) => key.startsWith("op:") && !key.includes("#");
@@ -317,9 +324,14 @@ export const ConversionRows: React.FC<{
 // While the load is still waiting on its conversion/bake job we surface that
 // job's % + stage (the bar keeps moving); once that's done the GLB
 // download/parse has no server-side counter, so an indeterminate bar.
-export const LoadRow: React.FC<{name: string; job?: ConversionJob}> = ({name, job}) => {
+export const LoadRow: React.FC<{name: string; job?: ConversionJob; storeKey?: string}> = ({name, job, storeKey}) => {
     const pct = job ? Math.round((job.progress || 0) * 100) : null;
     const stage = stageText(job?.stage);
+    const cancelled = job?.status === "cancelled";
+    // The conversion or bake feeding the load can be killed from here, as its own row could: a
+    // job in this browser (registered with browserJobs) or a server job with an id.
+    const killable =
+        !!job && (job.status === "queued" || job.status === "running") && (isBrowserJob(storeKey) || isServerJobId(job.jobId));
     return (
         <div className="space-y-1 min-w-0">
             <div className="flex justify-between items-center gap-2 min-w-0">
@@ -327,8 +339,19 @@ export const LoadRow: React.FC<{name: string; job?: ConversionJob}> = ({name, jo
                     {basename(name)}
                 </span>
                 <span className="ml-2 text-gray-400 shrink-0">
-                    Loading{pct !== null ? ` ${pct}%` : "…"}
+                    {cancelled ? "Cancelled" : `Loading${pct !== null ? ` ${pct}%` : "…"}`}
                 </span>
+                {killable && (
+                    <CancelButton
+                        sourceKey={name}
+                        jobId={job!.jobId}
+                        status={job!.status as "queued" | "running"}
+                        storeKey={storeKey}
+                        onCancelled={() => {
+                            /* a server job's row updates from its poll */
+                        }}
+                    />
+                )}
             </div>
             {stage && (
                 <div className="text-[11px] text-gray-400 truncate" title={stage}>

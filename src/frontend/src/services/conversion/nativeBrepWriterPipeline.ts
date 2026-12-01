@@ -8,6 +8,14 @@ import type {ExecutionAuditInfo} from "@/services/compute/executionPolicy";
 import {useConversionStore, ConversionJob} from "@/state/conversionStore";
 import {viewerApi, ScopeUrl, TargetFormat} from "@/services/viewerApi";
 import {
+    abortable,
+    CANCELLED_BY_USER,
+    isUserCancel,
+    markCancelled,
+    registerBrowserJob,
+    throwIfCancelled,
+} from "@/services/compute/browserJobs";
+import {
     nativeBrepWrite,
     nativeBrepWriteStreaming,
     nativeBrepWriterOpfsAvailable,
@@ -62,6 +70,8 @@ export async function convertViaWasmBrepAndUpload(
         startedAt,
     };
     store.setJob(storeKey, job);
+    const kill = registerBrowserJob({storeKey});
+    const signal = kill.signal;
 
     let auditJobId: string | null = null;
     try {
@@ -109,10 +119,10 @@ export async function convertViaWasmBrepAndUpload(
                 progress: 0.2,
                 stage: `writing ${label} in browser (native, OPFS)`,
             });
-            ({output, products, ms} = await nativeBrepWriteStreaming(dir, streamUrl.url));
+            ({output, products, ms} = await nativeBrepWriteStreaming(dir, streamUrl.url, {signal}));
             readBytes = streamUrl.size; // source size; only streamed, never staged whole
         } else {
-            const sourceBuf = await viewerApi.getBlob(scope, sourceKey);
+            const sourceBuf = await abortable(viewerApi.getBlob(scope, sourceKey), signal);
             readBytes = sourceBuf.byteLength; // capture before the buffer is transferred to the worker
 
             store.setJob(storeKey, {
@@ -121,8 +131,9 @@ export async function convertViaWasmBrepAndUpload(
                 stage: `writing ${label} in browser (native)`,
             });
 
-            ({output, products, ms} = await nativeBrepWrite(dir, sourceBuf));
+            ({output, products, ms} = await nativeBrepWrite(dir, sourceBuf, {signal}));
         }
+        throwIfCancelled(signal);
         const outBytes = new Uint8Array(output);
 
         store.setJob(storeKey, {
@@ -149,6 +160,11 @@ export async function convertViaWasmBrepAndUpload(
         });
         return derivedKey;
     } catch (err) {
+        if (isUserCancel(err)) {
+            markCancelled(storeKey);
+            await finishAudit({status: "cancelled", duration_ms: Date.now() - startedAt, error: CANCELLED_BY_USER});
+            throw err;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         store.setJob(storeKey, {
             ...(store.jobs[storeKey] || job),
@@ -162,5 +178,7 @@ export async function convertViaWasmBrepAndUpload(
             error: msg,
         });
         throw err;
+    } finally {
+        kill.done();
     }
 }

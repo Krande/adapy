@@ -16,12 +16,14 @@ export const UnifiedToast: React.FC<{
     onClearJob: (storeKey: string) => void;
     loadName: string | null;
     loadJob?: ConversionJob;
+    /** The load job's store key (its Kill). */
+    loadJobKey?: string;
     loadQueued: LoadTask[];
     loadErrors: Array<{name: string; message: string}>;
     onRemoveQueued: (name: string) => void;
     onClearLoadError: (name: string) => void;
 }> = ({
-    conversionJobs, onClearJob, loadName, loadJob,
+    conversionJobs, onClearJob, loadName, loadJob, loadJobKey,
     loadQueued, loadErrors, onRemoveQueued, onClearLoadError,
 }) => {
     if (
@@ -32,7 +34,7 @@ export const UnifiedToast: React.FC<{
     }
     return (
         <div className="bg-gray-800 text-gray-100 rounded-sm shadow-lg px-3 py-2 text-xs border border-gray-700 space-y-1">
-            {loadName && <LoadRow name={loadName} job={loadJob}/>}
+            {loadName && <LoadRow name={loadName} job={loadJob} storeKey={loadJobKey}/>}
             {conversionJobs.length > 0 && (
                 <div className={loadName ? "pt-1 border-t border-gray-700/60" : ""}>
                     <ConversionRows jobs={conversionJobs} onClearJob={onClearJob}/>

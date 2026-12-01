@@ -18,6 +18,14 @@ import {nativeCadToGlbSharded} from "@/utils/nativeConvert/cadGlbShardPool";
 import {shardWorkerCount} from "@/utils/nativeConvert/shardSchedule";
 import {browserJobProgress} from "./browserProgress";
 import {storeDerived, type BackgroundStore} from "./derivedCache";
+import {
+    abortable,
+    CANCELLED_BY_USER,
+    isUserCancel,
+    markCancelled,
+    registerBrowserJob,
+    throwIfCancelled,
+} from "@/services/compute/browserJobs";
 
 // Distinguishes the native embind module from the pyodide path in the audit panel.
 const WASM_IMAGE_TAG = "wasm:native-cadglb";
@@ -80,6 +88,9 @@ export async function convertViaWasmNativeAndUpload(
         startedAt,
     };
     store.setJob(storeKey, job);
+    // Kill on the toast row: the module's worker is terminated (services/compute/browserJobs.ts).
+    const kill = registerBrowserJob({storeKey});
+    const signal = kill.signal;
 
     // Open the audit row first so the conversion shows as "running". Best-effort.
     let auditJobId: string | null = null;
@@ -149,12 +160,14 @@ export async function convertViaWasmNativeAndUpload(
                             `converting ${upper} → GLB (native, ${nworkers} workers, ${done}/${total} shards)`,
                             done / Math.max(1, total),
                         ),
+                    signal,
                 ));
                 shardProgress.dispose();
                 readBytes = presigned.size;
                 sharded = true;
             } catch (err) {
                 shardProgress.dispose();
+                if (isUserCancel(err)) throw err; // killed: no single-worker retry
                 // eslint-disable-next-line no-console
                 console.info("[native-convert] sharded conversion unavailable, using one worker:", err);
             }
@@ -167,10 +180,10 @@ export async function convertViaWasmNativeAndUpload(
                 progress: 0.15,
                 stage: `streaming ${upper} → GLB in browser (native, OPFS)`,
             });
-            ({glb, products, ms} = await nativeCadToGlbStreaming(kind, streamUrl.url));
+            ({glb, products, ms} = await nativeCadToGlbStreaming(kind, streamUrl.url, {signal}));
             readBytes = streamUrl.size; // source size; only streamed, never staged whole
         } else {
-            const sourceBuf = await viewerApi.getBlob(scope, sourceKey);
+            const sourceBuf = await abortable(viewerApi.getBlob(scope, sourceKey), signal);
             readBytes = sourceBuf.byteLength; // capture before the buffer is transferred to the worker
 
             store.setJob(storeKey, {
@@ -179,8 +192,10 @@ export async function convertViaWasmNativeAndUpload(
                 stage: `converting ${upper} → GLB in browser (native)`,
             });
 
-            ({glb, products, ms} = await nativeCadToGlb(kind, sourceBuf));
+            ({glb, products, ms} = await nativeCadToGlb(kind, sourceBuf, {signal}));
         }
+        // Killed as it finished: the result is dropped, nothing is stored.
+        throwIfCancelled(signal);
         const outBytes = new Uint8Array(glb);
 
         store.setJob(storeKey, {
@@ -209,6 +224,12 @@ export async function convertViaWasmNativeAndUpload(
         });
         return derivedKey;
     } catch (err) {
+        if (isUserCancel(err)) {
+            // "Cancelled", not "Failed"; an AbortError, so no other engine takes it up.
+            markCancelled(storeKey);
+            await finishAudit({status: "cancelled", duration_ms: Date.now() - startedAt, error: CANCELLED_BY_USER});
+            throw err;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         store.setJob(storeKey, {
             ...(store.jobs[storeKey] || job),
@@ -222,5 +243,7 @@ export async function convertViaWasmNativeAndUpload(
             error: msg,
         });
         throw err;
+    } finally {
+        kill.done();
     }
 }

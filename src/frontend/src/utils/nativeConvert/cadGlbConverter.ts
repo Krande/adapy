@@ -5,6 +5,7 @@
 import * as Comlink from "comlink";
 
 import CadGlbConverterWorker from "./cadGlbConverter.worker.ts?worker&inline";
+import {abortable, throwIfCancelled} from "@/services/compute/browserJobs";
 import type {
     CadGlbConverterAPI,
     NativeCadGlbResult,
@@ -26,6 +27,31 @@ function ensureApi(): Comlink.Remote<CadGlbConverterAPI> {
     return apiRemote;
 }
 
+/** Terminate the converter worker: the next call starts a fresh one (and loads its module again).
+ *  A module call cannot be interrupted, so this is how a Kill stops one: its OPFS sync handles and
+ *  its heap go with the worker. */
+function recycleWorker(): void {
+    const w = worker;
+    worker = null;
+    apiRemote = null;
+    w?.terminate();
+}
+
+/** `call()` on the converter worker, stopped by `signal`: the worker is terminated and the call
+ *  rejects with JobCancelledError (services/compute/browserJobs.ts). */
+async function killable<T>(signal: AbortSignal | undefined, call: (api: Comlink.Remote<CadGlbConverterAPI>) => Promise<T>): Promise<T> {
+    throwIfCancelled(signal);
+    const p = call(ensureApi());
+    if (!signal) return p;
+    const onAbort = () => recycleWorker();
+    signal.addEventListener("abort", onAbort, {once: true});
+    try {
+        return await abortable(p, signal);
+    } finally {
+        signal.removeEventListener("abort", onAbort);
+    }
+}
+
 // adapy production tessellation defaults (see adacpp step_to_glb_single / stream_ifc_to_glb).
 const DEFAULT_DEFLECTION = 2.0;
 const DEFAULT_ANGULAR_DEG = 20.0;
@@ -43,9 +69,9 @@ export function tessOpts(opts?: {deflection?: number; angularDeg?: number; mesho
 export async function nativeCadToGlb(
     kind: CadKind,
     srcBytes: ArrayBuffer,
-    opts?: {deflection?: number; angularDeg?: number; meshopt?: boolean},
+    opts?: {deflection?: number; angularDeg?: number; meshopt?: boolean; signal?: AbortSignal},
 ): Promise<NativeCadGlbResult> {
-    return ensureApi().toGlb(kind, Comlink.transfer(srcBytes, [srcBytes]), tessOpts(opts));
+    return killable(opts?.signal, (api) => api.toGlb(kind, Comlink.transfer(srcBytes, [srcBytes]), tessOpts(opts)));
 }
 
 /** Does this browser/worker support the OPFS-streaming tier (worker-only sync access handles + a
@@ -63,9 +89,9 @@ export async function nativeCadGlbOpfsAvailable(kind: CadKind): Promise<boolean>
 export async function nativeCadToGlbStreaming(
     kind: CadKind,
     sourceUrl: string,
-    opts?: {deflection?: number; angularDeg?: number; meshopt?: boolean},
+    opts?: {deflection?: number; angularDeg?: number; meshopt?: boolean; signal?: AbortSignal},
 ): Promise<NativeCadGlbResult> {
-    return ensureApi().toGlbStreaming(kind, sourceUrl, tessOpts(opts));
+    return killable(opts?.signal, (api) => api.toGlbStreaming(kind, sourceUrl, tessOpts(opts)));
 }
 
 /** What an IFC says its MEMBERS are -- sections, axes, outlines, placements, materials -- read in
