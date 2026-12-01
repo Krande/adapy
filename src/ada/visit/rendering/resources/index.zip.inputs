@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 66760410998a2f496e60d57411a26eeb55b5a8893dd1280b55abda11ea6c28e5
-bundle-sha256 94502b8134a325a1bbeddb84cfafc19d74c7f4ec116506edd274ebe5ff2f57c3
+inputs-sha256 8a5cc37bd1025835dde14e715c3b4e05c37d510a392c19624dc543056b09c99e
+bundle-sha256 ce657dbc5b3c86d8d2f516fc5a1b8afcb2652cedb63a853ebd36064711196128
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -1379,7 +1379,7 @@ src/frontend/src/utils/scene/handlers/unload_any_source.ts 32dca27f401995c744b66
 src/frontend/src/utils/scene/handlers/unload_source_from_scene.ts 9fdef2fcdfed9f6f2ed895db4df5ce80021b686c
 src/frontend/src/utils/scene/handlers/update_scene_from_message.ts fc678693ff0482b229c8df8a913e755786d06600
 src/frontend/src/utils/scene/handlers/upload_source_file.ts a4f10df9f5b6ff37a962cc9aa06ce05ee5514d80
-src/frontend/src/utils/scene/handlers/view_file_object_from_server.ts 5794a2269d0ee6d3c4626c978aacb0d23d91e6c7
+src/frontend/src/utils/scene/handlers/view_file_object_from_server.ts 524150c769cd24876c7954cc4b4eabb171dfe0ad
 src/frontend/src/utils/scene/handlers/view_in_3d.ts 925ca276ecee735d9f816f40519e23cb4076cfc3
 src/frontend/src/utils/scene/handlers/view_picked_fea_render.ts 9d94e78c0f053c9701761c3cf194563fcf3986ff
 src/frontend/src/utils/scene/heldHidden.ts f9173e3b7204731f64b1f4a8bae8233833bd898c
