@@ -109,10 +109,47 @@ def _narrow(ptrs):
 
 
 def build_index(sin) -> bytes:
-    """The index of an open :class:`~.sin_reader.SinFile`: every superelement decoded (here,
-    if it is not yet), each RV* table's records grouped by case, the static result tables'
-    records read -- from what the range-source open kept where it did, from the source
-    otherwise."""
+    """The index of an open :class:`~.sin_reader.SinFile`.
+
+    Built by adacpp (``adacpp.fea.sin.build_index``, :func:`_build_native`) when the installed
+    adacpp has it and the source holds its bytes as a buffer (a mapped file, bytes in memory),
+    else here (:func:`_build_python`). Both write the same bytes."""
+    data = _build_native(sin)
+    return data if data is not None else _build_python(sin)
+
+
+def _build_native(sin) -> "bytes | None":
+    """adacpp's index of ``sin``'s source, or None where it cannot build one: no
+    ``build_index`` in the installed adacpp (or ``ADA_SIN_NATIVE=0``), or a source without a
+    buffer to view -- a range-streamed one, which is never read whole for this. A file that
+    adacpp refuses is left to the Python builder, which raises or not on its own terms.
+
+    The native builder opens the file itself, so the superelement this reader has selected
+    is passed on as the index's default, as the Python builder records it."""
+    from ada.fem.results import sin_native
+
+    native = sin_native.kernels()
+    build = getattr(native, "build_index", None) if native is not None else None
+    if build is None:
+        return None
+    buf = sin_native.buffer(sin.source)
+    if buf is None:
+        return None
+    active = sin._active_iref
+    try:
+        return bytes(build(buf, None if active is None else int(active)))
+    except Exception:  # noqa: BLE001 - the Python builder is the reference; let it decide
+        from ada.config import logger
+
+        logger.debug("adacpp SIN record index failed; building it in Python", exc_info=True)
+        return None
+
+
+def _build_python(sin) -> bytes:
+    """The index of an open :class:`~.sin_reader.SinFile`, built from it: every superelement
+    decoded (here, if it is not yet), each RV* table's records grouped by case, the static
+    result tables' records read -- from what the range-source open kept where it did, from
+    the source otherwise."""
     import numpy as np
 
     from .sin_reader import _PREFETCH_TABLES, _CaseIndex

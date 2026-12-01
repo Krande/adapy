@@ -1305,6 +1305,58 @@ async function openSourceCache(storage, key, size, fetchRange) {
     }
 }
 
+// The SIN record index (fea.sin_index.bin) built by adacpp's `adacpp_sin` module, from the
+// source's local copy, before Python opens the source. Python then opens the SIN from the index
+// and ships it, so it skips the walk over the file that would otherwise build it in Pyodide.
+// The module writes the bytes adapy's sin_index.build_index writes. Loaded like the other
+// /wasm/adacpp_* modules (an ES module whose default export is the factory), once per worker.
+const SIN_INDEX_WASM_URL = "/wasm/adacpp_sin.js";
+let sinIndexModulePromise = null;
+
+function loadSinIndexModule() {
+    if (!sinIndexModulePromise) {
+        // Made absolute against the origin: a worker started from a blob: URL cannot resolve a
+        // root-relative specifier (utils/wasm/emscriptenLoader.ts resolveModuleUrl).
+        const origin = self.location && self.location.origin;
+        const url = origin && origin !== "null" ? `${origin}${SIN_INDEX_WASM_URL}` : SIN_INDEX_WASM_URL;
+        sinIndexModulePromise = import(/* @vite-ignore */ url).then((mod) => (mod.default ?? mod)());
+        // A failed load is not kept: the next bake tries again.
+        sinIndexModulePromise.catch(() => {
+            sinIndexModulePromise = null;
+        });
+    }
+    return sinIndexModulePromise;
+}
+
+// The index bytes of a ``size``-byte SIN read through ``read(offset, length)`` (synchronous),
+// or null when the module is missing, has no buildSinIndex, throws or refuses the file. A null
+// is not an error: the bake then builds the index in Pyodide as before.
+async function buildNativeSinIndex(size, read, loadModule = loadSinIndexModule) {
+    let mod;
+    try {
+        mod = await loadModule();
+    } catch (err) {
+        log(`[fea] adacpp_sin not loaded (${err}); the record index is built in Pyodide`);
+        return null;
+    }
+    if (!mod || typeof mod.buildSinIndex !== "function") {
+        log("[fea] adacpp_sin has no buildSinIndex; the record index is built in Pyodide");
+        return null;
+    }
+    try {
+        const t0 = Date.now();
+        const r = mod.buildSinIndex(size, read);
+        if (r && r.ok && r.bytes && r.bytes.length > 0) {
+            log(`[fea] record index built natively: ${r.bytes.length} bytes in ${Date.now() - t0} ms`);
+            return r.bytes;
+        }
+        log(`[fea] adacpp_sin refused the source (${r && r.error}); the record index is built in Pyodide`);
+    } catch (err) {
+        log(`[fea] adacpp_sin failed (${err}); the record index is built in Pyodide`);
+    }
+    return null;
+}
+
 // Synchronous POST of one baked artefact file — the upload analogue of
 // syncRangeFetch. PagedByteSource / the bake sink call into this synchronously
 // from inside Python, so it must be a sync XHR (allowed in a Worker). `urlBase`
@@ -1413,6 +1465,8 @@ async function runFeaBakeStream(reqId, job) {
     const ext = (job.ext || "sin").toLowerCase();
     let inPath = null;
     let cache = null;
+    // The SIN record index adacpp_sin built from the source's local copy (a MEMFS path), if any.
+    let nativeIndexPath = null;
     // Each range read reaches Python through a MEMFS file, not as a converted Uint8Array:
     // that conversion (to_py) fails once a long session's wasm heap passes 2 GiB ("offset is
     // out of bounds", "Unknown typed array type"), the same limit the uploads avoid by path.
@@ -1439,6 +1493,17 @@ async function runFeaBakeStream(reqId, job) {
                 lastPost = now;
                 post(`downloading the source (${Math.round(done / 1e6)} of ${Math.round(all / 1e6)} MB)`, 0.02);
             });
+            if (ext === "sin") {
+                // The record index from the local copy, natively: the base bake opens the SIN from
+                // it instead of walking the file in Pyodide. Without it (no module, a refusal), the
+                // walk builds it as before.
+                post("indexing the result records (native)", 0.03);
+                const index = await buildNativeSinIndex(total, cache.read);
+                if (index) {
+                    nativeIndexPath = "/tmp/_wcs_native_index.bin";
+                    pyodide.FS.writeFile(nativeIndexPath, index);
+                }
+            }
         }
         pyodide.globals.set("_wcs_fetch", viaMemfs(cache ? cache.read : net));
         pyodide.globals.set("_wcs_size", total);
@@ -1462,6 +1527,7 @@ async function runFeaBakeStream(reqId, job) {
     pyodide.globals.set("_wcs_progress", conversionProgress(reqId));
     // A one-case bake: the source's persisted record index (the base bake's
     // fea.sin_index.bin), read over the same sync range reader.
+    pyodide.globals.set("_wcs_native_index", pyOpt(nativeIndexPath));
     const hasIndex = !!job.indexUrl;
     pyodide.globals.set("_wcs_index_fetch", hasIndex ? viaMemfs(syncRangeFetch(job.indexUrl, job.indexHeaders)) : undefined);
     pyodide.globals.set(
@@ -1514,6 +1580,11 @@ if _wcs_fmt == "fea_case":
 if _wcs_src is None:
     if _wcs_fmt == "fea_case" and _wcs_opt(globals().get("_wcs_index_fetch")) is not None:
         _wcs_kw["index"] = _JsRangeFetcher(_wcs_index_fetch, _wcs_index_size)
+    if _wcs_fmt == "fea" and _wcs_opt(globals().get("_wcs_native_index")) is not None:
+        # adacpp_sin's index of the source: opened from it, and shipped (one that is not this
+        # source's is refused there and the file walked as without one).
+        with open(str(_wcs_native_index), "rb") as _wcs_f:
+            _wcs_kw["index"] = _wcs_f.read()
     if _wcs_opt(globals().get("_wcs_session")):
         _wcs_kw["session"] = True
     _wcs_out = _wc.run_stream(
@@ -1532,9 +1603,10 @@ _wcs_out
             // Where this pass read the source from: the network, or its OPFS copy.
             self.postMessage({type: "fea-source-cache", reqId, ...cache.stats});
         }
-        if (inPath) {
+        for (const p of [inPath, nativeIndexPath]) {
+            if (!p) continue;
             try {
-                pyodide.FS.unlink(inPath);
+                pyodide.FS.unlink(p);
             } catch (_) {
                 /* fine */
             }
@@ -1542,6 +1614,7 @@ _wcs_out
         for (const g of [
             "_wcs_fetch", "_wcs_size", "_wcs_src", "_wcs_fmt", "_wcs_upload", "_wcs_ext", "_wcs_src_key",
             "_wcs_manifest", "_wcs_case", "_wcs_progress", "_wcs_index_fetch", "_wcs_index_size", "_wcs_session",
+            "_wcs_native_index",
         ]) {
             try {
                 pyodide.globals.delete(g);
