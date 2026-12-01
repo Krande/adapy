@@ -502,6 +502,36 @@ function takeBlob(fs, path) {
     return fs.readFile(String(path));
 }
 
+// A cell's answer (or input) staged at a path of its own: a cell's result is read back after an
+// await, when another job's cell may already have run, so a fixed path could hand over its bytes.
+let blobSeq = 0;
+function blobPath(tag) {
+    blobSeq += 1;
+    return `/tmp/_blob_${tag}_${blobSeq}`;
+}
+
+// The file a cell wrote at `path`, read back (takeBlob) and removed.
+function takeStagedBlob(fs, path) {
+    try {
+        return takeBlob(fs, path);
+    } finally {
+        try { fs.unlink(String(path)); } catch (_) { /* fine */ }
+    }
+}
+
+// Prepended to a cell that answers bytes: `_blob_out(data, path)` writes them (a str as UTF-8,
+// None as nothing) to the MEMFS path the JS half then reads with takeStagedBlob.
+const BLOB_OUT_PY = `
+def _blob_out(data, path):
+    if data is None:
+        data = b""
+    elif isinstance(data, str):
+        data = data.encode("utf-8")
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+`;
+
 function syncListScopeKeys(apiBase, scope, headers) {
     const url = `${apiBase}/scopes/${encodeURIComponent(scope)}/files?include_derived=1`;
     const xhr = new XMLHttpRequest();
@@ -741,21 +771,26 @@ async function runProceduralIo(action, payloadJson, data, engineId, plans) {
         /* the Python side reports a bad payload */
     }
     if (action === "export_model" && format === "ifc") await ensureIfcStack();
+    // The workbook in and the file out cross through MEMFS files (stageBlob / takeStagedBlob).
+    const inPath = blobPath("pio_in");
+    const outPath = blobPath("pio_out");
+    stageBlob(pyodide.FS, inPath, data ? new Uint8Array(data) : new Uint8Array(0));
     pyodide.globals.set("_pio_action", action);
     pyodide.globals.set("_pio_payload", payloadJson);
-    pyodide.globals.set("_pio_data", data ? new Uint8Array(data) : new Uint8Array(0));
+    pyodide.globals.set("_pio_in_path", inPath);
+    pyodide.globals.set("_pio_out_path", outPath);
     try {
-        const result = await pyodide.runPythonAsync(`
+        await pyodide.runPythonAsync(`${BLOB_OUT_PY}
 import ada.topo_model.wasm_io as _pio
-_pio_bytes = bytes(_pio_data.to_py())
-_pio_out = _pio.run(_pio_action, _pio_payload, _pio_bytes or None)
-_pio_out.encode("utf-8") if isinstance(_pio_out, str) else _pio_out
+with open(_pio_in_path, "rb") as _pio_f:
+    _pio_bytes = _pio_f.read()
+_blob_out(_pio.run(_pio_action, _pio_payload, _pio_bytes or None), _pio_out_path)
 `);
-        const arr = result.toJs({create_proxies: false});
-        result.destroy();
-        return arr;
+        return takeStagedBlob(pyodide.FS, outPath);
     } finally {
-        for (const g of ["_pio_action", "_pio_payload", "_pio_data", "_pio_bytes", "_pio_out"]) {
+        try { pyodide.FS.unlink(inPath); } catch (_) { /* fine */ }
+        try { pyodide.FS.unlink(outPath); } catch (_) { /* fine */ }
+        for (const g of ["_pio_action", "_pio_payload", "_pio_in_path", "_pio_out_path", "_pio_bytes", "_pio_f"]) {
             try { pyodide.globals.delete(g); } catch (_) { /* fine */ }
         }
     }
@@ -808,6 +843,7 @@ async function runCoreJob(reqId, claimJson, plans, apiBase, authHeaders) {
     const scope = String(claim.scope || "shared");
     const base = (apiBase || "/api").replace(/\/+$/, "");
     pyodide.globals.set("_cj_claim", claimJson);
+    pyodide.globals.set("_cj_out_prefix", blobPath("cj_out"));
     // Through a MEMFS file (stageBlob), not as a converted typed array.
     pyodide.globals.set("_cj_get_bytes", (key, path) => stageBlob(pyodide.FS, path, syncBlobGet(base, scope, key, authHeaders)));
     pyodide.globals.set("_cj_list_keys", (prefix) => {
@@ -818,7 +854,7 @@ async function runCoreJob(reqId, claimJson, plans, apiBase, authHeaders) {
         self.postMessage({type: "progress", reqId, message: String(stage || ""), fraction: typeof fraction === "number" ? fraction : 0}),
     );
     try {
-        const status = await pyodide.runPythonAsync(`
+        const status = await pyodide.runPythonAsync(`${BLOB_OUT_PY}
 import os, pathlib
 
 # Where a blob crosses from JS (stageBlob): a MEMFS file, not a typed array.
@@ -863,25 +899,23 @@ class _CoreJobStorage:
     def provider_denial(self, key):
         return None
 
+import json as _cj_json
 import ada.comms.rest.wasm_jobs as _wj
 _cj_status, _cj_outputs = _wj.run_json(_cj_claim, _CoreJobStorage(), lambda s, f=0.0: _cj_progress(str(s), float(f)))
+# Each output crosses back through a MEMFS file of its own (takeStagedBlob), by name.
+_cj_written = _cj_json.dumps(
+    [[str(_n), _blob_out(_v, f"{_cj_out_prefix}_{_i}")] for _i, (_n, _v) in enumerate((_cj_outputs or {}).items())]
+)
 _cj_status
 `);
-        const outputs = [];
-        const proxy = pyodide.globals.get("_cj_outputs");
-        try {
-            for (const name of proxy.keys()) {
-                const value = proxy.get(name);
-                const bytes = value && typeof value.toJs === "function" ? value.toJs() : value;
-                outputs.push({name: String(name), bytes: new Uint8Array(bytes)});
-                if (value && typeof value.destroy === "function") value.destroy();
-            }
-        } finally {
-            proxy.destroy();
-        }
+        const written = JSON.parse(String(pyodide.globals.get("_cj_written")));
+        const outputs = written.map(([name, path]) => ({name: String(name), bytes: takeStagedBlob(pyodide.FS, path)}));
         return {status: String(status), outputs};
     } finally {
-        for (const g of ["_cj_claim", "_cj_get_bytes", "_cj_list_keys", "_cj_progress", "_cj_status", "_cj_outputs"]) {
+        for (const g of [
+            "_cj_claim", "_cj_get_bytes", "_cj_list_keys", "_cj_progress", "_cj_status", "_cj_outputs",
+            "_cj_out_prefix", "_cj_written",
+        ]) {
             try { pyodide.globals.delete(g); } catch (_) { /* fine */ }
         }
     }
@@ -1033,18 +1067,20 @@ await micropip.install(_pc_wheel_url)
     pyodide.globals.set("_pc_doc", docJson);
     pyodide.globals.set("_pc_engine", pyOpt(effectiveEngine));
     pyodide.globals.set("_pc_lod", lod === "detail" ? "detail" : "sim");
+    // The GLB crosses back through a MEMFS file (takeStagedBlob), not as a converted typed array.
+    const outPath = blobPath("pc_out");
+    pyodide.globals.set("_pc_out_path", outPath);
     try {
-        const result = await pyodide.runPythonAsync(`
+        await pyodide.runPythonAsync(`${BLOB_OUT_PY}
 import ada.topo_model.wasm_compile as _pc
-_pc.compile_doc(_pc_doc, engine=_pc_engine, lod=_pc_lod)
+_blob_out(_pc.compile_doc(_pc_doc, engine=_pc_engine, lod=_pc_lod), _pc_out_path)
 `);
-        const arr = result.toJs({create_proxies: false});
-        result.destroy();
-        return arr;
+        return takeStagedBlob(pyodide.FS, outPath);
     } finally {
-        try { pyodide.globals.delete("_pc_doc"); } catch (_) { /* fine */ }
-        try { pyodide.globals.delete("_pc_engine"); } catch (_) { /* fine */ }
-        try { pyodide.globals.delete("_pc_lod"); } catch (_) { /* fine */ }
+        try { pyodide.FS.unlink(outPath); } catch (_) { /* fine */ }
+        for (const g of ["_pc_doc", "_pc_engine", "_pc_lod", "_pc_out_path"]) {
+            try { pyodide.globals.delete(g); } catch (_) { /* fine */ }
+        }
     }
 }
 
@@ -1122,16 +1158,21 @@ async function runConversion(reqId, format, bytes, ext, target, srcKey) {
     pyodide.globals.set("_wc_src", inPath);
     pyodide.globals.set("_wc_src_key", pyOpt(srcKey));
     pyodide.globals.set("_wc_progress", conversionProgress(reqId));
+    // The output crosses back through a MEMFS file (takeStagedBlob), not as a converted typed array.
+    const outPath = blobPath("wc_out");
+    pyodide.globals.set("_wc_out_path", outPath);
     try {
-        const result = await pyodide.runPythonAsync(`${PROGRESS_KW_PY}
+        await pyodide.runPythonAsync(`${PROGRESS_KW_PY}${BLOB_OUT_PY}
 import ada.cadit.wasm_convert as _wc
-_wc.run(_wc_fmt, _wc_ext, _wc_target, _wc_src, src_key=_wc_src_key, **_wc_progress_kw(_wc.run, _wc_progress))
+_blob_out(
+    _wc.run(_wc_fmt, _wc_ext, _wc_target, _wc_src, src_key=_wc_src_key, **_wc_progress_kw(_wc.run, _wc_progress)),
+    _wc_out_path,
+)
 `);
-        const arr = result.toJs({create_proxies: false});
-        result.destroy();
-        return arr;
+        return takeStagedBlob(pyodide.FS, outPath);
     } finally {
-        for (const g of ["_wc_fmt", "_wc_ext", "_wc_target", "_wc_src", "_wc_src_key", "_wc_progress"]) {
+        try { pyodide.FS.unlink(outPath); } catch (_) { /* fine */ }
+        for (const g of ["_wc_fmt", "_wc_ext", "_wc_target", "_wc_src", "_wc_src_key", "_wc_progress", "_wc_out_path"]) {
             try { pyodide.globals.delete(g); } catch (_) { /* fine */ }
         }
     }
@@ -1674,19 +1715,27 @@ function headContentLength(url, headers) {
 async function runConversionStream(reqId, format, ext, target, url, size, headers) {
     await ensureStacks(format, target);
     const total = typeof size === "number" && size > 0 ? size : headContentLength(url, headers);
-    pyodide.globals.set("_wcs_fetch", syncRangeFetch(url, headers));
+    // Each range read and the output cross through MEMFS files (stageBlob / takeStagedBlob), not
+    // as converted typed arrays. A range is written and read back within one synchronous call.
+    const net = syncRangeFetch(url, headers);
+    const outPath = blobPath("wcs_out");
+    pyodide.globals.set("_wcs_fetch", (offset, length, path) => stageBlob(pyodide.FS, path, net(offset, length)));
     pyodide.globals.set("_wcs_size", total);
     pyodide.globals.set("_wcs_fmt", format);
     pyodide.globals.set("_wcs_ext", (ext || "bin").toLowerCase());
     pyodide.globals.set("_wcs_target", (target || "glb").toLowerCase());
     pyodide.globals.set("_wcs_progress", conversionProgress(reqId));
+    pyodide.globals.set("_wcs_out_path", outPath);
     try {
-        const result = await pyodide.runPythonAsync(`${PROGRESS_KW_PY}
+        await pyodide.runPythonAsync(`${PROGRESS_KW_PY}${BLOB_OUT_PY}
+import os
 import ada.cadit.wasm_convert as _wc
 
 class _JsRangeFetcher:
     """Range fetcher backed by the host's sync-XHR reader — the in-browser
-    fetch path. adapy stays host-agnostic; the js bridge lives only here."""
+    fetch path. adapy stays host-agnostic; the js bridge lives only here. The host
+    writes each read to a MEMFS file and it is read back from there."""
+    _PATH = "/tmp/_wcs_stream_range"
     def __init__(self, fetch, size):
         self._fetch = fetch
         self._size = int(size)
@@ -1695,20 +1744,34 @@ class _JsRangeFetcher:
     def fetch(self, offset, length):
         if length <= 0:
             return b""
-        return bytes(self._fetch(offset, length).to_py())
+        n = int(self._fetch(offset, length, self._PATH))
+        try:
+            with open(self._PATH, "rb") as f:
+                data = f.read()
+        finally:
+            os.unlink(self._PATH)
+        if len(data) != n:
+            raise OSError(f"range read of {length} bytes at {offset}: {len(data)} staged, {n} fetched")
+        return data
     def close(self):
         pass
 
-_wc.run_stream(
-    _wcs_fmt, _wcs_ext, _wcs_target, _JsRangeFetcher(_wcs_fetch, _wcs_size),
-    **_wc_progress_kw(_wc.run_stream, _wcs_progress),
+_blob_out(
+    _wc.run_stream(
+        _wcs_fmt, _wcs_ext, _wcs_target, _JsRangeFetcher(_wcs_fetch, _wcs_size),
+        **_wc_progress_kw(_wc.run_stream, _wcs_progress),
+    ),
+    _wcs_out_path,
 )
 `);
-        const arr = result.toJs({create_proxies: false});
-        result.destroy();
-        return arr;
+        return takeStagedBlob(pyodide.FS, outPath);
     } finally {
-        for (const g of ["_wcs_fetch", "_wcs_size", "_wcs_fmt", "_wcs_ext", "_wcs_target", "_wcs_progress"]) {
+        try {
+            pyodide.FS.unlink(outPath);
+        } catch (_) {
+            /* fine */
+        }
+        for (const g of ["_wcs_fetch", "_wcs_size", "_wcs_fmt", "_wcs_ext", "_wcs_target", "_wcs_progress", "_wcs_out_path"]) {
             try {
                 pyodide.globals.delete(g);
             } catch (_) {
