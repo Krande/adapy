@@ -82,6 +82,7 @@ register(simulation.SimulationRunHandler())
 register(utility.UtilityHandler())
 register(fea.FeaArtefactsHandler())
 register(fea.FeaMetaHandler())
+register(fea.FeaSourceIndexHandler())
 # Synthetic: a lazy load combination is superposed from the base bake in storage; the handler
 # fetches the source itself, and only for a recipe that needs the raw records.
 register(fea.FeaCaseHandler())

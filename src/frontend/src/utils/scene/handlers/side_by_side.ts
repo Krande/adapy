@@ -1,6 +1,7 @@
 import * as THREE from "three";
 
-import { loadedSourceGroups, useModelState } from "@/state/modelState";
+import { loadedSourceGroups } from "@/state/modelState";
+import { sceneOffset } from "@/state/sceneFrameStore";
 import { requestRender } from "@/state/perfStore";
 import { sideBySideOffsetX } from "@/utils/cellbuilder/sideBySide";
 import { activeViewport, onModelLoaded, type ViewportApi } from "@/viewport/api/viewportApi";
@@ -57,8 +58,7 @@ export function applySideBySideOffset(
   // AND the scene's translation gives the geometry's span relative to the model's own
   // (untranslated) origin, stable across repeated toggles and whatever the current
   // recentring happens to be.
-  const translation = useModelState.getState().translation;
-  const baseX = translation ? translation.x : 0;
+  const baseX = sceneOffset()?.[0] ?? 0;
   const box = new THREE.Box3().setFromObject(group);
   const resultMinX = box.min.x - group.position.x - baseX;
   const resultWidth = box.max.x - box.min.x;

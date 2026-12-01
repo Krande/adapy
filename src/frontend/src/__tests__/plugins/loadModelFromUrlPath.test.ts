@@ -21,6 +21,9 @@ test("loadModelFromUrl goes through loadModel, with the caller's headers, on eit
   assert.match(body, /placement: "overlay"/);
   // Not the three.js loader, and no source registered behind the loader's back.
   assert.doesNotMatch(body, /setupModelLoader|registerLoadedSource/);
+  // No recentring rule of its own: `translate` only when the caller gave one, so it is placed as
+  // the Files tab's load is (databaseLoadRecentres.test.ts shows the difference that made).
+  assert.doesNotMatch(body, /translate: opts\?\.translate \?\?/);
 });
 
 test("the loader hands a URL's headers to whichever viewport it loads into", () => {

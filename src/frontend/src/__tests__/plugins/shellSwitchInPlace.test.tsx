@@ -315,6 +315,58 @@ test("a shell with both a header and a footer draws them without two children sh
   }
 });
 
+test("a shell's header, footer and status bar are all gone after an in-place switch to core's UI, and back, repeatedly", async () => {
+  // Header, Footer and the status bar are siblings. With the shell's id as the key of each, React
+  // saw duplicate keys and lost track of the header: after an in-place switch to core's own UI the
+  // shell's header stayed on screen above core's toolbar.
+  const withFooter: import("@/plugins/uiShells").UiShellSpec = {
+    id: "t-footer",
+    label: "Footer",
+    chrome: { header: header("data-chrome-header"), footer: header("data-chrome-footer"), toolbar: false },
+  };
+  const withStatus: import("@/plugins/uiShells").UiShellSpec = {
+    id: "t-status",
+    label: "Status",
+    chrome: { header: header("data-chrome-header"), statusItems: [{ id: "t-status:hello", text: "hello" }], toolbar: false },
+  };
+  const errors: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    errors.push(args.map(String).join(" "));
+  };
+  const el = dom.container();
+  const root = createRoot(el as unknown as Element);
+  const show = async (spec: import("@/plugins/uiShells").UiShellSpec | null) => {
+    await act(async () => root.render(React.createElement(ComposedLayout, { spec }, React.createElement("div", { "data-body": "" }))));
+    await flush();
+  };
+  const count = (attr: string) => el.querySelectorAll(`[${attr}]`).length;
+  try {
+    for (let i = 0; i < 3; i++) {
+      for (const spec of [withFooter, withStatus]) {
+        await show(spec);
+        assert.equal(count("data-chrome-header"), 1, `round ${i}, ${spec.id}: its header is drawn once`);
+        assert.equal(count("data-chrome-footer"), spec === withFooter ? 1 : 0, `round ${i}, ${spec.id}: its footer`);
+        await show(null);
+        assert.equal(count("data-chrome-header"), 0, `round ${i}, ${spec.id}: no header left over core's UI`);
+        assert.equal(count("data-chrome-footer"), 0, `round ${i}, ${spec.id}: no footer left over core's UI`);
+        assert.equal(P.classicToolbarShown(), true, "core's own toolbar is back");
+      }
+    }
+    assert.deepEqual(
+      errors.filter((e) => /same key/.test(e)),
+      [],
+      "the chrome slots' keys are unique",
+    );
+  } finally {
+    console.error = origError;
+    await act(async () => root.unmount());
+    M.setShellModes([]);
+    P.setClassicShell(null);
+    U.resetUiShells();
+  }
+});
+
 test("a mode switch keeps the layout mounted and the model and the selection as they were (the canvas, and its camera, is never remounted)", async () => {
   const desk: import("@/plugins/uiShells").UiShellSpec = {
     id: "t-modes",

@@ -46,6 +46,8 @@ describe("policy model", () => {
     for (const op of ["fea_bake", "procedural_compile", "plugin_job", "procedural_io", "asset_build", "core_job"] as const) {
       assert.deepEqual(d[op], { "*": ["pyodide", "worker"] });
     }
+    // The record index reads the whole file: the worker first (over the store's network).
+    assert.deepEqual(d.fea_index, { "*": ["worker", "pyodide"] });
     d.convert["*"].push("native");
     assert.deepEqual(model.DEFAULT_EXECUTION_POLICY.convert["*"], ["pyodide", "worker"]);
   });

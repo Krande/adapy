@@ -10,7 +10,7 @@ import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {loadGLTF} from "@/components/viewer/sceneHelpers/asyncModelLoader";
 import {capabilities} from "@/services/capabilities";
 import type {ScopeUrl} from "@/services/viewerApi";
-import {useModelState} from "@/state/modelState";
+import {sceneOffset} from "@/state/sceneFrameStore";
 
 export interface ColorElement {
     key: string;        // element rangeId (== GLB draw-range / node_id)
@@ -69,11 +69,11 @@ async function _addOverlay(op: ViewerOp, scope: ScopeUrl): Promise<void> {
         const gltf = await loadGLTF(url);
         const group = gltf.scene;
         group.name = `__diff_overlay__:${op.label ?? op.blob_key}`;
-        // Loaded models are shifted by a shared centering translation (see
-        // setupModelLoader); apply the same so the overlay lands in the same
-        // frame as the current model instead of at the raw build origin.
-        const translation = useModelState.getState().translation;
-        if (translation) group.position.copy(translation);
+        // Loaded models are placed in the scene frame (state/sceneFrameStore); the diff overlay
+        // joins it, so it lands over the model it compares against, not at the raw build origin.
+        // It is drawn over that content and holds no frame of its own.
+        const offset = sceneOffset();
+        if (offset) group.position.set(offset[0], offset[1], offset[2]);
         // The overlay GLB carries its own (red) material; keep it as-is.
         getViewerRuntime().scene.current!.add(group);
         _overlayGroups.push(group);

@@ -56,7 +56,17 @@ import {
   type SearchCollection,
   type SearchHit,
   type SearchValueCount,
+  type SearchValueList,
 } from "@/services/api/attributeSearch";
+import {
+  filterByPrefix,
+  needsServer,
+  SHOWN,
+  suggestionNote,
+  valueCacheKey,
+  WHOLE_LIST_LIMIT,
+} from "@/assets/valueSuggestions";
+import SuggestionStatus from "./SuggestionStatus";
 import { getSingletonViewerStores } from "@/state/AdaViewerContext";
 import { useAttributeSearchStore } from "@/state/attributeSearchStore";
 import { scopeUrlPart } from "@/state/scopeStore";
@@ -184,6 +194,24 @@ const MultiPick: React.FC<{
   );
 };
 
+const LOOKUP_IDLE = { loading: false, error: null, note: null };
+
+// Whole value lists per (scope, partition, key), shared by every filter row; kept briefly, since
+// a reingest may change them.
+const WHOLE_LIST_TTL_MS = 5 * 60_000;
+const wholeLists = new Map<string, { list: SearchValueList; at: number }>();
+
+function wholeValueList(ck: string): SearchValueList | undefined {
+  const hit = wholeLists.get(ck);
+  if (!hit || Date.now() - hit.at > WHOLE_LIST_TTL_MS) return undefined;
+  return hit.list;
+}
+
+function rememberValueList(ck: string, list: SearchValueList): void {
+  if (wholeLists.size > 200) wholeLists.delete(wholeLists.keys().next().value as string);
+  wholeLists.set(ck, { list, at: Date.now() });
+}
+
 /** One filter row: key, operator, value -- key and value suggested by the index. */
 const FilterRowEditor: React.FC<{
   row: FilterRow;
@@ -195,27 +223,60 @@ const FilterRowEditor: React.FC<{
   onSubmit: () => void;
 }> = ({ row, scope, keysListId, partition, onChange, onRemove, onSubmit }) => {
   const [suggestions, setSuggestions] = useState<SearchValueCount[]>([]);
+  const [lookup, setLookup] = useState<{ loading: boolean; error: string | null; note: string | null }>(LOOKUP_IDLE);
+  // Bumped when a key's whole list lands in the cache, so the lookup below runs again against it.
+  const [cacheTick, setCacheTick] = useState(0);
   const token = activeToken(row.op, row.value);
   const key = row.key.trim();
   useEffect(() => {
     if (!key) {
       setSuggestions([]);
+      setLookup(LOOKUP_IDLE);
       return;
     }
+    // Once per key: its whole list. A complete one is filtered here for every prefix after that;
+    // only an incomplete one (a high-cardinality key) asks the server per prefix, debounced.
+    const ck = valueCacheKey(scope, partition, key);
+    const whole = wholeValueList(ck);
+    if (whole && !needsServer(whole, token)) {
+      setSuggestions(filterByPrefix(whole.values, token));
+      setLookup({ loading: false, error: null, note: suggestionNote(whole) });
+      return;
+    }
+    const wantWhole = !whole;
     const ctl = new AbortController();
-    const t = setTimeout(() => {
-      attributeSearchApi
-        .searchValues(scope, key, { ...partition, prefix: token || undefined, limit: 50 }, ctl.signal)
-        .then(setSuggestions)
-        .catch(() => {
-          // Suggestions only; a key with none (or a failed lookup) still searches.
-        });
-    }, 250);
+    const t = setTimeout(
+      () => {
+        setLookup((s) => ({ ...s, loading: true, error: null }));
+        attributeSearchApi
+          .searchValues(
+            scope,
+            key,
+            wantWhole ? { ...partition, limit: WHOLE_LIST_LIMIT } : { ...partition, prefix: token || undefined, limit: SHOWN },
+            ctl.signal,
+          )
+          .then((list) => {
+            if (ctl.signal.aborted) return;
+            setSuggestions(filterByPrefix(list.values, token));
+            setLookup({ loading: false, error: null, note: suggestionNote(list) });
+            if (wantWhole) {
+              rememberValueList(ck, list);
+              if (!list.complete && token) setCacheTick((n) => n + 1);
+            }
+          })
+          .catch((e: unknown) => {
+            if (ctl.signal.aborted) return;
+            // Suggestions only: the search still runs. Say so instead of staying silent.
+            setLookup({ loading: false, error: e instanceof Error ? e.message : String(e), note: null });
+          });
+      },
+      wantWhole ? 150 : 300,
+    );
     return () => {
       clearTimeout(t);
       ctl.abort();
     };
-  }, [scope, key, token, partition.provider, partition.collection]);
+  }, [scope, key, token, partition.provider, partition.collection, cacheTick]);
   const listId = `attr-search-values-${row.id}`;
   // For a list, each suggestion completes the LAST item, keeping the ones before it.
   const head = opTakesList(row.op) && row.value.includes(",") ? row.value.slice(0, row.value.lastIndexOf(",") + 1) + " " : "";
@@ -256,6 +317,7 @@ const FilterRowEditor: React.FC<{
       ) : (
         <span className="flex-1 min-w-0 truncate px-2 text-gray-500">{row.op === "exists" ? "any value" : "not set on the node"}</span>
       )}
+      {takesValue && <SuggestionStatus {...lookup} />}
       <datalist id={listId}>
         {takesValue && suggestions.map((s) => (
           <option key={valueText(s.value)} value={head + valueText(s.value)}>

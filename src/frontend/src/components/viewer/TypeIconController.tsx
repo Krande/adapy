@@ -1,6 +1,7 @@
 import React from "react";
 
 import { useModelState } from "@/state/modelState";
+import { sceneOffset, useSceneFrameStore } from "@/state/sceneFrameStore";
 import { useCellBuilderStore } from "@/state/cellBuilderStore";
 import { useObjectInfoStore } from "@/state/objectInfoStore";
 import { useTreeViewStore } from "@/state/treeViewStore";
@@ -68,14 +69,14 @@ function init(viewport: ViewportApi, h: OverlayHandle): (() => void) | void {
     const icons = useTypeIconsStore.getState();
     if (!icons.enabled) return;
     const cb = useCellBuilderStore.getState();
-    const t = useModelState.getState().translation;
+    const t = sceneOffset();
     const placed = layoutTypeIcons({
       cells: cb.cells,
       systems: cb.systems,
       equipmentTypes: cb.equipmentTypes,
       show: { equipment: icons.showEquipment, media: icons.showMedia, missing: icons.showMissing },
       scale: typeIconScale(viewport.modelBounds(), cb.cells),
-      translation: t ? [t.x, t.y, t.z] : null,
+      translation: t ? [t[0], t[1], t[2]] : null,
       routeCentre: (system) =>
         viewport.objectsCentre(systemRouteRanges(system).map(([model, id]) => ({ model, id }))),
     });
@@ -111,11 +112,10 @@ function init(viewport: ViewportApi, h: OverlayHandle): (() => void) | void {
       rebuild();
   });
   const unsubModel = useModelState.subscribe((s, prev) => {
-    if (
-      s.translation !== prev.translation ||
-      s.boundingBox !== prev.boundingBox
-    )
-      rebuild();
+    if (s.boundingBox !== prev.boundingBox) rebuild();
+  });
+  const unsubFrame = useSceneFrameStore.subscribe((s, prev) => {
+    if (s.offset !== prev.offset) rebuild();
   });
   // A viewport that keeps no model state announces its model instead.
   const unsubLoaded = onModelLoaded(rebuild);
@@ -131,6 +131,7 @@ function init(viewport: ViewportApi, h: OverlayHandle): (() => void) | void {
     unsubIcons();
     unsubCells();
     unsubModel();
+    unsubFrame();
     unsubLoaded();
     unsubTree();
   };

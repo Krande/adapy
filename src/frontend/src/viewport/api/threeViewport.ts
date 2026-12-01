@@ -9,6 +9,7 @@ import type {OrbitControls} from "three/examples/jsm/controls/OrbitControls";
 import {type CameraView} from "@/layout/coreCommandIds";
 import {loadedSourceGroups, useModelState} from "@/state/modelState";
 import {useObjectInfoStore} from "@/state/objectInfoStore";
+import {sceneOffset} from "@/state/sceneFrameStore";
 import {requestRender} from "@/state/perfStore";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {useTreeViewStore} from "@/state/treeViewStore";
@@ -100,11 +101,10 @@ function treeNamePath(model: string, id: string): {name: string | null; path: st
 }
 
 /** The three.js selection, a box per draw range in the model's own coordinates: the range's world
- *  box less the offset the loader recentred the models by (state/modelState's `translation`). */
+ *  box less the scene frame's offset (state/sceneFrameStore). */
 export function threeSelectionBoxes(): SelectedObjectBox[] {
     const out: SelectedObjectBox[] = [];
-    const t = useModelState.getState().translation;
-    const offset = t ? [t.x, t.y, t.z] : null;
+    const offset = sceneOffset();
     for (const [mesh, ids] of useSelectedObjectStore.getState().selectedObjects) {
         const model = isBatched(mesh) && ids.size ? modelKeyOf(mesh) : undefined;
         const rb = model ? rangeBounds(mesh as CustomBatchedMesh) : null;

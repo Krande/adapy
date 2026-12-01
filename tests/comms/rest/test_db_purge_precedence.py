@@ -1,0 +1,693 @@
+"""Admin -> Database: purging out-of-date data, one copy per collection across providers, and value
+suggestions that never scan a large partition past a time budget.
+
+Always-on tests cover the pure rules (precedence, superseded revisions, staging groups, the top-N
+histogram, header hints) and the routes with the database layer stubbed. The live-Postgres tests
+(skipped unless ADA_TEST_POSTGRES_URL is set) use throwaway providers and collection names and
+remove everything they made -- partitions, grants, rules, resolutions, overlaps, runs, previews.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import gzip
+import json
+import os
+import tempfile
+import uuid
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+os.environ.setdefault("ADA_VIEWER_STORAGE_KIND", "local")
+os.environ.setdefault("ADA_VIEWER_LOCAL_PATH", tempfile.mkdtemp(prefix="ada-test-storage-"))
+
+import pytest
+from fastapi.testclient import TestClient
+
+from ada.assets.manifest import MANIFEST_FILENAME, MANIFEST_SCHEMA
+from ada.comms.rest import db as dbm
+from ada.comms.rest.app import create_app
+from ada.comms.rest.config import AuthConfig, LocalConfig, QueueConfig, Settings
+from ada.comms.rest.db import attr_precedence as ap
+from ada.comms.rest.db import attribute_index as ai
+from ada.comms.rest.db import db_purge as dp
+from ada.comms.rest.routes import admin_db
+from ada.comms.rest.storage import FileEntry
+
+POSTGRES_URL = os.environ.get("ADA_TEST_POSTGRES_URL", "").strip()
+needs_postgres = pytest.mark.skipif(not POSTGRES_URL, reason="ADA_TEST_POSTGRES_URL not set")
+
+
+# --- precedence rules (pure) ----------------------------------------------------------------------
+
+
+def _rule(pattern="*", collection=None, providers=("provider-a", "provider-b"), cov=0.95, at="2026-01-01"):
+    return ap.Rule(pattern, collection, tuple(providers), "shadow", cov, None, at)
+
+
+def test_the_most_specific_rule_wins():
+    rules = [
+        _rule("*"),
+        _rule("projects/*", providers=("provider-b", "provider-a")),
+        _rule("projects/p1", providers=("provider-c", "provider-a")),
+        _rule("*", collection="collection-x", providers=("provider-d", "provider-a")),
+    ]
+    assert ap.rule_for(rules, "shared", "collection-y").providers[0] == "provider-a"
+    assert ap.rule_for(rules, "projects/p2", "collection-y").providers[0] == "provider-b"
+    assert ap.rule_for(rules, "projects/p1", "collection-y").providers[0] == "provider-c"
+    # A collection rule beats any scope-wide one, even an exact scope's.
+    assert ap.rule_for(rules, "projects/p1", "collection-x").providers[0] == "provider-d"
+    assert ap.rule_for([], "shared", "collection-x") is None
+    assert ap.scope_specificity("users/*", "projects/p1") is None
+
+
+def test_rules_are_checked():
+    ok = {"scope_pattern": "projects/*", "collection": "Collection-X", "providers": ["provider-a", "provider-b"]}
+    r = ap.parse_rule(ok)
+    assert r.collection == "collection-x" and r.mode == "shadow" and r.min_coverage == 0.95
+    for bad in (
+        {**ok, "providers": ["provider-a"]},
+        {**ok, "providers": ["provider-a", "provider-a"]},
+        {**ok, "mode": "delete"},
+        {**ok, "min_coverage": 0},
+        {**ok, "min_coverage": 1.5},
+        {**ok, "scope_pattern": ""},
+        "nope",
+    ):
+        with pytest.raises(ap.PrecedenceError):
+            ap.parse_rule(bad)
+    with pytest.raises(ap.PrecedenceError):
+        ap.parse_rules([ok, ok])  # two rules for one (scope, collection)
+
+
+def _p(provider, collection="collection-x", scope="shared", **kw):
+    return {"provider": provider, "collection": collection, "scope": scope,
+            "part_key": f"{scope}|{provider}|{collection}", **kw}  # fmt: skip
+
+
+def test_a_shadowed_partition_is_hidden_only_while_its_winner_is_readable():
+    a, b = _p("provider-a"), _p("provider-b", shadowed_by="provider-a")
+    kept, hidden = ap.apply_precedence([a, b], [], {}, "shared")
+    assert [p["provider"] for p in kept] == ["provider-a"]
+    assert hidden[0]["hidden_by"] == "provider-a" and hidden[0]["hidden_reason"] == "shadowed"
+    # The caller cannot read the winner: the loser answers.
+    kept, hidden = ap.apply_precedence([b], [], {}, "shared")
+    assert kept == [b] and hidden == []
+
+
+def test_a_rule_hides_a_loser_only_with_enough_measured_coverage():
+    a, b = _p("provider-a"), _p("provider-b")
+    rules = [_rule(providers=("provider-a", "provider-b"))]
+    kept, _ = ap.apply_precedence([a, b], rules, {}, "shared")
+    assert len(kept) == 2  # never measured: nothing hidden
+    cov = {("collection-x", "provider-b", "provider-a"): 0.5}
+    assert len(ap.apply_precedence([a, b], rules, cov, "shared")[0]) == 2
+    cov = {("collection-x", "provider-b", "provider-a"): 0.97}
+    kept, hidden = ap.apply_precedence([a, b], rules, cov, "shared")
+    assert [p["provider"] for p in kept] == ["provider-a"] and hidden[0]["hidden_reason"] == "precedence"
+    # A provider the rule does not name is never hidden by it; another collection is untouched.
+    c, other = _p("provider-c"), _p("provider-b", collection="collection-y")
+    kept, _ = ap.apply_precedence([a, b, c, other], rules, cov, "shared")
+    assert {(p["provider"], p["collection"]) for p in kept} == {
+        ("provider-a", "collection-x"),
+        ("provider-c", "collection-x"),
+        ("provider-b", "collection-y"),
+    }
+
+
+def test_a_winner_hidden_by_a_third_provider_hides_nothing():
+    a, b, c = _p("provider-a"), _p("provider-b"), _p("provider-c", shadowed_by="provider-b")
+    b["shadowed_by"] = "provider-a"
+    kept, _ = ap.apply_precedence([a, b, c], [], {}, "shared")
+    # b loses to a; c was shadowed by b, which is hidden -- so c is read.
+    assert sorted(p["provider"] for p in kept) == ["provider-a", "provider-c"]
+    # Two copies shadowing each other never settle: both are read rather than neither.
+    x, y = _p("provider-a", shadowed_by="provider-b"), _p("provider-b", shadowed_by="provider-a")
+    assert len(ap.apply_precedence([x, y], [], {}, "shared")[0]) == 2
+
+
+def test_coverage_index_takes_both_directions_and_the_best_scope_pair():
+    rows = [
+        {"collection": "x", "provider_a": "provider-a", "provider_b": "provider-b", "a_in_b": 0.4, "b_in_a": 0.99},
+        {"collection": "x", "provider_a": "provider-a", "provider_b": "provider-b", "a_in_b": 0.6, "b_in_a": None},
+    ]
+    cov = ap.coverage_index(rows)
+    assert cov[("x", "provider-a", "provider-b")] == 0.6 and cov[("x", "provider-b", "provider-a")] == 0.99
+
+
+def test_a_loser_reads_its_own_scope_then_shared_then_the_store_through_a_grant():
+    own = {"scope": "projects/p1"}
+    shared = {"scope": "shared"}
+    store = {"scope": "providers", "has_grant": False}
+    assert ap.winner_for("projects/p1", [store, shared, own]) == (own, False)
+    assert ap.winner_for("projects/p1", [store, shared]) == (shared, False)
+    assert ap.winner_for("projects/p1", [store]) == (store, True)
+    assert ap.winner_for("projects/p1", [{**store, "has_grant": True}])[1] is False
+    assert ap.winner_for("providers", [shared]) is None  # the store reads only the store
+    assert ap.winner_for("corpus/c1", [store]) is None  # a corpus is never granted into
+
+
+# --- the attribute-index header and the value histogram (pure) -------------------------------------
+
+
+def test_header_hints_are_optional_and_never_fatal():
+    assert ai.header_hints({}) == (None, None, [])
+    mk, cov, warn = ai.header_hints({"match_key": "source_ref", "coverage": {"provider-a": 0.98}})
+    assert mk == "source_ref" and cov == {"provider-a": 0.98} and warn == []
+    mk, cov, warn = ai.header_hints({"match_key": "node_id", "coverage": {"provider-a": 2}})
+    assert mk is None and cov is None and len(warn) == 2
+
+
+def test_a_high_cardinality_key_keeps_its_top_values(monkeypatch):
+    monkeypatch.setattr(ai, "VALUE_STATS_MAX_DISTINCT", 10)
+    stats = ai._ValueStats()
+    for i in range(500):
+        stats.add({"NAME": f"n{i}", "FUNC": "COMMON" if i % 2 else f"rare{i}", "TYPE": "T"})
+    stats.add({"LONG": "x" * (ai.VALUE_STATS_MAX_LEN + 1)})
+    assert stats.high == {"NAME", "FUNC", "LONG"} and stats.truncated == {"NAME", "FUNC", "LONG"}
+    recs = stats.records("pk")
+    func = {v: n for _, k, v, n in recs if k == "FUNC"}
+    assert len(func) <= 10 and func["COMMON"] == 250
+    assert {v for _, k, v, _ in recs if k == "TYPE"} == {"T"}
+    assert not [r for r in recs if r[1] == "LONG"]
+    assert len(stats.values["NAME"]) < 20  # memory stays bounded at 2N
+
+
+# --- superseded revisions and staging (pure) -------------------------------------------------------
+
+
+def _manifest(collection, subject, revision, *, provider="provider-a", hierarchy=None, keys=()):
+    doc = {
+        "schema": MANIFEST_SCHEMA,
+        "provider": provider,
+        "collection": collection,
+        "subject": subject,
+        "revision": revision,
+        "produced_at": "2026-01-01T00:00:00Z",
+        "published_at": "2026-01-01T00:00:00Z",
+        "artefacts": [{"role": f"r{i}", "sha256": "0" * 64, "size": 1, "key": k} for i, k in enumerate(keys)],
+    }
+    if hierarchy:
+        doc["hierarchy_revision"] = hierarchy
+    return json.dumps(doc).encode()
+
+
+R1, R2, R3, R4 = "20260101T000000Z", "20260201T000000Z", "20260301T000000Z", "20260401T000000Z"
+
+
+def _rev_keys(c, s, r, files=("asset.json", "data.bin")):
+    return {f"assets/{c}/{s}/{r}/{f}": 100 for f in files}
+
+
+def test_only_revisions_older_than_the_newest_complete_one_and_unnamed_go():
+    c = "collection-x"
+    sizes = {
+        **_rev_keys(c, c, R1),  # the collection's old hierarchy: named by a leaf -> kept
+        **_rev_keys(c, c, R2),  # superseded, unnamed -> goes
+        **_rev_keys(c, c, R3),  # newest complete
+        **_rev_keys(c, c, R4, files=("data.bin",)),  # still being written (no manifest) -> kept
+        **_rev_keys(c, "node-1", R1),  # its source blob is named by node-1@R2 -> kept
+        **_rev_keys(c, "node-1", R2),
+    }
+    kept = dp.kept_manifest_keys(c, sizes)
+    assert sorted(kept) == [f"assets/{c}/{c}/{R3}/{MANIFEST_FILENAME}", f"assets/{c}/node-1/{R2}/{MANIFEST_FILENAME}"]
+    manifests = {
+        kept[0]: _manifest(c, c, R3),
+        kept[1]: _manifest(c, "node-1", R2, hierarchy=R1, keys=[f"assets/{c}/node-1/{R1}/data.bin"]),
+    }
+    items, protected = dp.superseded_plan(c, sizes, manifests)
+    assert [(i["subject"], i["revision"]) for i in items] == [(c, R2)]
+    assert items[0]["keys"][0].endswith(MANIFEST_FILENAME) and items[0]["bytes"] == 200
+    assert {(p["subject"], p["revision"]) for p in protected} == {(c, R1), ("node-1", R1)}
+    # Another provider's subjects are left alone when one is named.
+    assert dp.superseded_plan(c, sizes, manifests, provider="provider-b")[0] == []
+
+
+def test_an_unreadable_manifest_protects_its_whole_collection():
+    c = "collection-x"
+    sizes = {**_rev_keys(c, c, R1), **_rev_keys(c, c, R2)}
+    items, protected = dp.superseded_plan(c, sizes, {f"assets/{c}/{c}/{R2}/{MANIFEST_FILENAME}": None})
+    assert items == [] and "could not be read" in protected[0]["reason"]
+    items, _ = dp.superseded_plan(c, sizes, {f"assets/{c}/{c}/{R2}/{MANIFEST_FILENAME}": b"{garbage"})
+    assert items == []
+
+
+class _MemStore:
+    """An object store in memory: what the asset-revision kind lists, reads and deletes."""
+
+    def __init__(self, blobs: dict[str, bytes]):
+        self.blobs = dict(blobs)
+
+    async def list_child_names(self, scope, prefix):
+        return sorted({k[len(prefix) :].split("/", 1)[0] for k in self.blobs if k.startswith(prefix)})
+
+    async def list_prefix(self, scope, prefix):
+        return [FileEntry(k, len(v), None) for k, v in self.blobs.items() if k.startswith(prefix)]
+
+    async def get_bytes(self, scope, key):
+        return self.blobs[key]
+
+    async def delete_many(self, scope, keys):
+        for k in keys:
+            self.blobs.pop(k, None)  # idempotent: a key already gone is fine
+        return []
+
+
+@pytest.mark.asyncio
+async def test_superseded_revisions_are_planned_from_the_store_and_deleted_when_confirmed():
+    c = "collection-x"
+    blobs = {
+        f"assets/{c}/{c}/{R1}/asset.json": _manifest(c, c, R1),
+        f"assets/{c}/{c}/{R1}/data.bin": b"old",
+        f"assets/{c}/{c}/{R2}/asset.json": _manifest(c, c, R2),
+        f"assets/{c}/{c}/{R2}/data.bin": b"new",
+        "assets/_staging/s1/a.gz": b"x",
+    }
+    store = _MemStore(blobs)
+    spec = dp.parse_spec({"kinds": ["asset_revisions"], "scope": "providers"})
+    items, protected = await dp._plan_asset_revisions(store, "providers", spec)
+    assert [(i["revision"], i["bytes"]) for i in items] == [(R1, len(blobs[f"assets/{c}/{c}/{R1}/asset.json"]) + 3)]
+    plan = {"asset_revisions": {"items": items, "protected": protected}}
+    await dp._run_object_kinds(None, store, spec, plan)
+    assert sorted(store.blobs) == sorted(k for k in blobs if f"/{R1}/" not in k)
+    assert plan["asset_revisions"]["items"] and not plan["asset_revisions"]["errors"]
+    # Confirmed again (nothing left to delete): skipped as changed, never an error.
+    await dp._run_object_kinds(None, store, spec, {"asset_revisions": {"items": items, "protected": []}})
+
+
+def test_staging_groups_know_their_newest_write():
+    old, new = "2026-01-01T00:00:00+00:00", "2026-06-01T00:00:00+00:00"
+    groups = dp.staging_groups(
+        [
+            FileEntry("assets/_staging/s1/a.gz", 10, old),
+            FileEntry("assets/_staging/s1/b.gz", 5, new),
+            FileEntry("assets/_staging/s2/a.gz", 1, None),
+            FileEntry("assets/_staging/stray", 1, old),
+        ]
+    )
+    assert set(groups) == {"s1", "s2"}
+    assert groups["s1"]["bytes"] == 15 and groups["s1"]["newest"].isoformat() == new
+    assert groups["s2"]["unknown_age"] is True
+
+
+def test_purge_specs_are_checked_and_canonical():
+    spec = dp.parse_spec({"kinds": ["staging", "unlisted", "staging"], "collection": "Collection-X"})
+    assert spec == {"kinds": ["staging", "unlisted"], "scope": None, "provider": None, "collection": "collection-x",
+                    "older_than_days": 7}  # fmt: skip
+    assert dp.canonical(spec) == dp.canonical(dict(reversed(list(spec.items()))))
+    for bad in ({}, {"kinds": []}, {"kinds": ["everything"]}, {"kinds": ["staging"], "older_than_days": 0},
+                {"kinds": ["staging"], "scope": "nowhere"}, {"kinds": ["staging"], "provider": ""}):  # fmt: skip
+        with pytest.raises(dp.PurgeError):
+            dp.parse_spec(bad)
+    assert dp.part_key_of_table("attr_n_0123456789abcdef_01234567") == "0123456789abcdef"
+    assert dp.part_key_of_table("attr_p_prov_coll_0123456789abcdef") == "0123456789abcdef"
+    assert dp.part_key_of_table("attr_provider_precedence") is None
+
+
+# --- routes (database layer stubbed) ---------------------------------------------------------------
+
+
+def _settings(tmp_path) -> Settings:
+    return Settings(
+        storage_kind="local",
+        s3=None,
+        local=LocalConfig(path=str(tmp_path), prefix=""),
+        host="127.0.0.1",
+        port=0,
+        static_path="",
+        queue=QueueConfig(
+            url=None,
+            stream="ada",
+            subject="ada.viewer.jobs.convert",
+            kv_bucket="ada-viewer-jobs",
+            durable="ada-viewer-worker",
+        ),
+        auth=AuthConfig(enabled=False, issuer="", client_id="", audience="", admin_group="", cli_token_secret=""),
+        database_url="",
+    )
+
+
+def test_the_purge_route_previews_unless_confirmed_with_the_previews_token(tmp_path, monkeypatch):
+    calls = []
+
+    async def preview(pool, storage, spec, *, user):
+        calls.append(("preview", spec))
+        return {"dry_run": True, "token": "tok", "kinds": {}}
+
+    async def confirm(pool, storage, spec, token, *, user, vacuum):
+        calls.append(("confirm", spec, token))
+        if token != "tok":
+            raise dp.PurgeConflict("no such preview: preview again")
+        return {"dry_run": False, "token": token}
+
+    monkeypatch.setattr(dp, "preview", preview)
+    monkeypatch.setattr(dp, "confirm", confirm)
+    with TestClient(create_app(_settings(tmp_path))) as c:
+        c.app.state.db_pool = object()
+        body = {"kinds": ["zombie_runs"]}
+        assert c.post("/api/admin/db/purge", json=body).json()["token"] == "tok"
+        assert c.post("/api/admin/db/purge", json={**body, "dry_run": "false"}).json()["dry_run"] is True
+        assert c.post("/api/admin/db/purge", json={**body, "dry_run": False}).status_code == 400  # no token
+        assert c.post("/api/admin/db/purge", json={**body, "dry_run": False, "token": "old"}).status_code == 409
+        r = c.post("/api/admin/db/purge", json={**body, "dry_run": False, "token": "tok"})
+        assert r.status_code == 200 and r.json()["dry_run"] is False
+        assert c.post("/api/admin/db/purge", json={"kinds": ["all"]}).status_code == 400
+    assert [k for k, *_ in calls] == ["preview", "preview", "confirm", "confirm"]
+
+
+def test_the_resolve_route_is_a_dry_run_and_its_body_is_checked(tmp_path, monkeypatch):
+    seen = []
+
+    async def resolve(pool, **kw):
+        seen.append(kw)
+        return {"dry_run": kw["dry_run"], "resolved": 0, "errors": [], "collections": [], "grants": []}
+
+    async def audit(*a, **kw):
+        return None
+
+    monkeypatch.setattr(ap, "resolve", resolve)
+    monkeypatch.setattr(dbm, "insert_audit", audit)
+    with TestClient(create_app(_settings(tmp_path))) as c:
+        c.app.state.db_pool = object()
+        ok = {"keep_provider": "provider-a", "collections": ["collection-x"]}
+        assert c.post("/api/admin/db/attr-resolve", json=ok).json()["dry_run"] is True
+        assert c.post("/api/admin/db/attr-resolve", json={**ok, "dry_run": False}).json()["dry_run"] is False
+        for bad in (
+            {"keep_provider": "provider-a"},  # neither collections nor all
+            {**ok, "all": True},  # both
+            {**ok, "mode": "delete"},
+            {**ok, "min_coverage": 2},
+            {**ok, "keep_provider": ""},
+            {**ok, "scope": "nowhere"},
+        ):
+            assert c.post("/api/admin/db/attr-resolve", json=bad).status_code == 400, bad
+    assert seen[0]["collections"] == ["collection-x"] and seen[0]["mode"] == "shadow"
+    assert admin_db.parse_resolve({"keep_provider": "provider-a", "all": True})["collections"] is None
+
+
+def test_the_precedence_route_refuses_a_bad_rule_before_saving(tmp_path, monkeypatch):
+    saved = []
+
+    async def set_rules(pool, rules, *, set_by):
+        saved.append(rules)
+        return rules
+
+    monkeypatch.setattr(ap, "set_rules", set_rules)
+    with TestClient(create_app(_settings(tmp_path))) as c:
+        c.app.state.db_pool = object()
+        r = c.put("/api/admin/db/attr-precedence", json={"rules": [{"providers": ["provider-a"]}]})
+        assert r.status_code == 400 and saved == []
+        r = c.put("/api/admin/db/attr-precedence", json={"rules": [{"providers": ["provider-a", "provider-b"]}]})
+        assert r.status_code == 200 and r.json()["rules"][0]["scope_pattern"] == "*"
+
+
+# --- live Postgres --------------------------------------------------------------------------------
+
+
+def _nodes(prefix: str, n: int, *, start: int = 0) -> list[dict]:
+    out = [
+        {"node_id": f"{prefix}-site", "parent_id": None, "full_name": "/SITE", "kind": "SITE", "depth": 1, "attrs": {}}
+    ]
+    for i in range(start, start + n):
+        out.append(
+            {"node_id": f"{prefix}-{i}", "parent_id": f"{prefix}-site", "full_name": f"/SITE/N{i}",
+             "source_ref": f"=1/{i}", "kind": "EQUI", "depth": 2,
+             "attrs": {"TYPE": "EQUI", "FUNC": f"F{i % 7}", "NAME": f"name-{i}"}}  # fmt: skip
+        )
+    return out
+
+
+def _index(provider, collection, nodes, revision="r1") -> bytes:
+    header = {"schema": ai.ATTRIBUTE_INDEX_SCHEMA, "provider": provider, "collection": collection, "revision": revision}
+    return gzip.compress(("\n".join([json.dumps(header)] + [json.dumps(n) for n in nodes]) + "\n").encode())
+
+
+async def _chunks(data: bytes):
+    yield data
+
+
+@contextlib.asynccontextmanager
+async def _world():
+    pool = await dbm.init_pool(POSTGRES_URL)
+    tag = uuid.uuid4().hex[:6]
+    w = SimpleNamespace(
+        pool=pool,
+        a=f"test-a-{tag}",  # the provider kept
+        b=f"test-b-{tag}",  # the provider that loses
+        coll=f"coll{tag}",
+        project=f"projects/test-prec-{tag}",
+    )
+    try:
+        yield w
+    finally:
+        provs = [w.a, w.b]
+        for r in await pool.fetch(
+            "SELECT scope, provider, collection FROM attr_collections WHERE provider = ANY($1)", provs
+        ):
+            await ai.drop_attr_collection(pool, scope=r["scope"], provider=r["provider"], collection=r["collection"])
+        await pool.execute("DELETE FROM provider_grants WHERE provider = ANY($1)", provs)
+        await pool.execute("DELETE FROM attr_resolutions WHERE loser = ANY($1) OR winner = ANY($1)", provs)
+        await pool.execute("DELETE FROM attr_overlaps WHERE provider_a = ANY($1) OR provider_b = ANY($1)", provs)
+        await pool.execute("DELETE FROM attr_provider_precedence WHERE $1 = ANY(providers)", w.a)
+        await pool.execute("DELETE FROM asset_sweep_runs WHERE provider = ANY($1)", provs)
+        await pool.execute("DELETE FROM db_purges WHERE spec->>'provider' = ANY($1)", provs)
+        await pool.execute("DELETE FROM audit_log WHERE key LIKE 'db_purge/%' AND user_sub = $1", f"tester-{tag}")
+        await dbm.close_pool(pool)
+
+
+async def _ingest(w, scope, provider, nodes, collection=None):
+    return await ai.ingest_attribute_index(
+        w.pool, scope=scope, provider=provider, chunks=_chunks(_index(provider, collection or w.coll, nodes))
+    )
+
+
+async def _names(w, scope, **kw) -> list[tuple[str, str]]:
+    res = await ai.search_attributes(
+        w.pool, scope=scope, query=ai.parse_search_query({"collections": [w.coll], "limit": 1000}), **kw
+    )
+    return sorted((r["provider"], r["full_name"]) for r in res["rows"])
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_a_rule_with_measured_coverage_leaves_one_copy_per_collection():
+    async with _world() as w:
+        await _ingest(w, "shared", w.a, _nodes("a", 60))
+        await _ingest(w, "shared", w.b, _nodes("b", 60))
+        both = await _names(w, "shared")
+        assert {p for p, _ in both} == {w.a, w.b}
+
+        rule = ap.parse_rule({"collection": w.coll, "providers": [w.a, w.b]})
+        await ap.upsert_rule(w.pool, rule, set_by="tester")
+        assert {p for p, _ in await _names(w, "shared")} == {w.a, w.b}  # not measured yet: nothing hidden
+
+        refreshed = await ap.refresh_overlaps(w.pool, collections=[w.coll])
+        assert refreshed["measured"] == 1 and not refreshed["errors"]
+        listing = await ap.list_overlaps(w.pool)
+        [group] = [g for g in listing["groups"] if g["collection"] == w.coll]
+        assert group["pairs"][0]["a_in_b"] == 1.0 and group["pairs"][0]["b_in_a"] == 1.0
+        assert {m["provider"] for m in group["members"]} == {w.a, w.b}
+
+        one = await _names(w, "shared")
+        assert {p for p, _ in one} == {w.a} and len(one) == 61
+        assert await ai.list_attr_keys(w.pool, scope="shared", collection=w.coll) == ["FUNC", "NAME", "TYPE"]
+        vals = await ai.attr_values(w.pool, scope="shared", key="FUNC", collection=w.coll)
+        assert sum(v["count"] for v in vals["values"]) == 60 and vals["complete"]
+        # Naming only the loser still reads it.
+        res = await ai.search_attributes(
+            w.pool, scope="shared", query=ai.parse_search_query({"collections": [w.coll], "providers": [w.b]})
+        )
+        assert res["rows"] and all(r["provider"] == w.b for r in res["rows"])
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_resolving_grants_the_winner_first_and_the_project_keeps_its_results():
+    """The real case: the loser is a project's own copy, the winner lives in the provider store,
+    and the project has no grant on it yet."""
+    async with _world() as w:
+        await _ingest(w, w.project, w.b, _nodes("b", 40))
+        await _ingest(w, "providers", w.a, _nodes("a", 40))
+        before = [n for _, n in await _names(w, w.project)]
+        assert len(before) == 41
+
+        plan = await ap.resolve(w.pool, keep_provider=w.a, collections=[w.coll], mode="drop")
+        assert plan["dry_run"] and not plan["refused"]
+        [entry] = plan["collections"]
+        assert entry["scope"] == w.project and entry["keep"]["scope"] == "providers"
+        assert entry["grant"] == {"target_scope": w.project, "provider": w.a, "collection": w.coll}
+        assert entry["rows"] == 41 and entry["frees_bytes"] > 0 and entry["coverage"] == 1.0
+        assert await dbm.granted_datasets(w.pool, target_scope=w.project, permission="attributes") == []
+
+        done = await ap.resolve(w.pool, keep_provider=w.a, collections=[w.coll], mode="drop", dry_run=False,
+                                resolved_by="tester")  # fmt: skip
+        assert done["resolved"] == 1 and not done["errors"]
+        granted = await dbm.granted_datasets(w.pool, target_scope=w.project, permission="attributes")
+        assert granted == [(w.a, w.coll)]
+        after = await _names(w, w.project, granted=granted)
+        assert {p for p, _ in after} == {w.a} and [n for _, n in after] == before
+
+        # Neither an ingest nor a sweep brings the loser back.
+        again = await _ingest(w, w.project, w.b, _nodes("b", 40))
+        assert again["shadowed_by"] == w.a and again["rows"] == 0
+        async with w.pool.acquire() as conn:
+            cover = await ap.covering_provider(conn, scope="providers", provider=w.b, collection=w.coll)
+        assert cover == {"provider": w.a, "scope": "providers", "reason": "resolved"}
+        run = await dbm.insert_asset_sweep_run(
+            w.pool, scope="providers", provider=w.b, plugin_id="p", job="sweep", settings={},
+            collections=[w.coll], requested_by="tester", requested_via="user",
+        )  # fmt: skip
+        assert await dbm.skip_covered_asset_sweep_item(w.pool, run["id"], 0, provider=w.b, collection=w.coll)
+        item = (await dbm.get_asset_sweep_run(w.pool, run["id"]))["items"][0]
+        assert item["status"] == "skipped" and item["message"] == f"skipped (covered by {w.a})"
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_resolving_refuses_a_loser_the_winner_does_not_cover():
+    async with _world() as w:
+        await _ingest(w, "shared", w.a, _nodes("a", 20))
+        await _ingest(w, "shared", w.b, _nodes("b", 40, start=10))  # half of it is b's alone
+        plan = await ap.resolve(w.pool, keep_provider=w.a, collections=[w.coll], dry_run=False)
+        assert plan["collections"] == [] and plan["refused"][0]["coverage"] < 0.95
+        assert {p for p, _ in await _names(w, "shared")} == {w.a, w.b}
+        # Shadow mode keeps the loser on disk, hidden.
+        await ap.resolve(w.pool, keep_provider=w.a, collections=[w.coll], min_coverage=0.2, dry_run=False)
+        assert {p for p, _ in await _names(w, "shared")} == {w.a}
+        assert (
+            await w.pool.fetchval(
+                "SELECT shadowed_by FROM attr_collections WHERE provider = $1 AND collection = $2", w.b, w.coll
+            )
+            == w.a
+        )
+
+
+class _NoStorage:
+    async def list_child_names(self, scope, prefix):
+        return []
+
+    async def list_prefix(self, scope, prefix):
+        return []
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_purge_previews_then_runs_exactly_that_once():
+    async with _world() as w:
+        tag = w.a.rsplit("-", 1)[-1]
+        user = f"tester-{tag}"
+        await _ingest(w, "shared", w.b, _nodes("b", 10))
+        await _ingest(w, "shared", w.b, _nodes("b", 10), collection=f"{w.coll}keep")
+        # The provider's listing no longer offers the first collection, for ten days now.
+        await dbm.record_source_listing(w.pool, provider=w.b, offered=[f"{w.coll}keep"])
+        await w.pool.execute(
+            "UPDATE attr_collections SET source_checked_at = NOW() - INTERVAL '10 days' "
+            "WHERE provider = $1 AND collection = $2",
+            w.b,
+            w.coll,
+        )
+        await w.pool.execute(
+            "INSERT INTO asset_sweep_runs (scope, provider, plugin_id, job, requested_via, status, heartbeat_at) "
+            "VALUES ('providers', $1, 'p', 'sweep', 'user', 'running', NOW() - INTERVAL '3 days')",
+            w.b,
+        )
+        spec = dp.parse_spec({"kinds": ["unlisted", "zombie_runs"], "provider": w.b})
+        pre = await dp.preview(w.pool, _NoStorage(), spec, user=user)
+        assert pre["kinds"]["unlisted"]["count"] == 1 and pre["kinds"]["zombie_runs"]["count"] == 1
+        assert pre["collections"][0]["collection"] == w.coll and pre["collections"][0]["rows"] == 11
+        assert pre["kinds"]["unlisted"]["bytes"] > 0
+
+        with pytest.raises(dp.PurgeConflict):  # another spec than the one previewed
+            await dp.confirm(w.pool, _NoStorage(), {**spec, "kinds": ["unlisted"]}, pre["token"], user=user)
+        done = await dp.confirm(w.pool, _NoStorage(), spec, pre["token"], user=user)
+        assert done["kinds"]["unlisted"]["count"] == 1 and done["kinds"]["zombie_runs"]["count"] == 1
+        assert "attr_values" in done["vacuum"]["ran"]
+        left = {
+            r["collection"]
+            for r in await w.pool.fetch("SELECT collection FROM attr_collections WHERE provider = $1", w.b)
+        }
+        assert left == {f"{w.coll}keep"}
+        assert await w.pool.fetchval("SELECT status FROM asset_sweep_runs WHERE provider = $1", w.b) == "cancelled"
+        assert (
+            await w.pool.fetchval(
+                "SELECT count(*) FROM audit_log WHERE action = 'db_purge' AND key LIKE $1", f"db_purge/{pre['token']}%"
+            )
+            == 1
+        )
+        with pytest.raises(dp.PurgeConflict):  # a token is good once
+            await dp.confirm(w.pool, _NoStorage(), spec, pre["token"], user=user)
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_a_purge_skips_what_changed_since_the_preview():
+    async with _world() as w:
+        await _ingest(w, "shared", w.b, _nodes("b", 10))
+        await dbm.record_source_listing(w.pool, provider=w.b, offered=["something-else"])
+        await w.pool.execute(
+            "UPDATE attr_collections SET source_checked_at = NOW() - INTERVAL '10 days' WHERE provider = $1", w.b
+        )
+        spec = dp.parse_spec({"kinds": ["unlisted"], "provider": w.b})
+        pre = await dp.preview(w.pool, _NoStorage(), spec, user="tester")
+        await _ingest(w, "shared", w.b, _nodes("b", 12))  # reingested meanwhile: listed again
+        done = await dp.confirm(w.pool, _NoStorage(), spec, pre["token"], user="tester")
+        assert done["kinds"]["unlisted"]["count"] == 0 and len(done["kinds"]["unlisted"]["skipped"]) == 1
+        assert await w.pool.fetchval("SELECT rows FROM attr_collections WHERE provider = $1", w.b) == 13
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_staging_in_use_by_a_live_sweep_is_never_purged():
+    async with _world() as w:
+        old = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+
+        class _Store:
+            async def list_prefix(self, scope, prefix):
+                return [FileEntry(f"assets/_staging/st-{w.b}/a.gz", 7, old)]
+
+        spec = dp.parse_spec({"kinds": ["staging"], "scope": "providers", "provider": w.b})
+        items, protected = await dp._plan_staging(w.pool, _Store(), "providers", spec, datetime.now(timezone.utc))
+        live = await w.pool.fetchval(
+            "SELECT count(*) FROM asset_sweep_runs WHERE status = 'running' AND heartbeat_at >= NOW() - INTERVAL '300 seconds'"
+        )
+        if not live:
+            assert [i["staging_id"] for i in items] == [f"st-{w.b}"] and items[0]["bytes"] == 7
+        await w.pool.execute(
+            "INSERT INTO asset_sweep_runs (scope, provider, plugin_id, job, requested_via, status, created_at) "
+            "VALUES ('providers', $1, 'p', 'sweep', 'user', 'running', NOW() - INTERVAL '40 days')",
+            w.b,
+        )
+        items, protected = await dp._plan_staging(w.pool, _Store(), "providers", spec, datetime.now(timezone.utc))
+        assert items == [] and "still running" in protected[0]["reason"]
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_value_suggestions_stay_inside_their_budget_and_a_backfill_restores_them(monkeypatch):
+    monkeypatch.setattr(ai, "VALUE_STATS_MAX_DISTINCT", 20)
+    async with _world() as w:
+        await _ingest(w, "shared", w.a, _nodes("a", 200))
+        row = await w.pool.fetchrow(
+            "SELECT high_card_keys, truncated_keys, part_key FROM attr_collections WHERE provider = $1", w.a
+        )
+        assert "NAME" in row["high_card_keys"] and "NAME" in row["truncated_keys"]
+        top = await ai.attr_values(w.pool, scope="shared", key="NAME", collection=w.coll, limit=10)
+        assert top["truncated"] and not top["complete"] and len(top["values"]) == 10
+        few = await ai.attr_values(w.pool, scope="shared", key="FUNC", collection=w.coll, limit=50)
+        assert few["complete"] and len(few["values"]) == 7
+        # A prefix the top values do not fill is scanned for the rarer ones.
+        hit = await ai.attr_values(w.pool, scope="shared", key="NAME", prefix="name-19", collection=w.coll)
+        assert {v["value"] for v in hit["values"]} >= {"name-19", "name-199"} and not hit["partial"]
+
+        # A partition from before top-N histograms: no budget left means partial, never a timeout.
+        await w.pool.execute("DELETE FROM attr_values WHERE part_key = $1 AND key = 'NAME'", row["part_key"])
+        await w.pool.execute("UPDATE attr_collections SET truncated_keys = '{}' WHERE part_key = $1", row["part_key"])
+        late = await ai.attr_values(w.pool, scope="shared", key="NAME", collection=w.coll, budget_s=0)
+        assert late["partial"] and late["values"] == []
+
+        pending = await ai.backfill_value_histograms(w.pool, provider=w.a, dry_run=True)
+        assert pending["remaining"] == 1
+        done = await ai.backfill_value_histograms(w.pool, provider=w.a)
+        assert done["remaining"] == 0 and done["done"][0]["key"] == "NAME" and done["done"][0]["values"] == 20
+        back = await ai.attr_values(w.pool, scope="shared", key="NAME", collection=w.coll, budget_s=0, limit=5)
+        assert back["truncated"] and len(back["values"]) == 5

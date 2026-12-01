@@ -20,9 +20,153 @@ import {
     type BootRuntimeWheel,
     type PluginInstallPlan,
 } from "./pluginWheels";
-import {startJobWatchdog} from "./jobWatchdog";
+import {startJobWatchdog, type JobPhase} from "./jobWatchdog";
+import {JobCancelledError} from "@/services/compute/browserJobs";
 
 let workerPromise: Promise<Worker> | null = null;
+// The live worker's Pyodide interrupt buffer (`pyodide.setInterruptBuffer`), when the page is
+// cross-origin isolated and can share memory with it: writing 2 (SIGINT) raises KeyboardInterrupt
+// in Python between two bytecodes, so a Kill stops a job without losing the warm worker.
+let interruptView: Int32Array | null = null;
+
+// KILL (services/compute/browserJobs.ts). A job given an AbortSignal stops when it aborts:
+//   1. Python is interrupted (the interrupt buffer, where there is one) and the worker is told
+//      `{type: "cancel", reqId}` (a job still at an await -- an install, a fetch -- stops there);
+//   2. a job that has not stopped after the grace below is stopped HARD: the worker is terminated
+//      (the "subprocess", never the page), as a hung or out-of-memory one is, and the next job
+//      gets a fresh worker whose stacks install again on first use.
+// Either way the job's promise rejects with JobCancelledError and whatever it answers late is
+// dropped. ONE JOB AT A TIME runs on the worker (acquireJobSlot): a job waits its turn before
+// anything is posted, so a hard kill takes down only the job that was killed, and the jobs
+// queued behind it run on the fresh worker.
+const CANCEL_GRACE_INTERRUPT_MS = 3000;
+const CANCEL_GRACE_NO_INTERRUPT_MS = 750;
+
+let slotBusy = false;
+const slotWaiters: Array<() => void> = [];
+
+/** Wait for this job's turn on the worker (FIFO). Resolves with the release, called once the job
+ *  is over; rejects with JobCancelledError when `signal` aborts while the job still waits (it
+ *  then never reaches the worker). */
+async function acquireJobSlot(signal?: AbortSignal): Promise<() => void> {
+    if (signal?.aborted) throw new JobCancelledError();
+    if (slotBusy) {
+        await new Promise<void>((resolve, reject) => {
+            const onAbort = () => {
+                const i = slotWaiters.indexOf(go);
+                if (i >= 0) slotWaiters.splice(i, 1);
+                reject(new JobCancelledError());
+            };
+            const go = () => {
+                signal?.removeEventListener("abort", onAbort);
+                resolve();
+            };
+            slotWaiters.push(go);
+            signal?.addEventListener("abort", onAbort, {once: true});
+        });
+    } else {
+        slotBusy = true;
+    }
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        const next = slotWaiters.shift();
+        if (next) next();
+        else slotBusy = false;
+    };
+}
+
+/** Run `body` in this job's turn on the worker (see acquireJobSlot). */
+async function inJobSlot<T>(signal: AbortSignal | undefined, body: () => Promise<T>): Promise<T> {
+    const release = await acquireJobSlot(signal);
+    try {
+        if (signal?.aborted) throw new JobCancelledError();
+        clearInterrupt();
+        // One job at a time, so the job in its turn is THE job: its await loop reads its signal here.
+        currentSignal = signal;
+        return await body();
+    } finally {
+        currentSignal = undefined;
+        release();
+    }
+}
+
+/** The signal of the job in its turn on the worker (inJobSlot). */
+let currentSignal: AbortSignal | undefined;
+
+function clearInterrupt(): void {
+    if (interruptView) Atomics.store(interruptView, 0, 0);
+}
+
+/** Ask Python to stop (SIGINT through the interrupt buffer). False when there is no buffer. */
+function requestInterrupt(): boolean {
+    if (!interruptView) return false;
+    Atomics.store(interruptView, 0, 2);
+    return true;
+}
+
+/** An interrupt buffer to share with a new worker, when the page may share memory with it. */
+function newInterruptBuffer(): SharedArrayBuffer | null {
+    const g = globalThis as {crossOriginIsolated?: boolean; SharedArrayBuffer?: typeof SharedArrayBuffer};
+    if (!g.crossOriginIsolated || typeof g.SharedArrayBuffer !== "function") return null;
+    try {
+        return new SharedArrayBuffer(4);
+    } catch {
+        return null;
+    }
+}
+
+/** Wire one job's AbortSignal to the worker: on abort, interrupt and tell it, then call
+ *  `stopHard` if the job has not settled within the grace. `cancelling()` says whether the job is
+ *  being killed (its late answer is then dropped). `dispose()` once the job has settled. */
+function watchCancel(
+    worker: Worker,
+    reqId: number,
+    signal: AbortSignal | undefined,
+    stopHard: () => void,
+): {cancelling(): boolean; dispose(): void} {
+    let cancelling = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onAbort = () => {
+        if (cancelling) return;
+        cancelling = true;
+        const interrupted = requestInterrupt();
+        try {
+            worker.postMessage({type: "cancel", reqId});
+        } catch {
+            /* a dead worker hears nothing; the hard stop below ends the job */
+        }
+        timer = setTimeout(stopHard, interrupted ? CANCEL_GRACE_INTERRUPT_MS : CANCEL_GRACE_NO_INTERRUPT_MS);
+    };
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, {once: true});
+    return {
+        cancelling: () => cancelling,
+        dispose() {
+            signal?.removeEventListener("abort", onAbort);
+            if (timer !== null) clearTimeout(timer);
+            if (cancelling) clearInterrupt();
+        },
+    };
+}
+
+/** Test hooks: the Worker the converter spawns, and its state. */
+type WorkerFactory = () => Worker;
+let workerFactory: WorkerFactory | null = null;
+export const __pyodideTesting = {
+    setWorkerFactory(f: WorkerFactory | null): void {
+        workerFactory = f;
+    },
+    reset(): void {
+        killWorker();
+        slotBusy = false;
+        slotWaiters.length = 0;
+    },
+    get interruptView(): Int32Array | null {
+        return interruptView;
+    },
+};
 // Who hears the boot's log lines (loading Pyodide, numpy, ...): every caller waiting on the
 // worker while it boots, not just the one that spawned it -- a conversion that finds a
 // prewarm's boot under way still shows the boot's stages instead of a frozen bar.
@@ -60,6 +204,9 @@ export interface PluginJobResult {
 type WorkerMessage =
     | {type: "log"; message: string}
     | {type: "ready"}
+    /** The long step the worker is in now (pyodide_worker.js inPhase), and its heartbeat. */
+    | {type: "phase"; phase: JobPhase | null}
+    | {type: "heartbeat"; phase: JobPhase; elapsedMs: number}
     | {type: "progress"; reqId: number; message: string; fraction: number}
     /** A FEA bake uploaded a manifest (preliminary or final): its bytes. */
     | {type: "fea-manifest"; reqId: number; bytes: Uint8Array}
@@ -85,6 +232,7 @@ type WorkerMessage =
 function killWorker(): void {
     const p = workerPromise;
     workerPromise = null;
+    interruptView = null;
     lastHeapBytes = 0;
     prewarmedPlugins = new Set();
     if (p) p.then((w) => w.terminate()).catch(() => {});
@@ -140,9 +288,13 @@ function spawnWorker(): Promise<Worker> {
     return new Promise((resolve, reject) => {
         // new URL(..., import.meta.url) lets Vite bundle the worker
         // file as an asset and rewrite the URL at build time.
-        const worker = new Worker(
-            new URL("./pyodide_worker.js", import.meta.url),
-        );
+        const worker = workerFactory
+            ? workerFactory()
+            : new Worker(
+                  new URL("./pyodide_worker.js", import.meta.url),
+              );
+        const interruptBuffer = newInterruptBuffer();
+        interruptView = interruptBuffer ? new Int32Array(interruptBuffer) : null;
         const onMessage = (e: MessageEvent<WorkerMessage>) => {
             const data = e.data;
             if (data.type === "log") {
@@ -171,7 +323,7 @@ function spawnWorker(): Promise<Worker> {
                 const source = resolvePyodideSource(runtime.pyodideIndexUrl(), {plugins: {}}, pageUrl());
                 return {version: PYODIDE_VERSION, indexURL: source.indexURL};
             })
-            .then((pyodide) => worker.postMessage({type: "boot", pyodide}));
+            .then((pyodide) => worker.postMessage({type: "boot", pyodide, interruptBuffer}));
     });
 }
 
@@ -282,26 +434,32 @@ function awaitWorkerResult(
     onProgress?: (stage: string, fraction: number) => void,
     onManifest?: (bytes: Uint8Array) => void,
 ): Promise<Uint8Array> {
+    const signal = currentSignal;
     return trackJob(new Promise<Uint8Array>((resolve, reject) => {
         let settled = false;
         const cleanup = () => {
             worker.removeEventListener("message", onMessage);
             worker.removeEventListener("error", onError);
             watchdog.clear();
+            cancel.dispose();
         };
         // kill=true tears down the worker (used when it's crashed/hung/OOM);
         // a handled conversion error keeps the warm worker for the next job.
+        // A job being killed ends cancelled, whatever it answers (a late result is dropped).
         const fail = (message: string, kill: boolean) => {
             if (settled) return;
             settled = true;
+            const cancelled = cancel.cancelling();
             cleanup();
             if (kill) killWorker();
-            reject(new Error(message));
+            reject(cancelled ? new JobCancelledError() : new Error(message));
         };
+        const cancel = watchCancel(worker, reqId, signal, () => fail("cancelled", true));
         const onMessage = (e: MessageEvent<WorkerMessage>) => {
             const data = e.data;
-            // Anything the worker says while this job waits shows it is alive.
-            watchdog.touch();
+            // Anything the worker says while this job waits shows it is alive (a heartbeat:
+            // within its phase's budget, see jobWatchdog.ts).
+            watchdog.hear(data);
             if (data.type === "log") {
                 onLog?.(data.message);
                 return;
@@ -324,7 +482,9 @@ function awaitWorkerResult(
                 return;
             }
             if (settled) return;
-            if (data.type === "result") {
+            if (data.type === "result" && cancel.cancelling()) {
+                fail("cancelled", false); // finished just as it was killed: the result is dropped
+            } else if (data.type === "result") {
                 settled = true;
                 cleanup();
                 if (typeof data.heap === "number") lastHeapBytes = data.heap;
@@ -358,8 +518,9 @@ export async function convertViaPyodide(
         ext?: string;
         target?: string;
         srcKey?: string;
-    },
+    } & Cancellable,
 ): Promise<Uint8Array> {
+    return inJobSlot(opts?.signal, async () => {
     // Proactively recycle a worker whose heap has grown near the ceiling, so
     // this job starts with reclaimed memory instead of risking an OOM abort.
     if (workerPromise && lastHeapBytes > RECYCLE_HEAP_BYTES) {
@@ -373,6 +534,12 @@ export async function convertViaPyodide(
         [bytes],
     );
     return result;
+    });
+}
+
+/** What every job takes: Kill (services/compute/browserJobs.ts) aborts it. */
+export interface Cancellable {
+    signal?: AbortSignal;
 }
 
 /** Compile a procedural cell-model document to GLB bytes entirely in-browser via
@@ -393,8 +560,9 @@ export async function compileProceduralViaPyodide(
         onLog?: (msg: string) => void;
         engine?: string | null;
         wheel?: PyodideEngineWheel | null;
-    },
+    } & Cancellable,
 ): Promise<Uint8Array> {
+    return inJobSlot(opts?.signal, async () => {
     if (workerPromise && lastHeapBytes > RECYCLE_HEAP_BYTES) {
         killWorker();
     }
@@ -407,6 +575,7 @@ export async function compileProceduralViaPyodide(
     const wheel = opts?.wheel ?? null;
     worker.postMessage({type: "procedural-compile", reqId, doc: JSON.stringify(doc), engine, wheel});
     return result;
+    });
 }
 
 /** Stream a conversion from a range-capable URL instead of uploading the whole
@@ -425,8 +594,9 @@ export async function convertViaPyodideStream(
         target?: string;
         size?: number;
         headers?: Record<string, string>;
-    },
+    } & Cancellable,
 ): Promise<Uint8Array> {
+    return inJobSlot(opts?.signal, async () => {
     if (workerPromise && lastHeapBytes > RECYCLE_HEAP_BYTES) {
         killWorker();
     }
@@ -445,6 +615,7 @@ export async function convertViaPyodideStream(
         target: opts?.target ?? "glb",
     });
     return result;
+    });
 }
 
 /** The source of a browser FEA bake that ships file by file: a range-capable URL
@@ -472,6 +643,21 @@ export interface FeaUploadBakeOptions {
     cacheKey?: string;
     /** Where the pass read the source from, once it is done. */
     onSourceCache?: (stats: SourceCacheStats) => void;
+    /** A base bake: the source's record index the server keeps (``GET /fea/source-index``).
+     *  The worker opens the source from it and downloads only the ranges the bake reads. */
+    sourceIndex?: {url: string; size?: number; headers?: Record<string, string>};
+    /** The source object's version (the store's ETag): its OPFS copy is checked against it. */
+    etag?: string | null;
+    /** The presigned source URL's lifetime, from when it was minted: the worker renews it
+     *  shortly before it expires. */
+    urlExpiresInSeconds?: number;
+    /** A fresh presigned source URL, asked of the page (which holds a current login). */
+    renewSourceUrl?: () => Promise<{url: string; expiresInSeconds?: number}>;
+    /** The ``POST /download-url`` the worker sends itself to renew the URL from a synchronous
+     *  read, which cannot wait for the page. */
+    urlRenewal?: {url: string; body: Record<string, unknown>; headers: Record<string, string>};
+    /** Kill: the bake stops, and uploads nothing more. */
+    signal?: AbortSignal;
 }
 
 /** Where a pass read its source from (pyodide_worker.js openSourceCache). `filledBytes`: what
@@ -500,6 +686,15 @@ async function runFeaUploadJob(
     opts: FeaUploadBakeOptions,
     job: {format: "fea" | "fea_case"; manifest?: string; caseN?: number},
 ): Promise<unknown> {
+    return inJobSlot(opts.signal, () => runFeaUploadJobInSlot(source, uploadUrl, opts, job));
+}
+
+async function runFeaUploadJobInSlot(
+    source: FeaBakeSource,
+    uploadUrl: string,
+    opts: FeaUploadBakeOptions,
+    job: {format: "fea" | "fea_case"; manifest?: string; caseN?: number},
+): Promise<unknown> {
     if (workerPromise && lastHeapBytes > (opts.session ? SESSION_RECYCLE_HEAP_BYTES : RECYCLE_HEAP_BYTES)) {
         killWorker();
     }
@@ -522,6 +717,21 @@ async function runFeaUploadJob(
         worker.addEventListener("message", onCache);
         void result.finally(() => worker.removeEventListener("message", onCache)).catch(() => {});
     }
+    if (opts.renewSourceUrl) {
+        // The worker asks for a fresh source URL when the one it reads from is about to expire
+        // (or was refused): answered from here, where the login is current.
+        const renew = opts.renewSourceUrl;
+        const onRenew = (e: MessageEvent<WorkerMessage>) => {
+            const d = e.data as unknown as {type?: string; reqId?: number; renewId?: number};
+            if (d.type !== "renew-source-url" || d.reqId !== reqId) return;
+            renew().then(
+                (fresh) => worker.postMessage({type: "source-url", renewId: d.renewId, ...fresh}),
+                (err) => worker.postMessage({type: "source-url", renewId: d.renewId, error: String(err?.message ?? err)}),
+            );
+        };
+        worker.addEventListener("message", onRenew);
+        void result.finally(() => worker.removeEventListener("message", onRenew)).catch(() => {});
+    }
     const common = {
         type: "convert",
         reqId,
@@ -538,6 +748,11 @@ async function runFeaUploadJob(
         indexHeaders: opts.index?.headers,
         session: opts.session,
         cacheKey: opts.cacheKey,
+        sourceIndex: opts.sourceIndex,
+        etag: opts.etag ?? undefined,
+        urlExpiresInSeconds: opts.urlExpiresInSeconds,
+        renewViaPage: !!opts.renewSourceUrl,
+        urlRenewal: opts.urlRenewal,
     };
     if ("bytes" in source) {
         worker.postMessage({...common, stream: false, bytes: source.bytes}, [source.bytes]);
@@ -598,7 +813,7 @@ export async function convertViaPyodideFeaCase(
 /** Run a plugin job_entrypoint in the browser Pyodide worker against
  * BrowserStorageFacade. Outputs are returned as in-memory Uint8Arrays for local
  * OPFS/memory persistence and optional explicit Publish to Scope. */
-export async function runPluginJobViaPyodide(opts: {
+export interface PluginJobRunOptions extends Cancellable {
     pluginId: string;
     scope: string;
     options: Record<string, unknown>;
@@ -608,7 +823,13 @@ export async function runPluginJobViaPyodide(opts: {
     authHeaders?: Record<string, string>;
     onLog?: (msg: string) => void;
     onProgress?: (message: string, fraction: number) => void;
-}): Promise<PluginJobResult> {
+}
+
+export async function runPluginJobViaPyodide(opts: PluginJobRunOptions): Promise<PluginJobResult> {
+    return inJobSlot(opts.signal, () => runPluginJobInSlot(opts));
+}
+
+async function runPluginJobInSlot(opts: PluginJobRunOptions): Promise<PluginJobResult> {
     if (workerPromise && lastHeapBytes > RECYCLE_HEAP_BYTES) {
         killWorker();
     }
@@ -616,23 +837,27 @@ export async function runPluginJobViaPyodide(opts: {
     if (!plans) throw new Error(`No browser wheel registered in plugin-wheels-manifest.json for "${opts.pluginId}"`);
     const worker = await ensurePyodideWorker(opts.onLog);
     const reqId = nextReqId++;
+    const signal = currentSignal;
     const resultPromise = trackJob(new Promise<PluginJobResult>((resolve, reject) => {
         let settled = false;
         const cleanup = () => {
             worker.removeEventListener("message", onMessage);
             worker.removeEventListener("error", onError);
             watchdog.clear();
+            cancel.dispose();
         };
         const fail = (message: string, kill: boolean) => {
             if (settled) return;
             settled = true;
+            const cancelled = cancel.cancelling();
             cleanup();
             if (kill) killWorker();
-            reject(new Error(message));
+            reject(cancelled ? new JobCancelledError() : new Error(message));
         };
+        const cancel = watchCancel(worker, reqId, signal, () => fail("cancelled", true));
         const onMessage = (e: MessageEvent<WorkerMessage>) => {
             const data = e.data;
-            watchdog.touch();
+            watchdog.hear(data);
             if (data.type === "log") {
                 opts.onLog?.(data.message);
                 return;
@@ -645,7 +870,9 @@ export async function runPluginJobViaPyodide(opts: {
                 return;
             }
             if (settled) return;
-            if (data.type === "plugin-result") {
+            if (data.type === "plugin-result" && cancel.cancelling()) {
+                fail("cancelled", false); // its outputs are never stored
+            } else if (data.type === "plugin-result") {
                 settled = true;
                 cleanup();
                 if (typeof data.heap === "number") lastHeapBytes = data.heap;
@@ -694,15 +921,20 @@ export interface CoreJobClaimMessage {
  * the worker handler's own work, reading the scope's blobs through a synchronous facade. The
  * plugin wheels that serve the job's pool (manifest `capabilities`) are installed first, so a
  * checker or spec they register is there. Resolves to the run's status and its outputs by name. */
-export async function runCoreJobViaPyodide(
-    claim: CoreJobClaimMessage,
-    opts: {
-        apiBase?: string;
-        authHeaders?: Record<string, string>;
-        onLog?: (msg: string) => void;
-        onProgress?: (stage: string, fraction: number) => void;
-    } = {},
-): Promise<{status: "done" | "error"; error: string | null; traceback?: string | null; outputs: Record<string, Uint8Array>}> {
+export interface CoreJobRunOptions extends Cancellable {
+    apiBase?: string;
+    authHeaders?: Record<string, string>;
+    onLog?: (msg: string) => void;
+    onProgress?: (stage: string, fraction: number) => void;
+}
+
+export type CoreJobRunResult = {status: "done" | "error"; error: string | null; traceback?: string | null; outputs: Record<string, Uint8Array>};
+
+export async function runCoreJobViaPyodide(claim: CoreJobClaimMessage, opts: CoreJobRunOptions = {}): Promise<CoreJobRunResult> {
+    return inJobSlot(opts.signal, () => runCoreJobInSlot(claim, opts));
+}
+
+async function runCoreJobInSlot(claim: CoreJobClaimMessage, opts: CoreJobRunOptions): Promise<CoreJobRunResult> {
     if (workerPromise && lastHeapBytes > RECYCLE_HEAP_BYTES) {
         killWorker();
     }
@@ -711,23 +943,27 @@ export async function runCoreJobViaPyodide(
     const plans = plugins.length ? planPluginsInstall(manifest, plugins) : [];
     const worker = await ensurePyodideWorker(opts.onLog);
     const reqId = nextReqId++;
+    const signal = currentSignal;
     const result = trackJob(new Promise<{status: string; outputs: Array<{name: string; bytes: Uint8Array}>}>((resolve, reject) => {
         let settled = false;
         const cleanup = () => {
             worker.removeEventListener("message", onMessage);
             worker.removeEventListener("error", onError);
             watchdog.clear();
+            cancel.dispose();
         };
         const fail = (message: string, kill: boolean) => {
             if (settled) return;
             settled = true;
+            const cancelled = cancel.cancelling();
             cleanup();
             if (kill) killWorker();
-            reject(new Error(message));
+            reject(cancelled ? new JobCancelledError() : new Error(message));
         };
+        const cancel = watchCancel(worker, reqId, signal, () => fail("cancelled", true));
         const onMessage = (e: MessageEvent<WorkerMessage>) => {
             const data = e.data;
-            watchdog.touch();
+            watchdog.hear(data);
             if (data.type === "log") {
                 opts.onLog?.(data.message);
                 return;
@@ -738,7 +974,9 @@ export async function runCoreJobViaPyodide(
             }
             if ((data.type === "core-result" || data.type === "error") && data.reqId !== reqId) return;
             if (settled) return;
-            if (data.type === "core-result") {
+            if (data.type === "core-result" && cancel.cancelling()) {
+                fail("cancelled", false); // its outputs are never stored
+            } else if (data.type === "core-result") {
                 settled = true;
                 cleanup();
                 if (typeof data.heap === "number") lastHeapBytes = data.heap;
@@ -771,8 +1009,9 @@ export async function runCoreJobViaPyodide(
 export async function runProceduralEngineViaPyodide(
     engineId: string,
     doc: unknown,
-    opts?: {onLog?: (msg: string) => void; lod?: "sim" | "detail"},
+    opts?: {onLog?: (msg: string) => void; lod?: "sim" | "detail"} & Cancellable,
 ): Promise<Uint8Array> {
+    return inJobSlot(opts?.signal, async () => {
     if (workerPromise && lastHeapBytes > RECYCLE_HEAP_BYTES) {
         killWorker();
     }
@@ -789,6 +1028,7 @@ export async function runProceduralEngineViaPyodide(
         lod: opts?.lod ?? "sim",
     });
     return result;
+    });
 }
 
 /** What `runProceduralIoViaPyodide` runs (ada.topo_model.wasm_io.run's actions). */
@@ -803,8 +1043,9 @@ export type ProceduralIoAction = "export_xlsx" | "import_xlsx" | "propose_reloca
 export async function runProceduralIoViaPyodide(
     action: ProceduralIoAction,
     payload: Record<string, unknown>,
-    opts?: {onLog?: (msg: string) => void; engineId?: string | null; data?: Uint8Array | null},
+    opts?: {onLog?: (msg: string) => void; engineId?: string | null; data?: Uint8Array | null} & Cancellable,
 ): Promise<Uint8Array> {
+    return inJobSlot(opts?.signal, async () => {
     if (workerPromise && lastHeapBytes > RECYCLE_HEAP_BYTES) {
         killWorker();
     }
@@ -820,6 +1061,7 @@ export async function runProceduralIoViaPyodide(
         data ? [data.buffer] : [],
     );
     return result;
+    });
 }
 
 /** Backwards-compatible IFC entry point — keeps existing callers working. */
@@ -835,4 +1077,5 @@ export function shutdownPyodideWorker(): void {
     if (!workerPromise) return;
     workerPromise.then((w) => w.terminate()).catch(() => {});
     workerPromise = null;
+    interruptView = null;
 }

@@ -7,6 +7,7 @@
 // (replacing an earlier load of the same source), and a model unloaded from the viewer leaves it (the
 // list follows the loaded source names). No three.js here: the switch reads it without the loader.
 import {useModelState} from "@/state/modelState";
+import {pinSceneFrame, sceneOffset} from "@/state/sceneFrameStore";
 import type {LoadModelSource} from "./loadModel";
 
 let entries: LoadModelSource[] = [];
@@ -41,16 +42,22 @@ useModelState.subscribe((s, prev) => {
 /** Load the models of the list again, into the viewport now on screen: the first replacing what it
  *  shows, the others beside it. Loads one at a time, in the order they were made. */
 export async function replayModelJournal(snapshot: readonly LoadModelSource[], isCurrent: () => boolean): Promise<void> {
-    const {loadModel} = await import("./loadModel");
-    for (let i = 0; i < snapshot.length; i++) {
-        if (!isCurrent()) return;
-        const source = snapshot[i];
-        try {
-            // Placed as the first load placed it: an overlay recentres by default, a replace does not.
-            const translate = source.translate ?? (source.placement ?? "replace") === "overlay";
-            await loadModel({...source, placement: i === 0 ? "replace" : "overlay", translate, metrics: false});
-        } catch (err) {
-            console.error(`[viewport switch] loading ${source.sourceName || "a model"} into the new viewport failed:`, err);
+    // The models come back in the scene frame they were shown in (state/sceneFrameStore), not one
+    // derived again from whichever of them is first now: what was placed, measured, boxed or kept in
+    // the models' own coordinates stays where it was. Held across the first load's teardown.
+    const release = sceneOffset() ? pinSceneFrame("renderer switch") : null;
+    try {
+        const {loadModel} = await import("./loadModel");
+        for (let i = 0; i < snapshot.length; i++) {
+            if (!isCurrent()) return;
+            const source = snapshot[i];
+            try {
+                await loadModel({...source, placement: i === 0 ? "replace" : "overlay", translate: true, metrics: false});
+            } catch (err) {
+                console.error(`[viewport switch] loading ${source.sourceName || "a model"} into the new viewport failed:`, err);
+            }
         }
+    } finally {
+        release?.();
     }
 }

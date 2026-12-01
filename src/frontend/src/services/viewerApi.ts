@@ -100,6 +100,7 @@ export type {
   SearchQuery,
   SearchResponse,
   SearchValueCount,
+  SearchValueList,
   SearchWhere,
 } from "./api/attributeSearch";
 export type {
@@ -136,6 +137,15 @@ export type {
   DbTableColumn,
   DbTableRows,
   DbTableStorage,
+  DbPurgeKind,
+  DbPurgeSpec,
+  DbPurgeResult,
+  DbOverlapGroup,
+  DbOverlaps,
+  DbPrecedenceRule,
+  DbResolveSpec,
+  DbResolveResult,
+  DbValuesBackfillResult,
 } from "./api/adminDb";
 export type {
   MovedKeyEntry,

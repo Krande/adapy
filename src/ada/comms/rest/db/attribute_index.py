@@ -260,6 +260,38 @@ def parse_header(line: bytes) -> dict:
     return header
 
 
+#: Columns a header may name as ``match_key`` (see :func:`header_hints`).
+HEADER_MATCH_KEYS = ("full_name", "source_ref")
+
+
+def header_hints(header: dict) -> tuple[Optional[str], Optional[dict], list[str]]:
+    """The OPTIONAL cross-provider hints of an ``attribute-index@1`` header, checked:
+
+    * ``match_key``: ``"full_name"`` or ``"source_ref"`` -- the column that identifies one of this
+      collection's nodes across providers (node ids differ by design). Overlap detection compares
+      it first (``db/attr_precedence.py``); absent, ``full_name`` is compared first.
+    * ``coverage``: ``{"<other provider>": fraction}`` -- the provider's own claim of how much of
+      that provider's copy of the collection this one holds. Shown beside the MEASURED coverage;
+      it never decides anything on its own.
+
+    ``(match_key, coverage, warnings)``: a malformed hint is ignored with a warning, never fatal."""
+    warnings: list[str] = []
+    match_key = header.get("match_key")
+    if match_key is not None and match_key not in HEADER_MATCH_KEYS:
+        warnings.append(f"header 'match_key' {match_key!r} ignored: one of {', '.join(HEADER_MATCH_KEYS)}")
+        match_key = None
+    coverage = header.get("coverage")
+    if coverage is not None:
+        ok = isinstance(coverage, dict) and all(
+            isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1
+            for k, v in coverage.items()
+        )
+        if not ok:
+            warnings.append("header 'coverage' ignored: an object of provider -> fraction in [0, 1]")
+            coverage = None
+    return match_key, coverage, warnings
+
+
 async def read_attribute_index_header(chunks: AsyncIterable[bytes]) -> dict:
     """Just the header line -- what a dry run reports, without reading the rest."""
     lines = ndjson_lines(chunks)
@@ -291,24 +323,42 @@ def _value_text(v: Any) -> str:
 
 @dataclass
 class _ValueStats:
-    """Per-key value histogram, bounded: a key that outgrows it is dropped to ``high``."""
+    """Per-key value histogram, bounded. A key that outgrows :data:`VALUE_STATS_MAX_DISTINCT`
+    distinct values (or has a value longer than :data:`VALUE_STATS_MAX_LEN`) goes to ``high`` --
+    its histogram is not every value -- and to ``truncated``: it keeps a TOP-N histogram instead.
+    The top-N is counted lossily (when a key holds twice N values the tail is dropped and counting
+    goes on), so memory stays at keys x 2N while the commonest values -- what autocomplete offers
+    first -- survive with their counts close to exact."""
 
     keys: Counter = field(default_factory=Counter)
     values: dict[str, Counter] = field(default_factory=dict)
     high: set[str] = field(default_factory=set)
+    truncated: set[str] = field(default_factory=set)
 
     def add(self, attrs: dict) -> None:
+        cap = VALUE_STATS_MAX_DISTINCT
         for k, v in attrs.items():
             self.keys[k] += 1
-            if k in self.high:
-                continue
             text = _value_text(v)
-            counter = self.values.setdefault(k, Counter())
-            if len(text) > VALUE_STATS_MAX_LEN or (text not in counter and len(counter) >= VALUE_STATS_MAX_DISTINCT):
+            if len(text) > VALUE_STATS_MAX_LEN:
                 self.high.add(k)
-                del self.values[k]
+                self.truncated.add(k)
                 continue
+            counter = self.values.setdefault(k, Counter())
             counter[text] += 1
+            if len(counter) > cap:
+                self.high.add(k)
+                self.truncated.add(k)
+                if len(counter) >= 2 * cap:
+                    self.values[k] = Counter(dict(counter.most_common(cap)))
+
+    def records(self, part_key: str) -> list[tuple]:
+        """The ``attr_values`` rows: every value of a complete key, the top N of a truncated one."""
+        out: list[tuple] = []
+        for k, counter in self.values.items():
+            items = counter.most_common(VALUE_STATS_MAX_DISTINCT) if k in self.truncated else counter.items()
+            out.extend((part_key, k, v, n) for v, n in items)
+        return out
 
 
 def _clean_text(v: Any) -> Optional[str]:
@@ -412,6 +462,45 @@ async def ingest_attribute_index(
         )
     collection = str(header["collection"])
     revision = _str_or_none(header.get("revision"))
+    match_key, coverage_hint, hint_warnings = header_hints(header)
+    warnings.extend(hint_warnings)
+
+    # Another provider's copy of this collection outranks this one where it is read (an admin
+    # resolved the collection, or a precedence rule with measured coverage): copying it again only
+    # to hide it is pointless. Recorded on this provider's existing copy (``shadowed_by``), skipped.
+    covered = await _covered_by(pool, scope=scope, provider=provider, collection=collection)
+    if covered is not None:
+        await lines.aclose()
+        logger.info(
+            "attribute index: %s/%s not ingested into %s: covered by %s in %s (%s)",
+            provider,
+            collection,
+            scope,
+            covered["provider"],
+            covered["scope"],
+            covered["reason"],
+        )
+        return {
+            "provider": provider,
+            "collection": collection,
+            "revision": revision,
+            "source_etag": _str_or_none(header.get("source_etag")),
+            "rows": 0,
+            "skipped": 0,
+            "duplicates": 0,
+            "keys": 0,
+            "partition": None,
+            "deduplicated_into": None,
+            "shadowed_by": covered["provider"],
+            "folded": [],
+            "warnings": [
+                *warnings,
+                f"not ingested: {covered['provider']}'s copy of {collection} in {covered['scope']} takes "
+                f"precedence ({covered['reason']})",
+            ],
+            "timings": {"ingest_ms": round((time.perf_counter() - t0) * 1000), "index_ms": 0, "swap_ms": 0},
+        }
+
     # The provider store keeps its OWN partitions: it is what grants read and what apply-changes
     # patches, so it is never deduplicated into (or folded toward) the shared scope.
     dedup = dedup_enabled() and revision is not None and scope != PROVIDER_STORE_SCOPE
@@ -522,7 +611,8 @@ async def ingest_attribute_index(
                 t2 = time.perf_counter()
                 keys = sorted(stats.keys)
                 high = sorted(stats.high)
-                value_records = [(part_key, k, v, n) for k, counter in stats.values.items() for v, n in counter.items()]
+                truncated = sorted(stats.truncated)
+                value_records = stats.records(part_key)
                 async with conn.transaction():
                     await conn.execute("SET LOCAL lock_timeout = '60s'")
                     await _detach_and_drop(conn, canonical)
@@ -539,13 +629,18 @@ async def ingest_attribute_index(
                         """
                         INSERT INTO attr_collections
                             (scope, provider, collection, revision, rows, source_etag, depth_base, ingested_at,
-                             partition_name, part_key, keys, high_card_keys)
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), $8, $9, $10, $11)
+                             partition_name, part_key, keys, high_card_keys, truncated_keys, match_key,
+                             coverage_hint, source_status, source_checked_at)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), $8, $9, $10, $11, $12, $13, $14::jsonb,
+                                'listed', NOW())
                         ON CONFLICT (scope, provider, collection) DO UPDATE SET
                             revision = EXCLUDED.revision, rows = EXCLUDED.rows, source_etag = EXCLUDED.source_etag,
                             depth_base = EXCLUDED.depth_base, ingested_at = EXCLUDED.ingested_at,
                             partition_name = EXCLUDED.partition_name, part_key = EXCLUDED.part_key,
-                            keys = EXCLUDED.keys, high_card_keys = EXCLUDED.high_card_keys
+                            keys = EXCLUDED.keys, high_card_keys = EXCLUDED.high_card_keys,
+                            truncated_keys = EXCLUDED.truncated_keys, match_key = EXCLUDED.match_key,
+                            coverage_hint = EXCLUDED.coverage_hint, source_status = 'listed',
+                            source_checked_at = NOW(), shadowed_by = NULL, shadowed_at = NULL
                         """,
                         scope,
                         provider,
@@ -558,6 +653,9 @@ async def ingest_attribute_index(
                         part_key,
                         keys,
                         high,
+                        truncated,
+                        match_key,
+                        json.dumps(coverage_hint) if coverage_hint is not None else None,
                     )
                 timings["swap_ms"] = round((time.perf_counter() - t2) * 1000)
             except BaseException:
@@ -586,6 +684,7 @@ async def ingest_attribute_index(
         "keys": len(keys),
         "partition": canonical,
         "deduplicated_into": None,
+        "shadowed_by": None,
         "folded": folded,
         "warnings": warnings,
         "timings": timings,
@@ -594,6 +693,27 @@ async def ingest_attribute_index(
 
 def _str_or_none(v: Any) -> Optional[str]:
     return None if v is None else str(v)
+
+
+async def _covered_by(pool: asyncpg.Pool, *, scope: str, provider: str, collection: str) -> Optional[dict]:
+    """:func:`.attr_precedence.covering_provider` for an ingest, recording the cover on this
+    provider's existing copy. None (ingest as usual) when nothing outranks it -- or when the check
+    itself fails: an ingest is never lost to a precedence lookup."""
+    from . import attr_precedence
+
+    try:
+        async with pool.acquire() as conn:
+            covered = await attr_precedence.covering_provider(
+                conn, scope=scope, provider=provider, collection=collection
+            )
+            if covered is not None:
+                await attr_precedence.mark_shadowed(
+                    conn, scope=scope, provider=provider, collection=collection, by=covered["provider"]
+                )
+    except Exception:  # noqa: BLE001 - ingest as usual
+        logger.exception("attribute index: precedence check of %s/%s failed; ingesting", provider, collection)
+        return None
+    return covered
 
 
 async def _detach_and_drop(conn, name: str) -> None:
@@ -609,15 +729,55 @@ async def _detach_and_drop(conn, name: str) -> None:
     await conn.execute(f"DROP TABLE {_ident(name)}")
 
 
-async def drop_attr_collection(pool: asyncpg.Pool, *, scope: str, provider: str, collection: str) -> bool:
+#: ``attr_values`` rows deleted per statement before a partition is dropped.
+DROP_VALUES_BATCH = 5_000
+
+
+async def drop_attr_collection(
+    pool: asyncpg.Pool,
+    *,
+    scope: str,
+    provider: str,
+    collection: str,
+    unless_changed_since: Any = None,
+    only_if: Optional[str] = None,
+) -> bool:
     """Remove one collection's index (partition, histogram, catalogue row -- and with that row,
-    by the cascade, every share of it). True when it existed."""
+    by the cascade, every share of it). True when it existed.
+
+    Under the partition's advisory lock, so never beside an ingest of it. The histogram rows go
+    first in batches (a big one never holds a long lock on ``attr_values``), then the rest in one
+    transaction. ``unless_changed_since`` (an ``ingested_at``): drop only while the catalogue row
+    still carries it -- a purge confirmed after a reingest leaves the new copy alone. ``only_if``:
+    an SQL condition on the ``attr_collections`` row (a constant this module's callers write, never
+    a caller's text) that must still hold, re-read under the lock."""
     collection = collection.lower()
     part_key = part_key_for(scope, provider, collection)
     async with pool.acquire() as conn:
         await conn.execute("SELECT pg_advisory_lock($1)", _lock_id(part_key))
         try:
             await _drop_leftovers(conn, part_key)
+            if unless_changed_since is not None or only_if:
+                still = await conn.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM attr_collections WHERE scope = $1 AND provider = $2 AND collection = $3"
+                    + (" AND ingested_at = $4" if unless_changed_since is not None else "")
+                    + (f" AND ({only_if})" if only_if else "")
+                    + ")",
+                    scope,
+                    provider,
+                    collection,
+                    *([unless_changed_since] if unless_changed_since is not None else []),
+                )
+                if not still:
+                    return False
+            while True:
+                status = await conn.execute(
+                    "DELETE FROM attr_values WHERE ctid = ANY(ARRAY(SELECT ctid FROM attr_values WHERE part_key = $1 LIMIT $2))",
+                    part_key,
+                    DROP_VALUES_BATCH,
+                )
+                if int(status.split()[-1]) < DROP_VALUES_BATCH:
+                    break
             async with conn.transaction():
                 dropped = await _drop_in_tx(conn, scope=scope, provider=provider, collection=collection)
         finally:
@@ -1731,9 +1891,14 @@ async def _partitions(
     partitions: Optional[Iterable[str]] = None,
     exclude_partitions: Optional[Iterable[str]] = None,
     granted: Optional[Iterable[tuple[str, Optional[str]]]] = None,
+    precedence: bool = True,
 ) -> list[dict]:
     """The scope's partitions, narrowed to the included providers / collections (``None``: all) and
     minus the excluded ones -- an excluded partition is never queried.
+
+    ``precedence`` (default): one copy per collection across providers -- a partition another
+    provider's readable partition shadows or outranks is left out (``db/attr_precedence.py``).
+    False for lookups that merge providers' rows of one node on purpose.
 
     ``granted``: ``[(provider, collection | None)]`` the scope holds an ``attributes`` provider
     grant on (``db.granted_datasets``; None: every collection of the provider). The provider
@@ -1761,7 +1926,7 @@ async def _partitions(
         """
         SELECT * FROM (
             SELECT c.scope, c.provider, c.collection, c.revision, c.rows, c.source_etag, c.ingested_at,
-                   c.partition_name, c.part_key, c.keys, c.high_card_keys,
+                   c.partition_name, c.part_key, c.keys, c.high_card_keys, c.truncated_keys, c.shadowed_by,
                    (c.scope <> $1 AND (c.scope = ANY($6::text[]) AND (
                       EXISTS (
                           SELECT 1 FROM attr_shares s
@@ -1795,7 +1960,7 @@ async def _partitions(
         store_rows = await conn.fetch(
             """
             SELECT c.scope, c.provider, c.collection, c.revision, c.rows, c.source_etag, c.ingested_at,
-                   c.partition_name, c.part_key, c.keys, c.high_card_keys
+                   c.partition_name, c.part_key, c.keys, c.high_card_keys, c.truncated_keys, c.shadowed_by
             FROM attr_collections c
             WHERE c.scope = $1
               AND EXISTS (
@@ -1820,6 +1985,13 @@ async def _partitions(
     if exclude_partitions:
         dropped = set(exclude_partitions)
         parts = [p for p in parts if _label(p) not in dropped]
+    if precedence:
+        # One copy per collection across providers (db/attr_precedence.py): a partition shadowed
+        # by, or losing on precedence to, another provider's READABLE partition of the same
+        # collection is not read. After every filter, so a caller naming only the loser reads it.
+        from .attr_precedence import filter_partitions
+
+        parts = await filter_partitions(conn, parts, scope)
     parts.sort(key=_order)
     return parts
 
@@ -2028,7 +2200,9 @@ async def node_attributes(
     column, value = ("node_id", node_id) if node_id is not None else ("full_name", full_name)
     async with pool.acquire() as conn, conn.transaction(readonly=True):
         await conn.execute(f"SET LOCAL statement_timeout = '{SEARCH_STATEMENT_TIMEOUT}'")
-        parts = await _partitions(conn, scope, [provider], [collection], shared_from=shared_from, granted=granted)
+        parts = await _partitions(
+            conn, scope, [provider], [collection], shared_from=shared_from, granted=granted, precedence=False
+        )
         for part in parts:
             rows = await conn.fetch(
                 f"SELECT {_SELECT_COLUMNS} FROM {_ident(part['partition_name'])} "
@@ -2122,6 +2296,9 @@ async def nodes_attributes(
             [collection],
             shared_from=shared_from,
             granted=granted,
+            # Merges every provider's row of a node on purpose: precedence would drop the keys
+            # only the lower-ranked provider carries.
+            precedence=False,
         )
         if not (ids or names):
             return {"indexed": bool(parts), "nodes": [], "ancestors": {}}
@@ -2249,11 +2426,93 @@ async def list_attr_values(
     granted: Optional[Iterable[tuple[str, Optional[str]]]] = None,
 ) -> list[dict]:
     """The commonest values of ``key`` (as text) across the matching collections, most frequent
-    first. From the ingest histogram where the key has one; by scanning the partition where its
-    values were too many to histogram."""
+    first -- :func:`attr_values`' ``values``."""
+    res = await attr_values(
+        pool,
+        scope=scope,
+        key=key,
+        prefix=prefix,
+        limit=limit,
+        provider=provider,
+        collection=collection,
+        shared_from=shared_from,
+        read_from=read_from,
+        granted=granted,
+    )
+    return res["values"]
+
+
+#: The most time one value listing spends scanning partitions whose key has no full histogram:
+#: what is left of the request when it runs out is answered from what was read, flagged ``partial``.
+VALUES_SCAN_BUDGET_S = 8.0
+#: The most rows one partition's scan reads for a value listing (a sample of a huge partition).
+VALUES_SCAN_ROW_CAP = 200_000
+
+
+async def _scan_values(
+    conn, part: dict, key: str, like: Optional[str], limit: int, budget_s: float
+) -> Optional[tuple[Counter, bool]]:
+    """One partition's values of ``key`` by reading at most :data:`VALUES_SCAN_ROW_CAP` rows within
+    ``budget_s``, in a savepoint (a timeout must not abort the request's transaction). ``(counts,
+    capped)``, or None when the budget ran out first."""
+    try:
+        async with conn.transaction():
+            await conn.execute(f"SET LOCAL statement_timeout = {max(1, int(budget_s * 1000))}")
+            rows = await conn.fetch(
+                f"""
+                SELECT v AS value, count(*) AS n, sum(count(*)) OVER () AS seen
+                FROM (SELECT attrs->>$1::text AS v FROM {_ident(part["partition_name"])}
+                      WHERE attrs ? $1::text AND ($2::text IS NULL OR attrs->>$1::text LIKE $2) LIMIT $3) s
+                GROUP BY v ORDER BY n DESC LIMIT $4
+                """,
+                key,
+                like,
+                VALUES_SCAN_ROW_CAP,
+                limit,
+            )
+    except asyncpg.QueryCanceledError:
+        return None
+    counts: Counter = Counter({r["value"]: int(r["n"]) for r in rows if r["value"] is not None})
+    seen = int(rows[0]["seen"]) if rows else 0
+    return counts, seen >= VALUES_SCAN_ROW_CAP
+
+
+async def attr_values(
+    pool: asyncpg.Pool,
+    *,
+    scope: str,
+    key: str,
+    prefix: Optional[str] = None,
+    limit: int = 50,
+    provider: Optional[str] = None,
+    collection: Optional[str] = None,
+    shared_from: Optional[Iterable[str]] = None,
+    read_from: Optional[Iterable[str]] = None,
+    granted: Optional[Iterable[tuple[str, Optional[str]]]] = None,
+    budget_s: Optional[float] = None,
+) -> dict:
+    """The commonest values of ``key`` across the matching collections, most frequent first, and
+    how far the answer can be trusted: ``{values, complete, truncated, partial}``.
+
+    Three kinds of partition, by what the ingest kept of the key:
+
+    * a full histogram (few distinct values): a primary-key range read of ``attr_values``;
+    * a TOP-N histogram (``truncated_keys``, a key with too many values): read the same way and
+      flagged ``truncated``; with a ``prefix`` whose matches the top values do not fill ``limit``,
+      the partition is also scanned (below) for the rarer values;
+    * no histogram (a key that went high-cardinality before top-N histograms, until a backfill):
+      scanned.
+
+    A scan reads at most :data:`VALUES_SCAN_ROW_CAP` rows of a partition, and all scans together
+    stop at ``budget_s`` (:data:`VALUES_SCAN_BUDGET_S`): what was not read is reported ``partial``
+    rather than holding the request past the ingress' patience. ``complete`` is true only when every
+    value of the key was counted and fewer than ``limit`` exist -- the list a client may filter by
+    prefix on its own instead of asking again per keystroke."""
     limit = max(1, min(int(limit), 1000))
     like = escape_like(prefix) + "%" if prefix else None
+    budget = VALUES_SCAN_BUDGET_S if budget_s is None else float(budget_s)
     totals: Counter = Counter()
+    partial = truncated = False
     async with pool.acquire() as conn, conn.transaction(readonly=True):
         await conn.execute(f"SET LOCAL statement_timeout = '{SEARCH_STATEMENT_TIMEOUT}'")
         parts = await _partitions(
@@ -2265,34 +2524,162 @@ async def list_attr_values(
             read_from=read_from,
             granted=granted,
         )
-        tracked = [p["part_key"] for p in parts if key in (p["keys"] or []) and key not in (p["high_card_keys"] or [])]
-        scanned = [p for p in parts if key in (p["high_card_keys"] or [])]
-        if tracked:
+        holding = [p for p in parts if key in (p["keys"] or [])]
+
+        def kind(p: dict) -> str:
+            if key not in (p["high_card_keys"] or []):
+                return "full"
+            return "top" if key in (p.get("truncated_keys") or []) else "none"
+
+        hist = [p for p in holding if kind(p) in ("full", "top")]
+        per_part: dict[str, Counter] = {}
+        if hist:
             for r in await conn.fetch(
                 """
-                SELECT value, SUM(n)::bigint AS n FROM attr_values
+                SELECT part_key, value, n FROM attr_values
                 WHERE part_key = ANY($1::text[]) AND key = $2 AND ($3::text IS NULL OR value LIKE $3)
-                GROUP BY value
                 """,
-                tracked,
+                [p["part_key"] for p in hist],
                 key,
                 like,
             ):
-                totals[r["value"]] += int(r["n"])
-        for p in scanned:
-            for r in await conn.fetch(
-                f"""
-                SELECT attrs->>$1::text AS value, COUNT(*) AS n FROM {_ident(p["partition_name"])}
-                WHERE attrs->>$1::text IS NOT NULL AND ($2::text IS NULL OR attrs->>$1::text LIKE $2)
-                GROUP BY 1 ORDER BY n DESC LIMIT $3
-                """,
-                key,
-                like,
-                limit,
-            ):
-                totals[r["value"]] += int(r["n"])
-    ranked = sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
-    return [{"value": v, "count": n} for v, n in ranked]
+                per_part.setdefault(r["part_key"], Counter())[r["value"]] += int(r["n"])
+        top = [p for p in holding if kind(p) == "top"]
+        to_scan = [p for p in holding if kind(p) == "none"]
+        if top:
+            truncated = True
+            if like is not None:
+                found = set().union(*(per_part.get(p["part_key"], Counter()).keys() for p in holding))
+                if len(found) < limit:
+                    to_scan += top
+        deadline = time.monotonic() + budget
+        for p in to_scan:
+            left = deadline - time.monotonic()
+            scanned = await _scan_values(conn, p, key, like, limit, left) if left > 0.05 else None
+            if scanned is None:
+                partial = True  # out of time: the partition answers from its histogram, if any
+                continue
+            counts, capped = scanned
+            partial = partial or capped
+            per_part[p["part_key"]] = counts
+        for counts in per_part.values():
+            totals.update(counts)
+    ranked = sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))
+    complete = not partial and not truncated and not any(kind(p) == "none" for p in holding) and len(ranked) < limit
+    return {
+        "values": [{"value": v, "count": n} for v, n in ranked[:limit]],
+        "complete": complete,
+        "truncated": truncated,
+        "partial": partial,
+    }
+
+
+#: How long one backfill statement (one key of one partition) may run.
+BACKFILL_STATEMENT_TIMEOUT_MS = 300_000
+
+
+async def pending_value_backfill(
+    pool: asyncpg.Pool, *, scope: Optional[str] = None, provider: Optional[str] = None, collection: Optional[str] = None
+) -> list[dict]:
+    """The partitions with high-cardinality keys that have no histogram at all (ingested before
+    top-N histograms): ``[{scope, provider, collection, rows, keys}]``, largest first."""
+    rows = await pool.fetch(
+        """
+        SELECT scope, provider, collection, rows, partition_name, part_key,
+               ARRAY(SELECT unnest(high_card_keys) EXCEPT SELECT unnest(truncated_keys) ORDER BY 1) AS pending
+        FROM attr_collections
+        WHERE ($1::text IS NULL OR scope = $1) AND ($2::text IS NULL OR provider = $2)
+          AND ($3::text IS NULL OR collection = $3)
+        ORDER BY rows DESC
+        """,
+        scope,
+        provider,
+        collection.lower() if collection else None,
+    )
+    return [
+        {
+            "scope": r["scope"],
+            "provider": r["provider"],
+            "collection": r["collection"],
+            "rows": int(r["rows"]),
+            "partition_name": r["partition_name"],
+            "part_key": r["part_key"],
+            "keys": list(r["pending"]),
+        }
+        for r in rows
+        if r["pending"] and _PARTITION_RE.match(r["partition_name"])
+    ]
+
+
+async def backfill_value_histograms(
+    pool: asyncpg.Pool,
+    *,
+    scope: Optional[str] = None,
+    provider: Optional[str] = None,
+    collection: Optional[str] = None,
+    max_seconds: float = 20.0,
+    dry_run: bool = False,
+) -> dict:
+    """The one-off for partitions ingested before top-N histograms: give each high-cardinality key
+    its top :data:`VALUE_STATS_MAX_DISTINCT` values in ``attr_values`` and list it in
+    ``truncated_keys``, so value autocomplete stops scanning it.
+
+    Bounded per call -- keys are done until ``max_seconds`` have passed (at least one), each
+    committed on its own, so an admin action (or a CLI loop) calls this again until ``remaining``
+    is 0 and an ingress timeout never loses work. A partition being ingested (its advisory lock
+    held) is skipped this round."""
+    pending = await pending_value_backfill(pool, scope=scope, provider=provider, collection=collection)
+    if dry_run:
+        return {"dry_run": True, "done": [], "remaining": sum(len(p["keys"]) for p in pending), "partitions": pending}
+    deadline = time.monotonic() + max_seconds
+    done: list[dict] = []
+    errors: list[str] = []
+    for p in pending:
+        if done and time.monotonic() > deadline:
+            break
+        async with pool.acquire() as conn:
+            if not await conn.fetchval("SELECT pg_try_advisory_lock($1)", _lock_id(p["part_key"])):
+                continue
+            try:
+                for k in p["keys"]:
+                    if done and time.monotonic() > deadline:
+                        break
+                    try:
+                        async with conn.transaction():
+                            await conn.execute(f"SET LOCAL statement_timeout = {BACKFILL_STATEMENT_TIMEOUT_MS}")
+                            n = await conn.fetchval(
+                                f"""
+                                WITH top AS (
+                                    SELECT attrs->>$2::text AS value, count(*) AS n FROM {_ident(p["partition_name"])}
+                                    WHERE attrs ? $2::text AND length(attrs->>$2::text) <= $3
+                                    GROUP BY 1 ORDER BY 2 DESC LIMIT $4)
+                                , ins AS (
+                                    INSERT INTO attr_values (part_key, key, value, n)
+                                    SELECT $1, $2, value, n FROM top WHERE value IS NOT NULL
+                                    ON CONFLICT (part_key, key, value) DO UPDATE SET n = EXCLUDED.n
+                                    RETURNING 1)
+                                SELECT count(*) FROM ins
+                                """,
+                                p["part_key"],
+                                k,
+                                VALUE_STATS_MAX_LEN,
+                                VALUE_STATS_MAX_DISTINCT,
+                            )
+                            await conn.execute(
+                                "UPDATE attr_collections SET truncated_keys = "
+                                "ARRAY(SELECT DISTINCT unnest(truncated_keys || ARRAY[$2::text]) ORDER BY 1) "
+                                "WHERE part_key = $1",
+                                p["part_key"],
+                                k,
+                            )
+                        done.append({"provider": p["provider"], "collection": p["collection"], "scope": p["scope"],
+                                     "key": k, "values": int(n)})  # fmt: skip
+                    except Exception as exc:  # noqa: BLE001 - one key's failure is reported, not fatal
+                        errors.append(f"{p['provider']}/{p['collection']} {k}: {exc}")
+            finally:
+                await conn.execute("SELECT pg_advisory_unlock($1)", _lock_id(p["part_key"]))
+    left = await pending_value_backfill(pool, scope=scope, provider=provider, collection=collection)
+    return {"dry_run": False, "done": done, "remaining": sum(len(p["keys"]) for p in left), "errors": errors}
 
 
 # --- shares (migration 039) ---------------------------------------------------------------------

@@ -214,9 +214,15 @@ function makeSceneHandle(): SceneHandle {
         sourceName,
         displayName: opts?.displayName,
         bytes: { from: "url", url, headers: opts?.headers },
-        // The model joins what is in the scene, as it always did here.
+        // The model joins what is in the scene, as it always did here: placed exactly as the Files
+        // tab's load places a file (`overlay_file_in_scene`). The recentring frame is the loader's
+        // decision, so `translate` is passed through only when the caller gave one. A default of
+        // `true` here was a second placement rule: on the three.js-free viewport an explicit
+        // `translate` reuses the scene's last offset even after its model has been unloaded, so a
+        // Sources / attribute-search load into an emptied scene kept a stale offset and was not
+        // recentred, while the same file loaded from the Files tab was.
         placement: "overlay",
-        translate: opts?.translate ?? true,
+        ...(opts?.translate !== undefined ? { translate: opts.translate } : {}),
         sourceUpAxis: opts?.sourceUpAxis ?? "z",
         // The same load profiling the viewer's own file loads get (admin, opt-in).
         metrics: true,

@@ -710,6 +710,123 @@ async def api_scope_fea_manifest(
     )
 
 
+# ── A SIN's record index, on its own ────────────────────────────────────────
+#
+# A browser that bakes a large SIN itself must otherwise download the whole file before
+# reading a value: opening it walks every record (sin_index). With the index, it opens the
+# file from it and fetches only the records the bake reads -- the model tables and one
+# case. The index is the one a bake writes first (``fea.sin_index.bin``); this route
+# serves it when it is there and is this source's, and otherwise has a worker write it
+# (``fea_index``): the worker reads the source over the store's own network, a minute
+# for a multi-GB file where a slow client link would take most of an hour.
+
+#: The index's file name beside the bake: ``sin_index.INDEX_NAME``, spelled out here because the
+#: slim API image carries no ``ada.fem`` to import it from.
+INDEX_NAME = "fea.sin_index.bin"
+
+#: The index's fixed head: magic, format version, length of the JSON header that follows (which
+#: holds the identity checked here).
+_INDEX_HEAD_BYTES = 12
+
+
+async def _index_identity(storage, scope_obj: Scope, index_key: str) -> dict | None:
+    """The identity a stored record index was made for (``sin_index.source_identity``), or
+    None when it cannot be read."""
+    import struct
+
+    try:
+        head = await storage.get_range(scope_obj, index_key, 0, _INDEX_HEAD_BYTES)
+        if len(head) < _INDEX_HEAD_BYTES or head[:4] != b"ASIX":
+            return None
+        _version, n = struct.unpack_from("<II", head, 4)
+        meta = json.loads(await storage.get_range(scope_obj, index_key, _INDEX_HEAD_BYTES, int(n)))
+    except Exception:
+        return None
+    identity = meta.get("identity") if isinstance(meta, dict) else None
+    return identity if isinstance(identity, dict) else None
+
+
+async def _source_identity(storage, scope_obj: Scope, source_key: str, size: int) -> dict:
+    """``sin_index.source_identity`` of the stored source: its size and the sha256 of its first
+    and last 64 KiB, from two ranged reads."""
+    import hashlib
+
+    span = 64 << 10
+    head = await storage.get_range(scope_obj, source_key, 0, min(span, size)) if size else b""
+    tail_start = max(0, size - span)
+    tail = await storage.get_range(scope_obj, source_key, tail_start, size - tail_start) if size else b""
+    return {
+        "size": int(size),
+        "head_sha256": hashlib.sha256(bytes(head)).hexdigest(),
+        "tail_sha256": hashlib.sha256(bytes(tail)).hexdigest(),
+    }
+
+
+@router.get("/scopes/{scope}/fea/source-index")
+async def api_scope_fea_source_index(
+    request: Request,
+    key: str,
+    scope_obj: Scope = Depends(scope_from_path),
+    user: User = Depends(auth_module.current_user),
+    ctx: RestContext = Depends(rest_context),
+) -> JSONResponse:
+    """The record index of a ``.sin`` source (``fea.sin_index.bin``).
+
+    200 ``{"key", "url", "bytes"}`` when the index is stored and was made from this source
+    (its identity -- size, first and last 64 KiB -- checked against the stored source): read it
+    from ``url`` (relative to the source's ``_derived/<src>.fea/`` prefix, as the manifest's
+    ``source_index`` names it) or ``key``. Otherwise 202 with a worker job writing it
+    (``fea_index``): poll ``/api/convert/{job_id}``, then ask again. 503 where nothing can
+    write it here, 403 where the caller may not use the worker: the caller then builds the
+    index itself.
+    """
+    storage = ctx.storage
+    source_key = (key or "").strip().lstrip("/")
+    if not source_key:
+        raise HTTPException(status_code=400, detail="key required")
+    pending = pending_uploads.get(scope_obj, source_key)
+    if pending is not None:
+        raise HTTPException(status_code=409, detail=pending_upload_detail(source_key, pending))
+    if pathlib.PurePosixPath(source_key).suffix.lower() != ".sin":
+        raise HTTPException(status_code=415, detail=f"a record index is kept for a .sin only, not {source_key!r}")
+    meta = await storage.head(scope_obj, source_key)
+    if meta is None:
+        raise HTTPException(status_code=404, detail=f"source not found: {source_key}")
+    index_key = fea_artefact_prefix_for(source_key) + INDEX_NAME
+    index_meta = await storage.head(scope_obj, index_key)
+    force = False
+    if index_meta is not None:
+        theirs = await _index_identity(storage, scope_obj, index_key)
+        if theirs is not None and theirs == await _source_identity(storage, scope_obj, source_key, int(meta["size"])):
+            return JSONResponse({"key": index_key, "url": INDEX_NAME, "bytes": int(index_meta["size"])})
+        # Another version of the source (re-solved under the same name), or an unreadable index.
+        force = True
+        logger.info("fea-source-index: the stored index of %s is not this source's; rebuilding", source_key)
+
+    ctx.jobs.require("bake")
+    try:
+        job = await ctx.jobs.submit(
+            JobRequest(
+                source_key=source_key,
+                target_format="fea_index",
+                scope=scope_obj,
+                feature="bake",
+                derived_key=index_key,
+                force_rebuild=force,
+            )
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("fea-source-index: enqueue failed for %s", source_key)
+        raise HTTPException(status_code=503, detail=f"enqueue failed: {exc}") from exc
+    await ctx.audit(request, user, scope_obj, "fea_index", key=source_key, status="queued", job_id=job.job_id)
+    return JSONResponse(
+        {"job_id": job.job_id, "source_key": source_key, "key": index_key, "status": job.status},
+        status_code=202,
+    )
+
+
 # ── Lazy load combinations ──────────────────────────────────────────────────
 #
 # A base bake (bake_version >= 4) of a deck that leaves its load combinations as

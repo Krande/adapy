@@ -20,9 +20,24 @@ import {
     type FeaCaseBakeSummary,
 } from "@/utils/pyodide/pyodide_converter";
 import {viewerApi, ScopeUrl, TargetFormat, type FeaManifest} from "@/services/viewerApi";
+import {
+    resolveSourceIndex,
+    sourceIndexPlan,
+    type SourceIndexDeps,
+    type SourceIndexRef,
+} from "@/services/fea/sourceIndex";
 import {preliminaryManifestFeed} from "./preliminaryManifests";
 import {detectWasmFormat, isWasmFeaSource, wasmSupportsConversion} from "./wasmSupport";
 import {BROWSER_BANDS, BROWSER_HINT, browserJobProgress, currentJob} from "./browserProgress";
+import {storeDerived, type BackgroundStore} from "./derivedCache";
+import {
+    abortable,
+    CANCELLED_BY_USER,
+    isUserCancel,
+    markCancelled,
+    registerBrowserJob,
+    throwIfCancelled,
+} from "@/services/compute/browserJobs";
 
 // Identifies in-browser conversions in the audit panel (worker_image_tag
 // prefix "wasm:" → "WASM" badge).
@@ -32,7 +47,7 @@ export async function convertViaPyodideAndUpload(
     scope: ScopeUrl,
     sourceKey: string,
     targetFormat: TargetFormat = "glb",
-    opts?: {auditRunId?: string | null; execution?: ExecutionAuditInfo},
+    opts?: {auditRunId?: string | null; execution?: ExecutionAuditInfo} & BackgroundStore,
 ): Promise<string> {
     const detected = detectWasmFormat(sourceKey);
     if (!detected) {
@@ -60,6 +75,9 @@ export async function convertViaPyodideAndUpload(
         startedAt,
     };
     store.setJob(storeKey, job);
+    // Kill on the toast row reaches this job (services/compute/browserJobs.ts).
+    const kill = registerBrowserJob({storeKey});
+    const signal = kill.signal;
     // The worker's boot / install log lines and adapy's own reports move the bar from here.
     const progress = browserJobProgress(storeKey, job);
     const onLog = (msg: string) => progress.setupLog(msg);
@@ -109,6 +127,7 @@ export async function convertViaPyodideAndUpload(
                 downloadUrl = null; // presign unavailable → buffered fallback
             }
         }
+        throwIfCancelled(signal);
 
         let outBytes: Uint8Array;
         let readBytes: number;
@@ -120,10 +139,11 @@ export async function convertViaPyodideAndUpload(
                 size: downloadUrl.size,
                 onLog,
                 onProgress,
+                signal,
             });
             readBytes = downloadUrl.size; // source size; only a fraction is actually fetched
         } else {
-            const sourceBuf = await viewerApi.getBlob(scope, sourceKey);
+            const sourceBuf = await abortable(viewerApi.getBlob(scope, sourceKey), signal);
             readBytes = sourceBuf.byteLength; // capture before the buffer is transferred to the worker
 
             progress.stage(`preparing browser runtime for ${format} → ${targetFormat}${BROWSER_HINT}`, BROWSER_BANDS.setup[0]);
@@ -133,15 +153,19 @@ export async function convertViaPyodideAndUpload(
                 target: targetFormat,
                 onLog,
                 onProgress,
+                signal,
             });
         }
+        // Killed as it finished: nothing is stored.
+        throwIfCancelled(signal);
 
-        progress.stage(`uploading derived${BROWSER_HINT}`, BROWSER_BANDS.upload);
+        if (!opts?.background) progress.stage(`uploading derived${BROWSER_HINT}`, BROWSER_BANDS.upload);
         progress.dispose();
 
         // putDerivedBlob computes the canonical derived key server-side
-        // (and skips its own auto-audit via managed_audit=1).
-        const derivedKey = await viewerApi.putDerivedBlob(scope, sourceKey, targetFormat, outBytes);
+        // (and skips its own auto-audit via managed_audit=1). Opened for
+        // viewing, the upload runs in the background after the model is shown.
+        const derivedKey = await storeDerived(scope, sourceKey, targetFormat, outBytes, opts);
 
         store.setJob(storeKey, {
             ...currentJob(storeKey, job),
@@ -160,6 +184,10 @@ export async function convertViaPyodideAndUpload(
         return derivedKey;
     } catch (err) {
         progress.dispose();
+        if (isUserCancel(err)) {
+            await endCancelled(storeKey, finishAudit, startedAt);
+            throw err;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         store.setJob(storeKey, {
             ...currentJob(storeKey, job),
@@ -173,7 +201,20 @@ export async function convertViaPyodideAndUpload(
             error: msg,
         });
         throw err;
+    } finally {
+        kill.done();
     }
+}
+
+/** A killed browser job: its row says "Cancelled" (not "Failed") and its audit row "cancelled".
+ *  Rethrown by the caller as it is: an AbortError, so no other engine takes it up. */
+async function endCancelled(
+    storeKey: string,
+    finishAudit: (body: Parameters<typeof viewerApi.auditLocalUpdate>[2]) => Promise<void>,
+    startedAt: number,
+): Promise<void> {
+    markCancelled(storeKey);
+    await finishAudit({status: "cancelled", duration_ms: Date.now() - startedAt, error: CANCELLED_BY_USER});
 }
 
 function feaExt(sourceKey: string): string {
@@ -222,6 +263,8 @@ export async function convertViaPyodideFeaBake(
         startedAt,
     };
     store.setJob(storeKey, job);
+    const kill = registerBrowserJob({storeKey});
+    const signal = kill.signal;
     const progress = browserJobProgress(storeKey, job);
     const onLog = (msg: string) => progress.setupLog(msg);
     const onProgress = (stage: string, fraction: number) => progress.convert(stage, fraction);
@@ -256,11 +299,10 @@ export async function convertViaPyodideFeaBake(
         // wasm32 ceiling outright). Falls back to the buffered getBlob path
         // when presign is unavailable (local-disk backends 503). Other FEA
         // sources (.rmed/.med/.sif) stay buffered for now.
-        let downloadUrl: {url: string; size: number} | null = null;
+        let downloadUrl: StreamedSource | null = null;
         if (ext === "sin") {
             try {
-                const dl = await viewerApi.requestDownloadUrl(scope, sourceKey);
-                downloadUrl = {url: dl.url, size: dl.size};
+                downloadUrl = await streamedSource(scope, sourceKey);
             } catch {
                 downloadUrl = null;
             }
@@ -280,15 +322,26 @@ export async function convertViaPyodideFeaBake(
             // without one (local-disk backends) it is buffered.
             const target = viewerApi.feaArtefactUploadTarget(scope, sourceKey);
             let sourceBuf: ArrayBuffer | undefined;
+            let sourceIndex: SourceIndexRef | null = null;
             if (downloadUrl) {
                 progress.stage(`preparing browser runtime for the FEA bake (streamed)${BROWSER_HINT}`, BROWSER_BANDS.setup[0]);
                 readBytes = downloadUrl.size; // source size; only a fraction is actually fetched
+                // The source's record index, where the "fea_index" policy has the server keep (or
+                // write) it: the bake then downloads only the ranges it reads.
+                sourceIndex = await resolveSourceIndex(
+                    sourceIndexDeps(scope, sourceKey, (stage) => progress.stage(`${stage}${BROWSER_HINT}`, BROWSER_BANDS.setup[0])),
+                );
             } else {
-                sourceBuf = await viewerApi.getBlob(scope, sourceKey);
+                sourceBuf = await abortable(viewerApi.getBlob(scope, sourceKey), signal);
                 readBytes = sourceBuf.byteLength;
                 progress.stage(`preparing browser runtime for the FEA bake${BROWSER_HINT}`, BROWSER_BANDS.setup[0]);
             }
+            throwIfCancelled(signal);
+            // Killed mid-bake: the worker ships nothing more (pyodide_worker.js killRequested). What it
+            // shipped before is a PRELIMINARY tree, which the next open bakes again
+            // (conversion/index.ts browserBakedManifest), never the final manifest.
             const summary = await convertViaPyodideFeaBakeStream(downloadUrl?.url ?? null, target.url, {
+                signal,
                 ext,
                 size: downloadUrl?.size,
                 bytes: sourceBuf,
@@ -301,6 +354,8 @@ export async function convertViaPyodideFeaBake(
                 session: true,
                 cacheKey: downloadUrl ? cleanSrc : undefined,
                 onSourceCache: logSourceCache(cleanSrc),
+                ...(downloadUrl ? downloadUrl.renewal : {}),
+                sourceIndex: sourceIndex ?? undefined,
             });
             await partials?.drain();
             writeBytes = summary.bytes;
@@ -308,7 +363,7 @@ export async function convertViaPyodideFeaBake(
         } else {
             // Other FEA sources without presign: buffer the source, bake to a
             // zip, and upload the whole tree at once.
-            const sourceBuf = await viewerApi.getBlob(scope, sourceKey);
+            const sourceBuf = await abortable(viewerApi.getBlob(scope, sourceKey), signal);
             readBytes = sourceBuf.byteLength;
 
             progress.stage(`preparing browser runtime for the FEA bake${BROWSER_HINT}`, BROWSER_BANDS.setup[0]);
@@ -320,7 +375,10 @@ export async function convertViaPyodideFeaBake(
                 srcKey: cleanSrc,
                 onLog,
                 onProgress,
+                signal,
             });
+            // Killed as it finished: the tree is not uploaded.
+            throwIfCancelled(signal);
 
             progress.stage(`uploading artefacts${BROWSER_HINT}`, BROWSER_BANDS.upload);
             progress.dispose();
@@ -345,6 +403,10 @@ export async function convertViaPyodideFeaBake(
         });
     } catch (err) {
         progress.dispose();
+        if (isUserCancel(err)) {
+            await endCancelled(storeKey, finishAudit, startedAt);
+            throw err;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         store.setJob(storeKey, {
             ...currentJob(storeKey, job),
@@ -358,6 +420,8 @@ export async function convertViaPyodideFeaBake(
             error: msg,
         });
         throw err;
+    } finally {
+        kill.done();
     }
 }
 
@@ -381,6 +445,8 @@ export async function bakeFeaCaseInBrowser(
         execution?: ExecutionAuditInfo;
         onProgress?: (stage: string, fraction: number) => void;
         onLog?: (msg: string) => void;
+        /** Kill: the case bake stops (services/compute/browserJobs.ts). */
+        signal?: AbortSignal;
     },
 ): Promise<FeaCaseBakeSummary> {
     if (!isWasmFeaSource(sourceKey) || feaExt(sourceKey) !== "sin") {
@@ -409,10 +475,12 @@ export async function bakeFeaCaseInBrowser(
     try {
         let source: FeaBakeSource;
         let readBytes: number;
+        let renewal: StreamedSource["renewal"] | null = null;
         try {
-            const dl = await viewerApi.requestDownloadUrl(scope, sourceKey);
+            const dl = await streamedSource(scope, sourceKey);
             source = {url: dl.url, size: dl.size};
             readBytes = dl.size;
+            renewal = dl.renewal;
         } catch {
             const bytes = await viewerApi.getBlob(scope, sourceKey);
             readBytes = bytes.byteLength;
@@ -432,12 +500,14 @@ export async function bakeFeaCaseInBrowser(
             srcKey: clean,
             onProgress: opts?.onProgress,
             onLog: opts?.onLog,
+            signal: opts?.signal,
             index,
             // From the reader the base bake (or the last case) kept open, the source's pages
             // from its OPFS copy: a case then costs its own decode.
             session: true,
             cacheKey: "url" in source ? clean : undefined,
             onSourceCache: logSourceCache(clean),
+            ...(renewal ?? {}),
         });
         await finishAudit({
             status: "done",
@@ -454,6 +524,59 @@ export async function bakeFeaCaseInBrowser(
         });
         throw err;
     }
+}
+
+/** How long a streamed source's presigned URL is asked to live: a multi-GB result file over a
+ *  slow link takes most of an hour to read, and 15 minutes (the default) is not enough. The
+ *  worker renews it anyway when it nears its end, or is refused (pyodide_worker.js). */
+export const STREAMED_SOURCE_URL_TTL_S = 4 * 3600;
+
+/** A presigned, range-capable source URL for a streamed browser bake, and what the worker
+ *  needs to renew it: the page's own renewal (a current login) for its async reads, the API
+ *  request with this job's credentials for its synchronous ones. */
+export interface StreamedSource {
+    url: string;
+    size: number;
+    renewal: {
+        etag: string | null;
+        urlExpiresInSeconds: number;
+        renewSourceUrl: () => Promise<{url: string; expiresInSeconds: number}>;
+        urlRenewal: {url: string; body: Record<string, unknown>; headers: Record<string, string>};
+    };
+}
+
+export async function streamedSource(scope: ScopeUrl, sourceKey: string): Promise<StreamedSource> {
+    const ttl = STREAMED_SOURCE_URL_TTL_S;
+    const dl = await viewerApi.requestDownloadUrl(scope, sourceKey, {expiresInSeconds: ttl});
+    return {
+        url: dl.url,
+        size: dl.size,
+        renewal: {
+            etag: dl.etag ?? null,
+            urlExpiresInSeconds: dl.expires_in_seconds,
+            renewSourceUrl: async () => {
+                const fresh = await viewerApi.requestDownloadUrl(scope, sourceKey, {expiresInSeconds: ttl});
+                return {url: fresh.url, expiresInSeconds: fresh.expires_in_seconds};
+            },
+            urlRenewal: viewerApi.downloadUrlRenewal(scope, sourceKey, ttl),
+        },
+    };
+}
+
+/** What resolveSourceIndex asks of the server, for ``sourceKey``. */
+function sourceIndexDeps(scope: ScopeUrl, sourceKey: string, onProgress?: (stage: string) => void): SourceIndexDeps {
+    return {
+        ask: (runOnWorker) => viewerApi.feaSourceIndex(scope, sourceKey, {runOnWorker}),
+        jobStatus: async (jobId) => {
+            const s = await viewerApi.convertStatus(jobId);
+            return {status: String(s.status), error: s.error ?? null, stage: s.stage ?? null};
+        },
+        read: (key) => ({url: viewerApi.blobUrl(scope, key), headers: viewerApi.feaArtefactUploadTarget(scope, sourceKey).headers}),
+        plan: () => sourceIndexPlan(sourceKey),
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        now: () => Date.now(),
+        onProgress,
+    };
 }
 
 /** Where a browser bake read its source from (the network, or the source's OPFS copy). */

@@ -35,7 +35,10 @@ import {fetchMeshElements} from "@/services/feaMeshElements";
 import type {FeaManifest, FeaManifestField} from "@/services/viewerApi";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {useFemConceptsStore} from "@/state/femConceptsStore";
+import {useOptionsStore} from "@/state/optionsStore";
 import {usePerfStore} from "@/state/perfStore";
+import {placeInSceneFrame} from "@/state/sceneFrameStore";
+import type {Box6} from "@/viewport/api/sceneFrame";
 import {useVisibilityStore} from "@/state/visibilityStore";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {readGlbMesh, type GlbMesh} from "@/utils/glb/glbMesh";
@@ -912,6 +915,30 @@ function refreshHidden(s: LayerSession): void {
     }
 }
 
+/** Place a result's mesh in the scene frame both viewports share (state/sceneFrameStore), as a model
+ *  load places a model: it joins the frame on screen (the model the result was computed on), or
+ *  establishes one from its own box. The offset is folded into the mesh's matrix, which every layer
+ *  of the session draws and picks by, so faces, edges, beam solids and labels all move together. */
+export function placeResultMesh(mesh: GlbMesh): GlbMesh {
+    const m = mesh.matrix, p = mesh.positions;
+    const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    for (let i = 0; i + 2 < p.length; i += 3) {
+        const x = p[i], y = p[i + 1], z = p[i + 2];
+        const w = [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]];
+        for (let k = 0; k < 3; k++) {
+            if (w[k] < box[k]) box[k] = w[k];
+            if (w[k] > box[k + 3]) box[k + 3] = w[k];
+        }
+    }
+    const known = box[0] <= box[3] ? (box as unknown as Box6) : null;
+    const offset = placeInSceneFrame(known, {zIsUp: true, locked: useOptionsStore.getState().lockTranslation, reuse: true});
+    // Added in double precision before the matrix is stored back as 32-bit.
+    m[12] = m[12] + offset[0];
+    m[13] = m[13] + offset[1];
+    m[14] = m[14] + offset[2];
+    return mesh;
+}
+
 async function openLayerSession(args: {
     results: ViewportResults;
     fetcher: FeaFetcher;
@@ -924,7 +951,7 @@ async function openLayerSession(args: {
     const {results, fetcher, sourceName, manifest, stage, throwIfAborted, compute} = args;
     stage("loading mesh", 0.05);
     throwIfAborted();
-    const mesh = readGlbMesh(new Uint8Array(await fetcher(manifest.mesh.url)));
+    const mesh = placeResultMesh(readGlbMesh(new Uint8Array(await fetcher(manifest.mesh.url))));
     const [edges, elements, solids] = await Promise.all([
         elementEdges(fetcher, manifest),
         elementTable(fetcher, manifest, sourceName),

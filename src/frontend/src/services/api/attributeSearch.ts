@@ -152,6 +152,17 @@ export interface SearchValueCount {
   count: number;
 }
 
+/** One key's values, and how far they can be trusted (`routes/attribute_search.py`). */
+export interface SearchValueList {
+  values: SearchValueCount[];
+  /** Every value of the key, fewer than the limit: filter it by prefix locally, never ask again. */
+  complete: boolean;
+  /** Some partition keeps only its commonest values of this key (a high-cardinality key). */
+  truncated: boolean;
+  /** Some partition was sampled, or not read within the server's time budget. */
+  partial: boolean;
+}
+
 /** Narrow a key/value lookup to one partition; both optional. */
 export interface SearchPartitionFilter {
   provider?: string | null;
@@ -238,12 +249,14 @@ export const attributeSearchApi = {
     key: string,
     opts: SearchPartitionFilter & { prefix?: string; limit?: number } = {},
     signal?: AbortSignal,
-  ): Promise<SearchValueCount[]> {
+  ): Promise<SearchValueList> {
     const q = partitionParams(new URLSearchParams({ key }), opts);
     if (opts.prefix) q.set("prefix", opts.prefix);
     if (opts.limit) q.set("limit", String(opts.limit));
     const r = await authedFetch(`${searchBase(scope)}/values?${q}`, { signal });
-    return (await jsonOrThrow<{ values: SearchValueCount[] }>(r, "searchValues")).values;
+    const body = await jsonOrThrow<Partial<SearchValueList> & { values: SearchValueCount[] }>(r, "searchValues");
+    // A server from before the flags: its list is whatever it is, and never known to be complete.
+    return { values: body.values, complete: body.complete === true, truncated: body.truncated === true, partial: body.partial === true };
   },
 
   /** One node of one (provider, collection), by its node id or its exact full name. */

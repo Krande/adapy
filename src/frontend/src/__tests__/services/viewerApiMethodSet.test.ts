@@ -67,9 +67,9 @@ const EXPECTED_METHODS = [
   "componentsProfiles", "componentsSpecs", "convert", "convertStatus", "convertTargets",
   "copyEquipmentCadFromScope", "createEquipmentType", "createProceduralEngine",
   "createProceduralModel", "createSystemTemplate", "deleteBlob", "deleteEquipmentType",
-  "deleteProceduralEngine", "deleteProceduralModel", "deleteSystemTemplate", "downloadBlob",
-  "downloadBlobViaApi",  "downloadStatsExport", "exportProceduralModel", "exportProceduralModelXlsx",
-  "feaArtefactBlobUrl", "feaArtefactUploadTarget", "feaCase", "feaManifest", "fetchModelStats",
+  "deleteProceduralEngine", "deleteProceduralModel", "deleteSystemTemplate", "derivedStatus", "downloadBlob",
+  "downloadBlobViaApi",  "downloadStatsExport", "downloadUrlRenewal", "exportProceduralModel", "exportProceduralModelXlsx",
+  "feaArtefactBlobUrl", "feaArtefactUploadTarget", "feaCase", "feaManifest", "feaSourceIndex", "fetchModelStats",
   "fetchProceduralImportResult", "fetchProceduralRelocations", "getBlob", "getBlobRange",
   "getEquipmentType", "getProceduralEngine", "getProceduralModel", "getPublicSetting",
   "getSystemTemplate", "importProceduralModelXlsx", "inferEquipmentBbox",
@@ -103,6 +103,9 @@ const EXPECTED_METHODS = [
   "adminDbFoldAttr", "adminDbPrune", "adminDbPruneAttrRevisions", "adminDbSetRetention",
   "adminDbShareAttrCollection", "adminDbShareAttrProvider", "adminDbStorage", "adminDbTableRows",
   "adminDbUnshareAttrCollection", "adminDbUnshareAttrProvider",
+  // Purge out-of-date, cross-provider duplicates and precedence, the value-histogram backfill.
+  "adminDbPurge", "adminDbAttrOverlaps", "adminDbAttrPrecedence", "adminDbSetAttrPrecedence",
+  "adminDbAttrResolve", "adminDbAttrValuesBackfill",
   // Provider grants (providerGrants): which scopes read which of the provider store's datasets.
   "adminProviderGrants", "adminRevokeProviderGrant", "adminSetProviderGrant", "adminSetProviderGrantCollections",
   "scopeProviderGrants",

@@ -28,7 +28,10 @@ import {
     type PruneForm,
     type ShareTarget,
 } from "./dbStorage";
+import CrossProviderSection from "./CrossProviderSection";
 import DuplicatesSection from "./DuplicatesSection";
+import {partitionPurgeSpec, partitionStaleness} from "./purge";
+import PurgeSection from "./PurgeSection";
 import TableRowsView from "./TableRowsView";
 
 // Admin -> Database: what the database itself holds, by feature area, and pruning what is only
@@ -290,7 +293,9 @@ const PartitionsTable: React.FC<{
     onSelect: (next: ReadonlySet<string>) => void;
     targets: readonly ShareTarget[];
     onSharesChanged: () => void;
-}> = ({partitions, providerShares, selected, onSelect, targets, onSharesChanged}) => {
+    /** The per-collection "purge…" row action. */
+    onPurge?: (p: DbAttributePartition) => void;
+}> = ({partitions, providerShares, selected, onSelect, targets, onSharesChanged, onPurge}) => {
     const groups = useMemo(() => groupPartitions(partitions, providerShares), [partitions, providerShares]);
     const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
     return (
@@ -381,6 +386,18 @@ const PartitionsTable: React.FC<{
                                             <td className="text-gray-200 pl-4">
                                                 {ref ? p.collection : <span className="text-amber-300">{p.name} (no catalogue row)</span>}
                                                 {p.revision ? <span className="text-gray-500"> · {p.revision}</span> : null}
+                                                {partitionStaleness(p) ? <span className="text-amber-300"> · {partitionStaleness(p)}</span> : null}
+                                                {ref && onPurge && (
+                                                    <button
+                                                        type="button"
+                                                        className="ml-2 text-[11px] text-red-300 hover:text-red-200"
+                                                        title="Purge this set if it is out of date (no longer listed, or shadowed by another provider)"
+                                                        onClick={() => onPurge(p)}
+                                                        data-row-purge
+                                                    >
+                                                        purge…
+                                                    </button>
+                                                )}
                                             </td>
                                             <td className="text-gray-500 break-all" title={p.scope ?? undefined}>{p.scope ? shareLabel(p.scope, targets) : "—"}</td>
                                             <td className="text-gray-400">
@@ -518,6 +535,8 @@ const DatabaseTab: React.FC = () => {
     const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
     /** The table whose rows are open below its line (one at a time). */
     const [rowsOf, setRowsOf] = useState<string | null>(null);
+    /** The partition whose per-collection purge form is open. */
+    const [purgeTarget, setPurgeTarget] = useState<DbAttributePartition | null>(null);
 
     const load = useCallback(async () => {
         setLoading(true);
@@ -588,6 +607,7 @@ const DatabaseTab: React.FC = () => {
                         free space for reuse after VACUUM (run after each prune); dropped attribute partitions return their
                         space at once.
                     </p>
+                    <PurgeSection where="db" onDone={() => void load()}/>
                     <div className="overflow-x-auto">
                         <table className="w-full">
                             <thead className="text-[11px] text-gray-500 text-left">
@@ -661,6 +681,21 @@ const DatabaseTab: React.FC = () => {
                                                                 onSelect={setSelected}
                                                                 targets={targets}
                                                                 onSharesChanged={() => void load()}
+                                                                onPurge={setPurgeTarget}
+                                                            />
+                                                        )}
+                                                        {area.id === "attribute_index" && purgeTarget && partitionPurgeSpec(purgeTarget) && (
+                                                            <PurgeSection
+                                                                key={purgeTarget.name}
+                                                                where="db"
+                                                                filters={{
+                                                                    scope: purgeTarget.scope,
+                                                                    provider: purgeTarget.provider,
+                                                                    collection: purgeTarget.collection,
+                                                                }}
+                                                                defaultKinds={["unlisted", "shadowed"]}
+                                                                initialOpen
+                                                                onDone={() => void load()}
                                                             />
                                                         )}
                                                         {area.id === "attribute_index" && report.attribute_duplicates && (
@@ -672,6 +707,9 @@ const DatabaseTab: React.FC = () => {
                                                                     void load();
                                                                 }}
                                                             />
+                                                        )}
+                                                        {area.id === "attribute_index" && (
+                                                            <CrossProviderSection onDone={() => void load()}/>
                                                         )}
                                                         {area.prune && (
                                                             <PruneForm_

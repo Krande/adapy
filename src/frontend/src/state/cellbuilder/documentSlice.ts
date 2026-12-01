@@ -18,6 +18,7 @@ import {currentScopePart} from "./shared";
 import {makeWithHistory} from "./historySlice";
 import {runBeforeCommit} from "./beforeCommit";
 import {startAdvertisementWatch, stopAdvertisementWatch} from "./advertisementWatch";
+import {releaseCellBuilderFrame} from "./cellFrame";
 import {BUILDER_DOC_KEYS, OPENING_SIDES, localOpeningColumns, type OpeningSide, unplacedOpeningsFromDoc, cellsFromDoc, containingCellName, DOC_SCHEMA_VERSION, docExtras, groupsFromDoc, loftMembersFromDoc, systemsFromDoc} from "./docCodec";
 
 /** Why the model now open in the builder got there, when a shell needs to tell one open from
@@ -239,6 +240,8 @@ export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) =
     },
     close: () => {
       openOrigin = null;
+      // The builder's claim on the scene frame ends with the model (cellFrame.ts).
+      releaseCellBuilderFrame();
       stopAdvertisementWatch();
       get().hideResult();
       get().hideDetail();

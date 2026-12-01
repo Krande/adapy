@@ -9,7 +9,6 @@
 // every frame, so they keep their size on screen; a press is hit-tested against them on screen,
 // before the camera sees it (`dragInterceptor`).
 import {useBBoxSelectionStore, type SelectionBox} from "@/state/bboxSelectionStore";
-import {setSceneOffset, useSceneFrameStore} from "@/state/sceneFrameStore";
 import {linearHexText} from "@/utils/scene/sceneColor";
 import {bindActiveBoxSelection, selectInScreenRect} from "@/utils/bboxSelection/applyBoxSelection";
 import {bindBBoxSelectionStorage} from "@/utils/bboxSelection/boxPersistence";
@@ -299,20 +298,12 @@ export function bindBoxSelectionGizmo(scene: NativeScene): () => void {
     scene.onLoaded.add(rebuild);
     scene.onFrame.add(placeHandles);
 
-    // The boxes are kept in this browser while the viewport is up, as on the three.js viewport. Once a
-    // model is on screen the world's offset from the models' own coordinates is the scene's placement
-    // (viewport/api/sceneFrame): boxes stored under another offset move over.
-    const placed = () => {
-        const offset = useSceneFrameStore.getState().offset;
-        const own = scene.sceneOffset;
-        if (scene.modelBounds && (!offset || offset.some((v, k) => v !== own[k]))) setSceneOffset(own);
-    };
+    // The boxes are kept in this browser while the viewport is up, as on the three.js viewport. They
+    // follow the scene frame (state/sceneFrameStore), which this viewport places its models in: boxes
+    // stored under another offset move over (bindBBoxSelectionStorage).
     const unbindStorage = bindBBoxSelectionStorage();
-    placed();
-    scene.onLoaded.add(placed);
 
     return () => {
-        scene.onLoaded.delete(placed);
         unbindStorage();
         scene.onFrame.delete(placeHandles);
         scene.onLoaded.delete(rebuild);

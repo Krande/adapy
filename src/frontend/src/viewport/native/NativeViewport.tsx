@@ -22,7 +22,7 @@ import {bindSectionGizmo} from "./sectionGizmo";
 import {bindBoxSelectionGizmo} from "./boxSelectionGizmo";
 import {createNativeViewportApi} from "./nativeViewportApi";
 import {bindNativeHistory} from "./nativeViewportHistory";
-import {useNativeViewport} from "./nativeModel";
+import {nativeLoadOptions, useNativeViewport} from "./nativeModel";
 import {glbBufferViews} from "@/utils/glb/glbBufferView";
 import {takeConceptClick} from "@/utils/fem/conceptPicking";
 import {takeClashClick} from "@/utils/scene/clashOverlayPicks";
@@ -168,8 +168,9 @@ const NativeViewport: React.FC = () => {
         if (!scene || !model || state !== "active") return;
         try {
             const key = `native-${model.seq}`;
-            const added = model.placement === "overlay" && scene.objects.length > 0;
-            scene.load(model.bytes, key, {add: added, sourceName: model.sourceName, posable: model.posable, keepCamera: model.keepCamera, translate: model.translate});
+            const options = nativeLoadOptions(model, scene.objects.length > 0);
+            const added = options.add;
+            scene.load(model.bytes, key, options);
             useNativeViewport.setState({loadError: null, objectCount: scene.objects.length});
             // The Scene tree and the object info list and name this model from here on.
             // The scene read the file's JSON to find the objects without a colour: its extras are

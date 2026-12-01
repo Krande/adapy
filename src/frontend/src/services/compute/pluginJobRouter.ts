@@ -15,7 +15,19 @@ import { getAccessToken } from "@/services/auth/oidc";
 import { loadPluginWheelsManifest } from "@/utils/pyodide/pluginWheels";
 import { runPluginJobViaPyodide } from "@/utils/pyodide/pyodide_converter";
 
+import { BROWSER_HINT, browserJobProgress } from "@/services/conversion/browserProgress";
+import { useConversionStore, type ConversionJob } from "@/state/conversionStore";
+
+import {
+  cancelBrowserJob,
+  isUserCancel,
+  markCancelled,
+  registerBrowserJob,
+  throwIfCancelled,
+} from "./browserJobs";
 import { engineOrder, type ExecEngine } from "./executionPolicy";
+
+let browserPluginRuns = 0;
 import { localArtefactStore, type LocalArtefactStore } from "./localArtefactStore";
 import { canUseWorker, refreshAccessIfStale } from "./workerAccess";
 
@@ -126,6 +138,8 @@ export async function dispatchPluginJob(params: {
   store?: LocalArtefactStore;
   onLog?: (msg: string) => void;
   onProgress?: (message: string, fraction: number) => void;
+  /** Stops the browser run (as Kill on its toast row does); a stopped job is not sent to the worker. */
+  signal?: AbortSignal;
   /** Injectable for tests: the in-browser run and the worker submission. */
   runInBrowser?: typeof runPluginJobViaPyodide;
   submitToWorker?: typeof pluginsApi.pluginJob;
@@ -173,6 +187,24 @@ export async function dispatchPluginJob(params: {
   const token = getAccessToken();
   const authHeaders = token ? { Authorization: `Bearer ${token}` } : undefined;
   const runBrowser = params.runInBrowser ?? runPluginJobViaPyodide;
+  // A toast row while it runs in this browser, with the Kill a worker job's row has
+  // (browserJobs.ts); a caller's own signal stops it too.
+  const storeKey = `browser-plugin:${params.pluginId}:${++browserPluginRuns}`;
+  const row: ConversionJob = {
+    sourceKey: params.derivedKey || params.pluginId,
+    jobId: storeKey,
+    derivedKey: params.derivedKey ?? "",
+    status: "running",
+    progress: 0,
+    stage: `${params.pluginId}${BROWSER_HINT}`,
+    error: null,
+    startedAt: Date.now(),
+  };
+  useConversionStore.getState().setJob(storeKey, row);
+  const kill = registerBrowserJob({ storeKey });
+  const forward = () => cancelBrowserJob(storeKey);
+  params.signal?.addEventListener("abort", forward, { once: true });
+  const bar = browserJobProgress(storeKey, row);
   let res: Awaited<ReturnType<typeof runPluginJobViaPyodide>>;
   try {
     res = await runBrowser({
@@ -183,11 +215,19 @@ export async function dispatchPluginJob(params: {
       apiBase: runtime.apiBase(),
       authHeaders,
       onLog: params.onLog,
-      onProgress: params.onProgress,
+      onProgress: (message, fraction) => {
+        bar.convert(message, fraction);
+        params.onProgress?.(message, fraction);
+      },
+      signal: kill.signal,
     });
+    throwIfCancelled(kill.signal); // killed as it finished: its outputs are not stored
+    useConversionStore.getState().clearJob(storeKey);
   } catch (err) {
+    if (isUserCancel(err)) markCancelled(storeKey);
+    else useConversionStore.getState().clearJob(storeKey);
     // The policy's next engine after the browser, when it lists the worker (and
-    // the user may use it): an explicit worker choice, judged by the server.
+    // the user may use it): an explicit worker choice, judged by the server. A Kill is final.
     const next = order.slice(order.indexOf("pyodide") + 1);
     if ((err as { name?: string })?.name === "AbortError" || !next.includes("worker")) throw err;
     if (!canUseWorker(params.workerAccess, params.capability)) throw err;
@@ -196,6 +236,10 @@ export async function dispatchPluginJob(params: {
       `[execution] plugin_job ${params.pluginId}: Pyodide failed (${reason}); trying Server worker`,
     );
     return toWorker(true);
+  } finally {
+    bar.dispose();
+    kill.done();
+    params.signal?.removeEventListener("abort", forward);
   }
 
   const targetStore = params.store ?? localArtefactStore;

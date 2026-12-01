@@ -123,6 +123,47 @@ function fail(msg) {
     // (1 MB pages: on a deck of a few MB any read is the whole file; the Python test bounds it.)
     if (size > (64 << 20) && caseGets > 0.6 * size) fail(`the case opened from the index read ${(caseGets / size).toFixed(2)}x the source`);
 
+    // ── the base bake again, opened from the server's record index ───────────────────
+    // The source's OPFS copy gets only the ranges the index says the bake reads (the model tables
+    // and the first stored case), downloaded first; the bake opens the SIN from the index.
+    let indexedGets = 0;
+    const indexed = loadWorkerFeaBake(py, {
+        file: deck,
+        files: {[indexUrl]: indexFile},
+        keep,
+        opfsDir: path.join(outDir, "opfs"),
+        onGet: (lo, n) => (indexedGets += n),
+    });
+    t0 = Date.now();
+    const again = JSON.parse(
+        await indexed.run({
+            format: "fea",
+            srcKey: "results/deck.sin",
+            cacheKey: "results/deck.sin",
+            sourceIndex: {url: indexUrl},
+        }),
+    );
+    const logsOf = (b) => b.messages.filter((m) => m.type === "log").map((m) => m.message);
+    console.log(`base bake from the server's index: ${again.count} files, ${((Date.now() - t0) / 1000).toFixed(1)}s, ` +
+        `${(indexedGets / size).toFixed(2)}x the source read\n  ${logsOf(indexed).filter((m) => m.startsWith("[fea]")).join("\n  ")}`);
+    if (!logsOf(indexed).some((m) => /SIN record index: the server's \(\d+ bytes\), \d+ ranges/.test(m))) fail("the server's index was not used");
+    if (!logsOf(indexed).some((m) => /opened from the record index: \d+ MB of the \d+ MB source downloaded first$/.test(m))) {
+        fail("the planned ranges were not downloaded first");
+    }
+    const againFinal = indexed.messages
+        .filter((m) => m.type === "fea-manifest")
+        .map((m) => JSON.parse(Buffer.from(m.bytes).toString("utf8")))
+        .pop();
+    if (JSON.stringify(againFinal.baked_steps) !== JSON.stringify(final.baked_steps)) fail("the index-opened bake baked other steps");
+    const fieldsOf = (m) => (m.fields || []).map((f) => f.name_canonical).sort().join(",");
+    if (fieldsOf(againFinal) !== fieldsOf(final)) fail("the index-opened bake has other fields");
+    for (const name of ["fea.mesh.glb"]) {
+        const a = posts.filter((p) => p.name === name).pop();
+        const b = indexed.posts.filter((p) => p.name === name).pop();
+        if (!a || !b || Buffer.compare(a.bytes, b.bytes) !== 0) fail(`${name} differs when opened from the index`);
+    }
+    if (size > (64 << 20) && indexedGets > 0.6 * size) fail(`the base bake opened from the index read ${(indexedGets / size).toFixed(2)}x the source`);
+
     for (const [dir, files, strip] of [["base", posts, ""], ["case", one.posts, prefix]]) {
         const root = path.join(outDir, dir);
         fs.mkdirSync(root, {recursive: true});

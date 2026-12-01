@@ -63,7 +63,7 @@ async def api_scope_files(
         is_image_asset_key,
         supported_targets_for,
     )
-    from ..converters.keys import is_file_sidecar_key
+    from ..converters.keys import is_derived_data_key, is_file_sidecar_key
 
     storage = ctx.storage
 
@@ -136,8 +136,9 @@ async def api_scope_files(
                     "last_modified": f.last_modified,
                 }
             )
-        elif is_file_sidecar_key(f.key) or is_image_asset_key(f.key):
-            # a sibling of a file, or an image kept in the scope: nothing to convert
+        elif is_file_sidecar_key(f.key) or is_image_asset_key(f.key) or is_derived_data_key(f.key):
+            # a sibling of a file, an image kept in the scope, or derived / system data other than
+            # the convert cache (the connection tool's joints, overlays, staging, ...): nothing to convert
             continue
         else:
             sources[f.key] = {
@@ -661,9 +662,12 @@ async def api_scope_derived_put(
 
     Body: raw bytes of the derived blob.
     Query: ``source`` (existing source key in the scope), ``target``
-    (default ``glb``).
+    (default ``glb``), optional ``source_etag``: the source revision the
+    conversion read (``GET /derived`` hands it out). When the source has
+    changed since, the copy is of an old source and is refused with 409.
     """
     from ..converter import derived_key_for
+    from ..derived_cache import source_changed_since
 
     storage = ctx.storage
 
@@ -690,6 +694,9 @@ async def api_scope_derived_put(
             status_code=404,
             detail=f"source not found in scope: {source}",
         )
+    source_etag = (request.query_params.get("source_etag") or "").strip() or None
+    if await source_changed_since(storage, scope_obj, source, source_etag):
+        raise HTTPException(status_code=409, detail=f"source changed since it was converted: {source}")
 
     # Same direct-upload guardrail as the source PUT path.
     cl = request.headers.get("content-length")
@@ -740,6 +747,34 @@ async def api_scope_derived_put(
             status="done",
         )
     return JSONResponse({"key": derived_key, "size": len(data)}, status_code=201)
+
+
+@router.get("/scopes/{scope}/derived")
+async def api_scope_derived_status(
+    request: Request,
+    scope_obj: Scope = Depends(scope_from_path),
+    ctx: RestContext = Depends(rest_context),
+) -> JSONResponse:
+    """Is there a stored derived product of ``source`` the viewer can load instead of converting?
+
+    The lookup a browser conversion makes first (and before its background upload, to skip a
+    copy someone else stored meanwhile). Query: ``source``, ``target`` (default ``glb``).
+    Answers ``{key, exists, valid, reason, size, last_modified, source_etag, ...}`` (see
+    :func:`~ada.comms.rest.derived_cache.derived_cache_state`); a copy older than its source is
+    ``exists`` but not ``valid``. Read access to the scope is all it needs, as reading the blob is.
+    """
+    from ..converter import UnsupportedFormat, derived_key_for
+    from ..derived_cache import derived_cache_state
+
+    source = (request.query_params.get("source") or "").strip().strip("/")
+    target = (request.query_params.get("target") or "glb").strip().lstrip(".").lower()
+    if not source:
+        raise HTTPException(status_code=400, detail="source query param required")
+    try:
+        derived_key = derived_key_for(source, target)
+    except UnsupportedFormat as exc:
+        raise HTTPException(status_code=415, detail=str(exc)) from exc
+    return JSONResponse(await derived_cache_state(ctx.storage, scope_obj, source, derived_key))
 
 
 @router.post("/scopes/{scope}/upload-url")
@@ -926,6 +961,26 @@ async def api_scope_upload_progress(
     return Response(status_code=204)
 
 
+#: A presigned GET's lifetime unless the client asks for another.
+DOWNLOAD_URL_TTL_S = 15 * 60
+#: The longest a client may ask for: a range-streamed read of a multi-GB source over a slow link
+#: runs far past the default (a 2.7 GB result file at ~1 MB/s is ~45 min), and every range request
+#: after the URL's expiry is refused. Same ceiling as the worker's own source URLs.
+DOWNLOAD_URL_MAX_TTL_S = 4 * 3600
+
+
+def download_url_ttl(requested) -> int:
+    """The lifetime of a presigned GET: the default, or what the client asked for
+    (``expires_in_seconds``) clamped to [60 s, :data:`DOWNLOAD_URL_MAX_TTL_S`]."""
+    if requested is None or isinstance(requested, bool):
+        return DOWNLOAD_URL_TTL_S
+    try:
+        value = int(requested)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="expires_in_seconds must be an integer") from None
+    return max(60, min(DOWNLOAD_URL_MAX_TTL_S, value))
+
+
 @router.post("/scopes/{scope}/download-url")
 async def api_scope_download_url(
     request: Request,
@@ -941,6 +996,9 @@ async def api_scope_download_url(
     prefer the API-tunneled path; this endpoint exists so the CLI
     and other automated consumers can avoid pinning a worker
     thread for the entire transfer of large artefacts.
+
+    ``expires_in_seconds`` (optional): the URL's lifetime, for a client that reads a large
+    object in ranges over a long time (see :func:`download_url_ttl`); 15 min by default.
     """
     from ..converter import is_derived_key
 
@@ -961,7 +1019,7 @@ async def api_scope_download_url(
     meta = await storage.head(read_scope, key)
     if meta is None:
         raise HTTPException(status_code=404, detail=f"object not found at {key}")
-    ttl = 15 * 60
+    ttl = download_url_ttl(body.get("expires_in_seconds"))
     response_headers: dict[str, str] | None = None
     disposition: str | None = None
     if body.get("attachment") or body.get("filename"):
@@ -991,6 +1049,9 @@ async def api_scope_download_url(
             "method": "GET",
             "expires_in_seconds": ttl,
             "size": meta["size"],
+            # The object's version as the store reports it (None where it reports none): a
+            # client keeping a copy of the object tells a re-uploaded one from the one it holds.
+            "etag": meta.get("e_tag"),
             # The Content-Disposition the store will answer with, or None. A client asking for
             # an attachment checks this before navigating: a server that ignored the request
             # (an older one) returns None, and the page would otherwise open the file in place.

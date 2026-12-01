@@ -20,6 +20,7 @@ import {NoAllowedEngineError, planExecution} from "@/services/compute/executionP
 import {refreshAccessIfStale} from "@/services/compute/workerAccess";
 import {browserEngineRoute} from "@/services/compute/proceduralBrowserEngine";
 import {loadPluginWheelsManifest} from "@/utils/pyodide/pluginWheels";
+import {isUserCancel, markCancelled, registerBrowserJob, throwIfCancelled} from "@/services/compute/browserJobs";
 
 export interface JobsSlice {
   autoCompile: boolean;
@@ -94,7 +95,7 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
   const runBrowserCompile = async (
     label: string,
     lod: "sim" | "detail" = "sim",
-  ): Promise<"done" | "server-only" | "error"> => {
+  ): Promise<"done" | "server-only" | "error" | "cancelled"> => {
     const active = get().active;
     if (!active) return "error";
     const doc = get().toDoc();
@@ -110,10 +111,14 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       progress: 0,
       startedAt: Date.now(),
     });
+    // Kill on the build's toast row stops it (services/compute/browserJobs.ts).
+    const kill = registerBrowserJob({ storeKey: proceduralToastKey(label) });
+    const signal = kill.signal;
     // Handing the build to the server: the server job shows its own toast, so
     // the browser's must go -- left "running", it never finishes and the build
     // looks stuck forever.
     const toServer = (): "server-only" => {
+      kill.done();
       set({ compileJob: null });
       useConversionStore.getState().clearJob(proceduralToastKey(label));
       return "server-only";
@@ -139,7 +144,7 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       );
       let bytes: Uint8Array;
       if (route.kind === "baked") {
-        bytes = await pyodide.runProceduralEngineViaPyodide(route.engine, doc, { onLog, lod });
+        bytes = await pyodide.runProceduralEngineViaPyodide(route.engine, doc, { onLog, lod, signal });
       } else {
         let engineArg: string | null = route.kind === "builtin" ? route.engine : null;
         let wheel: { entrypoint: string; deps: string[]; url: string } | null = null;
@@ -161,8 +166,9 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
             engineArg = get().selectedEngine;
           }
         }
-        bytes = await pyodide.compileProceduralViaPyodide(doc, { onLog, engine: engineArg, wheel });
+        bytes = await pyodide.compileProceduralViaPyodide(doc, { onLog, engine: engineArg, wheel, signal });
       }
+      throwIfCancelled(signal); // killed as it finished: nothing is shown
       const sourceName = lod === "detail" ? `procedural-detail:${active.name}` : `procedural:${active.name}`;
       // never move the camera; only this result's own prior load is replaced
       await load_glb_from_bytes(bytes, sourceName, false, "replaceSource");
@@ -184,10 +190,18 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       setProceduralToast(label, { status: "done", progress: 1, stage: "rendered in browser (not saved)" });
       return "done";
     } catch (e) {
+      if (isUserCancel(e)) {
+        // The user's Kill: final -- the row says "Cancelled" and no other engine builds it.
+        set({ compileJob: null });
+        markCancelled(proceduralToastKey(label));
+        return "cancelled";
+      }
       const error = e instanceof Error ? e.message : String(e);
       set({ compileJob: { jobId: null, derivedKey: "", status: "error", error } });
       setProceduralToast(label, { status: "error", error, stage: "browser compile failed" });
       return "error";
+    } finally {
+      kill.done();
     }
   };
 
@@ -222,6 +236,7 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       if (engine !== "pyodide") continue;
       const outcome = await runBrowserCompile(label, lod);
       if (outcome === "done") return "done";
+      if (outcome === "cancelled") return null; // killed by the user: never the next engine
       if (outcome === "server-only") return { runOnWorker: false };
       // "error": the next engine in the order, if any (the failure toast stays).
     }

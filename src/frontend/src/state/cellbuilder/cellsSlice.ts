@@ -20,6 +20,7 @@ import {equipmentRiders, openingRiders, openingRidersOnSide} from "@/utils/cellb
 import type {BuilderCell} from "./types";
 import type {CellBuilderSlice} from "./state";
 import {makeWithHistory} from "./historySlice";
+import {holdCellBuilderFrame} from "./cellFrame";
 import {extrasForSpaceRename} from "./refsSlice";
 import {BUILDER_DOC_KEYS} from "./docCodec";
 
@@ -205,9 +206,9 @@ export const createCellsSlice: CellBuilderSlice<CellsSlice> = (set, get) => {
       const s0 = get();
       const cells = Object.values(placedCells(s0.cells, s0.groups, s0.loftMembers));
       if (!cells.length) {
-        // Empty model — reset to the origin so it doesn't inherit a prior
-        // model's offset (which would skew fit-all / cell placement).
-        useModelState.getState().setTranslation(new Vector3(0, 0, 0));
+        // Empty model: nothing to centre on, so the builder holds no frame and the scene's follows
+        // what is loaded (state/sceneFrameStore) -- no offset is inherited from a model closed before.
+        holdCellBuilderFrame(null);
         return;
       }
       let minX = Infinity, minY = Infinity, minZ = Infinity;
@@ -226,9 +227,9 @@ export const createCellsSlice: CellBuilderSlice<CellsSlice> = (set, get) => {
       const ms = useModelState.getState();
       if (ms.zIsUp) t.z = -minZ + (maxZ - minZ) * 0.05;
       else t.y = -minY + (maxY - minY) * 0.05;
-      // The controller subscribes to translation changes and re-syncs the cell
-      // container; a fresh Vector3 ref makes the subscription fire.
-      ms.setTranslation(t);
+      // The builder pins the scene frame there while the model is open (cellFrame.ts); the
+      // controllers follow the frame and re-sync the cell container.
+      holdCellBuilderFrame([t.x, t.y, t.z]);
     },
     setGridStep: (gridStep) => set({ gridStep: Math.max(0, gridStep) }),
     setSnapThreshold: (snapThreshold) =>

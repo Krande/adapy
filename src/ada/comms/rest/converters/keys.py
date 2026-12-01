@@ -406,10 +406,34 @@ def is_derived_key(key: str) -> bool:
 #: Per-user preference files on a server with no database (routes/preferences.py).
 PREFERENCES_PREFIX = "_prefs/"
 
-HIDDEN_PREFIXES: tuple[str, ...] = (
+#: The hidden namespaces of DERIVED or SYSTEM data -- made by the server or a tool from something
+#: else (a cache, a build product, a throwaway, bookkeeping), never content a user made. Hidden from
+#: every file listing like the rest of HIDDEN_PREFIXES, and also left out of the admin Storage tab's
+#: source rows (routes/admin_storage.py), where only the convert cache (``_derived/``) is shown, under
+#: the source it was made from. One list: a new derived namespace is added here and nowhere else.
+DERIVED_DATA_PREFIXES: tuple[str, ...] = (
     "_derived/",
     "_overlays/",
     "_reconvert/",
+    # The connection-inspect tool's built joints (routes/connections.py: GLB and weld-assembly JSON,
+    # keyed by spec and digest) and the dev connection builder's (dev_connections.py, under
+    # ``_dev/connections/``): derived products, read by key.
+    "_connections/",
+    "_dev/",
+    # The element-association store (ada.assoc.store) and its reindex markers.
+    "_assoc/",
+    # Uploads staged before they are taken in (robot_bundles.py ``_staging/robot-bundles``).
+    "_staging/",
+)
+
+
+def is_derived_data_key(key: str) -> bool:
+    """A key under one of DERIVED_DATA_PREFIXES: derived or system data, not a user's file."""
+    return key.lstrip("/").startswith(DERIVED_DATA_PREFIXES)
+
+
+HIDDEN_PREFIXES: tuple[str, ...] = (
+    *DERIVED_DATA_PREFIXES,
     "_procedural/",
     "_equipment/",
     # The equipment/system catalogs of a server with no database (catalog_store.py).

@@ -24,7 +24,7 @@ import {LineSegments2} from "three/examples/jsm/lines/LineSegments2";
 import {LineSegmentsGeometry} from "three/examples/jsm/lines/LineSegmentsGeometry";
 import {LineMaterial} from "three/examples/jsm/lines/LineMaterial";
 import {TransformControls} from "three/examples/jsm/controls/TransformControls";
-import {useModelState} from "@/state/modelState";
+import {sceneOffset} from "@/state/sceneFrameStore";
 import {requestRender} from "@/state/perfStore";
 import type {CellBox, Vec3} from "@/utils/cellbuilder/snap";
 import {GHOST_COLOR, HOVER_EDGE_COLOR, HOVER_EDGE_WIDTH, SELECTED_EDGE_COLOR, SELECTED_EDGE_WIDTH, SELECTED_FACE_COLOR} from "./sceneConstants";
@@ -352,12 +352,12 @@ export function createCellBuilderScene(host: BuilderViewHost) {
  * the factory above, so adding a field needs no second declaration. */
 export type CellBuilderScene = ReturnType<typeof createCellBuilderScene>;
 
-    // Loaded GLBs are shifted by modelState.translation (bbox centering +
-    // z-lift). The builder authors model-space coordinates, so the container
-    // applies the same shift — cells and the compiled structure stay aligned.
+// Loaded GLBs are placed in the scene frame (state/sceneFrameStore). The builder authors model-space
+// coordinates, so the container applies the frame's offset: cells and the compiled structure stay
+// aligned, on either viewport.
 export const syncOffset = (ctx: CellBuilderScene) => {
-    const t = useModelState.getState().translation;
-    ctx.container.position.set(t?.x ?? 0, t?.y ?? 0, t?.z ?? 0);
+    const t = sceneOffset();
+    ctx.container.position.set(t?.[0] ?? 0, t?.[1] ?? 0, t?.[2] ?? 0);
     requestRender();
 };
 

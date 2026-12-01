@@ -20,6 +20,8 @@ export interface ToastRows {
     operationRunning: boolean;
     /** The job whose progress the load row shows, if any. */
     loadJob: ConversionJob | undefined;
+    /** Its store key: the load row's Kill addresses the job by it. */
+    loadJobKey: string | undefined;
     /** The name on the load row; null when there is no load to show. */
     loadName: string | null;
 }
@@ -54,9 +56,11 @@ export function toastRows(
     // An operation's steps (`services/operationTracking`) stay listed under it while it runs,
     // finished ones too: a step ending must not take a row out from under the user mid-operation.
     // A COLLAPSED operation's steps are folded into its bar, never listed.
+    // A job the user killed stays a moment, saying "Cancelled" (services/compute/browserJobs.ts
+    // takes it off the store after CANCELLED_LINGER_MS).
     const inProgress = Object.entries(jobs)
         .filter(([k, j]) =>
-            (active(j) || (!!j.parent && active(jobs[j.parent]) && j.status !== "error")) &&
+            (active(j) || j.status === "cancelled" || (!!j.parent && active(jobs[j.parent]) && j.status !== "error")) &&
             !(j.parent && jobs[j.parent]?.collapsed && active(jobs[j.parent])) &&
             k !== MODEL_LOAD_KEY &&
             !(loadCurrentName && k.startsWith(loadCurrentName + "::")) &&
@@ -67,12 +71,11 @@ export function toastRows(
     const operationRunning = Object.entries(jobs).some(([k, j]) => k.startsWith("op:") && !k.includes("#") && active(j));
     // Load-row progress: the conversion/bake job still feeding the load if one is
     // running, else the GLB download job — so the bar runs queue→convert→upload→load.
-    const loadJob =
-        (loadCurrentName
-            ? Object.entries(jobs).find(([k]) => k.startsWith(loadCurrentName + "::"))?.[1]
-            : undefined) ?? (modelLoadActive ? modelLoadJob : undefined);
+    const feeding = loadCurrentName ? Object.entries(jobs).find(([k]) => k.startsWith(loadCurrentName + "::")) : undefined;
+    const loadJob = feeding?.[1] ?? (modelLoadActive ? modelLoadJob : undefined);
+    const loadJobKey = feeding?.[0] ?? (modelLoadActive ? MODEL_LOAD_KEY : undefined);
     const errored = Object.entries(jobs)
         .filter(([k, j]) => j.status === "error" && j.sourceKey !== MODEL_LOAD_KEY && !isClaimedJob(k, isClaimed))
         .map(([k, j]) => ({...j, storeKey: k}));
-    return {inProgress, errored, operationRunning, loadJob, loadName};
+    return {inProgress, errored, operationRunning, loadJob, loadJobKey, loadName};
 }

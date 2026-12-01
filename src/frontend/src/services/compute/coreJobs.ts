@@ -24,6 +24,10 @@
 import {runtime} from "@/runtime/config";
 import {authedFetch, jsonOrThrow, RUN_ON_HEADER, type ScopeUrl} from "@/services/api/client";
 
+import {BROWSER_HINT, browserJobProgress} from "@/services/conversion/browserProgress";
+import {useConversionStore, type ConversionJob} from "@/state/conversionStore";
+
+import {CANCELLED_BY_USER, isUserCancel, markCancelled, registerBrowserJob, throwIfCancelled} from "./browserJobs";
 import {NoAllowedEngineError, planExecution, type ExecutionPlan, type ResolveOptions} from "./executionPolicy";
 import type {CoreJobFamily} from "./executionPolicyModel";
 
@@ -53,7 +57,7 @@ export interface CoreJobDeps {
     /** Whether this page can run Pyodide at all (a Worker). */
     pyodideAvailable(): boolean;
     start(scope: ScopeUrl, id: string): Promise<BrowserJobClaim>;
-    run(claim: BrowserJobClaim, onProgress?: (stage: string, fraction: number) => void): Promise<CoreJobRun>;
+    run(claim: BrowserJobClaim, onProgress?: (stage: string, fraction: number) => void, signal?: AbortSignal): Promise<CoreJobRun>;
     putOutput(scope: ScopeUrl, id: string, name: string, bytes: Uint8Array): Promise<void>;
     complete(scope: ScopeUrl, id: string, body: {status: "done" | "error"; error?: string | null; traceback?: string | null}): Promise<void>;
     toWorker(scope: ScopeUrl, id: string, reason: string): Promise<{job_id: string}>;
@@ -71,7 +75,7 @@ export const realCoreJobDeps: CoreJobDeps = {
         const r = await authedFetch(`${browserJobsBase(scope, id)}/start`, {method: "POST"});
         return jsonOrThrow<BrowserJobClaim>(r, `browser job ${id}: start`);
     },
-    async run(claim, onProgress) {
+    async run(claim, onProgress, signal) {
         const [{runCoreJobViaPyodide}, {getAccessToken}] = await Promise.all([
             import("@/utils/pyodide/pyodide_converter"),
             import("@/services/auth/oidc"),
@@ -81,6 +85,7 @@ export const realCoreJobDeps: CoreJobDeps = {
             apiBase: runtime.apiBase(),
             authHeaders: token ? {Authorization: `Bearer ${token}`} : undefined,
             onProgress,
+            signal,
         });
     },
     async putOutput(scope, id, name, bytes) {
@@ -144,13 +149,46 @@ export class CoreJobError extends Error {
 async function runClaim(scope: ScopeUrl, claim: BrowserJobClaim, deps: CoreJobDeps, plan: ExecutionPlan): Promise<void> {
     const workerNext = plan.engines.includes("worker");
     const label = `[core job] ${claim.kind} ${claim.id}`;
+    // A toast row while it runs here, with the Kill a worker job's row has (browserJobs.ts); the
+    // caller's own tracking of the job id takes over once it is done.
+    const storeKey = `browser-job:${claim.id}`;
+    const row: ConversionJob = {
+        sourceKey: claim.source_key || claim.kind,
+        jobId: claim.id,
+        derivedKey: claim.derived_key ?? "",
+        status: "running",
+        progress: 0,
+        stage: `${claim.kind}${BROWSER_HINT}`,
+        error: null,
+        startedAt: Date.now(),
+    };
+    useConversionStore.getState().setJob(storeKey, row);
+    const kill = registerBrowserJob({storeKey, jobId: claim.id});
+    const bar = browserJobProgress(storeKey, row);
+    const onProgress = (stage: string, fraction: number) => {
+        bar.convert(stage, fraction);
+        deps.onProgress?.(stage, fraction);
+    };
     let run: CoreJobRun;
     try {
         const taken = await deps.start(scope, claim.id);
-        run = await deps.run(taken, deps.onProgress);
+        run = await deps.run(taken, onProgress, kill.signal);
+        throwIfCancelled(kill.signal); // killed as it finished: nothing is stored
     } catch (err) {
+        bar.dispose();
+        kill.done();
+        if (isUserCancel(err)) {
+            // Final: the claim ends cancelled, and is NOT handed to the worker.
+            markCancelled(storeKey);
+            await deps.complete(scope, claim.id, {status: "error", error: CANCELLED_BY_USER}).catch(() => undefined);
+            throw err;
+        }
+        useConversionStore.getState().clearJob(storeKey);
         throw new CoreJobError(err instanceof Error ? err.message : String(err));
     }
+    bar.dispose();
+    kill.done();
+    useConversionStore.getState().clearJob(storeKey);
     if (run.status === "error" && !reportedFailure(run) && workerNext) {
         // Not stored, not completed: the claim goes to the worker as it is.
         throw new CoreJobError(run.error ?? "the browser could not run the job", run.traceback);
@@ -184,6 +222,7 @@ export async function settleCoreJob<R extends {job_id?: string | null; browser_j
         await runClaim(scope, claim, deps, plan);
         return {...(rest as R), job_id: claim.id, ran_in_browser: true};
     } catch (err) {
+        if (isUserCancel(err)) throw err; // the user's Kill: final, already ended
         if (err instanceof CoreJobFinal || !plan.engines.includes("worker")) {
             if (!(err instanceof CoreJobFinal)) {
                 // Nothing else may run it: end the claim with the browser's reason.

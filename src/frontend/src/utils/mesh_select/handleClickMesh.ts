@@ -3,6 +3,7 @@ import {sourceOfModel} from "@/utils/tree_view/modelSource";
 import * as THREE from "three";
 import {CustomBatchedMesh} from "./CustomBatchedMesh";
 import {useModelState} from "@/state/modelState";
+import {sceneToModel} from "@/state/sceneFrameStore";
 import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {queryMeshDrawRange, queryNameFromRangeId, queryFaceInfo} from "./queryMeshDrawRange";
 import {useOptionsStore} from "@/state/optionsStore";
@@ -30,10 +31,8 @@ export async function handleClickMesh(
     const faceIndex = intersect.faceIndex ?? 0;
     const shiftKey = isAdditiveClick(event);
 
-    // adjust for any translation
-    const translation = useModelState.getState().translation;
-    const clickPosition = intersect.point.clone();
-    if (translation) clickPosition.sub(translation);
+    // The point in the models' own coordinates, through the scene frame (state/sceneFrameStore).
+    const clickPosition = new THREE.Vector3(...sceneToModel(intersect.point.toArray()));
     useObjectInfoStore.getState().setClickCoordinate(clickPosition);
 
     if (!mesh.is_design && mesh.ada_ext_data != null) {

@@ -40,6 +40,7 @@ import {useAnimationStore} from "@/state/animationStore";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import {useModelState} from "@/state/modelState";
 import {requestRender} from "@/state/perfStore";
+import {releaseSceneFrame} from "@/state/sceneFrameStore";
 import {useSceneInfoStore} from "@/state/sceneInfoStore";
 import {useTreeViewStore} from "@/state/treeViewStore";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
@@ -90,7 +91,9 @@ export async function clearScene(options: ClearSceneOptions = {}): Promise<void>
     getViewerRuntime().animationController.current?.clear();
 
     useTreeViewStore.getState().clearTreeData();
-    useModelState.getState().translation = null;
+    // The scene frame goes with what is cleared, unless work holds it (state/sceneFrameStore: the
+    // cell builder, the bulk-load view, a replace keeping its place, a renderer switch).
+    releaseSceneFrame(options.reason ?? "scene cleared");
     if (!replacing) useSceneInfoStore.getState().setAvailableGroups([]); // drop streamed FEM/FEA groups
 
     // What is drawn over the scene, each overlay as its lifetime and replace policy say (see the
