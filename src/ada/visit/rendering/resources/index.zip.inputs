@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 43112cbf3690a961cf737b13056e7f8e36a41545ad843d7ebdbde3e9c0e122a1
-bundle-sha256 0c69925c128b1610c42c102297051cc70708d1944b45dac9f99ab6516f726ff7
+inputs-sha256 295a1535f15f2fdd571ea330e18e70e34719dfa0ff62e143b1e62955ce56e1ef
+bundle-sha256 2b3a8863b3170d54946f31dfed1d539905361d1e7f7722b142da000646ceda5c
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -473,6 +473,7 @@ src/frontend/src/components/viewer/NameLabelController.tsx 284f93294ae6f3b1b7718
 src/frontend/src/components/viewer/ProceduralFollowerController.tsx d59a9ff3a1f4c1ed36eac967c351dfc655bdc164
 src/frontend/src/components/viewer/RenderRecordingHud.tsx 2962586a46204ecdfcf77ce8be77113870d46c25
 src/frontend/src/components/viewer/RequestDesignGeometryButton.tsx 87ce30bf0b43f6428941c6c058af33f8377f6025
+src/frontend/src/components/viewer/SceneAnnotationsController.tsx bed785ab7f098e27424c857c7b0dce925894529c
 src/frontend/src/components/viewer/SectionPlanesController.tsx 8e974af91e6366b128dd8d0be0d802d19c0dba04
 src/frontend/src/components/viewer/SpaceMouseConnectChip.tsx 8b7d08eaded37e615320b44d3c1e650690316d36
 src/frontend/src/components/viewer/ThreeCanvas.tsx aa223616a43b3fd1ba6d738fdc44f734d3f65ade
@@ -1373,7 +1374,7 @@ src/frontend/src/utils/scene/handlers/model_translate.ts e307bf6c6f270e404c2bb09
 src/frontend/src/utils/scene/handlers/open_fea_source_from_message.ts 2d245ee564431c2f5e26fc2512ae98d1a35a9894
 src/frontend/src/utils/scene/handlers/open_local_file.ts 8cdb2f8efbc42e629e2e3c1f6d02b72797747965
 src/frontend/src/utils/scene/handlers/overlay_file_in_scene.ts f3b32fd3d2ad5566479c27c8d40a312818ad1f60
-src/frontend/src/utils/scene/handlers/side_by_side.ts f73656879d33758b53fd64d20440a89eca4f08db
+src/frontend/src/utils/scene/handlers/side_by_side.ts 4909b9d4625cd41bfefc041da4d6af0468be3fd0
 src/frontend/src/utils/scene/handlers/sourceExts.ts a0791f537c80a475c5b5fe3e30296e5e4e3a873c
 src/frontend/src/utils/scene/handlers/unload_any_source.ts 32dca27f401995c744b660bb1243ffeb204d924a
 src/frontend/src/utils/scene/handlers/unload_source_from_scene.ts 9fdef2fcdfed9f6f2ed895db4df5ce80021b686c
@@ -1401,6 +1402,7 @@ src/frontend/src/utils/scene/refreshEdgeOverlays.ts af543de2058b5c071c1d7c2f7eec
 src/frontend/src/utils/scene/renderInputSummary.ts 3c061065ea917620c528ae1ffafe9ed02bb2df57
 src/frontend/src/utils/scene/renderProfiler.ts 63910b12865a641a6b3eb386d25c4cfec8935dc1
 src/frontend/src/utils/scene/savedSceneStates.ts 849812b4d695d4206208a874938d4c5900c80152
+src/frontend/src/utils/scene/sceneAnnotations.ts 13af5091a378bd22c2e3001bd705eaaec97d213c
 src/frontend/src/utils/scene/sceneColor.ts 86000e7b9fe18379e05cbc9cde22389bf2ef60c8
 src/frontend/src/utils/scene/sceneRecord.ts 236139c28c5836965a489b2f121dff59b9af7073
 src/frontend/src/utils/scene/sceneRestore.ts 2552517503f27202ef96cacd316ea5cbf488399a
