@@ -377,7 +377,8 @@ occt = { version = "8.0.1.*", build = "novtk_*" }
 # pythonocc-core has no occt 8.0.2 build, and ada-cpp from 0.48 on is built against 8.0.2, so the
 # cross-kernel leg stays on the last ada-cpp that shares pythonocc's occt. It checks the CAD kernels
 # against each other, which the 0.48 IFC member records do not touch. tests-xkernel takes its ada-cpp
-# from here instead of from adacpp-runtime.
+# from here instead of from adacpp-runtime. Still so for 0.50.1 (occt 8.0.2; pythonocc-core is on
+# 8.0.1 only), so this pin does not follow the 0.50 move of the other two.
 ada-cpp = ">=0.44.0,<0.45"
 
 [feature.pyocc8.tasks]
@@ -418,9 +419,12 @@ test-compat = { cmd = "pytest tests -m pyocc --ignore=tests/profiling --ignore=t
 # sRGB vertex colours and the nearest vertex and edge of a pick.
 # 0.48 for the IFC member records (adacpp#91): the native IFC writer takes a member description
 # and the member scan returns cuts, profile curves and property sets (`ifc_member_records_version`).
+# 0.50 for the SIN record index in C++ (`adacpp.fea.sin.build_index`, and `adacpp_sin` in the
+# browser, adacpp#93); 0.50.1 for the clash contact patch that no longer depends on a mesh's vertex
+# order (adacpp#94).
 # KEEP IN STEP with ADACPP_BASE_IMAGE in deploy/Dockerfile.viewer: the browser runs the
 # same release's wasm build of this same code.
-ada-cpp = ">=0.49.0,<0.50"
+ada-cpp = ">=0.50.1,<0.51"
 
 # ada-cpp CAD backend (AdacppBackend) with ADAPY_CAD_BACKEND=adacpp set explicitly --
 # native CPython build of the wasm-capable kernel. Brings its own occt (8.0.1 since the
@@ -515,7 +519,11 @@ ada-cpp = ">=0.49.0,<0.50"
 # from a member description, and the member scan returns what the native reader rebuilds them from.
 # REQUIRED for the usual reason: both sides gate on `ifc_member_records_version()` and fall back
 # without it, so a lower pin would leave the member path untested here while looking green.
-ada-cpp = ">=0.49.0,<0.50"
+# 0.50 (adacpp#93): the SIN record index (`fea.sin.build_index`) natively and as the browser's
+# `adacpp_sin` module, the same bytes adapy's sin_index writes.
+# 0.50.1 (adacpp#94): a clash contact patch no longer depends on the order of a mesh's vertices
+# (coal's support-set hull), so the worker and the browser agree on the patch of one contact.
+ada-cpp = ">=0.50.1,<0.51"
 
 [feature.adacpp.activation.env]
 ADAPY_CAD_BACKEND = "adacpp"

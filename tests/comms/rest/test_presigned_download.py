@@ -237,7 +237,7 @@ def client(tmp_path: pathlib.Path, monkeypatch):
     signed: list[dict] = []
 
     async def _fake_presign(self, scope, key, expires_in_seconds=900, *, internal=False, response_headers=None):
-        signed.append({"scope": scope, "key": key, "headers": response_headers})
+        signed.append({"scope": scope, "key": key, "headers": response_headers, "ttl": expires_in_seconds})
         return f"https://object-store.invalid/{scope.prefix()}/{key}"
 
     monkeypatch.setattr(Storage, "presigned_get_url", _fake_presign)
@@ -302,6 +302,25 @@ def test_no_attachment_asked_means_no_overrides(client):
     assert r.status_code == 200, r.text
     assert r.json()["content_disposition"] is None
     assert client.signed[-1]["headers"] is None
+
+
+def test_a_long_range_read_may_ask_for_a_longer_lived_url(client):
+    """A range-streamed read of a multi-GB source over a slow link outlives the default 15 min:
+    every range request after the URL expires is refused. The client may ask for up to 4 h."""
+    _put(client, "results/big.sin", b"\x00" * 64)
+    r = _download_url(client, {"key": "results/big.sin"})
+    assert r.json()["expires_in_seconds"] == 900 and client.signed[-1]["ttl"] == 900
+    # The object's version comes with it (a copy of it is kept against it).
+    assert "etag" in r.json()
+    r = _download_url(client, {"key": "results/big.sin", "expires_in_seconds": 7200})
+    assert r.status_code == 200, r.text
+    assert r.json()["expires_in_seconds"] == 7200 and client.signed[-1]["ttl"] == 7200
+    # Clamped, both ways.
+    assert _download_url(client, {"key": "results/big.sin", "expires_in_seconds": 10**9}).json()[
+        "expires_in_seconds"
+    ] == (4 * 3600)
+    assert _download_url(client, {"key": "results/big.sin", "expires_in_seconds": 1}).json()["expires_in_seconds"] == 60
+    assert _download_url(client, {"key": "results/big.sin", "expires_in_seconds": "soon"}).status_code == 400
 
 
 def test_derived_keys_stay_unaudited(client):

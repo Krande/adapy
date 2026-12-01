@@ -372,9 +372,9 @@ class _LocalJobQueue:
 _PROCEDURAL_TASKS: set[asyncio.Task] = set()
 
 #: The FEA result kinds a queue-less server runs in-process (``formats/fea``): the
-#: streaming-viewer bake, the step/field inventory, and a lazy load combination or
-#: envelope of a bake.
-LOCAL_FEA_KINDS: frozenset[str] = frozenset({"fea_artefacts", "fea_meta", "fea_case", "fea_envelope"})
+#: streaming-viewer bake, the step/field inventory, a lazy load combination or envelope of a
+#: bake, and a SIN's record index alone.
+LOCAL_FEA_KINDS: frozenset[str] = frozenset({"fea_artefacts", "fea_meta", "fea_case", "fea_envelope", "fea_index"})
 
 #: Worker kinds that finish in a moment (a result deck's step/field inventory): they take the
 #: local queue's light lane rather than wait behind conversions (``local_queue``).

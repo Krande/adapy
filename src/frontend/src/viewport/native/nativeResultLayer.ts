@@ -98,9 +98,9 @@ export class NativeResultLayer implements ResultMeshLayer {
         this.colorsPtr = M._malloc(Math.max(1, n) * 4);
         this.morphPtr = M._malloc(Math.max(1, n) * 12);
         this.matrixPtr = M._malloc(64);
-        M.HEAPU32.fill(WHITE, this.colorsPtr >> 2, (this.colorsPtr >> 2) + n);
-        M.HEAPF32.fill(0, this.morphPtr >> 2, (this.morphPtr >> 2) + n * 3);
-        M.HEAPF32.set(data.matrix ?? IDENTITY, this.matrixPtr >> 2);
+        M.HEAPU32.fill(WHITE, this.colorsPtr >>> 2, (this.colorsPtr >>> 2) + n);
+        M.HEAPF32.fill(0, this.morphPtr >>> 2, (this.morphPtr >>> 2) + n * 3);
+        M.HEAPF32.set(data.matrix ?? IDENTITY, this.matrixPtr >>> 2);
 
         const positionsPtr = M._malloc(Math.max(1, n) * 12);
         const indexCount = data.indices?.length ?? 0;
@@ -113,11 +113,11 @@ export class NativeResultLayer implements ResultMeshLayer {
         const normals = this.lit && overlay?.normals && overlay.normals.length >= n * 3 ? overlay.normals : null;
         const normalsPtr = normals ? M._malloc(Math.max(1, n) * 12) : 0;
         try {
-            if (normalsPtr) M.HEAPF32.set(normals!.subarray(0, n * 3), normalsPtr >> 2);
-            if (distancesPtr) M.HEAPF32.set(distances!.length === n ? distances! : distances!.subarray(0, n), distancesPtr >> 2);
-            M.HEAPF32.set(data.positions, positionsPtr >> 2);
-            if (indicesPtr) M.HEAPU32.set(data.indices!, indicesPtr >> 2);
-            if (segmentsPtr) M.HEAPU32.set(segments!, segmentsPtr >> 2);
+            if (normalsPtr) M.HEAPF32.set(normals!.subarray(0, n * 3), normalsPtr >>> 2);
+            if (distancesPtr) M.HEAPF32.set(distances!.length === n ? distances! : distances!.subarray(0, n), distancesPtr >>> 2);
+            M.HEAPF32.set(data.positions, positionsPtr >>> 2);
+            if (indicesPtr) M.HEAPU32.set(data.indices!, indicesPtr >>> 2);
+            if (segmentsPtr) M.HEAPU32.set(segments!, segmentsPtr >>> 2);
             // No normals: the renderer shades each face by its own, which follows the deformed shape.
             this.geometry = renderer.addGeometry(
                 TOPOLOGY[data.topology], positionsPtr, n, normalsPtr, this.colorsPtr, this.morphPtr, indicesPtr, indexCount,
@@ -186,7 +186,7 @@ export class NativeResultLayer implements ResultMeshLayer {
         // Packed straight into the heap (linear RGBA8, as the renderer stores vertex colours). The
         // view is taken now: the heap may have grown since the layer was made.
         const out = this.module.HEAPU32;
-        const at = this.colorsPtr >> 2;
+        const at = this.colorsPtr >>> 2;
         const n = Math.min(this.vertexCount, Math.floor(rgb.length / 3));
         for (let v = 0, s = 0; v < n; v++, s += 3) {
             // Colour maps write channels in 0..1; `+ 0.5 | 0` rounds, and a stray value is clamped.
@@ -207,7 +207,7 @@ export class NativeResultLayer implements ResultMeshLayer {
     setDisplacement(xyz: Float32Array): void {
         if (!this.alive) return;
         const n = this.vertexCount * 3;
-        this.module.HEAPF32.set(xyz.length === n ? xyz : xyz.subarray(0, n), this.morphPtr >> 2);
+        this.module.HEAPF32.set(xyz.length === n ? xyz : xyz.subarray(0, n), this.morphPtr >>> 2);
         this.renderer.updateMorph(this.geometry, this.morphPtr, this.vertexCount);
         this.changed();
     }
@@ -215,7 +215,7 @@ export class NativeResultLayer implements ResultMeshLayer {
     /** Where the mesh stands in the world from now on: a column-major 4x4, null for the identity. */
     setMatrix(matrix: ArrayLike<number> | null): void {
         if (!this.alive) return;
-        this.module.HEAPF32.set(matrix ?? IDENTITY, this.matrixPtr >> 2);
+        this.module.HEAPF32.set(matrix ?? IDENTITY, this.matrixPtr >>> 2);
         this.push();
     }
 

@@ -55,6 +55,21 @@ export function isNativeViewportActive(): boolean {
     return state === "starting" || state === "active";
 }
 
+/** How the viewport loads a handed-over model into its scene (`NativeScene.load`'s options):
+ *  "overlay" adds it beside the models on screen, and only when there are any. */
+export function nativeLoadOptions(
+    model: NativeModel,
+    sceneHasObjects: boolean,
+): {add: boolean; sourceName: string; posable?: boolean; keepCamera?: boolean; translate?: boolean} {
+    return {
+        add: model.placement === "overlay" && sceneHasObjects,
+        sourceName: model.sourceName,
+        posable: model.posable,
+        keepCamera: model.keepCamera,
+        translate: model.translate,
+    };
+}
+
 let seq = 0;
 
 /** Fetch a model and hand it to the native viewport. The fetch finishes before this returns: a caller

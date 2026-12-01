@@ -780,6 +780,68 @@ async def _run_fea_envelope(
         shutil.rmtree(work, ignore_errors=True)
 
 
+async def _run_fea_source_index(
+    *,
+    job: Job,
+    src_path: pathlib.Path,
+    scope,
+    storage: "Storage",
+    queue: "JobQueue",
+    db_pool: "asyncpg.Pool | None",
+    started_at: float,
+    _on_progress: Callable[[str, float], Awaitable[None]],
+) -> None:
+    """Write a SIN's record index (``_derived/<src>.fea/fea.sin_index.bin``), and nothing else.
+
+    The same index a bake writes first (``bake._write_source_index``), built where the source is
+    a local file -- natively (adacpp) when it can, over a mapped file -- so a browser that bakes
+    the source itself can open it from the index and fetch only the records it reads, instead of
+    downloading the whole file to walk it first. Stored identity, like the bake's ``.bin`` blobs.
+    """
+    from ada.fem.results.artefacts.bake import _write_source_index
+
+    job_id = job.job_id
+    await _on_progress("indexing the result records", 0.2)
+    out_dir = pathlib.Path(tempfile.mkdtemp(prefix="fea-index-"))
+    try:
+        loop = asyncio.get_running_loop()
+        try:
+            entry = await loop.run_in_executor(None, _write_source_index, src_path, out_dir, None)
+            if entry is None:
+                raise RuntimeError(f"no record index could be built for {job.source_key}")
+        except Exception as exc:
+            await _fail(queue, db_pool, job_id, started_at, "indexing", exc)
+            return
+        await _on_progress("uploading", 0.9)
+        try:
+            await storage.put_path(scope, job.derived_key, out_dir / str(entry["url"]))
+        except Exception as exc:
+            await _fail(queue, db_pool, job_id, started_at, "upload", exc)
+            return
+        await queue.update(job_id, status=JOB_STATUS_DONE, stage="ready", progress=1.0, error=None)
+        await _audit_done(db_pool, job_id, "done", None, started_at)
+    finally:
+        shutil.rmtree(out_dir, ignore_errors=True)
+
+
+class FeaSourceIndexHandler(SourceFormatHandler):
+    """``fea_index``: a SIN's record index alone (see :func:`_run_fea_source_index`)."""
+
+    kind = "fea_index"
+
+    async def run(self, job: Job, ctx: JobContext) -> None:
+        await _run_fea_source_index(
+            job=job,
+            src_path=ctx.src_path,
+            scope=ctx.scope,
+            storage=ctx.storage,
+            queue=ctx.queue,
+            db_pool=ctx.db_pool,
+            started_at=ctx.started_at,
+            _on_progress=ctx.on_progress,
+        )
+
+
 class FeaCaseHandler(SyntheticFormatHandler):
     """``fea_case``: one lazy load combination. Synthetic -- the base bake in
     storage is the input; the source is fetched only for a raw-record recipe."""

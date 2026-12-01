@@ -11,6 +11,7 @@ export const EXEC_OPERATIONS = [
     "convert",
     "read",
     "fea_bake",
+    "fea_index",
     "procedural_compile",
     "plugin_job",
     "procedural_io",
@@ -28,7 +29,7 @@ export type ExecutionPolicyDoc = Partial<Record<ExecOperation, Record<string, Ex
 export const WILDCARD = "*";
 
 /** Operations whose qualifier is the lower-case source extension incl. the dot. */
-export const EXTENSION_OPERATIONS: ReadonlySet<ExecOperation> = new Set(["convert", "read", "fea_bake"]);
+export const EXTENSION_OPERATIONS: ReadonlySet<ExecOperation> = new Set(["convert", "read", "fea_bake", "fea_index"]);
 
 /** Operations whose qualifier is a procedural engine slug. */
 export const ENGINE_OPERATIONS: ReadonlySet<ExecOperation> = new Set(["procedural_compile", "procedural_io"]);
@@ -52,6 +53,7 @@ export const OPERATION_LABELS: Record<ExecOperation, string> = {
     convert: "Convert (converter page, re-convert)",
     read: "Open for viewing",
     fea_bake: "FEA result bake",
+    fea_index: "FEA result record index (read before a browser bake)",
     procedural_compile: "Procedural compile",
     plugin_job: "Plugin job",
     procedural_io: "Procedural Excel, relocations and IFC/Genie export",
@@ -70,6 +72,7 @@ export const QUALIFIER_HINTS: Record<ExecOperation, string> = {
     convert: ".ext",
     read: ".ext",
     fea_bake: ".ext",
+    fea_index: ".ext",
     procedural_compile: "engine slug",
     plugin_job: "plugin id",
     procedural_io: "engine slug",
@@ -86,6 +89,9 @@ export const DEFAULT_EXECUTION_POLICY: Readonly<Record<ExecOperation, Readonly<R
     convert: {"*": BROWSER_FIRST, ".ifc": NATIVE_FIRST, ".step": NATIVE_FIRST, ".stp": NATIVE_FIRST},
     read: {"*": BROWSER_FIRST, ".ifc": NATIVE_FIRST, ".step": NATIVE_FIRST, ".stp": NATIVE_FIRST},
     fea_bake: {"*": BROWSER_FIRST},
+    // The one worker-first default: the record index reads the whole file, which the worker does
+    // over the store's network and a browser over the user's link. Same as the server's.
+    fea_index: {"*": ["worker", "pyodide"]},
     procedural_compile: {"*": BROWSER_FIRST},
     plugin_job: {"*": BROWSER_FIRST},
     procedural_io: {"*": BROWSER_FIRST},

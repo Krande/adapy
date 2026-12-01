@@ -23,7 +23,11 @@ const WORKER = path.resolve(__dirname, "..", "..", "..", "src", "frontend", "src
 function declaration(src, head) {
     const start = src.indexOf(head);
     if (start < 0) throw new Error(`pyodide_worker.js has no ${JSON.stringify(head)}`);
-    const end = head.startsWith("const PROGRESS") ? src.indexOf("`;\n", start) + 3 : head.startsWith("const ") ? src.indexOf(";\n", start) + 2 : src.indexOf("\n}\n", start) + 3;
+    const end = head.startsWith("const PROGRESS")
+        ? src.indexOf("`;\n", start) + 3
+        : head.startsWith("const ") || head.startsWith("let ")
+          ? src.indexOf(";\n", start) + 2
+          : src.indexOf("\n}\n", start) + 3;
     if (end < 3) throw new Error(`cannot find the end of ${head}`);
     return src.slice(start, end);
 }
@@ -94,6 +98,31 @@ function mockXhr(file, posts, opts) {
     };
 }
 
+/** A mock ``fetch`` over the same files as :func:`mockXhr`: Range GETs (the source's download
+ * into its OPFS copy) and whole GETs (the record index). */
+function mockFetch(file, opts) {
+    const fileOf = (url) => (opts.files && opts.files[url]) || file;
+    return async (url, init = {}) => {
+        const f = fileOf(String(url));
+        const size = fs.statSync(f).size;
+        const range = (init.headers && (init.headers.Range || init.headers.range)) || "";
+        const m = /^bytes=(\d+)-(\d+)$/.exec(range);
+        const lo = m ? Number(m[1]) : 0;
+        const hi = m ? Math.min(Number(m[2]), size - 1) : size - 1;
+        const buf = Buffer.allocUnsafe(Math.max(0, hi - lo + 1));
+        const fd = fs.openSync(f, "r");
+        try {
+            if (buf.length) fs.readSync(fd, buf, 0, buf.length, lo);
+        } finally {
+            fs.closeSync(fd);
+        }
+        if (f === file) opts.onGet?.(lo, buf.length);
+        const out = new ArrayBuffer(buf.length);
+        new Uint8Array(out).set(buf);
+        return {ok: true, status: m ? 206 : 200, statusText: "", arrayBuffer: async () => out};
+    };
+}
+
 /**
  * The worker's runFeaBakeStream bound to ``pyodide`` (adapy and its stack installed) and a
  * mock XHR over ``file``. ``keep(name)``: keep the bytes of the POSTs it says yes to
@@ -105,16 +134,31 @@ function loadWorkerFeaBake(pyodide, {file, files, keep, conflict, onGet, opfsDir
         "const PROGRESS_KW_PY = `",
         "function pyOpt(",
         "function conversionProgress(",
+        "function urlForLog(",
+        "const SOURCE_URL_RENEW_MARGIN_MS",
+        "const SOURCE_URL_MAX_RENEWALS",
+        "const SOURCE_URL_REFUSED",
+        "function renewableSourceUrl(",
+        "const REFUSED_WHY",
         "function syncRangeFetch(",
+        "function asyncRangeFetch(",
         "function syncArtefactUpload(",
         "function headContentLength(",
         "const SOURCE_CACHE_DIR = ",
         "const SOURCE_CACHE_PAGE = ",
+        "const SOURCE_FILL_CHUNK",
+        "const SOURCE_FILL_PARALLEL",
         "function sourceCacheName(",
         "async function readCacheMeta(",
         "async function writeCacheMeta(",
         "async function makeCacheRoom(",
         "async function openSourceCache(",
+        "const pendingSourceUrls",
+        "let nextRenewId",
+        "function askPageForSourceUrl(",
+        "function renewSourceUrlSync(",
+        "function sourceUrlOf(",
+        "async function sourceIndexPlan(",
         "async function runFeaBakeStream(",
     ].map((head) => declaration(src, head));
     const posts = [];
@@ -126,14 +170,23 @@ function loadWorkerFeaBake(pyodide, {file, files, keep, conflict, onGet, opfsDir
     const heapNow = () => (pyodide._module && pyodide._module.HEAP8 ? pyodide._module.HEAP8.length : 0);
     const self = {postMessage: (msg) => messages.push({...msg, t: Date.now(), heap: heapNow()}), navigator: opfsDir ? {storage: fsStorage(opfsDir)} : {}};
     const ensureStacks = async () => {};
+    const ensureAdapyRuntime = async () => {};
+    const log = (message) => self.postMessage({type: "log", message});
+    // The native index builder is not here: the bake without a server index builds it in Pyodide.
+    const buildNativeSinIndex = async () => null;
+    const fetch = mockFetch(file, {files, onGet});
     const make = new Function(
         "pyodide",
         "self",
         "XMLHttpRequest",
         "ensureStacks",
+        "ensureAdapyRuntime",
+        "log",
+        "buildNativeSinIndex",
+        "fetch",
         `${parts.join("\n")}\nreturn {runFeaBakeStream};`,
     );
-    const {runFeaBakeStream} = make(pyodide, self, XMLHttpRequest, ensureStacks);
+    const {runFeaBakeStream} = make(pyodide, self, XMLHttpRequest, ensureStacks, ensureAdapyRuntime, log, buildNativeSinIndex, fetch);
     const size = fs.statSync(file).size;
     let reqId = 1;
     return {

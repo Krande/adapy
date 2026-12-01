@@ -20,9 +20,16 @@ import {
     type FeaCaseBakeSummary,
 } from "@/utils/pyodide/pyodide_converter";
 import {viewerApi, ScopeUrl, TargetFormat, type FeaManifest} from "@/services/viewerApi";
+import {
+    resolveSourceIndex,
+    sourceIndexPlan,
+    type SourceIndexDeps,
+    type SourceIndexRef,
+} from "@/services/fea/sourceIndex";
 import {preliminaryManifestFeed} from "./preliminaryManifests";
 import {detectWasmFormat, isWasmFeaSource, wasmSupportsConversion} from "./wasmSupport";
 import {BROWSER_BANDS, BROWSER_HINT, browserJobProgress, currentJob} from "./browserProgress";
+import {storeDerived, type BackgroundStore} from "./derivedCache";
 
 // Identifies in-browser conversions in the audit panel (worker_image_tag
 // prefix "wasm:" → "WASM" badge).
@@ -32,7 +39,7 @@ export async function convertViaPyodideAndUpload(
     scope: ScopeUrl,
     sourceKey: string,
     targetFormat: TargetFormat = "glb",
-    opts?: {auditRunId?: string | null; execution?: ExecutionAuditInfo},
+    opts?: {auditRunId?: string | null; execution?: ExecutionAuditInfo} & BackgroundStore,
 ): Promise<string> {
     const detected = detectWasmFormat(sourceKey);
     if (!detected) {
@@ -136,12 +143,13 @@ export async function convertViaPyodideAndUpload(
             });
         }
 
-        progress.stage(`uploading derived${BROWSER_HINT}`, BROWSER_BANDS.upload);
+        if (!opts?.background) progress.stage(`uploading derived${BROWSER_HINT}`, BROWSER_BANDS.upload);
         progress.dispose();
 
         // putDerivedBlob computes the canonical derived key server-side
-        // (and skips its own auto-audit via managed_audit=1).
-        const derivedKey = await viewerApi.putDerivedBlob(scope, sourceKey, targetFormat, outBytes);
+        // (and skips its own auto-audit via managed_audit=1). Opened for
+        // viewing, the upload runs in the background after the model is shown.
+        const derivedKey = await storeDerived(scope, sourceKey, targetFormat, outBytes, opts);
 
         store.setJob(storeKey, {
             ...currentJob(storeKey, job),
@@ -256,11 +264,10 @@ export async function convertViaPyodideFeaBake(
         // wasm32 ceiling outright). Falls back to the buffered getBlob path
         // when presign is unavailable (local-disk backends 503). Other FEA
         // sources (.rmed/.med/.sif) stay buffered for now.
-        let downloadUrl: {url: string; size: number} | null = null;
+        let downloadUrl: StreamedSource | null = null;
         if (ext === "sin") {
             try {
-                const dl = await viewerApi.requestDownloadUrl(scope, sourceKey);
-                downloadUrl = {url: dl.url, size: dl.size};
+                downloadUrl = await streamedSource(scope, sourceKey);
             } catch {
                 downloadUrl = null;
             }
@@ -280,9 +287,15 @@ export async function convertViaPyodideFeaBake(
             // without one (local-disk backends) it is buffered.
             const target = viewerApi.feaArtefactUploadTarget(scope, sourceKey);
             let sourceBuf: ArrayBuffer | undefined;
+            let sourceIndex: SourceIndexRef | null = null;
             if (downloadUrl) {
                 progress.stage(`preparing browser runtime for the FEA bake (streamed)${BROWSER_HINT}`, BROWSER_BANDS.setup[0]);
                 readBytes = downloadUrl.size; // source size; only a fraction is actually fetched
+                // The source's record index, where the "fea_index" policy has the server keep (or
+                // write) it: the bake then downloads only the ranges it reads.
+                sourceIndex = await resolveSourceIndex(
+                    sourceIndexDeps(scope, sourceKey, (stage) => progress.stage(`${stage}${BROWSER_HINT}`, BROWSER_BANDS.setup[0])),
+                );
             } else {
                 sourceBuf = await viewerApi.getBlob(scope, sourceKey);
                 readBytes = sourceBuf.byteLength;
@@ -301,6 +314,8 @@ export async function convertViaPyodideFeaBake(
                 session: true,
                 cacheKey: downloadUrl ? cleanSrc : undefined,
                 onSourceCache: logSourceCache(cleanSrc),
+                ...(downloadUrl ? downloadUrl.renewal : {}),
+                sourceIndex: sourceIndex ?? undefined,
             });
             await partials?.drain();
             writeBytes = summary.bytes;
@@ -409,10 +424,12 @@ export async function bakeFeaCaseInBrowser(
     try {
         let source: FeaBakeSource;
         let readBytes: number;
+        let renewal: StreamedSource["renewal"] | null = null;
         try {
-            const dl = await viewerApi.requestDownloadUrl(scope, sourceKey);
+            const dl = await streamedSource(scope, sourceKey);
             source = {url: dl.url, size: dl.size};
             readBytes = dl.size;
+            renewal = dl.renewal;
         } catch {
             const bytes = await viewerApi.getBlob(scope, sourceKey);
             readBytes = bytes.byteLength;
@@ -438,6 +455,7 @@ export async function bakeFeaCaseInBrowser(
             session: true,
             cacheKey: "url" in source ? clean : undefined,
             onSourceCache: logSourceCache(clean),
+            ...(renewal ?? {}),
         });
         await finishAudit({
             status: "done",
@@ -454,6 +472,59 @@ export async function bakeFeaCaseInBrowser(
         });
         throw err;
     }
+}
+
+/** How long a streamed source's presigned URL is asked to live: a multi-GB result file over a
+ *  slow link takes most of an hour to read, and 15 minutes (the default) is not enough. The
+ *  worker renews it anyway when it nears its end, or is refused (pyodide_worker.js). */
+export const STREAMED_SOURCE_URL_TTL_S = 4 * 3600;
+
+/** A presigned, range-capable source URL for a streamed browser bake, and what the worker
+ *  needs to renew it: the page's own renewal (a current login) for its async reads, the API
+ *  request with this job's credentials for its synchronous ones. */
+export interface StreamedSource {
+    url: string;
+    size: number;
+    renewal: {
+        etag: string | null;
+        urlExpiresInSeconds: number;
+        renewSourceUrl: () => Promise<{url: string; expiresInSeconds: number}>;
+        urlRenewal: {url: string; body: Record<string, unknown>; headers: Record<string, string>};
+    };
+}
+
+export async function streamedSource(scope: ScopeUrl, sourceKey: string): Promise<StreamedSource> {
+    const ttl = STREAMED_SOURCE_URL_TTL_S;
+    const dl = await viewerApi.requestDownloadUrl(scope, sourceKey, {expiresInSeconds: ttl});
+    return {
+        url: dl.url,
+        size: dl.size,
+        renewal: {
+            etag: dl.etag ?? null,
+            urlExpiresInSeconds: dl.expires_in_seconds,
+            renewSourceUrl: async () => {
+                const fresh = await viewerApi.requestDownloadUrl(scope, sourceKey, {expiresInSeconds: ttl});
+                return {url: fresh.url, expiresInSeconds: fresh.expires_in_seconds};
+            },
+            urlRenewal: viewerApi.downloadUrlRenewal(scope, sourceKey, ttl),
+        },
+    };
+}
+
+/** What resolveSourceIndex asks of the server, for ``sourceKey``. */
+function sourceIndexDeps(scope: ScopeUrl, sourceKey: string, onProgress?: (stage: string) => void): SourceIndexDeps {
+    return {
+        ask: (runOnWorker) => viewerApi.feaSourceIndex(scope, sourceKey, {runOnWorker}),
+        jobStatus: async (jobId) => {
+            const s = await viewerApi.convertStatus(jobId);
+            return {status: String(s.status), error: s.error ?? null, stage: s.stage ?? null};
+        },
+        read: (key) => ({url: viewerApi.blobUrl(scope, key), headers: viewerApi.feaArtefactUploadTarget(scope, sourceKey).headers}),
+        plan: () => sourceIndexPlan(sourceKey),
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        now: () => Date.now(),
+        onProgress,
+    };
 }
 
 /** Where a browser bake read its source from (the network, or the source's OPFS copy). */

@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import {useModelState} from "@/state/modelState";
+import {sceneToModel} from "@/state/sceneFrameStore";
 import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {useOptionsStore} from "@/state/optionsStore";
 import {enablePointSelectionMask} from "../scene/pointsImpostor";
@@ -35,10 +35,8 @@ export async function handleClickPoints(
         }
     }
 
-    // adjust for any translation (model offset)
-    const translation = useModelState.getState().translation;
-    const clickPosition = worldPosition.clone();
-    if (translation) clickPosition.sub(translation);
+    // The point in the models' own coordinates, through the scene frame (state/sceneFrameStore).
+    const clickPosition = new THREE.Vector3(...sceneToModel(worldPosition.toArray()));
     useObjectInfoStore.getState().setClickCoordinate(clickPosition);
     const hash = obj.userData['unique_hash'] as string;
     if (idx == null) {

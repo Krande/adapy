@@ -14,6 +14,7 @@ import {useCompanionModelStore} from "@/state/companionModelStore";
 import {useGroupViewStore} from "@/state/cellbuilder/groupViewStore";
 import {useIncludeViewStore} from "@/state/includeViewStore";
 import {useModelState} from "@/state/modelState";
+import {useSceneFrameStore} from "@/state/sceneFrameStore";
 import {requestRender} from "@/state/perfStore";
 import type {BuilderViewHost} from "./viewHost";
 import {createCellBuilderScene, syncOffset} from "./sceneContext";
@@ -331,8 +332,11 @@ export function initCellBuilderScene(host: BuilderViewHost): () => void {
     const unsubGroupView = useGroupViewStore.subscribe((s, prev) => {
         if (s.colourByGroup !== prev.colourByGroup || s.colours !== prev.colours) refreshFaceStyles(ctx);
     });
+    // The cells follow the scene frame (state/sceneFrameStore), whoever moved it.
+    const unsubFrame = useSceneFrameStore.subscribe((s, prev) => {
+        if (s.offset !== prev.offset) syncOffset(ctx);
+    });
     const unsubModel = useModelState.subscribe((s, prev) => {
-        if (s.translation !== prev.translation) syncOffset(ctx);
         // A model appearing/disappearing (e.g. the compiled CAD GLB overlay)
         // changes which equipment meshes are in the scene; refit CAD-backed
         // equipment boxes to the newly available geometry. Deferred a frame so
@@ -353,6 +357,7 @@ export function initCellBuilderScene(host: BuilderViewHost): () => void {
         unsubGroupView();
         unsubIncludeView();
         unsubModel();
+        unsubFrame();
         unsubFreeMove();
         releaseFreeKeys();
         for (const undo of unsize) undo();

@@ -10,6 +10,7 @@ import {getViewerRuntime} from "@/state/viewerRuntime";
 import {loadGLTFfrombase64} from "../loadGLTFfrombase64";
 import {runtime} from "@/runtime/config";
 import {duringSceneReplace} from "@/state/sceneReplace";
+import {pinSceneFrame, sceneOffset} from "@/state/sceneFrameStore";
 import {clearScene} from "./clear_scene";
 
 
@@ -60,32 +61,35 @@ async function replaceModelNow(options: ReplaceModelOptions) {
         metrics,
         autoFitOverride,
     } = options;
-    // clearScene always wipes the cached translation (clear_scene.ts), so a `translate: true`
-    // caller (a compile/recompile result, reusing the current offset) would otherwise find
-    // nothing to reuse: capture it first and put it back once the teardown is done.
-    const keepTranslation = translate ? useModelState.getState().translation?.clone() ?? null : null;
-    // The scene's one teardown, as every clear takes it (./clear_scene): this is a replace, so what
-    // the load below sets itself is left to it, and the queue and an open procedural model stay.
-    await clearScene({reason: "replace", replacing: true, keepQueuedLoads: true, keepProcedural: true});
-    if (keepTranslation) useModelState.getState().setTranslation(keepTranslation);
+    // clearScene releases the scene frame with what it clears (clear_scene.ts). A `translate: true`
+    // caller (a compile/recompile result, an FEA result, reusing the offset on screen) pins it across
+    // the teardown, so the model it loads is placed where the one it replaces was.
+    const release = translate && sceneOffset() ? pinSceneFrame("a replace keeps its place") : null;
+    try {
+        // The scene's one teardown, as every clear takes it (./clear_scene): this is a replace, so
+        // what the load below sets itself is left to it, and the queue and an open procedural model stay.
+        await clearScene({reason: "replace", replacing: true, keepQueuedLoads: true, keepProcedural: true});
 
-    const three_scene = getViewerRuntime().scene.current;
-    if (!three_scene) {
-        console.warn("No scene found");
-        return;
+        const three_scene = getViewerRuntime().scene.current;
+        if (!three_scene) {
+            console.warn("No scene found");
+            return;
+        }
+        // Detached for the load below to mount it again (its forced re-mount).
+        three_scene.removeFromParent();
+        return await setupModelLoaderAsync({
+            modelUrl: url,
+            translate,
+            prepareHook,
+            sourceName,
+            displayName,
+            requestHeaders,
+            metrics,
+            autoFitOverride,
+        });
+    } finally {
+        release?.();
     }
-    // Detached for the load below to mount it again (its forced re-mount).
-    three_scene.removeFromParent();
-    return await setupModelLoaderAsync({
-        modelUrl: url,
-        translate,
-        prepareHook,
-        sourceName,
-        displayName,
-        requestHeaders,
-        metrics,
-        autoFitOverride,
-    });
 }
 
 export async function update_scene_from_message(message: Message) {

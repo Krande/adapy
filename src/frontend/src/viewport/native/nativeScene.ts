@@ -25,7 +25,8 @@ import {LOOK_SETTINGS, defaultColorLinear, hexChannels, lightIntensities, native
 import {glbUncoloured, UNCOLOURED_BLACK} from "@/utils/glb/glbUncoloured";
 import type {ObjectColorState} from "@/viewport/api/objectColors";
 import {FADE_COLOR} from "@/viewport/api/objectFade";
-import {placeModel, type Box6, type Vec3} from "@/viewport/api/sceneFrame";
+import {type Box6, type Vec3} from "@/viewport/api/sceneFrame";
+import {placeInSceneFrame, sceneOffset} from "@/state/sceneFrameStore";
 import {glbObjectReader, type GlbObjectReader} from "@/utils/glb/glbObjectTriangles";
 import {computeEdgeArrays} from "@/utils/mesh_select/edgeCore";
 import {boundingSphere, clipRangeFor, DEFAULT_VIEW, framePose, namedViewPose, ORTHO_FIT_BOX_MARGIN, ORTHO_FIT_MARGIN, orthoFramePose, selectionFramePose} from "@/viewport/api/cameraFrame";
@@ -287,14 +288,8 @@ export class NativeScene {
     private readonly helperLines = new Map<number, number>();
     /** The ground grid's helper lines. */
     private gridHandles: number[] = [];
-    /** The models' placement: world = model + offset (viewport/api/sceneFrame). */
-    private offset: Vec3 = [0, 0, 0];
-    /** Whether `offset` is still the one on screen: set whenever `place()` assigns it, cleared by
-     *  `clearModels()` and by a replace that does not reuse it. A "replaceSource" fallback to the
-     *  overlay path unloads the same-named model first (`dropModel`), which can empty `this.models`
-     *  even though the rest of the scene (another model, a streamed result) is untouched; `offset`
-     *  must still be reused then, so `hadModels` alone is not enough (see `load()`'s `reuseOffset`). */
-    private offsetValid = false;
+    // The models' placement (world = model + offset) is not kept here: it is the scene frame's
+    // (state/sceneFrameStore), shared with the three.js viewport, the loaders and every readout.
     /** The renderer stopped (device lost, a failed frame): the caller falls back. */
     onFailure: ((reason: string) => void) | null = null;
     /** Why it stopped, kept for a caller that attaches `onFailure` after the fact: a device can be lost
@@ -433,14 +428,12 @@ export class NativeScene {
         const posable = options.posable && this.playsAnimations ? makeGlbPosable(bytes) : null;
         const file = posable?.bytes ?? bytes;
         const add = !!options.add && this.models.size > 0;
-        // Captured before a replace clears `this.models` below: a compile/recompile result replaces
-        // with `keepCamera` set, and must reuse the offset already on screen rather than recentre on
-        // the new GLB's own box, which would shift the model under a still camera. `offsetValid`
-        // covers the case `hadModels` misses: a "replaceSource" fallback to the overlay path already
-        // dropped this same-named model (NativeViewport's `added` goes false), so `this.models` can
-        // be empty here even though the offset on screen is still the right one to keep.
-        const hadModels = this.models.size > 0;
-        const reuseOffsetOnReplace = !!(options.translate ?? options.keepCamera) && (hadModels || this.offsetValid);
+        // Whether the model joins the scene frame (state/sceneFrameStore) or may establish it: a model
+        // added beside others joins it; a replace joins it when told to keep its place -- `translate`
+        // when the caller gave one (loadModel's placement contract), else `keepCamera` (a compile
+        // result must not shift under a still camera). The frame itself outlives this scene's
+        // models only while its lifecycle says so (a pin, content still loaded), not by anything here.
+        const reuseFrame = add || !!(options.translate ?? options.keepCamera);
         if (add) {
             this.dropModel(modelKey);
         } else {
@@ -457,22 +450,16 @@ export class NativeScene {
             this.selected.clear();
             this.hidden.clear();
             this.colorsVersion++;
-            if (!reuseOffsetOnReplace) this.offsetValid = false;
         }
         this.modelKey = modelKey;
         this.sceneExtras = "";
         this.extData = "";
         this.parsedExtras = null;
         const p = this.module._malloc(file.byteLength);
-        this.module.HEAPU8.set(file, p);
+        this.module.HEAPU8.set(file, p >>> 0);
         let loaded;
         try {
-            // "add" (an overlay or a "replaceSource" fallback-to-overlay) always reuses the offset
-            // once there is something to reuse. Otherwise, `translate` -- when the caller gave
-            // one -- is the authority on reusing it (loadModel's own placement contract); a caller
-            // that never passed `translate` (a plugin's own `keepCamera` load) falls back to that.
-            const reuseOffset = add ? this.models.size > 0 : reuseOffsetOnReplace;
-            const offset = this.place(p, file.byteLength, add, reuseOffset);
+            const offset = this.place(p, file.byteLength, reuseFrame);
             // A file with node animations keeps each moving node an instance of its own, which the
             // renderer then places by time. Asked for only when the file names animations, so every
             // other model is read exactly as before.
@@ -606,7 +593,6 @@ export class NativeScene {
         this.resultLayers.clear();
         // The fade named the models just taken off (their ghosts went with them).
         this.fade = null;
-        this.offsetValid = false;
         this.modelKey = "";
         this.sceneExtras = "";
         this.extData = "";
@@ -813,7 +799,7 @@ export class NativeScene {
         const p = this.module._malloc(segments.byteLength);
         try {
             // The view is taken now: the heap may have grown.
-            new Uint32Array(this.module.HEAPU8.buffer, p, segments.length).set(segments);
+            new Uint32Array(this.module.HEAPU8.buffer, p >>> 0, segments.length).set(segments);
             this.renderer.setSegmentEmissive!(instance, p, segments.length, ramp);
         } finally {
             this.module._free(p);
@@ -887,7 +873,7 @@ export class NativeScene {
                 const from = instances[i + 1] * 16;
                 // The view is taken now: the heap may have grown.
                 const heap = this.module.HEAPF32;
-                for (let k = 0; k < 16; k++) heap[(p >> 2) + k] = placed[from + k];
+                for (let k = 0; k < 16; k++) heap[(p >>> 2) + k] = placed[from + k];
                 this.renderer.setInstanceMatrix(instances[i], p);
             }
         }
@@ -918,7 +904,7 @@ export class NativeScene {
                 for (let d = 0; d < plan.driven.length; d++) {
                     if (!placeInstance(plan.driven[d], matrices, placed)) continue;
                     // The view is taken now: the heap may have grown.
-                    this.module.HEAPF32.set(placed, p >> 2);
+                    this.module.HEAPF32.set(placed, p >>> 2);
                     this.renderer.setInstanceMatrix(plan.driven[d].instance, p);
                 }
                 this.invalidate();
@@ -942,7 +928,7 @@ export class NativeScene {
         model.instances.forEach((instance, k) => {
             // The view is taken now: the heap may have grown.
             const heap = this.module.HEAPF32;
-            const at = p >> 2;
+            const at = p >>> 2;
             heap.set(base[k], at);
             heap[at + 12] += shift[0];
             heap[at + 13] += shift[1];
@@ -1222,9 +1208,9 @@ export class NativeScene {
         const count = points.length / 3;
         const indices = Uint32Array.from({length: count}, (_, i) => i);
         const pPos = M._malloc(points.byteLength), pIdx = M._malloc(indices.byteLength), pMat = M._malloc(64);
-        M.HEAPF32.set(points, pPos >> 2);
-        M.HEAPU32.set(indices, pIdx >> 2);
-        M.HEAPF32.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], pMat >> 2);
+        M.HEAPF32.set(points, pPos >>> 2);
+        M.HEAPU32.set(indices, pIdx >>> 2);
+        M.HEAPF32.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], pMat >>> 2);
         try {
             const geometry = this.renderer.addGeometry(Topology.Lines, pPos, count, 0, 0, 0, pIdx, count, 0, 0, 0);
             const instance = this.renderer.addInstance(geometry);
@@ -1353,7 +1339,7 @@ export class NativeScene {
         if (capColor) this.renderer.setSectionCapColor(capColor[0], capColor[1], capColor[2], 1);
         const used = planes.slice(0, MAX_CLIP_PLANES);
         const p = this.module._malloc(Math.max(1, used.length) * 16);
-        used.forEach((plane, i) => this.module.HEAPF32.set([...plane.normal, plane.constant], (p >> 2) + i * 4));
+        used.forEach((plane, i) => this.module.HEAPF32.set([...plane.normal, plane.constant], (p >>> 2) + i * 4));
         try {
             this.renderer.setClipPlanes(p, used.length);
         } finally {
@@ -1364,7 +1350,7 @@ export class NativeScene {
 
     /** The models' placement: world = model + offset. */
     get sceneOffset(): Vec3 {
-        return [this.offset[0], this.offset[1], this.offset[2]];
+        return this.offset;
     }
 
     /** Where the view is on the page: what a point of the view (CSS pixels from its corner) is
@@ -1532,36 +1518,20 @@ export class NativeScene {
         return this.canvas.width / Math.max(1, this.canvas.height);
     }
 
-    /** Where a GLB in the heap is placed (the shared rule, viewport/api/sceneFrame): its offset, also
-     *  the scene's once it replaces what is on screen. Measured before loading, so the renderer applies
-     *  it in double precision before positions become 32-bit.
-     *
-     *  `reuse` (default `add`) keeps the scene's current offset instead of recentring: `add` always
-     *  reuses it (a model joining the others must share their frame); a replace that keeps the camera
-     *  (a compile/recompile result) passes `reuse` explicitly so the model does not shift under a
-     *  still camera, which is this.offset — captured from before the caller clears `this.models` — not
-     *  gated on `this.models.size`, which is already 0 by the time a replacing load gets here. */
-    private place(bytes: number, length: number, add: boolean, reuse: boolean = add): Vec3 {
+    /** Where a GLB in the heap is placed: in the scene frame every viewport shares
+     *  (state/sceneFrameStore), joined when `reuse` (or pinned), else established from this file's
+     *  box. Measured before loading, so the renderer applies the offset in double precision before
+     *  positions become 32-bit. */
+    private place(bytes: number, length: number, reuse: boolean): Vec3 {
         const box = this.module.glbBounds?.(bytes, length, false);
-        if (!box || !(box[0] <= box[3])) {
-            if (!reuse) {
-                this.offset = [0, 0, 0];
-                this.offsetValid = true;
-            }
-            return this.offset;
-        }
-        const placed = placeModel(box as unknown as Box6, {
-            zIsUp: true,
-            locked: useOptionsStore.getState().lockTranslation,
-            current: reuse ? this.offset : null,
-            reuseCurrent: reuse,
-        });
-        const offset: Vec3 = placed.translation ?? [0, 0, 0];
-        if (placed.isNew || !reuse) {
-            this.offset = offset;
-            this.offsetValid = true;
-        }
-        return offset;
+        const known = box && box[0] <= box[3] ? (box as unknown as Box6) : null;
+        return placeInSceneFrame(known, {zIsUp: true, locked: useOptionsStore.getState().lockTranslation, reuse});
+    }
+
+    /** The scene frame's offset (world = model + offset), zero when there is none. */
+    private get offset(): Vec3 {
+        const o = sceneOffset();
+        return o ? [o[0], o[1], o[2]] : [0, 0, 0];
     }
 
     /** A tool draws a grid of its own: the ground grid is left out until it is done. */
@@ -1768,11 +1738,11 @@ export class NativeScene {
         const p = (this.matrixRoom ||= this.module._malloc(64));
         const matrix = this.renderer.instanceMatrix?.(instance);
         // The view is taken now: the heap may have grown.
-        this.module.HEAPF32.set(matrix && matrix.length >= 16 ? matrix.subarray(0, 16) : IDENTITY, p >> 2);
+        this.module.HEAPF32.set(matrix && matrix.length >= 16 ? matrix.subarray(0, 16) : IDENTITY, p >>> 2);
         const flags = InstanceFlag.Transparent | InstanceFlag.DoubleSided | InstanceFlag.NoPick | InstanceFlag.Clipped;
         this.renderer.setInstance(ghost, p, FADE_RGB[0], FADE_RGB[1], FADE_RGB[2], opacity, flags, 0, 0, 1, false, 1, 0, 0);
         const s = this.module._malloc(states.byteLength);
-        this.module.HEAPU32.set(states, s >> 2);
+        this.module.HEAPU32.set(states, s >>> 2);
         try {
             this.renderer.setSegmentStates(ghost, s, states.length / 2);
         } finally {
@@ -1822,7 +1792,7 @@ export class NativeScene {
                 else if (uncoloured && uncoloured[object] && (greyToo || uncoloured[object] === UNCOLOURED_BLACK)) states[i * 2] = fallback;
             }
             const p = this.module._malloc(states.byteLength);
-            this.module.HEAPU32.set(states, p >> 2);
+            this.module.HEAPU32.set(states, p >>> 2);
             try {
                 this.renderer.setSegmentStates(instance, p, segments.length);
             } finally {
@@ -2267,7 +2237,7 @@ export class NativeScene {
     /** A texture from RGBA pixels, top row first with straight alpha, as `getImageData().data`. */
     addTexture(rgba: Uint8Array | Uint8ClampedArray, width: number, height: number): number {
         const p = this.module._malloc(rgba.length);
-        this.module.HEAPU8.set(rgba, p);
+        this.module.HEAPU8.set(rgba, p >>> 0);
         try {
             return this.renderer.addTexture(p, width, height);
         } finally {
@@ -2319,8 +2289,8 @@ export class NativeScene {
         }
         // The view is taken now: the heap may have grown.
         const heap = this.module.HEAPU8;
-        if (rgba.length === bytes) heap.set(rgba, this.pixelRoom.ptr);
-        else for (let i = 0, at = this.pixelRoom.ptr; i < bytes; i++) heap[at + i] = rgba[i];
+        if (rgba.length === bytes) heap.set(rgba, this.pixelRoom.ptr >>> 0);
+        else for (let i = 0, at = this.pixelRoom.ptr >>> 0; i < bytes; i++) heap[at + i] = rgba[i];
         return this.pixelRoom.ptr;
     }
 
@@ -2346,7 +2316,7 @@ export class NativeScene {
     setQuad(quad: number, texture: number, matrix: ArrayLike<number>, opacity: number, flags: number): void {
         if (this.disposed) return;
         const p = this.module._malloc(64);
-        this.module.HEAPF32.set(matrix, p >> 2);
+        this.module.HEAPF32.set(matrix, p >>> 2);
         try {
             this.renderer.setQuad(quad, texture, p, 1, 1, 1, opacity, flags, 0);
         } finally {
@@ -2410,9 +2380,9 @@ export class NativeScene {
     addFaces(points: Float32Array, indices: Uint32Array, color: readonly [number, number, number], opacity: number): number {
         const M = this.module;
         const pPos = M._malloc(points.byteLength), pIdx = M._malloc(indices.byteLength), pMat = M._malloc(64);
-        M.HEAPF32.set(points, pPos >> 2);
-        M.HEAPU32.set(indices, pIdx >> 2);
-        M.HEAPF32.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], pMat >> 2);
+        M.HEAPF32.set(points, pPos >>> 2);
+        M.HEAPU32.set(indices, pIdx >>> 2);
+        M.HEAPF32.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], pMat >>> 2);
         try {
             const geometry = this.renderer.addGeometry(Topology.Triangles, pPos, points.length / 3, 0, 0, 0, pIdx, indices.length, 0, 0, 0);
             const instance = this.renderer.addInstance(geometry);
