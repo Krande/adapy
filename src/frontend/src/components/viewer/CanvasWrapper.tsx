@@ -10,6 +10,7 @@ import NameLabelController from "./NameLabelController";
 import ProceduralFollowerController from "./ProceduralFollowerController";
 import GalleryControls from "./GalleryControls";
 import BBoxSelectionController from "./BBoxSelectionController";
+import SceneAnnotationsController from "./SceneAnnotationsController";
 import SpaceMouseConnectChip from "./SpaceMouseConnectChip";
 import RenderRecordingHud from "./RenderRecordingHud";
 import PlaybackTransport from "@/components/playback/PlaybackTransport";
@@ -206,6 +207,8 @@ const CanvasWrapper: React.FC<CanvasWrapperProps> = ({legend = true}) => {
       {/* Cross-tab: when opened with ?pfollow=<modelId>, live-loads that model's
           compiled results as the editing tab produces them. Inert otherwise. */}
       <ProceduralFollowerController />
+      {/* Headless: draws a plugin's own world-space annotation lines (registerSceneAnnotations). */}
+      <SceneAnnotationsController />
     </div>
   );
 };

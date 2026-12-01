@@ -831,7 +831,11 @@
 //          panel" listing); `revealPanel(id, {tab})` (opens a panel and switches it to one of
 //          its declared `PanelSpec.tabs`, through the panel's own `selectTab`); the type
 //          `PanelTab` (`{id, label, aliases?, available?}`) and `PanelSpec`'s new `aliases`,
-//          `tabs` and `selectTab` fields. See PLUGIN_API_VERSION's 1.44.0 note.
+//          `tabs` and `selectTab` fields.
+//          Also: on `/scene`, `registerSceneAnnotations`/`requestSceneAnnotationsRedraw` and the
+//          types `SceneAnnotationSpec`/`SceneAnnotationLine` (a plugin's own world-space 3D
+//          annotation lines with labels); `formatLength` re-exported alongside it. See
+//          PLUGIN_API_VERSION's 1.44.0 note.
 export const VIEWER_CORE_API_VERSION = "1.44.0";
 
 // ---------------------------------------------------------------------------

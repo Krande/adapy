@@ -212,3 +212,14 @@ export type { ColorBySource } from "@/utils/scene/colorBy";
 export { useColorByStore } from "@/state/colorByStore";
 export type { ColorByLegendData, ColorByLegendEntry } from "@/state/colorByStore";
 export { useLabelsStore } from "@/state/labelsStore";
+
+// A plugin's own world-space 3D annotation lines with labels (1.44.0): the Docked UI's input
+// grid lines and the spacing between them, drawn in the same look the builder's own dimension
+// lines use. `formatLength` is the cell-dimension length formatter ("6.875m"), re-exported as
+// the one a plugin's own labels would otherwise have to reimplement.
+export {
+  registerSceneAnnotations,
+  requestSceneAnnotationsRedraw,
+} from "@/utils/scene/sceneAnnotations";
+export type { SceneAnnotationLine, SceneAnnotationSpec } from "@/utils/scene/sceneAnnotations";
+export { formatLength } from "@/components/viewer/cellbuilder/cellDimensions";

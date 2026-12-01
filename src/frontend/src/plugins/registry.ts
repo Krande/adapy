@@ -681,6 +681,15 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          is the panel's own write side-channel for it). `isTopLevelPanel` and `listTopLevelPanels`
 //          pull out the "not a tab/section of another panel" rule the palette's panel commands already
 //          used, so a shell's own "every panel" listing (a View menu, say) agrees with the palette.
+//          Also: a plugin's own world-space 3D annotation lines with labels, drawn in the SAME
+//          look the builder's own dimension lines use (dashed, a canvas-sprite label), never
+//          picked -- `registerSceneAnnotations(spec, owner)` / `requestSceneAnnotationsRedraw(id)`
+//          (`SceneAnnotationSpec` = `{id, lines(), when?()}`, `SceneAnnotationLine` = `{id, from,
+//          to, color?, label?, labelAt?, dashed?}`) on `/scene`. Coordinates are model space --
+//          the builder's own, unrecentred frame; core applies the scene's current recentring
+//          translation to the drawn group itself, the same offset the cell container carries, so
+//          a plugin's lines sit on the cells whatever the recentring. `formatLength` (the cell
+//          dimension's own "6.875m" formatter) is re-exported alongside it.
 export const PLUGIN_API_VERSION = "1.44.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
