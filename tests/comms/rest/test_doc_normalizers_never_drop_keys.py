@@ -164,6 +164,51 @@ def test_cellgroup_origin_rejects_a_bare_string_even_when_unpackable():
     assert "origin" not in out["groups"][0]
 
 
+def test_a_row_level_field_an_engine_subclass_declares_survives_validate_doc():
+    """Not just a key ON the document (every test above): a key on ONE OF ITS ROWS.
+    ``ProceduralDoc.spaces``/``equipments``/... validate each row through
+    ``ada.topology.entities``' own TopoSpace/TopoEquipment/... — which, unlike
+    ProceduralDoc itself, default to pydantic's ``extra="ignore"`` — so a field an
+    ENGINE's own subclass declares (FB0..FB5, say) but the base class does not was
+    silently deleted row by row: the PUT body carried it, the stored doc did not,
+    with no error anywhere. Two rows, two different entity lists, so a fix scoped to
+    just one of them would not show up here."""
+    doc = {
+        "spaces": [{"NAME": "c1", "FB1": True}],
+        "equipments": [
+            {
+                "NAME": "e1",
+                "SPACE_NAME": "c1",
+                "SPACE_LOC": "FLOOR",
+                "COGx": 0.0,
+                "COGy": 0.0,
+                "COGz": 0.0,
+                "massDry": 0.0,
+                "massCont": 0.0,
+                "an_engine_field_this_model_does_not_declare": "carry me",
+            }
+        ],
+    }
+
+    out = validate_doc(doc)
+
+    assert out["spaces"][0].get("FB1") is True, "FB1 (an engine subclass's own space field) was dropped"
+    assert (
+        out["equipments"][0].get("an_engine_field_this_model_does_not_declare") == "carry me"
+    ), "an engine's own equipment field was dropped"
+
+
+def test_a_row_level_field_changes_the_preview_cache_key():
+    """The same second-order effect test_a_changed_doc_key_changes_the_preview_cache_key
+    asserts for a document-level key, here for a row-level one: two docs differing
+    only in FB1 on a space must not hash the same, or the preview cache cannot tell
+    them apart and serves the wrong one back."""
+    a = validate_doc({"spaces": [{"NAME": "c1", "FB1": True}]})
+    b = validate_doc({"spaces": [{"NAME": "c1", "FB1": False}]})
+
+    assert doc_content_hash(a) != doc_content_hash(b)
+
+
 def test_shallow_and_full_normalizers_agree_on_which_keys_survive():
     """The slim API image (no ada importable) falls back to
     ``_validate_doc_shallow``, a SECOND, independently written normalizer. When

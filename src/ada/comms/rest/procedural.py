@@ -506,6 +506,42 @@ def _doc_model():
         TopoSystem,
     )
 
+    # Doc-only subclasses, extra="allow": an engine's own TopoSpace/TopoEquipment/...
+    # SUBCLASS (ada.topology.entities' own models default to pydantic's extra="ignore",
+    # like every _TopoConfigBoundModel) can declare fields of its own -- FB0..FB5, say --
+    # that these BASE classes never heard of. ProceduralDoc round-tripping a row through
+    # the base class silently deleted them: the PUT body carried FB0/FB1, the stored doc
+    # did not, with no error anywhere (the same class of bug ProceduralDoc's own
+    # extra="allow" already exists to prevent one level up, for the document itself).
+    #
+    # Subclassing rather than flipping extra="allow" on _TopoConfigBoundModel itself:
+    # that base is shared by every OTHER consumer of these entities (the compiler's own
+    # reconstruction, a sibling tool's own Excel sync, ...), where an unrecognised field
+    # is exactly the typo/stale-column case "ignore" exists to tolerate quietly without
+    # it silently becoming part of the model. Only the REST round-trip -- which does not
+    # interpret a row's fields, only store and hash the document -- needs it lossless.
+    # A pydantic v2 subclass's own ``model_config`` overrides the inherited one for
+    # itself alone; the base classes, and everyone else holding a plain TopoSpace etc.,
+    # are untouched. ``model_dump`` includes an extra="allow" instance's unknown fields
+    # by default, so they survive the round trip without any further change here.
+    class _DocSpace(TopoSpace):
+        model_config = ConfigDict(extra="allow")
+
+    class _DocEquipment(TopoEquipment):
+        model_config = ConfigDict(extra="allow")
+
+    class _DocOpening(TopoOpening):
+        model_config = ConfigDict(extra="allow")
+
+    class _DocSystem(TopoSystem):
+        model_config = ConfigDict(extra="allow")
+
+    class _DocLoftMember(TopoLoftMember):
+        model_config = ConfigDict(extra="allow")
+
+    class _DocStructure(TopoStructure):
+        model_config = ConfigDict(extra="allow")
+
     class CellGroup(BaseModel):
         """One cell GROUP — a named structure with its own blueprint. A space
         names its group via ``STRUCTURE_NAME``; ungrouped spaces omit it. Only an
@@ -611,15 +647,17 @@ def _doc_model():
         # directly (all config the topology sheets below drop); None for a
         # cellbuilder-authored model.
         source_xlsx_key: Optional[str] = None
-        spaces: list[TopoSpace] = Field(default_factory=list)
-        equipments: list[TopoEquipment] = Field(default_factory=list)
-        openings: list[TopoOpening] = Field(default_factory=list)
+        # list[_Doc*], not list[Topo*]: see the subclasses' own comment above --
+        # an engine's own per-row fields (FB0..FB5 and the like) must round-trip.
+        spaces: list[_DocSpace] = Field(default_factory=list)
+        equipments: list[_DocEquipment] = Field(default_factory=list)
+        openings: list[_DocOpening] = Field(default_factory=list)
         # routed service runs between equipment ports; the compiler wires,
         # routes and renders these (see ada.topo_model.compile)
-        systems: list[TopoSystem] = Field(default_factory=list)
+        systems: list[_DocSystem] = Field(default_factory=list)
         # swept ("lofted") members: ordered section-profile stacks that compile
         # into inter-station band cells + plates (see ada.topo_model.builder)
-        loft_members: list[TopoLoftMember] = Field(default_factory=list)
+        loft_members: list[_DocLoftMember] = Field(default_factory=list)
 
         # --- fields the rest of the codebase READS off a normalized doc ------ #
         # Everything below was already produced and/or consumed somewhere, but was
@@ -641,7 +679,7 @@ def _doc_model():
         # into it by name, and ``ProceduralBuilder.build_structure`` places each
         # structure. Kept so an xlsx import of a workbook with a ``Structures``
         # sheet still validates as multi-structure.
-        structures: Optional[list[TopoStructure]] = None
+        structures: Optional[list[_DocStructure]] = None
         # Block INTERIOR walls from in-plane routing as well as exterior ones
         # (read by ada.topo_model.compile._build_systems, written by
         # ProceduralBuilder.to_doc, carried by the workbook's NO_GO_WALLS column).
