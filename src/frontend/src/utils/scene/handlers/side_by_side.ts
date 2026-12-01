@@ -18,8 +18,23 @@ import { activeViewport, onModelLoaded, type ViewportApi } from "@/viewport/api/
  * clear each other whatever their spans — including the common case where the
  * topology is authored from the origin outward and the compiled result is
  * centred on it, which a width-only formula could not separate.
- * Idempotent: the position is assigned absolutely (base translation ± shift),
- * so re-applying after a recompile or a repeated toggle never drifts. */
+ * Idempotent: the position is assigned absolutely, so re-applying after a
+ * recompile or a repeated toggle never drifts.
+ *
+ * `group` here is the WRAPPER `setupModelLoader.ts` registers as the loaded
+ * source (`modelGroup`) — not the glTF scene itself. The scene's recentring
+ * translation is already baked into the CHILD (`gltf_scene.position`, added
+ * once at load time); the wrapper's own neutral position is always [0, 0, 0].
+ * An earlier version of this set the wrapper's "off"/overlay x to the
+ * translation itself (`baseX`) — on top of the SAME translation the child
+ * already carries, doubling the shift (the compiled result ended up offset
+ * by its own recentring a second time, while a server-loaded result, which
+ * never had this wrapper touched, stayed correctly aligned). Topology's own
+ * edge (`topologyMaxX`, model space, no translation) and the result's own
+ * measured edge below are both kept in that SAME model-space frame — the
+ * translation cancels out of the offset either way, so side-by-side's own
+ * numeric result is unaffected by this fix; only "off"/overlay's neutral
+ * (0, not baseX) changes. */
 export function applySideBySideOffset(
   sourceName: string,
   on: boolean,
@@ -31,22 +46,23 @@ export function applySideBySideOffset(
     sideBySideOnViewport(sourceName, on, topologyMaxX);
     return;
   }
-  const translation = useModelState.getState().translation;
-  const baseX = translation ? translation.x : 0;
   if (!on) {
-    group.position.x = baseX;
+    group.position.x = 0;
     requestRender();
     return;
   }
-  // Measure the result in ITS OWN frame: the box is world-space at the group's
-  // current position, so subtracting that position gives the geometry's span
-  // relative to the shared base — which is what the offset math needs, and is
-  // stable across repeated toggles (the group may already be shifted).
+  // Measure the result in MODEL space (the same frame `topologyMaxX` is in): the box is
+  // world-space at the group's current position, and the child's own translation is baked
+  // into it too (see the function's own header) — subtracting both the wrapper's current x
+  // AND the scene's translation gives the geometry's span relative to the model's own
+  // (untranslated) origin, stable across repeated toggles and whatever the current
+  // recentring happens to be.
+  const translation = useModelState.getState().translation;
+  const baseX = translation ? translation.x : 0;
   const box = new THREE.Box3().setFromObject(group);
-  const resultMinX = box.min.x - group.position.x;
+  const resultMinX = box.min.x - group.position.x - baseX;
   const resultWidth = box.max.x - box.min.x;
-  group.position.x =
-    baseX + sideBySideOffsetX(topologyMaxX, resultMinX, Math.max(topologyMaxX, resultWidth));
+  group.position.x = sideBySideOffsetX(topologyMaxX, resultMinX, Math.max(topologyMaxX, resultWidth));
   requestRender();
 }
 
