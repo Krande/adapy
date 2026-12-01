@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 ba527120860fb609a2375de0f215dc91610e5b2189bc67a264b27efc997bd8df
-bundle-sha256 e3f7f78f915cb81f100e1cfbba4e8efd407b564741eec5042afc46b6d8bc0fc0
+inputs-sha256 663316d8cc8b1efb2d4d5e78fd97ab76893f4a7e54ea2232ccce86ac95b92d35
+bundle-sha256 a182012d617538648da1c800dd82b3cf2d05221a4f8ed36764054bb8b35ece99
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -623,7 +623,7 @@ src/frontend/src/layout/CellBuilderOverlays.tsx dc65fbe7a7d4f4ffde87000f872a01ad
 src/frontend/src/layout/ColorByLegend.tsx 53c61c67bcb5929d586a774717ef7fc14e5508c2
 src/frontend/src/layout/CommandButton.tsx 6b723d47d96bf4aab535891593d236e85f97fc56
 src/frontend/src/layout/CommandPalette.tsx 4b9c57969e0724062e5a9f9d531637df348e5e07
-src/frontend/src/layout/ComposedLayout.tsx 40496567748156ee16144f81ab87e5d63282957b
+src/frontend/src/layout/ComposedLayout.tsx f8629eacf781af043291f0b1633cadfc29b40049
 src/frontend/src/layout/CoreDialogsHost.tsx 1e16feb894b296e8833cfd4dcecbe55cacc328fd
 src/frontend/src/layout/FloatLayer.tsx 3ae568a25aa7761ee4574e4683ddc08917d01c7f
 src/frontend/src/layout/LayoutHost.tsx 67eb1a931d197dcfe01e66fcb9cefacc3f1d980d
@@ -1202,7 +1202,7 @@ src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
 src/frontend/src/utils/pyodide/jobWatchdog.ts 6a1f2ac76445e3a6ee5f27571a991c3228eb6346
 src/frontend/src/utils/pyodide/pluginWheels.ts 090bf13ab0995be5819923ce7ea0a844bc9cfe20
 src/frontend/src/utils/pyodide/pyodide_converter.ts 5e416ef71af80c936c7cf35fd936ad6e506eae0e
-src/frontend/src/utils/pyodide/pyodide_worker.js 9086bd7d0d11364b9a00a3e435868e457ec2b212
+src/frontend/src/utils/pyodide/pyodide_worker.js 4ac6426b213e8dafa74738b94acdb930cad84879
 src/frontend/src/utils/robots.ts fcfba20891e067065a9d668fe9b04ceb7cc8de2d
 src/frontend/src/utils/scene/analysis/colorize_vector_data.ts 920799c2eaf55682d540d0a402db876d11b11e5c
 src/frontend/src/utils/scene/animations/AnimationController.ts 1e1b6eb137863c08e2b8ea98bdf228e7261b5988
