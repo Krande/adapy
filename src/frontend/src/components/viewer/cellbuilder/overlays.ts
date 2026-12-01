@@ -73,6 +73,27 @@ export const disposeMesh = (ctx: CellBuilderScene, m: THREE.Mesh) => {
 // visible even THROUGH the cell body (a material tint on the shared box mesh
 // can't reliably beat its own near faces' draw order — hence a separate mesh).
 const FACE_OVERLAY_IDX = new Uint16Array([0, 1, 2, 0, 2, 3]);
+
+/** Is the selected-face highlight (the overlay quad and the face tint) drawn at all? Only while a
+ *  face is picked AND the editable topology is what is being edited: the Topology representation
+ *  with its cell layer shown. Leaving face selection (Tab to edges, Escape) changes the pick; a
+ *  result representation (Simulation / Detail, superimposed or not) keeps the pick but hides the
+ *  highlight, which comes back with Topology. Its lifetime follows the mode, not only the pick. */
+export const faceHighlightOn = (st: {
+    selection: {kind: string} | null;
+    repMode: string;
+    cellsVisible: boolean;
+}): boolean => st.selection?.kind === "face" && st.repMode === "topology" && st.cellsVisible;
+
+/** A store change that turns the face highlight on or off without a new pick (the
+ *  representation, the cell layer, the select mode): the scene restyles then (initScene.ts). */
+export const faceHighlightToggled = (
+    s: Parameters<typeof faceHighlightOn>[0] & {selectMode: string},
+    prev: Parameters<typeof faceHighlightOn>[0] & {selectMode: string},
+): boolean =>
+    (s.repMode !== prev.repMode || s.cellsVisible !== prev.cellsVisible || s.selectMode !== prev.selectMode) &&
+    faceHighlightOn(s) !== faceHighlightOn(prev);
+
 // Position/size the overlay on the selected box face (model space), or hide.
 export const updateFaceOverlay = (ctx: CellBuilderScene) => {
     const st = useCellBuilderStore.getState();
@@ -84,7 +105,7 @@ export const updateFaceOverlay = (ctx: CellBuilderScene) => {
         sel?.kind !== "face" ||
         sel.faceIndex == null ||
         !BOX_FACE_SIDES[sel.faceIndex] ||
-        !st.cellsVisible
+        !faceHighlightOn(st)
     ) {
         if (ctx.faceOverlay.visible) ctx.faceOverlay.visible = false;
         return;
@@ -125,7 +146,8 @@ export const baseColourFor = (cell: BuilderCell, allCells: readonly BuilderCell[
 // hover state. Cheap (6 materials per box) and keeps one source of truth.
 export const refreshFaceStyles = (ctx: CellBuilderScene) => {
     const st = useCellBuilderStore.getState();
-    const sel = st.selection;
+    // The face tint goes with the overlay quad (faceHighlightOn): no red face over a result view.
+    const sel = st.selection?.kind === "face" && !faceHighlightOn(st) ? {...st.selection, kind: "cell" as const} : st.selection;
     // Every cell in the multi-select set highlights (not just the primary),
     // so an add-mode selection shows what a Hide / copy will act on.
     const selectedSet = new Set(st.selectedCellIds);
