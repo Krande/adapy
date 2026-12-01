@@ -65,11 +65,13 @@ export function useSpaceGroups(cell: BuilderCell, selection: BuilderSelection): 
   const switchHorizontalLabel = useFieldLabel("spaces", "SWITCH_BM_DIR_HORIZONTAL") ?? "Decks: girders along Y";
   // FLIP_FLOOR and the FB0..FB5 "Flip beams" side row are each shown only when the SELECTED
   // engine actually documents that column for spaces -- core names no engine; an engine that has
-  // not defined FB0 at all simply gets no row for it, and one with no FLIP_FLOOR entry gets no
-  // standalone Floor checkbox either (whether both, one or neither appear is entirely the
-  // engine's own field help, read the same way every other column's help already is).
-  const hasFlipFloor = useFieldHelp("spaces", "FLIP_FLOOR") !== undefined;
+  // not defined FB0 at all simply gets no row for it. FLIP_FLOOR is the legacy, single-box
+  // predecessor FB0..FB5 replaced (one flip for the whole floor, not per side); an engine that
+  // has moved to FB0 can still carry a leftover FLIP_FLOOR help entry from before the move, which
+  // would otherwise show BOTH boxes for the same thing. So FLIP_FLOOR's box shows only when the
+  // engine documents it AND has NOT also moved on to FB0 -- FB0 always wins when both are present.
   const hasFlipBeams = useFieldHelp("spaces", "FB0") !== undefined;
+  const hasFlipFloor = useFieldHelp("spaces", "FLIP_FLOOR") !== undefined && !hasFlipBeams;
   // "Room / plated walls" toggles blueprintOptions.enclosed_cells, the built-in engine's own
   // blueprint option: a non-built-in engine never reads it, so the toggle is pointless -- and
   // confusing -- on a model built by one.

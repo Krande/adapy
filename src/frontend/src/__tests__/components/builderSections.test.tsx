@@ -265,6 +265,18 @@ test("Beams/Floor flip: shown only when the selected engine's field help lists F
   }
 });
 
+test("Beams/Floor flip: hidden when the engine ALSO documents FB0, even though it still documents FLIP_FLOOR (FB0 replaces it; never show both)", () => {
+  try {
+    const html = beamsHtml({
+      spaces: { FLIP_FLOOR: "Flip the floor's beam direction.", FB0: "Flip the beam direction on the bottom (-Z) side." },
+    });
+    assert.doesNotMatch(html, /data-field="Floor"/, "FB0 is described: the legacy single box never shows");
+    assert.match(html, /data-field="Flip beams">/, "FB0's own row still shows");
+  } finally {
+    st().close();
+  }
+});
+
 test("Beams/Flip beams: shown only when the selected engine's field help lists FB0 for spaces, same six sides and order as Exclude side, the picked face's side marked", () => {
   try {
     assert.doesNotMatch(beamsHtml({}), /data-field="Flip beams"/, "no FB0 in the field help at all: hidden");
