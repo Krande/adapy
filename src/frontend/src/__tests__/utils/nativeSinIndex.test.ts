@@ -40,12 +40,16 @@ describe("the browser bake's native SIN record index", () => {
         return { ok: true, bytes: index };
       },
     };
+    logged.length = 0;
     assert.equal(await buildNativeSinIndex(file.length, read, async () => mod), index);
     assert.equal(reads.length, 1);
+    assert.match(logged.join("\n"), /^\[fea\] SIN record index: built natively \(adacpp_sin\), 5 bytes in \d+ ms$/);
   });
 
   it("is null, and the walk builds it, when the module does not load", async () => {
+    logged.length = 0;
     assert.equal(await buildNativeSinIndex(file.length, read, () => Promise.reject(new Error("404"))), null);
+    assert.match(logged.join("\n"), /^\[fea\] SIN record index: not built natively \(adacpp_sin did not load: Error: 404\); Pyodide builds it$/);
   });
 
   it("is null for a module without buildSinIndex (an older wasm base)", async () => {

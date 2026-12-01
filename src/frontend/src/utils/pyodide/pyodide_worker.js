@@ -1330,31 +1330,36 @@ function loadSinIndexModule() {
 
 // The index bytes of a ``size``-byte SIN read through ``read(offset, length)`` (synchronous),
 // or null when the module is missing, has no buildSinIndex, throws or refuses the file. A null
-// is not an error: the bake then builds the index in Pyodide as before.
+// is not an error: the bake then builds the index in Pyodide as before. Either way one line says
+// which (the worker's console, and the job log): "[fea] SIN record index: built natively ..." or
+// "[fea] SIN record index: not built natively (why); Pyodide builds it".
 async function buildNativeSinIndex(size, read, loadModule = loadSinIndexModule) {
+    const say = (m) => {
+        console.info(m);
+        log(m);
+    };
+    const fallback = (why) => {
+        say(`[fea] SIN record index: not built natively (${why}); Pyodide builds it`);
+        return null;
+    };
     let mod;
     try {
         mod = await loadModule();
     } catch (err) {
-        log(`[fea] adacpp_sin not loaded (${err}); the record index is built in Pyodide`);
-        return null;
+        return fallback(`adacpp_sin did not load: ${err}`);
     }
-    if (!mod || typeof mod.buildSinIndex !== "function") {
-        log("[fea] adacpp_sin has no buildSinIndex; the record index is built in Pyodide");
-        return null;
-    }
+    if (!mod || typeof mod.buildSinIndex !== "function") return fallback("adacpp_sin has no buildSinIndex");
     try {
         const t0 = Date.now();
         const r = mod.buildSinIndex(size, read);
         if (r && r.ok && r.bytes && r.bytes.length > 0) {
-            log(`[fea] record index built natively: ${r.bytes.length} bytes in ${Date.now() - t0} ms`);
+            say(`[fea] SIN record index: built natively (adacpp_sin), ${r.bytes.length} bytes in ${Date.now() - t0} ms`);
             return r.bytes;
         }
-        log(`[fea] adacpp_sin refused the source (${r && r.error}); the record index is built in Pyodide`);
+        return fallback(`adacpp_sin refused the source: ${r && r.error}`);
     } catch (err) {
-        log(`[fea] adacpp_sin failed (${err}); the record index is built in Pyodide`);
+        return fallback(`adacpp_sin failed: ${err}`);
     }
-    return null;
 }
 
 // Synchronous POST of one baked artefact file — the upload analogue of
