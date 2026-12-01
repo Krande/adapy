@@ -487,6 +487,21 @@ function syncBlobGet(apiBase, scope, key, headers) {
     return new Uint8Array(xhr.response);
 }
 
+// A blob crosses between JS and Python through a MEMFS file, never as a converted typed array:
+// that conversion (to_py / to_js) addresses the wasm heap with a signed 32-bit pointer, so once a
+// long session's heap passes 2 GiB it throws "RangeError: offset is out of bounds" (or "Unknown
+// typed array type") on a blob of any size -- the limit the FEA bake's range reads (viaMemfs) and
+// uploads already avoid. stageBlob writes `bytes` at `path` for Python to read; takeBlob reads
+// back a file Python wrote. MEMFS keeps a file's contents in a JS array, outside the heap.
+function stageBlob(fs, path, bytes) {
+    fs.writeFile(String(path), bytes);
+    return bytes.length;
+}
+
+function takeBlob(fs, path) {
+    return fs.readFile(String(path));
+}
+
 function syncListScopeKeys(apiBase, scope, headers) {
     const url = `${apiBase}/scopes/${encodeURIComponent(scope)}/files?include_derived=1`;
     const xhr = new XMLHttpRequest();
@@ -536,9 +551,10 @@ async function runPluginJob(reqId, pluginId, plans, scope, options, authHeaders,
     }
     const base = (apiBase || "/api").replace(/\/+$/, "");
     const written = new Map();
-    const jsGetBytes = (key) => {
-        if (written.has(key)) return written.get(key).bytes;
-        return syncBlobGet(base, scope, key, authHeaders);
+    // Blobs cross through MEMFS files (stageBlob / takeBlob), not as converted typed arrays.
+    const jsGetBytes = (key, path) => {
+        const bytes = written.has(key) ? written.get(key).bytes : syncBlobGet(base, scope, key, authHeaders);
+        return stageBlob(pyodide.FS, path, bytes);
     };
     const jsListKeys = (prefix) => {
         const remote = syncListScopeKeys(base, scope, authHeaders);
@@ -546,8 +562,8 @@ async function runPluginJob(reqId, pluginId, plans, scope, options, authHeaders,
         const p = String(prefix || "");
         return Array.from(all).filter((k) => !p || k.startsWith(p)).sort();
     };
-    const jsPutBytes = (key, data, contentEncoding) => {
-        const copy = new Uint8Array(data);
+    const jsPutPath = (key, path, contentEncoding) => {
+        const copy = takeBlob(pyodide.FS, path);
         written.set(String(key), {
             key: String(key),
             bytes: copy,
@@ -570,14 +586,16 @@ async function runPluginJob(reqId, pluginId, plans, scope, options, authHeaders,
     pyodide.globals.set("_pj_derived_prefix", derivedPrefix || "");
     pyodide.globals.set("_pj_get_bytes", jsGetBytes);
     pyodide.globals.set("_pj_list_keys", jsListKeys);
-    pyodide.globals.set("_pj_put_bytes", jsPutBytes);
+    pyodide.globals.set("_pj_put_path", jsPutPath);
     pyodide.globals.set("_pj_on_progress", jsProgress);
 
     try {
         const summaryJson = await pyodide.runPythonAsync(`
-import importlib, inspect, json, pathlib, threading
+import importlib, inspect, json, os, pathlib, threading
 from dataclasses import dataclass
-from pyodide.ffi import to_js
+
+# Where a blob crosses to and from JS (stageBlob / takeBlob): a MEMFS file, not a typed array.
+_PJ_STAGE = "/tmp/_pj_blob"
 
 @dataclass(frozen=True)
 class _BrowserScope:
@@ -598,25 +616,32 @@ class BrowserStorageFacade:
         return list(_pj_list_keys(prefix).to_py())
 
     def get_bytes(self, key: str) -> bytes:
-        return bytes(_pj_get_bytes(key).to_py())
+        _pj_get_bytes(key, _PJ_STAGE)
+        try:
+            return pathlib.Path(_PJ_STAGE).read_bytes()
+        finally:
+            os.unlink(_PJ_STAGE)
 
     def fetch_to_path(self, key: str, dest):
         p = pathlib.Path(dest)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(self.get_bytes(key))
+        _pj_get_bytes(key, os.path.abspath(p))
         return dest
 
     def provider_denial(self, key: str):
         return None
 
     def put_bytes(self, key: str, data: bytes, content_encoding: str | None = None, pre_compressed: bool = False) -> None:
-        raw = bytes(data)
-        _pj_put_bytes(key, to_js(raw), content_encoding)
+        pathlib.Path(_PJ_STAGE).write_bytes(bytes(data))
+        try:
+            _pj_put_path(key, _PJ_STAGE, content_encoding)
+        finally:
+            os.unlink(_PJ_STAGE)
 
     def put_path(self, key: str, src, content_encoding: str | None = None, pre_compressed: bool = False) -> dict:
-        raw = pathlib.Path(src).read_bytes()
-        self.put_bytes(key, raw, content_encoding=content_encoding, pre_compressed=pre_compressed)
-        return {"key": key, "size": len(raw)}
+        path = os.path.abspath(src)
+        _pj_put_path(key, path, content_encoding)
+        return {"key": key, "size": os.path.getsize(path)}
 
 _mod_name, _fn_name = _pj_entrypoint.split(":", 1)
 _fn = getattr(importlib.import_module(_mod_name), _fn_name)
@@ -656,7 +681,7 @@ json.dumps(_res if isinstance(_res, dict) else {"result": _res})
             "_pj_derived_prefix",
             "_pj_get_bytes",
             "_pj_list_keys",
-            "_pj_put_bytes",
+            "_pj_put_path",
             "_pj_on_progress",
         ]) {
             try { pyodide.globals.delete(g); } catch (_) { /* fine */ }
@@ -783,7 +808,8 @@ async function runCoreJob(reqId, claimJson, plans, apiBase, authHeaders) {
     const scope = String(claim.scope || "shared");
     const base = (apiBase || "/api").replace(/\/+$/, "");
     pyodide.globals.set("_cj_claim", claimJson);
-    pyodide.globals.set("_cj_get_bytes", (key) => syncBlobGet(base, scope, key, authHeaders));
+    // Through a MEMFS file (stageBlob), not as a converted typed array.
+    pyodide.globals.set("_cj_get_bytes", (key, path) => stageBlob(pyodide.FS, path, syncBlobGet(base, scope, key, authHeaders)));
     pyodide.globals.set("_cj_list_keys", (prefix) => {
         const p = String(prefix || "");
         return syncListScopeKeys(base, scope, authHeaders).filter((k) => !p || k.startsWith(p)).sort();
@@ -793,18 +819,28 @@ async function runCoreJob(reqId, claimJson, plans, apiBase, authHeaders) {
     );
     try {
         const status = await pyodide.runPythonAsync(`
-import pathlib
+import os, pathlib
+
+# Where a blob crosses from JS (stageBlob): a MEMFS file, not a typed array.
+_CJ_STAGE = "/tmp/_cj_blob"
 
 class _CoreJobStorage:
     """The synchronous facade a worker hands a handler, over the API's blob GETs."""
 
-    def get_bytes(self, key):
+    def _stage(self, key, path):
         try:
-            return bytes(_cj_get_bytes(key).to_py())
+            _cj_get_bytes(key, path)
         except Exception as exc:
             if "GET 404 " in str(exc):
                 raise FileNotFoundError(key) from exc
             raise
+
+    def get_bytes(self, key):
+        self._stage(key, _CJ_STAGE)
+        try:
+            return pathlib.Path(_CJ_STAGE).read_bytes()
+        finally:
+            os.unlink(_CJ_STAGE)
 
     def list_keys(self, prefix=""):
         return list(_cj_list_keys(prefix).to_py())
@@ -821,7 +857,7 @@ class _CoreJobStorage:
     def fetch_to_path(self, key, dest):
         p = pathlib.Path(dest)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(self.get_bytes(key))
+        self._stage(key, os.path.abspath(p))
         return dest
 
     def provider_denial(self, key):
