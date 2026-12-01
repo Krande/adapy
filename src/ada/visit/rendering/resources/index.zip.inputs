@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 88dc5aad0d12c7720084f2bd768ade9ea86183362e1b8841a984d7b7d9b7ae93
-bundle-sha256 27a8db363bdea859a484920d5e917f23923e92a77ba052af9d66623878b7a82d
+inputs-sha256 0400353efbc98d142ece79a01519058c3dfbb8cf0c94a8651de68b04918b2d29
+bundle-sha256 284f06232e958145501908f473ef0eae5cb7475080cfb9c522d4e0ea9de76c66
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -730,7 +730,7 @@ src/frontend/src/plugins/PluginSlots.tsx 518e0e08ef2be1bf3e387d40729360b91bb16f0
 src/frontend/src/plugins/UiShellHost.tsx bc33fbe2d3454b19f6c6f40ea6d4ef92a105c64d
 src/frontend/src/plugins/UiShellSwitcher.tsx 103f509bdb28b6ce16325b96fef3878f5990a106
 src/frontend/src/plugins/builderRefs.ts a1d15e3edd9b8f46681241723988aa3c275ba85c
-src/frontend/src/plugins/context.ts b4275e5e8e9da07ea53bbc902ab751d6c0586d25
+src/frontend/src/plugins/context.ts 83bf39f4035a4b97d3fd8145221f3427c7caf8a5
 src/frontend/src/plugins/coreUiShell.ts 93f37aeabfb9476f55c277813ffdf5dc41337080
 src/frontend/src/plugins/dialogs.ts 48de39f699ddd09595ca8b286976b9f8a7fc8da7
 src/frontend/src/plugins/index.ts 2047c873a62d580c3f4efa0853381aff53a28357
@@ -747,7 +747,7 @@ src/frontend/src/plugins/registry.generated.css 65b0f00a8c6dd85ec7550f5e38bd7d46
 src/frontend/src/plugins/registry.generated.ts a16322ca6cc5ded5f53b9333634397e460569d5e
 src/frontend/src/plugins/registry.ts b214fede7a519da501fdc3a254e78f8ada6a1f94
 src/frontend/src/plugins/registryTypes/playback.ts 3971fca8b3a69ab0b9d4e0b5055d0240a2fff3c0
-src/frontend/src/plugins/registryTypes/scene.ts c2dcc2357e304d0bda8fddbc4874a0116c4dac34
+src/frontend/src/plugins/registryTypes/scene.ts 14061d6396977e09d86a6190d3cadd0db79132b9
 src/frontend/src/plugins/registryTypes/slots.ts bf364c1eaa5da00e4a18b0336054f63b34dab5b2
 src/frontend/src/plugins/renderableFiles.ts cc69b3f11da291a34aefd02c33eaaf8f964fad44
 src/frontend/src/plugins/sceneBox.ts 11e69ba46c7974c19a18b3f22aecf987c523118c
@@ -1505,13 +1505,13 @@ src/frontend/src/viewport/capture.ts e443e39e747878282820a85c5ea125086eca31cf
 src/frontend/src/viewport/input.ts 5ea11a34767ce2844c6ee0f23397861decf302e7
 src/frontend/src/viewport/native/NativeOrientationGizmo.tsx 920b4ef186e82b49cb24650d9806074183b36599
 src/frontend/src/viewport/native/NativeStats.tsx c75467c646ac1a8d99a33063c865b3accab7d63a
-src/frontend/src/viewport/native/NativeViewport.tsx b54af1b4525b0dd6eceda3619178abc070c3c76d
+src/frontend/src/viewport/native/NativeViewport.tsx d8c0bcf4eecb12e43060da0c405c605533952563
 src/frontend/src/viewport/native/boxSelectionGizmo.ts 9b261f9b776ebbfe313aaf9d3168a4e94e7cdec2
 src/frontend/src/viewport/native/frameStats.ts a84bd3c217f713999dd5fd193658228c9412c88e
 src/frontend/src/viewport/native/nativeBillboards.ts 989915176318570ab4c0b9dd67a03c9e0a815fd1
 src/frontend/src/viewport/native/nativeBoxSelection.ts a1ae736a54aaeb3b976c6d12ae77445ea1a03169
 src/frontend/src/viewport/native/nativeImages.ts 56dd94125cf9034aa41504da4cdcc8430cea6a5e
-src/frontend/src/viewport/native/nativeModel.ts 50fad5116618b8bfc4875bb8830e178dd2c56bb7
+src/frontend/src/viewport/native/nativeModel.ts 8154df1239dc26603797c12fa052f1d575ac4d83
 src/frontend/src/viewport/native/nativeOverlays.ts c38f5b7af3772753b50ebf48c8b94f12f6796083
 src/frontend/src/viewport/native/nativeResultLayer.ts f7dc7a0c7afcc3b01f403c7322be7cdefa82f3c1
 src/frontend/src/viewport/native/nativeScene.ts 4c76be7281f4efb944ab2d255a61c55559651b55
