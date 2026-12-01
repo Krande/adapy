@@ -8,6 +8,7 @@ it, page it, reingest it, and drop everything they made.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import gzip
 import inspect
@@ -295,6 +296,48 @@ def test_cursor_round_trips_and_is_bound_to_its_query():
         ai.decode_cursor(c, ai.parse_search_query({"kind": ["X"]}).fingerprint())
     with pytest.raises(ai.SearchQueryError):
         ai.decode_cursor("not-a-cursor!!", q.fingerprint())
+
+
+def _recode(cursor: str, **change) -> str:
+    doc = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+    return ai.encode_cursor({**doc, **change})
+
+
+def test_a_values_cursor_round_trips_and_refuses_edits_and_other_listings():
+    fp = ai.values_fingerprint("GRADE", "gr", "prefix", None, None)
+    c = ai.encode_values_cursor(42, "Grade-7", fp)
+    assert ai.decode_values_cursor(c, fp) == (42, "Grade-7")
+    with pytest.raises(ai.SearchQueryError, match="different value listing"):
+        ai.decode_values_cursor(c, ai.values_fingerprint("GRADE", None, "prefix", None, None))
+    assert ai.values_fingerprint("K", None, "prefix", None, "ALPHA") == ai.values_fingerprint(
+        "K", None, "prefix", None, "alpha"
+    )
+    for bad in ("not-a-cursor!!", _recode(c, n=41), _recode(c, x="Grade-8"), _recode(c, n="42"), _recode(c, n=True),
+                _recode(c, t="search"), ai.encode_cursor({"v": 1, "f": fp, "p": "p", "c": "c", "n": "x"})):  # fmt: skip
+        with pytest.raises(ai.SearchQueryError):
+            ai.decode_values_cursor(bad, fp)
+
+
+def test_a_prefix_is_folded_as_postgres_folds_c_text_and_bounded_as_a_range():
+    assert ai.ascii_lower("Grade-Æ7") == "grade-Æ7"  # ASCII only, as lower() in the "C" collation
+    assert ai._prefix_upper("ab") == "ac" and ai._prefix_upper("a퟿") == "a"
+    assert ai._prefix_upper("a\U0010ffff") == "b" and ai._prefix_upper("\U0010ffff") is None
+    args: list = ["k"]
+    sql = ai._match_sql("lower(value)", "gr", "prefix", args)
+    assert args == ["k", "gr", "gs"] and "$2" in sql and "$3" in sql and "gr" not in sql
+    args = []
+    assert "strpos" in ai._match_sql("lower(value)", "x", "contains", args) and args == ["x"]
+    assert ai._match_sql("lower(value)", None, "prefix", []) == ""
+
+
+def test_migration_060_only_adds_what_is_missing():
+    from importlib.resources import files
+
+    sql = (files("ada.comms.rest.migrations") / "060_attr_values_paging.sql").read_text(encoding="utf-8")
+    statements = [s.strip() for s in sql.split(";") if s.strip() and not s.strip().startswith("--")]
+    body = [line for s in statements for line in s.splitlines() if not line.lstrip().startswith("--")]
+    adds = [line for line in body if "ADD COLUMN" in line or "CREATE INDEX" in line]
+    assert adds and all("IF NOT EXISTS" in line for line in adds)
 
 
 def test_partition_names_are_bounded_sanitised_and_unique_per_scope():
@@ -1703,3 +1746,124 @@ async def test_pruning_older_revisions_folds_toward_shared_and_never_widens_a_na
         }  # fmt: skip
     finally:
         await _drop_provider_everywhere(pg)
+
+
+# --- value suggestions, a page at a time ---------------------------------------------------------
+
+
+def _graded(collection: str, n_items: int, offset: int) -> list[dict]:
+    """``_nodes`` plus GRADE (a category: 120 values and a common one, mixed case) and TAG (one
+    value per node: near-unique)."""
+    nodes = _nodes(collection, n_items, seed=3)
+    for i, node in enumerate(n for n in nodes if n["depth"] == 3):
+        node["attrs"]["GRADE"] = "Common" if i % 4 == 0 else f"Grade-{(i * 7 + offset) % 120:03d}"
+        node["attrs"]["TAG"] = f"{collection}-tag-{i}"
+    return nodes
+
+
+def _ranked(nodes: list[dict], key: str, keep=lambda v: True) -> list[tuple[str, int]]:
+    from collections import Counter
+
+    counts = Counter(str(n["attrs"][key]) for n in nodes if key in n["attrs"] and keep(str(n["attrs"][key])))
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+async def _value_pages(pg, key: str, limit: int, **kw) -> tuple[list[tuple[str, int]], list[dict]]:
+    got, pages, cursor = [], [], None
+    while True:
+        res = await ai.attr_values(pg.pool, scope=pg.scope, key=key, limit=limit, cursor=cursor, **kw)
+        pages.append(res)
+        got += [(v["value"], v["count"]) for v in res["values"]]
+        cursor = res["next_cursor"]
+        if cursor is None:
+            return got, pages
+
+
+@needs_postgres
+@pytest.mark.asyncio
+@with_pg
+async def test_value_pages_are_keyset_paged_summed_and_prefix_matched(pg, monkeypatch):
+    alpha, beta = _graded("alpha", 700, 0), _graded("beta", 500, 13)
+    await _ingest(pg, "alpha", alpha)
+    await _ingest(pg, "beta", beta)
+
+    # Every value once, in (count desc, value asc) order, counts summed over both collections.
+    want = _ranked(alpha + beta, "GRADE")
+    got, pages = await _value_pages(pg, "GRADE", 25)
+    assert got == want and len(pages) == -(-len(want) // 25)
+    assert all(p["mode"] == "browse" and p["complete"] and not p["partial"] for p in pages)
+    assert got[0] == ("Common", sum(1 for n in alpha + beta if n["attrs"].get("GRADE") == "Common"))
+    # Stable: the same page again is the same page, and the second follows it exactly.
+    first = await ai.attr_values(pg.pool, scope=pg.scope, key="GRADE", limit=25)
+    again = await ai.attr_values(pg.pool, scope=pg.scope, key="GRADE", limit=25)
+    assert first == again and first["values"] == pages[0]["values"]
+    second = await ai.attr_values(pg.pool, scope=pg.scope, key="GRADE", limit=25, cursor=first["next_cursor"])
+    assert second["values"] == pages[1]["values"]
+    # One partition reads its rows in index order: the same answer, its own counts.
+    got, _ = await _value_pages(pg, "GRADE", 30, collection="alpha")
+    assert got == _ranked(alpha, "GRADE")
+
+    # A prefix matches case-insensitively at the start; contains anywhere. Both page the same way.
+    got, _ = await _value_pages(pg, "GRADE", 4, prefix="grade-01")
+    assert got == _ranked(alpha + beta, "GRADE", lambda v: v.lower().startswith("grade-01")) and len(got) == 10
+    got, _ = await _value_pages(pg, "GRADE", 5, prefix="-11", match="contains")
+    assert got == _ranked(alpha + beta, "GRADE", lambda v: "-11" in v)
+    assert (await ai.attr_values(pg.pool, scope=pg.scope, key="GRADE", prefix="zz"))["values"] == []
+
+    # A cursor belongs to its listing: another prefix, an edit or garbage is refused.
+    with pytest.raises(ai.SearchQueryError, match="different value listing"):
+        await ai.attr_values(pg.pool, scope=pg.scope, key="GRADE", prefix="g", cursor=first["next_cursor"])
+    with pytest.raises(ai.SearchQueryError):
+        await ai.attr_values(pg.pool, scope=pg.scope, key="GRADE", cursor=_recode(first["next_cursor"], n=1))
+    with pytest.raises(ai.SearchQueryError):
+        await ai.attr_values(pg.pool, scope=pg.scope, key="GRADE", match="regex")
+
+    # TAG is whole in both histograms but one value per node: search mode, typed into.
+    bare = await ai.attr_values(pg.pool, scope=pg.scope, key="TAG")
+    assert bare["mode"] == "search" and bare["values"] == [] and bare["next_cursor"] is None
+    got, pages = await _value_pages(pg, "TAG", 50, prefix="ALPHA-TAG-1")
+    assert sorted(v for v, _ in got) == sorted(
+        v for v, _ in _ranked(alpha, "TAG", lambda v: v.startswith("alpha-tag-1"))
+    )
+    assert len(got) == 111 and len(pages) == 3 and all(p["mode"] == "search" and p["complete"] for p in pages)
+
+    # Through the route: a tampered cursor or a bad limit is a 400, a good page a 200.
+    from fastapi import HTTPException
+
+    from ada.comms.rest.routes import attribute_search as route
+
+    async def _origins(*a, **kw):
+        return route.SearchOrigins()
+
+    monkeypatch.setattr(route, "require_pool", lambda request: pg.pool)
+    monkeypatch.setattr(route, "_origins_or_403", _origins)
+    call = dict(request=None, key="GRADE", scope_obj=SimpleNamespace(prefix=lambda: pg.scope), user=None, prefix=None,
+                match="prefix", limit=50, cursor=None, provider=None, collection=None, all_scopes=False)  # fmt: skip
+    ok = json.loads((await route.api_asset_search_values(**call)).body)
+    assert ok["values"][0]["value"] == "Common" and ok["next_cursor"] and ok["mode"] == "browse"
+    for bad in ({"cursor": "garbage!"}, {"cursor": _recode(ok["next_cursor"], x="Zzz")}, {"limit": 0}):
+        with pytest.raises(HTTPException) as err:
+            await route.api_asset_search_values(**{**call, **bad})
+        assert err.value.status_code == 400
+
+
+@needs_postgres
+@pytest.mark.asyncio
+@with_pg
+async def test_migration_060_runs_again_without_change(pg):
+    from importlib.resources import files
+
+    sql = (files("ada.comms.rest.migrations") / "060_attr_values_paging.sql").read_text(encoding="utf-8")
+    before = await pg.pool.fetch(
+        "SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'attr_values' ORDER BY 1"
+    )
+    async with pg.pool.acquire() as conn, conn.transaction():
+        await conn.execute(sql)
+        await conn.execute(sql)
+    after = await pg.pool.fetch("SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'attr_values' ORDER BY 1")
+    assert before == after and {"attr_values_lower_idx", "attr_values_rank_idx"} <= {r["indexname"] for r in after}
+    cols = await pg.pool.fetch(
+        "SELECT column_name, column_default FROM information_schema.columns WHERE table_name = 'attr_collections' "
+        "AND column_name IN ('near_unique_keys', 'value_stats_cap') ORDER BY 1"
+    )
+    assert [c["column_name"] for c in cols] == ["near_unique_keys", "value_stats_cap"]

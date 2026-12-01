@@ -158,19 +158,40 @@ def test_header_hints_are_optional_and_never_fatal():
     assert mk is None and cov is None and len(warn) == 2
 
 
-def test_a_high_cardinality_key_keeps_its_top_values(monkeypatch):
+def test_a_high_cardinality_key_keeps_its_top_values_and_a_near_unique_one_none(monkeypatch):
     monkeypatch.setattr(ai, "VALUE_STATS_MAX_DISTINCT", 10)
+    monkeypatch.setattr(ai, "VALUE_STATS_TOP_N", 5)
+    monkeypatch.setattr(ai, "NEAR_UNIQUE_MIN_DISTINCT", 100)
     stats = ai._ValueStats()
     for i in range(500):
-        stats.add({"NAME": f"n{i}", "FUNC": "COMMON" if i % 2 else f"rare{i}", "TYPE": "T"})
+        stats.add({"NAME": f"n{i}", "FUNC": "COMMON" if i % 3 else f"rare{i}", "GRADE": f"G{i % 40}", "TYPE": "T"})
     stats.add({"LONG": "x" * (ai.VALUE_STATS_MAX_LEN + 1)})
-    assert stats.high == {"NAME", "FUNC", "LONG"} and stats.truncated == {"NAME", "FUNC", "LONG"}
+    assert len(stats.values["NAME"]) < 10  # memory stays bounded at 2N while counting
+    stats.finish()
+    assert stats.high == {"NAME", "FUNC", "GRADE", "LONG"}
+    # One value per row: a name, not a category -- no histogram at all.
+    assert stats.near_unique == {"NAME"} and stats.truncated == {"FUNC", "GRADE", "LONG"}
     recs = stats.records("pk")
     func = {v: n for _, k, v, n in recs if k == "FUNC"}
-    assert len(func) <= 10 and func["COMMON"] == 250
+    assert len(func) <= 5 and func["COMMON"] == 333
+    assert len([r for r in recs if r[1] == "GRADE"]) == 5
     assert {v for _, k, v, _ in recs if k == "TYPE"} == {"T"}
-    assert not [r for r in recs if r[1] == "LONG"]
-    assert len(stats.values["NAME"]) < 20  # memory stays bounded at 2N
+    assert not [r for r in recs if r[1] in ("LONG", "NAME")]
+
+
+def test_the_distinct_sketch_counts_exactly_below_k_and_closely_above():
+    small = ai._DistinctSketch(k=64)
+    for i in range(50):
+        small.add(f"v{i}")
+        small.add(f"v{i}")
+    assert small.estimate() == 50
+    big = ai._DistinctSketch()
+    for i in range(50_000):
+        big.add(f"value-{i}")
+        big.add(f"value-{i % 100}")
+    assert 45_000 < big.estimate() < 55_000
+    assert ai.near_unique(1000, 1500) and not ai.near_unique(1000, 2500)
+    assert not ai.near_unique(10, 10)  # too few values to be worth typing for
 
 
 # --- superseded revisions and staging (pure) -------------------------------------------------------
@@ -663,31 +684,64 @@ async def test_staging_in_use_by_a_live_sweep_is_never_purged():
 
 @needs_postgres
 @pytest.mark.asyncio
-async def test_value_suggestions_stay_inside_their_budget_and_a_backfill_restores_them(monkeypatch):
+async def test_value_suggestions_stay_inside_their_budget_and_a_backfill_brings_old_sets_up_to_date(monkeypatch):
     monkeypatch.setattr(ai, "VALUE_STATS_MAX_DISTINCT", 20)
+    monkeypatch.setattr(ai, "VALUE_STATS_TOP_N", 4)
+    monkeypatch.setattr(ai, "NEAR_UNIQUE_MIN_DISTINCT", 10)
     async with _world() as w:
         await _ingest(w, "shared", w.a, _nodes("a", 200))
         row = await w.pool.fetchrow(
-            "SELECT high_card_keys, truncated_keys, part_key FROM attr_collections WHERE provider = $1", w.a
+            "SELECT high_card_keys, truncated_keys, near_unique_keys, value_stats_cap, part_key "
+            "FROM attr_collections WHERE provider = $1",
+            w.a,
         )
-        assert "NAME" in row["high_card_keys"] and "NAME" in row["truncated_keys"]
-        top = await ai.attr_values(w.pool, scope="shared", key="NAME", collection=w.coll, limit=10)
-        assert top["truncated"] and not top["complete"] and len(top["values"]) == 10
+        # NAME is one value per node: near-unique, stored nowhere; FUNC (7 values) whole.
+        assert "NAME" in row["high_card_keys"] and row["near_unique_keys"] == ["NAME"] and row["truncated_keys"] == []
+        assert row["value_stats_cap"] == 20
+        assert not await w.pool.fetchval("SELECT count(*) FROM attr_values WHERE part_key = $1 AND key = 'NAME'", row["part_key"])  # fmt: skip
         few = await ai.attr_values(w.pool, scope="shared", key="FUNC", collection=w.coll, limit=50)
-        assert few["complete"] and len(few["values"]) == 7
-        # A prefix the top values do not fill is scanned for the rarer ones.
-        hit = await ai.attr_values(w.pool, scope="shared", key="NAME", prefix="name-19", collection=w.coll)
-        assert {v["value"] for v in hit["values"]} >= {"name-19", "name-199"} and not hit["partial"]
+        assert few["complete"] and few["mode"] == "browse" and len(few["values"]) == 7 and few["next_cursor"] is None
+        # A search-mode key lists nothing until something is typed; then a bounded scan answers.
+        bare = await ai.attr_values(w.pool, scope="shared", key="NAME", collection=w.coll)
+        assert bare["mode"] == "search" and bare["values"] == [] and not bare["complete"]
+        hit = await ai.attr_values(w.pool, scope="shared", key="NAME", prefix="NAME-19", collection=w.coll)
+        assert {v["value"] for v in hit["values"]} == {"name-19", *(f"name-19{i}" for i in range(10))}
+        assert hit["complete"] and not hit["partial"]
+        # The scan reads a bounded number of rows: past it the answer is a sample, and says so.
+        monkeypatch.setattr(ai, "VALUES_SCAN_ROW_CAP", 5)
+        capped = await ai.attr_values(w.pool, scope="shared", key="NAME", prefix="name-1", collection=w.coll)
+        assert capped["partial"] and not capped["complete"] and 0 < len(capped["values"]) <= 5
+        monkeypatch.setattr(ai, "VALUES_SCAN_ROW_CAP", 200_000)
+        # No budget left means partial, never a timeout.
+        late = await ai.attr_values(w.pool, scope="shared", key="NAME", prefix="name-1", collection=w.coll, budget_s=0)
+        assert late["partial"] and late["values"] == [] and not late["complete"]
 
-        # A partition from before top-N histograms: no budget left means partial, never a timeout.
-        await w.pool.execute("DELETE FROM attr_values WHERE part_key = $1 AND key = 'NAME'", row["part_key"])
-        await w.pool.execute("UPDATE attr_collections SET truncated_keys = '{}' WHERE part_key = $1", row["part_key"])
-        late = await ai.attr_values(w.pool, scope="shared", key="NAME", collection=w.coll, budget_s=0)
-        assert late["partial"] and late["values"] == []
-
+        # A set from before: histograms built under a cap of 2 (FUNC kept 2 values), NAME unflagged.
+        await w.pool.execute(
+            "UPDATE attr_collections SET value_stats_cap = 2, near_unique_keys = '{}', truncated_keys = '{FUNC}', "
+            "high_card_keys = '{FUNC,NAME}' WHERE part_key = $1",
+            row["part_key"],
+        )
+        await w.pool.execute(
+            "DELETE FROM attr_values WHERE part_key = $1 AND key = 'FUNC' AND value NOT IN ('F0', 'F1')",
+            row["part_key"],
+        )
+        old = await ai.attr_values(w.pool, scope="shared", key="FUNC", collection=w.coll)
+        assert old["mode"] == "search" and old["truncated"]
         pending = await ai.backfill_value_histograms(w.pool, provider=w.a, dry_run=True)
-        assert pending["remaining"] == 1
+        assert pending["remaining"] == 2
         done = await ai.backfill_value_histograms(w.pool, provider=w.a)
-        assert done["remaining"] == 0 and done["done"][0]["key"] == "NAME" and done["done"][0]["values"] == 20
-        back = await ai.attr_values(w.pool, scope="shared", key="NAME", collection=w.coll, budget_s=0, limit=5)
-        assert back["truncated"] and len(back["values"]) == 5
+        assert done["remaining"] == 0 and not done["errors"]
+        assert {d["key"]: (d["outcome"], d["values"]) for d in done["done"]} == {
+            "FUNC": ("complete", 7),
+            "NAME": ("near_unique", 0),
+        }
+        row = await w.pool.fetchrow(
+            "SELECT high_card_keys, truncated_keys, near_unique_keys, value_stats_cap FROM attr_collections WHERE provider = $1",
+            w.a,
+        )
+        assert row["high_card_keys"] == ["NAME"] and row["truncated_keys"] == [] and row["near_unique_keys"] == ["NAME"]
+        assert row["value_stats_cap"] == 20
+        back = await ai.attr_values(w.pool, scope="shared", key="FUNC", collection=w.coll)
+        assert back["mode"] == "browse" and back["complete"] and len(back["values"]) == 7
+        assert (await ai.backfill_value_histograms(w.pool, provider=w.a, dry_run=True))["remaining"] == 0
