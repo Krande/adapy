@@ -2,6 +2,16 @@
 
 
 
+## v0.186.0 (2026-12-01)
+
+### Feature
+
+* feat: ada-cpp 0.50.1, native SIN record indexes, large result files that open in the browser without downloading them whole, composed-shell chrome keys fixed, and one scene frame for both viewports (#626)
+
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+Co-authored-by: adapy-bundle-bot &lt;adapy-bundle-bot@users.noreply.github.com&gt; ([`99135a9`](https://github.com/Krande/adapy/commit/99135a938e52f6f1fc3d5563d70b0c89cc40c58e))
+
+
 ## v0.185.0 (2026-11-30)
 
 ### Feature
