@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 295a1535f15f2fdd571ea330e18e70e34719dfa0ff62e143b1e62955ce56e1ef
-bundle-sha256 2b3a8863b3170d54946f31dfed1d539905361d1e7f7722b142da000646ceda5c
+inputs-sha256 6b05c49b5b48b5b10dae51b092c06d7ec70dd6849504c31343d0da308253f75f
+bundle-sha256 3ec01e721e8ba7295cd335da7368c02ad9539d1540aa9544c66246104402b225
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.49.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -527,7 +527,7 @@ src/frontend/src/components/viewer/cellbuilder/sceneContext.ts 9ac6fc80bead96c8c
 src/frontend/src/components/viewer/cellbuilder/sceneTypes.ts 8393efd5eecebde0c29ad56525fa7b8d88030674
 src/frontend/src/components/viewer/cellbuilder/structureFrames.ts 522e0f5b24041e610a5d0cfb318572a527b969ed
 src/frontend/src/components/viewer/cellbuilder/viewHost.ts 898ca658c4833751e4c0a45129b4cc6cf3820603
-src/frontend/src/components/viewer/sceneHelpers/OrientationGizmo.ts 99affc94aa35b2aac3abc674dc07e19f87e6bb2f
+src/frontend/src/components/viewer/sceneHelpers/OrientationGizmo.ts 60641480e3cd369a7779fc38c8fcd32ccb20f85a
 src/frontend/src/components/viewer/sceneHelpers/adaptiveClipping.ts f61760a30a36147bf2a73ec0c2a0d80a858110de
 src/frontend/src/components/viewer/sceneHelpers/addCameraLight.ts fc03aa66e457fa3df46a80c9953168d3bc7d9e50
 src/frontend/src/components/viewer/sceneHelpers/addDynamicGridHelper.ts 2439dbc0f93216a9278d53b26880445f67d457b5
