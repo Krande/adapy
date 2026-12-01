@@ -20,7 +20,7 @@ import {
     type BootRuntimeWheel,
     type PluginInstallPlan,
 } from "./pluginWheels";
-import {startJobWatchdog} from "./jobWatchdog";
+import {startJobWatchdog, type JobPhase} from "./jobWatchdog";
 import {JobCancelledError} from "@/services/compute/browserJobs";
 
 let workerPromise: Promise<Worker> | null = null;
@@ -204,6 +204,9 @@ export interface PluginJobResult {
 type WorkerMessage =
     | {type: "log"; message: string}
     | {type: "ready"}
+    /** The long step the worker is in now (pyodide_worker.js inPhase), and its heartbeat. */
+    | {type: "phase"; phase: JobPhase | null}
+    | {type: "heartbeat"; phase: JobPhase; elapsedMs: number}
     | {type: "progress"; reqId: number; message: string; fraction: number}
     /** A FEA bake uploaded a manifest (preliminary or final): its bytes. */
     | {type: "fea-manifest"; reqId: number; bytes: Uint8Array}
@@ -454,8 +457,9 @@ function awaitWorkerResult(
         const cancel = watchCancel(worker, reqId, signal, () => fail("cancelled", true));
         const onMessage = (e: MessageEvent<WorkerMessage>) => {
             const data = e.data;
-            // Anything the worker says while this job waits shows it is alive.
-            watchdog.touch();
+            // Anything the worker says while this job waits shows it is alive (a heartbeat:
+            // within its phase's budget, see jobWatchdog.ts).
+            watchdog.hear(data);
             if (data.type === "log") {
                 onLog?.(data.message);
                 return;
@@ -853,7 +857,7 @@ async function runPluginJobInSlot(opts: PluginJobRunOptions): Promise<PluginJobR
         const cancel = watchCancel(worker, reqId, signal, () => fail("cancelled", true));
         const onMessage = (e: MessageEvent<WorkerMessage>) => {
             const data = e.data;
-            watchdog.touch();
+            watchdog.hear(data);
             if (data.type === "log") {
                 opts.onLog?.(data.message);
                 return;
@@ -959,7 +963,7 @@ async function runCoreJobInSlot(claim: CoreJobClaimMessage, opts: CoreJobRunOpti
         const cancel = watchCancel(worker, reqId, signal, () => fail("cancelled", true));
         const onMessage = (e: MessageEvent<WorkerMessage>) => {
             const data = e.data;
-            watchdog.touch();
+            watchdog.hear(data);
             if (data.type === "log") {
                 opts.onLog?.(data.message);
                 return;

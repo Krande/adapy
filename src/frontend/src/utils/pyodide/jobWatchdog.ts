@@ -12,6 +12,21 @@
 // time, so a job queued behind another is waiting on a worker that is demonstrably alive,
 // and killing the worker for it would kill the job it waits for. A worker that is truly
 // hung (a tight loop, a wasm trap that did not surface, memory thrashing) posts nothing.
+// A job still waiting for its turn (pyodide_converter.ts acquireJobSlot) is not watched at
+// all: its watchdog starts once it has the worker.
+//
+// PHASES. Some steps are long and say nothing while they run: one Pyodide loadPackage of
+// pandas + scipy posts a line when it starts and one when it ends, and a cold one on a busy CI
+// runner went past 120 s in between -- the worker was healthy, and was killed. So the worker
+// (pyodide_worker.js inPhase) names its long steps:
+//   - {type: "phase", phase: {kind, label} | null}: the step it is in now (null: none);
+//   - {type: "heartbeat", phase, elapsedMs}: posted by a timer while a phase is open. The timer
+//     runs on the worker's event loop, so it beats only while the step is at an await (a
+//     download, a wasm compile) and falls silent when the loop is blocked -- a hang.
+// A heartbeat counts as life for ``heartbeatMs`` of its phase (``PHASE_BUDGETS``): past
+// that, a download that never ends is stuck, and only real progress keeps the job alive. An
+// "import" phase is one synchronous Python call that cannot beat at all, so it gets a longer
+// window of silence instead. Everything else (the compute itself) keeps JOB_INACTIVITY_MS.
 //
 // ``JOB_MAX_MS`` is an absolute cap on top, much larger: a backstop for a job that keeps
 // reporting while making no headway (a loop that logs). Two hours is far past any job the
@@ -24,9 +39,40 @@ export const JOB_INACTIVITY_MS = 120_000;
 /** The most a job may run however much it reports. */
 export const JOB_MAX_MS = 2 * 60 * 60 * 1000;
 
+/** What the worker is doing in a long step: installing (awaits: it can beat) or importing
+ *  (one synchronous Python call: it cannot). */
+export type JobPhaseKind = "install" | "import";
+
+export interface JobPhase {
+    kind: JobPhaseKind;
+    label: string;
+}
+
+export interface PhaseBudget {
+    /** Silence after which a job in this phase is taken for hung. */
+    inactivityMs: number;
+    /** How long into the phase its heartbeats count as life; after that only progress does. */
+    heartbeatMs: number;
+}
+
+export const PHASE_BUDGETS: Readonly<Record<JobPhaseKind, PhaseBudget>> = {
+    // The heartbeat speaks for an install, so silence keeps the usual window (silence there
+    // means the worker's event loop is blocked). Fifteen minutes of beats is room for a cold
+    // install on a slow link; a download stalled for longer is stuck.
+    install: {inactivityMs: JOB_INACTIVITY_MS, heartbeatMs: 15 * 60 * 1000},
+    // A first import cannot beat (it holds the event loop), so it gets a longer window.
+    import: {inactivityMs: 5 * 60 * 1000, heartbeatMs: 15 * 60 * 1000},
+};
+
 export interface JobWatchdog {
     /** The job (or its worker) said something: restart the inactivity timer. */
     touch(): void;
+    /** The worker entered a phase (or left the last one: null). Counts as progress. */
+    phase(phase: JobPhase | null): void;
+    /** The worker's heartbeat, ``elapsedMs`` into ``phase``: life while within its budget. */
+    heartbeat(phase: JobPhase, elapsedMs: number): void;
+    /** Any message from the worker: a heartbeat, a phase change, or progress (touch). */
+    hear(message: unknown): void;
     /** The job finished: no timer is left running. */
     clear(): void;
 }
@@ -36,19 +82,36 @@ export interface JobWatchdogOptions {
     label: string;
     inactivityMs?: number;
     maxMs?: number;
+    phaseBudgets?: Partial<Record<JobPhaseKind, PhaseBudget>>;
     /** Timer injection (tests). */
     setTimer?: (fn: () => void, ms: number) => unknown;
     clearTimer?: (handle: unknown) => void;
 }
 
-/** Start watching a job; ``onExpire(message)`` fires once, when it has been silent for
- * ``inactivityMs`` or has run for ``maxMs``, and never after ``clear()``. */
+function isPhase(v: unknown): v is JobPhase {
+    const p = v as JobPhase | null;
+    return !!p && typeof p === "object" && (p.kind === "install" || p.kind === "import") && typeof p.label === "string";
+}
+
+function duration(ms: number): string {
+    return ms >= 60_000 && ms % 60_000 === 0 ? `${ms / 60_000} min` : `${Math.round(ms / 1000)}s`;
+}
+
+/** Start watching a job; ``onExpire(message)`` fires once, when it has been silent for its
+ * window (``inactivityMs``, or its phase's) or has run for ``maxMs``, and never after
+ * ``clear()``. The message names the phase the job was in. */
 export function startJobWatchdog(onExpire: (message: string) => void, opts: JobWatchdogOptions): JobWatchdog {
     const inactivityMs = opts.inactivityMs ?? JOB_INACTIVITY_MS;
     const maxMs = opts.maxMs ?? JOB_MAX_MS;
+    const budgets: Record<JobPhaseKind, PhaseBudget> = {...PHASE_BUDGETS, ...opts.phaseBudgets};
     const setTimer = opts.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
     const clearTimer = opts.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
     let done = false;
+    let current: JobPhase | null = null;
+    // The phase whose heartbeats ran past their budget (and so no longer count), if any.
+    let overran: JobPhase | null = null;
+    let lastLine = "";
+    const windowMs = () => (current ? budgets[current.kind].inactivityMs : inactivityMs);
     const expire = (message: string) => {
         if (done) return;
         done = true;
@@ -56,17 +119,70 @@ export function startJobWatchdog(onExpire: (message: string) => void, opts: JobW
         clearTimer(cap);
         onExpire(message);
     };
-    const idleMessage = `wasm ${opts.label} made no progress for ${Math.round(inactivityMs / 1000)}s; worker terminated`;
-    let idle: unknown = setTimer(() => expire(idleMessage), inactivityMs);
+    const idleMessage = (ms: number) => {
+        let where = "";
+        if (overran) {
+            where = ` in "${overran.label}" (still running after ${duration(budgets[overran.kind].heartbeatMs)})`;
+        } else if (current) {
+            where = ` in "${current.label}"`;
+        } else if (lastLine) {
+            where = ` after "${lastLine}"`;
+        }
+        return `wasm ${opts.label} made no progress for ${Math.round(ms / 1000)}s${where}; worker terminated`;
+    };
+    const arm = () => {
+        const ms = windowMs();
+        return setTimer(() => expire(idleMessage(ms)), ms);
+    };
+    let idle: unknown = arm();
     const cap: unknown = setTimer(
         () => expire(`wasm ${opts.label} exceeded ${Math.round(maxMs / 60_000)} min; worker terminated`),
         maxMs,
     );
+    const touch = () => {
+        if (done) return;
+        clearTimer(idle);
+        idle = arm();
+    };
+    const sameAs = (a: JobPhase | null, b: JobPhase | null) => !!a && !!b && a.kind === b.kind && a.label === b.label;
+    const phase = (p: JobPhase | null) => {
+        if (done) return;
+        if (!sameAs(p, current)) overran = null;
+        current = p;
+        touch();
+    };
+    const heartbeat = (p: JobPhase, elapsedMs: number) => {
+        if (done) return;
+        if (!sameAs(p, current)) {
+            // A phase begun before this job was watched (a prewarm's install it waits behind).
+            current = p;
+            overran = null;
+        }
+        if (elapsedMs < budgets[p.kind].heartbeatMs) {
+            touch();
+        } else if (!overran) {
+            // Beating, but for longer than any healthy step: from here only progress counts.
+            overran = p;
+        }
+    };
     return {
-        touch() {
-            if (done) return;
-            clearTimer(idle);
-            idle = setTimer(() => expire(idleMessage), inactivityMs);
+        touch,
+        phase,
+        heartbeat,
+        hear(message: unknown) {
+            const m = message as {type?: unknown; phase?: unknown; elapsedMs?: unknown; message?: unknown} | null;
+            if (m && m.type === "heartbeat" && isPhase(m.phase)) {
+                heartbeat(m.phase, typeof m.elapsedMs === "number" ? m.elapsedMs : 0);
+                return;
+            }
+            if (m && m.type === "phase") {
+                phase(isPhase(m.phase) ? m.phase : null);
+                return;
+            }
+            if (m && (m.type === "log" || m.type === "progress") && typeof m.message === "string" && m.message) {
+                lastLine = m.message.length > 120 ? `${m.message.slice(0, 117)}...` : m.message;
+            }
+            touch();
         },
         clear() {
             if (done) return;
