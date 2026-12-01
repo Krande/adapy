@@ -6,7 +6,7 @@ import { runtime } from "@/runtime/config";
 
 import type { FemConcepts } from "@/extensions/design_and_analysis_extension";
 import { fetchFeaCase, fetchFeaManifest, fetchResultMeta } from "@/services/feaManifestPoll";
-import { authedFetch, authHeader, jsonOrThrow, withRunOnWorker, type ScopeUrl } from "./client";
+import { authedFetch, authHeader, jsonOrThrow, runOnWorkerHeaders, withRunOnWorker, type ScopeUrl } from "./client";
 import { conversionApi } from "./conversion";
 
 export interface ResultMetaField {
@@ -627,6 +627,41 @@ export const feaApi = {
       `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/fea/artefact` +
       `?source=${encodeURIComponent(sourceKey)}`;
     return { url, headers: authHeader() };
+  },
+
+  /** The ``POST /download-url`` request that renews a streamed source's presigned URL, for
+   * the pyodide worker's synchronous reads (which cannot wait for the page): its URL, body
+   * and the bearer header captured now. */
+  downloadUrlRenewal(
+    scope: ScopeUrl,
+    sourceKey: string,
+    expiresInSeconds: number,
+  ): { url: string; body: Record<string, unknown>; headers: Record<string, string> } {
+    return {
+      url: `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/download-url`,
+      body: { key: sourceKey, expires_in_seconds: expiresInSeconds },
+      headers: authHeader(),
+    };
+  },
+
+  /** A ``.sin`` source's record index (``GET /fea/source-index``): 200 with where it is, or
+   * 202 with the worker job writing it (poll ``convertStatus``, then ask again).
+   * ``runOnWorker``: the caller chose the worker for it (the ``fea_index`` policy). */
+  async feaSourceIndex(
+    scope: ScopeUrl,
+    sourceKey: string,
+    opts?: { runOnWorker?: boolean },
+  ): Promise<{ status: 200; key: string; bytes: number } | { status: 202; jobId: string }> {
+    const r = await authedFetch(
+      `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/fea/source-index?key=${encodeURIComponent(sourceKey)}`,
+      { headers: runOnWorkerHeaders(opts?.runOnWorker, "fea_index") },
+    );
+    if (r.status === 202) {
+      const body = await r.json();
+      return { status: 202, jobId: String(body.job_id) };
+    }
+    const body = await jsonOrThrow<{ key: string; bytes: number }>(r, `feaSourceIndex(${sourceKey})`);
+    return { status: 200, key: body.key, bytes: body.bytes };
   },
 
   /** Inventory of (steps, fields) for a FEA result file.

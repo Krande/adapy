@@ -39,6 +39,15 @@ function clickDownloadAnchor(href: string, name: string): void {
   document.body.removeChild(a);
 }
 
+/** The body of a `POST /download-url`: the key and the options, in the server's names. */
+export function downloadUrlBody(
+  key: string,
+  opts?: { filename?: string; attachment?: boolean; expiresInSeconds?: number },
+): Record<string, unknown> {
+  const { expiresInSeconds, ...rest } = opts ?? {};
+  return { key, ...rest, ...(expiresInSeconds ? { expires_in_seconds: expiresInSeconds } : {}) };
+}
+
 export const filesApi = {
   /** Direct URL for the addressable blob endpoint. Includes scope.
    * Only safe to use as `<a href download>` when auth is disabled —
@@ -464,14 +473,18 @@ export const filesApi = {
     key: string,
     /** For a URL the browser saves as a file: `attachment` signs
      * `Content-Disposition: attachment` (with `filename`, default the key's
-     * basename) into the URL, since a cross-origin anchor ignores `download=`. */
-    opts?: { filename?: string; attachment?: boolean },
+     * basename) into the URL, since a cross-origin anchor ignores `download=`.
+     * `expiresInSeconds`: the URL's lifetime, for a long ranged read of a large
+     * object (the server clamps it; 15 min by default). */
+    opts?: { filename?: string; attachment?: boolean; expiresInSeconds?: number },
   ): Promise<{
     url: string;
     key: string;
     method: string;
     expires_in_seconds: number;
     size: number;
+    /** The object's version as the store reports it; absent from an older server. */
+    etag?: string | null;
     /** The Content-Disposition the store will answer with; null without `opts`. */
     content_disposition?: string | null;
   }> {
@@ -484,7 +497,7 @@ export const filesApi = {
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key, ...(opts ?? {}) }),
+        body: JSON.stringify(downloadUrlBody(key, opts)),
       },
     );
     return jsonOrThrow(r, `requestDownloadUrl(${key})`);

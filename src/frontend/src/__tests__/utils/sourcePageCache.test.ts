@@ -21,11 +21,19 @@ type Cache = {
   fill(
     fetchAsync: (o: number, n: number) => Promise<Uint8Array>,
     onProgress?: (done: number, total: number) => void,
-    opts?: { chunk?: number; parallel?: number },
-  ): Promise<void>;
-  stats: { networkBytes: number; cacheBytes: number; filledBytes: number; writable: boolean };
+    opts?: { chunk?: number; parallel?: number; ranges?: Array<[number, number]> },
+  ): Promise<{ ok: boolean; error?: string }>;
+  stats: { networkBytes: number; cacheBytes: number; filledBytes: number; writable: boolean; plannedBytes?: number };
   close(): Promise<void>;
 } | null;
+
+type RenewableUrl = {
+  url: string;
+  renewals: number;
+  due(): boolean;
+  getSync(): string;
+  get(): Promise<string>;
+};
 
 const src = fs.readFileSync(WORKER, "utf8").replace(/\r\n/g, "\n");
 const code = [
@@ -38,13 +46,88 @@ const code = [
   "async function writeCacheMeta(",
   "async function makeCacheRoom(",
   "async function openSourceCache(",
+  "function urlForLog(",
+  "const SOURCE_URL_RENEW_MARGIN_MS",
+  "const SOURCE_URL_MAX_RENEWALS",
+  "const SOURCE_URL_REFUSED",
+  "function renewableSourceUrl(",
+  "const REFUSED_WHY",
+  "function syncRangeFetch(",
+  "function asyncRangeFetch(",
 ].map((h) => declaration(src, h));
-const openSourceCache = new Function(`${code.join("\n")}\nreturn openSourceCache;`)() as (
-  storage: unknown,
-  key: string,
-  size: number,
-  fetchRange: (o: number, n: number) => Uint8Array,
-) => Promise<Cache>;
+// The worker's log, collected; `fetch` and `XMLHttpRequest` are the test's (see the fake store below).
+const logs: string[] = [];
+const worker = new Function(
+  "logs",
+  "fetchImpl",
+  "xhrClass",
+  "const log = (m) => logs.push(m);\nconst fetch = (...a) => fetchImpl(...a);\n" +
+    "function XMLHttpRequest() { return new (xhrClass())(); }\n" +
+    `${code.join("\n")}\nreturn {openSourceCache, renewableSourceUrl, syncRangeFetch, asyncRangeFetch};`,
+)(
+  logs,
+  (...a: unknown[]) => fakeFetch(...(a as [string, { headers: Record<string, string> }])),
+  () => FakeXhrProxy,
+) as {
+  openSourceCache: (
+    storage: unknown,
+    key: string,
+    size: number,
+    fetchRange: (o: number, n: number) => Uint8Array,
+    opts?: { etag?: string | null },
+  ) => Promise<Cache>;
+  renewableSourceUrl: (
+    url: string,
+    opts: {
+      expiresInSeconds?: number;
+      renewAsync?: (() => Promise<{ url: string; expiresInSeconds?: number }>) | null;
+      renewSync?: (() => { url: string; expiresInSeconds?: number }) | null;
+      now?: () => number;
+    },
+  ) => RenewableUrl;
+  syncRangeFetch: (src: string | RenewableUrl, headers?: Record<string, string>) => (o: number, n: number) => Uint8Array;
+  asyncRangeFetch: (src: string | RenewableUrl, headers?: Record<string, string>) => (o: number, n: number) => Promise<Uint8Array>;
+};
+const openSourceCache = worker.openSourceCache;
+
+// ── a presigned-URL store: URLs expire, and an expired one fails like a CORS error ──
+// `?v=<n>` names a URL's generation; generations below `store.minValid` have expired.
+const store = { bytes: new Uint8Array(0), minValid: 0, requests: 0 };
+
+function served(url: string, range: string): { status: number; body?: Uint8Array } {
+  store.requests++;
+  const v = Number(new URL(url).searchParams.get("v") ?? "0");
+  if (v < store.minValid) return { status: 0 }; // what the browser makes of a 403 without CORS headers
+  const m = /bytes=(\d+)-(\d+)/.exec(range)!;
+  return { status: 206, body: store.bytes.slice(Number(m[1]), Number(m[2]) + 1) };
+}
+
+async function fakeFetch(url: string, init: { headers: Record<string, string> }) {
+  const r = served(url, init.headers.Range);
+  if (r.status === 0) throw new TypeError("Failed to fetch");
+  return { status: r.status, statusText: "", arrayBuffer: async () => r.body!.buffer };
+}
+
+class FakeXhrProxy {
+  status = 0;
+  statusText = "";
+  responseType = "";
+  response: ArrayBuffer | null = null;
+  private url = "";
+  private headers: Record<string, string> = {};
+  open(_m: string, url: string) {
+    this.url = url;
+  }
+  setRequestHeader(k: string, v: string) {
+    this.headers[k] = v;
+  }
+  send() {
+    const r = served(this.url, this.headers.Range);
+    if (r.status === 0) throw new Error("NetworkError: Failed to execute 'send' on 'XMLHttpRequest'");
+    this.status = r.status;
+    this.response = r.body!.slice().buffer;
+  }
+}
 
 const PAGE = 1 << 20;
 
@@ -299,12 +382,176 @@ describe("the OPFS copy of a streamed source", () => {
   });
 
   it("the worker fills the copy before a base bake reads it, not before a case bake", () => {
-    assert.match(src, /if \(cache && job\.format !== "fea_case"\) \{[\s\S]*?await cache\.fill\(asyncRangeFetch\(job\.url, job\.headers\)/);
+    assert.match(src, /if \(cache && job\.format !== "fea_case"\) \{[\s\S]*?const fetchAsync = asyncRangeFetch\(src, job\.headers\);/);
+    // From the server's record index: only the planned ranges. Without one: the whole file.
+    assert.match(src, /await cache\.fill\(\s*fetchAsync,[\s\S]*?\{ranges: planned\.ranges\},/);
+    assert.match(src, /await cache\.fill\(fetchAsync, progress\(/);
   });
 
   it("the worker wires it in front of the range reader of a streamed FEA bake", () => {
-    assert.match(src, /cache = job\.cacheKey \? await openSourceCache\(self\.navigator && self\.navigator\.storage, job\.cacheKey, total, net\) : null;/);
+    assert.match(src, /cache = job\.cacheKey\s*\? await openSourceCache\(self\.navigator && self\.navigator\.storage, job\.cacheKey, total, net, \{etag: job\.etag \|\| null\}\)/);
     assert.match(src, /pyodide\.globals\.set\("_wcs_fetch", viaMemfs\(cache \? cache\.read : net\)\);/);
     assert.match(src, /type: "fea-source-cache", reqId/);
+  });
+
+  it("the FEA stack installs while the source downloads, not before", () => {
+    const body = declaration(src, "async function runFeaBakeStream(");
+    const start = body.indexOf('const stacks = ensureStacks("fea", "glb");');
+    assert.ok(start >= 0, "the install starts first, unawaited");
+    assert.ok(body.indexOf("await stacks;") > body.indexOf("await cache.fill("), "and is awaited after the download");
+    assert.doesNotMatch(body, /await ensureStacks\(/);
+  });
+});
+
+describe("a download cut short resumes", () => {
+  it("a first fill that never closed (a reload, a killed worker) is resumed, not started over", async () => {
+    root = new MemDir();
+    const size = 8 * PAGE;
+    const s = source(size);
+    const c = (await openSourceCache(storage, "cut.sin", size, s.fetch))!;
+    let n = 0;
+    await c.fill(async (o, len) => {
+      if (n++ === 2) throw new Error("tab closed");
+      return s.bytes.slice(o, o + len);
+    }, undefined, { chunk: 2 * PAGE, parallel: 1 });
+    // No close: the worker is gone, and with it its handles' locks.
+    const unlock = (d: MemDir) => {
+      for (const ch of d.children.values()) ch instanceof MemDir ? unlock(ch) : (ch.locked = false);
+    };
+    unlock(root);
+    const again = (await openSourceCache(storage, "cut.sin", size, s.fetch))!;
+    const asked: number[] = [];
+    await again.fill(async (o, len) => {
+      asked.push(o);
+      return s.bytes.slice(o, o + len);
+    }, undefined, { chunk: 2 * PAGE, parallel: 1 });
+    // The first two chunks (head and tail aside) were held: only the rest is fetched.
+    assert.deepEqual(asked, [4 * PAGE, 6 * PAGE]);
+    assert.deepEqual(await readAll(again, size), s.bytes);
+    await again.close();
+  });
+
+  it("a copy of another version of the object (its ETag) starts over; of the same one, it is kept", async () => {
+    root = new MemDir();
+    const size = 4 * PAGE;
+    const s = source(size);
+    const c = (await openSourceCache(storage, "tagged.sin", size, s.fetch, { etag: '"v1"' }))!;
+    await readAll(c, size);
+    await c.close();
+    const same = (await openSourceCache(storage, "tagged.sin", size, s.fetch, { etag: '"v1"' }))!;
+    await readAll(same, size);
+    assert.equal(same.stats.cacheBytes, size);
+    await same.close();
+    // Re-uploaded: same bytes at head and tail, same size, another ETag.
+    const other = (await openSourceCache(storage, "tagged.sin", size, s.fetch, { etag: '"v2"' }))!;
+    other.read(PAGE, PAGE);
+    assert.equal(other.stats.cacheBytes, 0);
+    await other.close();
+  });
+});
+
+describe("a fill of the ranges the bake reads", () => {
+  it("downloads only the pages of the planned ranges, in page-aligned chunks", async () => {
+    root = new MemDir();
+    const size = 20 * PAGE;
+    const s = source(size);
+    const c = (await openSourceCache(storage, "planned.sin", size, s.fetch))!;
+    const asked: Array<[number, number]> = [];
+    const r = await c.fill(async (o, len) => {
+      asked.push([o, len]);
+      return s.bytes.slice(o, o + len);
+    }, undefined, { chunk: 2 * PAGE, parallel: 3, ranges: [[3 * PAGE, 6 * PAGE], [10 * PAGE + 5, 11 * PAGE]] });
+    assert.ok(r.ok);
+    assert.deepEqual(asked.sort((a, b) => a[0] - b[0]), [[3 * PAGE, 2 * PAGE], [5 * PAGE, PAGE], [10 * PAGE, PAGE]]);
+    assert.equal(c.stats.plannedBytes, 4 * PAGE);
+    const before = s.network;
+    c.read(3 * PAGE, 3 * PAGE);
+    c.read(10 * PAGE, PAGE);
+    assert.equal(s.network, before, "the planned pages are read locally");
+    c.read(15 * PAGE, PAGE);
+    assert.equal(s.network, before + PAGE, "and anything else as before");
+    await c.close();
+  });
+});
+
+describe("a presigned source URL that expires mid-download", () => {
+  const SIZE = 12 * PAGE;
+  const versioned = (v: number) => `https://store.invalid/results/big.sin?v=${v}&X-Amz-Signature=secret`;
+
+  function renewable(clock: { t: number }, expiresInSeconds = 900) {
+    let v = 1;
+    const asked = { async: 0, sync: 0 };
+    const url = worker.renewableSourceUrl(versioned(1), {
+      expiresInSeconds,
+      now: () => clock.t,
+      renewAsync: async () => {
+        asked.async++;
+        return { url: versioned(++v), expiresInSeconds };
+      },
+      renewSync: () => {
+        asked.sync++;
+        return { url: versioned(++v), expiresInSeconds };
+      },
+    });
+    return { url, asked };
+  }
+
+  it("a fill survives the URL expiring: the 'Failed to fetch' renews it and the range is read again", async () => {
+    root = new MemDir();
+    store.bytes = source(SIZE).bytes;
+    store.minValid = 0;
+    const clock = { t: 0 };
+    const { url, asked } = renewable(clock, 0); // no stated expiry: only a failure renews it
+    const c = (await openSourceCache(storage, "expiring.sin", SIZE, worker.syncRangeFetch(url)))!;
+    let chunks = 0;
+    const r = await c.fill(
+      async (o, n) => {
+        // Expires after the second chunk, as a 15-minute URL does part way through a slow download.
+        if (++chunks === 3) store.minValid = 2;
+        return worker.asyncRangeFetch(url)(o, n);
+      },
+      undefined,
+      { chunk: 2 * PAGE, parallel: 1 },
+    );
+    assert.ok(r.ok, r.error);
+    assert.equal(asked.async, 1);
+    assert.equal(url.renewals, 1);
+    assert.deepEqual(await readAll(c, SIZE), store.bytes);
+    assert.ok(logs.some((m) => /download URL expired or was refused.*renewed it/.test(m)), logs.join("\n"));
+    await c.close();
+  });
+
+  it("a synchronous read renews it too (a NetworkError, not a readable 403)", () => {
+    store.bytes = source(SIZE).bytes;
+    store.minValid = 0;
+    const clock = { t: 0 };
+    const { url, asked } = renewable(clock, 0);
+    const read = worker.syncRangeFetch(url);
+    assert.equal(read(0, 16).length, 16);
+    store.minValid = 2;
+    assert.deepEqual(read(PAGE, 16), store.bytes.slice(PAGE, PAGE + 16));
+    assert.equal(asked.sync, 1);
+  });
+
+  it("is renewed before it expires, so no read fails at all", async () => {
+    store.bytes = source(SIZE).bytes;
+    store.minValid = 0;
+    const clock = { t: 0 };
+    const { url, asked } = renewable(clock, 900);
+    const read = worker.asyncRangeFetch(url);
+    await read(0, 16);
+    clock.t = 800_000; // within two minutes of the 900 s expiry
+    const requests = store.requests;
+    await read(16, 16);
+    assert.equal(asked.async, 1);
+    assert.equal(store.requests, requests + 1, "renewed first, then one request");
+    assert.ok(!url.due());
+  });
+
+  it("a URL that cannot be renewed fails the read, without its signature in the message", () => {
+    store.bytes = source(SIZE).bytes;
+    store.minValid = 5;
+    const read = worker.syncRangeFetch(versioned(1));
+    assert.throws(() => read(0, 16), (err: Error) => /range fetch failed/.test(err.message) && !/secret/.test(err.message));
   });
 });

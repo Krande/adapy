@@ -113,6 +113,7 @@ _FORMAT_EXPORTS = {
     "_run_equipment_bbox": "equipment",
     "_run_fea_artefact_bake": "fea",
     "_run_fea_meta_compute": "fea",
+    "_run_fea_source_index": "fea",
     "_parity_child": "parity",
     "_run_parity_validation": "parity",
     "_run_plugin_job": "plugin",

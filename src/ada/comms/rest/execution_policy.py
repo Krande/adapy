@@ -16,14 +16,15 @@ The policy DOCUMENT is a JSON object keyed by operation, then by qualifier::
     }
 
 Operations (:data:`OPERATIONS`): ``convert`` (an explicit conversion: the converter
-page, a re-convert), ``read`` (loading a source for viewing), ``fea_bake``,
-``procedural_compile`` (qualifier: engine slug), ``plugin_job`` (qualifier:
+page, a re-convert), ``read`` (loading a source for viewing), ``fea_bake``, ``fea_index``
+(writing a result file's record index, which a browser bake then opens it from: the worker
+first by default, see :data:`DEFAULT_POLICY`), ``procedural_compile`` (qualifier: engine slug), ``plugin_job`` (qualifier:
 plugin id) and ``procedural_io`` (a procedural model's Excel export / import, its
 relocation proposals and its IFC/Genie export; qualifier: engine slug), ``asset_build`` (an
 asset node's on-demand build; qualifier: the build capability of the node's claim) and ``core_job``
 (core work that used to need a worker and that the browser now runs first: the clash check,
 clash detailing, component builds, the selection export, equipment bounding boxes and scene
-utilities; qualifier: the job family, :data:`CORE_JOB_FAMILIES`). For ``convert``/``read``/``fea_bake`` the qualifier is the lower-case
+utilities; qualifier: the job family, :data:`CORE_JOB_FAMILIES`). For ``convert``/``read``/``fea_bake``/``fea_index`` the qualifier is the lower-case
 source extension including the dot (``".ifc"``). A lookup takes the row for
 ``(operation, qualifier)`` and otherwise ``(operation, "*")``.
 
@@ -64,6 +65,7 @@ OPERATIONS: tuple[str, ...] = (
     "convert",
     "read",
     "fea_bake",
+    "fea_index",
     "procedural_compile",
     "plugin_job",
     "procedural_io",
@@ -73,7 +75,7 @@ OPERATIONS: tuple[str, ...] = (
 ENGINES: tuple[str, ...] = ("native", "pyodide", "worker")
 WILDCARD = "*"
 #: Operations whose qualifier is a source extension (``".ifc"``).
-EXTENSION_OPERATIONS: frozenset[str] = frozenset({"convert", "read", "fea_bake"})
+EXTENSION_OPERATIONS: frozenset[str] = frozenset({"convert", "read", "fea_bake", "fea_index"})
 #: Operations whose qualifier is a procedural engine slug.
 ENGINE_OPERATIONS: frozenset[str] = frozenset({"procedural_compile", "procedural_io"})
 #: The job features of a procedural model's Excel export / import, relocation proposals and
@@ -106,6 +108,10 @@ DEFAULT_POLICY: dict[str, dict[str, list[str]]] = {
     "convert": {"*": _BROWSER_FIRST, ".ifc": _NATIVE_FIRST, ".step": _NATIVE_FIRST, ".stp": _NATIVE_FIRST},
     "read": {"*": _BROWSER_FIRST, ".ifc": _NATIVE_FIRST, ".step": _NATIVE_FIRST, ".stp": _NATIVE_FIRST},
     "fea_bake": {"*": _BROWSER_FIRST},
+    # The one worker-first default: writing a result file's record index reads the whole file,
+    # which the worker does over the store's network and a browser over the user's link (for a
+    # multi-GB file, most of an hour). The browser's bake then reads only what it needs.
+    "fea_index": {"*": ["worker", "pyodide"]},
     "procedural_compile": {"*": _BROWSER_FIRST},
     "plugin_job": {"*": _BROWSER_FIRST},
     "procedural_io": {"*": _BROWSER_FIRST},
@@ -286,6 +292,9 @@ def job_operation(
     if feature == "conversion":
         op = "read" if requested == "read" else "convert"
         return op, extension_of(source_key)
+    if feature == "bake" and requested == "fea_index":
+        # A SIN's record index alone, for the browser's bake of it (``GET /fea/source-index``).
+        return "fea_index", extension_of(source_key)
     if feature in ("bake", "result_meta"):
         # A result file's inventory is read from its bake (the browser's, or this parse on a
         # worker), so choosing the worker for it is the bake's choice.

@@ -365,6 +365,105 @@ def open_with_index(source, index: SinIndex, **kwargs):
     return sin
 
 
+#: The page a prefetch plan is aligned to: the browser keeps its copy of a source in pages of
+#: this size (pyodide_worker.js SOURCE_CACHE_PAGE, and PagedByteSource's page).
+PREFETCH_PAGE = 1 << 20
+
+#: How far past its start a record of a table whose record widths the index does not hold (a
+#: model table: nodes, elements, properties) is assumed to run, at most, when the next record
+#: does not start sooner.
+_STATIC_RECORD_SPAN = 64 << 10
+
+
+def stored_cases(index: SinIndex) -> list[int]:
+    """The result cases the source stores as RV* records, ascending: every RV* table's case
+    keys, as :meth:`SinStreamReader.stored_steps` gives them from an index-opened reader."""
+    import numpy as np
+
+    cases: set[int] = set()
+    for e in index.meta.get("blocks", []):
+        ci = e.get("case_index")
+        if ci is not None:
+            cases |= {int(k) for k in np.asarray(index.array(ci["keys"])).tolist()}
+    return sorted(cases)
+
+
+def prefetch_ranges(index, *, case: "int | str | None" = "first", page: int = PREFETCH_PAGE) -> list[tuple[int, int]]:
+    """The byte ranges ``[start, end)`` of the source that a bake opened from ``index`` reads,
+    as whole ``page``-aligned runs, merged and ascending: what a host can download in parallel
+    before the bake starts, instead of the bake fetching them a page at a time.
+
+    Read from the index alone, no byte of the source: every record of each model table (one
+    whose record words the index does not already hold) and, of each RV* result table, the
+    records of ``case`` (``"first"``: the first stored case, which a base bake reads; None: no
+    result records). A plan, not a promise: a read it misses is fetched as before, and a page
+    it names that the bake never reads costs only its download.
+    """
+    import numpy as np
+
+    idx = index if isinstance(index, SinIndex) else SinIndex(bytes(index))
+    size = int((idx.meta.get("identity") or {}).get("size", 0))
+    if size <= 0:
+        return []
+    word_end = size // 4
+    if case == "first":
+        stored = stored_cases(idx)
+        case = stored[0] if stored else None
+    starts: list = []
+    ends: list = []
+    for e in idx.meta.get("blocks", []):
+        if e.get("records") is not None:
+            continue  # its record words are in the index: never read
+        ci = e.get("case_index")
+        if ci is not None:
+            if case is None:
+                continue
+            keys = np.asarray(idx.array(ci["keys"]), dtype=np.int64)
+            hit = np.flatnonzero(keys == int(case))
+            if not hit.size:
+                continue
+            s, t = (int(v) for v in np.asarray(idx.array(ci["spans"])).reshape(-1, 2)[hit[0]])
+            ptrs = np.asarray(idx.array(ci["pointers"]), dtype=np.int64)[s:t]
+            if "nfields" in ci:
+                widths = np.asarray(idx.array(ci["nfields"]), dtype=np.int64)[s:t]
+            elif ci.get("nfield"):
+                widths = np.full(ptrs.size, int(ci["nfield"]), dtype=np.int64)
+            else:
+                widths = np.full(ptrs.size, _STATIC_RECORD_SPAN // 4, dtype=np.int64)
+            ok = (ptrs >= 1) & (ptrs <= word_end)
+            ptrs, widths = ptrs[ok], widths[ok]
+            # NFIELD at word p-1, then its data words: [(p-1)*4, (p-1+nfield)*4).
+            starts.append((ptrs - 1) * 4)
+            ends.append((ptrs - 1 + np.maximum(widths, 1)) * 4)
+            continue
+        ptrs = np.asarray(idx.array(e["pointer_table"]), dtype=np.int64)
+        ptrs = np.unique(ptrs[(ptrs >= 1) & (ptrs <= word_end)])
+        if not ptrs.size:
+            continue
+        s = (ptrs - 1) * 4
+        # A model table's records follow one another: each runs to the next one's start, and
+        # at most _STATIC_RECORD_SPAN.
+        nxt = np.append(s[1:], s[-1] + _STATIC_RECORD_SPAN)
+        starts.append(s)
+        ends.append(np.minimum(nxt, s + _STATIC_RECORD_SPAN))
+    if not starts:
+        return []
+    s = np.concatenate(starts)
+    e = np.minimum(np.concatenate(ends), size)
+    first_page = s // page
+    last_page = np.maximum(e - 1, s) // page
+    # Every page from each record's first to its last.
+    n = (last_page - first_page + 1).astype(np.int64)
+    offsets = np.cumsum(n) - n
+    pages = np.unique(np.repeat(first_page, n) + (np.arange(int(n.sum())) - np.repeat(offsets, n)))
+    if not pages.size:
+        return []
+    breaks = np.flatnonzero(np.diff(pages) != 1)
+    run_start = np.concatenate(([pages[0]], pages[breaks + 1]))
+    run_end = np.concatenate((pages[breaks], [pages[-1]])) + 1
+    return [(int(a) * page, min(size, int(b) * page)) for a, b in zip(run_start, run_end)]
+
+
 def index_manifest_entry(nbytes: int) -> dict:
     """The manifest's ``source_index``: where the index is and what it is."""
     return {"url": INDEX_NAME, "format": INDEX_FORMAT, "version": INDEX_VERSION, "bytes": int(nbytes)}
@@ -394,8 +493,11 @@ __all__ = [
     "IndexMismatch",
     "SinIndex",
     "build_index",
+    "PREFETCH_PAGE",
     "index_manifest_entry",
     "open_with_index",
+    "prefetch_ranges",
+    "stored_cases",
     "read_index",
     "source_identity",
     "write_index_artefact",

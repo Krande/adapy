@@ -926,6 +926,26 @@ async def api_scope_upload_progress(
     return Response(status_code=204)
 
 
+#: A presigned GET's lifetime unless the client asks for another.
+DOWNLOAD_URL_TTL_S = 15 * 60
+#: The longest a client may ask for: a range-streamed read of a multi-GB source over a slow link
+#: runs far past the default (a 2.7 GB result file at ~1 MB/s is ~45 min), and every range request
+#: after the URL's expiry is refused. Same ceiling as the worker's own source URLs.
+DOWNLOAD_URL_MAX_TTL_S = 4 * 3600
+
+
+def download_url_ttl(requested) -> int:
+    """The lifetime of a presigned GET: the default, or what the client asked for
+    (``expires_in_seconds``) clamped to [60 s, :data:`DOWNLOAD_URL_MAX_TTL_S`]."""
+    if requested is None or isinstance(requested, bool):
+        return DOWNLOAD_URL_TTL_S
+    try:
+        value = int(requested)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="expires_in_seconds must be an integer") from None
+    return max(60, min(DOWNLOAD_URL_MAX_TTL_S, value))
+
+
 @router.post("/scopes/{scope}/download-url")
 async def api_scope_download_url(
     request: Request,
@@ -941,6 +961,9 @@ async def api_scope_download_url(
     prefer the API-tunneled path; this endpoint exists so the CLI
     and other automated consumers can avoid pinning a worker
     thread for the entire transfer of large artefacts.
+
+    ``expires_in_seconds`` (optional): the URL's lifetime, for a client that reads a large
+    object in ranges over a long time (see :func:`download_url_ttl`); 15 min by default.
     """
     from ..converter import is_derived_key
 
@@ -961,7 +984,7 @@ async def api_scope_download_url(
     meta = await storage.head(read_scope, key)
     if meta is None:
         raise HTTPException(status_code=404, detail=f"object not found at {key}")
-    ttl = 15 * 60
+    ttl = download_url_ttl(body.get("expires_in_seconds"))
     response_headers: dict[str, str] | None = None
     disposition: str | None = None
     if body.get("attachment") or body.get("filename"):
@@ -991,6 +1014,9 @@ async def api_scope_download_url(
             "method": "GET",
             "expires_in_seconds": ttl,
             "size": meta["size"],
+            # The object's version as the store reports it (None where it reports none): a
+            # client keeping a copy of the object tells a re-uploaded one from the one it holds.
+            "etag": meta.get("e_tag"),
             # The Content-Disposition the store will answer with, or None. A client asking for
             # an attachment checks this before navigating: a server that ignored the request
             # (an older one) returns None, and the page would otherwise open the file in place.

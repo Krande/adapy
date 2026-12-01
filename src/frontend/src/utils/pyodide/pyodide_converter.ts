@@ -472,6 +472,19 @@ export interface FeaUploadBakeOptions {
     cacheKey?: string;
     /** Where the pass read the source from, once it is done. */
     onSourceCache?: (stats: SourceCacheStats) => void;
+    /** A base bake: the source's record index the server keeps (``GET /fea/source-index``).
+     *  The worker opens the source from it and downloads only the ranges the bake reads. */
+    sourceIndex?: {url: string; size?: number; headers?: Record<string, string>};
+    /** The source object's version (the store's ETag): its OPFS copy is checked against it. */
+    etag?: string | null;
+    /** The presigned source URL's lifetime, from when it was minted: the worker renews it
+     *  shortly before it expires. */
+    urlExpiresInSeconds?: number;
+    /** A fresh presigned source URL, asked of the page (which holds a current login). */
+    renewSourceUrl?: () => Promise<{url: string; expiresInSeconds?: number}>;
+    /** The ``POST /download-url`` the worker sends itself to renew the URL from a synchronous
+     *  read, which cannot wait for the page. */
+    urlRenewal?: {url: string; body: Record<string, unknown>; headers: Record<string, string>};
 }
 
 /** Where a pass read its source from (pyodide_worker.js openSourceCache). `filledBytes`: what
@@ -522,6 +535,21 @@ async function runFeaUploadJob(
         worker.addEventListener("message", onCache);
         void result.finally(() => worker.removeEventListener("message", onCache)).catch(() => {});
     }
+    if (opts.renewSourceUrl) {
+        // The worker asks for a fresh source URL when the one it reads from is about to expire
+        // (or was refused): answered from here, where the login is current.
+        const renew = opts.renewSourceUrl;
+        const onRenew = (e: MessageEvent<WorkerMessage>) => {
+            const d = e.data as unknown as {type?: string; reqId?: number; renewId?: number};
+            if (d.type !== "renew-source-url" || d.reqId !== reqId) return;
+            renew().then(
+                (fresh) => worker.postMessage({type: "source-url", renewId: d.renewId, ...fresh}),
+                (err) => worker.postMessage({type: "source-url", renewId: d.renewId, error: String(err?.message ?? err)}),
+            );
+        };
+        worker.addEventListener("message", onRenew);
+        void result.finally(() => worker.removeEventListener("message", onRenew)).catch(() => {});
+    }
     const common = {
         type: "convert",
         reqId,
@@ -538,6 +566,11 @@ async function runFeaUploadJob(
         indexHeaders: opts.index?.headers,
         session: opts.session,
         cacheKey: opts.cacheKey,
+        sourceIndex: opts.sourceIndex,
+        etag: opts.etag ?? undefined,
+        urlExpiresInSeconds: opts.urlExpiresInSeconds,
+        renewViaPage: !!opts.renewSourceUrl,
+        urlRenewal: opts.urlRenewal,
     };
     if ("bytes" in source) {
         worker.postMessage({...common, stream: false, bytes: source.bytes}, [source.bytes]);
