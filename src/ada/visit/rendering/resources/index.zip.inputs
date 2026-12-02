@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 e1b2a86466f91b2b593648e1f6f0d83251b3df25b8e7cec8a76a29cf68b5324c
-bundle-sha256 a0d6269dad0c925f419c91d078cb9826ad0bf1824076738b75f240b3e26e7ae9
+inputs-sha256 b2e873c796b4576be3b767d8a02bc44e2aaa110bab5407e97324aefca79daab2
+bundle-sha256 d7d16877981bce24bb52f96a5bf811ca1b9a9b88039ce51ffb78165a5e4796d5
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -23,7 +23,7 @@ src/frontend/plugins.json b5c0629725840d97d8fcf987b907d6aba2bbf464
 src/frontend/postcss.config.js f71fa6bc376c09030d3244c227e41bf6a3597ef7
 src/frontend/public/favicon.svg e0aca78905b460a02141fe3b0cc94eb399128d75
 src/frontend/src/app.css 43b114f38a108551186b068e976f3769683584e4
-src/frontend/src/app.tsx fb12000225a79d57e8a5f0e85c228bb9d205fe54
+src/frontend/src/app.tsx cb62f6708deefb3b739576d1e5ae957853a3bb02
 src/frontend/src/assets/assetIndex.ts bad5bbe1ea58389e1c69f9c8b5f7be536ee60e12
 src/frontend/src/assets/assetView.ts 66e05155d9bd41294c6bff3f9b62be5e194386c1
 src/frontend/src/assets/attributeSearch.ts e9f2b520b7d68587b30e949a3b2c50e4081c0fdc
@@ -243,6 +243,9 @@ src/frontend/src/components/convert/ExistingFilesPanel.tsx d0836f87ee418b6de1f2f
 src/frontend/src/components/convert/SerializerTessellatorSelect.tsx ec2153d51e47ba806dee23767bdc73929b68f9de
 src/frontend/src/components/convert/WorkerStatusBadge.tsx 1b5385edd529d443f296ea9de881d98c7870b493
 src/frontend/src/components/export/ExportDialog.tsx 028ede513a7fcfebb0cd566013005d0dd84da15b
+src/frontend/src/components/fileDrop/FileDropLayer.tsx e23182130fe5d82a6427cc8c542ef196370e589e
+src/frontend/src/components/fileDrop/StoreDroppedFilesDialog.tsx c566f1cfae7eba0cc70101a67e512839c94e1527
+src/frontend/src/components/fileDrop/storeDropped.ts 680e54e416d41e7c5e22d71804ebc24cc34afd5e
 src/frontend/src/components/icons/AnimationControlToggle.tsx e6274a5250defe010a86ea8e82aa5a94481e21c7
 src/frontend/src/components/icons/AttributeSearchIcon.tsx e2d869145029cedede427a6a5072e298d10a4472
 src/frontend/src/components/icons/CameraIcon.tsx 26f4c21a0160b5af880ce945646fd19d3b8f72a2
@@ -482,7 +485,7 @@ src/frontend/src/components/viewer/RequestDesignGeometryButton.tsx 87ce30bf0b43f
 src/frontend/src/components/viewer/SceneAnnotationsController.tsx bed785ab7f098e27424c857c7b0dce925894529c
 src/frontend/src/components/viewer/SectionPlanesController.tsx 8e974af91e6366b128dd8d0be0d802d19c0dba04
 src/frontend/src/components/viewer/SpaceMouseConnectChip.tsx 8b7d08eaded37e615320b44d3c1e650690316d36
-src/frontend/src/components/viewer/ThreeCanvas.tsx aa223616a43b3fd1ba6d738fdc44f734d3f65ade
+src/frontend/src/components/viewer/ThreeCanvas.tsx e63861ab3de270dd4f8e6f174d95949dfbab70f6
 src/frontend/src/components/viewer/TypeIconController.tsx 4c103c096c7ebb3cf43f2caf57a028cdad3fb635
 src/frontend/src/components/viewer/cellbuilder/builderGrid.ts 18c798354d2473a2a91f3384be2959ee884eed9e
 src/frontend/src/components/viewer/cellbuilder/cadPreview.ts 0b3be348cbe0e83244bb5eb3349b1cd7113ff928
@@ -758,7 +761,7 @@ src/frontend/src/plugins/pluginUiStore.ts 964311171a9ea8c32114d52b7f901abc2c24f1
 src/frontend/src/plugins/propertyProviders.ts 0b4cd1fcadaef8183cf2ef30d3b35025914822dd
 src/frontend/src/plugins/registry.generated.css 65b0f00a8c6dd85ec7550f5e38bd7d4679f56066
 src/frontend/src/plugins/registry.generated.ts a16322ca6cc5ded5f53b9333634397e460569d5e
-src/frontend/src/plugins/registry.ts f615d88d602e6209c4968be6d57014489a6e9f68
+src/frontend/src/plugins/registry.ts 40f6c0641f34cbb0a7e65eb6aa0e6be8fff0b632
 src/frontend/src/plugins/registryTypes/playback.ts 3971fca8b3a69ab0b9d4e0b5055d0240a2fff3c0
 src/frontend/src/plugins/registryTypes/scene.ts ae5dea8afa772897d36aeacda821440bf716e930
 src/frontend/src/plugins/registryTypes/slots.ts f5784160df411b9af04a02ab3aa9d61dcfd84df9
@@ -1148,6 +1151,8 @@ src/frontend/src/utils/fem/conceptGlyphs.ts 4bfcb753556d989f42773e8b8182f9620755
 src/frontend/src/utils/fem/conceptPicking.ts 3db8ca41cb324c09c3cf4b53669a993465254fb2
 src/frontend/src/utils/fem/femSelection.ts e96dbadccdad9b7d1accca9d81170b23ff72fde9
 src/frontend/src/utils/fem/femTakeoff.ts 5b78b3a83c9f82d935677b86c6c8d1963afcd8b7
+src/frontend/src/utils/fileDrop/dropLogic.ts 529949d97c3e699e35f5cdaac8bd71aae21be208
+src/frontend/src/utils/fileDrop/fileDropHandler.ts 47d9b860ccaf0dd88418f229edbfd19a130d437e
 src/frontend/src/utils/format.ts 5beeb9e65b4281d23481e3c30c9c9ada23e8717e
 src/frontend/src/utils/gizmo/boxPose.ts 4bdca4803e5d6e10f3a3f27d40dcb48933f194ac
 src/frontend/src/utils/gizmo/cameraPose.ts 4077633fd965983dbd494c2afc9f05636351aa45
@@ -1384,7 +1389,7 @@ src/frontend/src/utils/scene/handlers/load_fea_streaming.ts 06f107d7d07e523aecb9
 src/frontend/src/utils/scene/handlers/localOpenPlan.ts 203d8cd9aef3a532c34154d6e0f6bd37f8c7b8be
 src/frontend/src/utils/scene/handlers/model_translate.ts b4ac25aa087255ba7843cffe168efba2075c1a44
 src/frontend/src/utils/scene/handlers/open_fea_source_from_message.ts 2d245ee564431c2f5e26fc2512ae98d1a35a9894
-src/frontend/src/utils/scene/handlers/open_local_file.ts 8cdb2f8efbc42e629e2e3c1f6d02b72797747965
+src/frontend/src/utils/scene/handlers/open_local_file.ts ca73876eb0a393dea0d9d46b0799ac73e8f19bb1
 src/frontend/src/utils/scene/handlers/overlay_file_in_scene.ts f3b32fd3d2ad5566479c27c8d40a312818ad1f60
 src/frontend/src/utils/scene/handlers/side_by_side.ts ce240d12c095ce9cd2820f712a6599860a3bfe23
 src/frontend/src/utils/scene/handlers/sourceExts.ts a0791f537c80a475c5b5fe3e30296e5e4e3a873c
@@ -1488,7 +1493,7 @@ src/frontend/src/utils/weldSymbols.ts 5591f36077c474b3cb2fc0075b60a81f1a7c80e9
 src/frontend/src/utils/weldTypeNames.ts 44a66f31d3a44606fde7a8da308c5b2c4c3d667d
 src/frontend/src/vendor-gifenc.d.ts a1eedc5ae72023ac9cd0f251d9ab8e7cc664ffdd
 src/frontend/src/viewer-core/app.ts 5524c70c9a62a8abbedd1b32c5007c2cbacb7fe4
-src/frontend/src/viewer-core/index.ts 6b85982d21de39bb696abc31c066ba52d71a5d0c
+src/frontend/src/viewer-core/index.ts e4158e140213b5fe5e583c718c27324548000eb0
 src/frontend/src/viewer-core/layout.ts c2f25228fb67e388b3a6f65098f958d858c9e19e
 src/frontend/src/viewer-core/plugins.ts ba538bd6eeeee5a6a245836f202caf20c8677530
 src/frontend/src/viewer-core/scene.ts 7b73f8ac6455e4a52318b6e2125ee15fec9293b5
