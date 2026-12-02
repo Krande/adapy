@@ -87,6 +87,15 @@ test("rows carry their effective include state and dim when not built; the check
   assert.match(html, /aria-label="Include leg in build"[^>]*aria-checked="true"/, "its own flag stays true");
   assert.match(html, /title="Left out of the build with its structure"/);
   assert.match(html, /title="Left out of the build \(INCLUDE = false\)"/);
+  // I4: "leg" is ticked but excluded BY ITS STRUCTURE -- its checkbox greys out like its name,
+  // so the row does not read as plainly built. "tank" is unticked on its OWN flag: a plain,
+  // unchecked checkbox already says so, so it is not additionally dimmed.
+  assert.match(html, /class="[^"]*opacity-50[^"]*"[^>]*aria-label="Include leg in build"/, "excluded-by-structure dims the checkbox too");
+  assert.doesNotMatch(
+    html,
+    /class="[^"]*opacity-50[^"]*"[^>]*aria-label="Include tank in build"/,
+    "a plain excluded (own flag off) checkbox is not also dimmed",
+  );
 });
 
 test("the structure tree: structure -> space -> its equipment and openings; a space's mark is its own flag, not a cascade", () => {
