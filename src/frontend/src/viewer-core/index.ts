@@ -836,7 +836,11 @@
 //          types `SceneAnnotationSpec`/`SceneAnnotationLine` (a plugin's own world-space 3D
 //          annotation lines with labels); `formatLength` re-exported alongside it. See
 //          PLUGIN_API_VERSION's 1.44.0 note.
-export const VIEWER_CORE_API_VERSION = "1.44.0";
+//   1.45.0 Kept in step with PLUGIN_API_VERSION 1.45.0. Additive: `asTab.group` on a panel slot,
+//          and `SimulationBody`'s `groupPluginTabs` / `modelTabFirst` options (both default off:
+//          a shell's Simulation panel is unchanged unless it opts in). See PLUGIN_API_VERSION's
+//          1.45.0 note.
+export const VIEWER_CORE_API_VERSION = "1.45.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —

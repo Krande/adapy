@@ -9,7 +9,7 @@ import { CORE_PANEL_IDS } from "@/layout/corePanelIds";
 import { isPlacedElsewhere } from "@/layout/placedElsewhere";
 import { usePlacedElsewhereVersion } from "@/layout/usePlacedElsewhere";
 import { PluginPanelRegion, disablePlugin, type AdaPluginContext, type PanelSlot, type SimulationTabEntry } from "@/plugins";
-import { LEGEND_TAB, MODEL_TAB, MODEL_TAB_LABEL, RESULTS_TAB, RESULTS_TAB_LABEL } from "../simPanelTabs";
+import { LEGEND_TAB, MODEL_TAB, MODEL_TAB_LABEL, RESULTS_TAB, RESULTS_TAB_LABEL, simStripItems, simSubTabLabel } from "../simPanelTabs";
 import type { ResultControlsOptions } from "./types";
 import { FeaModeControls } from "./FeaModeControls";
 import { GltfClipControls } from "./GltfClipControls";
@@ -52,6 +52,31 @@ export const AnimationTab: React.FC<{
     );
 };
 
+/** A plugin tab's badge; a throw disables the plugin rather than the panel. */
+function tabBadge(t: SimulationTabEntry, ctxFor: (pluginId: string) => AdaPluginContext): number | string | null {
+    try {
+        return t.asTab.badge ? t.asTab.badge(ctxFor(t.pluginId)) : null;
+    } catch (err) {
+        disablePlugin(t.pluginId, `tab badge threw: ${String(err)}`);
+        return null;
+    }
+}
+
+/** A group's badge: its members' counts summed, else the first label one shows. */
+function groupBadge(members: SimulationTabEntry[], ctxFor: (pluginId: string) => AdaPluginContext): number | string | null {
+    let sum = 0;
+    let text: string | null = null;
+    for (const m of members) {
+        const b = tabBadge(m, ctxFor);
+        if (typeof b === "number") sum += b;
+        else if (b && text === null) text = b;
+    }
+    return sum > 0 ? sum : text;
+}
+
+/** The member of a group a click on the group's tab opens: the one last shown, else the first. */
+const lastInGroup = new Map<string, string>();
+
 export const SimTabStrip: React.FC<{
     tabs: SimulationTabEntry[];
     /** The built-in Results tab. */
@@ -61,55 +86,105 @@ export const SimTabStrip: React.FC<{
     activeTab: string;
     onSelect: (id: string) => void;
     ctxFor: (pluginId: string) => AdaPluginContext;
-}> = ({tabs, results = true, legendTab, modelTab, activeTab, onSelect, ctxFor}) => (
-    <div
-        className="flex flex-wrap gap-0.5 border-b border-white/15"
-        role="tablist"
-        aria-label="Simulation panel section"
-    >
-        {/* Model, then Results, then the plugins' tabs (Capacity, ...): the order the work goes in,
-            the analysis model before what was computed from it. */}
-        {modelTab && (
-            <SimTabButton
-                id={MODEL_TAB}
-                label={MODEL_TAB_LABEL}
-                active={activeTab === MODEL_TAB}
-                onClick={() => onSelect(MODEL_TAB)}
-            />
-        )}
-        {results && (
-            <SimTabButton
-                id={RESULTS_TAB}
-                label={RESULTS_TAB_LABEL}
-                active={activeTab === RESULTS_TAB}
-                onClick={() => onSelect(RESULTS_TAB)}
-            />
-        )}
-        {legendTab && (
-            <SimTabButton id={LEGEND_TAB} label="Legend" active={activeTab === LEGEND_TAB} onClick={() => onSelect(LEGEND_TAB)} />
-        )}
-        {tabs.map((t) => {
-            let badge: number | string | null = null;
-            try {
-                badge = t.asTab.badge ? t.asTab.badge(ctxFor(t.pluginId)) : null;
-            } catch (err) {
-                disablePlugin(t.pluginId, `tab badge threw: ${String(err)}`);
-                badge = null;
-            }
-            return (
-                <SimTabButton
-                    key={t.panel.id}
-                    id={t.panel.id}
-                    label={t.asTab.label}
-                    active={activeTab === t.panel.id}
-                    contextual={t.asTab.contextual}
-                    badge={badge}
-                    onClick={() => onSelect(t.panel.id)}
-                />
-            );
-        })}
-    </div>
-);
+    /** Model before Results (the UI's choice; core's own panel: yes). Default: Results first. */
+    modelFirst?: boolean;
+    /** Fold plugin tabs sharing an `asTab.group` into one tab (the UI's choice). Default: no. */
+    groupTabs?: boolean;
+}> = ({tabs, results = true, legendTab, modelTab, activeTab, onSelect, ctxFor, modelFirst = false, groupTabs = false}) => {
+    const model = modelTab && (
+        <SimTabButton
+            key={MODEL_TAB}
+            id={MODEL_TAB}
+            label={MODEL_TAB_LABEL}
+            active={activeTab === MODEL_TAB}
+            onClick={() => onSelect(MODEL_TAB)}
+        />
+    );
+    const resultsTab = results && (
+        <SimTabButton
+            key={RESULTS_TAB}
+            id={RESULTS_TAB}
+            label={RESULTS_TAB_LABEL}
+            active={activeTab === RESULTS_TAB}
+            onClick={() => onSelect(RESULTS_TAB)}
+        />
+    );
+    return (
+        <div
+            className="flex flex-wrap gap-0.5 border-b border-white/15"
+            role="tablist"
+            aria-label="Simulation panel section"
+        >
+            {modelFirst ? [model, resultsTab] : [resultsTab, model]}
+            {legendTab && (
+                <SimTabButton id={LEGEND_TAB} label="Legend" active={activeTab === LEGEND_TAB} onClick={() => onSelect(LEGEND_TAB)} />
+            )}
+            {simStripItems(tabs, groupTabs).map((item) => {
+                if (item.kind === "tab") {
+                    const t = item.tab;
+                    return (
+                        <SimTabButton
+                            key={t.panel.id}
+                            id={t.panel.id}
+                            label={t.asTab.label}
+                            active={activeTab === t.panel.id}
+                            contextual={t.asTab.contextual}
+                            badge={tabBadge(t, ctxFor)}
+                            onClick={() => onSelect(t.panel.id)}
+                        />
+                    );
+                }
+                const ids = item.members.map((m) => m.panel.id);
+                const open = () => {
+                    const last = lastInGroup.get(item.group);
+                    onSelect(last && ids.includes(last) ? last : ids[0]);
+                };
+                return (
+                    <SimTabButton
+                        key={`group:${item.group}`}
+                        id={`group:${item.group}`}
+                        label={item.group}
+                        active={ids.includes(activeTab)}
+                        contextual={item.members.some((m) => m.asTab.contextual)}
+                        badge={groupBadge(item.members, ctxFor)}
+                        onClick={open}
+                    />
+                );
+            })}
+        </div>
+    );
+};
+
+/** A group's members as sub-tabs, above the member on show (core's grouped plugin tabs). */
+export const SimSubTabStrip: React.FC<{
+    group: string;
+    members: SimulationTabEntry[];
+    activeTab: string;
+    onSelect: (id: string) => void;
+}> = ({group, members, activeTab, onSelect}) => {
+    lastInGroup.set(group, activeTab);
+    return (
+        <div className="flex flex-wrap gap-0.5 border-b border-white/10" role="tablist" aria-label={`${group} section`}>
+            {members.map((m) => (
+                <button
+                    key={m.panel.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === m.panel.id}
+                    onClick={() => onSelect(m.panel.id)}
+                    className={
+                        "px-2 py-1 text-xs font-semibold whitespace-nowrap border-b-2 -mb-px " +
+                        (activeTab === m.panel.id
+                            ? "border-blue-400 text-[var(--ada-panel-text)]"
+                            : "border-transparent text-gray-400 hover:text-[var(--ada-panel-text)]")
+                    }
+                >
+                    {simSubTabLabel(m.asTab.label, group)}
+                </button>
+            ))}
+        </div>
+    );
+};
 
 /** One tab of a panel's tab strip: the Simulation panel's, and the connection builder's. */
 export const SimTabButton: React.FC<{

@@ -41,7 +41,7 @@ import {useIsWide} from "@/utils/useIsMobile";
 import {PanelFrame, PanelHeaderActionsProvider} from "@/components/ui/PanelFrame";
 import {panelBodyAttrsFor} from "@/components/ui/panelChrome";
 
-import {CLASSIC_PANEL_COMPONENTS, CLASSIC_PANEL_CONTENTS} from "../classicBodies";
+import {CLASSIC_PANEL_COMPONENTS, CORE_PRESET_CONTENTS} from "../classicBodies";
 import {CORE_PANEL_IDS, CORE_PANEL_OWNER, corePanelEnv, registerCorePanels} from "../corePanels";
 import {FloatLayer, type WindowChrome} from "../FloatLayer";
 import {CLASSIC_PRESET_ID, CLASSIC_ZONES, type LayoutDoc, type LayoutPreset} from "../layout";
@@ -473,7 +473,7 @@ function ViewportCover({panelId}: {panelId: PanelId}) {
     >
       <ErrorBoundary label={panel.title}>
         <Suspense fallback={null}>
-          <PanelMount panel={panel} provided={CLASSIC_PANEL_CONTENTS[panelId]} props={props} which="content" outerSuspense />
+          <PanelMount panel={panel} provided={CORE_PRESET_CONTENTS[panelId]} props={props} which="content" outerSuspense />
         </Suspense>
       </ErrorBoundary>
     </div>
@@ -591,7 +591,7 @@ function ClassicFrame() {
       </div>
 
       {split && (
-        <GridView grid={grid!} doc={doc} contents={CLASSIC_PANEL_CONTENTS} frame={frameRef} onViewportRect={onViewportRect} leftInset={treeInset} />
+        <GridView grid={grid!} doc={doc} contents={CORE_PRESET_CONTENTS} frame={frameRef} onViewportRect={onViewportRect} leftInset={treeInset} />
       )}
 
       {/* The viewport: rendered once, never inside a movable container. With the
@@ -633,7 +633,7 @@ function ClassicFrame() {
 
       {customisable && <ColumnDropTarget />}
       {gridOn && <ViewportDropTarget viewport={viewportRef} />}
-      {customisable && <UndockedLayer panels={floatable} mounts={mount} contents={CLASSIC_PANEL_CONTENTS} />}
+      {customisable && <UndockedLayer panels={floatable} mounts={mount} contents={CORE_PRESET_CONTENTS} />}
 
       {env.restMode === true && (
         <Suspense fallback={null}>
