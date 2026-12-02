@@ -337,6 +337,12 @@ export const createPlacementSlice: CellBuilderSlice<PlacementSlice> = (set) => {
           dirty: true,
           mode: "idle",
           selection: { kind: "cell", cellId: id },
+          // Selects the new door/window/hatch AND switches straight to the Move gizmo (the same
+          // pair the context menu's own "Move" item and a duplicate/copy set) -- a freshly
+          // inserted opening almost always wants nudging to its exact spot, and today's "idle"
+          // mode left the user to open the context menu or press a shortcut first to get there.
+          gizmoMode: "translate",
+          gizmoAxisLock: null,
         };
       }),
     setEquipmentLocation: (id, loc) =>
