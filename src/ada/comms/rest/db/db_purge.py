@@ -578,7 +578,10 @@ def _loads(v) -> Any:
     return json.loads(v) if isinstance(v, str) else v
 
 
-async def _claim(conn, token: str, spec: dict, user: Optional[str]) -> dict:
+async def claim_preview(conn, token: str, spec: dict, user: Optional[str]) -> dict:
+    """The plan stored under ``token`` for the identical ``spec``, marked confirmed (good once,
+    for :data:`PREVIEW_TTL`). Also claims an attribute resolve's preview
+    (``attr_precedence.confirm_resolve``), whose spec carries ``"op": "attr_resolve"``."""
     row = await conn.fetchrow("SELECT spec, plan, created_at, confirmed_at FROM db_purges WHERE token = $1", token)
     if row is None:
         raise PurgeConflict("no such preview: preview again")
@@ -587,7 +590,7 @@ async def _claim(conn, token: str, spec: dict, user: Optional[str]) -> dict:
     if row["created_at"] < datetime.now(timezone.utc) - PREVIEW_TTL:
         raise PurgeConflict("this preview has expired: preview again")
     if canonical(_loads(row["spec"])) != canonical(spec):
-        raise PurgeConflict("the confirm names a different purge than the preview: preview again")
+        raise PurgeConflict("the confirm names a different spec than the preview: preview again")
     claimed = await conn.fetchval(
         "UPDATE db_purges SET confirmed_by = $2, confirmed_at = NOW() WHERE token = $1 AND confirmed_at IS NULL "
         "RETURNING token",
@@ -744,7 +747,7 @@ async def confirm(
         if not await conn.fetchval("SELECT pg_try_advisory_lock($1)", PRUNE_LOCK_ID):
             raise PruneBusy("a database prune or purge is running")
         try:
-            plan = await _claim(conn, token, spec, user)
+            plan = await claim_preview(conn, token, spec, user)
             touched = await _run_db_kinds(pool, conn, plan)
             if vacuum:
                 for table in sorted(touched):

@@ -8,6 +8,7 @@ import type {
     DbPurgeKind,
     DbPurgeResult,
     DbPurgeSpec,
+    DbResolveResult,
     DbResolveSpec,
 } from "@/services/api/adminDb";
 
@@ -202,8 +203,220 @@ export function newestProvider(group: DbOverlapGroup): string | null {
     return best?.provider ?? null;
 }
 
-export function resolveSpec(collections: string[] | "all", keepProvider: string, mode: "shadow" | "drop"): DbResolveSpec {
-    return collections === "all"
-        ? {keep_provider: keepProvider, all: true, mode}
-        : {keep_provider: keepProvider, collections: [...collections], mode};
+export function resolveSpec(
+    collections: string[] | "all",
+    keepProvider: string,
+    mode: "shadow" | "drop",
+    minCoverage?: number,
+): DbResolveSpec {
+    const spec: DbResolveSpec =
+        collections === "all"
+            ? {keep_provider: keepProvider, all: true, mode}
+            : {keep_provider: keepProvider, collections: [...collections], mode};
+    if (minCoverage !== undefined) spec.min_coverage = minCoverage;
+    return spec;
+}
+
+// --- bulk "keep provider" ---------------------------------------------------------------------------
+
+/** The lowest coverage a bulk keep may be asked for, and its default (every node covered). */
+export const BULK_MIN_THRESHOLD = 0.5;
+export const BULK_DEFAULT_THRESHOLD = 1;
+/** Collections per resolve call: a drop removes each loser's partition, so a long list is sent in
+ *  batches, each previewed (its own token) and confirmed in turn. */
+export const BULK_BATCH_SIZE = 25;
+/** Overlap measured longer ago than this must be measured again before a bulk drop. */
+export const OVERLAP_STALE_MS = 24 * 60 * 60 * 1000;
+
+/** The providers seen in the measured overlaps, most collections first. */
+export function overlapProviders(groups: readonly DbOverlapGroup[]): string[] {
+    const n = new Map<string, number>();
+    for (const g of groups) for (const p of new Set(g.providers)) n.set(p, (n.get(p) ?? 0) + 1);
+    return [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([p]) => p);
+}
+
+export interface BulkPick {
+    collection: string;
+    /** The other providers, whose copies lose. */
+    losers: string[];
+    /** The lowest of their coverages in the kept copy. */
+    coverage: number;
+    /** Bytes of the losing copies. */
+    bytes: number;
+}
+
+export interface BulkSelection {
+    provider: string;
+    threshold: number;
+    picked: BulkPick[];
+    /** Groups holding the provider where another provider's coverage in it is below the threshold. */
+    below: {collection: string; coverage: number}[];
+    /** Groups holding the provider with an unmeasured coverage: skipped, measure first. */
+    unmeasured: {collection: string; providers: string[]}[];
+    bytes: number;
+}
+
+/** The collections a bulk keep of `provider` takes: each group the provider is in where EVERY other
+ *  provider's measured coverage in the provider's copy is at least `threshold`. Pure; an explicit list
+ *  that matches what the admin sees, never "all". */
+export function bulkSelection(groups: readonly DbOverlapGroup[], provider: string, threshold: number): BulkSelection {
+    const picked: BulkPick[] = [];
+    const below: BulkSelection["below"] = [];
+    const unmeasured: BulkSelection["unmeasured"] = [];
+    for (const g of groups) {
+        if (!g.providers.includes(provider)) continue;
+        const losers = g.providers.filter((p) => p !== provider);
+        if (losers.length === 0) continue;
+        const cov = losers.map((p) => [p, coverageOf(g, p, provider)] as const);
+        const missing = cov.filter(([, c]) => c === null).map(([p]) => p);
+        if (missing.length) {
+            unmeasured.push({collection: g.collection, providers: missing});
+            continue;
+        }
+        const worst = Math.min(...cov.map(([, c]) => c as number));
+        if (worst + 1e-9 < threshold) {
+            below.push({collection: g.collection, coverage: worst});
+            continue;
+        }
+        const bytes = g.members.filter((m) => m.provider !== provider).reduce((s, m) => s + (m.bytes || 0), 0);
+        picked.push({collection: g.collection, losers, coverage: worst, bytes});
+    }
+    return {provider, threshold, picked, below, unmeasured, bytes: picked.reduce((s, p) => s + p.bytes, 0)};
+}
+
+/** A threshold typed in percent, as a fraction; null when it is not a number in [50, 100]. */
+export function parseThreshold(percent: string): number | null {
+    const v = Number(percent);
+    if (!percent.trim() || !Number.isFinite(v) || v < BULK_MIN_THRESHOLD * 100 || v > 100) return null;
+    return v / 100;
+}
+
+/** Whether overlap measured at `computedAt` is too old (or was never measured) for a bulk drop. */
+export function overlapsStale(computedAt: string | null | undefined, now: Date = new Date()): boolean {
+    if (!computedAt) return true;
+    const t = new Date(computedAt).getTime();
+    return !Number.isFinite(t) || now.getTime() - t > OVERLAP_STALE_MS;
+}
+
+export function chunk<T>(items: readonly T[], size: number): T[][] {
+    const out: T[][] = [];
+    for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+    return out;
+}
+
+/** The resolve specs of a bulk keep: the picked collections in batches, the threshold sent as
+ *  `min_coverage` so the server checks it again. */
+export function bulkSpecs(sel: BulkSelection, mode: "shadow" | "drop", batchSize = BULK_BATCH_SIZE): DbResolveSpec[] {
+    return chunk(
+        sel.picked.map((p) => p.collection),
+        batchSize,
+    ).map((cols) => resolveSpec(cols, sel.provider, mode, sel.threshold));
+}
+
+/** Everything on screen a bulk preview was made for: a change to any of it un-confirms the preview. */
+export function bulkKey(specs: readonly DbResolveSpec[], computedAt: string | null | undefined): string {
+    return JSON.stringify({specs, computedAt: computedAt ?? null});
+}
+
+/** Batch results as one: entries concatenated, totals summed. */
+export function mergeResolveResults(results: readonly DbResolveResult[]): DbResolveResult | null {
+    if (!results.length) return null;
+    const first = results[0];
+    const sum = (k: "rows" | "bytes" | "frees_bytes" | "resolved") => results.reduce((s, r) => s + (r[k] || 0), 0);
+    const skipped = results.flatMap((r) => r.skipped ?? []);
+    return {
+        dry_run: results.every((r) => r.dry_run),
+        keep_provider: first.keep_provider,
+        mode: first.mode,
+        collections: results.flatMap((r) => r.collections),
+        refused: results.flatMap((r) => r.refused),
+        missing: results.flatMap((r) => r.missing ?? []),
+        grants: results.flatMap((r) => r.grants),
+        resolved: sum("resolved"),
+        rows: sum("rows"),
+        bytes: sum("bytes"),
+        frees_bytes: sum("frees_bytes"),
+        errors: results.flatMap((r) => r.errors),
+        ...(skipped.length ? {skipped} : {}),
+    };
+}
+
+/** A bulk preview: the specs it was made for (one per batch), each batch's preview (with its token),
+ *  and the on-screen key it belongs to. */
+export interface BulkPreview {
+    key: string;
+    specs: DbResolveSpec[];
+    previews: DbResolveResult[];
+}
+
+/** Whether a bulk preview may be confirmed for what is on screen now: made for this very key, every
+ *  batch has a token that has not expired, overlap is fresh enough for a drop, and it resolves
+ *  something. */
+export function bulkConfirmable(
+    p: BulkPreview | null,
+    currentKey: string,
+    opts: {stale: boolean; now?: Date},
+): boolean {
+    if (!p || p.key !== currentKey || p.previews.length !== p.specs.length) return false;
+    const now = (opts.now ?? new Date()).getTime();
+    for (const r of p.previews) {
+        if (!r.token) return false;
+        if (r.expires_at && new Date(r.expires_at).getTime() <= now) return false;
+    }
+    if (opts.stale && p.specs.some((s) => s.mode === "drop")) return false;
+    return p.previews.some((r) => r.collections.length > 0);
+}
+
+/** The confirm requests: each batch's previewed spec and its token -- never the form's newer state.
+ *  A batch whose preview resolves nothing is left out. */
+export function bulkConfirmRequests(p: BulkPreview): {spec: DbResolveSpec; token: string}[] {
+    return p.specs
+        .map((spec, i) => ({spec, token: p.previews[i]?.token ?? "", n: p.previews[i]?.collections.length ?? 0}))
+        .filter((r) => r.token && r.n > 0)
+        .map(({spec, token}) => ({spec, token}));
+}
+
+/** "Confirm: drop 12 copies, free 3.4 GB" / "Confirm: shadow 12 copies". */
+export function bulkConfirmLabel(merged: DbResolveResult, fmtBytes: (n: number) => string): string {
+    const n = merged.collections.length;
+    const copies = `${n} cop${n === 1 ? "y" : "ies"}`;
+    return merged.mode === "drop" ? `Confirm: drop ${copies}, free ${fmtBytes(merged.frees_bytes)}` : `Confirm: shadow ${copies}`;
+}
+
+type ResolveCall = (spec: DbResolveSpec, dryRun: boolean, token?: string) => Promise<DbResolveResult>;
+
+/** Preview every batch in turn. */
+export async function runBulkPreview(
+    specs: readonly DbResolveSpec[],
+    key: string,
+    call: ResolveCall,
+    onProgress: (done: number, total: number) => void = () => {},
+): Promise<BulkPreview> {
+    const previews: DbResolveResult[] = [];
+    for (const spec of specs) {
+        previews.push(await call(spec, true));
+        onProgress(previews.length, specs.length);
+    }
+    return {key, specs: [...specs], previews};
+}
+
+/** Confirm the previewed batches one by one, each with its own token. Stops at the first failure and
+ *  says how far it got; the results of the batches that ran are kept. */
+export async function runBulkConfirm(
+    p: BulkPreview,
+    call: ResolveCall,
+    onProgress: (done: number, total: number) => void = () => {},
+    describe: (e: unknown) => string = (e) => (e instanceof Error ? e.message : String(e)),
+): Promise<{results: DbResolveResult[]; error: string | null}> {
+    const reqs = bulkConfirmRequests(p);
+    const results: DbResolveResult[] = [];
+    for (const r of reqs) {
+        try {
+            results.push(await call(r.spec, false, r.token));
+        } catch (e) {
+            return {results, error: `batch ${results.length + 1} of ${reqs.length} failed: ${describe(e)}`};
+        }
+        onProgress(results.length, reqs.length);
+    }
+    return {results, error: null};
 }

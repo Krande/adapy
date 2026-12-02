@@ -30,7 +30,10 @@ provider's partition loses to ``keep_provider``'s -- shadowed (kept on disk, nev
 dropped. A loser in a scope that cannot read the winner yet is resolved together with the
 provider grant that makes the winner readable there (the store's partition through
 ``provider_grants``), granted FIRST, in the same transaction that shadows it. A loser whose
-measured coverage is below ``min_coverage`` is refused. Every decision is kept in
+measured coverage is below ``min_coverage`` is refused. A resolve is previewed first
+(:func:`preview_resolve`, its plan stored under a token beside the purge previews in ``db_purges``)
+and confirmed with that token and the identical spec (:func:`confirm_resolve`): only the losers the
+preview showed, still unchanged, are resolved. Every decision is kept in
 ``attr_resolutions``, which ingest and sweeps consult (:func:`covering_provider`), so a later ingest
 or sweep of the loser does not bring it back.
 """
@@ -39,9 +42,10 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import secrets
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
 import asyncpg
@@ -796,18 +800,25 @@ async def resolve(
                     entry["already"] = True
                 plan.append(entry)
 
-    errors: list[str] = []
-    done: list[dict] = []
     if not dry_run:
-        for e in plan:
-            try:
-                await _apply_one(pool, e, keep_provider=keep_provider, mode=mode, resolved_by=resolved_by)
-            except Exception as exc:  # noqa: BLE001 - one loser's failure is reported, not fatal
-                errors.append(f"{e['provider']}/{e['collection']} in {e['scope']}: {exc}")
-                continue
-            done.append(e)
-        plan = done
-    grants = [e["grant"] for e in plan if e.get("grant")]
+        plan, errors = await _apply_plan(pool, plan, keep_provider=keep_provider, mode=mode, resolved_by=resolved_by)
+    else:
+        errors = []
+    return _resolve_result(
+        plan, refused, missing, keep_provider=keep_provider, mode=mode, dry_run=dry_run, errors=errors
+    )
+
+
+def _resolve_result(
+    plan: list[dict],
+    refused: list[dict],
+    missing: list[str],
+    *,
+    keep_provider: str,
+    mode: str,
+    dry_run: bool,
+    errors: list[str],
+) -> dict:
     return {
         "dry_run": dry_run,
         "keep_provider": keep_provider,
@@ -815,13 +826,173 @@ async def resolve(
         "collections": plan,
         "refused": refused,
         "missing": missing,
-        "grants": grants,
+        "grants": [e["grant"] for e in plan if e.get("grant")],
         "resolved": 0 if dry_run else len(plan),
         "rows": sum(e["rows"] for e in plan),
         "bytes": sum(e["bytes"] for e in plan),
         "frees_bytes": sum(e["frees_bytes"] for e in plan),
         "errors": errors,
     }
+
+
+async def _apply_plan(
+    pool: asyncpg.Pool, plan: list[dict], *, keep_provider: str, mode: str, resolved_by: Optional[str]
+) -> tuple[list[dict], list[str]]:
+    """Apply each planned loser; ``(done, errors)`` -- one loser's failure is reported, not fatal."""
+    errors: list[str] = []
+    done: list[dict] = []
+    for e in plan:
+        try:
+            await _apply_one(pool, e, keep_provider=keep_provider, mode=mode, resolved_by=resolved_by)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{e['provider']}/{e['collection']} in {e['scope']}: {exc}")
+            continue
+        done.append(e)
+    return done, errors
+
+
+# --- preview, then exactly that ---------------------------------------------------------------------
+
+#: Marks a resolve's preview among the purge previews it shares ``db_purges`` with.
+RESOLVE_OP = "attr_resolve"
+
+
+def resolve_spec_doc(
+    *,
+    keep_provider: str,
+    collections: Optional[Iterable[str]],
+    mode: str,
+    min_coverage: Optional[float],
+    scope: Optional[str],
+) -> dict:
+    """A resolve request as the canonical document its preview is stored and confirmed under:
+    collections lower-cased, sorted and de-duplicated (None: every collection)."""
+    return {
+        "op": RESOLVE_OP,
+        "keep_provider": keep_provider,
+        "collections": sorted({c.lower() for c in collections}) if collections is not None else None,
+        "mode": mode,
+        "min_coverage": min_coverage,
+        "scope": scope,
+    }
+
+
+def plan_entry_key(e: dict) -> str:
+    """What a previewed loser must still be at confirm time to be resolved: the same copy (scope,
+    provider, revision, ingest) read through the same winner, with or without the same grant."""
+    keep = e.get("keep") or {}
+    return json.dumps(
+        [
+            e["collection"],
+            e["scope"],
+            e["provider"],
+            e.get("revision"),
+            e.get("ingested_at"),
+            keep.get("scope"),
+            keep.get("revision"),
+            bool(e.get("grant")),
+        ]
+    )
+
+
+def previewed_part(previewed: list[dict], fresh: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Of a fresh plan, the losers the preview showed unchanged (``run``); the previewed losers
+    that changed or left the plan since (``skipped``, with the reason). Pure. A loser that is new
+    in the fresh plan is in neither: nobody saw it."""
+    fresh_by_key = {plan_entry_key(e): e for e in fresh}
+    run: list[dict] = []
+    skipped: list[dict] = []
+    for e in previewed:
+        hit = fresh_by_key.get(plan_entry_key(e))
+        if hit is None:
+            skipped.append({**e, "reason": "changed since the preview (reingested, re-measured or regranted)"})
+        else:
+            run.append(hit)
+    return run, skipped
+
+
+async def preview_resolve(
+    pool: asyncpg.Pool,
+    *,
+    keep_provider: str,
+    collections: Optional[Iterable[str]] = None,
+    mode: str = "shadow",
+    min_coverage: Optional[float] = None,
+    scope: Optional[str] = None,
+    user: Optional[str] = None,
+) -> dict:
+    """:func:`resolve` as a dry run, its plan stored under a fresh token (in ``db_purges``, as a
+    purge's preview) that :func:`confirm_resolve` takes with the identical spec."""
+    from . import db_purge as dp
+
+    doc = resolve_spec_doc(
+        keep_provider=keep_provider, collections=collections, mode=mode, min_coverage=min_coverage, scope=scope
+    )
+    result = await resolve(
+        pool,
+        keep_provider=keep_provider,
+        collections=doc["collections"],
+        mode=mode,
+        min_coverage=min_coverage,
+        scope=scope,
+        dry_run=True,
+    )
+    token = secrets.token_urlsafe(18)
+    await pool.execute(
+        "INSERT INTO db_purges (token, spec, plan, created_by) VALUES ($1, $2::jsonb, $3::jsonb, $4)",
+        token,
+        dp.canonical(doc),
+        json.dumps({"collections": result["collections"]}, default=str),
+        user,
+    )
+    expires = datetime.now(timezone.utc) + dp.PREVIEW_TTL
+    return {**result, "token": token, "expires_at": expires.isoformat()}
+
+
+async def confirm_resolve(
+    pool: asyncpg.Pool,
+    *,
+    token: str,
+    keep_provider: str,
+    collections: Optional[Iterable[str]] = None,
+    mode: str = "shadow",
+    min_coverage: Optional[float] = None,
+    scope: Optional[str] = None,
+    user: Optional[str] = None,
+) -> dict:
+    """Resolve exactly the losers previewed under ``token`` for the identical spec. The plan is
+    made again (coverage, grants and revisions as they are now) and only the previewed losers that
+    are unchanged go; the others are listed as ``skipped``, and a loser new since the preview is
+    left alone. Raises :class:`.db_purge.PurgeConflict` (a 409) for an unknown, spent, expired or
+    mismatched token."""
+    from . import db_purge as dp
+
+    doc = resolve_spec_doc(
+        keep_provider=keep_provider, collections=collections, mode=mode, min_coverage=min_coverage, scope=scope
+    )
+    async with pool.acquire() as conn:
+        stored = await dp.claim_preview(conn, token, doc, user)
+    fresh = await resolve(
+        pool,
+        keep_provider=keep_provider,
+        collections=doc["collections"],
+        mode=mode,
+        min_coverage=min_coverage,
+        scope=scope,
+        dry_run=True,
+    )
+    run, skipped = previewed_part(list(stored.get("collections") or []), fresh["collections"])
+    done, errors = await _apply_plan(pool, run, keep_provider=keep_provider, mode=mode, resolved_by=user)
+    result = _resolve_result(
+        done, [], fresh["missing"], keep_provider=keep_provider, mode=mode, dry_run=False, errors=errors
+    )
+    result.update(token=token, skipped=skipped)
+    await pool.execute(
+        "UPDATE db_purges SET result = $2::jsonb WHERE token = $1",
+        token,
+        json.dumps({k: result[k] for k in ("resolved", "rows", "bytes", "frees_bytes", "errors")}, default=str),
+    )
+    return result
 
 
 async def _apply_one(pool: asyncpg.Pool, e: dict, *, keep_provider: str, mode: str, resolved_by: Optional[str]) -> None:

@@ -198,6 +198,11 @@ export interface DbResolveResult {
   bytes: number;
   frees_bytes: number;
   errors: string[];
+  /** A preview's token, good once for the identical spec until `expires_at`. */
+  token?: string;
+  expires_at?: string;
+  /** A confirm's previewed losers that changed since the preview, left alone. */
+  skipped?: DbResolveEntry[];
 }
 
 export interface DbValuesBackfillResult {
@@ -473,9 +478,11 @@ export const adminDbApi = {
     return (await jsonOrThrow<{ rules: DbPrecedenceRule[] }>(r, "adminDbSetAttrPrecedence")).rules;
   },
 
-  /** Keep one provider's copy; a dry run unless `dryRun` is false. */
-  async adminDbAttrResolve(spec: DbResolveSpec, dryRun: boolean): Promise<DbResolveResult> {
-    const r = await authedFetch(`${runtime.apiBase()}/admin/db/attr-resolve`, json("POST", { ...spec, dry_run: dryRun }));
+  /** Keep one provider's copy. A preview (`dryRun`) answers a token; the confirm sends the
+   *  identical spec with that token and resolves exactly the losers previewed. */
+  async adminDbAttrResolve(spec: DbResolveSpec, dryRun: boolean, token?: string): Promise<DbResolveResult> {
+    const body = dryRun ? { ...spec, dry_run: true } : { ...spec, dry_run: false, token };
+    const r = await authedFetch(`${runtime.apiBase()}/admin/db/attr-resolve`, json("POST", body));
     return jsonOrThrow(r, "adminDbAttrResolve");
   },
 

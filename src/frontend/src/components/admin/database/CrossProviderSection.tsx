@@ -1,10 +1,30 @@
 import React, {useCallback, useEffect, useState} from "react";
 
-import type {DbOverlapGroup, DbOverlaps, DbPrecedenceRule, DbResolveResult} from "@/services/api/adminDb";
+import type {DbOverlapGroup, DbOverlaps, DbPrecedenceRule, DbResolveResult, DbResolveSpec} from "@/services/api/adminDb";
 import {ApiError, viewerApi} from "@/services/viewerApi";
 import {formatBytes} from "@/utils/format";
 
-import {coverageLines, coverageOf, newestProvider, pct, resolveSpec} from "./purge";
+import {
+    BULK_DEFAULT_THRESHOLD,
+    BULK_MIN_THRESHOLD,
+    type BulkPreview,
+    bulkConfirmable,
+    bulkConfirmLabel,
+    bulkKey,
+    bulkSelection,
+    bulkSpecs,
+    coverageLines,
+    coverageOf,
+    mergeResolveResults,
+    newestProvider,
+    overlapProviders,
+    overlapsStale,
+    parseThreshold,
+    pct,
+    resolveSpec,
+    runBulkConfirm,
+    runBulkPreview,
+} from "./purge";
 
 // Admin -> Database -> Attribute index -> "Duplicates across providers": the same collection
 // indexed by two providers (their node ids differ by design, so the copies are matched by
@@ -69,6 +89,20 @@ export const ResolvePreview: React.FC<{result: DbResolveResult}> = ({result}) =>
                 ))}
             </ul>
         )}
+        {(result.skipped?.length ?? 0) > 0 && (
+            <ul className="ml-3 text-amber-300" data-resolve-skipped>
+                {result.skipped!.map((e) => (
+                    <li key={`${e.collection}|${e.provider}|${e.scope}`}>
+                        {e.collection} ({e.provider} in {e.scope}) left alone: {e.reason}
+                    </li>
+                ))}
+            </ul>
+        )}
+        {result.missing?.length > 0 && (
+            <div className="text-gray-500" data-resolve-missing>
+                Not held by {result.keep_provider} (any more): {result.missing.join(", ")}
+            </div>
+        )}
         {result.errors.map((e) => (
             <div key={e} className="text-red-300">{e}</div>
         ))}
@@ -85,29 +119,31 @@ const KeepAction: React.FC<{collections: string[] | "all"; provider: string; onD
     const [mode, setMode] = useState<"shadow" | "drop">("shadow");
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const [preview, setPreview] = useState<DbResolveResult | null>(null);
+    const [preview, setPreview] = useState<{spec: DbResolveSpec; result: DbResolveResult} | null>(null);
     const [done, setDone] = useState<DbResolveResult | null>(null);
     const spec = resolveSpec(collections, provider, mode);
     const run = async (dryRun: boolean) => {
         setBusy(true);
         setError(null);
         try {
-            const r = await viewerApi.adminDbAttrResolve(spec, dryRun);
             if (dryRun) {
-                setPreview(r);
+                setPreview({spec, result: await viewerApi.adminDbAttrResolve(spec, true)});
                 setDone(null);
-            } else {
+            } else if (preview) {
+                // Exactly the previewed spec, with its token.
+                const r = await viewerApi.adminDbAttrResolve(preview.spec, false, preview.result.token);
                 setPreview(null);
                 setDone(r);
                 onDone();
             }
         } catch (e) {
             setError(errText(e));
+            if (!dryRun) setPreview(null); // the token may be spent: preview again
         } finally {
             setBusy(false);
         }
     };
-    const current = preview && preview.mode === mode ? preview : null;
+    const current = preview && JSON.stringify(preview.spec) === JSON.stringify(spec) ? preview.result : null;
     return (
         <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -279,6 +315,150 @@ const ValuesBackfill: React.FC = () => {
     );
 };
 
+/** "Keep <provider> for every collection where the other copies' coverage ≥ N%": the collection set
+ *  computed here from the measured overlaps (an explicit list, never "all"), previewed batch by batch,
+ *  then confirmed with exactly the previewed specs and their tokens. */
+export const BulkKeepBar: React.FC<{
+    overlaps: DbOverlaps;
+    onDone: () => void;
+    onMeasure: () => void;
+    measuring?: boolean;
+    now?: Date;
+    initial?: {provider?: string; threshold?: string; mode?: "shadow" | "drop"; preview?: BulkPreview};
+}> = ({overlaps, onDone, onMeasure, measuring = false, now, initial}) => {
+    const providers = overlapProviders(overlaps.groups);
+    const [pickedProvider, setProvider] = useState<string>(initial?.provider ?? "");
+    const provider = providers.includes(pickedProvider) ? pickedProvider : (providers[0] ?? "");
+    const [thresholdText, setThresholdText] = useState(initial?.threshold ?? String(BULK_DEFAULT_THRESHOLD * 100));
+    const [mode, setMode] = useState<"shadow" | "drop">(initial?.mode ?? "shadow");
+    const [busy, setBusy] = useState(false);
+    const [progress, setProgress] = useState<string | null>(null);
+    const [error, setError] = useState<string | null>(null);
+    const [preview, setPreview] = useState<BulkPreview | null>(initial?.preview ?? null);
+    const [done, setDone] = useState<DbResolveResult | null>(null);
+
+    const threshold = parseThreshold(thresholdText);
+    const sel = threshold === null || !provider ? null : bulkSelection(overlaps.groups, provider, threshold);
+    const specs = sel ? bulkSpecs(sel, mode) : [];
+    const key = bulkKey(specs, overlaps.computed_at);
+    const stale = overlapsStale(overlaps.computed_at, now);
+    const merged = preview ? mergeResolveResults(preview.previews) : null;
+    const outdated = preview !== null && preview.key !== key;
+    const canPreview = !busy && !measuring && specs.length > 0 && !(stale && mode === "drop");
+    const canConfirm = !busy && !measuring && bulkConfirmable(preview, key, {stale, now});
+
+    const doPreview = async () => {
+        setBusy(true);
+        setError(null);
+        setDone(null);
+        setPreview(null);
+        try {
+            const call = (s: DbResolveSpec, d: boolean, t?: string) => viewerApi.adminDbAttrResolve(s, d, t);
+            setPreview(await runBulkPreview(specs, key, call, (n, total) => setProgress(total > 1 ? `Previewed batch ${n} of ${total}` : null)));
+        } catch (e) {
+            setError(errText(e));
+        } finally {
+            setBusy(false);
+            setProgress(null);
+        }
+    };
+    const doConfirm = async () => {
+        if (!preview) return;
+        setBusy(true);
+        setError(null);
+        const call = (s: DbResolveSpec, d: boolean, t?: string) => viewerApi.adminDbAttrResolve(s, d, t);
+        const {results, error: err} = await runBulkConfirm(
+            preview,
+            call,
+            (n, total) => setProgress(total > 1 ? `Confirmed batch ${n} of ${total}` : null),
+            errText,
+        );
+        // The tokens are spent (or may be): whatever is left is previewed again.
+        setPreview(null);
+        setDone(mergeResolveResults(results));
+        if (err) setError(`${err}. Preview again for the rest.`);
+        setBusy(false);
+        setProgress(null);
+        if (results.length) onDone();
+    };
+
+    if (providers.length === 0) return null;
+    const input = "bg-gray-800 border border-gray-700 rounded-sm px-1.5 py-0.5 text-[11px]";
+    return (
+        <div className="rounded-sm border border-gray-800 p-1.5 space-y-1 text-[11px]" data-bulk-keep>
+            <div className="flex flex-wrap items-center gap-1.5 text-gray-300">
+                <span>Keep</span>
+                <select className={input} value={provider} onChange={(e) => setProvider(e.target.value)} aria-label="provider to keep" data-bulk-provider>
+                    {providers.map((p) => (
+                        <option key={p} value={p}>{p}</option>
+                    ))}
+                </select>
+                <span>for every collection where the other copy's coverage ≥</span>
+                <input
+                    className={`${input} w-14`}
+                    type="number"
+                    min={BULK_MIN_THRESHOLD * 100}
+                    max={100}
+                    step={0.5}
+                    value={thresholdText}
+                    onChange={(e) => setThresholdText(e.target.value)}
+                    aria-label="minimum coverage in percent"
+                    data-bulk-threshold
+                />
+                <span>%</span>
+                <select className={input} value={mode} onChange={(e) => setMode(e.target.value as "shadow" | "drop")} aria-label="what happens to the other copies" data-bulk-mode>
+                    <option value="shadow">shadow the others</option>
+                    <option value="drop">drop the others</option>
+                </select>
+                <button type="button" className={`${btn} bg-gray-700 hover:bg-gray-600`} disabled={!canPreview} onClick={() => void doPreview()} data-bulk-preview>
+                    {busy && !preview ? "Previewing…" : "Preview"}
+                </button>
+            </div>
+            {threshold === null && <div className="text-red-300">Coverage is a percentage from {BULK_MIN_THRESHOLD * 100} to 100.</div>}
+            {sel && (
+                <div className="text-gray-400" data-bulk-selection>
+                    <b className="text-gray-200">{sel.picked.length}</b> collection(s), {bytes(sel.bytes)} in the other providers' copies
+                    {sel.below.length > 0 && <span> · {sel.below.length} below {pct(sel.threshold)}, left out</span>}
+                    {sel.unmeasured.length > 0 && (
+                        <span className="text-amber-300" data-bulk-unmeasured>
+                            {" "}· skipped, overlap not measured: {sel.unmeasured.map((u) => `${u.collection} (${u.providers.join(", ")})`).join(", ")}
+                        </span>
+                    )}
+                </div>
+            )}
+            {stale && (
+                <div className="flex flex-wrap items-center gap-2 text-amber-300" data-bulk-stale>
+                    <span>
+                        {overlaps.computed_at
+                            ? `Overlap was measured ${fmtTime(overlaps.computed_at)}, more than 24 h ago.`
+                            : "Overlap has not been measured."}{" "}
+                        Measure overlap again before a bulk drop.
+                    </span>
+                    <button type="button" className={`${btn} bg-gray-700 hover:bg-gray-600`} disabled={busy || measuring} onClick={onMeasure}>
+                        {measuring ? "Measuring…" : "Measure overlap again"}
+                    </button>
+                </div>
+            )}
+            {progress && <div className="text-gray-400" data-bulk-progress>{progress}</div>}
+            {error && <div className="text-red-300">{error}</div>}
+            {preview && merged && (
+                <div className="space-y-1" data-bulk-preview-result>
+                    {preview.specs.length > 1 && <div className="text-gray-500">{preview.specs.length} batches, each confirmed in turn.</div>}
+                    <ResolvePreview result={merged}/>
+                    {outdated && <div className="text-amber-300" data-bulk-outdated>The selection changed since this preview: preview again.</div>}
+                    {merged.collections.length > 0 && (
+                        <button type="button" className={`${btn} bg-red-700 hover:bg-red-600`} disabled={!canConfirm} onClick={() => void doConfirm()} data-bulk-confirm>
+                            {bulkConfirmLabel(merged, bytes)}
+                            {merged.grants.length ? `, grant ${merged.grants.length}` : ""}
+                        </button>
+                    )}
+                </div>
+            )}
+            {done && <ResolvePreview result={done}/>}
+        </div>
+    );
+};
+
 export const CrossProviderBody: React.FC<{overlaps: DbOverlaps; onDone: () => void}> = ({overlaps, onDone}) => (
     <>
         {overlaps.groups.length === 0 ? (
@@ -323,6 +503,17 @@ const CrossProviderSection: React.FC<{onDone: () => void}> = ({onDone}) => {
             {overlaps?.refreshed?.errors.map((e) => (
                 <div key={e} className="text-[11px] text-red-300">{e}</div>
             ))}
+            {overlaps && (
+                <BulkKeepBar
+                    overlaps={overlaps}
+                    measuring={busy}
+                    onMeasure={() => void load(true)}
+                    onDone={() => {
+                        onDone();
+                        void load(false);
+                    }}
+                />
+            )}
             {overlaps && (
                 <CrossProviderBody
                     overlaps={overlaps}

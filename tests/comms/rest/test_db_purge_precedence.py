@@ -376,23 +376,34 @@ def test_the_purge_route_previews_unless_confirmed_with_the_previews_token(tmp_p
     assert [k for k, *_ in calls] == ["preview", "preview", "confirm", "confirm"]
 
 
-def test_the_resolve_route_is_a_dry_run_and_its_body_is_checked(tmp_path, monkeypatch):
+def test_the_resolve_route_previews_unless_confirmed_with_the_previews_token(tmp_path, monkeypatch):
     seen = []
 
-    async def resolve(pool, **kw):
-        seen.append(kw)
-        return {"dry_run": kw["dry_run"], "resolved": 0, "errors": [], "collections": [], "grants": []}
+    async def preview_resolve(pool, **kw):
+        seen.append(("preview", kw))
+        return {"dry_run": True, "token": "tok", "resolved": 0, "errors": [], "collections": [], "grants": []}
+
+    async def confirm_resolve(pool, *, token, **kw):
+        seen.append(("confirm", {**kw, "token": token}))
+        if token != "tok":
+            raise dp.PurgeConflict("no such preview: preview again")
+        return {"dry_run": False, "token": token, "resolved": 1, "errors": [], "collections": [], "grants": []}
 
     async def audit(*a, **kw):
         return None
 
-    monkeypatch.setattr(ap, "resolve", resolve)
+    monkeypatch.setattr(ap, "preview_resolve", preview_resolve)
+    monkeypatch.setattr(ap, "confirm_resolve", confirm_resolve)
     monkeypatch.setattr(dbm, "insert_audit", audit)
     with TestClient(create_app(_settings(tmp_path))) as c:
         c.app.state.db_pool = object()
-        ok = {"keep_provider": "provider-a", "collections": ["collection-x"]}
-        assert c.post("/api/admin/db/attr-resolve", json=ok).json()["dry_run"] is True
-        assert c.post("/api/admin/db/attr-resolve", json={**ok, "dry_run": False}).json()["dry_run"] is False
+        ok = {"keep_provider": "provider-a", "collections": ["collection-x"], "min_coverage": 1}
+        assert c.post("/api/admin/db/attr-resolve", json=ok).json()["token"] == "tok"
+        assert c.post("/api/admin/db/attr-resolve", json={**ok, "dry_run": "false"}).json()["dry_run"] is True
+        assert c.post("/api/admin/db/attr-resolve", json={**ok, "dry_run": False}).status_code == 400  # no token
+        assert c.post("/api/admin/db/attr-resolve", json={**ok, "dry_run": False, "token": "old"}).status_code == 409
+        r = c.post("/api/admin/db/attr-resolve", json={**ok, "dry_run": False, "token": "tok"})
+        assert r.status_code == 200 and r.json()["dry_run"] is False
         for bad in (
             {"keep_provider": "provider-a"},  # neither collections nor all
             {**ok, "all": True},  # both
@@ -402,8 +413,64 @@ def test_the_resolve_route_is_a_dry_run_and_its_body_is_checked(tmp_path, monkey
             {**ok, "scope": "nowhere"},
         ):
             assert c.post("/api/admin/db/attr-resolve", json=bad).status_code == 400, bad
-    assert seen[0]["collections"] == ["collection-x"] and seen[0]["mode"] == "shadow"
+    assert [k for k, _ in seen] == ["preview", "preview", "confirm", "confirm"]
+    kw = seen[0][1]
+    assert kw["collections"] == ["collection-x"] and kw["mode"] == "shadow" and kw["min_coverage"] == 1.0
+    assert "dry_run" not in kw
+    assert seen[3][1]["token"] == "tok" and seen[3][1]["min_coverage"] == 1.0
     assert admin_db.parse_resolve({"keep_provider": "provider-a", "all": True})["collections"] is None
+
+
+def _entry(collection="collection-x", scope="projects/p1", revision="1", grant=True, **kw):
+    return {
+        "collection": collection,
+        "scope": scope,
+        "provider": "provider-b",
+        "rows": 10,
+        "bytes": 100,
+        "revision": revision,
+        "ingested_at": "2026-11-01T00:00:00+00:00",
+        "keep": {"scope": "providers", "provider": "provider-a", "rows": 10, "revision": "2", "ingested_at": None},
+        "coverage": 1.0,
+        "grant": {"target_scope": scope, "provider": "provider-a", "collection": collection} if grant else None,
+        "frees_bytes": 100,
+        **kw,
+    }
+
+
+def test_a_resolve_spec_is_canonical_whatever_order_the_collections_come_in():
+    a = ap.resolve_spec_doc(
+        keep_provider="provider-a",
+        collections=["Coll-B", "coll-a", "coll-b"],
+        mode="drop",
+        min_coverage=1.0,
+        scope=None,
+    )
+    b = ap.resolve_spec_doc(
+        keep_provider="provider-a", collections=["coll-a", "coll-b"], mode="drop", min_coverage=1.0, scope=None
+    )
+    assert a == b and a["op"] == ap.RESOLVE_OP and a["collections"] == ["coll-a", "coll-b"]
+    assert dp.canonical(a) != dp.canonical({**b, "min_coverage": 0.95})
+    every = ap.resolve_spec_doc(
+        keep_provider="provider-a", collections=None, mode="shadow", min_coverage=None, scope=None
+    )
+    assert every["collections"] is None
+
+
+def test_a_confirm_resolves_only_the_previewed_losers_still_unchanged():
+    previewed = [_entry("coll-a"), _entry("coll-b"), _entry("coll-c")]
+    fresh = [
+        _entry("coll-a", coverage=0.99),  # re-measured, still above the minimum: the same loser
+        _entry("coll-b", revision="2"),  # reingested since the preview
+        _entry("coll-d"),  # new since the preview: nobody saw it
+    ]
+    run, skipped = ap.previewed_part(previewed, fresh)
+    assert [e["collection"] for e in run] == ["coll-a"] and run[0]["coverage"] == 0.99
+    assert [e["collection"] for e in skipped] == ["coll-b", "coll-c"]
+    assert all("changed since the preview" in e["reason"] for e in skipped)
+    # A loser that now needs a grant the preview did not show is not the loser previewed.
+    run, skipped = ap.previewed_part([_entry("coll-a", grant=False)], [_entry("coll-a", grant=True)])
+    assert run == [] and len(skipped) == 1
 
 
 def test_the_precedence_route_refuses_a_bad_rule_before_saving(tmp_path, monkeypatch):
@@ -472,6 +539,7 @@ async def _world():
         await pool.execute("DELETE FROM attr_provider_precedence WHERE $1 = ANY(providers)", w.a)
         await pool.execute("DELETE FROM asset_sweep_runs WHERE provider = ANY($1)", provs)
         await pool.execute("DELETE FROM db_purges WHERE spec->>'provider' = ANY($1)", provs)
+        await pool.execute("DELETE FROM db_purges WHERE spec->>'keep_provider' = ANY($1)", provs)
         await pool.execute("DELETE FROM audit_log WHERE key LIKE 'db_purge/%' AND user_sub = $1", f"tester-{tag}")
         await dbm.close_pool(pool)
 
@@ -581,6 +649,43 @@ async def test_resolving_refuses_a_loser_the_winner_does_not_cover():
             )
             == w.a
         )
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_a_resolve_preview_is_confirmed_once_with_its_token_and_spec():
+    async with _world() as w:
+        other = f"{w.coll}two"
+        await _ingest(w, "shared", w.a, _nodes("a", 20))
+        await _ingest(w, "shared", w.b, _nodes("b", 20))
+        await _ingest(w, "shared", w.a, _nodes("a", 20), collection=other)
+        await _ingest(w, "shared", w.b, _nodes("b", 20), collection=other)
+        spec = {
+            "keep_provider": w.a,
+            "collections": [other, w.coll],
+            "mode": "drop",
+            "min_coverage": 1.0,
+            "scope": None,
+        }
+        pre = await ap.preview_resolve(w.pool, **spec, user="tester")
+        assert pre["dry_run"] and pre["token"] and pre["expires_at"]
+        assert sorted(e["collection"] for e in pre["collections"]) == sorted([w.coll, other])
+        assert pre["frees_bytes"] > 0 and not pre["refused"]
+
+        with pytest.raises(dp.PurgeConflict):  # another threshold than the one previewed
+            await ap.confirm_resolve(w.pool, token=pre["token"], **{**spec, "min_coverage": 0.95}, user="tester")
+        # One collection reingested after the preview: it is skipped, the other goes.
+        await _ingest(w, "shared", w.b, _nodes("b", 22), collection=other)
+        done = await ap.confirm_resolve(w.pool, token=pre["token"], **{**spec, "collections": [w.coll, other]})
+        assert done["resolved"] == 1 and [e["collection"] for e in done["collections"]] == [w.coll]
+        assert [e["collection"] for e in done["skipped"]] == [other]
+        left = {
+            r["collection"]
+            for r in await w.pool.fetch("SELECT collection FROM attr_collections WHERE provider = $1", w.b)
+        }
+        assert left == {other}
+        with pytest.raises(dp.PurgeConflict):  # a token is good once
+            await ap.confirm_resolve(w.pool, token=pre["token"], **spec)
 
 
 class _NoStorage:
