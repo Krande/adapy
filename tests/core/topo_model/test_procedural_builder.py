@@ -212,6 +212,60 @@ def test_equipment_seated_relative_to_cell():
     assert equipment_space_offset(floor, None) == (0.0, 0.0, 0.0)  # unresolved cell falls back to global
 
 
+def test_equipment_hung_below_a_floor_builds_and_is_not_dropped():
+    """E2: equipment inserted on a floor's "bottom" side (hanging under it) is a
+    GLOBAL_COORDS unit whose absolute Z sits BELOW the cell's own floor -- the
+    viewer's builder (``placeInCell``/``toDoc``) always writes this kind of
+    equipment as GLOBAL_COORDS=True with its already-correct absolute Z,
+    exactly like ``Tank2`` above but with Z chosen below the space's floor
+    instead of inside it.
+
+    ``equipment_space_offset`` opts a GLOBAL_COORDS unit out of any cell-relative
+    offset (confirmed above), so nothing in adapy's own placement math treats a
+    Z below the floor specially -- it is placed exactly where it is told, and
+    nothing in ``build_equipment``'s include/exclude gate (``_without_excluded``)
+    or the full build filters equipment by geometry. This pins that the
+    BUILT-IN engine does not reproduce "missing from the compiled model" for
+    this case: if the bug is seen live, it is not here."""
+    doc = {
+        "spaces": [{"NAME": "Deck", "X": 0, "Y": 0, "Z": 10.0, "DX": 5, "DY": 5, "DZ": 3}],
+        "equipments": [
+            {
+                "NAME": "HungPump",
+                "DESCRIPTION": "pump",
+                "SPACE_NAME": "Deck",
+                "SPACE_LOC": "FLOOR",
+                "GLOBAL_COORDS": True,
+                # The floor is at Z=10 (the space's own Z); hung 1m below it.
+                "X": 1.0,
+                "Y": 1.0,
+                "Z": 9.0,
+                "LX": 1.0,
+                "LY": 1.0,
+                "LZ": 1.0,
+                "COGx": 0,
+                "COGy": 0,
+                "COGz": 0.5,
+                "massDry": 500,
+                "massCont": 0,
+            }
+        ],
+    }
+    pb = ProceduralBuilder.from_dict(doc)
+    pb.build_structure()
+    pb.build_equipment()
+
+    assert "HungPump" in pb.equipment_map, "not dropped by the include/exclude gate"
+    eq = pb.equipment_map["HungPump"]
+    # The archetype's body box: p1 = (X, Y, Z), p2 = p1 + (LX, LY, LZ) -- GLOBAL_COORDS means no
+    # offset is added (see `_equipment_to_object`), so it sits exactly where authored: Z 9..10,
+    # one metre below the floor at 10.0, never snapped onto or above it.
+    [body] = eq.shapes
+    assert tuple(float(v) for v in body.p1) == (1.0, 1.0, 9.0)
+    assert tuple(float(v) for v in body.p2) == (2.0, 2.0, 10.0)
+    assert body.p2[2] == pytest.approx(10.0), "the body's TOP reaches the floor, its base one metre below"
+
+
 def test_engine_binding_roundtrips_through_doc_and_excel(tmp_path):
     """The engine/schema_version routing header is stamped into to_doc(), read
     back by from_dict, and survives the Model-sheet excel round-trip."""
