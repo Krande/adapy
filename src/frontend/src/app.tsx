@@ -16,6 +16,7 @@ import {thisWindowId} from "@/layout/windows";
 import {useComposedShellLook} from "@/layout/shellTheme";
 import {panelBodyAttrs} from "@/components/ui/panelChrome";
 import {CorePaletteHost} from "@/layout/CommandPalette";
+import {FileDropLayer} from "@/components/fileDrop/FileDropLayer";
 
 // The core panel catalogue loads each panel's classic component and content
 // through this module (`import("@/app")`), so they come out of this shell's own
@@ -180,6 +181,8 @@ export function AppRoot({children}: {children: React.ReactNode}) {
             <ViewerBootstrap/>
             {/* The command palette (Ctrl+K), in every UI; here, so a shell switch keeps one. */}
             <CorePaletteHost/>
+            {/* Files dropped anywhere on the window (store dialog); replaceable by a shell. */}
+            <FileDropLayer/>
             {isRestMode ? (
                 <Suspense fallback={null}>
                     <AuthGate>{children}</AuthGate>

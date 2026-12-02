@@ -839,7 +839,8 @@
 //   1.45.0 Kept in step with PLUGIN_API_VERSION 1.45.0. Additive: `asTab.group` on a panel slot,
 //          and `SimulationBody`'s `groupPluginTabs` / `modelTabFirst` options (both default off:
 //          a shell's Simulation panel is unchanged unless it opts in). See PLUGIN_API_VERSION's
-//          1.45.0 note.
+//          1.45.0 note. Also additive: `setFileDropHandler` (and the types `FileDropHandler`,
+//          `FileDropSetting`) for the app-wide file drop.
 export const VIEWER_CORE_API_VERSION = "1.45.0";
 
 // ---------------------------------------------------------------------------
@@ -1326,6 +1327,10 @@ export {
   promptDialog,
   setDialogHost,
 } from "@/plugins/dialogs";
+// Files dropped on the window (1.45.0): core asks where to store them and opens them; a shell
+// takes the drop itself with `setFileDropHandler(fn)` or turns it off with `setFileDropHandler(false)`.
+export { setFileDropHandler } from "@/utils/fileDrop/fileDropHandler";
+export type { FileDropHandler, FileDropSetting } from "@/utils/fileDrop/fileDropHandler";
 export type {
   AlertOptions,
   ConfirmOptions,

@@ -697,6 +697,13 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          keeps its layout unless it opts in. Likewise `modelTabFirst` (Model before Results),
 //          on in core's own panel and off in `SimulationBody` unless asked. Additive: a plugin
 //          that names no group, or a host that predates it, shows each tab as before.
+//          Also: files dragged from the desktop and dropped anywhere on the window open core's
+//          "Store dropped files" dialog (scope, folder, open after storing; GLB / glTF may open
+//          without storing), in every UI under core's root. A shell takes the drop itself with
+//          `setFileDropHandler(fn)` (called with the files) or turns the layer off with
+//          `setFileDropHandler(false)`; `null` restores core's dialog. It returns the undo. A drop
+//          an inner zone claims (`preventDefault`) never reaches it. Additive: a shell that does
+//          not call it gets the dialog.
 export const PLUGIN_API_VERSION = "1.45.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
