@@ -169,7 +169,7 @@ class FEAResultStreamAdapter:
         # Optional FEA input concepts (masses / BCs / load scenarios) as a manifest-shaped
         # dict. SIF/SIN leave this None; the FEM reader (_make_fem_reader) scrapes it from the
         # deck so the Scene > FEM panel can draw the glyph overlay.
-        self._fem_concepts: dict | None = None
+        self._fem_concepts: dict | None = getattr(result, "sesam_fem_concepts", None)
         # Optional FEM node/element sets as manifest group dicts ({name, members, fe_object_type}).
         # Populated by the FEM reader for design models, and carried on the result by
         # the Sesam readers, which decode TDSETNAM / GSETMEMB while parsing the deck.
