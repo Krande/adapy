@@ -174,24 +174,54 @@ export function purgeLines(result: DbPurgeResult, fmtBytes: (n: number) => strin
  *  default minimum is 95%). */
 export const pct = (n: number | null | undefined) => (n === null || n === undefined ? "—" : `${(n * 100).toFixed(1).replace(/\.0$/, "")}%`);
 
-/** "provider-b in provider-a: 98%" for each measured direction of a group's pairs. */
+type OverlapPair = DbOverlapGroup["pairs"][number];
+export interface CoverageInfo {
+    value: number;
+    /** Counted over every row (as before a drop), not estimated from the sample. */
+    exact: boolean;
+}
+
+/** One direction of a pair: the exact count when there is one, else the sample's estimate. */
+function direction(p: OverlapPair, side: "a_in_b" | "b_in_a"): CoverageInfo | null {
+    const exact = side === "a_in_b" ? p.exact_a_in_b : p.exact_b_in_a;
+    if (exact !== null && exact !== undefined) return {value: exact, exact: true};
+    const sampled = p[side];
+    return sampled === null || sampled === undefined ? null : {value: sampled, exact: false};
+}
+
+/** "94.5% exact" / "96% sampled". */
+export const coverageText = (c: CoverageInfo | null | undefined, kind?: "exact" | "sampled") =>
+    c ? `${pct(c.value)} ${kind ?? (c.exact ? "exact" : "sampled")}` : pct(null);
+
+/** "provider-b in provider-a: 98% sampled" for each measured direction of a group's pairs. */
 export function coverageLines(group: DbOverlapGroup): string[] {
     const out: string[] = [];
     for (const p of group.pairs) {
-        out.push(`${p.a.provider} in ${p.b.provider}: ${pct(p.a_in_b)}`);
-        out.push(`${p.b.provider} in ${p.a.provider}: ${pct(p.b_in_a)}`);
+        out.push(`${p.a.provider} in ${p.b.provider}: ${coverageText(direction(p, "a_in_b"))}`);
+        out.push(`${p.b.provider} in ${p.a.provider}: ${coverageText(direction(p, "b_in_a"))}`);
     }
     return [...new Set(out)];
 }
 
-/** The best measured coverage of `loser`'s copy in `winner`'s, over the group's scope pairs. */
-export function coverageOf(group: DbOverlapGroup, loser: string, winner: string): number | null {
-    let best: number | null = null;
+/** The best known coverage of `loser`'s copy in `winner`'s over the group's scope pairs, and whether
+ *  it was counted exactly (a pair's exact count stands in for its sampled estimate). */
+export function coverageInfo(group: DbOverlapGroup, loser: string, winner: string): CoverageInfo | null {
+    let best: CoverageInfo | null = null;
     for (const p of group.pairs) {
-        const v = p.a.provider === loser && p.b.provider === winner ? p.a_in_b : p.b.provider === loser && p.a.provider === winner ? p.b_in_a : null;
-        if (v !== null && v !== undefined && (best === null || v > best)) best = v;
+        const v =
+            p.a.provider === loser && p.b.provider === winner
+                ? direction(p, "a_in_b")
+                : p.b.provider === loser && p.a.provider === winner
+                  ? direction(p, "b_in_a")
+                  : null;
+        if (v && (best === null || v.value > best.value)) best = v;
     }
     return best;
+}
+
+/** The best known coverage of `loser`'s copy in `winner`'s, over the group's scope pairs. */
+export function coverageOf(group: DbOverlapGroup, loser: string, winner: string): number | null {
+    return coverageInfo(group, loser, winner)?.value ?? null;
 }
 
 /** The newest copy of a group by ingest date: the default "keep" suggestion. */
@@ -222,9 +252,11 @@ export function resolveSpec(
 /** The lowest coverage a bulk keep may be asked for, and its default (every node covered). */
 export const BULK_MIN_THRESHOLD = 0.5;
 export const BULK_DEFAULT_THRESHOLD = 1;
-/** Collections per resolve call: a drop removes each loser's partition, so a long list is sent in
- *  batches, each previewed (its own token) and confirmed in turn. */
+/** Collections per resolve call: a drop counts each loser's exact coverage (a full read) in its
+ *  preview and removes its partition in its confirm, so a long list is sent in batches -- smaller for
+ *  a drop -- each previewed (its own token) and confirmed in turn. */
 export const BULK_BATCH_SIZE = 25;
+export const BULK_DROP_BATCH_SIZE = 10;
 /** Overlap measured longer ago than this must be measured again before a bulk drop. */
 export const OVERLAP_STALE_MS = 24 * 60 * 60 * 1000;
 
@@ -239,8 +271,10 @@ export interface BulkPick {
     collection: string;
     /** The other providers, whose copies lose. */
     losers: string[];
-    /** The lowest of their coverages in the kept copy. */
+    /** The lowest of their coverages in the kept copy -- an estimate unless `exact`: the server
+     *  counts every row before a drop and refuses what falls short. */
     coverage: number;
+    exact: boolean;
     /** Bytes of the losing copies. */
     bytes: number;
 }
@@ -250,7 +284,7 @@ export interface BulkSelection {
     threshold: number;
     picked: BulkPick[];
     /** Groups holding the provider where another provider's coverage in it is below the threshold. */
-    below: {collection: string; coverage: number}[];
+    below: {collection: string; coverage: number; exact: boolean}[];
     /** Groups holding the provider with an unmeasured coverage: skipped, measure first. */
     unmeasured: {collection: string; providers: string[]}[];
     bytes: number;
@@ -267,19 +301,21 @@ export function bulkSelection(groups: readonly DbOverlapGroup[], provider: strin
         if (!g.providers.includes(provider)) continue;
         const losers = g.providers.filter((p) => p !== provider);
         if (losers.length === 0) continue;
-        const cov = losers.map((p) => [p, coverageOf(g, p, provider)] as const);
+        const cov = losers.map((p) => [p, coverageInfo(g, p, provider)] as const);
         const missing = cov.filter(([, c]) => c === null).map(([p]) => p);
         if (missing.length) {
             unmeasured.push({collection: g.collection, providers: missing});
             continue;
         }
-        const worst = Math.min(...cov.map(([, c]) => c as number));
+        const infos = cov.map(([, c]) => c as CoverageInfo);
+        const worst = Math.min(...infos.map((c) => c.value));
+        const exact = infos.every((c) => c.exact);
         if (worst + 1e-9 < threshold) {
-            below.push({collection: g.collection, coverage: worst});
+            below.push({collection: g.collection, coverage: worst, exact});
             continue;
         }
         const bytes = g.members.filter((m) => m.provider !== provider).reduce((s, m) => s + (m.bytes || 0), 0);
-        picked.push({collection: g.collection, losers, coverage: worst, bytes});
+        picked.push({collection: g.collection, losers, coverage: worst, exact, bytes});
     }
     return {provider, threshold, picked, below, unmeasured, bytes: picked.reduce((s, p) => s + p.bytes, 0)};
 }
@@ -306,7 +342,11 @@ export function chunk<T>(items: readonly T[], size: number): T[][] {
 
 /** The resolve specs of a bulk keep: the picked collections in batches, the threshold sent as
  *  `min_coverage` so the server checks it again. */
-export function bulkSpecs(sel: BulkSelection, mode: "shadow" | "drop", batchSize = BULK_BATCH_SIZE): DbResolveSpec[] {
+export function bulkSpecs(
+    sel: BulkSelection,
+    mode: "shadow" | "drop",
+    batchSize = mode === "drop" ? BULK_DROP_BATCH_SIZE : BULK_BATCH_SIZE,
+): DbResolveSpec[] {
     return chunk(
         sel.picked.map((p) => p.collection),
         batchSize,

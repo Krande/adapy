@@ -21,6 +21,7 @@ from types import SimpleNamespace
 os.environ.setdefault("ADA_VIEWER_STORAGE_KIND", "local")
 os.environ.setdefault("ADA_VIEWER_LOCAL_PATH", tempfile.mkdtemp(prefix="ada-test-storage-"))
 
+import asyncpg
 import pytest
 from fastapi.testclient import TestClient
 
@@ -438,6 +439,25 @@ def _entry(collection="collection-x", scope="projects/p1", revision="1", grant=T
     }
 
 
+def test_overlap_samples_rows_not_pages_and_reads_a_small_partition_whole():
+    assert ap._sample_sql("t", ap.SAMPLE_MAX) == "SELECT full_name, source_ref FROM t"
+    big = ap._sample_sql("t", 2_000_000)
+    assert "BERNOULLI (0.250000)" in big and "SYSTEM" not in big
+    assert big.endswith(f"LIMIT {ap.SAMPLE_CAP}")
+
+
+def test_an_exact_count_matches_by_full_name_else_source_ref_and_is_keyed_to_its_partitions():
+    sql = ap._exact_sql('"attr_p_l"', '"attr_p_w"')
+    assert 'w.full_name = l.full_name COLLATE "C"' in sql and "l.source_ref IN" in sql
+    loser = {"partition_name": "attr_p_l", "revision": "1", "ingested_at": datetime(2026, 11, 1, tzinfo=timezone.utc)}
+    winner = {"partition_name": "attr_p_w", "revision": "2", "ingested_at": None}
+    key = ap.exact_key(loser, winner)
+    assert key == ap.exact_key(dict(loser), dict(winner))
+    assert key != ap.exact_key({**loser, "revision": "1b"}, winner)
+    assert key != ap.exact_key(winner, loser)  # one key per direction
+    assert ap._pct(0.95) == "95%" and ap._pct(0.985) == "98.5%"
+
+
 def test_a_resolve_spec_is_canonical_whatever_order_the_collections_come_in():
     a = ap.resolve_spec_doc(
         keep_provider="provider-a",
@@ -686,6 +706,73 @@ async def test_a_resolve_preview_is_confirmed_once_with_its_token_and_spec():
         assert left == {other}
         with pytest.raises(dp.PurgeConflict):  # a token is good once
             await ap.confirm_resolve(w.pool, token=pre["token"], **spec)
+
+
+def _mixed_b_nodes() -> list[dict]:
+    """provider-b's copy: 30 nodes matched by full_name, 10 only by source_ref (renamed), 4 by
+    neither -- plus the shared root. 41 of 45 rows are held by provider-a's ``_nodes("a", 40)``."""
+    out = _nodes("b", 30)
+    for i in range(30, 40):
+        out.append({"node_id": f"b-{i}", "parent_id": "b-site", "full_name": f"/RENAMED/N{i}", "source_ref": f"=1/{i}",
+                    "kind": "EQUI", "depth": 2, "attrs": {"TYPE": "EQUI"}})  # fmt: skip
+    for i in range(100, 104):
+        out.append({"node_id": f"b-{i}", "parent_id": "b-site", "full_name": f"/ONLY-B/N{i}", "source_ref": f"=9/{i}",
+                    "kind": "EQUI", "depth": 2, "attrs": {"TYPE": "EQUI"}})  # fmt: skip
+    return out
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_a_drop_is_checked_on_the_exact_coverage_counted_over_every_row():
+    async with _world() as w:
+        await _ingest(w, "shared", w.a, _nodes("a", 40))
+        await _ingest(w, "shared", w.b, _mixed_b_nodes())
+        exact = 41 / 45
+        # Shadow: checked on the (whole-table, small) sample; nothing exact is counted.
+        shadow = await ap.resolve(w.pool, keep_provider=w.a, collections=[w.coll], mode="shadow", min_coverage=0.5)
+        [e] = shadow["collections"]
+        assert e["coverage_kind"] == "sampled"
+        # Drop: counted over every row, by full_name, else source_ref, and cached for these partitions.
+        drop = await ap.resolve(w.pool, keep_provider=w.a, collections=[w.coll], mode="drop", min_coverage=0.9)
+        [e] = drop["collections"]
+        assert e["coverage_kind"] == "exact" and e["coverage"] == pytest.approx(exact)
+        row = await w.pool.fetchrow(
+            "SELECT exact_a_in_b, exact_b_in_a FROM attr_overlaps WHERE collection = $1",
+            w.coll,
+        )
+        cached = [v for v in (row["exact_a_in_b"], row["exact_b_in_a"]) if v is not None]
+        assert cached == [pytest.approx(exact)]
+        [group] = [g for g in (await ap.list_overlaps(w.pool))["groups"] if g["collection"] == w.coll]
+        [pair] = group["pairs"]
+        b_side = "exact_a_in_b" if pair["a"]["provider"] == w.b else "exact_b_in_a"
+        assert pair[b_side] == pytest.approx(exact)
+        # Above the exact value: refused, and the reason says which coverage it was.
+        high = await ap.resolve(w.pool, keep_provider=w.a, collections=[w.coll], mode="drop", min_coverage=0.95)
+        assert high["collections"] == [] and high["refused"][0]["reason"] == "exact coverage 91.1% is below 95%"
+        # A shadow afterwards uses the cached exact count.
+        again = await ap.resolve(w.pool, keep_provider=w.a, collections=[w.coll], mode="shadow", min_coverage=0.5)
+        assert again["collections"][0]["coverage_kind"] == "exact"
+        # A reingest makes the cached count stale: no longer listed as exact.
+        await _ingest(w, "shared", w.b, _mixed_b_nodes()[:-1])
+        [group] = [g for g in (await ap.list_overlaps(w.pool))["groups"] if g["collection"] == w.coll]
+        assert group["pairs"][0][b_side] is None
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_an_exact_count_that_times_out_refuses_the_drop_but_not_a_shadow(monkeypatch):
+    async def too_slow(conn, loser, winner, *, timeout_ms=None):
+        raise asyncpg.QueryCanceledError("canceling statement due to statement timeout")
+
+    monkeypatch.setattr(ap, "exact_coverage", too_slow)
+    async with _world() as w:
+        await _ingest(w, "shared", w.a, _nodes("a", 20))
+        await _ingest(w, "shared", w.b, _nodes("b", 20))
+        drop = await ap.resolve(w.pool, keep_provider=w.a, collections=[w.coll], mode="drop", min_coverage=0.9)
+        assert drop["collections"] == []
+        assert drop["refused"][0]["reason"] == "exact coverage timed out; shadowing is still allowed"
+        shadow = await ap.resolve(w.pool, keep_provider=w.a, collections=[w.coll], mode="shadow", min_coverage=0.9)
+        assert [e["coverage_kind"] for e in shadow["collections"]] == ["sampled"]
 
 
 class _NoStorage:

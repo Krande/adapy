@@ -132,6 +132,9 @@ export interface DbOverlapGroup {
     /** Share of A's sampled nodes that B holds too (by full_name, else source_ref). */
     a_in_b: number | null;
     b_in_a: number | null;
+    /** Counted over every row (before a drop), while still counted on these very partitions. */
+    exact_a_in_b?: number | null;
+    exact_b_in_a?: number | null;
     sample_a: number;
     sample_b: number;
     match_key: string | null;
@@ -177,6 +180,9 @@ export interface DbResolveEntry {
   ingested_at: string | null;
   keep?: { scope: string; provider: string; rows: number; revision: string | null; ingested_at: string | null };
   coverage?: number | null;
+  /** What `coverage` is: counted over every row (always, for a drop) or from the sample. */
+  coverage_kind?: "exact" | "sampled";
+  sampled_coverage?: number | null;
   min_coverage?: number;
   action?: "shadow" | "drop";
   /** The provider grant created first, so the loser's scope reads the winner. */

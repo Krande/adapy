@@ -13,8 +13,9 @@ import {
     bulkKey,
     bulkSelection,
     bulkSpecs,
+    coverageInfo,
     coverageLines,
-    coverageOf,
+    coverageText,
     mergeResolveResults,
     newestProvider,
     overlapProviders,
@@ -72,7 +73,10 @@ export const ResolvePreview: React.FC<{result: DbResolveResult}> = ({result}) =>
                             <td>{e.provider}</td>
                             <td className="text-gray-500 break-all">{e.scope}</td>
                             <td className="text-gray-400">{e.keep ? `${e.keep.scope}${e.grant ? " (granted)" : ""}` : "—"}</td>
-                            <td className="text-right">{pct(e.coverage)}</td>
+                            <td className="text-right" data-coverage-kind={e.coverage_kind}>
+                                {pct(e.coverage)}
+                                {e.coverage_kind && <span className="text-gray-500"> {e.coverage_kind}</span>}
+                            </td>
                             <td className="text-right">{e.rows.toLocaleString()}</td>
                             <td className="text-right">{bytes(e.bytes)}</td>
                         </tr>
@@ -204,9 +208,9 @@ export const OverlapGroupRow: React.FC<{group: DbOverlapGroup; onDone: () => voi
             <div className="flex flex-wrap gap-3">
                 {group.providers.map((p) => {
                     const others = group.providers.filter((o) => o !== p);
-                    const cov = others.map((o) => coverageOf(group, o, p));
+                    const cov = others.map((o) => coverageText(coverageInfo(group, o, p)));
                     return (
-                        <div key={p} title={`Coverage of the others in ${p}: ${cov.map(pct).join(", ")}`}>
+                        <div key={p} title={`Coverage of the others in ${p}: ${cov.join(", ")} (a drop is checked on the exact count)`}>
                             <KeepAction collections={[group.collection]} provider={p} onDone={onDone}/>
                         </div>
                     );
@@ -418,6 +422,12 @@ export const BulkKeepBar: React.FC<{
             {sel && (
                 <div className="text-gray-400" data-bulk-selection>
                     <b className="text-gray-200">{sel.picked.length}</b> collection(s), {bytes(sel.bytes)} in the other providers' copies
+                    {sel.picked.some((p) => !p.exact) && (
+                        <span data-bulk-sampled>
+                            {" "}· {sel.picked.filter((p) => !p.exact).length} picked on sampled coverage
+                            {mode === "drop" ? "; the preview counts every row and refuses what falls short" : ""}
+                        </span>
+                    )}
                     {sel.below.length > 0 && <span> · {sel.below.length} below {pct(sel.threshold)}, left out</span>}
                     {sel.unmeasured.length > 0 && (
                         <span className="text-amber-300" data-bulk-unmeasured>
