@@ -85,6 +85,18 @@ const browserLabel = (name: string, lod: "sim" | "detail"): string =>
 export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
   const startCompileJob = makeStartCompileJob(set, get);
 
+  // The in-flight COMMITTED build, if one is already running for this model/lod (commit()'s own
+  // auto-compile landing back to back with another call to compile() for the same work, say):
+  // joined instead of racing a second startCompileJob for it. Both would share one toast key
+  // (the label is just the model's own name for the "sim" lod) and one compileJob slot, and
+  // whichever's async enqueue() happens to settle LAST would win that slot and that toast --
+  // which, ordered the wrong way round, could leave the toast stuck at its very first "queued"
+  // write forever (the run that actually finishes is the one that got superseded). Keyed by
+  // `${modelId}:${lod}`, not `force`: a forced recompile still joins a plain one already running
+  // for the same model/lod rather than starting a second one underneath it -- a real recompile
+  // can always be asked for again once this one settles.
+  const inFlightCompiles = new Map<string, Promise<void>>();
+
   // Build the CURRENT document in the browser (Pyodide/WASM) and show it.
   // LOCAL ONLY: nothing is uploaded or cached on the server (the browser has no
   // catalog DB, so its result is not the server's and must not stand in for it).
@@ -278,19 +290,36 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       }
       const active = get().active;
       if (!active) return;
+      // A build for this exact model/lod is already running: join it rather than starting a
+      // second one underneath it (see `inFlightCompiles`' own comment). Checked and reserved in
+      // the SAME synchronous tick (no `await` between the check and the `.set` below), so a
+      // second `compile()` call arriving anywhere from here on — however soon — sees the
+      // reservation already in place, closing the exact race `commit()`'s own fire-and-forget
+      // auto-compile (documentSlice.ts) opened against a call landing right behind it.
+      const key = `${active.modelId}:${lod}`;
+      const existing = inFlightCompiles.get(key);
+      if (existing) return existing;
       const label = lod === "detail" ? `${active.name} (detail)` : active.name;
-      const route = await routeBuild(lod, browserLabel(active.name, lod));
-      if (route === "done" || route === null) return;
-      await startCompileJob(label, lod, () =>
-        capabilities.procedural.compileModel(currentScopePart(), active.modelId, {
-          force,
-          lod,
-          engine: get().selectedEngine,
-          detailing: get().selectedDetailing,
-          detailingOptions: get().detailingOptionsPayload(),
-          runOnWorker: route.runOnWorker,
-        }),
-      );
+      const run = (async () => {
+        const route = await routeBuild(lod, browserLabel(active.name, lod));
+        if (route === "done" || route === null) return;
+        await startCompileJob(label, lod, () =>
+          capabilities.procedural.compileModel(currentScopePart(), active.modelId, {
+            force,
+            lod,
+            engine: get().selectedEngine,
+            detailing: get().selectedDetailing,
+            detailingOptions: get().detailingOptionsPayload(),
+            runOnWorker: route.runOnWorker,
+          }),
+        );
+      })();
+      inFlightCompiles.set(key, run);
+      try {
+        await run;
+      } finally {
+        if (inFlightCompiles.get(key) === run) inFlightCompiles.delete(key);
+      }
     },
 
     compilePreview: async (force = false, lod = "sim") => {
