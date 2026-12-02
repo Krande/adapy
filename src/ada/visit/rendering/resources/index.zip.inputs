@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 fa9e6e99cda7eacb2471ca8b4bba322ce5c611ea2544cfa64dd851a9cc96fc16
-bundle-sha256 a7afd9ea585f341292c241b1947ef159fd7551a9c5dd8b2a924352e564cf3764
+inputs-sha256 01cb43d901af1b5242101c1fc25c02e166d644b54c670d34f494bf2aebbe6bd0
+bundle-sha256 7d738796b2027d90aeed16d2a4ff7b99b4002ec3bef1db775a8eb0fc8f9e1fd8
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -757,7 +757,7 @@ src/frontend/src/plugins/pluginUiStore.ts 964311171a9ea8c32114d52b7f901abc2c24f1
 src/frontend/src/plugins/propertyProviders.ts 0b4cd1fcadaef8183cf2ef30d3b35025914822dd
 src/frontend/src/plugins/registry.generated.css 65b0f00a8c6dd85ec7550f5e38bd7d4679f56066
 src/frontend/src/plugins/registry.generated.ts a16322ca6cc5ded5f53b9333634397e460569d5e
-src/frontend/src/plugins/registry.ts 96bdea4f361e9a4198f8a1ee4e85ab886c3a3568
+src/frontend/src/plugins/registry.ts 6261af671c169228d9b34cde7cc6acf9f5c1309b
 src/frontend/src/plugins/registryTypes/playback.ts 3971fca8b3a69ab0b9d4e0b5055d0240a2fff3c0
 src/frontend/src/plugins/registryTypes/scene.ts ae5dea8afa772897d36aeacda821440bf716e930
 src/frontend/src/plugins/registryTypes/slots.ts bf364c1eaa5da00e4a18b0336054f63b34dab5b2
@@ -1061,6 +1061,7 @@ src/frontend/src/state/statsStore.ts fc335f6b8dadc2eee5ddca3fb55af764b03becc4
 src/frontend/src/state/tableNavStore.ts ac8cb56051389413a4baec37d0a32264ea6bdf9a
 src/frontend/src/state/themeStore.ts 39d64ea96dc2b0f55a340da1e4d25c3d02ad4778
 src/frontend/src/state/toolbarButtonsStore.ts cbde0d990044c9565a1a90bd327ae6418e9bb365
+src/frontend/src/state/topologyViewStore.ts e54e00c07e89898239d77295c92b7fbc7d3bd6af
 src/frontend/src/state/treeSetsStore.ts 697576029f90d361defd776c645b7920835cc17a
 src/frontend/src/state/treeViewStore.ts e45e7ca25008b54a5356a81d73bc01ef82f94599
 src/frontend/src/state/typeIconsStore.ts 7e234440029327c969bba29049527a13ce6b36d2
@@ -1100,7 +1101,7 @@ src/frontend/src/utils/cellbuilder/equipmentPreviewBox.ts 0a0d05499bf38c21197ec7
 src/frontend/src/utils/cellbuilder/groupView.ts 5db2810dc06d71792b8828be37d7993a5ef22af6
 src/frontend/src/utils/cellbuilder/groups.ts fcd1e26bae5b990c88f38221181975f7a73995e8
 src/frontend/src/utils/cellbuilder/history.ts 350ee507d5c4931075a8d1b4102de8a477a559b5
-src/frontend/src/utils/cellbuilder/include.ts 3b80ade2d24781bc2291b3335caf656ee3cedb74
+src/frontend/src/utils/cellbuilder/include.ts 85d6e6d7e9b09aac67fea909f1c68b23b00b678e
 src/frontend/src/utils/cellbuilder/localModelBrowser.ts 097a7c699cd28c5d95d6fb07d6a8a524c607687c
 src/frontend/src/utils/cellbuilder/localModelId.ts e191b72d98d9984d0f1e7ae48cb746dd47efe765
 src/frontend/src/utils/cellbuilder/loft.ts 4a75d6ec0e067eea9a4cc56e50fcf0407b9f2362
@@ -1429,6 +1430,7 @@ src/frontend/src/utils/scene/threeAppearance.ts 6552c93f67cfd327308889d6ce79e66f
 src/frontend/src/utils/scene/threeObjectColors.ts fca012da73ff29d8ac4b403e86068ac10fea0ada
 src/frontend/src/utils/scene/threeObjectFade.ts c18cfa8680d526ce127b5862b62cc7753cf86781
 src/frontend/src/utils/scene/threeViewportState.ts 677507fbeebb136c2a900ade95b1839f7db47cf5
+src/frontend/src/utils/scene/topologyTransparentView.ts e8393d54a03591b9dd110b15b44de85908398b9d
 src/frontend/src/utils/scene/updatePointSizes.ts 03fea5981020d8142368fef90d2bc4631deb0ced
 src/frontend/src/utils/scene/viewerHistory.ts 716340561b4d7d82d0db0959cca2dbef3636d9d9
 src/frontend/src/utils/scene/viewerHistoryBindings.ts abfb2d364cfbc9a1932c144217b76087d1066c99
@@ -1488,7 +1490,7 @@ src/frontend/src/utils/weldSymbols.ts 5591f36077c474b3cb2fc0075b60a81f1a7c80e9
 src/frontend/src/utils/weldTypeNames.ts 44a66f31d3a44606fde7a8da308c5b2c4c3d667d
 src/frontend/src/vendor-gifenc.d.ts a1eedc5ae72023ac9cd0f251d9ab8e7cc664ffdd
 src/frontend/src/viewer-core/app.ts 5524c70c9a62a8abbedd1b32c5007c2cbacb7fe4
-src/frontend/src/viewer-core/index.ts a1eb4aec53c2a696b10963c9207a516610b55117
+src/frontend/src/viewer-core/index.ts bc86e1f6b5df050720b907d6c6f21830ff4ce8fb
 src/frontend/src/viewer-core/layout.ts 574a8717ffaa58f848d91c89077b679c4fcc4fa0
 src/frontend/src/viewer-core/plugins.ts ba538bd6eeeee5a6a245836f202caf20c8677530
 src/frontend/src/viewer-core/scene.ts 4c281e6e1513ae9e7803508ce0457dd881dc6fcc
@@ -1546,6 +1548,7 @@ src/frontend/src/viewport/native/orientationGizmo.ts b4de3350f4d4c3de540c559ac21
 src/frontend/src/viewport/native/resultObjects.ts 20f35c7825afcf93211935b40343c166d63c0f47
 src/frontend/src/viewport/native/sectionGizmo.ts b09c7ae7c4fa588e63f0bc965ef24b84ec7886f4
 src/frontend/src/viewport/nullRenderer.ts f000d1ceac7645e6992b39f1b37497053beb3eeb
+src/frontend/src/viewport/pickThroughTransparency.ts 5781505508117aef1e52e66869ccdf6105f3049f
 src/frontend/src/viewport/picking.ts fbc670fe813a5b3aac920c4c233835695c017d2d
 src/frontend/src/viewport/sceneMirror.ts 7fbedda672786e4f964590b0a610efbf97e65119
 src/frontend/src/workers/feaEngine.worker.ts 9152fb16276d280dbf3be0193b37b0970b4a9c4a
