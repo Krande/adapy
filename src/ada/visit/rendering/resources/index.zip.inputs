@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 40dc57e14a6db7ab13c8be142e7e32f861c9e43e41c82736e0e0cdbb6f9582ba
-bundle-sha256 4dce66dfd5aaa1a1b590ee66eb4d1a013ef8381fc51b06d85ea92a1a520383b2
+inputs-sha256 e7e89401c80edf28e28061bb53ef4ae472feca447c7799fe846e87b796e9b5d4
+bundle-sha256 246f155f723c25b68ac11ffb008afab33929a72400df61dc40c9d0cb7942315b
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -63,7 +63,7 @@ src/frontend/src/assets/treeServerSearch.ts ebe4ded69e2c1783df44fe3b938509b8387a
 src/frontend/src/assets/treeSets.ts 21b4a3d0c1444cf6d4f562a0a85b2675d11be3e8
 src/frontend/src/assets/treeView.ts 58a412483eb148bb7186c703a25cec1f023d5f14
 src/frontend/src/assets/types.ts 537bb863f650f53adb266f5ff9a17f15ae361d0a
-src/frontend/src/assets/valueSuggestions.ts a62f4e24f83cc6d890fcca18a9064e06228245e6
+src/frontend/src/assets/valueSuggestions.ts a761651692b2de6a942599405fa4954e2b27e31f
 src/frontend/src/components/OptionsComponent.tsx f6266bc4631a3600fc88d9fd16a427f95c0e5b05
 src/frontend/src/components/ViewerWindow.tsx a9568e397344f73ead0c6606e829783590878ce5
 src/frontend/src/components/WebsocketStatusMenu.tsx a5beec21340fa1f2f16f21cd86a8033cf1ff955b
@@ -175,7 +175,7 @@ src/frontend/src/components/asset_browser/AssetBrowser.tsx c88e578aa7981326b74bf
 src/frontend/src/components/asset_browser/AssetFiles.tsx 02b903872e2974b362ea9f513ee079323259c66c
 src/frontend/src/components/asset_browser/AssetTree.tsx e423de79ed45e0ea2794ef46648455cee72efd93
 src/frontend/src/components/asset_browser/AssetsTab.tsx bfc4451a8b392162a0e05dc55bbb3aae0a034364
-src/frontend/src/components/asset_browser/AttributeSearchPanel.tsx b25573ed9a469bc83e6874184174ee5c4588abd4
+src/frontend/src/components/asset_browser/AttributeSearchPanel.tsx 8d02b37796eee5475168e01359cad74a0214c275
 src/frontend/src/components/asset_browser/AttributeSearchSection.tsx 9f66cc8b6cd5fde4598e97280173608e15529c18
 src/frontend/src/components/asset_browser/AttributeSearchWindow.tsx 664bb0d9d1312a24429c2c5b8aae01c804046222
 src/frontend/src/components/asset_browser/ChangeRunsPanel.tsx c9153dcddec750bcc5e0a1bf19d397d941ab6000
@@ -192,6 +192,7 @@ src/frontend/src/components/asset_browser/TreeOptionsPanel.tsx 71da6f8b607d659e7
 src/frontend/src/components/asset_browser/TreeServerHits.tsx cbd04681d286a6e198a4326b0a7d957c985e425b
 src/frontend/src/components/asset_browser/TreeSetsPanel.tsx 3c82796c9d64a7e903ac2899f31d5ad34fe78e2a
 src/frontend/src/components/asset_browser/TreeViewPanel.tsx b86221a4ef07cd9f99b28425fa7adaa074c624ea
+src/frontend/src/components/asset_browser/ValueCombobox.tsx b7216fcd4dd0df9ce8a659543e17d4fe74dbde1d
 src/frontend/src/components/asset_browser/assetsTab/AssetRowMenu.tsx 165f73309afcb44b8dcac08a6733c9fd0aae99b7
 src/frontend/src/components/asset_browser/assetsTab/Attributes.tsx 732c75a7e19729bbbe4ac73741192979a16cca10
 src/frontend/src/components/asset_browser/assetsTab/ChangedByFilter.tsx 7bb0bee8d23a0a83d6c5e7c5344baa6e90381709
@@ -785,7 +786,7 @@ src/frontend/src/services/api/adminStorage.ts 876bfae91e89de6e2bab9d720f589f92b7
 src/frontend/src/services/api/adminUsers.ts d83f7cea824196aed0f217df739542733266ecbb
 src/frontend/src/services/api/assetSchedules.ts 8570cbf18c2d6d4f416980519dc778165d2914a1
 src/frontend/src/services/api/assets.ts a5bec4ae2fcbb103ec421565333ea28209105180
-src/frontend/src/services/api/attributeSearch.ts 653027037025cdaef94b4393a95365546ee275d3
+src/frontend/src/services/api/attributeSearch.ts 2e8b69481d9cd8ca6fe45a655407537eb04e0227
 src/frontend/src/services/api/auth.ts e284808556c4231159e39c8a99f9ed8e136da12b
 src/frontend/src/services/api/clashCheck.ts 81a4790e0d7e678c09107bf1a5c4f8dc22693257
 src/frontend/src/services/api/client.ts 302282d6a62b09a0d7a80599ce33c21592ca033b
