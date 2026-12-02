@@ -47,9 +47,10 @@ export interface SelectionSlice {
    * only (Blender behaviour), so a locked move still aligns to a face/vertex
    * along the lock without hopping off the axis. */
   gizmoVertexSnap: boolean;
-  /** When translating a space cell, carry the equipment sitting inside it along
-   * with the cell (rigid move). On by default. */
-  moveEquipWithCell: boolean;
+  /** "Move equipment and openings with the space": when translating or resizing a space cell,
+   * carry its equipment (translate only) and its openings (translate: every side; resize: the
+   * dragged side only) along with it, rigidly (spaceRiders.ts). On by default. */
+  moveRidersWithCell: boolean;
   /** Allow dragging a cell face in the scene to resize it. Off by default —
    * resizing goes through the explicit resize gizmo so plain navigation never
    * accidentally reshapes a cell. */
@@ -69,6 +70,19 @@ export interface SelectionSlice {
   /** Right-click-a-port menu (choose Move / Rotate for that equipment port):
    * screen position + which port on which equipment it was opened on. */
   portMenu: { x: number; y: number; cellId: string; portName: string } | null;
+  /** A request to start the interactive extrude tool (the context menu's "Extrude"/"Extend"
+   * item) on `cellId` -- `faceIndex` for a box cell's face, omitted for a loft member (which
+   * extends along its own spine). The keyboard's E key starts the tool directly because the
+   * controller that handles it already holds the scene context; the menu (a plain React
+   * component) does not, so it leaves this request for `initScene.ts`'s store subscription --
+   * which does hold it -- to pick up and clear on its next tick. Selects the target first, the
+   * same way E acts on whatever is already selected. */
+  extrudeRequest: { cellId: string; faceIndex?: number } | null;
+  /** Select `cellId` (and its face, if given) and leave an `extrudeRequest` for the scene to
+   * start. No-op if the cell no longer exists (the menu's data went stale). */
+  requestExtrude: (cellId: string, faceIndex?: number) => void;
+  /** Clear a fulfilled (or abandoned) extrude request. */
+  clearExtrudeRequest: () => void;
   /** The equipment port currently being edited with a direct-manipulation
    * gizmo (translate = move the nozzle position, rotate = spin the outward
    * direction about the port anchor), or null. Independent of the cell gizmo
@@ -97,8 +111,8 @@ export interface SelectionSlice {
   setGizmoAxisLock: (axis: 0 | 1 | 2 | null) => void;
   /** Toggle vertex magnetism for the translate gizmo. */
   setGizmoVertexSnap: (on: boolean) => void;
-  /** Toggle carrying contained equipment when a cell is translated. */
-  setMoveEquipWithCell: (on: boolean) => void;
+  /** Toggle carrying a space's equipment and openings along when it is moved/resized. */
+  setMoveRidersWithCell: (on: boolean) => void;
   setFaceDragResize: (v: boolean) => void;
   openContextMenu: (x: number, y: number, cellId: string, faceIndex?: number) => void;
   closeContextMenu: () => void;
@@ -155,13 +169,13 @@ export interface SelectionSlice {
    * last id in `ids` that ends up selected, falling back to whatever else is still selected when
    * a toggle removed it. Unknown ids are dropped. */
   selectItems: (ids: readonly string[], mode: "only" | "add" | "toggle") => void;
-  /** The ids of a duplicate just placed by Shift+D, set by `duplicateSelection` in the same `set`
-   * as the selection it makes current -- null the rest of the time. While it is non-null, the
-   * "carry contained equipment along" rider rule (`equipContainedIn` in cellGizmo.ts,
-   * `equipmentInside` in multiMove.ts) only ever carries equipment that is itself one of these
-   * ids, never the original space's: the copy is placed exactly on top of its original, so a
-   * plain "centre inside the box" test would otherwise also catch the original's own equipment
-   * and move it away with the copy. Cleared by `selectItems` /
+  /** The ids of a duplicate just placed by Shift+D (or a mirror copy), set by `duplicateSelection`
+   * in the same `set` as the selection it makes current -- null the rest of the time. While it is
+   * non-null, the rider rule (`utils/cellbuilder/spaceRiders.ts`, used by cellGizmo.ts and
+   * multiMove.ts) only ever carries a rider that is itself one of these ids, never the original
+   * space's: the copy is placed exactly on top of its original, so a plain "centre inside the
+   * box"/"on this face" test would otherwise also catch the original's own equipment and
+   * openings and move them away with the copy. Cleared by `selectItems` /
    * `setSelection` / `selectCells` (the selection moves on) and at drag end (the copy has been
    * placed). */
   placingCopyIds: string[] | null;
@@ -194,12 +208,13 @@ export const createSelectionSlice: CellBuilderSlice<SelectionSlice> = (set, get)
     gizmoMode: "none",
     gizmoAxisLock: null,
     gizmoVertexSnap: true,
-    moveEquipWithCell: true,
+    moveRidersWithCell: true,
     faceDragResize: false,
     contextMenu: null,
     insertMenu: null,
     portMenu: null,
     portGizmo: null,
+    extrudeRequest: null,
     focusedSystemName: null,
     placingCopyIds: null,
     setPlacingCopyIds: (placingCopyIds) => set({ placingCopyIds }),
@@ -355,7 +370,7 @@ export const createSelectionSlice: CellBuilderSlice<SelectionSlice> = (set, get)
       set({ gizmoMode, gizmoAxisLock: null, portGizmo: null }),
     setGizmoAxisLock: (gizmoAxisLock) => set({ gizmoAxisLock }),
     setGizmoVertexSnap: (gizmoVertexSnap) => set({ gizmoVertexSnap }),
-    setMoveEquipWithCell: (moveEquipWithCell) => set({ moveEquipWithCell }),
+    setMoveRidersWithCell: (moveRidersWithCell) => set({ moveRidersWithCell }),
     setFaceDragResize: (faceDragResize) => set({ faceDragResize }),
     openContextMenu: (x, y, cellId, faceIndex) =>
       set({ contextMenu: faceIndex === undefined ? { x, y, cellId } : { x, y, cellId, faceIndex } }),
@@ -369,6 +384,23 @@ export const createSelectionSlice: CellBuilderSlice<SelectionSlice> = (set, get)
     openPortMenu: (x, y, cellId, portName) =>
       set({ portMenu: { x, y, cellId, portName }, contextMenu: null }),
     closePortMenu: () => set({ portMenu: null }),
+    requestExtrude: (cellId, faceIndex) =>
+      set((s) => {
+        const cell = s.cells[cellId];
+        if (!cell) return {};
+        const selection: BuilderSelection =
+          cell.kind !== "loft" && faceIndex !== undefined
+            ? { kind: "face", cellId, faceIndex }
+            : { kind: "cell", cellId };
+        return {
+          selection,
+          selectedCellIds: [cellId],
+          selectedRefIds: [],
+          contextMenu: null,
+          extrudeRequest: { cellId, faceIndex },
+        };
+      }),
+    clearExtrudeRequest: () => set({ extrudeRequest: null }),
     startPortGizmo: (cellId, portName, mode) =>
       // Starting a port edit clears the cell gizmo + the menu it came from.
       set({

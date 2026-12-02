@@ -108,3 +108,16 @@ test("insertEquipmentAtLocal: the keyboard insert's host cell is stored as the s
     assert.equal(eq.params.SPACE_NAME, "inner");
   });
 });
+
+test("insertEquipmentAtLocal: the seat z is the cell floor exactly, even off-grid (no quantize-induced float)", () => {
+  withModel(() => {
+    // A floor at 7.0 with a 0.65 grid step used to quantize to 7.15, floating the
+    // equipment above the floor instead of resting on it.
+    st().setGridStep(0.65);
+    const inner = cellByName("inner");
+    st().updateCell(inner.id, { origin: [inner.origin[0], inner.origin[1], 7.0] });
+    st().insertEquipmentAtLocal(inner.id, [1, 1]);
+    const eq = Object.values(st().cells).find((c) => c.kind === "equipment")!;
+    assert.equal(eq.origin[2], 7.0);
+  });
+});

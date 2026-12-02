@@ -88,6 +88,11 @@ export class MiniElement extends MiniNode {
   get tagName(): string {
     return this.nodeName;
   }
+  /** A `<select>`'s own `.options`: react-dom's host config reads this (and indexes/length on
+   *  it) to apply a controlled value -- a plain live array of its `<option>` children is enough. */
+  get options(): MiniElement[] {
+    return this.childNodes.filter((c): c is MiniElement => c instanceof MiniElement && c.tagName === "OPTION");
+  }
   setAttribute(k: string, v: string): void {
     this.attributes.set(k, String(v));
   }
@@ -223,6 +228,7 @@ export function pressKey(key: string, mods: { ctrl?: boolean; shift?: boolean; a
     preventDefault() {
       e.defaultPrevented = true;
     },
+    stopPropagation() {},
   };
   (win.dispatchEvent as (e: unknown) => boolean)(e);
   return !e.defaultPrevented;

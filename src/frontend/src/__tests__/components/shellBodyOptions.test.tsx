@@ -81,6 +81,7 @@ test("Settings: one tab per available section, in the classic order, the first o
     "Performance",
     "Calculations",
     "Controls",
+    "Settings profiles",
     "3D mouse",
     "Grid &amp; snapping",
     "External controls",
@@ -90,6 +91,17 @@ test("Settings: one tab per available section, in the classic order, the first o
   assert.match(html, /Build:/);
   const camera = renderToStaticMarkup(React.createElement(SettingsBody, { initialTab: "camera" }));
   assert.match(camera, /aria-selected="true"[^>]*>Controls</);
+});
+
+test("Controls keeps only the controls-and-shortcuts profile; the settings profile is its own page", () => {
+  const controls = renderToStaticMarkup(React.createElement(SettingsBody, { initialTab: "camera" }));
+  assert.match(controls, /data-controls-profile=""/);
+  assert.doesNotMatch(controls, /data-settings-profile=""/, "moved out to its own Settings page");
+
+  const profiles = renderToStaticMarkup(React.createElement(SettingsBody, { initialTab: "settings-profiles" }));
+  assert.match(profiles, /aria-selected="true"[^>]*>Settings profiles</);
+  assert.match(profiles, /data-settings-profile=""/);
+  assert.doesNotMatch(profiles, /data-controls-profile=""/);
 });
 
 test("a command that opens a setting has a Settings tab, and its control is on that tab", async () => {

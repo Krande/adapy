@@ -26,6 +26,7 @@ import type React from "react";
 
 import { runtime } from "@/runtime/config";
 import { useAnimationStore } from "@/state/animationStore";
+import { useAssetBrowserStore } from "@/state/assetBrowserStore";
 import { hasEmbeddedDoc, useCellBuilderStore } from "@/state/cellBuilderStore";
 import { useComponentControlsStore } from "@/state/componentControlsStore";
 import { useConnectionsOfferStore } from "@/state/connectionsOfferStore";
@@ -68,6 +69,7 @@ import { bindStoreFlag, watchStores } from "./bindings";
 import { CLASSIC_PRESET_ID, CLASSIC_ZONES } from "./layout";
 import type { PanelBinding, PanelBodyLoader, PanelPlacement, PanelProps, PanelSpec } from "./panel";
 import { getPanel, registerPanel } from "./registry";
+import { isMirroredWindow } from "./sceneActions";
 import { activeModeOpens, activeShellMode, builderPresence, subscribeShellModes } from "./shellModes";
 
 import { CORE_PANEL_IDS, CORE_PANEL_OWNER, type CorePanelId } from "./corePanelIds";
@@ -172,6 +174,10 @@ export function corePanelSpecs(): PanelSpec[] {
     {
       id: CORE_PANEL_IDS.tree,
       title: "Selection tree",
+      // "Outliner" is what more than one shell has called this panel for display; findable by
+      // either name even where a shell's own override title wins (basePanelTitle covers the
+      // other direction -- this panel's OWN registered title staying findable under a rename).
+      aliases: ["outliner"],
       icon: TreeViewIcon,
       hint: "Show or hide the selection tree",
       shortcut: "Shift+T",
@@ -188,10 +194,32 @@ export function corePanelSpecs(): PanelSpec[] {
       constraints: { requiresViewerProvider: true },
       placement: classic({ zone: CLASSIC_ZONES.tree, order: 10 }),
       toolbar: { order: 20 },
+      // Scene / Systems / Sources -- the asset browser's own tab strip (`AssetBrowser.tsx`),
+      // drawn INSIDE this panel, not a panel of its own. Systems and Sources only actually show
+      // as tabs in REST mode (`AssetBrowser`'s own `assetsTabAvailable`); Sources also loads
+      // models into a scene a mirrored (pop-out) window does not have.
+      tabs: [
+        { id: "files", label: "Scene" },
+        { id: "systems", label: "Systems", available: () => runtime.isRestMode() },
+        {
+          id: "assets",
+          label: "Sources",
+          aliases: ["assets", "storage browser", "providers"],
+          available: () => runtime.isRestMode() && !isMirroredWindow(),
+        },
+      ],
+      selectTab: (tabId) => {
+        if (tabId === "files" || tabId === "systems" || tabId === "assets") {
+          useAssetBrowserStore.getState().setTab(tabId);
+        } else {
+          console.warn(`[layout] Selection tree panel: unknown tab "${tabId}"`);
+        }
+      },
     },
     {
       id: CORE_PANEL_IDS.storage,
       title: "Storage",
+      aliases: ["files", "models", "project"],
       icon: StorageIcon,
       hint: "Storage",
       body: classicBody(CORE_PANEL_IDS.storage),

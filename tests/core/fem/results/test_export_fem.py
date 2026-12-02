@@ -7,13 +7,146 @@ text out. Pinned here: the drop rule, the record layouts a reader depends on
 round-trip, and that the exported deck describes the same mesh as the SIN.
 """
 
+from io import StringIO
+
 import numpy as np
 
-from ada.fem.formats.sesam.results.export_fem import export_fem_text, is_result_record
+from ada.fem.formats.sesam.read.deck_records import read_deck_records
+from ada.fem.formats.sesam.results.export_fem import (
+    _DATE_LINE_MARKER,
+    _date_lines,
+    _write_text_records,
+    export_fem_text,
+    is_result_record,
+)
 from ada.fem.formats.sesam.results.read_sif import read_sif_file
 from ada.fem.formats.sesam.results.read_sin import read_sin_file
 
 _SIN = "cantilever/sesam/static/shell/STATIC_SHELL_CANTILEVER_SESAMR1.SIN"
+
+
+class _FakeSin:
+    """A minimal stand-in for :class:`SinFile`, carrying only what
+    :func:`write_fem`'s text-record path reads: no binary decode needed to
+    pin the DATE record's *write* side, which is where the DATE-head defect
+    sits (the SIN fixture in this repo has no DATE record to decode from —
+    not every synthetic deck needs one, but the writer must still cope when
+    SESTRA happens to echo one back)."""
+
+    def __init__(self, text_records: dict):
+        self.type_blocks = {name: object() for name in text_records}
+        self._text = text_records
+
+    def iter_text_records(self, name):
+        return iter(self._text.get(name, []))
+
+
+def test_date_lines_drop_control_bytes_and_wrap_at_72():
+    """``iter_text_records`` hands back DATE's four banner lines collapsed
+    into one string (the SIN stores no line breaks); when a line was padded
+    with NUL instead of spaces, those bytes used to survive as control
+    characters in the middle of the exported text (the old writer only
+    ``rstrip``ped the very end of the whole blob). Every character here must
+    be printable ASCII, and the 72-wide wrap must be exact."""
+    garbled = "DATE:     2024-01-01    TIME:  08:00\x00\x00\x00PROGRAM:  ADA python   VERSION: 1\x00\x00"
+    lines = _date_lines(garbled)
+    assert all(line.isascii() and line.isprintable() for line in lines)
+    assert all(len(line) <= 72 for line in lines)
+    assert "\x00" not in "".join(lines)
+
+
+def test_date_lines_never_empty():
+    # NRECS must be at least 1: a zero-line DATE record is not well-formed.
+    assert _date_lines("") == [""]
+
+
+def test_date_lines_split_on_the_real_sins_line_marker_leaving_no_stray_header_bytes():
+    """A real SESTRA .SIN does not store DATE's four banner lines back to back with nothing
+    between them: each is led by its own 4-byte marker (confirmed against a real file), never a
+    stored line break. Synthesised here with neutral banner text, not copied from any real file.
+    An earlier version of this function only dropped non-printable bytes and rewrapped blindly at
+    72 characters, which left the marker's own printable byte (an ASCII "H") IN the text -- a
+    stray "H" opening every line but the first, and every later line shifted by the marker's
+    width. Splitting on the marker instead recovers the four lines exactly, each already carrying
+    its own leading 8 blanks, as SESTRA writes them."""
+    line1 = "        DATE:     01-Jan-2024         TIME:         00:00:00".ljust(72)
+    line2 = "        PROGRAM:  a solver              VERSION:      1.0.0".ljust(72)
+    line3 = "        COMPUTER: a test machine         INSTALLATION:".ljust(72)
+    line4 = "        USER:     a test user            ACCOUNT:"  # the real file's last line is
+    # shorter too: only the very end of the whole blob is ever rstrip-ped.
+    real_layout = _DATE_LINE_MARKER.join(["", line1, line2, line3, line4])
+
+    lines = _date_lines(real_layout)
+
+    assert lines == [line1, line2, line3, line4]
+    assert all(not line.startswith("H") for line in lines), "no stray marker byte opens a line"
+    assert all(line.isascii() for line in lines)
+
+
+def test_date_record_from_the_real_sin_byte_layout_has_no_double_indent():
+    """`_write_text_records`'s DATE branch end to end, fed text laid out the way a real SESTRA
+    .SIN stores it (marker-led lines, see the `_date_lines` test above for why that matters): the
+    written lines are exactly the source ones, with no second 8-blank indent piled on top of the
+    one each line already carries (the old writer's `f"        {text_line}"` doubled it)."""
+    line1 = "        DATE:     01-Jan-2024         TIME:         00:00:00".ljust(72)
+    line2 = "        PROGRAM:  a solver              VERSION:      1.0.0".ljust(72)
+    line3 = "        COMPUTER: a test machine         INSTALLATION:".ljust(72)
+    line4 = "        USER:     a test user            ACCOUNT:"
+    real_layout = _DATE_LINE_MARKER.join(["", line1, line2, line3, line4])
+    sin = _FakeSin({"DATE": [((1.0, 0.0, 4.0), real_layout)]})
+    out = StringIO()
+    _write_text_records(sin, "DATE", out)
+    lines = out.getvalue().splitlines()
+
+    assert lines[1:] == [line1, line2, line3, line4]
+    head = lines[0]
+    *_, nrecs, nbyte = (float(x) for x in head[8:].split())
+    assert (nrecs, nbyte) == (4.0, 72.0)
+
+
+def test_date_record_is_well_formed_and_round_trips():
+    """Pins the DATE-head defect: the DATE head used to be ``(4, TYPE,
+    SUBTYPE, 1)`` — NFIELD inserted where it does not belong, and NRECS
+    hard-coded to 1 regardless of how many banner lines there really were.
+    The correct head is ``TYPE SUBTYPE NRECS NBYTE`` with no NFIELD word,
+    and a stray second DATE record (seen on a real SESTRA file) must not be
+    emitted twice ahead of IDENT."""
+    garbled = (
+        "DATE:     2024-01-01    TIME:  08:00\x00\x00\x00"
+        "PROGRAM:  ADA python   VERSION: 1\x00\x00"
+        "COMPUTER: X86 Windows   INSTALLATION:\x00"
+        "USER:     redacted      ACCOUNT:    "
+    )
+    sin = _FakeSin({"DATE": [((1.0, 0.0, 99.0), garbled), ((1.0, 0.0, 99.0), "a stray duplicate, ignored")]})
+    out = StringIO()
+    _write_text_records(sin, "DATE", out)
+    text = out.getvalue()
+
+    assert text.isascii()
+    assert "\x00" not in text
+    lines = text.splitlines()
+    head = lines[0]
+    assert head.startswith("DATE")
+    type_, subtype, nrecs, nbyte = (float(x) for x in head[8:].split())
+    assert (type_, subtype, nbyte) == (1.0, 0.0, 72.0)
+    assert nrecs == len(lines) - 1  # exactly one DATE head, NRECS banner lines, no duplicate
+
+    # Round trip through adapy's own FEM-deck reader: wrapped in a minimal
+    # deck, DATE's NRECS must correctly tell the reader how many lines to
+    # skip (it does not otherwise parse the banner).
+    deck_text = (
+        "IDENT     1.00000000E+00  1.00000000E+00  3.00000000E+00  0.00000000E+00\n"
+        + text
+        + "IEND      0.00000000E+00  0.00000000E+00  0.00000000E+00  0.00000000E+00\n"
+    )
+    import pathlib
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        deck_path = pathlib.Path(tmp) / "deck.FEM"
+        deck_path.write_text(deck_text, encoding="ascii")
+        deck = read_deck_records(deck_path)
+    assert deck.numeric["IDENT"] == [[1.0, 1.0, 3.0, 0.0]]
 
 
 def test_result_record_rule():

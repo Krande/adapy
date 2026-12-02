@@ -30,6 +30,13 @@ export interface ModelState {
     // store to avoid stuffing THREE.Object3D refs into zustand).
     loadedSourceNames: ReadonlySet<string>;
 
+    // A source's glTF `asset.extras`, by source name: whatever a procedural engine
+    // embedded in the compiled GLB that core itself does not interpret (e.g. an engine's
+    // generated grid, under the `generated_grid` key) — core only carries it, keyed by
+    // the source name setupModelLoaderAsync loaded it under, for a plugin to read back
+    // (see `getAssetExtras` on `@/viewer-core/scene`). Cleared when the source unloads.
+    assetExtrasByName: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+
     // Functions to set the state
     setModelUrl: (
         url: string | null,
@@ -43,6 +50,8 @@ export interface ModelState {
     setZIsUp: (zIsUp: boolean) => void;
     setDefaultOrbitController: (OrbitController: boolean) => void;
     setLoadedSourceName: (name: string | null) => void;
+    /** Record (or, with `null`/an empty object, clear) `sourceName`'s glTF `asset.extras`. */
+    setAssetExtras: (sourceName: string, extras: Record<string, unknown> | null | undefined) => void;
     // Multi-model overlay tracking
     registerLoadedSource: (name: string, group: THREE.Group) => void;
     /** A source whose model a viewport holds itself, with no three.js group to keep: it is listed as
@@ -73,6 +82,7 @@ export const useModelState = create<ModelState>((set) => ({
     model_type: null,
     loadedSourceName: null,
     loadedSourceNames: new Set<string>(),
+    assetExtrasByName: {},
 
     setModelUrl: (url, scene_action) =>
         set({
@@ -103,6 +113,15 @@ export const useModelState = create<ModelState>((set) => ({
             loadedSourceNames: name === null ? new Set<string>() : new Set([name]),
         });
     },
+    setAssetExtras: (sourceName, extras) =>
+        set((s) => {
+            if (!extras || Object.keys(extras).length === 0) {
+                if (!(sourceName in s.assetExtrasByName)) return {};
+                const {[sourceName]: _dropped, ...next} = s.assetExtrasByName;
+                return {assetExtrasByName: next};
+            }
+            return {assetExtrasByName: {...s.assetExtrasByName, [sourceName]: extras}};
+        }),
     registerLoadedSource: (name, group) => {
         // Opens a session when there is none: the websocket REPLACE path
         // registers its group without naming the model first, and an overlay
@@ -177,7 +196,12 @@ export const useModelState = create<ModelState>((set) => ({
         useLineageStore.getState().unregister(name);
         setSourceExtension(name, null);
         set((s) => {
-            if (!s.loadedSourceNames.has(name)) return {};
+            let extrasByName = s.assetExtrasByName;
+            if (name in extrasByName) {
+                const {[name]: _dropped, ...rest} = extrasByName;
+                extrasByName = rest;
+            }
+            if (!s.loadedSourceNames.has(name)) return {assetExtrasByName: extrasByName};
             const next = new Set(s.loadedSourceNames);
             next.delete(name);
             // If the just-removed name was the highlighted one, fall
@@ -187,7 +211,7 @@ export const useModelState = create<ModelState>((set) => ({
                 s.loadedSourceName === name
                     ? (next.size ? Array.from(next).pop() ?? null : null)
                     : s.loadedSourceName;
-            return {loadedSourceNames: next, loadedSourceName: newHighlight};
+            return {loadedSourceNames: next, loadedSourceName: newHighlight, assetExtrasByName: extrasByName};
         });
         return group;
     },
@@ -199,7 +223,7 @@ export const useModelState = create<ModelState>((set) => ({
         // lines.
         useModelSessionStore.getState().close();
         useLineageStore.getState().clear();
-        set({loadedSourceNames: new Set<string>(), loadedSourceName: null});
+        set({loadedSourceNames: new Set<string>(), loadedSourceName: null, assetExtrasByName: {}});
     },
 }));
 
@@ -225,3 +249,11 @@ useModelState.subscribe((s, prev) => {
         noteSceneContent(s.loadedSourceNames.size > 0);
     }
 });
+
+/** `sourceName`'s glTF `asset.extras`, or undefined when none were read (no extras, or
+ * the source hasn't loaded through `setupModelLoaderAsync`). Re-exported on
+ * `@/viewer-core/scene` for a plugin that reads an engine-specific key out of it (e.g.
+ * an engine's `generated_grid`), which core itself does not interpret. */
+export function getAssetExtras(sourceName: string): Readonly<Record<string, unknown>> | undefined {
+    return useModelState.getState().assetExtrasByName[sourceName];
+}

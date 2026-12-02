@@ -215,9 +215,36 @@ function addDimension(
     return {axis, line, heads, headLen, label, bothEnds};
 }
 
-/** Put a drawn dimension line from `from` to `to`, its arrowheads pointing out of the ends. */
-function placeDimension(part: DimensionPart, from: Vec3, to: Vec3): void {
-    const {axis, line, heads, headLen, label} = part;
+/**
+ * Where a dimension line's length label sits, given its own `gap` (the same clearance the
+ * line itself was pushed out of the box by, see `dimensionLines`). The RESIZE handles are
+ * spheres at each box FACE's centre: the exact midpoint of an edge, with no clearance at all.
+ * A label at the line's own exact midpoint — offset from the box by only `gap` in the two axes
+ * across the line — shares that same midpoint coordinate along the line's own axis; in a
+ * near-axis view (one of those two other axes collapsing to screen depth), the label then lands
+ * on the SAME screen point as the handle, offset by just `gap`, which the label's own screen
+ * size can cover. Moving the label a quarter along the line (clear of the handle's midpoint
+ * on every axis) and doubling its clearance across the line (`gap` beyond the line's own)
+ * keeps it off the handle at any zoom, in any view.
+ */
+export function labelPlacement(from: Vec3, to: Vec3, axis: 0 | 1 | 2, sides: readonly [number, number], gap: number): Vec3 {
+    const t = 0.25;
+    const pos: Vec3 = [
+        from[0] + (to[0] - from[0]) * t,
+        from[1] + (to[1] - from[1]) * t,
+        from[2] + (to[2] - from[2]) * t,
+    ];
+    OTHER_AXES[axis].forEach((o, i) => {
+        pos[o] += sides[i] * gap;
+    });
+    return pos;
+}
+
+/** Put a drawn dimension line from `from` to `to`, its arrowheads pointing out of the ends.
+ * `label` places the length label off the line's exact midpoint (`labelPlacement`, resize
+ * only — a move's offset legs keep the midpoint, since the resize handles are hidden then). */
+function placeDimension(part: DimensionPart, from: Vec3, to: Vec3, label?: {sides: readonly [number, number]; gap: number}): void {
+    const {axis, line, heads, headLen, label: sprite} = part;
     const pos = line.geometry.getAttribute("position");
     pos.setXYZ(0, ...from);
     pos.setXYZ(1, ...to);
@@ -236,7 +263,7 @@ function placeDimension(part: DimensionPart, from: Vec3, to: Vec3): void {
         heads[0].position.copy(a).add(along);
         heads[0].quaternion.setFromUnitVectors(up, new THREE.Vector3().setComponent(axis, -dir));
     }
-    label.position.copy(a).add(b).multiplyScalar(0.5);
+    sprite.position.set(...(label ? labelPlacement(from, to, axis, label.sides, label.gap) : ([(a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2] as Vec3)));
 }
 
 /** Remove and free everything drawn in `group`. */
@@ -295,7 +322,7 @@ export function syncCellDimensions(
     const maxSize = Math.max(...cell.size);
     const lines = dimensionLines(cell, eye, gap);
     const parts = lines.map((d) => addDimension(group, d.axis, d.length, formatLength(d.length), maxSize, true));
-    const place = (ds: DimensionLine[]) => ds.forEach((d, i) => placeDimension(parts[i], d.from, d.to));
+    const place = (ds: DimensionLine[]) => ds.forEach((d, i) => placeDimension(parts[i], d.from, d.to, {sides: d.sides, gap}));
     place(lines);
     // Follow the camera round the box: the first line checks, before each frame, whether
     // another edge faces the camera now, and moves all three there (one more frame).

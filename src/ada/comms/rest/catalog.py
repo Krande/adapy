@@ -113,7 +113,7 @@ _OPENING_TYPES = (
         "name": "Door",
         "description": "A full-height doorway cut to the floor (jambs + lintel + threshold).",
         "subtype": "door",
-        "size": [0.9, 0.9, 2.1],
+        "size": [1.3, 1.3, 2.6],
     },
     {
         "slug": "window",

@@ -542,3 +542,78 @@ export interface SceneFace {
   start: number;
   length: number;
 }
+
+// ── Builder cell-menu items: a plugin's rows in the builder's 3D right-click menu for a picked
+// SPACE SIDE (e.g. a shell plugin's per-side "Add modification…"). Registration is
+// `registerBuilderCellMenuItems` on `@/viewer-core` directly (plugins/builderCellMenuItems.ts),
+// not `ctx.scene` -- it needs no live scene handle, only these types, so it stays in the
+// dependency-free entry point alongside the rest of the plugin-declaration surface. ──────────
+
+/** What a builder cell-menu item provider gets: the space cell's id, the box face index the
+ *  menu opened on, and that face as `BOX_FACE_SIDES` (utils/cellbuilder/snap.ts) describes it. */
+export interface BuilderCellMenuContext {
+  cellId: string;
+  faceIndex: number;
+  side: { axis: 0 | 1 | 2; positive: boolean; label: string };
+}
+
+/** One plugin-contributed row in the builder's 3D right-click menu for a space side. */
+export interface BuilderCellMenuItem {
+  key: string;
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  title?: string;
+}
+
+/** A plugin's source of builder cell-menu items (`registerBuilderCellMenuItems`). Called every
+ *  time the menu opens on a space's face; an empty return offers nothing for that pick. */
+export interface BuilderCellMenuItemProvider {
+  owner: string;
+  items(ctx: BuilderCellMenuContext): BuilderCellMenuItem[];
+}
+
+// ── Builder mirror riders: a plugin's own engine-owned rows that should come along when a space
+// is mirrored (e.g. a shell plugin's per-space config rows), alongside the builder's own
+// equipment/openings riders. Registration is `registerBuilderMirrorRiders` on `@/viewer-core`
+// directly (plugins/builderMirrorRiders.ts), same shape as the cell-menu items above. The Mirror
+// panel shows one checkbox per rider kind actually present for the spaces being mirrored
+// (built-in "Equipments"/"Openings" plus every registered plugin rider with a non-zero count),
+// default ticked; unticking a kind leaves it out of the mirror. `apply` runs for every TICKED
+// rider inside the SAME undo step as the mirror itself (the cells are already their mirrored
+// copies, and `ctx.spaceNameMap` is already filled in, by the time it runs). ──────────────────
+
+/** What a mirror rider's `count`/`apply` is handed. */
+export interface BuilderMirrorRiderContext {
+  /** Every SPACE actually being mirrored, by its ORIGINAL name -> its mirrored copy's new
+   *  name. Only spaces in the explicit selection (not e.g. a loft) -- a rider that cares about
+   *  a different kind of cell has nothing to key off here. */
+  spaceNameMap: ReadonlyMap<string, string>;
+  /** The mirror plane: the axis it is normal to, and its coordinate along that axis (both as
+   *  `utils/cellbuilder/mirror.ts`'s own `mirrorPlanePosition` computes them). */
+  axis: 0 | 1 | 2;
+  planePosition: number;
+  /** The STRUCTURE_NAME the mirrored selection is in, or `null` for one in the open (no
+   *  structure) -- a mixed-structure selection reads as the first mirrored space's own. */
+  structure: string | null;
+  /** The doc's current top-level extras (`docCodec.docExtras`'s own keys -- the engine-owned
+   *  lists the builder never parses), as they stand right before this rider runs. */
+  docExtras: Readonly<Record<string, unknown>>;
+}
+
+/** A plugin's own rider kind for the Mirror panel (`registerBuilderMirrorRiders`). */
+export interface BuilderMirrorRider {
+  /** Stable id (the panel's checkbox key, and `disabledRiders`' entries); also the owner --
+   *  registering the same id again replaces the earlier rider. */
+  id: string;
+  /** The checkbox's own label ("Modifications", say). */
+  label: string;
+  /** How many of this rider's own rows the CURRENT mirror would carry -- the panel's "(n)"
+   *  count. 0 hides the row rather than showing an empty one; thrown errors count as 0. */
+  count(ctx: BuilderMirrorRiderContext): number;
+  /** The next docExtras (the FULL object, like `setDocExtra`'s own values -- not a partial
+   *  merge) once this rider's own rows are carried over for `ctx.spaceNameMap`. Returns
+   *  `ctx.docExtras` unchanged when there is nothing to do; never mutates it in place. Run only
+   *  for a ticked rider, after the mirrored copies already exist, in the SAME undo step. */
+  apply(ctx: BuilderMirrorRiderContext): Readonly<Record<string, unknown>>;
+}

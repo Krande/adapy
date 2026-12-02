@@ -377,8 +377,8 @@ export default function ComposedLayout({spec, children}: {spec: UiShellSpec | nu
         <C />
       </Suspense>
     );
-    // `key={spec.id}`: without it, switching IN PLACE from one non-core shell to another keeps
-    // the same ChromeSlotBoundary instance (same position in the tree, same slot name), so a
+    // The key names the shell: without it, switching IN PLACE from one non-core shell to another
+    // keeps the same ChromeSlotBoundary instance (same position in the tree, same slot name), so a
     // boundary that had already crashed for the shell just left stayed crashed -- rendering
     // nothing for the new shell's own Header/Footer/Rail even though it never threw.
     // The key names the slot as well as the shell (`slotKey`): Header, Footer and the status bar

@@ -152,9 +152,17 @@ test("the root entry point re-exports only the dependency-free leaves", () => {
     "@/utils/cellbuilder/blueprintColours",
     // The builder refs' types (type-only here; the module's own imports are types too).
     "@/state/cellbuilder/refsSlice",
+    // Builder cell-menu items: a plain module-level registry, no store or DOM (unlike builder
+    // refs, which need the store to refresh their projection).
+    "@/plugins/builderCellMenuItems",
+    // Builder mirror riders: same shape -- a plain module-level registry, no store or DOM.
+    "@/plugins/builderMirrorRiders",
+    "@/plugins/registryTypes/scene",
     // Weld types as people read them: the symbols (generated geometry, no imports) and the short names.
     "@/utils/weldSymbols",
     "@/utils/weldTypeNames",
+    // Settings profile sections: the registry and its types only, no imports at all.
+    "@/utils/settings/settingsProfile",
   ];
   const specs = importSpecifiers(readFileSync(join(facadeDir, "index.ts"), "utf8"));
   const offenders = specs.filter((s) => !DEP_FREE_LEAVES.includes(s));

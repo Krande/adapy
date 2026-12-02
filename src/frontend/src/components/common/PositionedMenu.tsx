@@ -38,6 +38,10 @@ export interface KebabMenuItem {
     /** Optional tooltip on the menu item itself — useful for
      *  surfacing why an action is disabled. */
     title?: string;
+    /** Optional keyboard-equivalent hint, right-aligned in muted text (e.g. ``"E"``,
+     *  ``"Shift+D"``) — for an item that mirrors a key the same scene already binds, so a user
+     *  who knows the key learns it, and one who doesn't still has the menu. */
+    shortcut?: string;
 }
 
 export type MenuAnchor =
@@ -185,7 +189,10 @@ export const PositionedMenu: React.FC<PositionedMenuProps> = ({
                                 {item.icon}
                             </span>
                         )}
-                        <span className="truncate">{item.label}</span>
+                        <span className="flex-1 truncate">{item.label}</span>
+                        {item.shortcut && (
+                            <kbd className="shrink-0 text-[10px] text-gray-500">{item.shortcut}</kbd>
+                        )}
                     </button>
                 </React.Fragment>
             ))}

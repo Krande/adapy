@@ -20,7 +20,7 @@ import {CORE_PANEL_OWNER} from "../corePanelIds";
 import {CLASSIC_PRESET_ID, CLASSIC_ZONES, DOCKED_PRESET_ID, type LayoutDoc} from "../layout";
 import {useCustomisablePanels as useServedCustomisablePanels} from "../customisable";
 import type {PanelAction, PanelId, PanelMenuItem, RegisteredPanel} from "../panel";
-import {adoptNewPanels, dockInGridDoc, dockPanel, floatPanel, floatPanelAt, gridOf} from "../reducers";
+import {adoptNewPanels, dockInGridDoc, dockPanel, floatPanel, floatPanelAt, gridOf, whereOpen} from "../reducers";
 import {canPopOut} from "../popout";
 import {getPanel, isPanelAvailable, listPanels} from "../registry";
 import {hide, reveal} from "../reveal";
@@ -59,6 +59,13 @@ export function isOverlayPanel(p: RegisteredPanel): boolean {
 /** Where a dock id goes in the grid when the shell maps it to no group that exists: that edge of the view. */
 const DOCK_EDGE: Readonly<Record<string, DockEdge>> = {left: "left", bottom: "bottom"};
 
+/** Where `dock` lands in `doc`'s grid under the served shell's current `docks` mapping: the
+ *  group it maps to (while that group still exists), else that dock's own edge of the view. */
+function dockTargetFor(doc: LayoutDoc, dock: string, docks: Readonly<Record<string, string>>): GridTarget {
+  const group = docks[dock];
+  return group && findNode(gridOf(doc), group) ? {node: group, edge: "center"} : {node: VIEWPORT_NODE, edge: DOCK_EDGE[dock] ?? "right"};
+}
+
 /**
  * In a composed shell, place each plugin panel that names a dock, once (the
  * document's `known`): into the group the shell maps that dock to, else at that
@@ -96,15 +103,38 @@ export function adoptDockedPanels(): void {
       // A floating dock starts in a window of the layout, below; an overlay stays with its region.
       if (dock === "float") floated.add(id);
       if (dock === "float" || dock === "overlay" || !docks) continue;
-      const group = docks[dock];
-      const target: GridTarget =
-        group && findNode(gridOf(out), group) ? {node: group, edge: "center"} : {node: VIEWPORT_NODE, edge: DOCK_EDGE[dock] ?? "right"};
-      out = dockInGridDoc(out, id, target);
+      out = dockInGridDoc(out, id, dockTargetFor(out, dock, docks));
     }
     return out;
   });
   // Where it floats the first time; it shows there once it is opened.
   for (const id of floated) floatOut(id);
+}
+
+/**
+ * Dock `id` into the served composed shell's current document, UNLESS it is already placed
+ * somewhere in it (the grid, a float, or a zone) -- the one piece of `adoptDockedPanels`'s
+ * per-panel placement rule still missing for `reveal`/`revealPanel`: that bulk pass only ever
+ * adopts a PLUGIN panel that names its own dock, so a panel with none at all (core's own, almost
+ * always -- Sources' host panel, Attribute search, ...) is left stranded the first time a user
+ * asks for it by name (the command palette above all): its binding flips, but the composed
+ * shell's current mode never placed it anywhere to actually show it. A no-op in core's own
+ * (non-composed) UI, and for a panel whose OWN dock is "float" or "overlay" (left to its window
+ * / its plugin's own region, never forced into the grid). Idempotent: a panel a shell -- or the
+ * user -- already placed, docked or not, is returned untouched.
+ */
+export function dockForReveal(doc: LayoutDoc, id: PanelId): LayoutDoc {
+  if (!servedClassicShell() || whereOpen(doc, id) !== null) return doc;
+  const p = getPanel(id);
+  // Same two structural requirements `canDock` checks: nothing renders in a grid group without
+  // frameless content, and a panel that opted out of docking stays opted out here too.
+  if (!p || !p.capabilities.dockable || !p.content) return doc;
+  const dock = dockOf(p);
+  if (dock === "float" || dock === "overlay") return doc;
+  // No dock declared at all: the right edge of the view -- the same default `dockTargetFor`
+  // falls back to for a dock the shell's own arrangement does not map to any group.
+  const target = dock ? dockTargetFor(doc, dock, arrangementOf().docks ?? {}) : ({node: VIEWPORT_NODE, edge: "right"} as GridTarget);
+  return dockInGridDoc(doc, id, target);
 }
 
 /** Plugin panels shown in a place of the layout's own (a group, a window) rather than their region. */

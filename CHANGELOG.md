@@ -2,6 +2,15 @@
 
 
 
+## v0.189.0 (2026-12-02)
+
+### Feature
+
+* feat(viewer): mirror, settings profiles, panel reveal, colour by design properties, and builder fixes (#617)
+
+Co-authored-by: Claude Opus 5.5 (1M context) &lt;noreply@anthropic.com&gt; ([`56c1aec`](https://github.com/Krande/adapy/commit/56c1aec614409c64e8bc2955ce10c9628791e5ab))
+
+
 ## v0.188.0 (2026-12-01)
 
 ### Feature

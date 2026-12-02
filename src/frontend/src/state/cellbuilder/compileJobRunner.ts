@@ -12,8 +12,19 @@ import {capabilities} from "@/services/capabilities";
 import {useStatsStore} from "@/state/statsStore";
 import {postPreviewReady} from "@/utils/cellbuilder/proceduralChannel";
 import type {CellBuilderGet, CellBuilderSet} from "./state";
-import {currentScopePart, setProceduralToast} from "./shared";
+import {currentScopePart, nextId, proceduralToastKey, setProceduralToast} from "./shared";
 import {modelMaxX} from "./bounds";
+
+// Which run (below) currently owns each toast key's writes, by `proceduralToastKey(label)`. Two
+// calls to `startCompileJob` sharing a label (and so a toast key) is meant to be impossible for
+// `compile()` itself now (jobsSlice.ts's own `inFlightCompiles`), but the toast is the GLOBAL,
+// label-keyed `useConversionStore` -- reachable by any caller sharing a label, today or later --
+// so this guards it on its own terms too: a run's writes only land while it is still the key's
+// CURRENT one; a run superseded by a later one for the same key goes quiet instead of racing
+// its own final state (done/error/cached) against the other's, which could otherwise leave the
+// toast stuck at whichever one's write happened to land last — including the very first
+// "queued" write, if that run turns out to be the one superseded.
+const currentRunByKey = new Map<string, string>();
 
 export function makeStartCompileJob(set: CellBuilderSet, get: CellBuilderGet) {
   // Drive a procedural build (a committed compile OR an ephemeral preview) to
@@ -29,7 +40,24 @@ export function makeStartCompileJob(set: CellBuilderSet, get: CellBuilderGet) {
       cached?: boolean;
     }>,
   ): Promise<void> => {
-    setProceduralToast(label, {
+    // Claimed up front, synchronously: this run is the key's current one until (if ever) a
+    // later call for the same label claims it instead.
+    const toastKey = proceduralToastKey(label);
+    const runToken = nextId();
+    currentRunByKey.set(toastKey, runToken);
+    const isCurrent = () => currentRunByKey.get(toastKey) === runToken;
+    // `setProceduralToast` itself, except a no-op once superseded -- so every write below stays
+    // exactly what it was, just routed through the one place that can no longer land out of turn.
+    const writeToast: typeof setProceduralToast = (name, patch) => {
+      if (isCurrent()) setProceduralToast(name, patch);
+    };
+    // The run that finishes (done/error/cached) releases the key for the NEXT compile of this
+    // model/lod, but only if it is still the one holding it -- a superseded run must not clear a
+    // later run's own claim out from under it.
+    const release = () => {
+      if (isCurrent()) currentRunByKey.delete(toastKey);
+    };
+    writeToast(label, {
       status: "queued",
       stage: "queued",
       progress: 0,
@@ -132,12 +160,13 @@ export function makeStartCompileJob(set: CellBuilderSet, get: CellBuilderGet) {
         set({
           compileJob: { jobId: null, derivedKey: res.derived_key, status: "cached" },
         });
-        setProceduralToast(label, {
+        writeToast(label, {
           status: "done",
           progress: 1,
           stage: "cached",
           derivedKey: res.derived_key,
         });
+        release();
         autoShow();
         broadcast(res.derived_key);
         void fetchCompileLog(res.derived_key, null);
@@ -147,7 +176,7 @@ export function makeStartCompileJob(set: CellBuilderSet, get: CellBuilderGet) {
       set({
         compileJob: { jobId: res.job_id, derivedKey: res.derived_key, status: "queued" },
       });
-      setProceduralToast(label, {
+      writeToast(label, {
         status: "queued",
         stage: "queued",
         jobId: res.job_id ?? "",
@@ -161,12 +190,13 @@ export function makeStartCompileJob(set: CellBuilderSet, get: CellBuilderGet) {
           const st = await capabilities.procedural.jobStatus(jobId);
           if (st.status === "done") {
             set({ compileJob: { ...cur, status: "done" } });
-            setProceduralToast(label, {
+            writeToast(label, {
               status: "done",
               progress: 1,
               stage: st.stage || "ready",
               derivedKey: st.derived_key || cur.derivedKey || "",
             });
+            release();
             autoShow();
             broadcast(st.derived_key || cur.derivedKey || "");
             void fetchCompileLog(st.derived_key || cur.derivedKey || "", jobId);
@@ -177,17 +207,18 @@ export function makeStartCompileJob(set: CellBuilderSet, get: CellBuilderGet) {
             set({
               compileJob: { ...cur, status: "error", error: st.error ?? "compile failed" },
             });
-            setProceduralToast(label, {
+            writeToast(label, {
               status: "error",
               stage: st.stage || "",
               error: st.error ?? "compile failed",
             });
+            release();
             // A failed compile still persists its log (errors are inspectable).
             void fetchCompileLog(cur.derivedKey || "", jobId);
             return;
           }
           set({ compileJob: { ...cur, status: "running" } });
-          setProceduralToast(label, {
+          writeToast(label, {
             status: "running",
             progress: st.progress ?? 0,
             stage: st.stage || "",
@@ -197,14 +228,16 @@ export function makeStartCompileJob(set: CellBuilderSet, get: CellBuilderGet) {
         } catch (e) {
           const error = e instanceof Error ? e.message : String(e);
           set({ compileJob: { ...cur, status: "error", error } });
-          setProceduralToast(label, { status: "error", error });
+          writeToast(label, { status: "error", error });
+          release();
         }
       };
       setTimeout(poll, 1500);
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e);
       set({ compileJob: { jobId: null, derivedKey: "", status: "error", error } });
-      setProceduralToast(label, { status: "error", error });
+      writeToast(label, { status: "error", error });
+      release();
     }
   };
 

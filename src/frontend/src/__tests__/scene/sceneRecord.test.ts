@@ -7,12 +7,14 @@ import {assetSourceName} from "@/assets/delivery";
 import {
     EMPTY_SCENE_RECORD,
     goneFiles,
+    parseRecordedProcedural,
     parseSceneRecord,
     readSceneRecord,
     recordedAsset,
     recordedSourceName,
     removedNames,
     restorePlan,
+    sceneRecordEmpty,
     sceneRecordKey,
     serialiseSceneRecord,
     updateSceneRecord,
@@ -132,6 +134,20 @@ test("records are kept per scope; an empty one removes its entry; failures are s
     };
     assert.deepEqual(readSceneRecord("x", throwing), EMPTY_SCENE_RECORD);
     writeSceneRecord("x", {v: 1, models: [file], camera: null}, throwing);
+});
+
+test("the open procedural model round-trips with the rest of the record, and is parsed/dropped like everything else", () => {
+  const rec: SceneRecord = {v: 1, models: [file], camera: null, procedural: {modelId: "m1", name: "beam-frame"}};
+  assert.deepEqual(parseSceneRecord(serialiseSceneRecord(rec)), rec);
+  // No name: still a valid record (the id is all a restore needs).
+  const noName: SceneRecord = {v: 1, models: [], camera: null, procedural: {modelId: "m2"}};
+  assert.deepEqual(parseSceneRecord(serialiseSceneRecord(noName)), noName);
+  assert.equal("name" in parseRecordedProcedural({modelId: "m2", name: ""})!, false);
+  // Malformed: no id, or not an object, parses to nothing -- dropped quietly, not thrown.
+  for (const raw of [null, {}, {modelId: 5}, {name: "x"}, "m1"]) assert.equal(parseRecordedProcedural(raw), null, JSON.stringify(raw));
+  // A record naming only the procedural model (no files, no camera) is not empty.
+  assert.equal(sceneRecordEmpty({v: 1, models: [], camera: null, procedural: {modelId: "m1"}}), false);
+  assert.equal(sceneRecordEmpty({v: 1, models: [], camera: null}), true);
 });
 
 test("goneFiles: a recorded file the scope no longer has is dropped, once; an unreachable server drops none", () => {

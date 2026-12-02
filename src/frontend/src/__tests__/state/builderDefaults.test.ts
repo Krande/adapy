@@ -77,3 +77,34 @@ test("without the engine on the server, core's defaults stay", async () => {
   await settle();
   assert.equal(useCellBuilderStore.getState().selectedEngine, "adapy-default");
 });
+
+// What a brand-new procedural model opens with.
+test("newModelSeed: null with no shell, or no newModelDoc hook, installed", async () => {
+  assert.equal(await D.newModelSeed(), null);
+  D.setBuilderDefaults({}); // a shell that only sets engine/blueprint, not newModelDoc
+  assert.equal(await D.newModelSeed(), null);
+});
+
+test("newModelSeed: returns what the shell's hook answers, sync or async", async () => {
+  const seed = { engine: "capability-engine", doc: { spaces: [], equipments: [] } as never };
+  D.setBuilderDefaults({ newModelDoc: () => seed });
+  assert.deepEqual(await D.newModelSeed(), seed);
+
+  D.setBuilderDefaults({ newModelDoc: async () => seed });
+  assert.deepEqual(await D.newModelSeed(), seed);
+
+  D.setBuilderDefaults({ newModelDoc: () => null });
+  assert.equal(await D.newModelSeed(), null);
+});
+
+test("newModelSeed: a throwing or rejecting hook resolves to null, not an error", async () => {
+  D.setBuilderDefaults({
+    newModelDoc: () => {
+      throw new Error("template lookup unavailable");
+    },
+  });
+  assert.equal(await D.newModelSeed(), null);
+
+  D.setBuilderDefaults({ newModelDoc: async () => Promise.reject(new Error("server round trip failed")) });
+  assert.equal(await D.newModelSeed(), null);
+});

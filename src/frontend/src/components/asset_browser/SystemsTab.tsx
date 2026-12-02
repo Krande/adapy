@@ -14,6 +14,7 @@ import {Chevron, NodeGlyph} from "@/components/tree_view/treeGlyphs";
 import {nodeRelationsApi, type SystemMember, type SystemSummary} from "@/services/api/nodeRelations";
 import {useViewerStores} from "@/state/AdaViewerContext";
 import {currentScope, loadedCollections, loadMembers, membersOf, selectNames, systemKindLabel} from "@/utils/systems/systems";
+import {sharedTreeDndManager} from "@/utils/dnd/sharedDndManager";
 
 interface SysNode {
     id: string;
@@ -333,6 +334,10 @@ const SystemsTab: React.FC = () => {
                     height={height}
                     rowHeight={ROW_HEIGHT}
                     data={data}
+                    // Shared with every other react-arborist Tree in core (TreeViewComponent's
+                    // Scene tree) -- see sharedDndManager.ts for why a Tree with no dndManager
+                    // crashes once a second one mounts alongside it.
+                    dndManager={sharedTreeDndManager}
                     disableDrag
                     disableDrop
                     disableEdit

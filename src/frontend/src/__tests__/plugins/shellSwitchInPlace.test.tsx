@@ -286,6 +286,35 @@ test("a crashed chrome slot resets on an in-place switch to a different shell, i
   }
 });
 
+test("a shell with both a header and a footer draws them without two children sharing one key", async () => {
+  const spec: import("@/plugins/uiShells").UiShellSpec = {
+    id: "t-two-slots",
+    label: "Two slots",
+    chrome: { header: header("data-two-header"), footer: header("data-two-footer") },
+  };
+  const errors: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    errors.push(args.map(String).join(" "));
+  };
+  const el = dom.container();
+  const root = createRoot(el as unknown as Element);
+  try {
+    await act(async () => root.render(React.createElement(ComposedLayout, { spec }, React.createElement("div", { "data-body": "" }))));
+    await flush();
+    assert.ok(el.querySelector("[data-two-header]") && el.querySelector("[data-two-footer]"), "both slots are drawn");
+    assert.deepEqual(
+      errors.filter((e) => e.includes("same key")),
+      [],
+      "each slot's boundary has a key of its own",
+    );
+  } finally {
+    console.error = origError;
+    await act(async () => root.unmount());
+    U.resetUiShells();
+  }
+});
+
 test("a shell's header, footer and status bar are all gone after an in-place switch to core's UI, and back, repeatedly", async () => {
   // Header, Footer and the status bar are siblings. With the shell's id as the key of each, React
   // saw duplicate keys and lost track of the header: after an in-place switch to core's own UI the
@@ -389,4 +418,74 @@ test("after an in-place switch the page's pop-outs still boot into the shell it 
     localStorage.removeItem(U.UI_SHELL_STORAGE_KEY);
     U.resetUiShells();
   }
+});
+
+// The tests above call ComposedLayout DIRECTLY (`show(spec)`), which is not quite the real tree
+// -- `app.tsx`'s `ShellBody` reaches it through ANOTHER lazy indirection
+// (`React.lazy(() => import("./layout/ComposedLayout"))`), and the whole thing is mounted by
+// UiShellHost's OWN switch-host wiring (`setUiShellSwitchHost`), not a direct `root.render` per
+// step. This test reproduces that shape as closely as the harness can without a real 3D canvas
+// (`children` stands in for `<LayoutRoot/>`, as `ComposedLayout`'s own docstring says it may),
+// and drives the switch the way `setActiveUiShell` really does, through `UiShellHost`.
+test("switching Docked -> Classic -> Docked through the real lazy-ComposedLayout + UiShellHost path mounts one header each time", async () => {
+  U.resetUiShells();
+  const { seen: headerSeen, Probe: HeaderProbe } = counter();
+  const { seen: bodySeen, Probe: BodyProbe } = counter();
+  // A composed shell shaped like Docked: its own header (a "File" menu), mounted the way a real
+  // plugin shell's chrome is -- `header()` returns a fresh lazy-loaded module each time core asks.
+  const dockedHeader = () =>
+    Promise.resolve({
+      default: () => React.createElement(HeaderProbe, { label: "docked-header" }, React.createElement("span", null, "File")),
+    });
+  const docked: import("@/plugins/uiShells").UiShellSpec = {
+    id: "t-docked",
+    label: "Docked",
+    chrome: { header: dockedHeader, toolbar: false },
+  };
+  U.registerUiShell({ id: U.CORE_UI_SHELL_ID, label: "Classic", load: () => Promise.resolve({ default: () => null }) }, "core");
+  U.registerUiShell(docked, "core");
+
+  // Exactly app.tsx's ShellBody: a lazy ComposedLayout, resolved once and reused -- not the test
+  // file's own direct `<ComposedLayout>` import.
+  const LazyComposedLayout = React.lazy(() => import("@/layout/ComposedLayout"));
+  const FakeCoreRoot: React.FC<{ shellId: string }> = ({ shellId }) => {
+    const spec = U.getUiShell(shellId);
+    return React.createElement(
+      React.Suspense,
+      { fallback: null },
+      React.createElement(
+        LazyComposedLayout,
+        { spec: spec && U.isComposedShell(spec) ? spec : null },
+        React.createElement(BodyProbe, { label: shellId }),
+      ),
+    );
+  };
+
+  const el = dom.container();
+  const root = createRoot(el as unknown as Element);
+  await act(async () => root.render(React.createElement(UiShellHost, { coreRoot: () => Promise.resolve({ default: FakeCoreRoot }) })));
+  await flush();
+  assert.equal(bodySeen.mounts, 1, "the body (where the canvas lives) mounted once on boot");
+  assert.equal(headerSeen.mounts, 0, "Classic: no Docked header yet");
+
+  const fileMenus = () => el.querySelectorAll('[data-probe="docked-header"]').length;
+
+  await act(async () => U.setActiveUiShell("t-docked", { reason: "switcher" }));
+  await flush();
+  assert.equal(fileMenus(), 1, "Docked: exactly one File menu");
+  assert.deepEqual(headerSeen, { mounts: 1, unmounts: 0 });
+
+  await act(async () => U.setActiveUiShell(U.CORE_UI_SHELL_ID, { reason: "options" }));
+  await flush();
+  assert.equal(fileMenus(), 0, "Classic: Docked's header is gone, not left behind");
+  assert.deepEqual(headerSeen, { mounts: 1, unmounts: 1 }, "unmounted, not merely hidden");
+
+  await act(async () => U.setActiveUiShell("t-docked", { reason: "switcher" }));
+  await flush();
+  assert.equal(fileMenus(), 1, "Docked again: exactly one File menu, not two");
+  assert.deepEqual(headerSeen, { mounts: 2, unmounts: 1 });
+  assert.equal(bodySeen.mounts, 1, "the layout (and the canvas) was never remounted across any of this");
+
+  await act(async () => root.unmount());
+  U.resetUiShells();
 });

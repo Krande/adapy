@@ -111,11 +111,17 @@ test("one item: setCellsIncluded is an undoable, dirtying document edit", async 
   assert.equal(st().dirty, false);
 });
 
-test("a space cascades: the space and everything placed in it, one undo step; mixed when they differ", async () => {
+test("a space's checkbox is its OWN flag alone: unticking it leaves what's placed in it untouched, drawn excluded-by-space", async () => {
+  // Before this, the Model panel's space checkbox cascaded INCLUDE=false onto everything
+  // under it (`setCellsIncluded(node.itemIds, ...)`, node.itemIds = the space plus its children).
+  // The fix is what ComponentList.tsx's GroupRow now passes for a space row: the space's own id
+  // ALONE -- `setCellsIncluded([node.cell.id], on)` -- exercised directly here, store-level.
   const s = await store();
   const st = () => s.getState();
   st().loadFromDoc(doc);
   const { buildModelTree } = await tree();
+  const { itemIncludeState } = await incl();
+  const deckAId = byName(s, "deckA").id;
   const deckA = () => {
     const nodes = buildModelTree("tree", { cells: st().cells, groups: st().groups });
     const topside = nodes.find((n) => n.type === "group" && n.label === "Topside");
@@ -124,26 +130,33 @@ test("a space cascades: the space and everything placed in it, one undo step; mi
     assert.ok(row && row.type === "group");
     return row;
   };
-  assert.equal(deckA().include, "mixed", "the tank is out");
+  const state = (name: string) => itemIncludeState(byName(s, name), st().cells, st().groups);
+
+  assert.equal(deckA().include, "on", "the space's own flag -- not a cascade; the tank in it is already out");
   assert.deepEqual(deckA().itemIds.map((id) => st().cells[id].name), ["deckA", "pump", "tank", "door"]);
 
   const past = st().past.length;
-  // Ticking a mixed box includes everything under it.
-  st().setCellsIncluded(deckA().itemIds, true);
-  assert.equal(deckA().include, "on");
-  assert.equal(written(s).tank, true);
-  assert.equal(st().past.length, past + 1);
-
-  st().setCellsIncluded(deckA().itemIds, false);
+  st().setCellsIncluded([deckAId], false);
   assert.equal(deckA().include, "off");
+  assert.equal(st().past.length, past + 1, "one undo step");
   const w = written(s);
-  assert.deepEqual([w.deckA, w.pump, w.tank, w.door], [false, false, false, false]);
+  assert.equal(w.deckA, false);
+  assert.deepEqual([w.pump, w.tank, w.door], [true, false, true], "every child's own INCLUDE is exactly as it was");
+  assert.equal(state("pump"), "excluded-by-space", "drawn left out with its space; its own flag is untouched");
+  assert.equal(state("door"), "excluded-by-space");
+  assert.equal(state("tank"), "excluded", "its own flag is reported first, as a structure's already was");
   assert.deepEqual([w.deckB, w.crane, w.leg], [true, true, true], "the other space is untouched");
+  assert.ok(deckA().children.every((n) => n.state === "excluded-by-space" || n.state === "excluded"));
+
+  st().setCellsIncluded([deckAId], true);
+  assert.equal(deckA().include, "on");
+  assert.equal(state("pump"), "included", "re-including the space restores it");
+  assert.equal(state("tank"), "excluded", "re-including the space does not touch a child's own flag");
 
   st().undo();
-  assert.equal(deckA().include, "on");
+  assert.equal(deckA().include, "off");
   st().undo();
-  assert.equal(deckA().include, "mixed");
+  assert.equal(deckA().include, "on");
   assert.equal(st().dirty, false);
 });
 

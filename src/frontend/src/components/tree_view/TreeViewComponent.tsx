@@ -11,6 +11,7 @@ import {claimSceneTreeSelection, sceneTreeContributedRoots, subscribeSceneTreeRo
 import {isMirroredWindow, useSceneActions} from "@/layout/sceneActions";
 import {useSceneMirrorStore} from "@/state/sceneMirrorStore";
 import {MirroredSceneMenuHost} from "./MirroredSceneMenu";
+import {sharedTreeDndManager} from "@/utils/dnd/sharedDndManager";
 
 /** Give the tree the selection as it is now. In a pop-out window, the main window's (mirrored); its count of rows. */
 function syncTreeToSelection(): number {
@@ -294,6 +295,11 @@ const TreeViewComponent: React.FC<SceneTreeProps> = ({rootFilter, rootFilterLabe
                     selectionFollowsFocus={true}
                     data={treeNodes}
                     ref={treeRef}
+                    // Shared with every other react-arborist Tree in core: without it, each
+                    // Tree mounts its own DndProvider(HTML5Backend), and the SECOND one throws
+                    // "Cannot have two HTML5 backends at the same time" the moment two Trees
+                    // are on screen together (this one and the asset browser's systems tree).
+                    dndManager={sharedTreeDndManager}
                     disableDrag={true}
                     disableDrop={true}
                     disableEdit={true}

@@ -11,38 +11,14 @@
 
 import {useCellBuilderStore, type BuilderCell} from "@/state/cellBuilderStore";
 import type {Vec3} from "@/utils/cellbuilder/snap";
+import {equipmentRiders, openingRiders} from "@/utils/cellbuilder/spaceRiders";
 import {structureOrigin} from "@/utils/cellbuilder/groups";
 import {boxStructure} from "./structureFrames";
 
 type St = Pick<
     ReturnType<typeof useCellBuilderStore.getState>,
-    "cells" | "refs" | "groups" | "loftMembers" | "selectedCellIds" | "selectedRefIds" | "moveEquipWithCell" | "placingCopyIds"
+    "cells" | "refs" | "groups" | "loftMembers" | "selectedCellIds" | "selectedRefIds" | "moveRidersWithCell" | "placingCopyIds"
 >;
-
-/** Equipment cells whose centre sits inside `cell`'s box, in its own structure only -- the same
- *  rule a single selected space's G already carries its equipment by (cellGizmo.ts's
- *  `equipContainedIn`; duplicated here, pure and ctx-free, so a multi-selection with SEVERAL
- *  selected spaces can gather each one's riders without a scene context).
- *
- *  A duplicate (Shift+D) is placed exactly on top of its original, so right after it is
- *  made every one of the original's own equipment also tests as "centre inside" the copy's box.
- *  While `st.placingCopyIds` names the just-placed copies, only equipment that is ITSELF one of
- *  them may ride along -- the original's equipment stays with the original. */
-function equipmentInside(st: St, cell: BuilderCell): string[] {
-    const [ox, oy, oz] = cell.origin;
-    const [dx, dy, dz] = cell.size;
-    const placing = st.placingCopyIds;
-    const ids: string[] = [];
-    for (const c of Object.values(st.cells)) {
-        if (c.kind !== "equipment" || boxStructure(st, {cell: c}) !== cell.group) continue;
-        if (placing && !placing.includes(c.id)) continue;
-        const cx = c.origin[0] + c.size[0] / 2;
-        const cy = c.origin[1] + c.size[1] / 2;
-        const cz = c.origin[2] + c.size[2] / 2;
-        if (cx >= ox && cx <= ox + dx && cy >= oy && cy <= oy + dy && cz >= oz && cz <= oz + dz) ids.push(c.id);
-    }
-    return ids;
-}
 
 /** One plain cell or ref the group moves as itself. */
 export interface MovableEntry {
@@ -56,9 +32,10 @@ export interface MovableSet {
     /** Loft MEMBER names with one or more selected bay -- a loft moves as a whole, never one bay
      *  (duplicate bays of the same member collapse to one entry here). */
     loftMembers: string[];
-    /** Equipment riding along with a selected space (moveEquipWithCell): moved by the same delta,
-     *  but not independently counted towards `movableCount` -- it is "free" for whichever space
-     *  carries it, exactly as a single selected space's own G already carries it. */
+    /** Equipment AND openings riding along with a selected space (moveRidersWithCell,
+     *  utils/cellbuilder/spaceRiders.ts): moved by the same delta, but not independently
+     *  counted towards `movableCount` -- they are "free" for whichever space carries them,
+     *  exactly as a single selected space's own G already carries them. */
     riderIds: string[];
     /** Selected refs whose plugin does not allow a move: left exactly where they are. */
     blockedRefIds: string[];
@@ -72,8 +49,12 @@ export function movableSet(st: St): MovableSet {
         .map((id) => st.cells[id])
         .filter((c): c is BuilderCell => !!c);
     const riderIds = new Set<string>();
-    if (st.moveEquipWithCell) {
-        for (const c of selectedCells) if (c.kind === "cell") for (const id of equipmentInside(st, c)) riderIds.add(id);
+    if (st.moveRidersWithCell) {
+        for (const c of selectedCells) {
+            if (c.kind !== "cell") continue;
+            for (const id of equipmentRiders(st, c)) riderIds.add(id);
+            for (const id of openingRiders(st, c).keys()) riderIds.add(id);
+        }
     }
     const entries: MovableEntry[] = [];
     const loftMembers: string[] = [];

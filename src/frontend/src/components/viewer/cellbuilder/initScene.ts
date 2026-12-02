@@ -25,6 +25,7 @@ import {applyRefVisibility, disposeRefs, rebuildRefs, refreshRefStyles} from "./
 import {rebuildCadPreviews} from "./cadPreview";
 import {clearPorts, rebuildPorts} from "./portsOverlay";
 import {clearCog, rebuildCog} from "./cogOverlay";
+import {clearMirrorPreview, rebuildMirrorPreview} from "./mirrorPreviewOverlay";
 import {installCellGizmo} from "./cellGizmo";
 import {installPortGizmo, syncPortGizmo} from "./portGizmo";
 import {disposeResizeHandles, keepHandlesScreenSized, syncGizmo, translationSnapFor} from "./resizeHandles";
@@ -34,6 +35,7 @@ import {disposeCellDimensions, disposeMoveMeasure} from "./cellDimensions";
 import {clearLongPress, onContextMenu, onPointerCancel, onPointerDown, onPointerMove, onPointerUp} from "./pointerTools";
 import {itemIncludeState} from "@/utils/cellbuilder/include";
 import {refIncludeState} from "@/utils/cellbuilder/refInclude";
+import {startCellExtrude, startLoftExtend} from "./insertTools";
 
 type BuilderState = ReturnType<typeof useCellBuilderStore.getState>;
 
@@ -45,10 +47,12 @@ const includeStates = (s: BuilderState): string =>
 
 /** Every REF's include state, as one string: the ref analogue of `includeStates` -- a
  *  structure's INCLUDE (its group) hiding or dimming a ref is what `s.groups` changing may alter
- *  in the drawing. */
+ *  in the drawing. (A ref's OWN space exclusion already changes `s.cells`, which re-projects
+ *  `s.refs` on its own -- see the `s.refs !== prev.refs` branch below -- so it needs no entry
+ *  here; `cells` is still passed through for a correct read when this runs.) */
 const refIncludeStates = (s: BuilderState): string =>
     Object.values(s.refs)
-        .map((r) => `${r.id}:${refIncludeState(r, s.groups)}`)
+        .map((r) => `${r.id}:${refIncludeState(r, s.groups, s.cells)}`)
         .join("\n");
 import {endPlaceEntry} from "./numericEntry";
 import {endEquipEntry, endOpenEntry} from "./insertTools";
@@ -143,6 +147,7 @@ export function initCellBuilderScene(host: BuilderViewHost): () => void {
     framer.check();
     rebuildPorts(ctx);
     rebuildCog(ctx);
+    rebuildMirrorPreview(ctx);
     syncBuilderGrid(ctx);
     syncGizmo(ctx);
     syncPortGizmo(ctx);
@@ -244,6 +249,31 @@ export function initCellBuilderScene(host: BuilderViewHost): () => void {
             s.hiddenCellIds !== prev.hiddenCellIds
         ) {
             rebuildCog(ctx);
+        }
+        // The Mirror panel's live preview (the plane plus a ghost per item Apply would create):
+        // follows the open draft itself, and -- while it is open -- the riders a cells/groups
+        // change can add or drop (mirrorSelection) and the grid step a "nearest grid line" plane
+        // reads. Closed to closed (mirrorDraft stays null) never re-runs this.
+        if (
+            s.mirrorDraft !== prev.mirrorDraft ||
+            (s.mirrorDraft && (s.cells !== prev.cells || s.groups !== prev.groups || s.gridStep !== prev.gridStep))
+        ) {
+            rebuildMirrorPreview(ctx);
+        }
+        // The context menu's "Extrude"/"Extend" item: it already selected the target (and left
+        // its own face selected, for a box cell) when it set this, so starting the interactive
+        // tool here is exactly what pressing E would have done next -- this is simply the one
+        // place outside keyboard.ts that holds `ctx`, which `startCellExtrude`/`startLoftExtend`
+        // need for the live preview. Cleared either way: a target that vanished underneath the
+        // request (deleted, undone) is dropped rather than retried.
+        if (s.extrudeRequest && s.extrudeRequest !== prev.extrudeRequest) {
+            const {cellId, faceIndex} = s.extrudeRequest;
+            const cell = s.cells[cellId];
+            if (cell) {
+                if (cell.kind === "loft") startLoftExtend(ctx, cell);
+                else if (faceIndex !== undefined) startCellExtrude(ctx, cell, faceIndex);
+            }
+            useCellBuilderStore.getState().clearExtrudeRequest();
         }
         if (
             s.selection !== prev.selection ||
@@ -407,6 +437,7 @@ export function initCellBuilderScene(host: BuilderViewHost): () => void {
         disposeBuilderGrid(ctx);
         clearPorts(ctx);
         clearCog(ctx);
+        clearMirrorPreview(ctx);
         // Free the CAD-preview cache prototypes (the scene clones share their
         // resources, so this is the single owner that disposes them).
         for (const proto of ctx.cadPreviewCache.values()) {

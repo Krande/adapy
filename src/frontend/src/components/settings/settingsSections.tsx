@@ -7,7 +7,7 @@ import React from "react";
 import {runtime} from "@/runtime/config";
 import AppearanceOptions from "@/components/options/AppearanceOptions";
 import CameraControlsOptions from "@/components/options/CameraControlsOptions";
-import ControlsProfileOptions from "@/components/options/ControlsProfileOptions";
+import ControlsProfileOptions, {SettingsProfileOptions} from "@/components/options/ControlsProfileOptions";
 import ComputeOptions from "@/components/options/ComputeOptions";
 import DisplayOptions from "@/components/options/DisplayOptions";
 import ExecutionEngineOptions from "@/components/options/ExecutionEngineOptions";
@@ -31,6 +31,7 @@ export type SettingsSectionId =
     | "performance"
     | "compute"
     | "camera"
+    | "settings-profiles"
     | "spacemouse"
     | "grid"
     | "conversion"
@@ -91,6 +92,12 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
             </div>
         ),
     },
+    // Named profiles of settings (the controls + shortcuts profile above, plus the grid step /
+    // snap distance and whatever else registers a section, `utils/settings/settingsProfile.ts`):
+    // make one, export/import it, choose or update it. Its own page -- separate from "Controls"
+    // above, which edits the controls-and-shortcuts profile itself -- because it reaches across
+    // every section above it rather than belonging to one.
+    {id: "settings-profiles", title: "Settings profiles", available: always, render: () => <SettingsProfileOptions/>},
     {id: "spacemouse", title: "3D mouse", available: always, render: () => <SpaceMouseOptions/>},
     // The cell builder's grid step, snap distance, select mode and its move / resize options: the
     // Builder panel links here (`core:builder-grid-settings`).

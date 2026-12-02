@@ -15,6 +15,7 @@ import { test } from "node:test";
 await import("../fixtures/panelRealm");
 
 const { replace_model } = await import("@/utils/scene/handlers/update_scene_from_message");
+const { load_glb_from_bytes } = await import("@/utils/scene/handlers/view_file_object_from_server");
 const { pinSceneFrame, resetSceneFrame, sceneFramePinReasons, sceneOffset, setSceneOffset, useSceneFrameStore } = await import(
   "@/state/sceneFrameStore"
 );
@@ -61,4 +62,20 @@ test("a replace with translate:true but no frame yet does not invent one", async
   resetSceneFrame();
   await replace_model({ url: "blob:test", sourceName: "a.glb", translate: true });
   assert.equal(sceneOffset(), null);
+});
+
+// A browser-compiled procedural preview's own in-memory-bytes load (jobsSlice.ts's
+// `runBrowserCompile`, the ONLY caller of `load_glb_from_bytes`) always wants exactly the same
+// `translate: true` `load_glb_by_url_rest`'s own caller (`viewResult`, the server compile path)
+// already passes explicitly -- so the compiled preview reuses the open topology's translation
+// instead of recentring on its own box. Missing this, a session's FIRST preview of a multi-cell
+// topology (nothing else loaded yet, so `loadModel` falls back to its own "replace" default of
+// translate: false) recentred on its OWN geometry and drifted away from the topology cells by
+// however far the two boxes differ -- which is nearly always nonzero, since a compiled result is
+// rarely an exact copy of the nominal cell boxes.
+test("load_glb_from_bytes (the in-browser compile preview's own loader) always keeps the scene's frame, even on a session's first load", async () => {
+  resetSceneFrame();
+  setSceneOffset([-13, -6.5, 0.65]);
+  await load_glb_from_bytes(new Uint8Array([1, 2, 3]), "procedural:frame", false, "replaceSource");
+  assert.deepEqual(sceneOffset(), [-13, -6.5, 0.65], "the topology's own frame survives the preview's load, not recomputed from its own box");
 });

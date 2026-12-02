@@ -152,6 +152,25 @@ export interface PanelBinding {
   subscribe(cb: () => void): () => void;
 }
 
+/**
+ * One of a panel's own inner tabs (e.g. the Selection tree panel's Scene / Systems / Sources
+ * strip): declared so a HOST -- the command palette above all -- can find and reveal one
+ * without knowing the panel's own tab store. Read-only description; `PanelSpec.selectTab`
+ * is the one write side-channel that actually switches it.
+ */
+export interface PanelTab {
+  /** The panel's own tab id (what its `selectTab` expects back). */
+  id: string;
+  label: string;
+  /** Extra palette search words for this tab's own command, beside its label and the panel's own title/aliases. */
+  aliases?: readonly string[];
+  /** Is this tab offered right now (cheap, synchronous, no args -- a tab's own availability is
+   *  rarely about the embedding env, just the shape of this window or the active scope, e.g. a
+   *  tab that loads models has no business in a pop-out that mirrors another window's scene).
+   *  Omitted: always. */
+  available?: () => boolean;
+}
+
 /** What a host tells a panel body about where it is mounted. */
 export interface PanelHostInfo {
   kind: "stack" | "dock" | "float" | "sheet" | "window" | "overlay";
@@ -244,6 +263,12 @@ export interface PanelSpec {
   icon?: React.FC;
   /** Tooltip / palette line. */
   hint?: string;
+  /**
+   * Extra words the command palette finds this panel's command by, beside its (possibly
+   * shell-renamed) title and its own core title -- e.g. a synonym a user reasonably types
+   * ("outliner" for the Selection tree), or a name another UI used for it once.
+   */
+  aliases?: readonly string[];
   /** In one shared key vocabulary, e.g. `"Shift+T"`. Descriptive in phase 0: the key is bound elsewhere. */
   shortcut?: string;
   /** The panel's content, lazily loaded. With `frame: "own"`, the content in its own (classic) frame. */
@@ -256,6 +281,14 @@ export interface PanelSpec {
   content?: PanelBodyLoader;
   /** The existing visibility flag. Omitted: the layout owns visibility. */
   binding?: PanelBinding;
+  /** The panel's own inner tabs (e.g. Scene / Systems / Sources), for a host -- the palette
+   *  above all -- to offer one command per tab. Omitted: the panel has none of its own. */
+  tabs?: readonly PanelTab[];
+  /** Switches this panel's own tab (one of `tabs`' ids); a no-op (or a warned one) for an id it
+   *  does not recognise. Omitted on a panel with no `tabs`. `revealPanel`'s one write
+   *  side-channel into a panel's own tab store -- a plain callback, not a binding, since
+   *  nothing needs to READ which tab is active through this contract (yet). */
+  selectTab?: (tabId: string) => void;
   /**
    * Is the panel offered right now. Cheap, synchronous, no I/O; may read a store's
    * current state (the classic top bar hides a button the same way). Omitted: always.

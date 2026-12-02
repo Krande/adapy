@@ -3,12 +3,22 @@
 // dialog (layout/coreShortcutTable.ts, "Playback") as keys of the transport's own, and taken here,
 // on the window's capture phase, before the shortcut dispatcher: Shift+← / → select a tree sibling
 // everywhere else, and step ten times further while something plays. Keys typed into a field stay
-// the field's; a gallery walk keeps its plain ← / →, and the cell builder its arrows.
+// the field's; a gallery walk keeps its plain ← / →, and the cell builder its arrows AND, when a
+// controls profile moves its Next/Prev face onto [ / ] (GeniE does), its markers too.
 
 import {isTextField} from "@/layout/shortcutDispatch";
 import {useGalleryStore} from "@/state/galleryStore";
 import {builderCellsShown} from "@/state/cellbuilder/builderVisibility";
+import {coreShortcutKeys} from "@/layout/shortcuts";
 import type {ShortcutKeyEvent} from "@/layout/shortcuts";
+
+/** A core shortcut's chord, read as the builder's own keydown handler reads it: a BARE key only
+ *  (one with no modifier) -- the one shape `[`/`]` ever take, with or without a controls
+ *  profile's override. Mirrors `components/viewer/cellbuilder/keyboard.ts`'s own `bareKey`. */
+function bareBuilderKey(id: "core:builder-next-element" | "core:builder-prev-element"): string | undefined {
+    const chord = coreShortcutKeys(id);
+    return chord && !chord.includes("+") ? chord.toLowerCase() : undefined;
+}
 
 export type PlaybackKeyAction =
     | {kind: "step"; direction: 1 | -1; shift: boolean; alt: boolean}
@@ -36,6 +46,18 @@ type Focused = {closest?: (selector: string) => unknown};
  *  The transport's own bar is no other widget. */
 export function keyBelongsElsewhere(e: ShortcutKeyEvent, action: PlaybackKeyAction): boolean {
     if (isTextField(e.target ?? null)) return true;
+    if (action.kind === "marker") {
+        // The builder's own Next/Prev face (core:builder-next-element/-prev-element) is
+        // rebindable, and a controls profile (GeniE) moves it onto these very keys to free F for
+        // its own Fit all -- a real collision only with that profile chosen, never under the
+        // default F/D. Both handlers are capture-phase `window` listeners, so without this check
+        // whichever mounted first would win the race (both are "local": shown()/active() is each
+        // widget's own gate, and the installer's `stopPropagation` does not stop a SIBLING
+        // listener on the same target from also firing). The builder wins outright instead,
+        // whenever its own binding is the one this key press would actually hit.
+        const builderKey = action.direction === 1 ? bareBuilderKey("core:builder-next-element") : bareBuilderKey("core:builder-prev-element");
+        if (builderKey === e.key.toLowerCase() && builderCellsShown() === true) return true;
+    }
     if (action.kind !== "step") return false;
     const focused = e.target as Focused | null | undefined;
     if (typeof focused?.closest === "function" && !focused.closest("[data-playback-transport]") && focused.closest(ARROW_WIDGETS)) return true;

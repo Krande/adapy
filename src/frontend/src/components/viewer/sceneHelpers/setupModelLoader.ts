@@ -148,6 +148,15 @@ export async function setupModelLoaderAsync(
         }
     }
 
+    // The rest of asset.extras, by source name: whatever else a procedural engine
+    // embedded in the GLB that core itself does not interpret -- e.g. an engine's generated
+    // grid (`generated_grid`). Kept verbatim (model_stats/procedural_doc included, read
+    // above) so a plugin can read a key by name without decoding the glTF itself; see
+    // `getAssetExtras` on `@/viewer-core/scene`. Nothing to key it by without a source name.
+    if (sourceName) {
+        modelStore.setAssetExtras(sourceName, (gltf as any).parser.json.asset?.extras ?? null);
+    }
+
     // access the raw JSON
     const ada_ext_data = (gltf as any).parser.json.extensions?.ADA_EXT_data;
     if (ada_ext_data){
