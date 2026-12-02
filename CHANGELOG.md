@@ -2,6 +2,13 @@
 
 
 
+## v0.191.0 (2026-12-02)
+
+### Feature
+
+* feat(e3d): strict macro writing, catalogue needs and a placement plan (#634) ([`523aced`](https://github.com/Krande/adapy/commit/523aced5d1669ee2eced7d7aaf722cfc0923d3e8))
+
+
 ## v0.190.1 (2026-12-02)
 
 ### Fix
