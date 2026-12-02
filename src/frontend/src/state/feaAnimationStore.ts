@@ -279,6 +279,29 @@ export interface FeaAnimationState {
 const DEFAULT_RANGE: [number, number] = [-1, 1];
 const DEFAULT_PERIOD = 2.0;
 
+/**
+ * C3: how many steps the SESSION's real result has, independent of which field is currently
+ * painted. `nSteps` above tracks the CURRENTLY APPLIED field's own step count -- including a
+ * `category: "property"` field (a material/section/thickness colouring, "painted like a
+ * result"), which always carries `n_steps: 1` (`services/api/fea.ts`'s own doc comment on
+ * `FeaFieldCategory`). Picking one as "Colour by" therefore used to collapse `nSteps` to 1 --
+ * and with it, a control gated on `nSteps > 1` -- even though the session's actual result
+ * still has many. Reading every non-property field's `n_steps` from the manifest instead
+ * answers "does this session's RESULT have more than one step" without caring what is on
+ * screen right now; `ModeToolbars.tsx`'s `PlaybackToolbar` uses this for the step slider's
+ * visibility, keeping its own `nSteps` for the slider's value/max (disabled, not hidden, while
+ * a property field happens to be the one shown).
+ */
+export function sessionResultNSteps(manifest: FeaManifest | null): number {
+    if (!manifest) return 0;
+    let max = 0;
+    for (const f of manifest.fields) {
+        if (f.category === "property") continue;
+        if (f.n_steps > max) max = f.n_steps;
+    }
+    return max;
+}
+
 export const useFeaAnimationStore = create<FeaAnimationState>((set) => ({
     sessionActive: false,
     mesh: null,

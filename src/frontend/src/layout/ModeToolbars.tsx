@@ -19,7 +19,7 @@
 import React from "react";
 import {useStore} from "zustand";
 
-import {useFeaAnimationStore} from "@/state/feaAnimationStore";
+import {sessionResultNSteps, useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {useModelState} from "@/state/modelState";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useSectionStore} from "@/state/sectionStore";
@@ -61,30 +61,38 @@ export function PlaybackToolbar({className = BAR}: {className?: string}) {
   const active = useFeaAnimationStore((s) => s.sessionActive);
   const stepIndex = useFeaAnimationStore((s) => s.stepIndex);
   const nSteps = useFeaAnimationStore((s) => s.nSteps);
+  const manifest = useFeaAnimationStore((s) => s.manifest);
   const timeHistory = useFeaAnimationStore((s) => s.timeHistory);
   const period = useFeaAnimationStore((s) => s.period);
   const setPeriod = useFeaAnimationStore((s) => s.setPeriod);
   const scale = useFeaAnimationStore((s) => s.scaleFactor);
+  // C3: shown while an active session's RESULT has more than one step, whatever "Colour by" is
+  // currently painted -- never hidden just because a property field (material/section/
+  // thickness, always a single step) happens to be the one on screen. The slider's own
+  // value/max still follow the LIVE field (`nSteps`): a property field disables it (nothing to
+  // step through right now) rather than making it vanish and reappear on every colour-by pick.
+  const resultHasSteps = active && sessionResultNSteps(manifest) > 1;
   return (
     <div className={className} role="group" aria-label="Result playback" data-mode-toolbar="playback">
       <CommandButton id={ID.stepBack} />
       <CommandButton id={ID.playPause} icon={playing ? PauseIcon : PlayIcon} label={playing ? "Pause results" : "Play results"} pressed={playing} />
       <CommandButton id={ID.stopResults} />
       <CommandButton id={ID.stepForward} />
-      {nSteps > 1 && (
+      {resultHasSteps && (
         <>
           <input
             type="range"
             className="mx-1 w-32"
             min={0}
-            max={nSteps - 1}
+            max={Math.max(0, nSteps - 1)}
             step={1}
-            value={Math.min(stepIndex, nSteps - 1)}
+            value={Math.min(stepIndex, Math.max(0, nSteps - 1))}
+            disabled={nSteps <= 1}
             aria-label="Result step"
             onChange={(e) => setResultStep(Number(e.target.value))}
           />
           <span className="min-w-12 tabular-nums" data-playback-step="">
-            {Math.min(stepIndex, nSteps - 1) + 1} / {nSteps}
+            {Math.min(stepIndex, Math.max(0, nSteps - 1)) + 1} / {nSteps}
           </span>
         </>
       )}

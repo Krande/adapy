@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-await import("../fixtures/panelRealm");
+const { setServerState } = await import("../fixtures/panelRealm");
 
 const React = (await import("react")).default;
 const { renderToStaticMarkup } = await import("react-dom/server");
@@ -93,6 +93,54 @@ test("playback commands are refused without a result, and drive the store with o
   run(ID.stepForward);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(useFeaAnimationStore.getState().stepIndex, 0, "the step after the last wraps to the first");
+  C.resetCommands();
+});
+
+test("C3: the step slider's visibility follows the SESSION's result, never the live colour-by field", async () => {
+  setup();
+  // renderToStaticMarkup reads a zustand store's INITIAL snapshot, not its live one -- the
+  // other tests in this file that render a loaded toolbar (`setServerState`'s own doc comment,
+  // `../fixtures/panelRealm.ts`) mirror every patch into it the same way.
+  const set = (patch: Partial<import("@/state/feaAnimationStore").FeaAnimationState>) =>
+    setServerState(useFeaAnimationStore, patch);
+
+  // No session at all: no slider.
+  assert.doesNotMatch(html(React.createElement(T.PlaybackToolbar)), /aria-label="Result step"/, "no session yet");
+
+  // A multi-step result manifest, with one "property" field (a colour-by material/section/
+  // thickness colouring, always a single step) alongside the real multi-step one.
+  const manifest = {
+    fields: [
+      { category: "property", n_steps: 1 },
+      { category: "displacement", n_steps: 5 },
+    ],
+  } as unknown as import("@/services/viewerApi").FeaManifest;
+  set({ sessionActive: true, manifest, nSteps: 5 }); // the live field: the real, multi-step one is on screen right now
+  assert.match(html(React.createElement(T.PlaybackToolbar)), /aria-label="Result step"/, "shown: the session has a multi-step result");
+
+  // Colour by the property field: the LIVE field collapses to one step (as a property field
+  // always does), but the slider must stay visible -- the session's result still has 5 -- and
+  // disable itself instead of vanishing.
+  set({ nSteps: 1 });
+  const propertyPicked = html(React.createElement(T.PlaybackToolbar));
+  assert.match(propertyPicked, /aria-label="Result step"/, "still shown: picking a property colour-by must not hide it");
+  assert.match(propertyPicked, /disabled=""[^>]*aria-label="Result step"/, "disabled while nothing to step through right now");
+
+  // Back to the real field: enabled again.
+  set({ nSteps: 5 });
+  assert.doesNotMatch(
+    html(React.createElement(T.PlaybackToolbar)),
+    /disabled=""[^>]*aria-label="Result step"/,
+    "re-enabled once a steppable field is shown again",
+  );
+
+  // A session whose only fields are single-step (no real multi-step result at all): never shown,
+  // whatever `nSteps` a property field's own paint happens to leave behind.
+  set({ manifest: { fields: [{ category: "property", n_steps: 1 }] } as unknown as import("@/services/viewerApi").FeaManifest, nSteps: 1 });
+  assert.doesNotMatch(html(React.createElement(T.PlaybackToolbar)), /aria-label="Result step"/, "no real multi-step result in this session");
+
+  useFeaAnimationStore.getState().reset();
+  set({ sessionActive: false, manifest: null, nSteps: 0 });
   C.resetCommands();
 });
 

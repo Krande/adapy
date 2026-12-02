@@ -226,6 +226,36 @@ test("an FEA result's property fields are offered, and the others are not", () =
   fea.reset();
 });
 
+test("C2: an FEA result's property fields are withdrawn while a mode owns the scene colouring (its own, not an FEA result) -- e.g. Topology Output", async () => {
+  const { notifyActiveModeSceneColor, _resetSceneColorOwnerForTests } = await import("@/utils/scene/fea/modeSceneColor");
+  _resetSceneColorOwnerForTests();
+  const fea = useFeaAnimationStore.getState();
+  fea.reset();
+  fea.setSessionActive(true);
+  fea.setManifest({
+    fields: [{ name_canonical: "thickness", category: "property" }],
+  } as never);
+  assert.deepEqual(CB.feaPropertyFields(), [{ id: "fea:thickness", label: "thickness" }], "offered: results owns the colouring");
+
+  // Topology Output declares `sceneColor: "own"` (desktopShell.ts): entering it takes the scene
+  // colouring off `results`, the same as a plugin's `ownsSceneColor` mode.
+  notifyActiveModeSceneColor({ id: "topology-output", ownsSceneColor: true });
+  assert.deepEqual(CB.feaPropertyFields(), [], "withdrawn: an owning mode is on top, not results");
+  assert.deepEqual(CB.colorBySources().map((s) => s.id), [], "and so out of the combined picker too");
+
+  // Leaving it (back to a results-owned mode, e.g. FEM Results) gives the FEA entries back.
+  notifyActiveModeSceneColor({ id: "fem-results" });
+  assert.deepEqual(CB.feaPropertyFields(), [{ id: "fea:thickness", label: "thickness" }], "offered again once results owns it back");
+
+  _resetSceneColorOwnerForTests();
+  fea.reset();
+});
+
+test("desktopShell: Topology Output declares sceneColor: 'own' (C2) -- its own Material/Section/Thickness colouring, not an FEA result's", () => {
+  const declared = D.desktopUiShellSpec().layout!.modes!.find((m) => m.id === Mode.TopologyOutput)!;
+  assert.equal(M.modeOwnsSceneColor({ id: declared.id, label: declared.label ?? declared.id, order: 0, behaviour: declared.behaviour }), true);
+});
+
 // ── design (CAD) object-metadata properties: a loaded design GLB with no FEA result at all ──
 
 test("design metadata properties are offered only for the ones at least one loaded model's metadata actually carries", () => {

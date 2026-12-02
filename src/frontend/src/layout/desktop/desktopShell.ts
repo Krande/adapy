@@ -189,7 +189,14 @@ export function desktopUiShellSpec(): UiShellSpec {
           label: "Model",
           hint: "The model, its tree and properties",
           toolbars: ["section", "representation", "colorBy"],
-          behaviour: { builder: "compare" },
+          // C2: this mode's "Colour by" paints the compiled model's OWN design properties
+          // (Material, Section, Thickness) -- its own colouring, not an FEA result's. Declaring
+          // `sceneColor: "own"` takes the scene-colour ownership off the FEA field while this
+          // mode is active (suspended, restored on leaving, same as a plugin's `ownsSceneColor`
+          // mode) and keeps the FEA "Properties/*" colour-by entries from being offered here at
+          // all (`utils/scene/colorBy.ts`'s `feaPropertyFields`), so there is nothing to pick
+          // that would paint a mesh this mode does not show.
+          behaviour: { builder: "compare", sceneColor: "own" },
         },
         {
           id: Mode.FemResults,
