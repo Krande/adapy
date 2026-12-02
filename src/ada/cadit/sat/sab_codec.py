@@ -26,7 +26,9 @@ its fields once, and the same list drives both directions.
 
 Record types covered: body, lump, shell, wire, face, loop, coedge, edge, vertex,
 point, straight-curve, ellipse-curve, plane-surface, cone-surface, intcurve-curve
-(exactcur), spline-surface (exactsur, and ``ref``), pcurve (exppc), and the
+(exactcur on null or spline support surfaces, lawintcur with EDGE / TRANS law data and
+null_law, parcur, and ``ref``), spline-surface (exactsur, and ``ref``), pcurve (exppc, ``ref``,
+and ``-1 $pcurve`` reuse), faces with a (u, v) parameter box, ``hole`` loops, and the
 string_attrib-name_attrib-gen-attrib, position_attrib-name_attrib-gen-attrib,
 CachedPlaneAttribute-DNV-attrib and vertedge-sys-attrib attributes -- every type
 GeniE wrote for the twins and every type adapy's own SAT writer emits (its
@@ -129,6 +131,7 @@ def _tokenize(data: bytes):
 
 # ---------------------------------------------------------------- programs
 # Field codes:  p ptr | i int | d double | s @-string | pos | dir | box (F | T pos pos)
+#               uvbox (F | T d d d d)
 #               ival (I | F d) | B:<pair> bool word pair | E:<table> enum | flags (18 ints <-> 1 int)
 #               sub:<name> brace block | * end
 HDR = ["p", "i", "i", "p"]  # general entity header: $attrib -1 -1 $-1
@@ -136,7 +139,7 @@ AHDR = ["p", "i", "p", "p", "p"]  # attribute header: $next -1 $prev $-1 $owner
 
 BOOL_WORDS = {
     "SENSE": ("forward", "reversed"),
-    "SENSE_V": ("forward_v", "reversed_v"),
+    "SENSE_V": ("forward_v", "reverse_v"),
     "SIDES": ("single", "double"),
     "CONT": ("out", "in"),
     "LOG": ("F", "T"),
@@ -144,7 +147,7 @@ BOOL_WORDS = {
 ENUMS = {
     # ACIS has hole / u_separation / v_separation / uv_separation too; none is in a twin, and a loop's
     # tail after its type word is measured only for these two, so the others are refused.
-    "LOOP": {0: "unknown", 1: "periphery"},
+    "LOOP": {0: "unknown", 1: "periphery", 2: "hole"},
     "FULL": {0: "full"},
     "CLOSURE": {0: "open", 1: "closed", 2: "periodic"},
     "NONE": {2: "none"},
@@ -158,13 +161,21 @@ FLAGS = {
     "2 0 0 0 1 1 1 1 1 1 1 1 1 1 0 1 1 1": 14675458,  # ExactBoxLow/High (position_attrib)
 }
 FLAGS_INV = {v: k for k, v in FLAGS.items()}
+# A lawintcur's TRANS datum: its three SAB logicals <-> the three text words, as observed
+# (a y-reflection and a pure translation).
+TRANS_FLAGS = {
+    (True, True, False): "no_rotate reflect no_shear",
+    (False, False, False): "no_rotate no_reflect no_shear",
+}
 
 PROGRAMS = {
     "body": HDR + ["p", "p", "p", "box"],
     "lump": HDR + ["p", "p", "p", "box"],
     "shell": HDR + ["p", "p", "p", "p", "p", "box"],
     "wire": HDR + ["p", "p", "p", "p", "B:CONT", "box"],
-    "face": HDR + ["p", "p", "p", "p", "p", "B:SENSE", "B:SIDES", "B:CONT", "box", "B:LOG"],
+    # The last field is the face's parameter box: F, or T u_lo u_hi v_lo v_hi (GeniE writes it on
+    # curved faces, e.g. a cone's angle range and height span).
+    "face": HDR + ["p", "p", "p", "p", "p", "B:SENSE", "B:SIDES", "B:CONT", "box", "uvbox"],
     "loop": HDR + ["p", "p", "p", "box", "E:LOOP", "loop_tail"],
     "coedge": HDR + ["p", "p", "p", "p", "B:SENSE", "p", "p"],
     "edge": HDR + ["p", "d", "p", "d", "p", "p", "B:SENSE", "s", "box"],
@@ -177,7 +188,7 @@ PROGRAMS = {
     + ["pos", "dir", "dir", "d", "ival", "ival", "d", "d", "d", "B:SENSE", "ival", "ival", "ival", "ival"],
     "intcurve-curve": HDR + ["B:SENSE", "sub:intcurve", "ival", "ival"],
     "spline-surface": HDR + ["B:SENSE", "sub:surface", "ival", "ival", "ival", "ival"],
-    "pcurve": HDR + ["i", "B:SENSE", "sub:pcurve", "d", "d"],
+    "pcurve": HDR + ["pcurve_body", "d", "d"],
     "string_attrib-name_attrib-gen-attrib": AHDR + ["flags", "s", "s"],
     # GeniE's ExactBoxLow / ExactBoxHigh on a wire body (a beam's): a name and one position.
     "position_attrib-name_attrib-gen-attrib": AHDR + ["flags", "s", "pos"],
@@ -410,10 +421,7 @@ class Codec:
         self._closure()
         nknots = self._int_value()
         self.nl()
-        summult = 0
-        for _ in range(nknots):
-            self.dbl()
-            summult += self._int_value()
+        summult = self._knots(nknots)
         self.nl()
         # GeniE stores the end knots with multiplicity deg (the clamped extra knot is implied):
         # measured deg1/sum2 -> 2 cps, deg2/sum4 -> 3, deg2/sum6 -> 5, closed deg2/sum10 -> 9.
@@ -441,15 +449,29 @@ class Codec:
         return int(v) if self.mode == "b2t" else v[1]
 
     def sub_intcurve(self):
+        """``{ exactcur|lawintcur|parcur full <bs3_curve> <surf1> <surf2> <pc1> <pc2> ... }`` or ``{ ref n }``.
+
+        The three subtypes share everything up to the logical after ``none``; what follows it is
+        the subtype's own: two intervals (exactcur), the law blocks (lawintcur), ``surf1`` (parcur).
+        """
         self.brace(True)
         kw = self.keyword()
-        if kw != "exactcur":
+        if kw == "ref":
+            self.int_()
+            self.brace(False)
+            return
+        if kw not in ("exactcur", "lawintcur", "parcur"):
             raise SabUnsupported(f"intcurve subtype {kw!r}")
         self.enum("FULL")
         self.bs3_curve()
-        for kw in ("null_surface", "null_surface", "nullbs", "nullbs"):
-            self.keyword((kw,))
-            self.nl()
+        self.int_surface()
+        self.nl()
+        self.int_surface()
+        self.nl()
+        self.int_pcurve()
+        self.nl()
+        self.int_pcurve()
+        self.nl()
         self.dbl()
         self.nl()
         self.dbl()
@@ -457,17 +479,146 @@ class Codec:
         self.ival()
         self.ival()
         self.nl()
+        # Discontinuities of the first three derivatives: a count, then that many parameters.
         for _ in range(3):
-            self.int_()
+            for _ in range(self._int_value()):
+                self.dbl()
             self.nl()
         self.nl()  # GeniE leaves this line empty
         self.dbl()
         self.nl()
         self.enum("NONE")
         self.bool_(("F", "T"))
-        self.ival()
-        self.ival()
+        if kw == "exactcur":
+            self.ival()
+            self.ival()
+        elif kw == "lawintcur":
+            # The curve's law, then a count of further laws (its perpendicular, MULTI_CURVEPERP,
+            # first; 1 and 4 observed), each with its own data.
+            self.law_block()
+            self.nl()
+            for _ in range(self._int_value()):
+                self.law_block()
+        else:
+            # parcur: the curve lies on surf1. Only the true value is observed.
+            if not self.bool_(("surf2", "surf1")):
+                raise SabUnsupported("parcur on surf2 (not observed)")
         self.brace(False)
+
+    def int_surface(self):
+        """An intcurve's support surface: ``null_surface`` or ``spline <sense> { ... } <4 intervals>``."""
+        if self.keyword(("null_surface", "spline")) == "spline":
+            self.bool_(BOOL_WORDS["SENSE"])
+            self.sub_surface()
+            for _ in range(4):
+                self.ival()
+
+    def int_pcurve(self):
+        """An intcurve's parameter-space curve: ``nullbs`` or a 2D ``nubs|nurbs`` block.
+
+        The 2D block is a bs3_curve with two coordinates per control point and no fit tolerance.
+        """
+        if self.mode == "b2t":
+            kind = self.src.peek()[1] if self.src.peek() and self.src.peek()[0] == T_TYPE else None
+        else:
+            kind = self.src.peek()
+        if kind == "nullbs":
+            self.keyword(("nullbs",))
+            return
+        kind = self.keyword(("nubs", "nurbs"))
+        deg = self._int_value()
+        self._closure()
+        nknots = self._int_value()
+        self.nl()
+        summult = self._knots(nknots)
+        self.nl()
+        for _ in range(summult - deg + 1):
+            self.dbl()
+            self.dbl()
+            if kind == "nurbs":
+                self.dbl()
+            self.nl()
+
+    def _str_value(self) -> str:
+        before = len(self.out)
+        self.str_()
+        return self.out[before + 1] if self.mode == "b2t" else self.out[before][1]
+
+    def law_block(self):
+        """``@8 null_law``, or ``@n <law expression> <count>`` and that many law data:
+        ``@4 EDGE <curve> <2 intervals> <2 doubles>`` or ``@5 TRANS <transform>``."""
+        if self._str_value() == "null_law":
+            return
+        self.nl()
+        n = self._int_value()
+        self.nl()
+        for _ in range(n):
+            name = self._str_value()
+            self.nl()
+            if name == "TRANS":
+                self.law_transform()
+                continue
+            if name != "EDGE":
+                raise SabUnsupported(f"law data {name!r} (EDGE and TRANS observed)")
+            if self.keyword(("intcurve", "straight")) == "intcurve":
+                self.bool_(BOOL_WORDS["SENSE"])
+                self.sub_intcurve()
+            else:
+                self.vec(T_POS)
+                self.vec(T_DIR)
+            self.ival()
+            self.ival()
+            self.nl()
+            self.dbl()
+            self.nl()
+            self.dbl()
+
+    def law_transform(self):
+        """A TRANS law datum: three matrix rows and a translation (one direction token each), a
+        scale, then three logicals that the text writes as three words. The two map as a whole,
+        not flag by flag (a reflecting matrix sets the first logical yet reads ``no_rotate``), so
+        only the observed combinations are read or written."""
+        for _ in range(4):
+            self.vec(T_DIR)
+        self.dbl()
+        if self.mode == "b2t":
+            flags = []
+            for _ in range(3):
+                tag, _v = self.src.next()
+                _check(tag in (T_TRUE, T_FALSE), "a logical", tag)
+                flags.append(tag == T_TRUE)
+            words = TRANS_FLAGS.get(tuple(flags))
+            if words is None:
+                raise SabUnsupported(f"TRANS flags {flags} not in the observed table")
+            self.out.extend(words.split())
+        else:
+            words = " ".join(self.src.next() for _ in range(3))
+            inv = {w: f for f, w in TRANS_FLAGS.items()}
+            if words not in inv:
+                raise SabUnsupported(f"TRANS flags {words!r} not in the observed table")
+            self.out.extend((T_TRUE if f else T_FALSE, None) for f in inv[words])
+
+    def _knots(self, n: int) -> int:
+        """``n`` (knot multiplicity) pairs, five to a line as GeniE writes them; returns the
+        multiplicity sum."""
+        total = 0
+        for k in range(n):
+            self.dbl()
+            total += self._int_value()
+            if (k + 1) % 5 == 0 and k + 1 < n:
+                self.nl()
+        return total
+
+    def pcurve_body(self):
+        """A pcurve's definition: ``0 <sense> { exppc ... }`` or ``-1 $pcurve`` (a pcurve reused)."""
+        v = self._int_value()
+        if v == 0:
+            self.bool_(BOOL_WORDS["SENSE"])
+            self.sub_pcurve()
+        elif v == -1:
+            self.ptr()
+        else:
+            raise SabUnsupported(f"pcurve type {v} (0 and -1 observed)")
 
     def bs3_surface(self):
         """nubs|nurbs udeg vdeg both closure_u closure_v sing_u sing_v nu nv (knots) cps fit_tol."""
@@ -482,14 +633,9 @@ class Codec:
         nu = self._int_value()
         nv = self._int_value()
         self.nl()
-        su = sv = 0
-        for _ in range(nu):
-            self.dbl()
-            su += self._int_value()
+        su = self._knots(nu)
         self.nl()
-        for _ in range(nv):
-            self.dbl()
-            sv += self._int_value()
+        sv = self._knots(nv)
         self.nl()
         for _ in range((su - udeg + 1) * (sv - vdeg + 1)):
             self.dbl()
@@ -522,6 +668,10 @@ class Codec:
     def sub_pcurve(self):
         self.brace(True)
         kw = self.keyword()
+        if kw == "ref":
+            self.int_()
+            self.brace(False)
+            return
         if kw != "exppc":
             raise SabUnsupported(f"pcurve subtype {kw!r}")
         kind = self.keyword(("nubs", "nurbs"))
@@ -529,10 +679,7 @@ class Codec:
         self._closure()
         nknots = self._int_value()
         self.nl()
-        summult = 0
-        for _ in range(nknots):
-            self.dbl()
-            summult += self._int_value()
+        summult = self._knots(nknots)
         self.nl()
         for _ in range(summult - deg + 1):
             self.dbl()
@@ -568,6 +715,10 @@ class Codec:
                 self.vec(T_DIR)
             elif f == "box":
                 self.box()
+            elif f == "uvbox":
+                if self.bool_(("F", "T")):
+                    for _ in range(4):
+                        self.dbl()
             elif f == "ival":
                 self.ival()
             elif f.startswith("B:"):
@@ -575,7 +726,7 @@ class Codec:
             elif f.startswith("E:"):
                 self._last_enum = self.enum(f[2:])
             elif f == "loop_tail":
-                if self._last_enum == "periphery":
+                if self._last_enum in ("periphery", "hole"):
                     self.ptr()
                     self.bool_(("F", "T"))
             elif f == "flags":
@@ -584,8 +735,8 @@ class Codec:
                 self.sub_intcurve()
             elif f == "sub:surface":
                 self.sub_surface()
-            elif f == "sub:pcurve":
-                self.sub_pcurve()
+            elif f == "pcurve_body":
+                self.pcurve_body()
             else:
                 raise ValueError(f)
         if not self.src.done():
