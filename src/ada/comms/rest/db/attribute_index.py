@@ -68,6 +68,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import heapq
 import json
 import os
 import re
@@ -90,9 +91,18 @@ ATTRIBUTE_INDEX_ROLE = "attribute-index.ndjson.gz"
 
 #: Lines parsed and COPYed per round trip. Bounds memory at a batch, not a file.
 INGEST_BATCH_ROWS = 20_000
-#: A key with more distinct values than this is not histogrammed at ingest (``high_card_keys``):
-#: its values are answered by scanning. Bounds ingest memory at keys x this.
-VALUE_STATS_MAX_DISTINCT = 2_000
+#: A key with at most this many distinct values keeps its WHOLE histogram in ``attr_values``: value
+#: suggestions of it are exact and page through every value. One with more is ``high_card_keys``.
+VALUE_STATS_MAX_DISTINCT = 10_000
+#: What a key that outgrew :data:`VALUE_STATS_MAX_DISTINCT` keeps (``truncated_keys``): its commonest
+#: values. Counted lossily in at most twice this, so ingest memory stays at keys x the larger cap.
+VALUE_STATS_TOP_N = 2_000
+#: A key is NEAR-UNIQUE -- a per-element name or id, not a category -- when its distinct values
+#: exceed this share of the rows carrying it (and :data:`NEAR_UNIQUE_MIN_DISTINCT`). Its values are
+#: searched by prefix, never listed; one that outgrows the cap stores no histogram at all
+#: (``near_unique_keys``), since a top-N of values seen once each says nothing.
+NEAR_UNIQUE_RATIO = 0.5
+NEAR_UNIQUE_MIN_DISTINCT = 500
 #: A value longer than this is never a useful autocomplete entry; its key is treated as high-card.
 VALUE_STATS_MAX_LEN = 200
 
@@ -321,22 +331,63 @@ def _value_text(v: Any) -> str:
     return json.dumps(v, ensure_ascii=False)
 
 
+def near_unique(distinct: int, rows: int) -> bool:
+    """Whether ``distinct`` values over ``rows`` carrying the key make it a per-element key."""
+    return distinct >= NEAR_UNIQUE_MIN_DISTINCT and distinct > NEAR_UNIQUE_RATIO * max(rows, 1)
+
+
+class _DistinctSketch:
+    """A k-minimum-values estimate of how many distinct strings were added: memory k hashes,
+    whatever the count; exact below k, about 3% off above it (k = 1024)."""
+
+    __slots__ = ("k", "heap", "members")
+    _SPACE = float(1 << 64)
+
+    def __init__(self, k: int = 1024) -> None:
+        self.k = k
+        self.heap: list[int] = []  # the k smallest hashes, negated (a max-heap)
+        self.members: set[int] = set()
+
+    def add(self, text: str) -> None:
+        h = hash(text) & 0xFFFFFFFFFFFFFFFF
+        if h in self.members:
+            return
+        if len(self.heap) < self.k:
+            heapq.heappush(self.heap, -h)
+            self.members.add(h)
+        elif h < -self.heap[0]:
+            self.members.discard(-heapq.heapreplace(self.heap, -h))
+            self.members.add(h)
+
+    def estimate(self) -> int:
+        if len(self.heap) < self.k:
+            return len(self.heap)
+        return int((self.k - 1) * self._SPACE / (-self.heap[0] + 1))
+
+
 @dataclass
 class _ValueStats:
-    """Per-key value histogram, bounded. A key that outgrows :data:`VALUE_STATS_MAX_DISTINCT`
-    distinct values (or has a value longer than :data:`VALUE_STATS_MAX_LEN`) goes to ``high`` --
-    its histogram is not every value -- and to ``truncated``: it keeps a TOP-N histogram instead.
-    The top-N is counted lossily (when a key holds twice N values the tail is dropped and counting
-    goes on), so memory stays at keys x 2N while the commonest values -- what autocomplete offers
-    first -- survive with their counts close to exact."""
+    """Per-key value histogram, bounded.
+
+    * Up to :data:`VALUE_STATS_MAX_DISTINCT` distinct values a key keeps every one (complete).
+    * A key that outgrows it goes to ``high`` (its histogram is not every value) and is counted
+      lossily from then on -- at twice :data:`VALUE_STATS_TOP_N` values the tail is dropped and
+      counting goes on -- while a :class:`_DistinctSketch` keeps estimating its distinct values.
+      At the end (:meth:`finish`) it is NEAR-UNIQUE (:func:`near_unique` over the rows carrying it:
+      no histogram, ``near_unique``) or a large category (``truncated``: its top N).
+    * A value longer than :data:`VALUE_STATS_MAX_LEN` makes its key ``high`` and ``truncated``.
+
+    Memory stays at keys x the cap, whatever the collection's size."""
 
     keys: Counter = field(default_factory=Counter)
     values: dict[str, Counter] = field(default_factory=dict)
     high: set[str] = field(default_factory=set)
     truncated: set[str] = field(default_factory=set)
+    near_unique: set[str] = field(default_factory=set)
+    sketches: dict[str, _DistinctSketch] = field(default_factory=dict)
 
     def add(self, attrs: dict) -> None:
-        cap = VALUE_STATS_MAX_DISTINCT
+        cap, top_n = VALUE_STATS_MAX_DISTINCT, VALUE_STATS_TOP_N
         for k, v in attrs.items():
             self.keys[k] += 1
             text = _value_text(v)
@@ -346,17 +397,36 @@ class _ValueStats:
                 continue
             counter = self.values.setdefault(k, Counter())
             counter[text] += 1
-            if len(counter) > cap:
+            sketch = self.sketches.get(k)
+            if sketch is not None:
+                sketch.add(text)
+            if k in self.truncated:
+                if len(counter) >= 2 * top_n:
+                    self.values[k] = Counter(dict(counter.most_common(top_n)))
+            elif len(counter) > cap:
                 self.high.add(k)
                 self.truncated.add(k)
-                if len(counter) >= 2 * cap:
-                    self.values[k] = Counter(dict(counter.most_common(cap)))
+                if sketch is None:
+                    sketch = self.sketches[k] = _DistinctSketch()
+                    for seen in counter:
+                        sketch.add(seen)
+                self.values[k] = Counter(dict(counter.most_common(top_n)))
+
+    def finish(self) -> None:
+        """Tell the near-unique keys from the large categories, once every row was counted."""
+        for k, sketch in self.sketches.items():
+            if near_unique(sketch.estimate(), self.keys[k]):
+                self.near_unique.add(k)
+                self.truncated.discard(k)
+                self.values.pop(k, None)
+        self.sketches.clear()
 
     def records(self, part_key: str) -> list[tuple]:
-        """The ``attr_values`` rows: every value of a complete key, the top N of a truncated one."""
+        """The ``attr_values`` rows: every value of a complete key, the top N of a truncated one,
+        nothing of a near-unique one."""
         out: list[tuple] = []
         for k, counter in self.values.items():
-            items = counter.most_common(VALUE_STATS_MAX_DISTINCT) if k in self.truncated else counter.items()
+            items = counter.most_common(VALUE_STATS_TOP_N) if k in self.truncated else counter.items()
             out.extend((part_key, k, v, n) for v, n in items)
         return out
 
@@ -609,9 +679,11 @@ async def ingest_attribute_index(
                 timings["index_ms"] = round((time.perf_counter() - t1) * 1000)
 
                 t2 = time.perf_counter()
+                stats.finish()
                 keys = sorted(stats.keys)
                 high = sorted(stats.high)
                 truncated = sorted(stats.truncated)
+                unique = sorted(stats.near_unique)
                 value_records = stats.records(part_key)
                 async with conn.transaction():
                     await conn.execute("SET LOCAL lock_timeout = '60s'")
@@ -630,15 +702,16 @@ async def ingest_attribute_index(
                         INSERT INTO attr_collections
                             (scope, provider, collection, revision, rows, source_etag, depth_base, ingested_at,
                              partition_name, part_key, keys, high_card_keys, truncated_keys, match_key,
-                             coverage_hint, source_status, source_checked_at)
+                             coverage_hint, source_status, source_checked_at, near_unique_keys, value_stats_cap)
                         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), $8, $9, $10, $11, $12, $13, $14::jsonb,
-                                'listed', NOW())
+                                'listed', NOW(), $15, $16)
                         ON CONFLICT (scope, provider, collection) DO UPDATE SET
                             revision = EXCLUDED.revision, rows = EXCLUDED.rows, source_etag = EXCLUDED.source_etag,
                             depth_base = EXCLUDED.depth_base, ingested_at = EXCLUDED.ingested_at,
                             partition_name = EXCLUDED.partition_name, part_key = EXCLUDED.part_key,
                             keys = EXCLUDED.keys, high_card_keys = EXCLUDED.high_card_keys,
-                            truncated_keys = EXCLUDED.truncated_keys, match_key = EXCLUDED.match_key,
+                            truncated_keys = EXCLUDED.truncated_keys, near_unique_keys = EXCLUDED.near_unique_keys,
+                            value_stats_cap = EXCLUDED.value_stats_cap, match_key = EXCLUDED.match_key,
                             coverage_hint = EXCLUDED.coverage_hint, source_status = 'listed',
                             source_checked_at = NOW(), shadowed_by = NULL, shadowed_at = NULL
                         """,
@@ -656,6 +729,8 @@ async def ingest_attribute_index(
                         truncated,
                         match_key,
                         json.dumps(coverage_hint) if coverage_hint is not None else None,
+                        unique,
+                        VALUE_STATS_MAX_DISTINCT,
                     )
                 timings["swap_ms"] = round((time.perf_counter() - t2) * 1000)
             except BaseException:
@@ -1926,7 +2001,7 @@ async def _partitions(
         """
         SELECT * FROM (
             SELECT c.scope, c.provider, c.collection, c.revision, c.rows, c.source_etag, c.ingested_at,
-                   c.partition_name, c.part_key, c.keys, c.high_card_keys, c.truncated_keys, c.shadowed_by,
+                   c.partition_name, c.part_key, c.keys, c.high_card_keys, c.truncated_keys, c.near_unique_keys, c.shadowed_by,
                    (c.scope <> $1 AND (c.scope = ANY($6::text[]) AND (
                       EXISTS (
                           SELECT 1 FROM attr_shares s
@@ -1960,7 +2035,7 @@ async def _partitions(
         store_rows = await conn.fetch(
             """
             SELECT c.scope, c.provider, c.collection, c.revision, c.rows, c.source_etag, c.ingested_at,
-                   c.partition_name, c.part_key, c.keys, c.high_card_keys, c.truncated_keys, c.shadowed_by
+                   c.partition_name, c.part_key, c.keys, c.high_card_keys, c.truncated_keys, c.near_unique_keys, c.shadowed_by
             FROM attr_collections c
             WHERE c.scope = $1
               AND EXISTS (
@@ -2425,8 +2500,8 @@ async def list_attr_values(
     read_from: Optional[Iterable[str]] = None,
     granted: Optional[Iterable[tuple[str, Optional[str]]]] = None,
 ) -> list[dict]:
-    """The commonest values of ``key`` (as text) across the matching collections, most frequent
-    first -- :func:`attr_values`' ``values``."""
+    """The first page of the values of ``key`` (as text) across the matching collections, most
+    frequent first -- :func:`attr_values`' ``values``."""
     res = await attr_values(
         pool,
         scope=scope,
@@ -2447,34 +2522,179 @@ async def list_attr_values(
 VALUES_SCAN_BUDGET_S = 8.0
 #: The most rows one partition's scan reads for a value listing (a sample of a huge partition).
 VALUES_SCAN_ROW_CAP = 200_000
+#: The most distinct matching values one partition's scan contributes (its commonest).
+VALUES_SCAN_MAX_VALUES = 1_000
+#: A page of values: by default, and at most.
+VALUES_DEFAULT_LIMIT = 50
+VALUES_MAX_LIMIT = 200
+#: How a typed needle matches a value: at its start (index-backed), or anywhere in it.
+VALUES_MATCH = ("prefix", "contains")
+
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def ascii_lower(s: str) -> str:
+    """``s`` folded as Postgres' ``lower()`` folds text in the "C" collation: ASCII letters only."""
+    return s.translate(_ASCII_LOWER)
+
+
+def _prefix_upper(p: str) -> Optional[str]:
+    """The least string above every string starting with ``p`` (code-point order, which is the "C"
+    collation's byte order of UTF-8), or None when there is none to name."""
+    for i in range(len(p) - 1, -1, -1):
+        n = ord(p[i]) + 1
+        if 0xD800 <= n <= 0xDFFF:
+            n = 0xE000
+        if n <= 0x10FFFF:
+            return p[:i] + chr(n)
+    return None
+
+
+def values_fingerprint(
+    key: str, needle: Optional[str], match: str, provider: Optional[str], collection: Optional[str]
+) -> str:
+    """What a values cursor is bound to: the key, the (folded) needle and how it matches, the
+    partition filter. A cursor replayed against another listing is refused."""
+    raw = json.dumps([key, needle, match, provider, collection.lower() if collection else None])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _values_check(fp: str, n: int, value: str) -> str:
+    return hashlib.sha256(json.dumps([fp, n, value]).encode("utf-8")).hexdigest()[:12]
+
+
+def encode_values_cursor(n: int, value: str, fp: str) -> str:
+    """The position after (``n``, ``value``) in (count desc, value asc) order. Opaque: base64 of the
+    position, the listing's fingerprint and a check over both (an edited cursor is refused). It is
+    a position, never a grant: what a page reads is decided per request."""
+    return encode_cursor({"v": 1, "t": "values", "n": n, "x": value, "f": fp, "h": _values_check(fp, n, value)})
+
+
+def decode_values_cursor(cursor: str, fp: str) -> tuple[int, str]:
+    """``(n, value)`` of a cursor :func:`encode_values_cursor` made for this listing; anything else
+    raises :class:`SearchQueryError` (a 400)."""
+    bad = SearchQueryError("'cursor' is not one this API issued")
+    try:
+        doc = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+    except (ValueError, TypeError) as exc:
+        raise bad from exc
+    if not isinstance(doc, dict) or doc.get("v") != 1 or doc.get("t") != "values":
+        raise bad
+    n, value = doc.get("n"), doc.get("x")
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0 or not isinstance(value, str):
+        raise bad
+    if doc.get("f") != fp:
+        raise SearchQueryError("'cursor' belongs to a different value listing; start again without one")
+    if doc.get("h") != _values_check(fp, n, value):
+        raise bad
+    return n, value
+
+
+def _value_kind(p: dict, key: str) -> str:
+    """What a partition kept of ``key``: ``full`` (every value), ``top`` (its commonest), ``none``."""
+    if key not in (p.get("high_card_keys") or []):
+        return "full"
+    return "top" if key in (p.get("truncated_keys") or []) else "none"
+
+
+def _match_sql(expr: str, needle: Optional[str], match: str, args: list) -> str:
+    """`` AND <expr matches needle>`` with its bind parameters appended to ``args``; ``expr`` is
+    already folded (``lower(...)`` in "C"). A prefix is a range -- what a btree on the folded value
+    answers whatever plan the statement gets."""
+    if needle is None or needle == "":
+        return ""
+    if match == "contains":
+        args.append(needle)
+        return f" AND strpos({expr}, ${len(args)}::text) > 0"
+    args.append(needle)
+    sql = f' AND {expr} >= ${len(args)}::text COLLATE "C"'
+    upper = _prefix_upper(needle)
+    if upper is not None:
+        args.append(upper)
+        sql += f' AND {expr} < ${len(args)}::text COLLATE "C"'
+    return sql
+
+
+def _rank_key(item: tuple[str, int]) -> tuple[int, str]:
+    return (-item[1], item[0])
+
+
+def _after(item: tuple[str, int], after: Optional[tuple[int, str]]) -> bool:
+    """Whether ``(value, n)`` comes after the cursor's ``(n, value)`` in (count desc, value asc)."""
+    if after is None:
+        return True
+    n, value = after
+    return item[1] < n or (item[1] == n and item[0] > value)
+
+
+async def _histogram_page(
+    conn,
+    part_keys: list[str],
+    key: str,
+    needle: Optional[str],
+    match: str,
+    after: Optional[tuple[int, str]],
+    limit: int,
+) -> list[tuple[str, int]]:
+    """One page of the summed histograms of ``part_keys`` -- keyset-paged in SQL, never offset.
+    One partition reads its rows in index order (``attr_values_rank_idx``); several are summed per
+    value first, each one's rows bounded by the cap."""
+    args: list[Any] = [part_keys[0] if len(part_keys) == 1 else part_keys, key]
+    where = _match_sql("lower(value)", needle, match, args)
+    if len(part_keys) == 1:
+        keyset = ""
+        if after is not None:
+            args += [after[0], after[1]]
+            keyset = f' AND (n < ${len(args) - 1}::bigint OR (n = ${len(args) - 1}::bigint AND value > ${len(args)}::text COLLATE "C"))'
+        args.append(limit)
+        sql = (
+            f"SELECT value, n FROM attr_values WHERE part_key = $1 AND key = $2{where}{keyset} "
+            f"ORDER BY n DESC, value LIMIT ${len(args)}"
+        )
+    else:
+        having = ""
+        if after is not None:
+            args += [after[0], after[1]]
+            having = (
+                f" HAVING (sum(n) < ${len(args) - 1}::bigint OR (sum(n) = ${len(args) - 1}::bigint "
+                f'AND value > ${len(args)}::text COLLATE "C"))'
+            )
+        args.append(limit)
+        sql = (
+            f"SELECT value, sum(n)::bigint AS n FROM attr_values WHERE part_key = ANY($1::text[]) AND key = $2{where} "
+            f"GROUP BY value{having} ORDER BY n DESC, value LIMIT ${len(args)}"
+        )
+    return [(r["value"], int(r["n"])) for r in await conn.fetch(sql, *args)]
 
 
 async def _scan_values(
-    conn, part: dict, key: str, like: Optional[str], limit: int, budget_s: float
+    conn, part: dict, key: str, needle: Optional[str], match: str, budget_s: float
 ) -> Optional[tuple[Counter, bool]]:
-    """One partition's values of ``key`` by reading at most :data:`VALUES_SCAN_ROW_CAP` rows within
-    ``budget_s``, in a savepoint (a timeout must not abort the request's transaction). ``(counts,
-    capped)``, or None when the budget ran out first."""
+    """One partition's values of ``key`` matching ``needle``, by reading at most
+    :data:`VALUES_SCAN_ROW_CAP` matching rows within ``budget_s``, in a savepoint (a timeout must not
+    abort the request's transaction). ``(counts of the commonest VALUES_SCAN_MAX_VALUES, capped)``,
+    or None when the budget ran out first. ``capped``: rows or values were left unread."""
+    args: list[Any] = [key]
+    cond = _match_sql('lower((attrs->>$1::text) COLLATE "C")', needle, match, args)
+    args += [VALUES_SCAN_ROW_CAP, VALUES_SCAN_MAX_VALUES]
     try:
         async with conn.transaction():
             await conn.execute(f"SET LOCAL statement_timeout = {max(1, int(budget_s * 1000))}")
             rows = await conn.fetch(
                 f"""
-                SELECT v AS value, count(*) AS n, sum(count(*)) OVER () AS seen
+                SELECT v AS value, count(*) AS n, sum(count(*)) OVER () AS seen, count(*) OVER () AS groups
                 FROM (SELECT attrs->>$1::text AS v FROM {_ident(part["partition_name"])}
-                      WHERE attrs ? $1::text AND ($2::text IS NULL OR attrs->>$1::text LIKE $2) LIMIT $3) s
-                GROUP BY v ORDER BY n DESC LIMIT $4
+                      WHERE attrs ? $1::text{cond} LIMIT ${len(args) - 1}) s
+                GROUP BY v ORDER BY n DESC, v COLLATE "C" LIMIT ${len(args)}
                 """,
-                key,
-                like,
-                VALUES_SCAN_ROW_CAP,
-                limit,
+                *args,
             )
     except asyncpg.QueryCanceledError:
         return None
     counts: Counter = Counter({r["value"]: int(r["n"]) for r in rows if r["value"] is not None})
     seen = int(rows[0]["seen"]) if rows else 0
-    return counts, seen >= VALUES_SCAN_ROW_CAP
+    groups = int(rows[0]["groups"]) if rows else 0
+    return counts, seen >= VALUES_SCAN_ROW_CAP or groups > VALUES_SCAN_MAX_VALUES
 
 
 async def attr_values(
@@ -2490,29 +2710,34 @@ async def attr_values(
     read_from: Optional[Iterable[str]] = None,
     granted: Optional[Iterable[tuple[str, Optional[str]]]] = None,
     budget_s: Optional[float] = None,
+    cursor: Optional[str] = None,
+    match: str = "prefix",
 ) -> dict:
-    """The commonest values of ``key`` across the matching collections, most frequent first, and
-    how far the answer can be trusted: ``{values, complete, truncated, partial}``.
+    """One page of the values of ``key`` across the matching collections -- counts summed over
+    partitions and scopes, ordered by count desc then value asc -- and how far it can be trusted:
+    ``{values, next_cursor, mode, complete, truncated, partial}``.
 
-    Three kinds of partition, by what the ingest kept of the key:
+    ``prefix`` matches case-insensitively (ASCII folding) at the value's start, or anywhere in it
+    with ``match="contains"``. ``cursor`` is the previous page's ``next_cursor``: a keyset position,
+    so pages never repeat or skip a value while the histograms stand still.
 
-    * a full histogram (few distinct values): a primary-key range read of ``attr_values``;
-    * a TOP-N histogram (``truncated_keys``, a key with too many values): read the same way and
-      flagged ``truncated``; with a ``prefix`` whose matches the top values do not fill ``limit``,
-      the partition is also scanned (below) for the rarer values;
-    * no histogram (a key that went high-cardinality before top-N histograms, until a backfill):
-      scanned.
-
-    A scan reads at most :data:`VALUES_SCAN_ROW_CAP` rows of a partition, and all scans together
-    stop at ``budget_s`` (:data:`VALUES_SCAN_BUDGET_S`): what was not read is reported ``partial``
-    rather than holding the request past the ingress' patience. ``complete`` is true only when every
-    value of the key was counted and fewer than ``limit`` exist -- the list a client may filter by
-    prefix on its own instead of asking again per keystroke."""
-    limit = max(1, min(int(limit), 1000))
-    like = escape_like(prefix) + "%" if prefix else None
+    ``mode`` says what the key is good for. ``browse``: every partition holding it kept its whole
+    histogram and it is not near-unique (:func:`near_unique`), so its pages are read from
+    ``attr_values`` alone -- exact, ``complete``. ``search``: a truncated key (``truncated_keys``), one
+    without a histogram, or a near-unique one; listing it says nothing, so without a ``prefix`` the
+    answer is empty. With one, full histograms answer from ``attr_values`` and every other partition
+    is scanned for matching rows -- at most :data:`VALUES_SCAN_ROW_CAP` rows and
+    :data:`VALUES_SCAN_MAX_VALUES` values of each, all scans within ``budget_s``
+    (:data:`VALUES_SCAN_BUDGET_S`) -- and what was not read is reported ``partial`` (a partition
+    whose scan ran out of time answers from its top-N histogram, if it has one)."""
+    if match not in VALUES_MATCH:
+        raise SearchQueryError(f"'match' must be one of {', '.join(VALUES_MATCH)}")
+    limit = max(1, min(int(limit), VALUES_MAX_LIMIT))
+    needle = ascii_lower(prefix) if prefix else None
+    fp = values_fingerprint(key, needle, match if needle else "prefix", provider, collection)
+    after = decode_values_cursor(cursor, fp) if cursor else None
     budget = VALUES_SCAN_BUDGET_S if budget_s is None else float(budget_s)
-    totals: Counter = Counter()
-    partial = truncated = False
+    partial = False
     async with pool.acquire() as conn, conn.transaction(readonly=True):
         await conn.execute(f"SET LOCAL statement_timeout = '{SEARCH_STATEMENT_TIMEOUT}'")
         parts = await _partitions(
@@ -2525,50 +2750,60 @@ async def attr_values(
             granted=granted,
         )
         holding = [p for p in parts if key in (p["keys"] or [])]
-
-        def kind(p: dict) -> str:
-            if key not in (p["high_card_keys"] or []):
-                return "full"
-            return "top" if key in (p.get("truncated_keys") or []) else "none"
-
-        hist = [p for p in holding if kind(p) in ("full", "top")]
-        per_part: dict[str, Counter] = {}
-        if hist:
-            for r in await conn.fetch(
-                """
-                SELECT part_key, value, n FROM attr_values
-                WHERE part_key = ANY($1::text[]) AND key = $2 AND ($3::text IS NULL OR value LIKE $3)
-                """,
-                [p["part_key"] for p in hist],
+        kinds = {p["part_key"]: _value_kind(p, key) for p in holding}
+        hist = sorted(pk for pk, k in kinds.items() if k != "none")
+        truncated = any(k == "top" for k in kinds.values())
+        mode = "search" if any(k != "full" for k in kinds.values()) else "browse"
+        if mode == "browse" and hist:
+            spread = await conn.fetchrow(
+                "SELECT count(DISTINCT value) AS d, COALESCE(sum(n), 0)::bigint AS r FROM attr_values "
+                "WHERE part_key = ANY($1::text[]) AND key = $2",
+                hist,
                 key,
-                like,
-            ):
-                per_part.setdefault(r["part_key"], Counter())[r["value"]] += int(r["n"])
-        top = [p for p in holding if kind(p) == "top"]
-        to_scan = [p for p in holding if kind(p) == "none"]
-        if top:
-            truncated = True
-            if like is not None:
-                found = set().union(*(per_part.get(p["part_key"], Counter()).keys() for p in holding))
-                if len(found) < limit:
-                    to_scan += top
-        deadline = time.monotonic() + budget
-        for p in to_scan:
-            left = deadline - time.monotonic()
-            scanned = await _scan_values(conn, p, key, like, limit, left) if left > 0.05 else None
-            if scanned is None:
-                partial = True  # out of time: the partition answers from its histogram, if any
-                continue
-            counts, capped = scanned
-            partial = partial or capped
-            per_part[p["part_key"]] = counts
-        for counts in per_part.values():
-            totals.update(counts)
-    ranked = sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))
-    complete = not partial and not truncated and not any(kind(p) == "none" for p in holding) and len(ranked) < limit
+            )
+            if near_unique(int(spread["d"]), int(spread["r"])):
+                mode = "search"
+        if mode == "search" and not needle:
+            # A per-element key, or one too varied to list: typed into, never browsed.
+            return {"values": [], "next_cursor": None, "mode": mode, "complete": False, "truncated": truncated,
+                    "partial": False}  # fmt: skip
+        if all(k == "full" for k in kinds.values()):
+            ranked = await _histogram_page(conn, hist, key, needle, match, after, limit + 1) if hist else []
+        else:
+            per_part: dict[str, Counter] = {}
+            if hist:
+                args: list[Any] = [hist, key]
+                where = _match_sql("lower(value)", needle, match, args)
+                for r in await conn.fetch(
+                    f"SELECT part_key, value, n FROM attr_values WHERE part_key = ANY($1::text[]) AND key = $2{where}",
+                    *args,
+                ):
+                    per_part.setdefault(r["part_key"], Counter())[r["value"]] += int(r["n"])
+            deadline = time.monotonic() + budget
+            for p in holding:
+                if kinds[p["part_key"]] == "full":
+                    continue
+                left = deadline - time.monotonic()
+                scanned = await _scan_values(conn, p, key, needle, match, left) if left > 0.05 else None
+                if scanned is None:
+                    partial = True  # out of time: the partition answers from its histogram, if any
+                    continue
+                counts, capped = scanned
+                partial = partial or capped
+                per_part[p["part_key"]] = counts
+            totals: Counter = Counter()
+            for counts in per_part.values():
+                totals.update(counts)
+            ranked = sorted((kv for kv in totals.items() if _after(kv, after)), key=_rank_key)[: limit + 1]
+    page = ranked[:limit]
+    more = len(ranked) > limit
     return {
-        "values": [{"value": v, "count": n} for v, n in ranked[:limit]],
-        "complete": complete,
+        "values": [{"value": v, "count": n} for v, n in page],
+        "next_cursor": encode_values_cursor(page[-1][1], page[-1][0], fp) if more else None,
+        "mode": mode,
+        # Every matching value was counted exactly (a histogram of every value, or a scan that read
+        # every matching row): paging reaches all of them.
+        "complete": not partial,
         "truncated": truncated,
         "partial": partial,
     }
@@ -2577,16 +2812,75 @@ async def attr_values(
 #: How long one backfill statement (one key of one partition) may run.
 BACKFILL_STATEMENT_TIMEOUT_MS = 300_000
 
+_WITH_KEY = "ARRAY(SELECT DISTINCT unnest({col} || ARRAY[$2::text]) ORDER BY 1)"
+
+
+async def _backfill_key(conn, part_key: str, partition_name: str, key: str) -> dict:
+    """One key of one partition, inside the caller's transaction: count its values once (into a
+    temp table), then store what the current rules keep. ``{outcome, values}``."""
+    await conn.execute(
+        'CREATE TEMP TABLE attr_backfill_counts (value TEXT COLLATE "C", n BIGINT NOT NULL) ON COMMIT DROP'
+    )
+    await conn.execute(
+        f"""
+        INSERT INTO attr_backfill_counts (value, n)
+        SELECT attrs->>$1::text, count(*) FROM {_ident(partition_name)}
+        WHERE attrs ? $1::text AND attrs->>$1::text IS NOT NULL GROUP BY 1
+        """,
+        key,
+    )
+    spread = await conn.fetchrow(
+        "SELECT count(*) AS d, COALESCE(sum(n), 0)::bigint AS r, count(*) FILTER (WHERE length(value) > $1) AS long "
+        "FROM attr_backfill_counts",
+        VALUE_STATS_MAX_LEN,
+    )
+    distinct, rows, long = int(spread["d"]), int(spread["r"]), int(spread["long"])
+    await conn.execute("DELETE FROM attr_values WHERE part_key = $1 AND key = $2", part_key, key)
+    if not long and distinct <= VALUE_STATS_MAX_DISTINCT:
+        outcome, limit = "complete", None
+        flags = (
+            "high_card_keys = array_remove(high_card_keys, $2), truncated_keys = array_remove(truncated_keys, $2), "
+            "near_unique_keys = array_remove(near_unique_keys, $2)"
+        )
+    elif near_unique(distinct, rows):
+        outcome, limit = "near_unique", 0
+        flags = f"truncated_keys = array_remove(truncated_keys, $2), near_unique_keys = {_WITH_KEY.format(col='near_unique_keys')}"
+    else:
+        outcome, limit = "truncated", VALUE_STATS_TOP_N
+        flags = f"truncated_keys = {_WITH_KEY.format(col='truncated_keys')}, near_unique_keys = array_remove(near_unique_keys, $2)"
+    stored = 0
+    if limit != 0:
+        status = await conn.execute(
+            """
+            INSERT INTO attr_values (part_key, key, value, n)
+            SELECT $1, $2, value, n FROM attr_backfill_counts WHERE length(value) <= $3
+            ORDER BY n DESC, value LIMIT $4
+            """,
+            part_key,
+            key,
+            VALUE_STATS_MAX_LEN,
+            limit,
+        )
+        stored = int(status.split()[-1])
+    await conn.execute(f"UPDATE attr_collections SET {flags} WHERE part_key = $1", part_key, key)
+    return {"outcome": outcome, "values": stored}
+
 
 async def pending_value_backfill(
     pool: asyncpg.Pool, *, scope: Optional[str] = None, provider: Optional[str] = None, collection: Optional[str] = None
 ) -> list[dict]:
-    """The partitions with high-cardinality keys that have no histogram at all (ingested before
-    top-N histograms): ``[{scope, provider, collection, rows, keys}]``, largest first."""
+    """The partitions whose value histograms are older than the current rules:
+    ``[{scope, provider, collection, rows, keys}]``, largest first. Pending keys are the
+    high-cardinality ones with no histogram (ingested before top-N histograms) and -- in a set
+    histogrammed under a smaller cap (``value_stats_cap``) -- the truncated ones too, which the
+    current cap may hold whole. Near-unique keys are never pending: they keep no histogram."""
     rows = await pool.fetch(
         """
         SELECT scope, provider, collection, rows, partition_name, part_key,
-               ARRAY(SELECT unnest(high_card_keys) EXCEPT SELECT unnest(truncated_keys) ORDER BY 1) AS pending
+               ARRAY(SELECT unnest(high_card_keys)
+                     EXCEPT SELECT unnest(near_unique_keys)
+                     EXCEPT SELECT unnest(CASE WHEN value_stats_cap >= $4 THEN truncated_keys ELSE '{}' END)
+                     ORDER BY 1) AS pending
         FROM attr_collections
         WHERE ($1::text IS NULL OR scope = $1) AND ($2::text IS NULL OR provider = $2)
           AND ($3::text IS NULL OR collection = $3)
@@ -2595,6 +2889,7 @@ async def pending_value_backfill(
         scope,
         provider,
         collection.lower() if collection else None,
+        VALUE_STATS_MAX_DISTINCT,
     )
     return [
         {
@@ -2620,10 +2915,15 @@ async def backfill_value_histograms(
     max_seconds: float = 20.0,
     dry_run: bool = False,
 ) -> dict:
-    """The one-off for partitions ingested before top-N histograms: give each high-cardinality key
-    its top :data:`VALUE_STATS_MAX_DISTINCT` values in ``attr_values`` and list it in
-    ``truncated_keys``, so value autocomplete stops scanning it.
+    """Bring partitions histogrammed under older rules (:func:`pending_value_backfill`) to the
+    current ones, key by key, as an ingest would have left them:
 
+    * at most :data:`VALUE_STATS_MAX_DISTINCT` distinct values, none too long: the whole histogram,
+      and the key leaves ``high_card_keys`` / ``truncated_keys`` (``outcome: "complete"``);
+    * near-unique (:func:`near_unique`): no histogram, listed in ``near_unique_keys``;
+    * otherwise its top :data:`VALUE_STATS_TOP_N` values, listed in ``truncated_keys``.
+
+    A partition whose every pending key is done records the current cap (``value_stats_cap``).
     Bounded per call -- keys are done until ``max_seconds`` have passed (at least one), each
     committed on its own, so an admin action (or a CLI loop) calls this again until ``remaining``
     is 0 and an ingress timeout never loses work. A partition being ingested (its advisory lock
@@ -2641,41 +2941,26 @@ async def backfill_value_histograms(
             if not await conn.fetchval("SELECT pg_try_advisory_lock($1)", _lock_id(p["part_key"])):
                 continue
             try:
+                finished = True
                 for k in p["keys"]:
                     if done and time.monotonic() > deadline:
+                        finished = False
                         break
                     try:
                         async with conn.transaction():
                             await conn.execute(f"SET LOCAL statement_timeout = {BACKFILL_STATEMENT_TIMEOUT_MS}")
-                            n = await conn.fetchval(
-                                f"""
-                                WITH top AS (
-                                    SELECT attrs->>$2::text AS value, count(*) AS n FROM {_ident(p["partition_name"])}
-                                    WHERE attrs ? $2::text AND length(attrs->>$2::text) <= $3
-                                    GROUP BY 1 ORDER BY 2 DESC LIMIT $4)
-                                , ins AS (
-                                    INSERT INTO attr_values (part_key, key, value, n)
-                                    SELECT $1, $2, value, n FROM top WHERE value IS NOT NULL
-                                    ON CONFLICT (part_key, key, value) DO UPDATE SET n = EXCLUDED.n
-                                    RETURNING 1)
-                                SELECT count(*) FROM ins
-                                """,
-                                p["part_key"],
-                                k,
-                                VALUE_STATS_MAX_LEN,
-                                VALUE_STATS_MAX_DISTINCT,
-                            )
-                            await conn.execute(
-                                "UPDATE attr_collections SET truncated_keys = "
-                                "ARRAY(SELECT DISTINCT unnest(truncated_keys || ARRAY[$2::text]) ORDER BY 1) "
-                                "WHERE part_key = $1",
-                                p["part_key"],
-                                k,
-                            )
+                            entry = await _backfill_key(conn, p["part_key"], p["partition_name"], k)
                         done.append({"provider": p["provider"], "collection": p["collection"], "scope": p["scope"],
-                                     "key": k, "values": int(n)})  # fmt: skip
+                                     "key": k, **entry})  # fmt: skip
                     except Exception as exc:  # noqa: BLE001 - one key's failure is reported, not fatal
+                        finished = False
                         errors.append(f"{p['provider']}/{p['collection']} {k}: {exc}")
+                if finished:
+                    await conn.execute(
+                        "UPDATE attr_collections SET value_stats_cap = GREATEST(value_stats_cap, $2) WHERE part_key = $1",
+                        p["part_key"],
+                        VALUE_STATS_MAX_DISTINCT,
+                    )
             finally:
                 await conn.execute("SELECT pg_advisory_unlock($1)", _lock_id(p["part_key"]))
     left = await pending_value_backfill(pool, scope=scope, provider=provider, collection=collection)

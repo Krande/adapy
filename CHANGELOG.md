@@ -2,6 +2,16 @@
 
 
 
+## v0.188.0 (2026-12-01)
+
+### Feature
+
+* feat: attribute value suggestions load a page at a time, with server-side prefix search (#630)
+
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+Co-authored-by: adapy-bundle-bot &lt;adapy-bundle-bot@users.noreply.github.com&gt; ([`c4a3b48`](https://github.com/Krande/adapy/commit/c4a3b4826b5a025a920d56557b82dbb22a29556a))
+
+
 ## v0.187.1 (2026-12-01)
 
 ### Fix
