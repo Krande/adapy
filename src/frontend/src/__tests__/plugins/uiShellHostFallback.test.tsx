@@ -4,7 +4,8 @@
 //    as an unmount + a fresh mount, since that is what a reload actually does to this component's
 //    state) gives the shell a genuine fresh try instead of re-forcing core from a stale
 //    sessionStorage record, and never claims "Showing Classic" when it is not true;
-//  - the switch-notice toast and its reason, and that it never fires away from core;
+//  - the switch-notice toast and its reason, in either direction (U4: the switcher has no
+//    confirm step anywhere now, so the toast -- and its "Switch back" -- is what undoes a pick);
 //  - the boot-rejection toast, when the resolved shell differs from the one asked for.
 //
 // Mounted for real with react-dom/client over a minimal DOM (fixtures/miniDom), same as
@@ -115,7 +116,7 @@ test("an ordinary reload after a crash gives the shell a fresh try: it is not re
   }
 });
 
-test("switching shells carries a reason and shows a toast; switching FROM core shows none (Classic's own switch path is unchanged)", async () => {
+test("switching shells carries a reason and shows a toast with the way back, in EITHER direction (U4: no confirm step anywhere, so the toast is what tells the user how to undo the pick)", async () => {
   U.resetUiShells();
   U.registerUiShell({ id: U.CORE_UI_SHELL_ID, label: "Classic" }, "core");
   U.registerUiShell({ id: "desk", label: "Desk" }, "core");
@@ -126,12 +127,14 @@ test("switching shells carries a reason and shows a toast; switching FROM core s
     await flush();
     assert.equal(el.querySelector('[role="status"]'), null, "nothing yet");
 
-    // core -> desk: an in-place switch away from core never shows a toast (Classic unchanged).
+    // core -> desk: a toast names it too, same as the other direction below.
     await act(async () => U.setActiveUiShell("desk", { reason: "palette" }));
     await flush();
-    assert.equal(el.querySelector('[role="status"]'), null, "no toast leaving core");
+    const left = el.querySelector('[role="status"]');
+    assert.ok(left, "a toast on leaving core");
+    assert.match(left!.textContent, /Switched to Desk \(command palette\)/);
 
-    // desk -> core: now there is something to announce.
+    // desk -> core: still announced.
     await act(async () => U.setActiveUiShell(U.CORE_UI_SHELL_ID, { reason: "switcher" }));
     await flush();
     const toast = el.querySelector('[role="status"]');
