@@ -690,7 +690,20 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          translation to the drawn group itself, the same offset the cell container carries, so
 //          a plugin's lines sit on the cells whatever the recentring. `formatLength` (the cell
 //          dimension's own "6.875m" formatter) is re-exported alongside it.
-export const PLUGIN_API_VERSION = "1.44.0";
+//   1.45.0 Additive, all feature-detectable. `currentCompiledResult()` / `subscribeCompiledResult(cb)`
+//          on `/scene` (`CurrentCompiledResult` = `{sourceName, storageKey, local}`): the compiled
+//          procedural result Topology Output is actually showing, covering every way it got
+//          there -- a worker compile's own storage key, the key a Storage row / an Excel-run
+//          startup model handed straight to `viewResult`, or `local: true` for a browser build
+//          (never uploaded, so no key). Unlike `compileJob` (still exported, unchanged), which
+//          only ever reflects the last IN-VIEWER compile, this answers "what did Output load"
+//          even when nothing compiled this session -- the seam Mesh, Sesam FEM and the generated
+//          grid now read instead of each reaching into `compileJob` on their own.
+//          `SceneAnnotationLine.arrows` (`"both" | "start" | "end" | "none"`, default `"none"`)
+//          on `/scene`'s `registerSceneAnnotations`: arrowheads at a line's own end(s), the same
+//          cone look the builder's resize/move dimension lines use -- a grid-spacing dimension
+//          wants both ends marked, a plain reference line none.
+export const PLUGIN_API_VERSION = "1.45.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(

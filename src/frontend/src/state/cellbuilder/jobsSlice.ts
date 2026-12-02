@@ -39,6 +39,15 @@ export interface JobsSlice {
   resultSourceName: string | null;
   /** Source name of the compiled DETAIL result currently loaded in the scene. */
   detailSourceName: string | null;
+  /** Where the SIMULATION result's bytes came from: a server storage key (a worker compile, or
+   *  a server-stored GLB `viewResult` loaded by key -- a Storage row, an automated run's startup
+   *  model) or `local: true` (a browser build, never uploaded). Null exactly when
+   *  `resultSourceName` is -- kept alongside it instead of folded into `CompileJobState` because
+   *  it must survive a `compileJob` that moves on (a later `compile()` call, say) or goes back to
+   *  null (nothing recompiled since): see `currentCompiledResult` (`./compiledResult.ts`). */
+  resultOrigin: { storageKey: string | null; local: boolean } | null;
+  /** Same as `resultOrigin`, for the DETAIL result. */
+  detailResultOrigin: { storageKey: string | null; local: boolean } | null;
   setAutoCompile: (v: boolean) => void;
   /** Compile the active model. ``force`` recompiles even if the revision's GLB
    * is already cached — used when the compiler engine changed but the document
@@ -184,8 +193,12 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       const sourceName = lod === "detail" ? `procedural-detail:${active.name}` : `procedural:${active.name}`;
       // never move the camera; only this result's own prior load is replaced
       await load_glb_from_bytes(bytes, sourceName, false, "replaceSource");
+      // Built in THIS browser: never uploaded, so there is no storage key -- see
+      // `currentCompiledResult` (K1: upload-on-demand is a later batch; for now a browser
+      // build just stays unmeshable, with a clear reason, rather than pretending to a key).
+      const origin = { storageKey: null, local: true };
       set({
-        ...(lod === "detail" ? { detailSourceName: sourceName } : { resultSourceName: sourceName }),
+        ...(lod === "detail" ? { detailSourceName: sourceName, detailResultOrigin: origin } : { resultSourceName: sourceName, resultOrigin: origin }),
         compileJob: { jobId: null, derivedKey: "", status: "done" },
       });
       void import("@/utils/cellbuilder/groupView").then(({ reapplyGroupViewToResult }) =>
@@ -268,6 +281,8 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
     compileLogIsCurrentRun: false,
     resultSourceName: null,
     detailSourceName: null,
+    resultOrigin: null,
+    detailResultOrigin: null,
     buildSim: true,
     buildDetail: false,
     setAutoCompile: (autoCompile) => set({ autoCompile }),
@@ -390,10 +405,16 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
         true,
         explicitSourceName ? "replace" : "replaceSource",
       );
+      // Server-stored, whichever job wrote it: a worker compile's own `derivedKey`, or (no
+      // compile at all this session) a Storage row / an Excel-run startup model handing this
+      // key straight to `viewResult` -- the one caller today is `useProceduralModels.ts`'s
+      // `latestGlbKey`. Either way `currentCompiledResult` reads this, not `compileJob`, so it
+      // answers "what did Output just load" even when nothing compiled in this viewer at all.
+      const origin = { storageKey: derivedKey, local: false };
       set(
         lod === "detail"
-          ? { detailSourceName: sourceName }
-          : { resultSourceName: sourceName },
+          ? { detailSourceName: sourceName, detailResultOrigin: origin }
+          : { resultSourceName: sourceName, resultOrigin: origin },
       );
       // A (re)loaded result arrives fully shown and in its own colours: put the
       // Groups section's hidden groups and colour-by-group back on it.
@@ -429,14 +450,14 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       const sourceName = get().resultSourceName;
       if (!sourceName) return;
       void import("@/utils/scene/handlers/unload_any_source").then(({ unload_any_source }) => unload_any_source(sourceName));
-      set({ resultSourceName: null });
+      set({ resultSourceName: null, resultOrigin: null });
     },
 
     hideDetail: () => {
       const sourceName = get().detailSourceName;
       if (!sourceName) return;
       void import("@/utils/scene/handlers/unload_any_source").then(({ unload_any_source }) => unload_any_source(sourceName));
-      set({ detailSourceName: null });
+      set({ detailSourceName: null, detailResultOrigin: null });
     },
   };
 };

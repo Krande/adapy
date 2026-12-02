@@ -35,6 +35,10 @@ export interface SceneAnnotationLine {
     labelAt?: readonly [number, number, number];
     /** Default true -- the look `cellDimensions.ts`'s own dimension lines use. */
     dashed?: boolean;
+    /** Arrowheads (cones pointing out of the line's own ends, `cellDimensions.ts`'s own look) at
+     *  `"start"`, `"end"`, `"both"`, or none (the default) -- a grid-spacing dimension wants
+     *  both, a plain reference line none. */
+    arrows?: "both" | "start" | "end" | "none";
 }
 
 /** A plugin's own set of annotation lines, redrawn by core (see `registerSceneAnnotations`). */
@@ -122,11 +126,32 @@ function midpoint(a: readonly [number, number, number], b: readonly [number, num
     return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
 }
 
-/** One drawn line (and its label, if it has one), never picked and never counted into a fit. */
+const ARROW_HEAD_MIN = 0.08;
+const ARROW_HEAD_MAX = 0.25;
+const ARROW_UP = new THREE.Vector3(0, 1, 0);
+
+/** One arrowhead cone (`cellDimensions.ts`'s own look) at `tip`, pointing along `dir` (unit). */
+function arrowHead(tip: THREE.Vector3, dir: THREE.Vector3, color: number, headLen: number): THREE.Mesh {
+    const cone = new THREE.Mesh(
+        new THREE.ConeGeometry(headLen * 0.35, headLen, 12),
+        new THREE.MeshBasicMaterial({color, depthTest: false, transparent: true}),
+    );
+    cone.position.copy(tip).addScaledVector(dir, -headLen / 2);
+    cone.quaternion.setFromUnitVectors(ARROW_UP, dir);
+    cone.renderOrder = RENDER_ORDER;
+    cone.userData.__excludeFromFit = true;
+    cone.raycast = () => {};
+    return cone;
+}
+
+/** One drawn line (and its label and arrowheads, if it has them), never picked and never
+ *  counted into a fit. */
 function buildLine(ln: SceneAnnotationLine): THREE.Object3D[] {
     const color = ln.color ?? DEFAULT_COLOR;
     const dashed = ln.dashed ?? true;
-    const geom = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(...ln.from), new THREE.Vector3(...ln.to)]);
+    const from = new THREE.Vector3(...ln.from);
+    const to = new THREE.Vector3(...ln.to);
+    const geom = new THREE.BufferGeometry().setFromPoints([from, to]);
     const material = dashed
         ? new THREE.LineDashedMaterial({color, dashSize: DASH_SIZE, gapSize: GAP_SIZE, depthTest: false, transparent: true})
         : new THREE.LineBasicMaterial({color, depthTest: false, transparent: true});
@@ -137,6 +162,16 @@ function buildLine(ln: SceneAnnotationLine): THREE.Object3D[] {
     line.raycast = () => {};
     if (dashed) line.computeLineDistances();
     const out: THREE.Object3D[] = [line];
+    const arrows = ln.arrows ?? "none";
+    if (arrows !== "none") {
+        const length = from.distanceTo(to);
+        if (length > 1e-6) {
+            const dir = to.clone().sub(from).normalize();
+            const headLen = Math.min(Math.max(ARROW_HEAD_MIN, length / 8), ARROW_HEAD_MAX, length * 0.4);
+            if (arrows === "end" || arrows === "both") out.push(arrowHead(to, dir, color, headLen));
+            if (arrows === "start" || arrows === "both") out.push(arrowHead(from, dir.clone().negate(), color, headLen));
+        }
+    }
     if (ln.label) {
         const at = ln.labelAt ?? midpoint(ln.from, ln.to);
         const sprite = labelSprite(ln.label, color);
@@ -156,7 +191,7 @@ function clearGroup(group: THREE.Group): void {
         if (o instanceof THREE.Sprite) {
             o.material.map?.dispose();
             o.material.dispose();
-        } else if (o instanceof THREE.Line) {
+        } else if (o instanceof THREE.Line || o instanceof THREE.Mesh) {
             o.geometry.dispose();
             (o.material as THREE.Material).dispose();
         }

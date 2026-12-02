@@ -18,6 +18,8 @@
 export {useCellBuilderStore} from "./store";
 export {hasEmbeddedDoc} from "./documentSlice";
 export {cellsFromDoc, placedCellsFromDoc} from "./docCodec";
+export {currentCompiledResult, subscribeCompiledResult} from "./compiledResult";
+export type {CurrentCompiledResult} from "./compiledResult";
 
 // Re-exported so callers can keep importing the preview-compile gate from the
 // store facade; the implementation lives in a store-free util for testability.

@@ -46,6 +46,14 @@ export { applySideBySideOffset } from "@/utils/scene/handlers/side_by_side";
 // are the structure's own frame (before it is placed at its origin) -- a plugin reading them
 // must offset by the structure's placement itself if it needs world coordinates.
 export { getAssetExtras } from "@/state/modelState";
+// The compiled procedural result Topology Output shows right now (1.45.0): a worker compile's
+// own storage key, the key a Storage row / an Excel-run startup model handed straight to
+// `viewResult`, or `local: true` for a browser build (never uploaded, so no key) -- the one seam
+// Mesh, Sesam FEM and the generated grid need instead of each reaching into `compileJob`, which
+// only ever reflects the last IN-VIEWER compile and so misses the other two cases. Feature-detect
+// with `typeof currentCompiledResult === "function"` on an older core.
+export { currentCompiledResult, subscribeCompiledResult } from "@/state/cellbuilder/compiledResult";
+export type { CurrentCompiledResult } from "@/state/cellbuilder/compiledResult";
 
 // ---------------------------------------------------------------------------
 // FEA streaming. The active mesh + its per-element selection: what a shell needs

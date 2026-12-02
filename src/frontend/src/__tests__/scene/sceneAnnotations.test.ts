@@ -92,6 +92,46 @@ test("colour and dash default; a labelled line gets a sprite at the midpoint unl
   }
 });
 
+test("arrows: none by default; 'both'/'start'/'end' add one or two cone heads, pointing out of the ends, never picked", () => {
+  reset();
+  const { scene, unmount } = mount();
+  try {
+    const off = SA.registerSceneAnnotations(
+      {
+        id: "c",
+        lines: () => [
+          { id: "none", from: [0, 0, 0], to: [1, 0, 0] },
+          { id: "both", from: [0, 0, 0], to: [1, 0, 0], arrows: "both" },
+          { id: "start", from: [0, 0, 0], to: [1, 0, 0], arrows: "start" },
+          { id: "end", from: [0, 0, 0], to: [0, 1, 0], arrows: "end", color: 0x00ff00 },
+        ],
+      },
+      "test",
+    );
+    try {
+      const group = scene.getObjectByName("__scene_annotation__c") as THREE.Group;
+      const lines = group.children.filter((c) => c instanceof THREE.Line) as THREE.Line[];
+      const cones = group.children.filter((c) => c instanceof THREE.Mesh) as THREE.Mesh[];
+      assert.equal(lines.length, 4, "every line is still drawn");
+      assert.equal(cones.length, 0 + 2 + 1 + 1, "none/both/start/end: 0, 2, 1, 1 cone heads");
+      for (const cone of cones) {
+        assert.ok(cone.geometry instanceof THREE.ConeGeometry);
+        assert.notEqual(cone.raycast, THREE.Object3D.prototype.raycast, "overridden to a no-op, same as the line and its label");
+        assert.equal(cone.userData.__excludeFromFit, true);
+      }
+      // The "end" line runs from [0,0,0] to [0,1,0] along +Y: its cone tip sits just short of
+      // the endpoint, pointing further out along the same direction (the cellDimensions.ts look).
+      const endCone = cones[cones.length - 1];
+      assert.ok(endCone.position.y > 0 && endCone.position.y < 1, "the cone sits near the line's end, not past it");
+      assert.equal((endCone.material as THREE.MeshBasicMaterial).color.getHex(), 0x00ff00, "the arrowhead takes the line's own colour");
+    } finally {
+      off();
+    }
+  } finally {
+    unmount();
+  }
+});
+
 test("lines and labels never intercept a pick", () => {
   reset();
   const { scene, unmount } = mount();

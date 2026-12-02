@@ -836,7 +836,12 @@
 //          types `SceneAnnotationSpec`/`SceneAnnotationLine` (a plugin's own world-space 3D
 //          annotation lines with labels); `formatLength` re-exported alongside it. See
 //          PLUGIN_API_VERSION's 1.44.0 note.
-export const VIEWER_CORE_API_VERSION = "1.44.0";
+//   1.45.0 Kept in step with PLUGIN_API_VERSION 1.45.0. Additive: on `/scene`,
+//          `currentCompiledResult()`/`subscribeCompiledResult(cb)` and the type
+//          `CurrentCompiledResult` (the compiled procedural result Topology Output is actually
+//          showing, whether or not anything compiled in this viewer session); `SceneAnnotationLine`
+//          gains `arrows` (`"both" | "start" | "end" | "none"`). See PLUGIN_API_VERSION's 1.45.0 note.
+export const VIEWER_CORE_API_VERSION = "1.45.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —
