@@ -1,14 +1,21 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import atan2, degrees, isclose, sqrt
-from typing import TYPE_CHECKING, Callable, ClassVar, Iterable
+from typing import TYPE_CHECKING, Callable, Iterable
 
 import numpy as np
 
 from ada.api.beams.justification import Justification, get_justification
 from ada.base.units import Units
+from ada.cadit.e3d.placement import (
+    E3DNamer,
+    E3DPlacement,
+    E3DRoot,
+    e3d_name,
+    placement_plan,
+)
 from ada.config import logger
 from ada.sections.categories import BaseTypes
 
@@ -68,17 +75,20 @@ def vector_to_orientation(v: np.ndarray, tol: float = 1e-6) -> str:
 
 def matrix_to_orientation_map(matrix: np.ndarray) -> dict[str, str]:
     """
-    Given a 4×4 transform, use its top-left 3×3:
-     rows = directions of local X, Y, Z in global coords.
+    Given a 4×4 local-to-global transform, use its top-left 3×3: its COLUMNS are the directions of
+    local X, Y, Z in global coords (``Placement.get_matrix4x4``: columns xdir, ydir, zdir).
+
+    Reading the rows instead gives the transpose -- the same only for a symmetric rotation, which
+    is why a deck plate with ydir E came out right and one with ydir W was placed a plate's width
+    off (its local Y flipped).
     """
     if matrix.shape != (4, 4):
         raise ValueError("Expected a 4×4 matrix")
     R = matrix[:3, :3]
-    # now use rows, not columns
     axes = {
-        "X": R[0, :],
-        "Y": R[1, :],
-        "Z": R[2, :],
+        "X": R[:, 0],
+        "Y": R[:, 1],
+        "Z": R[:, 2],
     }
     return {ax: vector_to_orientation(vec) for ax, vec in axes.items()}
 
@@ -150,6 +160,36 @@ def _geometry_children(node: Part):
         yield plate
 
 
+def panel_section_key(plate: Plate) -> str:
+    """The key a panel's SPREF is looked up by: ``PL<thickness in whole mm>``, e.g. ``PL10``."""
+    pl_thick_mm = int(plate.t * _MM) if plate.units == Units.M else int(plate.t)
+    return f"PL{pl_thick_mm:02d}"
+
+
+@dataclass(frozen=True)
+class E3DUnmapped:
+    """A reference the strict writer could not resolve: no map entry and no catalogue ref.
+
+    ``kind`` is ``beam_section``, ``beam_gtype``, ``panel_section``, ``beam_material`` or
+    ``panel_material``; ``key`` is what the matching map is keyed by (section name, ``PL<mm>``,
+    material name); ``example`` names the first object that needed it."""
+
+    kind: str
+    key: str
+    example: str
+
+
+class E3DUnmappedError(ValueError):
+    """A strict :class:`E3DWriter` met references it could not resolve. ``unmapped`` lists each
+    (kind, key) once, so a caller can ask for every missing override in one go."""
+
+    def __init__(self, unmapped: list[E3DUnmapped]):
+        self.unmapped = unmapped
+        listed = ", ".join(f"{u.kind} {u.key!r}" for u in unmapped[:10])
+        more = f" (+{len(unmapped) - 10} more)" if len(unmapped) > 10 else ""
+        super().__init__(f"{len(unmapped)} unmapped E3D reference(s): {listed}{more}")
+
+
 def _catalogue(obj) -> dict:
     """The ``metadata["catalogue"]`` an object built from a scope catalogue carries (``ada.catalogue``),
     or an empty dict."""
@@ -178,48 +218,74 @@ class E3DWriter:
     catalogue ref an object built from a scope catalogue remembers (``ada.catalogue``: the exact
     reference and the profile's own GTYPE), and last from the object's name (a GTYPE guessed from
     the section name's leading letters). With every section and material from the catalogue, no map
-    is needed."""
+    is needed.
+
+    ``strict`` drops that last, name-based fallback: a reference neither a map nor the catalogue
+    gives is collected, and :meth:`write_macro` raises :class:`E3DUnmappedError` listing every one
+    of them instead of writing a macro that names specs and materials the project may not have.
+    A beam whose SPREF comes from a map takes its GTYPE from ``beam_gtype_map`` (keyed by section
+    name) or the catalogue, never from the name, in strict mode."""
 
     beam_spec_map: dict[str, str] | Callable[[Beam], str] | None = None
     panel_spec_map: dict[str, str] | Callable[[Plate], str] | None = None
     beam_material_map: dict[str, str] | Callable[[Beam], str] | None = None
     panel_material_map: dict[str, str] | Callable[[Plate], str] | None = None
+    beam_gtype_map: dict[str, str] | Callable[[Beam], str] | None = None
+    strict: bool = False
+    root: E3DRoot | None = None
+    #: Names already used in the target project, which the macro must not reuse (E3D names are global).
+    existing_names: tuple[str, ...] = ()
+    #: The design database a SITE the macro creates goes into (``new site /X DB <db>``), e.g. a
+    #: deferred database; ``None`` leaves it to E3D's current database. Only a new SITE needs it:
+    #: everything below a SITE lives in that SITE's database.
+    site_db: str | None = None
+    _unmapped: dict[tuple[str, str], E3DUnmapped] = field(default_factory=dict, init=False, repr=False)
 
-    e3d_level_by_depth: ClassVar[dict[int, str]] = {1: "SITE", 2: "ZONE", 3: "STRU", 4: "FRMW", 5: "SBFR", 6: "PART"}
+    def _resolve(self, kind: str, key: str, obj, mapped: str | None, catalogued: str | None, fallback: str) -> str:
+        """The map's answer, else the catalogue's, else (strict) a recorded miss, else ``fallback``."""
+        if mapped or catalogued:
+            return mapped or catalogued
+        if not self.strict:
+            return fallback
+        self._unmapped.setdefault((kind, key), E3DUnmapped(kind, key, getattr(obj, "name", "")))
+        return f"<unmapped {kind} {key}>"
 
     def _get_beam_spec(self, beam: Beam) -> str:
         """The beam's SPREF: the map's, else its section's catalogue ref, else the section name."""
         sec_key = beam.section.name
         mapped = _lookup(self.beam_spec_map, sec_key, beam, "beam_spec_map")
-        return mapped or _catalogue(beam.section).get("ref") or sec_key
+        return self._resolve("beam_section", sec_key, beam, mapped, _catalogue(beam.section).get("ref"), sec_key)
 
     def _get_panel_spec(self, plate: Plate) -> str:
         """The panel's SPREF: the map's (keyed ``PL<thickness mm>``), else the plate's catalogue ref,
         else that key."""
-        pl_thick_mm = int(plate.t * _MM) if plate.units == Units.M else int(plate.t)
-        sec_key = f"PL{pl_thick_mm:02d}"
+        sec_key = panel_section_key(plate)
         mapped = _lookup(self.panel_spec_map, sec_key, plate, "panel_spec_map")
-        return mapped or _catalogue(plate).get("ref") or sec_key
+        return self._resolve("panel_section", sec_key, plate, mapped, _catalogue(plate).get("ref"), sec_key)
 
     def _get_beam_material(self, beam: Beam) -> str:
         """The beam's MATREF: the map's, else its material's catalogue ref, else the material name."""
         mat_key = beam.material.name
         mapped = _lookup(self.beam_material_map, mat_key, beam, "beam_material_map")
-        return mapped or _catalogue(beam.material).get("ref") or mat_key
+        return self._resolve("beam_material", mat_key, beam, mapped, _catalogue(beam.material).get("ref"), mat_key)
 
     def _get_panel_material(self, plate: Plate) -> str:
         """The panel's MATREF: the map's, else its material's catalogue ref, else the material name."""
         mat_key = plate.material.name
         mapped = _lookup(self.panel_material_map, mat_key, plate, "panel_material_map")
-        return mapped or _catalogue(plate.material).get("ref") or mat_key
+        return self._resolve("panel_material", mat_key, plate, mapped, _catalogue(plate.material).get("ref"), mat_key)
 
-    @staticmethod
-    def _get_beam_gtype(beam: Beam) -> str:
-        """The profile's GTYPE as its catalogue states it (a square hollow section may well be RHS),
-        else guessed from the section name's leading letters."""
-        return _catalogue(beam.section).get("gtype") or _gtype_from_section(beam.section.name)
+    def _get_beam_gtype(self, beam: Beam) -> str:
+        """The profile's GTYPE: the map's, else as its catalogue states it (a square hollow section
+        may well be RHS), else guessed from the section name's leading letters."""
+        sec_key = beam.section.name
+        mapped = _lookup(self.beam_gtype_map, sec_key, beam, "beam_gtype_map")
+        catalogued = _catalogue(beam.section).get("gtype")
+        if mapped or catalogued or not self.strict:
+            return mapped or catalogued or _gtype_from_section(sec_key)
+        return self._resolve("beam_gtype", sec_key, beam, None, None, "")
 
-    def create_beam_pml(self, beam: Beam) -> str:
+    def create_beam_pml(self, beam: Beam, name: str | None = None) -> str:
         from ada import Point
 
         gtype = self._get_beam_gtype(beam)
@@ -249,7 +315,7 @@ class E3DWriter:
             bangle_str = "bangle 180"
         # PML code to create beam
         lines = [
-            f"new GENSEC /{beam.name}",
+            f"new GENSEC {name or e3d_name(beam.name)}",
             f"GTYPE {gtype}",
             f"JUSLINE {jus_str}",
             f"MATREF {matref}",
@@ -266,7 +332,7 @@ class E3DWriter:
         ]
         return "\n".join(lines)
 
-    def create_plate_pml(self, plate: Plate) -> str:
+    def create_plate_pml(self, plate: Plate, name: str | None = None) -> str:
         # Note that PANEL can be created under STRU/FRMW/SBFR level
         matref = self._get_panel_material(plate)
         spref = self._get_panel_spec(plate)
@@ -278,7 +344,7 @@ class E3DWriter:
 
         # PML code to create panel
         lines = [
-            f"new PANEL /{plate.name}",
+            f"new PANEL {name or e3d_name(plate.name)}",
             f"POSITION {panel_pos}",
             f"ORI {pl_ori_str}",
             f"SPREF {spref}",
@@ -299,66 +365,83 @@ class E3DWriter:
         return "\n".join(lines)
 
     # ----- hierarchy ----------------------------------------------------------------
-    def create_hierarchy(self, part: Part) -> str:
-        """
-        Create a hierarchy string for the assembly.
-        Build SITE -> ZONE -> STRU -> FRMW/SBFR -> PART nesting.
-        """
-        level = self._e3d_level(part)
+    def create_hierarchy(self, placement: E3DPlacement) -> str:
+        """Find-or-create one element of the plan, starting from its parent, and leave it as CE.
 
-        level_name = part.name
-        if not level_name.startswith("/"):
-            level_name = "/" + level_name
-
-        within_check = ""
-        if level != "SITE":
-            within_check = f" FOR /{part.parent.name}"
-
-        hierarchy_str = (
-            f"--* === {level}: {part.name} === *--\n"
-            f"var !count COLLECT ALL {level.upper()} WITH ( NAME EQ '{level_name}' ){within_check}\n"
+        The parent is navigated to explicitly, so an element never depends on where the previous
+        block left the current element. The root (``create=False``) is only navigated to. A new
+        SITE starts from the world and goes into :attr:`site_db` when one is given."""
+        level, name = placement.level, placement.name
+        if not placement.create:
+            return f"--* === {level}: {name} (existing) === *--\n{name}\n\n"
+        lvl = level.lower()
+        go_parent = f"{placement.parent}\n" if placement.parent else ("/*\n" if level == "SITE" else "")
+        within = f" FOR {placement.parent}" if placement.parent else ""
+        in_db = f" DB {self.site_db}" if level == "SITE" and self.site_db else ""
+        implicit = " (holds the geometry)" if placement.implicit else ""
+        return (
+            f"--* === {level}: {name}{implicit} === *--\n"
+            f"{go_parent}"
+            f"var !count COLLECT ALL {level} WITH ( NAME EQ '{name}' ){within}\n"
             "if (!count.Size() EQ 1) then\n"
-            f"   $P {level.lower()} [{level_name}] found\n"
-            f"   !{level.lower()} = !count[1]\n"
+            f"   $P {lvl} [{name}] found\n"
+            f"   !{lvl} = !count[1]\n"
             f"else\n"
-            f"   $P {level.lower()} [{level_name}] NOT found\n"
-            f"   new {level.lower()} {level_name}\n"
-            f"   !{level.lower()} = {level_name}\n"
+            f"   $P {lvl} [{name}] NOT found\n"
+            f"   new {lvl} {name}{in_db}\n"
+            f"   !{lvl} = {name}\n"
             f"endif\n\n"
-            f"$!{level.lower()}\n\n"
+            f"$!{lvl}\n\n"
         )
-        return hierarchy_str
-
-    def _e3d_level(self, obj: Part) -> str:
-        """Return E3D hierarchy keyword based on ancestor depth (Assembly = SITE)."""
-        depth = len(obj.get_ancestors())  # 0,1,2,...
-        return self.e3d_level_by_depth.get(depth, "PART")
 
     # ----- Write Macro --------------------------------------------------------------
 
-    def _emit_part(self, part: Part, out: list[str]) -> None:
-        """Depth-first: write hierarchy, then recurse, then geometry."""
-        from ada import Beam, Plate
-
-        out.append(self.create_hierarchy(part))
-
-        # first all child parts (this gives SITE -> ... -> SBFR in order)
-        for child in getattr(part, "parts", {}).values():
-            self._emit_part(child, out)
-
-        # then geometry that belongs to *this* part
-        for obj in _geometry_children(part):
-            if isinstance(obj, Beam):
-                out.append(self.create_beam_pml(obj))
-            elif isinstance(obj, Plate):
-                out.append(self.create_plate_pml(obj))
-            else:
-                logger.warning(f"Unsupported object {type(obj)}")
+    def placement_plan(self, part: Part, namer: E3DNamer | None = None) -> list[E3DPlacement]:
+        """The elements :meth:`write_macro` finds or creates for ``part``, in order (see
+        :func:`ada.cadit.e3d.placement.placement_plan`)."""
+        return placement_plan(part, self.root, namer=namer or E3DNamer(self.existing_names))
 
     def write_macro(self, part: Part) -> str:
         """
-        Write a macro file for the assembly.
+        Write a macro file for the assembly, element by element of its :meth:`placement_plan`, each
+        element's beams and plates right after it. A strict writer raises
+        :class:`E3DUnmappedError` with every unresolved reference instead of returning a macro.
         """
-        out: list[str] = [f"--* Macro generated from Assembly {part.name} *--\n"]
-        self._emit_part(part, out)
+        from ada import Beam, Plate
+
+        self._unmapped = {}
+        parts_by_path: dict[str, Part] = {}
+
+        def index(p: Part, path: str) -> None:
+            parts_by_path[path] = p
+            for child in getattr(p, "parts", {}).values():
+                index(child, f"{path}/{child.name}" if path else child.name)
+
+        index(part, "")
+        where = f" under {e3d_name(self.root.name)}" if self.root else ""
+        out: list[str] = [f"--* Macro generated from Assembly {part.name}{where} *--\n"]
+        namer = E3DNamer(self.existing_names)
+        plan = self.placement_plan(part, namer)
+        # Element names share the project's one namespace with the hierarchy's: a name used by more
+        # than one beam / plate is qualified by its holder's, like a repeated part name.
+        counts: dict[str, int] = {}
+        for p in plan:
+            if p.beams or p.plates:
+                for obj in _geometry_children(parts_by_path[p.path]):
+                    counts[e3d_name(obj.name)] = counts.get(e3d_name(obj.name), 0) + 1
+        namer.repeated |= {n for n, c in counts.items() if c > 1}
+        for placement in plan:
+            out.append(self.create_hierarchy(placement))
+            if not (placement.beams or placement.plates):
+                continue
+            for obj in _geometry_children(parts_by_path[placement.path]):
+                name = namer.take(obj.name, placement.name)
+                if isinstance(obj, Beam):
+                    out.append(self.create_beam_pml(obj, name=name))
+                elif isinstance(obj, Plate):
+                    out.append(self.create_plate_pml(obj, name=name))
+                else:
+                    logger.warning(f"Unsupported object {type(obj)}")
+        if self._unmapped:
+            raise E3DUnmappedError(list(self._unmapped.values()))
         return "\n".join(out)
