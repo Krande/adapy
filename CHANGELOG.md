@@ -2,6 +2,15 @@
 
 
 
+## v0.192.0 (2026-12-02)
+
+### Feature
+
+* feat: file drop anywhere with a store dialog, per-UI Simulation tab layout (asTab.group), SIN Model tab; fix viewer keys on the three.js-free viewport, GLB welds/mass points, Genie set refs (#637)
+
+Co-authored-by: adapy-bundle-bot &lt;adapy-bundle-bot@users.noreply.github.com&gt; ([`ad88b32`](https://github.com/Krande/adapy/commit/ad88b32cf213be1cfa4deb1c1a8fd3c3291ba5d8))
+
+
 ## v0.191.0 (2026-12-02)
 
 ### Feature
