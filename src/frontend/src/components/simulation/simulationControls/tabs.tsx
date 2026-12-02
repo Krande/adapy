@@ -67,20 +67,22 @@ export const SimTabStrip: React.FC<{
         role="tablist"
         aria-label="Simulation panel section"
     >
-        {results && (
-            <SimTabButton
-                id={RESULTS_TAB}
-                label={RESULTS_TAB_LABEL}
-                active={activeTab === RESULTS_TAB}
-                onClick={() => onSelect(RESULTS_TAB)}
-            />
-        )}
+        {/* Model, then Results, then the plugins' tabs (Capacity, ...): the order the work goes in,
+            the analysis model before what was computed from it. */}
         {modelTab && (
             <SimTabButton
                 id={MODEL_TAB}
                 label={MODEL_TAB_LABEL}
                 active={activeTab === MODEL_TAB}
                 onClick={() => onSelect(MODEL_TAB)}
+            />
+        )}
+        {results && (
+            <SimTabButton
+                id={RESULTS_TAB}
+                label={RESULTS_TAB_LABEL}
+                active={activeTab === RESULTS_TAB}
+                onClick={() => onSelect(RESULTS_TAB)}
             />
         )}
         {legendTab && (
