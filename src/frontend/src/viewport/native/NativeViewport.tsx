@@ -108,7 +108,9 @@ const NativeViewport: React.FC = () => {
                     additive,
                 });
             };
-            // The viewport's keys (hide, show all, fit, named views, orbit and pan by key), while it is up.
+            // The viewport's keys (hide, show all, fit, named views, orbit and pan by key), while it is
+            // up. The viewer's own keys (Shift+Enter compiling the builder's model, ...) reach three.js
+            // through what they act on: CanvasWrapper binds those, outside this chunk.
             const unbind = bindCoreShortcuts(viewportShortcutHandlers((run) => ({run})));
             const releaseDispatcher = installShortcutDispatcher();
             scene.objectOver = (clientX, clientY, surface) => {
