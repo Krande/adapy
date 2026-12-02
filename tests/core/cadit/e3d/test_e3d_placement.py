@@ -118,6 +118,53 @@ def test_the_macro_creates_exactly_the_plan_from_each_parent(root):
     assert mac.index(f"$!{holder.level.lower()}") < mac.index("new GENSEC") < mac.index("new PANEL")
 
 
+def _repeated() -> ada.Assembly:
+    """Two zones whose parts reuse names, an empty part, a name with a space -- as a pm-engine
+    model has them."""
+    asm = ada.Assembly("ADA")
+    for z in ("mini_fw1", "mini_fw2"):
+        zone, rooms, fw1, empty = ada.Part(z), ada.Part("rooms"), ada.Part("fw1"), ada.Part("XML Import")
+        asm / zone
+        zone / rooms
+        zone / empty
+        rooms / fw1
+        fw1 / ada.Beam("bm1", (0, 0, 0), (1, 0, 0), "HEA300", "S355")
+    return asm
+
+
+def test_names_repeated_in_the_model_are_qualified_by_their_owner():
+    plan = placement_plan(_repeated(), E3DRoot("SITE", "/T"))
+    names = [p.name for p in plan]
+    assert names == [
+        "/mini_fw1",
+        "/mini_fw1/rooms",
+        "/mini_fw1/rooms/fw1",
+        "/mini_fw2",
+        "/mini_fw2/rooms",
+        "/mini_fw2/rooms/fw1",
+    ]
+    assert len(set(names)) == len(names)
+
+
+def test_empty_parts_are_left_out_unless_asked():
+    assert not any("XML" in p.name for p in placement_plan(_repeated()))
+    kept = [p.name for p in placement_plan(_repeated(), prune_empty=False)]
+    assert "/mini_fw1/XML_Import" in kept  # also: no space in an E3D name
+
+
+def test_names_already_in_the_project_are_not_reused():
+    from ada.cadit.e3d.placement import E3DNamer
+
+    plan = placement_plan(_flat(), namer=E3DNamer(taken=["/Storey_1", "ADA"]))
+    assert [p.name for p in plan][:2] == ["/ADA-2", "/Storey_1-2"]
+
+
+def test_element_names_are_unique_across_the_macro():
+    mac = E3DWriter(root=E3DRoot("SITE", "/T")).write_macro(_repeated())
+    gensecs = re.findall(r"^new GENSEC (\S+)$", mac, flags=re.M)
+    assert gensecs == ["/mini_fw1/rooms/fw1/bm1", "/mini_fw2/rooms/fw1/bm1"]
+
+
 def test_to_aveva_mac_takes_a_root(tmp_path):
     dest = tmp_path / "m.mac"
     _flat().to_aveva_mac(dest, root=("STRU", "/MY-STRU"))

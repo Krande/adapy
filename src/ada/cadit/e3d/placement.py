@@ -18,8 +18,10 @@ macro will create -- and where -- before anything runs in E3D.
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from dataclasses import asdict, dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterable
 
 if TYPE_CHECKING:
     from ada import Part
@@ -30,9 +32,40 @@ E3D_LEVELS: tuple[str, ...] = ("SITE", "ZONE", "STRU", "FRMW", "SBFR")
 GEOMETRY_LEVELS: tuple[str, ...] = ("FRMW", "SBFR")
 
 
+#: What an E3D name may hold besides letters and digits; anything else (a space above all) becomes
+#: ``_``. ``/`` is kept: E3D names commonly carry their owner's (``/ZONE-A/STRU``).
+_NAME_INVALID = re.compile(r"[^A-Za-z0-9_\-./+]")
+
+
 def e3d_name(name: str) -> str:
-    """An element name as E3D prints it: with its leading ``/``."""
-    return name if name.startswith("/") else f"/{name}"
+    """``name`` as a valid E3D name, with its leading ``/``: characters E3D does not accept become
+    ``_`` (``"XML Import"`` -> ``/XML_Import``)."""
+    s = _NAME_INVALID.sub("_", name.strip()).strip("/")
+    s = re.sub(r"/{2,}", "/", s) or "_"
+    return f"/{s}"
+
+
+class E3DNamer:
+    """Hands out project-unique E3D names. E3D names are global to a project, so two parts called
+    ``rooms`` under different zones cannot both be ``/rooms``: a name the model uses more than once
+    is qualified by its owner's E3D name (``/mini_fw2/rooms``), and anything still taken gets ``-2``,
+    ``-3`` ... appended. ``taken`` seeds names already in use (e.g. found in the target project)."""
+
+    def __init__(self, taken: Iterable[str] = (), repeated: Iterable[str] = ()):
+        self.taken = {e3d_name(t) for t in taken}
+        self.repeated = {e3d_name(r) for r in repeated}
+
+    def take(self, name: str, owner: str | None = None) -> str:
+        base = e3d_name(name)
+        cand = base
+        if owner and base in self.repeated:
+            cand = e3d_name(f"{owner}/{base}")
+        stem, i = cand, 2
+        while cand in self.taken:
+            cand = f"{stem}-{i}"
+            i += 1
+        self.taken.add(cand)
+        return cand
 
 
 def _next_level(level: str) -> str:
@@ -82,16 +115,43 @@ def _direct_geometry(part: Part) -> tuple[list, list]:
     return list(getattr(part, "beams", []) or []), list(getattr(part, "plates", []) or [])
 
 
-def placement_plan(part: Part, root: E3DRoot | None = None) -> list[E3DPlacement]:
+def _holds_geometry(p: Part) -> bool:
+    """Whether ``p`` or any part below it holds a beam or a plate."""
+    beams, plates = _direct_geometry(p)
+    return bool(beams or plates) or any(_holds_geometry(c) for c in getattr(p, "parts", {}).values())
+
+
+def _repeated_names(part: Part) -> set[str]:
+    """The (E3D-cleaned) part names used more than once below ``part``, itself included."""
+    counts: Counter[str] = Counter()
+
+    def walk(p: Part) -> None:
+        counts[e3d_name(p.name)] += 1
+        for c in getattr(p, "parts", {}).values():
+            walk(c)
+
+    walk(part)
+    return {n for n, c in counts.items() if c > 1}
+
+
+def placement_plan(
+    part: Part, root: E3DRoot | None = None, *, namer: E3DNamer | None = None, prune_empty: bool = True
+) -> list[E3DPlacement]:
     """Every E3D element a macro of ``part`` finds or creates, parents before children.
 
     The geometry of a part is held by the LAST element listed for that part's ``path`` (the part's
-    own element, or the deepest implicit one under it)."""
+    own element, or the deepest implicit one under it). Names are valid, project-unique E3D names
+    (:class:`E3DNamer`; pass one seeded with names already in the project to avoid those too).
+    ``prune_empty`` leaves out parts with no beam or plate anywhere below them."""
     plan: list[E3DPlacement] = []
+    namer = namer or E3DNamer()
+    namer.repeated |= _repeated_names(part)
 
     def place(p: Part, path: str, level: str, parent: str | None) -> None:
+        if prune_empty and not _holds_geometry(p):
+            return
         beams, plates = _direct_geometry(p)
-        me = E3DPlacement(path=path, name=e3d_name(p.name), level=level, parent=parent)
+        me = E3DPlacement(path=path, name=namer.take(p.name, parent), level=level, parent=parent)
         plan.append(me)
         holder = me
         if (beams or plates) and level not in GEOMETRY_LEVELS:
@@ -99,7 +159,7 @@ def placement_plan(part: Part, root: E3DRoot | None = None) -> list[E3DPlacement
             while lvl not in GEOMETRY_LEVELS:
                 lvl = _next_level(lvl)
                 implicit = E3DPlacement(
-                    path=path, name=e3d_name(f"{p.name}_{lvl}"), level=lvl, parent=holder.name, implicit=True
+                    path=path, name=namer.take(f"{me.name}_{lvl}"), level=lvl, parent=holder.name, implicit=True
                 )
                 plan.append(implicit)
                 holder = implicit
@@ -114,6 +174,7 @@ def placement_plan(part: Part, root: E3DRoot | None = None) -> list[E3DPlacement
     # The written part is a container only: its children go under the root, its own geometry into
     # the root -- or into implicit levels below it when the root may not own geometry.
     root_name = e3d_name(root.name)
+    namer.taken.add(root_name)
     beams, plates = _direct_geometry(part)
     if beams or plates:
         holder_name, lvl = root_name, root.level
@@ -127,7 +188,7 @@ def placement_plan(part: Part, root: E3DRoot | None = None) -> list[E3DPlacement
             while lvl not in GEOMETRY_LEVELS:
                 lvl = _next_level(lvl)
                 el = E3DPlacement(
-                    path="", name=e3d_name(f"{part.name}_{lvl}"), level=lvl, parent=holder_name, implicit=True
+                    path="", name=namer.take(f"{part.name}_{lvl}"), level=lvl, parent=holder_name, implicit=True
                 )
                 plan.append(el)
                 holder_name = el.name

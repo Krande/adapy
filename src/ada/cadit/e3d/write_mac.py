@@ -9,7 +9,13 @@ import numpy as np
 
 from ada.api.beams.justification import Justification, get_justification
 from ada.base.units import Units
-from ada.cadit.e3d.placement import E3DPlacement, E3DRoot, e3d_name, placement_plan
+from ada.cadit.e3d.placement import (
+    E3DNamer,
+    E3DPlacement,
+    E3DRoot,
+    e3d_name,
+    placement_plan,
+)
 from ada.config import logger
 from ada.sections.categories import BaseTypes
 
@@ -224,6 +230,8 @@ class E3DWriter:
     beam_gtype_map: dict[str, str] | Callable[[Beam], str] | None = None
     strict: bool = False
     root: E3DRoot | None = None
+    #: Names already used in the target project, which the macro must not reuse (E3D names are global).
+    existing_names: tuple[str, ...] = ()
     _unmapped: dict[tuple[str, str], E3DUnmapped] = field(default_factory=dict, init=False, repr=False)
 
     def _resolve(self, kind: str, key: str, obj, mapped: str | None, catalogued: str | None, fallback: str) -> str:
@@ -270,7 +278,7 @@ class E3DWriter:
             return mapped or catalogued or _gtype_from_section(sec_key)
         return self._resolve("beam_gtype", sec_key, beam, None, None, "")
 
-    def create_beam_pml(self, beam: Beam) -> str:
+    def create_beam_pml(self, beam: Beam, name: str | None = None) -> str:
         from ada import Point
 
         gtype = self._get_beam_gtype(beam)
@@ -300,7 +308,7 @@ class E3DWriter:
             bangle_str = "bangle 180"
         # PML code to create beam
         lines = [
-            f"new GENSEC /{beam.name}",
+            f"new GENSEC {name or e3d_name(beam.name)}",
             f"GTYPE {gtype}",
             f"JUSLINE {jus_str}",
             f"MATREF {matref}",
@@ -317,7 +325,7 @@ class E3DWriter:
         ]
         return "\n".join(lines)
 
-    def create_plate_pml(self, plate: Plate) -> str:
+    def create_plate_pml(self, plate: Plate, name: str | None = None) -> str:
         # Note that PANEL can be created under STRU/FRMW/SBFR level
         matref = self._get_panel_material(plate)
         spref = self._get_panel_spec(plate)
@@ -329,7 +337,7 @@ class E3DWriter:
 
         # PML code to create panel
         lines = [
-            f"new PANEL /{plate.name}",
+            f"new PANEL {name or e3d_name(plate.name)}",
             f"POSITION {panel_pos}",
             f"ORI {pl_ori_str}",
             f"SPREF {spref}",
@@ -380,10 +388,10 @@ class E3DWriter:
 
     # ----- Write Macro --------------------------------------------------------------
 
-    def placement_plan(self, part: Part) -> list[E3DPlacement]:
+    def placement_plan(self, part: Part, namer: E3DNamer | None = None) -> list[E3DPlacement]:
         """The elements :meth:`write_macro` finds or creates for ``part``, in order (see
         :func:`ada.cadit.e3d.placement.placement_plan`)."""
-        return placement_plan(part, self.root)
+        return placement_plan(part, self.root, namer=namer or E3DNamer(self.existing_names))
 
     def write_macro(self, part: Part) -> str:
         """
@@ -404,15 +412,26 @@ class E3DWriter:
         index(part, "")
         where = f" under {e3d_name(self.root.name)}" if self.root else ""
         out: list[str] = [f"--* Macro generated from Assembly {part.name}{where} *--\n"]
-        for placement in self.placement_plan(part):
+        namer = E3DNamer(self.existing_names)
+        plan = self.placement_plan(part, namer)
+        # Element names share the project's one namespace with the hierarchy's: a name used by more
+        # than one beam / plate is qualified by its holder's, like a repeated part name.
+        counts: dict[str, int] = {}
+        for p in plan:
+            if p.beams or p.plates:
+                for obj in _geometry_children(parts_by_path[p.path]):
+                    counts[e3d_name(obj.name)] = counts.get(e3d_name(obj.name), 0) + 1
+        namer.repeated |= {n for n, c in counts.items() if c > 1}
+        for placement in plan:
             out.append(self.create_hierarchy(placement))
             if not (placement.beams or placement.plates):
                 continue
             for obj in _geometry_children(parts_by_path[placement.path]):
+                name = namer.take(obj.name, placement.name)
                 if isinstance(obj, Beam):
-                    out.append(self.create_beam_pml(obj))
+                    out.append(self.create_beam_pml(obj, name=name))
                 elif isinstance(obj, Plate):
-                    out.append(self.create_plate_pml(obj))
+                    out.append(self.create_plate_pml(obj, name=name))
                 else:
                     logger.warning(f"Unsupported object {type(obj)}")
         if self._unmapped:
