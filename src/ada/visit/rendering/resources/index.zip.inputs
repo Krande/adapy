@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 3430564b282f1a740f16e3bb4b0b98c93d5c2d95dd1e3d0752b8ada8b44cd436
-bundle-sha256 562e1d33dcfb861c8d5c41d662c793a3ac9ab9ff480b17906bd5b12413eacd76
+inputs-sha256 c9845478fdee853b4cc803f4e189e361e0134a05114996fcec5839263be482e0
+bundle-sha256 509b14c833e236e1180a6f8d50a30beb265a1064fbecf7c84e9fcd9a99620a68
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -148,14 +148,14 @@ src/frontend/src/components/admin/corpus/NewCorpusForm.tsx bf9f377e76dac1b6e6a14
 src/frontend/src/components/admin/corpus/UploadFailuresDialog.tsx 50c3af4a6a53f856e3fd7f78fbf318cd44f6ca6b
 src/frontend/src/components/admin/corpus/shared.tsx 01fcb481df0f31e998dbf00b82fa90ca2991a7c1
 src/frontend/src/components/admin/corpus/useCorpusFiles.ts e77451fc45c15e918a02504ed0070839bf90d08f
-src/frontend/src/components/admin/database/CrossProviderSection.tsx 9eb2fe784a5bf2f6868d663a8e65c827825b0080
+src/frontend/src/components/admin/database/CrossProviderSection.tsx cb820040ae9bc27d61e23c2c3194875a6ef30d71
 src/frontend/src/components/admin/database/DatabaseTab.tsx 23599310ed1734f30474f5873a639fac3976649f
 src/frontend/src/components/admin/database/DuplicatesSection.tsx 6d922e7154a8b49271a235864f59f3a2c10af106
 src/frontend/src/components/admin/database/PurgeSection.tsx 6ec1e7bfedb5d8e49f8fa9a0f6a355bb8e70c4a3
 src/frontend/src/components/admin/database/TableRowsView.tsx cc4055c6403c19540cc0c046e6c0fcd69d9ea9c8
 src/frontend/src/components/admin/database/dbRows.ts 334b074301abcd82cdcb8e1a4451744886c287b4
 src/frontend/src/components/admin/database/dbStorage.ts 31ca7b6405ae02ac7ca90a2ba5a586f8cf321710
-src/frontend/src/components/admin/database/purge.ts 8c9bec4819fc9aab71be57792bcf4975ed52806c
+src/frontend/src/components/admin/database/purge.ts 97289c24bae1c8fa021202593f62f10a5a568c1c
 src/frontend/src/components/admin/execution/ExecutionPolicyTab.tsx 106fce4182406f4b07bf15a78109a43e7b0ef589
 src/frontend/src/components/admin/execution/ExecutionPolicyTable.tsx 5612135bd720f46229ab8b5b7d295ef975fe3b3a
 src/frontend/src/components/admin/execution/UserExecutionOverride.tsx 89c01c5eb338dca7cb5c9a39985d08e6c9569c48
@@ -774,7 +774,7 @@ src/frontend/src/runtime/config.ts 2c0334f9d602d42f0c63e1413bda8d602d9ef5e6
 src/frontend/src/runtime/embedBuild.ts 758922ca736eb6fd788427d63975a7b8c985458b
 src/frontend/src/services/api/adminAudit.ts 4f331f982edbe16966f51227a0ae9a38d8e1fe9a
 src/frontend/src/services/api/adminCorpus.ts e7cc208203c431713f308f9c7b51b9d7db2cef0a
-src/frontend/src/services/api/adminDb.ts 09310e7f7ec47a2556d8959261481553c8c20422
+src/frontend/src/services/api/adminDb.ts a3f17a907ab8db6647fac717741869982748b9dd
 src/frontend/src/services/api/adminProjects.ts 9b17e65014ad038a75bf4146d78dc1873679dd56
 src/frontend/src/services/api/adminStorage.ts 876bfae91e89de6e2bab9d720f589f92b7c120f8
 src/frontend/src/services/api/adminUsers.ts d83f7cea824196aed0f217df739542733266ecbb
