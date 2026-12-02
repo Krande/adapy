@@ -5,16 +5,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Callable
 
+# The source loader's (ada.cadit.load raises it too): one class, so every ``except
+# UnsupportedFormat`` in the REST layer catches the loader's.
+from ada.core.source_formats import UnsupportedFormat  # noqa: F401 - re-exported
+
 if TYPE_CHECKING:
     pass
 
 
 # Progress contract: stage name (str), fraction (0..1).
 ProgressFn = Callable[[str, float], None]
-
-
-class UnsupportedFormat(ValueError):
-    pass
 
 
 # ── Converter registry ─────────────────────────────────────────────

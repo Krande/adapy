@@ -562,7 +562,7 @@ class Part(BackendGeom):
         opacity=1.0,
         source_units=Units.M,
         include_shells=False,
-        reader: Literal["occ", "stream", "auto", "tolerant", "native"] | None = None,
+        reader: Literal["occ", "stream", "auto", "tolerant", "native", "kernel_free"] | None = None,
         product_tree: bool = False,
     ):
         """
@@ -586,6 +586,11 @@ class Part(BackendGeom):
             falls back to OCC if the file uses any entity outside its scope; "tolerant"
             reads every supported solid kernel-free and *skips* the unsupported ones (no
             whole-file OCC fallback) — best for large mixed CAD that would OOM the OCC reader.
+            "native" forces adacpp's C++ parser. "kernel_free" is "auto" without the OCC
+            fallback: adacpp's C++ parser when it is available, else the pure-Python reader,
+            and never an OCC/OCAF reader (pythonocc or adacpp's bundled OCCT) — a file
+            outside the streaming readers' scope raises ``StepStreamUnsupported`` instead.
+            For runtimes where a whole-file OCC read must not happen (Pyodide/wasm).
         """
         if reader is None:
             # Resolve the default read path from the active CAD config so it's configurable
@@ -598,7 +603,7 @@ class Part(BackendGeom):
             else:
                 reader = self._resolve_step_reader()
 
-        if reader in ("stream", "auto", "tolerant", "native"):
+        if reader in ("stream", "auto", "tolerant", "native", "kernel_free"):
             if self._read_step_streaming(
                 step_path,
                 name,
@@ -651,7 +656,7 @@ class Part(BackendGeom):
         colour,
         opacity,
         source_units,
-        reader: Literal["stream", "auto", "tolerant", "native"],
+        reader: Literal["stream", "auto", "tolerant", "native", "kernel_free"],
         product_tree=False,
     ) -> bool:
         """Read a STEP file via the kernel-free streaming reader, wrapping each
@@ -682,6 +687,8 @@ class Part(BackendGeom):
         # large-file OOM case). "auto"/"tolerant": two-pass deferred resolution so
         # forward-referenced solids (OpenCASCADE and most other writers) read too.
         # "tolerant" additionally skips unsupported solids instead of raising.
+        # "kernel_free" reads like "auto" but never hands the file to OCC: an
+        # out-of-scope entity raises and an empty read stays empty.
         local_pool = reader == "stream"
         tolerant = reader == "tolerant"
 
@@ -740,7 +747,7 @@ class Part(BackendGeom):
         # decode path can't handle; those fall back to the pure-Python reader ("auto")
         # or raise ("native").
         use_native = False
-        if reader in ("native", "auto"):
+        if reader in ("native", "auto", "kernel_free"):
             from ada.cadit.step.read.native_reader import native_adacpp_step_available
 
             if native_adacpp_step_available():
@@ -751,13 +758,14 @@ class Part(BackendGeom):
         # The native reader is solid-only; for "auto" a file carrying loose curve/geometric-set
         # roots (wireframe bodies — SAT wire bodies, evaluated alignment reference curves) would
         # silently lose them. Route such files to the lossless pure-Python reader instead so
-        # "auto" keeps its no-geometry-left-behind contract. ("native" stays as asked.)
-        if use_native and reader == "auto":
+        # "auto" keeps its no-geometry-left-behind contract. ("native" stays as asked.) The
+        # Python reader stays strict: it reads curve sets as roots, and a solid it cannot read
+        # must reach "auto"'s OCC fallback (or raise, for "kernel_free"), not be skipped.
+        if use_native and reader in ("auto", "kernel_free"):
             from ada.cadit.step.write._solid_source import step_has_curve_set_roots
 
             if step_has_curve_set_roots(step_path):
                 use_native = False
-                tolerant = True  # the pure-Python fallback must read the curve sets, not raise
 
         if use_native:
             from ada.cadit.ngeom.deserialize import (
@@ -801,7 +809,7 @@ class Part(BackendGeom):
                     raise
                 logger.info("read_step_file: native STEP reader failed (%s); using the pure-Python reader", exc)
                 use_native = False
-            if use_native and not new_shapes and reader == "auto":
+            if use_native and not new_shapes and reader in ("auto", "kernel_free"):
                 # Native recognised no solids; the pure-Python reader supports entity
                 # kinds the native one skips, so give it the file before the OCC fallback.
                 use_native = False

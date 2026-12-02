@@ -8,6 +8,8 @@ import pathlib
 import re
 from typing import TYPE_CHECKING
 
+from ada.core.source_formats import GENIE_SOURCE_EXTS, SOURCE_EXTS
+
 from .registry import ConverterRegistry, UnsupportedFormat
 
 if TYPE_CHECKING:
@@ -24,14 +26,12 @@ _PASSTHROUGH_EXTS: frozenset[str] = frozenset({".glb"})
 
 
 # Source formats that ada-py can load. Required for any non-GLB target.
-_ADA_LOADABLE_EXTS: frozenset[str] = frozenset(
-    {".ifc", ".step", ".stp", ".xml", ".gnx", ".inp", ".fem", ".sat", ".acis"}
-)
+_ADA_LOADABLE_EXTS: frozenset[str] = SOURCE_EXTS  # what ada.cadit.load.load_source reads
 
 
 # Genie concept-model sources: the XML and the workspace it is zipped into.
 # Loaded by the same reader, so every ".xml"-source fast path applies to both.
-_GXML_SOURCE_EXTS: frozenset[str] = frozenset({".xml", ".gnx"})
+_GXML_SOURCE_EXTS: frozenset[str] = GENIE_SOURCE_EXTS  # the loader's, so the two cannot disagree
 
 
 # Multi-file analysis bundles, packaged as zip. Currently only Abaqus

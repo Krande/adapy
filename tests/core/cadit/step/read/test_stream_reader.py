@@ -8,9 +8,11 @@ touches no kernel.
 
 import pathlib
 
+import pytest
+
 import ada
 from ada import Beam, Plate, Section
-from ada.cadit.step.read.stream_reader import stream_read_step
+from ada.cadit.step.read.stream_reader import StepStreamUnsupported, stream_read_step
 from ada.geom.curves import EdgeCurve, EdgeLoop, Line, OrientedEdge
 from ada.geom.surfaces import (
     AdvancedFace,
@@ -215,8 +217,11 @@ def test_stream_reader_two_pass_handles_forward_references(tmp_path):
     fwd = tmp_path / "forward.step"
     fwd.write_text("\n".join(forward) + "\n")
 
-    # single forward pass can't resolve forward references -> nothing
-    assert len(list(stream_read_step(fwd, local_pool=True))) == 0
+    # a single forward pass can't resolve forward references: it says so rather than
+    # quietly reading nothing (tolerant skips them, and so reads nothing)
+    with pytest.raises(StepStreamUnsupported, match="unresolved reference"):
+        list(stream_read_step(fwd, local_pool=True))
+    assert len(list(stream_read_step(fwd, local_pool=True, tolerant=True))) == 0
     # two-pass loads the full table first -> reads every solid
     geos = list(stream_read_step(fwd, local_pool=False))
     assert len(geos) == 4

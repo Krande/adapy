@@ -345,6 +345,10 @@ COPY src/ada/core/engine_specs.py /app/src/ada/core/engine_specs.py
 # ada.core.takeoff_tables -- the take-off xlsx/csv writers the procedural take-off download route runs in the API
 # (stdlib + a lazy openpyxl; ada.topo_model, which builds the stats, is not shipped).
 COPY src/ada/core/takeoff_tables.py /app/src/ada/core/takeoff_tables.py
+# ada.core.source_formats -- the source loader's UnsupportedFormat and extension sets, imported at
+# MODULE level by ada.comms.rest.converters.{registry,keys}. Stdlib only; it lives in ada.core so the
+# API never imports ada.cadit (the loader itself runs on a worker).
+COPY src/ada/core/source_formats.py /app/src/ada/core/source_formats.py
 # ada.plugins — the backend-plugin registry. Unlike the two above its absence does not crashloop
 # anything: the API imports it defensively and logs "ada.plugins discovery failed (non-fatal)". But
 # it logged that with a traceback on EVERY boot, for a module that was never shipped rather than one

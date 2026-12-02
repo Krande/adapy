@@ -44,7 +44,6 @@ from .converters.ada_export import (  # noqa: F401
     _via_bundle,
 )
 from .converters.ada_load import (  # noqa: F401
-    _ASM_CACHE_VERSION,
     _FEM_OBJECT_CAD_TARGETS,
     _FEM_SOURCE_EXTS,
     _GXML_TARGETS,

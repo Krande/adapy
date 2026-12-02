@@ -79,6 +79,9 @@ COPY src/ada/core/engine_specs.py /app/src/ada/core/engine_specs.py
 # ada.core.takeoff_tables -- the take-off xlsx/csv writers the procedural take-off download route runs in the API
 # (stdlib + a lazy openpyxl; ada.topo_model, which builds the stats, is not shipped).
 COPY src/ada/core/takeoff_tables.py /app/src/ada/core/takeoff_tables.py
+# ada.core.source_formats -- imported at module level by ada.comms.rest.converters.{registry,keys}.
+# See the matching COPY in Dockerfile.viewer.
+COPY src/ada/core/source_formats.py /app/src/ada/core/source_formats.py
 # ada.plugins -- the backend-plugin registry (see Dockerfile.viewer).
 COPY src/ada/plugins/ /app/src/ada/plugins/
 # ada.simulation -- the simulation-provider interface and run record (see Dockerfile.viewer).

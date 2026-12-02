@@ -580,7 +580,7 @@ def load_members_or_model(src_path: str | pathlib.Path, ext: str, fallback):
 
     The one place that decides, so the four job entry points that need members for a clash check
     do not each grow their own version of the question. ``fallback`` is the full reader
-    (``_load_with_ada``), used for every source that is not an IFC and whenever adacpp is too old
+    (``ada.cadit.load.load_source``), used for every source that is not an IFC and whenever adacpp is too old
     to answer -- a deployment on an older backend keeps working, one release behind on speed
     rather than broken.
 

@@ -784,6 +784,9 @@ test-pyodide-cad = { cmd = "node test_pyodide_cad.js", cwd = "scripts/testing/py
 # (ADA_WASM_GENIE_GLB). Wheels from $ADACPP_WHEEL / $ADAPY_WHEEL; see the script.
 test-pyodide-genie-curved-shell = { cmd = "node test_pyodide_genie_curved_shell.js", cwd = "scripts/testing/pyodide-test", depends-on = ["install-pyodide"] }
 test-pyodide-glb-parity = { cmd = "node test_pyodide_glb_parity.js", cwd = "scripts/testing/pyodide-test", depends-on = ["install-pyodide"] }
+# The ada-cpp wasm wheel carries the C++ STEP parser, and both browser loaders (wasm_convert and the
+# shared source loader) read STEP through it, never through OCC. Wheels from $ADACPP_WHEEL / $ADAPY_WHEEL.
+test-pyodide-step-reader = { cmd = "node test_pyodide_step_reader.js", cwd = "scripts/testing/pyodide-test", depends-on = ["install-pyodide"] }
 # The browser's lazy SIN bake (mesh + first stored case, a stored case baked on request) under node-Pyodide
 # on a deck path, its files left in an out dir for tests/core/fem/results/lazy_cases/test_browser_lazy_bake.py.
 test-pyodide-sin-lazy-bake = { cmd = "node test_pyodide_sin_lazy_bake.js", cwd = "scripts/testing/pyodide-test", depends-on = ["install-pyodide"] }
