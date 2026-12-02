@@ -251,13 +251,26 @@ def test_real_topo_entities_roundtrip(tmp_path):
             EQ_REPR=EquipRepr.FOOTPRINT_MASS,
         )
     ]
+    openings = [
+        TopoOpening(
+            NAME="Door1",
+            SPACE_NAME="Cell1",
+            SPACE_SIDE="Y",
+            POS_X=1.0,
+            POS_Y=0.0,
+            SIZE_X=0.9,
+            SIZE_Y=2.1,
+            DEPTH=0.3,
+            CONDITION_NAMES=["a", "b,c"],
+        )
+    ]
     s = WorkbookSerializer().register(TopoSpace).register(TopoEquipment).register(TopoOpening)
     f = tmp_path / "topo.xlsx"
-    s.write([*spaces, *eqs], f)
+    s.write([*spaces, *eqs, *openings], f)
     back = s.read(f)
     assert back[TopoSpace] == spaces  # incl. hidden DESCRIPTION + SE
     assert back[TopoEquipment] == eqs  # incl. ROT_Z, enum, comma-in-list
-    assert back[TopoOpening] == []
+    assert back[TopoOpening] == openings  # CONDITION_NAMES: comma-in-list, same as TopoEquipment's
 
 
 def test_alt_sheet_name_alias_reads(tmp_path):

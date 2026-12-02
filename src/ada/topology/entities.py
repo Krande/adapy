@@ -297,6 +297,25 @@ class TopoSpace(_TopoConfigBoundModel):
             raise ValueError(f"Invalid side: {side}")
 
 
+def _parse_condition_names_value(v):
+    """Shared ``CONDITION_NAMES`` parsing for every topology entity that carries it
+    (:class:`TopoEquipment`, :class:`TopoOpening`): a comma-separated string (the workbook's own
+    column form), a list (the doc/REST form), or ``None``. An engine reads this to decide whether
+    the item is excluded when every condition it names is unticked -- adapy itself never reads or
+    acts on the names, only carries them."""
+    if v is None:
+        return None
+
+    if isinstance(v, str):
+        items = [s.strip() for s in v.split(",") if s.strip()]
+        return items or None
+
+    if isinstance(v, list):
+        return v or None
+
+    raise TypeError("CONDITION_NAMES must be str, list[str], or None")
+
+
 class TopoEquipment(_TopoConfigBoundModel):
     SHEET_NAME: ClassVar[str] = "Equipments"
     TAB_COLOR: ClassVar[str] = "836e8f"  # HEX string without '#'
@@ -388,17 +407,7 @@ class TopoEquipment(_TopoConfigBoundModel):
     @field_validator("CONDITION_NAMES", mode="before")
     @classmethod
     def parse_condition_names(cls, v):
-        if v is None:
-            return None
-
-        if isinstance(v, str):
-            items = [s.strip() for s in v.split(",") if s.strip()]
-            return items or None
-
-        if isinstance(v, list):
-            return v or None
-
-        raise TypeError("CONDITION_NAMES must be str, list[str], or None")
+        return _parse_condition_names_value(v)
 
     def _resolve_geometry_from_space_if_needed(self) -> None:
         """
@@ -536,9 +545,15 @@ class TopoOpening(_TopoConfigBoundModel):
         "DESCRIPTION": "Description",
         "REINFORCEMENT_SECTION": "Reinforcement section",
         "USE_GLOBAL_COORDS": "Use global coordinates",
+        "CONDITION_NAMES": "Condition names",
     }
 
     STRUCTURE_NAME: Annotated[str | None, Field(description="Name of Structure")] = None
+
+    CONDITION_NAMES: Annotated[
+        list[str] | None, Field(description="Condition names (multiple comma separated names allowed)")
+    ] = None
+
     INCLUDE: Annotated[bool, Field(description="Include Opening in build")] = False
     NAME: Annotated[str, Field(description="Name of opening")]
     FUNCTION: Annotated[Literal["opening", "door"], Field(description="Function of the opening")] = "opening"
@@ -582,6 +597,11 @@ class TopoOpening(_TopoConfigBoundModel):
 
     _p1: ada.Point = PrivateAttr(default=None)
     _p2: ada.Point = PrivateAttr(default=None)
+
+    @field_validator("CONDITION_NAMES", mode="before")
+    @classmethod
+    def parse_condition_names(cls, v):
+        return _parse_condition_names_value(v)
 
     def get_space(self) -> TopoSpace | None:
         return self.parent_config.get_space(self.SPACE_NAME, self.STRUCTURE_NAME)
