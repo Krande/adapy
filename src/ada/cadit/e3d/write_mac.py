@@ -3,12 +3,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from math import atan2, degrees, isclose, sqrt
-from typing import TYPE_CHECKING, Callable, ClassVar, Iterable
+from typing import TYPE_CHECKING, Callable, Iterable
 
 import numpy as np
 
 from ada.api.beams.justification import Justification, get_justification
 from ada.base.units import Units
+from ada.cadit.e3d.placement import E3DPlacement, E3DRoot, e3d_name, placement_plan
 from ada.config import logger
 from ada.sections.categories import BaseTypes
 
@@ -222,9 +223,8 @@ class E3DWriter:
     panel_material_map: dict[str, str] | Callable[[Plate], str] | None = None
     beam_gtype_map: dict[str, str] | Callable[[Beam], str] | None = None
     strict: bool = False
+    root: E3DRoot | None = None
     _unmapped: dict[tuple[str, str], E3DUnmapped] = field(default_factory=dict, init=False, repr=False)
-
-    e3d_level_by_depth: ClassVar[dict[int, str]] = {1: "SITE", 2: "ZONE", 3: "STRU", 4: "FRMW", 5: "SBFR", 6: "PART"}
 
     def _resolve(self, kind: str, key: str, obj, mapped: str | None, catalogued: str | None, fallback: str) -> str:
         """The map's answer, else the catalogue's, else (strict) a recorded miss, else ``fallback``."""
@@ -350,70 +350,71 @@ class E3DWriter:
         return "\n".join(lines)
 
     # ----- hierarchy ----------------------------------------------------------------
-    def create_hierarchy(self, part: Part) -> str:
-        """
-        Create a hierarchy string for the assembly.
-        Build SITE -> ZONE -> STRU -> FRMW/SBFR -> PART nesting.
-        """
-        level = self._e3d_level(part)
+    @staticmethod
+    def create_hierarchy(placement: E3DPlacement) -> str:
+        """Find-or-create one element of the plan, starting from its parent, and leave it as CE.
 
-        level_name = part.name
-        if not level_name.startswith("/"):
-            level_name = "/" + level_name
-
-        within_check = ""
-        if level != "SITE":
-            within_check = f" FOR /{part.parent.name}"
-
-        hierarchy_str = (
-            f"--* === {level}: {part.name} === *--\n"
-            f"var !count COLLECT ALL {level.upper()} WITH ( NAME EQ '{level_name}' ){within_check}\n"
+        The parent is navigated to explicitly, so an element never depends on where the previous
+        block left the current element. The root (``create=False``) is only navigated to."""
+        level, name = placement.level, placement.name
+        if not placement.create:
+            return f"--* === {level}: {name} (existing) === *--\n{name}\n\n"
+        lvl = level.lower()
+        go_parent = f"{placement.parent}\n" if placement.parent else ""
+        within = f" FOR {placement.parent}" if placement.parent else ""
+        implicit = " (holds the geometry)" if placement.implicit else ""
+        return (
+            f"--* === {level}: {name}{implicit} === *--\n"
+            f"{go_parent}"
+            f"var !count COLLECT ALL {level} WITH ( NAME EQ '{name}' ){within}\n"
             "if (!count.Size() EQ 1) then\n"
-            f"   $P {level.lower()} [{level_name}] found\n"
-            f"   !{level.lower()} = !count[1]\n"
+            f"   $P {lvl} [{name}] found\n"
+            f"   !{lvl} = !count[1]\n"
             f"else\n"
-            f"   $P {level.lower()} [{level_name}] NOT found\n"
-            f"   new {level.lower()} {level_name}\n"
-            f"   !{level.lower()} = {level_name}\n"
+            f"   $P {lvl} [{name}] NOT found\n"
+            f"   new {lvl} {name}\n"
+            f"   !{lvl} = {name}\n"
             f"endif\n\n"
-            f"$!{level.lower()}\n\n"
+            f"$!{lvl}\n\n"
         )
-        return hierarchy_str
-
-    def _e3d_level(self, obj: Part) -> str:
-        """Return E3D hierarchy keyword based on ancestor depth (Assembly = SITE)."""
-        depth = len(obj.get_ancestors())  # 0,1,2,...
-        return self.e3d_level_by_depth.get(depth, "PART")
 
     # ----- Write Macro --------------------------------------------------------------
 
-    def _emit_part(self, part: Part, out: list[str]) -> None:
-        """Depth-first: write hierarchy, then recurse, then geometry."""
-        from ada import Beam, Plate
-
-        out.append(self.create_hierarchy(part))
-
-        # first all child parts (this gives SITE -> ... -> SBFR in order)
-        for child in getattr(part, "parts", {}).values():
-            self._emit_part(child, out)
-
-        # then geometry that belongs to *this* part
-        for obj in _geometry_children(part):
-            if isinstance(obj, Beam):
-                out.append(self.create_beam_pml(obj))
-            elif isinstance(obj, Plate):
-                out.append(self.create_plate_pml(obj))
-            else:
-                logger.warning(f"Unsupported object {type(obj)}")
+    def placement_plan(self, part: Part) -> list[E3DPlacement]:
+        """The elements :meth:`write_macro` finds or creates for ``part``, in order (see
+        :func:`ada.cadit.e3d.placement.placement_plan`)."""
+        return placement_plan(part, self.root)
 
     def write_macro(self, part: Part) -> str:
         """
-        Write a macro file for the assembly. A strict writer raises :class:`E3DUnmappedError` with
-        every unresolved reference instead of returning a macro.
+        Write a macro file for the assembly, element by element of its :meth:`placement_plan`, each
+        element's beams and plates right after it. A strict writer raises
+        :class:`E3DUnmappedError` with every unresolved reference instead of returning a macro.
         """
+        from ada import Beam, Plate
+
         self._unmapped = {}
-        out: list[str] = [f"--* Macro generated from Assembly {part.name} *--\n"]
-        self._emit_part(part, out)
+        parts_by_path: dict[str, Part] = {}
+
+        def index(p: Part, path: str) -> None:
+            parts_by_path[path] = p
+            for child in getattr(p, "parts", {}).values():
+                index(child, f"{path}/{child.name}" if path else child.name)
+
+        index(part, "")
+        where = f" under {e3d_name(self.root.name)}" if self.root else ""
+        out: list[str] = [f"--* Macro generated from Assembly {part.name}{where} *--\n"]
+        for placement in self.placement_plan(part):
+            out.append(self.create_hierarchy(placement))
+            if not (placement.beams or placement.plates):
+                continue
+            for obj in _geometry_children(parts_by_path[placement.path]):
+                if isinstance(obj, Beam):
+                    out.append(self.create_beam_pml(obj))
+                elif isinstance(obj, Plate):
+                    out.append(self.create_plate_pml(obj))
+                else:
+                    logger.warning(f"Unsupported object {type(obj)}")
         if self._unmapped:
             raise E3DUnmappedError(list(self._unmapped.values()))
         return "\n".join(out)

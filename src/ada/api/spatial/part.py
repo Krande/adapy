@@ -1860,12 +1860,16 @@ class Part(BackendGeom):
         panel_material_map: dict[str, str] | Callable[[Plate], str] | None = None,
         beam_gtype_map: dict[str, str] | Callable[[Beam], str] | None = None,
         strict: bool = False,
+        root: tuple[str, str] | None = None,
     ):
         """Write this part as an AVEVA E3D macro (see :class:`ada.cadit.e3d.write_mac.E3DWriter`).
 
         ``strict`` refuses to guess a SPREF / MATREF / GTYPE from a name: every reference no map
         or catalogue gives is raised together as an ``E3DUnmappedError``, and nothing is written.
+        ``root`` (``(level, name)``, e.g. ``("ZONE", "/ZONE-A")``) places the part's children under
+        that existing E3D element instead of creating a SITE for the part itself.
         """
+        from ada.cadit.e3d.placement import E3DRoot
         from ada.cadit.e3d.write_mac import E3DWriter
 
         if isinstance(destination_file, str):
@@ -1878,6 +1882,7 @@ class Part(BackendGeom):
             panel_material_map=panel_material_map,
             beam_gtype_map=beam_gtype_map,
             strict=strict,
+            root=E3DRoot(*root) if root else None,
         )
         mac_str = writer.write_macro(self)
         if isinstance(destination_file, pathlib.Path) and not destination_file.parent.exists():
