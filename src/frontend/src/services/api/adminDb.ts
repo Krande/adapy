@@ -132,6 +132,9 @@ export interface DbOverlapGroup {
     /** Share of A's sampled nodes that B holds too (by full_name, else source_ref). */
     a_in_b: number | null;
     b_in_a: number | null;
+    /** Counted over every row (before a drop), while still counted on these very partitions. */
+    exact_a_in_b?: number | null;
+    exact_b_in_a?: number | null;
     sample_a: number;
     sample_b: number;
     match_key: string | null;
@@ -177,6 +180,9 @@ export interface DbResolveEntry {
   ingested_at: string | null;
   keep?: { scope: string; provider: string; rows: number; revision: string | null; ingested_at: string | null };
   coverage?: number | null;
+  /** What `coverage` is: counted over every row (always, for a drop) or from the sample. */
+  coverage_kind?: "exact" | "sampled";
+  sampled_coverage?: number | null;
   min_coverage?: number;
   action?: "shadow" | "drop";
   /** The provider grant created first, so the loser's scope reads the winner. */
@@ -198,6 +204,11 @@ export interface DbResolveResult {
   bytes: number;
   frees_bytes: number;
   errors: string[];
+  /** A preview's token, good once for the identical spec until `expires_at`. */
+  token?: string;
+  expires_at?: string;
+  /** A confirm's previewed losers that changed since the preview, left alone. */
+  skipped?: DbResolveEntry[];
 }
 
 export interface DbValuesBackfillResult {
@@ -473,9 +484,11 @@ export const adminDbApi = {
     return (await jsonOrThrow<{ rules: DbPrecedenceRule[] }>(r, "adminDbSetAttrPrecedence")).rules;
   },
 
-  /** Keep one provider's copy; a dry run unless `dryRun` is false. */
-  async adminDbAttrResolve(spec: DbResolveSpec, dryRun: boolean): Promise<DbResolveResult> {
-    const r = await authedFetch(`${runtime.apiBase()}/admin/db/attr-resolve`, json("POST", { ...spec, dry_run: dryRun }));
+  /** Keep one provider's copy. A preview (`dryRun`) answers a token; the confirm sends the
+   *  identical spec with that token and resolves exactly the losers previewed. */
+  async adminDbAttrResolve(spec: DbResolveSpec, dryRun: boolean, token?: string): Promise<DbResolveResult> {
+    const body = dryRun ? { ...spec, dry_run: true } : { ...spec, dry_run: false, token };
+    const r = await authedFetch(`${runtime.apiBase()}/admin/db/attr-resolve`, json("POST", body));
     return jsonOrThrow(r, "adminDbAttrResolve");
   },
 

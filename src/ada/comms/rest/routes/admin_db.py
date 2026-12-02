@@ -48,7 +48,9 @@
                                   min_coverage?, scope?, dry_run}`` -- every other provider's copy
                                   of each collection loses to ``keep_provider``'s (shadowed or
                                   dropped), the provider grants the losers' scopes need created
-                                  first; a DRY RUN unless told otherwise
+                                  first. A preview (the default) answers the plan and a ``token``;
+                                  the confirm resends the IDENTICAL spec with ``dry_run: false``
+                                  and that ``token``, and resolves only the losers previewed
 ``POST /api/admin/db/attr-values-backfill``  ``{scope?, provider?, collection?, max_seconds?,
                                   dry_run?}`` -- top-N value histograms for high-cardinality keys
                                   ingested before they existed; call again until ``remaining`` is 0
@@ -537,14 +539,26 @@ def parse_resolve(body: dict) -> dict:
 
 @router.post("/db/attr-resolve")
 async def admin_db_attr_resolve(request: Request, user: User = Depends(auth_module.current_user)) -> JSONResponse:
-    """Keep one provider's copy of each named collection (``db/attr_precedence.py``, ``resolve``)."""
+    """Keep one provider's copy of each named collection (``db/attr_precedence.py``). A preview
+    (the default) answers the plan and a ``token``; only an explicit ``dry_run: false`` with that
+    token and the identical spec resolves anything -- exactly the losers previewed."""
     pool = require_pool(request)
-    spec = parse_resolve(await _body(request))
+    body = await _body(request)
+    spec = parse_resolve(body)
+    dry_run = spec.pop("dry_run")
+    token = body.get("token")
+    if not dry_run and (not isinstance(token, str) or not token):
+        raise HTTPException(status_code=400, detail="a confirm names the preview's 'token': preview first")
     try:
-        result = await ap.resolve(pool, **spec, resolved_by=user.sub)
+        if dry_run:
+            result = await ap.preview_resolve(pool, **spec, user=user.sub)
+        else:
+            result = await ap.confirm_resolve(pool, token=token, **spec, user=user.sub)
     except ap.PrecedenceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not spec["dry_run"]:
+    except dp.PurgeConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not dry_run:
         try:
             await db_module.insert_audit(
                 pool,
@@ -552,7 +566,7 @@ async def admin_db_attr_resolve(request: Request, user: User = Depends(auth_modu
                 scope_kind="shared",
                 scope_id=spec["scope"],
                 action="attr_resolve",
-                key=f"attr_resolve/{spec['keep_provider']}:{spec['mode']}:{result['resolved']}",
+                key=f"attr_resolve/{token}:{spec['keep_provider']}:{spec['mode']}:{result['resolved']}",
                 status="error" if result["errors"] else "done",
                 error="; ".join(result["errors"])[:2000] or None,
             )

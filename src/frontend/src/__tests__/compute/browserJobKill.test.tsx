@@ -191,6 +191,15 @@ class FakeWorker {
     }
 }
 
+/** Wait until the first worker has been sent a job (boot, then the post), bounded at ~2 s, then a
+ *  little longer so a job wrongly posted behind it would show. A fixed 30 ms sleep raced slow CI
+ *  runners that had not posted the job yet. */
+async function untilConvertPosted() {
+    const posted = () => FakeWorker.spawned[0]?.posted.some((m) => m.type === "convert") ?? false;
+    for (let t = 0; !posted() && t < 200; t++) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 10));
+}
+
 async function converter(modes: Array<"hang" | "soft" | "answer">) {
     const mod = await import("@/utils/pyodide/pyodide_converter");
     FakeWorker.spawned = [];
@@ -206,7 +215,7 @@ test("a job Python does not stop is killed HARD: the worker is terminated and th
     const first = mod.convertViaPyodide("ifc", new ArrayBuffer(4), {signal: kill.signal});
     // Queued behind it: never posted to the worker that is about to die.
     const second = mod.convertViaPyodide("ifc", new ArrayBuffer(4));
-    await new Promise((r) => setTimeout(r, 30));
+    await untilConvertPosted();
     const w1 = FakeWorker.spawned[0];
     assert.equal(w1.posted.filter((m) => m.type === "convert").length, 1);
     kill.abort();
@@ -224,7 +233,7 @@ test("a job that stops on the interrupt keeps the warm worker; a job killed whil
     const first = mod.convertViaPyodide("ifc", new ArrayBuffer(4), {signal: kill.signal});
     const queuedKill = new AbortController();
     const queued = mod.convertViaPyodide("ifc", new ArrayBuffer(4), {signal: queuedKill.signal});
-    await new Promise((r) => setTimeout(r, 30));
+    await untilConvertPosted();
     queuedKill.abort();
     await assert.rejects(queued, (e) => isUserCancel(e));
     kill.abort();
@@ -239,7 +248,7 @@ test("a result that lands after Kill is dropped", async () => {
     const mod = await converter(["hang"]);
     const kill = new AbortController();
     const p = mod.convertViaPyodide("ifc", new ArrayBuffer(4), {signal: kill.signal});
-    await new Promise((r) => setTimeout(r, 30));
+    await untilConvertPosted();
     const w = FakeWorker.spawned[0];
     const reqId = w.posted.find((m) => m.type === "convert")!.reqId;
     kill.abort();

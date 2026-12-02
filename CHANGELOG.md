@@ -2,6 +2,23 @@
 
 
 
+## v0.190.0 (2026-12-02)
+
+### Feature
+
+* feat: bulk keep-provider for duplicates across providers (#631)
+
+Co-authored-by: Claude Opus 5.5 &lt;noreply@anthropic.com&gt;
+Co-authored-by: adapy-bundle-bot &lt;adapy-bundle-bot@users.noreply.github.com&gt; ([`0d4bfeb`](https://github.com/Krande/adapy/commit/0d4bfeb2cca38f6be590991a2daa61a7f1214acc))
+
+
+## v0.189.1 (2026-12-02)
+
+### Fix
+
+* fix(sat): read GeniE binary (SAB) bodies with curved faces (#632) ([`8312150`](https://github.com/Krande/adapy/commit/831215078b29b8672692cff604018dcae12f464c))
+
+
 ## v0.189.0 (2026-12-02)
 
 ### Feature
