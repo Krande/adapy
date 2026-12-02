@@ -362,3 +362,31 @@ export function resumeTrackedJobs(): void {
 export function isJobTracked(jobId: string): boolean {
     return Object.values(useConversionStore.getState().jobs).some((j) => j.jobId === jobId);
 }
+
+// --- jobs polled by a driver of their own ------------------------------------------------
+//
+// A caller with side effects too specific for a generic `JobFinisher` (the cell builder's own
+// compile driver: auto-showing the result, broadcasting it to a follower tab, fetching the
+// compile log and stats) polls a job itself instead of going through `trackJob`/`watch`. That
+// poll is invisible to `isJobTracked` until the caller's OWN toast write lands -- a window
+// `useRestoreInflightJobs`'s `/my-jobs` scan can win under load (the audit row a worker creates
+// becomes visible there before the enqueue request that created it returns to this same tab),
+// starting a second, independent poll of the very same job id. Marking the id here, as soon as
+// the caller itself learns it -- before anything async intervenes -- closes that ordering for
+// every scan that runs from then on; the caller unmarks it once its own poll reaches a terminal
+// status.
+const watchedElsewhere = new Set<string>();
+
+/** Mark `jobId` as being polled by a driver that isn't `trackJob`/`watch`. Returns the
+ *  matching unmark; call it once that poll reaches a terminal status (or never starts). */
+export function markJobWatchedElsewhere(jobId: string): () => void {
+    watchedElsewhere.add(jobId);
+    return () => watchedElsewhere.delete(jobId);
+}
+
+/** Whether `jobId` is already being polled by a driver that called `markJobWatchedElsewhere` --
+ *  checked by `useRestoreInflightJobs` alongside `isJobTracked` before it starts a poll of its
+ *  own for a job `/my-jobs` reports. */
+export function isJobWatchedElsewhere(jobId: string): boolean {
+    return watchedElsewhere.has(jobId);
+}
