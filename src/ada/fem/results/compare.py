@@ -193,7 +193,13 @@ class FEAResultComparison:
         )
         # What the Sesam readers carry beside the fields (sets, case names, superelements):
         # the difference is on the base's mesh and steps, so the base's apply.
-        for attr in ("sesam_groups", "sesam_case_names", "sesam_result_cases", "sesam_super_elements"):
+        for attr in (
+            "sesam_groups",
+            "sesam_case_names",
+            "sesam_result_cases",
+            "sesam_super_elements",
+            "sesam_fem_concepts",
+        ):
             if hasattr(self.base, attr):
                 setattr(out, attr, getattr(self.base, attr))
         return out
