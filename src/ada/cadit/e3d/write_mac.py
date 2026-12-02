@@ -75,17 +75,20 @@ def vector_to_orientation(v: np.ndarray, tol: float = 1e-6) -> str:
 
 def matrix_to_orientation_map(matrix: np.ndarray) -> dict[str, str]:
     """
-    Given a 4×4 transform, use its top-left 3×3:
-     rows = directions of local X, Y, Z in global coords.
+    Given a 4×4 local-to-global transform, use its top-left 3×3: its COLUMNS are the directions of
+    local X, Y, Z in global coords (``Placement.get_matrix4x4``: columns xdir, ydir, zdir).
+
+    Reading the rows instead gives the transpose -- the same only for a symmetric rotation, which
+    is why a deck plate with ydir E came out right and one with ydir W was placed a plate's width
+    off (its local Y flipped).
     """
     if matrix.shape != (4, 4):
         raise ValueError("Expected a 4×4 matrix")
     R = matrix[:3, :3]
-    # now use rows, not columns
     axes = {
-        "X": R[0, :],
-        "Y": R[1, :],
-        "Z": R[2, :],
+        "X": R[:, 0],
+        "Y": R[:, 1],
+        "Z": R[:, 2],
     }
     return {ax: vector_to_orientation(vec) for ax, vec in axes.items()}
 

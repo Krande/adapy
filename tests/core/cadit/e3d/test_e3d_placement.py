@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 
+import numpy as np
 import pytest
 
 import ada
@@ -163,6 +164,28 @@ def test_element_names_are_unique_across_the_macro():
     mac = E3DWriter(root=E3DRoot("SITE", "/T")).write_macro(_repeated())
     gensecs = re.findall(r"^new GENSEC (\S+)$", mac, flags=re.M)
     assert gensecs == ["/mini_fw1/rooms/fw1/bm1", "/mini_fw2/rooms/fw1/bm1"]
+
+
+@pytest.mark.parametrize(
+    "xdir, normal, expect",
+    [
+        # symmetric rotation (rows == columns): was right by luck
+        ((0, 1, 0), (0, 0, -1), "Y is E and Z is D"),
+        # not symmetric: ydir is W, and reading rows wrote E -- the plate landed a width off
+        ((0, 1, 0), (0, 0, 1), "Y is W and Z is U"),
+        ((1, 0, 0), (0, 0, 1), "Y is N and Z is U"),
+    ],
+)
+def test_panel_orientation_follows_the_plates_own_axes(xdir, normal, expect):
+    pl = ada.Plate("pl", points=((0, 0), (3.25, 0), (3.25, -3.25), (0, -3.25)), t=0.01, xdir=xdir, normal=normal)
+    poly = pl.poly
+    assert np.allclose(np.cross(poly.normal, poly.xdir), poly.ydir)
+    pml = E3DWriter().create_plate_pml(pl)
+    assert f"ORI {expect}" in pml
+    # and the ORI's axes are the plate's: Y = ydir, Z = normal
+    words = {"E": (1, 0, 0), "W": (-1, 0, 0), "N": (0, 1, 0), "S": (0, -1, 0), "U": (0, 0, 1), "D": (0, 0, -1)}
+    y, z = expect.split()[2], expect.split()[6]
+    assert np.allclose(words[y], poly.ydir) and np.allclose(words[z], poly.normal)
 
 
 def test_a_new_site_goes_into_the_database_asked_for():
