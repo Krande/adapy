@@ -145,6 +145,17 @@ test("placeInCell centres equipment on the footprint and seats it by surface/sid
     assert.deepEqual(placeInCell(odd, [1, 1, 1], "floor", "top", 0.5), [2, 2, 0]);
 });
 
+test("placeInCell keeps the seat z exact on an off-grid surface (no float off the floor/roof)", () => {
+    // A roof at 7.0 with a 0.65 grid step used to quantize z to 7.15 (Math.round(7/0.65)*0.65),
+    // floating the equipment above the roof instead of resting on it. X/Y still snap.
+    const cell = {origin: [0, 0, 0] as [number, number, number], size: [5, 5, 7] as [number, number, number]};
+    const size = [1, 1, 1] as [number, number, number];
+    assert.deepEqual(placeInCell(cell, size, "roof", "top", 0.65), [1.95, 1.95, 7]);
+    // Same for a floor that is itself off-grid.
+    const raised = {origin: [0, 0, 7] as [number, number, number], size: [5, 5, 3] as [number, number, number]};
+    assert.deepEqual(placeInCell(raised, size, "floor", "top", 0.65), [1.95, 1.95, 7]);
+});
+
 test("originFromCenter inverts the mesh centre, grid-quantized", () => {
     // Centre a 4x6x8 box on (5,5,7) -> origin (3,2,3).
     assert.deepEqual(originFromCenter([5, 5, 7], [4, 6, 8], 0.1), [3, 2, 3]);

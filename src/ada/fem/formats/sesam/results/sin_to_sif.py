@@ -25,24 +25,33 @@ import pathlib
 from io import StringIO
 from typing import Iterator, TextIO
 
+from ..write.write_utils import format_data
 from .sin_reader import SinFile, SuperElementSpec, open_sin
 
 
 def _format_record_line(name: str, data: tuple[float, ...]) -> Iterator[str]:
-    """Yield SIF text lines for one record.
+    """Yield SIF text lines for one record, in Sesam's own fixed-column
+    layout: an 8-wide name/blank field followed by up to four 16-wide
+    numeric fields (``A8 + 4x16``, DNV [89-7012]).
 
-    Layout: ``NAME  d0  d1  d2  d3`` on the first line, then up to
-    four values per continuation line indented to column 11. SIF text
-    does not include the NFIELD prefix word (that's a SIN-only
+    :func:`~.write.write_utils.format_data` is the writer's GeniE-exact
+    field formatter (2 leading spaces for a non-negative value, 1 for a
+    negative one, so every field is exactly 16 characters wide either
+    way). Formatting with a hard-coded ``"  {v:14.8E}"`` instead — the
+    previous code here — made a negative value 17 characters wide and
+    shifted every field after it by one column; Sesam readers that parse
+    fixed columns (Xtract included) then misread the rest of the record.
+
+    SIF text does not include the NFIELD prefix word (that's a SIN-only
     storage convention); :class:`SifReader` expects raw data values
     after the record keyword, so we emit only what :func:`iter_records`
     returns (data fields stripped of the NFIELD prefix).
     """
     head_chunk = data[:4]
-    yield f"{name:<8s}" + "".join(f"  {v:14.8E}" for v in head_chunk)
+    yield f"{name:<8s}" + "".join(format_data(v) for v in head_chunk)
     for i in range(4, len(data), 4):
         chunk = data[i : i + 4]
-        yield " " * 10 + "".join(f"  {v:14.8E}" for v in chunk)
+        yield " " * 8 + "".join(format_data(v) for v in chunk)
 
 
 def write_sif(sin: SinFile, out: TextIO) -> None:

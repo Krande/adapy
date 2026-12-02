@@ -135,6 +135,59 @@ test("a picked equipment: where it is first (its space and structure), then its 
   }
 });
 
+test("length/coordinate fields step by the builder's own grid step, non-length fields keep their own", () => {
+  st().open("m", "Model", 1, doc);
+  st().setGridStep(0.65);
+  try {
+    const pump = Object.values(st().cells).find((c) => c.name === "pump")!;
+    st().setSelection({ kind: "cell", cellId: pump.id });
+    const html = inViewer(React.createElement(ObjectInfoBody));
+    // Position/Size (the Geometry grid) and COG: lengths, step the grid.
+    assert.match(html, /step="0\.65"[^>]*aria-label="Position X"/);
+    assert.match(html, /step="0\.65"[^>]*aria-label="Size X"/);
+    assert.match(html, /step="0\.65"[^>]*aria-label="COG X"/);
+    // Rotation is degrees, not a length: unaffected.
+    assert.match(html, /step="15"[^>]*aria-label="Rotation° Z"/);
+    // Mass (kg) is not a length: its own explicit step, unaffected.
+    assert.match(html, /step="100"[^>]*aria-label="Dry \[kg\] \(massDry\)"/);
+
+    const room = Object.values(st().cells).find((c) => c.name === "room")!;
+    st().setSelection({ kind: "cell", cellId: room.id });
+    const own = inViewer(React.createElement(ObjectInfoBody));
+    assert.match(own, /step="0\.65"[^>]*aria-label="Position X"/);
+    // Priority is unitless: its own explicit step, unaffected.
+    assert.match(own, /step="1"[^>]*aria-label="Priority \(PRIORITY\)"/);
+
+    // A structure's own Position (BuilderStructureSection, nothing picked): also a length.
+    st().setSelection(null);
+    st().setActiveGroup("Upper");
+    const idle = inViewer(React.createElement(ObjectInfoBody));
+    assert.match(idle, /step="0\.65"[^>]*aria-label="Structure Upper position X"/);
+
+    // A picked face's "Extend by" (spaceGroups.tsx): also a length.
+    st().setSelection({ kind: "face", cellId: room.id, faceIndex: 0 });
+    const faced = inViewer(React.createElement(ObjectInfoBody));
+    assert.match(faced, /step="0\.65"[^>]*aria-label="Extend by"/);
+  } finally {
+    st().close();
+    st().setGridStep(0.1);
+  }
+});
+
+test("gridStep 0 (no snap) falls back to a step of 0.1 for a length field, not step 0", () => {
+  st().open("m", "Model", 1, doc);
+  st().setGridStep(0);
+  try {
+    const pump = Object.values(st().cells).find((c) => c.name === "pump")!;
+    st().setSelection({ kind: "cell", cellId: pump.id });
+    const html = inViewer(React.createElement(ObjectInfoBody));
+    assert.match(html, /step="0\.1"[^>]*aria-label="Position X"/);
+  } finally {
+    st().close();
+    st().setGridStep(0.1);
+  }
+});
+
 test("a field's label carries the engine's help for its column as a tooltip, the column named first", () => {
   st().open("m", "Model", 1, doc);
   const engines = st().engines;
@@ -149,6 +202,112 @@ test("a field's label carries the engine's help for its column as a tooltip, the
     assert.match(html, /<label class="inline-flex items-center gap-0.5" title="GRID_X_CREATE — Use in building X grid"><input type="checkbox"[^>]*aria-label="X \(GRID_X_CREATE\)"/);
   } finally {
     useCellBuilderStore.setState({ engines });
+    st().close();
+  }
+});
+
+// ── the space's Beams group: Directions (was Switch), Floor flip and Flip beams gated by the
+// SELECTED engine's own field help, no engine named in core ────────────────────────────────
+
+/** Opens `doc`, selects "room", renders its Properties panel with `fieldHelp` as the selected
+ *  engine's field_help (merged over `{}` when a key is omitted), and returns the HTML. */
+function beamsHtml(fieldHelp: Record<string, Record<string, string>>): string {
+  st().open("m", "Model", 1, doc);
+  useCellBuilderStore.setState({
+    engines: [{ id: "x", slug: st().selectedEngine, name: "x", description: "", revision: 0, field_help: fieldHelp }],
+  });
+  const room = Object.values(st().cells).find((c) => c.name === "room")!;
+  st().setSelection({ kind: "cell", cellId: room.id });
+  return inViewer(React.createElement(ObjectInfoBody));
+}
+
+test("Beams/Directions: no engine field help at all -> the row is still there, under its new label, with the plain fallback text", () => {
+  try {
+    const html = beamsHtml({});
+    assert.match(html, /data-field="Directions">/, "'Switch' is gone, 'Directions' is the row's label");
+    assert.doesNotMatch(html, /data-field="Switch"/);
+    assert.match(html, /aria-label="Walls: girders horizontal \(SWITCH_BM_DIR_VERTICAL\)"/);
+    assert.match(html, /aria-label="Decks: girders along Y \(SWITCH_BM_DIR_HORIZONTAL\)"/);
+    // Each checkbox carries its own per-column help now, not one borrowed from the first column.
+    assert.doesNotMatch(html, /aria-label="vert\./, "the old short labels are gone");
+    // FLIP_FLOOR and FB0 are both undeclared: no Floor row, no Flip beams row at all.
+    assert.doesNotMatch(html, /data-field="Floor"/);
+    assert.doesNotMatch(html, /data-field="Flip beams"/);
+  } finally {
+    st().close();
+  }
+});
+
+test("Beams/Directions: the selected engine's own field labels win over the fallback text", () => {
+  try {
+    const html = beamsHtml({
+      spaces: {},
+      "spaces.labels": {
+        SWITCH_BM_DIR_VERTICAL: "Walls: primary girders horizontal (default vertical)",
+        SWITCH_BM_DIR_HORIZONTAL: "Decks: primary girders along Y (default along X)",
+      },
+    });
+    assert.match(html, /aria-label="Walls: primary girders horizontal \(default vertical\) \(SWITCH_BM_DIR_VERTICAL\)"/);
+    assert.match(html, /aria-label="Decks: primary girders along Y \(default along X\) \(SWITCH_BM_DIR_HORIZONTAL\)"/);
+  } finally {
+    st().close();
+  }
+});
+
+test("Beams/Floor flip: shown only when the selected engine's field help lists FLIP_FLOOR for spaces", () => {
+  try {
+    assert.doesNotMatch(beamsHtml({}), /data-field="Floor"/, "no engine field help at all: hidden");
+    st().close();
+    const html = beamsHtml({ spaces: { FLIP_FLOOR: "Flip the floor's beam direction." } });
+    assert.match(html, /data-field="Floor">[\s\S]*?aria-label="flip \(FLIP_FLOOR\)"/);
+  } finally {
+    st().close();
+  }
+});
+
+test("Beams/Floor flip: hidden when the engine ALSO documents FB0, even though it still documents FLIP_FLOOR (FB0 replaces it; never show both)", () => {
+  try {
+    const html = beamsHtml({
+      spaces: { FLIP_FLOOR: "Flip the floor's beam direction.", FB0: "Flip the beam direction on the bottom (-Z) side." },
+    });
+    assert.doesNotMatch(html, /data-field="Floor"/, "FB0 is described: the legacy single box never shows");
+    assert.match(html, /data-field="Flip beams">/, "FB0's own row still shows");
+  } finally {
+    st().close();
+  }
+});
+
+test("Beams/Flip beams: shown only when the selected engine's field help lists FB0 for spaces, same six sides and order as Exclude side, the picked face's side marked", () => {
+  try {
+    assert.doesNotMatch(beamsHtml({}), /data-field="Flip beams"/, "no FB0 in the field help at all: hidden");
+    st().close();
+    const html = beamsHtml({ spaces: { FB0: "Flip the beam direction on the bottom (-Z) side." } });
+    assert.match(
+      html,
+      /data-field="Flip beams">[\s\S]*?aria-label="Top \(Z\) \(FB1\)"[\s\S]*?aria-label="Bottom \(-Z\) \(FB0\)"[\s\S]*?aria-label="Front \(-Y\) \(FB2\)"[\s\S]*?aria-label="Back \(Y\) \(FB3\)"[\s\S]*?aria-label="Left \(-X\) \(FB4\)"[\s\S]*?aria-label="Right \(X\) \(FB5\)"/,
+      "Top/Bottom/Front/Back/Left/Right, same order as Exclude side's SE0..SE5",
+    );
+  } finally {
+    st().close();
+  }
+});
+
+test("Beams/Flip beams: a picked face's side is marked, the same way Exclude side marks it", () => {
+  try {
+    st().open("m", "Model", 1, doc);
+    useCellBuilderStore.setState({
+      engines: [{ id: "x", slug: st().selectedEngine, name: "x", description: "", revision: 0, field_help: { spaces: { FB0: "x" } } }],
+    });
+    const room = Object.values(st().cells).find((c) => c.name === "room")!;
+    // faceIndex 4 is BOX_FACE_SIDES' +Z (se 1, "Top").
+    st().setSelection({ kind: "face", cellId: room.id, faceIndex: 4 });
+    const html = inViewer(React.createElement(ObjectInfoBody));
+    assert.match(
+      html,
+      /data-field="Flip beams">[\s\S]*?<span class="rounded-sm bg-blue-900\/60 px-0\.5"><label[^>]*><input type="checkbox"[^>]*aria-label="Top \(Z\) \(FB1\)"/,
+      "the Top checkbox (the picked face's own side) is highlighted",
+    );
+  } finally {
     st().close();
   }
 });
@@ -212,7 +371,7 @@ test("Settings has a Grid & snapping page, and core:builder-grid-settings opens 
   assert.equal(page!.title, "Grid & snapping");
   assert.equal(page!.available(), true);
   const html = inViewer(React.createElement(SettingsBody, { initialTab: "grid" }));
-  for (const t of ["Grid step", "Snap distance", "Select", "Vertex snap", "Move equipment with cell", "Drag faces to resize"]) {
+  for (const t of ["Grid step", "Snap distance", "Select", "Vertex snap", "Move equipment and openings with the space", "Drag faces to resize"]) {
     assert.match(html, new RegExp(t), t);
   }
   assert.equal(CORE_COMMAND_IDS.builderGridSettings, "core:builder-grid-settings");

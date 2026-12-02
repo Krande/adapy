@@ -89,19 +89,21 @@ test("rows carry their effective include state and dim when not built; the check
   assert.match(html, /title="Left out of the build \(INCLUDE = false\)"/);
 });
 
-test("the structure tree: structure -> space -> its equipment and openings; mixed where they differ", () => {
+test("the structure tree: structure -> space -> its equipment and openings; a space's mark is its own flag, not a cascade", () => {
   setView("tree");
   const html = list();
   const deckA = Object.values(useCellBuilderStore.getState().cells).find((c) => c.name === "deckA")!.id;
   assert.deepEqual(groupsOf(html), [
     "structure:Topside=on",
-    `cell:${deckA}=mixed`,
+    // deckA's own INCLUDE is absent (= included); the tank placed in it is INCLUDE:false, but
+    // that no longer shows as "mixed" here -- the checkbox is the space's OWN flag alone.
+    `cell:${deckA}=on`,
     "structure:Jacket=off",
     `cell:${Object.values(useCellBuilderStore.getState().cells).find((c) => c.name === "leg")!.id}=on`,
     "none:=on",
     "unassigned:=on",
   ]);
-  assert.match(html, /aria-label="Include space deckA in build"[^>]*aria-checked="mixed"/);
+  assert.match(html, /aria-label="Include space deckA in build"[^>]*aria-checked="true"/);
   assert.match(html, />deckA<\/span><span class="text-gray-400">\(4\)</, "the space and the three things in it");
   assert.match(html, />Unassigned<\/span><span class="text-gray-400">\(1\)</);
   assert.match(html, /aria-label="Include structure Jacket in build"[^>]*aria-checked="false"/);
@@ -112,6 +114,32 @@ test("the structure tree: structure -> space -> its equipment and openings; mixe
   assert.match(html, new RegExp(`data-component-group="cell:${deckA}"[^>]*><div[^>]*padding-left:26px`));
   assert.match(html, /data-component-row="[^"]+" data-include-state="included"[^>]*padding-left:50px/);
   assert.equal(rows(html), 4, "spaces are group rows here, the other four are items");
+});
+
+test("unticking a space's own flag leaves its children's own checkbox checked; they draw excluded-by-space", () => {
+  setView("tree");
+  const deckA = Object.values(useCellBuilderStore.getState().cells).find((c) => c.name === "deckA")!.id;
+  const pump = Object.values(useCellBuilderStore.getState().cells).find((c) => c.name === "pump")!.id;
+  useCellBuilderStore.getState().setCellsIncluded([deckA], false);
+  setServerState(useCellBuilderStore, { cells: useCellBuilderStore.getState().cells });
+  try {
+    const html = list();
+    assert.match(html, /aria-label="Include space deckA in build"[^>]*aria-checked="false"/, "the space's own flag");
+    assert.match(html, /data-component-group="cell:[^"]+" data-group-kind="cell" data-include-mark="off"/);
+    assert.match(
+      html,
+      new RegExp(`data-component-row="${pump}" data-include-state="excluded-by-space"`),
+      "drawn left out with its space",
+    );
+    assert.match(
+      html,
+      /aria-label="Include pump in build"[^>]*aria-checked="true"/,
+      "the pump's own INCLUDE is untouched -- the space checkbox no longer cascades",
+    );
+  } finally {
+    useCellBuilderStore.getState().setCellsIncluded([deckA], true);
+    setServerState(useCellBuilderStore, { cells: useCellBuilderStore.getState().cells });
+  }
 });
 
 test("a folded group row hides its children; the choice of view is remembered in this browser", () => {

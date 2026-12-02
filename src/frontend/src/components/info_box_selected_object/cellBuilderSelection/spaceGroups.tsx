@@ -5,8 +5,9 @@
 
 import React from "react";
 import { useCellBuilderStore, type BuilderCell, type BuilderSelection } from "@/state/cellBuilderStore";
+import { useFieldHelp, useFieldLabel } from "@/state/cellbuilder/fieldHelp";
 import { BOX_FACE_SIDES, nextSpaceExcludeParams, spaceSideExcluded } from "@/utils/cellbuilder/snap";
-import { ParamCheck, ParamCombo, ParamNumber, ParamSelect, ParamText, btn } from "./fields";
+import { ParamCheck, ParamCombo, ParamNumber, ParamSelect, ParamText, btn, lengthStep } from "./fields";
 import { Field, FieldCheck, propertyInputCls, type PropertyItemGroup } from "./PropertyItemLayout";
 
 // The six side-exclude checkboxes, named and ordered by the viewer's own named views (Alt+1..6,
@@ -45,6 +46,7 @@ export function useSpaceGroups(cell: BuilderCell, selection: BuilderSelection): 
   const setCellGroup = useCellBuilderStore((s) => s.setCellGroup);
   const engines = useCellBuilderStore((s) => s.engines);
   const selectedEngine = useCellBuilderStore((s) => s.selectedEngine);
+  const gridStep = useCellBuilderStore((s) => s.gridStep);
   const supportsGrouping = Boolean(engines.find((e) => e.slug === selectedEngine)?.supports_grouping);
   // Select the stable blueprintOptions reference and derive the enclosed-cells
   // list in a memo. Returning ``... ?? []`` straight from the selector produced a
@@ -56,6 +58,20 @@ export function useSpaceGroups(cell: BuilderCell, selection: BuilderSelection): 
   const enclosedCells = React.useMemo(() => (blueprintOptions as { enclosed_cells?: string[] }).enclosed_cells ?? [], [blueprintOptions]);
   const [extendBy, setExtendBy] = React.useState(0.5);
   const side = selection.kind === "face" && selection.faceIndex !== undefined ? BOX_FACE_SIDES[selection.faceIndex] : null;
+  // SWITCH_BM_DIR_VERTICAL/HORIZONTAL always show (a plain checkbox either way); their own
+  // checkbox text is the engine's field label when it has one, else a short, engine-agnostic
+  // fallback that still says what the column does.
+  const switchVerticalLabel = useFieldLabel("spaces", "SWITCH_BM_DIR_VERTICAL") ?? "Walls: girders horizontal";
+  const switchHorizontalLabel = useFieldLabel("spaces", "SWITCH_BM_DIR_HORIZONTAL") ?? "Decks: girders along Y";
+  // FLIP_FLOOR and the FB0..FB5 "Flip beams" side row are each shown only when the SELECTED
+  // engine actually documents that column for spaces -- core names no engine; an engine that has
+  // not defined FB0 at all simply gets no row for it. FLIP_FLOOR is the legacy, single-box
+  // predecessor FB0..FB5 replaced (one flip for the whole floor, not per side); an engine that
+  // has moved to FB0 can still carry a leftover FLIP_FLOOR help entry from before the move, which
+  // would otherwise show BOTH boxes for the same thing. So FLIP_FLOOR's box shows only when the
+  // engine documents it AND has NOT also moved on to FB0 -- FB0 always wins when both are present.
+  const hasFlipBeams = useFieldHelp("spaces", "FB0") !== undefined;
+  const hasFlipFloor = useFieldHelp("spaces", "FLIP_FLOOR") !== undefined && !hasFlipBeams;
   // "Room / plated walls" toggles blueprintOptions.enclosed_cells, the built-in engine's own
   // blueprint option: a non-built-in engine never reads it, so the toggle is pointless -- and
   // confusing -- on a model built by one.
@@ -92,13 +108,30 @@ export function useSpaceGroups(cell: BuilderCell, selection: BuilderSelection): 
       title: "Beams",
       fields: (
         <>
-          <Field label="Switch" inline help={{ list: "spaces", column: "SWITCH_BM_DIR_VERTICAL" }}>
-            <ParamCheck cell={cell} column="SWITCH_BM_DIR_VERTICAL" label="vert." />
-            <ParamCheck cell={cell} column="SWITCH_BM_DIR_HORIZONTAL" label="horiz." />
+          {/* Each checkbox carries its OWN per-column help (ParamCheck), not one borrowed
+              help text shared by both -- they are two different columns with two different
+              meanings (walls' default orientation vs decks'). */}
+          <Field label="Directions" inline>
+            <ParamCheck cell={cell} column="SWITCH_BM_DIR_VERTICAL" label={switchVerticalLabel} />
+            <ParamCheck cell={cell} column="SWITCH_BM_DIR_HORIZONTAL" label={switchHorizontalLabel} />
           </Field>
-          <Field label="Floor" inline help={{ list: "spaces", column: "FLIP_FLOOR" }}>
-            <ParamCheck cell={cell} column="FLIP_FLOOR" label="flip" />
-          </Field>
+          {hasFlipFloor && (
+            <Field label="Floor" inline help={{ list: "spaces", column: "FLIP_FLOOR" }}>
+              <ParamCheck cell={cell} column="FLIP_FLOOR" label="flip" />
+            </Field>
+          )}
+          {hasFlipBeams && (
+            // Same layout as "Exclude side" below: the six named views, the picked face's side
+            // marked -- but FB0..FB5 are a plain boolean column each (no combined list column
+            // the way SE0..SE5's own SE list is), so a plain ParamCheck covers it exactly.
+            <Field label="Flip beams" inline>
+              {SPACE_EXCLUDE_SIDES.map(({ se, label }) => (
+                <span key={se} className={side?.se === se ? "rounded-sm bg-blue-900/60 px-0.5" : ""}>
+                  <ParamCheck cell={cell} column={`FB${se}`} label={label} />
+                </span>
+              ))}
+            </Field>
+          )}
         </>
       ),
     },
@@ -160,7 +193,7 @@ export function useSpaceGroups(cell: BuilderCell, selection: BuilderSelection): 
       fields: (
         <>
           <Field label="Extend by" help="Extend (negative contracts) this face outward">
-            <input type="number" step={0.1} className={`${propertyInputCls} w-20`} value={extendBy} aria-label="Extend by" onChange={(e) => setExtendBy(Number(e.target.value))} />
+            <input type="number" step={lengthStep(gridStep)} className={`${propertyInputCls} w-20`} value={extendBy} aria-label="Extend by" onChange={(e) => setExtendBy(Number(e.target.value))} />
             <button className={btn} onClick={() => applyFaceExtension(cell.id, selection.faceIndex!, extendBy)}>
               Apply
             </button>
@@ -169,14 +202,14 @@ export function useSpaceGroups(cell: BuilderCell, selection: BuilderSelection): 
             <button
               className={btn}
               onClick={() => insertOpeningOnFace(cell.id, selection.faceIndex!, "door")}
-              title="Add a door opening straddling this face (0.9 × 2.1 m, at the floor)"
+              title="Add a door opening straddling this face (1.3 × 2.6 m, at the floor)"
             >
               + Door
             </button>
             <button
               className={btn}
               onClick={() => insertOpeningOnFace(cell.id, selection.faceIndex!, "window")}
-              title="Add a window opening straddling this face (1.2 × 1.0 m, 1.0 m sill)"
+              title="Add a window opening straddling this face (1.3 × 1.3 m, 1.3 m sill)"
             >
               + Window
             </button>

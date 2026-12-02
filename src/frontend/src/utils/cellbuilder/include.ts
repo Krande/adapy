@@ -116,12 +116,21 @@ export function placedCells(
 
 /** How a component stands in the build. */
 export type IncludeState =
-  /** Built: included itself, in an included structure (or none). */
+  /** Built: included itself, in an included structure and space (or none), and -- for a ref --
+   * by no plugin's parent rule either. */
   | "included"
   /** Its own INCLUDE is false. */
   | "excluded"
   /** Included itself, but its structure is left out of the build. */
-  | "excluded-by-structure";
+  | "excluded-by-structure"
+  /** Included itself and its structure, but the space it is placed in (`itemCell`) has its own
+   * INCLUDE false. A space's checkbox writes only the space's own flag -- this is how what
+   * is placed in it still draws left out, without its own flag ever being touched. */
+  | "excluded-by-space"
+  /** A ref only (`refInclude.ts`): included by every reading core itself does (own flag,
+   * structure, space), but a plugin's `setIncludeParents` rule excludes it for a reason core does
+   * not know the shape of (e.g. a condition sheet). */
+  | "excluded-by-parent";
 
 /** The component's effective include state -- what a view that dims or hides
  * excluded components should read, and what the Model panel's rows show. */
@@ -134,6 +143,10 @@ export function itemIncludeState(
   if (!isItemIncluded(item)) return "excluded";
   const structure = itemStructure(item, cells, groups, loftMembers);
   if (structure && !isGroupIncluded(groups.find((g) => g.name === structure))) return "excluded-by-structure";
+  // The space it is placed in (null for a space itself, a loft band, and a component in no
+  // space -- `itemCell`'s own doc): its OWN flag only, never cascaded onto this item's.
+  const space = itemCell(item, cells);
+  if (space && !isItemIncluded(space)) return "excluded-by-space";
   return "included";
 }
 

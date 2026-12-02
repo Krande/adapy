@@ -104,7 +104,7 @@ test("the structure tree: structure -> space -> what is placed in it; Unassigned
   assert.equal(deckA.cell?.id, "deckA");
   assert.deepEqual(deckA.itemIds, ["deckA", "pumpA", "doorA"], "the space itself and what is in it");
   assert.deepEqual(labels(deckA.children), ["pumpA", "doorA"]);
-  assert.equal(deckA.include, "mixed", "the door is out, the rest in");
+  assert.equal(deckA.include, "on", "the space's OWN flag -- not a cascade; the door in it is out but deckA's own INCLUDE is absent");
   assert.ok(deckA.children.every((n) => n.depth === 2));
   const deckB = group(topside.children, "deckB");
   assert.deepEqual(labels(deckB.children), ["tankB"]);

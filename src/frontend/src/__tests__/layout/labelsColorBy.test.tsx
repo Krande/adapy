@@ -28,6 +28,7 @@ const { loadedSourceGroups } = await import("@/state/modelState");
 const { CustomBatchedMesh } = await import("@/utils/mesh_select/CustomBatchedMesh");
 const L = await import("@/utils/scene/fea/numberLabels");
 const CB = await import("@/utils/scene/colorBy");
+const { useLineageStore } = await import("@/state/lineageStore");
 const V = await import("@/viewer-core");
 const { readFileSync } = await import("node:fs");
 
@@ -223,6 +224,169 @@ test("an FEA result's property fields are offered, and the others are not", () =
   ]);
   assert.deepEqual(CB.colorBySources().map((s) => s.id), ["fea:section", "fea:thickness"]);
   fea.reset();
+});
+
+// ── design (CAD) object-metadata properties: a loaded design GLB with no FEA result at all ──
+
+test("design metadata properties are offered only for the ones at least one loaded model's metadata actually carries", () => {
+  useLineageStore.getState().clear();
+  assert.deepEqual(CB.designPropertyFields(), []);
+  useLineageStore.getState().register({
+    kind: "cad",
+    fileName: "ship.glb",
+    assemblyGuid: "a1",
+    root: null,
+    objectGuids: {},
+    objectMetadata: {
+      B1: { type: "Beam", material: { name: "S355" } }, // no section.name
+      P1: { type: "Plate", thickness: 12 }, // no material at all
+    },
+  });
+  assert.deepEqual(CB.designPropertyFields(), [
+    { id: "design:material", label: "Material" },
+    { id: "design:thickness", label: "Thickness" },
+  ]);
+  // An FEA lineage entry (no `cad` at all) contributes nothing.
+  useLineageStore.getState().register({ kind: "fea", fileName: "ship.sin.glb", assemblyGuid: "a2", root: null, groups: [] });
+  assert.deepEqual(CB.designPropertyFields().map((f) => f.id), ["design:material", "design:thickness"]);
+  useLineageStore.getState().clear();
+});
+
+test("colorBySources: a design property is suffixed '(models)' only where an FEA field of the same label is ALSO offered", () => {
+  useLineageStore.getState().clear();
+  loadedSourceGroups.clear();
+  const fea = useFeaAnimationStore.getState();
+  fea.reset();
+  useLineageStore.getState().register({
+    kind: "cad",
+    fileName: "ship.glb",
+    assemblyGuid: "a1",
+    root: null,
+    objectGuids: {},
+    objectMetadata: { B1: { material: { name: "S355" } }, P1: { thickness: 12 } },
+  });
+  try {
+    // No FEA session at all: both design properties keep their plain, FEA-style labels.
+    assert.deepEqual(CB.colorBySources(), [
+      { id: "design:material", label: "Material" },
+      { id: "design:thickness", label: "Thickness" },
+    ]);
+    // An FEA session offers "Material" under the SAME label as the design one: the design
+    // entry is disambiguated; "Thickness" (FEA has none) is untouched.
+    fea.setSessionActive(true);
+    fea.setManifest({fields: [{name_canonical: "mat", category: "property", group_path: ["Material"]}]} as never);
+    assert.deepEqual(CB.colorBySources(), [
+      { id: "fea:mat", label: "Material" },
+      { id: "design:material", label: "Material (models)" },
+      { id: "design:thickness", label: "Thickness" },
+    ]);
+  } finally {
+    fea.reset();
+    useLineageStore.getState().clear();
+    loadedSourceGroups.clear();
+  }
+});
+
+test("colour by design material: per-object categorical colours from CAD metadata, alphabetical by value, never the FEA mesh; reset undoes it (shared with colour by model)", async () => {
+  useLineageStore.getState().clear();
+  loadedSourceGroups.clear();
+  const group = (m: unknown) => ({ traverse: (cb: (o: unknown) => void) => cb(m) }) as unknown as THREE.Group;
+  const hull = stubMesh(["B1", "B2", "B3"]);
+  const deck = stubMesh(["P1"]);
+  loadedSourceGroups.set("hull.glb", group(hull));
+  loadedSourceGroups.set("deck.glb", group(deck));
+  useLineageStore.getState().register({
+    kind: "cad",
+    fileName: "hull.glb",
+    assemblyGuid: "a1",
+    root: null,
+    objectGuids: {},
+    // S420 encountered first (B1) but must still rank AFTER S355 alphabetically.
+    objectMetadata: { B1: { material: { name: "S420" } }, B2: { material: { name: "S355" } }, B3: {} },
+  });
+  useLineageStore.getState().register({
+    kind: "cad",
+    fileName: "deck.glb",
+    assemblyGuid: "a2",
+    root: null,
+    objectGuids: {},
+    objectMetadata: { P1: { material: { name: "S355" } } },
+  });
+  try {
+    await CB.applyColorBy("design:material");
+    const st = useColorByStore.getState();
+    assert.equal(st.activeId, "design:material");
+    assert.deepEqual(st.legend!.entries.map((e) => e.label), ["S355", "S420"], "alphabetical, not encounter order");
+    assert.notEqual(st.legend!.entries[0].color, st.legend!.entries[1].color);
+    // B2 (hull, S355) and P1 (deck, S355) share the SAME colour as each other, across models.
+    assert.deepEqual(hull.painted!.get("B2"), deck.painted!.get("P1"));
+    assert.notDeepEqual(hull.painted!.get("B1"), hull.painted!.get("B2"), "S420 vs S355");
+    assert.ok(!hull.painted!.has("B3"), "no metadata value at all: left unpainted");
+
+    await CB.resetColorBy();
+    assert.equal(useColorByStore.getState().activeId, null);
+    assert.equal(hull.resets, 1);
+    assert.equal(deck.resets, 1);
+  } finally {
+    useLineageStore.getState().clear();
+    loadedSourceGroups.clear();
+  }
+});
+
+test("colour by design thickness: numeric, categorical by distinct value sorted ascending, not insertion order", async () => {
+  useLineageStore.getState().clear();
+  loadedSourceGroups.clear();
+  const group = (m: unknown) => ({ traverse: (cb: (o: unknown) => void) => cb(m) }) as unknown as THREE.Group;
+  const deck = stubMesh(["P1", "P2", "P3"]);
+  loadedSourceGroups.set("deck.glb", group(deck));
+  useLineageStore.getState().register({
+    kind: "cad",
+    fileName: "deck.glb",
+    assemblyGuid: "a1",
+    root: null,
+    objectGuids: {},
+    // Encountered 25, 8, 12 -- must still rank 8 < 12 < 25.
+    objectMetadata: { P1: { thickness: 25 }, P2: { thickness: 8 }, P3: { thickness: 12 } },
+  });
+  try {
+    await CB.applyColorBy("design:thickness");
+    const st = useColorByStore.getState();
+    assert.deepEqual(st.legend!.entries.map((e) => e.label), ["8", "12", "25"]);
+    assert.deepEqual(deck.painted!.get("P2"), new T3.Color(...[...deck.painted!.get("P2")!.toArray()]), "sanity: a real THREE.Color");
+    assert.notDeepEqual(deck.painted!.get("P2"), deck.painted!.get("P3"));
+    await CB.resetColorBy();
+  } finally {
+    useLineageStore.getState().clear();
+    loadedSourceGroups.clear();
+  }
+});
+
+test("colour by design material never paints the FEA session's own mesh, even if it is also CAD-registered", async () => {
+  useLineageStore.getState().clear();
+  loadedSourceGroups.clear();
+  const group = (m: unknown) => ({ traverse: (cb: (o: unknown) => void) => cb(m) }) as unknown as THREE.Group;
+  const hull = stubMesh(["B1"]);
+  loadedSourceGroups.set("hull.glb", group(hull));
+  useLineageStore.getState().register({
+    kind: "cad",
+    fileName: "hull.glb",
+    assemblyGuid: "a1",
+    root: null,
+    objectGuids: {},
+    objectMetadata: { B1: { material: { name: "S355" } } },
+  });
+  const fea = useFeaAnimationStore.getState();
+  fea.setMesh(hull as unknown as THREE.Mesh);
+  try {
+    await CB.applyColorBy("design:material");
+    assert.equal(useColorByStore.getState().legend!.entries.length, 0, "the only candidate IS the FEA mesh: nothing to paint");
+    assert.equal(hull.painted, undefined);
+  } finally {
+    fea.setMesh(null);
+    await CB.resetColorBy();
+    useLineageStore.getState().clear();
+    loadedSourceGroups.clear();
+  }
 });
 
 test("colour-by commands: reset needs something coloured, the model one needs two models", () => {

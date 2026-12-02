@@ -98,6 +98,26 @@ export async function load_glb_by_url_rest(
 
 // Load a GLB straight from in-memory bytes (e.g. an in-browser procedural
 // compile) — no storage round-trip.
+//
+// This has exactly one caller, the in-browser compile preview (jobsSlice.ts's
+// `runBrowserCompile`), so unlike `load_glb_by_url_rest` it takes no `translate`
+// parameter of its own — `translate: true` is always what that caller needs, for
+// the same reason `load_glb_by_url_rest`'s own caller (`viewResult`, the server
+// compile path) always passes it explicitly: reuse the scene's current
+// translation instead of recentring on THIS load's own box.
+//
+// Missing this, a browser-compiled preview's FIRST load in a session (nothing
+// else loaded yet, so `loadModel`'s own default recentres on the result's own
+// box rather than reusing the open topology's) recentred on ITS OWN geometry
+// instead of the topology's — the two then diverge by however far the result's
+// own box happens to sit from the topology's, which is nearly always nonzero
+// (the compiled result is rarely an exact copy of the nominal cell boxes:
+// plate thickness, boundary framing and the like all shift its own measured
+// box a little, and a structure with more than one cell shifts it a lot, since
+// the compiled result's "own centre" is then nothing like the topology's own
+// origin-anchored layout). Every SUBSEQUENT load of the same session took the
+// safe "reuse" default anyway (`loadModel`'s `isReplaceSource` branch), which is
+// why only the FIRST preview of a fresh session ever showed the drift.
 export async function load_glb_from_bytes(
     bytes: Uint8Array,
     sourceName: string,
@@ -106,7 +126,7 @@ export async function load_glb_from_bytes(
     placement?: "replace" | "replaceSource",
 ) {
     const {loadModel} = await import("@/components/viewer/sceneHelpers/loadModel");
-    await loadModel({sourceName, bytes: {from: "bytes", bytes}, autoFitOverride, placement});
+    await loadModel({sourceName, bytes: {from: "bytes", bytes}, autoFitOverride, placement, translate: true});
 }
 
 export async function view_file_object_from_server(fileobject: FileObject) {

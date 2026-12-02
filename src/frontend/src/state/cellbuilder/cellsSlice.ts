@@ -16,6 +16,7 @@ import {isItemIncluded, itemStructure, placedCells, withInclude} from "@/utils/c
 import {rehomeEquipmentParams} from "@/utils/cellbuilder/equipmentHost";
 import {PORT_OVERRIDES_KEY, readPortOverrides, withPortOverride} from "@/utils/cellbuilder/ports";
 import {BOX_FACE_SIDES, applyFaceOffset, nearestFaceStraddled, quantize, quantizeVec, withAxisLength, type Vec3} from "@/utils/cellbuilder/snap";
+import {equipmentRiders, openingRiders, openingRidersOnSide} from "@/utils/cellbuilder/spaceRiders";
 import type {BuilderCell} from "./types";
 import type {CellBuilderSlice} from "./state";
 import {makeWithHistory} from "./historySlice";
@@ -90,12 +91,27 @@ export interface CellsSlice {
    * toggling its name in blueprintOptions.enclosed_cells. */
   setCellEnclosed: (cellName: string, enclosed: boolean) => void;
   updateCell: (id: string, patch: Partial<BuilderCell>) => void;
-  /** Move a space cell to `newOrigin`, carrying `equipIds` (its contained
-   * equipment) by the same delta — equipment moves rigidly with its cell. */
-  moveCellAndEquipment: (
+  /** Move a space cell to `newOrigin`, carrying `equipIds` (its contained equipment) and
+   * `openingIds` (its openings, every side) by the same delta — both move rigidly with the
+   * cell. One undo step for the whole move. */
+  moveCellAndRiders: (
     id: string,
     newOrigin: [number, number, number],
-    equipIds: string[],
+    equipIds: readonly string[],
+    openingIds: readonly string[],
+  ) => void;
+  /** Resize a cell to `next` (a face/edge drag or the Properties panel's own length field):
+   * when it is a SPACE AND `moveRidersWithCell` is on (the "Move equipment and openings with
+   * the space" toggle -- the same one `moveCellAndRiders`'s callers gate equipment/openings on
+   * for a plain move), the openings riding on the one DRAGGED side (`faceIndex`, a
+   * `BOX_FACE_SIDES` index) shift with it, by exactly how far that face moved — the opposite
+   * side's openings are untouched either way, since that face itself did not move (see
+   * `applyFaceOffset`). With the toggle off, a resize carries nothing, same as a move.
+   * One undo step for the resize and every opening it carries. */
+  resizeCellWithOpenings: (
+    id: string,
+    faceIndex: number,
+    next: {origin: Vec3; size: Vec3},
   ) => void;
   /** Set an equipment cell's absolute per-axis rotation (degrees). No-op for
    * non-equipment cells. Undoable — the gizmo wraps a drag in a transaction. */
@@ -142,11 +158,34 @@ export const createCellsSlice: CellBuilderSlice<CellsSlice> = (set, get) => {
         // later from a stale name that still happens to resolve to SOME space.
         if (isGlobalOpening(next)) next = { ...next, params: rehomeGlobalOpeningParams(s.cells, next) };
         else if (next.kind === "equipment") next = { ...next, params: rehomeEquipmentParams(s.cells, next, s.groups, s.loftMembers) };
+        let cells: Record<string, BuilderCell> = { ...s.cells, [id]: next };
+        // A SPACE carries its own equipment and openings along for free (moveRidersWithCell,
+        // spaceRiders.ts) on a gizmo drag/modal move (moveCellAndRiders) -- but this
+        // Blender-style numeric "G, X, 2, Enter" nudge moved only the space itself, stranding
+        // every door/window/equipment it hosts, however it was created (core's own 3D face menu
+        // or a plugin's row-menu side item both end in the same insertOpeningOnFace, so the gap
+        // was here, not in how the opening's params were written). Riders are read off `cur`
+        // (its pre-move origin), the same moment equipmentRiders/openingRiders are captured for
+        // a drag.
+        if (cur.kind === "cell" && s.moveRidersWithCell) {
+          const d: Vec3 = [0, 0, 0];
+          d[axis] = origin[axis] - cur.origin[axis];
+          if (d[axis]) {
+            for (const rid of equipmentRiders(s, cur)) {
+              const e = s.cells[rid];
+              if (e) cells[rid] = { ...e, origin: [e.origin[0] + d[0], e.origin[1] + d[1], e.origin[2] + d[2]] };
+            }
+            for (const rid of openingRiders(s, cur).keys()) {
+              const o = s.cells[rid];
+              if (!o) continue;
+              let moved: BuilderCell = { ...o, origin: [o.origin[0] + d[0], o.origin[1] + d[1], o.origin[2] + d[2]] };
+              if (isGlobalOpening(moved)) moved = { ...moved, params: rehomeGlobalOpeningParams(cells, moved) };
+              cells = { ...cells, [rid]: moved };
+            }
+          }
+        }
         return {
-          cells: {
-            ...s.cells,
-            [id]: next,
-          },
+          cells,
           dirty: true,
         };
       }),
@@ -249,18 +288,18 @@ export const createCellsSlice: CellBuilderSlice<CellsSlice> = (set, get) => {
           dirty: true,
         };
       }),
-    // Move a space cell to `newOrigin` AND carry the given equipment cells
-    // (captured as "contained" when the drag started) by the same delta — so an
-    // equipment moves rigidly with the cell it sits in. Per-frame during a
-    // translate drag; coalesced into the drag's single undo step via withHistory.
-    moveCellAndEquipment: (cellId, newOrigin, equipIds) =>
+    // Move a space cell to `newOrigin` AND carry the given equipment/opening cells
+    // (captured as "riding" when the drag started, spaceRiders.ts) by the same delta — so they
+    // move rigidly with the cell they sit in/on. Per-frame during a translate drag; coalesced
+    // into the drag's single undo step via withHistory.
+    moveCellAndRiders: (cellId, newOrigin, equipIds, openingIds) =>
       withHistory((s) => {
         const cell = s.cells[cellId];
         if (!cell) return {};
         const dx = newOrigin[0] - cell.origin[0];
         const dy = newOrigin[1] - cell.origin[1];
         const dz = newOrigin[2] - cell.origin[2];
-        const cells = { ...s.cells, [cellId]: { ...cell, origin: newOrigin } };
+        let cells = { ...s.cells, [cellId]: { ...cell, origin: newOrigin } };
         for (const id of equipIds) {
           const e = s.cells[id];
           if (e)
@@ -268,6 +307,48 @@ export const createCellsSlice: CellBuilderSlice<CellsSlice> = (set, get) => {
               ...e,
               origin: [e.origin[0] + dx, e.origin[1] + dy, e.origin[2] + dz],
             };
+        }
+        for (const id of openingIds) {
+          const o = s.cells[id];
+          if (!o) continue;
+          let next: BuilderCell = { ...o, origin: [o.origin[0] + dx, o.origin[1] + dy, o.origin[2] + dz] };
+          // A GLOBAL opening's SPACE_NAME/SPACE_SIDE stay pointed at the face it now
+          // straddles -- the same rehome `updateCell` runs for a plain drag.
+          if (isGlobalOpening(next)) next = { ...next, params: rehomeGlobalOpeningParams(cells, next) };
+          cells = { ...cells, [id]: next };
+        }
+        return { cells, dirty: true };
+      }),
+    resizeCellWithOpenings: (id, faceIndex, next) =>
+      withHistory((s) => {
+        const cur = s.cells[id];
+        if (!cur) return {};
+        let primary: BuilderCell = { ...cur, origin: next.origin, size: next.size };
+        if (isGlobalOpening(primary)) primary = { ...primary, params: rehomeGlobalOpeningParams(s.cells, primary) };
+        else if (primary.kind === "equipment") primary = { ...primary, params: rehomeEquipmentParams(s.cells, primary, s.groups, s.loftMembers) };
+        let cells = { ...s.cells, [id]: primary };
+        // Only a resized SPACE carries openings, and only when the toggle is on -- a move's own
+        // riders are already filtered upstream by the same toggle (cellGizmo.ts's
+        // equipContainedIn/openingsRidingWith), but a resize computes its riders here, so the
+        // gate has to be here too. Of those, only the ones on the dragged side move: the
+        // opposite side's face did not move (applyFaceOffset keeps it put), so its openings
+        // need no shift at all.
+        const side = cur.kind === "cell" ? BOX_FACE_SIDES[faceIndex] : undefined;
+        if (side && s.moveRidersWithCell) {
+          const oldFace = side.positive ? cur.origin[side.axis] + cur.size[side.axis] : cur.origin[side.axis];
+          const newFace = side.positive ? next.origin[side.axis] + next.size[side.axis] : next.origin[side.axis];
+          const delta = newFace - oldFace;
+          if (delta) {
+            for (const oid of openingRidersOnSide(s, cur, faceIndex)) {
+              const o = s.cells[oid];
+              if (!o) continue;
+              const origin: Vec3 = [...o.origin];
+              origin[side.axis] += delta;
+              let moved: BuilderCell = { ...o, origin };
+              if (isGlobalOpening(moved)) moved = { ...moved, params: rehomeGlobalOpeningParams(cells, moved) };
+              cells = { ...cells, [oid]: moved };
+            }
+          }
         }
         return { cells, dirty: true };
       }),
@@ -427,14 +508,17 @@ export const createCellsSlice: CellBuilderSlice<CellsSlice> = (set, get) => {
         side.positive ? length : -length,
         s.gridStep || 0.1,
       );
-      s.updateCell(id, { origin: next.origin, size: next.size });
+      s.resizeCellWithOpenings(id, faceIndex, { origin: next.origin, size: next.size });
     },
     setEdgeLength: (id, axis, length) => {
       const s = get();
       const cur = s.cells[id];
       if (!cur || !(length > 0)) return;
       const next = withAxisLength(cur, axis, length, s.gridStep || 0.1);
-      s.updateCell(id, { origin: next.origin, size: next.size });
+      // withAxisLength keeps the origin fixed, so the POSITIVE face along `axis` is the one
+      // that actually moved -- that side's openings are the ones to carry.
+      const faceIndex = BOX_FACE_SIDES.findIndex((side) => side.axis === axis && side.positive);
+      s.resizeCellWithOpenings(id, faceIndex, { origin: next.origin, size: next.size });
     },
     removeCell: (id) =>
       withHistory((s) => {

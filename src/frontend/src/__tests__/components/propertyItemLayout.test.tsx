@@ -171,6 +171,26 @@ test("geometry.rotation adds a Rotation° row to the SAME grid, writing through 
   assert.match(html, /aria-label="Rotation° Z"[^>]*value="90"/);
 });
 
+test("geometry.step overrides Position/Size's default 0.1; Rotation° always steps by 15 regardless", () => {
+  const html = renderToStaticMarkup(
+    h(PropertyItemLayout, {
+      badge: "Space",
+      name: "S1",
+      geometry: { origin: [1, 2, 3], size: [1, 1, 1], rotation: [0, 0, 90], step: 0.65, onChange: () => {} },
+    }),
+  );
+  assert.match(html, /<input[^>]*step="0\.65"[^>]*aria-label="Position X"/);
+  assert.match(html, /<input[^>]*step="0\.65"[^>]*aria-label="Size X"/);
+  assert.match(html, /<input[^>]*step="15"[^>]*aria-label="Rotation° Z"/);
+});
+
+test("geometry.step absent: Position/Size fall back to 0.1", () => {
+  const html = renderToStaticMarkup(
+    h(PropertyItemLayout, { badge: "Space", name: "S1", geometry: { origin: [1, 2, 3], size: [1, 1, 1], onChange: () => {} } }),
+  );
+  assert.match(html, /<input[^>]*step="0\.1"[^>]*aria-label="Position X"/);
+});
+
 test("extraRows share the grid's X/Y/Z layout and are always editable, regardless of geometry.onChange", () => {
   const html = renderToStaticMarkup(
     h(PropertyItemLayout, {

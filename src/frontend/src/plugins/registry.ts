@@ -646,7 +646,51 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          | "scene" | "any": which kind of pick a panel shows); `fieldLabel`/`useFieldLabel` (the
 //          engine catalog's `<list>.labels` sibling entry, alongside `fieldHelp`/`useFieldHelp`).
 //          All additive.
-export const PLUGIN_API_VERSION = "1.42.0";
+//   1.43.0 Additive, all feature-detectable. The builder's 3D right-click menu takes a plugin's
+//          rows for a picked space side: `registerBuilderCellMenuItems(provider)` /
+//          `releaseBuilderCellMenuItems(owner)` (`BuilderCellMenuContext` = `{cellId, faceIndex, side}`).
+//          A space's checkbox is its own flag only: it no longer writes INCLUDE onto its children;
+//          they read as `"excluded-by-space"` instead, and `setIncludeParents(rule)` lets a plugin
+//          leave refs out for a reason of its own (`"excluded-by-parent"`). A brand-new procedural
+//          model can be seeded by `BuilderDefaults.newModelDoc` (falls back to the empty doc). A
+//          compiled source's glTF `asset.extras` is readable with `getAssetExtras` (`/scene`), e.g.
+//          an engine's generated grid. Settings: a settings-profile section registry
+//          (`registerSettingsSection` and helpers) so a plugin's settings travel in one exported
+//          profile. Keys: the builder's next/prev-element shortcuts are rebindable
+//          (`CoreShortcutDef.rebindable`). A scene restore's reopen of the Topology Input model
+//          is marked so a shell can skip its own mode switch for it: `lastOpenOrigin()` reads
+//          "restore" | null (`open()`'s new `origin` option). `PositionedMenu`'s `KebabMenuItem`
+//          (`/layout`) gains an optional `shortcut` -- a plugin's own cell-menu rows can show a
+//          key hint the same way core's now do.
+//   1.44.0 Additive, all feature-detectable. The builder's Mirror panel takes a plugin's own
+//          rider kind: `registerBuilderMirrorRiders(rider)` / `releaseBuilderMirrorRiders(id)`
+//          (`BuilderMirrorRider` = `{id, label, count(ctx), apply(ctx)}`, `BuilderMirrorRiderContext`
+//          = `{spaceNameMap, axis, planePosition, structure, docExtras}`). The panel shows one
+//          checkbox per rider kind actually present for the mirrored spaces (built-in
+//          Equipments/Openings plus every registered plugin rider with a non-zero count),
+//          default ticked, with the count; unticking a kind leaves it out of the mirror. A
+//          ticked rider's `apply` runs in the SAME undo step as the mirror itself, once the
+//          mirrored copies already exist, and returns the next docExtras (the full object, not
+//          a partial merge).
+//          Also: a panel's command is found by the command palette under its own core title
+//          (`basePanelTitle`) AND any shell's override title, and under declared `PanelSpec.aliases`
+//          (e.g. "outliner" for the Selection tree panel) -- a shell renaming a panel for display no
+//          longer makes it unfindable by its original name. A panel's own inner tabs (`PanelSpec.tabs`:
+//          `PanelTab` = `{id, label, aliases?, available?}`) each get their own palette command,
+//          revealing the panel on that tab via the new `revealPanel(id, {tab})` (`PanelSpec.selectTab`
+//          is the panel's own write side-channel for it). `isTopLevelPanel` and `listTopLevelPanels`
+//          pull out the "not a tab/section of another panel" rule the palette's panel commands already
+//          used, so a shell's own "every panel" listing (a View menu, say) agrees with the palette.
+//          Also: a plugin's own world-space 3D annotation lines with labels, drawn in the SAME
+//          look the builder's own dimension lines use (dashed, a canvas-sprite label), never
+//          picked -- `registerSceneAnnotations(spec, owner)` / `requestSceneAnnotationsRedraw(id)`
+//          (`SceneAnnotationSpec` = `{id, lines(), when?()}`, `SceneAnnotationLine` = `{id, from,
+//          to, color?, label?, labelAt?, dashed?}`) on `/scene`. Coordinates are model space --
+//          the builder's own, unrecentred frame; core applies the scene's current recentring
+//          translation to the drawn group itself, the same offset the cell container carries, so
+//          a plugin's lines sit on the cells whatever the recentring. `formatLength` (the cell
+//          dimension's own "6.875m" formatter) is re-exported alongside it.
+export const PLUGIN_API_VERSION = "1.44.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(

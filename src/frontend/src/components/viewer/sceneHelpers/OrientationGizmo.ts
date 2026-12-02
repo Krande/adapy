@@ -27,6 +27,14 @@ SOFTWARE.
 // @ts-nocheck
 import { Matrix4, Vector3 } from "three";
 
+/** `onMouseClick`'s own payload, or null when nothing is hovered -- pulled out as a pure
+ *  function so the guard is testable without constructing the widget (a custom element, which
+ *  needs a DOM `HTMLElement`/canvas this test harness does not provide). */
+export function axisClickPayload(selectedAxis) {
+    if (!selectedAxis) return null;
+    return { axis: selectedAxis.axis, direction: selectedAxis.direction.clone() };
+}
+
 export class OrientationGizmo extends HTMLElement {
     constructor(camera, options) {
         super();
@@ -224,11 +232,14 @@ export class OrientationGizmo extends HTMLElement {
     }
 
     onMouseClick() {
-        if (!!this.onAxisSelected && typeof this.onAxisSelected == "function") {
-            this.onAxisSelected({
-                axis: this.selectedAxis.axis,
-                direction: this.selectedAxis.direction.clone()
-            });
+        // `selectedAxis` is recomputed every frame from `this.mouse` (update(), below) and is
+        // null whenever `this.mouse` itself is: before the first mousemove ever reaches this
+        // canvas, after a mouseout, or on a tap, where (unlike a real mouse) a click can fire
+        // with no mousemove ever having set `this.mouse` at all. A click with nothing hovered
+        // has nothing to select -- the crash this guards was exactly selectedAxis.axis on null.
+        const payload = axisClickPayload(this.selectedAxis);
+        if (payload && !!this.onAxisSelected && typeof this.onAxisSelected == "function") {
+            this.onAxisSelected(payload);
         }
     }
 

@@ -291,3 +291,13 @@ export type { CompileFailure } from "@/state/cellbuilder/compileFailures";
 // unregister.
 export { registerBeforeCommit } from "@/state/cellbuilder/beforeCommit";
 export type { BeforeCommitContext, BeforeCommitHook } from "@/state/cellbuilder/beforeCommit";
+
+// Reload-restore open marker (1.43.0): a scene restore reopens the Topology Input model it
+// recorded with `open(doc, {reveal: false, origin: "restore"})`, so a reload never pops a moded
+// shell's Builder panel open on top of whatever it was already showing. A shell that itself
+// switches mode whenever a model opens (a Storage row click moving it to Topology Input, say)
+// reads `lastOpenOrigin()` ("restore" | null) to tell that case from an ordinary open, which
+// should still switch. Feature-detect with `typeof lastOpenOrigin === "function"` on an older
+// core (which never clobbers the mode on a restore to begin with, so there is nothing to skip).
+export { lastOpenOrigin } from "@/state/cellbuilder/documentSlice";
+export type { OpenOrigin } from "@/state/cellbuilder/documentSlice";

@@ -13,10 +13,15 @@
  * left out altogether while the model defines no structure (then the tree starts
  * at the spaces).
  *
- * A group row carries the ids of everything under it (select / frame / cascade)
- * and an include MARK for its checkbox: a structure's is the structure's own
- * INCLUDE (the Structures sheet), a space's or a gathering row's is the cascade
- * over the own flags of what it holds -- on, off, or mixed.
+ * A group row carries the ids of everything under it (select / frame, and a
+ * gathering row's cascade) and an include MARK for its checkbox: a structure's
+ * and a space's are that row's OWN INCLUDE alone (the Structures sheet; the
+ * workbook's INCLUDE column on the space itself) -- ticking it never touches
+ * what is placed in it, which keeps its own flag and is read as
+ * "excluded-by-structure"/"excluded-by-space" instead (utils/cellbuilder/include).
+ * Only a gathering row with no component of its own ("No structure",
+ * "Unassigned", a refs' trailing row) shows the cascade over the own flags of
+ * what it holds -- on, off, or mixed.
  *
  * A plugin's refs (state/cellbuilder/refsSlice.ts), when given, hang off the group
  * rows as `refs`, not among `children`: a ref goes under its space when it names a
@@ -168,7 +173,9 @@ function buildCellTree(view: ModelView, input: ModelTreeInput): ModelNode[] {
         cell: space,
         structure,
         itemIds: [space.id, ...inside.map((c) => c.id)],
-        include: cascadeMark([space, ...inside]),
+        // The space's OWN flag alone -- never a cascade over what's placed in it, as a
+        // structure's checkbox already was.
+        include: isItemIncluded(space) ? "on" : "off",
         state: dimmed ? "excluded-by-structure" : itemIncludeState(space, cells, groups, loftMembers),
         depth,
         children: ordered(inside).map((c) => item(c, depth + 1)),

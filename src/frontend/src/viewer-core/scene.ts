@@ -38,6 +38,14 @@ export { derivedKeyForGlb, overlay_file_in_scene } from "@/utils/scene/handlers/
 export { unload_any_source } from "@/utils/scene/handlers/unload_any_source";
 export { clear_loaded_model } from "@/utils/scene/handlers/clear_loaded_model";
 export { applySideBySideOffset } from "@/utils/scene/handlers/side_by_side";
+// A source's glTF `asset.extras` (1.43.0; feature-detect with `typeof getAssetExtras ===
+// "function"` on an older core): whatever
+// a procedural engine embedded in the compiled GLB that core itself does not interpret, e.g.
+// an engine's generated grid under `generated_grid` (per structure: faces/primary/
+// secondary/stiffeners x/y/z coordinate lists plus the primary grid's labels). Coordinates
+// are the structure's own frame (before it is placed at its origin) -- a plugin reading them
+// must offset by the structure's placement itself if it needs world coordinates.
+export { getAssetExtras } from "@/state/modelState";
 
 // ---------------------------------------------------------------------------
 // FEA streaming. The active mesh + its per-element selection: what a shell needs
@@ -204,3 +212,14 @@ export type { ColorBySource } from "@/utils/scene/colorBy";
 export { useColorByStore } from "@/state/colorByStore";
 export type { ColorByLegendData, ColorByLegendEntry } from "@/state/colorByStore";
 export { useLabelsStore } from "@/state/labelsStore";
+
+// A plugin's own world-space 3D annotation lines with labels (1.44.0): the Docked UI's input
+// grid lines and the spacing between them, drawn in the same look the builder's own dimension
+// lines use. `formatLength` is the cell-dimension length formatter ("6.875m"), re-exported as
+// the one a plugin's own labels would otherwise have to reimplement.
+export {
+  registerSceneAnnotations,
+  requestSceneAnnotationsRedraw,
+} from "@/utils/scene/sceneAnnotations";
+export type { SceneAnnotationLine, SceneAnnotationSpec } from "@/utils/scene/sceneAnnotations";
+export { formatLength } from "@/components/viewer/cellbuilder/cellDimensions";

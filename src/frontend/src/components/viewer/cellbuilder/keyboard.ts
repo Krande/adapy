@@ -11,6 +11,7 @@ import * as THREE from "three";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import {requestRender} from "@/state/perfStore";
 import {builderPresence} from "@/layout/shellModes";
+import {coreShortcutKeys} from "@/layout/shortcuts";
 import {builderCamera} from "./viewHost";
 import {bandFaceIds} from "@/utils/cellbuilder/loft";
 import {BOX_FACE_SIDES, faceCenter, neighbourFaceInDirection, type Vec3} from "@/utils/cellbuilder/snap";
@@ -679,6 +680,17 @@ export const onKeyDown = (ctx: CellBuilderScene, ev: KeyboardEvent) => {
                 }
                 return;
             }
+            // M: open the Mirror panel for the current selection -- a live preview of the plane
+            // and the copies it would make (mirrorPreviewOverlay.ts) follows the draft from
+            // there, same as Shift+D places a plain duplicate. No-op (key left unclaimed) with
+            // nothing mirrorable selected.
+            if (k === "m") {
+                if (st.openMirror()) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                }
+                return;
+            }
             // Tab: cycle selection granularity cell -> face -> edge.
             if (k === "tab" && st.selection) {
                 st.cycleSelectMode(1);
@@ -739,9 +751,19 @@ export const onKeyDown = (ctx: CellBuilderScene, ev: KeyboardEvent) => {
                 ev.stopPropagation();
                 return;
             }
-            // F / D: next / previous element — faces / edges, or loft stations.
-            if ((k === "f" || k === "d") && cell) {
-                const dir = k === "f" ? 1 : -1;
+            // Next / previous element — faces / edges, or loft stations. F / D by default; a
+            // controls profile may rebind them (GeniE moves them to ]/[, freeing F for its own
+            // Fit all). Only a bare key (no modifiers) can be read here, as for every other key in
+            // this branch; a chord with one never matches, same as unbound (`undefined`).
+            const bareKey = (chord: string | undefined): string | undefined =>
+                chord && !chord.includes("+") ? chord.toLowerCase() : undefined;
+            // `coreShortcutKeys` already answers "F" / "D" (the defaults) with no override; it
+            // reads `undefined` only for a deliberate unbind or a chord this bare branch cannot
+            // express (one with a modifier) -- either way, no bare key should match it here.
+            const nextKey = bareKey(coreShortcutKeys("core:builder-next-element"));
+            const prevKey = bareKey(coreShortcutKeys("core:builder-prev-element"));
+            if ((k === nextKey || k === prevKey) && cell) {
+                const dir = k === nextKey ? 1 : -1;
                 if (cell.kind === "loft" && cell.loft) {
                     const member = loftMemberByName(ctx, cell.loft.member);
                     if (member) {

@@ -151,6 +151,28 @@ async def enqueue_plugin_job(
     elif plugin_spec is not None:
         cap = plugin_spec.get("worker_capability")
         if isinstance(cap, str) and cap.strip():
+            if plugin_spec.get("available") is False:
+                # The live spec names this plugin's pool, and the advertising
+                # worker itself says nothing listens to it (qualification
+                # failed, or it registered the plugin without ever declaring
+                # the pool in ADA_WORKER_CAPABILITIES -- see
+                # ``routes.deps.live_worker_specs``). Enqueuing anyway would
+                # publish to a subject nothing consumes: the job would sit at
+                # "queued" forever with no error anywhere. Refused here,
+                # before anything durable is written, rather than silently
+                # queued -- the one case an EXPLICIT ``capability`` (the first
+                # branch above) is trusted to bypass, because there the
+                # caller named the pool and not this spec.
+                token = capability_token(cap)
+                reason = plugin_spec.get("unavailable_reason")
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        f"no worker serves {token!r}, so plugin job {plugin_id!r} would queue forever"
+                        + (f" ({reason})" if reason else "")
+                        + f". Start a worker that lists {token!r} in ADA_WORKER_CAPABILITIES."
+                    ),
+                )
             target_capability = capability_token(cap)
         # SHARDED POOLS: a plugin may advertise `capability_option` naming one
         # of its own options; supplying it routes to `<capability>-<value>`.

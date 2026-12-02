@@ -7,11 +7,11 @@
 
 import type React from "react";
 
-import type { PanelId } from "./panel";
-import { listPanels } from "./registry";
+import type { PanelId, PanelTab } from "./panel";
+import { basePanelTitle, isTopLevelPanel, listPanels } from "./registry";
 import { activeShellMode, listShellModes, setShellMode } from "./shellModes";
 import { modeAvailable } from "./modeRequirements";
-import { isPanelOpen, toggle as togglePanel } from "./reveal";
+import { isPanelOpen, revealPanel, toggle as togglePanel } from "./reveal";
 import { isGateOpen, noteGatedRegistration, subscribePluginAccess } from "@/plugins/pluginAccess";
 import { coreShortcutKeys, registerShortcut, registerShortcutSource, shortcutOverrides, unregisterShortcut, type ShortcutKeys } from "./shortcuts";
 
@@ -108,19 +108,53 @@ export function commandChord(c: Pick<CommandSpec, "keys" | "chordLabel" | "short
   return c.keys || (c.shortcut ? coreShortcutKeys(c.shortcut) : undefined) || c.chordLabel || undefined;
 }
 
-/** Core's commands: one per panel with a title (show or hide it) and one per mode of the active shell. */
+/** Is a panel's declared tab offered right now. A throwing `available` counts as unavailable
+ *  (same rule `isPanelAvailable` already applies to a panel itself) -- one tab's broken
+ *  predicate must not take the whole palette down. */
+function tabAvailable(t: PanelTab): boolean {
+  if (!t.available) return true;
+  try {
+    return !!t.available();
+  } catch (err) {
+    console.warn(`[layout] panel tab "${t.id}" available() threw; treated as unavailable`, err);
+    return false;
+  }
+}
+
+/** Core's commands: one per panel with a title (show or hide it), one per declared tab of a
+ *  panel (reveal it on that tab), and one per mode of the active shell. */
 function coreCommands(toggle?: (id: PanelId) => void, isOpen?: (id: PanelId) => boolean): RegisteredCommand[] {
-  const panels: RegisteredCommand[] = listPanels({})
-    .filter((p) => !p.placement || Object.values(p.placement).some((pl) => pl && !pl.parent))
-    .map((p) => ({
+  const topLevel = listPanels({}).filter(isTopLevelPanel);
+  const panels: RegisteredCommand[] = topLevel.map((p) => {
+    // The panel's own core title, when a shell's override put a different one in p.title --
+    // kept findable under both, so renaming a panel for display never makes it unfindable
+    // under the name core itself (or its docs, or a bug report) still calls it by.
+    const coreTitle = basePanelTitle(p.id);
+    const keywords = [...(p.aliases ?? []), ...(coreTitle && coreTitle !== p.title ? [coreTitle] : [])];
+    return {
       id: `panel:${p.id}`,
       label: p.title,
+      keywords: keywords.length ? keywords : undefined,
       group: "Panels",
       icon: p.icon,
       owner: p.owner,
       run: () => toggle?.(p.id),
       checked: isOpen ? () => isOpen(p.id) : undefined,
-    }));
+    };
+  });
+  const tabs: RegisteredCommand[] = topLevel.flatMap((p) =>
+    (p.tabs ?? [])
+      .filter((t) => tabAvailable(t))
+      .map((t) => ({
+        id: `panel:${p.id}:tab:${t.id}`,
+        label: `${t.label} (${p.title})`,
+        keywords: t.aliases,
+        group: "Panels",
+        icon: p.icon,
+        owner: p.owner,
+        run: () => void revealPanel(p.id, { tab: t.id }),
+      })),
+  );
   const modes: RegisteredCommand[] = listShellModes().filter(modeAvailable).map((m) => ({
     id: `mode:${m.id}`,
     label: m.label,
@@ -131,7 +165,7 @@ function coreCommands(toggle?: (id: PanelId) => void, isOpen?: (id: PanelId) => 
     checked: () => activeShellMode() === m.id,
     when: () => modeAvailable(m),
   }));
-  return [...panels, ...modes];
+  return [...panels, ...tabs, ...modes];
 }
 
 /**

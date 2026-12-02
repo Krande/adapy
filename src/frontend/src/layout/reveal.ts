@@ -87,3 +87,28 @@ export function hide(id: PanelId): boolean {
 export function toggle(id: PanelId): boolean {
   return isPanelOpen(id) ? hide(id) : reveal(id);
 }
+
+/**
+ * Show a panel, and -- when it has one and the panel declares it (`PanelSpec.tabs`) -- switch
+ * it to `opts.tab` too, through the panel's own `selectTab`. The one way to land a user on a
+ * specific tab of a panel (the command palette's own per-tab commands above all: "Sources" on
+ * the Selection tree panel) without knowing that panel's own tab store. `reveal`'s own rules
+ * about unknown/unbound ids apply unchanged; an unknown tab id, or a panel with no `selectTab`
+ * at all, is a warned no-op for the tab switch alone -- the panel still opens.
+ */
+export function revealPanel(id: PanelId, opts?: { tab?: string }): boolean {
+  const ok = reveal(id);
+  if (ok && opts?.tab) {
+    const panel = getPanel(id);
+    if (!panel?.selectTab) {
+      console.warn(`[layout] revealPanel("${id}", {tab: "${opts.tab}"}): this panel has no selectTab`);
+    } else {
+      try {
+        panel.selectTab(opts.tab);
+      } catch (err) {
+        console.warn(`[layout] panel "${id}"'s selectTab("${opts.tab}") threw`, err);
+      }
+    }
+  }
+  return ok;
+}

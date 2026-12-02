@@ -1,7 +1,7 @@
 /**
  * The cell builder's GRID & SNAPPING settings: the grid step, the snap distance,
- * what a click selects, vertex snapping, carrying equipment with a moved space,
- * and face-drag resizing.
+ * what a click selects, vertex snapping, carrying equipment and openings with a
+ * moved or resized space, and face-drag resizing.
  *
  * The "Grid & snapping" page of the Settings window (settingsSections.tsx); the
  * Builder panel keeps a link to it (`GridSnappingLink`), and the
@@ -22,8 +22,8 @@ export const GridSnappingOptions: React.FC = () => {
   const setSelectMode = useCellBuilderStore((s) => s.setSelectMode);
   const gizmoVertexSnap = useCellBuilderStore((s) => s.gizmoVertexSnap);
   const setGizmoVertexSnap = useCellBuilderStore((s) => s.setGizmoVertexSnap);
-  const moveEquipWithCell = useCellBuilderStore((s) => s.moveEquipWithCell);
-  const setMoveEquipWithCell = useCellBuilderStore((s) => s.setMoveEquipWithCell);
+  const moveRidersWithCell = useCellBuilderStore((s) => s.moveRidersWithCell);
+  const setMoveRidersWithCell = useCellBuilderStore((s) => s.setMoveRidersWithCell);
   const faceDragResize = useCellBuilderStore((s) => s.faceDragResize);
   const setFaceDragResize = useCellBuilderStore((s) => s.setFaceDragResize);
   return (
@@ -83,10 +83,10 @@ export const GridSnappingOptions: React.FC = () => {
       </label>
       <label
         className="flex items-center gap-1"
-        title="When you translate a space cell, carry the equipment sitting inside it along with the cell (rigid move). Turn off to move a cell without disturbing its equipment."
+        title="When you translate or resize a space, carry its equipment (translate) and its openings (translate: every side; resize: the dragged side) along with it. Turn off to edit a space without disturbing what it carries."
       >
-        <input type="checkbox" checked={moveEquipWithCell} onChange={(e) => setMoveEquipWithCell(e.target.checked)} />
-        Move equipment with cell
+        <input type="checkbox" checked={moveRidersWithCell} onChange={(e) => setMoveRidersWithCell(e.target.checked)} />
+        Move equipment and openings with the space
       </label>
       <label
         className="flex items-center gap-1"

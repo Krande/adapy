@@ -7,11 +7,15 @@
  * the rows flat or as the structure tree -- the arrangement is `buildModelTree`
  * (utils/cellbuilder/modelTree). A group row selects everything under it (Fit
  * selection then frames it, or its ⌖ does both), folds, shows its count, and
- * carries a checkbox: a structure's is the structure's own INCLUDE, a space's
- * cascades over the space and what is placed in it (mixed when they differ). A
- * row's checkbox is the component's INCLUDE in the document -- the same flag the
- * compile, the workbook export and any dimmed/excluded view read
- * (utils/cellbuilder/include) -- so ticking it is an undoable document edit.
+ * carries a checkbox: a structure's or a space's is that row's OWN INCLUDE alone,
+ * never a cascade over what it holds -- only a gathering row with no component
+ * of its own ("No structure", "Unassigned", a refs' trailing row) shows the cascade
+ * mark over what it holds (on, off, or mixed). A row's checkbox is the component's
+ * INCLUDE in the document -- the same flag the compile, the workbook export and any
+ * dimmed/excluded view read (utils/cellbuilder/include) -- so ticking it is an
+ * undoable document edit; unticking a structure's or a space's leaves everything
+ * placed in it with its OWN flag untouched, drawn left out with it instead
+ * (`itemIncludeState`'s "excluded-by-structure" / "excluded-by-space").
  *
  * Every row has the same shape -- fold arrow (or its blank), checkbox, swatch,
  * name -- and indents one `INDENT_STEP` per depth, so a space sits one step in
@@ -50,6 +54,7 @@ import {
   type RefNode,
 } from "@/utils/cellbuilder/modelTree";
 import {refColourCss} from "@/utils/cellbuilder/refColour";
+import {refIncludeState} from "@/utils/cellbuilder/refInclude";
 
 import {inputCls} from "./chrome";
 
@@ -125,7 +130,11 @@ const stateTitle = (state: IncludeState) =>
     ? "Left out of the build (INCLUDE = false)"
     : state === "excluded-by-structure"
       ? "Left out of the build with its structure"
-      : null;
+      : state === "excluded-by-space"
+        ? "Left out of the build with its space"
+        : state === "excluded-by-parent"
+          ? "Left out of the build by something else (its own flag is untouched)"
+          : null;
 
 const includeTitle = (included: boolean) =>
   included
@@ -236,10 +245,14 @@ const RefRow: React.FC<{node: RefNode}> = ({node}) => {
   const s = useCellBuilderStore();
   const selected = s.selection?.kind === "ref" && s.selection.refId === r.id;
   const [renaming, setRenaming] = React.useState(false);
+  // The checkbox is the ref's OWN flag alone; the row's look (dimmed) follows its EFFECTIVE
+  // state -- own, or left out with its structure/space/a plugin's parent rule (utils/cellbuilder/refInclude).
+  const state = refIncludeState(r, s.groups, s.cells);
+  const hint = stateTitle(state);
   return (
     <div
       data-ref-row={r.id}
-      data-include-state={r.include ? "included" : "excluded"}
+      data-include-state={state}
       className={
         "flex items-center gap-1 border-b border-gray-600/40 pb-0.5 cursor-pointer rounded-sm px-0.5 " +
         (selected ? "bg-blue-900/40" : "hover:bg-gray-700/40")
@@ -254,7 +267,7 @@ const RefRow: React.FC<{node: RefNode}> = ({node}) => {
         title={includeTitle(r.include)}
         onChange={(on) => s.setRefIncluded(r.id, on)}
       />
-      <span className={`flex min-w-0 flex-1 items-center gap-1 ${r.include ? "" : "opacity-50 line-through"}`}>
+      <span className={`flex min-w-0 flex-1 items-center gap-1 ${stateClass(state)}`} title={hint ?? undefined}>
         <Swatch colour={refColourCss(r)} title={r.kindLabel} />
         {renaming ? (
           <input
@@ -316,8 +329,12 @@ const GroupRow: React.FC<{node: GroupNode; children: React.ReactNode}> = ({node,
     node.itemIds.every((id) => s.selectedCellIds.includes(id));
   const select = () => s.selectCells(node.itemIds);
   const kindWord = node.kind === "structure" || node.kind === "none" ? "structure" : node.kind === "cell" ? "space" : "group";
+  // A structure's and a space's checkbox write only that row's OWN flag -- never the
+  // ids placed under it, so a space's own un-ticking never touches a child's own INCLUDE; the
+  // gathering rows below (no component of their own) keep the old cascade over their itemIds.
   const onInclude = (on: boolean) => {
     if (node.kind === "structure" && node.group) s.setGroupIncluded(node.group.name, on);
+    else if (node.kind === "cell" && node.cell) s.setCellsIncluded([node.cell.id], on);
     else s.setCellsIncluded(node.itemIds, on);
   };
   const title =
@@ -326,7 +343,7 @@ const GroupRow: React.FC<{node: GroupNode; children: React.ReactNode}> = ({node,
         ? "Built -- untick to leave this structure out of the next compile (saved with the model)"
         : "Left out of the build -- tick to build it again (saved with the model)"
       : node.kind === "cell"
-        ? "Include this space and everything placed in it (mixed: they differ)"
+        ? "Include this space in the build (its own flag) -- what's placed in it keeps its own checkbox, and draws left out here while the space is out"
         : "Include everything in this group (mixed: they differ)";
   const hint = stateTitle(node.state);
   const n = node.itemIds.length;

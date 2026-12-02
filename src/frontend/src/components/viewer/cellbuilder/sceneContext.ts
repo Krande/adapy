@@ -92,6 +92,13 @@ export function createCellBuilderScene(host: BuilderViewHost) {
     container.add(cadPreviewGroup);
     const cadPreviewCache = new Map<string, THREE.Group | "loading" | "error">();
     const cadPreviewShown = new Set<string>();
+    // The Mirror panel's live preview (mirrorPreviewOverlay.ts): the plane plus a ghost per item
+    // Apply would create. One frame per structure, like the ports/COG overlays; empty while the
+    // panel is closed.
+    const mirrorPreviewGroup = new THREE.Group();
+    mirrorPreviewGroup.name = "__mirror_preview__";
+    mirrorPreviewGroup.userData.__excludeFromFit = true;
+    container.add(mirrorPreviewGroup);
     // Shared unit-sphere for the nozzle-position markers (scaled per port);
     // per-port materials carry the port colour. Freed once at cleanup.
     const portMarkerGeom = new THREE.SphereGeometry(1, 12, 8);
@@ -250,6 +257,7 @@ export function createCellBuilderScene(host: BuilderViewHost) {
         cadPreviewGroup,
         cadPreviewCache,
         cadPreviewShown,
+        mirrorPreviewGroup,
         portMarkerGeom,
         ghost,
         raycaster,
@@ -311,6 +319,9 @@ export function createCellBuilderScene(host: BuilderViewHost) {
         moveMeasure: null as {cellId: string; ref?: boolean; start: CellBox} | null,
         /** Equipment captured to ride along with the space cell being translated. */
         translateEquip: [] as string[],
+        /** Openings captured to ride along with the space cell being translated (spaceRiders.ts),
+         * alongside `translateEquip`. */
+        translateOpenings: [] as string[],
         /** Outward world direction of the edited port at rotate-drag start; the
          * rotate delta accumulates from identity onto it. */
         portRotateStartDir: null as THREE.Vector3 | null,

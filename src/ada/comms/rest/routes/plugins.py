@@ -109,10 +109,22 @@ async def online_plugin_specs(ctx: RestContext) -> dict[str, dict]:
     # API happens to have imported says nothing about whether one is up. Both
     # halves of that are the transport's to answer, so this route does not
     # ask which one it is in.
+    #
+    # ``online`` follows ``available``, not a blanket True: a live spec comes
+    # back from ``advertised_specs`` already marked unavailable (``available:
+    # False``) when the worker that advertised it either failed qualification
+    # for its capability or never subscribed to its pool at all (see
+    # ``routes.deps.live_worker_specs``) -- "advertised" is not "online" in
+    # either case. A spec with no ``available`` key at all -- every local spec,
+    # and every live one from a worker that actually serves it -- reads as
+    # online exactly as it always did.
+    def _project(slug: str, spec: dict, origin: str) -> dict:
+        return {**spec, "slug": slug, "origin": origin, "online": spec.get("available") is not False}
+
     return merge_catalog_specs(
         builtin_plugin_specs(),
         await ctx.jobs.advertised_specs("plugin_specs"),
-        project=lambda slug, spec, origin: {**spec, "slug": slug, "origin": origin, "online": True},
+        project=_project,
         live_origin="db",
         local_specs=ctx.jobs.local_specs(),
     )

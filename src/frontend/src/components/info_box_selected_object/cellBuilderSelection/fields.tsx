@@ -12,6 +12,17 @@ export const btn =
 export const inputCls =
   "text-gray-100 bg-gray-700 border border-gray-600 rounded-sm px-1 py-0.5";
 
+/** The step a length/coordinate spin input snaps by: the builder's own grid step, or 0.1 when
+ *  that is unset/zero (0 means "no snap" for a drag, but a typed number or an arrow-key nudge
+ *  still needs a sane increment). Shared by every length field in the builder Properties panel
+ *  (the Geometry grid's Position/Size, a loft station's Z/X/Y/Radius/Width/Height, a structure's
+ *  Position, "Extend by") so they all follow the same grid the viewport snaps to, instead of a
+ *  hard-coded 0.1 that floats a field's nudge off the grid once the step is changed to anything
+ *  else (e.g. 0.65). */
+export function lengthStep(gridStep: number): number {
+  return gridStep > 0 ? gridStep : 0.1;
+}
+
 /** The doc list a cell's row is kept in, which its field help is keyed by. */
 export function docListOf(cell: Pick<BuilderCell, "kind">): string {
   return cell.kind === "equipment" ? "equipments" : cell.kind === "opening" ? "openings" : cell.kind === "loft" ? "loft_members" : "spaces";
@@ -49,15 +60,18 @@ export const ParamCheck: React.FC<{ cell: BuilderCell; column: string; label: st
   );
 };
 
-/** A number column as a field. */
-export const ParamNumber: React.FC<{ cell: BuilderCell; column: string; label: string; step?: number }> = ({ cell, column, label, step = 0.1 }) => {
+/** A number column as a field. `step` defaults to the builder's own grid step (see
+ *  `lengthStep`) -- pass an explicit `step` for a column that is NOT a length/coordinate
+ *  (e.g. a mass in kg, or a unitless priority). */
+export const ParamNumber: React.FC<{ cell: BuilderCell; column: string; label: string; step?: number }> = ({ cell, column, label, step }) => {
   const setCellParam = useCellBuilderStore((s) => s.setCellParam);
+  const gridStep = useCellBuilderStore((s) => s.gridStep);
   const value = cell.params[column];
   return (
     <Field label={label} help={help(cell, column)} useEngineLabel>
       <input
         type="number"
-        step={step}
+        step={step ?? lengthStep(gridStep)}
         className={`${propertyInputCls} w-24`}
         aria-label={`${label} (${column})`}
         value={typeof value === "number" ? value : ""}

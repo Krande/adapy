@@ -42,6 +42,10 @@ export interface PropertyItemGeometry {
   rotation?: Vec3;
   onChange?: (next: { origin: Vec3; size: Vec3; rotation?: Vec3 }) => void;
   editable?: { origin?: boolean; size?: boolean; rotation?: boolean };
+  /** Position/Size input step; default 0.1. The caller resolves this (e.g. to the builder's
+   *  own grid step) -- this leaf component takes no store dependency of its own. Rotation°
+   *  always steps by 15 regardless. */
+  step?: number;
   /** Extra rows in the same grid, below Position / Size / Rotation° (e.g. an equipment's COG). */
   extraRows?: readonly GeometryExtraRow[];
 }
@@ -136,9 +140,10 @@ const GeometryGrid: React.FC<{ geometry: PropertyItemGeometry }> = ({ geometry: 
     next[key] = vec;
     g.onChange?.(next);
   };
+  const step = g.step ?? 0.1;
   const builtIn: Row[] = [
-    { key: "origin", label: "Position", value: g.origin, step: 0.1, editable: !!g.onChange && (g.editable?.origin ?? true), write: (axis, v) => write("origin", axis, v) },
-    { key: "size", label: "Size", value: g.size, min: 0, step: 0.1, editable: !!g.onChange && (g.editable?.size ?? true), write: (axis, v) => write("size", axis, v) },
+    { key: "origin", label: "Position", value: g.origin, step, editable: !!g.onChange && (g.editable?.origin ?? true), write: (axis, v) => write("origin", axis, v) },
+    { key: "size", label: "Size", value: g.size, min: 0, step, editable: !!g.onChange && (g.editable?.size ?? true), write: (axis, v) => write("size", axis, v) },
     ...(g.rotation
       ? [{ key: "rotation", label: "Rotation°", value: g.rotation, step: 15, editable: !!g.onChange && (g.editable?.rotation ?? true), write: (axis, v) => write("rotation", axis, v) } as Row]
       : []),

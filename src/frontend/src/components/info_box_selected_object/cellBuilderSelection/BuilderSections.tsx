@@ -15,6 +15,7 @@ import type { BuilderRef } from "@/state/cellbuilder/refsSlice";
 import { selectedRef, selectionPlace } from "@/utils/cellbuilder/boxTarget";
 import { isGroupIncluded, type CellGroup } from "@/utils/cellbuilder/groups";
 import { GroupBlueprintSelect, GroupColourInput, renameStructure } from "@/components/viewer/cellbuilder/panel/GroupsSection";
+import { lengthStep } from "./fields";
 import { SelectionSection, useItemParents } from "./SelectionSection";
 import { Field, FieldCheck, PropertyItemLayout, propertyInputCls } from "./PropertyItemLayout";
 
@@ -39,6 +40,7 @@ function useBuilderPlace(): { structure?: string; space?: string } {
 const RefItem: React.FC<{ ref_: BuilderRef; place: { structure?: string; space?: string } }> = ({ ref_: r, place }) => {
   const renameRef = useCellBuilderStore((s) => s.renameRef);
   const writeRef = useCellBuilderStore((s) => s.writeRef);
+  const gridStep = useCellBuilderStore((s) => s.gridStep);
   const parents = useItemParents(place);
   const editable = r.edit.move || r.edit.resize;
   return (
@@ -50,6 +52,7 @@ const RefItem: React.FC<{ ref_: BuilderRef; place: { structure?: string; space?:
       geometry={{
         origin: r.origin,
         size: r.size,
+        step: lengthStep(gridStep),
         ...(editable
           ? {
               onChange: ({ origin, size }) => writeRef(r.id, { origin: [...origin], size: [...size] }),
@@ -84,6 +87,7 @@ export const BuilderItemSection: React.FC = () => {
  *  structure: their coordinates are relative to it. */
 const StructurePosition: React.FC<{ group: CellGroup }> = ({ group }) => {
   const setGroupOrigin = useCellBuilderStore((s) => s.setGroupOrigin);
+  const gridStep = useCellBuilderStore((s) => s.gridStep);
   const origin = group.origin ?? [0, 0, 0];
   return (
     <Field label="Position" inline help="Where the structure sits. Its spaces, equipment and openings are placed relative to it, so changing it moves them all.">
@@ -91,7 +95,7 @@ const StructurePosition: React.FC<{ group: CellGroup }> = ({ group }) => {
         <input
           key={i}
           type="number"
-          step={0.1}
+          step={lengthStep(gridStep)}
           className={`${propertyInputCls} w-16`}
           value={Number(v.toFixed(3))}
           aria-label={`Structure ${group.name} position ${"XYZ"[i]}`}

@@ -4,8 +4,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { BOX_FACE_SIDES, faceCenter } from "@/utils/cellbuilder/snap";
+
 const mod = await import("@/components/viewer/cellbuilder/cellDimensions");
-const { dimensionLines, formatLength } = mod;
+const { dimensionLines, formatLength, labelPlacement } = mod;
 
 test("lengths in metres, at most three decimals, no trailing zeros", () => {
   assert.equal(formatLength(6.875), "6.875m");
@@ -31,6 +33,37 @@ test("one line per axis, on the edge facing the eye, just outside the box", () =
   assert.equal(moved[1].from[0], -0.2);
   assert.equal(moved[2].from[0], -0.2);
   assert.notDeepEqual(moved.map((l) => l.sides), lines.map((l) => l.sides));
+});
+
+test("a label sits a quarter along its line, pushed an extra gap past it", () => {
+  const from: [number, number, number] = [0, 4.2, 3.2];
+  const to: [number, number, number] = [6, 4.2, 3.2];
+  const sides: [number, number] = [1, 1]; // the line's own offset direction, per axis OTHER_AXES[0]=[1,2]
+  const gap = 0.2;
+  const label = labelPlacement(from, to, 0, sides, gap);
+  // A quarter along the line (X), not its midpoint at 3 -- the resize handle's own edge
+  // midpoint, which the label must not share in a near-axis view.
+  assert.equal(label[0], 1.5);
+  // Pushed an extra `gap` beyond the line's own clearance in the two other axes.
+  assert.equal(label[1], 4.2 + gap);
+  assert.equal(label[2], 3.2 + gap);
+});
+
+test("a resize label never lands on a face handle in a near-axis (top) view", () => {
+  const cell = { origin: [0, 0, 0] as [number, number, number], size: [6, 4, 3] as [number, number, number] };
+  const gap = 0.2;
+  // Looking almost straight down: X and Y are the screen axes, Z is depth.
+  const lines = dimensionLines(cell, [10, 10, 50], gap);
+  for (const line of lines) {
+    const label = labelPlacement(line.from, line.to, line.axis, line.sides, gap);
+    for (let fi = 0; fi < BOX_FACE_SIDES.length; fi++) {
+      const side = BOX_FACE_SIDES[fi];
+      if (side.axis === 2) continue; // the view (depth) axis: never a screen collision
+      const handle = faceCenter(cell, fi);
+      const onScreen = Math.hypot(handle[0] - label[0], handle[1] - label[1]);
+      assert.ok(onScreen > gap, `axis ${line.axis}'s label sits ${onScreen}m from the ${side.label} handle`);
+    }
+  }
 });
 
 test("a move's offsets are signed, at most three decimals", () => {

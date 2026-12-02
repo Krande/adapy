@@ -35,6 +35,11 @@ g.window ??= {
 };
 g.localStorage ??= storage;
 g.Worker ??= class { addEventListener() {} removeEventListener() {} postMessage() {} terminate() {} };
+// A custom element's own class declaration (`class X extends HTMLElement`) evaluates its
+// `extends` clause at IMPORT time, not at `new X()` time -- so a module built on one (the
+// orientation gizmo) throws on a bare `import` without this, even when a test never
+// constructs it, only reaches a plain function the same file exports.
+g.HTMLElement ??= class { style: Record<string, unknown> = {}; };
 g.sessionStorage ??= storage;
 g.document ??= {
   documentElement: { style: { setProperty() {} }, classList: { add() {}, remove() {} } },

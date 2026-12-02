@@ -24,6 +24,12 @@ export interface CoreShortcutDef {
   group: string;
   /** Handled where the key's widget lives, not by the registry's listener. */
   local?: boolean;
+  /** A local key the user's overrides (and the Shortcut Keys dialog) may move, same as a
+   *  dispatched one -- the widget still handles it itself (`local` stays true; nothing is
+   *  dispatched), it just reads the chord to match from `coreShortcutKeys(id)` instead of
+   *  hard-coding its default. Ignored (and so moot) on a dispatched entry. Default: false, a
+   *  local key stays on its default chord whatever the user's overrides say. */
+  rebindable?: boolean;
   /** Whether plugins are refused this chord. Default: dispatched entries yes, local ones no. */
   reserves?: boolean;
   /** The browser's default is left alone (the key never had it prevented). Default: prevented once handled. */
@@ -241,6 +247,13 @@ export const CORE_SHORTCUTS: readonly CoreShortcutDef[] = [
   { id: "core:builder-info", keys: "I", label: "Show the selection's info beside it (dimensions, masses, centre of gravity); press again to hide", group: BUILDER, local: true },
   { id: "core:builder-opening", keys: "O", label: "Opening on the selected cell face: type X, Y, W, H and depth", group: BUILDER, local: true },
   {
+    id: "core:builder-mirror",
+    keys: "M",
+    label: "Mirror the selection: open the Mirror panel (a live preview in the 3D view; Apply makes the copy)",
+    group: BUILDER,
+    local: true,
+  },
+  {
     id: "core:builder-extrude",
     keys: "E",
     label: "Extrude: a new cell from the selected face, or a loft one station further up its spine",
@@ -251,8 +264,9 @@ export const CORE_SHORTCUTS: readonly CoreShortcutDef[] = [
   { id: "core:builder-select-granularity", keys: "Tab", label: "Cycle what a pick selects: cell, face, edge", group: BUILDER, local: true },
   { id: "core:builder-next-cell", keys: "N", label: "Select the next cell (in an equipment insert: the next host)", group: BUILDER, local: true },
   { id: "core:builder-prev-cell", keys: "P", label: "Select the previous cell (in an equipment insert: the previous host)", group: BUILDER, local: true },
-  { id: "core:builder-next-element", keys: "F", label: "Next face or edge of the selection (on a loft: the next station)", group: BUILDER, local: true },
-  { id: "core:builder-prev-element", keys: "D", label: "Previous face or edge (on a loft: the previous station)", group: BUILDER, local: true },
+  // Rebindable: the GeniE profile moves these off F/D (its own Fit all/Commands) to ]/[.
+  { id: "core:builder-next-element", keys: "F", label: "Next face or edge of the selection (on a loft: the next station)", group: BUILDER, local: true, rebindable: true },
+  { id: "core:builder-prev-element", keys: "D", label: "Previous face or edge (on a loft: the previous station)", group: BUILDER, local: true, rebindable: true },
   { id: "core:builder-duplicate", keys: "Shift+D", label: "Duplicate the selection (then place it)", group: BUILDER, local: true },
   { id: "core:builder-face-up", keys: "ArrowUp", label: "With a cell face selected: the neighbouring face above it on screen", group: BUILDER, local: true },
   { id: "core:builder-face-down", keys: "ArrowDown", label: "With a cell face selected: the neighbouring face below it on screen", group: BUILDER, local: true },

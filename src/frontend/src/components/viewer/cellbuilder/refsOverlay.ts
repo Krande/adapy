@@ -57,7 +57,7 @@ export const rebuildRefs = (ctx: CellBuilderScene) => {
     if (st.active) {
         for (const ref of Object.values(st.refs)) {
             if (ref.look === "none") continue;
-            const look = includeLook(refIncludeState(ref, st.groups), view);
+            const look = includeLook(refIncludeState(ref, st.groups, st.cells), view);
             if (!look.visible) continue;
             const color = refColour(ref);
             // A zero-thickness box draws no faces: keep a sliver, so a face ref still shows its fill.

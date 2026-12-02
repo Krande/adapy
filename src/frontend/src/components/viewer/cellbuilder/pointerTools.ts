@@ -15,7 +15,7 @@ import {DRAG_START_PX, GHOST_COLOR, LONG_PRESS_MOVE_PX, LONG_PRESS_MS, OPENING_C
 import {offsetVec, worldToModel, type CellBuilderScene} from "./sceneContext";
 import {lineParamFromRay} from "./geometryHelpers";
 import {refreshEdgeOverlays, refreshFaceStyles} from "./overlays";
-import {applyCellTranslate, cellCenterModel, computeMove, endModalMove, equipContainedIn, showSnapMarker} from "./cellGizmo";
+import {applyCellTranslate, cellCenterModel, computeMove, endModalMove, equipContainedIn, openingsRidingWith, showSnapMarker} from "./cellGizmo";
 import {pickPort} from "./portGizmo";
 import {resizable} from "./resizeHandles";
 import {boxFrameMatrix, isRotated, resizeBoxFace} from "@/utils/cellbuilder/cellResize";
@@ -478,8 +478,9 @@ export const onPointerMove = (ctx: CellBuilderScene, ev: PointerEvent) => {
             if (ctx.modalMove.startT === null) {
                 ctx.modalMove.startT = t;
                 st.beginTransaction();
-                // Capture the equipment riding along with this cell.
+                // Capture the equipment and openings riding along with this cell.
                 ctx.translateEquip = cell.cell ? equipContainedIn(ctx, cell.cell) : [];
+                ctx.translateOpenings = cell.cell ? openingsRidingWith(ctx, cell.cell) : [];
             } else {
                 const axis = ctx.modalMove.axis;
                 const center = cellCenterModel(ctx, cell);
@@ -521,9 +522,10 @@ export const onPointerMove = (ctx: CellBuilderScene, ev: PointerEvent) => {
         // Only the dragged face moves; free move (left Shift held) does not snap it.
         const offset = quantize(t - ctx.drag.startT, snapStep(st.gridStep));
         const next = resizeBoxFace(ctx.drag.startBox, ctx.drag.rotation, ctx.drag.axis, ctx.drag.positiveFace, offset, st.gridStep || 0.1);
-        // A ref's new box goes to its plugin (gizmoBox.ts).
+        // A ref's new box goes to its plugin (gizmoBox.ts). A cell's own resize carries the
+        // openings riding on the dragged face (spaceRiders.ts) along with it.
         if (ctx.drag.ref) writeBox({id: ctx.drag.cellId, ref: st.refs[ctx.drag.cellId] ?? null}, next);
-        else st.updateCell(ctx.drag.cellId, {origin: next.origin, size: next.size});
+        else st.resizeCellWithOpenings(ctx.drag.cellId, ctx.drag.faceIndex, {origin: next.origin, size: next.size});
         ev.stopPropagation();
         return;
     }

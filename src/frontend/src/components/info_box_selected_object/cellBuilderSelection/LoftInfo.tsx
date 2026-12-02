@@ -5,12 +5,13 @@ import React from "react";
 import { useCellBuilderStore, type BuilderCell, type BuilderSelection } from "@/state/cellBuilderStore";
 import { bandFaceIds, type LoftBand } from "@/utils/cellbuilder/loft";
 import { asMetaObject } from "@/utils/cellbuilder/metadata";
-import { btn, inputCls } from "./fields";
+import { btn, inputCls, lengthStep } from "./fields";
 import { MetadataFields } from "./MetadataFields";
 
 // One editable station param bound to setLoftStationParam. Controlled by the
 // live station value (regenerated on every edit); WIDTH/HEIGHT/RADIUS clamp to
-// >= 0 in the store.
+// >= 0 in the store. Z/X/Y/Radius/Width/Height are all lengths, so every one of
+// these fields steps by the builder's own grid step (lengthStep), not a fixed 0.1.
 const LoftNumberField: React.FC<{
   label: string;
   member: string;
@@ -20,12 +21,13 @@ const LoftNumberField: React.FC<{
   min?: number;
 }> = ({ label, member, stationIndex, paramKey, value, min }) => {
   const setLoftStationParam = useCellBuilderStore((s) => s.setLoftStationParam);
+  const gridStep = useCellBuilderStore((s) => s.gridStep);
   return (
     <label className="flex items-center gap-1">
       <span className="text-gray-400 w-12">{label}</span>
       <input
         type="number"
-        step={0.1}
+        step={lengthStep(gridStep)}
         min={min}
         className={`${inputCls} w-20`}
         value={Number.isFinite(value) ? value : 0}

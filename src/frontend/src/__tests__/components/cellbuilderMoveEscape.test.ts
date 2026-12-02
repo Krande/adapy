@@ -27,6 +27,7 @@ function liveMove() {
     moveMeasure: { cellId: "c1", start },
     moveMeasureGroup,
     translateEquip: [] as string[],
+    translateOpenings: [] as string[],
     gizmo: { enabled: false },
     gizmoHelper: { visible: false },
     guideLine: { visible: true },

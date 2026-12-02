@@ -167,6 +167,33 @@ export function getPanel(id: PanelId): RegisteredPanel | undefined {
   return p && view(p);
 }
 
+/** The panel's own, core (or owning plugin's)-registered title -- NEVER a shell's override.
+ *  So a shell that renames a panel for display (the Selection tree panel shown as "Outliner",
+ *  say) does not also make it unfindable under its original name: the command palette keeps
+ *  matching both. `undefined` for an id that is not registered at all. */
+export function basePanelTitle(id: PanelId): string | undefined {
+  return _panels.get(id)?.title;
+}
+
+/** Whether `p` is a top-level panel of its own -- not a tab or section hosted INSIDE another
+ *  panel (`placement.parent`). A panel with no `placement` at all, or with at least one preset
+ *  under which it has no parent, counts as top-level (the same rule the palette's own panel
+ *  commands already used before this was pulled out, so a shell's "every registered panel"
+ *  listing -- View > All panels, say -- agrees with the palette about which panels get their
+ *  own entry). */
+export function isTopLevelPanel(p: Pick<RegisteredPanel, "placement">): boolean {
+  return !p.placement || Object.values(p.placement).some((pl) => pl && !pl.parent);
+}
+
+/** Every top-level panel (core's and every plugin's), with `env` filtering exactly as
+ *  `listPanels` does. For a host that needs to offer EVERY panel regardless of whether the
+ *  active mode/layout currently places it -- a "View > All panels" menu reveals one into
+ *  wherever the host decides, using each entry's own `placement` as a hint for where it
+ *  belongs. */
+export function listTopLevelPanels(env?: PanelEnv): RegisteredPanel[] {
+  return listPanels(env).filter(isTopLevelPanel);
+}
+
 /** Panels the classic top bar shows a toggle for, in top-bar order. */
 export function listToolbarPanels(env?: PanelEnv): RegisteredPanel[] {
   return listPanels(env)
