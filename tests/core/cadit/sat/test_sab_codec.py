@@ -108,6 +108,65 @@ def test_packing_the_text_body_gives_the_binary_bytes(twins, model):
     assert packed[:hp].replace(date_txt.encode(), b"") == binary[:hb].replace(date_bin.encode(), b"")
 
 
+# -- a curved hull, re-saved by GeniE as binary ----------------------------------------
+# ``genie_curved_hull_records.zip`` holds 12 records sliced, byte for byte, from the binary body of
+# a curved hull workspace GeniE V9.3 saved, one per case its curved faces bring in, and GeniE's
+# text for the same records (from the same model's XML export; pointers renumbered to the
+# fragment's): lawintcur (with TRANS data and null_law), parcur, exactcur on an inline or ``ref``
+# support surface, intcurve and pcurve ``ref``, a pcurve reusing another, an exppc with more than
+# five knots (five to a line), a ``hole`` loop and a ``reverse_v`` plane.
+
+
+@pytest.fixture
+def curved_hull(example_files) -> tuple[bytes, str]:
+    with zipfile.ZipFile(example_files / "sat_files" / "genie_curved_hull_records.zip") as z:
+        return z.read(GNX_BINARY_BODY), z.read(GNX_TEXT_BODY).decode("latin1")
+
+
+def test_curved_hull_records_render_to_genie_text_byte_for_byte(curved_hull):
+    binary, text = curved_hull
+    assert sat_text_from_sab(binary) == text
+
+
+def test_curved_hull_records_pack_to_genie_bytes(curved_hull):
+    binary, text = curved_hull
+    assert pack(text) == binary
+
+
+def test_curved_hull_fragment_covers_each_case(curved_hull):
+    _, text = curved_hull
+    for needle in (
+        "{ lawintcur ",
+        "@8 null_law",
+        "no_rotate reflect no_shear",
+        "no_rotate no_reflect no_shear",
+        "{ parcur ",
+        "{ exactsur ",
+        "{ ref ",
+        " hole ",
+        " reverse_v ",
+    ):
+        assert needle in text, needle
+    assert re.search(r"pcurve \$-1 -1 -1 \$-1 -1 \$\d+ ", text)
+
+
+def test_a_face_parameter_box_packs_and_renders_back():
+    """A curved face ends in its (u, v) parameter box, ``T u0 u1 v0 v1``; GeniE V9.3 wrote this
+    face's box (in a binary body) with the same four doubles as this text."""
+    rec = (
+        "-0 face $-1 -1 -1 $-1 $-1 $7 $5 $-1 $8 forward double out F "
+        "T 0.7853981633974465 1.178097245096174 -1.5074813431681333 1.1102230246251565e-16 #"
+    )
+    # T, four tagged doubles, the record end.
+    tail = pack_record(rec)[-38:]
+    assert tail[0] == 0x0A and tail[1::9][:4] == bytes([0x06] * 4) and tail[-1] == 0x11
+    text = (
+        "2000 0 1 0           \r\n18 SESAM - gmGeometry 14 ACIS 33.0.1 NT 24 Tue Oct  6 20:13:24 2026 \r\n"
+        f"1000 9.9999999999999995e-07 1e-10 \r\n{rec}\r\nEnd-of-ACIS-data "
+    )
+    assert sat_text_from_sab(pack(text)) == text
+
+
 def test_a_string_is_delimited_by_its_length_not_by_spaces():
     assert record_words("-4 x $1 @8 a b  c d #") == ["-4", "x", "$1", "@8", "a b  c d", "#"]
 
@@ -135,9 +194,18 @@ def test_a_transform_is_refused_by_name():
 
 
 def test_an_unseen_loop_type_is_refused_by_name():
-    """Only ``unknown`` and ``periphery`` are in a twin; the tail after a ``hole`` loop is not."""
-    with pytest.raises(SabUnsupported, match="hole"):
-        pack_record("-6 loop $-1 -1 -1 $-1 $-1 $11 $3 F hole #")
+    """``unknown``, ``periphery`` and ``hole`` are measured; ACIS's separation loops are not."""
+    with pytest.raises(SabUnsupported, match="u_separation"):
+        pack_record("-6 loop $-1 -1 -1 $-1 $-1 $11 $3 F u_separation #")
+
+
+def test_an_unseen_trans_flag_combination_is_refused_by_name():
+    with pytest.raises(SabUnsupported, match="TRANS flags"):
+        pack_record(
+            "-0 intcurve-curve $-1 -1 -1 $-1 forward { lawintcur full nubs 1 open 2 0 1 1 1 0 0 0 1 1 1 0 "
+            "null_surface null_surface nullbs nullbs -1 -1 I I 0 0 0 -1 none F @6 TRANS1 1 @5 TRANS"
+            "1 0 0 0 1 0 0 0 1 0 0 0 1 rotate no_reflect no_shear 0 } I I #"
+        )
 
 
 def test_a_periodic_spline_is_refused_by_name():
