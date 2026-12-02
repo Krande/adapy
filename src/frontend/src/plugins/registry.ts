@@ -709,6 +709,14 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          `utils/scene/topologyTransparentView.ts`'s `setTopologyViewMode`/
 //          `applyTopologyTransparentView`. `CORE_COMMAND_IDS.topologyTransparentView`
 //          (`core:view.topology-transparent`) is the same pick as a palette/menu toggle.
+//          I3: `itemIncludeState`'s "excluded-by-parent" is no longer a REF-only state --
+//          `setCellIncludeRule(rule)` (`rule: CellIncludeRule = (cell: CellInclude) => boolean`,
+//          `CellInclude` = `{id?, name, kind}`) is the cell analogue of `setIncludeParents`, read
+//          on every `itemIncludeState` call for a space/equipment/opening the same way a ref's
+//          rule already is. Unset by default (no cell is ever excluded this way until a plugin
+//          calls it); a Conditions sheet naming equipment/openings is the motivating case -- the
+//          Model panel dims them and a 3D view that reads `itemIncludeState` hides them, exactly
+//          as an excluded ref already does, with no new core concept of "a condition" at all.
 export const PLUGIN_API_VERSION = "1.45.0";
 
 /** What the Simulations panel writes on a run's open-result button. */

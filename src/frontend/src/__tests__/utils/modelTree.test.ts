@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import type { BuilderCell } from "@/state/cellbuilder/types";
 import type { CellGroup } from "@/utils/cellbuilder/groups";
-import { isItemIncluded, itemCell, itemIncludeState, itemStructure, withInclude } from "@/utils/cellbuilder/include";
+import { isItemIncluded, itemCell, itemIncludeState, itemStructure, setCellIncludeRule, withInclude } from "@/utils/cellbuilder/include";
 import {
   buildModelTree,
   cascadeMark,
@@ -82,6 +82,27 @@ test("include: own flag, structure of each component, and the space it is placed
   assert.equal(itemIncludeState(cells.leg, cells, groups), "excluded-by-structure");
   assert.equal(itemIncludeState(cells.clamp, cells, groups), "excluded-by-structure");
   assert.equal(itemIncludeState({ ...cells.leg, params: { INCLUDE: false } }, cells, groups), "excluded", "its own flag is reported first");
+});
+
+test("I3: a plugin's setCellIncludeRule excludes a cell (equipment, an opening, ...) the same way setIncludeParents already excludes a ref", () => {
+  try {
+    assert.equal(itemIncludeState(cells.pumpA, cells, groups), "included", "unset by default: no cell is excluded this way");
+
+    const excludedNames = new Set(["pumpA"]);
+    setCellIncludeRule((cell) => excludedNames.has(cell.name));
+    assert.equal(itemIncludeState(cells.pumpA, cells, groups), "excluded-by-parent");
+    assert.equal(itemIncludeState(cells.tankB, cells, groups), "included", "a rule excludes by name, not every cell");
+
+    // Checked LAST: a cell's own flag, its structure and its space are reported before the rule
+    // ever runs (the same order refIncludeState checks a ref in).
+    assert.equal(itemIncludeState(cells.doorA, cells, groups), "excluded", "its own flag first");
+    assert.equal(itemIncludeState(cells.leg, cells, groups), "excluded-by-structure", "its structure first");
+
+    setCellIncludeRule(null);
+    assert.equal(itemIncludeState(cells.pumpA, cells, groups), "included", "cleared: back to unset");
+  } finally {
+    setCellIncludeRule(null);
+  }
 });
 
 test("flat: every component in document order, with its effective state", () => {

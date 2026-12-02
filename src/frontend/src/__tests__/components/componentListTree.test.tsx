@@ -98,6 +98,25 @@ test("rows carry their effective include state and dim when not built; the check
   );
 });
 
+test("I3: a plugin's setCellIncludeRule excludes equipment/an opening in the Model panel the same way an excluded ref already dims (I4)", async () => {
+  const {setCellIncludeRule} = await import("@/utils/cellbuilder/include");
+  setView("flat");
+  try {
+    setCellIncludeRule((cell) => cell.name === "pump" || cell.name === "door");
+    const html = list();
+    assert.equal(rowState(html, "pump"), "excluded-by-parent");
+    assert.equal(rowState(html, "door"), "excluded-by-parent");
+    assert.equal(rowState(html, "buoy"), "included", "the rule excludes by name, not every cell");
+    // Its own flag is untouched (ticked); the name/swatch dims (stateClass) and the checkbox
+    // dims too (I4's checkboxDimmed), same as "excluded-by-structure" above.
+    assert.match(html, /aria-label="Include pump in build"[^>]*aria-checked="true"/);
+    assert.match(html, /class="[^"]*opacity-50[^"]*"[^>]*aria-label="Include pump in build"/);
+    assert.match(html, /title="Left out of the build by something else \(its own flag is untouched\)"/);
+  } finally {
+    setCellIncludeRule(null);
+  }
+});
+
 test("the structure tree: structure -> space -> its equipment and openings; a space's mark is its own flag, not a cascade", () => {
   setView("tree");
   const html = list();

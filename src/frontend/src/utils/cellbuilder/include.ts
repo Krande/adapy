@@ -127,10 +127,39 @@ export type IncludeState =
    * INCLUDE false. A space's checkbox writes only the space's own flag -- this is how what
    * is placed in it still draws left out, without its own flag ever being touched. */
   | "excluded-by-space"
-  /** A ref only (`refInclude.ts`): included by every reading core itself does (own flag,
-   * structure, space), but a plugin's `setIncludeParents` rule excludes it for a reason core does
-   * not know the shape of (e.g. a condition sheet). */
+  /** Included by every reading core itself does (own flag, structure, space), but a plugin's
+   * rule excludes it for a reason core does not know the shape of (e.g. a condition sheet): a
+   * ref's own `setIncludeParents` (`refInclude.ts`), or a cell's `setCellIncludeRule` below --
+   * equipment, an opening, or any other non-structure, non-loft `BuilderCell`. */
   | "excluded-by-parent";
+
+/** The cell fields a registered `CellIncludeRule` reads -- the cell analogue of `refInclude.ts`'s
+ *  `RefInclude`, handed to a plugin's rule by `itemIncludeState` so it can look its own per-item
+ *  data (e.g. a Conditions sheet row) up by id or name without this module knowing its shape. */
+export interface CellInclude {
+  /** The cell's own id -- not read by core itself, only handed on. */
+  id?: string;
+  /** Its NAME -- what a by-name sheet (a Conditions sheet, say) names it by. */
+  name: string;
+  kind: BuilderCell["kind"];
+}
+
+/** A plugin's rule for a CELL's exclusion by something core does not know the shape of -- the
+ *  cell analogue of `refInclude.ts`'s `IncludeParentsRule`/`setIncludeParents` (I3: equipment and
+ *  openings name conditions the same way a ref can, excluded when every one they name is
+ *  unticked -- this is the seam that rule is applied through, generic over whatever "a parent"
+ *  turns out to mean). `true` excludes; at most one rule registered at a time, a later
+ *  `setCellIncludeRule` replacing an earlier one. */
+export type CellIncludeRule = (cell: CellInclude) => boolean;
+
+let cellIncludeRule: CellIncludeRule | null = null;
+
+/** Register (or, with `null`, clear) the plugin's rule for `itemIncludeState`'s
+ *  "excluded-by-parent" on a CELL. Unset by default, so no cell is ever excluded this way until
+ *  a plugin calls this -- the same default `setIncludeParents` has for refs. */
+export function setCellIncludeRule(rule: CellIncludeRule | null): void {
+  cellIncludeRule = rule;
+}
 
 /** The component's effective include state -- what a view that dims or hides
  * excluded components should read, and what the Model panel's rows show. */
@@ -147,6 +176,7 @@ export function itemIncludeState(
   // space -- `itemCell`'s own doc): its OWN flag only, never cascaded onto this item's.
   const space = itemCell(item, cells);
   if (space && !isItemIncluded(space)) return "excluded-by-space";
+  if (cellIncludeRule?.({id: item.id, name: item.name, kind: item.kind})) return "excluded-by-parent";
   return "included";
 }
 

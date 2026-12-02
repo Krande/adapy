@@ -842,7 +842,9 @@
 //          showing, whether or not anything compiled in this viewer session); `SceneAnnotationLine`
 //          gains `arrows` (`"both" | "start" | "end" | "none"`). On `/layout`: `ViewToolbar`
 //          (T3's Topology Output View picker), kept in step with `CORE_MODE_TOOLBARS` already
-//          exported here. See PLUGIN_API_VERSION's 1.45.0 note.
+//          exported here. On the root: `setCellIncludeRule` and the types `CellIncludeRule`,
+//          `CellInclude` (the cell analogue of `setIncludeParents`/`IncludeParentsRule`).
+//          See PLUGIN_API_VERSION's 1.45.0 note.
 export const VIEWER_CORE_API_VERSION = "1.45.0";
 
 // ---------------------------------------------------------------------------
@@ -1290,8 +1292,8 @@ export type { BuilderCellMenuContext, BuilderCellMenuItem, BuilderCellMenuItemPr
 // `builderMirrorRiders()` -- not part of the public surface, so it is not re-exported here.
 export { registerBuilderMirrorRiders, releaseBuilderMirrorRiders } from "@/plugins/builderMirrorRiders";
 export type { BuilderMirrorRider, BuilderMirrorRiderContext } from "@/plugins/registryTypes/scene";
-export { isItemIncluded, itemIncludeState } from "@/utils/cellbuilder/include";
-export type { IncludeState } from "@/utils/cellbuilder/include";
+export { isItemIncluded, itemIncludeState, setCellIncludeRule } from "@/utils/cellbuilder/include";
+export type { CellInclude, CellIncludeRule, IncludeState } from "@/utils/cellbuilder/include";
 export { refIncludeState } from "@/utils/cellbuilder/refInclude";
 export type { RefInclude } from "@/utils/cellbuilder/refInclude";
 // Ref exclusion by a parent core does not know the shape of (1.43.0): `IncludeState` gained "excluded-by-space" (a ref's or an equipment/opening's
