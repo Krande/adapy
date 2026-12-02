@@ -1,0 +1,143 @@
+// T3: applying/clearing Topology Output's Transparent view over every loaded design model, and
+// the store/apply pairing (setTopologyViewMode) the toolbar and the palette command both go
+// through. Same lightweight-stub convention `labelsColorBy.test.tsx` uses for a CustomBatchedMesh
+// stand-in (Object.create(CustomBatchedMesh.prototype)), since the real constructor needs a WebGL-
+// shaped geometry/material this test has no use for.
+
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import * as THREE from "three";
+
+import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
+
+const {loadedSourceGroups} = await import("@/state/modelState");
+const {useLineageStore} = await import("@/state/lineageStore");
+const {useTopologyViewStore} = await import("@/state/topologyViewStore");
+const TV = await import("@/utils/scene/topologyTransparentView");
+
+/** A stand-in CustomBatchedMesh that records `setTransparentView` calls instead of touching a
+ *  real geometry/material. */
+function stubMesh(ids: string[], isDesign: boolean) {
+    const m = Object.create(CustomBatchedMesh.prototype) as InstanceType<typeof CustomBatchedMesh> & {
+        calls: (ReadonlySet<string> | null)[];
+    };
+    Object.assign(m, {drawRanges: new Map(ids.map((i) => [i, [0, 3]])), is_design: isDesign, calls: []});
+    m.setTransparentView = ((ids2: ReadonlySet<string> | null) => void m.calls.push(ids2)) as never;
+    return m;
+}
+
+function group(m: unknown): THREE.Group {
+    return {traverse: (cb: (o: unknown) => void) => cb(m)} as unknown as THREE.Group;
+}
+
+function setup() {
+    useLineageStore.getState().clear();
+    loadedSourceGroups.clear();
+    useTopologyViewStore.setState({mode: "default"});
+}
+
+test("off: every design mesh is told null (clear), nothing computed", () => {
+    setup();
+    try {
+        const m = stubMesh(["Beam1", "Plate1"], true);
+        loadedSourceGroups.set("ship.glb", group(m));
+        useLineageStore.getState().register({
+            kind: "cad", fileName: "ship.glb", assemblyGuid: "a1", root: null, objectGuids: {},
+            objectMetadata: {Beam1: {type: "Beam"}, Plate1: {type: "Plate"}},
+        });
+        TV.applyTopologyTransparentView(false);
+        assert.deepEqual(m.calls, [null]);
+    } finally {
+        setup();
+    }
+});
+
+test("on: a Beam stays out of the transparent set; a Plate, and anything untagged, is in it", () => {
+    setup();
+    try {
+        const m = stubMesh(["Beam1", "Plate1", "Untagged1"], true);
+        loadedSourceGroups.set("ship.glb", group(m));
+        useLineageStore.getState().register({
+            kind: "cad", fileName: "ship.glb", assemblyGuid: "a1", root: null, objectGuids: {},
+            objectMetadata: {Beam1: {type: "Beam"}, Plate1: {type: "Plate"}}, // Untagged1: no entry at all
+        });
+        TV.applyTopologyTransparentView(true);
+        assert.equal(m.calls.length, 1);
+        assert.deepEqual([...m.calls[0]!].sort(), ["Plate1", "Untagged1"], "untagged defaults to translucent, Beam stays opaque");
+    } finally {
+        setup();
+    }
+});
+
+test("a PlateCurved range is also translucent", () => {
+    setup();
+    try {
+        const m = stubMesh(["Hull1"], true);
+        loadedSourceGroups.set("ship.glb", group(m));
+        useLineageStore.getState().register({
+            kind: "cad", fileName: "ship.glb", assemblyGuid: "a1", root: null, objectGuids: {},
+            objectMetadata: {Hull1: {type: "PlateCurved"}},
+        });
+        TV.applyTopologyTransparentView(true);
+        assert.deepEqual([...m.calls[0]!], ["Hull1"]);
+    } finally {
+        setup();
+    }
+});
+
+test("a non-design mesh (an FEA result, say) is never touched", () => {
+    setup();
+    try {
+        const m = stubMesh(["Elem1"], false);
+        loadedSourceGroups.set("result.glb", group(m));
+        useLineageStore.getState().register({
+            kind: "cad", fileName: "result.glb", assemblyGuid: "a1", root: null, objectGuids: {},
+            objectMetadata: {Elem1: {}},
+        });
+        TV.applyTopologyTransparentView(true);
+        assert.deepEqual(m.calls, [], "is_design is false: left alone");
+    } finally {
+        setup();
+    }
+});
+
+test("setTopologyViewMode moves the store AND applies to the scene in one call", () => {
+    setup();
+    try {
+        const m = stubMesh(["Plate1"], true);
+        loadedSourceGroups.set("ship.glb", group(m));
+        useLineageStore.getState().register({
+            kind: "cad", fileName: "ship.glb", assemblyGuid: "a1", root: null, objectGuids: {},
+            objectMetadata: {Plate1: {type: "Plate"}},
+        });
+        TV.setTopologyViewMode("transparent");
+        assert.equal(useTopologyViewStore.getState().mode, "transparent");
+        assert.deepEqual([...m.calls[0]!], ["Plate1"]);
+
+        TV.setTopologyViewMode("default");
+        assert.equal(useTopologyViewStore.getState().mode, "default");
+        assert.deepEqual(m.calls[1], null);
+    } finally {
+        setup();
+    }
+});
+
+test("reapplyTopologyTransparentView: a no-op in 'default', re-applies the current pick in 'transparent' -- for a freshly loaded result", () => {
+    setup();
+    try {
+        const m = stubMesh(["Plate1"], true);
+        loadedSourceGroups.set("ship.glb", group(m));
+        useLineageStore.getState().register({
+            kind: "cad", fileName: "ship.glb", assemblyGuid: "a1", root: null, objectGuids: {},
+            objectMetadata: {Plate1: {type: "Plate"}},
+        });
+        TV.reapplyTopologyTransparentView();
+        assert.deepEqual(m.calls, [null], "default: still told to clear (idempotent), not skipped");
+
+        useTopologyViewStore.getState().setMode("transparent");
+        TV.reapplyTopologyTransparentView();
+        assert.deepEqual([...m.calls[1]!], ["Plate1"]);
+    } finally {
+        setup();
+    }
+});

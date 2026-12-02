@@ -355,6 +355,7 @@ export {
   PlaybackToolbar,
   RepresentationToolbar,
   SectionToolbar,
+  ViewToolbar,
 } from "@/layout/ModeToolbars";
 export type { CommandButtonProps } from "@/layout/ModeToolbars";
 export { COMMAND_BUTTON, COMMAND_BUTTON_ON } from "@/layout/CommandButton";

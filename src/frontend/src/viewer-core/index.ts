@@ -840,7 +840,9 @@
 //          `currentCompiledResult()`/`subscribeCompiledResult(cb)` and the type
 //          `CurrentCompiledResult` (the compiled procedural result Topology Output is actually
 //          showing, whether or not anything compiled in this viewer session); `SceneAnnotationLine`
-//          gains `arrows` (`"both" | "start" | "end" | "none"`). See PLUGIN_API_VERSION's 1.45.0 note.
+//          gains `arrows` (`"both" | "start" | "end" | "none"`). On `/layout`: `ViewToolbar`
+//          (T3's Topology Output View picker), kept in step with `CORE_MODE_TOOLBARS` already
+//          exported here. See PLUGIN_API_VERSION's 1.45.0 note.
 export const VIEWER_CORE_API_VERSION = "1.45.0";
 
 // ---------------------------------------------------------------------------

@@ -26,6 +26,7 @@ const { useModelState } = await import("@/state/modelState");
 const P = await import("@/utils/scene/fea/playbackActions");
 const V = await import("@/viewer-core");
 const { readFileSync } = await import("node:fs");
+const { useTopologyViewStore } = await import("@/state/topologyViewStore");
 
 const html = (el: React.ReactElement) => renderToStaticMarkup(React.createElement(AdaViewerProvider, null, el));
 const run = (id: string) => assert.ok(C.runCommand(id), `${id} ran`);
@@ -268,10 +269,39 @@ test("the Desktop UI's modes name core toolbars that exist", () => {
 
 test("the facade publishes the toolbars, and the API version moved with them", () => {
   assert.equal(V.VIEWER_CORE_API_VERSION, V.PLUGIN_API_VERSION);
-  assert.deepEqual([...V.CORE_MODE_TOOLBAR_IDS], ["playback", "section", "representation", "colorBy", "build"]);
+  assert.deepEqual([...V.CORE_MODE_TOOLBAR_IDS], ["playback", "section", "representation", "colorBy", "view", "build"]);
   // The layout entry imports every panel (and their styles), so its exports are read from the source.
   const facade = readFileSync(new URL("../../viewer-core/layout.ts", import.meta.url), "utf8");
-  for (const name of ["PlaybackToolbar", "SectionToolbar", "RepresentationToolbar", "CoreModeToolbars", "CommandButton"]) {
+  for (const name of ["PlaybackToolbar", "SectionToolbar", "RepresentationToolbar", "ViewToolbar", "CoreModeToolbars", "CommandButton"]) {
     assert.match(facade, new RegExp(`\\b${name}\\b[^;]*from "@/layout/ModeToolbars"`), `${name} is exported`);
   }
+});
+
+test("T3: the View toolbar picks Default/Transparent through setTopologyViewMode, and Topology Output places it", async () => {
+  setup();
+  useTopologyViewStore.setState({ mode: "default" });
+  try {
+    const out = html(React.createElement(T.ViewToolbar));
+    assert.match(out, /data-mode-toolbar="view"/);
+    assert.match(out, /<option[^>]*value="default"[^>]*>Default</);
+    assert.match(out, /<option[^>]*value="transparent"[^>]*>Transparent</);
+
+    assert.ok(C.getCommand(ID.topologyTransparentView), "a palette/menu command exists too");
+    assert.equal(C.getCommand(ID.topologyTransparentView)!.checked?.(), false);
+    // The command's run() loads utils/scene/topologyTransparentView.ts by dynamic import (same
+    // code-splitting reason ID.edges does); let that microtask settle before reading the store.
+    run(ID.topologyTransparentView);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(useTopologyViewStore.getState().mode, "transparent");
+    assert.equal(C.getCommand(ID.topologyTransparentView)!.checked?.(), true);
+    run(ID.topologyTransparentView);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(useTopologyViewStore.getState().mode, "default");
+  } finally {
+    useTopologyViewStore.setState({ mode: "default" });
+    C.resetCommands();
+  }
+
+  const topologyOutput = D.desktopUiShellSpec().layout!.modes!.find((m) => m.id === Mode.TopologyOutput)!;
+  assert.ok(topologyOutput.toolbars!.includes("view"), "Topology Output places the View toolbar");
 });

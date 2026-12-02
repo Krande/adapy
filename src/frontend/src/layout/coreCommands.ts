@@ -37,6 +37,7 @@ import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useProjectionStore} from "@/state/projectionStore";
 import {useGroundGridStore} from "@/state/groundGridStore";
+import {useTopologyViewStore} from "@/state/topologyViewStore";
 import {useIncludeViewStore} from "@/state/includeViewStore";
 import {requestRender} from "@/state/perfStore";
 import {THEME_PRESETS, useThemeStore, type ThemePresetId} from "@/state/themeStore";
@@ -528,6 +529,17 @@ export function coreCommandSpecs(): CommandSpec[] {
         const o = useOptionsStore.getState();
         o.setShowEdges(!o.showEdges);
         void import("@/utils/scene/refreshEdgeOverlays").then((m) => m.refreshEdgeOverlays());
+      },
+    },
+    {
+      id: ID.topologyTransparentView,
+      label: "Transparent view (Topology Output)",
+      group: "View",
+      checked: () => useTopologyViewStore.getState().mode === "transparent",
+      watch: (onChange) => useTopologyViewStore.subscribe(onChange),
+      run: () => {
+        const next = useTopologyViewStore.getState().mode === "transparent" ? "default" : "transparent";
+        void import("@/utils/scene/topologyTransparentView").then((m) => m.setTopologyViewMode(next));
       },
     },
     {

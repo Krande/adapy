@@ -204,6 +204,10 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       void import("@/utils/cellbuilder/groupView").then(({ reapplyGroupViewToResult }) =>
         reapplyGroupViewToResult(),
       );
+      // T3: see the matching call in viewResult() above.
+      void import("@/utils/scene/topologyTransparentView").then(({ reapplyTopologyTransparentView }) =>
+        reapplyTopologyTransparentView(),
+      );
       if (get().sideBySide) {
         const { applySideBySideOffset } = await import("@/utils/scene/handlers/side_by_side");
         applySideBySideOffset(
@@ -420,6 +424,11 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       // Groups section's hidden groups and colour-by-group back on it.
       void import("@/utils/cellbuilder/groupView").then(({ reapplyGroupViewToResult }) =>
         reapplyGroupViewToResult(),
+      );
+      // T3: and the View toolbar's current Default/Transparent pick -- a freshly loaded mesh
+      // starts with nothing of its own even while Transparent view is already on.
+      void import("@/utils/scene/topologyTransparentView").then(({ reapplyTopologyTransparentView }) =>
+        reapplyTopologyTransparentView(),
       );
       // Side-by-side: nudge the freshly-loaded result beside the topology. The
       // loader replaces the group (position resets to the model translation), so

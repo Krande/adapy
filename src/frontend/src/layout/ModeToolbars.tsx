@@ -8,13 +8,14 @@
 //   section         section planes: one per axis, on / off, flip, the offset slider, remove
 //   representation  edges, an FEA result's undeformed outline, element edges and colours, node / element number labels
 //   colorBy         colour the scene by a property (an FEA section / material / thickness, the models), and reset
+//   view            T3: Topology Output's Default / Transparent picker (plates and solids ~30% opaque)
 //   build           the procedural builder: model name and revision, undo / redo, compile, commit, close,
 //                   and the tools: placement (cell, loft, opening and equipment with their type pickers),
 //                   the move / rotate / resize gizmos, the view (topology / simulation / detail, result over
 //                   or beside the topology); each part is a component of its own too
 //
-// Core has no scene-wide wireframe, transparency or annotation (measure, label,
-// markup) tools to put in a toolbar; there is no group for them.
+// Core has no scene-wide wireframe or annotation (measure, label, markup) tools to put in a
+// toolbar; there is no group for them.
 
 import React from "react";
 import {useStore} from "zustand";
@@ -39,6 +40,8 @@ import {
   subscribeColorBySources,
 } from "@/utils/scene/colorBy";
 import {setResultScale, setResultStep} from "@/utils/scene/fea/playbackActions";
+import {setTopologyViewMode} from "@/utils/scene/topologyTransparentView";
+import {useTopologyViewStore, type TopologyViewMode} from "@/state/topologyViewStore";
 
 import {CORE_COMMAND_IDS as ID} from "./coreCommandIds";
 import {PauseIcon, PlayIcon} from "./commandIcons";
@@ -234,6 +237,33 @@ export function ColorByToolbar({className = BAR}: {className?: string}) {
   );
 }
 
+/**
+ * T3: Topology Output's "View" picker -- Default (as always) or Transparent (plates and solids
+ * drawn ~30% opaque in their own colour, edges still drawn; beams/stiffeners/girders stay
+ * opaque; restorable to Default with one pick). `setTopologyViewMode` both moves the store and
+ * applies it to the loaded meshes, the one path this `<select>` and `ID.topologyTransparentView`
+ * (the palette/menu toggle) both go through.
+ */
+export function ViewToolbar({className = BAR}: {className?: string}) {
+  const mode = useTopologyViewStore((s) => s.mode);
+  return (
+    <div className={className} role="group" aria-label="View" data-mode-toolbar="view">
+      <label className="flex items-center gap-1" title="Default, or Transparent: plates and solids drawn see-through, beams/stiffeners/girders stay solid">
+        View
+        <select
+          className={`${FIELD} max-w-32`}
+          aria-label="View"
+          value={mode}
+          onChange={(e) => setTopologyViewMode(e.target.value as TopologyViewMode)}
+        >
+          <option value="default">Default</option>
+          <option value="transparent">Transparent</option>
+        </select>
+      </label>
+    </div>
+  );
+}
+
 /** Re-render when anything the builder's buttons show changes (the model, history, compile, the tools, the view). */
 function useBuilderKey(): void {
   useCellBuilderStore(
@@ -400,6 +430,7 @@ export const CORE_MODE_TOOLBARS: Readonly<Record<CoreModeToolbarId, React.FC>> =
   section: () => <SectionToolbar />,
   representation: () => <RepresentationToolbar />,
   colorBy: () => <ColorByToolbar />,
+  view: () => <ViewToolbar />,
 };
 
 /** The core toolbars named by `ids`, in that order, a divider between; an unknown id is skipped. */

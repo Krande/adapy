@@ -188,7 +188,9 @@ export function desktopUiShellSpec(): UiShellSpec {
           id: Mode.TopologyOutput,
           label: "Model",
           hint: "The model, its tree and properties",
-          toolbars: ["section", "representation", "colorBy"],
+          // T3: "view" (Default/Transparent) is here, not on FEM Results or Build -- it is
+          // Topology Output's own "the compiled model" control, like colorBy on this same mode.
+          toolbars: ["section", "representation", "colorBy", "view"],
           // C2: this mode's "Colour by" paints the compiled model's OWN design properties
           // (Material, Section, Thickness) -- its own colouring, not an FEA result's. Declaring
           // `sceneColor: "own"` takes the scene-colour ownership off the FEA field while this
