@@ -2,6 +2,13 @@
 
 
 
+## v0.190.1 (2026-12-02)
+
+### Fix
+
+* fix(cad): one source loader for worker and browser; Pyodide STEP reads use adacpp&#39;s C++ parser; strict STEP reads never drop solids (#633) ([`f7b3abe`](https://github.com/Krande/adapy/commit/f7b3abe12e364e74fe34e8abf81452f9e1e8d442))
+
+
 ## v0.190.0 (2026-12-02)
 
 ### Feature
