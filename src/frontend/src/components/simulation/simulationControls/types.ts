@@ -33,6 +33,21 @@ export interface SimulationBodyProps extends ResultControlsOptions {
      * Default true.
      */
     builtinTabs?: boolean;
+    /** Model before Results in the tab strip. Core's own panel: true; here default false. */
+    modelTabFirst?: boolean;
+    /**
+     * Fold plugin tabs that share an `asTab.group` into one tab with sub-tabs. Core's own
+     * panel: true; here default false (each plugin tab on its own, as before).
+     */
+    groupPluginTabs?: boolean;
+}
+
+/** How a UI lays out the Simulation panel's tabs (see `SimulationBodyProps`). */
+export interface SimulationTabLayout {
+    excludeDockedTabs?: boolean;
+    builtinTabs?: boolean;
+    modelTabFirst?: boolean;
+    groupPluginTabs?: boolean;
 }
 
 export interface ControlPanelProps {

@@ -212,7 +212,7 @@ def _open_part(
     reader = cases.reader
     reader.load_step(None, cards=set())
     header = Sif2Mesh(reader).convert(name_path)
-    attach_sesam_metadata(header, reader, sin)
+    attach_sesam_metadata(header, reader, sin, concepts=iref is None)
     cases.mesh = header.mesh
     cards = {c for c in _RV_TYPE_NAMES if c in sin.type_blocks}
     part = _Part(cases, cards, read_lis_eigen_data(name_path))

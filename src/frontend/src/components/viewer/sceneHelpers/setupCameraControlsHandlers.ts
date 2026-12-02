@@ -1,17 +1,8 @@
 import * as THREE from "three";
-import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {centerViewOnSelection} from "@/utils/scene/centerViewOnSelection";
 import {OrbitControls} from "three/examples/jsm/controls/OrbitControls";
-import {useGalleryStore} from "@/state/galleryStore";
-import {useMeStore} from "@/state/meStore";
-import {useViewMetricsStore} from "@/state/viewMetricsStore";
-import {CORE_PANEL_IDS, toggle as togglePanel} from "@/layout/panelActions";
-import {useTreeViewStore} from "@/state/treeViewStore";
 import CameraControls from "camera-controls";
-import {copySelectionNames} from "@/utils/clipboard/copySelectionNames";
-import {toggleTreeFocus} from "@/utils/tree_view/treeKeyboard";
-import {groupSelectionFromKeyboard} from "@/utils/groups/groupShortcut";
 import {applyAdaptiveClipping} from "@/components/viewer/sceneHelpers/adaptiveClipping";
 import {frameBox, zoomToAll} from "@/components/viewer/sceneHelpers/cameraFit";
 import {DEFAULT_VIEW} from "@/viewport/api/cameraFrame";
@@ -19,17 +10,16 @@ import {DEFAULT_VIEW} from "@/viewport/api/cameraFrame";
 // The camera fits live in ./cameraFit (light enough for the plugin verbs and tests to import);
 // re-exported here, where their callers have always found them.
 export {frameBox, zoomToAll};
-import {selectChildLevel, selectParentLevel, selectSibling} from "@/utils/tree_view/treeNavigation";
-import {useCellBuilderStore, needsPreviewCompile} from "@/state/cellBuilderStore";
+import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import {frameCells} from "@/utils/scene/frameCells";
 import {requestRender} from "@/state/perfStore";
 import {historyShortcutHandlers, viewportShortcutHandlers} from "@/viewport/api/viewportShortcuts";
+import {viewerShortcutHandlers} from "./viewerShortcuts";
 import {bindCoreShortcuts, type CoreShortcutHandler} from "@/layout/shortcuts";
 import {installShortcutDispatcher} from "@/layout/shortcutDispatch";
 import {bindViewerHistoryReset} from "@/utils/scene/viewerHistoryBindings";
 import {anyShownRange} from "@/utils/mesh_select/selectionSets";
 import {selectAllRanges} from "@/utils/scene/selectionCommands";
-import {openLocalFilePicker} from "@/utils/scene/handlers/localOpenPlan";
 
 export function setupCameraControlsHandlers(
     scene: THREE.Scene,
@@ -80,16 +70,10 @@ export function setupCameraControlsHandlers(
     // listener ignores keys typed into a field and keys a widget already handled.
     const live = () => inScope;
     const shortcut = (run: () => void | boolean, when: CoreShortcutHandler["when"] = live): CoreShortcutHandler => ({run, when});
-    const copyNames = () => {
-        const selectedObjects = useSelectedObjectStore.getState().selectedObjects;
-        void copySelectionNames().then((n) => {
-            if (n === 0) console.warn("Shift+C: nothing copied");
-        });
-    };
-    // Inside a tree Shift+Arrow is the tree's own: grow or shrink the selection by a row.
-    // Traversing levels as well would replace the range the tree just extended.
-    const outsideTree: CoreShortcutHandler["when"] = (e) =>
-        inScope && !(e?.target as HTMLElement | null | undefined)?.closest?.('[role="tree"]');
+    // The viewer's keys share the viewport's scope; one with a condition of its own (the tree-level
+    // keys, outside a tree) needs both.
+    const scoped = (run: () => void | boolean, when?: CoreShortcutHandler["when"]): CoreShortcutHandler =>
+        shortcut(run, when ? (e) => live() && when(e) : live);
     // The procedural cell builder has its own history and takes Ctrl+Z / Ctrl+Y first.
     const history = (step: () => void) => () => {
         if (useCellBuilderStore.getState().active !== null) return false;
@@ -97,58 +81,16 @@ export function setupCameraControlsHandlers(
     };
     const unbindShortcuts = bindCoreShortcuts({
         ...historyShortcutHandlers((step) => shortcut(history(step))),
-        "core:group-selection": shortcut(() => void groupSelectionFromKeyboard()),
         // Hide / show, fit, the named views and the camera keys are the viewport's, three.js or not.
         ...viewportShortcutHandlers(shortcut),
-        // Shift+Enter: preview-compile the current (uncommitted) procedural model -- the fast
-        // path when editing. Only when there is something to compile (mirrors the Compile
-        // button's disabled state, see needsPreviewCompile); otherwise the key is not ours.
-        "core:builder-compile": shortcut(() => {
-            const cb = useCellBuilderStore.getState();
-            if (!(cb.active && needsPreviewCompile(cb))) return false;
-            void cb.compilePreviewSelected();
-        }),
-        "core:toggle-gallery": shortcut(() => useGalleryStore.getState().toggle()),
-        "core:toggle-options": shortcut(() => void togglePanel(CORE_PANEL_IDS.options)),
-        // The admin panel, toggled -- offered to the same people as Options' "Admin panel" button;
-        // for anyone else the key does nothing.
-        "core:toggle-admin": shortcut(() => {
-            if (!useMeStore.getState().isAdmin) return false;
-            togglePanel(CORE_PANEL_IDS.admin);
-        }),
-        // Start / end a render-profiling session (administrators only). A render is requested so
-        // the profiler sees the switch at once, not on the next camera move.
-        "core:render-profiling": shortcut(() => {
-            if (!useMeStore.getState().isAdmin) return false;
-            const m = useViewMetricsStore.getState();
-            m.setCollectRenderMetrics(!m.collectRenderMetrics);
-            requestRender();
-        }),
-        // Open the tree at the selected element and focus it for the arrow keys (or, open but
-        // unfocused, just focus it there). Closing is Shift+T or Esc from INSIDE the tree,
-        // handled by the trees themselves -- a focused tree consumes its keys.
-        "core:tree-focus": shortcut(() => toggleTreeFocus()),
-        "core:copy-names": shortcut(copyNames),
-        // Ctrl/Cmd+C copies the selection's names -- the levels' own names when levels are
-        // picked in the tree -- unless the user has highlighted text, which the browser copies.
-        "core:copy-names-ctrl": shortcut(() => {
-            if ((window.getSelection()?.toString() ?? "").length > 0) return false;
-            if (useSelectedObjectStore.getState().selectedObjects.size === 0 && !useTreeViewStore.getState().tree?.selectedNodes.length) return false;
-            copyNames();
-        }),
+        // Compile, gallery, Options, tree focus, copy names, ... -- the viewer's, three.js or not.
+        ...viewerShortcutHandlers(scoped),
         // Ctrl+A selects every shown element; with nothing to select the key is the browser's.
+        // (Reads this viewport's batched meshes.)
         "core:select-all": shortcut(() => {
             if (!anyShownRange(scene)) return false;
             selectAllRanges();
         }),
-        // Ctrl+O: File -> Open. The picker opens from this key press (a user gesture).
-        "core:open-file": shortcut(() => openLocalFilePicker()),
-        // Tree-level traversal from the current selection. Never opens the tree panel -- see
-        // utils/tree_view/treeNavigation.
-        "core:select-parent": shortcut(() => void selectParentLevel(), outsideTree),
-        "core:select-child": shortcut(() => void selectChildLevel(), outsideTree),
-        "core:select-prev-sibling": shortcut(() => void selectSibling(-1), outsideTree),
-        "core:select-next-sibling": shortcut(() => void selectSibling(1), outsideTree),
     });
     const releaseDispatcher = installShortcutDispatcher();
 

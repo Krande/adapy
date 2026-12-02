@@ -27,11 +27,11 @@ import { runtime } from "@/runtime/config";
 import { makePluginContext } from "@/plugins";
 import SimWindowFrame, { type SimFrameMode } from "./SimWindowFrame";
 import FemConceptsPanel from "./FemConceptsPanel";
-import { LEGEND_TAB, MODEL_TAB } from "./simPanelTabs";
+import { LEGEND_TAB, MODEL_TAB, simGroupOf, simStripItems } from "./simPanelTabs";
 import ColorLegend from "../viewer/ColorLegend";
 import { useSimulationTabs, type SimulationTabs } from "./simulationControls/useSimulationTabs";
 import type { ResultControlsOptions, SimulationBodyProps, SimulationControlsProps } from "./simulationControls/types";
-import { AnimationTab, PluginTabBody, SimTabStrip } from "./simulationControls/tabs";
+import { AnimationTab, PluginTabBody, SimSubTabStrip, SimTabStrip } from "./simulationControls/tabs";
 import { FeaModeControls } from "./simulationControls/FeaModeControls";
 import { GltfClipControls } from "./simulationControls/GltfClipControls";
 
@@ -43,8 +43,10 @@ export { SimTabButton } from "./simulationControls/tabs";
 export const SimulationContent: React.FC<{sim: SimulationTabs} & ResultControlsOptions> = ({sim, ...display}) => {
     const {
         forcedTabId, stores, tabs, legendTab, modelTab, activeTab, selectTab, activePluginTab,
-        sessionActive, hasResults, showSimData, togglePanel, builtin,
+        sessionActive, hasResults, showSimData, togglePanel, builtin, modelTabFirst, groupPluginTabs,
     } = sim;
+    // The group the tab on show belongs to, when this UI folds groups: its members as sub-tabs.
+    const group = groupPluginTabs && !forcedTabId ? simGroupOf(simStripItems(tabs, true), activeTab) : null;
     return (
         <div className="flex flex-col gap-2 min-w-0">
             {!forcedTabId && (builtin ? tabs.length > 0 || legendTab || modelTab : tabs.length > 1) && (
@@ -56,7 +58,12 @@ export const SimulationContent: React.FC<{sim: SimulationTabs} & ResultControlsO
                     activeTab={activeTab}
                     onSelect={selectTab}
                     ctxFor={(pid) => makePluginContext(pid, stores)}
+                    modelFirst={modelTabFirst}
+                    groupTabs={groupPluginTabs}
                 />
+            )}
+            {group && group.members.length > 1 && (
+                <SimSubTabStrip group={group.group} members={group.members} activeTab={activeTab} onSelect={selectTab} />
             )}
             {!builtin && !activePluginTab ? (
                 <p className="text-xs italic text-gray-400" data-testid="sim-no-tools">
@@ -86,9 +93,18 @@ export const SimulationContent: React.FC<{sim: SimulationTabs} & ResultControlsO
 };
 
 /** The Simulation panel's content, with its own tab state. */
-export const SimulationBody: React.FC<SimulationBodyProps> = ({forcedTabId, excludeDockedTabs, builtinTabs, ...display}) => (
-    <SimulationContent sim={useSimulationTabs(forcedTabId, {excludeDockedTabs, builtinTabs})} {...display}/>
+export const SimulationBody: React.FC<SimulationBodyProps> = ({
+    forcedTabId, excludeDockedTabs, builtinTabs, modelTabFirst, groupPluginTabs, ...display
+}) => (
+    <SimulationContent
+        sim={useSimulationTabs(forcedTabId, {excludeDockedTabs, builtinTabs, modelTabFirst, groupPluginTabs})}
+        {...display}
+    />
 );
+
+/** Core's own UI lays its Simulation panel out so: the FE model before its results, and a
+ *  plugin's grouped tabs folded into one tab each. A shell using `SimulationBody` picks its own. */
+export const CORE_TAB_LAYOUT = {modelTabFirst: true, groupPluginTabs: true} as const;
 
 /** The result controls on their own -- the FEA transport and pickers, or the GLTF clip
  *  controls -- without the tab strip, the data table or the plugin panels. Nothing when
@@ -105,7 +121,7 @@ export const AnimationControls: React.FC<ResultControlsOptions> = (display) => {
 
 /** The classic frame: `SimWindowFrame`, docked in the menu column, floating, or a whole window. */
 const SimulationControls: React.FC<SimulationControlsProps> = ({initialMode = "docked", forcedTabId}) => {
-    const sim = useSimulationTabs(forcedTabId);
+    const sim = useSimulationTabs(forcedTabId, CORE_TAB_LAYOUT);
     const [mode, setMode] = useState<SimFrameMode>(initialMode);
 
     return (

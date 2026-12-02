@@ -690,7 +690,21 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          translation to the drawn group itself, the same offset the cell container carries, so
 //          a plugin's lines sit on the cells whatever the recentring. `formatLength` (the cell
 //          dimension's own "6.875m" formatter) is re-exported alongside it.
-export const PLUGIN_API_VERSION = "1.44.0";
+// 1.45.0 — `asTab.group`: a plugin declares which of its Simulation tabs belong together
+//          ("Capacity"). How a group is shown is each UI's choice: core's own Simulation panel
+//          (`SimulationControls`) folds a group into ONE tab with its members as sub-tabs; the
+//          embeddable `SimulationBody` does so only when asked (`groupPluginTabs`), so a shell
+//          keeps its layout unless it opts in. Likewise `modelTabFirst` (Model before Results),
+//          on in core's own panel and off in `SimulationBody` unless asked. Additive: a plugin
+//          that names no group, or a host that predates it, shows each tab as before.
+//          Also: files dragged from the desktop and dropped anywhere on the window open core's
+//          "Store dropped files" dialog (scope, folder, open after storing; GLB / glTF may open
+//          without storing), in every UI under core's root. A shell takes the drop itself with
+//          `setFileDropHandler(fn)` (called with the files) or turns the layer off with
+//          `setFileDropHandler(false)`; `null` restores core's dialog. It returns the undo. A drop
+//          an inner zone claims (`preventDefault`) never reaches it. Additive: a shell that does
+//          not call it gets the dialog.
+export const PLUGIN_API_VERSION = "1.45.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(

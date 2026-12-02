@@ -1231,8 +1231,12 @@ def _super_element_selection(super_element) -> list | None:
     return None
 
 
-def attach_sesam_metadata(result: "FEAResult", reader: SinReader, sin: SinFile) -> None:
-    """The deck's named sets and result case names, read from records ``reader`` has parsed."""
+def attach_sesam_metadata(result: "FEAResult", reader: SinReader, sin: SinFile, *, concepts: bool = True) -> None:
+    """The deck's named sets and result case names, read from records ``reader`` has parsed.
+
+    ``concepts``: also its supports, masses and load scenarios (``fem_concepts``). A superelement
+    of an assembly says no: they are in its own frame and the merged result has no one frame for
+    them."""
     from ada.fem.formats.sesam.results.case_names import (
         result_case_names,
         selectable_result_cases,
@@ -1253,6 +1257,19 @@ def attach_sesam_metadata(result: "FEAResult", reader: SinReader, sin: SinFile) 
     from ada.fem.formats.sesam.results.structural import read_buckling_factors
 
     result.buckling_factors = read_buckling_factors(sin)
+    result.sesam_fem_concepts = _read_fem_concepts_or_none(sin) if concepts else None
+
+
+def _read_fem_concepts_or_none(sin: SinFile):
+    """The deck's ``fem_concepts``; a deck whose loads cannot be read has none, and is still read."""
+    from ada.config import logger
+    from ada.fem.formats.sesam.results.fem_concepts import read_fem_concepts
+
+    try:
+        return read_fem_concepts(sin)
+    except Exception as why:
+        logger.warning("SIN fem_concepts not read: %s", why)
+        return None
 
 
 def _refuse_selected_without_mesh(sin: SinFile) -> None:
@@ -1770,7 +1787,14 @@ class SinStreamReader:
         return None
 
     def try_fem_concepts(self):
-        return None
+        """The deck's supports, point masses and load scenarios for the manifest's ``fem_concepts``
+        (see :func:`~.fem_concepts.read_fem_concepts`), read with the header by
+        :func:`attach_sesam_metadata` so a streamed and a materialised bake agree.
+
+        One superelement only: an assembly's superelements are placed and merged, and the records of
+        each are in its own frame, so an assembly contributes nothing here rather than loads drawn
+        in the wrong place."""
+        return getattr(self._stream.header, "sesam_fem_concepts", None)
 
     def try_groups(self):
         """The deck's named sets (an assembly's, merged) and the sets the reader made
