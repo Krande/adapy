@@ -24,6 +24,7 @@ import json
 import time
 import uuid
 from dataclasses import asdict, dataclass
+from typing import Callable
 
 import nats
 from nats.js.api import ConsumerConfig, RetentionPolicy, StreamConfig
@@ -31,6 +32,7 @@ from nats.js.errors import (
     BadRequestError,
     BucketNotFoundError,
     KeyNotFoundError,
+    KeyWrongLastSequenceError,
     NotFoundError,
 )
 
@@ -103,6 +105,12 @@ class Job:
     # (``browser_jobs``), kept but never published to a pool unless the browser hands it to one
     # (``"worker"`` then). None: an ordinary job.
     run_on: str | None = None
+    # The delivery running the job (a token the worker draws per delivery) and when it last said
+    # so: the worker refreshes ``lease_at`` beside its JetStream lease (``refresh_lease``). A
+    # redelivery that finds the job ``running`` under another, freshly refreshed owner is a
+    # duplicate of a job still being run, and is dropped instead of starting a second run.
+    lease_owner: str | None = None
+    lease_at: float = 0.0
 
     def to_json(self) -> bytes:
         return json.dumps(asdict(self)).encode("utf-8")
@@ -1012,6 +1020,50 @@ class JobQueue:
         self._wrote(self._kv)
         await self._kv.put(job.job_id, job.to_json())
 
+    #: Attempts of a compare-and-set write before it gives up on a record others keep changing.
+    _CAS_ATTEMPTS = 8
+
+    async def update_if(self, job_id: str, when: Callable[[Job], bool], **fields) -> Job | None:
+        """``update``, as a COMPARE-AND-SET on the record's KV revision: the fields are written only
+        if ``when(job)`` holds for the record as it is at the moment of writing. A write that lost a
+        race to another writer re-reads and decides again, so a stale decision -- say, a late
+        redelivery's "give up on this job" -- can never land over a newer state (a ``done``).
+        Returns the written job, or None when there is no such job or ``when`` said no."""
+        for _ in range(self._CAS_ATTEMPTS):
+            try:
+                entry = await self._kv.get(job_id)
+            except (KeyNotFoundError, BucketNotFoundError):
+                return None
+            if entry.value is None:
+                return None
+            job = Job.from_json(entry.value)
+            if not when(job):
+                return None
+            for k, v in fields.items():
+                setattr(job, k, v)
+            job.updated_at = time.time()
+            self._wrote(self._kv)
+            try:
+                await self._kv.update(job_id, job.to_json(), last=entry.revision)
+            except KeyWrongLastSequenceError:
+                continue  # someone wrote in between: look again
+            return job
+        logger.warning("queue: gave up a compare-and-set write of job %s after %d tries", job_id, self._CAS_ATTEMPTS)
+        return None
+
+    async def update_unless_terminal(self, job_id: str, **fields) -> Job | None:
+        """``update`` unless the job already ended (``done`` / ``error`` / ``cancelled``), as a
+        compare-and-set (:meth:`update_if`). None when it had ended, or does not exist."""
+        return await self.update_if(job_id, lambda j: j.status not in self._TERMINAL_STATUSES, **fields)
+
+    async def refresh_lease(self, job_id: str, owner: str) -> bool:
+        """Stamp ``lease_at`` of a job ``owner`` is running (compare-and-set: never over a status
+        another writer set meanwhile). False when the job is no longer running under ``owner``."""
+        job = await self.update_if(
+            job_id, lambda j: j.status == JOB_STATUS_RUNNING and j.lease_owner == owner, lease_at=time.time()
+        )
+        return job is not None
+
     # Terminal statuses whose KV entry is disposable once the client has had a
     # chance to read the final state. The durable record lives in Postgres
     # (audit_log / audit runs) and S3 (derived blobs, profiles) — the KV is only
@@ -1316,9 +1368,16 @@ class JobQueue:
     # *crashed* worker is detected. Keep it a few minutes: long enough to absorb
     # a brief event-loop stall, short enough that a poison/OOM job dead-letters
     # in minutes. Must be comfortably larger than the worker's refresh cadence.
+    #
+    # A POOL MAY SET ITS OWN (``ack_wait_s``; the worker reads ``ADA_WORKER_ACK_WAIT_S``, see
+    # ``worker.pools.ack_wait_seconds``). For a long-running pool -- an external provider's
+    # multi-hour exports on a few licensed seats -- 15-30 min is recommended: one missed refresh or
+    # a short connection drop then no longer lapses the lease and queues a redelivery of a job that
+    # is still running. The 30 s in_progress refresh stays as it is; a dead worker's job is then
+    # retried after that longer window instead of ~3 min.
     _ACK_WAIT_SECONDS = 3 * 60
 
-    async def pull_subscribe(self, capability: str | None = None):
+    async def pull_subscribe(self, capability: str | None = None, *, ack_wait_s: float | None = None):
         """Create a per-pool durable pull-subscriber on the work-queue stream.
 
         Each worker pool subscribes to ONE capability subject suffix
@@ -1334,18 +1393,60 @@ class JobQueue:
         Idempotent: ``pull_subscribe`` matches an existing durable by
         name if the config is compatible, so multiple pods in the
         same pool share one cursor.
+
+        ``ack_wait_s``: this pool's own lease window (None: the default). A durable consumer
+        that already exists keeps the config it was created with, so an EXPLICIT ``ack_wait_s``
+        that differs from it is applied to it here (``ack_wait`` is editable on a live consumer).
+        The default never overrides an existing consumer -- pods of one pool that disagree would
+        otherwise flip it back and forth -- so to go back, set the default (180) explicitly.
         """
         cap = (capability or self.DEFAULT_CAPABILITY).strip().lower()
         filter_subject = f"{self._cfg.subject}.{cap}"
         durable = f"{self._cfg.durable}-{cap}"
+        ack_wait = float(ack_wait_s) if ack_wait_s else float(self._ACK_WAIT_SECONDS)
+        if ack_wait_s:
+            await self._apply_ack_wait(durable, ack_wait)
         return await self._js.pull_subscribe(
             subject=filter_subject,
             durable=durable,
             config=ConsumerConfig(
-                ack_wait=self._ACK_WAIT_SECONDS,
+                ack_wait=ack_wait,
                 filter_subject=filter_subject,
             ),
         )
+
+    async def _apply_ack_wait(self, durable: str, ack_wait: float) -> None:
+        """Bring an EXISTING durable consumer's ``ack_wait`` to ``ack_wait`` seconds. Nothing to do
+        when it does not exist yet (``pull_subscribe`` creates it with the value) or already has it.
+        A refusal (a credential without consumer-create rights) is logged with the manual step."""
+        try:
+            info = await self._js.consumer_info(self._cfg.stream, durable)
+        except NotFoundError:
+            return
+        except Exception as exc:  # noqa: BLE001 - the subscribe below still works, on the old window
+            logger.warning("queue: could not read consumer %s to set its ack_wait: %s", durable, exc)
+            return
+        config = info.config
+        if config.ack_wait is not None and abs(float(config.ack_wait) - ack_wait) < 1.0:
+            return
+        before = config.ack_wait
+        config.ack_wait = ack_wait
+        try:
+            await self._js.add_consumer(self._cfg.stream, config=config)
+        except Exception as exc:  # noqa: BLE001 - see the log line for the manual step
+            logger.warning(
+                "queue: could not change consumer %s's ack_wait from %ss to %ss (%s); set it by hand: "
+                "nats consumer edit %s %s --wait %ds",
+                durable,
+                before,
+                ack_wait,
+                exc,
+                self._cfg.stream,
+                durable,
+                int(ack_wait),
+            )
+            return
+        logger.info("queue: consumer %s ack_wait %ss -> %ss", durable, before, ack_wait)
 
     async def pending_pools(self) -> dict[str, int] | None:
         """Messages held in the stream per pool, ``{capability token: count}``, in ONE request.

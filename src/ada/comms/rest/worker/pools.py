@@ -62,6 +62,46 @@ POOL_STREAK_LIMIT = max(1, int(os.environ.get("ADA_WORKER_POOL_STREAK_LIMIT", "8
 # stays free to fire these.
 IN_PROGRESS_REFRESH_SECONDS = 30
 
+# A job record ``running`` under another delivery whose ``lease_at`` is younger than this is being
+# run right now (that delivery refreshes it every IN_PROGRESS_REFRESH_SECONDS): a redelivery of it
+# is a duplicate and is dropped. Older means its runner is gone, and the redelivery runs it again.
+LEASE_FRESH_SECONDS = 3 * IN_PROGRESS_REFRESH_SECONDS
+
+# The smallest ack_wait a pool may set: comfortably above the refresh cadence.
+MIN_ACK_WAIT_SECONDS = 3 * IN_PROGRESS_REFRESH_SECONDS
+
+
+def ack_wait_seconds(capability: str, environ: dict[str, str] | None = None) -> float | None:
+    """A pool's own JetStream lease window (``JobQueue.pull_subscribe``'s ``ack_wait_s``), or None
+    for the default. ``ADA_WORKER_ACK_WAIT_S`` is either one number of seconds for every pool this
+    worker serves, or a comma list ``pool=seconds`` (``"vendor=1800,base=180"``; a bare number in
+    the list is the value for the pools not named). 15-30 min is the recommendation for a pool
+    running an external provider's multi-hour jobs. A value below MIN_ACK_WAIT_SECONDS is raised to
+    it; one that does not parse is ignored (with a warning)."""
+    raw = str((os.environ if environ is None else environ).get("ADA_WORKER_ACK_WAIT_S", "") or "").strip()
+    if not raw:
+        return None
+    cap = capability.strip().lower()
+    chosen: str | None = None
+    fallback: str | None = None
+    for part in (p.strip() for p in raw.split(",") if p.strip()):
+        name, sep, value = part.partition("=")
+        if not sep:
+            fallback = name
+        elif name.strip().lower() == cap:
+            chosen = value.strip()
+    value = chosen if chosen is not None else fallback
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        logger.warning("worker: ADA_WORKER_ACK_WAIT_S has %r for pool %s, which is not a number; ignored", value, cap)
+        return None
+    if seconds <= 0:
+        return None
+    return max(float(MIN_ACK_WAIT_SECONDS), seconds)
+
 
 # How often the worker re-publishes its registration. Also, incidentally, the
 # only round-trip to the bus an IDLE worker makes: a pull fetch that times out
