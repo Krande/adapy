@@ -49,6 +49,7 @@ from .asset_exports import (
     update_asset_export_item,
 )
 from .asset_sweeps import (
+    AUTO_RESUME_CAP,
     acquire_asset_worker_slot,
     add_asset_sweep_run_warnings,
     asset_sweep_item_status,
@@ -59,8 +60,10 @@ from .asset_sweeps import (
     count_asset_sweep_items,
     finish_asset_sweep_run,
     get_asset_sweep_run,
+    hand_off_asset_sweep_runs,
     heartbeat_asset_sweep_run,
     insert_asset_sweep_run,
+    interrupted_asset_sweep_runs,
     list_asset_sweep_runs,
     merge_asset_sweep_run_summary,
     pending_asset_sweep_items,
@@ -390,6 +393,9 @@ __all__ = [
     "insert_asset_sweep_run",
     "running_asset_sweep",
     "heartbeat_asset_sweep_run",
+    "AUTO_RESUME_CAP",
+    "interrupted_asset_sweep_runs",
+    "hand_off_asset_sweep_runs",
     "finish_asset_sweep_run",
     "cancel_asset_sweep_run",
     "update_asset_sweep_item",

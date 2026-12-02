@@ -787,6 +787,15 @@ const ProviderSweepRuns: React.FC<{
                                     took {duration(Date.parse(r.finished_at) - Date.parse(r.created_at))}
                                 </span>
                             )}
+                            {!!r.resumed_count && (
+                                <span
+                                    className="text-gray-500"
+                                    title={`Its driver was lost (an API restart) and the run went on: last resumed ${fmt(r.last_resumed_at ?? null)} by ${r.last_resumed_by ?? "?"}`}
+                                >
+                                    resumed {r.resumed_count}×
+                                    {r.auto_resumed_count ? ` (${r.auto_resumed_count} auto)` : ""}
+                                </span>
+                            )}
                             {r.status === "running" && <ToastToggle run={r} />}
                             {r.status === "running" &&
                                 (r.skip_position != null ? (

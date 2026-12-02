@@ -220,6 +220,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 background_tasks.profile_parser_loop(storage, app.state.db_pool),
                 name="audit-profile-parser",
             )
+        # Provider sweeps outlive the API process that drives them: a running sweep whose driver is
+        # gone (a restart, a rolling redeploy) is adopted and resumed here -- now, and every half
+        # minute -- by exactly one instance (routes/asset_sweeps.py, migration 062).
+        app.state.sweep_adoption_task = None
+        if app.state.db_pool is not None:
+            from .routes.asset_sweeps import sweep_adoption_loop
+
+            app.state.sweep_adoption_task = asyncio.create_task(
+                sweep_adoption_loop(rest_ctx, app.state.db_pool),
+                name="asset-sweep-adoption",
+            )
         # Database retention (Admin -> Database): once a day, prune each area an admin gave a
         # retention. Idle -- one settings read an hour -- until one is set.
         app.state.db_retention_task = None
@@ -269,6 +280,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if app.state.dev_connections is not None:
             app.state.dev_connections.start()
         yield
+        # Hand the sweeps this instance drives to the next one FIRST, while the pool is up: stop
+        # adopting (so this instance does not take back what it hands off), stop the drivers --
+        # leaving their provider jobs running -- and mark their runs adoptable at once.
+        task = app.state.sweep_adoption_task
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                logger.debug("background task sweep_adoption_task cancelled")
+        if app.state.db_pool is not None:
+            from .routes.asset_sweeps import hand_off_sweeps
+
+            try:
+                await hand_off_sweeps(app.state.db_pool)
+            except Exception:
+                logger.exception("asset sweeps: the hand-off at shutdown failed; they are adopted once stale")
         if app.state.dev_connections is not None:
             app.state.dev_connections.stop()
         # Cancel scheduler + issue bot first so a tick in flight
