@@ -25,6 +25,7 @@ import type {
   FeaManifest,
   ProceduralBlueprintOption,
   ProceduralCompileResponse,
+  ProceduralCompiledTicket,
   ProceduralDoc,
   ProceduralEngineDetail,
   ProceduralEngineDoc,
@@ -304,6 +305,26 @@ export class RESTProceduralModelCapability implements ProceduralModelCapability 
   async jobStatus(jobId: string): Promise<ConvertResponse> {
     const { viewerApi } = await api();
     return await viewerApi.convertStatus(jobId);
+  }
+
+  async compiledTicket(
+    scope: string,
+    modelId: string,
+    doc: unknown,
+    opts: { lod: "sim" | "detail"; engine?: string | null },
+  ): Promise<ProceduralCompiledTicket> {
+    const { viewerApi } = await api();
+    return await viewerApi.proceduralCompiledTicket(scope, modelId, doc, opts);
+  }
+
+  async storeCompiled(
+    scope: string,
+    modelId: string,
+    bytes: Uint8Array,
+    ticket: ProceduralCompiledTicket,
+  ): Promise<{ key: string; current: boolean }> {
+    const { viewerApi } = await api();
+    return await viewerApi.putProceduralCompiled(scope, modelId, bytes, ticket);
   }
 
   async fetchCompileLog(

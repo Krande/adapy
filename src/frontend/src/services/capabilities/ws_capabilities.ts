@@ -57,6 +57,7 @@ import type {
   ProceduralEngineDoc,
   ProceduralEngineResolved,
   ProceduralModelDetail,
+  ProceduralCompiledTicket,
   ProceduralRelocationResult,
   ProceduralXlsxDetect,
   ScopeUrl,
@@ -483,6 +484,25 @@ export class WSProceduralModelCapability implements ProceduralModelCapability {
 
   async jobStatus(_jobId: string): Promise<ConvertResponse> {
     return this.unavailable("jobStatus");
+  }
+
+  // No server store to keep a compile in: a local process's browser build stays local.
+  async compiledTicket(
+    _scope: string,
+    _modelId: string,
+    _doc: unknown,
+    _opts: { lod: "sim" | "detail"; engine?: string | null },
+  ): Promise<ProceduralCompiledTicket> {
+    return this.unavailable("compiledTicket");
+  }
+
+  async storeCompiled(
+    _scope: string,
+    _modelId: string,
+    _bytes: Uint8Array,
+    _ticket: ProceduralCompiledTicket,
+  ): Promise<{ key: string; current: boolean }> {
+    return this.unavailable("storeCompiled");
   }
 
   async fetchCompileLog(

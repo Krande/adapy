@@ -1,4 +1,4 @@
-// The builder compiles in the browser by default, LOCAL ONLY; committing stores the model.
+// The builder compiles in the browser by default; committing stores the model.
 //
 // A real build needs Pyodide, which `node --test` does not run, so this pins the routing at the
 // source (as replaceSource.test.ts does for the loaders):
@@ -6,7 +6,8 @@
 //    a template builds nothing until asked), and reach the server worker only when the execution policy's "procedural_compile"
 //    order says so (worker first, or after a failed browser build) or when the build has no
 //    browser path (services/compute/proceduralBrowserEngine, tested on its own);
-//  - the browser build uploads nothing: no server compile/preview call, no blob write;
+//  - the browser build asks the server to build nothing; it stores its GLB as the model's
+//    one stored compile in the background, after it is shown (compiledUpload.test.ts);
 //  - commit still saves the document on the server (commitModel), not a worker job.
 import {test} from "node:test";
 import assert from "node:assert/strict";
@@ -50,11 +51,23 @@ test("the policy order decides; server-only builds stay unjudged worker jobs", (
   assert.match(b, /if \(outcome === "server-only"\) return \{ runOnWorker: false \};/);
 });
 
-test("the browser build is local only", () => {
+test("the browser build is shown first and stored on the server in the background", () => {
   const start = jobs.indexOf("const runBrowserCompile = async");
   const end = jobs.indexOf("const routeBuild", start);
   const b = jobs.slice(start, end);
   assert.ok(start >= 0 && end > start);
+  // The ticket is asked for when the build starts (the server orders compiles by it), only
+  // where the transport has a server store, and its failure never fails the build.
+  assert.match(b, /supports\("storeCompiled"\)[\s\S]*?compiledTicket\([\s\S]*?\.catch\(\(\) => null\)/);
+  assert.ok(b.indexOf("compiledTicket(") < b.indexOf("compileProceduralViaPyodide("), "ticket before the build");
+  // The upload starts after the model is shown and is never awaited by the build.
+  const shownAt = b.indexOf("load_glb_from_bytes(");
+  const uploadAt = b.indexOf("scheduleCompiledUpload(");
+  assert.ok(shownAt >= 0 && uploadAt > shownAt, "uploaded after it is shown");
+  assert.match(b, /void import\("@\/services\/conversion\/compiledUpload"\)/);
+  assert.ok(!/await [^;]*scheduleCompiledUpload/.test(b), "the view never waits on the upload");
+  // Once stored, the result carries the stored key, as a server build's does.
+  assert.match(b, /set\(\{ compileJob: \{ \.\.\.shown, derivedKey: stored\.key \} \}\)/);
   assert.match(b, /compileProceduralViaPyodide\(/);
   // An engine a baked plugin wheel registers runs through that plugin's install plan.
   assert.match(b, /route\.kind === "baked"[\s\S]*?runProceduralEngineViaPyodide\(route\.engine, doc, \{ onLog, lod, signal \}\)/);
@@ -64,6 +77,7 @@ test("the browser build is local only", () => {
   assert.match(b, /load_glb_from_bytes\(bytes, sourceName, false, "replaceSource"\)/);
   // Each LOD loads under its own source, as the server results do (viewResult).
   assert.match(b, /lod === "detail" \? `procedural-detail:\$\{active\.name\}` : `procedural:\$\{active\.name\}`/);
+  // The build itself never asks the server to build it, nor writes anywhere but the stored compile.
   for (const server of ["previewModel", "compileModel", "putBlob", "uploadDerived", "fetch("]) {
     assert.ok(!b.includes(server), `the browser build must not reach the server (${server})`);
   }

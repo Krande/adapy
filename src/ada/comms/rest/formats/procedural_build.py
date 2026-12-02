@@ -10,6 +10,7 @@ import io
 import os
 import pathlib
 import tempfile
+import time
 import traceback as tb_module
 
 import asyncpg
@@ -62,6 +63,8 @@ async def _run_procedural_build(
     ``ada.topo_model.compile`` (pure adapy + tessellation)."""
     job_id = job.job_id
     opts = job.conversion_options or {}
+    # The order of a compile a route did not stamp (``issued_at``): when it started here.
+    started_at_wall = time.time()
     model_id = opts.get("model_id")
     revision = opts.get("revision")
     lod = "detail" if (opts.get("lod") or "sim") == "detail" else "sim"
@@ -328,26 +331,46 @@ async def _run_procedural_build(
         # alone), so the next reader sees THIS run and not a leftover from an older one.
         await _write_run_log("ok", _assemble_compile_log(log_handler, stdout_buf, None))
 
+    # The model's ONE stored compile of this variant is overwritten -- unless a newer
+    # compile (a later revision, or one asked for after this one) is already there.
+    from ..procedural import compiled_meta, doc_content_hash
+    from ..procedural_compiled import SUPERSEDED, store_compiled
+
+    meta = compiled_meta(
+        doc_hash=opts.get("doc_hash") or doc_content_hash(doc),
+        revision=revision,
+        issued_at=opts.get("issued_at") or started_at_wall,
+        engine=engine,
+        lod=lod,
+        detailing=None if detailing_external else detailing,
+        detailing_options=None if detailing_external else detailing_options,
+        source="worker",
+        # Not the committed revision's own doc (the route compares; a preview of an
+        # unchanged doc IS that revision's compile).
+        preview=not opts.get("committed", not is_preview),
+        run=job_id,
+    )
     try:
         await queue.update(job_id, stage="upload", progress=0.90)
-        await storage.put_bytes(scope, job.derived_key, glb_bytes, content_encoding="gzip")
+        outcome = await store_compiled(storage, scope, job.derived_key, glb_bytes, meta, model_id=model_id)
     except Exception as exc:
         logger.exception("worker: procedural_build upload failed for %s", model_id)
         await _fail("upload", str(exc), tb_module.format_exc())
         return
+    superseded = outcome == SUPERSEDED
 
     # Bind this artifact to the catalog state it was built from, so a later catalog
     # edit invalidates the (revision/doc-hash-stamped) cache and forces a recompile.
     # Only when it WAS built from one: without a catalog store none was resolved, and
     # stamping a fingerprint would cache a catalog-less build as current for it.
-    if catalogs is not None:
+    if catalogs is not None and not superseded:
         await _write_catalog_fp_sidecar(storage, scope, job.derived_key, job.conversion_options)
 
     # Take-off stats sidecar (default-engine builds only): a gzip-at-rest
     # ``.stats.json`` sibling of the GLB (procedural_stats_key). Best-effort — a
     # failure here must not fail an otherwise-good compile; the panel degrades.
     stats = takeoff_holder.get("stats")
-    if stats is not None:
+    if stats is not None and not superseded:
         try:
             import json as _json
 
@@ -383,7 +406,10 @@ async def _run_procedural_build(
             return
 
     await _prune_run_logs(storage, scope, model_id, run_log["key"])
-    await queue.update(job_id, status=JOB_STATUS_DONE, stage="ready", progress=1.0, error=None)
+    # "superseded": built, but a newer compile was stored first; the key holds that one.
+    await queue.update(
+        job_id, status=JOB_STATUS_DONE, stage="superseded" if superseded else "ready", progress=1.0, error=None
+    )
     # Hand the run's log to the audit row, so the admin panel's existing per-row
     # "Log" tab (GET /admin/audit/{id}/log) serves a compile exactly as it serves
     # a conversion — no parallel surface for procedural runs.
@@ -446,6 +472,14 @@ def _serialize_structural_artifact(assembly) -> "tuple[bytes, dict]":
 
 class ProceduralBuildHandler(SyntheticFormatHandler if not False else SourceFormatHandler):
     kind = "procedural_build"
+
+    async def is_cached(self, storage, scope, job: Job) -> bool:
+        """The redelivery short-circuit: the stored compile is THIS compile (same
+        fingerprint), not merely present -- the key holds whatever compiled last."""
+        from ..procedural_compiled import stored_compile_matches
+
+        fingerprint = (job.conversion_options or {}).get("fingerprint")
+        return await stored_compile_matches(storage, scope, job.derived_key, fingerprint)
 
     async def run(self, job: Job, ctx: JobContext) -> None:
         await _run_procedural_build(

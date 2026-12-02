@@ -35,6 +35,7 @@ import type {
   ProceduralBlueprintOption,
   ProceduralCellTypeOption,
   ProceduralCompileResponse,
+  ProceduralCompiledTicket,
   ProceduralDesignRulesetOption,
   ProceduralDoc,
   ProceduralEngineDetail,
@@ -209,7 +210,8 @@ export type ProceduralVerb =
   | "proposeRelocations"
   | "importXlsx"
   | "exportModel"
-  | "listModels";
+  | "listModels"
+  | "storeCompiled";
 
 /** The procedural model behind a compiled assembly.
  *
@@ -322,6 +324,25 @@ export interface ProceduralModelCapability {
 
   /** Poll a queued job. */
   jobStatus(jobId: string): Promise<ConvertResponse>;
+
+  /** The stamp a compile of `doc` built OUTSIDE the server (in the browser) stores itself
+   * with -- asked for when that compile starts, so the server orders it against every
+   * other compile of the model. Gated by `supports("storeCompiled")`. */
+  compiledTicket(
+    scope: string,
+    modelId: string,
+    doc: unknown,
+    opts: { lod: "sim" | "detail"; engine?: string | null },
+  ): Promise<ProceduralCompiledTicket>;
+
+  /** Store such a compile as the model's one stored compile of its variant, overwriting
+   * it. Rejects (ApiError 409) when a newer compile is stored or the model moved on. */
+  storeCompiled(
+    scope: string,
+    modelId: string,
+    bytes: Uint8Array,
+    ticket: ProceduralCompiledTicket,
+  ): Promise<{ key: string; current: boolean }>;
 
   /** The engine's compile log for a finished (or failed) build, addressed by artifact key or by
    * the run that produced it. Resolves to an empty text for a build that has none. */

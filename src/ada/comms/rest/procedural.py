@@ -9,6 +9,7 @@ completeness is the compile worker's job).
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 
 # Re-exported: the ``_ADA_META`` sheet constants + reader moved to ``ada.core``
@@ -121,9 +122,12 @@ def _engine_suffix(engine: str | None) -> str:
 
 
 def procedural_glb_key(model_id: str, revision: int, engine: str | None = None) -> str:
-    """Blob key for a compiled model revision. Revision-stamped so the worker's
-    cached-blob short-circuit makes recompiles of an unchanged revision free; the
-    (non-default) ``engine`` gets its own key so engine outputs cache separately."""
+    """LEGACY blob key for a compiled model revision (``r{rev}.glb``).
+
+    Compiles no longer land here: every compile of a model now overwrites ONE
+    object per variant (:func:`procedural_compiled_glb_key`). Kept so a model
+    compiled before that change still has a result to show until its next
+    compile, and so the cleanup (:func:`is_legacy_compile_key`) knows the shape."""
     return f"{PROCEDURAL_PREFIX}{model_id}/r{revision}{_engine_suffix(engine)}.glb"
 
 
@@ -173,7 +177,8 @@ def procedural_detailing_glb_key(
     lod: str = "sim",
     detailing_options: dict | None = None,
 ) -> str:
-    """Blob key for a compiled model revision with a DETAILING engine applied.
+    """LEGACY blob key for a compiled model revision with a DETAILING engine applied
+    (superseded by :func:`procedural_compiled_glb_key`; kept for old artifacts).
 
     Composes with the existing suffixes so all four ``lod`` x ``detailing``
     combinations cache independently:
@@ -211,6 +216,213 @@ def procedural_structural_sections_key(model_id: str, revision: int, engine: str
     return ifc_key[: -len(".structural.ifc")] + ".structural.sections.json"
 
 
+# ── The stored compile: ONE object per model and variant ─────────────
+#
+# A compile used to land at a key stamped with what it was built from — the
+# revision (``r{rev}…glb``), or the uncommitted doc's content hash for a preview
+# (``preview/{hash}.glb``) — plus engine / detailing / option-hash suffixes. Every
+# revision, every preview and every knob change therefore left one more GLB (and
+# its sidecars) behind, without bound. Now a model has ONE compiled GLB per
+# variant and every compile, on the worker or in the browser, OVERWRITES it:
+#
+#     _procedural/{id}/compiled{_detail}{.det}.glb
+#
+# The variants are the genuinely different products, so the set is fixed at four:
+# the simulation or the detail level of detail, each either structural or with
+# the fabrication-detailing layer (the external detailing pipeline needs both at
+# once — the structural GLB is its first stage's output). Engine, detailing slug
+# and detailing options are NOT in the key: they are recorded in the sidecar
+# below with the doc hash and revision, so a compile with other settings simply
+# replaces the stored one and a reader can tell whether what is stored is what it
+# wants (:func:`compile_fingerprint`).
+#
+# The sidecar (``compiled….meta.json``, overwritten with the GLB) says what the
+# GLB was compiled from: the doc hash, the model revision it was based on, the
+# settings fingerprint, and ``issued_at`` — the server's clock when the compile
+# was asked for. ``(revision, issued_at)`` orders compiles, so a compile that
+# finishes late never overwrites a newer one (:func:`compile_supersedes`).
+
+COMPILED_META_SCHEMA = 1
+
+
+def procedural_compiled_glb_key(model_id: str, lod: str = "sim", detailed: bool = False) -> str:
+    """THE stored compile of a model: ``_procedural/{id}/compiled{_detail}{.det}.glb``.
+
+    One object per variant (``lod`` sim/detail x structural/``detailed``), overwritten
+    by every compile of that variant — never a new object per revision or per compile."""
+    lod_suffix = "_detail" if lod == "detail" else ""
+    det = ".det" if detailed else ""
+    return f"{PROCEDURAL_PREFIX}{model_id}/compiled{lod_suffix}{det}.glb"
+
+
+def procedural_compiled_variant_keys(model_id: str) -> list[str]:
+    """Every stored-compile key a model can have (the four variants)."""
+    return [
+        procedural_compiled_glb_key(model_id, lod, detailed) for lod in ("sim", "detail") for detailed in (False, True)
+    ]
+
+
+def procedural_compiled_meta_key(glb_key: str) -> str:
+    """The sidecar recording what a stored compile was compiled from — the GLB key
+    with ``.meta.json`` for ``.glb``. Overwritten with the GLB, never versioned."""
+    if glb_key.endswith(".glb"):
+        return f"{glb_key[: -len('.glb')]}.meta.json"
+    return f"{glb_key}.meta.json"
+
+
+def procedural_structural_handoff_keys(model_id: str, token: str) -> tuple[str, str]:
+    """The neutral structural artifact (IFC + section sidecar) one external-detailing
+    compile hands from its structural stage to its detailing stage.
+
+    Keyed by a per-compile ``token`` rather than a fixed per-model key: the detailing
+    stage waits for the IFC to APPEAR, so a fixed key would hand it the previous
+    compile's artifact. The detailing stage deletes both once it has read them, so
+    they never accumulate (an admin sweep catches the ones a failed stage left)."""
+    safe = "".join(c if (c.isalnum() or c in "-_") else "-" for c in token)
+    base = f"{PROCEDURAL_PREFIX}{model_id}/structural/{safe}"
+    return f"{base}.ifc", f"{base}.sections.json"
+
+
+def _norm_engine(engine: str | None) -> str | None:
+    engine = (engine or "").strip() or None
+    return None if engine == "adapy-default" else engine
+
+
+def _norm_detailing(detailing: str | None) -> str | None:
+    detailing = (detailing or "").strip() or None
+    return None if detailing == "none" else detailing
+
+
+def compile_fingerprint(
+    doc_hash: str,
+    *,
+    engine: str | None = None,
+    lod: str = "sim",
+    detailing: str | None = None,
+    detailing_options: dict | None = None,
+) -> str:
+    """What a compile is OF: the document plus every setting that changes the GLB.
+
+    Two compiles with the same fingerprint produce the same product, so a stored
+    compile whose sidecar carries the fingerprint a request wants is a cache hit. The
+    engine and detailing spellings are normalised (``adapy-default`` == none, ``none``
+    == none) so the browser and the server agree on them."""
+    import hashlib
+    import json
+
+    det = _norm_detailing(detailing)
+    payload = {
+        "doc": doc_hash,
+        "engine": _norm_engine(engine),
+        "lod": "detail" if lod == "detail" else "sim",
+        "detailing": det,
+        "options": (detailing_options or {}) if det else {},
+    }
+    text = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def compiled_meta(
+    *,
+    doc_hash: str,
+    revision: int | None,
+    issued_at: float,
+    engine: str | None = None,
+    lod: str = "sim",
+    detailing: str | None = None,
+    detailing_options: dict | None = None,
+    source: str = "worker",
+    preview: bool = False,
+    run: str | None = None,
+) -> dict:
+    """The sidecar of a stored compile (:func:`procedural_compiled_meta_key`).
+
+    ``revision`` is the model revision the compile was based on (for a preview of an
+    uncommitted doc, the revision it was edited from); ``doc_hash`` is the document
+    actually compiled; ``issued_at`` the server time the compile was asked for."""
+    import datetime
+
+    return {
+        "schema": COMPILED_META_SCHEMA,
+        "doc_hash": doc_hash,
+        "revision": revision,
+        "issued_at": float(issued_at or 0.0),
+        "fingerprint": compile_fingerprint(
+            doc_hash, engine=engine, lod=lod, detailing=detailing, detailing_options=detailing_options
+        ),
+        "engine": _norm_engine(engine),
+        "lod": "detail" if lod == "detail" else "sim",
+        "detailing": _norm_detailing(detailing),
+        "source": source,
+        "preview": bool(preview),
+        "run": run,
+        "compiled_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+    }
+
+
+def compile_order(meta: dict | None) -> tuple[int, float]:
+    """How recent a compile is: ``(revision, issued_at)``. A missing field sorts oldest."""
+    meta = meta or {}
+    rev = meta.get("revision")
+    rev = int(rev) if isinstance(rev, (int, float)) and not isinstance(rev, bool) else -1
+    try:
+        issued = float(meta.get("issued_at") or 0.0)
+    except (TypeError, ValueError):
+        issued = 0.0
+    return rev, issued
+
+
+def compile_supersedes(stored: dict | None, incoming: dict | None) -> bool:
+    """True when the STORED compile is newer than the incoming one, which must then
+    not overwrite it: a compile of an older revision, or one asked for earlier, that
+    happened to finish later. Equal order is last-write-wins."""
+    if not stored:
+        return False
+    return compile_order(stored) > compile_order(incoming)
+
+
+def compiled_is_current(meta: dict | None, doc_hash: str | None) -> bool:
+    """Whether a stored compile is a compile of the document ``doc_hash`` names (the
+    model's current one): what a consumer checks before relying on the stored GLB,
+    asking for a recompile when it is not."""
+    return bool(meta) and bool(doc_hash) and meta.get("doc_hash") == doc_hash
+
+
+def compiled_current_for_revision(meta: dict | None, revision: int | None) -> bool:
+    """The cheap form of :func:`compiled_is_current` for a reader that has the model's
+    revision but not its document (the model listing): the stored compile is of that
+    revision's committed doc. A preview of an edited, uncommitted doc never counts."""
+    if not meta or meta.get("preview") or revision is None:
+        return False
+    return meta.get("revision") == revision
+
+
+_LEGACY_COMPILE_NAME = re.compile(
+    r"^r\d+(?:_detail)?(?:\.[A-Za-z0-9_-]+)*?"
+    r"\.(?:glb(?:\.catfp|\.run)?|log|stats\.json|stats\.xlsx|structural\.ifc|structural\.sections\.json)$"
+)
+
+
+def is_legacy_compile_key(key: str) -> bool:
+    """Whether ``key`` is a compile artifact of the old per-revision / per-preview
+    scheme: ``_procedural/{id}/r{rev}…glb`` and its ``.log`` / ``.stats.json`` /
+    ``.stats.xlsx`` / ``.catfp`` / ``.run`` / ``.structural.ifc`` /
+    ``.structural.sections.json`` siblings, and everything under ``preview/``.
+
+    Deliberately narrow: the model record (``model.json``), its source workbook, the
+    run logs, the stored compile and the revision-keyed EXPORTS (``r{rev}.xlsx``,
+    ``r{rev}.ifc``, ``r{rev}.gxml``) are not compile artifacts and never match."""
+    if not key.startswith(PROCEDURAL_PREFIX):
+        return False
+    rest = key[len(PROCEDURAL_PREFIX) :]
+    parts = rest.split("/")
+    if len(parts) < 2 or parts[0].startswith("_"):
+        return False  # _procedural/_import/... is the import staging area
+    if parts[1] == "preview" and len(parts) >= 3:
+        return True
+    return len(parts) == 2 and bool(_LEGACY_COMPILE_NAME.match(parts[1]))
+
+
 def doc_content_hash(doc: dict) -> str:
     """A short, stable content hash of a (normalized) procedural doc — the cache
     key for an ephemeral *preview* compile. Deterministic (sorted keys, compact
@@ -232,7 +444,8 @@ def procedural_preview_glb_key(
     detailing: str | None = None,
     detailing_options: dict | None = None,
 ) -> str:
-    """Blob key for an EPHEMERAL preview compile — a build of the current,
+    """LEGACY blob key for an EPHEMERAL preview compile (a preview now overwrites the
+    stored compile, :func:`procedural_compiled_glb_key`) — a build of the current,
     *uncommitted* document so the user can visualize edits before deciding to
     commit. Keyed by the doc's content hash (not a revision), so re-previewing an
     unchanged doc is free and no revision is minted until the user commits. Lives
