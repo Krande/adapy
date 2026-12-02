@@ -2,6 +2,13 @@
 
 
 
+## v0.189.1 (2026-12-02)
+
+### Fix
+
+* fix(sat): read GeniE binary (SAB) bodies with curved faces (#632) ([`8312150`](https://github.com/Krande/adapy/commit/831215078b29b8672692cff604018dcae12f464c))
+
+
 ## v0.189.0 (2026-12-02)
 
 ### Feature
