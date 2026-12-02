@@ -16,7 +16,7 @@ Both are reached through the functions in `ada/factories.py` and the export meth
 flowchart LR
     subgraph read["ada.factories"]
         FI["from_ifc(reader=ifcopenshell | native)"]
-        FS["from_step(reader=occ | stream | auto | tolerant | native)<br/>iter_from_step()"]
+        FS["from_step(reader=occ | stream | auto | tolerant | native | kernel_free)<br/>iter_from_step()"]
         FA["from_acis()"]
         FG["from_genie_xml() · from_gnx()"]
         FD["from_dexpi() · dexpi_to_procedural()"]
@@ -82,6 +82,18 @@ flowchart LR
 | **DEXPI** | `dexpi/store.DexpiStore`, `read_dexpi` (Proteus and DEXPI 2.0) | `dexpi` writers | `read/to_procedural.py` turns a P&ID into a procedural model. |
 | **AVEVA E3D** | — | `e3d/write_mac.E3DWriter` | AVEVA macro files. |
 | **NGEOM** | — | `ngeom/serialize.serialize_geometries`; `export.native_to_stp`, `native_to_glb`, `native_to_mesh` | Binary hand-off of `ada.geom` to adacpp. An object it cannot express raises `NativeExportUnsupported`, and the caller falls back to the Python writer for the whole model. |
+
+`cadit/load.load_source(path, ext)` reads any of these sources into an `Assembly` by extension, with
+a content-hashed parse cache (`ADA_ASSEMBLY_CACHE`). The worker's converters and jobs, the local
+server, the clash code and the browser (`cadit/wasm_convert`, the Pyodide core jobs) all read
+through it, so a file reads the same way everywhere. Its one runtime-dependent choice is the STEP
+reader: under Pyodide it is `kernel_free` (adacpp's C++ parser, then the pure-Python reader, never a
+whole-file OCC read), elsewhere `CadConfig.step_reader` (`auto` by default).
+
+The STEP readers differ in what they do when the pure-Python reader cannot read a solid (an entity
+outside its scope, or a reference it cannot resolve): `auto` hands the whole file to the OCC reader,
+`stream` and `kernel_free` raise `StepStreamUnsupported`, and only `tolerant` skips the solid and
+reads the rest.
 
 ### IFC round trip
 

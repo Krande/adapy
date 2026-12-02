@@ -57,30 +57,40 @@ def _label(fmt: str) -> str:
     return _FORMAT_LABELS.get((fmt or "").lower(), (fmt or "source").upper())
 
 
-def _read_source(fmt: str, src: str, prog: ConversionProgress):
+def _read_source(fmt: str, src: str, prog: ConversionProgress, ext: str | None = None):
     """:func:`_load_assembly` between a "reading" and a "building scene" report."""
     prog(f"reading {_label(fmt)}", 0.02)
-    asm = _load_assembly(fmt, src)
+    asm = _load_assembly(fmt, src, ext)
     prog("building scene", _READ_END)
     return asm
 
 
-def _load_assembly(fmt: str, src: str):
-    """Materialise an ada Assembly from a source file via the right factory."""
-    import ada
+# The extension a source class reads as when the caller has none (the class names one format; a
+# FEM deck's own extension -- .inp or .fem -- comes with the source and takes precedence).
+_CLASS_EXT = {"sat": ".sat", "ifc": ".ifc", "step": ".step", "stp": ".stp", "fem": ".fem", "genie": ".xml"}
 
-    if fmt == "sat":
-        return ada.from_acis(src)
-    if fmt == "ifc":
-        return ada.from_ifc(src)
-    if fmt in ("step", "stp"):
-        # The kernel-free stream reader — the OCC reader is not wasm-safe.
-        return ada.from_step(src, reader="stream")
+
+def _load_assembly(fmt: str, src: str, ext: str | None = None):
+    """Materialise an ada Assembly from a source file, through the loader the worker uses.
+
+    :func:`ada.cadit.load.load_source` reads every format the same way here as on the worker. STEP
+    is read with the browser's reader, ``kernel_free`` (adacpp's C++ parser, then the pure-Python
+    reader, never a whole-file OCC read in the wasm heap) -- the loader's own pick under Pyodide,
+    named here so a native run of this dispatcher (its tests, the parity sweeps) reads as the
+    browser does.
+
+    A FEM deck is the one format whose model differs: the browser's CAD targets (the only callers
+    for a deck) get one concept object per element on top of the mesh, built here.
+    """
+    from ada.cadit.load import load_source, normalize_ext
+    from ada.cadit.step.read.runtime import BROWSER_STEP_READER
+
+    if fmt not in _CLASS_EXT:
+        raise RuntimeError(f"wasm_convert: no loader for source format {fmt!r}")
+    asm = load_source(src, normalize_ext(ext) or _CLASS_EXT[fmt], step_reader=BROWSER_STEP_READER)
     if fmt == "fem":
-        return ada.from_fem(src, create_concept_objects=True)
-    if fmt == "genie":
-        return ada.from_genie_xml(src)
-    raise RuntimeError(f"wasm_convert: no loader for source format {fmt!r}")
+        asm.create_objects_from_fem()
+    return asm
 
 
 _NO_GEOMETRY_MSG = (
@@ -343,7 +353,9 @@ def _ifc_to_glb(src: str, prog: ConversionProgress | None = None) -> bytes:
     return buf.getvalue()
 
 
-def _to_glb(fmt: str, src: str, prog: ConversionProgress | None = None, meshopt: bool = True) -> bytes:
+def _to_glb(
+    fmt: str, src: str, prog: ConversionProgress | None = None, meshopt: bool = True, ext: str | None = None
+) -> bytes:
     """Produce GLB for a geometry source via its most reliable path."""
     prog = as_progress(prog)
     if fmt == "ifc":
@@ -354,7 +366,7 @@ def _to_glb(fmt: str, src: str, prog: ConversionProgress | None = None, meshopt:
         # file. The bare ifcopenshell iterator writes no hierarchy, so it is only the fallback for
         # what adapy cannot load.
         try:
-            return _export_assembly(_read_source("ifc", src, prog), "glb", "ifc", prog, meshopt=meshopt)
+            return _export_assembly(_read_source("ifc", src, prog, ext), "glb", "ifc", prog, meshopt=meshopt)
         except Exception as exc:  # noqa: BLE001 -- any adapy failure falls back
             print(f"wasm_convert: adapy IFC path failed ({exc!r}); using the ifcopenshell fast path")
             # The fallback starts over; its stages report on from where the bar is.
@@ -369,16 +381,16 @@ def _to_glb(fmt: str, src: str, prog: ConversionProgress | None = None, meshopt:
         with open(src, "rb") as fh:
             return _step_to_glb(fh.read())
     if fmt == "fem":
-        # The worker's FEM->GLB draws the deck's mesh as read (``_load_with_ada``: no concept
+        # The worker's FEM->GLB draws the deck's mesh as read (``load_source``: no concept
         # objects; ``_apply_fem_to_objects`` skips mesh targets). Concept objects on top drew the
         # model twice over and named its elements differently from the worker's GLB.
-        import ada
+        from ada.cadit.load import load_source, normalize_ext
 
         prog(f"reading {_label(fmt)}", 0.02)
-        asm = ada.from_fem(src)
+        asm = load_source(src, normalize_ext(ext) or _CLASS_EXT[fmt])
         prog("building scene", _READ_END)
         return _export_assembly(asm, "glb", fmt, prog, meshopt=meshopt)
-    return _export_assembly(_read_source(fmt, src, prog), "glb", fmt, prog, meshopt=meshopt)
+    return _export_assembly(_read_source(fmt, src, prog, ext), "glb", fmt, prog, meshopt=meshopt)
 
 
 def _without_meshopt(glb: bytes) -> bytes:
@@ -1330,15 +1342,15 @@ def _run(fmt: str, ext: str, target: str, src: str, src_key: str | None, prog: C
 
         return fem_deck_to_bytes(src, target, on_progress=prog.scaled(0.0, 0.99))
     if target == "glb":
-        return _to_glb(fmt, src, prog)
+        return _to_glb(fmt, src, prog, ext=ext)
     if target in ("obj", "stl"):
         if fmt in _WORKER_GLB_SOURCE_EXT:
             return _worker_mesh(src, fmt, target, prog)
         # obj/stl via the reliable GLB tessellation path (see _glb_to_mesh).
         # trimesh cannot decode EXT_meshopt_compression, so the GLB it re-reads stays uncompressed.
-        return _glb_to_mesh(_to_glb(fmt, src, prog, meshopt=False), target, prog)
+        return _glb_to_mesh(_to_glb(fmt, src, prog, meshopt=False, ext=ext), target, prog)
     # Structure-preserving writers (ifc / xml / step) keep the B-rep.
-    return _export_assembly(_read_source(fmt, src, prog), target, prog=prog)
+    return _export_assembly(_read_source(fmt, src, prog, ext), target, prog=prog)
 
 
 def run(

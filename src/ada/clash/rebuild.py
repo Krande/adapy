@@ -34,13 +34,13 @@ class RebuildError(ValueError):
 def load_target_model(target: dict, storage):
     """The model a run's target names, rebuilt with the members a builder needs.
 
-    A file is read with the full reader (``ada_load._load_with_ada``): its members carry the names the
+    A file is read with the full reader (``ada.cadit.load.load_source``): its members carry the names the
     viewer GLB was written with (the native IFC -> GLB stream names products as ``ada.from_ifc`` does),
     which is what a run's member names are bound against. A published node is read by its provider.
     """
     kind = target.get("kind")
     if kind == "file":
-        from ada.comms.rest.converters.ada_load import _load_with_ada
+        from ada.cadit.load import load_source
 
         source_key = str(target.get("source_key") or "")
         if not source_key:
@@ -49,7 +49,7 @@ def load_target_model(target: dict, storage):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / f"source{suffix}"
             storage.fetch_to_path(source_key, path)
-            return _load_with_ada(path, suffix, ifc_members=True)
+            return load_source(path, suffix, members=True)
     if kind == "node":
         from ada.clash.from_asset import part_for_asset_node
 

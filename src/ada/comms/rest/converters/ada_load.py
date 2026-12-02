@@ -1,4 +1,4 @@
-"""Loading a source into an ada Assembly (with the content-hashed parse cache), the FEM→concept
+"""The worker's view of the source loader (``ada.cadit.load``, under its old names), the FEM→concept
 object rebuild, and the native NGEOM mesh route.
 """
 
@@ -6,12 +6,11 @@ from __future__ import annotations
 
 import io
 import pathlib
-import tempfile
 from typing import TYPE_CHECKING
 
 from .keys import _FALSE, _GXML_SOURCE_EXTS
 from .pipelines import _glb_engine_stream_value
-from .registry import ProgressFn, UnsupportedFormat
+from .registry import ProgressFn
 
 if TYPE_CHECKING:
     pass
@@ -39,75 +38,23 @@ def _via_gltf_to_glb(src_path: pathlib.Path, on_progress: ProgressFn) -> bytes:
     return _via_trimesh(src_path, ".gltf", on_progress)
 
 
-# Bumped when the pickled Assembly schema changes incompatibly, so stale cache entries from
-# older code are ignored rather than mis-loaded.
-_ASM_CACHE_VERSION = "2"  # 2: ConceptFEM carries equipment
+# The loader lives in ada.cadit.load (one loader for the worker, the local server and the browser);
+# these names stay for the converters, jobs and tests that import them from here. Imported lazily:
+# the API imports this module to register handlers and ships without ada.cadit.
 
 
 def _asm_cache_path(src_path: pathlib.Path, ext: str, variant: str = "") -> pathlib.Path | None:
-    """Local pickle-cache path for a parsed source, keyed by content hash — or None when the
-    cache is disabled (ADA_ASSEMBLY_CACHE unset/falsy). Same content → same key, so every export
-    target of one audit source reuses the first parse instead of re-reading the file."""
-    import os
+    """:func:`ada.cadit.load.assembly_cache_path` under its old name."""
+    from ada.cadit.load import assembly_cache_path
 
-    if (os.environ.get("ADA_ASSEMBLY_CACHE") or "").strip().lower() in _FALSE | {""}:
-        return None
-    import hashlib
-
-    h = hashlib.sha1()  # noqa: S324 - cache key, not security
-    h.update(_ASM_CACHE_VERSION.encode())
-    h.update(ext.encode())
-    h.update(variant.encode())
-    with open(src_path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    cache_dir = pathlib.Path(os.environ.get("ADA_ASSEMBLY_CACHE_DIR") or (tempfile.gettempdir() + "/ada_asm_cache"))
-    return cache_dir / f"{h.hexdigest()}.pkl"
+    return assembly_cache_path(src_path, ext, variant)
 
 
 def _load_with_ada(src_path: pathlib.Path, ext: str, ifc_members: bool = False):
-    """The source as an ada Assembly. ``ifc_members``: the caller works on the structural members
-    only (clash detail, contacts, a member rebuild), so an IFC is read by the native reader where it
-    rebuilds every member, with ifcopenshell as the fallback
-    (``ada.cadit.ifc.backend.read_ifc_members_model``)."""
-    import ada
-    from ada.config import logger
+    """:func:`ada.cadit.load.load_source` under its old name (``ifc_members`` is its ``members``)."""
+    from ada.cadit.load import load_source
 
-    # Reuse a previously-parsed Assembly (read-once-export-many): the audit converts one source to
-    # several targets, and re-reading/re-parsing the same file per target is pure overhead. Each
-    # hit returns a fresh deep copy via from_pickle, so per-target mutation never cross-contaminates.
-    members_read = ifc_members and ext == ".ifc"
-    cache_path = _asm_cache_path(src_path, ext, "ifc-members" if members_read else "")
-    if cache_path is not None and cache_path.exists():
-        try:
-            return ada.from_pickle(cache_path)
-        except Exception as exc:  # noqa: BLE001 - corrupt / version-mismatched cache → re-parse
-            logger.debug("assembly cache miss (unreadable %s): %s", cache_path, exc)
-
-    def _read():
-        if members_read:
-            from ada.cadit.ifc.backend import read_ifc_members_model
-
-            return read_ifc_members_model(src_path)
-        if ext == ".ifc":
-            return ada.from_ifc(src_path)
-        if ext in {".step", ".stp"}:
-            return ada.from_step(src_path)
-        if ext in _GXML_SOURCE_EXTS:
-            return ada.from_genie_xml(src_path)
-        if ext in {".inp", ".fem"}:
-            return ada.from_fem(src_path)
-        if ext in {".sat", ".acis"}:
-            return ada.from_acis(src_path)
-        raise UnsupportedFormat(f"ada path does not handle {ext!r}")
-
-    model = _read()
-    if cache_path is not None:
-        try:
-            model.to_pickle(cache_path)
-        except Exception as exc:  # noqa: BLE001 - caching is best-effort; never fail the conversion
-            logger.debug("assembly cache store failed (%s): %s", cache_path, exc)
-    return model
+    return load_source(src_path, ext, members=ifc_members)
 
 
 # FEM source extensions that carry a mesh (nodes + elements) rather than

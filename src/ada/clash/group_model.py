@@ -228,9 +228,9 @@ def build_group_model(
             )
 
     if load_file is None:
-        from ada.comms.rest.converters.ada_load import _load_with_ada
+        from ada.cadit.load import load_source
 
-        load_file = _load_with_ada
+        load_file = load_source
     if read_node is None:
         from ada.clash.from_asset import part_for_asset_node
 

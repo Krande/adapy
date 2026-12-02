@@ -370,13 +370,17 @@ class StepReader(str, Enum):
     is streaming-only (raises on out-of-scope entities). ``TOLERANT`` streams and *skips* the
     unsupported solids (never OOMs, but drops geometry — avoid as a default). ``OCC`` forces the
     whole-file OCC reader (needed for scale/transform/rotate-on-import). ``NATIVE`` forces
-    adacpp's C++ NGEOM parser (fastest; ``AUTO`` probes it first when adacpp is available)."""
+    adacpp's C++ NGEOM parser (fastest; ``AUTO`` probes it first when adacpp is available).
+    ``KERNEL_FREE`` is ``AUTO`` without the OCC fallback (native C++ first, then the pure-Python
+    reader, never an OCC/OCAF reader): what Pyodide uses, where a whole-file OCC read in the
+    wasm heap is the failure the streaming readers exist to avoid."""
 
     AUTO = "auto"
     STREAM = "stream"
     TOLERANT = "tolerant"
     OCC = "occ"
     NATIVE = "native"
+    KERNEL_FREE = "kernel_free"
 
 
 def _default_tess_path() -> TessellationPath:

@@ -2081,10 +2081,15 @@ def _short_reason(ex: Exception) -> str:
 
 
 def _try_resolve_root(resolver: "_Resolver", name: str, root_builder, args: list, *, tolerant, skipped):
-    """Build one root geometry (solid shell / surface model); return None on a bad
-    root. A StepStreamUnsupported root re-raises (so the caller can fall back to OCC)
-    unless ``tolerant`` — then it is tallied in ``skipped`` and dropped so the rest of
-    the file still reads kernel-free."""
+    """Build one root geometry (solid shell / surface model).
+
+    A root the reader cannot build raises ``StepStreamUnsupported`` unless ``tolerant``, so the
+    caller decides (``from_step(reader="auto")`` falls back to OCC, the other strict readers
+    raise): an unsupported entity, and equally any other failure to resolve the root (a dangling
+    reference, a malformed record), which is raised as ``StepStreamUnsupported`` chained to the
+    original error. Only ``tolerant`` drops a root -- tallied in ``skipped`` and returned as None
+    -- so the rest of the file still reads kernel-free; a strict read never loses a solid
+    silently."""
     try:
         return root_builder(resolver, args)
     except StepStreamUnsupported as ex:
@@ -2092,7 +2097,9 @@ def _try_resolve_root(resolver: "_Resolver", name: str, root_builder, args: list
             raise
         skipped[_short_reason(ex)] += 1
         return None
-    except Exception as ex:  # noqa: BLE001 - report and skip a bad root
+    except Exception as ex:  # noqa: BLE001 - a bad root: the caller's mode decides
+        if not tolerant:
+            raise StepStreamUnsupported(f"could not resolve {name!r}: {type(ex).__name__}: {ex}") from ex
         logger.warning(f"stream_read_step: skipping {name!r}: {ex}")
         skipped["error"] += 1
         return None
