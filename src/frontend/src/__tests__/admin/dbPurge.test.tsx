@@ -172,7 +172,7 @@ const group: DbOverlapGroup = {
 test("coverage reads both directions and the newest copy is suggested", () => {
     assert.equal(coverageOf(group, "provider-b", "provider-a"), 0.985);
     assert.equal(coverageOf(group, "provider-a", "provider-b"), 0.9);
-    assert.deepEqual(coverageLines(group), ["provider-a in provider-b: 90%", "provider-b in provider-a: 98.5%"]);
+    assert.deepEqual(coverageLines(group), ["provider-a in provider-b: 90% sampled", "provider-b in provider-a: 98.5% sampled"]);
     assert.equal(newestProvider(group), "provider-a");
     assert.deepEqual(resolveSpec(["collection-x"], "provider-a", "drop"), {keep_provider: "provider-a", collections: ["collection-x"], mode: "drop"});
     assert.deepEqual(resolveSpec("all", "provider-a", "shadow"), {keep_provider: "provider-a", all: true, mode: "shadow"});

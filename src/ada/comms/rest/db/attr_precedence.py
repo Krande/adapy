@@ -7,9 +7,13 @@ share no node ids by design (each provider mints its own), so a node is matched 
 falling back to ``source_ref`` (or the reverse, when a provider's header names ``match_key``).
 
 OVERLAP IS MEASURED, NEVER ASSUMED (:func:`refresh_overlaps`). For each pair of partitions of one
-collection held by two providers, a ~1% sample of each side is looked up in the other's btree on
-``full_name``: ``a_in_b`` is the share of A's sampled nodes that B holds too. The result is cached
-in ``attr_overlaps`` (migration 059), because measuring reads both partitions.
+collection held by two providers, a row-level sample of ~5,000 rows of each side (``TABLESAMPLE
+BERNOULLI``: rows drawn independently, not whole pages of one subtree) is looked up in the other's
+btree on ``full_name``: ``a_in_b`` is the share of A's sampled nodes that B holds too. The result is
+cached in ``attr_overlaps`` (migration 059), because measuring reads both partitions. Before a
+DROP the sample is not trusted: the loser's coverage in the winner is counted over ALL its rows
+(:func:`exact_coverage`, under a statement timeout) and cached per direction with the partitions it
+was counted on (migration 061); a loser whose exact count times out is refused for a drop.
 
 PRECEDENCE IS AN ADMIN'S RULE (``attr_provider_precedence``): an ordered provider list per scope
 pattern (``*``, ``projects/*``, an exact scope) and optionally per collection; the most specific
@@ -30,7 +34,10 @@ provider's partition loses to ``keep_provider``'s -- shadowed (kept on disk, nev
 dropped. A loser in a scope that cannot read the winner yet is resolved together with the
 provider grant that makes the winner readable there (the store's partition through
 ``provider_grants``), granted FIRST, in the same transaction that shadows it. A loser whose
-measured coverage is below ``min_coverage`` is refused. Every decision is kept in
+measured coverage is below ``min_coverage`` is refused. A resolve is previewed first
+(:func:`preview_resolve`, its plan stored under a token beside the purge previews in ``db_purges``)
+and confirmed with that token and the identical spec (:func:`confirm_resolve`): only the losers the
+preview showed, still unchanged, are resolved. Every decision is kept in
 ``attr_resolutions``, which ingest and sweeps consult (:func:`covering_provider`), so a later ingest
 or sweep of the loser does not bring it back.
 """
@@ -39,9 +46,10 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import secrets
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
 import asyncpg
@@ -56,11 +64,14 @@ GLOBAL_PATTERN = "*"
 #: Columns a provider may name as its cross-provider ``match_key`` (attribute-index header).
 MATCH_KEYS = ("full_name", "source_ref")
 
-#: The share of a partition sampled when measuring overlap, and the most sample rows kept.
-SAMPLE_PERCENT = 1.0
+#: The rows a row-level sample targets when measuring overlap (a smaller partition is read whole).
 SAMPLE_MAX = 5_000
 #: Ceiling on one pair's measuring statements: a slow fallback scan reports what it has.
 OVERLAP_STATEMENT_TIMEOUT_MS = 60_000
+#: Rows a row-level sample may return at most (its percentage targets :data:`SAMPLE_MAX`).
+SAMPLE_CAP = 2 * SAMPLE_MAX
+#: Ceiling on one exact coverage count (one loser against its winner) before a drop.
+EXACT_STATEMENT_TIMEOUT_MS = 60_000
 
 
 class PrecedenceError(ValueError):
@@ -356,9 +367,54 @@ async def _tables_exist(conn) -> bool:
 
 
 def _sample_sql(table: str, rows: int) -> str:
-    pct = min(100.0, max(SAMPLE_PERCENT, 100.0 * SAMPLE_MAX / max(rows, 1)))
-    sample = "" if pct >= 100.0 else f" TABLESAMPLE SYSTEM ({pct:.4f})"
-    return f"SELECT full_name, source_ref FROM {table}{sample} LIMIT {SAMPLE_MAX}"
+    """A ROW-level sample of about :data:`SAMPLE_MAX` rows (every row of a small partition).
+
+    ``TABLESAMPLE BERNOULLI`` picks each row independently. ``SYSTEM`` picks whole pages, and a
+    page holds one subtree's rows, so its 5,000 rows were really ~100 correlated draws and the
+    coverage swung by several percent from one measurement to the next. The percentage is sized
+    to the target, with no floor, so the ``LIMIT`` (a cap for a stale row count) rarely cuts in
+    physical order."""
+    if rows <= SAMPLE_MAX:
+        return f"SELECT full_name, source_ref FROM {table}"
+    pct = 100.0 * SAMPLE_MAX / rows
+    return f"SELECT full_name, source_ref FROM {table} TABLESAMPLE BERNOULLI ({pct:.6f}) LIMIT {SAMPLE_CAP}"
+
+
+def _exact_sql(loser_table: str, winner_table: str) -> str:
+    """Every row of the loser that carries a key, and how many of them the winner holds: by
+    ``full_name`` (its btree), else by ``source_ref`` (one hashed pass) -- the sample's matching,
+    over all rows."""
+    return f"""
+        SELECT count(*) AS total,
+               count(*) FILTER (WHERE
+                   (l.full_name IS NOT NULL
+                    AND EXISTS (SELECT 1 FROM {winner_table} w WHERE w.full_name = l.full_name COLLATE "C"))
+                   OR (l.source_ref IS NOT NULL
+                       AND l.source_ref IN (SELECT source_ref FROM {winner_table} WHERE source_ref IS NOT NULL))
+               ) AS matched
+        FROM {loser_table} l
+        WHERE l.full_name IS NOT NULL OR l.source_ref IS NOT NULL
+    """
+
+
+def exact_key(loser: dict, winner: dict) -> str:
+    """The two partitions an exact count was made on: a cached value holds while this matches."""
+    return json.dumps(
+        [[p.get("partition_name"), p.get("revision"), _iso(p.get("ingested_at"))] for p in (loser, winner)]
+    )
+
+
+async def exact_coverage(conn, loser: dict, winner: dict, *, timeout_ms: Optional[int] = None) -> Optional[float]:
+    """The share of ALL the loser's keyed rows the winner holds, counted under a statement timeout
+    (raises :class:`asyncpg.QueryCanceledError` when it runs out). None for a loser with no keyed
+    rows."""
+    timeout = int(timeout_ms if timeout_ms is not None else EXACT_STATEMENT_TIMEOUT_MS)
+    sql = _exact_sql(ai._ident(loser["partition_name"]), ai._ident(winner["partition_name"]))
+    async with conn.transaction(readonly=True):
+        await conn.execute(f"SET LOCAL statement_timeout = {timeout}")
+        row = await conn.fetchrow(sql)
+    total = int(row["total"] or 0)
+    return None if total == 0 else int(row["matched"] or 0) / total
 
 
 async def _matched(conn, table: str, column: str, values: list[str]) -> set[str]:
@@ -581,6 +637,17 @@ async def list_overlaps(pool: asyncpg.Pool) -> dict:
                 "coverage_hint": _hint(p["coverage_hint"]),
             }
         )
+    part_of = {(p["collection"], p["scope"], p["provider"]): dict(p) for p in parts}
+
+    def _exact(o: dict, side: str) -> Optional[float]:
+        """The cached exact coverage of one direction, while it was counted on these partitions."""
+        pa = part_of.get((o["collection"], o["scope_a"], o["provider_a"]))
+        pb = part_of.get((o["collection"], o["scope_b"], o["provider_b"]))
+        if pa is None or pb is None or o.get(f"exact_{side}_key") is None:
+            return None
+        loser, winner = (pa, pb) if side == "a_in_b" else (pb, pa)
+        return o.get(f"exact_{side}") if o[f"exact_{side}_key"] == exact_key(loser, winner) else None
+
     res_by: dict[str, list[dict]] = {}
     for r in resolutions:
         res_by.setdefault(r["collection"], []).append(
@@ -595,6 +662,8 @@ async def list_overlaps(pool: asyncpg.Pool) -> dict:
                 "b": {"scope": o["scope_b"], "provider": o["provider_b"]},
                 "a_in_b": o["a_in_b"],
                 "b_in_a": o["b_in_a"],
+                "exact_a_in_b": _exact(o, "a_in_b"),
+                "exact_b_in_a": _exact(o, "b_in_a"),
                 "sample_a": o["sample_a"],
                 "sample_b": o["sample_b"],
                 "match_key": o["match_key"],
@@ -660,30 +729,49 @@ def winner_for(loser_scope: str, winners: list[dict]) -> Optional[tuple[dict, bo
     return None
 
 
-async def _coverage_of(conn, loser: dict, winner: dict, *, measure: bool) -> tuple[Optional[float], bool]:
-    """The cached coverage of the loser's nodes in the winner, measured now when there is none (and
-    ``measure``). ``(coverage, measured_now)``."""
+def _pct(v: Optional[float]) -> str:
+    """98.5% stays 98.5% (the default minimum is 95%); 95.0% reads 95%."""
+    return "unknown" if v is None else f"{v * 100:.1f}".removesuffix(".0") + "%"
+
+
+_PAIR_WHERE = "collection = $1 AND scope_a = $2 AND provider_a = $3 AND scope_b = $4 AND provider_b = $5"
+
+
+async def _coverage_of(conn, loser: dict, winner: dict, *, measure: bool, exact: bool = False) -> dict:
+    """The coverage of the loser's nodes in the winner: ``sampled`` (cached, measured now when
+    there is none and ``measure``) and ``exact`` -- the cached exact count while it was made on
+    these very partitions, else counted now when ``exact`` and cached. ``exact_state``: ``cached``,
+    ``counted``, ``timeout`` (the count ran out of :data:`EXACT_STATEMENT_TIMEOUT_MS`) or None."""
     a, b = _ordered(loser, winner)
-    row = await conn.fetchrow(
-        "SELECT a_in_b, b_in_a FROM attr_overlaps WHERE collection = $1 AND scope_a = $2 AND provider_a = $3 "
-        "AND scope_b = $4 AND provider_b = $5",
-        loser["collection"],
-        a["scope"],
-        a["provider"],
-        b["scope"],
-        b["provider"],
-    )
+    side = "a_in_b" if a is loser else "b_in_a"
+    pair = (loser["collection"], a["scope"], a["provider"], b["scope"], b["provider"])
+    row = await conn.fetchrow(f"SELECT * FROM attr_overlaps WHERE {_PAIR_WHERE}", *pair)
     if row is None and measure:
         async with conn.transaction(readonly=True):
             o = await measure_pair(conn, a, b)
         await _store_overlap(conn, o)
-        row = {"a_in_b": o["a_in_b"], "b_in_a": o["b_in_a"]}
-        fresh = True
-    else:
-        fresh = False
+        row = await conn.fetchrow(f"SELECT * FROM attr_overlaps WHERE {_PAIR_WHERE}", *pair)
     if row is None:
-        return None, False
-    return (row["a_in_b"] if a is loser else row["b_in_a"]), fresh
+        return {"sampled": None, "exact": None, "exact_state": None}
+    row = dict(row)
+    out = {"sampled": row.get(side), "exact": None, "exact_state": None}
+    key = exact_key(loser, winner)
+    if row.get(f"exact_{side}_key") == key:
+        out.update(exact=row.get(f"exact_{side}"), exact_state="cached")
+    elif exact:
+        try:
+            value = await exact_coverage(conn, loser, winner)
+        except asyncpg.QueryCanceledError:
+            out["exact_state"] = "timeout"
+            return out
+        await conn.execute(
+            f"UPDATE attr_overlaps SET exact_{side} = $6, exact_{side}_key = $7, exact_at = NOW() WHERE {_PAIR_WHERE}",
+            *pair,
+            value,
+            key,
+        )
+        out.update(exact=value, exact_state="counted")
+    return out
 
 
 async def resolve(
@@ -760,10 +848,16 @@ async def resolve(
                     min_coverage if min_coverage is not None else (rule.min_coverage if rule else DEFAULT_MIN_COVERAGE)
                 )
                 try:
-                    cov, _fresh = await _coverage_of(conn, loser, winner, measure=True)
+                    got = await _coverage_of(conn, loser, winner, measure=True, exact=mode == "drop")
                 except Exception as exc:  # noqa: BLE001 - one pair's failure refuses that loser only
                     refused.append({**base, "reason": f"coverage could not be measured: {exc}"})
                     continue
+                # A drop is checked on the exact count, never on the sample; a shadow on the exact
+                # count when one is cached for these partitions, else on the sample.
+                if got["exact_state"] in ("cached", "counted"):
+                    cov, kind = got["exact"], "exact"
+                else:
+                    cov, kind = got["sampled"], "sampled"
                 entry = {
                     **base,
                     "keep": {
@@ -774,6 +868,8 @@ async def resolve(
                         "ingested_at": _iso(winner["ingested_at"]),
                     },
                     "coverage": cov,
+                    "coverage_kind": kind,
+                    "sampled_coverage": got["sampled"],
                     "min_coverage": need,
                     "action": mode,
                     "grant": (
@@ -783,12 +879,19 @@ async def resolve(
                     ),
                     "frees_bytes": int(loser["bytes"]) if mode == "drop" else 0,
                 }
+                if mode == "drop" and kind != "exact":
+                    why = (
+                        "exact coverage timed out; shadowing is still allowed"
+                        if got["exact_state"] == "timeout"
+                        else "exact coverage could not be counted"
+                    )
+                    refused.append({**entry, "coverage": None, "reason": why})
+                    continue
                 if cov is None or cov < need:
                     refused.append(
                         {
                             **entry,
-                            "reason": f"coverage {('%.1f%%' % (cov * 100)) if cov is not None else 'unknown'} "
-                            f"is below {need * 100:.0f}%",
+                            "reason": f"{kind} coverage {_pct(cov)} is below {_pct(need)}",
                         }
                     )
                     continue
@@ -796,18 +899,25 @@ async def resolve(
                     entry["already"] = True
                 plan.append(entry)
 
-    errors: list[str] = []
-    done: list[dict] = []
     if not dry_run:
-        for e in plan:
-            try:
-                await _apply_one(pool, e, keep_provider=keep_provider, mode=mode, resolved_by=resolved_by)
-            except Exception as exc:  # noqa: BLE001 - one loser's failure is reported, not fatal
-                errors.append(f"{e['provider']}/{e['collection']} in {e['scope']}: {exc}")
-                continue
-            done.append(e)
-        plan = done
-    grants = [e["grant"] for e in plan if e.get("grant")]
+        plan, errors = await _apply_plan(pool, plan, keep_provider=keep_provider, mode=mode, resolved_by=resolved_by)
+    else:
+        errors = []
+    return _resolve_result(
+        plan, refused, missing, keep_provider=keep_provider, mode=mode, dry_run=dry_run, errors=errors
+    )
+
+
+def _resolve_result(
+    plan: list[dict],
+    refused: list[dict],
+    missing: list[str],
+    *,
+    keep_provider: str,
+    mode: str,
+    dry_run: bool,
+    errors: list[str],
+) -> dict:
     return {
         "dry_run": dry_run,
         "keep_provider": keep_provider,
@@ -815,13 +925,173 @@ async def resolve(
         "collections": plan,
         "refused": refused,
         "missing": missing,
-        "grants": grants,
+        "grants": [e["grant"] for e in plan if e.get("grant")],
         "resolved": 0 if dry_run else len(plan),
         "rows": sum(e["rows"] for e in plan),
         "bytes": sum(e["bytes"] for e in plan),
         "frees_bytes": sum(e["frees_bytes"] for e in plan),
         "errors": errors,
     }
+
+
+async def _apply_plan(
+    pool: asyncpg.Pool, plan: list[dict], *, keep_provider: str, mode: str, resolved_by: Optional[str]
+) -> tuple[list[dict], list[str]]:
+    """Apply each planned loser; ``(done, errors)`` -- one loser's failure is reported, not fatal."""
+    errors: list[str] = []
+    done: list[dict] = []
+    for e in plan:
+        try:
+            await _apply_one(pool, e, keep_provider=keep_provider, mode=mode, resolved_by=resolved_by)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{e['provider']}/{e['collection']} in {e['scope']}: {exc}")
+            continue
+        done.append(e)
+    return done, errors
+
+
+# --- preview, then exactly that ---------------------------------------------------------------------
+
+#: Marks a resolve's preview among the purge previews it shares ``db_purges`` with.
+RESOLVE_OP = "attr_resolve"
+
+
+def resolve_spec_doc(
+    *,
+    keep_provider: str,
+    collections: Optional[Iterable[str]],
+    mode: str,
+    min_coverage: Optional[float],
+    scope: Optional[str],
+) -> dict:
+    """A resolve request as the canonical document its preview is stored and confirmed under:
+    collections lower-cased, sorted and de-duplicated (None: every collection)."""
+    return {
+        "op": RESOLVE_OP,
+        "keep_provider": keep_provider,
+        "collections": sorted({c.lower() for c in collections}) if collections is not None else None,
+        "mode": mode,
+        "min_coverage": min_coverage,
+        "scope": scope,
+    }
+
+
+def plan_entry_key(e: dict) -> str:
+    """What a previewed loser must still be at confirm time to be resolved: the same copy (scope,
+    provider, revision, ingest) read through the same winner, with or without the same grant."""
+    keep = e.get("keep") or {}
+    return json.dumps(
+        [
+            e["collection"],
+            e["scope"],
+            e["provider"],
+            e.get("revision"),
+            e.get("ingested_at"),
+            keep.get("scope"),
+            keep.get("revision"),
+            bool(e.get("grant")),
+        ]
+    )
+
+
+def previewed_part(previewed: list[dict], fresh: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Of a fresh plan, the losers the preview showed unchanged (``run``); the previewed losers
+    that changed or left the plan since (``skipped``, with the reason). Pure. A loser that is new
+    in the fresh plan is in neither: nobody saw it."""
+    fresh_by_key = {plan_entry_key(e): e for e in fresh}
+    run: list[dict] = []
+    skipped: list[dict] = []
+    for e in previewed:
+        hit = fresh_by_key.get(plan_entry_key(e))
+        if hit is None:
+            skipped.append({**e, "reason": "changed since the preview (reingested, re-measured or regranted)"})
+        else:
+            run.append(hit)
+    return run, skipped
+
+
+async def preview_resolve(
+    pool: asyncpg.Pool,
+    *,
+    keep_provider: str,
+    collections: Optional[Iterable[str]] = None,
+    mode: str = "shadow",
+    min_coverage: Optional[float] = None,
+    scope: Optional[str] = None,
+    user: Optional[str] = None,
+) -> dict:
+    """:func:`resolve` as a dry run, its plan stored under a fresh token (in ``db_purges``, as a
+    purge's preview) that :func:`confirm_resolve` takes with the identical spec."""
+    from . import db_purge as dp
+
+    doc = resolve_spec_doc(
+        keep_provider=keep_provider, collections=collections, mode=mode, min_coverage=min_coverage, scope=scope
+    )
+    result = await resolve(
+        pool,
+        keep_provider=keep_provider,
+        collections=doc["collections"],
+        mode=mode,
+        min_coverage=min_coverage,
+        scope=scope,
+        dry_run=True,
+    )
+    token = secrets.token_urlsafe(18)
+    await pool.execute(
+        "INSERT INTO db_purges (token, spec, plan, created_by) VALUES ($1, $2::jsonb, $3::jsonb, $4)",
+        token,
+        dp.canonical(doc),
+        json.dumps({"collections": result["collections"]}, default=str),
+        user,
+    )
+    expires = datetime.now(timezone.utc) + dp.PREVIEW_TTL
+    return {**result, "token": token, "expires_at": expires.isoformat()}
+
+
+async def confirm_resolve(
+    pool: asyncpg.Pool,
+    *,
+    token: str,
+    keep_provider: str,
+    collections: Optional[Iterable[str]] = None,
+    mode: str = "shadow",
+    min_coverage: Optional[float] = None,
+    scope: Optional[str] = None,
+    user: Optional[str] = None,
+) -> dict:
+    """Resolve exactly the losers previewed under ``token`` for the identical spec. The plan is
+    made again (coverage, grants and revisions as they are now) and only the previewed losers that
+    are unchanged go; the others are listed as ``skipped``, and a loser new since the preview is
+    left alone. Raises :class:`.db_purge.PurgeConflict` (a 409) for an unknown, spent, expired or
+    mismatched token."""
+    from . import db_purge as dp
+
+    doc = resolve_spec_doc(
+        keep_provider=keep_provider, collections=collections, mode=mode, min_coverage=min_coverage, scope=scope
+    )
+    async with pool.acquire() as conn:
+        stored = await dp.claim_preview(conn, token, doc, user)
+    fresh = await resolve(
+        pool,
+        keep_provider=keep_provider,
+        collections=doc["collections"],
+        mode=mode,
+        min_coverage=min_coverage,
+        scope=scope,
+        dry_run=True,
+    )
+    run, skipped = previewed_part(list(stored.get("collections") or []), fresh["collections"])
+    done, errors = await _apply_plan(pool, run, keep_provider=keep_provider, mode=mode, resolved_by=user)
+    result = _resolve_result(
+        done, [], fresh["missing"], keep_provider=keep_provider, mode=mode, dry_run=False, errors=errors
+    )
+    result.update(token=token, skipped=skipped)
+    await pool.execute(
+        "UPDATE db_purges SET result = $2::jsonb WHERE token = $1",
+        token,
+        json.dumps({k: result[k] for k in ("resolved", "rows", "bytes", "frees_bytes", "errors")}, default=str),
+    )
+    return result
 
 
 async def _apply_one(pool: asyncpg.Pool, e: dict, *, keep_provider: str, mode: str, resolved_by: Optional[str]) -> None:
