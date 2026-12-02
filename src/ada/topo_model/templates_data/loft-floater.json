@@ -9,6 +9,7 @@
  "loft_members": [
   {
    "NAME": "ColNE",
+   "STRUCTURE_NAME": "Floater",
    "INCLUDE": true,
    "STATIONS": [
     {
@@ -94,6 +95,7 @@
   },
   {
    "NAME": "ColNW",
+   "STRUCTURE_NAME": "Floater",
    "INCLUDE": true,
    "STATIONS": [
     {
@@ -179,6 +181,7 @@
   },
   {
    "NAME": "ColSW",
+   "STRUCTURE_NAME": "Floater",
    "INCLUDE": true,
    "STATIONS": [
     {
@@ -264,6 +267,7 @@
   },
   {
    "NAME": "ColSE",
+   "STRUCTURE_NAME": "Floater",
    "INCLUDE": true,
    "STATIONS": [
     {
@@ -349,6 +353,7 @@
   },
   {
    "NAME": "PonN",
+   "STRUCTURE_NAME": "Floater",
    "INCLUDE": true,
    "STATIONS": [
     {
@@ -424,6 +429,7 @@
   },
   {
    "NAME": "PonS",
+   "STRUCTURE_NAME": "Floater",
    "INCLUDE": true,
    "STATIONS": [
     {
@@ -499,6 +505,7 @@
   },
   {
    "NAME": "PonE",
+   "STRUCTURE_NAME": "Floater",
    "INCLUDE": true,
    "STATIONS": [
     {
@@ -574,6 +581,7 @@
   },
   {
    "NAME": "PonW",
+   "STRUCTURE_NAME": "Floater",
    "INCLUDE": true,
    "STATIONS": [
     {
@@ -646,6 +654,12 @@
    "THICKNESS": 0.01,
    "SURFACE_ONLY": true,
    "EXCLUDE_FACES": []
+  }
+ ],
+ "groups": [
+  {
+   "name": "Floater",
+   "blueprint": "steel_stru"
   }
  ],
  "equipment_cad": false,

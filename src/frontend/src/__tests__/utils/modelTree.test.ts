@@ -152,3 +152,18 @@ test("a loft band belongs to its member's structure", () => {
   const jacket = group(nodes, "Jacket");
   assert.deepEqual(labels(group(jacket.children, "Unassigned").children), ["riser_bay0", "clamp"]);
 });
+
+test("L1-A: a loft-ONLY structure (adapy's loft-* templates: no spaces at all) files under its own group, not Unassigned, once the member's STRUCTURE_NAME names a real group", () => {
+  // Mirrors the fix to templates_data/loft-box.json: one loft member, STRUCTURE_NAME = the
+  // member's own structure, and a matching top-level `groups` entry -- both were missing before,
+  // which left `itemStructure` with nothing to match and bucketed the whole model as Unassigned.
+  const band = box("box_bay0", "loft", [0, 0, 0], [5, 5, 5], {
+    loft: { member: "Box", bay: 0, bandCount: 1, cellName: "box_bay0", rings: [[], []], stationLo: { TYPE: "rectangle" }, stationHi: { TYPE: "rectangle" }, excludeFaces: [] } as never,
+  });
+  const boxGroup: CellGroup[] = [{ name: "Box", blueprint: "steel_stru" }];
+  const members = [{ NAME: "Box", STRUCTURE_NAME: "Box" }];
+  assert.equal(itemStructure(band, { box_bay0: band }, boxGroup, members), "Box", "resolves via its own group");
+  assert.equal(itemStructure(band, { box_bay0: band }, [], members), undefined, "and only when that group actually exists -- the bug this pins");
+  const nodes = buildModelTree("tree", { cells: { box_bay0: band }, groups: boxGroup, loftMembers: members });
+  assert.deepEqual(labels(nodes), ["Box(1)"], "a loft-only model is ONE structure, no 'Unassigned' bucket at all");
+});
