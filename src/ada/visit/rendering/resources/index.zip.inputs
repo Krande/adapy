@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 d46f3d7b4edfe5bb2fa085fd984f91a843f953b3b27352f211e5ed72d7eb3b77
-bundle-sha256 c834b4844c295a0fa87381dbe61d5ab8c84f3540dd6086b1995238bbb60d41a7
+inputs-sha256 40dc57e14a6db7ab13c8be142e7e32f861c9e43e41c82736e0e0cdbb6f9582ba
+bundle-sha256 4dce66dfd5aaa1a1b590ee66eb4d1a013ef8381fc51b06d85ea92a1a520383b2
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -938,7 +938,7 @@ src/frontend/src/state/cellbuilder/catalogsSlice.ts 207c6ab81e74ea8c2ed78e4226e1
 src/frontend/src/state/cellbuilder/cellFrame.ts 25ddd8ba8c6611dfd198c710008553079715b49a
 src/frontend/src/state/cellbuilder/cellsSlice.ts 3eb37a910f022791a90d4620f16939c092f838bf
 src/frontend/src/state/cellbuilder/compileFailures.ts 3e7f66bb03877ae41eac30a4a662443f8ec4e3ff
-src/frontend/src/state/cellbuilder/compileJobRunner.ts 9eaa4169dd7ca2bbc6b7b12ad1c28badcbb620ea
+src/frontend/src/state/cellbuilder/compileJobRunner.ts a93b3234d4b841bf36ffa0fd3d9c179b799af80f
 src/frontend/src/state/cellbuilder/detailingSlice.ts 3ce217e0b5dffbb14f5ffef3092aec7727ed4586
 src/frontend/src/state/cellbuilder/docCodec.ts aab4dff247e8d1403752d0f84e59bf68f88e3c5d
 src/frontend/src/state/cellbuilder/documentSlice.ts c68db045d67e30e1a39f749ea5eac63a87d001f3
@@ -948,7 +948,7 @@ src/frontend/src/state/cellbuilder/fieldHelp.ts 92ca4f5686aa7a4546ffc9202e722a17
 src/frontend/src/state/cellbuilder/groupViewStore.ts 01672d7ec3afcb1252f3a2eaffe26db9289b0c29
 src/frontend/src/state/cellbuilder/historySlice.ts 4bb39882aad14a52ee6f95e9c09ae3cec8400294
 src/frontend/src/state/cellbuilder/index.ts 705c69de3031d62a9cb0f61ba7d2f5f21d3c5bcb
-src/frontend/src/state/cellbuilder/jobsSlice.ts bcf1114d84cf3f32a723eca33b73e21f1c304254
+src/frontend/src/state/cellbuilder/jobsSlice.ts 74865dc49d5c3a640e1244539d0824434d9c0e59
 src/frontend/src/state/cellbuilder/loftCells.ts 73255b57c593140150fb926989ac77d0a3a85832
 src/frontend/src/state/cellbuilder/loftSlice.ts 2fe546e29f6a4072cd64314d033bdcf050a09fb5
 src/frontend/src/state/cellbuilder/mirrorSlice.ts 405ce28b9c609284da3b99d6fa5d34c636d48d95
