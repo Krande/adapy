@@ -1854,11 +1854,18 @@ class Part(BackendGeom):
     def to_aveva_mac(
         self,
         destination_file: str | pathlib.Path | io.TextIOBase,
-        beam_spec_map: dict[str, str] | Callable[[Beam], str],
-        panel_spec_map: dict[str, str] | Callable[[Plate], str],
-        beam_material_map: dict[str, str] | Callable[[Beam], str],
-        panel_material_map: dict[str, str] | Callable[[Plate], str],
+        beam_spec_map: dict[str, str] | Callable[[Beam], str] | None = None,
+        panel_spec_map: dict[str, str] | Callable[[Plate], str] | None = None,
+        beam_material_map: dict[str, str] | Callable[[Beam], str] | None = None,
+        panel_material_map: dict[str, str] | Callable[[Plate], str] | None = None,
+        beam_gtype_map: dict[str, str] | Callable[[Beam], str] | None = None,
+        strict: bool = False,
     ):
+        """Write this part as an AVEVA E3D macro (see :class:`ada.cadit.e3d.write_mac.E3DWriter`).
+
+        ``strict`` refuses to guess a SPREF / MATREF / GTYPE from a name: every reference no map
+        or catalogue gives is raised together as an ``E3DUnmappedError``, and nothing is written.
+        """
         from ada.cadit.e3d.write_mac import E3DWriter
 
         if isinstance(destination_file, str):
@@ -1869,6 +1876,8 @@ class Part(BackendGeom):
             panel_spec_map=panel_spec_map,
             beam_material_map=beam_material_map,
             panel_material_map=panel_material_map,
+            beam_gtype_map=beam_gtype_map,
+            strict=strict,
         )
         mac_str = writer.write_macro(self)
         if isinstance(destination_file, pathlib.Path) and not destination_file.parent.exists():

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import atan2, degrees, isclose, sqrt
 from typing import TYPE_CHECKING, Callable, ClassVar, Iterable
 
@@ -150,6 +150,36 @@ def _geometry_children(node: Part):
         yield plate
 
 
+def panel_section_key(plate: Plate) -> str:
+    """The key a panel's SPREF is looked up by: ``PL<thickness in whole mm>``, e.g. ``PL10``."""
+    pl_thick_mm = int(plate.t * _MM) if plate.units == Units.M else int(plate.t)
+    return f"PL{pl_thick_mm:02d}"
+
+
+@dataclass(frozen=True)
+class E3DUnmapped:
+    """A reference the strict writer could not resolve: no map entry and no catalogue ref.
+
+    ``kind`` is ``beam_section``, ``beam_gtype``, ``panel_section``, ``beam_material`` or
+    ``panel_material``; ``key`` is what the matching map is keyed by (section name, ``PL<mm>``,
+    material name); ``example`` names the first object that needed it."""
+
+    kind: str
+    key: str
+    example: str
+
+
+class E3DUnmappedError(ValueError):
+    """A strict :class:`E3DWriter` met references it could not resolve. ``unmapped`` lists each
+    (kind, key) once, so a caller can ask for every missing override in one go."""
+
+    def __init__(self, unmapped: list[E3DUnmapped]):
+        self.unmapped = unmapped
+        listed = ", ".join(f"{u.kind} {u.key!r}" for u in unmapped[:10])
+        more = f" (+{len(unmapped) - 10} more)" if len(unmapped) > 10 else ""
+        super().__init__(f"{len(unmapped)} unmapped E3D reference(s): {listed}{more}")
+
+
 def _catalogue(obj) -> dict:
     """The ``metadata["catalogue"]`` an object built from a scope catalogue carries (``ada.catalogue``),
     or an empty dict."""
@@ -178,46 +208,67 @@ class E3DWriter:
     catalogue ref an object built from a scope catalogue remembers (``ada.catalogue``: the exact
     reference and the profile's own GTYPE), and last from the object's name (a GTYPE guessed from
     the section name's leading letters). With every section and material from the catalogue, no map
-    is needed."""
+    is needed.
+
+    ``strict`` drops that last, name-based fallback: a reference neither a map nor the catalogue
+    gives is collected, and :meth:`write_macro` raises :class:`E3DUnmappedError` listing every one
+    of them instead of writing a macro that names specs and materials the project may not have.
+    A beam whose SPREF comes from a map takes its GTYPE from ``beam_gtype_map`` (keyed by section
+    name) or the catalogue, never from the name, in strict mode."""
 
     beam_spec_map: dict[str, str] | Callable[[Beam], str] | None = None
     panel_spec_map: dict[str, str] | Callable[[Plate], str] | None = None
     beam_material_map: dict[str, str] | Callable[[Beam], str] | None = None
     panel_material_map: dict[str, str] | Callable[[Plate], str] | None = None
+    beam_gtype_map: dict[str, str] | Callable[[Beam], str] | None = None
+    strict: bool = False
+    _unmapped: dict[tuple[str, str], E3DUnmapped] = field(default_factory=dict, init=False, repr=False)
 
     e3d_level_by_depth: ClassVar[dict[int, str]] = {1: "SITE", 2: "ZONE", 3: "STRU", 4: "FRMW", 5: "SBFR", 6: "PART"}
+
+    def _resolve(self, kind: str, key: str, obj, mapped: str | None, catalogued: str | None, fallback: str) -> str:
+        """The map's answer, else the catalogue's, else (strict) a recorded miss, else ``fallback``."""
+        if mapped or catalogued:
+            return mapped or catalogued
+        if not self.strict:
+            return fallback
+        self._unmapped.setdefault((kind, key), E3DUnmapped(kind, key, getattr(obj, "name", "")))
+        return f"<unmapped {kind} {key}>"
 
     def _get_beam_spec(self, beam: Beam) -> str:
         """The beam's SPREF: the map's, else its section's catalogue ref, else the section name."""
         sec_key = beam.section.name
         mapped = _lookup(self.beam_spec_map, sec_key, beam, "beam_spec_map")
-        return mapped or _catalogue(beam.section).get("ref") or sec_key
+        return self._resolve("beam_section", sec_key, beam, mapped, _catalogue(beam.section).get("ref"), sec_key)
 
     def _get_panel_spec(self, plate: Plate) -> str:
         """The panel's SPREF: the map's (keyed ``PL<thickness mm>``), else the plate's catalogue ref,
         else that key."""
-        pl_thick_mm = int(plate.t * _MM) if plate.units == Units.M else int(plate.t)
-        sec_key = f"PL{pl_thick_mm:02d}"
+        sec_key = panel_section_key(plate)
         mapped = _lookup(self.panel_spec_map, sec_key, plate, "panel_spec_map")
-        return mapped or _catalogue(plate).get("ref") or sec_key
+        return self._resolve("panel_section", sec_key, plate, mapped, _catalogue(plate).get("ref"), sec_key)
 
     def _get_beam_material(self, beam: Beam) -> str:
         """The beam's MATREF: the map's, else its material's catalogue ref, else the material name."""
         mat_key = beam.material.name
         mapped = _lookup(self.beam_material_map, mat_key, beam, "beam_material_map")
-        return mapped or _catalogue(beam.material).get("ref") or mat_key
+        return self._resolve("beam_material", mat_key, beam, mapped, _catalogue(beam.material).get("ref"), mat_key)
 
     def _get_panel_material(self, plate: Plate) -> str:
         """The panel's MATREF: the map's, else its material's catalogue ref, else the material name."""
         mat_key = plate.material.name
         mapped = _lookup(self.panel_material_map, mat_key, plate, "panel_material_map")
-        return mapped or _catalogue(plate.material).get("ref") or mat_key
+        return self._resolve("panel_material", mat_key, plate, mapped, _catalogue(plate.material).get("ref"), mat_key)
 
-    @staticmethod
-    def _get_beam_gtype(beam: Beam) -> str:
-        """The profile's GTYPE as its catalogue states it (a square hollow section may well be RHS),
-        else guessed from the section name's leading letters."""
-        return _catalogue(beam.section).get("gtype") or _gtype_from_section(beam.section.name)
+    def _get_beam_gtype(self, beam: Beam) -> str:
+        """The profile's GTYPE: the map's, else as its catalogue states it (a square hollow section
+        may well be RHS), else guessed from the section name's leading letters."""
+        sec_key = beam.section.name
+        mapped = _lookup(self.beam_gtype_map, sec_key, beam, "beam_gtype_map")
+        catalogued = _catalogue(beam.section).get("gtype")
+        if mapped or catalogued or not self.strict:
+            return mapped or catalogued or _gtype_from_section(sec_key)
+        return self._resolve("beam_gtype", sec_key, beam, None, None, "")
 
     def create_beam_pml(self, beam: Beam) -> str:
         from ada import Point
@@ -357,8 +408,12 @@ class E3DWriter:
 
     def write_macro(self, part: Part) -> str:
         """
-        Write a macro file for the assembly.
+        Write a macro file for the assembly. A strict writer raises :class:`E3DUnmappedError` with
+        every unresolved reference instead of returning a macro.
         """
+        self._unmapped = {}
         out: list[str] = [f"--* Macro generated from Assembly {part.name} *--\n"]
         self._emit_part(part, out)
+        if self._unmapped:
+            raise E3DUnmappedError(list(self._unmapped.values()))
         return "\n".join(out)
