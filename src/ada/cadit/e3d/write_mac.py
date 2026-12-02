@@ -232,6 +232,10 @@ class E3DWriter:
     root: E3DRoot | None = None
     #: Names already used in the target project, which the macro must not reuse (E3D names are global).
     existing_names: tuple[str, ...] = ()
+    #: The design database a SITE the macro creates goes into (``new site /X DB <db>``), e.g. a
+    #: deferred database; ``None`` leaves it to E3D's current database. Only a new SITE needs it:
+    #: everything below a SITE lives in that SITE's database.
+    site_db: str | None = None
     _unmapped: dict[tuple[str, str], E3DUnmapped] = field(default_factory=dict, init=False, repr=False)
 
     def _resolve(self, kind: str, key: str, obj, mapped: str | None, catalogued: str | None, fallback: str) -> str:
@@ -358,18 +362,19 @@ class E3DWriter:
         return "\n".join(lines)
 
     # ----- hierarchy ----------------------------------------------------------------
-    @staticmethod
-    def create_hierarchy(placement: E3DPlacement) -> str:
+    def create_hierarchy(self, placement: E3DPlacement) -> str:
         """Find-or-create one element of the plan, starting from its parent, and leave it as CE.
 
         The parent is navigated to explicitly, so an element never depends on where the previous
-        block left the current element. The root (``create=False``) is only navigated to."""
+        block left the current element. The root (``create=False``) is only navigated to. A new
+        SITE starts from the world and goes into :attr:`site_db` when one is given."""
         level, name = placement.level, placement.name
         if not placement.create:
             return f"--* === {level}: {name} (existing) === *--\n{name}\n\n"
         lvl = level.lower()
-        go_parent = f"{placement.parent}\n" if placement.parent else ""
+        go_parent = f"{placement.parent}\n" if placement.parent else ("/*\n" if level == "SITE" else "")
         within = f" FOR {placement.parent}" if placement.parent else ""
+        in_db = f" DB {self.site_db}" if level == "SITE" and self.site_db else ""
         implicit = " (holds the geometry)" if placement.implicit else ""
         return (
             f"--* === {level}: {name}{implicit} === *--\n"
@@ -380,7 +385,7 @@ class E3DWriter:
             f"   !{lvl} = !count[1]\n"
             f"else\n"
             f"   $P {lvl} [{name}] NOT found\n"
-            f"   new {lvl} {name}\n"
+            f"   new {lvl} {name}{in_db}\n"
             f"   !{lvl} = {name}\n"
             f"endif\n\n"
             f"$!{lvl}\n\n"

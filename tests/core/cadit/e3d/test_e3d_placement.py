@@ -165,6 +165,17 @@ def test_element_names_are_unique_across_the_macro():
     assert gensecs == ["/mini_fw1/rooms/fw1/bm1", "/mini_fw2/rooms/fw1/bm1"]
 
 
+def test_a_new_site_goes_into_the_database_asked_for():
+    """A project may refuse a SITE made outside its generator; one made in a named (e.g. deferred)
+    database is allowed. Only the SITE names the DB -- everything below it lives there."""
+    mac = E3DWriter(site_db="TEAM/DESIGN-TEMP").write_macro(_flat())
+    assert "/*\nvar !count COLLECT ALL SITE WITH ( NAME EQ '/ADA' )" in mac
+    assert "new site /ADA DB TEAM/DESIGN-TEMP" in mac
+    assert mac.count(" DB TEAM/") == 1
+    # without a root SITE to create, the option changes nothing
+    assert " DB " not in E3DWriter(root=E3DRoot("ZONE", "/Z"), site_db="X/Y").write_macro(_flat())
+
+
 def test_to_aveva_mac_takes_a_root(tmp_path):
     dest = tmp_path / "m.mac"
     _flat().to_aveva_mac(dest, root=("STRU", "/MY-STRU"))
