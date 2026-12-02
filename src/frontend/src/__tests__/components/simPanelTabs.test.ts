@@ -122,8 +122,14 @@ test("a member's sub-tab label drops the group's name", async () => {
 test("core's own Simulation panel lays its tabs out its way; the embeddable body keeps the defaults", async () => {
     // A shell mounting `SimulationBody` (the docked UI) keeps Results first and every plugin tab
     // on its own unless it passes the options; core's own panel turns both on.
-    const {CORE_TAB_LAYOUT} = await import("@/components/simulation/SimulationControls");
-    assert.deepEqual(CORE_TAB_LAYOUT, {modelTabFirst: true, groupPluginTabs: true});
-    const src = (await import("node:fs")).readFileSync("src/components/simulation/simulationControls/tabs.tsx", "utf-8");
-    assert.match(src, /modelFirst = false, groupTabs = false/, "the strip's defaults are the layout before these options");
+    // Read from the sources: the components pull in the whole viewer, which this test does not need.
+    const {readFileSync} = await import("node:fs");
+    const controls = readFileSync("src/components/simulation/SimulationControls.tsx", "utf-8");
+    assert.match(controls, /export const CORE_TAB_LAYOUT = \{modelTabFirst: true, groupPluginTabs: true\}/);
+    assert.match(controls, /useSimulationTabs\(forcedTabId, CORE_TAB_LAYOUT\)/, "core's own panel uses its layout");
+    const strip = readFileSync("src/components/simulation/simulationControls/tabs.tsx", "utf-8");
+    assert.match(strip, /modelFirst = false, groupTabs = false/, "the strip's defaults are the layout before these options");
+    const bodies = readFileSync("src/layout/classicBodies.ts", "utf-8");
+    assert.match(bodies, /\[CORE_PANEL_IDS\.simulation\]: withOptions\(SimulationBody\),/, "the shared contents a shell takes keep the defaults");
+    assert.match(bodies, /\[CORE_PANEL_IDS\.simulation\]: withOptions\(SimulationBody, CORE_TAB_LAYOUT\)/, "core's preset contents use core's layout");
 });
