@@ -101,6 +101,13 @@ export interface BuilderSystem {
   name: string;
   type: SystemType;
   medium?: string;
+  /** Line size in metres (DN 100 = 0.1); the routed pipe takes its outside
+   * diameter. Written by a P&ID import; round-trips as NOMINAL_DIAMETER. */
+  nominalDiameter?: number;
+  /** The row's other keys (METADATA -- a P&ID run's provenance, a branch's
+   * legs --, STRUCTURE_NAME, ...), carried verbatim so loading and committing a
+   * model never drops what the builder does not edit. */
+  extras?: Record<string, unknown>;
   connections: SystemConnection[];
 }
 

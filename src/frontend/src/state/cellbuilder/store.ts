@@ -27,6 +27,7 @@ import {createExportImportSlice} from "./exportImportSlice";
 import {createRefsSlice} from "./refsSlice";
 import {createDuplicateSlice} from "./duplicateSlice";
 import {createMirrorSlice} from "./mirrorSlice";
+import {createDexpiSlice} from "./dexpiSlice";
 import {itemStructure} from "@/utils/cellbuilder/include";
 
 export const useCellBuilderStore = create<CellBuilderState>()((...a) => ({
@@ -47,6 +48,7 @@ export const useCellBuilderStore = create<CellBuilderState>()((...a) => ({
   ...createRefsSlice(...a),
   ...createDuplicateSlice(...a),
   ...createMirrorSlice(...a),
+  ...createDexpiSlice(...a),
 }));
 
 // Picking a structure's item makes that structure the active one (a new space

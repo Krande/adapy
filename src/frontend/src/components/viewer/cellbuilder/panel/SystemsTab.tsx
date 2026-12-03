@@ -16,6 +16,7 @@ import {useTreeViewStore} from "@/state/treeViewStore";
 import {highlightSystems, revertSystemHighlight, systemColorHex} from "@/utils/viewer/systemColors";
 import {inputCls, isReadOnly} from "./chrome";
 import {ConnectionAdder, orientLabel} from "./ConnectionAdder";
+import {DexpiImportPanel} from "./DexpiImportPanel";
 
 // The whole Systems tab body: list the service runs, their type, and which
 // equipment ports each connects. Add/remove systems and connections; highlight
@@ -70,6 +71,7 @@ export const SystemsTab: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-1.5">
+      <DexpiImportPanel />
       {systems.length > 0 && (
         <div className="flex items-center gap-1 flex-wrap">
           <button
@@ -172,6 +174,11 @@ export const SystemsTab: React.FC = () => {
               value={sys.name}
               onChange={(e) => s.updateSystem(sys.id, { name: e.target.value })}
             />
+            {sys.nominalDiameter ? (
+              <span className="text-gray-400" title="Line size (the pipe is routed at its outside diameter)">
+                DN {Math.round(sys.nominalDiameter * 1000)}
+              </span>
+            ) : null}
             <select
               className={inputCls}
               value={sys.type}

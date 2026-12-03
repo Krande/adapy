@@ -1051,7 +1051,7 @@ export async function runProceduralEngineViaPyodide(
 }
 
 /** What `runProceduralIoViaPyodide` runs (ada.topo_model.wasm_io.run's actions). */
-export type ProceduralIoAction = "export_xlsx" | "import_xlsx" | "propose_relocations" | "export_model";
+export type ProceduralIoAction = "export_xlsx" | "import_xlsx" | "propose_relocations" | "export_model" | "bind_dexpi";
 
 /** A procedural model's Excel export / import, relocation proposals or IFC/Genie
  * export in the browser Pyodide worker (ada.topo_model.wasm_io.run), the same engine

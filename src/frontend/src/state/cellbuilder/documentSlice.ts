@@ -19,7 +19,7 @@ import {makeWithHistory} from "./historySlice";
 import {runBeforeCommit} from "./beforeCommit";
 import {startAdvertisementWatch, stopAdvertisementWatch} from "./advertisementWatch";
 import {releaseCellBuilderFrame} from "./cellFrame";
-import {BUILDER_DOC_KEYS, OPENING_SIDES, localOpeningColumns, type OpeningSide, unplacedOpeningsFromDoc, cellsFromDoc, containingCellName, DOC_SCHEMA_VERSION, docExtras, groupsFromDoc, loftMembersFromDoc, systemsFromDoc} from "./docCodec";
+import {BUILDER_DOC_KEYS, OPENING_SIDES, localOpeningColumns, type OpeningSide, unplacedOpeningsFromDoc, cellsFromDoc, containingCellName, DOC_SCHEMA_VERSION, docExtras, groupsFromDoc, loftMembersFromDoc, systemToDoc, systemsFromDoc} from "./docCodec";
 
 /** Why the model now open in the builder got there, when a shell needs to tell one open from
  *  another -- today just `"restore"` (see `lastOpenOrigin` below). A plain module-level flag,
@@ -366,21 +366,7 @@ export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) =
         // The ones the builder could not draw, as they came.
         ...get().unplacedOpenings,
       ];
-      const systems = Object.values(get().systems).map((sys) => ({
-        NAME: sys.name,
-        TYPE: sys.type,
-        MEDIUM: sys.medium ?? null,
-        CONNECTIONS: sys.connections.map((c) =>
-          c.site
-            ? {
-                SITE: c.site,
-                POSITION: c.position ?? [0, 0, 0],
-                DIRECTION: c.direction ?? "IN",
-                DIRECTION_VECTOR: c.directionVector ?? [0, 0, 1],
-              }
-            : { EQUIPMENT: c.equipment, PORT: c.port },
-        ),
-      }));
+      const systems = Object.values(get().systems).map(systemToDoc);
       // Loft members carry the (Phase 3a) station/placement edits — emit the
       // live array, only when present so box-only docs stay byte-identical
       // (mirrors the backend's conditional dump).
