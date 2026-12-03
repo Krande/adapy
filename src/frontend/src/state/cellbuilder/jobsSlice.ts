@@ -39,6 +39,11 @@ export interface JobsSlice {
   resultSourceName: string | null;
   /** Source name of the compiled DETAIL result currently loaded in the scene. */
   detailSourceName: string | null;
+  /** The stored key of the simulation / detail result on screen ("" while one built in the browser
+   *  is not stored yet), or null with none shown: what an animated sequence records to show the
+   *  same result again (state/animation/builderChannels.ts). */
+  resultKey: string | null;
+  detailKey: string | null;
   setAutoCompile: (v: boolean) => void;
   /** Compile the active model. ``force`` recompiles even if the revision's GLB
    * is already cached — used when the compiler engine changed but the document
@@ -197,7 +202,7 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       // never move the camera; only this result's own prior load is replaced
       await load_glb_from_bytes(bytes, sourceName, false, "replaceSource");
       set({
-        ...(lod === "detail" ? { detailSourceName: sourceName } : { resultSourceName: sourceName }),
+        ...(lod === "detail" ? { detailSourceName: sourceName, detailKey: "" } : { resultSourceName: sourceName, resultKey: "" }),
         compileJob: { jobId: null, derivedKey: "", status: "done" },
       });
       void import("@/utils/cellbuilder/groupView").then(({ reapplyGroupViewToResult }) =>
@@ -230,7 +235,11 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
           .then((stored) => {
             // Still this build's result on screen: it now has a stored key, like a server build's.
             if (stored.outcome !== "uploaded" || get().compileJob !== shown || !shown) return;
-            set({ compileJob: { ...shown, derivedKey: stored.key } });
+            const stillShown = lod === "detail" ? get().detailSourceName === sourceName : get().resultSourceName === sourceName;
+            set({
+              compileJob: { ...shown, derivedKey: stored.key },
+              ...(stillShown ? (lod === "detail" ? { detailKey: stored.key } : { resultKey: stored.key }) : {}),
+            });
             setProceduralToast(label, { stage: "rendered in browser, stored on the server", derivedKey: stored.key });
           })
           .catch(() => undefined);
@@ -303,6 +312,8 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
     compileLogIsCurrentRun: false,
     resultSourceName: null,
     detailSourceName: null,
+    resultKey: null,
+    detailKey: null,
     buildSim: true,
     buildDetail: false,
     setAutoCompile: (autoCompile) => set({ autoCompile }),
@@ -427,8 +438,8 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       );
       set(
         lod === "detail"
-          ? { detailSourceName: sourceName }
-          : { resultSourceName: sourceName },
+          ? { detailSourceName: sourceName, detailKey: derivedKey }
+          : { resultSourceName: sourceName, resultKey: derivedKey },
       );
       // A (re)loaded result arrives fully shown and in its own colours: put the
       // Groups section's hidden groups and colour-by-group back on it.
@@ -464,14 +475,14 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       const sourceName = get().resultSourceName;
       if (!sourceName) return;
       void import("@/utils/scene/handlers/unload_any_source").then(({ unload_any_source }) => unload_any_source(sourceName));
-      set({ resultSourceName: null });
+      set({ resultSourceName: null, resultKey: null });
     },
 
     hideDetail: () => {
       const sourceName = get().detailSourceName;
       if (!sourceName) return;
       void import("@/utils/scene/handlers/unload_any_source").then(({ unload_any_source }) => unload_any_source(sourceName));
-      set({ detailSourceName: null });
+      set({ detailSourceName: null, detailKey: null });
     },
   };
 };

@@ -1,0 +1,67 @@
+// The builder's sequence channels, on the real builder store: the model read as its document and put
+// back from it without an undo step, a recorded step per edit, a browser-built result's key filled
+// in when it was stored, and the view put back as its fields (no compile started).
+import assert from "node:assert/strict";
+import {beforeEach, test} from "node:test";
+
+const {useCellBuilderStore} = await import("@/state/cellBuilderStore");
+const {builderModelChannel, builderResultChannel, builderViewChannel, describeModelChange} = await import("@/state/animation/builderChannels");
+const {SequenceRecorder} = await import("@/state/animation/animatedSequence");
+
+const space = (name: string, x: number) => ({NAME: name, X: x, Y: 0, Z: 0, DX: 6, DY: 5, DZ: 3.5, INCLUDE: true});
+const doc = (...spaces: ReturnType<typeof space>[]) => ({spaces, equipments: [], openings: [], systems: [], blueprint: {}}) as never;
+
+beforeEach(() => {
+    useCellBuilderStore.getState().loadFromDoc(doc());
+    useCellBuilderStore.setState({active: {modelId: "m", name: "Two-storey module", revision: 0}, past: [], future: []});
+});
+
+test("the model is read as its document and put back from it, with no undo step", () => {
+    useCellBuilderStore.getState().loadFromDoc(doc(space("Workshop", 0), space("Store", 6)));
+    useCellBuilderStore.setState({active: {modelId: "m", name: "Two-storey module", revision: 0}});
+    const two = builderModelChannel.capture()!;
+    assert.equal(two.name, "Two-storey module");
+    assert.deepEqual((two.doc as unknown as {spaces: {NAME: string}[]}).spaces.map((s) => s.NAME).sort(), ["Store", "Workshop"]);
+    builderModelChannel.apply(null);
+    assert.equal(Object.keys(useCellBuilderStore.getState().cells).length, 0, "no model: no cells");
+    builderModelChannel.apply(two);
+    const names = Object.values(useCellBuilderStore.getState().cells).map((c) => c.name).sort();
+    assert.deepEqual(names, ["Store", "Workshop"]);
+    assert.equal(useCellBuilderStore.getState().past.length, 0, "not an edit: nothing to undo");
+    assert.equal(useCellBuilderStore.getState().active?.modelId, "m", "the session stays");
+    assert.equal(describeModelChange(two, {name: "x", doc: doc(space("Workshop", 0))}), "+1 space");
+});
+
+test("an edit through the store is a recorded step", () => {
+    const rec = new SequenceRecorder(
+        {now: () => 0, onFrame: () => () => {}, viewShot: () => null},
+        {name: "t", hz: 30, smoothing: 0, tolerance: 0.01, camera: false},
+        [builderModelChannel],
+    );
+    useCellBuilderStore.getState().loadFromDoc(doc(space("Workshop", 0)));
+    const seq = rec.stop();
+    assert.equal(seq.channels["builder-model"].steps.length, 1);
+    assert.equal((seq.channels["builder-model"].initial as {doc: {spaces: unknown[]}}).doc.spaces.length, 0);
+});
+
+test("a result built in the browser takes the key it was stored under, from the step that showed it", () => {
+    const steps = [
+        {t: 1, value: {sim: "", detail: null}},
+        {t: 1.4, value: {sim: "compiled/abc.glb", detail: null}},
+        {t: 3, value: {sim: null, detail: null}},
+    ];
+    const out = builderResultChannel.finalize!({initial: {sim: null, detail: null}, steps});
+    assert.deepEqual(out.steps.map((s) => [s.t, s.value.sim]), [[1, "compiled/abc.glb"], [3, null]]);
+});
+
+test("the view is put back as its fields: switching to a result view starts no compile", () => {
+    let compiles = 0;
+    useCellBuilderStore.setState({compilePreview: async () => void compiles++} as never);
+    const before = builderViewChannel.capture();
+    builderViewChannel.apply({...before, repMode: "simulation", cellsVisible: false});
+    assert.equal(useCellBuilderStore.getState().repMode, "simulation");
+    assert.equal(useCellBuilderStore.getState().cellsVisible, false);
+    assert.equal(compiles, 0);
+    builderViewChannel.apply(before);
+    assert.equal(useCellBuilderStore.getState().repMode, before.repMode);
+});

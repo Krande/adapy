@@ -1,0 +1,255 @@
+// The procedural builder's sequence channels (./sequenceChannels.ts): what an animated sequence
+// records of a model being built, at the layer the edits are made -- the builder's store, which every
+// edit goes through (a sheet row, a placed space, a rename, a side left out, a door, an equipment, a
+// P&ID applied, an undo), not the clicks that made them.
+//
+//   builder-model  the model as its document (`toDoc`): every edit a step. A drag records at most ten
+//                  steps a second. Put back by setting the model from the document, as an undo puts a
+//                  snapshot back (the session, the undo stack and the camera are left alone).
+//   builder-result the compiled result on screen: its stored key per level of detail. Put back by
+//                  loading that stored result (what a compile showed, from the scope's storage, so the
+//                  same result whenever it plays); a result built in the browser and never stored is
+//                  built again.
+//   builder-view   topology / result view, superimpose, side by side, the selection, hidden cells.
+//   shell-mode     the UI's mode (a shell's Input / Output, say).
+//
+// Applied in that order: the model, the mode, the result, then the view over them.
+
+import {activeShellMode, setShellMode, subscribeShellModes} from "@/layout/shellModes";
+import {hasEmbeddedDoc, useCellBuilderStore, type CellBuilderState} from "@/state/cellBuilderStore";
+import {cellsFromDoc, docExtras, groupsFromDoc, loftMembersFromDoc, systemsFromDoc, unplacedOpeningsFromDoc} from "@/state/cellbuilder/docCodec";
+import type {ProceduralDoc} from "@/services/viewerApi";
+
+import {registerSequenceChannel, type SequenceChannel} from "./sequenceChannels";
+
+/** The model's state: its document and its name; null with no model open. */
+export interface BuilderModelValue {
+    name: string | null;
+    doc: ProceduralDoc;
+}
+
+/** The result on screen per level of detail: its stored key ("" when it is not stored), or null. */
+export interface BuilderResultValue {
+    sim: string | null;
+    detail: string | null;
+}
+
+export interface BuilderViewValue {
+    repMode: CellBuilderState["repMode"];
+    superimpose: boolean;
+    sideBySide: boolean;
+    cellsVisible: boolean;
+    hiddenCellIds: string[];
+    selectedCellIds: string[];
+    selection: CellBuilderState["selection"];
+}
+
+const store = () => useCellBuilderStore.getState();
+
+/** The fields that make up the model (a snapshot's, historySlice.ts), and the session. */
+const MODEL_FIELDS = ["cells", "loftMembers", "systems", "blueprintOptions", "equipmentCad", "designRules", "groups", "docExtras", "active", "selectedBlueprint", "selectedDetailing"] as const;
+
+const countOf = (doc: ProceduralDoc | undefined, key: string): number => {
+    const v = (doc as Record<string, unknown> | undefined)?.[key];
+    return Array.isArray(v) ? v.length : 0;
+};
+
+/** What changed between two models, in words: "+1 space", "2 equipments", "renamed". */
+export function describeModelChange(value: BuilderModelValue | null, previous: BuilderModelValue | null | undefined): string {
+    if (!value) return "no model";
+    if (!previous) return `model ${value.name ?? ""}`.trim();
+    const parts: string[] = [];
+    for (const [key, word] of [["spaces", "space"], ["equipments", "equipment"], ["openings", "opening"], ["systems", "system"], ["loft_members", "loft"]] as const) {
+        const d = countOf(value.doc, key) - countOf(previous.doc, key);
+        if (d) parts.push(`${d > 0 ? "+" : ""}${d} ${word}${Math.abs(d) === 1 ? "" : "s"}`);
+    }
+    return parts.length ? parts.join(", ") : "edit";
+}
+
+/** The model's fields as `doc` has them (what `loadFromDoc` sets), for a store update. */
+export function modelFieldsFromDoc(doc: ProceduralDoc): Partial<CellBuilderState> {
+    return {
+        cells: cellsFromDoc(doc),
+        loftMembers: loftMembersFromDoc(doc),
+        systems: systemsFromDoc(doc),
+        groups: groupsFromDoc(doc),
+        docExtras: docExtras(doc),
+        unplacedOpenings: unplacedOpeningsFromDoc(doc),
+        blueprintOptions: doc.blueprint ?? {},
+        equipmentCad: Boolean(doc.equipment_cad),
+        designRules: doc.design_rules ?? "standard",
+        selectedBlueprint: doc.blueprint_name ?? "steel_stru",
+        selectedDetailing: doc.detailing ?? "none",
+    } as Partial<CellBuilderState>;
+}
+
+const EMPTY_MODEL: Partial<CellBuilderState> = {
+    cells: {},
+    loftMembers: [],
+    systems: {},
+    groups: [],
+    docExtras: {},
+    unplacedOpenings: [],
+    selection: null,
+    selectedCellIds: [],
+};
+
+export const builderModelChannel: SequenceChannel<BuilderModelValue | null> = {
+    id: "builder-model",
+    label: "Model",
+    order: 0,
+    capture: () => {
+        const s = store();
+        if (!s.active && !hasEmbeddedDoc(s)) return null;
+        return {name: s.active?.name ?? null, doc: s.toDoc()};
+    },
+    subscribe: (onChange) => {
+        // A drag changes the model every frame inside one transaction: ten steps a second of it, and
+        // its end.
+        let last = 0;
+        let trailing: ReturnType<typeof setTimeout> | null = null;
+        const off = useCellBuilderStore.subscribe((s, prev) => {
+            if (!MODEL_FIELDS.some((k) => s[k] !== prev[k])) {
+                if (s.txDepth === 0 && prev.txDepth > 0) onChange();
+                return;
+            }
+            if (s.txDepth === 0) return onChange();
+            const now = Date.now();
+            if (now - last >= 100) {
+                last = now;
+                onChange();
+            } else if (!trailing) {
+                trailing = setTimeout(() => {
+                    trailing = null;
+                    last = Date.now();
+                    onChange();
+                }, 100);
+            }
+        });
+        return () => {
+            off();
+            if (trailing) clearTimeout(trailing);
+        };
+    },
+    apply: (value) => {
+        // Not an edit: nothing goes on the undo stack, the session and its history stay.
+        useCellBuilderStore.setState(value ? modelFieldsFromDoc(value.doc) : EMPTY_MODEL);
+    },
+    describe: describeModelChange,
+};
+
+export const builderResultChannel: SequenceChannel<BuilderResultValue> = {
+    id: "builder-result",
+    label: "Compiled result",
+    order: 10,
+    capture: () => {
+        const s = store();
+        return {sim: s.resultSourceName ? (s.resultKey ?? "") : null, detail: s.detailSourceName ? (s.detailKey ?? "") : null};
+    },
+    subscribe: (onChange) =>
+        useCellBuilderStore.subscribe((s, prev) => {
+            if (s.resultSourceName !== prev.resultSourceName || s.resultKey !== prev.resultKey || s.detailSourceName !== prev.detailSourceName || s.detailKey !== prev.detailKey) onChange();
+        }),
+    apply: async (value) => {
+        const levels: ["sim" | "detail", string | null][] = [["sim", value?.sim ?? null], ["detail", value?.detail ?? null]];
+        for (const [lod, key] of levels) {
+            const s = store();
+            const shown = lod === "sim" ? s.resultSourceName : s.detailSourceName;
+            const shownKey = lod === "sim" ? s.resultKey : s.detailKey;
+            if (key === null) {
+                if (shown) (lod === "sim" ? s.hideResult : s.hideDetail)();
+                continue;
+            }
+            if (shown && key && shownKey === key) continue;
+            // Stored: the same result, loaded. Not stored (built in the browser, never uploaded): built again.
+            if (key) await s.viewResult(key, lod);
+            else await s.compilePreview(false, lod);
+        }
+    },
+    describe: (value) => (value.sim === null && value.detail === null ? "no result" : "result shown"),
+    // A result built in the browser is stored a moment after it is shown: the step that showed it
+    // takes the key it got, so playing it loads the stored result instead of building it again.
+    finalize: (track) => {
+        const steps = track.steps.map((s) => ({...s, value: {...s.value}}));
+        for (let i = 0; i < steps.length; i++) {
+            for (const lod of ["sim", "detail"] as const) {
+                if (steps[i].value[lod] !== "") continue;
+                for (let j = i + 1; j < steps.length; j++) {
+                    const later = steps[j].value[lod];
+                    if (later === null) break;
+                    if (later) {
+                        steps[i].value[lod] = later;
+                        break;
+                    }
+                }
+            }
+        }
+        const kept = steps.filter((s, i) => i === 0 || JSON.stringify(s.value) !== JSON.stringify(steps[i - 1].value));
+        return {initial: track.initial, steps: kept};
+    },
+};
+
+export const builderViewChannel: SequenceChannel<BuilderViewValue> = {
+    id: "builder-view",
+    label: "Builder view",
+    order: 20,
+    capture: () => {
+        const s = store();
+        return {
+            repMode: s.repMode,
+            superimpose: s.superimpose,
+            sideBySide: s.sideBySide,
+            cellsVisible: s.cellsVisible,
+            hiddenCellIds: s.hiddenCellIds,
+            selectedCellIds: s.selectedCellIds,
+            selection: s.selection,
+        };
+    },
+    subscribe: (onChange) =>
+        useCellBuilderStore.subscribe((s, prev) => {
+            if (
+                s.repMode !== prev.repMode || s.superimpose !== prev.superimpose || s.sideBySide !== prev.sideBySide ||
+                s.cellsVisible !== prev.cellsVisible || s.hiddenCellIds !== prev.hiddenCellIds ||
+                s.selectedCellIds !== prev.selectedCellIds || s.selection !== prev.selection
+            ) onChange();
+        }),
+    apply: (value) => {
+        // The fields as they were, not the actions that set them: those build a result where none is
+        // shown, and the result is the result channel's.
+        const s = store();
+        if (value.sideBySide !== s.sideBySide) s.setSideBySide(value.sideBySide);
+        useCellBuilderStore.setState({
+            repMode: value.repMode,
+            superimpose: value.superimpose,
+            cellsVisible: value.cellsVisible,
+            hiddenCellIds: value.hiddenCellIds,
+            selectedCellIds: value.selectedCellIds,
+            selection: value.selection,
+        });
+    },
+    describe: (value) => `${value.repMode}${value.sideBySide ? ", side by side" : ""}${value.superimpose ? ", superimposed" : ""}`,
+};
+
+export const shellModeChannel: SequenceChannel<string | null> = {
+    id: "shell-mode",
+    label: "Mode",
+    order: 5,
+    capture: () => activeShellMode(),
+    subscribe: (onChange) => subscribeShellModes(onChange),
+    apply: (value) => {
+        if (value && value !== activeShellMode()) setShellMode(value);
+    },
+    describe: (value) => `mode ${value ?? "none"}`,
+};
+
+let registered = false;
+
+/** Register the builder's channels (idempotent). */
+export function registerBuilderChannels(): void {
+    if (registered) return;
+    registered = true;
+    registerSequenceChannel(builderModelChannel);
+    registerSequenceChannel(builderResultChannel);
+    registerSequenceChannel(builderViewChannel);
+    registerSequenceChannel(shellModeChannel);
+}

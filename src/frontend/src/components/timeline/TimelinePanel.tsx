@@ -48,6 +48,7 @@ import AnimationExportButton from "@/components/simulation/AnimationExportButton
 import {PanelCard} from "@/components/ui/PanelFrame";
 import {useTimelinePanelStore} from "@/state/animation/timelinePanelStore";
 
+import SequenceBar from "./SequenceBar";
 import TimelineEditor from "./TimelineEditor";
 
 const BTN = "shrink-0 rounded px-1.5 py-0.5 text-xs bg-gray-700 hover:bg-gray-600 disabled:opacity-40 disabled:hover:bg-gray-700";
@@ -332,6 +333,7 @@ export const TimelinePanelBody: React.FC = () => {
                     />
                 </label>
             </section>
+            <SequenceBar />
             <TimelineEditor className="min-h-[96px] rounded border border-gray-700" />
         </div>
     );

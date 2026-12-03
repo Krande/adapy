@@ -900,6 +900,7 @@ export type {
   PluginTimelineTrack,
   PluginTimelineTrackHandle,
   PluginSceneCameraInfo,
+  PluginSequenceChannel,
   PluginModeId,
   PluginModeSpec,
   PluginModes,

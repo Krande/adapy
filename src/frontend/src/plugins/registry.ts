@@ -25,7 +25,7 @@ export type { ScenePick, ScenePickOptions, ScenePickSession } from "./scenePicks
 export type { PluginModes, PluginModeActivateOptions } from "./pluginModes";
 export type { PluginAppearance, PluginAppearanceSnapshot } from "./pluginAppearance";
 export type { PluginEffects, EffectsDescription } from "./pluginEffects";
-export type { PluginTimeline, PluginTimelineKey, PluginTimelineTrack, PluginTimelineTrackHandle, PluginSceneCameraInfo } from "./pluginTimeline";
+export type { PluginTimeline, PluginTimelineKey, PluginTimelineTrack, PluginTimelineTrackHandle, PluginSceneCameraInfo, PluginSequenceChannel } from "./pluginTimeline";
 export type { PluginAccess, PluginAccessSpec, PluginAccessAnswer } from "./pluginAccess";
 export { isGateOpen as isPluginGateOpen, subscribePluginAccess } from "./pluginAccess";
 export type { AppearancePresetId } from "@/state/appearanceStore";
@@ -715,6 +715,10 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          points: play and loop within them); `open()` opens the panel; `cameras()` lists the scene
 //          cameras the user made and `lookThrough(id | null)` steps the view into one (its animation
 //          plays through the view) or out. Removed with `ctx.scene.remove(pluginId)`.
+//          Animated sequences: `addChannel({id, label, capture, subscribe, apply, ...})` records a
+//          state of the plugin's own in a sequence (the modelling steps a shell adds), and
+//          `recordSequence(name)` / `stopSequence()` / `saveSequence(name?)` / `openSequence(key)`
+//          record one, store it in the scope (`animated-sequences/`) and put one on the clock.
 //          All additive: an older core has no `ctx.timeline`, so a plugin asks first
 //          (`ctx.timeline?.addTrack(...)`).
 export const PLUGIN_API_VERSION = "1.46.0";

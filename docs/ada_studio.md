@@ -263,6 +263,21 @@ the playback clock, look through, and record into. It is drawn as a frustum in t
 - **Export a video.** The export button in the panel renders the play range, or all of it, as an
   MP4 or a GIF, through the camera you look through. The FE result export in the Simulation panel
   is filmed through that camera too.
+- **Smooth recordings.** A take is smoothed before it becomes keys, so the jitter of a 3D mouse
+  does not turn into hundreds of keys. **Smooth** sets how much, in seconds (0 keeps the motion as
+  it was sampled). **Simplify** is how far the played-back path may stray from the smoothed motion,
+  in scene units. The keys are fitted to the curve that playback draws, so the path stays within
+  that distance and has no corners or overshoot.
+- **Animated sequences.** **● Record sequence** records everything you do from then on, until
+  **■ Stop**: every modelling step in the builder (sheet rows, spaces placed and resized, renames,
+  sides left out, doors, equipment, a P&ID applied, a compile and the result it showed, the side by
+  side view, the mode) and the camera you fly. The sequence then goes on the timeline. Scrub back
+  to 0 and the model is as it was at the start. Play it and the model is built again, step by step
+  at the times they were made, while the camera flies as it did. A compiled result is loaded from
+  where the compile stored it, and the clock waits for it, so it appears at its time. **Save**
+  stores the sequence in your scope under `animated-sequences/`. **Open stored…** puts one back on
+  the timeline, and **⤓** / **Open file…** save and open it as a file. Export it as a video like any
+  other animation.
 
 The cameras and their keys are saved in your browser, and every edit can be undone with
 **Ctrl+Z**. The camera animation and both video exports work on both viewports: the three.js one,

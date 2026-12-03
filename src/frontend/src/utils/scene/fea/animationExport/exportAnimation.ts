@@ -277,6 +277,7 @@ function drawTimeOverlay(ctx: CanvasRenderingContext2D, w: number, h: number, t:
 export async function exportTimelineAnimation(options: ExportOptions): Promise<void> {
     const settings = normaliseExportSettings(options.settings);
     const {playbackClock} = await import("@/state/playbackClock");
+    const {settlePlayback} = await import("@/state/playbackSettle");
     const state = playbackClock.state();
     if (state.tracks === 0 || state.duration <= 0) throw new Error("nothing is on the timeline");
     const range = playbackClock.range();
@@ -288,7 +289,12 @@ export async function exportTimelineAnimation(options: ExportOptions): Promise<v
             {
                 count: times.length,
                 fps: settings.fps,
-                prepare: (i) => playbackClock.seek(times[i]),
+                // The moment, then whatever takes a while to show it (an animated sequence's
+                // compiled result loading): the frame is taken once it is on screen.
+                prepare: async (i) => {
+                    playbackClock.seek(times[i]);
+                    await settlePlayback();
+                },
                 overlay: (ctx, w, h, i) => drawTimeOverlay(ctx, w, h, times[i]),
                 clockTime: (i) => times[i],
                 fileName: `timeline.${settings.format}`,

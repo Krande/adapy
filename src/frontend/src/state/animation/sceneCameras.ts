@@ -88,6 +88,8 @@ export interface SceneCamerasState {
 export const CAMERA_COLORS = ["#f472b6", "#38bdf8", "#facc15", "#4ade80", "#fb923c", "#a78bfa", "#f87171", "#2dd4bf"];
 export const DEFAULT_LENGTH = 10;
 export const STORAGE_KEY = "ada.viewer.sceneCameras@1";
+/** The ids of the cameras animated sequences put in the scene. */
+export const SEQUENCE_CAMERA_PREFIX = "sequence:";
 
 const emptyDoc = (): SceneCamerasDoc => ({cameras: [], length: DEFAULT_LENGTH});
 
@@ -138,7 +140,8 @@ useSceneCameras.subscribe((s) => {
     if (s.doc === saved) return;
     saved = s.doc;
     try {
-        storage()?.setItem(STORAGE_KEY, JSON.stringify(s.doc));
+        // An animated sequence's camera is the sequence's: it is saved with the sequence, not here.
+        storage()?.setItem(STORAGE_KEY, JSON.stringify({...s.doc, cameras: s.doc.cameras.filter((c) => !c.id.startsWith(SEQUENCE_CAMERA_PREFIX))}));
     } catch {
         // Full or refused: the cameras still work for this session.
     }
@@ -358,6 +361,22 @@ export function importCameraPath(text: string): string {
     const id = addCamera(path.shot, path.name);
     commit(`import camera path ${path.name}`, mapCamera(id, (c) => ({...c, keys: path.keys})));
     return id;
+}
+
+/** Put `camera` in the scene in place of the camera with its id, or take that camera away (null with
+ *  `removeId`): not an edit of the user's, so not on the undo stack (an animated sequence's camera,
+ *  which comes and goes with the sequence). */
+export function putSceneCamera(camera: SceneCamera | null, removeId?: string): void {
+    const id = camera?.id ?? removeId;
+    if (!id) return;
+    const s = useSceneCameras.getState();
+    const others = s.doc.cameras.filter((c) => c.id !== id);
+    const cameras = camera ? [...others, camera] : others;
+    if (cameras.length === s.doc.cameras.length && !camera) return;
+    useSceneCameras.setState({
+        doc: {...s.doc, cameras},
+        ...(camera ? {} : {selectedId: s.selectedId === id ? null : s.selectedId, activeId: s.activeId === id ? null : s.activeId}),
+    });
 }
 
 // ── View state (not undone) ───────────────────────────────────────────────────
