@@ -48,6 +48,21 @@ export interface BuilderViewValue {
     hiddenCellIds: string[];
     selectedCellIds: string[];
     selection: CellBuilderState["selection"];
+    /** The hidden and the selected cells, and the picked one, by NAME: a model put back from its
+     *  document has new cell ids, so the ids above name nothing there. Put back by name when these
+     *  are present (a sequence recorded before them: by id). */
+    hiddenCells?: string[];
+    selectedCells?: string[];
+    selectionCell?: string | null;
+}
+
+const namesOf = (cells: CellBuilderState["cells"], ids: readonly string[]): string[] => ids.map((id) => cells[id]?.name).filter((n): n is string => typeof n === "string");
+
+/** The current ids of the cells named `names` (one each, the first with that name). */
+function idsOf(cells: CellBuilderState["cells"], names: readonly string[]): string[] {
+    const byName = new Map<string, string>();
+    for (const c of Object.values(cells)) if (!byName.has(c.name)) byName.set(c.name, c.id);
+    return names.map((n) => byName.get(n)).filter((id): id is string => typeof id === "string");
 }
 
 const store = () => useCellBuilderStore.getState();
@@ -150,7 +165,21 @@ export const builderModelChannel: SequenceChannel<BuilderModelValue | null> = {
         // Recorded with no session (a document read off the scene): shown so too, read-only -- never
         // under the user's own model, where an edit or a commit would write the recording over it.
         const active = value.name !== null ? {modelId: SEQUENCE_MODEL_ID, name: value.name, revision: value.revision ?? 0} : null;
-        useCellBuilderStore.setState({...modelFieldsFromDoc(value.doc), active, dirty: value.dirty ?? false});
+        // The cells come back with new ids: what is selected and hidden stays so, by name (the view's
+        // channel puts its own back only at its own steps).
+        const s = store();
+        const fields = modelFieldsFromDoc(value.doc);
+        const cells = fields.cells ?? {};
+        const picked = s.selection?.cellId ? s.cells[s.selection.cellId]?.name : undefined;
+        const [pickedId] = picked ? idsOf(cells, [picked]) : [];
+        useCellBuilderStore.setState({
+            ...fields,
+            active,
+            dirty: value.dirty ?? false,
+            hiddenCellIds: idsOf(cells, namesOf(s.cells, s.hiddenCellIds)),
+            selectedCellIds: idsOf(cells, namesOf(s.cells, s.selectedCellIds)),
+            selection: s.selection?.cellId ? (pickedId ? {...s.selection, cellId: pickedId} : null) : s.selection,
+        });
         // A model opened: framed from its own cells, as opening one does.
         if (!before && active) store().recenterModel();
     },
@@ -216,6 +245,7 @@ export const builderViewChannel: SequenceChannel<BuilderViewValue> = {
     order: 20,
     capture: () => {
         const s = store();
+        const picked = s.selection?.cellId ? s.cells[s.selection.cellId]?.name : undefined;
         return {
             repMode: s.repMode,
             superimpose: s.superimpose,
@@ -224,6 +254,9 @@ export const builderViewChannel: SequenceChannel<BuilderViewValue> = {
             hiddenCellIds: s.hiddenCellIds,
             selectedCellIds: s.selectedCellIds,
             selection: s.selection,
+            hiddenCells: namesOf(s.cells, s.hiddenCellIds),
+            selectedCells: namesOf(s.cells, s.selectedCellIds),
+            selectionCell: picked ?? null,
         };
     },
     subscribe: (onChange) =>
@@ -239,13 +272,23 @@ export const builderViewChannel: SequenceChannel<BuilderViewValue> = {
         // shown, and the result is the result channel's.
         const s = store();
         if (value.sideBySide !== s.sideBySide) s.setSideBySide(value.sideBySide);
+        // The cells by name where the value has them: the model on screen has ids of its own.
+        let {hiddenCellIds, selectedCellIds, selection} = value;
+        if (value.selectedCells) {
+            hiddenCellIds = idsOf(s.cells, value.hiddenCells ?? []);
+            selectedCellIds = idsOf(s.cells, value.selectedCells);
+            if (selection?.cellId) {
+                const [id] = value.selectionCell ? idsOf(s.cells, [value.selectionCell]) : [];
+                selection = id ? {...selection, cellId: id} : null;
+            }
+        }
         useCellBuilderStore.setState({
             repMode: value.repMode,
             superimpose: value.superimpose,
             cellsVisible: value.cellsVisible,
-            hiddenCellIds: value.hiddenCellIds,
-            selectedCellIds: value.selectedCellIds,
-            selection: value.selection,
+            hiddenCellIds,
+            selectedCellIds,
+            selection,
         });
     },
     describe: (value) => `${value.repMode}${value.sideBySide ? ", side by side" : ""}${value.superimpose ? ", superimposed" : ""}`,
