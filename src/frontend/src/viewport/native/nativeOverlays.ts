@@ -27,6 +27,8 @@ interface Item {
     empty: boolean;
     /** A colour given after it was added, in place of the one it was made with. */
     color: readonly [number, number, number] | null;
+    /** The renderer's scene it was last drawn in (`NativeScene.sceneEpoch`); -1 before it was. */
+    epoch: number;
 }
 
 export function createNativeOverlayLayer(scene: NativeScene): OverlayLayer {
@@ -45,6 +47,7 @@ export function createNativeOverlayLayer(scene: NativeScene): OverlayLayer {
             }
             if (!item.visible || item.empty) layer.setVisible(false);
             item.layer = layer;
+            item.epoch = scene.sceneEpoch;
         } catch (err) {
             // An annotation that cannot be drawn must not take the feature that asked for it down.
             console.warn("[adacpp-native] an overlay could not be drawn:", err);
@@ -57,7 +60,10 @@ export function createNativeOverlayLayer(scene: NativeScene): OverlayLayer {
     const afterLoad = (): void => {
         if (disposed || epoch === scene.sceneEpoch) return;
         epoch = scene.sceneEpoch;
-        for (const item of items.values()) draw(item);
+        // Not what was added (or made again) after the scene was emptied, between the load's start and
+        // its end: that is in the renderer's scene already, and drawing it again left a copy its owner
+        // could no longer remove (a scene camera's frustum stayed on screen for good).
+        for (const item of items.values()) if (item.epoch !== scene.sceneEpoch) draw(item);
     };
     scene.onLoaded.add(afterLoad);
 
@@ -88,7 +94,7 @@ export function createNativeOverlayLayer(scene: NativeScene): OverlayLayer {
     });
 
     const put = (data: ResultMeshData, colors: Float32Array | null, dashed?: OverlayLines["dashed"]): number => {
-        const item: Item = {data, colors, delta: null, layer: null, dashed, visible: true, empty: false, color: null};
+        const item: Item = {data, colors, delta: null, layer: null, dashed, visible: true, empty: false, color: null, epoch: -1};
         // Painted colours are drawn times the layer's own: white under them.
         if (colors) item.data.color = [1, 1, 1];
         const handle = nextHandle++;
