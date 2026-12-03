@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.192.2 (2026-12-03)
+
+### Bug Fixes
+
+- Connection scopes dropdown keeps its choice; gated simulation runs viewable with no worker online,
+  only where the gate is on ([#640](https://github.com/Krande/adapy/pull/640),
+  [`f7dd333`](https://github.com/Krande/adapy/commit/f7dd333e58efc96e491f9b30492db83203ee7c3d))
+
+
 ## v0.192.1 (2026-12-03)
 
 ### Bug Fixes
