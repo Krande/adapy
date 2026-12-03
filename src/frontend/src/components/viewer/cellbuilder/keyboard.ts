@@ -393,7 +393,7 @@ export const onKeyDown = (ctx: CellBuilderScene, ev: KeyboardEvent) => {
                     const idx =
                         ctx.loftActive && ctx.loftActive.member === member.NAME
                             ? ctx.loftActive.index
-                            : (cell.loft?.bay ?? 0);
+                            : (cell.loft?.stationLoIndex ?? 0);
                     cur.removeLoftStation(member.NAME, Math.min(idx, member.STATIONS.length - 1));
                 }
             } else {
@@ -770,7 +770,7 @@ export const onKeyDown = (ctx: CellBuilderScene, ev: KeyboardEvent) => {
                         const cur =
                             ctx.loftActive && ctx.loftActive.member === member.NAME
                                 ? ctx.loftActive.index
-                                : cell.loft.bay;
+                                : cell.loft.stationLoIndex;
                         const n = member.STATIONS.length;
                         setLoftActive(ctx, member.NAME, ((cur + dir) % n + n) % n);
                     }
