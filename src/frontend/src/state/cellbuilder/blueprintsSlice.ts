@@ -14,12 +14,14 @@ import type {ProceduralBlueprintOption} from "@/services/viewerApi";
 import {resolveSelectedBlueprint} from "@/utils/cellbuilder/blueprints";
 import {isGroupIncluded, type CellGroup} from "@/utils/cellbuilder/groups";
 import {cellIdsForStructure, loftMemberNamesForStructure, orderRefIdsForCascadeRemoval, refIdsForStructure, spaceNamesInStructure} from "@/utils/cellbuilder/cascadeDelete";
+import {setMemberStructure} from "@/utils/cellbuilder/loft";
 import type {BuilderCell} from "./types";
 import type {CellBuilderSlice} from "./state";
 import {currentScopePart} from "./shared";
 import {makeWithHistory} from "./historySlice";
 import {defaultBlueprint} from "./builderDefaults";
 import {showCascadeDeleteToast} from "./cascadeDeleteToast";
+import {replaceLoftMember} from "./loftCells";
 
 export interface BlueprintsSlice {
   /** Blueprint compile options round-tripped as doc.blueprint (whitelisted
@@ -76,7 +78,11 @@ export interface BlueprintsSlice {
   removeGroup: (name: string) => void;
   /** Set a group's structural blueprint. Undoable; marks the model dirty. */
   setGroupBlueprint: (name: string, blueprint: string) => void;
-  /** Assign a cell to a group (or null to clear). Undoable; marks the model dirty. */
+  /** Assign a cell to a group (or null to clear). Undoable; marks the model dirty. A LOFT BAND
+   * routes to its member's STRUCTURE_NAME instead (`setMemberStructure` / `loftSlice`'s own
+   * `setLoftMemberStructure` applies the identical rule) -- a band's own `cell.group` is never
+   * read for a loft (`itemStructure` reads the member's STRUCTURE_NAME), so writing it directly
+   * did nothing. */
   setCellGroup: (cellId: string, groupName: string | null) => void;
   /** Build a group's structure, or leave it out of the next compile (saved on
    * the group as `include: false`). A document edit like a blueprint change:
@@ -265,6 +271,19 @@ export const createBlueprintsSlice: CellBuilderSlice<BlueprintsSlice> = (set, ge
         const group = groupName && groupName.trim() ? groupName : undefined;
         // Accept only an existing group (or clearing to ungrouped).
         if (group && !s.groups.some((g) => g.name === group)) return {};
+        // A loft band: NEVER written on `cell.group` (itemStructure ignores it for a loft kind)
+        // -- the member's own STRUCTURE_NAME is what actually files it ("the viewer cannot
+        // repair it" otherwise). Same pure rule `loftSlice.setLoftMemberStructure` uses.
+        if (cell.kind === "loft" && cell.loft) {
+          const member = s.loftMembers.find((m) => m.NAME === cell.loft!.member);
+          if (!member) return {};
+          const next = setMemberStructure(member, groupName);
+          if (next === member) return {};
+          return {
+            loftMembers: replaceLoftMember(s.loftMembers, member.NAME, next),
+            dirty: true,
+          };
+        }
         if (cell.group === group) return {};
         return {
           cells: { ...s.cells, [cellId]: { ...cell, group } },

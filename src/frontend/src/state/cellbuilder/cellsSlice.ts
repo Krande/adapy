@@ -15,6 +15,7 @@ import {structureNameToGroup} from "@/utils/cellbuilder/groups";
 import {isItemIncluded, itemStructure, placedCells, withInclude} from "@/utils/cellbuilder/include";
 import {cellIdsForSpace, orderRefIdsForCascadeRemoval, refIdsForSpace} from "@/utils/cellbuilder/cascadeDelete";
 import {rehomeEquipmentParams} from "@/utils/cellbuilder/equipmentHost";
+import {setMemberIncluded} from "@/utils/cellbuilder/loft";
 import {PORT_OVERRIDES_KEY, readPortOverrides, withPortOverride} from "@/utils/cellbuilder/ports";
 import {BOX_FACE_SIDES, applyFaceOffset, nearestFaceStraddled, quantize, quantizeVec, withAxisLength, type Vec3} from "@/utils/cellbuilder/snap";
 import {equipmentRiders, openingRiders, openingRidersOnSide} from "@/utils/cellbuilder/spaceRiders";
@@ -22,6 +23,7 @@ import type {BuilderCell} from "./types";
 import type {CellBuilderSlice} from "./state";
 import {makeWithHistory} from "./historySlice";
 import {holdCellBuilderFrame} from "./cellFrame";
+import {regenLoftMemberCells, replaceLoftMember} from "./loftCells";
 import {extrasForSpaceRename} from "./refsSlice";
 import {BUILDER_DOC_KEYS} from "./docCodec";
 import {showCascadeDeleteToast} from "./cascadeDeleteToast";
@@ -489,13 +491,31 @@ export const createCellsSlice: CellBuilderSlice<CellsSlice> = (set, get) => {
     setCellsIncluded: (ids, include) =>
       withHistory((s) => {
         let cells = s.cells;
+        let loftMembers = s.loftMembers;
+        const touchedMembers = new Set<string>();
         for (const id of new Set(ids)) {
           const cur = s.cells[id];
-          if (!cur || cur.kind === "loft" || isItemIncluded(cur) === include) continue;
+          if (!cur) continue;
+          // A loft band carries no INCLUDE of its own -- the flag is the whole MEMBER's
+          // (`setMemberIncluded`/`loftSlice.setLoftMemberIncluded`'s own rule). Several
+          // selected bays of the same member toggle it only once.
+          if (cur.kind === "loft") {
+            const memberName = cur.loft?.member;
+            if (!memberName || touchedMembers.has(memberName)) continue;
+            const member = loftMembers.find((m) => m.NAME === memberName);
+            if (!member) continue;
+            const next = setMemberIncluded(member, include);
+            if (next === member) continue;
+            touchedMembers.add(memberName);
+            loftMembers = replaceLoftMember(loftMembers, memberName, next);
+            cells = regenLoftMemberCells(cells, next);
+            continue;
+          }
+          if (isItemIncluded(cur) === include) continue;
           if (cells === s.cells) cells = { ...s.cells };
           cells[id] = { ...cur, params: withInclude(cur.params, include) };
         }
-        return cells === s.cells ? {} : { cells, dirty: true };
+        return cells === s.cells && loftMembers === s.loftMembers ? {} : { cells, loftMembers, dirty: true };
       }),
     applyFaceExtension: (id, faceIndex, length) => {
       const s = get();

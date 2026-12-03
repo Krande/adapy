@@ -58,7 +58,12 @@ const group = (nodes: ModelNode[], label: string): GroupNode => {
 test("include: own flag, structure of each component, and the space it is placed in", () => {
   assert.equal(isItemIncluded(cells.deckA), true);
   assert.equal(isItemIncluded(cells.doorA), false);
-  assert.equal(isItemIncluded({ kind: "loft", params: { INCLUDE: false } }), true, "a loft band that exists is built");
+  assert.equal(isItemIncluded({ kind: "loft", params: { INCLUDE: false } }), true, "a loft band reads its PARENT MEMBER's flag (loft.included), never its own params");
+  assert.equal(
+    isItemIncluded({ kind: "loft", params: {}, loft: { included: false } as never }),
+    false,
+    "...and that flag, when carried on the band, is what actually excludes it",
+  );
   assert.deepEqual(withInclude({ X: 1 }, false), { X: 1, INCLUDE: false });
   assert.deepEqual(withInclude({ X: 1, INCLUDE: false }, true), { X: 1 }, "included = no key, as the writer defaults it");
 
@@ -163,16 +168,19 @@ test("cascade marks: on, off, mixed", () => {
   assert.equal(cascadeMark([]), "on");
 });
 
-test("a loft band belongs to its member's structure", () => {
+test("a loft band belongs to its member's structure, filed as a PEER of its spaces -- never swept into Unassigned", () => {
   const band = box("riser_bay0", "loft", [0, 0, 0], [1, 1, 5], {
-    loft: { member: "riser", bay: 0, bandCount: 1, cellName: "riser_bay0", rings: [[], []], stationLo: { TYPE: "circle" }, stationHi: { TYPE: "circle" }, excludeFaces: [] } as never,
+    loft: { member: "riser", bay: 0, bandCount: 1, cellName: "riser_bay0", rings: [[], []], stationLo: { TYPE: "circle" }, stationHi: { TYPE: "circle" }, excludeFaces: [], included: true } as never,
   });
   const members = [{ NAME: "riser", STRUCTURE_NAME: "Jacket" }];
   assert.equal(itemStructure(band, cells, groups, members), "Jacket");
   assert.equal(itemStructure(band, cells, groups, []), undefined);
   const nodes = buildModelTree("tree", { cells: { ...cells, riser_bay0: band }, groups, loftMembers: members });
   const jacket = group(nodes, "Jacket");
-  assert.deepEqual(labels(group(jacket.children, "Unassigned").children), ["riser_bay0", "clamp"]);
+  // "The structure row IS the loft": riser_bay0 sits directly under Jacket, a peer of the
+  // space "leg" -- "clamp" (an unplaced equipment) is the only one left in "Unassigned".
+  assert.deepEqual(labels(jacket.children), ["leg(1)", "riser_bay0", "Unassigned(1)"]);
+  assert.deepEqual(labels(group(jacket.children, "Unassigned").children), ["clamp"]);
 });
 
 test("a loft-ONLY structure (adapy's loft-* templates: no spaces at all) files under its own group, not Unassigned, once the member's STRUCTURE_NAME names a real group", () => {

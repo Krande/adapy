@@ -139,7 +139,7 @@ export const OTHER_LABEL = "Other";
 const KIND_RANK: Record<BuilderCell["kind"], number> = {cell: 0, loft: 1, equipment: 2, opening: 3};
 
 /** The cascade mark over components' OWN include flags. */
-export function cascadeMark(items: readonly Pick<BuilderCell, "kind" | "params">[]): IncludeMark {
+export function cascadeMark(items: readonly Pick<BuilderCell, "kind" | "params" | "loft">[]): IncludeMark {
   let on = 0;
   for (const it of items) if (isItemIncluded(it)) on++;
   if (on === items.length) return "on";
@@ -186,7 +186,12 @@ function buildCellTree(view: ModelView, input: ModelTreeInput): ModelNode[] {
   const structureChildren = (members: BuilderCell[], structure: string | undefined, depth: number, dimmed: boolean): ModelNode[] => {
     const state: IncludeState = dimmed ? "excluded-by-structure" : "included";
     const spaces = members.filter((c) => c.kind === "cell");
-    const rest = members.filter((c) => c.kind !== "cell");
+    // A loft band is never "placed in a space" (itemCell returns null for one) -- under the
+    // "one loft per structure: the structure row IS the loft" model it is a PEER of the
+    // structure's spaces, not a stray component gathered under "Unassigned" the way an
+    // unplaced equipment/opening is.
+    const loftBands = members.filter((c) => c.kind === "loft");
+    const rest = members.filter((c) => c.kind !== "cell" && c.kind !== "loft");
     const placed = new Set<string>();
     const nodes: ModelNode[] = spaces.map((space) => {
       const inside = rest.filter((c) => itemCell(c, cells)?.id === space.id);
@@ -209,6 +214,7 @@ function buildCellTree(view: ModelView, input: ModelTreeInput): ModelNode[] {
         children: ordered(inside).map((c) => item(c, depth + 1)),
       } satisfies GroupNode;
     });
+    for (const band of ordered(loftBands)) nodes.push(item(band, depth));
     const loose = ordered(rest.filter((c) => !placed.has(c.id)));
     if (loose.length) {
       nodes.push({

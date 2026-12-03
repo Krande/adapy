@@ -9,8 +9,10 @@
  *     only an explicit `false` excludes (mirrors `isGroupIncluded`);
  *   - a structure (group) carries `include: false` when left out (the Structures
  *     sheet), see `utils/cellbuilder/groups.ts`;
- *   - a loft member's `INCLUDE: false` produces no band cells at all
- *     (`memberToBands`), so a loft band that exists is always included.
+ *   - a loft member's `INCLUDE: false` still produces its band cells
+ *     (`memberToBands`) -- each carries `loft.included = false`, read here the
+ *     same way a box's own INCLUDE is, so an excluded loft draws dashed/ghosted
+ *     instead of disappearing.
  *
  * A component is BUILT only when it is included itself AND its structure is.
  * The same structure reading (`itemStructure`) says where a component's
@@ -24,9 +26,11 @@ import {containingCell, hasStructureOrigins, isGroupIncluded, structureNameToGro
 /** The INCLUDE key as the workbook and the doc spell it. */
 export const INCLUDE_KEY = "INCLUDE";
 
-/** The component's own INCLUDE flag: only an explicit `false` excludes. */
-export function isItemIncluded(item: Pick<BuilderCell, "kind" | "params">): boolean {
-  if (item.kind === "loft") return true;
+/** The component's own INCLUDE flag: only an explicit `false` excludes. A loft band reads its
+ * PARENT MEMBER's flag (carried on the band as `loft.included`, see `memberToBands`) -- a band
+ * has no INCLUDE column of its own. */
+export function isItemIncluded(item: Pick<BuilderCell, "kind" | "params" | "loft">): boolean {
+  if (item.kind === "loft") return item.loft?.included !== false;
   return item.params?.[INCLUDE_KEY] !== false;
 }
 

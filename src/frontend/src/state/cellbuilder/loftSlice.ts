@@ -7,7 +7,7 @@
  * marks the document dirty and pushes one undo step shared with box edits.
  */
 
-import {insertStation, removeStation, retypeStation, seedLoftMember, seedLoftMemberOnPlane, setExcludeFace, setStationParam, translateMember, type LoftMemberDoc} from "@/utils/cellbuilder/loft";
+import {insertStation, removeStation, retypeStation, seedLoftMember, seedLoftMemberOnPlane, setExcludeFace, setMemberAxis, setMemberIncluded, setMemberStructure, setStationIncluded, setStationName, setStationParam, translateMember, type LoftAxis, type LoftMemberDoc} from "@/utils/cellbuilder/loft";
 import type {Vec3} from "@/utils/cellbuilder/snap";
 import type {BuilderCell, GizmoMode} from "./types";
 import type {CellBuilderSlice} from "./state";
@@ -85,8 +85,43 @@ export interface LoftSlice {
   setLoftStationType: (
     memberName: string,
     stationIndex: number,
-    type: "rectangle" | "circle",
+    type: "rectangle" | "circle" | "intersection",
   ) => void;
+  /** Set (or clear) a single station's label (NAME) -- addressing/editing only; nothing reads it
+   * for the build. One undo step. */
+  setLoftStationName: (
+    memberName: string,
+    stationIndex: number,
+    name: string | undefined,
+  ) => void;
+  /** Include/exclude a single STATION (distinct from the whole member's own INCLUDE,
+   * `setLoftMemberIncluded`) -- false drops it from the build entirely, as if never authored.
+   * Regenerates the member's bands (the included count, hence the bay count, can change). One
+   * undo step. */
+  setLoftStationIncluded: (
+    memberName: string,
+    stationIndex: number,
+    include: boolean,
+  ) => void;
+  /** Set a member's LOFT_AXIS ("X"/"Y"/"Z", default "Z"): the spine axis its authored stations
+   * stack along, a rigid rotation applied before PLACEMENT. Regenerates the member's bands. One
+   * undo step. */
+  setLoftMemberAxis: (memberName: string, axis: LoftAxis) => void;
+  /** Set (or clear, with `null`) a loft member's structure (STRUCTURE_NAME).
+   * Accepts only an existing group name or `null`; a name naming no group is a
+   * no-op. `blueprintsSlice.setCellGroup` routes here when the cell it is
+   * called on is a loft band -- a band's own `cell.group` is never read for a
+   * loft (`itemStructure` reads the member's STRUCTURE_NAME instead), so
+   * writing `cell.group` directly did nothing ("the viewer cannot repair it").
+   * Undoable; marks the model dirty. */
+  setLoftMemberStructure: (memberName: string, structureName: string | null) => void;
+  /** Include/exclude a whole loft member in the build (the member's own
+   * INCLUDE, distinct from a station's). `cellsSlice.setCellsIncluded` routes
+   * here when the cell it is called on is a loft band -- a band carries no
+   * INCLUDE of its own. Regenerates the member's bands so an excluded member
+   * draws dashed/ghosted (utils/cellbuilder/include.ts) rather than
+   * disappearing. Undoable. */
+  setLoftMemberIncluded: (memberName: string, include: boolean) => void;
 }
 
 export const createLoftSlice: CellBuilderSlice<LoftSlice> = (set) => {
@@ -321,6 +356,72 @@ export const createLoftSlice: CellBuilderSlice<LoftSlice> = (set) => {
         const next: LoftMemberDoc = { ...member, STATIONS: nextStations };
         return {
           loftMembers: replaceLoftMember(s.loftMembers, memberName, next),
+          cells: regenLoftMemberCells(s.cells, next),
+          dirty: true,
+        };
+      }),
+
+    setLoftStationName: (memberName, stationIndex, name) =>
+      withHistory((s) => {
+        const member = s.loftMembers.find((m) => m.NAME === memberName);
+        if (!member) return {};
+        const next = setStationName(member, stationIndex, name);
+        if (next === member) return {};
+        return {
+          loftMembers: replaceLoftMember(s.loftMembers, memberName, next),
+          dirty: true,
+        };
+      }),
+
+    setLoftStationIncluded: (memberName, stationIndex, include) =>
+      withHistory((s) => {
+        const member = s.loftMembers.find((m) => m.NAME === memberName);
+        if (!member) return {};
+        const next = setStationIncluded(member, stationIndex, include);
+        if (next === member) return {};
+        return {
+          loftMembers: replaceLoftMember(s.loftMembers, memberName, next),
+          cells: regenLoftMemberCells(s.cells, next),
+          dirty: true,
+        };
+      }),
+
+    setLoftMemberAxis: (memberName, axis) =>
+      withHistory((s) => {
+        const member = s.loftMembers.find((m) => m.NAME === memberName);
+        if (!member) return {};
+        const next = setMemberAxis(member, axis);
+        if (next === member) return {};
+        return {
+          loftMembers: replaceLoftMember(s.loftMembers, memberName, next),
+          cells: regenLoftMemberCells(s.cells, next),
+          dirty: true,
+        };
+      }),
+
+    setLoftMemberStructure: (memberName, structureName) =>
+      withHistory((s) => {
+        const member = s.loftMembers.find((m) => m.NAME === memberName);
+        if (!member) return {};
+        if (structureName && !s.groups.some((g) => g.name === structureName)) return {};
+        const next = setMemberStructure(member, structureName);
+        if (next === member) return {};
+        return {
+          loftMembers: replaceLoftMember(s.loftMembers, memberName, next),
+          dirty: true,
+        };
+      }),
+
+    setLoftMemberIncluded: (memberName, include) =>
+      withHistory((s) => {
+        const member = s.loftMembers.find((m) => m.NAME === memberName);
+        if (!member) return {};
+        const next = setMemberIncluded(member, include);
+        if (next === member) return {};
+        return {
+          loftMembers: replaceLoftMember(s.loftMembers, memberName, next),
+          // Regen so every bay cell's `loft.included` picks up the new flag --
+          // the band count/shape is unchanged, only the look (dashed/ghosted).
           cells: regenLoftMemberCells(s.cells, next),
           dirty: true,
         };
