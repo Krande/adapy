@@ -87,6 +87,13 @@ export interface LoftBand {
   rings: [Ring, Ring];
   stationLo: LoftStation;
   stationHi: LoftStation;
+  /** `stationLo`/`stationHi`'s RAW index into `member.STATIONS` -- distinct from `bay`, which
+   * counts only among INCLUDED stations. Editing a station (setLoftStationParam and friends)
+   * always needs the raw `STATIONS` index, so a caller must use these, never `bay`/`bay + 1`,
+   * once any station in the member is excluded (bug: band.bay used as the raw index edited the
+   * wrong station past the first excluded one). */
+  stationLoIndex: number;
+  stationHiIndex: number;
   /** The parent member's member-relative excluded face ids (Phase 3b) — carried
    * on the band so the viewer proxy can dim/hide the removed side panels and the
    * info panel can show each face's exclude state. See `bandFaceIds`. */
@@ -227,10 +234,14 @@ export function stationRingPoints(
   );
 }
 
-/** One included station's resolved station + world ring. */
+/** One included station's resolved station + world ring, plus its RAW index into the member's
+ * full `STATIONS` array (distinct from its position among included stations) -- what a caller
+ * editing the station (setLoftStationParam and friends, which index `member.STATIONS` directly)
+ * must address it by. */
 interface ResolvedStation {
   station: LoftStation;
   ring: Ring;
+  rawIndex: number;
 }
 
 /** Per-station world rings for every INCLUDED station (authored order
@@ -247,7 +258,10 @@ function includedStationRings(
   placement: number[][] | number[] | null | undefined,
   loftAxis: LoftAxis,
 ): ResolvedStation[] {
-  const included = stations.filter((st) => st.INCLUDE !== false);
+  const includedWithIndex = stations
+    .map((st, rawIndex) => ({ st, rawIndex }))
+    .filter(({ st }) => st.INCLUDE !== false);
+  const included = includedWithIndex.map(({ st }) => st);
   const explicitIdx: number[] = [];
   const localPts: (Vec3[] | null)[] = included.map((st, i) => {
     if (st.TYPE === "intersection") return null;
@@ -284,6 +298,7 @@ function includedStationRings(
     ring: (localPts[i] as Vec3[]).map((pt) =>
       applyPlacement(mat, rotateForAxis(pt, loftAxis)),
     ),
+    rawIndex: includedWithIndex[i].rawIndex,
   }));
 }
 
@@ -312,6 +327,8 @@ export function memberToBands(member: LoftMemberDoc): LoftBand[] {
       rings: [resolved[i].ring, resolved[i + 1].ring],
       stationLo: resolved[i].station,
       stationHi: resolved[i + 1].station,
+      stationLoIndex: resolved[i].rawIndex,
+      stationHiIndex: resolved[i + 1].rawIndex,
       excludeFaces,
       included,
     });
@@ -379,6 +396,52 @@ export function setExcludeFace(
       ? [...cur, faceId]
       : cur.filter((f) => f !== faceId),
   };
+}
+
+/** `before`'s `EXCLUDE_FACES` (member-relative `"bay{i}:edge{k}"`/`"bay{i}:cap_lo"`/`"cap_hi"`
+ * ids, see `bandFaceIds`), remapped onto `after`'s bay numbering -- excluding/re-including,
+ * inserting or deleting a STATION shifts which bay number sweeps which pair of stations (a bay
+ * is numbered by its position among INCLUDED stations, `memberToBands`), so an id addressing
+ * "bay2" before the edit can mean an entirely different pair of stations after it.
+ *
+ * A face id carries over to whichever bay, in `after`, sweeps the EXACT SAME pair of station
+ * objects (compared by reference -- every station edit here replaces only the ONE station it
+ * touches, via `setStationIncluded`/`insertStation`/`removeStation`'s own `.slice()` + splice,
+ * leaving every other station's object identity untouched, so this is an exact match, never a
+ * heuristic). A bay whose own endpoints changed (a station toggled/inserted/removed right at its
+ * edge) has its ids DROPPED rather than guessed onto a neighbour -- the same conservative choice
+ * `remapLoftSelection` already makes for the SELECTION across a structural edit. */
+export function remapExcludeFaces(before: LoftMemberDoc, after: LoftMemberDoc): string[] {
+  const prev = Array.isArray(before.EXCLUDE_FACES) ? before.EXCLUDE_FACES : [];
+  if (!prev.length) return [];
+  const beforeBands = memberToBands(before);
+  const afterBands = memberToBands(after);
+  const bayMap = new Map<number, number>(); // old bay index -> new bay index
+  for (const ob of beforeBands) {
+    const match = afterBands.find((nb) => nb.stationLo === ob.stationLo && nb.stationHi === ob.stationHi);
+    if (match) bayMap.set(ob.bay, match.bay);
+  }
+  const out: string[] = [];
+  for (const id of prev) {
+    const m = /^bay(\d+):(.+)$/.exec(id);
+    if (!m) {
+      out.push(id); // not this shape at all -- pass through rather than silently drop it
+      continue;
+    }
+    const newBay = bayMap.get(Number(m[1]));
+    if (newBay !== undefined) out.push(`bay${newBay}:${m[2]}`);
+    // else: dropped -- this bay's own endpoints changed in the edit, so there is no honest bay
+    // to carry the exclusion onto.
+  }
+  return out;
+}
+
+/** `after`, with its `EXCLUDE_FACES` remapped from `before`'s bay numbering (see
+ * `remapExcludeFaces`) -- a no-op (same ref) when `before` carried none, so a member that never
+ * used face-exclude stays byte-identical across every other station edit. */
+export function withRemappedExcludeFaces(before: LoftMemberDoc, after: LoftMemberDoc): LoftMemberDoc {
+  if (!before.EXCLUDE_FACES?.length) return after;
+  return { ...after, EXCLUDE_FACES: remapExcludeFaces(before, after) };
 }
 
 /** Member structure membership (STRUCTURE_NAME). Pure so both the loft slice's

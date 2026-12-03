@@ -163,6 +163,23 @@ test("setLoftStationIncluded drops a station from the build (and this preview) e
   assert.equal(Object.values(st().cells).filter((c) => c.kind === "loft").length, 2);
 });
 
+test("setLoftStationIncluded renumbers EXCLUDE_FACES along with the bays it shifts", () => {
+  model();
+  // 4 stations -> bay0=[0,1], bay1=[1,2], bay2=[2,3]. Add one via the real action, then address
+  // the LAST bay's cap before excluding an earlier station shifts it.
+  st().insertLoftStation("Riser", 0); // 3 stations: bay0=[0,1], bay1=[1,2]
+  st().insertLoftStation("Riser", 1); // 4 stations: bay0=[0,1], bay1=[1,2], bay2=[2,3]
+  st().setLoftFaceExcluded("Riser", "bay2:cap_hi", true);
+  assert.deepEqual(member().EXCLUDE_FACES, ["bay2:cap_hi"]);
+
+  st().setLoftStationIncluded("Riser", 1, false); // exclude the 2nd station: bay0=[0,2], bay1=[2,3]
+  // The pair [2,3] (station objects, not positions) is now bay1, not bay2 -- the id must follow.
+  assert.deepEqual(member().EXCLUDE_FACES, ["bay1:cap_hi"]);
+
+  st().setLoftStationIncluded("Riser", 1, true); // re-include: back to bay0=[0,1], bay1=[1,2], bay2=[2,3]
+  assert.deepEqual(member().EXCLUDE_FACES, ["bay2:cap_hi"], "round-trips back to the original numbering");
+});
+
 test("setLoftMemberAxis rotates the member's bands onto X/Y, regenerating cells; undoable", () => {
   model();
   const beforeRing = Object.values(st().cells).find((c) => c.kind === "loft")!.loft!.rings[0][0];

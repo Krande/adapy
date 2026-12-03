@@ -61,7 +61,13 @@ const EditableStation: React.FC<{
   member: string;
   stationIndex: number;
   station: LoftStation;
-}> = ({ label, member, stationIndex, station }) => {
+  /** True for an included, explicit (non-"intersection") station that is one of only 2 left --
+   * unchecking it would drop the member below TopoLoftMember's own minimum of 2 included
+   * explicit stations, which the backend now refuses at doc-commit time (comms/rest/procedural.py),
+   * not only at build. Disables the INCLUDE checkbox so the viewer never authors that doc in the
+   * first place, mirroring "Delete station"'s own `atMin` refusal below the 2-STATION floor. */
+  refuseExclude?: boolean;
+}> = ({ label, member, stationIndex, station, refuseExclude }) => {
   const setLoftStationType = useCellBuilderStore((s) => s.setLoftStationType);
   const setLoftStationName = useCellBuilderStore((s) => s.setLoftStationName);
   const setLoftStationIncluded = useCellBuilderStore((s) => s.setLoftStationIncluded);
@@ -102,10 +108,14 @@ const EditableStation: React.FC<{
           />
         )}
         {showStationInclude && (
-          <label className="flex items-center gap-1 text-gray-400">
+          <label
+            className="flex items-center gap-1 text-gray-400"
+            title={refuseExclude ? "A loft member needs at least 2 included explicit (non-intersection) stations" : undefined}
+          >
             <input
               type="checkbox"
               checked={station.INCLUDE !== false}
+              disabled={refuseExclude}
               onChange={(e) => setLoftStationIncluded(member, stationIndex, e.target.checked)}
             />
             included
@@ -296,11 +306,34 @@ export const LoftInfo: React.FC<{
   const member = band.member;
   const memberDoc = loftMembers.find((m) => m.NAME === member);
   const axis: LoftAxis = memberDoc?.LOFT_AXIS === "X" || memberDoc?.LOFT_AXIS === "Y" ? memberDoc.LOFT_AXIS : "Z";
-  const loIndex = band.bay;
-  const hiIndex = band.bay + 1;
+  // The RAW `STATIONS` index of this bay's two bounding stations -- distinct from `band.bay`,
+  // which counts only among INCLUDED stations and is the wrong index to edit/insert/delete by
+  // the moment any station in the member is excluded (bug: editing the station at
+  // `band.bay`/`band.bay + 1` silently edited a DIFFERENT station past the first exclusion).
+  const loIndex = band.stationLoIndex;
+  const hiIndex = band.stationHiIndex;
   // 2 stations -> a single bay: deleting the hi station would drop below the
   // TopoLoftMember minimum, so disable it.
   const atMin = band.bandCount <= 1;
+  // Every station of the member, raw order, INCLUDING excluded ones -- so one can be
+  // re-included from here, not just the current bay's two bounding stations. Falls back to
+  // just those two when the member's own STATIONS have not (yet) loaded into the store (the
+  // band's own cell metadata can arrive first) -- never an empty panel.
+  const allStations: { index: number; station: LoftStation }[] = memberDoc?.STATIONS?.length
+    ? memberDoc.STATIONS.map((station, index) => ({ index, station }))
+    : [
+        { index: loIndex, station: band.stationLo },
+        { index: hiIndex, station: band.stationHi },
+      ];
+  // TopoLoftMember._station_poly_loops (and now the doc validator, comms/rest/procedural.py)
+  // refuse a member with fewer than 2 included explicit (non-"intersection") stations -- so
+  // excluding one more once only 2 remain must be refused HERE, before it ever reaches a doc
+  // the server rejects.
+  const explicitIncludedCount = allStations.filter(
+    ({ station }) => station.TYPE !== "intersection" && station.INCLUDE !== false,
+  ).length;
+  const stationLabel = (index: number): string =>
+    index === loIndex ? "Station" : index === hiIndex ? "→ next" : `Station ${index + 1}`;
   return (
     <div className="flex flex-col gap-1.5 px-1 pt-1">
       <div className="text-gray-400">
@@ -371,18 +404,18 @@ export const LoftInfo: React.FC<{
           </button>
         ))}
       </div>
-      <EditableStation
-        label="Station"
-        member={member}
-        stationIndex={loIndex}
-        station={band.stationLo}
-      />
-      <EditableStation
-        label="→ next"
-        member={member}
-        stationIndex={hiIndex}
-        station={band.stationHi}
-      />
+      {allStations.map(({ index, station }) => (
+        <EditableStation
+          key={index}
+          label={stationLabel(index)}
+          member={member}
+          stationIndex={index}
+          station={station}
+          refuseExclude={
+            station.TYPE !== "intersection" && station.INCLUDE !== false && explicitIncludedCount <= 2
+          }
+        />
+      ))}
       <div className="flex items-center gap-1">
         <button
           className={btn}

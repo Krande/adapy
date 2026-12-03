@@ -7,7 +7,7 @@
  * marks the document dirty and pushes one undo step shared with box edits.
  */
 
-import {insertStation, removeStation, retypeStation, seedLoftMember, seedLoftMemberOnPlane, setExcludeFace, setMemberAxis, setMemberIncluded, setMemberStructure, setStationIncluded, setStationName, setStationParam, translateMember, type LoftAxis, type LoftMemberDoc} from "@/utils/cellbuilder/loft";
+import {insertStation, removeStation, retypeStation, seedLoftMember, seedLoftMemberOnPlane, setExcludeFace, setMemberAxis, setMemberIncluded, setMemberStructure, setStationIncluded, setStationName, setStationParam, translateMember, withRemappedExcludeFaces, type LoftAxis, type LoftMemberDoc} from "@/utils/cellbuilder/loft";
 import type {Vec3} from "@/utils/cellbuilder/snap";
 import type {BuilderCell, GizmoMode} from "./types";
 import type {CellBuilderSlice} from "./state";
@@ -151,8 +151,13 @@ export const createLoftSlice: CellBuilderSlice<LoftSlice> = (set) => {
       withHistory((s) => {
         const member = s.loftMembers.find((m) => m.NAME === memberName);
         if (!member) return {};
-        const next = insertStation(member, afterIndex);
+        let next = insertStation(member, afterIndex);
         if (next === member) return {};
+        // Inserting a station renumbers every bay from the split point on (one more included
+        // station -> one more bay) -- carry EXCLUDE_FACES onto whichever bay still sweeps the
+        // SAME pair of stations; the (one) bay the new station actually splits loses its ids
+        // (ambiguous which half should keep them).
+        next = withRemappedExcludeFaces(member, next);
         const cells = regenLoftMemberCells(s.cells, next);
         // The inserted station keeps bay `afterIndex` as its own lo bay; keep
         // the selection there so the panel stays on the same member.
@@ -167,8 +172,10 @@ export const createLoftSlice: CellBuilderSlice<LoftSlice> = (set) => {
       withHistory((s) => {
         const member = s.loftMembers.find((m) => m.NAME === memberName);
         if (!member) return {};
-        const next = removeStation(member, stationIndex);
+        let next = removeStation(member, stationIndex);
         if (next === member) return {}; // refused (< 2 stations) / out of range
+        // Removing a station renumbers every bay from it on -- same remap as insert, in reverse.
+        next = withRemappedExcludeFaces(member, next);
         const cells = regenLoftMemberCells(s.cells, next);
         return {
           loftMembers: replaceLoftMember(s.loftMembers, memberName, next),
@@ -377,8 +384,12 @@ export const createLoftSlice: CellBuilderSlice<LoftSlice> = (set) => {
       withHistory((s) => {
         const member = s.loftMembers.find((m) => m.NAME === memberName);
         if (!member) return {};
-        const next = setStationIncluded(member, stationIndex, include);
+        let next = setStationIncluded(member, stationIndex, include);
         if (next === member) return {};
+        // Excluding/re-including a station renumbers every bay from it on (the included-station
+        // count, hence the bay count, changes) -- carry EXCLUDE_FACES onto whichever bay still
+        // sweeps the SAME pair of stations.
+        next = withRemappedExcludeFaces(member, next);
         return {
           loftMembers: replaceLoftMember(s.loftMembers, memberName, next),
           cells: regenLoftMemberCells(s.cells, next),

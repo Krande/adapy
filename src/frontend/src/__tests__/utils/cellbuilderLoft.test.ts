@@ -17,12 +17,14 @@ import {
   setMemberAxis,
   setMemberIncluded,
   setMemberStructure,
+  remapExcludeFaces,
   setStationIncluded,
   setStationName,
   setStationParam,
   stationRingPoints,
   stationVertexCount,
   translateMember,
+  withRemappedExcludeFaces,
   type LoftMemberDoc,
   type LoftStation,
 } from "../../utils/cellbuilder/loft";
@@ -504,6 +506,89 @@ test("memberToBands carries the member's EXCLUDE_FACES onto every band", () => {
   // Absent EXCLUDE_FACES -> an empty (never undefined) array on the band.
   const plain: LoftMemberDoc = { NAME: "P", STATIONS: member.STATIONS };
   assert.deepEqual(memberToBands(plain)[0].excludeFaces, []);
+});
+
+// --- remapExcludeFaces: excluding/inserting/removing a station renumbers bayK ids ----------- #
+
+test("remapExcludeFaces shifts a later bay's ids down when an EARLIER station is excluded", () => {
+  const stations: LoftStation[] = [
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 0, WIDTH: 2, HEIGHT: 2 }, // 0
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 1, WIDTH: 2, HEIGHT: 2 }, // 1 -- about to be excluded
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 2, WIDTH: 2, HEIGHT: 2 }, // 2
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 3, WIDTH: 2, HEIGHT: 2 }, // 3
+  ];
+  // Before: bay0 = [0,1], bay1 = [1,2], bay2 = [2,3]. "bay2:edge0" addresses the [2,3] bay.
+  const before: LoftMemberDoc = { NAME: "M", STATIONS: stations, EXCLUDE_FACES: ["bay2:edge0"] };
+  const after: LoftMemberDoc = { ...before, STATIONS: stations.map((s, i) => (i === 1 ? { ...s, INCLUDE: false } : s)) };
+  // After excluding station 1: bay0 = [0,2], bay1 = [2,3] -- the [2,3] pair is now bay1, not
+  // bay2. The id must follow it there, not stay stale at "bay2" (which no longer exists) nor
+  // silently vanish.
+  assert.deepEqual(remapExcludeFaces(before, after), ["bay1:edge0"]);
+});
+
+test("remapExcludeFaces drops ids on a bay whose own endpoints changed, keeps the rest", () => {
+  const stations: LoftStation[] = [
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 0, WIDTH: 2, HEIGHT: 2 }, // 0
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 1, WIDTH: 2, HEIGHT: 2 }, // 1 -- excluded: bay0 [0,1] is gone
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 2, WIDTH: 2, HEIGHT: 2 }, // 2
+  ];
+  const before: LoftMemberDoc = {
+    NAME: "M",
+    STATIONS: stations,
+    EXCLUDE_FACES: ["bay0:edge1", "bay1:cap_hi"], // bay0=[0,1] (dies), bay1=[1,2] (becomes bay0)
+  };
+  const after: LoftMemberDoc = { ...before, STATIONS: stations.map((s, i) => (i === 1 ? { ...s, INCLUDE: false } : s)) };
+  // bay0's own pair [0,1] no longer exists as a bay (1 is excluded) -- its id is dropped.
+  // bay1's pair [1,2] -- wait, station 1 is now excluded, so [1,2] doesn't survive either; the
+  // single surviving bay is [0,2]. Neither original bay's endpoint pair survives unchanged, so
+  // BOTH ids are dropped (there is no honest bay to carry them onto).
+  assert.deepEqual(remapExcludeFaces(before, after), []);
+});
+
+test("remapExcludeFaces carries an id through untouched when its own bay's endpoints are unchanged", () => {
+  const stations: LoftStation[] = [
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 0, WIDTH: 2, HEIGHT: 2 }, // 0
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 1, WIDTH: 2, HEIGHT: 2 }, // 1
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 2, WIDTH: 2, HEIGHT: 2 }, // 2
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 3, WIDTH: 2, HEIGHT: 2 }, // 3
+  ];
+  // Exclude station 3 (the LAST one): bay2 = [2,3] disappears entirely; bay0 = [0,1] and
+  // bay1 = [1,2] are both untouched and keep their own numbers.
+  const before: LoftMemberDoc = { NAME: "M", STATIONS: stations, EXCLUDE_FACES: ["bay0:edge2", "bay1:cap_lo"] };
+  const after: LoftMemberDoc = { ...before, STATIONS: stations.map((s, i) => (i === 3 ? { ...s, INCLUDE: false } : s)) };
+  assert.deepEqual(remapExcludeFaces(before, after), ["bay0:edge2", "bay1:cap_lo"]);
+});
+
+test("remapExcludeFaces is the identity (no bay change) and withRemappedExcludeFaces no-ops when the member carries no EXCLUDE_FACES", () => {
+  const stations: LoftStation[] = [
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 0, WIDTH: 2, HEIGHT: 2 },
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 1, WIDTH: 2, HEIGHT: 2 },
+  ];
+  const before: LoftMemberDoc = { NAME: "M", STATIONS: stations };
+  const after = insertStation(before, 0);
+  assert.deepEqual(remapExcludeFaces(before, after), []);
+  assert.equal(withRemappedExcludeFaces(before, after), after, "same ref -- nothing to remap");
+});
+
+test("withRemappedExcludeFaces remaps on insertStation and removeStation, mirroring setLoftStationIncluded's own remap", () => {
+  const stations: LoftStation[] = [
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 0, WIDTH: 2, HEIGHT: 2 }, // 0
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 2, WIDTH: 2, HEIGHT: 2 }, // 1
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 4, WIDTH: 2, HEIGHT: 2 }, // 2
+  ];
+  // bay0 = [0,1], bay1 = [1,2]. Insert a midpoint station splitting bay0 -- bay1's own pair
+  // [1,2] is untouched, but it is renumbered (bay0's split adds a bay ahead of it) to bay2.
+  const before: LoftMemberDoc = { NAME: "M", STATIONS: stations, EXCLUDE_FACES: ["bay0:cap_lo", "bay1:edge0"] };
+  const inserted = insertStation(before, 0);
+  const afterInsert = withRemappedExcludeFaces(before, inserted);
+  // bay0's own endpoints changed (split in two) -- its id is dropped; bay1's pair [1,2] (now the
+  // THIRD bay, index 2) keeps its id, renumbered.
+  assert.deepEqual(afterInsert.EXCLUDE_FACES, ["bay2:edge0"]);
+
+  // Removing that same inserted station is the exact inverse: back to the original numbering.
+  const removed = removeStation(afterInsert, 1);
+  const afterRemove = withRemappedExcludeFaces(afterInsert, removed);
+  assert.deepEqual(afterRemove.EXCLUDE_FACES, ["bay1:edge0"]);
 });
 
 test("bandBounds gives the AABB (min corner + size) of both rings", () => {
