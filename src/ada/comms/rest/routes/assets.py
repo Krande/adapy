@@ -70,6 +70,7 @@ from ada.assets.provider_labels import (
 )
 from ada.assets.publish import staged_prefix
 from ada.assets.registry import (
+    PROVIDER_LOAD_FAILED,
     AssetProviderError,
     asset_provider,
     asset_providers,
@@ -170,23 +171,26 @@ async def _list_asset_keys(ctx: RestContext, scope: Scope, prefix: str) -> list[
     return [e.key for e in entries]
 
 
-#: What a scope reader is told about a provider whose factory raised. It still appears -- a silently
-#: missing provider looks like one that was never installed -- but the exception text stays in the
-#: server log: built from the provider's configuration, it can carry hosts, paths or credentials.
-PROVIDER_LOAD_FAILED = "provider failed to load; see the server log"
-
-
 def _public_provider(entry: dict) -> dict:
-    if "error" not in entry:
-        return entry
-    logger.warning("asset provider %r failed to load: %s", entry["id"], entry["error"])
-    # Built field by field, never by copying ``entry``: nothing of the exception text can ride along.
-    return {
-        "id": entry["id"],
-        "label": entry.get("label", entry["id"]),
-        "delivery": list(entry.get("delivery") or []),
-        "error": PROVIDER_LOAD_FAILED,
+    """One provider as a scope reader sees it, built field by field from an allowlist -- never by
+    returning or copying ``entry``, so nothing a registry entry carries beyond these fields (an
+    exception's text above all) can reach the response.
+
+    A provider whose factory raised still appears, flagged by ``error``, but that is always the
+    fixed :data:`PROVIDER_LOAD_FAILED`: the registry logs the exception, and its text -- built from
+    the provider's configuration, it can carry hosts, paths or credentials -- stays in the log.
+    """
+    out: dict = {
+        "id": str(entry["id"]),
+        "label": str(entry.get("label") or entry["id"]),
+        "delivery": [str(k) for k in entry.get("delivery") or []],
     }
+    if "error" in entry:
+        out["error"] = PROVIDER_LOAD_FAILED
+        return out
+    out["live"] = bool(entry.get("live"))
+    out["capabilities"] = [str(c) for c in entry.get("capabilities") or []]
+    return out
 
 
 def _is_published(provider: str) -> bool:

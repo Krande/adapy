@@ -18,6 +18,7 @@ from ada.assets.keys import asset_key
 from ada.assets.manifest import MANIFEST_FILENAME
 from ada.assets.provider import BuildDelivery, MeshDelivery, provider_capabilities
 from ada.assets.registry import (
+    PROVIDER_LOAD_FAILED,
     AssetProviderError,
     asset_provider,
     asset_providers,
@@ -149,7 +150,9 @@ def test_a_broken_provider_is_visible_rather_than_absent(store_and_provider):
 
     register_asset_provider("broken", boom, label="Broken")
     (entry,) = [p for p in asset_providers() if p["id"] == "broken"]
-    assert "catalogue unreachable" in entry["error"]
+    # Flagged with a fixed message: the exception text goes to the log, never into the listing.
+    assert entry["error"] == PROVIDER_LOAD_FAILED
+    assert "catalogue unreachable" not in str(entry)
 
 
 def test_capabilities_are_read_off_the_object(store_and_provider):
