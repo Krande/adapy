@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 17bd24c80707373569ea26188361a0dea336f47c4f8308010c496df8c75ebbe9
-bundle-sha256 92ed4c0d4650b384ce04439c6d5b2e9fa850b7c90ee206c96c56a164e82afe21
+inputs-sha256 40188d89564dbd6a1ef82c50b735d7e8670fa2bb7cd6fb2ca658a53a446e0e67
+bundle-sha256 660976547708ecbacd4e00365bd9b79efdc0a24bdaeab7754e93a3d82cd5d0b9
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -1229,10 +1229,10 @@ src/frontend/src/utils/openedByRunLink.ts 9e7dfbbf17e691b82133abc8bba7c4c3247484
 src/frontend/src/utils/overlays/overlayController.ts c2ec0f0da0def6b007ed55181170a9123cbb8db0
 src/frontend/src/utils/overlays/overlayModel.ts 9b0e2c6b404c7ad72926a9d9a1e2d919b6750106
 src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
-src/frontend/src/utils/pyodide/jobWatchdog.ts 4a7fe0101da53d80543b76c9b6bf8201b038acaf
-src/frontend/src/utils/pyodide/pluginWheels.ts 090bf13ab0995be5819923ce7ea0a844bc9cfe20
-src/frontend/src/utils/pyodide/pyodide_converter.ts 2ab68ec52a34bdb7a6c28e5f30737a0a719d0534
-src/frontend/src/utils/pyodide/pyodide_worker.js aa7291d9e9285ff367eebf2ebea24ac660ffa854
+src/frontend/src/utils/pyodide/jobWatchdog.ts 8b5bc928e99a921e83236dde65cc4ff90ee329ea
+src/frontend/src/utils/pyodide/pluginWheels.ts f5d731fbbfa698911a035a4e891344fc3ec57abb
+src/frontend/src/utils/pyodide/pyodide_converter.ts 2f6037ec5e5a180621cb55316ecc5488041e293a
+src/frontend/src/utils/pyodide/pyodide_worker.js 8caa2bc92e874c4877d5c9b10855fe6b4f67d3eb
 src/frontend/src/utils/robots.ts fcfba20891e067065a9d668fe9b04ceb7cc8de2d
 src/frontend/src/utils/scene/analysis/colorize_vector_data.ts 920799c2eaf55682d540d0a402db876d11b11e5c
 src/frontend/src/utils/scene/animations/AnimationController.ts 1e1b6eb137863c08e2b8ea98bdf228e7261b5988
