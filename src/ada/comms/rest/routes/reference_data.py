@@ -9,7 +9,9 @@ THE MODEL-BUILDING CATALOGUE (``GET /scopes/{scope}/catalogue/sections`` and ``.
 ``db/catalogue.py``) is the same reference data, provider-agnostic: the sections and materials a
 scope may build with, merged across its readable collections, in adapy's own parameter names and
 with an admin's material overrides merged in -- what ``ada.catalogue`` reads from a script. Admins
-set the overrides through ``/api/admin/reference/overrides``.
+set the overrides through ``/api/admin/reference/overrides``. ``POST /scopes/{scope}/catalogue/match``
+matches a list of references (sections, plate thicknesses, materials) against it
+(``ada.catalogue.match``).
 
 READ LIKE THE ATTRIBUTE INDEX. A scope reads its own sets, the shared scope's and those of the share
 origins the caller can reach (``attribute_search.search_origins``), and -- through an ``attributes``
@@ -150,6 +152,76 @@ async def api_catalogue_materials(
     properties, an admin's override and the two merged (``material.effective``). Query as for
     sections, less ``type`` / ``use``."""
     return await _catalogue(request, scope_obj, user, "materials")
+
+
+#: Most references one match request may carry.
+MATCH_MAX_REFERENCES = 5000
+
+
+async def catalogue_rows(request: Request, scope_obj: Scope, user: User, what: str, query: dict) -> list[dict]:
+    """Every ``sections`` / ``materials`` row of the catalogue readable here for ``query``
+    (``collection`` / ``provider`` narrow it), all pages. Its own function so the match route can be
+    exercised without a database."""
+    from ..db.catalogue import CATALOGUE_MAX_LIMIT, query_catalogue
+
+    pool, sets = await _readable_sets(request, scope_obj, user)
+    rows: list[dict] = []
+    offset: int | None = 0
+    while offset is not None:
+        page = await query_catalogue(
+            pool, sets=sets, what=what, query={**query, "limit": CATALOGUE_MAX_LIMIT, "offset": offset}
+        )
+        rows.extend(page["items"])
+        offset = page["next_offset"]
+    return rows
+
+
+@router.post("/scopes/{scope}/catalogue/match")
+async def api_catalogue_match(
+    request: Request,
+    scope_obj: Scope = Depends(scope_from_path),
+    user: User = Depends(auth_module.current_user),
+) -> JSONResponse:
+    """Match references against this scope's catalogue (``ada.catalogue.match``), read with the
+    caller's grants and an admin's material overrides merged in, as ``GET .../catalogue/*`` reads it.
+
+    Body: ``{sections: [{key, type, dims_mm, catalogue_ref?, catalogue_gtype?, count?, example?}],
+    plates: [{key, thickness_mm, ...}], materials: [{key, E?, sig_y?, rho?, used_by?, ...}],
+    collection?, provider?, require_gtype?, options?: {dim_tol_mm, dim_tol_rel, min_dims,
+    plate_tol_mm, prop_tol_rel, max_alternatives}}``.
+
+    ``{results: [{kind, key, describe, count, example, chosen: {ref, name, gtype, source} | null,
+    resolved, candidates: [{ref, name, gtype, source, distance, note}], alternatives}], resolved,
+    total, catalogue: {sections, materials}}`` -- the last two the number of catalogue rows read."""
+    from ada.catalogue.match import MatchOptions, match_references
+
+    from ..db.catalogue import CatalogueQueryError, parse_catalogue_query
+
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="the body must be JSON") from None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="the body must be a JSON object")
+    refs = {k: body.get(k) or [] for k in ("sections", "plates", "materials")}
+    for k, v in refs.items():
+        if not isinstance(v, list) or not all(isinstance(x, dict) and x.get("key") for x in v):
+            raise HTTPException(status_code=400, detail=f"'{k}' must be a list of objects with a 'key'")
+    if sum(len(v) for v in refs.values()) > MATCH_MAX_REFERENCES:
+        raise HTTPException(status_code=400, detail=f"at most {MATCH_MAX_REFERENCES} references per request")
+    try:
+        options = MatchOptions.from_dict(body.get("options") if isinstance(body.get("options"), dict) else None)
+        query = parse_catalogue_query({"collection": body.get("collection"), "provider": body.get("provider")})
+    except (ValueError, TypeError, CatalogueQueryError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    sections = (
+        await catalogue_rows(request, scope_obj, user, "sections", query) if refs["sections"] or refs["plates"] else []
+    )
+    materials = await catalogue_rows(request, scope_obj, user, "materials", query) if refs["materials"] else []
+    result = match_references(refs, sections, materials, options, require_gtype=bool(body.get("require_gtype")))
+    result["catalogue"] = {"sections": len(sections), "materials": len(materials)}
+    return JSONResponse(result)
 
 
 # --- overrides (admin) --------------------------------------------------------------------------
