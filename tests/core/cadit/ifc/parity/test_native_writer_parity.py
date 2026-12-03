@@ -99,18 +99,6 @@ def _probe(units: str):
     return a
 
 
-def _fresh_section_caches() -> None:
-    """Drop adapy's cached section profiles: a unit conversion scales the cached objects in place,
-    so a model built after another model was converted would start from scaled sections."""
-    import ada.sections.profiles as profiles
-    import ada.sections.string_to_section as s2s
-
-    for mod in (profiles, s2s):
-        for fn in vars(mod).values():
-            if callable(getattr(fn, "cache_clear", None)):
-                fn.cache_clear()
-
-
 MODELS = {"steel_demo": _steel_demo, "probe_m": lambda: _probe("m"), "probe_mm": lambda: _probe("mm")}
 
 
@@ -255,7 +243,6 @@ def _written(model: str, out_dir: str) -> dict[str, pathlib.Path]:
     # One build, so both files state the same objects (a build mints fresh GlobalIds). The native
     # writer goes first: it leaves the model as it found it, while the ifcopenshell writer's sync
     # marks it written.
-    _fresh_section_caches()
     a = MODELS[model]()
     out = {}
     for writer in ("native", "ifcopenshell"):
