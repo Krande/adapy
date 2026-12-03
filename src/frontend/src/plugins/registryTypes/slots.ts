@@ -10,6 +10,7 @@ import type { ModeBehaviour, ModeGroupId, ModeId } from "@/layout/modes";
 import type { PluginModes } from "../pluginModes";
 import type { PluginAppearance } from "../pluginAppearance";
 import type { PluginEffects } from "../pluginEffects";
+import type { PluginTimeline } from "../pluginTimeline";
 import type { PluginAccess, PluginAccessSpec } from "../pluginAccess";
 import type { SimulationProviderInfo, SimulationRun } from "@/services/api/simulations";
 import type { SceneColorFieldResult, SceneHandle, SidecarFetcher } from "./scene";
@@ -243,6 +244,13 @@ export interface AdaPluginContext {
    * starts by itself. Absent on an older core, so a plugin asks first (`ctx.access?.enabled()`).
    */
   access?: PluginAccess;
+  /**
+   * The animation timeline (1.46.0): `addTrack` (a row of keys on the Timeline panel's editor,
+   * editable when the plugin says how), the clock's play range (`setRange` / `range`), `open()`,
+   * and the scene cameras (`cameras()`, `lookThrough(id | null)`). Absent on an older core, so a
+   * plugin asks first (`ctx.timeline?.addTrack(...)`).
+   */
+  timeline?: PluginTimeline;
   /** Browser-first Pyodide/WASM compute runner, worker-access policy check, and
    * local OPFS/memory artefact publisher. Absent on older cores; guard with
    * optional chaining (`ctx.compute?.dispatchPluginJob(...)`). */

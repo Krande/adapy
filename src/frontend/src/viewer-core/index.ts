@@ -841,7 +841,11 @@
 //          a shell's Simulation panel is unchanged unless it opts in). See PLUGIN_API_VERSION's
 //          1.45.0 note. Also additive: `setFileDropHandler` (and the types `FileDropHandler`,
 //          `FileDropSetting`) for the app-wide file drop.
-export const VIEWER_CORE_API_VERSION = "1.45.0";
+//   1.46.0 Kept in step with PLUGIN_API_VERSION 1.46.0. Additive: `ctx.timeline` and the types
+//          `PluginTimeline`, `PluginTimelineKey`, `PluginTimelineTrack`, `PluginTimelineTrackHandle`,
+//          `PluginSceneCameraInfo`; the core panel id `CORE_PANEL_IDS.timeline`. See
+//          PLUGIN_API_VERSION's 1.46.0 note.
+export const VIEWER_CORE_API_VERSION = "1.46.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —
@@ -891,6 +895,11 @@ export type {
   PluginPlaybackStepSize,
   PluginPlaybackTrack,
   PluginPlaybackTrackHandle,
+  PluginTimeline,
+  PluginTimelineKey,
+  PluginTimelineTrack,
+  PluginTimelineTrackHandle,
+  PluginSceneCameraInfo,
   PluginModeId,
   PluginModeSpec,
   PluginModes,

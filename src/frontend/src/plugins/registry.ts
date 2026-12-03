@@ -25,6 +25,7 @@ export type { ScenePick, ScenePickOptions, ScenePickSession } from "./scenePicks
 export type { PluginModes, PluginModeActivateOptions } from "./pluginModes";
 export type { PluginAppearance, PluginAppearanceSnapshot } from "./pluginAppearance";
 export type { PluginEffects, EffectsDescription } from "./pluginEffects";
+export type { PluginTimeline, PluginTimelineKey, PluginTimelineTrack, PluginTimelineTrackHandle, PluginSceneCameraInfo } from "./pluginTimeline";
 export type { PluginAccess, PluginAccessSpec, PluginAccessAnswer } from "./pluginAccess";
 export { isGateOpen as isPluginGateOpen, subscribePluginAccess } from "./pluginAccess";
 export type { AppearancePresetId } from "@/state/appearanceStore";
@@ -704,7 +705,19 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          `setFileDropHandler(false)`; `null` restores core's dialog. It returns the undo. A drop
 //          an inner zone claims (`preventDefault`) never reaches it. Additive: a shell that does
 //          not call it gets the dialog.
-export const PLUGIN_API_VERSION = "1.45.0";
+// 1.46.0 — The animation timeline: `ctx.timeline` (plugins/pluginTimeline.ts). `addTrack({id, label,
+//          keys, moveKeys?, deleteKeys?, insertKey?, copyKeys?, pasteKeys?, activateKey?, ...})` puts
+//          a row of keys on the timeline editor of core's new Timeline panel (`core:timeline`): with
+//          the callbacks the user drags, deletes, inserts, copies and pastes them there (the plugin
+//          keeps the keys and does its own undo); without them they are shown read-only. `playbackTrack`
+//          names the plugin's own `ctx.playback` track the row stands for, so the clock's read-only row
+//          for it is not listed again. `setRange` / `range` are the clock's new play range (in / out
+//          points: play and loop within them); `open()` opens the panel; `cameras()` lists the scene
+//          cameras the user made and `lookThrough(id | null)` steps the view into one (its animation
+//          plays through the view) or out. Removed with `ctx.scene.remove(pluginId)`.
+//          All additive: an older core has no `ctx.timeline`, so a plugin asks first
+//          (`ctx.timeline?.addTrack(...)`).
+export const PLUGIN_API_VERSION = "1.46.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(
