@@ -24,11 +24,11 @@ from .. import local_jobs, pending_uploads
 from ..auth import User
 from ..browser_jobs import job_fields
 from ..converter import (
-    TARGET_FORMATS,
     ConverterRegistry,
     UnsupportedFormat,
     derived_key_for,
     supported_targets_for,
+    target_formats,
 )
 from ..job_transport import JobRequest
 from ..scope import Scope
@@ -113,10 +113,10 @@ async def api_scope_convert(
         raise HTTPException(status_code=409, detail=pending_upload_detail(source_key, pending))
     if not await is_accepted_source(ctx.queue, ctx.worker_registry, source_key):
         raise HTTPException(status_code=415, detail=f"unsupported source format: {source_key}")
-    if target_format not in TARGET_FORMATS:
+    if target_format not in target_formats():
         raise HTTPException(
             status_code=415,
-            detail=f"unknown target_format {target_format!r}; allowed: {sorted(TARGET_FORMATS)}",
+            detail=f"unknown target_format {target_format!r}; allowed: {sorted(target_formats())}",
         )
     viable = supported_targets_for(source_key)
     if target_format not in viable:

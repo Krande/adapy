@@ -26,6 +26,9 @@ export interface FileMenuContext extends PlacementMenuContext {
     onDownload?: () => void;
     /** Offered only when the host converts files. */
     onConvert?: () => void;
+    /** A finite element mesh (`fem-model` subject): offer it to the FEA providers and open the
+     *  Simulations panel with it chosen ("Run FEA on this…"). */
+    onRunFea?: () => void;
     /** Copy the file's storage path (the key shown in the menu header). */
     onCopyPath?: () => void;
     onRename?: () => void;
@@ -187,6 +190,14 @@ export function buildFileMenuItems(
             label: "Convert…",
             title: "Convert this file to another format.",
             onClick: ctx.onConvert,
+        });
+    }
+    if (ctx.onRunFea) {
+        items.push({
+            key: "run-fea",
+            label: "Run FEA on this…",
+            title: "Analyse this mesh: open the Simulations panel with it chosen for an FEA provider.",
+            onClick: ctx.onRunFea,
         });
     }
     if (ctx.onDownload) {

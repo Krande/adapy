@@ -25,7 +25,7 @@ import {getViewerRuntime, waitForViewerScene} from "@/state/viewerRuntime";
 import {isNativeViewportActive} from "@/viewport/native/nativeModel";
 import {replace_model} from "@/utils/scene/handlers/update_scene_from_message";
 import {registerManifestStores} from "./manifestStores";
-import {findFirstMesh, installAfemUserData, snapshotBasePositions} from "./sceneMesh";
+import {findResultObject, installAfemUserData, snapshotBasePositions} from "./sceneMesh";
 import {feaSession as session} from "./session";
 
 /** Load the mesh GLB for `sourceName` into the scene and open the FEA session
@@ -119,8 +119,9 @@ export async function openFeaSession(args: {
     // Scope to the loaded GLB root, not the whole scene — a
     // fem_concepts glyph or other overlay mesh would otherwise be
     // picked up as active.mesh and crash applyFieldToMesh.
-    const mesh = findFirstMesh(feaRoot ?? scene);
-    if (!mesh) throw new Error("loaded GLB has no mesh");
+    // A beam-only model has no triangles: its nodes are a point cloud (findResultObject).
+    const mesh = findResultObject(feaRoot ?? scene);
+    if (!mesh) throw new Error("the result's GLB has neither a mesh nor nodes to draw it on");
     const basePositions = snapshotBasePositions(mesh.geometry);
     // A result's faces are matte, and flat while painted (threeResultLook.ts): before the first
     // paint too, so a model without a field is not drawn as a dark metal.

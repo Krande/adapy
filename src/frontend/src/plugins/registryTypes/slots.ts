@@ -516,6 +516,13 @@ export interface SimulationParameterFormArgs {
    * already says what it works on. Absent on a core before it was passed.
    */
   subject?: SimulationFormSubject | null;
+  /**
+   * (1.46.0) Say why the run cannot be started yet (an empty list: it can). While the list is not
+   * empty the Start button is disabled, with the reasons as its tooltip. The server still checks
+   * everything; this only keeps a run that is sure to be refused from being offered. Absent on an
+   * older core: a form then shows its reasons itself and the server refuses the run.
+   */
+  onProblemsChange?: (problems: string[]) => void;
 }
 
 /** The subject a parameter form is told about: what it is and what a person calls it. */

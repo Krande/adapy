@@ -35,7 +35,7 @@ from __future__ import annotations
 import pathlib
 from typing import Iterable
 
-from . import converters as _converters  # noqa: F401 — registers every handler family
+from . import converters as _converters  # noqa: F401 — registered on first use
 from .converters.ada_export import (  # noqa: F401
     _STEP_STREAM_DEFAULT_THRESHOLD_MB,
     _export_with_ada,
@@ -333,14 +333,39 @@ def supported_extensions() -> Iterable[str]:
 # pick it up automatically.
 
 
-# Allowed target formats — populated from the registry once every
-# ``_register_*`` call above has fired. Same surface as before
-# (frozenset of bare-name target extensions) so external imports
-# (``from .converter import TARGET_FORMATS``) keep working.
-TARGET_FORMATS: frozenset[str] = ConverterRegistry.all_targets()
+# ``TARGET_FORMATS`` (allowed target formats: a frozenset of bare-name
+# target extensions) and ``LEGACY_CONVERT_EXTS`` (source extensions
+# backed by at least one registered converter, plus bundles, which
+# unpack to a registered source) are snapshots of the registry once
+# its built-in families have registered. Computed on first access
+# (PEP 562) rather than at import, because computing them is what
+# populates the registry -- see ``ConverterRegistry.ensure_populated``.
+# ``from .converter import TARGET_FORMATS`` still works; it is simply
+# the moment the registry fills, so modules on an import path that must
+# stay cheap (the API's routes, the worker) read them at call time via
+# :func:`target_formats` / :func:`legacy_convert_exts`.
+_SNAPSHOTS: dict[str, frozenset[str]] = {}
 
 
-# Union of source extensions backed by at least one registered
-# converter (legacy ``/convert`` pipeline reach). Bundles are
-# included because they unpack to a registered source.
-LEGACY_CONVERT_EXTS: frozenset[str] = ConverterRegistry.all_sources() | _BUNDLE_EXTS
+def target_formats() -> frozenset[str]:
+    """Every target format the registry can produce (``TARGET_FORMATS``)."""
+    snap = _SNAPSHOTS.get("TARGET_FORMATS")
+    if snap is None:
+        snap = _SNAPSHOTS["TARGET_FORMATS"] = ConverterRegistry.all_targets()
+    return snap
+
+
+def legacy_convert_exts() -> frozenset[str]:
+    """Every source extension the registry (or a bundle) accepts (``LEGACY_CONVERT_EXTS``)."""
+    snap = _SNAPSHOTS.get("LEGACY_CONVERT_EXTS")
+    if snap is None:
+        snap = _SNAPSHOTS["LEGACY_CONVERT_EXTS"] = ConverterRegistry.all_sources() | _BUNDLE_EXTS
+    return snap
+
+
+def __getattr__(name: str):
+    if name == "TARGET_FORMATS":
+        return target_formats()
+    if name == "LEGACY_CONVERT_EXTS":
+        return legacy_convert_exts()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
