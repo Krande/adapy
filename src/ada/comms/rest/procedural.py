@@ -490,7 +490,7 @@ def _doc_model():
     # on the first commit/compile, not at API boot.
     from typing import Optional
 
-    from pydantic import BaseModel, ConfigDict, Field, field_validator
+    from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
     from ada.topo_model.engines import DEFAULT_ENGINE_SLUG, PROCEDURAL_SCHEMA_VERSION
 
@@ -538,6 +538,24 @@ def _doc_model():
 
     class _DocLoftMember(TopoLoftMember):
         model_config = ConfigDict(extra="allow")
+
+        # The build (TopoLoftMember._station_poly_loops) already refuses a member with
+        # fewer than 2 included explicit (non-"intersection") stations -- but only once a
+        # compile is actually run. Catching the same condition HERE, at PUT/validate_doc
+        # time, gives the viewer a clear, immediate 422 instead of a stack-shaped error
+        # surfacing minutes later from a worker job. Skipped for a member the user has
+        # excluded entirely (INCLUDE=False): the build itself never looks at an excluded
+        # member's stations either (builder.py only compiles included members), so an
+        # excluded member mid-edit is never rejected for a shape nobody will build.
+        @model_validator(mode="after")
+        def _check_explicit_included_station_count(self):
+            if self.INCLUDE and len(self._explicit_included_stations()) < 2:
+                raise ValueError(
+                    f"loft member {self.NAME!r} needs at least 2 included explicit "
+                    "(non-'intersection') stations to build; it has "
+                    f"{len(self._explicit_included_stations())}"
+                )
+            return self
 
     class _DocStructure(TopoStructure):
         model_config = ConfigDict(extra="allow")
