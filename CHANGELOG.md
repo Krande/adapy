@@ -1,6 +1,24 @@
 # CHANGELOG
 
 
+## v0.193.1 (2026-12-03)
+
+### Bug Fixes
+
+- STEP tessellation pool stops respawning workers that die on start; fem_tasks imports gmsh lazily
+  ([#651](https://github.com/Krande/adapy/pull/651),
+  [`c5071c2`](https://github.com/Krande/adapy/commit/c5071c29be980cbb9363d2bacbc11f559d6847a9))
+
+
+## v0.193.0 (2026-12-03)
+
+### Features
+
+- Remember the plugin-access gates workers advertise
+  ([#650](https://github.com/Krande/adapy/pull/650),
+  [`a374a85`](https://github.com/Krande/adapy/commit/a374a855b6ab7e5f8409e267035a55499b1a0595))
+
+
 ## v0.192.8 (2026-12-03)
 
 ### Bug Fixes

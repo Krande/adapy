@@ -4,7 +4,7 @@ import {SHARED_TARGET, projectTarget, targetLabel, userTarget} from "@/assets/pr
 import {getRegisteredPlugins} from "@/plugins/registry";
 import {refreshPluginAccess} from "@/plugins/pluginAccess";
 import {fuzzyFilter} from "@/services/fuzzy";
-import type {PluginAccessGate, PluginAccessRow} from "@/services/api/pluginAccess";
+import type {AdvertisedGate, PluginAccessGate, PluginAccessRow} from "@/services/api/pluginAccess";
 import {ApiError, viewerApi, type AdminProject, type AdminUser} from "@/services/viewerApi";
 import {useMeStore} from "@/state/meStore";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
@@ -168,9 +168,73 @@ const UserRows: React.FC<{
     );
 };
 
+// The gates workers advertised for their providers, remembered so a gate keeps applying (and stays
+// listed above) while none of those workers is online. A stale one -- the provider is gone, or moved
+// to another gate -- is removed here; a worker that still advertises it writes it again.
+const AdvertisedRows: React.FC<{advertised: readonly AdvertisedGate[]; onChanged: () => void}> = ({advertised, onChanged}) => {
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const forget = async (a: AdvertisedGate) => {
+        setBusy(true);
+        setError(null);
+        try {
+            await viewerApi.adminForgetAdvertisedGate({kind: a.kind, ident: a.ident});
+            onChanged();
+        } catch (e) {
+            setError(errText(e));
+        } finally {
+            setBusy(false);
+        }
+    };
+    if (advertised.length === 0) return <div className="px-1 py-1 text-xs text-gray-500">No worker has advertised a gate yet.</div>;
+    return (
+        <div className="overflow-x-auto">
+            {error && <div className="px-1 py-1 text-xs text-red-300">{error}</div>}
+            <table className="w-full text-xs">
+                <thead className="text-left text-gray-500">
+                    <tr>
+                        <th className="px-2 py-1 font-normal">Provider / plugin</th>
+                        <th className="px-2 py-1 font-normal">Gate</th>
+                        <th className="px-2 py-1 font-normal">Last seen</th>
+                        <th className="px-2 py-1 font-normal">By</th>
+                        <th className="px-2 py-1 font-normal" />
+                    </tr>
+                </thead>
+                <tbody>
+                    {advertised.map((a) => (
+                        <tr key={`${a.kind}:${a.ident}`} className="border-t border-gray-800" data-testid={`plugin-access-advertised-${a.kind}-${a.ident}`}>
+                            <td className="px-2 py-1.5">
+                                <span className="font-mono text-gray-100">{a.ident}</span>{" "}
+                                <span className="text-gray-500">{a.kind === "plugin_jobs" ? "plugin" : "simulation provider"}</span>
+                            </td>
+                            <td className="px-2 py-1.5 font-mono">{a.gate}</td>
+                            <td className="px-2 py-1.5 text-gray-400" title={a.first_seen ? `first seen ${a.first_seen}` : undefined}>
+                                {a.last_seen ? new Date(a.last_seen).toLocaleString() : ""}
+                            </td>
+                            <td className="px-2 py-1.5 text-gray-500 font-mono">{[a.worker_pool, a.advertised_by].filter(Boolean).join(" / ")}</td>
+                            <td className="px-2 py-1.5 text-right">
+                                <button
+                                    type="button"
+                                    disabled={busy}
+                                    className="text-xs px-2 py-0.5 rounded-sm border border-gray-700 hover:bg-gray-800 disabled:opacity-50"
+                                    aria-label={`Remove the remembered gate of ${a.ident}`}
+                                    onClick={() => void forget(a)}
+                                >
+                                    Remove
+                                </button>
+                            </td>
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </div>
+    );
+};
+
 const PluginAccessTab: React.FC = () => {
     const [rows, setRows] = useState<PluginAccessRow[] | null>(null);
     const [serverGates, setServerGates] = useState<PluginAccessGate[]>([]);
+    const [advertised, setAdvertised] = useState<AdvertisedGate[] | null>(null);
     const [projects, setProjects] = useState<AdminProject[]>([]);
     const [users, setUsers] = useState<AdminUser[]>([]);
     const [error, setError] = useState<string | null>(null);
@@ -189,6 +253,7 @@ const PluginAccessTab: React.FC = () => {
             ]);
             setRows(access.rows);
             setServerGates(access.gates);
+            setAdvertised(access.advertised ?? null);
             setProjects(projs.filter((p) => !p.archived_at));
             setUsers(people);
             setError(null);
@@ -286,6 +351,13 @@ const PluginAccessTab: React.FC = () => {
                         </div>
                     </AdminSection>
                 </>
+            )}
+            {rows !== null && advertised !== null && (advertised.length > 0 || gates.length > 0) && (
+                <AdminSection title="Advertised by workers" kind="Plugin access" storageKey="ada.admin.plugins.open.advertised" testId="plugin-access-advertised">
+                    <div className="px-3 py-2">
+                        <AdvertisedRows advertised={advertised} onChanged={() => void load()} />
+                    </div>
+                </AdminSection>
             )}
         </div>
     );

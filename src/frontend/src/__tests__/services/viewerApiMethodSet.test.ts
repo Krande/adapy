@@ -111,6 +111,7 @@ const EXPECTED_METHODS = [
   "scopeProviderGrants",
   // Scope-gated plugins (pluginAccess): what is on for the caller in a scope, and the admin's switches.
   "scopePluginAccess", "adminPluginAccess", "adminSetPluginAccess", "adminClearPluginAccess",
+  "adminForgetAdvertisedGate",
   // Apply changes: reset a collection's cursor (assetSchedules).
   "adminResetAssetApplyCursor",
   // A provider's shared worker budget across its runs (assetSchedules).

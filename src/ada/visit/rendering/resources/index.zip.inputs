@@ -1,9 +1,9 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 f9f769801e1bc636eda5ddc7ea08dfdaac7757788fc69e800c0d8746c4bd0037
-bundle-sha256 9a38fa52716cdf6ba097a8f57a79791d0c5ab9b672b1c4560df351b2bef6667a
-pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.53.0
+inputs-sha256 5884c006c5b962032a7c178032e351335d0ed8f4c6ae62e631686536587a8798
+bundle-sha256 fe842e8fa60b8e847b955e7e7f8e7df94caed4dacbdc9264f8e603b249b8c180
+pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.52.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
 src/frontend/embed-script.cjs 1685f9c36e13c27adc7576ed6c84970dad32cdfb
@@ -87,7 +87,7 @@ src/frontend/src/components/admin/FrontendLoadsTab.tsx 8e1cf5e460276a15c08879059
 src/frontend/src/components/admin/GeometryCompareGallery.tsx 97b6fa5a181b114b126720d0ec5536eafab3e443
 src/frontend/src/components/admin/IssueTargetTab.tsx 1faeb0a62682ffd14756664c9c88a50fa9c83ad9
 src/frontend/src/components/admin/PerformanceTab.tsx c1eabffedb806f09303295fc7df7dc2576c0ac04
-src/frontend/src/components/admin/PluginAccessTab.tsx 7d2d150939acef19828ff6d5ccb5ff5416038bdb
+src/frontend/src/components/admin/PluginAccessTab.tsx 8bd46e7d4c3a9347e2f4100b2a801717be6b806e
 src/frontend/src/components/admin/PluginOptionsForm.tsx 7360c8c4104c2d5594a2aa0f33dceaf31aeaed20
 src/frontend/src/components/admin/ProceduralDefaultEngineSetting.tsx 18da0102b19b1812da40b08b50e438a91d146aa6
 src/frontend/src/components/admin/ProceduralEngineAdminPanel.tsx c36999129583456889d4bbb2fa1f97d2cbc82929
@@ -807,7 +807,7 @@ src/frontend/src/services/api/localJobs.ts 380c7c76c7dc160ce2b7abdb9ac4d64285e7d
 src/frontend/src/services/api/metrics.ts 21a548edc37fdeb46d89df8c05084ec1c9954cba
 src/frontend/src/services/api/nodeBounds.ts 3502a1696a3e7f6d71036cd76fb0c1bf415aac07
 src/frontend/src/services/api/nodeRelations.ts dd4b4d1505f1192b150410e429b1e9ffde7f8c6e
-src/frontend/src/services/api/pluginAccess.ts b210166704684d6a0c38e2f7fa4fe044d83c91ee
+src/frontend/src/services/api/pluginAccess.ts fc7325719dcd91918172d2dce61d97bba15f705d
 src/frontend/src/services/api/plugins.ts 4c51d95b8533376961bd1825dbabbc24bdacd091
 src/frontend/src/services/api/preferences.ts 9ebaeb668d5d1681b54b483c2ae8fc58f4099597
 src/frontend/src/services/api/procedural.ts 3d3f656446ab4bca5266e479f8ae2e80fb160d6c
