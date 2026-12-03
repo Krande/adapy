@@ -22,6 +22,8 @@ export interface SequenceDevHooks {
     /** Go to `t` seconds, paused, and resolve once the state there is on screen. */
     seek(t: number): Promise<void>;
     close(): void;
+    /** What the last save, open or list said went wrong, or null. */
+    error(): string | null;
 }
 
 export function installSequenceDevHooks(): void {
@@ -47,6 +49,7 @@ export function installSequenceDevHooks(): void {
             await settlePlayback();
         },
         close: () => sequences.closeSequence(),
+        error: () => sequences.useSequences.getState().error,
     };
     (window as unknown as {__adaSequences: SequenceDevHooks}).__adaSequences = hooks;
 }
