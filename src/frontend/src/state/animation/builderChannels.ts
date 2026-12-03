@@ -167,6 +167,8 @@ export const builderResultChannel: SequenceChannel<BuilderResultValue> = {
         }
     },
     describe: (value) => (value.sim === null && value.detail === null ? "no result" : "result shown"),
+    assets: (value) => [value?.sim, value?.detail].filter((k): k is string => !!k),
+    withAssets: (value, rename) => ({sim: value.sim ? rename(value.sim) : value.sim, detail: value.detail ? rename(value.detail) : value.detail}),
     // A result built in the browser is stored a moment after it is shown: the step that showed it
     // takes the key it got, so playing it loads the stored result instead of building it again.
     finalize: (track) => {

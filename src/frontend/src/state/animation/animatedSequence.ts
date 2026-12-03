@@ -128,6 +128,35 @@ export function parseSequence(text: string): AnimatedSequenceDoc {
     };
 }
 
+/** Every stored file the sequence's channels show (`SequenceChannel.assets`), without repeats. */
+export function sequenceAssets(doc: AnimatedSequenceDoc): string[] {
+    const keys = new Set<string>();
+    for (const [id, track] of Object.entries(doc.channels)) {
+        const channel = sequenceChannel(id);
+        if (!channel?.assets) continue;
+        for (const value of [track.initial, ...track.steps.map((s) => s.value)]) for (const k of channel.assets(value)) if (k) keys.add(k);
+    }
+    return [...keys];
+}
+
+/** The sequence with its stored files' keys renamed (where copies of them were put). */
+export function withSequenceAssets(doc: AnimatedSequenceDoc, rename: (key: string) => string): AnimatedSequenceDoc {
+    const channels: Record<string, SequenceChannelTrack> = {};
+    for (const [id, track] of Object.entries(doc.channels)) {
+        const channel = sequenceChannel(id);
+        const re = channel?.withAssets ? (v: unknown) => channel.withAssets!(v, rename) : (v: unknown) => v;
+        channels[id] = {...track, initial: re(track.initial), steps: track.steps.map((s) => ({...s, value: re(s.value)}))};
+    }
+    return {...doc, channels};
+}
+
+/** Where a saved sequence keeps its copy of a stored file: beside it, in a folder of its own. */
+export function sequenceAssetKey(sequenceName: string, key: string): string {
+    const base = sequenceKey(sequenceName).replace(/\.sequence\.json$/, ".files/");
+    // The whole key, flattened: two results named alike in different folders stay two files.
+    return `${base}${key.replace(/[^A-Za-z0-9._-]+/g, "_")}`;
+}
+
 /** The file a sequence is stored as in a scope: `animated-sequences/<name>.sequence.json`. */
 export function sequenceKey(name: string): string {
     const slug = name.trim().replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "sequence";

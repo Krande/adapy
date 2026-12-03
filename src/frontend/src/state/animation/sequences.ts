@@ -18,8 +18,11 @@ import {
     SEQUENCE_TRACK_GROUP,
     SequencePlayer,
     SequenceRecorder,
+    sequenceAssetKey,
+    sequenceAssets,
     sequenceKey,
     serialiseSequence,
+    withSequenceAssets,
     type AnimatedSequenceDoc,
 } from "./animatedSequence";
 import {registerBuilderChannels} from "./builderChannels";
@@ -171,13 +174,25 @@ export async function saveSequence(name?: string, inScope?: string): Promise<str
     const named = name?.trim() ? {...doc, name: name.trim()} : doc;
     const key = sequenceKey(named.name);
     return busy("Saving…", async () => {
-        const text = serialiseSequence(named);
         const scope = inScope ?? currentScopePart();
         if (!runtime.isRestMode()) {
-            window.localStorage.setItem(LOCAL_PREFIX + scope + ":" + key, text);
+            window.localStorage.setItem(LOCAL_PREFIX + scope + ":" + key, serialiseSequence(named));
         } else {
             const {filesApi} = await import("@/services/api/files");
-            await filesApi.putBlob(scope as never, key, new Blob([text], {type: "application/json"}));
+            // The compiled results it shows go with it: a copy of each beside it, so it plays the
+            // same wherever it is opened, and after the scope it was recorded in has moved on.
+            const from = named.scope ?? currentScopePart();
+            const copies = new Map<string, string>();
+            for (const asset of sequenceAssets(named)) {
+                const target = sequenceAssetKey(named.name, asset);
+                if (asset === target && from === scope) continue;
+                const bytes = await filesApi.getBlob(from as never, asset);
+                await filesApi.putBlob(scope as never, target, new Blob([bytes], {type: "model/gltf-binary"}));
+                copies.set(asset, target);
+            }
+            const stored = {...withSequenceAssets(named, (k) => copies.get(k) ?? k), scope};
+            await filesApi.putBlob(scope as never, key, new Blob([serialiseSequence(stored)], {type: "application/json"}));
+            if (player?.sequence() === doc) player.load(stored);
         }
         useSequences.setState({loaded: {name: named.name, key, duration: named.duration}});
         void listSequences();

@@ -10,8 +10,11 @@ import {
     SEQUENCE_FORMAT,
     SequencePlayer,
     SequenceRecorder,
+    sequenceAssetKey,
+    sequenceAssets,
     sequenceKey,
     serialiseSequence,
+    withSequenceAssets,
     stepIndexAt,
     valueAt,
     type AnimatedSequenceDoc,
@@ -215,4 +218,32 @@ test("the document survives JSON; a bad one says what is wrong; its key in a sco
     assert.throws(() => parseSequence(JSON.stringify({format: "x"})), /Not an animated sequence/);
     assert.throws(() => parseSequence(JSON.stringify({format: SEQUENCE_FORMAT, duration: 1, channels: {a: {}}})), /no steps/);
     assert.equal(sequenceKey("Two-storey module / slide 4"), "animated-sequences/Two-storey-module-slide-4.sequence.json");
+});
+
+test("a sequence's stored files (compiled results) are listed once and renamed to the copies kept beside it", () => {
+    registerSequenceChannel<{key: string | null}>({
+        id: "result",
+        label: "Result",
+        capture: () => ({key: null}),
+        subscribe: () => () => {},
+        apply: () => {},
+        assets: (v) => (v.key ? [v.key] : []),
+        withAssets: (v, rename) => ({key: v.key ? rename(v.key) : null}),
+    });
+    const doc: AnimatedSequenceDoc = {
+        ...sequence(),
+        channels: {result: {label: "Result", initial: {key: null}, steps: [{t: 1, value: {key: "compiled/a/model.glb"}}, {t: 2, value: {key: "compiled/a/model.glb"}}, {t: 3, value: {key: "compiled/b/model.glb"}}]}},
+    };
+    assert.deepEqual(sequenceAssets(doc), ["compiled/a/model.glb", "compiled/b/model.glb"]);
+    const a = sequenceAssetKey("Two-storey module", "compiled/a/model.glb");
+    const b = sequenceAssetKey("Two-storey module", "compiled/b/model.glb");
+    assert.equal(a, "animated-sequences/Two-storey-module.files/compiled_a_model.glb");
+    assert.notEqual(a, b, "results named alike stay two files");
+    const renamed = withSequenceAssets(doc, (k) => sequenceAssetKey(doc.name, k));
+    assert.deepEqual(renamed.channels.result.steps.map((s) => (s.value as {key: string}).key), [
+        "animated-sequences/Demo.files/compiled_a_model.glb",
+        "animated-sequences/Demo.files/compiled_a_model.glb",
+        "animated-sequences/Demo.files/compiled_b_model.glb",
+    ]);
+    assert.deepEqual(renamed.channels.result.initial, {key: null});
 });

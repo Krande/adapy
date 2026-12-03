@@ -29,6 +29,11 @@ export interface SequenceChannel<T = unknown> {
     equals?(a: T, b: T): boolean;
     /** A short description of a step's value for its tooltip on the timeline. */
     describe?(value: T, previous: T | undefined): string;
+    /** The stored files (blob keys in the recording's scope) a value shows: a saved sequence takes a
+     *  copy of each beside it, so it plays the same wherever it is opened. */
+    assets?(value: T): string[];
+    /** The value with its files' keys renamed (`rename(key)`): where the copies were put. */
+    withAssets?(value: T, rename: (key: string) => string): T;
     /** Tidy the recorded steps when the recording ends (a value only known later filled in). */
     finalize?(track: {initial: T; steps: {t: number; value: T; label?: string}[]}): {initial: T; steps: {t: number; value: T; label?: string}[]};
 }
