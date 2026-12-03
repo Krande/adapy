@@ -477,6 +477,19 @@ def is_scope_state_key(key: str) -> bool:
     return key.lstrip("/").startswith(SCOPE_STATE_PREFIXES)
 
 
+# The viewer's animated sequences (a recording of a modelling session and its camera, replayed on the
+# viewer's timeline): ``animated-sequences/<name>.sequence.json``, written by the viewer, and the
+# compiled results a sequence shows copied beside it (``<name>.files/*.glb``, an accepted source
+# already). A user's file -- listed in the folder, opened from the Timeline panel -- but a ``.json``
+# no converter reads, so the upload route exempts it from the source-extension whitelist.
+ANIMATED_SEQUENCES_PREFIX = "animated-sequences/"
+
+
+def is_animated_sequence_key(key: str) -> bool:
+    clean = key.lstrip("/")
+    return clean.startswith(ANIMATED_SEQUENCES_PREFIX) and clean.lower().endswith(".sequence.json")
+
+
 def is_subject_key(key: str) -> bool:
     """A simulation subject's file (``<name>.<kind>.json``, ``ada.simulation.subjects``): a ``.json``
     no converter reads, put through the blob route by whatever offers the subject -- a studio

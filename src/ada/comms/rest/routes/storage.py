@@ -407,6 +407,7 @@ async def api_scope_blob_put(
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     from ..converter import (
+        is_animated_sequence_key,
         is_derived_key,
         is_image_asset_key,
         is_published_asset_key,
@@ -438,6 +439,7 @@ async def api_scope_blob_put(
         and not is_image_asset_key(clean)
         and not is_scope_state_key(clean)
         and not is_subject_key(clean)
+        and not is_animated_sequence_key(clean)
         and not await is_accepted_source(ctx.queue, ctx.worker_registry, clean)
     ):
         raise HTTPException(status_code=415, detail=f"unsupported file type: {clean}")

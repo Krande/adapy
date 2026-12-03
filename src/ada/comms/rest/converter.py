@@ -109,6 +109,7 @@ from .converters.keys import (  # noqa: F401
     fea_manifest_stale_reason,
     fea_meta_key_for,
     fea_stamp_is_current,
+    is_animated_sequence_key,
     is_derived_key,
     is_fea_artefact_source,
     is_fea_result_key,
