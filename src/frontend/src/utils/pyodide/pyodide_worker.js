@@ -253,6 +253,10 @@ async function installRuntimeWheel(name) {
 async function ensureTrimesh() {
     if (!trimeshPromise) {
         trimeshPromise = installRuntimeWheel("trimesh");
+        // A failed install (a dropped download) is tried again by the next job that needs it.
+        trimeshPromise.catch(() => {
+            trimeshPromise = null;
+        });
     }
     return trimeshPromise;
 }
@@ -291,6 +295,9 @@ async function ensureIfcStack() {
                 print(f"ifcopenshell {ifcopenshell.version}, trimesh {trimesh.__version__}")
             `);
         })();
+        ifcStackPromise.catch(() => {
+            ifcStackPromise = null;
+        });
     }
     return ifcStackPromise;
 }
@@ -311,6 +318,9 @@ async function ensureMeshStack() {
 async function ensurePyquaternion() {
     if (!pyquaternionPromise) {
         pyquaternionPromise = installRuntimeWheel("pyquaternion");
+        pyquaternionPromise.catch(() => {
+            pyquaternionPromise = null;
+        });
     }
     return pyquaternionPromise;
 }
@@ -437,12 +447,80 @@ async function ensureRuntimeDep(dep) {
     throw new Error(`unknown runtime dependency "${dep}"`);
 }
 
+// ON-DEMAND RUNTIME STACKS. A plugin's plan installs only its light stacks up front; a heavy one
+// (ifcopenshell: pluginWheels.ts LAZY_RUNTIME_DEPS) is installed the first time the plugin's
+// code imports it. Jobs -- and the register hook their install runs -- that fail with
+// `ModuleNotFoundError` for a module one of these stacks provides get the stack installed and
+// run again (withRuntimeDeps), so a procedural model's compile never pays for an IFC stack it
+// does not use, and a job that does write IFC still works. By top-level module name:
+const RUNTIME_DEP_OF_MODULE = {
+    ifcopenshell: "ifcopenshell",
+    trimesh: "trimesh",
+    pyquaternion: "pyquaternion",
+};
+
+/** The runtime stack a failed job lacked: the first "No module named 'x'" in its error (the
+ *  whole traceback, chained exceptions included) whose top-level module the worker can
+ *  install. Null for anything else -- a module no stack provides is the job's own error. */
+function missingRuntimeDep(err) {
+    const text = String((err && (err.message || err)) || "");
+    const re = /No module named ['"]([A-Za-z_][A-Za-z0-9_]*)/g;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+        const dep = RUNTIME_DEP_OF_MODULE[m[1]];
+        if (dep) return dep;
+    }
+    return null;
+}
+
+/** Run `job`; when it fails for want of a stack the worker can provide (missingRuntimeDep),
+ *  install it (`install(dep)`) and run the job again -- at most once per stack, and never for a
+ *  job the page has cancelled (`stopped()`). The job must be safe to run twice: every job
+ *  wrapped here hands its outputs back to the page only when it returns (a plugin job's writes
+ *  are collected in memory, per run), so a failed first run has delivered nothing. */
+async function withRuntimeDeps(job, {install, say = log, stopped = () => false}) {
+    const installed = new Set();
+    for (;;) {
+        try {
+            return await job();
+        } catch (err) {
+            const dep = missingRuntimeDep(err);
+            if (!dep || installed.has(dep) || stopped()) throw err;
+            installed.add(dep);
+            say(`Installing ${dep} on demand (the job imports it); the job then runs again`);
+            await install(dep);
+        }
+    }
+}
+
+// The on-demand install: the stack (in phases, so the job's watchdog hears its heartbeat), then
+// a fresh look at sys.path for the modules it added.
+async function installRuntimeDepOnDemand(dep) {
+    await ensureRuntimeDep(dep);
+    await pyodide.runPythonAsync("import importlib\nimportlib.invalidate_caches()");
+}
+
+// What withRuntimeDeps needs for job `reqId`: the job's progress line says what it installs.
+function onDemandFor(reqId) {
+    return {
+        install: installRuntimeDepOnDemand,
+        say: (message) => {
+            log(message);
+            self.postMessage({type: "progress", reqId, message, fraction: 0});
+        },
+        stopped: () => killRequested(reqId),
+    };
+}
+
 // Install one plugin from its plan (pluginWheels.ts planPluginInstall), once per
 // worker: a job and the background prewarm asking for the same plugin share the
 // install. Order: the worker's stacks, Pyodide packages by name (baked ones come
 // from /wheels/ through the boot lock file), baked wheels (deps=False, in order),
 // unbaked deps through micropip (Pyodide's index, then PyPI), the plugin wheel
-// itself (deps=False), then its register hook.
+// itself (deps=False), then its register hook. The plan's `lazyRuntime` stacks (ifcopenshell)
+// are not installed here, by a job or by the prewarm: the job that imports one gets it on
+// demand (withRuntimeDeps), so no background install ever holds the link -- or Pyodide's
+// package lock -- for an IFC stack while a job that needs none waits.
 //
 // `background` (the prewarm): between its steps the install waits while a job is in flight
 // (jobGate), unless a job asks for this plugin -- which a job's own call says (claim).
@@ -2298,7 +2376,10 @@ async function handleMessage(e) {
     if (data.type === "run-procedural-engine") {
         const reqId = data.reqId;
         try {
-            const bytes = await runProceduralEngine(data.engineId, data.doc, data.plans, data.lod);
+            const bytes = await withRuntimeDeps(
+                () => runProceduralEngine(data.engineId, data.doc, data.plans, data.lod),
+                onDemandFor(reqId),
+            );
             let heap = 0;
             try {
                 heap = pyodide._module.HEAP8.length;
@@ -2315,7 +2396,10 @@ async function handleMessage(e) {
     if (data.type === "run-procedural-io") {
         const reqId = data.reqId;
         try {
-            const bytes = await runProceduralIo(data.action, data.payload, data.data, data.engineId, data.plans);
+            const bytes = await withRuntimeDeps(
+                () => runProceduralIo(data.action, data.payload, data.data, data.engineId, data.plans),
+                onDemandFor(reqId),
+            );
             let heap = 0;
             try {
                 heap = pyodide._module.HEAP8.length;
@@ -2332,7 +2416,10 @@ async function handleMessage(e) {
     if (data.type === "run-core-job") {
         const reqId = data.reqId;
         try {
-            const {status, outputs} = await runCoreJob(reqId, data.claim, data.plans, data.apiBase, data.authHeaders);
+            const {status, outputs} = await withRuntimeDeps(
+                () => runCoreJob(reqId, data.claim, data.plans, data.apiBase, data.authHeaders),
+                onDemandFor(reqId),
+            );
             let heap = 0;
             try {
                 heap = pyodide._module.HEAP8.length;
@@ -2349,16 +2436,23 @@ async function handleMessage(e) {
     if (data.type === "run-plugin-job") {
         const reqId = data.reqId;
         try {
-            const {summary, localArtefacts} = await runPluginJob(
-                reqId,
-                data.pluginId,
-                data.plans,
-                data.scope,
-                data.options,
-                data.authHeaders,
-                data.apiBase,
-                data.derivedPrefix,
-                data.entrypoint,
+            // A run that fails for want of a runtime stack (ifcopenshell for an IFC export) gets
+            // it installed and runs again: its outputs are collected per run (runPluginJob's
+            // `written`), so the failed run hands nothing back.
+            const {summary, localArtefacts} = await withRuntimeDeps(
+                () =>
+                    runPluginJob(
+                        reqId,
+                        data.pluginId,
+                        data.plans,
+                        data.scope,
+                        data.options,
+                        data.authHeaders,
+                        data.apiBase,
+                        data.derivedPrefix,
+                        data.entrypoint,
+                    ),
+                onDemandFor(reqId),
             );
             let heap = 0;
             try {
