@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.192.8 (2026-12-03)
+
+### Bug Fixes
+
+- A browser build's procedural toast stays done after its upload is stored
+  ([#649](https://github.com/Krande/adapy/pull/649),
+  [`4c9cb8d`](https://github.com/Krande/adapy/commit/4c9cb8d56d74edcd9e5f9b1ffa9b3c45ef331d8a))
+
+
 ## v0.192.7 (2026-12-03)
 
 ### Bug Fixes
