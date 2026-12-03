@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 828990a747d79c9e96b0ce075656719beb74de7c5bffc437e6d23f795179f113
-bundle-sha256 f8840cea0b06c33afe9a76d244d2b22281fd24fa75c41e6c76d51a49ce1fa953
+inputs-sha256 001b8503cf8da1b442728c28d2b4acd2d39b0c5d1d8cdfcf7f1b20a827290e41
+bundle-sha256 9675f3dbfe05b22f30ed768f2065c5d7698eddf74015e47c78f4f85e2c068f37
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.52.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -955,7 +955,7 @@ src/frontend/src/state/cellbuilder/fieldHelp.ts 92ca4f5686aa7a4546ffc9202e722a17
 src/frontend/src/state/cellbuilder/groupViewStore.ts 01672d7ec3afcb1252f3a2eaffe26db9289b0c29
 src/frontend/src/state/cellbuilder/historySlice.ts 4bb39882aad14a52ee6f95e9c09ae3cec8400294
 src/frontend/src/state/cellbuilder/index.ts 705c69de3031d62a9cb0f61ba7d2f5f21d3c5bcb
-src/frontend/src/state/cellbuilder/jobsSlice.ts dc468c6ef15a978ed71f2a421a1f9df533528714
+src/frontend/src/state/cellbuilder/jobsSlice.ts 7d8dd05e73fa7ba3a266500148b4851363008dfb
 src/frontend/src/state/cellbuilder/loftCells.ts 73255b57c593140150fb926989ac77d0a3a85832
 src/frontend/src/state/cellbuilder/loftSlice.ts 2fe546e29f6a4072cd64314d033bdcf050a09fb5
 src/frontend/src/state/cellbuilder/mirrorSlice.ts 405ce28b9c609284da3b99d6fa5d34c636d48d95
@@ -964,7 +964,7 @@ src/frontend/src/state/cellbuilder/proceduralIoSupport.ts d256a3955368f2784ffaec
 src/frontend/src/state/cellbuilder/refsSlice.ts 9a2c2e70da198beb5f80680e1e08500fb294e6eb
 src/frontend/src/state/cellbuilder/relocationsSlice.ts 30bb20c7e72d15ecf2ac24553e0ef79ac9a79a3c
 src/frontend/src/state/cellbuilder/selectionSlice.ts 27bbc6ba818c29000d391543cc4e2a1f105351bd
-src/frontend/src/state/cellbuilder/shared.ts f11f7979656b1224b892c880f7d64a8cdf3d31b9
+src/frontend/src/state/cellbuilder/shared.ts e541400284204da42a8fd2864f3a9bca049ee340
 src/frontend/src/state/cellbuilder/state.ts e6c04f003c426ae0ebc9455ade39645236a1a0b1
 src/frontend/src/state/cellbuilder/store.ts 25860f8b284c96e826c8246360e25b49e30adfa9
 src/frontend/src/state/cellbuilder/systemsSlice.ts 9ddff2bdc71c10471649b421ef4d3fbaea43d5c2
