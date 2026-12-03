@@ -95,6 +95,25 @@ test("a replayed model takes no edit, no undo and no commit, and says why", asyn
     assert.equal(isReadOnly(useCellBuilderStore.getState()), true, "the panel is read-only");
 });
 
+test("the selection and the hidden cells are put back by name: a model put back has new cell ids", () => {
+    useCellBuilderStore.getState().loadFromDoc(doc(space("Workshop", 0), space("Store", 6)));
+    const byName = (n: string) => Object.values(useCellBuilderStore.getState().cells).find((c) => c.name === n)!.id;
+    useCellBuilderStore.setState({selectedCellIds: [byName("Store")], selection: {kind: "cell", cellId: byName("Store")}, hiddenCellIds: [byName("Workshop")]});
+    const view = builderViewChannel.capture();
+    assert.deepEqual([view.selectedCells, view.selectionCell, view.hiddenCells], [["Store"], "Store", ["Workshop"]]);
+    const model = builderModelChannel.capture()!;
+    // Put back from its document: new ids, the same cells still picked and hidden.
+    builderModelChannel.apply({...model, name: "Replayed"});
+    let s = useCellBuilderStore.getState();
+    assert.notEqual(byName("Store"), view.selectedCellIds[0], "new ids");
+    assert.deepEqual([s.selectedCellIds, s.selection?.cellId, s.hiddenCellIds], [[byName("Store")], byName("Store"), [byName("Workshop")]]);
+    // The view's own step, recorded with the old ids, finds the cells by name.
+    useCellBuilderStore.setState({selectedCellIds: [], selection: null, hiddenCellIds: []});
+    builderViewChannel.apply(view);
+    s = useCellBuilderStore.getState();
+    assert.deepEqual([s.selectedCellIds, s.selection?.cellId, s.hiddenCellIds], [[byName("Store")], byName("Store"), [byName("Workshop")]]);
+});
+
 test("a model recorded with no session is shown with none, never under the user's own model", () => {
     useCellBuilderStore.setState({active: {modelId: "mine", name: "My model", revision: 3}});
     builderModelChannel.apply({name: null, doc: doc(space("A", 0))});
