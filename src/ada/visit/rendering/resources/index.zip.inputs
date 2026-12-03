@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 23be172f6949ea6b219828e5da8c617617af1f1b0f74032785a5a66c2c55934b
-bundle-sha256 a4fbe0c114e623db9353ee942bf4cf64078ff9942afbae8392565e93c5f0f5c9
+inputs-sha256 e12e28d6e9e61759811279b54b16fd50d0c679ac606e5a1cf20286647a0e6e56
+bundle-sha256 bc20006ef30dc701bc4b0698e33f8ddc87947aea7e3703e6884477627b0938d8
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -77,7 +77,7 @@ src/frontend/src/components/admin/AuditOverviewTab.tsx ec156537b40b7ae311c1accb0
 src/frontend/src/components/admin/AuditTab.tsx 464166832734d032f3094f8dc7a1297977eb961b
 src/frontend/src/components/admin/ClashSpecProvidersSection.tsx a4897303b64da9765d24f65199963d5b266c87fe
 src/frontend/src/components/admin/CollectionChoicesEditor.tsx 727d195399b7289d9c4dc079271cd2b2c368d986
-src/frontend/src/components/admin/ConnectionScopesSection.tsx acfb44cbb673a608c3516c1d723f9eaa96f08f01
+src/frontend/src/components/admin/ConnectionScopesSection.tsx 18442eb87556c8598f73e5b18c18b0bf3a6c1feb
 src/frontend/src/components/admin/ConversionSettingsTab.tsx a9b4dbefd8876a88bffbb12052649a6622e7611c
 src/frontend/src/components/admin/EquipmentAdminPanel.tsx 3793c9eff8fdb8e1bc068eb8814ea446e5b4a0d8
 src/frontend/src/components/admin/EquipmentPreview.tsx 2d80a420104f7e08943a780e7838ace9cf315cc3
@@ -410,7 +410,7 @@ src/frontend/src/components/simulations/RunAdmin.tsx 5883991379dc4230f9d9bda2d03
 src/frontend/src/components/simulations/RunConsole.tsx 9398d0654d142f9d63a7bdd210ef788cab065db7
 src/frontend/src/components/simulations/SchemaForm.tsx ef720cb46d1226d2a281efaf340b56f6c8b870bd
 src/frontend/src/components/simulations/SimulationsFrame.tsx 1e58fc53e96bfe379c343f01e3ca0631ae6c685c
-src/frontend/src/components/simulations/SimulationsPanel.tsx 49f4bee53e2f6023c174ad6763a274d7d671a3ab
+src/frontend/src/components/simulations/SimulationsPanel.tsx 62e221643bd54c0f495d6c87eb671dfa81c14822
 src/frontend/src/components/storage/FieldPickerModal.tsx cc5f8723119c49a5a7b4a78a106fc4bf7da7bb5e
 src/frontend/src/components/storage/GitHistoryPanel.tsx 5dd173dd9870939b23b2707d41c40c873857979a
 src/frontend/src/components/storage/StorageBrowser.tsx b1bb022105c5361e766a175648cd2a6f16ce506c
@@ -905,7 +905,7 @@ src/frontend/src/services/savedSceneStates.ts 7180fe20efb2431735192aa27e12bda972
 src/frontend/src/services/sidecarElementField.ts b75889874015cdf691dd9b0a976c5c065bb2ed6f
 src/frontend/src/services/simulations/activityFeed.ts a744288f87881747c3b87a27af25774ae4985845
 src/frontend/src/services/simulations/batchRows.ts 18c105107f4ca88e4970a804894258cea39f0c7b
-src/frontend/src/services/simulations/modeScope.ts 42993152b762a44b42c65b8bd706421ddfa2800a
+src/frontend/src/services/simulations/modeScope.ts 5af879d77169ffd1ca7ebfc26045f90e7ab417f6
 src/frontend/src/services/simulations/runRow.ts 659c4cb41a845518f24705be2322b83df597e6ab
 src/frontend/src/services/simulations/runSelection.ts bcc5b5ad6cf9400b5d1f461b15f36e58dc7e871b
 src/frontend/src/services/simulations/schemaForm.ts a6dfb0fbe08e0034e688ed717660c4287dce17ff
