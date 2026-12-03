@@ -68,17 +68,25 @@ async def _update_unless_finished(queue, job_id: str, **fields) -> bool:
     return True
 
 
-def _duplicate_delivery(job, lease_owner: str | None) -> str | None:
-    """Why this delivery of ``job`` must not run it, or None (run it).
+#: What :func:`_process_one` answers for a delivery that must come back later rather than be
+#: acked: the caller NAKs it with a delay (``worker.loop``).
+DEFER = "defer"
+
+
+def _duplicate_delivery(job, lease_owner: str | None) -> tuple[str, str] | None:
+    """``(what, why)`` when this delivery of ``job`` must not run it, or None (run it).
 
     A job's messages carry only its id, and a job id is never enqueued twice, so a delivery
     that finds the job FINISHED is a duplicate: its lease lapsed while the job ran to its end
     (a missed refresh, a dropped connection, a long external job), and JetStream delivered it
-    again. Likewise one that finds the job RUNNING under another delivery that refreshed its
-    lease within ``LEASE_FRESH_SECONDS``: that one is still at it. A running job whose lease is
-    older has lost its runner, and this delivery runs it again (the ordinary redelivery)."""
+    again -- ``("drop", ...)``: acked, gone. One that finds the job RUNNING under another
+    delivery that refreshed its lease within ``LEASE_FRESH_SECONDS`` must not start a second
+    run either, but must not be acked: that runner may still die without finishing, and then
+    this message is the job's only way back -- ``("defer", ...)``: NAKed with a delay, so it
+    comes back and is looked at again. A running job whose lease is older has lost its runner,
+    and this delivery runs it again (the ordinary redelivery)."""
     if job.status in _FINISHED:
-        return f"duplicate delivery of finished job (status {job.status})"
+        return "drop", f"duplicate delivery of finished job (status {job.status})"
     owner = getattr(job, "lease_owner", None)
     if (
         job.status == JOB_STATUS_RUNNING
@@ -86,8 +94,26 @@ def _duplicate_delivery(job, lease_owner: str | None) -> str | None:
         and owner != lease_owner
         and time.time() - float(getattr(job, "lease_at", 0.0) or 0.0) < LEASE_FRESH_SECONDS
     ):
-        return f"duplicate delivery of a job another delivery is running ({owner})"
+        return DEFER, f"another delivery is running it ({owner})"
     return None
+
+
+async def _count_deferred(queue, job_id: str) -> None:
+    """One more delivery of the job that was deferred rather than run: the poison-pill guard
+    does not count it (``Job.deferred_deliveries``). Compare-and-set; best effort."""
+    try:
+        if isinstance(queue, JobQueue):
+            await queue.update_if(
+                job_id,
+                lambda j: j.status not in _FINISHED,
+                apply=lambda j: setattr(j, "deferred_deliveries", int(j.deferred_deliveries or 0) + 1),
+            )
+            return
+        job = await queue.get(job_id)
+        if job is not None:
+            await queue.update(job_id, deferred_deliveries=int(getattr(job, "deferred_deliveries", 0) or 0) + 1)
+    except Exception:  # noqa: BLE001 - the worst case is a guard that counts one delivery too many
+        logger.debug("worker: could not count a deferred delivery of %s", job_id, exc_info=True)
 
 
 async def _process_one(
@@ -99,7 +125,9 @@ async def _process_one(
     delivery_count: int = 1,
     model_row: dict | None = None,
     lease_owner: str | None = None,
-) -> None:
+) -> str | None:
+    """Run one delivery of a job. Returns :data:`DEFER` when the delivery must come back later
+    (the caller NAKs it with a delay) and None when it is done with (the caller acks it)."""
     # ``pool`` is unused since the convert call moved into a forked
     # subprocess (see subprocess_convert.run_isolated_convert). The
     # parameter stays so the caller signature is unchanged for now;
@@ -113,14 +141,20 @@ async def _process_one(
 
     scope = _scope_of(job)
 
-    # A redelivery of a job that is over, or that another delivery is still running: drop it
-    # (the caller acks it) -- no second run, no error, and the record and its audit row stay as
-    # the run that counts left them. Before the poison-pill guard below, which would otherwise
-    # turn a finished multi-hour job into "exceeded N delivery attempts".
+    # A redelivery of a job that is over: drop it (the caller acks it). One of a job another
+    # delivery is still running: defer it (the caller NAKs it with a delay; it comes back and is
+    # looked at again). Neither starts a second run or writes an error, and the record and its
+    # audit row stay as the run that counts left them. Before the poison-pill guard below, which
+    # would otherwise turn a finished multi-hour job into "exceeded N delivery attempts".
     duplicate = _duplicate_delivery(job, lease_owner)
     if duplicate is not None:
-        logger.info("worker: job %s: %s; dropping delivery %d", job_id, duplicate, delivery_count)
-        return
+        what, why = duplicate
+        if what == DEFER:
+            logger.info("worker: job %s: %s; deferring delivery %d", job_id, why, delivery_count)
+            await _count_deferred(queue, job_id)
+            return DEFER
+        logger.info("worker: job %s: %s; dropping delivery %d", job_id, why, delivery_count)
+        return None
 
     # Pre-download cancel skip: a cell whose (audit) run was cancelled is acked +
     # skipped here, BEFORE any source download or convert — so a cancelled run's
@@ -140,7 +174,10 @@ async def _process_one(
     # the cap, the previous attempts crashed the worker before they
     # could ack. Stop trying — record the error, ack the message,
     # and let the queue drain so legitimate jobs aren't blocked.
-    if delivery_count > MAX_DELIVERIES:
+    # Deliveries that were only deferred (another delivery was running the job) are not
+    # attempts: a multi-hour job is never errored by its own duplicates.
+    attempts = delivery_count - int(getattr(job, "deferred_deliveries", 0) or 0)
+    if attempts > MAX_DELIVERIES:
         msg = (
             f"worker exceeded {MAX_DELIVERIES} delivery attempts on this job "
             f"(prior runs likely crashed the worker process)."

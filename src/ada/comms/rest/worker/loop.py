@@ -34,6 +34,7 @@ from .pools import (
     FETCH_BATCH,
     FETCH_TIMEOUT,
     IN_PROGRESS_REFRESH_SECONDS,
+    LEASE_FRESH_SECONDS,
     MAX_DELIVERIES,
     PENDING_PROBE_RETRY_SECONDS,
     _advance_pool_cursor,
@@ -50,11 +51,36 @@ from .pools import (
     ack_wait_seconds,
     summarise_names,
 )
-from .process import _process_one, _should_skip_cancelled
+from .process import DEFER, _process_one, _should_skip_cancelled
 from .registration import build_registration
 from .routing import misroute_reason
 from .source_nodes import _rest_source_nodes_config
 from .state import _touch_liveness
+
+
+def defer_delay_seconds(capability: str) -> float:
+    """How long a deferred delivery stays away (its NAK delay): the pool's lease window, and never
+    less than the time a dead runner's job lease takes to go stale -- so when it comes back,
+    either the job finished (dropped), its runner still beats (deferred again), or the runner is
+    gone and this delivery runs it."""
+    lease_window = ack_wait_seconds(capability) or float(JobQueue._ACK_WAIT_SECONDS)
+    return max(float(LEASE_FRESH_SECONDS), lease_window)
+
+
+async def _settle_message(msg, outcome, capability: str, job_id: str) -> None:
+    """Settle one delivery with JetStream: ACK it (the message is done with), or -- for a delivery
+    deferred because another delivery is running its job -- NAK it with a delay, so it is never
+    lost while that run might still die without finishing."""
+    if outcome == DEFER:
+        delay = defer_delay_seconds(capability)
+        try:
+            await msg.nak(delay=delay)
+            logger.info("worker: job %s: delivery deferred, back in %.0fs", job_id, delay)
+            return
+        except Exception:  # noqa: BLE001 - un-acked, it comes back after ack_wait anyway
+            logger.warning("worker: could not defer a delivery of job %s; it returns after ack_wait", job_id)
+            return
+    await msg.ack()
 
 
 def _warm_convert_imports() -> None:
@@ -608,8 +634,9 @@ async def _run() -> None:
 
         ka_task = asyncio.create_task(_keep_alive())
         job_started_at = time.monotonic()
+        outcome = None
         try:
-            await _process_one(
+            outcome = await _process_one(
                 job_id,
                 queue,
                 storage,
@@ -637,7 +664,7 @@ async def _run() -> None:
                 await ka_task
             except Exception:
                 pass
-            await msg.ack()
+            await _settle_message(msg, outcome, cap, job_id)
             # Release the freed-but-retained arena memory this job left in the parent, so it
             # doesn't accumulate across the run and inflate the next conversion's fork baseline.
             _trim_parent_memory()

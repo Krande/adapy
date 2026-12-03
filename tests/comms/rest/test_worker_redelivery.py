@@ -102,14 +102,92 @@ async def test_a_redelivery_of_a_finished_job_is_dropped_and_the_record_is_uncha
 
 
 @pytest.mark.asyncio
-async def test_a_redelivery_of_a_job_another_delivery_is_running_is_dropped(audited):
-    q, kv = _queue()
+async def test_a_redelivery_of_a_job_another_delivery_is_running_is_deferred_not_run(audited):
+    q, _ = _queue()
     await _job(q)
     await q.update("job-1", status="running", lease_owner="worker-a#1", lease_at=time.time())
-    before = kv.store["job-1"]
-    for n in (2, MAX_DELIVERIES + 1):
-        await process_module._process_one("job-1", q, None, None, None, delivery_count=n, lease_owner="worker-b#2")
-    assert kv.store["job-1"] == before and audited == []
+    out = await process_module._process_one("job-1", q, None, None, None, delivery_count=2, lease_owner="worker-b#2")
+    job = await q.get("job-1")
+    # Not run (the handler would raise), not errored, still the first runner's -- and DEFER, so
+    # the worker NAKs the message instead of acking it away.
+    assert out == process_module.DEFER and audited == []
+    assert job.status == "running" and job.lease_owner == "worker-a#1" and job.deferred_deliveries == 1
+
+
+@pytest.mark.asyncio
+async def test_a_deferred_delivery_is_nakd_with_a_delay_and_not_acked():
+    from ada.comms.rest.worker import loop as loop_module
+
+    class Msg:
+        def __init__(self) -> None:
+            self.calls: list = []
+
+        async def ack(self):
+            self.calls.append("ack")
+
+        async def nak(self, delay=None):
+            self.calls.append(("nak", delay))
+
+    deferred, done = Msg(), Msg()
+    await loop_module._settle_message(deferred, process_module.DEFER, "vendor", "job-1")
+    await loop_module._settle_message(done, None, "vendor", "job-1")
+    assert deferred.calls == [("nak", loop_module.defer_delay_seconds("vendor"))] and done.calls == ["ack"]
+    # The delay: the pool's own lease window, never shorter than a dead runner's lease takes to go stale.
+    assert loop_module.defer_delay_seconds("vendor") >= LEASE_FRESH_SECONDS
+
+
+def test_the_defer_delay_follows_the_pools_ack_wait(monkeypatch):
+    from ada.comms.rest.worker import loop as loop_module
+
+    monkeypatch.setenv("ADA_WORKER_ACK_WAIT_S", "vendor=1800")
+    assert loop_module.defer_delay_seconds("vendor") == 1800.0
+    assert loop_module.defer_delay_seconds("base") == float(JobQueue._ACK_WAIT_SECONDS)
+
+
+@pytest.mark.asyncio
+async def test_many_deferred_duplicates_over_a_long_run_never_poison_it(audited):
+    """A multi-hour job whose lease keeps lapsing: every redelivery finds it still running and is
+    deferred. However many there are, the poison-pill guard does not count them."""
+    q, _ = _queue()
+    await _job(q)
+    await q.update("job-1", status="running", lease_owner="worker-a#1", lease_at=time.time())
+    for n in range(2, 30):
+        out = await process_module._process_one(
+            "job-1", q, None, None, None, delivery_count=n, lease_owner=f"worker-b#{n}"
+        )
+        assert out == process_module.DEFER
+    job = await q.get("job-1")
+    assert job.status == "running" and job.deferred_deliveries == 28 and audited == []
+    # The run ends; the next redelivery is a duplicate of a finished job and is dropped.
+    await q.update("job-1", status="done")
+    assert await process_module._process_one("job-1", q, None, None, None, delivery_count=30) is None
+    assert (await q.get("job-1")).status == "done" and audited == []
+
+
+@pytest.mark.asyncio
+async def test_when_the_runner_dies_a_deferred_delivery_runs_the_job(audited, monkeypatch):
+    """Deferred while the first runner lived; the runner then died (its lease went stale): the
+    delivery that comes back runs the job -- and its deferrals do not push it over the cap."""
+    q, _ = _queue()
+    await _job(q)
+    await q.update("job-1", status="running", lease_owner="worker-a#1", lease_at=time.time())
+    for n in range(2, 8):
+        await process_module._process_one("job-1", q, None, None, None, delivery_count=n, lease_owner=f"w#{n}")
+    await q.update("job-1", lease_at=time.time() - LEASE_FRESH_SECONDS - 5)  # worker-a is gone
+    ran = []
+
+    class Handler:
+        skip_cached_short_circuit = True
+        needs_source = False
+
+        async def run(self, job, ctx):
+            ran.append((await q.get(job.job_id)).lease_owner)
+            await q.update(job.job_id, status="done")
+
+    monkeypatch.setattr(process_module, "resolve", lambda job: Handler())
+    monkeypatch.setattr(process_module, "_report_job_status_over_api", _noop)
+    out = await process_module._process_one("job-1", q, None, None, None, delivery_count=8, lease_owner="w#8")
+    assert out is None and ran == ["w#8"] and (await q.get("job-1")).status == "done" and audited == []
 
 
 @pytest.mark.asyncio

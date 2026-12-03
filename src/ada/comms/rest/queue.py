@@ -108,9 +108,13 @@ class Job:
     # The delivery running the job (a token the worker draws per delivery) and when it last said
     # so: the worker refreshes ``lease_at`` beside its JetStream lease (``refresh_lease``). A
     # redelivery that finds the job ``running`` under another, freshly refreshed owner is a
-    # duplicate of a job still being run, and is dropped instead of starting a second run.
+    # duplicate of a job still being run, and is deferred (NAKed with a delay) instead of
+    # starting a second run.
     lease_owner: str | None = None
     lease_at: float = 0.0
+    # Deliveries of the message that were deferred because another delivery was running the job:
+    # not attempts, so the worker's poison-pill guard leaves them out.
+    deferred_deliveries: int = 0
 
     def to_json(self) -> bytes:
         return json.dumps(asdict(self)).encode("utf-8")
@@ -1023,11 +1027,19 @@ class JobQueue:
     #: Attempts of a compare-and-set write before it gives up on a record others keep changing.
     _CAS_ATTEMPTS = 8
 
-    async def update_if(self, job_id: str, when: Callable[[Job], bool], **fields) -> Job | None:
+    async def update_if(
+        self,
+        job_id: str,
+        when: Callable[[Job], bool],
+        *,
+        apply: Callable[[Job], None] | None = None,
+        **fields,
+    ) -> Job | None:
         """``update``, as a COMPARE-AND-SET on the record's KV revision: the fields are written only
         if ``when(job)`` holds for the record as it is at the moment of writing. A write that lost a
         race to another writer re-reads and decides again, so a stale decision -- say, a late
         redelivery's "give up on this job" -- can never land over a newer state (a ``done``).
+        ``apply(job)`` changes the record from what it holds (a counter), after ``fields``.
         Returns the written job, or None when there is no such job or ``when`` said no."""
         for _ in range(self._CAS_ATTEMPTS):
             try:
@@ -1041,6 +1053,8 @@ class JobQueue:
                 return None
             for k, v in fields.items():
                 setattr(job, k, v)
+            if apply is not None:
+                apply(job)
             job.updated_at = time.time()
             self._wrote(self._kv)
             try:
