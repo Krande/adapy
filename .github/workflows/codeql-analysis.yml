@@ -3,6 +3,19 @@ name: "CodeQL"
 on:
   workflow_dispatch:
 
+  # A Python change is analysed on its pull request (the fix is checked before merge) and again on
+  # main, where the analysis closes the alerts it no longer finds -- without waiting for the monthly run.
+  push:
+    branches: [ main ]
+    paths:
+      - '**.py'
+      - '.github/workflows/codeql-analysis.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - '**.py'
+      - '.github/workflows/codeql-analysis.yml'
+
   schedule:
     #        ┌───────────── minute (0 - 59)
     #        │  ┌───────────── hour (0 - 23)

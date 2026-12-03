@@ -232,7 +232,7 @@ def _ended(client, run_id) -> dict:
     raise AssertionError(view)
 
 
-def test_the_query_routes_reindex_subjects_and_batches(client):
+def test_the_query_routes_reindex_subjects_and_batches(client, monkeypatch):
     run_key = _run_on_worker(client)
     _detail(client, run_key)
     client.get(f"/api/scopes/{SCOPE}/clash-detail/models")  # settles it
@@ -295,3 +295,17 @@ def test_the_query_routes_reindex_subjects_and_batches(client):
     rerun = client.post(f"/api/scopes/{SCOPE}/simulations/batch", json={**body, "policy": "all"}).json()
     assert len(rerun["started"]) == 1, rerun
     assert rerun["started"][0]["run_id"] != run_id
+
+    # A run that raises is reported as failed, but its exception text -- which can carry hosts, paths
+    # or credentials -- stays in the server log (CodeQL py/stack-trace-exposure).
+    from ada.comms.rest.routes import element_links, simulations
+
+    async def _raises(*_a, **_k):
+        raise RuntimeError("could not connect to postgres://svc:hunter2@10.0.0.5/runs")
+
+    _ended(client, rerun["started"][0]["run_id"])
+    monkeypatch.setattr(simulations, "start_run", _raises)
+    broken = client.post(f"/api/scopes/{SCOPE}/simulations/batch", json={**body, "policy": "all"})
+    assert broken.status_code == 200, broken.text
+    assert broken.json()["failed"] == [{"ck": ck, "error": element_links.BATCH_START_FAILED}]
+    assert "hunter2" not in broken.text

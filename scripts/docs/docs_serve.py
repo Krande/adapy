@@ -1,4 +1,4 @@
-import pathlib
+import os
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
@@ -6,7 +6,7 @@ from starlette.responses import Response
 
 app = FastAPI()
 
-_build_dir = pathlib.Path("site").resolve().absolute()
+_build_dir = os.path.realpath("site")
 
 
 # serve the built Zensical site (site/) with index.html as the default page
@@ -16,18 +16,18 @@ async def serve_static_files(file_path: str):
     if file_path == "":
         file_path = "index.html"
 
-    # Resolve the full path and validate that it is inside the _build_dir
+    # Resolve the full path and validate that it is inside the _build_dir: normalise first (symlinks
+    # and ".." resolved), then require the build dir plus a separator as its prefix -- a bare prefix
+    # check would also accept siblings such as "site-old/" or "site_backup/".
     try:
-        resolved_path = (_build_dir / file_path).resolve(strict=False)
-    except Exception:
+        resolved_path = os.path.realpath(os.path.join(_build_dir, file_path))
+    except (OSError, ValueError):
         raise HTTPException(status_code=400, detail="Invalid path.")
-    # Check that the resolved path is inside the build dir (prevents path traversal). A plain string
-    # prefix check would also accept siblings such as "site-old/" or "site_backup/".
-    if not resolved_path.is_relative_to(_build_dir):
+    if not resolved_path.startswith(_build_dir + os.sep):
         raise HTTPException(status_code=403, detail="Access is forbidden.")
 
     # Check if the file exists locally (a directory is not a servable file)
-    if not resolved_path.is_file():
+    if not os.path.isfile(resolved_path):
         raise HTTPException(status_code=404, detail=f"File '{file_path}' not found locally.")
 
     # Determine the content type based on the file extension
