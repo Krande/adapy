@@ -897,6 +897,9 @@ def _doc_model():
         # (read by ada.topo_model.compile._build_systems, written by
         # ProceduralBuilder.to_doc, carried by the workbook's NO_GO_WALLS column).
         no_go_walls: Optional[bool] = None
+        # The gap (metres) a routed run's body keeps from equipment (read by
+        # ada.topo_model.compile._build_systems); None = the default margin.
+        route_clearance: Optional[float] = None
         # Per-joint detailing option map ``{slug: {enabled, <field>: value}}``.
         # Normally threaded as a query param, but ProceduralBuilder.from_dict
         # accepts it off the document as a fallback, which validate_doc removed.

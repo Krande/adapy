@@ -193,6 +193,9 @@ class ProceduralBuilder:
     design_rules: object | None = None
     equipment_cad: bool = False
     no_go_walls: bool = False
+    # Gap (metres) a routed run's body keeps from equipment; None = the default margin (see
+    # ada.topo_model.compile._route_clearance). The document's ``route_clearance``.
+    route_clearance: float | None = None
     equipment_resolver: Callable | None = None
     cad_scene_resolver: Callable | None = None
     # When True, splice resolved CAD equipment meshes into the assembly as real
@@ -216,6 +219,9 @@ class ProceduralBuilder:
     loft_cell_graph: object | None = field(init=False, default=None)
     assembly: ada.Assembly | None = field(init=False, default=None)
     equipment_map: dict[str, ada.Equipment] = field(init=False, default_factory=dict)
+    # Equipment that compiled to a plain box (no type, no ports): routing bodies only, so runs
+    # keep clear of them (see ada.topo_model.compile.equipment_obstacle).
+    obstacles: list = field(init=False, default_factory=list)
     systems_parts: list[ada.Part] = field(init=False, default_factory=list)
     _cad_placements: list[tuple] = field(init=False, default_factory=list)
 
@@ -298,6 +304,7 @@ class ProceduralBuilder:
             design_rules=design_rules if design_rules is not None else doc.get("design_rules"),
             equipment_cad=bool(doc.get("equipment_cad")),
             no_go_walls=bool(doc.get("no_go_walls")),
+            route_clearance=doc.get("route_clearance"),
             equipment_resolver=equipment_resolver,
             cad_scene_resolver=cad_scene_resolver,
             cad_as_objects=cad_as_objects,
@@ -384,6 +391,8 @@ class ProceduralBuilder:
             doc["equipment_cad"] = True
         if self.no_go_walls:
             doc["no_go_walls"] = True
+        if self.route_clearance is not None:
+            doc["route_clearance"] = self.route_clearance
         return doc
 
     def to_json(self, path: str | pathlib.Path | None = None, *, indent: int = 2) -> str:
@@ -698,8 +707,8 @@ class ProceduralBuilder:
         if not self.equipments:
             return
 
-        from .compile import equipment_space_offset
-        from .equipment import apply_equipment_rotation
+        from .compile import equipment_obstacle, equipment_space_offset
+        from .equipment import add_instance_ports, apply_equipment_rotation
 
         # Cell lookup so an equipment associated with a cell (SPACE_NAME, and not
         # GLOBAL_COORDS) is seated at that cell's origin — the default placement,
@@ -738,6 +747,7 @@ class ProceduralBuilder:
                 obj = build_equipment_from_catalog(
                     e.NAME, origin, catalog_doc or {}, lx=e.LX, ly=e.LY, lz=e.LZ, add_body=False
                 )
+                add_instance_ports(obj, e.PORTS)
                 # The box body is omitted (CAD splices in), but the ports still
                 # rotate so routing meets the spun CAD geometry at the right face.
                 apply_equipment_rotation(obj, *e.rotation_deg())
@@ -753,7 +763,11 @@ class ProceduralBuilder:
                     self._cad_placements.append((cad_mesh, transform))
                 objects.append(obj)
             else:
-                objects.append(_equipment_to_object(e, self.equipment_resolver, offset))
+                obj = _equipment_to_object(e, self.equipment_resolver, offset)
+                if not isinstance(obj, ada.Equipment):
+                    # A plain box has nothing to connect to, but runs must still go round it.
+                    self.obstacles.append(equipment_obstacle(e, offset))
+                objects.append(obj)
 
         for obj in objects:
             if isinstance(obj, ada.Equipment):
@@ -810,6 +824,7 @@ class ProceduralBuilder:
         spec_doc = {
             "systems": [s.model_dump() for s in self.systems],
             "no_go_walls": self.no_go_walls,
+            "route_clearance": self.route_clearance,
         }
         built_systems: list = []
         self.systems_parts = _build_systems(
@@ -819,6 +834,7 @@ class ProceduralBuilder:
             self.cell_graph,
             self.design_rules,
             built_systems_out=built_systems,
+            obstacles=self.obstacles,
         )
         self.assembly.systems.extend(built_systems)
         for part in self.systems_parts:
