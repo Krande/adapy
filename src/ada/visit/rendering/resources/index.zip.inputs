@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 7facf18bfe47da6897707f064834de7fd6647fb6a2c289ca8dffa3d99e9614c0
-bundle-sha256 6eb4861f921efe0c8316188cb5b42e7204463d270883fb9e454ecf0c6bd1a44d
+inputs-sha256 5e4c6c009c32a9b63e6c995c273dd11912e502b5e1758d5b4fa31ce3c6355f86
+bundle-sha256 ef604f1ea3747d5f85cb2de3fb376964715766a52bc6f0df1532ac4ff92044ab
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.52.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -414,7 +414,8 @@ src/frontend/src/components/simulations/RunAdmin.tsx 5883991379dc4230f9d9bda2d03
 src/frontend/src/components/simulations/RunConsole.tsx 9398d0654d142f9d63a7bdd210ef788cab065db7
 src/frontend/src/components/simulations/SchemaForm.tsx ef720cb46d1226d2a281efaf340b56f6c8b870bd
 src/frontend/src/components/simulations/SimulationsFrame.tsx 1e58fc53e96bfe379c343f01e3ca0631ae6c685c
-src/frontend/src/components/simulations/SimulationsPanel.tsx 7473113bdd7bb7c59b0457aac634602fd5984164
+src/frontend/src/components/simulations/SimulationsPanel.tsx 2a918f33f3da8377b3ce71cc672c964d4517cd8c
+src/frontend/src/components/simulations/fea/FeaRunForm.tsx 63bfdbcbca53dbd8abdad2a14011a4b4e767d784
 src/frontend/src/components/storage/FieldPickerModal.tsx cc5f8723119c49a5a7b4a78a106fc4bf7da7bb5e
 src/frontend/src/components/storage/GitHistoryPanel.tsx 5dd173dd9870939b23b2707d41c40c873857979a
 src/frontend/src/components/storage/StorageBrowser.tsx b1bb022105c5361e766a175648cd2a6f16ce506c
@@ -756,9 +757,10 @@ src/frontend/src/plugins/builderCellMenuItems.ts a20adf5e27b62f644b11c95a89be1e2
 src/frontend/src/plugins/builderMirrorRiders.ts 219c3e8b605207e44715f464ca3a0dc0a5c1c2b9
 src/frontend/src/plugins/builderRefs.ts a1d15e3edd9b8f46681241723988aa3c275ba85c
 src/frontend/src/plugins/context.ts 91103fe94325cdf4141d66f33a9300291eb95889
+src/frontend/src/plugins/coreFeaSimulation.tsx 1fc5c0331ab33d8bc84d3072e2363606dbb53371
 src/frontend/src/plugins/coreUiShell.ts 93f37aeabfb9476f55c277813ffdf5dc41337080
 src/frontend/src/plugins/dialogs.ts 48de39f699ddd09595ca8b286976b9f8a7fc8da7
-src/frontend/src/plugins/index.ts 2047c873a62d580c3f4efa0853381aff53a28357
+src/frontend/src/plugins/index.ts 1a09a58c904c8bbebb9ebd82fe464e41ce5fa3dd
 src/frontend/src/plugins/loadClaims.ts b9c26679fa6faf15367737e9876a799b3e8a2045
 src/frontend/src/plugins/pluginAccess.ts 2db5a745159f22fa67864773585f84e6b7777982
 src/frontend/src/plugins/pluginAccessSync.ts 9935cf7f1bdd6555d19d8a5bdd6d18453c8a6c4a
@@ -771,10 +773,10 @@ src/frontend/src/plugins/pluginUiStore.ts 964311171a9ea8c32114d52b7f901abc2c24f1
 src/frontend/src/plugins/propertyProviders.ts 0b4cd1fcadaef8183cf2ef30d3b35025914822dd
 src/frontend/src/plugins/registry.generated.css 65b0f00a8c6dd85ec7550f5e38bd7d4679f56066
 src/frontend/src/plugins/registry.generated.ts a16322ca6cc5ded5f53b9333634397e460569d5e
-src/frontend/src/plugins/registry.ts 7fbf4bc6e5eae2276ee07a482a2560852ce4d81b
+src/frontend/src/plugins/registry.ts 2ff4daad4785bf33c4cdfd02f1c27f9ea409f403
 src/frontend/src/plugins/registryTypes/playback.ts 3971fca8b3a69ab0b9d4e0b5055d0240a2fff3c0
 src/frontend/src/plugins/registryTypes/scene.ts ae5dea8afa772897d36aeacda821440bf716e930
-src/frontend/src/plugins/registryTypes/slots.ts 84816714cd8958c5a38dffe5e8e4fe775549e076
+src/frontend/src/plugins/registryTypes/slots.ts 35a4824848c35cfb41e3d6a8d8d0307d05df68fe
 src/frontend/src/plugins/renderableFiles.ts cc69b3f11da291a34aefd02c33eaaf8f964fad44
 src/frontend/src/plugins/sceneBox.ts 11e69ba46c7974c19a18b3f22aecf987c523118c
 src/frontend/src/plugins/sceneCamera.ts 1898f639023f275df4f53ca80c3e66e6d6095d79
@@ -915,6 +917,7 @@ src/frontend/src/services/savedSceneStates.ts 7180fe20efb2431735192aa27e12bda972
 src/frontend/src/services/sidecarElementField.ts b75889874015cdf691dd9b0a976c5c065bb2ed6f
 src/frontend/src/services/simulations/activityFeed.ts a744288f87881747c3b87a27af25774ae4985845
 src/frontend/src/services/simulations/batchRows.ts 18c105107f4ca88e4970a804894258cea39f0c7b
+src/frontend/src/services/simulations/feaRunSetup.ts 3ef2a32123e40c728c742fab37afb5e6ce9179c1
 src/frontend/src/services/simulations/modeScope.ts 5af879d77169ffd1ca7ebfc26045f90e7ab417f6
 src/frontend/src/services/simulations/runRow.ts 659c4cb41a845518f24705be2322b83df597e6ab
 src/frontend/src/services/simulations/runSelection.ts bcc5b5ad6cf9400b5d1f461b15f36e58dc7e871b
