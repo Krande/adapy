@@ -352,6 +352,7 @@ export {
   BuilderPlacementTools,
   BuilderToolbar,
   BuilderViewTools,
+  MassToolbar,
   PlaybackToolbar,
   RepresentationToolbar,
   SectionToolbar,

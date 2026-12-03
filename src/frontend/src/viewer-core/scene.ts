@@ -230,4 +230,12 @@ export {
   requestSceneAnnotationsRedraw,
 } from "@/utils/scene/sceneAnnotations";
 export type { SceneAnnotationLine, SceneAnnotationSpec } from "@/utils/scene/sceneAnnotations";
+
+// The mass-and-COG overview (1.47.0): the top-right overlay and COG marker are core's own (drawn
+// by `MassOverlayController`, mounted unconditionally); a shell's toolbar reaches the toggle
+// through `CORE_COMMAND_IDS.massOverlay` + `CommandButton`/`MassToolbar` (`/layout`). These two are
+// for a shell that wants the take-off's own numbers or ticks directly (its own HUD, a status line).
+export { massIncluded, massTakeoffNow, useMassOverlayStore } from "@/state/massStore";
+export { MASS_CATEGORY_DEFS } from "@/utils/scene/massTakeoff";
+export type { MassCategoryKey, MassCategoryResult, MassTakeoffResult } from "@/utils/scene/massTakeoff";
 export { formatLength } from "@/components/viewer/cellbuilder/cellDimensions";

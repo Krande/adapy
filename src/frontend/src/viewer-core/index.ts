@@ -858,7 +858,21 @@
 //          (so it can still be found) but reads `kindHidden: true`. Nothing here removes an
 //          item or a tree row; an older caller that never passes `kindVisible` sees
 //          `kindHidden: false` throughout, exactly as before this feature existed.
-export const VIEWER_CORE_API_VERSION = "1.46.0";
+//   1.47.0 Kept in step with PLUGIN_API_VERSION 1.47.0. Additive: the mass-and-COG overview.
+//          `CORE_COMMAND_IDS.massOverlay` (`core:view.mass-overlay`, part of the existing
+//          `CORE_COMMAND_IDS` export) is the toolbar/menu toggle for a top-right overlay (total
+//          mass + COG, broken down by contribution -- Beams/Plates/Equipment/Point masses/Design
+//          masses/Other, each with its own include tick) and a COG marker, scoped to the 3D
+//          selection when there is one; core draws both unconditionally (`MassOverlayController`),
+//          so an older core simply never offers the toggle and never draws them. On `/layout`:
+//          `"mass"` joins `CORE_MODE_TOOLBAR_IDS` and `CORE_MODE_TOOLBARS`, with `MassToolbar` the
+//          ready-made button a mode's `toolbars` can list (`CommandButton` already covers building
+//          one by hand). On `/scene`: `massTakeoffNow`, `MASS_CATEGORY_DEFS` and
+//          `useMassOverlayStore` for a shell that wants the take-off's own numbers or ticks
+//          directly. The scene menu's right-click on a selection gains "Centre of gravity…",
+//          turning the overlay on pinned to that selection -- no new seam of its own (it is drawn
+//          by core's existing scene-menu components, which a shell already hosts or replaces).
+export const VIEWER_CORE_API_VERSION = "1.47.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —

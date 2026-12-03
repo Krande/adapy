@@ -288,6 +288,21 @@ export function ViewToolbar({className = BAR}: {className?: string}) {
   );
 }
 
+/**
+ * The mass-and-COG overview's toggle (`ID.massOverlay`): the top-right overlay (total mass, COG,
+ * the per-category breakdown, each with its own include tick) and a COG marker, for whichever mode
+ * lists this toolbar -- Topology Output and Fem > Model/Results share it, same as `view` above.
+ */
+export function MassToolbar({className = BAR}: {className?: string}) {
+  return (
+    <div className={className} role="group" aria-label="Mass" data-mode-toolbar="mass">
+      <CommandButton id={ID.massOverlay}>
+        <span className="ml-0.5">Mass</span>
+      </CommandButton>
+    </div>
+  );
+}
+
 /** Re-render when anything the builder's buttons show changes (the model, history, compile, the tools, the view). */
 function useBuilderKey(): void {
   useCellBuilderStore(
@@ -496,6 +511,7 @@ export const CORE_MODE_TOOLBARS: Readonly<Record<CoreModeToolbarId, React.FC>> =
   representation: () => <RepresentationToolbar />,
   colorBy: () => <ColorByToolbar />,
   view: () => <ViewToolbar />,
+  mass: () => <MassToolbar />,
 };
 
 /** The core toolbars named by `ids`, in that order, a divider between; an unknown id is skipped. */

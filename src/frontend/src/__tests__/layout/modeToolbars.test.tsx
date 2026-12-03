@@ -264,7 +264,7 @@ test("the Desktop UI's modes name core toolbars that exist", () => {
   const named = modes.flatMap((m) => m.toolbars ?? []);
   assert.ok(named.includes("playback") && named.includes("section") && named.includes("representation"));
   for (const id of named) assert.ok((M.CORE_MODE_TOOLBAR_IDS as readonly string[]).includes(id), id);
-  assert.deepEqual(modes.find((m) => m.id === Mode.FemResults)!.toolbars, ["playback", "representation", "colorBy", "view"]);
+  assert.deepEqual(modes.find((m) => m.id === Mode.FemResults)!.toolbars, ["playback", "representation", "colorBy", "view", "mass"]);
 });
 
 test("a plugin's own mode can ask for core's ready-made toolbars too (PluginModeSpec.toolbars, 1.46.0)", async () => {
@@ -285,10 +285,10 @@ test("a plugin's own mode can ask for core's ready-made toolbars too (PluginMode
 
 test("the facade publishes the toolbars, and the API version moved with them", () => {
   assert.equal(V.VIEWER_CORE_API_VERSION, V.PLUGIN_API_VERSION);
-  assert.deepEqual([...V.CORE_MODE_TOOLBAR_IDS], ["playback", "section", "representation", "colorBy", "view", "build"]);
+  assert.deepEqual([...V.CORE_MODE_TOOLBAR_IDS], ["playback", "section", "representation", "colorBy", "view", "build", "mass"]);
   // The layout entry imports every panel (and their styles), so its exports are read from the source.
   const facade = readFileSync(new URL("../../viewer-core/layout.ts", import.meta.url), "utf8");
-  for (const name of ["PlaybackToolbar", "SectionToolbar", "RepresentationToolbar", "ViewToolbar", "CoreModeToolbars", "CommandButton"]) {
+  for (const name of ["PlaybackToolbar", "SectionToolbar", "RepresentationToolbar", "ViewToolbar", "MassToolbar", "CoreModeToolbars", "CommandButton"]) {
     assert.match(facade, new RegExp(`\\b${name}\\b[^;]*from "@/layout/ModeToolbars"`), `${name} is exported`);
   }
 });
@@ -320,4 +320,31 @@ test("the View toolbar picks Default/Transparent through setTopologyViewMode, an
 
   const topologyOutput = D.desktopUiShellSpec().layout!.modes!.find((m) => m.id === Mode.TopologyOutput)!;
   assert.ok(topologyOutput.toolbars!.includes("view"), "Topology Output places the View toolbar");
+});
+
+test("the Mass toolbar toggles the overlay through ID.massOverlay, and both Topology Output and Fem > Model/Results place it", async () => {
+  setup();
+  const { useMassOverlayStore } = await import("@/state/massStore");
+  useMassOverlayStore.setState({ enabled: false, included: {} });
+  try {
+    const out = html(React.createElement(T.MassToolbar));
+    assert.match(out, /data-mode-toolbar="mass"/);
+    assert.match(out, />Mass</, "the button shows its own label, it has no icon");
+
+    assert.ok(C.getCommand(ID.massOverlay), "a palette/menu command exists too");
+    assert.equal(C.getCommand(ID.massOverlay)!.checked?.(), false);
+    run(ID.massOverlay);
+    assert.equal(useMassOverlayStore.getState().enabled, true);
+    assert.equal(C.getCommand(ID.massOverlay)!.checked?.(), true);
+    run(ID.massOverlay);
+    assert.equal(useMassOverlayStore.getState().enabled, false);
+  } finally {
+    useMassOverlayStore.setState({ enabled: false, included: {} });
+    C.resetCommands();
+  }
+
+  const topologyOutput = D.desktopUiShellSpec().layout!.modes!.find((m) => m.id === Mode.TopologyOutput)!;
+  const femResults = D.desktopUiShellSpec().layout!.modes!.find((m) => m.id === Mode.FemResults)!;
+  assert.ok(topologyOutput.toolbars!.includes("mass"), "Topology Output places the Mass toolbar");
+  assert.ok(femResults.toolbars!.includes("mass"), "Fem > Model/Results share one mode and toolbar (simPanelTabs.ts), so this covers both tabs");
 });

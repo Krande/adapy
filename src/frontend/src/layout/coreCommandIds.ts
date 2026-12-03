@@ -46,6 +46,9 @@ export const CORE_COMMAND_IDS = {
   /** Topology Output's View toolbar -- toggles Default/Transparent (plates and solids ~30%
    *  opaque, in their own colour; beams/stiffeners/girders stay opaque). */
   topologyTransparentView: "core:view.topology-transparent",
+  /** The mass-and-COG overview's toolbar toggle -- the top-right overlay (total mass, COG, the
+   *  per-category breakdown) and the COG marker, scoped to the 3D selection when there is one. */
+  massOverlay: "core:view.mass-overlay",
   orthographic: "core:view.orthographic",
   groundGrid: "core:view.ground-grid",
   stats: "core:stats",

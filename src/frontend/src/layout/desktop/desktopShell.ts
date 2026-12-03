@@ -189,8 +189,9 @@ export function desktopUiShellSpec(): UiShellSpec {
           label: "Model",
           hint: "The model, its tree and properties",
           // "view" (Default/Transparent) is here and on FEM Results below -- not on Build, which
-          // has no compiled/meshed model of its own to make see-through.
-          toolbars: ["section", "representation", "colorBy", "view"],
+          // has no compiled/meshed model of its own to make see-through. "mass": the mass-and-COG
+          // overview's toggle -- not on Build either, same reasoning (nothing compiled yet).
+          toolbars: ["section", "representation", "colorBy", "view", "mass"],
           // This mode's "Colour by" paints the compiled model's OWN design properties
           // (Material, Section, Thickness) -- its own colouring, not an FEA result's. Declaring
           // `sceneColor: "own"` takes the scene-colour ownership off the FEA field while this
@@ -208,8 +209,11 @@ export function desktopUiShellSpec(): UiShellSpec {
           grid: DESKTOP_RESULTS_GRID,
           open: [tree, objectInfo, simulation],
           // "view": the FEA mesh's own shells/plates ~30% opaque, its beam-solid mesh (and any
-          // line-rendered beam) stays opaque.
-          toolbars: ["playback", "representation", "colorBy", "view"],
+          // line-rendered beam) stays opaque. "mass": one toolbar for both of this mode's
+          // Simulation-panel tabs (simPanelTabs.ts's MODEL_TAB and RESULTS_TAB -- "Fem > Model"
+          // and "Fem > Results" are tabs of the one mode, not separate modes), so the toggle
+          // reaches both at once.
+          toolbars: ["playback", "representation", "colorBy", "view", "mass"],
           behaviour: { builder: "compare" },
         },
         {

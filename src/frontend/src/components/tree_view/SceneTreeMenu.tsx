@@ -174,6 +174,18 @@ const SceneTreeMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({row, r
             title: noGeometry ?? "Take back a colour given to the selection",
         },
         {
+            key: "cog",
+            label: "Centre of gravity…",
+            onClick: () => {
+                // Selected explicitly (as a tree click would), not assumed from whatever the 3D
+                // selection already is: the overlay must be pinned to exactly this row/these rows.
+                void import("@/utils/tree_view/treeSelectionActions").then((m) => m.selectRows(rows));
+                void import("@/state/massStore").then((m) => m.useMassOverlayStore.getState().setEnabled(true));
+            },
+            disabled: total === 0,
+            title: noGeometry ?? "Mass and centre of gravity of the selection, in the top-right overlay",
+        },
+        {
             key: "bbox-select",
             label: "Select with bounding box",
             onClick: () => void addBoxAroundSelection(),

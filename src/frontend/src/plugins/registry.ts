@@ -730,7 +730,18 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          field existed. `buildModelTree`'s `ModelTreeInput.kindVisible` and the resulting
 //          `kindHidden` on `ItemNode`/`ModelGroupNode`/`ModelRefNode` are the same addition's
 //          other half, for a shell's own Model-panel tree.
-export const PLUGIN_API_VERSION = "1.46.0";
+//   1.47.0 Additive, all feature-detectable. The mass-and-COG overview: `"mass"` joins
+//          `CORE_MODE_TOOLBAR_IDS` (so a plugin's own mode can ask for it through
+//          `PluginModeSpec.toolbars`, exactly as it already could for `"view"`), and
+//          `CORE_COMMAND_IDS.massOverlay` is a new key on the existing `CORE_COMMAND_IDS` export
+//          (same pattern as 1.28.0's `orthographic`/`groundGrid`). Core draws the overlay and its
+//          COG marker itself, unconditionally, so a plugin needs nothing further to get them --
+//          only a toolbar button (`MassToolbar`, or a `CommandButton` of its own) and the scene
+//          menu's new "Centre of gravity…" item (drawn by core's own scene-menu components; a
+//          plugin that replaces them decides for itself whether to carry it over). See
+//          VIEWER_CORE_API_VERSION's 1.47.0 note for the rest (`massTakeoffNow`,
+//          `MASS_CATEGORY_DEFS`, `useMassOverlayStore` on `/scene`).
+export const PLUGIN_API_VERSION = "1.47.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(
