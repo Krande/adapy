@@ -22,8 +22,11 @@ from ada.base.types import GeomRepr
 from ada.fem.exceptions.element_support import IncompatibleElements
 from ada.fem.formats.general import FEATypes as FEA
 from ada.fem.formats.utils import default_fem_res_path
-from ada.fem.meshing.concepts import GmshOptions
 from ada.materials.metals import CarbonSteel, DnvGl16Mat
+
+# Not at module scope: ada.fem.meshing imports gmsh, whose native library is loaded on import, and
+# importing this module (ada.fem.cases, ada.api.fem_benchmarks) must not need gmsh to load. Imported
+# where a mesh is actually made (mesh_cantilever, the plate strip).
 
 if TYPE_CHECKING:
     from ada.fem.results.common import FEAResult
@@ -78,6 +81,8 @@ def mesh_cantilever(
 
     p = a.get_part(PART_NAME)
     bm = next(b for b in p.get_all_physical_objects() if b.name == BEAM_NAME)
+
+    from ada.fem.meshing.concepts import GmshOptions
 
     props: dict = dict(use_hex=use_hex_quad) if geom_repr == GeomRepr.SOLID else dict(use_quads=use_hex_quad)
     props["options"] = GmshOptions(Mesh_ElementOrder=elem_order)
@@ -430,6 +435,8 @@ def mesh_plate_strip(
     substitute. ``"line"`` is the *beam* representation -- the plate is a shell either way -- so a
     stiffener stays a line element sharing the shells' nodes.
     """
+    from ada.fem.meshing.concepts import GmshOptions
+
     p = a.get_part(PLATE_PART_NAME)
     p.fem = p.to_fem_obj(
         mesh_size,
