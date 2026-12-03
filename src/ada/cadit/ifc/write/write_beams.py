@@ -61,10 +61,11 @@ class IfcBeamWriter:
         typing = {"ObjectType": "Beam"}
         stamped = False
         if entity_class == "IfcBeam":
-            from ada.cadit.ifc.write.entity_choice import resolve_ifc_entity
+            from ada.cadit.ifc.plan.classes import beam_entity
+            from ada.cadit.ifc.write.entity_choice import IfcOpenShellSchemaInfo
 
-            choice = resolve_ifc_entity(beam.metadata, f)
-            if choice is not None and choice.entity != "IfcBeam":
+            choice, typed = beam_entity(beam, IfcOpenShellSchemaInfo(f))
+            if not typed:
                 entity_class, typing, stamped = choice.entity, choice.attributes(), True
 
         ifc_beam = f.create_entity(

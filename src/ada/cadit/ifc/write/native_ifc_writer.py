@@ -1,24 +1,28 @@
 """Native IFC writer: emit via adacpp's C++ ifc_emit (no ifcopenshell/OCC).
 
-Feeds each shape's NGEOM blob + out-of-band record (colour, world transforms, spatial paths) to the
-native emitter, which decodes the blob and writes the analytic IFC solid (IfcExtrudedAreaSolid /
-IfcSweptDiskSolid / IfcBooleanResult / IfcAdvancedBrep / ...) + IfcStyledItem + the spatial tree — the
-inverse of the native IFC reader, so a native round-trip keeps the CSG analytic (never tessellated).
+Writes the backend-neutral export plan (``ada.cadit.ifc.plan``) -- the same walk of the model, the
+same class / GlobalId / property-set / material / opening decisions the ifcopenshell writer makes --
+as adacpp records: each product's NGEOM blob + out-of-band record (colour, world transforms,
+spatial path, and the product / member description the installed adacpp reads). The native
+emitter decodes the blob and writes the analytic IFC solid (IfcExtrudedAreaSolid /
+IfcSweptDiskSolid / IfcBooleanResult / IfcAdvancedBrep / ...) + IfcStyledItem + the spatial tree.
 
 Blob source per shape: a lazy ``ShapeProxy`` hands over its stored blob as-is (zero re-encode); any
-other physical object is serialized from its parametric ``solid_geom()`` through the NGEOM encoder
-(the same wire), so freshly-built models — e.g. a Genie-XML import with thickened curved shells —
-take the native path too. Objects with neither (raw-OCC imports) are skipped and logged (the caller
-falls back to the ifcopenshell writer for full coverage). Best paired with ``from_ifc(reader="native")``.
+other physical object is serialized from its parametric ``solid_geom()`` through the NGEOM encoder.
+Objects with neither (raw-OCC imports) are skipped and logged.
+
+What the record carries depends on the installed adacpp (``ada.cadit.ifc.native_caps``):
+
+- ``ifc_member_records_version() >= 1``: a straight beam and a flat plate are written as the
+  MEMBER the ifcopenshell writer writes (IfcBeam / IfcPlate with axis, profile, half-space cuts,
+  openings with the booleans' own GlobalIds, material and property sets; ``native_member_records``).
+- ``ifc_writer_records_version() >= 1``: every product carries its plan description (class,
+  predefined type, own GlobalId, material, property sets, openings) and the file its project,
+  spatial structure, groups and systems (``model=``). Until then the emitter derives products'
+  GlobalIds from their order and writes the Part tree as nested spatial zones.
 
 Emits through ``stream_ngeom_to_ifc`` (records pulled lazily, bounded memory) when the adacpp build
 has it, else the older parallel-list ``blobs_to_ifc``.
-
-Members: where the adacpp writer reads member descriptions (``ifc_member_records_version``), a
-straight beam and a flat plate are not written from their solid but as the MEMBER the ifcopenshell
-writer writes -- IfcBeam / IfcPlate with axis, profile (arcs and section parameters kept),
-half-space cuts, material and property sets (``native_member_records``) -- so either IFC reader
-rebuilds the same Beam / Plate from the file.
 """
 
 from __future__ import annotations
@@ -39,93 +43,166 @@ def native_ifc_writer_available() -> bool:
 
 
 def native_ifc_member_records() -> int:
-    """The member-description version the installed adacpp writer reads (0: it writes every object
-    from its solid, as an IfcBuildingElementProxy)."""
-    try:
-        import adacpp
+    """The member-description version the installed adacpp writer reads (``native_caps``)."""
+    from ada.cadit.ifc.native_caps import member_records_version
 
-        fn = getattr(adacpp.cad, "ifc_member_records_version", None)
-        return int(fn()) if fn is not None else 0
-    except Exception:
-        return 0
+    return member_records_version()
 
 
-def _shape_records(assembly):
-    """(name, blob, rgba|None, transforms|None, paths|None[, member]) per emittable shape + a skip
-    count. A straight beam or a flat plate carries a MEMBER description (``native_member_records``)
-    when the adacpp writer reads one: it is then written as the IfcBeam / IfcPlate a model reader
-    rebuilds it from, and no blob is encoded for it."""
+def _legacy_paths(plan) -> dict[str, list[tuple[int, str]]]:
+    """Each container's instance path for the legacy record form: one ``(id, name)`` level per
+    plan level below the site, outermost first. The emitter writes them as nested spatial zones."""
+    by_guid = {lv.guid: lv for lv in plan.levels}
+    site = plan.levels[0].guid if plan.levels else None
+    ids: dict[str, int] = {}
+    out: dict[str, list[tuple[int, str]]] = {}
+
+    def path(guid):
+        if guid in out:
+            return out[guid]
+        lv = by_guid.get(guid)
+        if lv is None or guid == site:
+            return []
+        p = [*path(lv.parent), (ids.setdefault(guid, len(ids) + 1), lv.name)]
+        out[guid] = p
+        return p
+
+    for lv in plan.levels:
+        path(lv.guid)
+    return out
+
+
+def product_record(product, blob_placed: bool = True) -> dict:
+    """A plan product as adacpp's generic product description (``ifc_writer_records_version``)."""
+    from ada.cadit.ifc.write.native_member_records import opening_records
+
+    rec = product.as_record()
+    if product.material is not None:
+        rec["material"] = dict(product.material)
+    if product.color is not None:
+        rec["color"] = list(product.color)
+    openings = opening_records(product)
+    if openings:
+        rec["openings"] = openings
+    if product.axis:
+        rec["axis"] = [tuple(p) for p in product.axis]
+    if not blob_placed:
+        rec.pop("placement", None)  # the record's single transform places the blob
+    return rec
+
+
+def plan_model_record(plan) -> dict:
+    """The plan's project, spatial structure, groups and relations as adacpp's ``model=`` dict."""
+    spatial = []
+    for lv in plan.levels:
+        rec = lv.as_record()
+        if lv.parent is None or lv is plan.levels[0]:
+            rec.pop("parent", None)
+        if lv.ports:
+            rec["ports"] = [p.as_record() for p in lv.ports]
+        spatial.append(rec)
+    groups = []
+    for g in plan.groups:
+        rec = g.as_record()
+        rec["members"] = list(g.members)
+        if g.services:
+            rec["services"] = list(g.services)
+        groups.append(rec)
+    return {
+        "project": plan.project.as_record(),
+        "spatial": spatial,
+        "groups": groups,
+        "relations": [dict(r) for r in plan.relations],
+    }
+
+
+def _shape_records(assembly, plan=None):
+    """(name, blob, rgba|None, transforms|None, paths|None[, description]) per emittable product
+    + a skip count, from the export plan."""
     import numpy as np
 
-    from ada.api.mass import MassPoint
+    from ada.api.fasteners import Weld
     from ada.api.shapes import ShapeProxy
+    from ada.cadit.ifc.native_caps import member_records_version, writer_records_version
+    from ada.cadit.ifc.plan.model import build_export_plan
     from ada.cadit.ifc.write.native_member_records import member_record
     from ada.cadit.ngeom.serialize import _Encoder, _Unsupported
 
-    with_members = native_ifc_member_records() >= 1
+    plan = plan if plan is not None else build_export_plan(assembly)
+    with_members = member_records_version() >= 1
+    with_products = writer_records_version() >= 1
+    paths_by_level = _legacy_paths(plan)
     records: list[tuple] = []
-    skipped = 0
-    part_ids: dict[int, int] = {}
+    skipped = len(plan.skipped)
 
-    def _part_path(obj) -> list | None:
-        """The object's place in the Part tree as an instance path: one ``(id, name)`` level per
-        Part below the assembly, then the object itself. The writer turns the Part levels into
-        nested spatial zones and puts the object in the innermost one."""
-        chain = []
-        p = getattr(obj, "parent", None)
-        while p is not None and p is not assembly and getattr(p, "parent", None) is not None:
-            chain.append(p)
-            p = p.parent
-        if not chain:
-            return None
-        levels = [(part_ids.setdefault(id(q), len(part_ids) + 1), str(q.name)) for q in reversed(chain)]
-        return [levels + [(0, str(obj.name))]]
+    def legacy_path(product) -> list | None:
+        levels = paths_by_level.get(product.parent) or []
+        return [levels + [(0, product.name)]] if levels else None
 
-    for shp in assembly.get_all_physical_objects(pipe_to_segments=True):
-        if isinstance(shp, MassPoint):
-            continue  # no geometry
-        name = str(shp.name)
-        member = member_record(shp) if with_members and not isinstance(shp, ShapeProxy) else None
-        if member is not None:
-            records.append((name, b"", member.get("color"), None, _part_path(shp), member))
-            continue
-        if isinstance(shp, ShapeProxy):
-            blob = shp.ngeom_blob()
-            if blob is not None:
-                rec = shp._shape_store.record(shp._store_index)
-                col = rec.color if rec.color is not None else shp.color
-                rgba = [float(c) for c in col][:4] if col is not None else None
-                # ShapeRecord transforms are 4x4 (column-major-decoded); flatten back to 16-float
-                # column-major for the wire.
-                mats = rec.transforms or None
-                tfs = [list(np.asarray(m, dtype="float32").flatten(order="F")) for m in mats] if mats else None
-                ip = rec.instance_paths or None
-                paths = [[(int(r), str(nm)) for (r, nm) in lvl] for lvl in ip] if ip else None
-                records.append((name, bytes(blob), rgba, tfs, paths))
+    for prod in plan.products:
+        obj = prod.source
+        name = prod.name
+        if isinstance(obj, Weld):
+            if not with_products:
+                continue  # the legacy record form has no weld (IfcFastener) to write it as
+            try:
+                geom = obj.geometry.solid_geom()
+                enc = _Encoder()
+                blob = enc.finish([(enc.root(geom), name)])
+            except Exception as ex:  # noqa: BLE001
+                skipped += 1
+                logger.debug("native IFC writer: weld %s not serializable: %s", name, ex)
                 continue
+            records.append((name, bytes(blob), None, None, None, product_record(prod)))
+            continue
+        member = member_record(obj, prod) if with_members and not isinstance(obj, ShapeProxy) else None
+        if member is not None:
+            if with_products:  # the member keys ride on the product description
+                records.append((name, b"", member.get("color"), None, None, {**product_record(prod), **member}))
+            else:
+                records.append((name, b"", member.get("color"), None, legacy_path(prod), member))
+            continue
+        if isinstance(obj, ShapeProxy) and obj.ngeom_blob() is not None:
+            rec = obj._shape_store.record(obj._store_index)
+            col = rec.color if rec.color is not None else obj.color
+            rgba = [float(c) for c in col][:4] if col is not None else None
+            # ShapeRecord transforms are 4x4 (column-major-decoded); flatten back to 16-float
+            # column-major for the wire.
+            mats = rec.transforms or None
+            tfs = [list(np.asarray(m, dtype="float32").flatten(order="F")) for m in mats] if mats else None
+            ip = rec.instance_paths or None
+            paths = [[(int(r), str(nm)) for (r, nm) in lvl] for lvl in ip] if ip else None
+            row = (name, bytes(obj.ngeom_blob()), rgba, tfs, paths)
+            if with_products and (tfs is None or len(tfs) <= 1):
+                # A single stored transform places the blob; without one the plan's placement does.
+                row = (name, row[1], rgba, tfs, None, product_record(prod, blob_placed=tfs is None))
+            records.append(row)
+            continue
         # Non-proxy (or a proxy without a stored blob): serialize the parametric solid_geom().
         try:
-            geom = shp.solid_geom()
+            geom = obj.solid_geom()
             enc = _Encoder()
             idx = enc.root(geom)
             blob = enc.finish([(idx, name)])
         except _Unsupported as ex:
             skipped += 1
             logger.debug(
-                "native IFC writer: %s (%s) unsupported by the NGEOM encoder: %s", name, type(shp).__name__, ex
+                "native IFC writer: %s (%s) unsupported by the NGEOM encoder: %s", name, type(obj).__name__, ex
             )
             continue
         except Exception as ex:
             skipped += 1
-            logger.debug("native IFC writer: %s (%s) not serializable: %s", name, type(shp).__name__, ex)
+            logger.debug("native IFC writer: %s (%s) not serializable: %s", name, type(obj).__name__, ex)
             continue
-        col = getattr(shp, "color", None)
-        rgba = [float(c) for c in col][:4] if col is not None else None
-        # solid_geom() is local to the shape: its world placement rides as the (single) instance transform
-        world = shp.world_matrix()
-        tfs = [list(np.asarray(world, dtype="float32").flatten(order="F"))] if world is not None else None
-        records.append((name, blob, rgba, tfs, _part_path(shp)))
-    return records, skipped
+        # solid_geom() is local to the object: its world placement rides as the (single) transform
+        # (none for the identity).
+        placed = not np.allclose(np.asarray(prod.placement), np.eye(4).flatten(order="F"))
+        tfs = [list(np.asarray(prod.placement, dtype="float32"))] if placed or with_products else None
+        if with_products:
+            records.append((name, bytes(blob), prod.color, tfs, None, product_record(prod, blob_placed=False)))
+        else:
+            records.append((name, bytes(blob), prod.color, tfs, legacy_path(prod)))
+    return records, skipped, plan
 
 
 def native_write_ifc(assembly, out_path: str | pathlib.Path, schema: str = "IFC4X3_ADD2") -> dict:
@@ -134,8 +211,9 @@ def native_write_ifc(assembly, out_path: str | pathlib.Path, schema: str = "IFC4
     import adacpp
 
     from ada.base.units import Units
+    from ada.cadit.ifc.native_caps import writer_records_version
 
-    records, skipped = _shape_records(assembly)
+    records, skipped, plan = _shape_records(assembly)
     if not records:
         raise RuntimeError("native IFC writer: no shape yields an NGEOM blob (stored or via solid_geom())")
     if skipped:
@@ -143,7 +221,10 @@ def native_write_ifc(assembly, out_path: str | pathlib.Path, schema: str = "IFC4
 
     unit_scale = 0.001 if assembly.units == Units.MM else 1.0
     if hasattr(adacpp.cad, "stream_ngeom_to_ifc"):
-        return adacpp.cad.stream_ngeom_to_ifc(records, str(out_path), schema=schema, unit_scale=unit_scale)
+        kwargs = {}
+        if writer_records_version() >= 1:
+            kwargs["model"] = plan_model_record(plan)
+        return adacpp.cad.stream_ngeom_to_ifc(records, str(out_path), schema=schema, unit_scale=unit_scale, **kwargs)
     # Older adacpp: the parallel-list form (colour sentinel alpha=-1 for "no colour").
     blobs = [r[1] for r in records]
     colors = [r[2] if r[2] is not None else [0.0, 0.0, 0.0, -1.0] for r in records]

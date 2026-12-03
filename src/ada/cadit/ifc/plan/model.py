@@ -1,0 +1,606 @@
+"""One walk of an ada model into the backend-neutral description every IFC writer writes.
+
+:func:`build_export_plan` walks the assembly once and states, for every rooted thing the file will
+hold, what an IFC writer needs to know: its class and predefined type (``plan.classes``), its own
+GlobalId (never one derived from its position in the file), its name and attributes, its world
+placement, its container, its property sets (``write.property_sets``), its material
+(``write.write_material``), its colour, its openings and its group memberships.
+
+The native writer turns the plan into adacpp records (``write.native_ifc_writer``); the fields
+follow the object description of adacpp's writer records (``stream_ngeom_to_ifc(..., model=)``) so
+that a field the installed adacpp accepts is passed through as is. The ifcopenshell writer, a
+change-tracking sync engine on an editable ``ifcopenshell.file``, takes the same decisions from
+``plan.classes`` and the same per-object helpers below (:func:`opening_guid`,
+:func:`weld_property_sets`) object by object.
+
+Free of ifcopenshell.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Iterator
+
+import numpy as np
+
+from ada.cadit.ifc.plan.classes import (
+    IfcSchemaInfo,
+    PassThroughSchemaInfo,
+    product_entity,
+    spatial_entity,
+    system_predefined_type,
+)
+from ada.config import logger
+
+__all__ = [
+    "PlanObject",
+    "SpatialLevel",
+    "ExportOpening",
+    "ExportProduct",
+    "ExportGroup",
+    "IfcExportPlan",
+    "build_export_plan",
+    "opening_guid",
+    "weld_property_sets",
+    "element_psets",
+    "material_record",
+    "world_placement",
+]
+
+
+# --------------------------------------------------------------------------------------------- #
+# Shared per-object helpers
+# --------------------------------------------------------------------------------------------- #
+def opening_guid(boolean) -> str:
+    """The GlobalId of the IfcOpeningElement a boolean is written as: the boolean's own."""
+    return boolean.guid
+
+
+def world_placement(obj) -> list[float]:
+    """The object's world matrix as 16 floats, column-major (identity where it has none)."""
+    world = obj.world_matrix() if hasattr(obj, "world_matrix") else None
+    if world is None:
+        world = np.eye(4)
+    return [float(v) for v in np.asarray(world, dtype=float).flatten(order="F")]
+
+
+def _part_placement(part) -> list[float]:
+    place = part.placement.get_absolute_placement(include_rotations=True)
+    return [float(v) for v in np.asarray(place.get_matrix4x4(), dtype=float).flatten(order="F")]
+
+
+def element_psets(metadata, flat_only: bool = False) -> dict[str, dict]:
+    """The property sets an object's metadata is written as (``write.property_sets``).
+
+    ``flat_only`` drops values a flat property set cannot hold (a dict nested inside a set) for a
+    writer that has no complex-property form for them."""
+    from ada.cadit.ifc.write.property_sets import element_property_sets
+
+    out = {}
+    for set_name, props in element_property_sets(metadata).items():
+        props = {str(k): v for k, v in props.items() if not (flat_only and isinstance(v, dict))}
+        if props:
+            out[set_name] = props
+    return out
+
+
+def material_record(material) -> dict | None:
+    """A material as both writers state it: name, category and the mechanical property list."""
+    if material is None:
+        return None
+    from ada.cadit.ifc.write.write_material import (
+        MATERIAL_CATEGORY,
+        MATERIAL_PROPERTIES_NAME,
+        material_property_values,
+    )
+
+    try:
+        props = material_property_values(material)
+    except Exception as exc:  # noqa: BLE001 - a material model without these values: name only
+        logger.debug(f"ifc plan: material {material.name!r} written by name only ({exc})")
+        props = []
+    return {
+        "name": material.name,
+        "guid": material.guid,
+        "category": MATERIAL_CATEGORY,
+        "properties_name": MATERIAL_PROPERTIES_NAME,
+        "properties": [(name, value, ifc_type) for name, value, ifc_type in props],
+    }
+
+
+def weld_property_sets(weld) -> dict[str, dict]:
+    """A weld's property sets: ``Pset_FastenerWeld`` and the adapy reconstruction parameters
+    (profile, xdir, the welded members' GlobalIds), which geometry alone cannot carry."""
+    import json
+
+    from ada.cadit.ifc.write.property_sets import DEFAULT_PROPERTY_SET
+
+    return {
+        "Pset_FastenerWeld": {"Type1": weld.type.value},
+        DEFAULT_PROPERTY_SET: {
+            "weld_type": weld.type.value,
+            "xdir": json.dumps([float(c) for c in weld.xdir]),
+            "profile": json.dumps([[float(c) for c in pt] for pt in weld.profile]),
+            # Member GUIDs are resolved back to the welded elements in a post-import pass
+            # (members may be imported after the weld).
+            "members": json.dumps([m.guid for m in weld.members]),
+        },
+    }
+
+
+# --------------------------------------------------------------------------------------------- #
+# The description
+# --------------------------------------------------------------------------------------------- #
+@dataclass
+class PlanObject:
+    """The fields every rooted thing carries (adacpp's ``Obj``)."""
+
+    ifc_class: str
+    guid: str
+    name: str
+    description: str | None = None
+    object_type: str | None = None
+    tag: str | None = None
+    long_name: str | None = None
+    predefined_type: str | None = None
+    #: Any other attribute by its schema name (``CompositionType``, ``Elevation``, ...).
+    attributes: dict[str, Any] = field(default_factory=dict)
+    #: World matrix, 16 floats column-major, in model units. None: no placement.
+    placement: list[float] | None = None
+    #: GlobalId of the container (a spatial level, or an element such as an equipment). None: the
+    #: project.
+    parent: str | None = None
+    psets: dict[str, dict] = field(default_factory=dict)
+
+    def as_record(self) -> dict:
+        """The adacpp object description (``Obj``) of this item: None/empty fields left out."""
+        out: dict[str, Any] = {"ifc_class": self.ifc_class, "guid": self.guid, "name": self.name}
+        for key in ("description", "object_type", "tag", "long_name", "predefined_type", "placement", "parent"):
+            value = getattr(self, key)
+            if value is not None:
+                out[key] = value
+        if self.attributes:
+            out["attributes"] = dict(self.attributes)
+        if self.psets:
+            out["psets"] = {k: dict(v) for k, v in self.psets.items()}
+        return out
+
+
+@dataclass
+class SpatialLevel(PlanObject):
+    """A Part (or the assembly's site) as a container: a spatial element, an element assembly, or
+    an element (an equipment, an entity choice)."""
+
+    source: Any = None
+    #: True when the level is an element (contained in / aggregated into its parent).
+    element: bool = False
+    #: True when SPS002 puts an IfcBuilding between this storey and the site it sits on.
+    implicit_building: bool = False
+    ports: list[PlanObject] = field(default_factory=list)
+
+
+@dataclass
+class ExportOpening:
+    """A non-half-space boolean as the IfcOpeningElement voiding its host."""
+
+    guid: str
+    name: str
+    boolean: Any
+    #: The primitive's world matrix (16 floats column-major).
+    placement: list[float]
+
+    def blob(self) -> bytes:
+        """The opening's solid as an NGEOM blob in the primitive's own frame."""
+        from ada.cadit.ngeom.serialize import _Encoder
+
+        enc = _Encoder()
+        idx = enc.root(self.boolean.primitive.solid_geom())
+        return bytes(enc.finish([(idx, self.name)]))
+
+
+@dataclass
+class ExportProduct(PlanObject):
+    """A physical object (or a weld) as the IfcProduct it is written as."""
+
+    source: Any = None
+    material: dict | None = None
+    color: list[float] | None = None
+    openings: list[ExportOpening] = field(default_factory=list)
+    #: Half-space booleans, in the order applied (written as clipping results).
+    cuts: list[Any] = field(default_factory=list)
+    #: An axis polyline (weld path), product-local points; None: no axis representation.
+    axis: list[tuple[float, float, float]] | None = None
+    #: True when an ``IfcBeamType`` of the object's section types it.
+    typed_by_section: bool = False
+
+
+@dataclass
+class ExportGroup(PlanObject):
+    """A group or system: IfcGroup, IfcDistributionSystem, ..."""
+
+    members: list[str] = field(default_factory=list)
+    #: GlobalIds of the spatial elements a system services (IfcRelServicesBuildings).
+    services: list[str] = field(default_factory=list)
+
+
+@dataclass
+class IfcExportPlan:
+    """Everything an IFC writer writes for one assembly."""
+
+    project: PlanObject
+    units: str
+    levels: list[SpatialLevel] = field(default_factory=list)
+    products: list[ExportProduct] = field(default_factory=list)
+    groups: list[ExportGroup] = field(default_factory=list)
+    #: Relationships other than containment, groups and voids (IfcRelConnectsPorts ...): adacpp's
+    #: ``relations`` form, reference attributes as GlobalIds.
+    relations: list[dict] = field(default_factory=list)
+    #: Objects the walk could not describe, with the reason.
+    skipped: list[tuple[str, str]] = field(default_factory=list)
+
+
+# --------------------------------------------------------------------------------------------- #
+# The walk
+# --------------------------------------------------------------------------------------------- #
+def _levels(assembly, schema: IfcSchemaInfo) -> list[SpatialLevel]:
+    site = SpatialLevel(
+        ifc_class="IfcSite",
+        guid=assembly.guid,
+        name=str(assembly.name),
+        attributes={"CompositionType": "ELEMENT"},
+        placement=[float(v) for v in np.eye(4).flatten(order="F")],
+        psets=element_psets(assembly.metadata),
+        source=assembly,
+    )
+    out = [site]
+    entity_of: dict[int, str] = {id(assembly): "IfcSite"}
+    for part in assembly.get_all_parts_in_assembly(include_self=False):
+        parent = part.parent
+        parent_entity = entity_of.get(id(parent), "IfcSite")
+        decided = spatial_entity(part, parent_entity, schema)
+        choice = decided.choice
+        entity_of[id(part)] = choice.entity
+        meta = part.metadata or {}
+        attrs: dict[str, Any] = {}
+        long_name = None
+        if not decided.element:
+            if choice.entity not in ("IfcElementAssembly", "IfcGrid"):
+                long_name = meta.get("LongName", None)
+            if choice.entity not in ("IfcSpatialZone", "IfcElementAssembly", "IfcGrid"):
+                attrs["CompositionType"] = meta.get("CompositionType", "ELEMENT")
+            if choice.entity == "IfcBuildingStorey":
+                attrs["Elevation"] = float(part.placement.origin[2])
+        level = SpatialLevel(
+            ifc_class=choice.entity,
+            guid=part.guid,
+            name=str(part.name),
+            description=meta.get("Description", None),
+            object_type=choice.object_type,
+            long_name=long_name,
+            predefined_type=choice.predefined_type,
+            attributes=attrs,
+            placement=_part_placement(part),
+            parent=parent.guid if parent is not None else None,
+            psets=element_psets(meta),
+            source=part,
+            element=decided.element,
+            implicit_building=decided.implicit_building,
+        )
+        out.append(level)
+        for port in getattr(part, "ports", None) or []:
+            level.ports.append(_port(port))
+    return out
+
+
+_FLOW_DIRECTION_MAP = {"IN": "SINK", "OUT": "SOURCE", "INOUT": "SOURCEANDSINK"}
+
+
+def _port(port, description: str | None = None) -> PlanObject:
+    world = np.eye(4)
+    world[:3, 3] = [float(v) for v in port.position]
+    return PlanObject(
+        ifc_class="IfcDistributionPort",
+        guid=port.guid,
+        name=str(port.name),
+        description=description,
+        object_type=port.category,
+        attributes={"FlowDirection": _FLOW_DIRECTION_MAP[port.direction.value]},
+        placement=[float(v) for v in world.flatten(order="F")],
+    )
+
+
+def _spatial_ancestor_guid(part, plan_levels: dict[str, SpatialLevel]) -> str | None:
+    """The nearest ancestor written as a spatial element (not an element / assembly)."""
+    p = part
+    while p is not None:
+        lv = plan_levels.get(getattr(p, "guid", None))
+        if lv is not None and not lv.element and lv.ifc_class not in ("IfcElementAssembly", "IfcGrid"):
+            return lv.guid
+        p = getattr(p, "parent", None)
+    return None
+
+
+def _product(obj, schema: IfcSchemaInfo, parent_guid: str | None) -> ExportProduct:
+    from ada import Beam, BoolHalfSpace, PipeSegElbow, PipeSegStraight
+
+    choice = product_entity(obj, schema)
+    typed = False
+    description = None
+    if isinstance(obj, Beam):
+        from ada.cadit.ifc.plan.classes import beam_entity
+
+        choice, typed = beam_entity(obj, schema)
+        description = obj.section.sec_str
+    elif isinstance(obj, PipeSegElbow):
+        description = "Curved pipe segment"
+    elif isinstance(obj, PipeSegStraight):
+        description = "Pipe segment"
+        typed = True
+    if isinstance(obj, PipeSegElbow):
+        typed = True
+    meta = obj.metadata or {}
+    psets = element_psets(meta)
+    if isinstance(obj, PipeSegElbow):
+        psets.setdefault(
+            "Properties",
+            {
+                "bend_radius": obj.bend_radius,
+                "p1": [float(c) for c in obj.arc_seg.p1],
+                "p2": [float(c) for c in obj.arc_seg.p2],
+                "midpoint": [float(c) for c in obj.arc_seg.midpoint],
+            },
+        )
+    col = getattr(obj, "color", None)
+    openings, cuts = [], []
+    for pen in getattr(obj, "booleans", None) or []:
+        prim = getattr(pen, "primitive", None)
+        if prim is None:
+            continue
+        if isinstance(prim, BoolHalfSpace):
+            cuts.append(pen)
+        else:
+            openings.append(
+                ExportOpening(guid=opening_guid(pen), name=str(pen.name), boolean=pen, placement=world_placement(prim))
+            )
+    return ExportProduct(
+        ifc_class=choice.entity,
+        guid=obj.guid,
+        name=str(obj.name),
+        description=description,
+        object_type=choice.object_type,
+        predefined_type=choice.predefined_type,
+        placement=world_placement(obj),
+        parent=parent_guid,
+        psets=psets,
+        source=obj,
+        material=material_record(getattr(obj, "material", None)),
+        color=[float(c) for c in col][:4] if col is not None else None,
+        openings=openings,
+        cuts=cuts,
+        typed_by_section=typed,
+    )
+
+
+def _weld_product(weld, parent_guid: str | None) -> ExportProduct:
+    axis = None
+    if weld.p1 is not None and weld.p2 is not None:
+        axis = [tuple(float(c) for c in weld.p1.p), tuple(float(c) for c in weld.p2.p)]
+    else:
+        pts = getattr(weld.sweep_curve, "points3d", None)
+        if pts:
+            axis = [tuple(float(c) for c in p) for p in pts]
+    return ExportProduct(
+        ifc_class="IfcFastener",
+        guid=weld.guid,
+        name=str(weld.name),
+        predefined_type="WELD",
+        placement=world_placement(weld.geometry) if getattr(weld, "geometry", None) is not None else None,
+        parent=parent_guid,
+        psets=weld_property_sets(weld),
+        source=weld,
+        axis=axis,
+    )
+
+
+def _iter_products(assembly) -> Iterator:
+    from ada.api.mass import MassPoint
+
+    for obj in assembly.get_all_physical_objects(pipe_to_segments=True):
+        if isinstance(obj, MassPoint):
+            continue  # no body
+        yield obj
+
+
+def build_export_plan(assembly, schema: IfcSchemaInfo | None = None) -> IfcExportPlan:
+    """Walk ``assembly`` once into the :class:`IfcExportPlan` both IFC writers write."""
+    from ada import Beam, PipeSegElbow, PipeSegStraight
+
+    schema = schema or PassThroughSchemaInfo()
+    project_name = (assembly.metadata or {}).get("project") or str(assembly.name)
+    plan = IfcExportPlan(
+        project=PlanObject(
+            ifc_class="IfcProject",
+            guid=_project_guid(assembly),
+            name=str(project_name),
+        ),
+        units=str(getattr(assembly.units, "value", assembly.units)),
+    )
+    plan.levels = _levels(assembly, schema)
+    levels_by_guid = {lv.guid: lv for lv in plan.levels}
+
+    pipe_segments: dict[int, list[str]] = {}
+    for obj in _iter_products(assembly):
+        parent = getattr(obj, "parent", None)
+        if isinstance(obj, (PipeSegStraight, PipeSegElbow)):
+            pipe = parent
+            owner = getattr(pipe, "parent", None)
+            parent_guid = _spatial_ancestor_guid(owner, levels_by_guid)
+            if pipe is not None:
+                pipe_segments.setdefault(id(pipe), []).append(obj.guid)
+        elif isinstance(obj, Beam) and (obj.metadata or {}).get("segment_ifc_class"):
+            parent_guid = _spatial_ancestor_guid(parent, levels_by_guid)
+        else:
+            parent_guid = getattr(parent, "guid", None) if parent is not None else None
+        try:
+            plan.products.append(_product(obj, schema, parent_guid))
+        except Exception as exc:  # noqa: BLE001 - an object the plan cannot describe is reported
+            plan.skipped.append((str(getattr(obj, "name", obj)), f"{type(exc).__name__}: {exc}"))
+
+    for part in assembly.get_all_parts_in_assembly(include_self=True):
+        for weld in getattr(part, "welds", None) or []:
+            plan.products.append(_weld_product(weld, part.guid))
+
+    _groups(assembly, plan, levels_by_guid, pipe_segments)
+    return plan
+
+
+def _project_guid(assembly) -> str:
+    """The project's GlobalId: one stated in the assembly's metadata, else derived from the
+    assembly's own GlobalId (so two models never share one, and one model keeps its own)."""
+    from ada.core.guid import create_guid
+
+    stated = (assembly.metadata or {}).get("project_guid")
+    return str(stated) if stated else create_guid(f"ifc-project:{assembly.guid}")
+
+
+def _groups(assembly, plan: IfcExportPlan, levels_by_guid: dict, pipe_segments: dict[int, list[str]]) -> None:
+    from ada import Beam, Pipe
+
+    # Part groups -> IfcGroup.
+    for part in assembly.get_all_parts_in_assembly(include_self=True):
+        for group in (getattr(part, "groups", None) or {}).values():
+            plan.groups.append(
+                ExportGroup(
+                    ifc_class="IfcGroup",
+                    guid=group.guid,
+                    name=str(group.name),
+                    description=group.description,
+                    members=[m.guid for m in group.members if hasattr(m, "guid")],
+                )
+            )
+
+    # Every routed pipe -> an IfcDistributionSystem of its segments, servicing its spatial level.
+    pipe_groups: dict[str, ExportGroup] = {}
+    for obj in assembly.get_all_physical_objects():
+        if not isinstance(obj, Pipe):
+            continue
+        segs = pipe_segments.get(id(obj), [])
+        if not segs:
+            continue
+        spatial = _spatial_ancestor_guid(obj.parent, levels_by_guid)
+        grp = ExportGroup(
+            ifc_class="IfcDistributionSystem",
+            guid=obj.guid,
+            name=str(obj.name),
+            predefined_type="NOTDEFINED",
+            members=list(segs),
+            services=[spatial] if spatial else [],
+        )
+        pipe_groups[obj.guid] = grp
+        plan.groups.append(grp)
+
+    # Logical systems fold onto their route's distribution system (as write_ifc_systems does).
+    for system in getattr(assembly, "systems", None) or []:
+        route = [pipe_groups[g.guid] for g in system.route_geometry if g.guid in pipe_groups]
+        if route:
+            primary = route[0]
+            for extra in route[1:]:
+                primary.members += [m for m in extra.members if m not in primary.members]
+                plan.groups.remove(extra)
+        else:
+            beams = [g for g in system.route_geometry if isinstance(g, Beam)]
+            if beams:
+                spatial = _spatial_ancestor_guid(beams[0].parent, levels_by_guid)
+                primary = ExportGroup(
+                    ifc_class="IfcDistributionSystem",
+                    guid=beams[0].guid,
+                    name=str(system.name),
+                    members=[b.guid for b in beams],
+                    services=[spatial] if spatial else [],
+                )
+                plan.groups.append(primary)
+            else:
+                members = [m.guid for m in getattr(system, "members", ()) if hasattr(m, "guid")]
+                if not members:
+                    continue
+                from ada.core.guid import create_guid
+
+                primary = ExportGroup(
+                    ifc_class="IfcDistributionSystem",
+                    guid=(system.metadata or {}).get("ifc_member_system_guid") or create_guid(f"system:{system.guid}"),
+                    name=str(system.name),
+                )
+                plan.groups.append(primary)
+        primary.name = str(system.name)
+        primary.predefined_type = system_predefined_type(system, plan_schema_enum(plan))
+        extra = [eq.guid for eq in system.connected_equipment] + [
+            m.guid for m in getattr(system, "members", ()) if hasattr(m, "guid")
+        ]
+        primary.members += [g for g in extra if g not in primary.members]
+        if len(system.ports) >= 2:
+            p_start, p_end = system.ports[0], system.ports[-1]
+            for port in (p_start, p_end):
+                if getattr(port, "is_site", False):
+                    plan.levels[0].ports.append(_port(port, description="site"))
+            plan.relations.append(
+                {
+                    "ifc_class": "IfcRelConnectsPorts",
+                    "name": f"{system.name}_run",
+                    "attributes": {"RelatingPort": p_start.guid, "RelatedPort": p_end.guid},
+                }
+            )
+
+
+def plan_schema_enum(plan: IfcExportPlan) -> frozenset[str]:
+    """The ``IfcDistributionSystemEnum`` items the plan states system types against.
+
+    IFC4 and IFC4X3 list the same items adapy asks for; a writer with its schema at hand narrows
+    them."""
+    return frozenset(
+        {
+            "AIRCONDITIONING",
+            "AUDIOVISUAL",
+            "CHEMICAL",
+            "CHILLEDWATER",
+            "COMMUNICATION",
+            "COMPRESSEDAIR",
+            "CONDENSERWATER",
+            "CONTROL",
+            "CONVEYING",
+            "DATA",
+            "DISPOSAL",
+            "DOMESTICCOLDWATER",
+            "DOMESTICHOTWATER",
+            "DRAINAGE",
+            "EARTHING",
+            "ELECTRICAL",
+            "ELECTROACOUSTIC",
+            "EXHAUST",
+            "FIREPROTECTION",
+            "FUEL",
+            "GAS",
+            "HAZARDOUS",
+            "HEATING",
+            "LIGHTING",
+            "LIGHTNINGPROTECTION",
+            "MUNICIPALSOLIDWASTE",
+            "OIL",
+            "OPERATIONAL",
+            "POWERGENERATION",
+            "RAINWATER",
+            "REFRIGERATION",
+            "SECURITY",
+            "SEWAGE",
+            "SIGNAL",
+            "STORMWATER",
+            "TELEPHONE",
+            "TV",
+            "VACUUM",
+            "VENT",
+            "VENTILATION",
+            "WASTEWATER",
+            "WATERSUPPLY",
+            "USERDEFINED",
+            "NOTDEFINED",
+        }
+    )

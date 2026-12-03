@@ -38,26 +38,9 @@ def _get_by_guid_or_none(ifc_store: IfcStore, guid: str) -> ifcopenshell.entity_
 
 
 def _system_predefined_type(system: System, schema: str | None = None) -> str:
-    from ada.api.systems.base import (
-        CableSystem,
-        DuctSystem,
-        ElectricalSystem,
-        PipingSystem,
-    )
-    from ada.assets.relation_lookup import SYSTEM_TYPE_KEY
+    from ada.cadit.ifc.plan.classes import system_predefined_type
 
-    asked = str((system.metadata or {}).get(SYSTEM_TYPE_KEY) or "").upper()
-    if asked and schema and asked in _distribution_system_types(schema):
-        return asked
-    if isinstance(system, ElectricalSystem):
-        return "ELECTRICAL"
-    if isinstance(system, CableSystem):
-        return "SIGNAL"
-    if isinstance(system, DuctSystem):
-        return "VENTILATION"
-    if isinstance(system, PipingSystem):
-        return "WATERSUPPLY"
-    return "NOTDEFINED"
+    return system_predefined_type(system, _distribution_system_types(schema) if schema else frozenset())
 
 
 def _distribution_system_types(schema: str) -> frozenset[str]:
@@ -201,8 +184,10 @@ def _write_beam_run_distribution_system(
 
     writer = IfcBeamWriter(ifc_store)
     segments = []
+    from ada.cadit.ifc.plan.classes import routed_run_class
+
     for beam in beams:
-        seg_class = (beam.metadata or {}).get("segment_ifc_class", "IfcDuctSegment")
+        seg_class = routed_run_class(beam) or "IfcDuctSegment"
         segments.append(writer.create_ifc_beam(beam, entity_class=seg_class))
 
     ifc_store.writer.add_related_elements_to_spatial_container(segments, spatial.GlobalId)

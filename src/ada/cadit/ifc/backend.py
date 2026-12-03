@@ -20,7 +20,10 @@ asks :func:`select_ifc_backend` for an operation and the capabilities it needs:
    has them all, the first available backend that can do the operation at all is used, with a
    warning, so a runtime without ifcopenshell still reads and writes what the native side covers.
 
-The native writer writes members only where ``adacpp.cad.ifc_member_records_version() >= 1``.
+The native writer writes members only where ``adacpp.cad.ifc_member_records_version() >= 1``, and
+is declared able to write every element kind (``CAP_WRITE_TYPED``, which makes it the default
+writer) only once ``native_caps.native_writes_typed()``; every adacpp probe is read in
+``ada.cadit.ifc.native_caps``.
 """
 
 from __future__ import annotations
@@ -122,9 +125,9 @@ class NativeIfcBackend:
 
     @staticmethod
     def member_records_version() -> int:
-        from ada.cadit.ifc.write.native_ifc_writer import native_ifc_member_records
+        from ada.cadit.ifc.native_caps import member_records_version
 
-        return native_ifc_member_records()
+        return member_records_version()
 
     def capabilities(self) -> frozenset[str]:
         try:
@@ -140,9 +143,13 @@ class NativeIfcBackend:
         if hasattr(cad, "IfcNgeomStream") and native_members_available() and self.member_records_version() >= 1:
             caps.add(CAP_READ_MEMBERS)
         if hasattr(cad, "stream_ngeom_to_ifc") or hasattr(cad, "blobs_to_ifc"):
+            from ada.cadit.ifc.native_caps import native_writes_typed
+
             caps.add(CAP_WRITE_SHAPES)
             if self.member_records_version() >= 1:
                 caps.add(CAP_WRITE_MEMBERS)
+            if native_writes_typed():
+                caps.add(CAP_WRITE_TYPED)
         if hasattr(cad, "stream_ifc_to_glb"):
             caps.add(CAP_TESSELLATE_GLB)
         return frozenset(caps)

@@ -142,49 +142,26 @@ def _extrusion(eas) -> dict:
     }
 
 
-def _opening(pen) -> dict | None:
-    """A boolean that is not a half-space as the opening the ifcopenshell writer makes of it
-    (``write_openings.generate_ifc_opening``): its solid -- here an NGEOM blob, in the primitive's
-    own frame -- placed by the primitive's world matrix. None when the solid does not encode."""
-    import numpy as np
-
-    from ada.cadit.ngeom.serialize import _Encoder
-    from ada.core.guid import create_guid
-
-    prim = pen.primitive
-    enc = _Encoder()
-    idx = enc.root(prim.solid_geom())
-    blob = enc.finish([(idx, str(pen.name))])
-    world = prim.world_matrix()
-    if world is None:
-        world = np.eye(4)
-    return {
-        "name": str(pen.name),
-        "guid": create_guid(),
-        "blob": bytes(blob),
-        "placement": [float(v) for v in np.asarray(world, dtype=float).flatten(order="F")],
-    }
-
-
-def _cuts(obj) -> tuple[list, list] | None:
-    """The object's booleans: half-spaces as clipping cuts (in order) and every other primitive as
-    an opening, as the ifcopenshell writer splits them (``create_ifc_openings``). None when an
-    opening's solid cannot be encoded (the native writer then writes the object from its solid)."""
-    from ada import BoolHalfSpace
-
-    cuts, openings = [], []
-    for pen in obj.booleans:
-        prim = getattr(pen, "primitive", None)
-        if prim is None:
+def opening_records(product) -> list[dict] | None:
+    """A plan product's openings (``plan.model.ExportOpening``) as the writer records them: each
+    with the boolean's own GlobalId, its solid as an NGEOM blob in the primitive's own frame, placed
+    by the primitive's world matrix. None when an opening's solid does not encode."""
+    out = []
+    for op in product.openings:
+        try:
+            blob = op.blob()
+        except Exception as exc:  # noqa: BLE001 - not encodable: leave the object to its solid
+            logger.debug(f"native IFC writer: opening {op.name} of {product.name} not encodable ({exc})")
             return None
-        if not isinstance(prim, BoolHalfSpace):
-            try:
-                openings.append(_opening(pen))
-            except Exception as exc:  # noqa: BLE001 - not encodable: leave the object to its solid
-                logger.debug(f"native IFC writer: opening {pen.name} of {obj.name} not encodable ({exc})")
-                return None
-            continue
-        hs = prim.solid_geom().geometry
+        out.append({"name": op.name, "guid": op.guid, "blob": blob, "placement": list(op.placement)})
+    return out
+
+
+def _cut_records(product) -> list[dict]:
+    """A plan product's half-space booleans as clipping cuts, in the order applied."""
+    cuts = []
+    for pen in product.cuts:
+        hs = pen.primitive.solid_geom().geometry
         pos = hs.base_surface.position
         cuts.append(
             {
@@ -194,73 +171,51 @@ def _cuts(obj) -> tuple[list, list] | None:
                 "agreement": bool(hs.agreement_flag),
             }
         )
-    return cuts, openings
+    return cuts
 
 
 def _material(material) -> dict | None:
-    if material is None:
-        return None
-    from ada.cadit.ifc.write.write_material import (
-        MATERIAL_CATEGORY,
-        MATERIAL_PROPERTIES_NAME,
-        material_property_values,
-    )
+    from ada.cadit.ifc.plan.model import material_record
 
-    try:
-        props = material_property_values(material)
-    except Exception as exc:  # noqa: BLE001 - a material model without these values: name only
-        logger.debug(f"native IFC writer: material {material.name!r} written by name only ({exc})")
-        props = []
-    return {
-        "name": material.name,
-        "category": MATERIAL_CATEGORY,
-        "properties_name": MATERIAL_PROPERTIES_NAME,
-        "properties": [(name, value, ifc_type) for name, value, ifc_type in props],
-    }
+    rec = material_record(material)
+    if rec is not None:
+        rec.pop("guid", None)  # member records name a material; they do not identify it
+    return rec
 
 
-def _psets(metadata) -> dict:
-    """The object's property sets, as the ifcopenshell writer splits its metadata; values a flat
-    property set cannot hold (a nested dict inside a set) are left out."""
-    from ada.cadit.ifc.write.property_sets import element_property_sets
-
-    out = {}
-    for set_name, props in element_property_sets(metadata).items():
-        flat = {str(k): v for k, v in props.items() if not isinstance(v, dict)}
-        if flat:
-            out[set_name] = flat
-    return out
-
-
-def _common(obj) -> dict | None:
-    import numpy as np
-
+def _common(obj, product=None) -> dict | None:
     from ada.base.ifc_types import IFC_ENTITY_KEY
+    from ada.cadit.ifc.plan.model import element_psets
 
     meta = obj.metadata or {}
     if IFC_ENTITY_KEY in meta or meta.get("segment_ifc_class"):
         return None  # an entity choice the schema decides on: the ifcopenshell writer's business
-    split = _cuts(obj)
-    if split is None:
+    if product is None:
+        from ada.cadit.ifc.plan.model import _product
+
+        product = _product(obj, _schema(), getattr(getattr(obj, "parent", None), "guid", None))
+    openings = opening_records(product)
+    if openings is None:
         return None
-    cuts, openings = split
-    world = obj.world_matrix()  # None for the identity
-    if world is None:
-        world = np.eye(4)
-    col = getattr(obj, "color", None)
     return {
-        "guid": obj.guid,
-        "name": str(obj.name),
-        "placement": [float(v) for v in np.asarray(world, dtype=float).flatten(order="F")],
-        "cuts": cuts,
+        "guid": product.guid,
+        "name": product.name,
+        "placement": list(product.placement),
+        "cuts": _cut_records(product),
         "openings": openings,
         "material": _material(getattr(obj, "material", None)),
-        "psets": _psets(meta),
-        "color": [float(c) for c in col][:4] if col is not None else None,
+        "psets": element_psets(meta, flat_only=True),
+        "color": product.color,
     }
 
 
-def _beam_record(beam: Beam) -> dict | None:
+def _schema():
+    from ada.cadit.ifc.plan.classes import PassThroughSchemaInfo
+
+    return PassThroughSchemaInfo()
+
+
+def _beam_record(beam: Beam, product=None) -> dict | None:
     from ada import Beam
     from ada.geom import solids as geo_so
 
@@ -270,7 +225,7 @@ def _beam_record(beam: Beam) -> dict | None:
     if not isinstance(geo, geo_so.ExtrudedAreaSolid):
         return None
     profile = section_profile_record(beam.section)
-    common = _common(beam)
+    common = _common(beam, product)
     if profile is None or common is None:
         return None
     return {
@@ -284,7 +239,7 @@ def _beam_record(beam: Beam) -> dict | None:
     }
 
 
-def _plate_record(plate: Plate) -> dict | None:
+def _plate_record(plate: Plate, product=None) -> dict | None:
     from ada import Plate
     from ada.api.curves import SplineSegment
     from ada.geom import solids as geo_so
@@ -299,7 +254,7 @@ def _plate_record(plate: Plate) -> dict | None:
         return None
     outer = _curve_record(geo.swept_area.outer_curve)
     inners = [_curve_record(c) for c in geo.swept_area.inner_curves]
-    common = _common(plate)
+    common = _common(plate, product)
     if outer is None or any(c is None for c in inners) or common is None:
         return None
     return {
@@ -313,16 +268,17 @@ def _plate_record(plate: Plate) -> dict | None:
     }
 
 
-def member_record(obj) -> dict | None:
+def member_record(obj, product=None) -> dict | None:
     """The member description of a straight ``Beam`` or a flat ``Plate``, or None for anything the
-    native writer should write from its solid instead."""
+    native writer should write from its solid instead. ``product``: the object's entry in the
+    export plan (``plan.model.ExportProduct``), built here when not given."""
     from ada import Beam, Plate
 
     try:
         if isinstance(obj, Beam):
-            return _beam_record(obj)
+            return _beam_record(obj, product)
         if isinstance(obj, Plate):
-            return _plate_record(obj)
+            return _plate_record(obj, product)
     except Exception as exc:  # noqa: BLE001 - a member this cannot describe is still written, as a solid
         logger.debug(f"native IFC writer: {obj.name} ({type(obj).__name__}) not described as a member: {exc}")
     return None

@@ -81,7 +81,13 @@ class SpatialWriter:
         owner_history = self.ifc_store.owner_history
         parent = self.ifc_store.get_by_guid(part.parent.guid)
 
-        if part.ifc_class == ITyp.IfcBuildingStorey and parent.is_a() in ("IfcSite", "IfcProject"):
+        from ada.cadit.ifc.plan.classes import spatial_entity
+        from ada.cadit.ifc.write.entity_choice import IfcOpenShellSchemaInfo
+
+        decided = spatial_entity(
+            part, parent.is_a(), IfcOpenShellSchemaInfo(f), parent_is_element=parent.is_a("IfcElement")
+        )
+        if decided.implicit_building:
             # buildingSMART SPS002: a storey is aggregated by an IfcBuilding (or another storey),
             # never directly by the site.
             parent = self._get_or_create_implicit_building(parent)
@@ -94,16 +100,10 @@ class SpatialWriter:
             relative_to=parent.ObjectPlacement,
         )
 
-        from ada.cadit.ifc.write.entity_choice import resolve_ifc_entity
+        if decided.element:
+            return self._create_ifc_element_part(part, decided.choice, placement)
 
-        choice = resolve_ifc_entity(part.metadata, f)
-        if choice is not None:
-            return self._create_ifc_element_part(part, choice, placement)
-
-        ifc_class = part.ifc_class
-        if parent.is_a("IfcElement") and ifc_class not in (ITyp.IfcElementAssembly, ITyp.IfcGrid):
-            # A spatial element cannot decompose an element: a part inside one is an assembly.
-            ifc_class = ITyp.IfcElementAssembly
+        ifc_class = ITyp.from_str(decided.choice.entity)
 
         props = dict(
             GlobalId=part.guid,
