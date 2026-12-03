@@ -26,7 +26,7 @@ import {
     type MassTakeoffResult,
     type Vec3,
 } from "@/utils/scene/massTakeoff";
-import {selectedObjectNames} from "@/utils/scene/massSelection";
+import {hasActiveSelection, selectedObjectNames} from "@/utils/scene/massSelection";
 
 export const MASS_OVERLAY_STORAGE_KEY = "ada:mass-overlay";
 
@@ -81,13 +81,22 @@ function toVec3(v: readonly number[] | null | undefined): Vec3 | null {
  *  to add. */
 function objectMassEntries(): MassObjectEntry[] {
     const out: MassObjectEntry[] = [];
+    // Deduped by object name, across every lineage entry together: a companion/compare copy of
+    // the SAME model (loaded a second time, as a side-by-side result or an older snapshot kept
+    // on screen for a diff) registers its own lineage entry with the same object names as the
+    // model being edited. Without this, the overlay's total silently doubled whenever one was
+    // on screen -- first entry seen for a name wins, same convention a Map/Set de-dup always
+    // uses, so the PRIMARY (first-registered) copy's own numbers are the ones kept.
+    const seen = new Set<string>();
     for (const entry of useLineageStore.getState().entries.values()) {
         const cad = entry.cad;
         if (!cad) continue;
         for (const [name, meta] of cad.metadataByName) {
+            if (seen.has(name)) continue;
             const cog = toVec3(meta?.cog);
             const mass = typeof meta?.mass === "number" ? meta.mass : null;
             if (cog === null || mass === null) continue;
+            seen.add(name);
             out.push({name, type: typeof meta?.type === "string" ? meta.type : undefined, mass, cog});
         }
     }
@@ -113,12 +122,19 @@ function equipmentGlyphEntries(): EquipmentEntry[] {
 export function massTakeoffNow(): MassTakeoffResult {
     const included: Partial<Record<MassCategoryKey, boolean>> = {};
     for (const {key} of MASS_CATEGORY_DEFS) included[key] = massIncluded(key);
+    // Scoped by WHETHER something is selected (`hasActiveSelection`), never by whether that
+    // selection happened to resolve to any names. A selection of draw ranges `massSelection.ts`
+    // cannot name at all (no `id_hierarchy` entry) used to fall through to `null` here --
+    // "nothing selected" -- which silently showed the WHOLE model's mass instead of the
+    // selection's (here: none). `massTakeoff` already renders an empty-but-scoped take-off
+    // correctly (every category at zero, `scoped: true`); the overlay is the one that turns
+    // that into "selection has no mass data" (see `MassOverlay.tsx`).
     const names = selectedObjectNames();
     return massTakeoff({
         objects: objectMassEntries(),
         massGlyphs: massGlyphEntries(),
         equipmentGlyphs: equipmentGlyphEntries(),
-        selectedNames: names.size > 0 ? names : null,
+        selectedNames: hasActiveSelection() ? names : null,
         included,
     });
 }

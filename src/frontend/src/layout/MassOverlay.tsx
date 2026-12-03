@@ -42,6 +42,10 @@ export function MassOverlay() {
     // colour source.
     if (!enabled) return null;
     const takeoff = massTakeoffNow();
+    // A selection that resolves to no names at all (every category empty) -- say so, rather
+    // than let the table below quietly read "0.000 t everywhere", which looks identical to (and
+    // is easy to misread as) an empty model.
+    const emptySelection = takeoff.scoped && takeoff.categories.every((c) => c.count === 0);
 
     return (
         <div
@@ -52,44 +56,50 @@ export function MassOverlay() {
                 <span>{takeoff.scoped ? "Mass (selection)" : "Mass"}</span>
                 <span>{fmtTonne(takeoff.totalMass)} t</span>
             </div>
-            <div className="mb-2 grid grid-cols-3 gap-1 text-[10px] opacity-80">
-                <span>X {fmtCoord(takeoff.totalCog, 0)}</span>
-                <span>Y {fmtCoord(takeoff.totalCog, 1)}</span>
-                <span>Z {fmtCoord(takeoff.totalCog, 2)}</span>
-            </div>
-            <table className="w-full border-collapse text-left">
-                <thead>
-                    <tr className="opacity-70">
-                        <th className="w-4" aria-label="Included" />
-                        <th>Category</th>
-                        <th className="pr-1 text-right">Count</th>
-                        <th className="text-right">t</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {MASS_CATEGORY_DEFS.map(({key, label}) => {
-                        const row = takeoff.categories.find((c) => c.key === key);
-                        if (!row) return null;
-                        return (
-                            <tr key={key}>
-                                <td>
-                                    <input
-                                        type="checkbox"
-                                        checked={massIncluded(key as MassCategoryKey)}
-                                        onChange={(e) => setIncluded(key as MassCategoryKey, e.target.checked)}
-                                        aria-label={`Include ${label}`}
-                                    />
-                                </td>
-                                <td className={row.included ? undefined : "opacity-40"} title={row.cog ? `X ${fmtCoord(row.cog, 0)}  Y ${fmtCoord(row.cog, 1)}  Z ${fmtCoord(row.cog, 2)}` : undefined}>
-                                    {label}
-                                </td>
-                                <td className={`pr-1 text-right ${row.included ? "" : "opacity-40"}`}>{row.count}</td>
-                                <td className={`text-right ${row.included ? "" : "opacity-40"}`}>{fmtTonne(row.mass)}</td>
+            {emptySelection ? (
+                <p className="italic opacity-70">Selection has no mass data.</p>
+            ) : (
+                <>
+                    <div className="mb-2 grid grid-cols-3 gap-1 text-[10px] opacity-80">
+                        <span>X {fmtCoord(takeoff.totalCog, 0)}</span>
+                        <span>Y {fmtCoord(takeoff.totalCog, 1)}</span>
+                        <span>Z {fmtCoord(takeoff.totalCog, 2)}</span>
+                    </div>
+                    <table className="w-full border-collapse text-left">
+                        <thead>
+                            <tr className="opacity-70">
+                                <th className="w-4" aria-label="Included" />
+                                <th>Category</th>
+                                <th className="pr-1 text-right">Count</th>
+                                <th className="text-right">t</th>
                             </tr>
-                        );
-                    })}
-                </tbody>
-            </table>
+                        </thead>
+                        <tbody>
+                            {MASS_CATEGORY_DEFS.map(({key, label}) => {
+                                const row = takeoff.categories.find((c) => c.key === key);
+                                if (!row) return null;
+                                return (
+                                    <tr key={key}>
+                                        <td>
+                                            <input
+                                                type="checkbox"
+                                                checked={massIncluded(key as MassCategoryKey)}
+                                                onChange={(e) => setIncluded(key as MassCategoryKey, e.target.checked)}
+                                                aria-label={`Include ${label}`}
+                                            />
+                                        </td>
+                                        <td className={row.included ? undefined : "opacity-40"} title={row.cog ? `X ${fmtCoord(row.cog, 0)}  Y ${fmtCoord(row.cog, 1)}  Z ${fmtCoord(row.cog, 2)}` : undefined}>
+                                            {label}
+                                        </td>
+                                        <td className={`pr-1 text-right ${row.included ? "" : "opacity-40"}`}>{row.count}</td>
+                                        <td className={`text-right ${row.included ? "" : "opacity-40"}`}>{fmtTonne(row.mass)}</td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </>
+            )}
         </div>
     );
 }
