@@ -26,6 +26,9 @@ export interface KebabMenuItem {
      *  Keeps the menu icon-shape decoupled from the icon-library
      *  choice (adapy uses inline SVGs; shelf uses lucide-react). */
     icon?: React.ReactNode;
+    /** A row that only opens `items` (see below) still needs one — a no-op — since
+     *  existing callers assume every item has a real `onClick`; `MenuRows` never
+     *  calls it for such a row (click/Enter there toggles the flyout instead). */
     onClick: () => void;
     disabled?: boolean;
     /** Renders the label in red. Use sparingly — Delete-like actions
@@ -42,6 +45,13 @@ export interface KebabMenuItem {
      *  ``"Shift+D"``) — for an item that mirrors a key the same scene already binds, so a user
      *  who knows the key learns it, and one who doesn't still has the menu. */
     shortcut?: string;
+    /** A flyout of further items, opening to the right — the same mechanism
+     *  `layout/CommandPalette.tsx`'s `MenuList` uses for the View menu's "All panels" section
+     *  (hover, or ArrowRight, opens it; one open at a time per level; it stays open while the
+     *  pointer moves into it, since the flyout is a child of this item's own row, never a
+     *  sibling it would have to cross). A row with `items` runs nothing of its own on click —
+     *  clicking it just opens/closes the flyout, which also covers touch (no hover). */
+    items?: readonly KebabMenuItem[];
 }
 
 export type MenuAnchor =
@@ -167,38 +177,102 @@ export const PositionedMenu: React.FC<PositionedMenuProps> = ({
                     {header}
                 </div>
             )}
-            {items.map((item) => (
-                <React.Fragment key={item.key}>
-                    {item.separatorBefore && (
-                        <div className="my-1 border-t border-gray-700"/>
-                    )}
-                    <button
-                        type="button"
-                        role="menuitem"
-                        disabled={item.disabled}
-                        onClick={run(item.onClick)}
-                        title={item.title}
-                        className={
-                            "flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs " +
-                            "hover:bg-gray-700 disabled:opacity-40 disabled:hover:bg-transparent " +
-                            (item.destructive ? "text-red-400 hover:text-red-300 " : "")
-                        }
-                    >
-                        {item.icon && (
-                            <span className="inline-flex h-3.5 w-3.5 items-center justify-center shrink-0">
-                                {item.icon}
-                            </span>
-                        )}
-                        <span className="flex-1 truncate">{item.label}</span>
-                        {item.shortcut && (
-                            <kbd className="shrink-0 text-[10px] text-gray-500">{item.shortcut}</kbd>
-                        )}
-                    </button>
-                </React.Fragment>
-            ))}
+            <MenuRows items={items} run={run}/>
         </div>,
         document.body,
     );
 };
+
+/**
+ * One level of a menu's rows — the top-level list, or the contents of a flyout
+ * opened from one of its items. Pulled out of `PositionedMenu` so a row with
+ * `items` can recurse into another `MenuRows` for its own flyout, each level
+ * tracking which of ITS OWN rows (if any) has its flyout open, same as
+ * `layout/CommandPalette.tsx`'s `MenuList` does for the View menu.
+ */
+function MenuRows({items, run}: {items: readonly KebabMenuItem[]; run: (fn: () => void) => (e: React.MouseEvent) => void}) {
+    const [openKey, setOpenKey] = useState<string | null>(null);
+    return (
+        <>
+            {items.map((item) => {
+                const hasFlyout = !!item.items?.length;
+                return (
+                    <React.Fragment key={item.key}>
+                        {item.separatorBefore && (
+                            <div className="my-1 border-t border-gray-700"/>
+                        )}
+                        <div
+                            className="relative"
+                            onPointerEnter={() => hasFlyout && setOpenKey(item.key)}
+                        >
+                            <button
+                                type="button"
+                                role="menuitem"
+                                aria-haspopup={hasFlyout ? "menu" : undefined}
+                                aria-expanded={hasFlyout ? openKey === item.key : undefined}
+                                disabled={item.disabled}
+                                onClick={
+                                    hasFlyout
+                                        ? (e) => {
+                                              // No hover on touch: a tap toggles the flyout instead
+                                              // of running nothing and dismissing the whole menu.
+                                              e.stopPropagation();
+                                              setOpenKey(openKey === item.key ? null : item.key);
+                                          }
+                                        : run(item.onClick)
+                                }
+                                onKeyDown={
+                                    hasFlyout
+                                        ? (e) => {
+                                              // Same two keys as `MenuList`: Right opens, Left
+                                              // closes again — Escape (closing everything) is
+                                              // `PositionedMenu`'s own document-level listener.
+                                              if (e.key === "ArrowRight") setOpenKey(item.key);
+                                              else if (e.key === "ArrowLeft" && openKey === item.key) setOpenKey(null);
+                                              else return;
+                                              e.preventDefault();
+                                          }
+                                        : undefined
+                                }
+                                title={item.title}
+                                className={
+                                    "flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs " +
+                                    "hover:bg-gray-700 disabled:opacity-40 disabled:hover:bg-transparent " +
+                                    (item.destructive ? "text-red-400 hover:text-red-300 " : "") +
+                                    (hasFlyout && openKey === item.key ? "bg-gray-700 " : "")
+                                }
+                            >
+                                {item.icon && (
+                                    <span className="inline-flex h-3.5 w-3.5 items-center justify-center shrink-0">
+                                        {item.icon}
+                                    </span>
+                                )}
+                                <span className="flex-1 truncate">{item.label}</span>
+                                {item.shortcut && (
+                                    <kbd className="shrink-0 text-[10px] text-gray-500">{item.shortcut}</kbd>
+                                )}
+                                {hasFlyout && <span aria-hidden="true" className="shrink-0 text-gray-400">›</span>}
+                            </button>
+                            {hasFlyout && openKey === item.key && (
+                                <div
+                                    role="menu"
+                                    aria-label={item.label}
+                                    // To the right of this row, not the whole menu — same
+                                    // placement `MenuList` uses for a nested submenu. No
+                                    // viewport clamping (unlike the top-level menu's own
+                                    // `place()`): these menus are short enough in practice
+                                    // that it has not been worth the extra bookkeeping.
+                                    className="absolute left-full top-0 z-[71] min-w-[180px] max-h-[80vh] overflow-y-auto overscroll-contain rounded-sm border border-gray-700 bg-gray-800 shadow-lg text-gray-100"
+                                >
+                                    <MenuRows items={item.items!} run={run}/>
+                                </div>
+                            )}
+                        </div>
+                    </React.Fragment>
+                );
+            })}
+        </>
+    );
+}
 
 export default PositionedMenu;
