@@ -31,6 +31,7 @@ import {useNativeViewport} from "@/viewport/native/nativeModel";
 import {hasEmbeddedDoc, useCellBuilderStore} from "@/state/cellBuilderStore";
 import {useColorByStore} from "@/state/colorByStore";
 import {useLabelsStore} from "@/state/labelsStore";
+import {useLineageStore} from "@/state/lineageStore";
 import {typePickerItems} from "@/utils/cellbuilder/ports";
 import {
   applyColorBy,
@@ -212,6 +213,20 @@ export function ColorByToolbar({className = BAR}: {className?: string}) {
   const active = useColorByStore((s) => s.activeId);
   // Re-read the sources when a result loads or models come and go.
   useFeaAnimationStore((s) => `${s.sessionActive}${s.manifest ? s.manifest.fields.length : 0}`);
+  // ...and when a design (CAD/procedural) model's own metadata lands or a model loads/unloads --
+  // `designPropertyFields()`/`colorBySources()` (colorBy.ts) read `useLineageStore`'s `entries`
+  // (a NEW Map identity each register/unregister -- see lineageStore.ts's own `set`) and
+  // `loadedSourceNames` (ditto, modelState.ts) directly, as plain function calls, not as a
+  // subscribed selector -- so without these two lines a model that compiles/loads while this
+  // toolbar is already mounted (the builder's own "Topology Output" case, as opposed to a fresh
+  // page load that mounts AFTER a startup model is already in the scene) never re-rendered the
+  // dropdown: the FEA-session subscription above fires on an FEA result, not on an ordinary
+  // design-only compile, and `registerLineageFromExtension`'s own registration is the ONLY place
+  // that actually populates what `designObjectMetas()` reads. "Nothing to colour by" stuck that
+  // way until some UNRELATED state change (switching mode, opening the FEA picker) happened to
+  // force a re-render.
+  useLineageStore((s) => s.entries);
+  useModelState((s) => s.loadedSourceNames);
   const sources = colorBySources();
   return (
     <div className={className} role="group" aria-label="Colour by" data-mode-toolbar="colorBy">
