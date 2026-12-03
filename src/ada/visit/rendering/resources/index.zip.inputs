@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 5d097be291f149dce315304111fdda8c477a6ddc6afec7fc1aefa8ee73a7eacf
-bundle-sha256 fcf8a8747bf54a279ab6d3a900d487b2d608249b93c7406236a7dfa6f79e06e1
+inputs-sha256 1b778f156f91fc6045833bb3e9ec1ac37f96f217ad26f0829ae89b14f66dc8fc
+bundle-sha256 34a261e41c1454f3ec71505528bc87efd59e744b0f14b9845641875980a57938
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -215,7 +215,7 @@ src/frontend/src/components/common/ErrorBoundary.tsx 8bb1b60c771a2507fe7a734c254
 src/frontend/src/components/common/FilePickerModal.tsx 5eb34b8ef32799325fb955b08a96799964fdf41c
 src/frontend/src/components/common/FolderPickerModal.tsx 983623b2e66579b46a4d06dcd2d90413cb8a40f8
 src/frontend/src/components/common/InlineNameInput.tsx afe59e075d8b07cca6ae0946ed3110fb8ff48235
-src/frontend/src/components/common/PositionedMenu.tsx a750526a80141ff55f21e0f7cc3f01d09fa10995
+src/frontend/src/components/common/PositionedMenu.tsx a65a9f2e07846571132c1f4ba255dceb7ff3d44e
 src/frontend/src/components/common/RowKebabMenu.tsx e629cb2f93220aeffc960a6606cf7158646ac8cc
 src/frontend/src/components/common/tableLayout.ts 683d89713fc58dbc05f438411d523caaf24ebc93
 src/frontend/src/components/common/useTableLayout.tsx 8f3a13a1cfa574a4a3d66c336b345429ff946c6d
@@ -640,6 +640,8 @@ src/frontend/src/layout/FloatLayer.tsx 3ae568a25aa7761ee4574e4683ddc08917d01c7f
 src/frontend/src/layout/LayoutHost.tsx 67eb1a931d197dcfe01e66fcb9cefacc3f1d980d
 src/frontend/src/layout/LayoutRoot.tsx 005c3b6e508da5d14b2a2ed801b6b31abc084fcf
 src/frontend/src/layout/MarkingMenu.tsx 8956dbf555823e0711aebdfc917871052e2dcb65
+src/frontend/src/layout/MassOverlay.tsx bc612b5fdd65afcf90aa733b5ddb102f475aae12
+src/frontend/src/layout/MassOverlayController.tsx 6279ae12cf9207c16461eee2840a94c867f58d98
 src/frontend/src/layout/ModeSceneScope.tsx bb240880913ca9c9c024bec2c3b89419e03d3092
 src/frontend/src/layout/ModeToolbarRegion.tsx d98434ea91aad1fc672ba39f13abf3f66b5041a5
 src/frontend/src/layout/ModeToolbars.tsx d04700e60c604714b8b9a8559ab03b51e21abbae
@@ -1019,6 +1021,7 @@ src/frontend/src/state/layersPanelStore.ts 0cb6753e5ce2289ba846d8a5e1faac1c26a56
 src/frontend/src/state/legacyPersist.ts 5bf59c0eb6fdc2ee8d15f1370d0de6562dcc8d74
 src/frontend/src/state/lineageStore.ts 40acd82e626fb45b0641f86d114c0d6fd559c45f
 src/frontend/src/state/loadQueueStore.ts 7a00f525292c1738f989e58fecdc9e3dea5f3b1b
+src/frontend/src/state/massStore.ts eef07689b373d337c0774240adda017c6515aefd
 src/frontend/src/state/meStore.ts 81109ee20c4a3c457034f20ea1b9f236035632f3
 src/frontend/src/state/measureStore.ts d0a13ca4d58f25085b998d531931d8cf7454ab5f
 src/frontend/src/state/meshPanelStore.ts 70cebbdb1694f99be3c7243c65f42d3bb6031dde
@@ -1408,6 +1411,8 @@ src/frontend/src/utils/scene/loadGLTFfrombase64.ts 9be0fcfbace3351201807cacd3fd8
 src/frontend/src/utils/scene/loadMetrics.ts cf32da4581fa351b9da232d8dc98bda7287562a6
 src/frontend/src/utils/scene/loadTimingEntries.ts 0257c46c4e49df0e209720f7f3db7f1727697016
 src/frontend/src/utils/scene/loadingView.ts f171ec7b306acdaa5f11fa18d47a255d023786f5
+src/frontend/src/utils/scene/massSelection.ts 55f89a40237ac3058fe21b681287b3c8d16c2501
+src/frontend/src/utils/scene/massTakeoff.ts 7458e2850948ee1c0599382db6e491a3bb32a8fe
 src/frontend/src/utils/scene/meshLookup.ts 60d53d8f1a85f7358ae213cdb6a0b33a3c5fce75
 src/frontend/src/utils/scene/modelHistory.ts 305630c1ae4ee72e06fa52e28172c4282e9ce96a
 src/frontend/src/utils/scene/modelViews.ts a679b8678850661bedfa25f82a3b76d953efc22d
