@@ -181,22 +181,17 @@ def write_ifc_shape(ifc_store: IfcStore, shape: Shape):
         color_name = next(ifc_store.writer.color_name_gen)
         add_colour(f, ifc_shape.Representations[0].Items[0], color_name, shape.color)
 
-    from ada.base.ifc_types import ShapeTypes
-
     # Mark a MassPoint (sphere-bodied) so it reads back as MassPoint, not PrimSphere, and
     # persist its mass (geometry alone can't carry it).
     is_mass_point = isinstance(shape, MassPoint)
 
-    from ada.cadit.ifc.write.entity_choice import resolve_ifc_entity
+    from ada.cadit.ifc.plan.classes import shape_entity
+    from ada.cadit.ifc.write.entity_choice import IfcOpenShellSchemaInfo
 
-    choice = None if is_mass_point else resolve_ifc_entity(shape.metadata, f)
-    if choice is not None:
-        entity, typing = choice.entity, choice.attributes()
-    else:
-        entity = str(shape.ifc_class.value) if isinstance(shape.ifc_class, ShapeTypes) else shape.ifc_class
-        typing = {"ObjectType": "MassPoint" if is_mass_point else None}
+    choice = shape_entity(shape, IfcOpenShellSchemaInfo(f))
+    typing = choice.attributes() or {"ObjectType": None}
     ifc_elem = f.create_entity(
-        entity,
+        choice.entity,
         GlobalId=shape.guid,
         OwnerHistory=owner_history,
         Name=shape.name,

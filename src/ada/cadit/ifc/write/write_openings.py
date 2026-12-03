@@ -14,6 +14,13 @@ if TYPE_CHECKING:
 pen_counter = Counter(prefix="P")
 
 
+def _has_guid(f, guid: str) -> bool:
+    try:
+        return f.by_guid(guid) is not None
+    except RuntimeError:
+        return False
+
+
 def generate_ifc_opening(primitive: Boolean | Shape):
     from ada import Boolean, Shape
 
@@ -37,9 +44,17 @@ def generate_ifc_opening(primitive: Boolean | Shape):
         raise NotImplementedError()
     opening_shape = generate_parametric_solid(prim, f)
 
+    from ada.cadit.ifc.plan.model import opening_guid
+
+    # The boolean's own GlobalId (the one every IFC writer gives its opening); a fresh one only
+    # where the file already holds it (an opening written again on a later sync).
+    guid = opening_guid(primitive) if isinstance(primitive, Boolean) else None
+    if guid is None or _has_guid(f, guid):
+        guid = create_guid()
+
     opening_element = f.create_entity(
         "IfcOpeningElement",
-        GlobalId=create_guid(),
+        GlobalId=guid,
         OwnerHistory=owner_history,
         Name=pen_name,
         Description=pen_name + " (Opening)",

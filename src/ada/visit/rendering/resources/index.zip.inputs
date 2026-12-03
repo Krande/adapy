@@ -1,9 +1,9 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 dc22e489ba6b51b90f62f2207c1e478404d4c70964fdaa570e2593f16f83efba
-bundle-sha256 ca1965b86e13387b430b090edcd15d71c1b77d744069758d895df1fa26282f2d
-pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
+inputs-sha256 828990a747d79c9e96b0ce075656719beb74de7c5bffc437e6d23f795179f113
+bundle-sha256 f8840cea0b06c33afe9a76d244d2b22281fd24fa75c41e6c76d51a49ce1fa953
+pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.52.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
 src/frontend/embed-script.cjs 1685f9c36e13c27adc7576ed6c84970dad32cdfb
