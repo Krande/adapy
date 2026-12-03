@@ -13,6 +13,7 @@ import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 const {loadedSourceGroups} = await import("@/state/modelState");
 const {useLineageStore} = await import("@/state/lineageStore");
 const {useTopologyViewStore} = await import("@/state/topologyViewStore");
+const {setActiveViewport} = await import("@/viewport/api/viewportApi");
 const TV = await import("@/utils/scene/topologyTransparentView");
 
 /** A stand-in CustomBatchedMesh that records `setTransparentView` calls instead of touching a
@@ -138,6 +139,35 @@ test("reapplyTopologyTransparentView: a no-op in 'default', re-applies the curre
         TV.reapplyTopologyTransparentView();
         assert.deepEqual([...m.calls[1]!], ["Plate1"]);
     } finally {
+        setup();
+    }
+});
+
+test("also calls the active viewport's generic setTransparentView, with the BEAM ids to KEEP opaque -- the inverse of what CustomBatchedMesh is told", () => {
+    setup();
+    const calls: Array<{keep: ReadonlyMap<string, ReadonlySet<string>>; opacity: number} | null> = [];
+    const withdraw = setActiveViewport({
+        kind: "three",
+        unavailable: () => null,
+        setTransparentView: (view: {keep: ReadonlyMap<string, ReadonlySet<string>>; opacity: number} | null) => void calls.push(view),
+    } as never);
+    try {
+        const m = stubMesh(["Beam1", "Plate1"], true);
+        loadedSourceGroups.set("ship.glb", group(m));
+        useLineageStore.getState().register({
+            kind: "cad", fileName: "ship.glb", assemblyGuid: "a1", root: null, objectGuids: {},
+            objectMetadata: {Beam1: {type: "Beam"}, Plate1: {type: "Plate"}},
+        });
+
+        TV.applyTopologyTransparentView(true);
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0]!.opacity, CustomBatchedMesh.TRANSPARENT_VIEW_OPACITY);
+        assert.deepEqual([...calls[0]!.keep.get("ship.glb")!], ["Beam1"], "the beam, not the plate -- the opposite set from CustomBatchedMesh's own");
+
+        TV.applyTopologyTransparentView(false);
+        assert.equal(calls[1], null, "off: the viewport is told null too");
+    } finally {
+        withdraw();
         setup();
     }
 });

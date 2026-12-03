@@ -441,6 +441,7 @@ export class NativeScene {
             this.detachResultLayers();
             this.renderer.clear();
             this.forgetFade();
+            this.forgetTransparentView();
             this.sceneEpoch++;
             this.helperLines.clear(); // renderer.clear() took them
             this.addGrid();
@@ -1016,6 +1017,7 @@ export class NativeScene {
             this.detachResultLayers();
             this.renderer.clear();
             this.forgetFade();
+            this.forgetTransparentView();
             this.modelKey = "";
             this.sceneExtras = "";
             this.extData = "";
@@ -1750,36 +1752,131 @@ export class NativeScene {
         }
     }
 
+    // --- T3: Topology Output's Transparent view -------------------------------------------------
+    //
+    // The SAME ghost-instance mechanism as `fade`/`writeGhost` above (a translucent sibling
+    // instance of the same geometry draws the segments the main instance hides), kept in its OWN
+    // state slot and its OWN ghost map so it never collides with a joint-focus fade -- the two can
+    // be on at once (`writeStates` gives `fade` priority), each naming a different "keep" set on
+    // the same model.
+    //
+    // Colour is the one real difference from `fade`'s ghost: `writeGhost` tints its ghost the flat
+    // `FADE_COLOR` grey (de-emphasising is the point there). Transparent view wants the OPPOSITE --
+    // each object's own colour, just see-through -- so `writeTransparentGhost` tints its ghost
+    // WHITE: a segment with no colour of its own (0, the untouched default) then draws the file's
+    // own material colour unmultiplied, the same colour the main instance would show it in.
+
+    /** T3 (`ViewportApi.setTransparentView`): by source, the ids kept fully opaque (a beam, a
+     *  stiffener, a girder); everything else named is drawn by the white-tinted ghost instead. */
+    private transparentView: {keep: ReadonlyMap<string, ReadonlySet<string>>; opacity: number} | null = null;
+    /** Per instance with a translucent object, the ghost that draws them -- see `ghosts` above,
+     *  kept apart from it on purpose. */
+    private readonly transparentGhosts = new Map<number, number>();
+
+    /** Put Topology Output's Transparent view over the models `view` names (every object but
+     *  `keep`), in place of what was on before; null turns it off. Opacity 0 does not draw the
+     *  translucent objects at all. */
+    setTransparentView(view: {keep: ReadonlyMap<string, ReadonlySet<string>>; opacity: number} | null): void {
+        const next = view && view.keep.size ? {keep: new Map(view.keep), opacity: Math.max(0, Math.min(1, view.opacity || 0))} : null;
+        if (!next && !this.transparentView) return;
+        this.transparentView = next;
+        this.writeStates();
+    }
+
+    /** The renderer dropped every instance (`clear()`): the transparent ghosts went with it, and
+     *  the view with the models it named. */
+    private forgetTransparentView(): void {
+        this.transparentGhosts.clear();
+        this.transparentView = null;
+    }
+
+    /** Take `instance`'s transparent ghost out of the renderer, when it has one. */
+    private dropTransparentGhost(instance: number): void {
+        const ghost = this.transparentGhosts.get(instance);
+        if (ghost === undefined) return;
+        this.transparentGhosts.delete(instance);
+        this.renderer.removeInstance(ghost);
+    }
+
+    /** Draw the translucent objects of `instance` (of `model`) with its OWN ghost -- same shape as
+     *  `writeGhost`, white-tinted instead of `FADE_COLOR` (see the section comment above). */
+    private writeTransparentGhost(model: LoadedModel, instance: number, states: Uint32Array, opacity: number): void {
+        let ghost = this.transparentGhosts.get(instance);
+        if (ghost === undefined) {
+            const geometry = model.geometries[model.instances.indexOf(instance)];
+            if (geometry === undefined) return;
+            ghost = this.renderer.addInstance(geometry);
+            this.transparentGhosts.set(instance, ghost);
+        }
+        const p = (this.matrixRoom ||= this.module._malloc(64));
+        const matrix = this.renderer.instanceMatrix?.(instance);
+        this.module.HEAPF32.set(matrix && matrix.length >= 16 ? matrix.subarray(0, 16) : IDENTITY, p >>> 2);
+        const flags = InstanceFlag.Transparent | InstanceFlag.DoubleSided | InstanceFlag.NoPick | InstanceFlag.Clipped;
+        this.renderer.setInstance(ghost, p, 1, 1, 1, opacity, flags, 0, 0, 1, false, 1, 0, 0);
+        const s = this.module._malloc(states.byteLength);
+        this.module.HEAPU32.set(states, s >>> 2);
+        try {
+            this.renderer.setSegmentStates(ghost, s, states.length / 2);
+        } finally {
+            this.module._free(s);
+        }
+    }
+
     /** Every segment's state as the renderer takes it: hidden, else faded (drawn by the instance's
-     *  ghost instead), else the colour a tool marked it with, else the selection's colour, else the
-     *  colour the user gave the object, else the default colour where its file gave it none. */
+     *  ghost instead), else T3's Transparent view (drawn by ITS OWN ghost, in its own colour --
+     *  see `writeTransparentGhost`), else the colour a tool marked it with, else the selection's
+     *  colour, else the colour the user gave the object, else the default colour where its file
+     *  gave it none. */
     private writeStates(): void {
         // The file's grey is drawn as it is while the default colour is that grey.
         const fallback = this.defaultSegmentColor;
         const greyToo = fallback !== NativeScene.FILE_GREY;
         const anyHidden = this.hidden.size > 0, anySelected = this.selected.size > 0, anyMarked = this.marks.size > 0;
         const fade = this.fade;
+        const transparent = this.transparentView;
         for (const [instance, {model, objects: segments, outline}] of this.segments) {
             const ids = model.keys;
             const colors = model.colored ? model.colors! : null;
             const uncoloured = model.uncoloured ?? null;
             const states = new Uint32Array(segments.length * 2);
-            // A result's elements are the result's: they are not faded.
+            // A result's elements are the result's: they are not faded, and not put in Transparent view.
             const keep = fade && !model.resultSegments ? fade.keep.get(model.sourceName) ?? null : null;
-            // What the ghost draws: the faded objects, every other segment hidden. Edges get none.
+            const tKeep = transparent && !model.resultSegments ? transparent.keep.get(model.sourceName) ?? null : null;
+            // What the ghost draws: the faded (or Transparent-view) objects, every other segment
+            // hidden. Edges get neither.
             const ghost = keep && !outline && fade!.opacity > 0 ? new Uint32Array(segments.length * 2) : null;
+            const tGhost = tKeep && !outline && transparent!.opacity > 0 ? new Uint32Array(segments.length * 2) : null;
             let ghosted = 0;
+            let tGhosted = 0;
             for (let i = 0; i < segments.length; i++) {
                 const object = segments[i];
                 if (ghost) ghost[i * 2 + 1] = SegmentFlag.Hidden;
+                if (tGhost) tGhost[i * 2 + 1] = SegmentFlag.Hidden;
                 if (object < 0) continue;
                 const id = ids[object];
+                const keptByFade = !!keep && keep.has(model.table.ids[object]);
                 if (anyHidden && this.hidden.has(id)) states[i * 2 + 1] = SegmentFlag.Hidden;
-                else if (keep && !keep.has(model.table.ids[object])) {
+                else if (keep && !keptByFade) {
                     states[i * 2 + 1] = SegmentFlag.Hidden;
                     if (ghost) {
                         ghost[i * 2 + 1] = 0;
                         ghosted++;
+                    }
+                }
+                // T3: everything the Transparent view does not name to keep (a beam, say) is
+                // hidden here and drawn instead by the white-tinted transparent ghost, in its own
+                // colour (segment colour 0 = the file's own) at reduced opacity -- checked AFTER
+                // `fade` (an active joint-focus fade wins if, unusually, both are on at once: an
+                // object fade KEEPS -- `keptByFade` -- is exempt here too, not just from fade's
+                // own hiding, or it would be hidden a second time for a different reason the
+                // moment it is not also a kept Transparent-view object) and BEFORE marks/
+                // selection/colour (a translucent range shows its own look, not a mark or
+                // selection tint -- the same priority the three.js slot uses).
+                else if (tKeep && !keptByFade && !tKeep.has(model.table.ids[object])) {
+                    states[i * 2 + 1] = SegmentFlag.Hidden;
+                    if (tGhost) {
+                        tGhost[i * 2 + 1] = 0;
+                        tGhosted++;
                     }
                 } else if (outline) continue;
                 else if (anyMarked && this.marks.has(id)) {
@@ -1800,6 +1897,8 @@ export class NativeScene {
             }
             if (ghost && ghosted) this.writeGhost(model, instance, ghost, fade!.opacity);
             else this.dropGhost(instance);
+            if (tGhost && tGhosted) this.writeTransparentGhost(model, instance, tGhost, transparent!.opacity);
+            else this.dropTransparentGhost(instance);
         }
         this.invalidate();
     }

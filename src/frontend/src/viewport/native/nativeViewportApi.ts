@@ -73,6 +73,9 @@ export function createNativeViewportApi(scene: NativeScene): ViewportApi {
         // Fading: the faded objects are hidden segments of their instances, and drawn by a
         // translucent instance of the same geometry that draws only them (NativeScene).
         setObjectFade: (fade) => scene.setObjectFade(fade && {keep: fade.keep, opacity: fadeOpacity(fade.opacity)}),
+        // T3: Topology Output's Transparent view -- the SAME mechanism, its own ghost and its
+        // own colour (the object's own, not a fixed fade grey; see NativeScene.writeTransparentGhost).
+        setTransparentView: (view) => scene.setTransparentView(view && {keep: view.keep, opacity: fadeOpacity(view.opacity)}),
         results: {createResultMesh: (data, opts) => scene.createResultLayer(data, opts)},
         objectVisibility: () => (model, id) => {
             const key = objectKey(model, id);
