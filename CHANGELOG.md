@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.192.5 (2026-12-03)
+
+### Bug Fixes
+
+- Provider options panel never saves an empty listing, shows survey context, follows long choices
+  jobs ([#646](https://github.com/Krande/adapy/pull/646),
+  [`266ff05`](https://github.com/Krande/adapy/commit/266ff05899019350b9e8e6296dc56dbc8f6dd18a))
+
+
 ## v0.192.4 (2026-12-03)
 
 ### Bug Fixes
