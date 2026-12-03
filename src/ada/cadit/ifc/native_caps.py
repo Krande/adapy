@@ -14,19 +14,21 @@ complete enough to be the default writer; the native backend declares ``CAP_WRIT
 
 from __future__ import annotations
 
-#: The writer-records version the native writer needs before it is the default IFC writer, or None
-#: while it is not the default at any level. At level 2 (ada-cpp 0.52) the two-writer parity test
-#: (``tests/core/cadit/ifc/parity/test_native_writer_parity.py``) is clean on the procedural models,
-#: beams included. The options only the ifcopenshell writer has (an in-memory file, streaming, FEM,
-#: a representation override, IFC2X3) select it through ``backend.write_requirements`` whatever the
-#: default. Run with the native writer as the default, the IFC suite still finds what adacpp's level-2
-#: records cannot state: CSG primitives (IfcRightCircularCylinder / Cone / IfcBlock), mapped
-#: instances, tessellated bodies, spline plates (IfcAdvancedBrep), a revolved beam's trimmed-circle
-#: axis, an elliptical revolve profile, IfcGrid axes and alignment sweeps. Set it to the level that
-#: covers those (adacpp level 3) once the whole suite passes with it; until then ifcopenshell stays the
-#: default writer wherever it is installed and the native writer serves where it is not (the
-#: browser) or when asked for.
-WRITE_TYPED_MIN_WRITER_RECORDS: int | None = None
+#: The writer-records version from which the native writer is the default IFC writer (``to_ifc()``
+#: with no ``writer``), or None for never. Level 3 (ada-cpp 0.53: CSG primitives, mapped instances,
+#: face sets) is where the two-writer parity test
+#: (``tests/core/cadit/ifc/parity/test_native_writer_parity.py``) is clean and adapy's IFC suite
+#: passes with native as the default, given two guards:
+#:
+#: - the options only the ifcopenshell writer has (an in-memory file, streaming, FEM, a
+#:   representation override, IFC2X3) select it through ``backend.write_requirements``;
+#: - a model holding what the records cannot state yet (``plan.model.native_writer_gaps``: a revolved
+#:   beam's trimmed-circle axis, an elliptical profile, an IfcGrid level, an alignment sweep, a
+#:   half-space cut on a shape, a wire shape, a material no object uses, a model read from IFC by
+#:   ifcopenshell) is written by the ifcopenshell writer where it is installed.
+#:
+#: ``ADAPY_IFC_BACKEND`` and ``to_ifc(writer=...)`` still pin either writer.
+WRITE_TYPED_MIN_WRITER_RECORDS: int | None = 3
 
 
 def _probe(name: str) -> int:
