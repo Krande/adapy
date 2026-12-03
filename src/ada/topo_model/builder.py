@@ -196,6 +196,15 @@ class ProceduralBuilder:
     # Gap (metres) a routed run's body keeps from equipment; None = the default margin (see
     # ada.topo_model.compile._route_clearance). The document's ``route_clearance``.
     route_clearance: float | None = None
+    # How far the clear walkway in front of and behind a door reaches (metres); no run enters a
+    # door or its walkway. The document's ``door_walkway`` (default compile.DOOR_WALKWAY).
+    door_walkway: float | None = None
+    # The pipe penetration detail's overrides (PipePenetrationDetail fields), ``doc["penetration"]``.
+    penetration: dict | None = None
+    # Keep runs clear of the built beams (a run through a deck passes between the stiffeners).
+    # ``doc["route_around_structure"]``; off by default on this engine, always on for a structure
+    # handed to build_systems(structure=...).
+    route_around_structure: bool = False
     equipment_resolver: Callable | None = None
     cad_scene_resolver: Callable | None = None
     # When True, splice resolved CAD equipment meshes into the assembly as real
@@ -305,6 +314,9 @@ class ProceduralBuilder:
             equipment_cad=bool(doc.get("equipment_cad")),
             no_go_walls=bool(doc.get("no_go_walls")),
             route_clearance=doc.get("route_clearance"),
+            door_walkway=doc.get("door_walkway"),
+            penetration=doc.get("penetration") if isinstance(doc.get("penetration"), dict) else None,
+            route_around_structure=bool(doc.get("route_around_structure")),
             equipment_resolver=equipment_resolver,
             cad_scene_resolver=cad_scene_resolver,
             cad_as_objects=cad_as_objects,
@@ -393,6 +405,12 @@ class ProceduralBuilder:
             doc["no_go_walls"] = True
         if self.route_clearance is not None:
             doc["route_clearance"] = self.route_clearance
+        if self.door_walkway is not None:
+            doc["door_walkway"] = self.door_walkway
+        if self.penetration:
+            doc["penetration"] = dict(self.penetration)
+        if self.route_around_structure:
+            doc["route_around_structure"] = True
         return doc
 
     def to_json(self, path: str | pathlib.Path | None = None, *, indent: int = 2) -> str:
@@ -806,7 +824,9 @@ class ProceduralBuilder:
                 )
         return out
 
-    def build_systems(self) -> None:
+    def build_systems(
+        self, structure: ada.Assembly | ada.Part | None = None, envelope_no_go: bool | None = None
+    ) -> None:
         """Wire each system's ports, route the runs over the model grid and model
         the penetrations where a run crosses a built wall/deck; add the resulting
         ``Systems`` (and ``Penetrations``) parts to the assembly, and register the
@@ -825,20 +845,65 @@ class ProceduralBuilder:
             "systems": [s.model_dump() for s in self.systems],
             "no_go_walls": self.no_go_walls,
             "route_clearance": self.route_clearance,
+            "penetration": self.penetration,
         }
+        from .compile import DOOR_WALKWAY, door_walkways
+        from .penetration import PipePenetrationDetail, plate_penetrations
+
+        spaces = self._world_placed_spaces()
+        walkway = DOOR_WALKWAY if self.door_walkway is None else float(self.door_walkway)
+        walkways = door_walkways(self.openings, spaces, walkway)
+
+        # The structure runs keep clear of: the one handed in (an external engine's), else this
+        # builder's own when the document asks for it.
+        struct = structure if structure is not None else (self.assembly if self.route_around_structure else None)
+        beams: list = []
+        boxes = None
+        if struct is not None:
+            from ._grid import beam_boxes
+
+            beams = list(struct.get_all_physical_objects(by_type=ada.Beam))
+            boxes = beam_boxes(beams, exclude=self._equipment_boxes(0.5))
+
         built_systems: list = []
         self.systems_parts = _build_systems(
             spec_doc,
             self.equipment_map,
-            self._world_placed_spaces(),
+            spaces,
             self.cell_graph,
             self.design_rules,
             built_systems_out=built_systems,
             obstacles=self.obstacles,
+            walkways=walkways,
+            structure_boxes=boxes,
+            envelope_no_go=bool(envelope_no_go) if envelope_no_go is not None else False,
         )
+        if structure is not None and built_systems:
+            # No cell graph knows the external structure's built faces: penetrate its plates
+            # directly wherever a pipe passes through one.
+            plates = list(structure.get_all_physical_objects(by_type=ada.Plate))
+            parts, _crossings = plate_penetrations(
+                built_systems, plates, beams, PipePenetrationDetail.from_options(self.penetration)
+            )
+            if parts:
+                self.systems_parts.append(ada.Part("Penetrations") / parts)
         self.assembly.systems.extend(built_systems)
         for part in self.systems_parts:
             self.assembly.add_part(part)
+
+    def _equipment_boxes(self, grow: float) -> list[tuple]:
+        """``(lo, hi)`` world boxes of the equipment, grown by ``grow``: where a structure's beams
+        are the equipment's own support frame, not structure a run must keep clear of."""
+        import numpy as np
+
+        out = []
+        for eq in [*self.equipment_map.values(), *self.obstacles]:
+            o = np.asarray([float(v) for v in eq.origin])
+            half = np.array([float(eq.lx) / 2, float(eq.ly) / 2, 0.0])
+            lo = o - half - grow
+            hi = o + half + np.array([0.0, 0.0, float(eq.lz)]) + grow
+            out.append((lo, hi))
+        return out
 
     def to_glb(self) -> bytes:
         """Tessellate the assembled model to GLB bytes.

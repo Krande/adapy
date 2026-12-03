@@ -900,6 +900,13 @@ def _doc_model():
         # The gap (metres) a routed run's body keeps from equipment (read by
         # ada.topo_model.compile._build_systems); None = the default margin.
         route_clearance: Optional[float] = None
+        # How far the clear walkway in front of and behind a door reaches (metres); no routed run
+        # enters a door or its walkway (ada.topo_model.compile.door_walkways).
+        door_walkway: Optional[float] = None
+        # Pipe penetration detail overrides (ada.topo_model.penetration.PipePenetrationDetail).
+        penetration: Optional[dict] = None
+        # Keep routed runs clear of the built beams, through the plate fields between stiffeners.
+        route_around_structure: Optional[bool] = None
         # Per-joint detailing option map ``{slug: {enabled, <field>: value}}``.
         # Normally threaded as a query param, but ProceduralBuilder.from_dict
         # accepts it off the document as a fallback, which validate_doc removed.

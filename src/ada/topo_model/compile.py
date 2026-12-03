@@ -411,6 +411,46 @@ def _route_clearance(doc: dict) -> float | None:
     return margin
 
 
+#: How far in front of and behind a door its walkway reaches (metres), when the document does not
+#: say (``doc["door_walkway"]``).
+DOOR_WALKWAY = 1.0
+
+
+def _is_door(opening: TopoOpening) -> bool:
+    return (opening.SUBTYPE or "door") == "door" or opening.FUNCTION == "door"
+
+
+def door_walkways(openings: list, spaces: list[TopoSpace], walkway: float = DOOR_WALKWAY) -> list[tuple]:
+    """``(lo, hi, name)`` for each door in a wall: the door opening, grown ``walkway`` metres out
+    of the wall on both sides -- the clear space people walk through, which no run may enter. Its
+    width and height are the door's. A hatch (an opening in a deck) and a window are not doors.
+    An opening whose box cannot be resolved is skipped."""
+    from ada.config import logger
+
+    config = _SpaceConfig(spaces)
+    out = []
+    for o in openings:
+        try:
+            opening = o if isinstance(o, TopoOpening) else TopoOpening(**o)
+            if not _is_door(opening):
+                continue
+            opening.parent_config = config
+            p1, p2 = opening.get_p1(), opening.get_p2()
+        except Exception as exc:  # noqa: BLE001 - one unreadable opening must not sink the routing
+            logger.warning("procedural: door %r has no box to keep runs out of: %s", getattr(o, "NAME", o), exc)
+            continue
+        lo = [min(float(a), float(b)) for a, b in zip(p1, p2)]
+        hi = [max(float(a), float(b)) for a, b in zip(p1, p2)]
+        size = [h - lw for lw, h in zip(lo, hi)]
+        through = 0 if size[0] <= size[1] else 1
+        if size[2] < min(size[0], size[1]):
+            continue  # thinnest along Z: a hatch in a deck, not a door
+        lo[through] -= float(walkway)
+        hi[through] += float(walkway)
+        out.append((lo, hi, f"{opening.NAME}_walkway"))
+    return out
+
+
 def _wire_systems(specs: list[dict], equipment_map: dict) -> list:
     """Wire each system spec's equipment ports (and site terminals) into a
     connected :class:`~ada.api.systems.base.System`. Connection errors (unknown
@@ -466,6 +506,9 @@ def _build_systems(
     design_rules=None,
     built_systems_out: list | None = None,
     obstacles: list | None = None,
+    walkways: list | None = None,
+    structure_boxes: list | None = None,
+    envelope_no_go: bool = False,
 ) -> list[ada.Part]:
     """Wire each system's equipment ports then drive both engine phases with the
     ``design_rules`` ruleset (plan the routes, plan the penetrations, model the
@@ -479,11 +522,24 @@ def _build_systems(
     ``ada.api.systems.System`` objects (ports connected, ``route_geometry``
     populated) — the caller's hook for registering them on ``Assembly.systems``,
     which this function has no assembly to reach. Optional and additive so the
-    two direct test callers of this private function are unaffected."""
+    two direct test callers of this private function are unaffected.
+
+    Hard obstacles besides the equipment, all optional:
+
+    * ``walkways`` -- ``(lo, hi, name)`` boxes no run may enter: each door opening with the clear
+      walkway in front of and behind it (:func:`door_walkways`). A run crosses a wall through the
+      wall, with a penetration, never through a doorway.
+    * ``structure_boxes`` -- beams as :func:`~ada.topo_model._grid.beam_boxes`; a run keeps the
+      reach of its penetration detail clear of them, so it passes through a plate between the
+      stiffeners (:func:`~ada.topo_model._grid.occupy_structure`).
+    * ``envelope_no_go`` -- the outside of the spaces is no-go
+      (:func:`~ada.topo_model._grid.occupy_envelope`): for a structure with no cell graph, where
+      the outer walls cannot be read off built faces."""
     from ada.config import logger
     from ada.topology import run_design
 
-    from .penetration import standard_design_rules
+    from ._grid import occupy_box, occupy_envelope, occupy_structure
+    from .penetration import PipePenetrationDetail, standard_design_rules
 
     specs = doc.get("systems") or []
     if not specs:
@@ -522,10 +578,27 @@ def _build_systems(
         clearance = half_extent + margin
     # Un-typed equipment boxes (``obstacles``, see equipment_obstacle) have no ports but are
     # still in the way.
+    if structure_boxes:
+        detail = PipePenetrationDetail.from_options(doc.get("penetration"))
+        widest = max((float(getattr(s, "pipe_radius", 0.0) or 0.0) for s in built_systems), default=0.0)
+        thickest = 0.02  # a plate thicker than this is not a deck or a bulkhead
+        reach = max(clearance, detail.footprint_radius(widest, thickest) if widest else clearance)
+        occupy_structure(grid, structure_boxes, reach, clearance)
     for eq in [*equipment_map.values(), *(obstacles or [])]:
         _occupy_equipment(grid, eq, clearance)
+    for lo, hi, name in walkways or []:
+        occupy_box(grid, [v - clearance for v in lo], [v + clearance for v in hi], name)
+    if envelope_no_go:
+        occupy_envelope(grid, spaces)
 
     rules = design_rules if design_rules is not None else standard_design_rules()
+    if isinstance(doc.get("penetration"), dict) and rules.model_penetration is not None:
+        import dataclasses
+
+        detail = PipePenetrationDetail.from_options(doc["penetration"])
+        rules = dataclasses.replace(
+            rules, model_penetration=standard_design_rules(pipe_detail=detail).model_penetration
+        )
     members = _penetration_members(cell_graph)
     # Built EXTERNAL walls are blocked as no-go so nothing routes along the outer
     # skin (a lateral run buried in an envelope plate). They're never crossed
