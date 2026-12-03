@@ -25,7 +25,7 @@ import {
     withSequenceAssets,
     type AnimatedSequenceDoc,
 } from "./animatedSequence";
-import {registerBuilderChannels} from "./builderChannels";
+import {captureBuilderSession, registerBuilderChannels, restoreBuilderSession, type BuilderSession} from "./builderChannels";
 import {captureLayout, layoutChannel, restoreLayout, type LayoutValue} from "./layoutChannel";
 import {registerSequenceChannel} from "./sequenceChannels";
 import {cameraDirector, viewShot} from "./cameraDirector";
@@ -50,6 +50,7 @@ const LOCAL_PREFIX = "ada.viewer.sequence:";
 let recorder: SequenceRecorder | null = null;
 let player: SequencePlayer | null = null;
 let userLayout: LayoutValue | null = null;
+let userBuilder: BuilderSession | null = null;
 
 /** The player, made on first use: the builder's channels and the camera director come with it. */
 export function sequencePlayer(): SequencePlayer {
@@ -140,6 +141,7 @@ export const recordingProgress = () => recorder?.progress() ?? null;
 export function loadSequence(doc: AnimatedSequenceDoc, key: string | null): void {
     // The user's own panels, given back when the sequence is closed.
     userLayout ??= captureLayout();
+    userBuilder ??= captureBuilderSession();
     sequencePlayer().load(doc);
     useSequences.setState({loaded: {name: doc.name, key, duration: doc.duration}});
 }
@@ -148,6 +150,8 @@ export function closeSequence(): void {
     player?.close();
     if (userLayout) restoreLayout(userLayout);
     userLayout = null;
+    if (userBuilder) restoreBuilderSession(userBuilder);
+    userBuilder = null;
     useSequences.setState({loaded: null});
 }
 

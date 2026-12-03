@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import {beforeEach, test} from "node:test";
 
 const {useCellBuilderStore} = await import("@/state/cellBuilderStore");
-const {builderModelChannel, builderResultChannel, builderViewChannel, describeModelChange} = await import("@/state/animation/builderChannels");
+const {builderModelChannel, builderResultChannel, builderViewChannel, describeModelChange, SEQUENCE_MODEL_ID, captureBuilderSession, restoreBuilderSession} = await import("@/state/animation/builderChannels");
 const {SequenceRecorder} = await import("@/state/animation/animatedSequence");
 
 const space = (name: string, x: number) => ({NAME: name, X: x, Y: 0, Z: 0, DX: 6, DY: 5, DZ: 3.5, INCLUDE: true});
@@ -28,7 +28,8 @@ test("the model is read as its document and put back from it, with no undo step"
     const names = Object.values(useCellBuilderStore.getState().cells).map((c) => c.name).sort();
     assert.deepEqual(names, ["Store", "Workshop"]);
     assert.equal(useCellBuilderStore.getState().past.length, 0, "not an edit: nothing to undo");
-    assert.equal(useCellBuilderStore.getState().active?.modelId, "m", "the session stays");
+    // Shown as a session of its own (the builder draws a model only for one), not a stored model.
+    assert.deepEqual(useCellBuilderStore.getState().active, {modelId: SEQUENCE_MODEL_ID, name: "Two-storey module", revision: 0});
     assert.equal(describeModelChange(two, {name: "x", doc: doc(space("Workshop", 0))}), "+1 space");
 });
 
@@ -64,4 +65,17 @@ test("the view is put back as its fields: switching to a result view starts no c
     assert.equal(compiles, 0);
     builderViewChannel.apply(before);
     assert.equal(useCellBuilderStore.getState().repMode, before.repMode);
+});
+
+test("the user's own session is given back when a sequence is closed", () => {
+    useCellBuilderStore.getState().loadFromDoc(doc(space("Mine", 0)));
+    useCellBuilderStore.setState({active: {modelId: "mine", name: "My model", revision: 3}, dirty: true});
+    const session = captureBuilderSession();
+    builderModelChannel.apply({name: "Replayed", doc: doc(space("A", 0), space("B", 6)), revision: 0, dirty: false});
+    assert.equal(useCellBuilderStore.getState().active?.name, "Replayed");
+    restoreBuilderSession(session);
+    const s = useCellBuilderStore.getState();
+    assert.deepEqual(s.active, {modelId: "mine", name: "My model", revision: 3});
+    assert.equal(s.dirty, true);
+    assert.deepEqual(Object.values(s.cells).map((c) => c.name), ["Mine"]);
 });

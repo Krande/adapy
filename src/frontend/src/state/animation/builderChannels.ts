@@ -22,11 +22,17 @@ import type {ProceduralDoc} from "@/services/viewerApi";
 
 import {registerSequenceChannel, type SequenceChannel} from "./sequenceChannels";
 
-/** The model's state: its document and its name; null with no model open. */
+/** The model's state: its document, the session's name and revision and whether it has edits not
+ *  committed (what the builder's header shows); null with no model open. */
 export interface BuilderModelValue {
     name: string | null;
     doc: ProceduralDoc;
+    revision?: number;
+    dirty?: boolean;
 }
+
+/** The model id a sequence's model is shown under: not a stored model, so nothing commits to it. */
+export const SEQUENCE_MODEL_ID = "sequence:model";
 
 /** The result on screen per level of detail: its stored key ("" when it is not stored), or null. */
 export interface BuilderResultValue {
@@ -101,7 +107,7 @@ export const builderModelChannel: SequenceChannel<BuilderModelValue | null> = {
     capture: () => {
         const s = store();
         if (!s.active && !hasEmbeddedDoc(s)) return null;
-        return {name: s.active?.name ?? null, doc: s.toDoc()};
+        return {name: s.active?.name ?? null, doc: s.toDoc(), revision: s.active?.revision ?? 0, dirty: s.dirty};
     },
     subscribe: (onChange) => {
         // A drag changes the model every frame inside one transaction: ten steps a second of it, and
@@ -132,8 +138,19 @@ export const builderModelChannel: SequenceChannel<BuilderModelValue | null> = {
         };
     },
     apply: (value) => {
-        // Not an edit: nothing goes on the undo stack, the session and its history stay.
-        useCellBuilderStore.setState(value ? modelFieldsFromDoc(value.doc) : EMPTY_MODEL);
+        // Not an edit: nothing goes on the undo stack. The builder draws and lists a model only for
+        // a session (`active`), so the sequence's model is shown as one of its own, under an id
+        // nothing is stored under; the user's own session is given back when the sequence is closed
+        // (captureBuilderSession / restoreBuilderSession).
+        const before = store().active;
+        if (!value) {
+            useCellBuilderStore.setState({...EMPTY_MODEL, active: null, dirty: false});
+            return;
+        }
+        const active = value.name !== null ? {modelId: SEQUENCE_MODEL_ID, name: value.name, revision: value.revision ?? 0} : before;
+        useCellBuilderStore.setState({...modelFieldsFromDoc(value.doc), active, dirty: value.dirty ?? false});
+        // A model opened: framed from its own cells, as opening one does.
+        if (!before && active) store().recenterModel();
     },
     describe: describeModelChange,
 };
@@ -243,6 +260,28 @@ export const shellModeChannel: SequenceChannel<string | null> = {
     },
     describe: (value) => `mode ${value ?? "none"}`,
 };
+
+/** The builder as the user had it before a sequence was put on the clock: given back when it is closed. */
+export type BuilderSession = Partial<CellBuilderState>;
+
+const SESSION_FIELDS = [
+    "active", "cells", "loftMembers", "systems", "groups", "docExtras", "unplacedOpenings", "blueprintOptions", "equipmentCad",
+    "designRules", "selectedBlueprint", "selectedDetailing", "dirty", "past", "future", "selection", "selectedCellIds",
+    "repMode", "superimpose", "sideBySide", "cellsVisible", "hiddenCellIds",
+] as const;
+
+export function captureBuilderSession(): BuilderSession {
+    const s = store() as unknown as Record<string, unknown>;
+    return Object.fromEntries(SESSION_FIELDS.map((k) => [k, s[k]])) as BuilderSession;
+}
+
+/** Put the user's builder back: their model and session, and no result a sequence showed. */
+export function restoreBuilderSession(session: BuilderSession): void {
+    const s = store();
+    if (s.resultSourceName) s.hideResult();
+    if (s.detailSourceName) s.hideDetail();
+    useCellBuilderStore.setState(session);
+}
 
 let registered = false;
 
