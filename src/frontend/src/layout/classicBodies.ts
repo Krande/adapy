@@ -27,7 +27,7 @@ import ObjectInfoBox, { ObjectInfoBody } from "@/components/info_box_selected_ob
 import SceneInfoBox from "@/components/info_box_scene/SceneInfoBox";
 import SceneBody from "@/components/info_box_scene/SceneBody";
 import { WebsocketStatusBody, WebsocketStatusBox } from "@/components/WebsocketStatusMenu";
-import SimulationControls, { SimulationBody } from "@/components/simulation/SimulationControls";
+import SimulationControls, { CORE_TAB_LAYOUT, SimulationBody } from "@/components/simulation/SimulationControls";
 import SimulationDataInfoPanel from "@/components/simulation/SimulationDataInfoPanel";
 import ConnectionBuilderPanel, { ConnectionBuilderPanelContent } from "@/components/component_view/ConnectionBuilderPanel";
 import ConsolePanel, { ConsoleBody } from "@/components/console/ConsolePanel";
@@ -99,6 +99,18 @@ export const CLASSIC_PANEL_CONTENTS: Readonly<Record<PanelId, React.ComponentTyp
   [CORE_PANEL_IDS.cellbuilder]: withOptions(CellBuilderBody),
   [CORE_PANEL_IDS.componentList]: asBody(ComponentListBody),
   [CORE_PANEL_IDS.runConsole]: asBody(RunConsoleBody),
+};
+
+/**
+ * The contents core's OWN classic preset frames (its grid and floating panels): the shared map
+ * above, but laid out the classic UI's way where that is a choice -- the Simulation panel with
+ * the FE model before its results and a plugin's grouped tabs folded (`CORE_TAB_LAYOUT`), as
+ * `SimulationControls` has them. A shell's options still win. Another shell takes
+ * `CLASSIC_PANEL_CONTENTS`, whose Simulation panel keeps the defaults unless it asks.
+ */
+export const CORE_PRESET_CONTENTS: Readonly<Record<PanelId, React.ComponentType<PanelProps>>> = {
+  ...CLASSIC_PANEL_CONTENTS,
+  [CORE_PANEL_IDS.simulation]: withOptions(SimulationBody, CORE_TAB_LAYOUT),
 };
 
 type Loader = () => Promise<React.ComponentType<PanelProps>>;

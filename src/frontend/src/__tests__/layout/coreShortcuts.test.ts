@@ -269,6 +269,43 @@ test("a mounted viewer binds every dispatched core key and releases them on unmo
   assert.equal(listeners.size, 0);
 });
 
+test("the three.js-free viewport answers the same core keys as the three.js one", async () => {
+  // It bound only the camera and view keys, so with the builder on it Shift+Enter compiled nothing
+  // (and the gallery, Options, tree-focus and copy keys were dead too).
+  // What is bound while it is on screen: its own chunk's keys (NativeViewport: the viewport's;
+  // nativeViewportHistory: undo / redo) and the viewer's (CanvasWrapper).
+  const { bindViewerShortcutsUnscoped } = await import("@/components/viewer/sceneHelpers/viewerShortcuts");
+  const { historyShortcutHandlers, viewportShortcutHandlers } = await import("@/viewport/api/viewportShortcuts");
+  const { useCellBuilderStore } = await import("@/state/cellBuilderStore");
+  const offOwn = bindCoreShortcuts({ ...viewportShortcutHandlers((run) => ({ run })), ...historyShortcutHandlers((run) => ({ run })) });
+  const offViewer = bindViewerShortcutsUnscoped();
+  const off = () => (offViewer(), offOwn());
+  const release = installShortcutDispatcher();
+  try {
+    const bound = (keys: string) => {
+      const c = chordOf(keys);
+      const s = listShortcuts().find((x) => !x.local && x.keys === keys)!;
+      return !!s.when?.({ key: c.key, shiftKey: c.shiftKey, ctrlKey: c.ctrlKey, metaKey: false, altKey: false, target: { tagName: "DIV" } as any });
+    };
+    // Not the viewer's: the palette's and the marking menu's hosts bind those. Select all reads the
+    // three.js viewport's batched meshes.
+    const notHere = new Set(["core:command-palette", "core:marking-menu", "core:select-all"]);
+    for (const d of dispatched.filter((x) => !notHere.has(x.id))) assert.equal(bound(d.keys), true, `${d.id} is bound`);
+
+    let compiles = 0;
+    const saved = useCellBuilderStore.getState();
+    useCellBuilderStore.setState({ active: "model" as any, dirty: true, compilePreviewSelected: async () => void compiles++ } as any);
+    assert.equal(press("Enter", { shiftKey: true }).defaultPrevented, true);
+    assert.equal(compiles, 1, "Shift+Enter compiled the builder's model");
+    useCellBuilderStore.setState({ active: null } as any);
+    assert.equal(press("Enter", { shiftKey: true }).defaultPrevented, false, "no builder: the key is not ours");
+    useCellBuilderStore.setState(saved, true);
+  } finally {
+    release();
+    off();
+  }
+});
+
 test("Shift+Q and Shift+P open and close their panels through the panel intents", async () => {
   const { setupCameraControlsHandlers } = await import("@/components/viewer/sceneHelpers/setupCameraControlsHandlers");
   const { useMeStore } = await import("@/state/meStore");

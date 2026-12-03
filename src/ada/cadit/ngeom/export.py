@@ -132,10 +132,18 @@ def collect_ngeom_records(
     part: Part,
     *,
     mesh_kinds: bool = False,
+    include_welds: bool = False,
+    include_mass_points: bool = False,
     on_unsupported=None,
     stats_out: dict | None = None,
 ) -> tuple[list[tuple], dict]:
     """Serialize every physical object under ``part`` to one NGEOM record.
+
+    ``include_welds``: also the welds (``Part.get_all_welds()``). A weld is no physical object --
+    the STEP / IFC / FEM writers leave welds out -- but the GLB draws it, as the scene writer
+    (``BatchTessellator.tessellate_part``) does, so the mesh writers ask for them.
+    ``include_mass_points``: draw a ``MassPoint`` as the sphere it is, as the scene writer does,
+    instead of leaving it out as the CAD writers do.
 
     Returns ``(records, stats)`` where records are ``(name, blob, rgba|None, transforms|None,
     [path])`` tuples for the adacpp emitters and stats counts the walk. Raises
@@ -197,6 +205,10 @@ def collect_ngeom_records(
         return levels
 
     objects = part.get_all_physical_objects(pipe_to_segments=True)
+    if include_welds:
+        from itertools import chain
+
+        objects = chain(objects, part.get_all_welds())
     progress = _RECORD_PROGRESS.get()
     if progress is not None:
         # Listed up front for the total only when someone asks.
@@ -207,8 +219,8 @@ def collect_ngeom_records(
     for done, obj in enumerate(objects):
         if progress is not None and done:
             progress(done, total)
-        if isinstance(obj, MassPoint):
-            continue  # no geometry — the Python writers skip these too
+        if isinstance(obj, MassPoint) and not include_mass_points:
+            continue  # a concept, not a part -- the Python STEP / IFC writers skip these too
         n_objects += 1
         transforms = _world_transforms(obj)
         if isinstance(obj, ShapeProxy):
@@ -319,7 +331,7 @@ def native_to_glb(
 
     out_path = pathlib.Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    records, walk = collect_ngeom_records(part)
+    records, walk = collect_ngeom_records(part, include_welds=True)
     stats = adacpp.cad.stream_ngeom_to_glb(
         records,
         str(out_path),
@@ -427,6 +439,40 @@ def _match_scene_writer_hierarchy(doc: dict) -> None:
         h[children[0]][1] = "*"
 
 
+def _add_undrawn_parts(doc: dict, part: Part) -> None:
+    """Give the record writer's ``id_hierarchy`` the parts it has no record below. The C++ writer
+    builds the tree from its records' paths, so a part that draws nothing (an empty one, or one
+    holding only what is not drawn) was missing from it -- where the scene writer's tree lists every
+    part of the model (``GraphStore.add_nodes_from_part``). Matched by name path below the model's
+    root row, so a part already there keeps its id; each one added takes a new id."""
+    for scene in doc.get("scenes") or []:
+        h = (scene.get("extras") or {}).get("id_hierarchy")
+        if not isinstance(h, dict):
+            continue
+        rows = {str(k): v for k, v in h.items() if isinstance(v, list) and len(v) >= 2}
+        roots = [k for k, v in rows.items() if v[1] == "*"]
+        if len(roots) != 1 or str(rows[roots[0]][0]) != str(part.name):
+            continue
+        by_parent: dict[str, dict[str, str]] = {}
+        for k, v in rows.items():
+            by_parent.setdefault(str(v[1]), {}).setdefault(str(v[0]), k)
+        next_id = max((int(k) for k in rows if k.isdigit()), default=0) + 1
+
+        def walk(p, pid: str) -> None:
+            nonlocal next_id
+            for child in p.parts.values():
+                name = str(child.name)
+                cid = by_parent.get(pid, {}).get(name)
+                if cid is None:
+                    cid = str(next_id)
+                    next_id += 1
+                    h[cid] = [name, pid]
+                    by_parent.setdefault(pid, {})[name] = cid
+                walk(child, cid)
+
+        walk(part, roots[0])
+
+
 def _add_design_extension(
     part: Part,
     glb_path: pathlib.Path,
@@ -459,6 +505,7 @@ def _add_design_extension(
         raise ValueError("first GLB chunk is not JSON")
     doc = json.loads(data[20 : 20 + json_len].decode("utf-8"))
     _match_scene_writer_hierarchy(doc)
+    _add_undrawn_parts(doc, part)
     _match_scene_writer_materials(doc)
     _match_scene_writer_nodes(doc)
     ada_ext = doc.setdefault("extensions", {}).setdefault("ADA_EXT_data", {})
@@ -509,7 +556,7 @@ def native_to_mesh(part: Part, out_path: str | pathlib.Path, fmt: str, *, pipeli
 
     out_path = pathlib.Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    records, walk = collect_ngeom_records(part)
+    records, walk = collect_ngeom_records(part, include_welds=True)
     stats = adacpp.cad.stream_ngeom_to_mesh(
         records, str(out_path), fmt, pipeline=pipeline, unit_scale=_unit_scale(part), **_stream_tess_params()
     )

@@ -86,3 +86,50 @@ test("the Simulation button shows for results and for an FE model without any", 
         true,
     );
 });
+
+
+// ----- a plugin's grouped tabs (`asTab.group`), folded only where a UI asks -----------------------
+
+const tab = (id: string, label: string, group?: string) => ({panel: {id}, asTab: {label, ...(group ? {group} : {})}});
+
+test("grouped plugin tabs fold into one entry where the first member was, members in order", async () => {
+    const {simStripItems} = await import("@/components/simulation/simPanelTabs");
+    const tabs = [tab("a", "Other"), tab("run", "Capacity run", "Capacity"), tab("b", "Another"), tab("ov", "Capacity overview", "Capacity"), tab("ref", "Reference", "Capacity")];
+    const items = simStripItems(tabs, true);
+    assert.deepEqual(
+        items.map((i) => (i.kind === "tab" ? i.tab.panel.id : `${i.group}:${i.members.map((m) => m.panel.id).join(",")}`)),
+        ["a", "Capacity:run,ov,ref", "b"],
+    );
+});
+
+test("a UI that does not group shows every plugin tab on its own, as before groups existed", async () => {
+    const {simStripItems} = await import("@/components/simulation/simPanelTabs");
+    const tabs = [tab("run", "Capacity run", "Capacity"), tab("ov", "Capacity overview", "Capacity")];
+    assert.deepEqual(simStripItems(tabs, false).map((i) => (i.kind === "tab" ? i.tab.panel.id : "group")), ["run", "ov"]);
+});
+
+test("a member's sub-tab label drops the group's name", async () => {
+    const {simSubTabLabel, simGroupOf, simStripItems} = await import("@/components/simulation/simPanelTabs");
+    assert.equal(simSubTabLabel("Capacity run", "Capacity"), "Run");
+    assert.equal(simSubTabLabel("capacity overview", "Capacity"), "Overview");
+    assert.equal(simSubTabLabel("Reference", "Capacity"), "Reference");
+    assert.equal(simSubTabLabel("Capacity", "Capacity"), "Capacity");
+    const items = simStripItems([tab("run", "Capacity run", "Capacity"), tab("x", "X")], true);
+    assert.equal(simGroupOf(items, "run")?.group, "Capacity");
+    assert.equal(simGroupOf(items, "x"), null);
+});
+
+test("core's own Simulation panel lays its tabs out its way; the embeddable body keeps the defaults", async () => {
+    // A shell mounting `SimulationBody` (the docked UI) keeps Results first and every plugin tab
+    // on its own unless it passes the options; core's own panel turns both on.
+    // Read from the sources: the components pull in the whole viewer, which this test does not need.
+    const {readFileSync} = await import("node:fs");
+    const controls = readFileSync("src/components/simulation/SimulationControls.tsx", "utf-8");
+    assert.match(controls, /export const CORE_TAB_LAYOUT = \{modelTabFirst: true, groupPluginTabs: true\}/);
+    assert.match(controls, /useSimulationTabs\(forcedTabId, CORE_TAB_LAYOUT\)/, "core's own panel uses its layout");
+    const strip = readFileSync("src/components/simulation/simulationControls/tabs.tsx", "utf-8");
+    assert.match(strip, /modelFirst = false, groupTabs = false/, "the strip's defaults are the layout before these options");
+    const bodies = readFileSync("src/layout/classicBodies.ts", "utf-8");
+    assert.match(bodies, /\[CORE_PANEL_IDS\.simulation\]: withOptions\(SimulationBody\),/, "the shared contents a shell takes keep the defaults");
+    assert.match(bodies, /\[CORE_PANEL_IDS\.simulation\]: withOptions\(SimulationBody, CORE_TAB_LAYOUT\)/, "core's preset contents use core's layout");
+});

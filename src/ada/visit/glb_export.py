@@ -317,7 +317,14 @@ def _write_native(
 
     walk: dict = {}
     records, counts = collect_ngeom_records(
-        model, mesh_kinds=meshes, on_unsupported=on_unsupported if meshes else None, stats_out=walk
+        model,
+        mesh_kinds=meshes,
+        # What the scene writer draws beside the physical objects: the welds and the mass
+        # points' spheres. Left out, a connection's welds vanished from the viewer.
+        include_welds=True,
+        include_mass_points=True,
+        on_unsupported=on_unsupported if meshes else None,
+        stats_out=walk,
     )
     if lines:
         raise NativeExportUnsupported(f"line geometry the GLB writer cannot draw: {lines[:5]}")
