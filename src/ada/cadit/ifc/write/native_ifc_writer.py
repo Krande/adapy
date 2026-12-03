@@ -169,7 +169,7 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
     from ada.api.fasteners import Weld
     from ada.api.shapes import ShapeProxy
     from ada.cadit.ifc.native_caps import member_records_version, writer_records_version
-    from ada.cadit.ifc.plan.model import build_export_plan
+    from ada.cadit.ifc.plan.model import build_export_plan, csg_items
     from ada.cadit.ifc.write.native_member_records import (
         member_record,
         pipe_body_record,
@@ -184,6 +184,7 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
     with_members = member_records_version() >= 1
     with_products = writer_records_version() >= 1
     with_profiles = writer_records_version() >= 2
+    with_csg = writer_records_version() >= 3
     paths_by_level = _legacy_paths(plan)
     records: list[tuple] = []
     skipped = len(plan.skipped)
@@ -242,6 +243,11 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
             continue
         # Non-proxy (or a proxy without a stored blob): serialize the parametric solid_geom().
         try:
+            if with_csg and not prod.openings:
+                items = csg_items(obj)
+                if items is not None:
+                    records.append((name, b"", prod.color, None, None, {**product_record(prod), "items": items}))
+                    continue
             if with_products and isinstance(obj, (PipeSegStraight, PipeSegElbow)):
                 try:
                     body = pipe_body_record(obj, parametric=with_profiles)
@@ -282,6 +288,13 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
     if with_products:
         for port in plan.site_ports:  # a product with no body and no container
             records.append((port.name, b"", None, None, None, port.as_record()))
+    if with_csg:
+        # Part instances: mapped items of their source's body (the sources precede in the stream).
+        written = {r[5].get("guid") for r in records if len(r) > 5 and r[5]}
+        for proxy, mapped in plan.instances:
+            items = [{"source": src, "transform": tf} for src, tf in mapped if src in written]
+            if items:
+                records.append((proxy.name, b"", None, None, None, {**proxy.as_record(), "mapped_items": items}))
     return records, skipped, plan
 
 

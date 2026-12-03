@@ -62,6 +62,7 @@ FEATURES = (
     "materials",
     "spatial",
     "groups",
+    "csg_items",
     "member_profiles",
 )
 
@@ -93,6 +94,9 @@ def _probe(units: str):
     pl = p.add_plate(ada.Plate("pl1", [(0, 0), (2, 0), (2, 2), (0, 2)], 0.02, origin=(0, 0, 3)))
     pl.add_boolean(ada.PrimBox("hole", (0.5, 0.5, 2.9), (1, 1, 3.1)))
     p.add_shape(ada.PrimBox("box1", (6, 0, 0), (7, 1, 1), metadata={"Properties": {"FUNCTION": "eq"}}))
+    p.add_shape(ada.PrimCyl("cyl1", (8, 0, 0), (8, 0, 1), 0.2))
+    p.add_shape(ada.PrimCone("cone1", (9, 0, 0), (9, 0, 1), 0.3))
+    p.add_shape(ada.PrimSphere("sph1", (10, 0, 0.5), 0.4))
     p.add_group("grp1", [b, pl])
     if units != "m":
         a.units = units
@@ -181,11 +185,20 @@ KNOWN_GAPS: dict[str, list[Gap]] = {
             frozenset({"IfcCableSegment", "IfcDuctSegment"}),
         ),
         Gap(
-            "a CSG cylinder (the penetration sleeve) meshes to nothing in the ifcopenshell-written file and to "
-            "a box natively",
-            _DEMO,
+            "a CSG cylinder / cone meshes to nothing in the ifcopenshell-written file (ifcopenshell 0.9 builds "
+            "no shape for them) and to an extrusion natively (adacpp level 3: CSG `items`)",
+            None,
             frozenset({"IfcBuildingElementProxy"}),
-            until=None,
+            until=3,
+        ),
+    ],
+    "csg_items": [
+        Gap(
+            "CSG primitives are written natively from their solid (an extrusion), not as IfcBlock / "
+            "IfcRightCircularCylinder / IfcRightCircularCone / IfcSphere (adacpp level 3: `items`)",
+            None,
+            frozenset({"IfcBuildingElementProxy"}),
+            until=3,
         ),
     ],
     "openings": [],
@@ -284,6 +297,34 @@ def _body_profile(p) -> str | None:
     return None
 
 
+_CSG = {
+    "IfcBlock": ("XLength", "YLength", "ZLength"),
+    "IfcRightCircularCylinder": ("Height", "Radius"),
+    "IfcRightCircularCone": ("Height", "BottomRadius"),
+    "IfcSphere": ("Radius",),
+}
+
+
+def _csg_items(p) -> list | None:
+    """A CSG body's items by class, dimensions and world position (compared by attribute:
+    ifcopenshell 0.9 builds no shape for a cylinder or a cone from either writer), else None."""
+    import ifcopenshell.util.placement as ifc_pl
+
+    out = []
+    world = ifc_pl.get_local_placement(p.ObjectPlacement) if p.ObjectPlacement is not None else np.eye(4)
+    for rep in p.Representation.Representations or []:
+        if rep.RepresentationIdentifier != "Body":
+            continue
+        for item in rep.Items:
+            if item.is_a() not in _CSG:
+                continue
+            loc = item.Position.Location.Coordinates if item.Position is not None else (0.0, 0.0, 0.0)
+            origin = world @ np.array([*loc, 1.0])
+            dims = tuple(round(float(getattr(item, a)), 6) for a in _CSG[item.is_a()])
+            out.append((item.is_a(), dims, tuple(np.round(origin[:3], 6))))
+    return sorted(out) or None
+
+
 @functools.lru_cache(maxsize=None)
 def _oracle(path: pathlib.Path) -> dict:
     f = ifcopenshell.open(str(path))
@@ -314,6 +355,7 @@ def _oracle(path: pathlib.Path) -> dict:
             "materials": sorted({m.Name for m in ifc_el.get_materials(p) if getattr(m, "Name", None)}),
             "parent": (parent.is_a(), parent.Name) if parent is not None else None,
             "profile": _body_profile(p),
+            "csg": _csg_items(p),
             "mat_assoc": sorted(
                 r.RelatingMaterial.is_a() for r in (p.HasAssociations or []) if r.is_a("IfcRelAssociatesMaterial")
             ),
@@ -408,6 +450,8 @@ def _diffs(model: str, feature: str, out_dir: str) -> list[dict]:
                     f"{b['profile']} {b['mat_assoc']}",
                 }
             )
+        elif feature == "csg_items" and a["csg"] is not None and a["csg"] != b["csg"]:
+            out.append({**a, "msg": f"{a['name']} ({a['class']}): {a['csg']} != {b['csg']}"})
         elif feature == "materials" and a["materials"] != b["materials"]:
             out.append({**a, "msg": f"{a['name']} ({a['class']}): {a['materials']} != {b['materials']}"})
     return out

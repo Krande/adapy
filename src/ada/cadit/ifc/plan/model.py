@@ -154,6 +154,141 @@ def material_profile_record(beam) -> dict:
     }
 
 
+def _position_record(pos) -> dict:
+    return {
+        "origin": tuple(float(c) for c in pos.location),
+        "axis": tuple(float(c) for c in pos.axis),
+        "ref": tuple(float(c) for c in pos.ref_direction),
+    }
+
+
+def csg_items(shape) -> list[dict] | None:
+    """A CSG primitive's body as the IFC item the ifcopenshell writer writes for it
+    (``write.shapes``: IfcBlock / IfcRightCircularCylinder / IfcRightCircularCone / IfcSphere), in
+    the shape's own frame; None for any other shape, or where the assembly asks for swept
+    primitives (``swept_primitives``: the body is then a sweep, written from the solid)."""
+    from ada import PrimBox, PrimCone, PrimCyl, PrimSphere
+    from ada.cadit.ifc.write.shapes.swept_primitives import swept_primitives_wanted
+
+    if type(shape) is PrimBox:
+        g = shape.solid_geom().geometry
+        return [
+            {
+                "kind": "block",
+                "position": _position_record(g.position),
+                "x_length": float(g.x_length),
+                "y_length": float(g.y_length),
+                "z_length": float(g.z_length),
+            }
+        ]
+    if type(shape) is PrimSphere:
+        cog = tuple(float(c) for c in shape.cog)
+        return [
+            {
+                "kind": "sphere",
+                "position": {"origin": cog, "axis": (0.0, 0.0, 1.0), "ref": (1.0, 0.0, 0.0)},
+                "radius": float(shape.radius),
+            }
+        ]
+    if type(shape) in (PrimCyl, PrimCone) and not swept_primitives_wanted(shape):
+        g = shape.solid_geom().geometry
+        if type(shape) is PrimCyl:
+            return [
+                {
+                    "kind": "cylinder",
+                    "position": _position_record(g.position),
+                    "height": float(g.height),
+                    "radius": float(g.radius),
+                }
+            ]
+        return [
+            {
+                "kind": "cone",
+                "position": _position_record(g.position),
+                "height": float(g.height),
+                "bottom_radius": float(g.bottom_radius),
+            }
+        ]
+    return None
+
+
+def instances_guid(instance) -> str:
+    """The GlobalId of the proxy a Part instance's mapped items are written on (derived from the
+    instanced object's, so every write of the model states the same one)."""
+    from ada.core.guid import create_guid
+
+    return create_guid(f"ifc-instances:{instance.instance_ref.guid}")
+
+
+def instance_transform(place) -> list[float]:
+    """An instance placement (axes, origin, uniform scale) as 16 floats column-major."""
+    m = np.eye(4)
+    s = float(place.scale)
+    m[:3, 0] = np.asarray(place.xdir, dtype=float) * s
+    m[:3, 1] = np.asarray(place.ydir, dtype=float) * s
+    m[:3, 2] = np.asarray(place.zdir, dtype=float) * s
+    m[:3, 3] = np.asarray(place.origin, dtype=float)
+    return [float(v) for v in m.flatten(order="F")]
+
+
+def _curve_kinds(curve, out: set) -> None:
+    from ada.geom import curves as geo_cu
+
+    out.add(type(curve).__name__)
+    for seg in getattr(curve, "segments", None) or []:
+        out.add(type(seg).__name__)
+        inner = getattr(seg, "parent_curve", None)
+        if inner is not None:
+            _curve_kinds(inner, out)
+    if isinstance(curve, geo_cu.TrimmedCurve):
+        out.add(type(curve.basis_curve).__name__)
+
+
+def native_writer_gaps(assembly) -> list[str]:
+    """What in ``assembly`` adacpp's writer records cannot state yet (as of writer-records level 3),
+    one reason per kind found. A non-empty list keeps the ifcopenshell writer for this model when the
+    native writer is the default (``Assembly.to_ifc(writer=None)``)."""
+    from ada import BeamRevolve
+    from ada.base.ifc_types import SpatialTypes
+    from ada.geom import solids as geo_so
+
+    gaps: list[str] = []
+
+    def add(reason: str) -> None:
+        if reason not in gaps:
+            gaps.append(reason)
+
+    for part in assembly.get_all_parts_in_assembly(include_self=False):
+        if part.ifc_class == SpatialTypes.IfcGrid:
+            add("an IfcGrid level (grid axes)")
+    used = set()
+    for obj in assembly.get_all_physical_objects(pipe_to_segments=True):
+        mat = getattr(obj, "material", None)
+        if mat is not None:
+            used.add(id(mat))
+        if isinstance(obj, BeamRevolve):
+            add("a revolved beam (trimmed-circle axis)")
+            continue
+        try:
+            geo = obj.solid_geom().geometry if hasattr(obj, "solid_geom") else None
+        except Exception:  # noqa: BLE001 - no parametric solid: the blob path decides
+            continue
+        kinds: set = set()
+        if isinstance(geo, geo_so.FixedReferenceSweptAreaSolid):
+            _curve_kinds(geo.directrix, kinds)
+            if {"GradientCurve", "SegmentedReferenceCurve"} & kinds:
+                add("a sweep along an alignment")
+        area = getattr(geo, "swept_area", None)
+        for c in [getattr(area, "outer_curve", None), *(getattr(area, "inner_curves", None) or [])]:
+            if c is not None:
+                _curve_kinds(c, kinds)
+        if "Ellipse" in kinds:
+            add("an elliptical profile")
+    if any(id(m) not in used for m in assembly.get_all_materials()):
+        add("a material no object uses")
+    return gaps
+
+
 def weld_property_sets(weld) -> dict[str, dict]:
     """A weld's property sets: ``Pset_FastenerWeld`` and the adapy reconstruction parameters
     (profile, xdir, the welded members' GlobalIds), which geometry alone cannot carry."""
@@ -281,6 +416,9 @@ class IfcExportPlan:
     #: Relationships other than containment, groups and voids (IfcRelConnectsPorts ...): adacpp's
     #: ``relations`` form, reference attributes as GlobalIds.
     relations: list[dict] = field(default_factory=list)
+    #: Part instances: (proxy, [(source GlobalId, 16-float transform)]) -- an
+    #: IfcBuildingElementProxy of IfcMappedItems of the instanced object's body.
+    instances: list[tuple[PlanObject, list[tuple[str, list[float]]]]] = field(default_factory=list)
     #: Free-standing IfcDistributionPorts at the model boundary (a system's site terminals).
     site_ports: list[PlanObject] = field(default_factory=list)
     #: Objects the walk could not describe, with the reason.
@@ -530,6 +668,17 @@ def build_export_plan(assembly, schema: IfcSchemaInfo | None = None) -> IfcExpor
     for part in assembly.get_all_parts_in_assembly(include_self=True):
         for weld in getattr(part, "welds", None) or []:
             plan.products.append(_weld_product(weld, part.guid))
+
+    for part in assembly.get_all_parts_in_assembly(include_self=True):
+        for instance in (getattr(part, "instances", None) or {}).values():
+            elem = instance.instance_ref
+            proxy = PlanObject(
+                ifc_class="IfcBuildingElementProxy",
+                guid=instances_guid(instance),
+                name=f"{elem.name}_instances",
+                description="Mapped Instances",
+            )
+            plan.instances.append((proxy, [(elem.guid, instance_transform(p)) for p in instance.placements]))
 
     _groups(assembly, plan, levels_by_guid, pipe_segments)
     return plan

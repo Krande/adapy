@@ -528,6 +528,17 @@ class Assembly(Part):
         backend = select_ifc_backend(writer, operation=OP_WRITE, require=require)
         if backend.name == "native" and writer is None and destination == "object":
             backend = select_ifc_backend("ifcopenshell", operation=OP_WRITE)
+        if backend.name == "native" and writer is None and os.environ.get("ADAPY_IFC_BACKEND", "") == "":
+            # The default writer, chosen for this model: what the native records cannot state yet
+            # keeps the ifcopenshell writer where it is installed.
+            from ada.cadit.ifc.backend import IfcOpenShellBackend
+            from ada.cadit.ifc.plan.model import native_writer_gaps
+
+            if IfcOpenShellBackend().available():
+                gaps = native_writer_gaps(self)
+                if gaps:
+                    logger.info(f"to_ifc: the ifcopenshell writer writes this model ({', '.join(gaps)})")
+                    backend = select_ifc_backend("ifcopenshell", operation=OP_WRITE)
         if backend.name == "native":
             kwargs = (
                 {"schema": str(schema).upper()} if schema and str(schema).upper() in ("IFC4", "IFC4X3_ADD2") else {}

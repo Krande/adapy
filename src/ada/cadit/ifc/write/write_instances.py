@@ -46,9 +46,17 @@ def write_mapped_instance(instance: "Instance", f: "file"):
         "IFCPRODUCTDEFINITIONSHAPE", Name=None, Description=None, Representations=[shape_rep]
     )
 
+    from ada.cadit.ifc.plan.model import instances_guid
+
+    guid = instances_guid(instance)  # the one every IFC writer gives it
+    try:
+        if f.by_guid(guid) is not None:
+            guid = create_guid()  # written again on a later sync
+    except RuntimeError:
+        pass
     f.create_entity(
         "IFCBUILDINGELEMENTPROXY",
-        create_guid(),
+        guid,
         None,
         elem.name + "_instances",
         "Mapped Instances",
