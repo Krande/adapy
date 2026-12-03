@@ -231,7 +231,12 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
             // Still this build's result on screen: it now has a stored key, like a server build's.
             if (stored.outcome !== "uploaded" || get().compileJob !== shown || !shown) return;
             set({ compileJob: { ...shown, derivedKey: stored.key } });
-            setProceduralToast(label, { stage: "rendered in browser, stored on the server", derivedKey: stored.key });
+            setProceduralToast(label, {
+              status: "done",
+              progress: 1,
+              stage: "rendered in browser, stored on the server",
+              derivedKey: stored.key,
+            });
           })
           .catch(() => undefined);
       }
