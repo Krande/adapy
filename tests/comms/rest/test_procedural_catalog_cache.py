@@ -33,9 +33,12 @@ from ada.comms.rest.config import (  # noqa: E402
     Settings,
 )
 from ada.comms.rest.procedural import (  # noqa: E402
+    compiled_meta,
+    doc_content_hash,
     procedural_catalog_fp_key,
-    procedural_detailing_glb_key,
+    procedural_compiled_glb_key,
 )
+from ada.comms.rest.procedural_compiled import write_compiled_meta  # noqa: E402
 from ada.comms.rest.queue import Job, JobQueue  # noqa: E402
 from ada.comms.rest.scope import Scope  # noqa: E402
 from ada.comms.rest.storage import Storage  # noqa: E402
@@ -126,15 +129,18 @@ def _wire(monkeypatch, *, doc: dict, live_fp: str):
     return calls
 
 
-def _seed_cached_glb(settings: Settings, sidecar_fp: str | None):
-    """Pre-write the r2 sim GLB (and optionally its catfp sidecar) into the same
-    local storage the app reads, so the compile endpoint sees a cached artifact."""
+def _seed_cached_glb(settings: Settings, doc: dict, sidecar_fp: str | None):
+    """Pre-write the model's stored sim compile of r2 (with the sidecar naming what
+    it was compiled from, and optionally its catfp sidecar) into the same local
+    storage the app reads, so the compile endpoint sees a cached artifact."""
     storage = Storage.from_settings(settings)
     scope = Scope.shared()
-    derived_key = procedural_detailing_glb_key("m1", 2, None, None, "sim", {})
+    derived_key = procedural_compiled_glb_key("m1")
+    meta = compiled_meta(doc_hash=doc_content_hash(doc), revision=2, issued_at=1.0)
 
     async def _seed():
         await storage.put_bytes(scope, derived_key, b"GLB-CACHED", content_encoding="gzip")
+        await write_compiled_meta(storage, scope, derived_key, meta)
         if sidecar_fp is not None:
             await storage.put_bytes(scope, procedural_catalog_fp_key(derived_key), sidecar_fp.encode("utf-8"))
 
@@ -149,7 +155,7 @@ def test_compile_rebuilds_when_catalog_changed(monkeypatch, tmp_path: pathlib.Pa
     settings = _settings(tmp_path)
     doc = {"equipments": [{"NAME": "E1", "DESCRIPTION": "pump-a"}], "systems": []}
     calls = _wire(monkeypatch, doc=doc, live_fp="FP_NEW")
-    _seed_cached_glb(settings, sidecar_fp="FP_OLD")
+    _seed_cached_glb(settings, doc, sidecar_fp="FP_OLD")
 
     app = create_app(settings)
     with TestClient(app) as client:
@@ -172,7 +178,7 @@ def test_compile_serves_cache_when_catalog_unchanged(monkeypatch, tmp_path: path
     settings = _settings(tmp_path)
     doc = {"equipments": [{"NAME": "E1", "DESCRIPTION": "pump-a"}], "systems": []}
     calls = _wire(monkeypatch, doc=doc, live_fp="FP_SAME")
-    _seed_cached_glb(settings, sidecar_fp="FP_SAME")
+    _seed_cached_glb(settings, doc, sidecar_fp="FP_SAME")
 
     app = create_app(settings)
     with TestClient(app) as client:
@@ -190,7 +196,7 @@ def test_compile_rebuilds_when_sidecar_missing(monkeypatch, tmp_path: pathlib.Pa
     settings = _settings(tmp_path)
     doc = {"equipments": [{"NAME": "E1", "DESCRIPTION": "pump-a"}], "systems": []}
     calls = _wire(monkeypatch, doc=doc, live_fp="FP_NEW")
-    _seed_cached_glb(settings, sidecar_fp=None)
+    _seed_cached_glb(settings, doc, sidecar_fp=None)
 
     app = create_app(settings)
     with TestClient(app) as client:
@@ -217,7 +223,7 @@ def test_compile_catalog_independent_model_ignores_fingerprint(monkeypatch, tmp_
 
     calls = _wire(monkeypatch, doc=doc, live_fp="unused")
     monkeypatch.setattr(db_module, "get_catalog_fingerprint", _fp_should_not_run)
-    _seed_cached_glb(settings, sidecar_fp=None)
+    _seed_cached_glb(settings, doc, sidecar_fp=None)
 
     app = create_app(settings)
     with TestClient(app) as client:

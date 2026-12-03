@@ -215,11 +215,28 @@ async def test_equipment_bbox_bypasses_the_cached_blob_short_circuit(storage):
 
 @pytest.mark.asyncio
 async def test_other_kinds_short_circuit_on_a_cached_blob(storage):
-    job = _job("procedural_build", conversion_options={})
+    # A procedural build's key holds whatever compiled last (one stored compile per
+    # model), so it is cached only when the stored compile IS this compile: same
+    # fingerprint in its sidecar.
+    from ada.comms.rest.procedural import compiled_meta
+    from ada.comms.rest.procedural_compiled import write_compiled_meta
+
+    meta = compiled_meta(doc_hash="0123456789abcdef", revision=1, issued_at=1.0)
+    job = _job("procedural_build", conversion_options={"fingerprint": meta["fingerprint"]})
     await storage.put_bytes(Scope.shared(), job.derived_key, b"built")
+    await write_compiled_meta(storage, Scope.shared(), job.derived_key, meta)
     queue = _FakeQueue(job)
     await _process_one(job.job_id, queue, storage, None, None)
     assert queue.updates == [{"status": "done", "stage": "cached", "progress": 1.0, "error": None}]
+
+
+@pytest.mark.asyncio
+async def test_a_procedural_build_is_not_cached_by_another_compile(storage):
+    job = _job("procedural_build", conversion_options={"fingerprint": "not-what-is-stored"})
+    await storage.put_bytes(Scope.shared(), job.derived_key, b"built by another compile")
+    queue = _FakeQueue(job)
+    await _process_one(job.job_id, queue, storage, None, None)
+    assert queue.updates[0] == {"status": "running", "stage": "loading", "progress": 0.05}
 
 
 @pytest.mark.asyncio

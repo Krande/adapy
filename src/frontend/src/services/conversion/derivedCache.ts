@@ -107,13 +107,45 @@ const GIVE_UP: Record<number, string> = {
     415: "the server does not take this source",
 };
 
-function reason(err: unknown): string {
+export function reason(err: unknown): string {
     if (err instanceof ApiError) return `HTTP ${err.status}${err.detail ? `: ${err.detail}` : ""}`;
     return err instanceof Error ? err.message : String(err);
 }
 
-function mib(n: number): string {
+export function mib(n: number): string {
     return `${(n / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+export interface RetryOutcome {
+    /** "uploaded"; "skipped": a status a retry cannot change (`giveUp`); "failed": out of attempts. */
+    outcome: "uploaded" | "skipped" | "failed";
+    /** 1-based attempt that settled it. */
+    attempt: number;
+    /** Why it was skipped or failed. */
+    why: string;
+}
+
+/** The background-upload discipline every browser-made product shares: `put` retried on a network
+ * or server failure after 2 s, 4 s, 8 s, ...; given up at once, quietly, on a status in `giveUp`
+ * (no write access, refused as out of date, ...). Never throws. */
+export async function putWithRetry(
+    put: () => Promise<unknown>,
+    opts: {attempts?: number; sleep: (ms: number) => Promise<void>; giveUp: Record<number, string>},
+): Promise<RetryOutcome> {
+    const attempts = Math.max(1, opts.attempts ?? ATTEMPTS);
+    let last: unknown = null;
+    for (let i = 0; i < attempts; i++) {
+        if (i > 0) await opts.sleep(BACKOFF_MS * 2 ** (i - 1));
+        try {
+            await put();
+            return {outcome: "uploaded", attempt: i + 1, why: ""};
+        } catch (err) {
+            last = err;
+            const why = err instanceof ApiError ? opts.giveUp[err.status] : undefined;
+            if (why) return {outcome: "skipped", attempt: i + 1, why};
+        }
+    }
+    return {outcome: "failed", attempt: attempts, why: reason(last)};
 }
 
 /**
@@ -193,28 +225,23 @@ async function uploadWhenShown(
         // No lookup (an older server): upload, as before the lookup existed.
     }
 
-    const attempts = Math.max(1, opts.attempts ?? ATTEMPTS);
-    let last: unknown = null;
-    for (let i = 0; i < attempts; i++) {
-        if (i > 0) await sleep(BACKOFF_MS * 2 ** (i - 1));
-        try {
-            await api.putDerivedBlob(job.scope, job.sourceKey, job.target, job.bytes as BodyInit, {
+    const r = await putWithRetry(
+        () =>
+            api.putDerivedBlob(job.scope, job.sourceKey, job.target, job.bytes as BodyInit, {
                 sourceEtag: job.sourceEtag ?? null,
-            });
-            dropLocalDerived(job.scope, key);
-            log(`${label}: stored on the server in the background (${mib(job.bytes.byteLength)}${i ? `, attempt ${i + 1}` : ""})`);
-            return "uploaded";
-        } catch (err) {
-            last = err;
-            const why = err instanceof ApiError ? GIVE_UP[err.status] : undefined;
-            if (why) {
-                keepLocalDerivedUnstored(job.scope, key);
-                log(`${label}: not stored on the server (${why}); the next open converts again`);
-                return "skipped";
-            }
-        }
+            }),
+        {attempts: opts.attempts, sleep, giveUp: GIVE_UP},
+    );
+    if (r.outcome === "uploaded") {
+        dropLocalDerived(job.scope, key);
+        log(`${label}: stored on the server in the background (${mib(job.bytes.byteLength)}${r.attempt > 1 ? `, attempt ${r.attempt}` : ""})`);
+        return "uploaded";
     }
     keepLocalDerivedUnstored(job.scope, key);
-    log(`${label}: background upload failed after ${attempts} attempts (${reason(last)}); the next open converts again`);
+    if (r.outcome === "skipped") {
+        log(`${label}: not stored on the server (${r.why}); the next open converts again`);
+        return "skipped";
+    }
+    log(`${label}: background upload failed after ${r.attempt} attempts (${r.why}); the next open converts again`);
     return "failed";
 }

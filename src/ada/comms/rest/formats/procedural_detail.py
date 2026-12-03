@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import io
+import time
 import traceback as tb_module
 
 import asyncpg
@@ -52,6 +53,8 @@ async def _run_procedural_detail(
 
     job_id = job.job_id
     opts = job.conversion_options or {}
+    # The order of a compile a route did not stamp (``issued_at``): when it started here.
+    started_at_wall = time.time()
     model_id = opts.get("model_id")
     entrypoint = opts.get("detailing_entrypoint")
     structural_ifc_key = opts.get("structural_ifc_key")
@@ -79,9 +82,22 @@ async def _run_procedural_detail(
         text = f"{header}\n{run_log['body']}" if run_log["body"] else header
         run_log["key"] = await _put_run_log(storage, scope, model_id, job_id, text) or ""
 
+    async def _drop_handoff() -> None:
+        # The structural handoff is this compile's alone (keyed by a per-compile
+        # token): once the stage has finished with it, either way, it goes, so it never
+        # accumulates beside the model's one stored compile. Not before: a stage that
+        # dies mid-way is redelivered and reads it again.
+        for handoff in (structural_ifc_key, structural_sections_key):
+            if handoff:
+                try:
+                    await storage.delete(scope, handoff)
+                except Exception:
+                    logger.debug("procedural_detail: could not remove handoff %s", handoff)
+
     async def _fail(stage: str, msg: str, trace: str | None = None) -> None:
         await queue.update(job_id, status=JOB_STATUS_ERROR, stage=stage, error=msg)
         await _write_run_log(f"failed at {stage}: {msg}")
+        await _drop_handoff()
         await _audit_done(
             db_pool,
             job_id,
@@ -182,20 +198,40 @@ async def _run_procedural_detail(
             return
         await _write_run_log("ok", _assemble_compile_log(log_handler, stdout_buf, None))
 
+    from ..procedural import compiled_meta
+    from ..procedural_compiled import SUPERSEDED, store_compiled
+
+    meta = compiled_meta(
+        doc_hash=str(opts.get("doc_hash") or ""),
+        revision=opts.get("revision"),
+        issued_at=opts.get("issued_at") or started_at_wall,
+        engine=opts.get("engine"),
+        lod=lod,
+        detailing=opts.get("detailing"),
+        detailing_options=opts.get("detailing_options"),
+        source="worker",
+        preview=False,
+        run=job_id,
+    )
     try:
         await queue.update(job_id, stage="upload", progress=0.90)
-        await storage.put_bytes(scope, job.derived_key, glb_bytes, content_encoding="gzip")
+        outcome = await store_compiled(storage, scope, job.derived_key, glb_bytes, meta, model_id=model_id)
     except Exception as exc:
         logger.exception("worker: procedural_detail upload failed for %s", model_id)
         await _fail("upload", str(exc), tb_module.format_exc())
         return
+    superseded = outcome == SUPERSEDED
+    await _drop_handoff()
 
     # The external detail output rides on the same catalog state as its structural
     # stage; stamp its own sidecar so the endpoint's staleness check on derived_key works.
-    await _write_catalog_fp_sidecar(storage, scope, job.derived_key, job.conversion_options)
+    if not superseded:
+        await _write_catalog_fp_sidecar(storage, scope, job.derived_key, job.conversion_options)
 
     await _prune_run_logs(storage, scope, model_id, run_log["key"])
-    await queue.update(job_id, status=JOB_STATUS_DONE, stage="ready", progress=1.0, error=None)
+    await queue.update(
+        job_id, status=JOB_STATUS_DONE, stage="superseded" if superseded else "ready", progress=1.0, error=None
+    )
     await _audit_done(
         db_pool,
         job_id,
@@ -302,6 +338,13 @@ async def _run_procedural_relocations(
 
 class ProceduralDetailHandler(SyntheticFormatHandler if not False else SourceFormatHandler):
     kind = "procedural_detail"
+
+    async def is_cached(self, storage, scope, job: Job) -> bool:
+        """As the build's: the stored compile is this compile, not just present."""
+        from ..procedural_compiled import stored_compile_matches
+
+        fingerprint = (job.conversion_options or {}).get("fingerprint")
+        return await stored_compile_matches(storage, scope, job.derived_key, fingerprint)
 
     async def run(self, job: Job, ctx: JobContext) -> None:
         await _run_procedural_detail(

@@ -64,6 +64,9 @@ class JobContext:
     settings: ConversionSettings | None = None
     fetch: SourceFetch | None = None
     model_row: dict | None = None
+    #: Which delivery of the job's queue message this is (JetStream's ``num_delivered``; 1 the
+    #: first time). A plugin job hands it to an entrypoint that asks (``delivery``).
+    delivery: int = 1
 
 
 class FormatHandler(Protocol):

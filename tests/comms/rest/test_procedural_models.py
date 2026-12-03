@@ -472,11 +472,24 @@ def test_compile_cached_short_circuit(pg_client: TestClient, tmp_path: pathlib.P
     assert r.status_code == 201, r.text
     model_id = r.json()["id"]
     try:
-        # seed the derived blob for revision 0 in the app's local storage root
-        key = procedural_glb_key(model_id, 0)
+        # seed the model's stored compile of revision 0 (GLB + the sidecar naming the
+        # doc it was compiled from) in the app's local storage root
+        import json
+
+        from ada.comms.rest.procedural import (
+            compiled_meta,
+            doc_content_hash,
+            procedural_compiled_glb_key,
+            procedural_compiled_meta_key,
+        )
+
+        doc = pg_client.get(f"/api/scopes/shared/procedural-models/{model_id}").json()["doc"]
+        key = procedural_compiled_glb_key(model_id)
         target = tmp_path / "shared" / key
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"glTF-fake")
+        meta = compiled_meta(doc_hash=doc_content_hash(doc), revision=0, issued_at=1.0)
+        (tmp_path / "shared" / procedural_compiled_meta_key(key)).write_text(json.dumps(meta))
 
         r = pg_client.post(f"/api/scopes/shared/procedural-models/{model_id}/compile")
         assert r.status_code == 200, r.text

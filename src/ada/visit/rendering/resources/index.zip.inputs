@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 b2e873c796b4576be3b767d8a02bc44e2aaa110bab5407e97324aefca79daab2
-bundle-sha256 d7d16877981bce24bb52f96a5bf811ca1b9a9b88039ce51ffb78165a5e4796d5
+inputs-sha256 23be172f6949ea6b219828e5da8c617617af1f1b0f74032785a5a66c2c55934b
+bundle-sha256 a4fbe0c114e623db9353ee942bf4cf64078ff9942afbae8392565e93c5f0f5c9
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -96,7 +96,7 @@ src/frontend/src/components/admin/ProviderAccessSection.tsx a10bef5521fa7a188cf8
 src/frontend/src/components/admin/ProviderMaxParallel.tsx 05702c465a8f38ecd5f7e2807bde81328f072d40
 src/frontend/src/components/admin/ProviderSchedulesSection.tsx 5e1be24dcbbad851d42f80788d1967dad98ccd63
 src/frontend/src/components/admin/ProviderSplitsSection.tsx 5573dcb2981c9f09cdd7d9416f49db0722c77d7a
-src/frontend/src/components/admin/ProviderSweepRuns.tsx feb8dfe91088fd8ab1769da650984d696990b9cd
+src/frontend/src/components/admin/ProviderSweepRuns.tsx 47ec49948a14ce2dad15f643d10d6332466609f4
 src/frontend/src/components/admin/ProvidersTab.tsx b18c9fd3acff57b4f195795ea4c0c31a810e2370
 src/frontend/src/components/admin/ReferenceDataSection.tsx 4d6bb4eb3d9bb2181ea0020350ade23723535a62
 src/frontend/src/components/admin/RobotBundlesTab.tsx d7e521f60ccf968bb85175ee23048bdfdce14192
@@ -788,7 +788,7 @@ src/frontend/src/services/api/adminDb.ts a3f17a907ab8db6647fac717741869982748b9d
 src/frontend/src/services/api/adminProjects.ts 9b17e65014ad038a75bf4146d78dc1873679dd56
 src/frontend/src/services/api/adminStorage.ts 876bfae91e89de6e2bab9d720f589f92b7c120f8
 src/frontend/src/services/api/adminUsers.ts d83f7cea824196aed0f217df739542733266ecbb
-src/frontend/src/services/api/assetSchedules.ts 8570cbf18c2d6d4f416980519dc778165d2914a1
+src/frontend/src/services/api/assetSchedules.ts 79efc2de6b704349a7f4a31fb4944da55cd2f4ff
 src/frontend/src/services/api/assets.ts a5bec4ae2fcbb103ec421565333ea28209105180
 src/frontend/src/services/api/attributeSearch.ts 2e8b69481d9cd8ca6fe45a655407537eb04e0227
 src/frontend/src/services/api/auth.ts e284808556c4231159e39c8a99f9ed8e136da12b
@@ -809,7 +809,7 @@ src/frontend/src/services/api/nodeRelations.ts dd4b4d1505f1192b150410e429b1e9ffd
 src/frontend/src/services/api/pluginAccess.ts b210166704684d6a0c38e2f7fa4fe044d83c91ee
 src/frontend/src/services/api/plugins.ts 4c51d95b8533376961bd1825dbabbc24bdacd091
 src/frontend/src/services/api/preferences.ts 9ebaeb668d5d1681b54b483c2ae8fc58f4099597
-src/frontend/src/services/api/procedural.ts e0d39c8928280f8daa5d7310ab099c18fc356955
+src/frontend/src/services/api/procedural.ts 3d3f656446ab4bca5266e479f8ae2e80fb160d6c
 src/frontend/src/services/api/proceduralCatalog.ts f715b85f4f36eb6e5032454c0bee45c04912a3ad
 src/frontend/src/services/api/providerGrants.ts 885a4e3b322284018422a2e40a96c7030a910a7f
 src/frontend/src/services/api/referenceData.ts fb96b0c0abb9c0d6e6e6c49f604e6e889b07b8d7
@@ -830,9 +830,9 @@ src/frontend/src/services/assets.ts 5aa618bc75f15a02d86755c542e04920dc6d85bd
 src/frontend/src/services/audit/wasmSweep.ts 0606b25383ef8f32cc03c1bbc1a4ea6b22cfa311
 src/frontend/src/services/auth/oidc.ts f3cbdaaa7aa853d8dda3b9fb28ac962d862f7069
 src/frontend/src/services/capabilities/index.ts 93810f5190aa7b35a9a5d789b286ec0852c5560c
-src/frontend/src/services/capabilities/rest_capabilities.ts 6e562c3247f81870bbe112bbbcf52be2068c5444
-src/frontend/src/services/capabilities/types.ts 032521aa4efc6db22b4735a327394860381686b6
-src/frontend/src/services/capabilities/ws_capabilities.ts fe8dd4959ed8593bd15bb6e50c149f0855a09698
+src/frontend/src/services/capabilities/rest_capabilities.ts 023b628e40d935f3d028a186f28143ab37c949c1
+src/frontend/src/services/capabilities/types.ts c44364d1f6198dddcf1edf679cc84dce60bd2fc2
+src/frontend/src/services/capabilities/ws_capabilities.ts 1d8b838351418b9892dc27011767253e1918b242
 src/frontend/src/services/clash/browserClashCheck.ts b7f83bf44c716eb7f9e671e7d1778bb896ccd99e
 src/frontend/src/services/clash/contactRuns.ts 23c81d8f4cd4aad43868fa6610644706155db4c0
 src/frontend/src/services/clashSpecProviders.ts 7b03e19f9fec35fcd8e8b2929969fff72400cb3c
@@ -852,7 +852,8 @@ src/frontend/src/services/compute/proceduralIo.ts f7e684809a05baffefe760eb5e4668
 src/frontend/src/services/compute/workerAccess.ts dac06a83c02d2e730a666207b0065630a03a9b28
 src/frontend/src/services/connectionScopes.ts 62aad2eeeb80610b74e844e1dcbbe8fcb3e7915a
 src/frontend/src/services/conversion/browserProgress.ts 3e41cd08b907d3bd3db419394f9aae9a50920d94
-src/frontend/src/services/conversion/derivedCache.ts f86b827660aa861a80882f641230f6c8bf278e57
+src/frontend/src/services/conversion/compiledUpload.ts a6d4dc949fa801cd817cc91f8107aacc3ca79727
+src/frontend/src/services/conversion/derivedCache.ts 92f300ea81bcc4bbc4c32f68627f62432f1be102
 src/frontend/src/services/conversion/index.ts 22975a09c23cd860f40887a3a017939b5d1507a1
 src/frontend/src/services/conversion/localDerived.ts 68fd4aaf6cc11d6488b2fe40879e2f13db89139e
 src/frontend/src/services/conversion/nativeBrepWriterPipeline.ts bdc760a921eab02a855c333ec6a992ef85d1fe7b
@@ -911,7 +912,7 @@ src/frontend/src/services/simulations/schemaForm.ts a6dfb0fbe08e0034e688ed717660
 src/frontend/src/services/sweepTracking.ts a46c50184a2822613bb0e3fa718893de3520adea
 src/frontend/src/services/transport.ts 3073a48c1dc02347859f8a3bccdcb184697e799f
 src/frontend/src/services/treeSets.ts 80efd31f057f07b6b76f00d5fff099da545bc69c
-src/frontend/src/services/viewerApi.ts e226bd544fe41d256165dec1746ff30f83c87b13
+src/frontend/src/services/viewerApi.ts 66282b60715aa02e81067661a7b2dfc3062dda39
 src/frontend/src/services/viewerControl/answer.ts cfa797841f7f57a0ab21a9a764b14cc545c9f1b7
 src/frontend/src/services/viewerControl/commands.ts 4c72ce5e05ad9e408ededea2e8a044f2cf09c62d
 src/frontend/src/services/viewerControl/desktop.ts f4157bbbfbae6f699d5df1b6fd8eb79201a82919
@@ -953,7 +954,7 @@ src/frontend/src/state/cellbuilder/fieldHelp.ts 92ca4f5686aa7a4546ffc9202e722a17
 src/frontend/src/state/cellbuilder/groupViewStore.ts 01672d7ec3afcb1252f3a2eaffe26db9289b0c29
 src/frontend/src/state/cellbuilder/historySlice.ts 4bb39882aad14a52ee6f95e9c09ae3cec8400294
 src/frontend/src/state/cellbuilder/index.ts 705c69de3031d62a9cb0f61ba7d2f5f21d3c5bcb
-src/frontend/src/state/cellbuilder/jobsSlice.ts 74865dc49d5c3a640e1244539d0824434d9c0e59
+src/frontend/src/state/cellbuilder/jobsSlice.ts dc468c6ef15a978ed71f2a421a1f9df533528714
 src/frontend/src/state/cellbuilder/loftCells.ts 73255b57c593140150fb926989ac77d0a3a85832
 src/frontend/src/state/cellbuilder/loftSlice.ts 2fe546e29f6a4072cd64314d033bdcf050a09fb5
 src/frontend/src/state/cellbuilder/mirrorSlice.ts 405ce28b9c609284da3b99d6fa5d34c636d48d95

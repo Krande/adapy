@@ -571,7 +571,7 @@ def test_an_old_sweep_resumes_in_the_store(monkeypatch):
     async def idle(pool, provider):
         return None
 
-    async def rearm(pool, run_id):
+    async def rearm(pool, run_id, **kw):
         spawned["rearmed"] = True
         return []
 

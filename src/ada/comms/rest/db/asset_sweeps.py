@@ -9,11 +9,12 @@ from typing import Any, Optional
 
 import asyncpg
 
-from ..run_driver import RunBeat
+from ..run_driver import INSTANCE_ID, RunAdopted, RunBeat
 from .asset_changes import _iso, _loads
 
 #: A ``running`` sweep whose driver has not stamped its heartbeat for this long is reported as
-#: ``interrupted``: its API process is gone, and nothing else will finish it.
+#: ``interrupted``: its API process is gone. A live API instance then adopts it
+#: (:func:`resume_asset_sweep_run` with ``auto``; migration 062).
 HEARTBEAT_STALE_S = 300
 
 
@@ -43,6 +44,12 @@ def _run_row(r) -> dict:
         # the full-export run it queued; a follow-up run's link back.
         "warnings": _loads(r["warnings"]) or [],
         "summary": _loads(r["summary"]) or {},
+        # Who drives it, and how often it was resumed after its driver was lost (migration 062).
+        "owner": r["owner"],
+        "resumed_count": r["resumed_count"],
+        "auto_resumed_count": r["auto_resumed_count"],
+        "last_resumed_at": _iso(r["last_resumed_at"]),
+        "last_resumed_by": r["last_resumed_by"],
     }
 
 
@@ -65,6 +72,7 @@ def _item_row(r) -> dict:
 _RUN_COLS = (
     "id, scope, provider, plugin_id, job, settings, schedule_id, requested_by, requested_via, status, total, "
     "created_at, heartbeat_at, finished_at, error, skip_position, warnings, summary, "
+    "owner, resumed_count, auto_resumed_count, last_resumed_at, last_resumed_by, "
     f"(heartbeat_at < NOW() - INTERVAL '{HEARTBEAT_STALE_S} seconds') AS stale"
 )
 _ITEM_COLS = (
@@ -87,17 +95,19 @@ async def insert_asset_sweep_run(
     schedule_id: Optional[str] = None,
     excluded: frozenset[str] = frozenset(),
     summary: Optional[dict] = None,
+    owner: str = INSTANCE_ID,
 ) -> dict:
     """The run and its items in one transaction: a sweep is listed whole or not at all. Items for
     ``excluded`` collections start ``excluded`` instead of ``pending``: not run unless someone
     ticks them back on while the sweep has not reached them. ``summary`` seeds the run's facts
-    (a follow-up run's ``apply_changes_run_id``)."""
+    (a follow-up run's ``apply_changes_run_id``). ``owner``: the API instance that drives it."""
     async with pool.acquire() as conn, conn.transaction():
         row = await conn.fetchrow(
             f"""
             INSERT INTO asset_sweep_runs
-                (scope, provider, plugin_id, job, settings, schedule_id, requested_by, requested_via, total, summary)
-            VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10::jsonb)
+                (scope, provider, plugin_id, job, settings, schedule_id, requested_by, requested_via, total, summary,
+                 owner)
+            VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10::jsonb, $11)
             RETURNING {_RUN_COLS}
             """,
             scope,
@@ -110,6 +120,7 @@ async def insert_asset_sweep_run(
             requested_via,
             len(collections),
             json.dumps(summary or {}),
+            owner,
         )
         await conn.executemany(
             "INSERT INTO asset_sweep_items (run_id, position, collection, status, message) VALUES ($1, $2, $3, $4, $5)",
@@ -165,17 +176,24 @@ async def running_asset_sweep(pool: asyncpg.Pool, *, provider: str) -> Optional[
     return _run_row(row) if row else None
 
 
-async def heartbeat_asset_sweep_run(pool: asyncpg.Pool, run_id: str) -> Optional[str]:
+async def heartbeat_asset_sweep_run(pool: asyncpg.Pool, run_id: str, *, owner: str = INSTANCE_ID) -> Optional[str]:
     """Stamp the heartbeat; returns the run's status, so the driver sees a cancel -- as a
-    :class:`RunBeat`, which also carries a pending "skip current" request."""
+    :class:`RunBeat`, which also carries a pending "skip current" request.
+
+    Only the run's OWNER stamps it. When another API instance adopted the run, or this one handed
+    it off at shutdown (owner cleared), the heartbeat raises :class:`RunAdopted`: the driver stops
+    without touching the run, and two drivers never drive one run."""
     row = await pool.fetchrow(
         """
-        UPDATE asset_sweep_runs SET heartbeat_at = NOW() WHERE id = $1
+        UPDATE asset_sweep_runs SET heartbeat_at = NOW() WHERE id = $1 AND owner IS NOT DISTINCT FROM $2
         RETURNING status, skip_position, skip_requested_by
         """,
         run_id,
+        owner,
     )
     if row is None:
+        if await pool.fetchval("SELECT TRUE FROM asset_sweep_runs WHERE id = $1", run_id):
+            raise RunAdopted(run_id)
         return None
     return RunBeat(row["status"], row["skip_position"], row["skip_requested_by"])
 
@@ -229,11 +247,12 @@ REQUEUE_FROM = ("error", "busy", "skipped")
 
 
 async def requeue_asset_sweep_item(
-    pool: asyncpg.Pool, run_id: str, position: int, *, by: Optional[str]
+    pool: asyncpg.Pool, run_id: str, position: int, *, by: Optional[str], owner: str = INSTANCE_ID
 ) -> Optional[dict]:
     """Put a failed item back to ``pending`` so it runs again. Returns ``{"reopened": bool, "item":
     {position, collection, fetch_job_id, publish_job_id}}`` -- ``reopened`` when the run had already
-    finished (``done`` / ``error``) and is ``running`` again, to be driven by a new driver -- or None
+    finished (``done`` / ``error``) and is ``running`` again, to be driven by a new driver (owned by
+    ``owner``) -- or None
     when the item is not in a state to re-queue (:data:`REQUEUE_FROM`) or the run was cancelled or
     is interrupted (resume it instead)."""
     async with pool.acquire() as conn, conn.transaction():
@@ -269,10 +288,11 @@ async def requeue_asset_sweep_item(
             await conn.execute(
                 """
                 UPDATE asset_sweep_runs SET status = 'running', error = NULL, finished_at = NULL,
-                    heartbeat_at = NOW(), skip_position = NULL, skip_requested_by = NULL
+                    heartbeat_at = NOW(), skip_position = NULL, skip_requested_by = NULL, owner = $2
                 WHERE id = $1
                 """,
                 run_id,
+                owner,
             )
     return {"reopened": reopened, "item": dict(item)}
 
@@ -332,24 +352,53 @@ async def cancel_asset_sweep_run(pool: asyncpg.Pool, run_id: str) -> bool:
 RESUMED_ITEM = "runs again: it was in flight when the sweep was interrupted"
 
 
-async def resume_asset_sweep_run(pool: asyncpg.Pool, run_id: str) -> Optional[list[dict]]:
-    """Re-arm an INTERRUPTED sweep (``running`` with a stale heartbeat) for a new driver.
+#: Automatic resumes of one run (since its last manual one) before it is left for a human.
+AUTO_RESUME_CAP = 5
+
+
+async def resume_asset_sweep_run(
+    pool: asyncpg.Pool,
+    run_id: str,
+    *,
+    by: Optional[str] = None,
+    auto: bool = False,
+    max_auto: int = AUTO_RESUME_CAP,
+    owner: str = INSTANCE_ID,
+) -> Optional[list[dict]]:
+    """Re-arm an INTERRUPTED sweep (``running`` with a stale heartbeat) for a new driver -- THE
+    CLAIM: one conditional UPDATE, so of two API instances (or two clicks) resuming one run at once
+    exactly one gets it; the other's UPDATE re-reads the row after the first commits, finds a fresh
+    heartbeat and moves nothing. A run whose driver still beats is never matched.
 
     Stamps the heartbeat -- so the run reads ``running`` again and a second resume of it is refused
-    -- clears a skip request nobody acted on, and puts every item that was in flight back to
-    ``pending``: its job's answer was never recorded, so the collection runs again from the start.
-    Done, failed and skipped items are kept as they are. Returns the items that were in flight
-    (their old job ids, for the caller to cancel), or None when the run is not interrupted -- not
-    running at all, or its driver is still alive."""
+    -- makes ``owner`` its driver, clears a skip request nobody acted on, counts the resume
+    (``resumed_count``, ``last_resumed_at`` / ``_by``) and puts every item that was in flight back
+    to ``pending``. Done, failed and skipped items are kept as they are.
+
+    ``auto``: an API instance adopting the run on its own. Refused (None) once ``max_auto``
+    automatic resumes have happened since the last manual one; a manual resume starts that count
+    again.
+
+    Returns the items that were in flight -- their old status, job ids and the fetch's summary key
+    and target, for the caller to re-attach to or cancel -- or None when the run is not interrupted
+    (not running at all, or its driver is still alive) or an automatic resume is over the cap."""
     async with pool.acquire() as conn, conn.transaction():
         row = await conn.fetchrow(
             f"""
-            UPDATE asset_sweep_runs SET heartbeat_at = NOW(), skip_position = NULL, skip_requested_by = NULL
+            UPDATE asset_sweep_runs SET heartbeat_at = NOW(), skip_position = NULL, skip_requested_by = NULL,
+                owner = $2, resumed_count = resumed_count + 1,
+                auto_resumed_count = CASE WHEN $3 THEN auto_resumed_count + 1 ELSE 0 END,
+                last_resumed_at = NOW(), last_resumed_by = $4
             WHERE id = $1 AND status = 'running'
               AND heartbeat_at < NOW() - INTERVAL '{HEARTBEAT_STALE_S} seconds'
+              AND (NOT $3 OR auto_resumed_count < $5)
             RETURNING id
             """,
             run_id,
+            owner,
+            auto,
+            by,
+            max_auto,
         )
         if row is None:
             return None
@@ -357,16 +406,53 @@ async def resume_asset_sweep_run(pool: asyncpg.Pool, run_id: str) -> Optional[li
             """
             UPDATE asset_sweep_items i SET status = 'pending', message = $2, error = NULL,
                 started_at = NULL, finished_at = NULL, worker_slot = FALSE
-            FROM (SELECT position, fetch_job_id, publish_job_id FROM asset_sweep_items
+            FROM (SELECT position, status, fetch_job_id, publish_job_id, fetch_key, fetch_target
+                  FROM asset_sweep_items
                   WHERE run_id = $1 AND (status IN ('fetching', 'publishing', 'waiting') OR worker_slot)
                   FOR UPDATE) old
             WHERE i.run_id = $1 AND i.position = old.position
-            RETURNING i.position, i.collection, old.fetch_job_id, old.publish_job_id
+            RETURNING i.position, i.collection, old.status, old.fetch_job_id, old.publish_job_id, old.fetch_key,
+                old.fetch_target
             """,
             run_id,
             RESUMED_ITEM,
         )
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        item = dict(r)
+        item["fetch_target"] = _loads(item["fetch_target"])
+        out.append(item)
+    return out
+
+
+async def interrupted_asset_sweep_runs(pool: asyncpg.Pool) -> list[dict]:
+    """``[{id, provider, job, auto_resumed_count}]`` of every ``running`` run whose heartbeat is
+    stale -- no live driver owns it -- oldest first: what an API instance may adopt. A cancelled or
+    finished run is never among them."""
+    rows = await pool.fetch(
+        f"""
+        SELECT id, provider, job, auto_resumed_count FROM asset_sweep_runs
+        WHERE status = 'running' AND heartbeat_at < NOW() - INTERVAL '{HEARTBEAT_STALE_S} seconds'
+        ORDER BY created_at
+        """
+    )
+    return [{**dict(r), "id": str(r["id"])} for r in rows]
+
+
+async def hand_off_asset_sweep_runs(pool: asyncpg.Pool, *, owner: str = INSTANCE_ID) -> list[str]:
+    """At shutdown, once this instance's drivers have stopped: every run it owns is left for another
+    instance to adopt AT ONCE -- owner cleared and heartbeat expired, rather than 300 s of silence
+    first. Its items and the provider jobs in flight are left exactly as they are. Returns the ids."""
+    rows = await pool.fetch(
+        f"""
+        UPDATE asset_sweep_runs SET owner = NULL,
+            heartbeat_at = NOW() - INTERVAL '{HEARTBEAT_STALE_S + 1} seconds'
+        WHERE status = 'running' AND owner = $1
+        RETURNING id
+        """,
+        owner,
+    )
+    return [str(r["id"]) for r in rows]
 
 
 async def update_asset_sweep_item(pool: asyncpg.Pool, run_id: str, position: int, **fields: Any) -> None:
@@ -380,13 +466,17 @@ async def update_asset_sweep_item(pool: asyncpg.Pool, run_id: str, position: int
         "timings",
         "started_at",
         "finished_at",
+        "fetch_key",
+        "fetch_target",
     )
+    jsonb = ("timings", "fetch_target")
     sets, args = [], [run_id, position]
     for name, value in fields.items():
         if name not in allowed:
             raise ValueError(f"not an asset_sweep_items column: {name}")
-        args.append(json.dumps(value) if name == "timings" else value)
-        sets.append(f"{name} = ${len(args)}{'::jsonb' if name == 'timings' else ''}")
+        # A target of None is no target (SQL NULL); timings are always a document.
+        args.append(json.dumps(value) if name in jsonb and (value is not None or name == "timings") else value)
+        sets.append(f"{name} = ${len(args)}{'::jsonb' if name in jsonb else ''}")
     if not sets:
         return
     await pool.execute(

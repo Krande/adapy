@@ -27,6 +27,8 @@ export interface ProceduralModelSummary {
   created_at: string | null;
   updated_at: string | null;
   latest_glb_key?: string | null;
+  /** A compile is stored but is not of the current revision: it needs a recompile. */
+  latest_glb_stale?: boolean;
 }
 
 export interface ProceduralModelDetail extends ProceduralModelSummary {
@@ -104,6 +106,36 @@ export interface ProceduralCompileResponse {
   job_id: string | null;
   derived_key: string;
   cached: boolean;
+}
+
+/** The stamp a browser-built compile stores itself with (POST .../compiled/ticket),
+ * asked for when the compile STARTS: the server's doc hash, the revision it is based
+ * on and the server-clock order of the compile, so a compile finishing late never
+ * overwrites a newer one. `key` is the model's one stored compile of the variant. */
+export interface ProceduralCompiledTicket {
+  key: string;
+  lod: "sim" | "detail";
+  engine: string | null;
+  revision: number;
+  doc_hash: string;
+  /** The doc is the current revision's own (not an uncommitted edit). */
+  committed: boolean;
+  issued_at: number;
+  fingerprint: string;
+}
+
+/** What the model's stored compile is (GET .../compiled). `current`: a compile of
+ * the model's current document; a stored compile that is not is stale. */
+export interface ProceduralCompiledStatus {
+  key: string;
+  exists: boolean;
+  current: boolean;
+  revision: number | null;
+  doc_hash: string | null;
+  model_revision: number;
+  model_doc_hash: string;
+  source: "worker" | "browser" | null;
+  issued_at: number | null;
 }
 
 /** Result of staging an uploaded workbook for import. `engine` is the slug read
@@ -345,6 +377,69 @@ export const proceduralApi = {
       r,
       `previewProceduralModel(${modelId})`,
     );
+  },
+
+  /** The stamp a browser compile of `doc` stores itself with (see ProceduralCompiledTicket). */
+  async proceduralCompiledTicket(
+    scope: ScopeUrl,
+    modelId: string,
+    doc: unknown,
+    opts?: { lod?: "sim" | "detail"; engine?: string | null },
+  ): Promise<ProceduralCompiledTicket> {
+    const params = new URLSearchParams();
+    if (opts?.lod === "detail") params.set("lod", "detail");
+    if (opts?.engine) params.set("engine", opts.engine);
+    const r = await authedFetch(
+      `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/procedural-models/${encodeURIComponent(modelId)}/compiled/ticket${toQueryString(params)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ doc }),
+      },
+    );
+    return jsonOrThrow<ProceduralCompiledTicket>(r, `proceduralCompiledTicket(${modelId})`);
+  },
+
+  /** Store a browser-built compile as the model's stored compile (overwriting it). Throws
+   * ApiError: 409 when a newer compile is stored or the model moved on, 401/403 when this
+   * user may not write the scope. */
+  async putProceduralCompiled(
+    scope: ScopeUrl,
+    modelId: string,
+    bytes: Uint8Array,
+    ticket: ProceduralCompiledTicket,
+  ): Promise<{ key: string; current: boolean }> {
+    const params = new URLSearchParams({
+      lod: ticket.lod,
+      revision: String(ticket.revision),
+      doc_hash: ticket.doc_hash,
+      issued_at: String(ticket.issued_at),
+    });
+    if (ticket.engine) params.set("engine", ticket.engine);
+    const r = await authedFetch(
+      `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/procedural-models/${encodeURIComponent(modelId)}/compiled?${params.toString()}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "model/gltf-binary" },
+        body: bytes as BodyInit,
+      },
+    );
+    return jsonOrThrow<{ key: string; current: boolean }>(r, `putProceduralCompiled(${modelId})`);
+  },
+
+  /** What the model's stored compile is, and whether it is current (`?lod`, `?detailed`). */
+  async proceduralCompiledStatus(
+    scope: ScopeUrl,
+    modelId: string,
+    opts?: { lod?: "sim" | "detail"; detailed?: boolean },
+  ): Promise<ProceduralCompiledStatus> {
+    const params = new URLSearchParams();
+    if (opts?.lod === "detail") params.set("lod", "detail");
+    if (opts?.detailed) params.set("detailed", "1");
+    const r = await authedFetch(
+      `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/procedural-models/${encodeURIComponent(modelId)}/compiled${toQueryString(params)}`,
+    );
+    return jsonOrThrow<ProceduralCompiledStatus>(r, `proceduralCompiledStatus(${modelId})`);
   },
 
   /** Fetch the log of ONE compile run. Pass `runId` — the `job_id` the

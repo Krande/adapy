@@ -7,6 +7,7 @@ Always-on tests drive the sweep with a fake transport, storage and DB; the live-
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 import os
@@ -23,6 +24,7 @@ from fastapi import HTTPException
 from ada.comms.rest import db as dbm
 from ada.comms.rest.routes import asset_schedules as sched
 from ada.comms.rest.routes import asset_sweeps as sweeps
+from ada.comms.rest.run_driver import INSTANCE_ID, RunAdopted, wait_for_job
 from ada.comms.rest.scope import Scope
 
 POSTGRES_URL = os.environ.get("ADA_TEST_POSTGRES_URL", "").strip()
@@ -772,8 +774,9 @@ def _resume_world(monkeypatch, *, status="interrupted", specs=None, busy=None, r
     async def scope_of(pool, scope, user):
         return Scope.shared()
 
-    async def rearm(pool, run_id):
+    async def rearm(pool, run_id, **kw):
         seen["rearmed"] = True
+        seen["claim"] = kw
         return (
             [{"position": 1, "collection": "BETA", "fetch_job_id": "old-fetch", "publish_job_id": None}]
             if rearmed is None
@@ -829,7 +832,7 @@ async def test_resume_refuses_what_is_not_interrupted_or_cannot_run(monkeypatch)
 @pytest.mark.asyncio
 async def test_two_resumes_of_one_sweep_start_one_driver(monkeypatch):
     # The second finds the run already re-armed (the database answers None): refused, not doubled.
-    async def already(pool, run_id):
+    async def already(pool, run_id, **kw):
         return None
 
     ctx, seen = _resume_world(monkeypatch)
@@ -866,7 +869,15 @@ async def test_resume_rearms_only_an_interrupted_sweep_against_postgres():
         assert (await dbm.get_asset_sweep_run(pool, rid))["status"] == "interrupted"
 
         [moved] = await dbm.resume_asset_sweep_run(pool, rid)
-        assert moved == {"position": 1, "collection": "BETA", "fetch_job_id": "f1", "publish_job_id": "p1"}
+        assert moved == {
+            "position": 1,
+            "collection": "BETA",
+            "status": "publishing",
+            "fetch_job_id": "f1",
+            "publish_job_id": "p1",
+            "fetch_key": None,
+            "fetch_target": None,
+        }
         full = await dbm.get_asset_sweep_run(pool, rid)
         assert full["status"] == "running"
         assert [i["status"] for i in full["items"]] == ["done", "pending", "pending", "excluded"]
@@ -1631,3 +1642,449 @@ async def test_a_provider_that_declares_no_choice_gets_no_option(world):
     )
     [opts] = (e["options"] for e in w.enqueued)
     assert "source_root" not in opts and "collection_choices" not in opts
+
+
+# --- a restart does not end a sweep: adoption, re-attaching, hand-off, the cap ----------------------
+
+
+async def _pg_run(pool, provider: str, collections: list[str], *, owner: str = "pod-old", **kw) -> str:
+    run = await dbm.insert_asset_sweep_run(
+        pool,
+        scope="providers",
+        provider=provider,
+        plugin_id="vendor-plugin",
+        job="project-sweep",
+        settings={},
+        collections=collections,
+        requested_by="tester",
+        requested_via="user",
+        owner=owner,
+        **kw,
+    )
+    return run["id"]
+
+
+async def _go_stale(pool, run_id: str) -> None:
+    await pool.execute("UPDATE asset_sweep_runs SET heartbeat_at = NOW() - INTERVAL '1 hour' WHERE id = $1", run_id)
+
+
+def _adoption_world(monkeypatch, provider: str, *, job_states=None, summaries=()):
+    """Fakes around a REAL database for :func:`sweeps.adopt_interrupted_sweeps`: the provider is
+    online, a driver is "spawned" by recording it, and only ``provider``'s runs are candidates (the
+    scratch database may hold others). Answers ``(ctx, seen)``."""
+    seen = {"cancelled": [], "spawned": []}
+    job_states = job_states or {}
+
+    async def sweep_entry(ctx, prov, job):
+        return [SPEC], (SPEC, SWEEP_ENTRY)
+
+    def spawn(coro, name):
+        f = coro.cr_frame.f_locals
+        seen["spawned"].append({"name": name, "run": f.get("run"), "collections": f.get("collections")})
+        coro.close()
+
+    real_candidates = dbm.interrupted_asset_sweep_runs
+
+    async def candidates(pool):
+        mine = {str(r["id"]) for r in await pool.fetch("SELECT id FROM asset_sweep_runs WHERE provider = $1", provider)}
+        return [c for c in await real_candidates(pool) if c["id"] in mine]
+
+    async def status(job_id):
+        st = job_states.get(job_id)
+        return None if st is None else SimpleNamespace(status=st, payload={})
+
+    async def cancel(job_id):
+        seen["cancelled"].append(job_id)
+        return True
+
+    async def get_bytes(scope, key):
+        if key not in summaries:
+            raise FileNotFoundError(key)
+        return b"{}"
+
+    monkeypatch.setattr(sweeps, "sweep_entry", sweep_entry)
+    monkeypatch.setattr(sweeps, "spawn", spawn)
+    monkeypatch.setattr(dbm, "interrupted_asset_sweep_runs", candidates)
+    monkeypatch.setattr(sweeps, "_ADOPT_NOTED", {})
+    ctx = SimpleNamespace(
+        jobs=SimpleNamespace(status=status, cancel=cancel), storage=SimpleNamespace(get_bytes=get_bytes)
+    )
+    return ctx, seen
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_two_instances_racing_for_a_stale_run_exactly_one_adopts_it_against_postgres():
+    pool = await dbm.init_pool(POSTGRES_URL)
+    provider = f"test-{uuid.uuid4().hex[:8]}"
+    try:
+        rid = await _pg_run(pool, provider, ["ALPHA", "BETA"])
+        await dbm.update_asset_sweep_item(pool, rid, 0, status="fetching", fetch_job_id="f0")
+        await _go_stale(pool, rid)
+        # Four instances (old and new pods of a rolling update) claim it at the same moment.
+        got = await asyncio.gather(
+            *(dbm.resume_asset_sweep_run(pool, rid, by=f"auto: pod-{i}", auto=True, owner=f"pod-{i}") for i in range(4))
+        )
+        winners = [i for i, g in enumerate(got) if g is not None]
+        assert len(winners) == 1
+        [w] = winners
+        assert [i["position"] for i in got[w]] == [0]  # the in-flight item came back once, to the winner
+        run = await dbm.get_asset_sweep_run(pool, rid)
+        assert run["status"] == "running" and run["owner"] == f"pod-{w}"
+        assert run["resumed_count"] == 1 and run["auto_resumed_count"] == 1
+        assert run["last_resumed_by"] == f"auto: pod-{w}" and run["last_resumed_at"]
+        # Should the old driver still be alive somewhere, it is fenced out: its heartbeat raises and
+        # stamps nothing. The new owner's lands.
+        with pytest.raises(RunAdopted):
+            await dbm.heartbeat_asset_sweep_run(pool, rid, owner="pod-old")
+        assert await dbm.heartbeat_asset_sweep_run(pool, rid, owner=f"pod-{w}") == "running"
+    finally:
+        await pool.execute("DELETE FROM asset_sweep_runs WHERE provider = $1", provider)
+        await dbm.close_pool(pool)
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_a_run_whose_driver_still_beats_is_never_adopted_against_postgres(monkeypatch):
+    pool = await dbm.init_pool(POSTGRES_URL)
+    provider = f"test-{uuid.uuid4().hex[:8]}"
+    try:
+        ctx, seen = _adoption_world(monkeypatch, provider)
+        rid = await _pg_run(pool, provider, ["ALPHA"])
+        await dbm.heartbeat_asset_sweep_run(pool, rid, owner="pod-old")
+        # Four minutes of silence is still a live driver (the threshold is five).
+        await pool.execute(
+            "UPDATE asset_sweep_runs SET heartbeat_at = NOW() - INTERVAL '240 seconds' WHERE id = $1", rid
+        )
+        assert await dbm.interrupted_asset_sweep_runs(pool) == []
+        assert await sweeps.adopt_interrupted_sweeps(ctx, pool) == []
+        assert await dbm.resume_asset_sweep_run(pool, rid, auto=True, owner="pod-new") is None
+        assert await dbm.resume_asset_sweep_run(pool, rid, owner="pod-new") is None  # nor by hand
+        run = await dbm.get_asset_sweep_run(pool, rid)
+        assert run["owner"] == "pod-old" and run["resumed_count"] == 0 and seen["spawned"] == []
+    finally:
+        await pool.execute("DELETE FROM asset_sweep_runs WHERE provider = $1", provider)
+        await dbm.close_pool(pool)
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_adoption_resumes_with_the_right_item_states_and_reattaches_live_fetches_against_postgres(monkeypatch):
+    pool = await dbm.init_pool(POSTGRES_URL)
+    provider = f"test-{uuid.uuid4().hex[:8]}"
+    try:
+        ctx, seen = _adoption_world(
+            monkeypatch,
+            provider,
+            job_states={"f-running": "running", "f-dead": "error"},
+            summaries={"_derived/staged", "_derived/pub"},
+        )
+        names = ["ALPHA", "BETA", "GAMMA", "DELTA", "EPS", "ZETA", "ETA", "THETA"]
+        rid = await _pg_run(pool, provider, names, excluded=frozenset({"ETA"}))
+        up = dbm.update_asset_sweep_item
+        await up(pool, rid, 0, status="done", revision="r1", timings={"total_ms": 5})
+        # Fetched and staged while the API was down: its summary is in the store.
+        await up(pool, rid, 1, status="fetching", fetch_job_id="f-staged", fetch_key="_derived/staged")
+        # Still exporting on its worker.
+        await up(pool, rid, 2, status="fetching", fetch_job_id="f-running", fetch_key="_derived/running")
+        # Was publishing: the fetch answered, the publish is redone.
+        await up(
+            pool, rid, 3, status="publishing", fetch_job_id="f-pub", fetch_key="_derived/pub", publish_job_id="p-old"
+        )
+        # Its job failed meanwhile: runs again from the start.
+        await up(pool, rid, 4, status="fetching", fetch_job_id="f-dead", fetch_key="_derived/dead")
+        await up(pool, rid, 7, status="error", error="boom")
+        await _go_stale(pool, rid)
+
+        assert await sweeps.adopt_interrupted_sweeps(ctx, pool) == [rid]
+        run = await dbm.get_asset_sweep_run(pool, rid)
+        assert [i["status"] for i in run["items"]] == [
+            "done", "pending", "pending", "pending", "pending", "pending", "excluded", "error",
+        ]  # fmt: skip
+        assert run["items"][0]["timings"] == {"total_ms": 5}
+        assert run["owner"] == INSTANCE_ID and run["last_resumed_by"] == f"auto: {INSTANCE_ID}"
+        # The jobs worth having are kept, the rest cancelled -- as the manual Resume would.
+        assert sorted(seen["cancelled"]) == ["f-dead", "p-old"]
+        [driver] = seen["spawned"]
+        assert driver["name"] == f"asset-sweep-{rid}" and driver["collections"] == names
+        hints = driver["run"]["reattach"]
+        assert {p: (h["job_id"], h["staged"]) for p, h in hints.items()} == {
+            1: ("f-staged", True),
+            2: ("f-running", False),
+            3: ("f-pub", True),
+        }
+        # Adopted: a second pass (another instance) finds nothing.
+        assert await sweeps.adopt_interrupted_sweeps(ctx, pool) == []
+    finally:
+        await pool.execute("DELETE FROM asset_sweep_runs WHERE provider = $1", provider)
+        await dbm.close_pool(pool)
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_item_reattaches_to_its_fetch_instead_of_asking_the_provider_again(world):
+    w = world(fetch_summaries={"GAMMA": {"asset_staging_id": "s-g"}})
+    # ALPHA's fetch finished and staged while no driver ran; BETA's is still running and then ends.
+    w.blobs["_derived/old-a"] = gzip.compress(json.dumps({"asset_staging_id": "s-a"}).encode())
+    w.blobs["_derived/old-b"] = gzip.compress(json.dumps({"asset_staging_id": "s-b"}).encode())
+    for s in ("s-a", "s-b"):
+        w.blobs[f"assets/_staging/{s}/csg.db"] = b"x"
+    w.jobs_status["f-b"] = "done"
+    run = {
+        **RUN,
+        "reattach": {
+            0: {"job_id": "f-a", "key": "_derived/old-a", "target": None, "staged": True},
+            1: {"job_id": "f-b", "key": "_derived/old-b", "target": None, "staged": False},
+        },
+    }
+    await sweeps._drive(
+        w.ctx,
+        None,
+        run,
+        scope_obj=Scope.shared(),
+        spec=SPEC,
+        entry=SWEEP_ENTRY,
+        collections=["ALPHA", "BETA", "GAMMA"],
+        user=None,
+    )
+    # Only GAMMA asked the provider; the two re-attached items published what their old jobs staged.
+    assert [e["options"]["project"] for e in w.enqueued] == ["GAMMA"]
+    assert sorted(p["staged"]["csg.db"].split("/")[2] for p in w.published) == ["s-a", "s-b", "s-g"]
+    assert [w.items[i]["status"] for i in range(3)] == ["done", "done", "done"]
+    assert w.items[0]["fetch_job_id"] == "f-a" and w.items[0]["message"] == sweeps.REATTACHED_ITEM
+    assert w.items[0]["timings"]["reattached_fetch"] == "f-a" and "fetch_ms" not in w.items[0]["timings"]
+    assert w.items[1]["timings"]["reattached_fetch"] == "f-b" and "fetch_ms" in w.items[1]["timings"]
+    # A fresh fetch records where its summary lands: what a later resume re-attaches by.
+    assert w.items[2]["fetch_key"] == w.enqueued[0]["derived_key"] and w.items[2]["fetch_target"] is None
+    assert run["reattach"] == {} and w.finished == ("done", None)
+
+
+@pytest.mark.asyncio
+async def test_a_driver_that_lost_its_run_stops_without_touching_it(world, monkeypatch):
+    """Another instance adopted the run (or this one handed it off): the old driver's next beat
+    raises, and it neither cancels the provider job nor writes the item or the run."""
+    w = world(fetch_summaries={"ALPHA": {"asset_staging_id": "s-a"}})
+    beats = {"n": 0}
+
+    async def heartbeat(pool, run_id):
+        beats["n"] += 1
+        if beats["n"] > 1:
+            raise RunAdopted(run_id)
+        return "running"
+
+    monkeypatch.setattr(dbm, "heartbeat_asset_sweep_run", heartbeat)
+    with pytest.raises(RunAdopted):
+        await sweeps._drive(
+            w.ctx, None, RUN, scope_obj=Scope.shared(), spec=SPEC, entry=SWEEP_ENTRY, collections=["ALPHA"], user=None
+        )
+    assert w.jobs_status["fetch-1"] == "done"  # not cancelled
+    assert w.items[0]["status"] == "fetching" and "finished_at" not in w.items[0]
+    assert w.finished is None and w.slots_held == 1  # the slot is the new driver's to settle
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_the_shutdown_hand_off_makes_the_run_adoptable_at_once_against_postgres(monkeypatch):
+    pool = await dbm.init_pool(POSTGRES_URL)
+    provider = f"test-{uuid.uuid4().hex[:8]}"
+    try:
+        rid = await _pg_run(pool, provider, ["ALPHA"], owner=INSTANCE_ID)
+        await dbm.update_asset_sweep_item(pool, rid, 0, status="fetching", fetch_job_id="f-live", fetch_key="_d/k")
+        cancelled = []
+
+        async def status(job_id):
+            return SimpleNamespace(status="running", payload={})
+
+        async def cancel(job_id):
+            cancelled.append(job_id)
+            return True
+
+        ctx = SimpleNamespace(jobs=SimpleNamespace(status=status, cancel=cancel))
+        # This instance's driver, polling the provider's job.
+        driver = asyncio.create_task(
+            wait_for_job(
+                ctx, "f-live", timeout_s=3600, beat=lambda: dbm.heartbeat_asset_sweep_run(pool, rid), poll_s=0.01
+            )
+        )
+        monkeypatch.setattr(sweeps, "_SWEEP_DRIVERS", {rid: driver})
+        await asyncio.sleep(0.1)
+        assert rid not in [c["id"] for c in await dbm.interrupted_asset_sweep_runs(pool)]
+
+        assert rid in await sweeps.hand_off_sweeps(pool)
+        assert driver.cancelled() and cancelled == []  # the provider job goes on
+        # Adoptable now, not five minutes from now.
+        assert rid in [c["id"] for c in await dbm.interrupted_asset_sweep_runs(pool)]
+        run = await dbm.get_asset_sweep_run(pool, rid)
+        assert run["status"] == "interrupted" and run["owner"] is None
+        assert run["items"][0]["status"] == "fetching" and run["items"][0]["fetch_job_id"] == "f-live"
+        with pytest.raises(RunAdopted):  # a straggler of the old driver stamps nothing
+            await dbm.heartbeat_asset_sweep_run(pool, rid)
+        [item] = await dbm.resume_asset_sweep_run(pool, rid, by="auto: pod-new", auto=True, owner="pod-new")
+        assert item["fetch_job_id"] == "f-live" and item["fetch_key"] == "_d/k" and item["status"] == "fetching"
+    finally:
+        await pool.execute("DELETE FROM asset_sweep_runs WHERE provider = $1", provider)
+        await dbm.close_pool(pool)
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_automatic_resumes_stop_at_the_cap_and_a_human_starts_the_count_again_against_postgres(monkeypatch):
+    pool = await dbm.init_pool(POSTGRES_URL)
+    provider = f"test-{uuid.uuid4().hex[:8]}"
+    try:
+        ctx, seen = _adoption_world(monkeypatch, provider)
+        rid = await _pg_run(pool, provider, ["ALPHA"])
+        for n in range(3):
+            await _go_stale(pool, rid)
+            assert await sweeps.adopt_interrupted_sweeps(ctx, pool, cap=3) == [rid]
+        await _go_stale(pool, rid)
+        # The fourth time it is left for a human: neither the pass nor a direct claim takes it.
+        assert await sweeps.adopt_interrupted_sweeps(ctx, pool, cap=3) == []
+        assert await dbm.resume_asset_sweep_run(pool, rid, auto=True, max_auto=3, owner="pod-x") is None
+        run = await dbm.get_asset_sweep_run(pool, rid)
+        assert run["status"] == "interrupted" and len(seen["spawned"]) == 3
+        assert run["resumed_count"] == 3 and run["auto_resumed_count"] == 3
+        assert any("Not resumed automatically" in w for w in run["warnings"])
+        # A human's Resume goes on, and gives the run its automatic resumes back.
+        assert await dbm.resume_asset_sweep_run(pool, rid, by="admin", owner="pod-y") is not None
+        run = await dbm.get_asset_sweep_run(pool, rid)
+        assert run["resumed_count"] == 4 and run["auto_resumed_count"] == 0 and run["last_resumed_by"] == "admin"
+    finally:
+        await pool.execute("DELETE FROM asset_sweep_runs WHERE provider = $1", provider)
+        await dbm.close_pool(pool)
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_a_cancelled_run_is_never_adopted_against_postgres(monkeypatch):
+    pool = await dbm.init_pool(POSTGRES_URL)
+    provider = f"test-{uuid.uuid4().hex[:8]}"
+    try:
+        ctx, seen = _adoption_world(monkeypatch, provider)
+        rid = await _pg_run(pool, provider, ["ALPHA", "BETA"])
+        await dbm.update_asset_sweep_item(pool, rid, 0, status="fetching", fetch_job_id="f0")
+        assert await dbm.cancel_asset_sweep_run(pool, rid)
+        await _go_stale(pool, rid)  # however long ago it last beat
+        assert await dbm.interrupted_asset_sweep_runs(pool) == []
+        assert await sweeps.adopt_interrupted_sweeps(ctx, pool) == []
+        assert await dbm.resume_asset_sweep_run(pool, rid, auto=True, owner="pod-new") is None
+        run = await dbm.get_asset_sweep_run(pool, rid)
+        assert run["status"] == "cancelled" and run["resumed_count"] == 0 and seen["spawned"] == []
+    finally:
+        await pool.execute("DELETE FROM asset_sweep_runs WHERE provider = $1", provider)
+        await dbm.close_pool(pool)
+
+
+# --- "not now": a provider that asks to be retried later -----------------------------------------
+
+
+LOCKED = {
+    "asset_retry_later": True,
+    "status": "project_locked",
+    "retry_after_s": 0,
+    "message": "the project is open in another session",
+}
+
+
+def _retry_world(world, monkeypatch, summaries: list[dict]):
+    """A world whose ALPHA answers ``summaries`` in turn, with re-queue and pending read from it."""
+    w = world(fetch_summaries={"ALPHA": summaries[0]})
+    answers = iter(summaries)
+    real_enqueue = w.enqueue
+
+    async def enqueue(ctx, **kw):
+        w.fetch_summaries["ALPHA"] = next(answers)
+        return await real_enqueue(ctx, **kw)
+
+    async def requeue(pool, run_id, position, *, by=None):
+        w.items[position]["status"] = "pending"
+        return {"reopened": False, "item": {"position": position, "collection": "ALPHA"}}
+
+    async def pending(pool, run_id):
+        return [(p, "ALPHA") for p, i in w.items.items() if i.get("status") == "pending"]
+
+    async def count(pool, run_id, status):
+        return sum(1 for i in w.items.values() if i.get("status") == status)
+
+    monkeypatch.setattr(sweeps, "enqueue_plugin_job", enqueue)
+    monkeypatch.setattr(dbm, "requeue_asset_sweep_item", requeue)
+    monkeypatch.setattr(dbm, "pending_asset_sweep_items", pending)
+    monkeypatch.setattr(dbm, "count_asset_sweep_items", count)
+    return w
+
+
+async def _drive_alpha(w, run=None):
+    await sweeps._drive(
+        w.ctx,
+        None,
+        dict(run or RUN),
+        scope_obj=Scope.shared(),
+        spec=SPEC,
+        entry=SWEEP_ENTRY,
+        collections=["ALPHA"],
+        user=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_locked_collection_is_skipped_not_failed_and_retried_once_in_the_sweep(world, monkeypatch):
+    w = _retry_world(world, monkeypatch, [LOCKED, {"asset_staging_id": "s-a"}])
+    await _drive_alpha(w)
+    # Tried again once it was due, and published then.
+    assert len(w.enqueued) == 2 and w.items[0]["status"] == "done"
+    assert w.finished == ("done", None)
+
+
+@pytest.mark.asyncio
+async def test_the_retry_later_retry_is_bounded_to_one(world, monkeypatch):
+    w = _retry_world(world, monkeypatch, [LOCKED, LOCKED, LOCKED])
+    await _drive_alpha(w)
+    assert len(w.enqueued) == 2  # the first try and its one retry, no more
+    item = w.items[0]
+    assert item["status"] == "skipped" and item["message"].startswith("not run now -- project_locked:")
+    assert "tried again later" not in item["message"] and "error" not in item
+    assert w.finished == ("done", None)  # a skip is not a failure of the sweep
+
+
+@pytest.mark.asyncio
+async def test_retry_later_without_a_time_is_skipped_and_not_retried(world, monkeypatch):
+    w = _retry_world(world, monkeypatch, [{**LOCKED, "retry_after_s": None}])
+    await _drive_alpha(w)
+    assert len(w.enqueued) == 1 and w.items[0]["status"] == "skipped"
+    assert "the project is open in another session" in w.items[0]["message"]
+
+
+@pytest.mark.asyncio
+async def test_an_older_providers_locked_error_is_a_skip_too(world, monkeypatch):
+    w = _retry_world(world, monkeypatch, [{"asset_staging_id": "s-a"}])
+    real_enqueue = sweeps.enqueue_plugin_job
+
+    async def enqueue(ctx, **kw):
+        job = await real_enqueue(ctx, **kw)
+        w.jobs_status[job] = "failed-locked"
+        return job
+
+    async def status(job_id):
+        if w.jobs_status.get(job_id) == "failed-locked":
+            return SimpleNamespace(
+                status="error", payload={"error": "project_locked: skipped: held by another session"}
+            )
+        return await w._status(job_id)
+
+    monkeypatch.setattr(sweeps, "enqueue_plugin_job", enqueue)
+    w.ctx.jobs.status = status
+    await _drive_alpha(w)
+    item = w.items[0]
+    assert item["status"] == "skipped" and "project_locked: held by another session" in item["message"]
+    assert w.finished == ("done", None)
+
+
+def test_retry_later_answers_are_recognised_and_other_errors_are_not():
+    assert sweeps.retry_later_of(LOCKED) == {
+        "reason": "project_locked",
+        "message": "the project is open in another session",
+        "retry_after_s": 0.0,
+    }
+    assert sweeps.retry_later_of({"asset_staging_id": "s"}) is None
+    assert sweeps.retry_later_of_error("project_locked: skipped: busy")["reason"] == "project_locked"
+    assert sweeps.retry_later_of_error("the job was error") is None
+    assert sweeps.retry_later_of_error("RuntimeError: skipped: x") is None  # not a reason token

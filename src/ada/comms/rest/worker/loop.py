@@ -8,6 +8,7 @@ import asyncio
 import os
 import signal
 import time
+import uuid
 from typing import Awaitable, Callable
 
 import asyncpg
@@ -33,6 +34,7 @@ from .pools import (
     FETCH_BATCH,
     FETCH_TIMEOUT,
     IN_PROGRESS_REFRESH_SECONDS,
+    LEASE_FRESH_SECONDS,
     MAX_DELIVERIES,
     PENDING_PROBE_RETRY_SECONDS,
     _advance_pool_cursor,
@@ -46,13 +48,39 @@ from .pools import (
     _pool_capabilities,
     _preferred_indices,
     _worker_id,
+    ack_wait_seconds,
     summarise_names,
 )
-from .process import _process_one, _should_skip_cancelled
+from .process import DEFER, _process_one, _should_skip_cancelled
 from .registration import build_registration
 from .routing import misroute_reason
 from .source_nodes import _rest_source_nodes_config
 from .state import _touch_liveness
+
+
+def defer_delay_seconds(capability: str) -> float:
+    """How long a deferred delivery stays away (its NAK delay): the pool's lease window, and never
+    less than the time a dead runner's job lease takes to go stale -- so when it comes back,
+    either the job finished (dropped), its runner still beats (deferred again), or the runner is
+    gone and this delivery runs it."""
+    lease_window = ack_wait_seconds(capability) or float(JobQueue._ACK_WAIT_SECONDS)
+    return max(float(LEASE_FRESH_SECONDS), lease_window)
+
+
+async def _settle_message(msg, outcome, capability: str, job_id: str) -> None:
+    """Settle one delivery with JetStream: ACK it (the message is done with), or -- for a delivery
+    deferred because another delivery is running its job -- NAK it with a delay, so it is never
+    lost while that run might still die without finishing."""
+    if outcome == DEFER:
+        delay = defer_delay_seconds(capability)
+        try:
+            await msg.nak(delay=delay)
+            logger.info("worker: job %s: delivery deferred, back in %.0fs", job_id, delay)
+            return
+        except Exception:  # noqa: BLE001 - un-acked, it comes back after ack_wait anyway
+            logger.warning("worker: could not defer a delivery of job %s; it returns after ack_wait", job_id)
+            return
+    await msg.ack()
 
 
 def _warm_convert_imports() -> None:
@@ -350,7 +378,16 @@ async def _run() -> None:
         )
     logger.info("worker: subscribing to %d capability pools", len(pool_capabilities))
     logger.debug("worker: capability pools %s", pool_capabilities)
-    subs = [(cap, await queue.pull_subscribe(cap)) for cap in pool_capabilities]
+
+    async def _subscribe(cap: str):
+        """The pool's consumer, with its own lease window when ``ADA_WORKER_ACK_WAIT_S`` sets one."""
+        ack_wait = ack_wait_seconds(cap)
+        if ack_wait is None:
+            return await queue.pull_subscribe(cap)
+        logger.info("worker: pool %s leases its jobs for %.0fs (ADA_WORKER_ACK_WAIT_S)", cap, ack_wait)
+        return await queue.pull_subscribe(cap, ack_wait_s=ack_wait)
+
+    subs = [(cap, await _subscribe(cap)) for cap in pool_capabilities]
 
     # Poll the pools round-robin, one fetch at a time, rather than fetching them
     # all concurrently. The ack keep-alive further down refreshes only the
@@ -406,7 +443,7 @@ async def _run() -> None:
             if any(cap == existing for existing, _ in subs):
                 continue
             try:
-                subs.append((cap, await queue.pull_subscribe(cap)))
+                subs.append((cap, await _subscribe(cap)))
                 added.append(cap)
             except Exception:
                 logger.exception("worker: could not subscribe to requested pool %s", cap)
@@ -557,12 +594,24 @@ async def _run() -> None:
             delivery_count,
             MAX_DELIVERIES,
         )
+        if delivery_count > 1:
+            # A lease that lapsed: the runner died, or missed its refreshes (a dropped connection,
+            # a stalled loop) while it may still be running. `_process_one` tells the two apart.
+            logger.info(
+                "worker: job %s is a redelivery (delivery %d): an earlier delivery's lease lapsed",
+                job_id,
+                delivery_count,
+            )
+        # This delivery's claim on the job record (`Job.lease_owner`), refreshed beside the lease.
+        lease_owner = f"{_worker_id()}#{uuid.uuid4().hex[:8]}"
 
         # Hold the JetStream lease while the job runs: refresh the ack
         # deadline periodically so a long but healthy job is never
         # redelivered, while a worker that dies mid-job (OOM-killed pod,
         # crash) stops refreshing and the message is redelivered within
         # ~one short ack_wait — not the previous fixed 30 min window.
+        # The job record's lease is refreshed with it, so a redelivery
+        # that arrives anyway can see the job is still being run.
         ka_stop = asyncio.Event()
 
         async def _keep_alive(m=msg, jid=job_id) -> None:
@@ -574,19 +623,27 @@ async def _run() -> None:
                         await m.in_progress()
                     except Exception:
                         logger.debug("worker: in_progress refresh failed for %s", jid)
+                    refresh = getattr(queue, "refresh_lease", None)
+                    if refresh is not None:
+                        try:
+                            await refresh(jid, lease_owner)
+                        except Exception:
+                            logger.debug("worker: job lease refresh failed for %s", jid)
                 else:
                     return
 
         ka_task = asyncio.create_task(_keep_alive())
         job_started_at = time.monotonic()
+        outcome = None
         try:
-            await _process_one(
+            outcome = await _process_one(
                 job_id,
                 queue,
                 storage,
                 None,
                 db_pool,
                 delivery_count=delivery_count,
+                lease_owner=lease_owner,
             )
         except Exception as exc:  # noqa: BLE001 - one job must never kill the consumer
             # Anything _process_one didn't handle itself (e.g. a transient
@@ -607,7 +664,7 @@ async def _run() -> None:
                 await ka_task
             except Exception:
                 pass
-            await msg.ack()
+            await _settle_message(msg, outcome, cap, job_id)
             # Release the freed-but-retained arena memory this job left in the parent, so it
             # doesn't accumulate across the run and inflate the next conversion's fork baseline.
             _trim_parent_memory()

@@ -25,7 +25,7 @@ from ..storage import Storage
 from . import state
 from .audit import _audit_done, _report_job_status_over_api
 from .blobs import fetch_source
-from .pools import MAX_DELIVERIES
+from .pools import LEASE_FRESH_SECONDS, MAX_DELIVERIES
 from .settings import read_conversion_settings
 from .state import _scope_of, _touch_liveness
 
@@ -48,6 +48,74 @@ async def _should_skip_cancelled(db_pool: "asyncpg.Pool | None", job_id: str) ->
         return False
 
 
+#: Job statuses after which a job is over: a delivery that finds one of them is a duplicate.
+_FINISHED = frozenset({JOB_STATUS_DONE, JOB_STATUS_ERROR, "cancelled"})
+
+
+async def _update_unless_finished(queue, job_id: str, **fields) -> bool:
+    """Write ``fields`` to the job record unless the job has already finished -- as a
+    compare-and-set on the record's revision (``JobQueue.update_unless_terminal``), so a stale
+    delivery can never land a status over a newer ``done``. Any other queue (a queue-less
+    server's job process, the only writer of its job) checks, then writes. True when written."""
+    # Asked by type, not by attribute: the job process's stand-in queue (local_runner) raises on
+    # any attribute it does not have.
+    if isinstance(queue, JobQueue):
+        return await queue.update_unless_terminal(job_id, **fields) is not None
+    job = await queue.get(job_id)
+    if job is None or job.status in _FINISHED:
+        return False
+    await queue.update(job_id, **fields)
+    return True
+
+
+#: What :func:`_process_one` answers for a delivery that must come back later rather than be
+#: acked: the caller NAKs it with a delay (``worker.loop``).
+DEFER = "defer"
+
+
+def _duplicate_delivery(job, lease_owner: str | None) -> tuple[str, str] | None:
+    """``(what, why)`` when this delivery of ``job`` must not run it, or None (run it).
+
+    A job's messages carry only its id, and a job id is never enqueued twice, so a delivery
+    that finds the job FINISHED is a duplicate: its lease lapsed while the job ran to its end
+    (a missed refresh, a dropped connection, a long external job), and JetStream delivered it
+    again -- ``("drop", ...)``: acked, gone. One that finds the job RUNNING under another
+    delivery that refreshed its lease within ``LEASE_FRESH_SECONDS`` must not start a second
+    run either, but must not be acked: that runner may still die without finishing, and then
+    this message is the job's only way back -- ``("defer", ...)``: NAKed with a delay, so it
+    comes back and is looked at again. A running job whose lease is older has lost its runner,
+    and this delivery runs it again (the ordinary redelivery)."""
+    if job.status in _FINISHED:
+        return "drop", f"duplicate delivery of finished job (status {job.status})"
+    owner = getattr(job, "lease_owner", None)
+    if (
+        job.status == JOB_STATUS_RUNNING
+        and owner
+        and owner != lease_owner
+        and time.time() - float(getattr(job, "lease_at", 0.0) or 0.0) < LEASE_FRESH_SECONDS
+    ):
+        return DEFER, f"another delivery is running it ({owner})"
+    return None
+
+
+async def _count_deferred(queue, job_id: str) -> None:
+    """One more delivery of the job that was deferred rather than run: the poison-pill guard
+    does not count it (``Job.deferred_deliveries``). Compare-and-set; best effort."""
+    try:
+        if isinstance(queue, JobQueue):
+            await queue.update_if(
+                job_id,
+                lambda j: j.status not in _FINISHED,
+                apply=lambda j: setattr(j, "deferred_deliveries", int(j.deferred_deliveries or 0) + 1),
+            )
+            return
+        job = await queue.get(job_id)
+        if job is not None:
+            await queue.update(job_id, deferred_deliveries=int(getattr(job, "deferred_deliveries", 0) or 0) + 1)
+    except Exception:  # noqa: BLE001 - the worst case is a guard that counts one delivery too many
+        logger.debug("worker: could not count a deferred delivery of %s", job_id, exc_info=True)
+
+
 async def _process_one(
     job_id: str,
     queue: JobQueue,
@@ -56,7 +124,10 @@ async def _process_one(
     db_pool: asyncpg.Pool | None,
     delivery_count: int = 1,
     model_row: dict | None = None,
-) -> None:
+    lease_owner: str | None = None,
+) -> str | None:
+    """Run one delivery of a job. Returns :data:`DEFER` when the delivery must come back later
+    (the caller NAKs it with a delay) and None when it is done with (the caller acks it)."""
     # ``pool`` is unused since the convert call moved into a forked
     # subprocess (see subprocess_convert.run_isolated_convert). The
     # parameter stays so the caller signature is unchanged for now;
@@ -69,6 +140,21 @@ async def _process_one(
         return
 
     scope = _scope_of(job)
+
+    # A redelivery of a job that is over: drop it (the caller acks it). One of a job another
+    # delivery is still running: defer it (the caller NAKs it with a delay; it comes back and is
+    # looked at again). Neither starts a second run or writes an error, and the record and its
+    # audit row stay as the run that counts left them. Before the poison-pill guard below, which
+    # would otherwise turn a finished multi-hour job into "exceeded N delivery attempts".
+    duplicate = _duplicate_delivery(job, lease_owner)
+    if duplicate is not None:
+        what, why = duplicate
+        if what == DEFER:
+            logger.info("worker: job %s: %s; deferring delivery %d", job_id, why, delivery_count)
+            await _count_deferred(queue, job_id)
+            return DEFER
+        logger.info("worker: job %s: %s; dropping delivery %d", job_id, why, delivery_count)
+        return None
 
     # Pre-download cancel skip: a cell whose (audit) run was cancelled is acked +
     # skipped here, BEFORE any source download or convert — so a cancelled run's
@@ -88,20 +174,28 @@ async def _process_one(
     # the cap, the previous attempts crashed the worker before they
     # could ack. Stop trying — record the error, ack the message,
     # and let the queue drain so legitimate jobs aren't blocked.
-    if delivery_count > MAX_DELIVERIES:
+    # Deliveries that were only deferred (another delivery was running the job) are not
+    # attempts: a multi-hour job is never errored by its own duplicates.
+    attempts = delivery_count - int(getattr(job, "deferred_deliveries", 0) or 0)
+    if attempts > MAX_DELIVERIES:
         msg = (
             f"worker exceeded {MAX_DELIVERIES} delivery attempts on this job "
             f"(prior runs likely crashed the worker process)."
         )
-        logger.warning("worker: job %s gave up after %d attempts", job_id, delivery_count)
-        await queue.update(
+        # One decision for both records: the error is written only if the job had not finished
+        # meanwhile (compare-and-set), and the audit row follows only when it was.
+        if await _update_unless_finished(
+            queue,
             job_id,
             status=JOB_STATUS_ERROR,
             stage="aborted",
             progress=0.0,
             error=msg,
-        )
-        await _audit_done(db_pool, job_id, "error", msg, started_at)
+        ):
+            logger.warning("worker: job %s gave up after %d attempts", job_id, delivery_count)
+            await _audit_done(db_pool, job_id, "error", msg, started_at)
+        else:
+            logger.info("worker: job %s finished before delivery %d gave up on it; dropping", job_id, delivery_count)
         return
 
     # Skip if a previous run already produced the derived blob. This is
@@ -143,7 +237,14 @@ async def _process_one(
         await _audit_done(db_pool, job_id, "done", None, started_at)
         return
 
-    await queue.update(job_id, status=JOB_STATUS_RUNNING, stage="loading", progress=0.05)
+    # Claimed for THIS delivery (compare-and-set): a job that finished since it was read is not
+    # taken back to running, and the delivery is dropped.
+    running = {"status": JOB_STATUS_RUNNING, "stage": "loading", "progress": 0.05}
+    if lease_owner is not None:
+        running.update(lease_owner=lease_owner, lease_at=time.time())
+    if not await _update_unless_finished(queue, job_id, **running):
+        logger.info("worker: job %s finished before delivery %d could start it; dropping", job_id, delivery_count)
+        return
     # Mark the audit_log row matching this job as ``running`` (best-
     # effort). Without this the admin "current cell" toast can't
     # tell which queued row the worker is actually on, and the
@@ -163,7 +264,13 @@ async def _process_one(
         await _report_job_status_over_api(job_id, {"status": "running", "worker_image_tag": state._WORKER_IMAGE_TAG})
 
     ctx = JobContext(
-        scope=scope, storage=storage, queue=queue, db_pool=db_pool, started_at=started_at, model_row=model_row
+        scope=scope,
+        storage=storage,
+        queue=queue,
+        db_pool=db_pool,
+        started_at=started_at,
+        model_row=model_row,
+        delivery=delivery_count,
     )
 
     # Synthetic jobs (no source file): the model doc lives in postgres or the job

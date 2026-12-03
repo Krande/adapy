@@ -117,6 +117,8 @@ const EXPECTED_METHODS = [
   "adminAssetRunsMaxParallel", "adminSetAssetRunsMaxParallel",
   // The caller's own preference documents (preferences).
   "getPreference", "setPreference",
+  // A procedural model's one stored compile: its status, and a browser compile storing itself.
+  "proceduralCompiledStatus", "proceduralCompiledTicket", "putProceduralCompiled",
 ].sort();
 
 test("viewerApi exposes exactly the pinned method set", () => {

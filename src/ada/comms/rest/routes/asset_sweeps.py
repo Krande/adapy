@@ -61,10 +61,27 @@ IN-PROCESS, WITH A HEARTBEAT. The driver is a task in the API process that start
 the run's heartbeat on every poll, and a listing reports a running sweep with an old heartbeat as
 ``interrupted`` (see ``db/asset_sweeps.py``): a restart loses the DRIVER, and says so, rather
 than leaving it "running" for ever. ``POST /asset-sweeps/{id}/resume`` gives the same run a new
-driver: what finished is kept, what was in flight runs again, the rest runs as it would have
-(:func:`resume_sweep`). Its jobs are not lost either -- a fetch that finishes still stages, and
-``GET /assets/staging`` lists it. The polling, heartbeat, cancel and skip machinery is shared
-with the search-result export (``run_driver.py``).
+driver: what finished is kept, what was in flight is re-attached to its provider job when that job
+staged or is still running and runs again otherwise, the rest runs as it would have
+(:func:`resume_sweep`). The polling, heartbeat, cancel and skip machinery is shared with the
+search-result export (``run_driver.py``).
+
+A RESTART DOES NOT END A SWEEP. Each run names its driving API instance (``owner``, migration 062),
+and only the owner's heartbeat lands. Every instance looks for interrupted runs at startup and
+every :data:`ADOPT_INTERVAL_S` and adopts them through the same resume (:func:`adopt_interrupted_sweeps`);
+the resume's conditional UPDATE is the claim, so with several replicas -- old and new pods
+overlapping in a rolling update -- exactly one adopts each run, and never one whose driver still
+beats. On shutdown an instance stops its drivers WITHOUT cancelling their provider jobs and hands
+its runs off -- owner cleared, heartbeat expired -- so the next instance adopts them on its next
+pass rather than after ``HEARTBEAT_STALE_S`` (:func:`hand_off_sweeps`). A run resumed
+automatically ``AUTO_RESUME_CAP`` times since its last manual resume is left for a human; a
+cancelled one is never adopted.
+
+NOT NOW IS NOT A FAILURE. A provider job may answer ``{"asset_retry_later": true, "status": "<reason>",
+"retry_after_s": n, "message": ...}`` (e.g. ``project_locked``: someone holds the collection open),
+or -- an older path -- fail with an error starting ``<reason>: skipped:``. The item then ends
+``skipped`` with that reason, and with a ``retry_after_s`` it is tried ONCE more in the same sweep,
+when it is due (:func:`_await_retry_later`); after that it stays skipped, re-queueable by hand.
 
 SKIP CURRENT. Cancel stops the whole sweep; ``POST /asset-sweeps/{id}/skip`` stops only the
 collection in flight -- its job is cancelled, its row says who skipped it, and the sweep carries on
@@ -96,6 +113,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -110,7 +128,9 @@ from .. import db as db_module
 from ..auth import User
 from ..collection_splits import load_splits
 from ..run_driver import (
+    INSTANCE_ID,
     ItemSkipped,
+    RunAdopted,
     RunCancelled,
     json_of,
     ms,
@@ -150,6 +170,7 @@ from .asset_schedules import (
 from .assets import staged_by_role, submit_asset_publish
 from .deps import (
     RestContext,
+    SystemUser,
     parse_scope,
     require_pool,
     resolve_project_scope,
@@ -240,6 +261,18 @@ def offered_names(offered: list[str], wanted: list[str]) -> tuple[list[str], lis
 _ms = ms
 _json_of = json_of
 _Cancelled = RunCancelled
+
+#: This process's sweep drivers by run id: what a shutdown stops and hands off (:func:`hand_off_sweeps`).
+_SWEEP_DRIVERS: dict[str, asyncio.Task] = {}
+
+
+def _spawn_drive(ctx: RestContext, pool, run: dict, **kw) -> None:
+    """Start :func:`_drive` for ``run`` in this process, remembered by run id until it ends."""
+    run_id = run["id"]
+    task = spawn(_drive(ctx, pool, run, **kw), name=f"asset-sweep-{run_id}")
+    if isinstance(task, asyncio.Task):
+        _SWEEP_DRIVERS[run_id] = task
+        task.add_done_callback(lambda t: _SWEEP_DRIVERS.pop(run_id, None) if _SWEEP_DRIVERS.get(run_id) is t else None)
 
 
 def _all_collections(specs: list[dict], splits: dict[str, list[str]] | None = None) -> list[str]:
@@ -370,10 +403,7 @@ async def start_sweep(
         ),
         **({"summary": summary} if summary else {}),
     )
-    spawn(
-        _drive(ctx, pool, run, scope_obj=scope_obj, spec=spec, entry=entry, collections=collections, user=user),
-        name=f"asset-sweep-{run['id']}",
-    )
+    _spawn_drive(ctx, pool, run, scope_obj=scope_obj, spec=spec, entry=entry, collections=collections, user=user)
     logger.info("asset sweep %s: %s %s over %d collection(s)", run["id"], provider, job, len(collections))
     # The collections it runs, as resolved here (a caller may have been narrowed to fewer).
     return {**run, "collections": list(collections)}
@@ -524,7 +554,9 @@ class worker_slot:
                 raise ItemSkipped(getattr(beat, "skip_by", None))
             await asyncio.sleep(POLL_INTERVAL_S)
 
-    async def __aexit__(self, *exc) -> None:
+    async def __aexit__(self, exc_type, *exc) -> None:
+        if exc_type is not None and issubclass(exc_type, RunAdopted):
+            return  # the run's new driver holds (or re-took) this slot now; not ours to give back
         try:
             await db_module.release_asset_worker_slot(self.pool, self.run["id"], self.position)
         except Exception:  # noqa: BLE001 - a stale slot frees itself when the run stops beating
@@ -642,6 +674,9 @@ async def _drive(
             retry = pair is None
             if retry:
                 if not deferred:
+                    # Nothing left but a collection that asked to be retried later: wait for it.
+                    if await _await_retry_later(pool, run):
+                        continue
                     return
                 # Nothing new to start: try the waiting ones again, after a poll's pause.
                 await asyncio.sleep(POLL_INTERVAL_S)
@@ -774,6 +809,11 @@ async def _sweep_one(
             status, fields = await _fetch_and_publish(
                 ctx, pool, run, position, collection, settings=settings, timings=timings, **kw
             )
+            # "Not now" (the collection is held open elsewhere): skipped, and tried once more later
+            # in this sweep when the provider said when.
+            if status == "skipped" and _schedule_retry_later(run, position, collection, fields.get("_retry_after_s")):
+                fields["message"] = f"{fields['message']} (tried again later in this sweep)"
+            fields.pop("_retry_after_s", None)
             blocked = None if status in ("done", "unchanged") else f"the collection did not publish ({status})"
         else:
             status, fields = await _sweep_targets(
@@ -791,6 +831,7 @@ async def _sweep_one(
                 )
             line = prebuild_line(timings["prebuild"])
             fields["message"] = f"{fields['message']} · {line}" if fields.get("message") else line
+        await _drop_reattach(ctx, run, position)
         await finish(status, **fields)
         return status != "error"
     except _Cancelled:
@@ -799,20 +840,49 @@ async def _sweep_one(
     except ItemSkipped as exc:
         # Skipped on request: this collection stops here (its timings so far are kept) and the
         # sweep goes on. Not a failure -- whoever skipped it knows why.
+        await _drop_reattach(ctx, run, position)
         await db_module.clear_asset_sweep_skip(pool, run_id, position)
         await finish("skipped", message=str(exc))
         logger.info("asset sweep %s: %s %s", run_id, collection, exc)
         return True
     except HTTPException as exc:
+        await _drop_reattach(ctx, run, position)
         if prebuild_wanted(run.get("settings")):
             timings["prebuild"] = not_attempted("the collection did not publish (error)")
         await finish("error", error=f"{exc.status_code}: {exc.detail}")
     except Exception as exc:  # noqa: BLE001 - one collection's failure is its row's, not the sweep's
+        await _drop_reattach(ctx, run, position)
         logger.warning("asset sweep %s: %s failed: %s", run_id, collection, exc)
         if prebuild_wanted(run.get("settings")):
             timings["prebuild"] = not_attempted("the collection did not publish (error)")
         await finish("error", error=str(exc))
     return False
+
+
+#: The message on an item whose new driver re-attached to the provider job its old one left in flight.
+REATTACHED_ITEM = "re-attached to its fetch from before the interruption"
+
+
+def _take_reattach(run: dict, position: int, target: tuple[str, Any] | None) -> dict | None:
+    """The in-flight fetch a resume found for this item (:func:`resume_sweep`), taken -- only for
+    the target it fetched (a multi-target item runs its other targets as usual)."""
+    hints = run.get("reattach") or {}
+    hint = hints.get(position)
+    if hint is None or hint.get("target") != (None if target is None else target[1]):
+        return None
+    return hints.pop(position)
+
+
+async def _drop_reattach(ctx: RestContext, run: dict, position: int) -> None:
+    """An item that ended without using its re-attach hint (its target never ran): the old job
+    still in flight would run for nobody, so it is cancelled, as a resume used to do."""
+    hint = (run.get("reattach") or {}).pop(position, None)
+    if hint is None or hint.get("staged"):
+        return
+    try:
+        await ctx.jobs.cancel(hint["job_id"])
+    except Exception:  # noqa: BLE001 - best effort
+        logger.warning("asset sweep %s: could not cancel job %s", run["id"], hint["job_id"], exc_info=True)
 
 
 #: Targets whose publish carries a collection's GEOMETRY, unless an entry declares
@@ -902,6 +972,7 @@ async def _sweep_targets(
         except Exception as exc:  # noqa: BLE001 - this target's failure; the others still run
             logger.warning("asset sweep %s: %s %s failed: %s", run["id"], collection, key, exc)
             status, fields = "error", {"error": str(exc)}
+        fields.pop("_retry_after_s", None)  # a target that said "not now" is that target's skip
         per[key] = {"status": status, **{k: v for k, v in fields.items() if v is not None}, "timings": own}
         for phase in ("queued_ms", "fetch_ms", "publish_ms"):
             if phase in own:
@@ -946,7 +1017,7 @@ async def _fetch_and_publish(
     fields)`` -- ``done`` / ``unchanged`` / ``nothing``, or ``error`` when a staged part failed to
     publish -- and raises when the job or the only publish failed. ``target`` sends the targets
     setting as that ONE value (the provider's job does one target)."""
-    run_id, provider, plugin_id = run["id"], run["provider"], run["plugin_id"]
+    provider, plugin_id = run["provider"], run["plugin_id"]
     options = await build_options(
         pool,
         spec,
@@ -973,22 +1044,16 @@ async def _fetch_and_publish(
     # Sources tab's request sends none: a provider stages under `assets/_staging/` on its own,
     # and a prefix outside it is refused (by the E3D provider after the whole export ran).
     derived_key, _ = job_keys(plugin_id, options)
-    # One of the provider's worker slots, shared by all its runs, for as long as its job runs.
-    async with worker_slot(ctx, pool, run, position, spec, item):
-        fetch_job = await enqueue_plugin_job(
-            ctx,
-            plugin_id=plugin_id,
-            options=options,
-            scope_obj=scope_obj,
-            user=user,
-            pool=pool,
-            derived_key=derived_key,
-            plugin_spec=spec,
+    try:
+        derived_key = await _fetch(
+            ctx, pool, run, position, spec, entry, item, timings, options, derived_key, scope_obj, user, target
         )
-        await item(fetch_job_id=fetch_job)
-        timings["queued_ms"], timings["fetch_ms"] = await _wait(
-            ctx, pool, run_id, fetch_job, fetch_timeout(entry), position=position
-        )
+    except RuntimeError as exc:
+        # An older provider path says "not now" as a job error with a stable prefix.
+        later = retry_later_of_error(str(exc))
+        if later is None:
+            raise
+        return "skipped", _retry_later_fields(later)
     summary = _json_of(await ctx.storage.get_bytes(scope_obj, derived_key))
     if not isinstance(summary, dict):
         raise RuntimeError("the provider's job answered without a summary")
@@ -996,6 +1061,157 @@ async def _fetch_and_publish(
         timings["provider"] = summary["timings"]
     if isinstance(summary.get("login"), dict):
         timings["login"] = summary["login"]
+    later = retry_later_of(summary)
+    if later is not None:
+        return "skipped", _retry_later_fields(later)
+    return await _publish_fetched(ctx, pool, run, position, summary, timings, scope_obj, user, item, target)
+
+
+#: A provider job's error that means "not now" rather than "failed": ``<reason>: skipped: ...``.
+_RETRY_LATER_ERROR = re.compile(r"^(?P<reason>[a-z][a-z0-9_]*): skipped:\s*(?P<message>.*)$", re.DOTALL)
+#: The longest wait for a retry-later collection's one retry within its sweep.
+MAX_RETRY_LATER_S = 2 * 3600
+
+
+def retry_later_of(summary: dict) -> dict | None:
+    """A provider's "not now" answer, or None: a summary with ``asset_retry_later: true``, its
+    ``status`` the reason (``project_locked`` -- someone holds the collection open), a ``message``
+    and optionally ``retry_after_s``. ``{reason, message, retry_after_s}``."""
+    if not isinstance(summary, dict) or summary.get("asset_retry_later") is not True:
+        return None
+    reason = str(summary.get("status") or "retry_later")
+    after = summary.get("retry_after_s")
+    try:
+        after = float(after) if after is not None and not isinstance(after, bool) else None
+    except (TypeError, ValueError):
+        after = None
+    return {
+        "reason": reason,
+        "message": str(summary.get("message") or "the provider asked to try again later"),
+        "retry_after_s": after if after is not None and after >= 0 else None,
+    }
+
+
+def retry_later_of_error(text: str) -> dict | None:
+    """The same answer from an older provider path, as a job error ``<reason>: skipped: <message>``
+    (``project_locked: skipped: ...``); no retry time. None for any other error."""
+    m = _RETRY_LATER_ERROR.match((text or "").strip())
+    if m is None:
+        return None
+    return {"reason": m["reason"], "message": m["message"].strip() or m["reason"], "retry_after_s": None}
+
+
+def _retry_later_fields(later: dict) -> dict:
+    """The item's fields for a retry-later answer: ``skipped`` with the provider's reason, and the
+    retry time for :func:`_sweep_one` (not a column; taken off before the item is written)."""
+    message = later["message"]
+    if not message.startswith(later["reason"]):
+        message = f"{later['reason']}: {message}"
+    return {"message": f"not run now -- {message}", "_retry_after_s": later["retry_after_s"]}
+
+
+def _schedule_retry_later(run: dict, position: int, collection: str, after_s: float | None) -> bool:
+    """Run a retry-later collection ONCE more in this sweep, ``after_s`` from now (at most
+    :data:`MAX_RETRY_LATER_S`). False when it already had its retry, or no time was given."""
+    if after_s is None:
+        return False
+    done = run.setdefault("_retried_later", set())
+    if position in done:
+        return False
+    done.add(position)
+    due = time.monotonic() + min(float(after_s), MAX_RETRY_LATER_S)
+    run.setdefault("_retry_later", {})[position] = (collection, due)
+    return True
+
+
+async def _await_retry_later(pool, run: dict) -> bool:
+    """A lane with nothing else to start: wait for the earliest retry-later collection to be due
+    (heartbeating the run; a cancel ends the wait) and put it back to ``pending`` for the lanes.
+    False when none is scheduled."""
+    scheduled = run.get("_retry_later") or {}
+    if not scheduled:
+        return False
+    position = min(scheduled, key=lambda p: scheduled[p][1])
+    collection, due = scheduled.pop(position)
+    while True:
+        if await db_module.heartbeat_asset_sweep_run(pool, run["id"]) != "running":
+            raise _Cancelled
+        remaining = due - time.monotonic()
+        if remaining <= 0:
+            break
+        await asyncio.sleep(min(POLL_INTERVAL_S, remaining) if POLL_INTERVAL_S > 0 else remaining)
+    requeued = await db_module.requeue_asset_sweep_item(pool, run["id"], position, by="retry later")
+    logger.info("asset sweep %s: %s is tried again (it asked to be retried later)", run["id"], collection)
+    return requeued is not None
+
+
+async def _fetch(
+    ctx: RestContext,
+    pool,
+    run: dict,
+    position: int,
+    spec: dict,
+    entry: dict,
+    item,
+    timings: dict,
+    options: dict,
+    derived_key: str,
+    scope_obj: Scope,
+    user,
+    target: tuple[str, Any] | None,
+) -> str:
+    """The provider job of one collection (or one target of it), run to its end: a new one, or the
+    one a resume re-attached to. Returns where its summary is."""
+    run_id, plugin_id = run["id"], run["plugin_id"]
+    reattach = _take_reattach(run, position, target)
+    if reattach is not None:
+        # A resumed run: the provider job the old driver left in flight is not asked again from the
+        # start -- its summary (already written, or once it finishes) names what it staged.
+        derived_key, fetch_job = reattach["key"], reattach["job_id"]
+        timings["reattached_fetch"] = fetch_job
+        await item(fetch_job_id=fetch_job, message=REATTACHED_ITEM)
+        if not reattach.get("staged"):
+            async with worker_slot(ctx, pool, run, position, spec, item):
+                timings["queued_ms"], timings["fetch_ms"] = await _wait(
+                    ctx, pool, run_id, fetch_job, fetch_timeout(entry), position=position
+                )
+    else:
+        # One of the provider's worker slots, shared by all its runs, for as long as its job runs.
+        async with worker_slot(ctx, pool, run, position, spec, item):
+            fetch_job = await enqueue_plugin_job(
+                ctx,
+                plugin_id=plugin_id,
+                options=options,
+                scope_obj=scope_obj,
+                user=user,
+                pool=pool,
+                derived_key=derived_key,
+                plugin_spec=spec,
+            )
+            # Where its summary lands, and for which target: what a resume re-attaches by.
+            await item(
+                fetch_job_id=fetch_job, fetch_key=derived_key, fetch_target=None if target is None else target[1]
+            )
+            timings["queued_ms"], timings["fetch_ms"] = await _wait(
+                ctx, pool, run_id, fetch_job, fetch_timeout(entry), position=position
+            )
+    return derived_key
+
+
+async def _publish_fetched(
+    ctx: RestContext,
+    pool,
+    run: dict,
+    position: int,
+    summary: dict,
+    timings: dict,
+    scope_obj: Scope,
+    user,
+    item,
+    target: tuple[str, Any] | None,
+) -> tuple[str, dict]:
+    """What one provider job answered (``summary``), published: see :func:`_fetch_and_publish`."""
+    run_id, provider = run["id"], run["provider"]
 
     if summary.get("asset_unchanged") is True:
         return "unchanged", {"revision": summary.get("revision"), "message": summary.get("message")}
@@ -1443,15 +1659,54 @@ async def admin_asset_sweep_cancel(
     return JSONResponse({"cancelled": run_id, "jobs": cancelled_jobs})
 
 
-async def resume_sweep(ctx: RestContext, pool, run_id: str, *, user) -> dict:
+async def _reusable_fetch(ctx: RestContext, item: dict) -> dict | None:
+    """Whether a re-armed item's provider job can be re-attached to instead of run again: its
+    summary is already in the store (the fetch finished and staged -- what ``GET /assets/staging``
+    lists), or the job is still queued or running on its worker. ``{job_id, key, target, staged}``,
+    or None (no job, no summary key recorded, or the job failed, was cancelled or is unknown)."""
+    job_id, key = item.get("fetch_job_id"), item.get("fetch_key")
+    if not job_id or not key or item.get("status") not in IN_FLIGHT_STATES:
+        return None
+    hint = {"job_id": job_id, "key": key, "target": item.get("fetch_target")}
+    try:
+        await ctx.storage.get_bytes(PROVIDER_STORE, key)
+        return {**hint, "staged": True}
+    except Exception:  # noqa: BLE001 - no summary yet: is the job still going?
+        pass
+    if item.get("status") != "fetching":
+        return None  # it was publishing, so its fetch had answered -- and the answer is gone
+    try:
+        snap = await ctx.jobs.status(job_id)
+    except Exception:  # noqa: BLE001 - unknown is not reusable
+        return None
+    state = (snap.status if snap is not None else "").lower()
+    if state in ("", "done", "error", "failed", "cancelled"):
+        return None  # gone, or "done" with no summary: nothing to wait for
+    return {**hint, "staged": False}
+
+
+#: Item states a resume finds "in flight" -- a provider job may be behind them.
+IN_FLIGHT_STATES = ("fetching", "publishing")
+
+
+async def resume_sweep(
+    ctx: RestContext, pool, run_id: str, *, user, auto: bool = False, max_auto: int | None = None
+) -> dict:
     """Drive an INTERRUPTED sweep on from where it stopped. Returns the run. Raises
     :class:`SweepRefused` (and LookupError when there is no such run).
 
     The same run goes on -- its finished collections, their timings and its settings are kept --
     under a new driver in THIS process: the collections not reached run as the old driver would
-    have run them, and the ones in flight when it died run again from the start, since their
-    jobs' answers were never recorded. Those jobs are cancelled first, as a cancel of the sweep
-    would: one still queued would otherwise run for nobody, holding the provider's worker.
+    have run them. A collection that was in flight is RE-ATTACHED to its provider job when that
+    job is still worth having (:func:`_reusable_fetch`): a fetch that finished and staged is
+    published without asking the provider again, and one still running on its worker is waited
+    for -- hours of export are not thrown away because the API restarted. Any other job of an
+    in-flight item (a publish, a failed or vanished fetch) is cancelled first, as a cancel of the
+    sweep would, and the collection runs again from the start.
+
+    ``auto``: an API instance adopting the run on its own (:func:`adopt_interrupted_sweeps`) --
+    counted, and refused once ``max_auto`` (default ``AUTO_RESUME_CAP``) automatic resumes happened
+    since the last manual one.
 
     The provider must be online and declare the sweep still -- the guards a new sweep has. Other
     runs of the provider may be running: a collection one of them holds waits, as in any run."""
@@ -1470,13 +1725,24 @@ async def resume_sweep(ctx: RestContext, pool, run_id: str, *, user) -> dict:
     # The store, whatever the run is recorded under: a run from before the store (recorded under
     # `shared` or a project) goes on where every provider job runs now.
     scope_obj = PROVIDER_STORE
-    rearmed = await db_module.resume_asset_sweep_run(pool, run_id)
+    by = f"auto: {INSTANCE_ID}" if auto else (user_label(user) or "a user")
+    claim = {"by": by, "auto": auto, "owner": INSTANCE_ID}
+    if max_auto is not None:
+        claim["max_auto"] = max_auto
+    rearmed = await db_module.resume_asset_sweep_run(pool, run_id, **claim)
     if rearmed is None:
-        # Between the read and here: someone else resumed it, or it was cancelled.
+        # Between the read and here: someone else resumed it, it was cancelled, or (auto) the cap.
         raise SweepRefused("that sweep is no longer interrupted -- refresh and look again")
+    # Only a sweep's own per-collection work (`_sweep_one`) records and re-attaches a fetch; an
+    # apply-changes or comparison item in flight runs again, as before.
+    reattachable = entry.get("kind") not in (APPLY_CHANGES, GEOMETRY_COMPARE)
+    reattach: dict[int, dict] = {}
     for item in rearmed:
+        hint = await _reusable_fetch(ctx, item) if reattachable else None
+        if hint is not None:
+            reattach[item["position"]] = hint
         for job_id in (item.get("fetch_job_id"), item.get("publish_job_id")):
-            if not job_id:
+            if not job_id or (hint is not None and job_id == hint["job_id"]):
                 continue
             try:
                 await ctx.jobs.cancel(job_id)
@@ -1484,14 +1750,113 @@ async def resume_sweep(ctx: RestContext, pool, run_id: str, *, user) -> dict:
                 logger.warning("asset sweep %s: could not cancel job %s", run_id, job_id, exc_info=True)
     run = await db_module.get_asset_sweep_run(pool, run_id)
     collections = [i["collection"] for i in sorted(run.pop("items"), key=lambda i: i["position"])]
-    spawn(
-        _drive(ctx, pool, run, scope_obj=scope_obj, spec=spec, entry=entry, collections=collections, user=user),
-        name=f"asset-sweep-{run_id}",
-    )
+    driven = {**run, "reattach": reattach}
+    _spawn_drive(ctx, pool, driven, scope_obj=scope_obj, spec=spec, entry=entry, collections=collections, user=user)
     logger.info(
-        "asset sweep %s: resumed by %s (%d collection(s) in flight run again)", run_id, user_label(user), len(rearmed)
+        "asset sweep %s: %s by %s (resume %s; %d collection(s) in flight: %d re-attached to their job, %d run again)",
+        run_id,
+        "adopted" if auto else "resumed",
+        by,
+        f"{run.get('auto_resumed_count')} automatic" if auto else "manual",
+        len(rearmed),
+        len(reattach),
+        len(rearmed) - len(reattach),
     )
-    return {**run, "resumed": [i["collection"] for i in rearmed]}
+    return {
+        **run,
+        "resumed": [i["collection"] for i in rearmed],
+        "reattached": [i["collection"] for i in rearmed if i["position"] in reattach],
+    }
+
+
+# --- adopting interrupted sweeps, and handing them off at shutdown ---------------------------------
+
+#: How often an API instance looks for interrupted sweeps to adopt (also once at startup).
+ADOPT_INTERVAL_S = 30.0
+#: How long a shutdown waits for this instance's drivers to stop before handing their runs off.
+HAND_OFF_WAIT_S = 10.0
+
+#: Runs this instance already said it will not adopt, and why: each reason is logged once.
+_ADOPT_NOTED: dict[str, str] = {}
+
+
+def _note_once(run_id: str, reason: str, level: int = 20) -> None:
+    if _ADOPT_NOTED.get(run_id) != reason:
+        _ADOPT_NOTED[run_id] = reason
+        logger.log(level, "asset sweep %s: not adopted: %s", run_id, reason)
+
+
+async def adopt_interrupted_sweeps(ctx: RestContext, pool, *, cap: int | None = None) -> list[str]:
+    """One adoption pass: every ``running`` sweep whose heartbeat is stale -- its driver died with
+    its API process, or was handed off at shutdown -- is resumed here, through :func:`resume_sweep`
+    exactly as the Resume button does. Several instances may run this at once: the claim in
+    ``resume_asset_sweep_run`` lets exactly one of them have each run. Returns the ids adopted.
+
+    A run already resumed automatically ``cap`` times since the last manual resume is left
+    interrupted for a human (a run warning says so). A cancelled or finished run is never a
+    candidate. A provider that is offline leaves its run interrupted until the next pass."""
+    cap = db_module.AUTO_RESUME_CAP if cap is None else cap
+    adopted: list[str] = []
+    for cand in await db_module.interrupted_asset_sweep_runs(pool):
+        run_id = cand["id"]
+        if cand["auto_resumed_count"] >= cap:
+            reason = f"resumed automatically {cand['auto_resumed_count']} times already; left for a human to resume"
+            if _ADOPT_NOTED.get(run_id) != reason:
+                _note_once(run_id, reason, level=30)
+                try:
+                    await db_module.add_asset_sweep_run_warnings(
+                        pool, run_id, [f"Not resumed automatically: {reason}."]
+                    )
+                except Exception:  # noqa: BLE001 - the log line said it
+                    logger.debug("asset sweep %s: could not record the cap warning", run_id, exc_info=True)
+            continue
+        try:
+            await resume_sweep(ctx, pool, run_id, user=SystemUser(), auto=True, max_auto=cap)
+        except LookupError:
+            continue
+        except SweepRefused as exc:
+            _note_once(run_id, str(exc))
+            continue
+        except Exception:  # noqa: BLE001 - one run's failure must not stop the others' adoption
+            logger.exception("asset sweep %s: adoption failed", run_id)
+            continue
+        _ADOPT_NOTED.pop(run_id, None)
+        adopted.append(run_id)
+    return adopted
+
+
+async def sweep_adoption_loop(ctx: RestContext, pool, *, interval_s: float | None = None) -> None:
+    """Background task (app lifespan): :func:`adopt_interrupted_sweeps` at startup and then every
+    :data:`ADOPT_INTERVAL_S`. Only ``asyncio.CancelledError`` (shutdown) ends it."""
+    while True:
+        try:
+            await adopt_interrupted_sweeps(ctx, pool)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a failed pass (the database away) is retried next time
+            logger.warning("asset sweeps: the adoption pass failed", exc_info=True)
+        await asyncio.sleep(ADOPT_INTERVAL_S if interval_s is None else interval_s)
+
+
+async def hand_off_sweeps(pool, *, wait_s: float | None = None) -> list[str]:
+    """At shutdown (SIGTERM, a rolling redeploy): stop this instance's sweep drivers and leave their
+    runs for another instance to adopt AT ONCE, instead of after ``HEARTBEAT_STALE_S`` of silence.
+
+    The drivers are cancelled like any task: no new collection is started, and nothing is
+    recorded -- above all no provider job is cancelled, so the fetches in flight go on on their
+    workers and the adopting instance re-attaches to them (:func:`resume_sweep`). Then every run
+    this instance owns has its owner cleared and its heartbeat expired. Returns the run ids."""
+    tasks = [t for t in list(_SWEEP_DRIVERS.values()) if not t.done()]
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.wait(tasks, timeout=HAND_OFF_WAIT_S if wait_s is None else wait_s)
+    if pool is None:
+        return []
+    handed = await db_module.hand_off_asset_sweep_runs(pool, owner=INSTANCE_ID)
+    for run_id in handed:
+        logger.info("asset sweep %s: handed off at shutdown, for another API instance to adopt", run_id)
+    return handed
 
 
 @admin_router.post("/asset-sweeps/{run_id}/resume")
@@ -1557,11 +1922,8 @@ async def requeue_sweep_item(ctx: RestContext, pool, run_id: str, position: int,
         spec, entry = found
         run = await db_module.get_asset_sweep_run(pool, run_id)
         collections = [i["collection"] for i in sorted(run.pop("items"), key=lambda i: i["position"])]
-        spawn(
-            _drive(
-                ctx, pool, run, scope_obj=PROVIDER_STORE, spec=spec, entry=entry, collections=collections, user=user
-            ),
-            name=f"asset-sweep-{run_id}",
+        _spawn_drive(
+            ctx, pool, run, scope_obj=PROVIDER_STORE, spec=spec, entry=entry, collections=collections, user=user
         )
     logger.info(
         "asset sweep %s: %s re-queued by %s%s",
