@@ -165,11 +165,16 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
     + a skip count, from the export plan."""
     import numpy as np
 
-    from ada import Beam, PipeSegElbow, PipeSegStraight
+    from ada import Beam, PipeSegElbow, PipeSegStraight, Plate
     from ada.api.fasteners import Weld
     from ada.api.shapes import ShapeProxy
     from ada.cadit.ifc.native_caps import member_records_version, writer_records_version
-    from ada.cadit.ifc.plan.model import build_export_plan, csg_items
+    from ada.cadit.ifc.plan.model import (
+        build_export_plan,
+        csg_items,
+        mesh_items,
+        plate_brep_shell,
+    )
     from ada.cadit.ifc.write.native_member_records import (
         member_record,
         pipe_body_record,
@@ -239,6 +244,23 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
             if with_products and (tfs is None or len(tfs) <= 1):
                 # A single stored transform places the blob; without one the plan's placement does.
                 row = (name, row[1], rgba, tfs, None, product_record(prod, blob_placed=tfs is None))
+            elif with_csg and tfs:
+                # One shape placed several times: the first placement is the product, every other
+                # one a mapped item of its body on a product of its own.
+                from ada.core.guid import create_guid
+
+                row = (name, row[1], rgba, tfs[:1], None, product_record(prod, blob_placed=False))
+                records.append(row)
+                for k, tf in enumerate(tfs[1:], start=1):
+                    inst = {
+                        **product_record(prod),
+                        "guid": create_guid(f"{prod.guid}:instance:{k}"),
+                        "placement": [float(v) for v in np.eye(4).flatten(order="F")],
+                        "mapped_items": [{"source": prod.guid, "transform": [float(v) for v in tf]}],
+                    }
+                    inst.pop("openings", None)
+                    records.append((f"{name}_{k}", b"", rgba, None, None, inst))
+                continue
             records.append(row)
             continue
         # Non-proxy (or a proxy without a stored blob): serialize the parametric solid_geom().
@@ -257,7 +279,24 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
                 if body is not None:
                     records.append((name, b"", prod.color, None, None, {**product_record(prod), **body}))
                     continue
+            if with_csg and type(obj) is Plate and not obj.booleans:
+                shell = plate_brep_shell(obj)
+                if shell is not None:  # a spline-edged plate: its analytic B-rep, as IfcAdvancedBrep
+                    from ada.geom import Geometry
+                    from ada.geom.solids import AdvancedBrep
+
+                    enc = _Encoder()
+                    blob = enc.finish([(enc.root(Geometry(obj.guid, AdvancedBrep(shell), obj.color)), name)])
+                    tfs = [list(np.asarray(prod.placement, dtype="float32"))]
+                    rec = product_record(prod, blob_placed=False)
+                    records.append((name, bytes(blob), prod.color, tfs, None, rec))
+                    continue
             geom = obj.solid_geom()
+            if with_csg and not geom.bool_operations:
+                items = mesh_items(geom.geometry)
+                if items is not None:
+                    records.append((name, b"", prod.color, None, None, {**product_record(prod), "items": items}))
+                    continue
             if with_products:
                 sweep = _exact_sweep(geom)
                 if sweep is not None:

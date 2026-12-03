@@ -191,6 +191,16 @@ KNOWN_GAPS: dict[str, list[Gap]] = {
             frozenset({"IfcBuildingElementProxy"}),
             until=3,
         ),
+        Gap(
+            "the ifcopenshell writer tessellates a plain Shape (an equipment body) and a millimetre-model "
+            "sphere into an IfcTriangulatedFaceSet ifcopenshell itself builds no shape from; the native "
+            "writer states the solid (from level 3)",
+            frozenset({"steel_demo", "probe_mm"}),
+            frozenset({"IfcBuildingElementProxy"}),
+            frozenset({"SB1_body", "SB2_body", "HVAC1_body", "sph1"}),
+            until=None,
+            since=3,
+        ),
     ],
     "csg_items": [
         Gap(

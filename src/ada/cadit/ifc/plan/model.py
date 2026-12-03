@@ -212,6 +212,55 @@ def csg_items(shape) -> list[dict] | None:
     return None
 
 
+def plate_brep_shell(plate):
+    """The analytic closed shell a plate with a B-spline edge is written as (planar caps and sides
+    plus the spline side face), in the plate's own frame, or None for a plate written as an
+    extrusion. IfcExtrudedAreaSolid cannot take a spline boundary through the tools that matter, so
+    both writers state such a plate as an IfcAdvancedBrep of this shell."""
+    from ada.api.curves import SplineSegment
+    from ada.config import Config
+    from ada.geom.primitive_brep import (
+        extruded_loop_to_shell,
+        thickness_anchor_base_offset,
+    )
+
+    segs = plate.poly.segments3d
+    if not any(isinstance(s, SplineSegment) for s in segs):
+        return None
+    base_off = thickness_anchor_base_offset(Config().geom_thickness_anchor, plate.t)
+    shell = extruded_loop_to_shell(segs, plate.poly.normal, plate.t, base_offset=base_off)
+    if shell is None:
+        logger.warning("plate %r: analytic B-rep build failed; falling back to the extruded solid", plate.name)
+    return shell
+
+
+def mesh_items(geometry) -> list[dict] | None:
+    """A mesh body (``TriangulatedFaceSet`` / ``PolygonalFaceSet``) as the triangulated / polygonal
+    item records adacpp writes as IfcTriangulatedFaceSet / IfcPolygonalFaceSet (0-based indices;
+    adapy's are 1-based, as IFC's), else None."""
+    from ada.geom import surfaces as geo_su
+
+    if isinstance(geometry, geo_su.TriangulatedFaceSet):
+        idx = [int(i) - 1 for i in geometry.indices]
+        return [
+            {
+                "kind": "triangulated",
+                "coordinates": [(float(p[0]), float(p[1]), float(p[2])) for p in geometry.coordinates],
+                "faces": [idx[i : i + 3] for i in range(0, len(idx), 3)],
+            }
+        ]
+    if isinstance(geometry, geo_su.PolygonalFaceSet):
+        return [
+            {
+                "kind": "polygonal",
+                "coordinates": [(float(p[0]), float(p[1]), float(p[2])) for p in geometry.coordinates],
+                "faces": [[int(i) - 1 for i in face] for face in geometry.faces],
+                "closed": bool(geometry.closed),
+            }
+        ]
+    return None
+
+
 def instances_guid(instance) -> str:
     """The GlobalId of the proxy a Part instance's mapped items are written on (derived from the
     instanced object's, so every write of the model states the same one)."""
@@ -258,9 +307,22 @@ def native_writer_gaps(assembly) -> list[str]:
         if reason not in gaps:
             gaps.append(reason)
 
+    store = assembly.__dict__.get("_ifc_store")  # never creates one
+    f = store.__dict__.get("f") if store is not None else None
+    try:
+        if f is not None and f.by_type("IfcProduct"):
+            # Read with ifcopenshell: the ifcopenshell writer passes the source entities through
+            # (mapped representations with several items, types ...), the native one restates them.
+            add("a model read from IFC by ifcopenshell (its source entities pass through)")
+    except Exception:  # noqa: BLE001 - no file behind the store
+        pass
     for part in assembly.get_all_parts_in_assembly(include_self=False):
         if part.ifc_class == SpatialTypes.IfcGrid:
             add("an IfcGrid level (grid axes)")
+    from ada import Beam, BoolHalfSpace, Plate, PrimCone
+    from ada.cadit.ifc.write.shapes.swept_primitives import swept_primitives_wanted
+    from ada.geom import curves as geo_cu
+
     used = set()
     for obj in assembly.get_all_physical_objects(pipe_to_segments=True):
         mat = getattr(obj, "material", None)
@@ -269,6 +331,22 @@ def native_writer_gaps(assembly) -> list[str]:
         if isinstance(obj, BeamRevolve):
             add("a revolved beam (trimmed-circle axis)")
             continue
+        if not isinstance(obj, (Beam, Plate)) and any(
+            isinstance(getattr(b, "primitive", None), BoolHalfSpace) for b in getattr(obj, "booleans", None) or []
+        ):
+            add("a half-space cut on a shape (half-space operands in a solid's booleans)")
+        if type(obj) is PrimCone and swept_primitives_wanted(obj):
+            add("a cone asked for as a swept primitive")
+        shape_geom = getattr(obj, "_geom", None) if not hasattr(obj, "_shape_store") else None
+        if shape_geom is not None and isinstance(
+            getattr(shape_geom, "geometry", None), (geo_cu.Edge, geo_cu.PolyLine, geo_cu.IndexedPolyCurve)
+        ):
+            add("a curve-only (wire) shape")
+        try:
+            if hasattr(obj, "is_bare_curve") and obj.is_bare_curve():
+                add("a curve-only (wire) shape")
+        except Exception:  # noqa: BLE001 - a proxy whose record cannot say: not a curve
+            pass
         try:
             geo = obj.solid_geom().geometry if hasattr(obj, "solid_geom") else None
         except Exception:  # noqa: BLE001 - no parametric solid: the blob path decides
