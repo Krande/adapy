@@ -1127,12 +1127,22 @@ class TopoLoftMember(_TopoConfigBoundModel):
         for i in explicit_idx:
             loops[i] = included[i].to_poly_loop(force_12pt=force_12pt)
 
+        # Bracket each "intersection" station by Z (as this method's own docstring says), not by
+        # its AUTHORED position among `included` -- a station list is not guaranteed sorted by Z
+        # (an out-of-order edit, or a doc assembled by another tool), and position alone can pick
+        # the wrong neighbour once it diverges from spine order.
         explicit_idx_set = set(explicit_idx)
+        explicit_by_z = sorted(explicit_idx, key=lambda j: included[j].Z)
         for i, st in enumerate(included):
             if i in explicit_idx_set:
                 continue
-            below = max((j for j in explicit_idx if j < i), default=None)
-            above = min((j for j in explicit_idx if j > i), default=None)
+            below = None
+            above = None
+            for j in explicit_by_z:
+                if included[j].Z <= st.Z:
+                    below = j
+                if above is None and included[j].Z >= st.Z:
+                    above = j
             if below is None or above is None:
                 raise ValueError(
                     f"TopoLoftMember {self.NAME!r}: intersection station at Z={st.Z} needs an included "

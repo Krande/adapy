@@ -88,6 +88,34 @@ def test_intersection_station_outline_is_the_linear_interpolation():
     assert all(p.z == pytest.approx(4.0) for p in mid_loop.polygon)
 
 
+def test_intersection_bracketed_by_z_not_authored_position():
+    # Authored out of spine (Z) order: the "hi" explicit station comes FIRST, then "lo", then the
+    # intersection -- _station_poly_loops must still bracket the intersection by Z (its own
+    # docstring says so), never by its authored POSITION among the included stations. Bracketing
+    # by position would have put the intersection (authored last) past BOTH explicit stations,
+    # finding no neighbour above it at all even though Z=4 sits cleanly between Z=0 and Z=10.
+    hi = _rect(10.0, 2.0)
+    lo = _rect(0.0, 4.0)
+    mid = LoftStation(TYPE="intersection", X=0, Y=0, Z=4.0)
+    m = TopoLoftMember(NAME="m", STATIONS=[hi, lo, mid])
+    loops = m._station_poly_loops()
+    assert len(loops) == 3
+
+    hi_loop, lo_loop, mid_loop = loops  # authored order: hi, lo, mid
+    t = 0.4  # (4 - 0) / (10 - 0)
+    expected = [
+        (
+            pytest.approx(lp.x + t * (hp.x - lp.x)),
+            pytest.approx(lp.y + t * (hp.y - lp.y)),
+        )
+        for lp, hp in zip(lo_loop.polygon, hi_loop.polygon)
+    ]
+    got = [(p.x, p.y) for p in mid_loop.polygon]
+    for (ex, ey), (gx, gy) in zip(expected, got):
+        assert gx == ex
+        assert gy == ey
+
+
 def test_intersection_station_skipped_when_excluded():
     m = TopoLoftMember(
         NAME="m",
