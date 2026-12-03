@@ -108,6 +108,44 @@ def material_record(material) -> dict | None:
     }
 
 
+def cardinal_point(beam) -> int:
+    """The beam's IfcCardinalPointReference (5 mid-depth centre, 8 top centre, ...):
+
+    1 bottom left, 2 bottom centre, 3 bottom right, 4 mid-depth left, 5 mid-depth centre,
+    6 mid-depth right, 7 top left, 8 top centre, 9 top right, 10 geometric centroid, 11-14 bottom /
+    left / right / top in line with the centroid, 15 shear centre, 16-19 bottom / left / right / top
+    in line with the shear centre.
+
+    https://standards.buildingsmart.org/IFC/RELEASE/IFC4_1/FINAL/HTML/schema/ifcmaterialresource/lexical/ifccardinalpointreference.htm
+    """
+    from ada.api.beams.justification import Justification as jt
+    from ada.api.beams.justification import get_justification
+
+    just = get_justification(beam)  # todo instead use bm.justification
+    value = {jt.NA: 5, jt.TOS: 8}.get(just, None)
+    if value is None:
+        if just != jt.NA:
+            logger.info(f'Unknown JUSL value "{just}". Using NA')
+        return 5
+    return value
+
+
+def material_profile_record(beam) -> dict:
+    """How a beam's section and material are associated: the IfcMaterialProfile in an
+    IfcMaterialProfileSet, used through an IfcMaterialProfileSetUsage at the beam's cardinal
+    point -- as the ifcopenshell writer writes it (``write_beams.add_material_assignment``)."""
+    sec = beam.section
+    return {
+        "name": sec.name,
+        "description": "A material profile",
+        "category": "LoadBearing",
+        "priority": None,
+        "set_name": sec.name,
+        "set_description": None,
+        "cardinal_point": cardinal_point(beam),
+    }
+
+
 def weld_property_sets(weld) -> dict[str, dict]:
     """A weld's property sets: ``Pset_FastenerWeld`` and the adapy reconstruction parameters
     (profile, xdir, the welded members' GlobalIds), which geometry alone cannot carry."""
@@ -286,10 +324,43 @@ def _levels(assembly, schema: IfcSchemaInfo) -> list[SpatialLevel]:
             element=decided.element,
             implicit_building=decided.implicit_building,
         )
+        if decided.implicit_building:
+            # buildingSMART SPS002: a storey is aggregated by an IfcBuilding, never by the site.
+            parent_level = next(lv for lv in out if lv.guid == level.parent)
+            level.parent = _implicit_building(out, parent_level).guid
         out.append(level)
         for port in getattr(part, "ports", None) or []:
             level.ports.append(_port(port))
     return out
+
+
+#: ObjectType of the IfcBuilding put between a site and its storeys (SPS002), so a reader skips it.
+IMPLICIT_BUILDING_TAG = "ada:implicit-building"
+
+
+def implicit_building_guid(parent_guid: str) -> str:
+    """The GlobalId of the implicit IfcBuilding under the site / project ``parent_guid``."""
+    from ada.core.guid import create_guid
+
+    return create_guid(f"ifc-implicit-building:{parent_guid}")
+
+
+def _implicit_building(levels: list[SpatialLevel], parent: SpatialLevel) -> SpatialLevel:
+    guid = implicit_building_guid(parent.guid)
+    for lv in levels:
+        if lv.guid == guid:
+            return lv
+    building = SpatialLevel(
+        ifc_class="IfcBuilding",
+        guid=guid,
+        name=f"{parent.name or 'Site'} Building",
+        object_type=IMPLICIT_BUILDING_TAG,
+        attributes={"CompositionType": "ELEMENT"},
+        placement=list(parent.placement) if parent.placement is not None else None,
+        parent=parent.guid,
+    )
+    levels.append(building)
+    return building
 
 
 _FLOW_DIRECTION_MAP = {"IN": "SINK", "OUT": "SOURCE", "INOUT": "SOURCEANDSINK"}

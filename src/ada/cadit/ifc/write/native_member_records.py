@@ -268,13 +268,88 @@ def _plate_record(plate: Plate, product=None) -> dict | None:
     }
 
 
-def member_record(obj, product=None) -> dict | None:
+def _area_record(area) -> dict | None:
+    """An ``ArbitraryProfileDef`` as a ``curves`` profile record, None where a loop is not a
+    polyline / indexed curve."""
+    from ada.geom import surfaces as geo_su
+
+    if not isinstance(area, geo_su.ArbitraryProfileDef):
+        return None
+    outer = _curve_record(area.outer_curve)
+    inners = [_curve_record(c) for c in (area.inner_curves or [])]
+    if outer is None or any(c is None for c in inners):
+        return None
+    return {"kind": "curves", "name": getattr(area, "profile_name", None), "outer": outer, "inners": inners}
+
+
+def _tapered_record(beam, product=None) -> dict | None:
+    """A ``BeamTapered`` as a member with ``extrusion.end_profile`` (adacpp writer records >= 1:
+    IfcExtrudedAreaSolidTapered, as the ifcopenshell writer writes it)."""
+    from ada.geom import solids as geo_so
+
+    geo = beam.solid_geom().geometry
+    if not isinstance(geo, geo_so.ExtrudedAreaSolidTapered):
+        return None
+    start, end = _area_record(geo.swept_area), _area_record(geo.end_swept_area)
+    common = _common(beam, product)
+    if start is None or end is None or common is None:
+        return None
+    return {
+        **common,
+        "ifc_class": "IfcBeam",
+        "description": beam.section.sec_str,
+        "object_type": "Beam",
+        "axis": (_v3(beam.n1.p), _v3(beam.n2.p)),
+        "profile": start,
+        "extrusion": {**_extrusion(geo), "end_profile": end},
+    }
+
+
+def _curve3d_record(curve) -> dict | None:
+    """A 3D directrix as a curve record: an indexed curve with its line / arc segments, or a
+    polyline; None for any other curve kind."""
+    from ada.geom import curves as geo_cu
+
+    if isinstance(curve, geo_cu.PolyLine):
+        return {"kind": "polyline", "points": [_v3(p) for p in curve.points], "segments": None}
+    if not isinstance(curve, geo_cu.IndexedPolyCurve):
+        return None
+    if any(not isinstance(s, (geo_cu.Edge, geo_cu.ArcLine)) for s in curve.segments):
+        return None
+    pts, idx = curve.get_unique_points_and_segment_indices()
+    segs = [
+        ("arc" if isinstance(s, geo_cu.ArcLine) else "line", tuple(int(k) for k in i))
+        for s, i in zip(curve.segments, idx)
+    ]
+    return {"kind": "indexed", "points": [_v3(p) for p in pts], "segments": segs}
+
+
+def sweep_record(frs) -> dict | None:
+    """A fixed-reference sweep as the ``sweep`` body of an adacpp product record (writer records
+    >= 1): the IFC statement of it (``plan.sweeps``), profile and directrix as curve records. None
+    where a curve is not expressible (the blob is written instead)."""
+    from ada.cadit.ifc.plan.sweeps import ifc_fixed_reference_sweep
+
+    ifc = ifc_fixed_reference_sweep(frs)
+    if ifc.position is not None:
+        return None  # an alignment / placed-profile sweep: left to the blob
+    profile = _area_record(ifc.swept_area)
+    directrix = _curve3d_record(ifc.directrix)
+    if profile is None or directrix is None:
+        return None
+    return {"profile": profile, "directrix": directrix, "fixed_reference": tuple(ifc.fixed_reference)}
+
+
+def member_record(obj, product=None, tapered: bool = False) -> dict | None:
     """The member description of a straight ``Beam`` or a flat ``Plate``, or None for anything the
     native writer should write from its solid instead. ``product``: the object's entry in the
-    export plan (``plan.model.ExportProduct``), built here when not given."""
-    from ada import Beam, Plate
+    export plan (``plan.model.ExportProduct``), built here when not given. ``tapered``: also a
+    ``BeamTapered`` (``extrusion.end_profile``, adacpp writer records >= 1)."""
+    from ada import Beam, BeamTapered, Plate
 
     try:
+        if tapered and type(obj) is BeamTapered:
+            return _tapered_record(obj, product)
         if isinstance(obj, Beam):
             return _beam_record(obj, product)
         if isinstance(obj, Plate):

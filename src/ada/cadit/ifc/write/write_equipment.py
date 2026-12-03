@@ -188,7 +188,10 @@ def _write_beam_run_distribution_system(
 
     for beam in beams:
         seg_class = routed_run_class(beam) or "IfcDuctSegment"
-        segments.append(writer.create_ifc_beam(beam, entity_class=seg_class))
+        seg = writer.create_ifc_beam(beam, entity_class=seg_class)
+        # Its metadata as property sets, as every other product's (plan.model element_psets).
+        write_elem_property_sets(beam.metadata, seg, f, owner_history)
+        segments.append(seg)
 
     ifc_store.writer.add_related_elements_to_spatial_container(segments, spatial.GlobalId)
 

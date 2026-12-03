@@ -2,10 +2,11 @@
 
 - ``ifc_member_records_version()`` (adacpp >= 0.48): a record's sixth element may be a MEMBER
   description (straight beam / flat plate written from its profile).
-- ``ifc_writer_records_version()`` (adacpp step 3): a record's sixth element may be a generic
-  product description (any class, own GlobalId, material, property sets, openings) and
-  ``stream_ngeom_to_ifc`` takes ``model=`` (project, owner history, real spatial structure, groups
-  and systems, relations).
+- ``ifc_writer_records_version()`` (adacpp >= 0.51): level 1, a record's sixth element may be a
+  generic product description (any class, own GlobalId, material, property sets, openings, an
+  exact ``sweep`` body, a tapered ``extrusion.end_profile``) and ``stream_ngeom_to_ifc`` takes
+  ``model=`` (project, owner history, real spatial structure, groups and systems, relations);
+  level 2, ``material_profile`` (IfcMaterialProfileSetUsage) and parametric / shared profiles.
 
 ``WRITE_TYPED_MIN_WRITER_RECORDS`` is the writer-records version at which the native writer is
 complete enough to be the default writer; the native backend declares ``CAP_WRITE_TYPED`` from it.
@@ -13,9 +14,12 @@ complete enough to be the default writer; the native backend declares ``CAP_WRIT
 
 from __future__ import annotations
 
-#: The writer-records version the native writer needs before it is the default IFC writer. Raised
-#: from None (never) to 1 once the two-writer parity tests pass on an adacpp that has the probe.
-WRITE_TYPED_MIN_WRITER_RECORDS: int | None = None
+#: The writer-records version the native writer needs before it is the default IFC writer: level 2,
+#: where it states a beam's section and material as the ifcopenshell writer does (material profile
+#: sets). Level 1 writes every product, the spatial structure and the groups at parity
+#: (``tests/core/cadit/ifc/parity/test_native_writer_parity.py``) but not that; until a level-2
+#: adacpp is installed, ifcopenshell stays the default writer wherever it is installed.
+WRITE_TYPED_MIN_WRITER_RECORDS: int | None = 2
 
 
 def _probe(name: str) -> int:

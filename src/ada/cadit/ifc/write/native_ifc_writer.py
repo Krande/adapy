@@ -116,6 +116,34 @@ def plan_model_record(plan) -> dict:
     }
 
 
+def beam_material_profile(obj) -> dict:
+    """``{"material_profile": ...}`` for a beam typed by its section, where the installed adacpp
+    reads it (writer records >= 2: IfcMaterialProfileSetUsage, as the ifcopenshell writer
+    associates a beam's material); else ``{}``."""
+    from ada import Beam
+    from ada.cadit.ifc.native_caps import writer_records_version
+    from ada.cadit.ifc.plan.model import material_profile_record
+
+    if not isinstance(obj, Beam) or writer_records_version() < 2:
+        return {}
+    return {"material_profile": material_profile_record(obj)}
+
+
+def _exact_sweep(geom) -> dict | None:
+    """The ``sweep`` body record of a plain fixed-reference sweep with no booleans (written as an
+    IfcFixedReferenceSweptAreaSolid instead of the blob's sampled stations), else None."""
+    from ada.cadit.ifc.write.native_member_records import sweep_record
+    from ada.geom import solids as geo_so
+
+    if not isinstance(geom.geometry, geo_so.FixedReferenceSweptAreaSolid) or geom.bool_operations:
+        return None
+    try:
+        return sweep_record(geom.geometry)
+    except Exception as exc:  # noqa: BLE001 - not expressible: the blob is written instead
+        logger.debug(f"native IFC writer: sweep {geom.id} written from its blob ({exc})")
+        return None
+
+
 def _shape_records(assembly, plan=None):
     """(name, blob, rgba|None, transforms|None, paths|None[, description]) per emittable product
     + a skip count, from the export plan."""
@@ -155,10 +183,15 @@ def _shape_records(assembly, plan=None):
                 continue
             records.append((name, bytes(blob), None, None, None, product_record(prod)))
             continue
-        member = member_record(obj, prod) if with_members and not isinstance(obj, ShapeProxy) else None
+        member = (
+            member_record(obj, prod, tapered=with_products)
+            if with_members and not isinstance(obj, ShapeProxy)
+            else None
+        )
         if member is not None:
             if with_products:  # the member keys ride on the product description
-                records.append((name, b"", member.get("color"), None, None, {**product_record(prod), **member}))
+                rec = {**product_record(prod), **member, **beam_material_profile(obj)}
+                records.append((name, b"", member.get("color"), None, None, rec))
             else:
                 records.append((name, b"", member.get("color"), None, legacy_path(prod), member))
             continue
@@ -181,6 +214,12 @@ def _shape_records(assembly, plan=None):
         # Non-proxy (or a proxy without a stored blob): serialize the parametric solid_geom().
         try:
             geom = obj.solid_geom()
+            if with_products:
+                sweep = _exact_sweep(geom)
+                if sweep is not None:
+                    rec = {**product_record(prod), "sweep": sweep, **beam_material_profile(obj)}
+                    records.append((name, b"", prod.color, None, None, rec))
+                    continue
             enc = _Encoder()
             idx = enc.root(geom)
             blob = enc.finish([(idx, name)])

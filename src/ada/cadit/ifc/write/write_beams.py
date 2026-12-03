@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 
 from ada import Beam
 from ada.api.beams import BeamCurved, BeamRevolve, BeamSweep, BeamTapered
-from ada.cadit.ifc.utils import convert_bm_jusl_to_ifc
 from ada.cadit.ifc.write.beams.curved_beam import create_curved_beam
 from ada.cadit.ifc.write.beams.revolved_beam import create_revolved_beam
 from ada.cadit.ifc.write.beams.straight_beam import extrude_straight_beam
@@ -116,18 +115,21 @@ class IfcBeamWriter:
         if not hasattr(ifc_profile, "is_a") or not ifc_profile.is_a("IfcProfileDef"):
             raise TypeError(f"Expected IfcProfileDef, got {getattr(ifc_profile, 'is_a', lambda: type(ifc_profile))()}")
 
+        from ada.cadit.ifc.plan.model import material_profile_record
+
+        mp = material_profile_record(beam)  # the association every IFC writer states
         mat_profile = f.createIfcMaterialProfile(
-            Name=sec.name,
-            Description="A material profile",
+            Name=mp["name"],
+            Description=mp["description"],
             Material=ifc_mat,
             Profile=ifc_profile,
-            Priority=None,
-            Category="LoadBearing",
+            Priority=mp["priority"],
+            Category=mp["category"],
         )
 
-        mat_profile_set = f.createIfcMaterialProfileSet(sec.name, None, [mat_profile], None)
+        mat_profile_set = f.createIfcMaterialProfileSet(mp["set_name"], mp["set_description"], [mat_profile], None)
 
-        mat_usage = f.create_entity("IfcMaterialProfileSetUsage", mat_profile_set, convert_bm_jusl_to_ifc(beam))
+        mat_usage = f.create_entity("IfcMaterialProfileSetUsage", mat_profile_set, mp["cardinal_point"])
         ifc_store.writer.create_rel_associates_material(create_guid(), mat_usage, [ifc_beam])
 
         # this is done as a post-step

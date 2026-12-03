@@ -70,11 +70,11 @@ def test_ifcopenshell_writer_places_the_run_where_it_is(tmp_path):
 
     f = ifcopenshell.open(str(path))
     product = [p for p in f.by_type("IfcProduct") if p.Name == "run"][0]
-    item = [r for r in product.Representation.Representations if r.RepresentationIdentifier == "Body"][0].Items[0]
-    assert item.is_a("IfcFixedReferenceSweptAreaSolid")
+    body = [r for r in product.Representation.Representations if r.RepresentationIdentifier == "Body"][0]
+    assert body.Items[0].is_a("IfcFixedReferenceSweptAreaSolid")
     settings = ifcopenshell.geom.settings()
     settings.set("use-world-coords", True)
-    v = np.asarray(ifcopenshell.geom.create_shape(settings, product).geometry.verts).reshape(-1, 3)
+    v = np.asarray(ifcopenshell.geom.create_shape(settings, product, body).geometry.verts).reshape(-1, 3)
     # ifcopenshell 0.9 does not honour FixedReference when it builds the solid, so only the
     # extent is compared (the profile's roll is not): within the profile's size, not metres off.
     size = float(np.linalg.norm(want.max(0) - want.min(0)))

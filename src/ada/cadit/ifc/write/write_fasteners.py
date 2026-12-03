@@ -2,11 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ada.cadit.ifc.utils import (
-    create_axis,
-    create_property_set,
-    write_elem_property_sets,
-)
+from ada.cadit.ifc.utils import create_axis, write_elem_property_sets
 from ada.cadit.ifc.write.shapes.prim_extrude_area import generate_ifc_prim_extrude_geom
 from ada.cadit.ifc.write.shapes.prim_sweep_area import generate_ifc_prim_sweep_geom
 
@@ -111,10 +107,8 @@ def write_ifc_fastener(weld: Weld) -> ifcopenshell.entity_instance:
     # p1/p2 come from the Axis; weld_type from Pset_FastenerWeld. Members/groove are not
     # round-tripped (the bead geometry is rebuilt from profile + p1/p2 + xdir).
     from ada.cadit.ifc.plan.model import weld_property_sets
-    from ada.cadit.ifc.write.property_sets import DEFAULT_PROPERTY_SET
 
-    sets = weld_property_sets(weld)
-    create_property_set("Pset_FastenerWeld", f, sets["Pset_FastenerWeld"], ifc_store.owner_history)
-    write_elem_property_sets(sets[DEFAULT_PROPERTY_SET], ifc_fastener, f, ifc_store.owner_history)
+    # Both sets are related to the fastener (Pset_FastenerWeld used to be created unrelated).
+    write_elem_property_sets(weld_property_sets(weld), ifc_fastener, f, ifc_store.owner_history)
 
     return ifc_fastener

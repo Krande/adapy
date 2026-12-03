@@ -18,6 +18,9 @@ Each feature is one test, comparing per product (paired by GlobalId, else by nam
 - ``spatial``: the spatial structure (class and name of every spatial element / assembly) and
   each product's container.
 - ``groups``: groups and systems with their members.
+- ``member_profiles``: how each extruded member states its section and material (the swept
+  area's profile class, the material association's class) -- the native writer is the default
+  only once this matches on beams.
 
 A difference the native writer is known not to cover yet is listed in ``KNOWN_GAPS`` with the
 adacpp (or adapy) work it waits on; the test then xfails with the gap list. A listed gap that no
@@ -49,11 +52,22 @@ pytestmark = pytest.mark.skipif(
     reason="adacpp without the native IFC writer",
 )
 
-FEATURES = ("class_counts", "guids", "classes", "geometry", "openings", "psets", "materials", "spatial", "groups")
+FEATURES = (
+    "class_counts",
+    "guids",
+    "classes",
+    "geometry",
+    "openings",
+    "psets",
+    "materials",
+    "spatial",
+    "groups",
+    "member_profiles",
+)
 
-#: adacpp has the generic product records and ``model=`` (its step-3 work): the gaps waiting on
-#: them no longer apply once adapy fills those fields (step 4).
-WRITER_RECORDS = writer_records_version() >= 1
+#: The writer-records level of the installed adacpp (``native_caps``): 1 = generic product records
+#: and ``model=``; 2 = material profile sets and parametric / shared profiles. A gap waits on a level.
+WRITER_RECORDS_LEVEL = writer_records_version()
 
 # ------------------------------------------------------------------------------------- models
 
@@ -112,11 +126,15 @@ class Gap:
     classes: frozenset[str] | None = None
     #: Product names it covers (None: any).
     names: frozenset[str] | None = None
-    #: True while it waits on adacpp's product records / model= (step 3) + adapy filling them.
-    writer_records: bool = True
+    #: It applies while the installed writer-records level is below ``until`` (None: no level
+    #: closes it) and from level ``since`` on (a gap a level exposes).
+    until: int | None = 1
+    since: int = 0
 
     def applies(self, model: str) -> bool:
-        if self.writer_records and WRITER_RECORDS:
+        if self.until is not None and WRITER_RECORDS_LEVEL >= self.until:
+            return False
+        if WRITER_RECORDS_LEVEL < self.since:
             return False
         return self.models is None or model in self.models
 
@@ -129,6 +147,8 @@ class Gap:
 _ROUTED = frozenset({"IfcCableSegment", "IfcDuctSegment", "IfcPipeSegment", "IfcPipeFitting", "IfcCableFitting"})
 _EQUIPMENT = frozenset({"IfcPump", "IfcTank"})
 _NON_MEMBERS = _ROUTED | _EQUIPMENT | {"IfcBuildingElementProxy", "IfcFastener"}
+#: Products written from a section or a plate outline (``member_profiles`` compares these).
+_SECTIONED = frozenset({"IfcBeam", "IfcColumn", "IfcMember", "IfcPlate"}) | _ROUTED
 _DEMO = frozenset({"steel_demo"})
 _PROBES = frozenset({"probe_m", "probe_mm"})
 
@@ -177,7 +197,7 @@ KNOWN_GAPS: dict[str, list[Gap]] = {
             "a box natively",
             _DEMO,
             frozenset({"IfcBuildingElementProxy"}),
-            writer_records=False,
+            until=None,
         ),
     ],
     "openings": [],
@@ -193,6 +213,24 @@ KNOWN_GAPS: dict[str, list[Gap]] = {
             "materials are written on member records only (adacpp step 3: material on product records)",
             None,
             _NON_MEMBERS,
+        ),
+        Gap(
+            "the ifcopenshell writer drops a shape material the assembly does not list (an equipment "
+            "body's ad-hoc material); the native writer states it",
+            _DEMO,
+            frozenset({"IfcBuildingElementProxy"}),
+            until=None,
+            since=1,
+        ),
+    ],
+    "member_profiles": [
+        Gap(
+            "a member's section is written as a polyline profile with a plain material association, where "
+            "the ifcopenshell writer writes an IfcMaterialProfileSetUsage over the section's profile "
+            "(adacpp writer records level 2: material_profile)",
+            None,
+            frozenset({"IfcBeam"}) | _ROUTED,
+            until=2,
         ),
     ],
     "spatial": [
@@ -246,6 +284,19 @@ def _psets(p) -> dict:
     return out
 
 
+def _body_profile(p) -> str | None:
+    """The profile class of an extruded body's swept area (through clipping booleans), else None."""
+    for rep in p.Representation.Representations or []:
+        if rep.RepresentationIdentifier != "Body":
+            continue
+        for item in rep.Items:
+            while item.is_a("IfcBooleanResult"):
+                item = item.FirstOperand
+            if item.is_a("IfcSweptAreaSolid"):
+                return item.SweptArea.is_a()
+    return None
+
+
 @functools.lru_cache(maxsize=None)
 def _oracle(path: pathlib.Path) -> dict:
     f = ifcopenshell.open(str(path))
@@ -275,6 +326,10 @@ def _oracle(path: pathlib.Path) -> dict:
             "psets": _psets(p),
             "materials": sorted({m.Name for m in ifc_el.get_materials(p) if getattr(m, "Name", None)}),
             "parent": (parent.is_a(), parent.Name) if parent is not None else None,
+            "profile": _body_profile(p),
+            "mat_assoc": sorted(
+                r.RelatingMaterial.is_a() for r in (p.HasAssociations or []) if r.is_a("IfcRelAssociatesMaterial")
+            ),
         }
     spatial = sorted(
         (e.is_a(), e.Name or "")
@@ -354,6 +409,18 @@ def _diffs(model: str, feature: str, out_dir: str) -> list[dict]:
             b["psets"], sort_keys=True, default=str
         ):
             out.append({**a, "msg": f"{a['name']} ({a['class']}): {sorted(a['psets'])} != {sorted(b['psets'])}"})
+        elif (
+            feature == "member_profiles"
+            and a["class"] in _SECTIONED
+            and (a["profile"], a["mat_assoc"]) != (b["profile"], b["mat_assoc"])
+        ):
+            out.append(
+                {
+                    **a,
+                    "msg": f"{a['name']} ({a['class']}): {a['profile']} {a['mat_assoc']} != "
+                    f"{b['profile']} {b['mat_assoc']}",
+                }
+            )
         elif feature == "materials" and a["materials"] != b["materials"]:
             out.append({**a, "msg": f"{a['name']} ({a['class']}): {a['materials']} != {b['materials']}"})
     return out
