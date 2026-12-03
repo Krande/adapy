@@ -21,6 +21,7 @@ import {cellsFromDoc, docExtras, groupsFromDoc, loftMembersFromDoc, systemsFromD
 import type {ProceduralDoc} from "@/services/viewerApi";
 
 import {registerSequenceChannel, sequenceAssetScope, type SequenceChannel} from "./sequenceChannels";
+import {SEQUENCE_MODEL_ID} from "./sequenceModel";
 
 /** The model's state: its document, the session's name and revision and whether it has edits not
  *  committed (what the builder's header shows); null with no model open. */
@@ -31,8 +32,7 @@ export interface BuilderModelValue {
     dirty?: boolean;
 }
 
-/** The model id a sequence's model is shown under: not a stored model, so nothing commits to it. */
-export const SEQUENCE_MODEL_ID = "sequence:model";
+export {SEQUENCE_MODEL_ID};
 
 /** The result on screen per level of detail: its stored key ("" when it is not stored), or null. */
 export interface BuilderResultValue {
@@ -147,7 +147,9 @@ export const builderModelChannel: SequenceChannel<BuilderModelValue | null> = {
             useCellBuilderStore.setState({...EMPTY_MODEL, active: null, dirty: false});
             return;
         }
-        const active = value.name !== null ? {modelId: SEQUENCE_MODEL_ID, name: value.name, revision: value.revision ?? 0} : before;
+        // Recorded with no session (a document read off the scene): shown so too, read-only -- never
+        // under the user's own model, where an edit or a commit would write the recording over it.
+        const active = value.name !== null ? {modelId: SEQUENCE_MODEL_ID, name: value.name, revision: value.revision ?? 0} : null;
         useCellBuilderStore.setState({...modelFieldsFromDoc(value.doc), active, dirty: value.dirty ?? false});
         // A model opened: framed from its own cells, as opening one does.
         if (!before && active) store().recenterModel();

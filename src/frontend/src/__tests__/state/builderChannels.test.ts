@@ -67,6 +67,41 @@ test("the view is put back as its fields: switching to a result view starts no c
     assert.equal(useCellBuilderStore.getState().repMode, before.repMode);
 });
 
+test("a replayed model takes no edit, no undo and no commit, and says why", async () => {
+    const {SEQUENCE_REPLAY_REFUSAL} = await import("@/state/animation/sequenceModel");
+    const {capabilities} = await import("@/services/capabilities");
+    const {isReadOnly} = await import("@/components/viewer/cellbuilder/panel/chrome");
+    useCellBuilderStore.setState({past: [{} as never]});
+    builderModelChannel.apply({name: "Replayed", doc: doc(space("A", 0)), revision: 0, dirty: true});
+    const s = useCellBuilderStore.getState();
+    const id = Object.keys(s.cells)[0];
+    s.renameCell(id, "Renamed");
+    assert.equal(useCellBuilderStore.getState().cells[id].name, "A", "an edit is refused");
+    useCellBuilderStore.getState().undo();
+    assert.equal(useCellBuilderStore.getState().past.length, 1, "the user's own undo stack is left alone");
+    const commitModel = capabilities.procedural.commitModel;
+    let committed = 0;
+    (capabilities.procedural as {commitModel: unknown}).commitModel = async () => {
+        committed++;
+        return {revision: 1};
+    };
+    try {
+        assert.equal(await useCellBuilderStore.getState().commit(), false);
+        assert.equal(committed, 0, "nothing goes to the server");
+        assert.equal(useCellBuilderStore.getState().conflict, SEQUENCE_REPLAY_REFUSAL);
+    } finally {
+        (capabilities.procedural as {commitModel: unknown}).commitModel = commitModel;
+    }
+    assert.equal(isReadOnly(useCellBuilderStore.getState()), true, "the panel is read-only");
+});
+
+test("a model recorded with no session is shown with none, never under the user's own model", () => {
+    useCellBuilderStore.setState({active: {modelId: "mine", name: "My model", revision: 3}});
+    builderModelChannel.apply({name: null, doc: doc(space("A", 0))});
+    assert.equal(useCellBuilderStore.getState().active, null);
+    assert.deepEqual(Object.values(useCellBuilderStore.getState().cells).map((c) => c.name), ["A"]);
+});
+
 test("the user's own session is given back when a sequence is closed", () => {
     useCellBuilderStore.getState().loadFromDoc(doc(space("Mine", 0)));
     useCellBuilderStore.setState({active: {modelId: "mine", name: "My model", revision: 3}, dirty: true});

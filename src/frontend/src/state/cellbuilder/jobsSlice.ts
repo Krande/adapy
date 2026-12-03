@@ -9,6 +9,7 @@
  */
 
 import {capabilities} from "@/services/capabilities";
+import {isSequenceModel, SEQUENCE_REPLAY_REFUSAL} from "@/state/animation/sequenceModel";
 import type {CompileJobState} from "./types";
 import type {CellBuilderSlice} from "./state";
 import {currentScopePart, proceduralToastKey, setProceduralToast} from "./shared";
@@ -332,6 +333,11 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       // view use; interactive previewing is compilePreview() (no commit).
       const s = get();
       if (!s.active) return;
+      // A sequence's replayed model has no stored revision to build (state/animation/sequenceModel.ts).
+      if (isSequenceModel(s.active)) {
+        set({ conflict: SEQUENCE_REPLAY_REFUSAL });
+        return;
+      }
       if (s.dirty) {
         const ok = await get().commit();
         // commit() auto-compiles on success when enabled; avoid double-run.

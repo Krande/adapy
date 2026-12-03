@@ -277,7 +277,13 @@ the playback clock, look through, and record into. It is drawn as a frustum in t
   where the compile stored it, and the clock waits for it, so it appears at its time. **Save**
   stores the sequence in your scope under `animated-sequences/`. **Open stored…** puts one back on
   the timeline, and **⤓** / **Open file…** save and open it as a file. Export it as a video like any
-  other animation.
+  other animation. Text typed into a field (a name, a position, a size) is recorded as it is typed,
+  so the replay shows it filling up before it is entered. While a sequence is open, the model on
+  screen is its recording: the builder is read-only (the toolbar says **replaying, read-only**),
+  edits and **Commit** are refused with the reason, and **Close** closes the sequence and gives you
+  your own model back. A saved sequence keeps each step as what changed since the step before, with
+  the whole model every 20 steps, so it is a small part of the size it would be with the whole
+  model at every step. Sequences saved before this format still open.
 - **The Sequences tab.** The Scene panel's **Sequences** tab lists the animated sequences of the
   scope you are working in, with each one's length, steps, camera keys and when it was saved. **▶**
   on a row plays it from its start: the model goes back to how it was then and is built again step

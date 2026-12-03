@@ -28,6 +28,7 @@ import {listUiShells, activeUiShellId, setActiveUiShell} from "@/plugins/uiShell
 import {promptDialog} from "@/plugins/dialogs";
 import {capabilities} from "@/services/capabilities";
 import {workerPreferred} from "@/services/compute/executionPolicy";
+import {isSequenceModel, SEQUENCE_REPLAY_REFUSAL} from "@/state/animation/sequenceModel";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import {useSceneCameras} from "@/state/animation/sceneCameras";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
@@ -231,6 +232,7 @@ function placementType(picked: string | null, types: readonly {slug: string}[]):
 /** Editing, compiling and committing need a model opened from storage, on a connection that can edit it. */
 const builderReadOnly = () =>
   noBuilderModel() ??
+  (isSequenceModel(useCellBuilderStore.getState().active) ? SEQUENCE_REPLAY_REFUSAL : null) ??
   (useCellBuilderStore.getState().active
     ? capabilities.procedural.canEdit
       ? null
@@ -1114,7 +1116,11 @@ export function coreCommandSpecs(): CommandSpec[] {
       label: "Close procedural model",
       group: "Build",
       disabledReason: () => (useCellBuilderStore.getState().active ? null : "No procedural model is open"),
-      run: () => useCellBuilderStore.getState().close(),
+      // A sequence's replayed model: closing it closes the sequence, and the user's own model is back.
+      run: () =>
+        isSequenceModel(useCellBuilderStore.getState().active)
+          ? void import("@/state/animation/sequences").then((m) => m.closeSequence())
+          : useCellBuilderStore.getState().close(),
     },
     // Placement: the tools that put a component in the model (a second press puts the tool away).
     {

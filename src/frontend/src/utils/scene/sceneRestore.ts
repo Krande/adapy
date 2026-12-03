@@ -24,6 +24,7 @@
 
 import {useAssetBrowserStore} from "@/state/assetBrowserStore";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
+import {isSequenceModel} from "@/state/animation/sequenceModel";
 import {useModelState} from "@/state/modelState";
 import {requestRender} from "@/state/perfStore";
 import {useSceneRestoreStore} from "@/state/sceneRestoreStore";
@@ -165,6 +166,8 @@ export function startSceneRecording(): void {
     // ACTIVE now (opening another one, or closing, replaces or clears it; there is only ever one).
     useCellBuilderStore.subscribe((s, prev) => {
         if (s.active === prev.active) return;
+        // A sequence's replayed model is no model to reopen: the user's own comes back when it closes.
+        if (isSequenceModel(s.active)) return;
         updateSceneRecord(currentScope(), (r) => ({
             ...r,
             procedural: s.active ? {modelId: s.active.modelId, name: s.active.name} : null,

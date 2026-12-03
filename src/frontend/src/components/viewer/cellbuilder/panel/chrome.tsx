@@ -11,6 +11,7 @@
 import React from "react";
 
 import {capabilities} from "@/services/capabilities";
+import {isSequenceModel} from "@/state/animation/sequenceModel";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import {selectionName} from "@/utils/cellbuilder/boxTarget";
 
@@ -40,9 +41,12 @@ export const FACE_LABELS = ["+X", "-X", "+Y", "-Y", "+Z", "-Z"];
  * additionally check `capabilities.procedural.supports(verb)` rather than
  * assume `canEdit` alone means that verb works.
  *
+ * Also true while an animated sequence replays: the model shown is its
+ * recording, not one the user can edit (state/animation/sequenceModel.ts).
+ *
  * Shared by the panel and `SystemsTab`, which read the store independently. */
 export const isReadOnly = (s: { active: unknown | null }): boolean =>
-  !s.active || !capabilities.procedural.canEdit;
+  !s.active || !capabilities.procedural.canEdit || isSequenceModel(s.active as { modelId: string });
 
 // One-line description of what the keyboard tool is doing right now, for the
 // Build-tab status row: a live extrude/loft entry (toolHint) wins, else the

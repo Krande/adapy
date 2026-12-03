@@ -17,8 +17,12 @@
 // shown, and `settled()` says when everything asked for is on screen (what an export waits for
 // before it takes a frame).
 //
-// SAVED as JSON (`ada.viewer/animated-sequence@1`) in the scope's storage under
-// `animated-sequences/`, or downloaded and opened as a file.
+// SAVED as JSON in the scope's storage under `animated-sequences/`, or downloaded and opened as a
+// file. `ada.viewer/animated-sequence@2` (written): a channel's step keeps the changes from the step
+// before it (./sequenceDiff.ts), with the whole value every `KEYFRAME_EVERY` steps, and wherever the
+// whole value is the shorter of the two. A recorded model changes a little at a time, so its steps
+// are a small part of the whole document each. `@1` (read too): every step its whole value. In
+// memory a sequence is the same either way: every step its whole value (unchanged parts shared).
 //
 // No React, no three.js.
 
@@ -27,8 +31,14 @@ import type {PlaybackClock, PlaybackTrackHandle} from "@/state/playbackClock";
 import {copyShot, type CameraKeyframe, type CameraSample, type CameraShot} from "./cameraKeyframes";
 import {recordingToKeys} from "./cameraSmoothing";
 import {listSequenceChannels, sameValue, sequenceChannel, setSequenceAssetScope, type SequenceChannel} from "./sequenceChannels";
+import {applyPatch, asJson, diffJson, type PatchOp} from "./sequenceDiff";
 
-export const SEQUENCE_FORMAT = "ada.viewer/animated-sequence@1";
+/** The format a sequence is saved in. */
+export const SEQUENCE_FORMAT = "ada.viewer/animated-sequence@2";
+/** The first format: every step its whole value. Still read. */
+export const SEQUENCE_FORMAT_V1 = "ada.viewer/animated-sequence@1";
+/** A saved channel keeps a step's whole value at least this often (the rest are changes). */
+export const KEYFRAME_EVERY = 20;
 export const SEQUENCE_FOLDER = "animated-sequences/";
 export const SEQUENCE_CLOCK_TRACK = "core:animated-sequence";
 export const SEQUENCE_TRACK_GROUP = "Sequence";
@@ -93,10 +103,69 @@ export function valueAt(track: SequenceChannelTrack, t: number): unknown {
     return i < 0 ? track.initial : track.steps[i].value;
 }
 
-/** The document as JSON text. */
-export const serialiseSequence = (doc: AnimatedSequenceDoc): string => JSON.stringify(doc);
+/** A step as saved (`@2`): its whole value (a keyframe), or the changes from the step before it. */
+export interface StoredSequenceStep {
+    t: number;
+    value?: unknown;
+    patch?: PatchOp[];
+    label?: string;
+}
 
-/** A sequence read from JSON text; throws, saying what is wrong, for text that is not one. */
+/** A channel's steps as saved: each the changes from the one before (the first, from `initial`),
+ *  the whole value every `keyframeEvery` steps and wherever that is the shorter. */
+export function encodeSteps(initial: unknown, steps: readonly SequenceStep[], keyframeEvery = KEYFRAME_EVERY): StoredSequenceStep[] {
+    let previous = asJson(initial);
+    return steps.map((s, i) => {
+        const value = asJson(s.value);
+        const label = s.label ? {label: s.label} : {};
+        let out: StoredSequenceStep = {t: s.t, value, ...label};
+        if ((i + 1) % keyframeEvery !== 0) {
+            const patch = diffJson(previous, value);
+            if (JSON.stringify(patch).length < JSON.stringify(value).length) out = {t: s.t, patch, ...label};
+        }
+        previous = value;
+        return out;
+    });
+}
+
+/** A channel's saved steps back as whole values, in the order saved. A step whose changes cannot be
+ *  applied is left out, and so is every one after it up to the next whole value. */
+export function decodeSteps(id: string, initial: unknown, stored: readonly StoredSequenceStep[]): SequenceStep[] {
+    const steps: SequenceStep[] = [];
+    let previous: unknown = initial;
+    let broken = false;
+    for (const s of stored) {
+        if (!s || typeof s !== "object") continue;
+        let value: unknown;
+        if ("value" in s) {
+            value = s.value;
+            broken = false;
+        } else if (Array.isArray(s.patch) && !broken) {
+            try {
+                value = applyPatch(previous, s.patch);
+            } catch (err) {
+                console.warn(`[sequence] channel ${id}: a step's changes could not be applied; its steps up to the next whole value are left out`, err);
+                broken = true;
+                continue;
+            }
+        } else {
+            broken = true;
+            continue;
+        }
+        previous = value;
+        steps.push({t: s.t, value, ...(typeof s.label === "string" ? {label: s.label} : {})});
+    }
+    return steps;
+}
+
+/** The document as JSON text (`@2`). */
+export function serialiseSequence(doc: AnimatedSequenceDoc): string {
+    const channels: Record<string, {label: string; initial: unknown; steps: StoredSequenceStep[]}> = {};
+    for (const [id, track] of Object.entries(doc.channels)) channels[id] = {label: track.label, initial: asJson(track.initial), steps: encodeSteps(track.initial, track.steps)};
+    return JSON.stringify({...doc, format: SEQUENCE_FORMAT, keyframeEvery: KEYFRAME_EVERY, channels});
+}
+
+/** A sequence read from JSON text (`@2`, or `@1`); throws, saying what is wrong, for text that is not one. */
 export function parseSequence(text: string): AnimatedSequenceDoc {
     let doc: unknown;
     try {
@@ -104,15 +173,18 @@ export function parseSequence(text: string): AnimatedSequenceDoc {
     } catch {
         throw new Error("The file is not JSON");
     }
-    const d = doc as Partial<AnimatedSequenceDoc> | null;
-    if (!d || typeof d !== "object" || d.format !== SEQUENCE_FORMAT) throw new Error(`Not an animated sequence (expected format "${SEQUENCE_FORMAT}")`);
+    const d = doc as (Omit<Partial<AnimatedSequenceDoc>, "format" | "channels"> & {format?: unknown; channels?: Record<string, {label?: unknown; initial?: unknown; steps?: StoredSequenceStep[]}>}) | null;
+    if (!d || typeof d !== "object" || (d.format !== SEQUENCE_FORMAT && d.format !== SEQUENCE_FORMAT_V1)) throw new Error(`Not an animated sequence (expected format "${SEQUENCE_FORMAT}")`);
     if (!(typeof d.duration === "number" && d.duration >= 0)) throw new Error("A sequence needs a duration");
     if (!d.channels || typeof d.channels !== "object") throw new Error("A sequence needs its channels");
     const channels: Record<string, SequenceChannelTrack> = {};
     for (const [id, c] of Object.entries(d.channels)) {
         if (!c || !Array.isArray(c.steps)) throw new Error(`Channel ${id} has no steps`);
-        const steps = c.steps.filter((s) => s && typeof s.t === "number" && Number.isFinite(s.t)).sort((a, b) => a.t - b.t);
-        channels[id] = {label: String(c.label ?? id), initial: c.initial ?? null, steps};
+        const initial = c.initial ?? null;
+        // @1: every step its whole value. @2: decoded in the order saved, the order they were recorded.
+        const decoded = d.format === SEQUENCE_FORMAT_V1 ? (c.steps as SequenceStep[]).filter((s) => s && typeof s === "object") : decodeSteps(id, initial, c.steps);
+        const steps = decoded.filter((s) => typeof s.t === "number" && Number.isFinite(s.t)).sort((a, b) => a.t - b.t);
+        channels[id] = {label: String(c.label ?? id), initial, steps};
     }
     const camera = d.camera && Array.isArray(d.camera.keys) && d.camera.shot ? {name: String(d.camera.name ?? "Sequence camera"), shot: d.camera.shot, keys: d.camera.keys} : null;
     return {

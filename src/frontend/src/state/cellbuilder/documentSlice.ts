@@ -12,6 +12,7 @@
 import {ProceduralCommitConflictError, capabilities} from "@/services/capabilities";
 import type {ProceduralDoc} from "@/services/viewerApi";
 import {activeShellMode} from "@/layout/shellModes";
+import {isSequenceModel, SEQUENCE_REPLAY_REFUSAL} from "@/state/animation/sequenceModel";
 import {groupToStructureName, normalizeGroups} from "@/utils/cellbuilder/groups";
 import type {CellBuilderSlice} from "./state";
 import {currentScopePart} from "./shared";
@@ -439,6 +440,11 @@ export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) =
     commit: async () => {
       const s = get();
       if (!s.active || s.committing) return false;
+      // A sequence's replayed model is its recording: there is no model of the user's to commit it to.
+      if (isSequenceModel(s.active)) {
+        set({ conflict: SEQUENCE_REPLAY_REFUSAL });
+        return false;
+      }
       set({ committing: true, conflict: null });
       try {
         // The shell's and the plugins' checks first (beforeCommit.ts): one may veto the commit.
