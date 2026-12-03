@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 5796d292ef2fdada00ccf7ad6a41f24b3f01460eba920ec09662d5c9f364e0cb
-bundle-sha256 4d0418c63222602f9eac3362ae948befa55b99a3a26ce6f8046eda8596890544
+inputs-sha256 23be172f6949ea6b219828e5da8c617617af1f1b0f74032785a5a66c2c55934b
+bundle-sha256 a4fbe0c114e623db9353ee942bf4cf64078ff9942afbae8392565e93c5f0f5c9
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -96,7 +96,7 @@ src/frontend/src/components/admin/ProviderAccessSection.tsx a10bef5521fa7a188cf8
 src/frontend/src/components/admin/ProviderMaxParallel.tsx 05702c465a8f38ecd5f7e2807bde81328f072d40
 src/frontend/src/components/admin/ProviderSchedulesSection.tsx 5e1be24dcbbad851d42f80788d1967dad98ccd63
 src/frontend/src/components/admin/ProviderSplitsSection.tsx 5573dcb2981c9f09cdd7d9416f49db0722c77d7a
-src/frontend/src/components/admin/ProviderSweepRuns.tsx feb8dfe91088fd8ab1769da650984d696990b9cd
+src/frontend/src/components/admin/ProviderSweepRuns.tsx 47ec49948a14ce2dad15f643d10d6332466609f4
 src/frontend/src/components/admin/ProvidersTab.tsx b18c9fd3acff57b4f195795ea4c0c31a810e2370
 src/frontend/src/components/admin/ReferenceDataSection.tsx 4d6bb4eb3d9bb2181ea0020350ade23723535a62
 src/frontend/src/components/admin/RobotBundlesTab.tsx d7e521f60ccf968bb85175ee23048bdfdce14192
@@ -788,7 +788,7 @@ src/frontend/src/services/api/adminDb.ts a3f17a907ab8db6647fac717741869982748b9d
 src/frontend/src/services/api/adminProjects.ts 9b17e65014ad038a75bf4146d78dc1873679dd56
 src/frontend/src/services/api/adminStorage.ts 876bfae91e89de6e2bab9d720f589f92b7c120f8
 src/frontend/src/services/api/adminUsers.ts d83f7cea824196aed0f217df739542733266ecbb
-src/frontend/src/services/api/assetSchedules.ts 8570cbf18c2d6d4f416980519dc778165d2914a1
+src/frontend/src/services/api/assetSchedules.ts 79efc2de6b704349a7f4a31fb4944da55cd2f4ff
 src/frontend/src/services/api/assets.ts a5bec4ae2fcbb103ec421565333ea28209105180
 src/frontend/src/services/api/attributeSearch.ts 2e8b69481d9cd8ca6fe45a655407537eb04e0227
 src/frontend/src/services/api/auth.ts e284808556c4231159e39c8a99f9ed8e136da12b
