@@ -216,6 +216,60 @@ The keys work while the transport is on screen. A text field, tree or list with 
 own arrow keys, and a gallery walk keeps its plain ← / →. While the transport is shown, **Shift+←** / **→** step through the timeline. At other times they
 select the tree's siblings. The shortcuts dialog lists all of these keys under **Playback**.
 
+## Cameras and the animation timeline
+
+The **Timeline** panel (**Alt+T**, or "Timeline" in the command palette) holds the scene cameras
+and an animation timeline editor. A camera is an object in the scene that you can animate along
+the playback clock, look through, and record into. It is drawn as a frustum in the view.
+
+- **Add a camera.** **+ Camera** (or **Alt+C**) adds a camera where the view is, looking where it
+  looks. Click a camera in the view or in the list to select it. Double-click its name to rename
+  it, untick it to hide it, and **✕** deletes it.
+- **Step into a camera.** **View** (or **Alt+V**) makes the view look through the camera, with its
+  field of view. **Exit** (or **Alt+V** again) steps out to the free view you had. While you look
+  through a camera, its animation plays through the view.
+- **Lock to view.** With **Lock to view** on, navigating while you look through a camera moves
+  the camera. A camera without keys simply moves. A camera with a key at the playhead has that
+  key updated. Elsewhere, the move is held until the time changes, as in other animation tools,
+  and **K** keys it. With **Auto-key** on, every move is keyed. With **Lock to view** off,
+  navigating steps out of the camera.
+- **Move the camera in the view.** **Move** shows the camera's gizmo: **G** moves it, **R** turns
+  it, **X** / **Y** / **Z** lock an axis, and **Enter** or **Escape** finishes.
+- **Keys.** **K** (or **◆+ Key**) keys the camera at the playhead: the camera you look through,
+  else the selected one. With no camera, one is made from the view first. **Alt+K** deletes the
+  selected keys, or the key at the playhead. The interpolation list sets how the selected keys go
+  on to the next one: *Constant* (a cut), *Linear*, *Ease in/out*, or *Smooth*, a spline through
+  the keys. With no keys selected, it sets what new keys get. **Alt+↑** / **Alt+↓** go to the
+  next and previous key of any track.
+- **Record.** **● Rec** (or **Alt+R**) plays the clock from the start of the play range and
+  records the view's camera into the camera at **Rec Hz** samples a second. Navigate as it plays.
+  When the clock stops, or you press **Alt+R** again, the take is simplified to keys within
+  **Simplify** scene units of what was recorded and replaces the keys in the time it covered. A
+  take is one undo step.
+- **The timeline editor.** It shows one row per camera, other tracks that panels and plugins put
+  on it, and each replay or timed layer on the playback clock as a read-only row. Click a key to
+  select it. **Shift**-click adds to the selection, **Ctrl**-click toggles, and a drag over empty
+  space selects what the box covers. Drag selected keys to retime them. They snap to other keys,
+  the playhead, markers and the **Snap** step. Hold **Alt** to drag without snapping.
+  Double-click a key to go to it. Click or drag on the ruler to move the playhead. The wheel zooms
+  about the pointer, **Shift**+wheel pans, and **⤢** shows it all. With the editor focused,
+  **Delete** removes the selected keys, **Ctrl+C** / **Ctrl+V** copy them and paste them at the
+  playhead, and **Ctrl+A** selects all.
+- **Play range.** **In** and **Out** set where playing starts and stops (and loops) at the
+  playhead. **✕ Range** plays all of it again. **Length** sets how long the camera animation is,
+  so there is time to animate in with nothing else on the clock.
+- **Save and open a path.** **⤓** saves a camera's path as `<name>.camera.json`, and **Open
+  path…** opens one as a new camera.
+- **Export a video.** The export button in the panel renders the play range, or all of it, as an
+  MP4 or a GIF, through the camera you look through. The FE result export in the Simulation panel
+  is filmed through that camera too.
+
+The cameras and their keys are saved in your browser, and every edit can be undone with
+**Ctrl+Z**. The camera animation works on both viewports. The video export draws with the three.js
+viewport, so it does not work on the WebGPU viewport. Cameras do not roll, and they use the same
+perspective or orthographic setting as the free view. A time history in the Simulation panel can also show its steps on a timeline with the
+**◆** button beside the export button.
+
 ## What else is in it
 
 - **Assets and sources:** project trees that providers publish into a scope, with a
