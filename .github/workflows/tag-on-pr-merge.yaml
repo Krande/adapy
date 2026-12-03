@@ -1,9 +1,17 @@
 name: Create Tag on PR Merge
 
 # Thin wrapper: the release decision and the semantic-release invocation live in
-# the `deputy` package (https://github.com/Krande/deputy). On a merged PR it
-# reads the release-* label and, when a release is warranted, bumps the version,
-# creates a vX.Y.Z tag, pushes it, and cuts a GitHub Release.
+# the `deputy` package (https://github.com/Krande/deputy). On a push to main it
+# finds the merged PR whose merge produced the pushed commit, reads its
+# release-* label and, when a release is warranted, bumps the version, creates a
+# vX.Y.Z tag, pushes it, and cuts a GitHub Release.
+#
+# `push`, not `pull_request_target` closed, which GitHub blocks on public
+# repositories by default. A push no merged PR produced (a direct push, a bot
+# commit) releases nothing. deputy's own release commit is pushed with the
+# deploy key and so starts this workflow again; deputy recognises it (authored
+# by semantic-release, no merged PR) and does nothing, so there is no loop. Tag
+# pushes do not match `branches`.
 #
 # Version locations come from deputy.toml's [release] table: pyproject.toml and
 # src/frontend/package.json are bumped together so the python package and the
@@ -26,21 +34,18 @@ name: Create Tag on PR Merge
 # can see it and bump both workflows together.
 
 on:
-  pull_request_target:
+  push:
     branches: [main]
-    types: [closed]
 
 permissions:
   id-token: write
   contents: write
   pull-requests: read
 
-# One release at a time, and never cancel one. For pull_request_target,
-# github.sha is the BASE branch tip, so every PR closed against the same main
-# commit shares it -- when a PR merge auto-closes its folded sub-PRs, all those
-# `closed` events land in one group microseconds apart and cancel-in-progress
-# kills the run that actually had a merge to release (see runs 34600575060 and
-# 34588894394). Queue on a fixed key instead; the non-merged runs skip in ~1s.
+# One release at a time, and never cancel one: a queued run for a later merge
+# must still get its turn (cancel-in-progress once killed the run that actually
+# had a merge to release -- runs 34600575060 and 34588894394). Queue on a fixed
+# key; pushes with nothing to release skip in seconds.
 concurrency:
   group: release-main
   cancel-in-progress: false
@@ -48,13 +53,12 @@ concurrency:
 jobs:
   tag:
     name: Tag release
-    if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     steps:
       - name: Checkout main (full history; deploy-key auth so the tag push triggers CI)
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.ref_name }}   # base branch (main) — the merge is already in
+          ref: ${{ github.ref_name }}   # main's tip, so a queued run sits on the last release
           fetch-depth: 0
           ssh-key: ${{ secrets.SOURCE_KEY }}
 
@@ -63,8 +67,8 @@ jobs:
           git config user.name "semantic-release"
           git config user.email "semantic-release@users.noreply.github.com"
 
-      - name: Tag + release per the PR's release label
-        uses: Krande/deputy@v0.10.0
+      - name: Tag + release per the merged PR's release label
+        uses: Krande/deputy@v0.12.0
         with:
           command: tag-on-merge
           github-token: ${{ secrets.GITHUB_TOKEN }}
