@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 69ed6e3b6eb2b72b556314b608501761ff78763dec360ef1714ed8372e74d974
-bundle-sha256 6cb6d97c203ba1ab8b971ed8e2fbfa2fa522b8d8fc5176905e6ca2e609e33cb9
+inputs-sha256 e36208cabd2444ed6e67d22b478a61f94accdfab3e07cd5f44a182ee7b7d9e92
+bundle-sha256 dc50e738752ebe9103d7f525faa91197e2ba5d1fc2be15e42e784d545c669b07
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -641,7 +641,7 @@ src/frontend/src/layout/LayoutRoot.tsx 005c3b6e508da5d14b2a2ed801b6b31abc084fcf
 src/frontend/src/layout/MarkingMenu.tsx 8956dbf555823e0711aebdfc917871052e2dcb65
 src/frontend/src/layout/ModeSceneScope.tsx bb240880913ca9c9c024bec2c3b89419e03d3092
 src/frontend/src/layout/ModeToolbarRegion.tsx d98434ea91aad1fc672ba39f13abf3f66b5041a5
-src/frontend/src/layout/ModeToolbars.tsx c4ec2bdb5754d18a938af89466a05d9f248c0dc3
+src/frontend/src/layout/ModeToolbars.tsx d9a044e7079ad5c194685a1675f36c1ad63179c5
 src/frontend/src/layout/NumberLabels.tsx bdf2358146dc07bd3635694c5ba373963bcc5ad7
 src/frontend/src/layout/PageHeader.tsx 600545bcb98af345e818c3655ae94832db26d611
 src/frontend/src/layout/PanelToggles.tsx 406b3deda7dc63a4e6bc7db0d6aa7025b493da0c
