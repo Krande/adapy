@@ -41,19 +41,23 @@ def fixed_reference_swept_area_solid(
 ) -> ifcopenshell.entity_instance:
     """Converts a FixedReferenceSweptAreaSolid to an IfcFixedReferenceSweptAreaSolid.
 
-    adapy's geom model doesn't track the fixed-reference direction (the OCC build derives
-    orientation from the directrix), so FixedReference is emitted from the position's
-    ref_direction to satisfy the (mandatory) IFC attribute."""
+    The attributes come from ``plan.sweeps.ifc_fixed_reference_sweep``, which restates adapy's
+    sweep with IFC's semantics (no second placement of the directrix, the profile's "up" as the
+    fixed reference) -- the same statement every IFC writer makes of it."""
+    from ada.cadit.ifc.plan.sweeps import ifc_fixed_reference_sweep
     from ada.geom.direction import Direction
 
-    ref = frs.position.ref_direction if frs.position.ref_direction is not None else Direction(1, 0, 0)
-    return f.create_entity(
-        "IfcFixedReferenceSweptAreaSolid",
-        SweptArea=arbitrary_profile_def(frs.swept_area, f),
-        Position=ifc_placement_from_axis3d(frs.position, f),
-        Directrix=_directrix(frs.directrix, f),
-        FixedReference=direction(ref, f),
+    ifc = ifc_fixed_reference_sweep(frs)
+    kwargs = dict(
+        SweptArea=arbitrary_profile_def(ifc.swept_area, f),
+        Directrix=_directrix(ifc.directrix, f),
+        FixedReference=direction(Direction(*ifc.fixed_reference), f),
     )
+    from ada.geom.placement import Axis2Placement3D
+
+    # Stated even when it is the identity: IFC2X3 requires the attribute.
+    kwargs["Position"] = ifc_placement_from_axis3d(ifc.position or Axis2Placement3D(), f)
+    return f.create_entity("IfcFixedReferenceSweptAreaSolid", **kwargs)
 
 
 def rectangular_pyramid(rp: geo_so.RectangularPyramid, f: ifcopenshell.file) -> ifcopenshell.entity_instance:
