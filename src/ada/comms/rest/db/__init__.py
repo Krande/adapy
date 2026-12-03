@@ -240,6 +240,11 @@ from .plugin_access import (
     plugin_access_rows_for,
     set_plugin_access,
 )
+from .plugin_gates import (
+    delete_advertised_gate,
+    list_advertised_gates,
+    upsert_advertised_gate,
+)
 from .plugin_jobs import (  # noqa: F401
     _PLUGIN_JOB_SCHEDULE_COLS as _PLUGIN_JOB_SCHEDULE_COLS,
 )
@@ -424,6 +429,10 @@ __all__ = [
     "list_plugin_access",
     "plugin_access_rows_for",
     "set_plugin_access",
+    # advertised plugin-access gates (migration 063)
+    "delete_advertised_gate",
+    "list_advertised_gates",
+    "upsert_advertised_gate",
     "merge_asset_sweep_run_summary",
     "claim_asset_sweep_item",
     "acquire_asset_worker_slot",

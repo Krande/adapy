@@ -12,6 +12,7 @@ Each loop is defensive: one failed tick is logged and the loop carries on; only
 from __future__ import annotations
 
 import asyncio
+import time
 
 from fastapi import HTTPException
 
@@ -35,12 +36,33 @@ from .scope import Scope
 from .storage import Storage
 
 
-async def worker_registry_refresh_loop(queue: JobQueue, worker_registry: dict) -> None:
+async def remember_advertised_gates(queue: JobQueue, worker_registry: dict, pool) -> None:
+    """Write the plugin-access gates the live workers of the snapshot advertise to the database
+    (``plugin_access.RECORDER``: only what changed, so a quiet fleet writes nothing), so they keep
+    applying once those workers are gone. Never raises."""
+    if pool is None:
+        return
+    from .plugin_access import RECORDER
+
+    try:
+        await RECORDER.record(
+            pool,
+            worker_registry.get("workers") or [],
+            now=time.time(),
+            stale_after_s=queue.WORKER_STALE_AFTER_S,
+        )
+    except Exception:
+        logger.exception("worker registry refresh: could not remember the advertised plugin gates")
+
+
+async def worker_registry_refresh_loop(queue: JobQueue, worker_registry: dict, pool=None) -> None:
     """Background task: refresh the cached worker-registry snapshot
     (``worker_registry``) every ``REFRESH_INTERVAL_S`` so the
     config endpoints never call ``list_workers()`` (an N+1 over NATS
-    KV) on the request path. Defensive — a failed tick keeps the last
-    good snapshot; only ``asyncio.CancelledError`` exits (shutdown)."""
+    KV) on the request path, and remember the plugin-access gates it
+    advertises (:func:`remember_advertised_gates`; with a database).
+    Defensive — a failed tick keeps the last good snapshot; only
+    ``asyncio.CancelledError`` exits (shutdown)."""
     # 15s (was 3s): the refresh does a KV keys() scan, and worker
     # capabilities/tags only change on a worker's ~15s heartbeat, so a
     # tighter interval bought nothing but scan traffic. Cheap now that the
@@ -51,6 +73,7 @@ async def worker_registry_refresh_loop(queue: JobQueue, worker_registry: dict) -
         while True:
             await asyncio.sleep(REFRESH_INTERVAL_S)
             await refresh_worker_registry(queue, worker_registry)
+            await remember_advertised_gates(queue, worker_registry, pool)
     except asyncio.CancelledError:
         logger.info("worker registry refresh: stopped")
         raise

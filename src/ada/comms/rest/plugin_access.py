@@ -34,6 +34,20 @@ A provider declares its gate to the API in code (``ada.simulation.declare_access
 import by the plugin's ``ada.plugins`` entry point), beside what its workers advertise: so the gate
 is listed in Admin > Plugins, and can be granted or revoked, while none of its workers is online.
 
+An API that does not import the plugin (a slim image) declares nothing in code. For it, what workers
+advertised is REMEMBERED (migration 063, :class:`GateAdvertisementRecorder`): the API writes
+``{provider id: gate}`` (and ``{plugin slug: gate}``) to Postgres when a worker advertises it, and
+:func:`gates_for` falls back to that once the worker is gone. Precedence, per provider id:
+
+1. the admin bindings setting (:data:`BINDINGS_SETTING`) and
+2. the gates declared in code -- both OR-ed with the spec or run record at hand, as before;
+3. a remembered advertisement, ONLY when none of the above names a gate for the id.
+
+So an explicit binding (or a declaration) always beats a remembered row, and a stale row can never
+add a second gate to a run that carries its own. The remembered rows are read with the switches; a
+store that cannot be read refuses (503 ``plugin_access_unavailable``) rather than letting a legacy
+run through ungated.
+
 Which server-side thing belongs to which gate is OR-ed across sources, like the plugin-job admin
 gate (``routes/plugins.PLUGIN_JOB_ADMIN_SETTING``): the declaration a worker advertises, and an
 admin-only setting (:data:`BINDINGS_SETTING`) no worker can influence. A worker on an older build
@@ -49,7 +63,8 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Iterable, Mapping
+import time
+from typing import Callable, Iterable, Mapping
 
 from fastapi import HTTPException
 
@@ -137,10 +152,20 @@ async def read_bindings(pool) -> dict[str, dict[str, str]]:
         return empty
 
 
-def gates_for(spec: Mapping | None, ident: str, kind: str, bindings: Mapping[str, Mapping[str, str]]) -> set[str]:
+def gates_for(
+    spec: Mapping | None,
+    ident: str,
+    kind: str,
+    bindings: Mapping[str, Mapping[str, str]],
+    advertised: Mapping[str, Mapping[str, str]] | None = None,
+) -> set[str]:
     """Every gate a simulation provider (``kind`` ``simulation_providers``) or a plugin job
     (``plugin_jobs``) belongs to, by any source. Usually one; several when the sources disagree, and
-    then every one of them must be on."""
+    then every one of them must be on.
+
+    ``advertised`` is what workers advertised before (:func:`read_advertised_gates`): the LAST
+    resort, used only when neither the spec, the bindings nor a declaration in code names a gate
+    (see the module for why)."""
     out = set()
     declared = gate_of_spec(spec)
     if declared:
@@ -154,7 +179,130 @@ def gates_for(spec: Mapping | None, ident: str, kind: str, bindings: Mapping[str
         in_code = gate_id(declared_provider_gates().get(ident))
         if in_code:
             out.add(in_code)
+    if not out and advertised:
+        remembered = gate_id((advertised.get(kind) or {}).get(ident))
+        if remembered:
+            out.add(remembered)
     return out
+
+
+# --- advertised gates, remembered (migration 063) ------------------------------------------------
+
+
+async def read_advertised_gates(pool) -> dict[str, dict[str, str]]:
+    """``{kind: {id: gate}}`` of what workers advertised before; empty without a database. Raises
+    when the store cannot be read: the caller refuses (:func:`advertised_gates_or_503`)."""
+    out: dict[str, dict[str, str]] = {k: {} for k in BINDING_KINDS}
+    if pool is None:
+        return out
+    for row in await db_module.list_advertised_gates(pool):
+        gate = gate_id(row.get("gate"))
+        if gate and row.get("kind") in out and row.get("ident"):
+            out[row["kind"]][str(row["ident"])] = gate
+    return out
+
+
+async def advertised_gates_or_503(pool) -> dict[str, dict[str, str]]:
+    """:func:`read_advertised_gates`, refusing with 503 ``plugin_access_unavailable`` when the store
+    cannot be read: a legacy run that only the store gates must not be served ungated meanwhile."""
+    try:
+        return await read_advertised_gates(pool)
+    except Exception as exc:
+        logger.exception("plugin access: could not read the advertised gates")
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": ACCESS_UNAVAILABLE_CODE,
+                "message": f"could not read which plugin each simulation provider belongs to: {exc}",
+            },
+        ) from exc
+
+
+#: How often an advertisement that has not changed still refreshes its row's ``last_seen``, per API
+#: process. A change of gate (or a row this process has not written yet) is written at once.
+ADVERTISEMENT_TOUCH_S = 3600.0
+
+
+def _token(value) -> str | None:
+    v = str(value or "").strip().lower()
+    return v or None
+
+
+def advertised_gate_mappings(workers: Iterable[Mapping], *, now: float, stale_after_s: float) -> dict:
+    """``{(kind, id): {gate, advertised_by, worker_pool}}`` that the LIVE workers of a registry
+    snapshot advertise: each simulation provider spec and each backend plugin spec with an
+    ``access_gate``. Workers are visited in worker-id order, so the first one to advertise an id
+    names it, whatever order the registry lists them in."""
+    out: dict[tuple[str, str], dict] = {}
+    for w in sorted(workers, key=lambda w: str(w.get("worker_id") or "")):
+        hb = w.get("last_heartbeat")
+        if not (isinstance(hb, (int, float)) and (now - float(hb)) <= stale_after_s):
+            continue
+        worker_id = _token(w.get("worker_id"))
+        for spec in w.get("simulation_providers") or []:
+            if not isinstance(spec, Mapping) or not isinstance(spec.get("id"), str) or not spec["id"]:
+                continue
+            gate = gate_of_spec(spec)
+            if gate:
+                out.setdefault(
+                    ("simulation_providers", spec["id"]),
+                    {"gate": gate, "advertised_by": worker_id, "worker_pool": _token(spec.get("capability"))},
+                )
+        for spec in w.get("plugin_specs") or []:
+            if not isinstance(spec, Mapping) or not isinstance(spec.get("slug"), str) or not spec["slug"]:
+                continue
+            gate = gate_of_spec(spec)
+            if gate:
+                out.setdefault(
+                    ("plugin_jobs", spec["slug"]),
+                    {"gate": gate, "advertised_by": worker_id, "worker_pool": _token(spec.get("worker_capability"))},
+                )
+    return out
+
+
+class GateAdvertisementRecorder:
+    """Writes what the workers advertise (:func:`advertised_gate_mappings`) to the store, cheaply:
+    an id is written when this process has not written it yet or its gate changed, and otherwise at
+    most once per :data:`ADVERTISEMENT_TOUCH_S` (to move ``last_seen``). The write is an upsert, so
+    several API replicas writing the same row are harmless."""
+
+    def __init__(self, touch_after_s: float = ADVERTISEMENT_TOUCH_S, clock: Callable[[], float] = time.monotonic):
+        self._touch_after_s = touch_after_s
+        self._clock = clock
+        self._written: dict[tuple[str, str], tuple[str, float]] = {}
+
+    def forget(self, kind: str, ident: str) -> None:
+        """Drop what this process last wrote for (kind, ident): the next advertisement writes again."""
+        self._written.pop((kind, ident), None)
+
+    def clear(self) -> None:
+        self._written.clear()
+
+    async def record(self, pool, workers: Iterable[Mapping], *, now: float, stale_after_s: float) -> int:
+        """Write what changed; how many rows were written. One failed write is logged and retried on
+        the next call, not remembered as written."""
+        if pool is None:
+            return 0
+        written = 0
+        for (kind, ident), ad in advertised_gate_mappings(workers, now=now, stale_after_s=stale_after_s).items():
+            at = self._clock()
+            prev = self._written.get((kind, ident))
+            if prev is not None and prev[0] == ad["gate"] and at - prev[1] < self._touch_after_s:
+                continue
+            try:
+                await db_module.upsert_advertised_gate(pool, kind=kind, ident=ident, **ad)
+            except Exception:
+                logger.exception("plugin access: could not remember that %s %r is gated by %r", kind, ident, ad["gate"])
+                continue
+            if prev is None or prev[0] != ad["gate"]:
+                logger.info("plugin access: remembered %s %r -> gate %r", kind, ident, ad["gate"])
+            self._written[(kind, ident)] = (ad["gate"], at)
+            written += 1
+        return written
+
+
+#: The API process's recorder, fed by the worker-registry refresh (``background_tasks``).
+RECORDER = GateAdvertisementRecorder()
 
 
 def declared_provider_gates() -> dict[str, str]:
@@ -237,14 +385,16 @@ class RunAccess:
     (its artefacts fetched) only where that gate is on for the caller in the scope, as its start is.
 
     Decided from the run's stored record (``provider``, which keeps its ``access_gate``), the
-    bindings and the gates declared in code -- never from the workers, so a provider with no worker
-    online keeps its runs viewable where it is on, and hidden where it is not. Reads the switches
-    once (:meth:`load`); a run of an ungated provider is always allowed."""
+    bindings, the gates declared in code and the gates workers advertised before (migration 063) --
+    never from the workers online now, so a provider with no worker online keeps its runs viewable
+    where it is on, and hidden where it is not. Reads the switches and the remembered gates once
+    (:meth:`load`; 503 when either cannot be read); a run of an ungated provider is always allowed."""
 
-    def __init__(self, scope: Scope, user_sub: str | None, bindings, rows: list[dict] | None) -> None:
+    def __init__(self, scope: Scope, user_sub: str | None, bindings, rows: list[dict] | None, advertised=None) -> None:
         self.scope = scope
         self.user_sub = user_sub
         self._bindings = bindings
+        self._advertised = advertised or {}
         #: None: not enforced (no database).
         self._rows = rows
 
@@ -254,11 +404,14 @@ class RunAccess:
         if pool is None:
             return cls(scope, sub, {k: {} for k in BINDING_KINDS}, None)
         bindings = await read_bindings(pool)
-        return cls(scope, sub, bindings, await rows_for(pool, scope, sub))
+        advertised = await advertised_gates_or_503(pool)
+        return cls(scope, sub, bindings, await rows_for(pool, scope, sub), advertised)
 
     def gates(self, record: Mapping) -> set[str]:
         provider = record.get("provider") if isinstance(record.get("provider"), Mapping) else {}
-        return gates_for(provider, str(provider.get("id") or ""), "simulation_providers", self._bindings)
+        return gates_for(
+            provider, str(provider.get("id") or ""), "simulation_providers", self._bindings, self._advertised
+        )
 
     def closed_gate(self, record: Mapping) -> str | None:
         """The first gate of the run's provider that is off for the caller here; None when it may be seen."""
@@ -296,6 +449,10 @@ async def require_provider_access(pool, user, scope: Scope, provider: Mapping) -
     if pool is None:
         return
     bindings = await read_bindings(pool)
+    advertised = await advertised_gates_or_503(pool)
     await require_plugin_access(
-        pool, user, scope, gates_for(provider, str(provider.get("id") or ""), "simulation_providers", bindings)
+        pool,
+        user,
+        scope,
+        gates_for(provider, str(provider.get("id") or ""), "simulation_providers", bindings, advertised),
     )
