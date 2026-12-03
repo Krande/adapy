@@ -45,6 +45,8 @@ export function viewerShortcutHandlers(wrap: (run: Run, when?: When) => CoreShor
     const outsideTree: When = (e) => !(e?.target as HTMLElement | null | undefined)?.closest?.('[role="tree"]');
     // A view is up: the scene cameras kept from an earlier session are drawn in it.
     if (typeof window !== "undefined") void animation().then((m) => m.installIfCameras());
+    // A development build lets an automated scenario record and replay animated sequences.
+    if (typeof window !== "undefined" && import.meta.env?.DEV) void import("@/state/animation/sequenceDevHooks").then((m) => m.installSequenceDevHooks());
     return {
         "core:group-selection": wrap(() => void groupSelectionFromKeyboard()),
         // Shift+Enter: preview-compile the current (uncommitted) procedural model -- the fast

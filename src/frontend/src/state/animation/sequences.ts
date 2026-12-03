@@ -23,6 +23,8 @@ import {
     type AnimatedSequenceDoc,
 } from "./animatedSequence";
 import {registerBuilderChannels} from "./builderChannels";
+import {captureLayout, layoutChannel, restoreLayout, type LayoutValue} from "./layoutChannel";
+import {registerSequenceChannel} from "./sequenceChannels";
 import {cameraDirector, viewShot} from "./cameraDirector";
 import {putSceneCamera, SEQUENCE_CAMERA_PREFIX, setLookThrough, useSceneCameras} from "./sceneCameras";
 import {registerTimelineTrack} from "./timelineStore";
@@ -44,11 +46,13 @@ const LOCAL_PREFIX = "ada.viewer.sequence:";
 
 let recorder: SequenceRecorder | null = null;
 let player: SequencePlayer | null = null;
+let userLayout: LayoutValue | null = null;
 
 /** The player, made on first use: the builder's channels and the camera director come with it. */
 export function sequencePlayer(): SequencePlayer {
     if (player) return player;
     registerBuilderChannels();
+    registerSequenceChannel(layoutChannel);
     cameraDirector();
     player = new SequencePlayer({
         clock: playbackClock,
@@ -131,12 +135,16 @@ export const recordingProgress = () => recorder?.progress() ?? null;
 
 /** Put `doc` on the clock: scrub to see the state at any time, play it to see it again. */
 export function loadSequence(doc: AnimatedSequenceDoc, key: string | null): void {
+    // The user's own panels, given back when the sequence is closed.
+    userLayout ??= captureLayout();
     sequencePlayer().load(doc);
     useSequences.setState({loaded: {name: doc.name, key, duration: doc.duration}});
 }
 
 export function closeSequence(): void {
     player?.close();
+    if (userLayout) restoreLayout(userLayout);
+    userLayout = null;
     useSequences.setState({loaded: null});
 }
 
@@ -157,14 +165,14 @@ async function busy<T>(what: string, fn: () => Promise<T>): Promise<T | null> {
 }
 
 /** Store the loaded sequence in the scope (`animated-sequences/<name>.sequence.json`); its key. */
-export async function saveSequence(name?: string): Promise<string | null> {
+export async function saveSequence(name?: string, inScope?: string): Promise<string | null> {
     const doc = loadedSequence();
     if (!doc) return null;
     const named = name?.trim() ? {...doc, name: name.trim()} : doc;
     const key = sequenceKey(named.name);
     return busy("Saving…", async () => {
         const text = serialiseSequence(named);
-        const scope = currentScopePart();
+        const scope = inScope ?? currentScopePart();
         if (!runtime.isRestMode()) {
             window.localStorage.setItem(LOCAL_PREFIX + scope + ":" + key, text);
         } else {
@@ -205,9 +213,9 @@ export async function listSequences(): Promise<SequencesState["stored"]> {
 const nameOf = (key: string): string => key.slice(key.lastIndexOf("/") + 1).replace(/\.sequence\.json$/, "");
 
 /** Open a stored sequence onto the clock. */
-export async function openStoredSequence(key: string): Promise<AnimatedSequenceDoc | null> {
+export async function openStoredSequence(key: string, inScope?: string): Promise<AnimatedSequenceDoc | null> {
     return busy("Opening…", async () => {
-        const scope = currentScopePart();
+        const scope = inScope ?? currentScopePart();
         let text: string | null;
         if (!runtime.isRestMode()) {
             text = window.localStorage.getItem(LOCAL_PREFIX + scope + ":" + key);
