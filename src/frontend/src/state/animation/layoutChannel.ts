@@ -12,6 +12,7 @@
 
 import type {GlobalPanelsPrefs, LayoutDoc} from "@/layout/layout";
 import {layoutStore} from "@/layout/layoutStore";
+import {activeShellMode} from "@/layout/shellModes";
 import {listPanels, listTopLevelPanels} from "@/layout/registry";
 import {hide, isPanelOpen, reveal} from "@/layout/reveal";
 
@@ -21,8 +22,11 @@ export interface LayoutValue {
     docs: Record<string, LayoutDoc>;
     pinned: Record<string, string[]>;
     globalPanels: Record<string, GlobalPanelsPrefs>;
-    /** The top-level panels open (a sequence recorded before this: left as they are). */
+    /** The top-level panels open (a sequence recorded before this: left as they are), in the mode
+     *  `openMode` (null: a UI without modes): put back only while that mode is the one shown, so one
+     *  mode's panels are never opened in another's arrangement. */
     open?: string[];
+    openMode?: string | null;
 }
 
 function openPanels(): string[] {
@@ -38,7 +42,7 @@ function openPanels(): string[] {
 
 export function captureLayout(): LayoutValue {
     const p = layoutStore.getState().prefs;
-    return {docs: p.docs, pinned: (p.pinned ?? {}) as Record<string, string[]>, globalPanels: p.globalPanels ?? {}, open: openPanels()};
+    return {docs: p.docs, pinned: (p.pinned ?? {}) as Record<string, string[]>, globalPanels: p.globalPanels ?? {}, open: openPanels(), openMode: activeShellMode()};
 }
 
 export function restoreLayout(value: LayoutValue): void {
@@ -54,7 +58,7 @@ export function restoreLayout(value: LayoutValue): void {
         for (const panel of now) if (!want.has(panel)) s.setPinned(shell, panel, false);
         for (const panel of want) if (!now.has(panel)) s.setPinned(shell, panel, true);
     }
-    if (value.open) {
+    if (value.open && (value.openMode ?? null) === activeShellMode()) {
         const want = new Set(value.open);
         for (const p of listTopLevelPanels()) {
             const open = isPanelOpen(p.id);

@@ -5,6 +5,7 @@
 
 import {create} from "zustand";
 
+import {activeShellMode, setShellMode} from "@/layout/shellModes";
 import {runtime} from "@/runtime/config";
 import {currentScopePart} from "@/state/cellbuilder/shared";
 import {playbackClock} from "@/state/playbackClock";
@@ -55,6 +56,7 @@ const LOCAL_PREFIX = "ada.viewer.sequence:";
 let recorder: SequenceRecorder | null = null;
 let player: SequencePlayer | null = null;
 let userLayout: LayoutValue | null = null;
+let userMode: string | null = null;
 let userBuilder: BuilderSession | null = null;
 
 /** The player, made on first use: the builder's channels and the camera director come with it. */
@@ -148,7 +150,8 @@ export const recordingProgress = () => recorder?.progress() ?? null;
 
 /** Put `doc` on the clock: scrub to see the state at any time, play it to see it again. */
 export function loadSequence(doc: AnimatedSequenceDoc, key: string | null): void {
-    // The user's own panels, given back when the sequence is closed.
+    // The user's own mode and panels, given back when the sequence is closed.
+    if (userLayout === null) userMode = activeShellMode();
     userLayout ??= captureLayout();
     userBuilder ??= captureBuilderSession();
     sequencePlayer().load(doc);
@@ -157,8 +160,11 @@ export function loadSequence(doc: AnimatedSequenceDoc, key: string | null): void
 
 export function closeSequence(): void {
     player?.close();
+    // The mode first: the panels given back are that mode's.
+    if (userLayout && userMode && userMode !== activeShellMode()) setShellMode(userMode);
     if (userLayout) restoreLayout(userLayout);
     userLayout = null;
+    userMode = null;
     if (userBuilder) restoreBuilderSession(userBuilder);
     userBuilder = null;
     useSequences.setState({loaded: null});

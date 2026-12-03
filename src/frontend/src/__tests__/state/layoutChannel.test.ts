@@ -64,6 +64,13 @@ test("a panel closed through its own flag is a step of the channel", () => {
     assert.equal(changes, 1, "unsubscribed");
 });
 
+test("the open panels are put back only in the mode they were recorded in", () => {
+    const v = {...captureLayout(), openMode: "another mode"};
+    stores["core:storage"].setState({shown: false});
+    restoreLayout(v);
+    assert.equal(stores["core:storage"].getState().shown, false, "another mode's panels are not opened here");
+});
+
 test("a value recorded without the open panels leaves them as they are", () => {
     const {open: _open, ...old} = captureLayout();
     stores["core:storage"].setState({shown: false});
