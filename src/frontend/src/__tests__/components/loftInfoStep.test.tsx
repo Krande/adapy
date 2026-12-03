@@ -52,3 +52,57 @@ test("LoftInfo's station fields fall back to 0.1 with gridStep 0 (no snap)", () 
   assert.match(html, /step="0\.1"/);
   assert.doesNotMatch(html, /step="0"[^0-9]/);
 });
+
+// --- CORNER_RADIUS/SEGMENTS always shown; NAME/INCLUDE/LOFT_AXIS/intersection and the
+// structure dropdown gated behind what the SELECTED engine actually advertises -----------------
+
+test("CORNER_RADIUS (rectangle) and SEGMENTS (circle) are shown with no engine profile at all", () => {
+  setServerState(useCellBuilderStore, { engines: [], selectedEngine: "adapy-default", groups: [] } as never);
+  const html = render(); // rectangle stations (the fixture's stationLo/stationHi)
+  assert.match(html, /Corner r/);
+  const circleCell: BuilderCell = {
+    ...loftCell,
+    loft: {
+      ...loftCell.loft!,
+      stationLo: { TYPE: "circle", Z: 0, X: 0, Y: 0, RADIUS: 1 },
+      stationHi: { TYPE: "circle", Z: 1, X: 0, Y: 0, RADIUS: 1 },
+    },
+  } as unknown as BuilderCell;
+  const html2 = renderToStaticMarkup(h(LoftInfo, { cell: circleCell, selection }));
+  assert.match(html2, /Segments/);
+});
+
+test("NAME/INCLUDE/LOFT_AXIS/intersection and the Structure dropdown stay hidden with no matching engine loft_profile", () => {
+  setServerState(useCellBuilderStore, { engines: [], selectedEngine: "adapy-default", groups: [{ name: "Jacket", blueprint: "jacket" }] } as never);
+  const html = render();
+  assert.doesNotMatch(html, /name="?$|placeholder="name"/);
+  assert.doesNotMatch(html, />included</);
+  assert.doesNotMatch(html, /Axis/);
+  assert.doesNotMatch(html, /intersection/);
+  assert.doesNotMatch(html, /Structure/, "supports_grouping is false -- no structure dropdown either");
+});
+
+test("NAME/INCLUDE/LOFT_AXIS/intersection and the Structure dropdown appear once the engine advertises them", () => {
+  setServerState(useCellBuilderStore, {
+    engines: [
+      {
+        id: "adapy-default",
+        slug: "adapy-default",
+        name: "adapy-default",
+        description: null,
+        revision: 1,
+        supports_grouping: true,
+        loft_profile: { station_types: ["rectangle", "circle", "intersection"], owns_structure: true, honours: ["NAME", "INCLUDE", "LOFT_AXIS"] },
+      },
+    ],
+    selectedEngine: "adapy-default",
+    groups: [{ name: "Jacket", blueprint: "jacket" }],
+  } as never);
+  const html = render();
+  assert.match(html, /placeholder="name"/, "NAME field shown");
+  assert.match(html, />included</, "station INCLUDE checkbox shown");
+  assert.match(html, /Axis/, "LOFT_AXIS select shown");
+  assert.match(html, />intersection</, "intersection is a selectable TYPE");
+  assert.match(html, /Structure/, "supports_grouping is true -- the structure dropdown shows");
+  assert.match(html, />Jacket</);
+});

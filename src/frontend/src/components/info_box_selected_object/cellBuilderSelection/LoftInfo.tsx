@@ -3,10 +3,14 @@
 
 import React from "react";
 import { useCellBuilderStore, type BuilderCell, type BuilderSelection } from "@/state/cellBuilderStore";
-import { bandFaceIds, type LoftBand } from "@/utils/cellbuilder/loft";
+import { useLoftProfile } from "@/state/cellbuilder/loftProfile";
+import { bandFaceIds, type LoftAxis, type LoftStation, type LoftBand } from "@/utils/cellbuilder/loft";
 import { asMetaObject } from "@/utils/cellbuilder/metadata";
 import { btn, inputCls, lengthStep } from "./fields";
 import { MetadataFields } from "./MetadataFields";
+
+/** Every section TYPE a station could be (independent of what any one engine resolves). */
+const ALL_STATION_TYPES: readonly LoftStation["TYPE"][] = ["rectangle", "circle", "intersection"];
 
 // One editable station param bound to setLoftStationParam. Controlled by the
 // live station value (regenerated on every edit); WIDTH/HEIGHT/RADIUS clamp to
@@ -41,73 +45,150 @@ const LoftNumberField: React.FC<{
   );
 };
 
-// One station's editable params (position Z/X/Y + the section dims for its
-// TYPE). SEGMENTS/TYPE are left as authored (shape family stays put in 3a).
+// One station's editable params: label/TYPE/NAME/INCLUDE in a header row, then position Z/X/Y
+// and the section dims for its TYPE (WIDTH/HEIGHT + CORNER_RADIUS for a rectangle, RADIUS +
+// SEGMENTS for a circle; an intersection has no dims of its own -- its outline is interpolated
+// from its neighbours, utils/cellbuilder/loft.ts's `includedStationRings`).
+//
+// NAME/INCLUDE and the "intersection" TYPE choice are shown only for an engine that actually
+// ACTS on them (`loft_profile.honours`/`station_types` -- `useLoftProfile`), never a hardcoded
+// adapy-default assumption: an engine that merely round-trips NAME/INCLUDE unread, or cannot
+// resolve an intersection station, would otherwise offer a control with no effect. CORNER_RADIUS
+// and SEGMENTS are not gated: every engine that builds a rectangle/circle station already reads
+// them (they are not optional the way the additive NAME/INCLUDE/LOFT_AXIS fields are).
 const EditableStation: React.FC<{
   label: string;
   member: string;
   stationIndex: number;
-  station: import("@/utils/cellbuilder/loft").LoftStation;
-}> = ({ label, member, stationIndex, station }) => (
-  <div className="flex flex-col gap-0.5 border border-gray-700/50 rounded-sm p-1">
-    <div className="flex items-center gap-1">
-      <span className="text-gray-300 font-medium">{label}</span>
-      <span className="text-gray-500">({station.TYPE})</span>
-    </div>
-    <div className="flex flex-wrap gap-x-3 gap-y-0.5">
-      <LoftNumberField
-        label="Z"
-        member={member}
-        stationIndex={stationIndex}
-        paramKey="Z"
-        value={Number(station.Z ?? 0)}
-      />
-      <LoftNumberField
-        label="X"
-        member={member}
-        stationIndex={stationIndex}
-        paramKey="X"
-        value={Number(station.X ?? 0)}
-      />
-      <LoftNumberField
-        label="Y"
-        member={member}
-        stationIndex={stationIndex}
-        paramKey="Y"
-        value={Number(station.Y ?? 0)}
-      />
-      {station.TYPE === "circle" ? (
+  station: LoftStation;
+}> = ({ label, member, stationIndex, station }) => {
+  const setLoftStationType = useCellBuilderStore((s) => s.setLoftStationType);
+  const setLoftStationName = useCellBuilderStore((s) => s.setLoftStationName);
+  const setLoftStationIncluded = useCellBuilderStore((s) => s.setLoftStationIncluded);
+  const profile = useLoftProfile();
+  const stationTypes = profile?.station_types?.length ? profile.station_types : ["rectangle", "circle"];
+  const typeOptions = ALL_STATION_TYPES.filter((t) => stationTypes.includes(t));
+  const honours = profile?.honours ?? [];
+  const showName = honours.includes("NAME");
+  const showStationInclude = honours.includes("INCLUDE");
+  return (
+    <div className="flex flex-col gap-0.5 border border-gray-700/50 rounded-sm p-1">
+      <div className="flex items-center gap-1 flex-wrap">
+        <span className="text-gray-300 font-medium">{label}</span>
+        {typeOptions.length > 1 ? (
+          <select
+            className={`${inputCls} text-xs`}
+            aria-label={`${label} type`}
+            value={station.TYPE}
+            onChange={(e) => setLoftStationType(member, stationIndex, e.target.value as LoftStation["TYPE"])}
+          >
+            {typeOptions.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="text-gray-500">({station.TYPE})</span>
+        )}
+        {showName && (
+          <input
+            type="text"
+            className={`${inputCls} w-24`}
+            aria-label={`${label} name`}
+            placeholder="name"
+            value={station.NAME ?? ""}
+            onChange={(e) => setLoftStationName(member, stationIndex, e.target.value)}
+          />
+        )}
+        {showStationInclude && (
+          <label className="flex items-center gap-1 text-gray-400">
+            <input
+              type="checkbox"
+              checked={station.INCLUDE !== false}
+              onChange={(e) => setLoftStationIncluded(member, stationIndex, e.target.checked)}
+            />
+            included
+          </label>
+        )}
+      </div>
+      <div className="flex flex-wrap gap-x-3 gap-y-0.5">
         <LoftNumberField
-          label="Radius"
+          label="Z"
           member={member}
           stationIndex={stationIndex}
-          paramKey="RADIUS"
-          value={Number(station.RADIUS ?? 0)}
-          min={0}
+          paramKey="Z"
+          value={Number(station.Z ?? 0)}
         />
-      ) : (
-        <>
-          <LoftNumberField
-            label="Width"
-            member={member}
-            stationIndex={stationIndex}
-            paramKey="WIDTH"
-            value={Number(station.WIDTH ?? 0)}
-            min={0}
-          />
-          <LoftNumberField
-            label="Height"
-            member={member}
-            stationIndex={stationIndex}
-            paramKey="HEIGHT"
-            value={Number(station.HEIGHT ?? 0)}
-            min={0}
-          />
-        </>
-      )}
+        <LoftNumberField
+          label="X"
+          member={member}
+          stationIndex={stationIndex}
+          paramKey="X"
+          value={Number(station.X ?? 0)}
+        />
+        <LoftNumberField
+          label="Y"
+          member={member}
+          stationIndex={stationIndex}
+          paramKey="Y"
+          value={Number(station.Y ?? 0)}
+        />
+        {station.TYPE === "circle" && (
+          <>
+            <LoftNumberField
+              label="Radius"
+              member={member}
+              stationIndex={stationIndex}
+              paramKey="RADIUS"
+              value={Number(station.RADIUS ?? 0)}
+              min={0}
+            />
+            <LoftNumberField
+              label="Segments"
+              member={member}
+              stationIndex={stationIndex}
+              paramKey="SEGMENTS"
+              value={Number(station.SEGMENTS ?? 36)}
+              min={3}
+            />
+          </>
+        )}
+        {station.TYPE === "rectangle" && (
+          <>
+            <LoftNumberField
+              label="Width"
+              member={member}
+              stationIndex={stationIndex}
+              paramKey="WIDTH"
+              value={Number(station.WIDTH ?? 0)}
+              min={0}
+            />
+            <LoftNumberField
+              label="Height"
+              member={member}
+              stationIndex={stationIndex}
+              paramKey="HEIGHT"
+              value={Number(station.HEIGHT ?? 0)}
+              min={0}
+            />
+            <LoftNumberField
+              label="Corner r"
+              member={member}
+              stationIndex={stationIndex}
+              paramKey="CORNER_RADIUS"
+              value={Number(station.CORNER_RADIUS ?? 0)}
+              min={0}
+            />
+          </>
+        )}
+        {station.TYPE === "intersection" && (
+          <span className="text-gray-500 italic">interpolated from its neighbours</span>
+        )}
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 // The band's per-face list: each side panel + end cap with an
 // EXCLUDE checkbox bound to setLoftFaceExcluded. Checked = the face's
@@ -203,9 +284,18 @@ export const LoftInfo: React.FC<{
   const removeLoftStation = useCellBuilderStore((s) => s.removeLoftStation);
   const loftMembers = useCellBuilderStore((s) => s.loftMembers);
   const setLoftMemberMetadata = useCellBuilderStore((s) => s.setLoftMemberMetadata);
+  const groups = useCellBuilderStore((s) => s.groups);
+  const setCellGroup = useCellBuilderStore((s) => s.setCellGroup);
+  const setLoftMemberAxis = useCellBuilderStore((s) => s.setLoftMemberAxis);
+  const engines = useCellBuilderStore((s) => s.engines);
+  const selectedEngine = useCellBuilderStore((s) => s.selectedEngine);
+  const profile = useLoftProfile();
+  const supportsGrouping = Boolean(engines.find((e) => e.slug === selectedEngine)?.supports_grouping);
+  const showAxis = (profile?.honours ?? []).includes("LOFT_AXIS");
   if (!band) return null;
   const member = band.member;
   const memberDoc = loftMembers.find((m) => m.NAME === member);
+  const axis: LoftAxis = memberDoc?.LOFT_AXIS === "X" || memberDoc?.LOFT_AXIS === "Y" ? memberDoc.LOFT_AXIS : "Z";
   const loIndex = band.bay;
   const hiIndex = band.bay + 1;
   // 2 stations -> a single bay: deleting the hi station would drop below the
@@ -216,6 +306,44 @@ export const LoftInfo: React.FC<{
       <div className="text-gray-400">
         Loft band — member <span className="text-gray-200">{member}</span>, bay{" "}
         {band.bay + 1} of {band.bandCount}
+      </div>
+      {/* The MEMBER's own fields -- distinct from a station's: which structure it belongs to
+          (setCellGroup routes a loft band onto the member's STRUCTURE_NAME, never the band
+          cell's own, unread, `cell.group`) and, for an engine that acts on it, its spine axis. */}
+      <div className="flex items-center gap-2 flex-wrap">
+        {supportsGrouping && (
+          <label className="flex items-center gap-1" title="Which structure this loft belongs to (STRUCTURE_NAME)">
+            <span className="text-gray-400">Structure</span>
+            <select
+              className={`${inputCls} flex-1 min-w-0`}
+              aria-label="Structure (STRUCTURE_NAME)"
+              value={memberDoc?.STRUCTURE_NAME ?? ""}
+              onChange={(e) => setCellGroup(cell.id, e.target.value || null)}
+            >
+              <option value="">— none —</option>
+              {groups.map((g) => (
+                <option key={g.name} value={g.name}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {showAxis && (
+          <label className="flex items-center gap-1" title="Spine axis the stations stack along, rotated before PLACEMENT">
+            <span className="text-gray-400">Axis</span>
+            <select
+              className={inputCls}
+              aria-label="Loft axis (LOFT_AXIS)"
+              value={axis}
+              onChange={(e) => setLoftMemberAxis(member, e.target.value as LoftAxis)}
+            >
+              <option value="X">X</option>
+              <option value="Y">Y</option>
+              <option value="Z">Z</option>
+            </select>
+          </label>
+        )}
       </div>
       <div
         className="flex items-center gap-1"
