@@ -194,3 +194,46 @@ def test_validate_doc_accepts_and_preserves_loft_members():
     assert len(out["loft_members"]) == 2
     assert out["loft_members"][0]["NAME"] == "Column"
     assert [s["WIDTH"] for s in out["loft_members"][1]["STATIONS"]] == [2.0, 1.6, 1.0]
+
+
+# --- the rest validator round-trips the additive station fields ------------ #
+def test_validate_doc_round_trips_station_name_include_and_intersection():
+    # Previously a station's NAME/INCLUDE were unknown keys the base LoftStation model dropped
+    # on the way through, and TYPE="intersection" had no outline so it could not even be
+    # constructed -- the doc validator used to drop unknown station keys and reject
+    # intersection. Now they are declared fields and round-trip like any other.
+    doc = {
+        "loft_members": [
+            {
+                "NAME": "M",
+                "STATIONS": [
+                    {"TYPE": "rectangle", "NAME": "s0", "X": 0, "Y": 0, "Z": 0, "WIDTH": 2, "HEIGHT": 2},
+                    {
+                        "TYPE": "rectangle",
+                        "NAME": "s1",
+                        "INCLUDE": False,
+                        "X": 0,
+                        "Y": 0,
+                        "Z": 1,
+                        "WIDTH": 3,
+                        "HEIGHT": 3,
+                    },
+                    {"TYPE": "intersection", "X": 0, "Y": 0, "Z": 2},
+                    {"TYPE": "rectangle", "X": 0, "Y": 0, "Z": 4, "WIDTH": 1, "HEIGHT": 1},
+                ],
+            }
+        ]
+    }
+    out = validate_doc(doc)
+    stations = out["loft_members"][0]["STATIONS"]
+    assert len(stations) == 4
+    assert stations[0]["NAME"] == "s0"
+    assert stations[1]["NAME"] == "s1" and stations[1]["INCLUDE"] is False
+    assert stations[2]["TYPE"] == "intersection"
+    assert "WIDTH" not in stations[2]  # exclude_none: never authored, stays absent
+
+    # the round-tripped doc still resolves + builds (member-level sanity, not
+    # just a shape check).
+    pb = ProceduralBuilder.from_dict(out)
+    glb = pb.compile()
+    assert glb[:4] == b"glTF"

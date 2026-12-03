@@ -22,6 +22,7 @@ from typing import Annotated, Any, ClassVar, Literal, Optional, get_args
 
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
     PrivateAttr,
     ValidationError,
@@ -745,7 +746,7 @@ class LoftStation(BaseModel):
     A station is authored as a simple analytic outline centred at ``(X, Y)`` and
     lying in the plane ``z == Z`` (the profile plane), so a stack of stations
     describes a member swept along +Z (or any spine implied by the station
-    centres). Two profile families are supported:
+    centres). Three ``TYPE``\\ s are supported:
 
     * ``"rectangle"`` — an axis-aligned box from ``WIDTH``/``HEIGHT`` (the full
       side lengths), i.e. corners at ``(X ± WIDTH/2, Y ± HEIGHT/2, Z)``. With
@@ -754,8 +755,19 @@ class LoftStation(BaseModel):
       ``RectangleSection``.
     * ``"circle"`` — a regular polygon sampling of a ``RADIUS`` circle, using
       ``SEGMENTS`` points.
+    * ``"intersection"`` — not a profile family of its own: a position marker
+      with no ``WIDTH``/``HEIGHT``/``RADIUS`` of its own. Its outline is linearly
+      interpolated (vertex-by-vertex) from the nearest included explicit
+      (non-``"intersection"``) stations above and below it, by its ``Z`` — see
+      :meth:`TopoLoftMember._station_poly_loops`. :meth:`to_poly_loop` has no
+      outline for it and raises; it must be resolved by the member first.
 
-    :meth:`to_poly_loop` turns the station into the closed
+    ``NAME`` is an optional per-station label (addressing/editing only — nothing
+    here reads it). ``INCLUDE`` (default ``True``) drops the station from the
+    build when ``False`` — :meth:`TopoLoftMember._station_poly_loops` skips it
+    entirely, same as it was never authored.
+
+    :meth:`to_poly_loop` turns an explicit station into the closed
     :class:`~ada.geom.curves.PolyLoop` that Phase 1's ``from_section_loft`` and
     ``ada.api.loft`` consume (winding is CCW seen from +Z). It mirrors the loft
     tool's ``SectionFactory``: a rounded rectangle emits the 12-point rounded
@@ -764,13 +776,27 @@ class LoftStation(BaseModel):
     upgrades it to a 12-point sharp outline so ``BRepOffsetAPI_ThruSections``
     pairs wire edges 1:1 with the rounded sister profile."""
 
+    # extra="allow": a station is a per-row entity like TopoSpace/TopoEquipment, and
+    # an engine or a sibling tool's Excel round trip may hang its own per-station
+    # columns here (mirrors the doc-only extra="allow" subclasses in
+    # ada.comms.rest.procedural, but set directly here so it also holds for a plain
+    # TopoLoftMember built outside the REST round trip, e.g. from a template or a
+    # test). Unknown keys survive model_dump unchanged.
+    model_config = ConfigDict(extra="allow")
+
     # 5% × min(w,h) inset used only when ``force_12pt`` upgrades a sharp
     # rectangle to 12 points (mirrors RectangleSection._SHARP_LAYOUT_OFFSET_FRACTION).
     # The corner vertex stays at the literal corner (sharp stays sharp); only the two
     # flanking vertices are inset along the adjacent edges by this fraction.
     _SHARP_LAYOUT_OFFSET_FRACTION: ClassVar[float] = 0.05
 
-    TYPE: Annotated[Literal["rectangle", "circle"], Field(description="Section profile family")] = "rectangle"
+    TYPE: Annotated[Literal["rectangle", "circle", "intersection"], Field(description="Section profile family")] = (
+        "rectangle"
+    )
+    NAME: Annotated[str | None, Field(description="Optional station label (addressing/editing only)")] = None
+    INCLUDE: Annotated[
+        bool, Field(description="Include this station in the build (default True); False skips it entirely")
+    ] = True
     X: Annotated[float, Field(description="X-coordinate of the station (profile centre)")] = 0.0
     Y: Annotated[float, Field(description="Y-coordinate of the station (profile centre)")] = 0.0
     Z: Annotated[float, Field(description="Z-coordinate of the station (profile plane height)")] = 0.0
@@ -804,11 +830,22 @@ class LoftStation(BaseModel):
         rectangle stack mixes sharp and rounded sections) upgrades a *sharp*
         rectangle to the 12-point sharp outline so its wire pairs 1:1 with the
         rounded sister profile. A rounded rectangle always emits 12 points; a
-        circle is unaffected by ``force_12pt``."""
+        circle is unaffected by ``force_12pt``.
+
+        An ``"intersection"`` station has no outline of its own — it must be
+        resolved by :meth:`TopoLoftMember._station_poly_loops` (interpolated
+        from its neighbouring explicit stations) before a poly loop exists for
+        it; calling this directly on one is a programming error."""
         import math
 
         from ada.geom.curves import PolyLoop
         from ada.geom.points import Point
+
+        if self.TYPE == "intersection":
+            raise ValueError(
+                "an 'intersection' LoftStation has no outline of its own; resolve it via "
+                "TopoLoftMember._station_poly_loops before calling to_poly_loop"
+            )
 
         if self.TYPE == "rectangle":
             if self.WIDTH is None or self.HEIGHT is None:
@@ -888,16 +925,28 @@ class TopoLoftMember(_TopoConfigBoundModel):
 
     Additive to the box world: a procedural model may carry both ``spaces``
     (axis-aligned boxes) and ``loft_members`` (swept members) and they compile
-    into one model. Each member decomposes into ``len(STATIONS) - 1`` inter-station
-    swept BAND cells via :func:`ada.topology.io.from_section_loft` (see
-    :meth:`to_loft_member`), and renders as plates via :func:`ada.api.loft.loft_to_part`.
+    into one model. Each member decomposes into ``len(included stations) - 1``
+    inter-station swept BAND cells via :func:`ada.topology.io.from_section_loft`
+    (see :meth:`to_loft_member`), and renders as plates via
+    :func:`ada.api.loft.loft_to_part` — see :meth:`_station_poly_loops` for how
+    ``INCLUDE`` and ``"intersection"`` stations resolve to that count.
 
     ``PLACEMENT`` is an optional 4x4 affine (row-major nested list) applied to the
     member — its band solids and its plate profiles — after they are built in the
     member's own frame (mirrored/rotated/translated members, e.g. a floater's
     legs). ``None`` (the default) means identity / world coordinates. ``THICKNESS``
     is the plate thickness; ``SURFACE_ONLY`` marks a member whose plates are the
-    only intended geometry (no interior structure) — carried for the viewer/blueprint."""
+    only intended geometry (no interior structure) — carried for the viewer/blueprint.
+
+    ``LOFT_AXIS`` (default ``"Z"``) is the spine axis the stations are stacked
+    along, applied BEFORE ``PLACEMENT``: stations are always authored with their
+    profile-plane offset in their own ``Z`` field, and ``LOFT_AXIS="X"``/``"Y"``
+    rotates the whole stack (a rigid rotation, about the member's local origin) so
+    it runs along that axis in the member's own frame instead — e.g. a horizontal
+    pontoon or brace, so it need not be expressed as PLACEMENT-only geometry.
+    A station's own ``TYPE``/``INCLUDE`` and :meth:`_station_poly_loops`'s
+    intersection resolution happen in the stations' authored (``LOFT_AXIS="Z"``)
+    frame; the axis rotation is the last step before ``PLACEMENT``."""
 
     SHEET_NAME: ClassVar[str] = "LoftMembers"
     TAB_COLOR: ClassVar[str] = "00B0F0"  # HEX string without '#'
@@ -912,6 +961,16 @@ class TopoLoftMember(_TopoConfigBoundModel):
         list[list[float]] | None,
         Field(description="Optional 4x4 affine (row-major) applied to the member; identity when omitted"),
     ] = None
+    LOFT_AXIS: Annotated[
+        Literal["X", "Y", "Z"],
+        Field(
+            description=(
+                "Spine axis the authored stations are stacked along, applied before PLACEMENT "
+                "(default Z, the stations' own Z field; X/Y rotates the stack to run along that "
+                "axis instead, e.g. a horizontal pontoon or brace)"
+            )
+        ),
+    ] = "Z"
     THICKNESS: Annotated[float, Field(description="Plate thickness of the lofted skin")] = 0.01
     SURFACE_ONLY: Annotated[bool, Field(description="Member is a surface skin only (no interior structure)")] = False
     REPRESENTATION: Annotated[
@@ -958,6 +1017,17 @@ class TopoLoftMember(_TopoConfigBoundModel):
 
         return np.asarray(self.PLACEMENT, dtype=float)
 
+    def _included_stations(self) -> list["LoftStation"]:
+        """``STATIONS`` with ``INCLUDE=False`` entries dropped, authored order
+        preserved — an excluded station is skipped entirely, as if it had never
+        been authored."""
+        return [st for st in self.STATIONS if st.INCLUDE]
+
+    def _explicit_included_stations(self) -> list["LoftStation"]:
+        """:meth:`_included_stations` minus ``"intersection"`` markers — the
+        stations that carry their own outline."""
+        return [st for st in self._included_stations() if st.TYPE != "intersection"]
+
     def _force_12pt(self) -> bool:
         """True iff the member's rectangle stack MIXES sharp (CORNER_RADIUS == 0)
         and rounded (CORNER_RADIUS > 0) sections — the loft tool's
@@ -966,9 +1036,12 @@ class TopoLoftMember(_TopoConfigBoundModel):
         ``BRepOffsetAPI_ThruSections`` needs matching wire vertex counts to
         produce clean ruled faces between profiles; when a member mixes sharp and
         rounded rectangles every rectangle emits 12 points so the edges pair 1:1.
-        An all-sharp or all-rounded member is left as-is (4-pt or 12-pt)."""
+        An all-sharp or all-rounded member is left as-is (4-pt or 12-pt). Excluded
+        and intersection stations take no part: they are not themselves built."""
         rects = [
-            st for st in self.STATIONS if st.TYPE == "rectangle" and st.WIDTH is not None and st.HEIGHT is not None
+            st
+            for st in self._explicit_included_stations()
+            if st.TYPE == "rectangle" and st.WIDTH is not None and st.HEIGHT is not None
         ]
         if len(rects) < 2:
             return False
@@ -976,12 +1049,100 @@ class TopoLoftMember(_TopoConfigBoundModel):
         has_sharp = any((st.CORNER_RADIUS or 0) == 0 for st in rects)
         return has_rounded and has_sharp
 
+    def _interpolated_intersection_loop(
+        self,
+        station: "LoftStation",
+        lo: "LoftStation",
+        lo_loop,
+        hi: "LoftStation",
+        hi_loop,
+    ):
+        """The closed :class:`~ada.geom.curves.PolyLoop` for an ``"intersection"``
+        station, linearly interpolated vertex-by-vertex between its bracketing
+        explicit stations' own loops, by its ``Z`` fraction between theirs (so the
+        interpolated loop's own ``z`` reproduces ``station.Z`` exactly, for a
+        monotone spine)."""
+        from ada.geom.curves import PolyLoop
+        from ada.geom.points import Point
+
+        if len(lo_loop.polygon) != len(hi_loop.polygon):
+            raise ValueError(
+                f"TopoLoftMember {self.NAME!r}: intersection station at Z={station.Z} needs its bracketing "
+                f"explicit stations ({lo.NAME or lo.Z!r}, {hi.NAME or hi.Z!r}) to produce the same outline "
+                f"point count ({len(lo_loop.polygon)} vs {len(hi_loop.polygon)})"
+            )
+        if hi.Z == lo.Z:
+            raise ValueError(
+                f"TopoLoftMember {self.NAME!r}: stations bracketing the intersection at Z={station.Z} "
+                f"share the same Z ({lo.Z}); cannot interpolate"
+            )
+        t = (station.Z - lo.Z) / (hi.Z - lo.Z)
+        polygon = [
+            Point(
+                lp.x + t * (hp.x - lp.x),
+                lp.y + t * (hp.y - lp.y),
+                lp.z + t * (hp.z - lp.z),
+            )
+            for lp, hp in zip(lo_loop.polygon, hi_loop.polygon)
+        ]
+        return PolyLoop(polygon=polygon)
+
+    def _rotate_loop_for_axis(self, loop):
+        """``loop`` rotated from the stations' authored (``LOFT_AXIS="Z"``) frame
+        to the member's ``LOFT_AXIS``, a rigid rotation about the local origin
+        applied before ``PLACEMENT``. Identity for the default ``"Z"``."""
+        if self.LOFT_AXIS == "Z":
+            return loop
+        from ada.geom.curves import PolyLoop
+        from ada.geom.points import Point
+
+        if self.LOFT_AXIS == "Y":
+            # Rotate -90 deg about X: the authored spine (Z) maps onto +Y.
+            rotate = lambda x, y, z: (x, z, -y)  # noqa: E731
+        else:
+            # LOFT_AXIS == "X": rotate +90 deg about Y: the authored spine (Z) maps onto +X.
+            rotate = lambda x, y, z: (z, y, -x)  # noqa: E731
+        polygon = [Point(*rotate(float(p.x), float(p.y), float(p.z))) for p in loop.polygon]
+        return PolyLoop(polygon=polygon)
+
     def _station_poly_loops(self) -> list:
         """The station profiles as local-frame closed
-        :class:`~ada.geom.curves.PolyLoop`\\ s, applying the member-level 12-point
-        mixing rule to the rectangle stations."""
+        :class:`~ada.geom.curves.PolyLoop`\\ s: ``INCLUDE=False`` stations
+        skipped, ``"intersection"`` stations resolved by linear interpolation
+        between their bracketing explicit stations, the member-level 12-point
+        mixing rule applied to the rectangle stations, and finally rotated onto
+        ``LOFT_AXIS``. Authored order is preserved; raises if fewer than 2
+        included explicit stations remain (nothing to loft, or an intersection
+        with no explicit station on one side)."""
+        included = self._included_stations()
+        explicit_idx = [i for i, st in enumerate(included) if st.TYPE != "intersection"]
+        if len(explicit_idx) < 2:
+            raise ValueError(
+                f"TopoLoftMember {self.NAME!r} needs >= 2 included explicit (non-intersection) "
+                f"stations, got {len(explicit_idx)}"
+            )
+
         force_12pt = self._force_12pt()
-        return [st.to_poly_loop(force_12pt=force_12pt) for st in self.STATIONS]
+        loops: list = [None] * len(included)
+        for i in explicit_idx:
+            loops[i] = included[i].to_poly_loop(force_12pt=force_12pt)
+
+        explicit_idx_set = set(explicit_idx)
+        for i, st in enumerate(included):
+            if i in explicit_idx_set:
+                continue
+            below = max((j for j in explicit_idx if j < i), default=None)
+            above = min((j for j in explicit_idx if j > i), default=None)
+            if below is None or above is None:
+                raise ValueError(
+                    f"TopoLoftMember {self.NAME!r}: intersection station at Z={st.Z} needs an included "
+                    f"explicit station on both sides to interpolate from"
+                )
+            loops[i] = self._interpolated_intersection_loop(
+                st, included[below], loops[below], included[above], loops[above]
+            )
+
+        return [self._rotate_loop_for_axis(loop) for loop in loops]
 
     def world_profiles(self) -> list:
         """The station profiles as closed :class:`~ada.geom.curves.PolyLoop`\\ s
