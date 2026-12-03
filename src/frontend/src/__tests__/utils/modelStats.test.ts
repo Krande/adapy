@@ -9,6 +9,9 @@ import {
   fmt1,
   fmtCog,
   massShare,
+  nonDisciplineMass,
+  structuralCog,
+  structuralMass,
   sumBy,
   type ModelStats,
 } from "../../utils/stats/modelStats";
@@ -90,6 +93,34 @@ test("countSummary reads the take-off tables", () => {
 
 test("activeDisciplineCount counts disciplines with mass/objects", () => {
   assert.equal(activeDisciplineCount(STATS), 1);
+});
+
+test("structuralMass sums the disciplines only, never the non-discipline roll-up", () => {
+  const withNonDisc: ModelStats = {
+    ...STATS,
+    total_mass: STATS.total_mass + 2.0,
+    non_discipline: [
+      { key: "equipment", name: "Equipment", mass: 1.0, cog: [0, 0, 0], count: 1 },
+      { key: "point_masses", name: "Point masses", mass: 0.5, cog: [0, 0, 0], count: 1 },
+      { key: "design_masses", name: "Design masses", mass: 0.5, cog: [0, 0, 0], count: 1 },
+    ],
+  };
+  // structuralMass must equal the original (disciplines-only) total, not the inflated total_mass
+  // -- this is the fix for the Structure row double-counting equipment/point/design masses.
+  assert.equal(structuralMass(withNonDisc), STATS.total_mass);
+  assert.equal(nonDisciplineMass(withNonDisc), 2.0);
+  assert.equal(structuralMass(withNonDisc) + nonDisciplineMass(withNonDisc), withNonDisc.total_mass);
+});
+
+test("structuralMass/nonDisciplineMass are both zero with no non_discipline field (older stats)", () => {
+  assert.equal(nonDisciplineMass(STATS), 0);
+  assert.equal(structuralMass(STATS), STATS.total_mass);
+});
+
+test("structuralCog mass-weights only the disciplines", () => {
+  const cog = structuralCog(STATS);
+  // structural carries the entire mass here, so its own cog is the structural cog
+  assert.deepEqual(cog, STATS.disciplines[0].cog);
 });
 
 test("disciplineColor maps known keys and falls back", () => {

@@ -9,6 +9,7 @@ import {
   fmt1,
   fmtCog,
   massShare,
+  nonDisciplineMass,
   sumBy,
   STATS_TABS,
   type ModelStats,
@@ -123,10 +124,25 @@ const Tiles: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 function OverviewPane({ stats }: { stats: ModelStats }) {
   const share = massShare(stats);
   const activeCount = share.filter((s) => s.mass > 0).length;
-  const rows = share.map((s) => ({
+  const nonDiscMass = nonDisciplineMass(stats);
+  // `stats.total_mass` (schema_version >= 3) is the four disciplines PLUS the non-discipline
+  // roll-up (equipment/point/design masses); `massShare`'s rows are disciplines only, so both
+  // the bar and the table need that roll-up as its own segment/row to foot against the same
+  // total this pane shows -- every share below is of `total_mass`, not of the disciplines alone.
+  const totalMass = stats.total_mass || 1;
+  const segments: { key: string; name: string; mass: number; color: string }[] = share.map((s) => ({
+    key: s.key,
     name: s.name,
     mass: s.mass,
-    share: `${s.pct.toFixed(1)}%`,
+    color: s.color,
+  }));
+  if (nonDiscMass > 0) {
+    segments.push({ key: "non_discipline", name: "Non-structural masses", mass: nonDiscMass, color: "#94a3b8" });
+  }
+  const rows = segments.map((s) => ({
+    name: s.name,
+    mass: s.mass,
+    share: `${((s.mass / totalMass) * 100).toFixed(1)}%`,
     _color: s.color,
   }));
   return (
@@ -140,8 +156,8 @@ function OverviewPane({ stats }: { stats: ModelStats }) {
       <div className="flex flex-col gap-2">
         <PaneTitle label="Mass by discipline" />
         <div className="flex h-3 rounded-md overflow-hidden bg-gray-700/50">
-          {share.map((s) => (
-            <span key={s.key} style={{ width: `${s.pct}%`, background: s.color }} title={s.name} />
+          {segments.map((s) => (
+            <span key={s.key} style={{ width: `${(s.mass / totalMass) * 100}%`, background: s.color }} title={s.name} />
           ))}
         </div>
         <DataTable

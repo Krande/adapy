@@ -86,6 +86,18 @@ export interface JointsTakeoff {
   items: JointItem[];
 }
 
+/** One non-discipline mass roll-up (equipment placeholders / point masses / design masses --
+ * see ada.topo_model.takeoff's own docstring). These join `total_mass`/`total_cog` (schema_version
+ * >= 3) but are not one of the four disciplines, so they need their own row wherever a panel
+ * lists discipline rows and foots them against the total. */
+export interface NonDisciplineSummary {
+  key: "equipment" | "point_masses" | "design_masses";
+  name: string;
+  mass: number; // tonne
+  cog: [number, number, number]; // m
+  count: number;
+}
+
 export interface ModelStats {
   schema_version: number;
   source_name: string | null;
@@ -95,6 +107,8 @@ export interface ModelStats {
   total_cog: [number, number, number];
   bbox: [number, number, number];
   disciplines: DisciplineSummary[];
+  /** Absent on an older stats payload (schema_version < 3): treat as empty. */
+  non_discipline?: NonDisciplineSummary[];
   structural: { mass: number; beams: BeamRow[]; plates: PlateRow[] };
   piping: { mass: number; segments: PipeRow[]; fittings: FittingRow[] };
   hvac: { mass: number; segments: DuctRow[]; fittings: FittingRow[] };
@@ -150,7 +164,7 @@ export interface MassShareSeg {
 
 /** Discipline mass-share segments for the stacked bar + legend. */
 export function massShare(stats: ModelStats): MassShareSeg[] {
-  const total = stats.disciplines.reduce((s, d) => s + _num(d.mass), 0) || 1;
+  const total = structuralMass(stats) || 1;
   return DISCIPLINE_ORDER.map((key) => {
     const d = stats.disciplines.find((x) => x.key === key);
     const mass = d ? _num(d.mass) : 0;
@@ -180,6 +194,35 @@ export function countSummary(stats: ModelStats): CountSummary {
 /** Number of disciplines that actually carry mass/objects. */
 export function activeDisciplineCount(stats: ModelStats): number {
   return stats.disciplines.filter((d) => _num(d.mass) > 0 || d.count > 0).length;
+}
+
+/** The structural-disciplines-only mass (tonne): the four disciplines, none of the
+ * non-discipline roll-up. This is what a "Structure" row means -- `total_mass` itself
+ * (schema_version >= 3) already includes equipment/point/design masses, so using it
+ * as "Structure" double-counts them wherever those are also shown as their own rows
+ * (e.g. the Simulation panel's FEM-concepts take-off). */
+export function structuralMass(stats: ModelStats): number {
+  return stats.disciplines.reduce((s, d) => s + _num(d.mass), 0);
+}
+
+/** The mass-weighted COG (m) of the structural disciplines only -- the counterpart of
+ * `structuralMass`, for callers that pair a "Structure" row with its own COG (e.g. a take-off
+ * table) rather than the whole model's `total_cog`. */
+export function structuralCog(stats: ModelStats): [number, number, number] {
+  const mass = structuralMass(stats);
+  if (mass <= 0) return [0, 0, 0];
+  const moment: [number, number, number] = [0, 0, 0];
+  for (const d of stats.disciplines) {
+    const m = _num(d.mass);
+    for (let i = 0; i < 3; i++) moment[i] += _num(d.cog[i]) * m;
+  }
+  return [moment[0] / mass, moment[1] / mass, moment[2] / mass];
+}
+
+/** The non-discipline mass (tonne): equipment placeholders + point masses + design masses.
+ * `structuralMass(stats) + nonDisciplineMass(stats) === total_mass`. */
+export function nonDisciplineMass(stats: ModelStats): number {
+  return (stats.non_discipline ?? []).reduce((s, d) => s + _num(d.mass), 0);
 }
 
 export const STATS_TABS = [
