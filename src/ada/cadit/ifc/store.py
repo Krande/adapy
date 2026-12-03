@@ -213,8 +213,9 @@ class IfcStore:
         # contexts created below repopulate them lazily on first access.
         self.reset_query_caches()
 
-        a.consolidate_sections()
-        a.consolidate_materials()
+        from ada.cadit.ifc.plan.model import prepare_model_for_export
+
+        prepare_model_for_export(a)
 
         self.update_owner(a.user)
 
@@ -265,30 +266,24 @@ class IfcStore:
 
     #: The assembly metadata key naming the file in the header, when it is written under another
     #: name than the one it is delivered as (a temporary path).
-    HEADER_FILE_NAME_KEY = "ifc_file_name"
+    HEADER_FILE_NAME_KEY = "ifc_file_name"  # = plan.model.HEADER_FILE_NAME_KEY
 
     def _fill_header(self, filepath: str | os.PathLike) -> None:
-        """FILE_NAME as the file is: its name, the assembly user as author, their organization, and
-        this writer -- not the placeholders ifcopenshell starts from."""
-        import pathlib
-        from datetime import datetime, timezone
+        """FILE_NAME as the file is (``plan.model.file_header_record``, the header both writers
+        state) -- not the placeholders ifcopenshell starts from."""
+        from ada.cadit.ifc.plan.model import file_header_record
 
-        from ada._version import __version__ as ada_version
-
-        a = self.assembly
         try:
             header = self.f.header.file_name
         except AttributeError:  # an ifcopenshell without header access writes its defaults
             return
-        name = (a.metadata.get(self.HEADER_FILE_NAME_KEY) if a is not None else None) or pathlib.Path(filepath).name
-        header.name = str(name)
-        header.time_stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        user = getattr(a, "user", None) if a is not None else None
-        if user is not None:
-            person = " ".join(p for p in (user.given_name, user.family_name) if p) or user.user_id
-            header.author = (str(person),)
-            header.organization = (str(user.org_name or user.org_id or ""),)
-        header.originating_system = f"adapy {ada_version}"
+        rec = file_header_record(self.assembly, filepath)
+        header.name = rec["name"]
+        header.time_stamp = rec["time_stamp"]
+        if "author" in rec:
+            header.author = tuple(rec["author"])
+            header.organization = tuple(rec["organization"])
+        header.originating_system = rec["originating_system"]
 
     def load_ifc_content_from_file(
         self, ifc_file: str | os.PathLike | ifcopenshell.file = None, data_only=False, elements2part=None

@@ -58,6 +58,10 @@ CAP_WRITE_SHAPES = "write.shapes"  # every object with a solid, as a body
 CAP_WRITE_MEMBERS = "write.members"  # straight beams and flat plates as IfcBeam / IfcPlate
 CAP_WRITE_TYPED = "write.typed"  # every element kind, the spatial tree, nested property sets
 CAP_WRITE_FILE_OBJECT = "write.file_object"  # returns an in-memory file instead of writing a path
+CAP_WRITE_STREAMING = "write.streaming"  # the memory-bounded streaming writer (to_ifc(streaming=True))
+CAP_WRITE_FEM = "write.fem"  # the analysis model (IfcStructural*, to_ifc(include_fem=True))
+CAP_WRITE_GEOM_OVERRIDE = "write.geom_repr_override"  # a per-object representation override
+CAP_WRITE_IFC2X3 = "write.schema.ifc2x3"  # the IFC2X3 schema
 # Tessellation and queries.
 CAP_TESSELLATE_GLB = "tessellate.glb"  # IFC file -> GLB
 CAP_QUERY_PRODUCTS = "query.products"  # products with a body: guid, name, spatial parent
@@ -100,6 +104,30 @@ class IfcBackend(Protocol):
     def query(self, ifc_file) -> Iterator[IfcProductRecord]: ...
 
     def author(self, assembly): ...
+
+
+def write_requirements(
+    *,
+    file_object: bool = False,
+    streaming: bool = False,
+    include_fem: bool = False,
+    geom_repr_override: bool = False,
+    schema: str | None = None,
+) -> frozenset[str]:
+    """The capabilities a ``to_ifc`` call needs, from the options it was given: a writer is picked
+    for what the caller asked for, not only for the element kinds it writes."""
+    req = {CAP_WRITE_TYPED}
+    if file_object:
+        req.add(CAP_WRITE_FILE_OBJECT)
+    if streaming:
+        req.add(CAP_WRITE_STREAMING)
+    if include_fem:
+        req.add(CAP_WRITE_FEM)
+    if geom_repr_override:
+        req.add(CAP_WRITE_GEOM_OVERRIDE)
+    if schema and str(schema).upper() == "IFC2X3":
+        req.add(CAP_WRITE_IFC2X3)
+    return frozenset(req)
 
 
 def _operation_caps(caps: Iterable[str], operation: str) -> bool:
@@ -243,6 +271,10 @@ class IfcOpenShellBackend:
                 CAP_WRITE_MEMBERS,
                 CAP_WRITE_TYPED,
                 CAP_WRITE_FILE_OBJECT,
+                CAP_WRITE_STREAMING,
+                CAP_WRITE_FEM,
+                CAP_WRITE_GEOM_OVERRIDE,
+                CAP_WRITE_IFC2X3,
                 CAP_TESSELLATE_GLB,
                 CAP_QUERY_PRODUCTS,
                 CAP_QUERY_ALL_PRODUCTS,

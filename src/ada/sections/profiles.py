@@ -1,5 +1,5 @@
+import dataclasses
 from dataclasses import dataclass
-from functools import lru_cache
 
 from ada.api.curves import CurveOpen2d, CurvePoly2d
 from ada.config import get_logger
@@ -59,11 +59,39 @@ def build_section_profile(sec: Section, is_solid) -> SectionProfile:
 build_props = dict(origin=(0, 0, 0), xdir=(1, 0, 0), normal=(0, 0, 1))
 
 
+#: Every section value an outline builder reads. The outline cache is keyed on these VALUES (and the
+#: units), never on the section object: sections parsed from one string share a GlobalId, and a unit
+#: conversion scales a section's dimensions in place, so an object-keyed cache handed a model the
+#: outline another model's (or the same section's unconverted) dimensions had built.
+_OUTLINE_KEYS = ("type", "units", "h", "w_top", "w_btn", "t_w", "t_ftop", "t_fbtn", "r", "r_inner", "wt")
+
+_OUTLINES: dict[tuple, SectionProfile] = {}
+
+
+def _outline_key(builder, sec: Section, return_solid) -> tuple:
+    return (builder.__name__, bool(return_solid), *(getattr(sec, k, None) for k in _OUTLINE_KEYS))
+
+
+def _outline_cache(builder):
+    """Cache an outline builder on the section's values. The cached profile is shared between the
+    sections with those values and must not be mutated; each call gets it bound to its own section."""
+    import functools
+
+    @functools.wraps(builder)
+    def cached(sec: Section, return_solid=False) -> SectionProfile:
+        key = _outline_key(builder, sec, return_solid)
+        prof = _OUTLINES.get(key)
+        if prof is None:
+            prof = _OUTLINES[key] = builder(sec, return_solid)
+        return prof if prof.sec is sec else dataclasses.replace(prof, sec=sec)
+
+    return cached
+
+
 def clear_profile_caches() -> None:
-    """Forget every cached outline. They are cached per section OBJECT (its guid), so one built before
-    a dimension of that section changed would otherwise be handed back as it was."""
-    for builder in (angular, iprofiles, tprofiles, box, flatbar, channel):
-        builder.cache_clear()
+    """Forget every cached outline (memory only: the cache is keyed on the section values, so a
+    changed dimension never meets a stale outline)."""
+    _OUTLINES.clear()
 
 
 def build_disconnected(input_curve: list[tuple[tuple, tuple]]) -> list[CurveOpen2d]:
@@ -74,7 +102,7 @@ def build_joined(input_curve: list[tuple]) -> CurvePoly2d:
     return CurvePoly2d(input_curve, **build_props)
 
 
-@lru_cache
+@_outline_cache
 def angular(sec: Section, return_solid) -> SectionProfile:
     h = sec.h
     wbtn = sec.w_btn
@@ -157,7 +185,7 @@ def drop_coincident(points, tol=1e-9):
     return kept
 
 
-@lru_cache
+@_outline_cache
 def iprofiles(sec: Section, return_solid) -> SectionProfile:
     h = sec.h
     wbtn = sec.w_btn
@@ -239,7 +267,7 @@ def iprofiles(sec: Section, return_solid) -> SectionProfile:
     )
 
 
-@lru_cache
+@_outline_cache
 def tprofiles(sec: Section, return_solid) -> SectionProfile:
     h = sec.h
     wtop = sec.w_top
@@ -282,7 +310,7 @@ def tprofiles(sec: Section, return_solid) -> SectionProfile:
     )
 
 
-@lru_cache
+@_outline_cache
 def box(sec: Section, return_solid) -> SectionProfile:
     h = sec.h
     wtop = sec.w_top
@@ -336,7 +364,7 @@ def box(sec: Section, return_solid) -> SectionProfile:
     )
 
 
-@lru_cache
+@_outline_cache
 def flatbar(sec: Section, return_solid=False) -> SectionProfile:
     if return_solid is False:
         outer_curve = build_disconnected([((0, sec.h / 2), (sec.w_top / 2, -sec.h / 2))])
@@ -362,7 +390,7 @@ def flatbar(sec: Section, return_solid=False) -> SectionProfile:
     )
 
 
-@lru_cache
+@_outline_cache
 def channel(sec: Section, return_solid=False) -> SectionProfile:
     # top flange outer
     p1 = (sec.w_top, sec.h / 2)  # right corner
