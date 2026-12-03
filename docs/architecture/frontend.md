@@ -158,7 +158,9 @@ frame. The step slider becomes a timeline, and Play steps through it at true tim
 (`utils/scene/fea/timeHistory.ts`). Step loads run one at a time, and the latest request wins.
 Any result can be exported as a video (`utils/scene/fea/animationExport/`): MP4 through
 WebCodecs and mediabunny, or GIF through gifenc. You choose resolution, aspect, frame rate, and
-whether to include the legend and orientation gizmo. The encoders load only when used.
+whether to include the legend and orientation gizmo. The encoders load only when used. The frames
+are drawn by whichever viewport is on screen (`ViewportApi.beginFrameCapture`), so the export works
+on the WebGPU viewport without three.js too.
 
 ## In-browser conversion
 

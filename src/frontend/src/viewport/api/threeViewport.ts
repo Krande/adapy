@@ -31,6 +31,7 @@ import type {OverlayLayer} from "./overlayLayer";
 import {createThreeOverlayLayer} from "./threeOverlays";
 import type {ImageLayer} from "./imageLayer";
 import {createThreeImageLayer} from "./threeImages";
+import {beginThreeFrameCapture} from "./threeFrameCapture";
 import {sceneNodeAnimation} from "@/utils/scene/animations/nodeAnimation";
 import {threeModelNodes} from "./threeModelPose";
 import {frameBox} from "@/components/viewer/sceneHelpers/cameraFit";
@@ -276,6 +277,8 @@ export function createThreeViewport(h: ThreeViewportHandles): ViewportApi {
         // module must not pull in at import.
         clearModels: () => void import("@/utils/scene/clearThreeSceneModels").then((m) => m.clearThreeSceneModels()),
         saveScreenshot: (fileName) => void import("@/utils/takeScreenshot").then((m) => m.takeScreenshot(fileName)),
+        // An export's frames, rendered with a copy of the camera at the export's size (./threeFrameCapture.ts).
+        beginFrameCapture: beginThreeFrameCapture,
         modelBounds: () => {
             const box = useModelState.getState().boundingBox;
             return box && !box.isEmpty() ? [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z] : null;

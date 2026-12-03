@@ -1277,6 +1277,66 @@ export class NativeScene {
         return out;
     }
 
+    /** The drawing buffer's size while an export captures frames; null: the container's. */
+    private captureSize: [number, number] | null = null;
+
+    /** The size of the view in device pixels, and the largest edge a capture may have. */
+    captureLimits(): {width: number; height: number; maxEdge: number} {
+        const ratio = this.pixelRatio();
+        return {
+            width: Math.max(1, Math.floor(this.container.clientWidth * ratio)),
+            height: Math.max(1, Math.floor(this.container.clientHeight * ratio)),
+            maxEdge: 8192,
+        };
+    }
+
+    /** Hold the drawing buffer at `width` x `height` from now on, for an export's frames, until
+     *  `endCapture`. Every frame the loop draws meanwhile is drawn at that size. */
+    beginCapture(width: number, height: number): void {
+        this.captureSize = [Math.max(1, Math.round(width)), Math.max(1, Math.round(height))];
+        this.syncSize();
+        this.invalidate();
+    }
+
+    endCapture(): void {
+        this.captureSize = null;
+        this.invalidate();
+    }
+
+    /** Resolves once the loop has drawn a frame (its tracks, effects and overlays brought up to
+     *  date), or after `timeoutMs` when no frame comes (a hidden tab). */
+    drawnFrame(timeoutMs = 1000): Promise<void> {
+        return new Promise((resolve) => {
+            let done = false;
+            const finish = () => {
+                if (done) return;
+                done = true;
+                this.onFrame.delete(finish);
+                clearTimeout(timer);
+                resolve();
+            };
+            const timer = setTimeout(finish, timeoutMs);
+            this.onFrame.add(finish);
+            this.invalidate();
+        });
+    }
+
+    /** Draw the view now and copy the picture into `ctx` at `width` x `height`; false when the
+     *  picture cannot be read back. The render and the copy are one task: a WebGPU canvas holds its
+     *  picture only until the task ends. */
+    captureInto(ctx: CanvasRenderingContext2D, width: number, height: number): boolean {
+        if (this.disposed) return false;
+        try {
+            this.syncSize();
+            this.renderer.render();
+            ctx.drawImage(this.canvas, 0, 0, this.canvas.width, this.canvas.height, 0, 0, width, height);
+            return true;
+        } catch (err) {
+            console.warn("[adacpp-native] capture failed:", err);
+            return false;
+        }
+    }
+
     /** Where the camera is and what it looks at; `up` is the world's up axis. */
     viewPose(): {eye: [number, number, number]; target: [number, number, number]; up: [number, number, number]; fovDeg: number} {
         const pose = this.renderer.cameraPose();
@@ -2021,6 +2081,16 @@ export class NativeScene {
 
     /** The drawing buffer at the container's size; the renderer's camera takes its viewport from it. */
     private syncSize(): void {
+        // An export holds the drawing buffer at its own size (`beginCapture`) until it ends.
+        if (this.captureSize) {
+            const [cw, ch] = this.captureSize;
+            if (this.canvas.width !== cw || this.canvas.height !== ch) {
+                this.canvas.width = cw;
+                this.canvas.height = ch;
+            }
+            this.renderer.resize(cw, ch);
+            return;
+        }
         const ratio = this.pixelRatio();
         const w = Math.max(1, Math.floor(this.container.clientWidth * ratio));
         const h = Math.max(1, Math.floor(this.container.clientHeight * ratio));

@@ -265,8 +265,8 @@ the playback clock, look through, and record into. It is drawn as a frustum in t
   is filmed through that camera too.
 
 The cameras and their keys are saved in your browser, and every edit can be undone with
-**Ctrl+Z**. The camera animation works on both viewports. The video export draws with the three.js
-viewport, so it does not work on the WebGPU viewport. Cameras do not roll, and they use the same
+**Ctrl+Z**. The camera animation and both video exports work on both viewports: the three.js one,
+and the WebGPU viewport without three.js, where the frames are drawn by the WebGPU renderer. Cameras do not roll, and they use the same
 perspective or orthographic setting as the free view. A time history in the Simulation panel can also show its steps on a timeline with the
 **◆** button beside the export button.
 
