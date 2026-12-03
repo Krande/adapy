@@ -96,6 +96,57 @@ a.to_ifc("separator_unit.ifc")
 a.show()
 ```
 
+## Bind a P&ID to a model you already have
+
+Everything above *generates* the model from the P&ID. When the rooms are drawn and the equipment
+is placed already, the P&ID should only say what is connected to what. `bind_dexpi` does that on
+a procedural document (the format Ada Studio's builder commits) and moves, resizes and creates
+nothing:
+
+```python
+from ada.cadit.dexpi.bind import bind_dexpi
+from ada.topo_model.compile import build_procedural_assembly
+
+b = bind_dexpi("files/dexpi_files/two_storey_module_proteus.xml", doc)
+print(b.summary())
+# 2 of 2 P&ID equipment bound, 2 of 2 line(s) wired
+a = build_procedural_assembly(b.doc)  # the lines are routed as pipes
+```
+
+* **Matching.** A P&ID equipment binds to the model equipment whose `NAME` is its tag; failing
+  that, to the one whose name is the same ignoring case, spaces, `-` and `_` (`P-101` = `p101`).
+  `mapping={"T-101": "Tank"}` binds what the names do not match; `{"T-101": None}` keeps an item
+  unbound. A model equipment is bound to one P&ID item at most.
+* **Nozzles become ports.** Each bound item's nozzles are written to that equipment row's `PORTS`,
+  placed on the row's **own** box by the per-class strategy (a pump's suction on its `-X` side, its
+  discharge on top; a vessel's inlets on its head, its outlets low on `-X`), with direction, category
+  and size. They are added to the ports the equipment's type already has.
+* **Lines become systems.** Every piping segment whose two ends are on bound equipment becomes a
+  system named `<line number>/<segment number>`, with `NOMINAL_DIAMETER` from the segment, its
+  line, its nozzles or its valves (in that order). The compiler routes it like any system, at the
+  pipe's real outside diameter (DN 100 is routed as 114.3 mm).
+* **Nothing is dropped quietly.** `b.lines` lists every line as `wired` or `unbound` with the
+  reason (an end on unbound equipment, on an off-page connector, on a branch fitting), and
+  `doc["dexpi"]` keeps the whole binding with the model.
+* **Re-importing is safe.** The ports and systems a binding writes are marked; the next binding
+  replaces them and leaves hand-made ports and systems alone. The explicit mapping is kept in
+  `doc["dexpi"]["mapping"]` for the next import.
+
+`doc["route_clearance"]` (metres) sets the gap a run keeps from equipment, beyond its own radius;
+without it the gap is a quarter of the run's radius, at least 5 cm.
+
+In Ada Studio: open the model, go to **Systems**, **Import P&ID (DEXPI)…**, pick the file. The
+panel lists each P&ID equipment with the model equipment it binds to (a dropdown binds what the tags
+do not match) and each line, wired or not and why. **Apply P&ID** writes it as one undo step; the
+equipment's **Systems & I/O** then shows its P&ID nozzles, wired or not, and **Compile** routes the
+pipes. The binding runs in the browser (Pyodide).
+
+What a binding does not do: place equipment, size it, or create equipment the model does not have
+(bind it, or add it, then import again); route an off-page connector (it has no place in the
+model); route a branch (a tee's legs end on a fitting the model has no equipment for); model
+in-line valves as geometry (they are recorded on the run's `METADATA`); carry power cabling (DEXPI
+has none -- wire an electrical system by hand in **Systems**).
+
 ## Write back to DEXPI
 
 The model, not the assembly, is written back: DEXPI has no coordinates. Edits made in Python are

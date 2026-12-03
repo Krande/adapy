@@ -174,13 +174,18 @@ def nozzle_from_item(item: DexpiItem, *, spec: str | None = None, flow: str | No
     """
     node = next(iter(item.process_nodes), None)
     tag = item.tag
+    nominal_diameter = attributes.nominal_diameter_of(item)
+    if nominal_diameter is None and node is not None:
+        # Proteus emitters put the size on the nozzle or on its connection node; both are the
+        # nozzle's size.
+        nominal_diameter = node.nominal_diameter
     return NozzleSpec(
         id=item.id,
         name=slugify(tag or item.id) or slugify(item.id) or "port",
         tag=tag,
         category=category_for(item.class_name, node.node_type if node is not None else None),
         direction=direction_for((node.flow if node is not None else None) or flow),
-        nominal_diameter=attributes.nominal_diameter_of(item),
+        nominal_diameter=nominal_diameter,
         spec=spec if spec is not None else attributes.spec_of(item),
         hint=_hint(node) if node is not None else None,
     )
