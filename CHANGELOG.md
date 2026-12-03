@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.192.4 (2026-12-03)
+
+### Bug Fixes
+
+- Resolve open code scanning and Dependabot alerts
+  ([#644](https://github.com/Krande/adapy/pull/644),
+  [`fe20b7f`](https://github.com/Krande/adapy/commit/fe20b7f9829400076190bf8b3bf4ae6c4330a72a))
+
+
 ## v0.192.3 (2026-12-03)
 
 ### Bug Fixes
