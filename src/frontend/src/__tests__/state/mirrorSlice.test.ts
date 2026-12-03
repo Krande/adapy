@@ -347,3 +347,28 @@ test("applyMirror on a loft selection is undoable in one step", () => {
   st().undo();
   assert.equal(st().loftMembers.length, 1);
 });
+
+test("applyMirror on a loft member whose engine owns one structure per member gets its OWN new structure, the same way duplicate does", () => {
+  loftModel();
+  useCellBuilderStore.setState({
+    groups: [{ name: "Hull", blueprint: "bp", origin: [5, 0, 0], include: false, MODEL_INPUT: "excel" }],
+    engines: [{ id: "adapy-default", slug: "adapy-default", name: "adapy-default", description: null, revision: 1, loft_profile: { station_types: ["rectangle", "circle"], owns_structure: true, honours: [] } }],
+  } as never);
+  st().selectItems([bandId()], "only");
+  st().openMirror();
+  st().setMirrorDraft({ axis: 0, planeMode: "custom", offset: 10 });
+  const groupsBefore = st().groups.length;
+  const ids = st().applyMirror();
+  assert.ok(ids && ids.length === 1);
+
+  const copy = st().loftMembers.find((m) => m.NAME !== "Riser")!;
+  assert.ok(copy);
+  assert.notEqual(copy.STRUCTURE_NAME, "Hull", "never shares the original's structure");
+  assert.equal(st().groups.length, groupsBefore + 1, "a fresh structure for the mirrored copy");
+  const newGroup = st().groups.find((g) => g.name === copy.STRUCTURE_NAME)!;
+  assert.ok(newGroup);
+  assert.equal(newGroup.blueprint, "bp", "same blueprint as the original's structure");
+  assert.deepEqual(newGroup.origin, [5, 0, 0], "copies the source group's origin");
+  assert.equal(newGroup.include, false, "copies the source group's include");
+  assert.equal(newGroup.MODEL_INPUT, "excel", "copies a non-normalised extra column too");
+});

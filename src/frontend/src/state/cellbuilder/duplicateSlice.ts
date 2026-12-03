@@ -80,10 +80,17 @@ export const createDuplicateSlice: CellBuilderSlice<DuplicateSlice> = (set, get)
               if (!member) continue;
               const name = nextFreeLoftName(nameStem(memberName), loftMembers);
               let clone = {...member, NAME: name};
-              if (ownsStructure && member.STRUCTURE_NAME && groups.some((g) => g.name === member.STRUCTURE_NAME)) {
-                const origGroup = groups.find((g) => g.name === member.STRUCTURE_NAME);
-                const newGroupName = nextFreeName(nameStem(member.STRUCTURE_NAME), groups.map((g) => ({name: g.name})));
-                groups = [...groups, {name: newGroupName, blueprint: origGroup?.blueprint ?? ""}];
+              const origGroup = member.STRUCTURE_NAME
+                ? groups.find((g) => g.name === member.STRUCTURE_NAME)
+                : undefined;
+              if (ownsStructure && origGroup) {
+                // The copy's structure carries over everything the source group had -- its
+                // origin, include and any extra per-group columns another tool wrote
+                // (MODEL_INPUT, LOFT_AXIS, CONDITION_NAME, ...) -- not just {name, blueprint},
+                // so a duplicated structure is a real copy of the original, not a blank one at
+                // the model origin.
+                const newGroupName = nextFreeName(nameStem(member.STRUCTURE_NAME as string), groups.map((g) => ({name: g.name})));
+                groups = [...groups, {...origGroup, name: newGroupName}];
                 clone = {...clone, STRUCTURE_NAME: newGroupName};
               }
               cells = regenLoftMemberCells(cells, clone);

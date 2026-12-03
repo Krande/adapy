@@ -17,6 +17,7 @@ import {mirrorMember} from "@/utils/cellbuilder/loft";
 import {equipmentRiders, openingRiders} from "@/utils/cellbuilder/spaceRiders";
 import {nextFreeName} from "@/utils/cellbuilder/names";
 import {groupToStructureName} from "@/utils/cellbuilder/groups";
+import {engineLoftProfile} from "./loftProfile";
 import {builderMirrorRiders, type BuilderMirrorRiderContext} from "@/plugins/builderMirrorRiders";
 import type {BuilderCell} from "./types";
 import type {CellBuilderSlice} from "./state";
@@ -258,6 +259,9 @@ export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
       const draft = s0.mirrorDraft;
       const selected = explicitSelection(s0);
       const loftNames = selectedLoftMemberNames(s0);
+      // An engine that owns one structure per loft member (loft_profile.owns_structure) gets a
+      // FRESH structure for a mirrored copy too -- the same rule duplicateSelection applies.
+      const ownsStructure = Boolean(engineLoftProfile(s0.engines, s0.selectedEngine)?.owns_structure);
       if (!draft || (!selected.length && !loftNames.length)) {
         set({mirrorDraft: null});
         return null;
@@ -340,17 +344,35 @@ export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
           set((s) => {
             let loftMembers = s.loftMembers;
             let cells = s.cells;
+            let groups = s.groups;
             for (const name of loftNames) {
               const source = loftMembers.find((m) => m.NAME === name);
               if (!source) continue;
               const mirrored = mirrorMember(source, draft.axis, planePos);
               const newName = nextFreeName(nameStem(name), loftMembers.map((m) => ({name: m.NAME})));
-              const copy = {...mirrored, NAME: newName};
+              let copy = {...mirrored, NAME: newName};
+              // The new structure (when one is made) carries over the source group's origin,
+              // include and any extra per-group columns another tool wrote (MODEL_INPUT,
+              // LOFT_AXIS, CONDITION_NAME, ...), not only {name, blueprint} -- the same rule
+              // duplicateSelection's own copy applies.
+              const origGroup = source.STRUCTURE_NAME
+                ? groups.find((g) => g.name === source.STRUCTURE_NAME)
+                : undefined;
+              if (ownsStructure && origGroup) {
+                const newGroupName = nextFreeName(
+                  nameStem(source.STRUCTURE_NAME as string),
+                  groups.map((g) => ({name: g.name})),
+                );
+                groups = [...groups, {...origGroup, name: newGroupName}];
+                copy = {...copy, STRUCTURE_NAME: newGroupName};
+              }
               loftMembers = [...loftMembers, copy];
               cells = regenLoftMemberCells(cells, copy);
               for (const c of Object.values(cells)) if (c.kind === "loft" && c.loft?.member === newName) newIds.push(c.id);
             }
-            return loftMembers === s.loftMembers ? {} : {loftMembers, cells, dirty: true};
+            return loftMembers === s.loftMembers
+              ? {}
+              : {loftMembers, cells, ...(groups !== s.groups ? {groups} : {}), dirty: true};
           });
         }
 
