@@ -21,6 +21,8 @@ import {toggleTreeFocus} from "@/utils/tree_view/treeKeyboard";
 
 type Run = () => void | boolean;
 
+const animation = () => import("@/state/animation/cameraActions");
+
 /** The viewer's keys while the three.js-free viewport is on screen (page-wide, no scope), as
  *  CanvasWrapper binds them. Not from that viewport's own chunk: what these act on (the tree, the
  *  selection, the builder) imports three.js. Select all stays the three.js viewport's alone (it reads
@@ -41,6 +43,8 @@ export function viewerShortcutHandlers(wrap: (run: Run, when?: When) => CoreShor
     // Inside a tree Shift+Arrow is the tree's own: grow or shrink the selection by a row.
     // Traversing levels as well would replace the range the tree just extended.
     const outsideTree: When = (e) => !(e?.target as HTMLElement | null | undefined)?.closest?.('[role="tree"]');
+    // A view is up: the scene cameras kept from an earlier session are drawn in it.
+    if (typeof window !== "undefined") void animation().then((m) => m.installIfCameras());
     return {
         "core:group-selection": wrap(() => void groupSelectionFromKeyboard()),
         // Shift+Enter: preview-compile the current (uncommitted) procedural model -- the fast
@@ -87,5 +91,14 @@ export function viewerShortcutHandlers(wrap: (run: Run, when?: When) => CoreShor
         "core:select-child": wrap(() => void selectChildLevel(), outsideTree),
         "core:select-prev-sibling": wrap(() => void selectSibling(-1), outsideTree),
         "core:select-next-sibling": wrap(() => void selectSibling(1), outsideTree),
+        // The scene cameras and their keys (state/animation/cameraActions.ts), loaded with the first key.
+        "core:anim-insert-key": wrap(() => void animation().then((m) => m.insertCameraKey())),
+        "core:anim-delete-key": wrap(() => void animation().then((m) => m.deleteKeys())),
+        "core:anim-toggle-record": wrap(() => void animation().then((m) => m.toggleRecord())),
+        "core:anim-look-through": wrap(() => void animation().then((m) => m.toggleLookThrough())),
+        "core:anim-add-camera": wrap(() => void animation().then((m) => m.addCameraFromView())),
+        "core:anim-next-key": wrap(() => void animation().then((m) => m.seekKey(1))),
+        "core:anim-prev-key": wrap(() => void animation().then((m) => m.seekKey(-1))),
+        "core:anim-timeline": wrap(() => void togglePanel(CORE_PANEL_IDS.timeline)),
     };
 }

@@ -65,6 +65,7 @@ import { layerCount, subscribeLayers } from "@/state/layerRegistry";
 import { useLayersPanelStore } from "@/state/layersPanelStore";
 import { playbackClock } from "@/state/playbackClock";
 import { useRunConsoleStore } from "@/state/runConsoleStore";
+import { useTimelinePanelStore } from "@/state/animation/timelinePanelStore";
 import { bindStoreFlag, watchStores } from "./bindings";
 import { CLASSIC_PRESET_ID, CLASSIC_ZONES } from "./layout";
 import type { PanelBinding, PanelBodyLoader, PanelPlacement, PanelProps, PanelSpec } from "./panel";
@@ -585,6 +586,30 @@ export function corePanelSpecs(): PanelSpec[] {
         startFloated: true,
         float: { w: 440, h: 480 },
         floatAt: { right: 12, top: 56, maxHeight: 0.62 },
+      }),
+    },
+    {
+      // The scene cameras and the animation timeline editor (components/timeline). Offered with a
+      // view: a camera is made from it. No top-bar button: the palette, the panel menus and the
+      // Animation shortcuts open it. It starts in a window over the view, wide, as a timeline is.
+      id: CORE_PANEL_IDS.timeline,
+      title: "Timeline",
+      hint: "Toggle the cameras and animation timeline",
+      body: classicBody(CORE_PANEL_IDS.timeline),
+      content: classicContent(CORE_PANEL_IDS.timeline),
+      binding: bindStoreFlag(
+        useTimelinePanelStore,
+        (s) => s.panelOpen,
+        (open, s) => s.setPanelOpen(open),
+      ),
+      capabilities: { fill: true },
+      constraints: { requiresCanvas: true },
+      placement: classic({
+        zone: CLASSIC_ZONES.menuColumn,
+        order: 140,
+        startFloated: true,
+        float: { w: 760, h: 340 },
+        floatAt: { right: 12, top: 56, maxHeight: 0.6 },
       }),
     },
   ];
