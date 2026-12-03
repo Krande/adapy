@@ -127,6 +127,7 @@ export class PlaybackClock {
     private frame = DEFAULT_FRAME_SECONDS;
     private readonly markerSets = new Map<string, PlaybackMarkerEntry[]>();
     private markerList: PlaybackMarkerEntry[] | null = null;
+    private playRange: {start: number; end: number} | null = null;
 
     /** Register a track. It is shown at once, at the clock's time. */
     addTrack(track: PlaybackTrack): PlaybackTrackHandle {
@@ -228,7 +229,16 @@ export class PlaybackClock {
         if (dt < 0.1) this.frame += (dt - this.frame) * 0.1;
         let time = this.now + dt * this.rate;
         let ended = false;
-        if (time >= this.total) {
+        // Inside a play range (in / out) playing stops, or starts over, at its out point.
+        const {lo, hi} = this.bounds();
+        if (time >= hi && this.now <= hi + 1e-9) {
+            if (this.looping && hi > lo) {
+                time = lo + ((time - lo) % (hi - lo));
+            } else {
+                time = hi;
+                ended = true;
+            }
+        } else if (time >= this.total) {
             if (this.looping && this.total > 0) {
                 time %= this.total;
             } else {
@@ -254,8 +264,10 @@ export class PlaybackClock {
 
     play(): void {
         if (this.isPlaying || this.tracks.length === 0) return;
-        // Play from the end starts over, as a transport does.
-        if (!this.following && this.now >= this.total) this.setTime(0);
+        // Play from the end starts over, as a transport does; with a play range, from its in point
+        // (and from outside the range, too).
+        const {lo, hi} = this.bounds();
+        if (!this.following && (this.now >= hi - 1e-9 || (this.playRange && this.now < lo))) this.setTime(lo);
         this.isPlaying = true;
         this.lastTick = -1;
         this.changed();
@@ -313,6 +325,37 @@ export class PlaybackClock {
         this.changed();
         // Let go while playing: the frames start again from here.
         if (!follow && this.isPlaying) for (const wake of this.wakers) wake();
+    }
+
+    // ── Play range ──────────────────────────────────────────────────────────
+
+    /** Play (and loop) only from `range.start` to `range.end` (seconds), as a timeline's in and out
+     *  points; null plays the whole. A seek may still go outside it. A range of no length is none. */
+    setRange(range: {start: number; end: number} | null): void {
+        let next: {start: number; end: number} | null = null;
+        if (range && Number.isFinite(range.start) && Number.isFinite(range.end)) {
+            const start = Math.max(0, Math.min(range.start, range.end));
+            const end = Math.max(range.start, range.end);
+            if (end - start > 1e-6) next = {start, end};
+        }
+        const now = this.playRange;
+        if (now === next || (now && next && now.start === next.start && now.end === next.end)) return;
+        this.playRange = next;
+        this.changed();
+    }
+
+    /** The play range, or null for the whole timeline. */
+    range(): {start: number; end: number} | null {
+        return this.playRange ? {...this.playRange} : null;
+    }
+
+    /** Where playing starts and ends: the play range kept inside the duration, or all of it. */
+    private bounds(): {lo: number; hi: number} {
+        const r = this.playRange;
+        if (!r) return {lo: 0, hi: this.total};
+        const hi = Math.min(r.end, this.total);
+        const lo = Math.min(r.start, hi);
+        return {lo, hi};
     }
 
     /** The time now, in seconds: what a frame reads without making a state object. */
@@ -436,6 +479,12 @@ export class PlaybackClock {
     /** The registered tracks' ids and labels, in the order they were added. */
     trackList(): {id: string; label: string; duration: number}[] {
         return this.tracks.map((t) => ({id: t.id, label: t.label ?? t.id, duration: t.duration}));
+    }
+
+    /** One track's recorded sample times (ascending), or null when it has none listed: what a
+     *  timeline editor draws on the track's row. */
+    trackSamples(id: string): ArrayLike<number> | null {
+        return this.tracks.find((t) => t.id === id)?.samples ?? null;
     }
 
     private changed(): void {
