@@ -18,6 +18,10 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { PositionedMenu } = await import("@/components/common/PositionedMenu");
 
+test("the component itself carries the duck-typed capability flag an out-of-tree reach-through checks for", () => {
+  assert.equal((PositionedMenu as unknown as { hasFlyouts?: boolean }).hasFlyouts, true);
+});
+
 async function render(items: Parameters<typeof PositionedMenu>[0]["items"]) {
   const root = createRoot(dom.container() as unknown as Element);
   await act(async () =>

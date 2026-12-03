@@ -275,4 +275,14 @@ function MenuRows({items, run}: {items: readonly KebabMenuItem[]; run: (fn: () =
     );
 }
 
+// A duck-typed capability flag on the component itself -- a plain runtime
+// property read, never a static import binding (which would throw at module-eval time on a
+// core whose copy of this file predates it). This component sits off the viewer-core facade
+// (docs/VIEWER_CORE_GAPS.md: "PositionedMenu is not on the facade"), so an out-of-tree reach
+// through `core/components/positionedMenu.ts`'s GAP shim has no API version to check instead --
+// it duck-types this the same way it already duck-types a builder method's presence
+// (`typeof s.extendCellFromFace === "function"`). True once `KebabMenuItem.items` (a flyout,
+// opening to the right of the row it belongs to) is understood by this renderer.
+(PositionedMenu as unknown as {hasFlyouts?: boolean}).hasFlyouts = true;
+
 export default PositionedMenu;
