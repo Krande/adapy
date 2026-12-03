@@ -65,7 +65,7 @@ def build_design_data_extension(part_or_assembly: Part | Assembly, *, face_nodes
     writer produced (the native record route) gets the same block once its node names are known.
     """
     import ada.extension.design_extension_schema as design_ext
-    from ada import Beam, Plate, PlateCurved, Shape
+    from ada import Beam, MassPoint, Plate, PlateCurved, Shape
     from ada.comms.msg_handling.object_metadata import (
         beam_metadata,
         curved_plate_metadata,
@@ -114,6 +114,11 @@ def build_design_data_extension(part_or_assembly: Part | Assembly, *, face_nodes
             elif isinstance(obj, Plate):
                 mass_kg, cog = _plate_mass_cog(obj)
                 object_metadata[obj.name] = plate_metadata(obj.name, obj.t, obj.material, mass_kg=mass_kg, cog=cog)
+            elif isinstance(obj, MassPoint):
+                # A concept point mass: already carried into the scene as its own MassGlyph
+                # (`build_mass_glyphs`, below) -- the mass overlay reads that, not
+                # object_metadata, for point masses. Writing mass/cog here too would double it.
+                pass
             elif isinstance(obj, Shape) and obj.mass:
                 # Equipment placeholders and other mass-carrying shapes (not a Beam/Plate):
                 # mass + cog only -- see ``shape_metadata``'s own docstring for why.

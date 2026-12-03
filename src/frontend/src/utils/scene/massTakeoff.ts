@@ -151,9 +151,19 @@ export function massTakeoff(input: MassTakeoffInput): MassTakeoffResult {
         return name != null && selectedNames.has(name);
     };
 
+    // Names already carried by a glyph (point mass / equipment / design mass). A glyph is the
+    // producer's canonical source for a mass point's contribution -- an object_metadata entry
+    // sharing its name would double it, which is exactly what an older GLB (built before the
+    // producer stopped writing mass/cog for a MassPoint) still does. Skipping it here as well
+    // means an old file self-heals in the viewer without a re-export.
+    const glyphNames = new Set<string>();
+    for (const e of input.equipmentGlyphs) if (e.name) glyphNames.add(e.name);
+    for (const m of input.massGlyphs) if (m.name) glyphNames.add(m.name);
+
     const acc = emptyAccumulators();
     for (const o of input.objects) {
         if (!inScope(o.name)) continue;
+        if (o.name != null && glyphNames.has(o.name)) continue;
         acc[categoryOfObjectType(o.type)].add(o.cog, o.mass);
     }
     for (const e of input.equipmentGlyphs) {

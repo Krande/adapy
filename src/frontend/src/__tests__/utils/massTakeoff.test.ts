@@ -104,6 +104,24 @@ test("FemConcepts mass glyphs and equipment glyphs are counted, split by kind", 
     assert.equal(r.totalMass, 2510);
 });
 
+test("an object_metadata entry sharing a glyph's name is skipped, not double-counted", () => {
+    // An older GLB, built before the producer stopped writing mass/cog for a MassPoint, still
+    // carries both: an object_metadata "Shape" entry AND a MassGlyph with the same name. The
+    // glyph wins; the object entry must not add its mass a second time.
+    const r = massTakeoff({
+        objects: [bm1, {name: "mp1", type: "Shape", mass: 300, cog: [2, 0, 0]}],
+        massGlyphs: [{name: "mp1", mass: 300, cog: [2, 0, 0]}],
+        equipmentGlyphs: [],
+        selectedNames: null,
+        included: {},
+    });
+    assert.equal(r.totalMass, 100 + 300); // bm1 + the glyph, not the object entry as well
+    const equipment = r.categories.find((c) => c.key === "equipment")!;
+    assert.equal(equipment.mass, 0); // the stale "Shape" object entry contributed nothing
+    const point = r.categories.find((c) => c.key === "pointMasses")!;
+    assert.equal(point.mass, 300);
+});
+
 test("a category with zero mass reports a null cog, never [0, 0, 0]", () => {
     const r = massTakeoff({objects: [], massGlyphs: [], equipmentGlyphs: [], selectedNames: null, included: {}});
     for (const c of r.categories) {
