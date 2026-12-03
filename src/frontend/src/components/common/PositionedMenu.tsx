@@ -13,8 +13,10 @@
 // there's no element to track, and a context menu drifting away from
 // the row it was opened on reads as a bug.
 
-import React, {useLayoutEffect, useRef, useState} from "react";
+import React, {useCallback, useLayoutEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
+
+import {computeFlyoutPlacement, nextOpenKeyOnHover, nextOpenKeyOnKeyDown} from "./positionedMenuFlyout";
 
 export interface KebabMenuItem {
     /** Stable React key + identity. Disabled / hidden state is per
@@ -45,12 +47,13 @@ export interface KebabMenuItem {
      *  ``"Shift+D"``) — for an item that mirrors a key the same scene already binds, so a user
      *  who knows the key learns it, and one who doesn't still has the menu. */
     shortcut?: string;
-    /** A flyout of further items, opening to the right — the same mechanism
+    /** A flyout of further items, opening to the right of this row -- the same mechanism
      *  `layout/CommandPalette.tsx`'s `MenuList` uses for the View menu's "All panels" section
-     *  (hover, or ArrowRight, opens it; one open at a time per level; it stays open while the
-     *  pointer moves into it, since the flyout is a child of this item's own row, never a
-     *  sibling it would have to cross). A row with `items` runs nothing of its own on click —
-     *  clicking it just opens/closes the flyout, which also covers touch (no hover). */
+     *  (hover, or ArrowRight, opens it; one open at a time per level). It is portaled to
+     *  `document.body` with its own fixed position, the same as the top-level menu, so it is
+     *  never clipped by this (or an ancestor) menu's own scrolling list. A row with `items`
+     *  runs nothing of its own on click — clicking it just opens/closes the flyout, which
+     *  also covers touch (no hover). */
     items?: readonly KebabMenuItem[];
 }
 
@@ -83,6 +86,22 @@ export const PositionedMenu: React.FC<PositionedMenuProps> = ({
             ? {top: anchor.y, left: anchor.x, visibility: "hidden"}
             : {visibility: "hidden"},
     );
+
+    // Every open flyout, at any depth, registers its own portaled node here: each is a
+    // separate `createPortal` to `document.body`, not a DOM descendant of `menuRef`, so
+    // "is this click/scroll inside the menu" has to check this set too, not just `menuRef`.
+    const flyoutNodesRef = useRef<Set<HTMLElement>>(new Set());
+    const registerFlyoutNode = useCallback((node: HTMLElement) => {
+        flyoutNodesRef.current.add(node);
+        return () => {
+            flyoutNodesRef.current.delete(node);
+        };
+    }, []);
+    const isInsideMenu = useCallback((target: Node): boolean => {
+        if (menuRef.current?.contains(target)) return true;
+        for (const node of flyoutNodesRef.current) if (node.contains(target)) return true;
+        return false;
+    }, []);
 
     useLayoutEffect(() => {
         const place = () => {
@@ -118,22 +137,21 @@ export const PositionedMenu: React.FC<PositionedMenuProps> = ({
         const onClickOutside = (e: Event) => {
             const target = e.target as Node | null;
             if (!target) return;
-            if (menuRef.current?.contains(target)) return;
+            if (isInsideMenu(target)) return;
             if (ignoreOutsideRef?.current?.contains(target)) return;
             onClose();
         };
         // Point anchors close on a background scroll (there's no element left to
-        // re-anchor to), but a scroll whose target sits inside this menu's own node
-        // doesn't count as "background" — that's exactly what fires when the menu's
-        // own `overflow-y-auto` scrollport (or an open flyout's, which renders as a
-        // plain nested child here, not a separate portal: see `MenuRows` below) is
-        // scrolled to reach an item below the fold. Without this check the menu
-        // closed itself the instant anyone scrolled inside it.
+        // re-anchor to), but a scroll whose target sits inside this menu's own node, OR
+        // inside an open flyout's (portaled separately -- see `isInsideMenu`), doesn't count
+        // as "background" -- that's exactly what fires when one of those own `overflow-y-auto`
+        // scrollports is scrolled to reach an item below the fold. Without this check the menu
+        // closed itself the instant anyone scrolled inside it or a flyout.
         const onScroll =
             anchor.kind === "rect"
                 ? place
                 : (e: Event) => {
-                      if (menuRef.current?.contains(e.target as Node)) return;
+                      if (isInsideMenu(e.target as Node)) return;
                       onClose();
                   };
         // Escape closes it, as any menu: the Scene's right-click menu over the 3D view had no
@@ -190,11 +208,15 @@ export const PositionedMenu: React.FC<PositionedMenuProps> = ({
                     {header}
                 </div>
             )}
-            <MenuRows items={items} run={run}/>
+            <MenuRows items={items} run={run} registerFlyoutNode={registerFlyoutNode}/>
         </div>,
         document.body,
     );
 };
+
+/** Registers (and, on cleanup, unregisters) a portaled flyout node with the root menu's
+ *  containment check -- see `PositionedMenu`'s `flyoutNodesRef`/`isInsideMenu`. */
+type RegisterFlyoutNode = (node: HTMLElement) => () => void;
 
 /**
  * One level of a menu's rows — the top-level list, or the contents of a flyout
@@ -203,12 +225,29 @@ export const PositionedMenu: React.FC<PositionedMenuProps> = ({
  * tracking which of ITS OWN rows (if any) has its flyout open, same as
  * `layout/CommandPalette.tsx`'s `MenuList` does for the View menu.
  */
-function MenuRows({items, run}: {items: readonly KebabMenuItem[]; run: (fn: () => void) => (e: React.MouseEvent) => void}) {
+function MenuRows({
+    items,
+    run,
+    registerFlyoutNode,
+}: {
+    items: readonly KebabMenuItem[];
+    run: (fn: () => void) => (e: React.MouseEvent) => void;
+    registerFlyoutNode: RegisterFlyoutNode;
+}) {
     const [openKey, setOpenKey] = useState<string | null>(null);
+    // Set right before `setOpenKey` so the NEXT render's `FlyoutPortal` knows whether this open
+    // came from the keyboard (Right arrow, which should move focus into it) or a hover/click
+    // (which should not steal focus off whatever the pointer or an unrelated keypress left it
+    // on). A ref, not state: it is read once by the flyout that is about to mount, never a
+    // reason to re-render on its own.
+    const openedViaKeyboardRef = useRef(false);
+    const rowRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
     return (
         <>
             {items.map((item) => {
                 const hasFlyout = !!item.items?.length;
+                const isOpen = hasFlyout && openKey === item.key;
                 return (
                     <React.Fragment key={item.key}>
                         {item.separatorBefore && (
@@ -216,13 +255,19 @@ function MenuRows({items, run}: {items: readonly KebabMenuItem[]; run: (fn: () =
                         )}
                         <div
                             className="relative"
-                            onPointerEnter={() => hasFlyout && setOpenKey(item.key)}
+                            onPointerEnter={() => {
+                                openedViaKeyboardRef.current = false;
+                                setOpenKey(nextOpenKeyOnHover(item.key, hasFlyout));
+                            }}
                         >
                             <button
+                                ref={(el) => {
+                                    rowRefs.current[item.key] = el;
+                                }}
                                 type="button"
                                 role="menuitem"
                                 aria-haspopup={hasFlyout ? "menu" : undefined}
-                                aria-expanded={hasFlyout ? openKey === item.key : undefined}
+                                aria-expanded={hasFlyout ? isOpen : undefined}
                                 disabled={item.disabled}
                                 onClick={
                                     hasFlyout
@@ -230,29 +275,30 @@ function MenuRows({items, run}: {items: readonly KebabMenuItem[]; run: (fn: () =
                                               // No hover on touch: a tap toggles the flyout instead
                                               // of running nothing and dismissing the whole menu.
                                               e.stopPropagation();
+                                              openedViaKeyboardRef.current = false;
                                               setOpenKey(openKey === item.key ? null : item.key);
                                           }
                                         : run(item.onClick)
                                 }
-                                onKeyDown={
-                                    hasFlyout
-                                        ? (e) => {
-                                              // Same two keys as `MenuList`: Right opens, Left
-                                              // closes again — Escape (closing everything) is
-                                              // `PositionedMenu`'s own document-level listener.
-                                              if (e.key === "ArrowRight") setOpenKey(item.key);
-                                              else if (e.key === "ArrowLeft" && openKey === item.key) setOpenKey(null);
-                                              else return;
-                                              e.preventDefault();
-                                          }
-                                        : undefined
-                                }
+                                onKeyDown={(e) => {
+                                    const result = nextOpenKeyOnKeyDown({
+                                        key: e.key,
+                                        itemKey: item.key,
+                                        hasFlyout,
+                                        currentOpenKey: openKey,
+                                    });
+                                    if (!result) return;
+                                    e.preventDefault();
+                                    openedViaKeyboardRef.current = result.focus === "focus-flyout";
+                                    setOpenKey(result.openKey);
+                                    if (result.focus === "return-focus") rowRefs.current[item.key]?.focus();
+                                }}
                                 title={item.title}
                                 className={
                                     "flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs " +
                                     "hover:bg-gray-700 disabled:opacity-40 disabled:hover:bg-transparent " +
                                     (item.destructive ? "text-red-400 hover:text-red-300 " : "") +
-                                    (hasFlyout && openKey === item.key ? "bg-gray-700 " : "")
+                                    (isOpen ? "bg-gray-700 " : "")
                                 }
                             >
                                 {item.icon && (
@@ -266,19 +312,15 @@ function MenuRows({items, run}: {items: readonly KebabMenuItem[]; run: (fn: () =
                                 )}
                                 {hasFlyout && <span aria-hidden="true" className="shrink-0 text-gray-400">›</span>}
                             </button>
-                            {hasFlyout && openKey === item.key && (
-                                <div
-                                    role="menu"
-                                    aria-label={item.label}
-                                    // To the right of this row, not the whole menu — same
-                                    // placement `MenuList` uses for a nested submenu. No
-                                    // viewport clamping (unlike the top-level menu's own
-                                    // `place()`): these menus are short enough in practice
-                                    // that it has not been worth the extra bookkeeping.
-                                    className="absolute left-full top-0 z-[71] min-w-[180px] max-h-[80vh] overflow-y-auto overscroll-contain rounded-sm border border-gray-700 bg-gray-800 shadow-lg text-gray-100"
+                            {isOpen && (
+                                <FlyoutPortal
+                                    getAnchorRect={() => rowRefs.current[item.key]?.getBoundingClientRect()}
+                                    label={item.label}
+                                    autoFocus={openedViaKeyboardRef.current}
+                                    registerFlyoutNode={registerFlyoutNode}
                                 >
-                                    <MenuRows items={item.items!} run={run}/>
-                                </div>
+                                    <MenuRows items={item.items!} run={run} registerFlyoutNode={registerFlyoutNode}/>
+                                </FlyoutPortal>
                             )}
                         </div>
                     </React.Fragment>
@@ -288,9 +330,89 @@ function MenuRows({items, run}: {items: readonly KebabMenuItem[]; run: (fn: () =
     );
 }
 
-// A duck-typed capability flag on the component itself -- a plain runtime
-// property read, never a static import binding (which would throw at module-eval time on a
-// core whose copy of this file predates it). This component sits off the viewer-core facade
+/**
+ * A flyout's own portaled window: `document.body`, `position: fixed`, placed off the row that
+ * opened it (`computeFlyoutPlacement`) and kept there across a resize or a scroll of whatever
+ * scrolled it out from under its anchor -- the top-level menu's own scrolling list, an ancestor
+ * page, or (nested two levels deep) another flyout. Being its own portal, rather than a plain
+ * `absolute left-full` child the way this used to render, means NO ancestor's `overflow-y-auto`
+ * (the root menu's own scrolling list included) can clip it.
+ */
+function FlyoutPortal({
+    getAnchorRect,
+    label,
+    autoFocus,
+    registerFlyoutNode,
+    children,
+}: {
+    getAnchorRect: () => DOMRect | undefined;
+    label: string;
+    autoFocus: boolean;
+    registerFlyoutNode: RegisterFlyoutNode;
+    children: React.ReactNode;
+}) {
+    const ref = useRef<HTMLDivElement>(null);
+    const [style, setStyle] = useState<React.CSSProperties>({visibility: "hidden"});
+
+    useLayoutEffect(() => {
+        const place = () => {
+            const anchor = getAnchorRect();
+            const node = ref.current;
+            if (!anchor || !node) return;
+            setStyle(
+                computeFlyoutPlacement(
+                    anchor,
+                    {width: node.offsetWidth || 180, height: node.offsetHeight || 160},
+                    {width: window.innerWidth, height: window.innerHeight},
+                ),
+            );
+        };
+        place();
+        window.addEventListener("resize", place);
+        // capture:true so a scroll of ANY scrollable ancestor re-places this flyout, not only
+        // the window -- the same reason the root menu's own rect-anchor placement listens this
+        // way.
+        window.addEventListener("scroll", place, true);
+        return () => {
+            window.removeEventListener("resize", place);
+            window.removeEventListener("scroll", place, true);
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    useLayoutEffect(() => {
+        const node = ref.current;
+        if (!node) return;
+        return registerFlyoutNode(node);
+    }, [registerFlyoutNode]);
+
+    useLayoutEffect(() => {
+        if (autoFocus) ref.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+        // Only on mount -- a later re-place/re-register must never steal focus back.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    return createPortal(
+        <div
+            ref={ref}
+            role="menu"
+            aria-label={label}
+            // z-[71]: one above the root menu's own z-[70], so a flyout always draws over it
+            // (and over any sibling flyout still closing).
+            className="fixed z-[71] min-w-[180px] max-h-[80vh] overflow-y-auto overscroll-contain rounded-sm border border-gray-700 bg-gray-800 shadow-lg text-gray-100"
+            style={style}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+        >
+            {children}
+        </div>,
+        document.body,
+    );
+}
+
+// A duck-typed capability flag on the component itself -- a plain runtime property read, never
+// a static import binding (which would throw at module-eval time on a core whose copy of this
+// file predates it). This component sits off the viewer-core facade
 // (docs/VIEWER_CORE_GAPS.md: "PositionedMenu is not on the facade"), so an out-of-tree reach
 // through `core/components/positionedMenu.ts`'s GAP shim has no API version to check instead --
 // it duck-types this the same way it already duck-types a builder method's presence
