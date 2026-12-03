@@ -27,6 +27,9 @@ const ALLOWED: Record<string, string> = {
     // owner ends them (`ctx.scene.placeBox` / `placeCamera`): not something a clear takes.
     "plugins/sceneBox.ts": "a placed box: the plugin's tool",
     "plugins/sceneCamera.ts": "a placed camera: the plugin's tool",
+    // The scene cameras the user made: objects of the user's that outlive a clear of the models,
+    // drawn by the camera director, which follows the viewport on screen itself.
+    "state/animation/cameraDirector.ts": "the scene cameras: the user's, kept across a clear",
     // The cell builder's own scene, drawn through the three.js-free viewport while it is open.
     "components/viewer/cellbuilder/nativeViewHost.ts": "the cell builder's scene",
 };
