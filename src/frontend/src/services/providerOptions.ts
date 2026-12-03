@@ -2,6 +2,7 @@
 // (`@/assets/providerOptions`), in the PROVIDER STORE -- once, whichever scope a request comes from.
 // An admin edits them there; a member's scope never holds its own.
 
+import { createChoicesJobs, type ChoicesJobs } from "@/assets/choicesJobs";
 import { PROVIDER_STORE_SCOPE } from "@/assets/providerStore";
 import { ApiError } from "@/services/api/client";
 import { filesApi } from "@/services/api/files";
@@ -12,6 +13,7 @@ import {
   serialiseProviderOptionsDoc,
   withListedChoices,
   withProviderValues,
+  type ChoicesSurvey,
   type OptionChoice,
   type ProviderOptionValues,
   type ProviderOptionsDoc,
@@ -35,8 +37,9 @@ export async function saveListedChoices(
   collection: string,
   providerId: string,
   options: Readonly<Record<string, readonly OptionChoice[]>>,
+  context: { warnings?: readonly string[]; survey?: ChoicesSurvey | null } = {},
 ): Promise<ProviderOptionsDoc> {
-  const next = withListedChoices(await readProviderOptions(collection), providerId, options, new Date().toISOString());
+  const next = withListedChoices(await readProviderOptions(collection), providerId, options, new Date().toISOString(), context);
   await filesApi.putBlob(
     PROVIDER_STORE_SCOPE,
     providerOptionsKey(collection),
@@ -44,6 +47,23 @@ export async function saveListedChoices(
   );
   return next;
 }
+
+function browserStorage(): Storage | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** The app's choices jobs (`@/assets/choicesJobs`): one per collection and provider, outliving the
+ *  panel, saved as the listing when they answer. */
+export const choicesJobs: ChoicesJobs = createChoicesJobs({
+  storage: browserStorage(),
+  save: async (collection, providerId, answer) => {
+    await saveListedChoices(collection, providerId, answer.options, { warnings: answer.warnings, survey: answer.survey });
+  },
+});
 
 /** Replace one provider's values in the LATEST stored document; returns what was written. */
 export async function saveProviderOptions(
