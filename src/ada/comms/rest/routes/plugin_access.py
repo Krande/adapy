@@ -14,7 +14,11 @@ Admin side (``/api/admin``, admin-only like every route there):
     ``{rows, gates}``: the switches, each filter optional, and every gate this server knows of -- what
     the online simulation providers and backend plugins declare, what installed plugins declare in
     code (``ada.simulation.declare_access_gate``: there with no worker online), the bindings setting,
-    and every gate a switch names -- each with where it was seen.
+    and every gate a switch names -- each with where it was seen. Also ``advertised``: the gates
+    workers advertised before, remembered (migration 063; null when they could not be read).
+``DELETE /admin/plugin-access/advertised``  ``{kind: simulation_providers | plugin_jobs, ident}``
+    forget a stale remembered advertisement (``{removed}``); a worker still advertising it writes
+    it again.
 ``PUT    /admin/plugin-access``  ``{principal_kind: scope | user, principal, plugin_id, enabled, note?}``
     turn a plugin on or off for a scope (a storage prefix: ``shared``, ``projects/<uuid>``,
     ``users/<sub>``) or for a user (an OIDC sub). For a user, ``enabled: false`` is an explicit off
@@ -39,7 +43,9 @@ from .. import auth as auth_module
 from .. import db as db_module
 from ..auth import User
 from ..plugin_access import (
+    BINDING_KINDS,
     BINDINGS_SETTING,
+    RECORDER,
     access_view,
     declared_provider_gates,
     gate_id,
@@ -132,9 +138,13 @@ def _audit_key(ref: dict) -> str:
     return f"{ref['principal_kind']}:{ref['principal']}:{ref['plugin_id']}"
 
 
-async def known_gates(ctx: RestContext, request: Request, pool, rows: list[dict]) -> list[dict]:
+async def known_gates(
+    ctx: RestContext, request: Request, pool, rows: list[dict], advertised: list[dict] | None = None
+) -> list[dict]:
     """Every gate this server knows of, ``[{id, sources: [...]}]`` by id. A source is
-    ``simulation_provider:<id>``, ``plugin:<id>``, ``binding:<kind>:<id>`` or ``switch``."""
+    ``simulation_provider:<id>``, ``plugin:<id>``, ``declared:simulation_provider:<id>``,
+    ``binding:<kind>:<id>``, ``advertised:<kind>:<id>`` (a worker advertised it before; migration
+    063) or ``switch``."""
     from .plugins import online_plugin_specs
     from .simulations import _providers
 
@@ -161,6 +171,10 @@ async def known_gates(ctx: RestContext, request: Request, pool, rows: list[dict]
     for kind, mapping in (await read_bindings(pool)).items():
         for ident, gate in mapping.items():
             add(gate, f"binding:{kind}:{ident}")
+    # Remembered from workers that advertised it, online or not: an API without the plugin's code
+    # still lists the gate, so it can be granted and revoked.
+    for row in advertised or []:
+        add(gate_id(row.get("gate")), f"advertised:{row.get('kind')}:{row.get('ident')}")
     for r in rows:
         add(r["plugin_id"], "switch")
     return [{"id": g, "sources": sorted(s)} for g, s in sorted(seen.items())]
@@ -179,9 +193,47 @@ async def admin_plugin_access(
         pool, principal_kind=principal_kind or None, principal=principal or None, plugin_id=plugin_id or None
     )
     every = rows if not (principal_kind or principal or plugin_id) else await db_module.list_plugin_access(pool)
+    # The remembered advertisements; a store that cannot be read leaves the switches usable (null).
+    try:
+        advertised = await db_module.list_advertised_gates(pool)
+    except Exception:  # noqa: BLE001 - the listing is a convenience; enforcement refuses on its own (503)
+        logger.exception("plugin access: could not list the advertised gates")
+        advertised = None
     return JSONResponse(
-        {"rows": rows, "gates": await known_gates(ctx, request, pool, every), "bindings_setting": BINDINGS_SETTING}
+        {
+            "rows": rows,
+            "gates": await known_gates(ctx, request, pool, every, advertised),
+            "advertised": advertised,
+            "bindings_setting": BINDINGS_SETTING,
+        }
     )
+
+
+@admin_router.delete("/plugin-access/advertised")
+async def admin_plugin_access_forget_advertised(
+    request: Request,
+    user: User = Depends(auth_module.current_user),
+    ctx: RestContext = Depends(rest_context),
+) -> JSONResponse:
+    """Forget a remembered advertisement ``{kind, ident}`` (a stale one: the provider is gone, or
+    moved to another gate). A worker that still advertises it writes it again."""
+    pool = require_pool(request)
+    body = await _body(request)
+    kind = body.get("kind")
+    if kind not in BINDING_KINDS:
+        raise HTTPException(status_code=400, detail=f"'kind' is one of {', '.join(BINDING_KINDS)}")
+    ident = body.get("ident")
+    if not isinstance(ident, str) or not ident.strip() or len(ident) > _PRINCIPAL_MAX:
+        raise HTTPException(status_code=400, detail="'ident' is required (a provider id or plugin slug)")
+    ident = ident.strip()
+    removed = await db_module.delete_advertised_gate(pool, kind=kind, ident=ident)
+    RECORDER.forget(kind, ident)
+    if removed:
+        logger.info("plugin access: %s forgot the advertised gate of %s %r", user.sub, kind, ident)
+        await ctx.audit(
+            request, user, Scope.shared(), "plugin_access_forget_advertised", key=f"{kind}:{ident}", status="ok"
+        )
+    return JSONResponse({"removed": removed})
 
 
 @admin_router.put("/plugin-access")

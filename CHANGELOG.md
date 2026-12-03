@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.193.0 (2026-12-03)
+
+### Features
+
+- Remember the plugin-access gates workers advertise
+  ([#650](https://github.com/Krande/adapy/pull/650),
+  [`a374a85`](https://github.com/Krande/adapy/commit/a374a855b6ab7e5f8409e267035a55499b1a0595))
+
+
 ## v0.192.8 (2026-12-03)
 
 ### Bug Fixes
