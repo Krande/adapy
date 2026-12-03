@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import TYPE_CHECKING, Callable
 
 # The source loader's (ada.cadit.load raises it too): one class, so every ``except
@@ -19,8 +20,9 @@ ProgressFn = Callable[[str, float], None]
 
 # ── Converter registry ─────────────────────────────────────────────
 #
-# Each ``(from_ext, to_ext)`` pair lands one entry here at module
-# load. Adding a new pair is one line:
+# Each ``(from_ext, to_ext)`` pair lands one entry here -- the built-in
+# ones on first use (``ConverterRegistry.ensure_populated``), a
+# plugin's when it registers. Adding a new pair is one line:
 #
 #     @converter(".step", ".stl")
 #     def _step_to_stl(src, on_progress, **_): ...
@@ -65,11 +67,21 @@ ConverterFn = Callable[..., bytes]
 class ConverterRegistry:
     """Module-level (from_ext, to_ext) → handler table.
 
-    Population happens at import time via the :func:`converter`
-    decorator (or :meth:`register` for programmatic registrations
-    that fan one handler across multiple source extensions). The
-    table is intentionally a plain dict — the worker's job loop
-    looks up once per job, so atomicity is not a concern.
+    The built-in pairs are registered on FIRST USE, not at import:
+    every read below calls :meth:`ensure_populated`, which runs
+    :func:`ada.comms.rest.converters.populate` once. Registering builds
+    option schemas that probe the tessellation tracks this process can
+    run, which imports adacpp (and gmsh's native library with it), so
+    a process that never converts never pays for it. The table is
+    intentionally a plain dict — the worker's job loop looks up once
+    per job, so atomicity is not a concern; only the one-time
+    population is locked.
+
+    A pair registered from outside the population (a plugin's
+    ``@converter``, ``ADA_WORKER_PRELOAD``) wins over the built-in one
+    for the same pair even when it lands first. That is the order it
+    always had while the built-ins were registered at import, so a
+    plugin's override keeps overriding.
 
     Each registered pair carries an optional option schema
     (``options_for(from_ext, to_ext)``) describing per-job knobs
@@ -80,6 +92,35 @@ class ConverterRegistry:
 
     _entries: dict[tuple[str, str], ConverterFn] = {}
     _options: dict[tuple[str, str], list[dict]] = {}
+    #: Pairs registered outside :meth:`ensure_populated`; the built-in population never replaces them.
+    _external: set[tuple[str, str]] = set()
+    _populated: bool = False
+    #: Thread id running the population, so its own registrations (and the reads they make, e.g.
+    #: ``options_for`` while building a schema) neither recurse nor count as external.
+    _populating_thread: int | None = None
+    _populate_lock = threading.RLock()
+
+    @classmethod
+    def ensure_populated(cls) -> None:
+        """Register the built-in handler families, once per process. Cheap after the first call.
+
+        Thread-safe: a second thread blocks until the first has finished. A failure propagates and
+        leaves the registry unpopulated, so the next read retries rather than serving a half table
+        as complete.
+        """
+        if cls._populated:
+            return
+        with cls._populate_lock:
+            if cls._populated or cls._populating_thread == threading.get_ident():
+                return
+            cls._populating_thread = threading.get_ident()
+            try:
+                from . import populate
+
+                populate()
+                cls._populated = True
+            finally:
+                cls._populating_thread = None
 
     @staticmethod
     def _norm_key(from_ext: str, to_ext: str) -> tuple[str, str]:
@@ -104,12 +145,18 @@ class ConverterRegistry:
         options: list[dict] | None = None,
     ) -> None:
         key = cls._norm_key(from_ext, to_ext)
+        if cls._populating_thread == threading.get_ident():
+            if key in cls._external:
+                return  # registered explicitly before the built-ins were needed: it still wins
+        else:
+            cls._external.add(key)
         cls._entries[key] = fn
         if options:
             cls._options[key] = list(options)
 
     @classmethod
     def lookup(cls, from_ext: str, to_ext: str) -> ConverterFn | None:
+        cls.ensure_populated()
         return cls._entries.get(cls._norm_key(from_ext, to_ext))
 
     @classmethod
@@ -117,6 +164,7 @@ class ConverterRegistry:
         """Option schema for one (from, to) pair. Empty list when
         the pair has no per-job knobs. Returned list is a shallow
         copy so callers can mutate without poisoning the registry."""
+        cls.ensure_populated()
         return list(cls._options.get(cls._norm_key(from_ext, to_ext), ()))
 
     @classmethod
@@ -127,6 +175,7 @@ class ConverterRegistry:
         (replaces the hardcoded allowlist) — any name that no
         registered converter declares gets dropped from the body.
         """
+        cls.ensure_populated()
         out: set[str] = set()
         for opts in cls._options.values():
             for opt in opts:
@@ -137,6 +186,7 @@ class ConverterRegistry:
 
     @classmethod
     def all_sources(cls) -> frozenset[str]:
+        cls.ensure_populated()
         return frozenset(f for (f, _) in cls._entries)
 
     @classmethod
@@ -146,6 +196,7 @@ class ConverterRegistry:
         (``"glb"`` not ``".glb"``). Stored that way already; this
         is just a projection over the key space.
         """
+        cls.ensure_populated()
         return frozenset(t for (_, t) in cls._entries)
 
     @classmethod
@@ -154,6 +205,7 @@ class ConverterRegistry:
         source extension. Targets are returned without the leading
         dot (``["glb", "ifc"]`` not ``[".glb", ".ifc"]``).
         """
+        cls.ensure_populated()
         f = from_ext.lower()
         if not f.startswith("."):
             f = "." + f
@@ -177,6 +229,7 @@ class ConverterRegistry:
         get an empty list, so a frontend can render unconditionally
         without testing for the key.
         """
+        cls.ensure_populated()
         by_from: dict[str, set[str]] = {}
         for f, t in cls._entries:
             by_from.setdefault(f, set()).add(t)
