@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ada.cadit.ifc.plan.model import IMPLICIT_BUILDING_TAG
 from ada.cadit.ifc.utils import create_local_placement, write_elem_property_sets
 from ada.core.guid import create_guid
 from ada.fem.formats.ifc.writer import to_ifc_fem
@@ -12,7 +13,7 @@ if TYPE_CHECKING:
     from ada.cadit.ifc.store import IfcStore
 
 
-IMPLICIT_BUILDING_TAG = "ada:implicit-building"
+__all__ = ["IMPLICIT_BUILDING_TAG", "SpatialWriter", "write_ifc_part", "write_ifc_spatial_hierarchy"]
 
 
 def write_ifc_spatial_hierarchy(ifc_store: IfcStore):
@@ -81,7 +82,13 @@ class SpatialWriter:
         owner_history = self.ifc_store.owner_history
         parent = self.ifc_store.get_by_guid(part.parent.guid)
 
-        if part.ifc_class == ITyp.IfcBuildingStorey and parent.is_a() in ("IfcSite", "IfcProject"):
+        from ada.cadit.ifc.plan.classes import spatial_entity
+        from ada.cadit.ifc.write.entity_choice import IfcOpenShellSchemaInfo
+
+        decided = spatial_entity(
+            part, parent.is_a(), IfcOpenShellSchemaInfo(f), parent_is_element=parent.is_a("IfcElement")
+        )
+        if decided.implicit_building:
             # buildingSMART SPS002: a storey is aggregated by an IfcBuilding (or another storey),
             # never directly by the site.
             parent = self._get_or_create_implicit_building(parent)
@@ -94,16 +101,10 @@ class SpatialWriter:
             relative_to=parent.ObjectPlacement,
         )
 
-        from ada.cadit.ifc.write.entity_choice import resolve_ifc_entity
+        if decided.element:
+            return self._create_ifc_element_part(part, decided.choice, placement)
 
-        choice = resolve_ifc_entity(part.metadata, f)
-        if choice is not None:
-            return self._create_ifc_element_part(part, choice, placement)
-
-        ifc_class = part.ifc_class
-        if parent.is_a("IfcElement") and ifc_class not in (ITyp.IfcElementAssembly, ITyp.IfcGrid):
-            # A spatial element cannot decompose an element: a part inside one is an assembly.
-            ifc_class = ITyp.IfcElementAssembly
+        ifc_class = ITyp.from_str(decided.choice.entity)
 
         props = dict(
             GlobalId=part.guid,
@@ -192,9 +193,16 @@ class SpatialWriter:
                 if obj.is_a("IfcBuilding") and obj.ObjectType == IMPLICIT_BUILDING_TAG:
                     return obj
 
+        from ada.cadit.ifc.plan.model import implicit_building_guid
+
+        guid = implicit_building_guid(parent.GlobalId)
+        try:
+            taken = f.by_guid(guid) is not None
+        except RuntimeError:
+            taken = False
         building = f.create_entity(
             "IfcBuilding",
-            GlobalId=create_guid(),
+            GlobalId=create_guid() if taken else guid,
             OwnerHistory=self.ifc_store.owner_history,
             Name=f"{parent.Name or 'Site'} Building",
             ObjectType=IMPLICIT_BUILDING_TAG,
