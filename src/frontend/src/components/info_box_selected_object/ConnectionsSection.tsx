@@ -9,7 +9,9 @@
 //     selection links.
 //   * A single "Welds (N)" link that selects every weld in the
 //     connection at once — the user asked for parent-level
-//     selection rather than per-weld rows.
+//     selection rather than per-weld rows — and "Highlight
+//     welds", which labels and colours them as Inspect does
+//     (WeldHighlightToggle).
 //
 // Renders nothing when the selected member has no connections, so
 // the section costs zero vertical real estate for plain members.
@@ -21,6 +23,8 @@ import React, {useState} from "react";
 
 import {selectInOtherModel} from "@/utils/scene/crossModelSelect";
 import {useConnectionGraphStore, type ConnectionRef} from "@/state/connectionGraphStore";
+
+import WeldHighlightToggle from "./WeldHighlightToggle";
 
 const Chevron: React.FC<{open: boolean}> = ({open}) => (
     <svg
@@ -58,7 +62,7 @@ const SelectButton: React.FC<{
     </button>
 );
 
-const ConnectionCard: React.FC<{
+export const ConnectionCard: React.FC<{
     connection: ConnectionRef;
     fileName: string | null;
 }> = ({connection, fileName}) => {
@@ -119,6 +123,9 @@ const ConnectionCard: React.FC<{
                         label={`select all (${weldNames.length})`}
                         title={`Select all ${weldNames.length} welds in ${name}`}
                     />
+                    {(connection.file ?? fileName) && (
+                        <WeldHighlightToggle file={(connection.file ?? fileName)!} joint={name} welds={weldNames.length} />
+                    )}
                 </div>
             )}
         </div>

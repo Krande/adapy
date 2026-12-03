@@ -2,7 +2,8 @@
 // ada.visit.scene_handling.scene_from_part) -- its type as its ISO 2553 symbol and the symbol's
 // description, its throat, legs, sides and intermittency, how long it is, the members it joins --
 // and the joint it is a weld of, from the model's connections (`connectionGraphStore`), with a link
-// to that joint in Connections > Review, where it can be drawn with overlays of its own.
+// to that joint in Connections > Review, where it can be drawn with overlays of its own, and a
+// "Highlight welds" switch that draws the joint's welds labelled and coloured as Inspect does, here.
 //
 // It said "No metadata available" before: the metadata was there (the panel read `type: "weld"`
 // from it), but the panel knew only beams and plates.
@@ -18,6 +19,8 @@ import {selectInOtherModel} from "@/utils/scene/crossModelSelect";
 import "@/utils/scene/jointFocusOverlay";
 import {weldSymbol, weldSymbolSvg} from "@/utils/weldSymbols";
 import {weldTypeName} from "@/utils/weldTypeNames";
+
+import WeldHighlightToggle from "./WeldHighlightToggle";
 
 /** A weld's entry in the GLB's object metadata. Every field but `type` may be missing from an
  *  older GLB (`length` and `at` came later). */
@@ -150,6 +153,11 @@ const WeldRows: React.FC<{meta: WeldMeta; fileName: string | null; weldName: str
                             >
                                 Show joint ▸
                             </LinkButton>
+                        </div>
+                    )}
+                    {file && conn.weldNames.length > 0 && (
+                        <div>
+                            <WeldHighlightToggle file={file} joint={conn.name} welds={conn.weldNames.length} />
                         </div>
                     )}
                 </Row>

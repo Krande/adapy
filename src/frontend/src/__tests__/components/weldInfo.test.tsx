@@ -97,6 +97,31 @@ test("Show joint lists the joint in Review and opens that tab", () => {
   assert.match(html, /landing/);
 });
 
+test("a weld of a joint offers Highlight welds, checked while the joint's welds are highlighted", () => {
+  useConnectionGraphStore.getState().register(FILE, EXT);
+  const rows = () => within(React.createElement(WeldRows, { meta: WELD, fileName: FILE, weldName: "weld2681" }));
+  const checkbox = (html: string) => /data-weld-highlight="spec\.x_j1"[^]*?<input type="checkbox"( checked="")?/.exec(html);
+  const off = checkbox(rows());
+  assert.ok(off, "the switch is there");
+  assert.equal(off[1], undefined, "off to begin with");
+  useJointFocusStore.getState().highlightWelds(FILE, "spec.x_j1", true);
+  assert.equal(checkbox(rows())?.[1], ' checked=""');
+  assert.doesNotMatch(
+    within(React.createElement(WeldRows, { meta: { type: "weld" }, fileName: FILE, weldName: "w" })),
+    /Highlight welds/,
+    "a weld of no joint has nothing to highlight",
+  );
+});
+
+test("a member's welded connection offers Highlight welds too", async () => {
+  const { ConnectionCard } = await import("@/components/info_box_selected_object/ConnectionsSection");
+  useConnectionGraphStore.getState().register(FILE, EXT);
+  const conn = connectionOfWeld(useConnectionGraphStore.getState().indexByMember, FILE, "weld2681")!;
+  const html = within(React.createElement(ConnectionCard, { connection: conn, fileName: FILE }));
+  assert.match(html, /data-weld-highlight="spec\.x_j1"/);
+  assert.match(html, /Highlight welds/);
+});
+
 test("each source keeps its own joints, and a source that leaves takes its joints with it", () => {
   const store = useConnectionGraphStore.getState();
   store.register(FILE, EXT);
