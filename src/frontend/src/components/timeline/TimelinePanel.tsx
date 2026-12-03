@@ -315,6 +315,22 @@ export const TimelinePanelBody: React.FC = () => {
                         onChange={(e) => setRecordSettings({tolerance: Number(e.target.value)})}
                     />
                 </label>
+                <label
+                    className="flex items-center gap-1"
+                    title="How much a recording is smoothed before it is made into keys (seconds): a 3D mouse's jitter goes, the motion stays where it was. 0 keeps it as sampled"
+                >
+                    Smooth
+                    <input
+                        type="number"
+                        min={0}
+                        max={2}
+                        step={0.05}
+                        className="w-14 rounded bg-gray-800 px-1 text-gray-100"
+                        aria-label="Recording smoothing"
+                        value={s.recordSmoothing}
+                        onChange={(e) => setRecordSettings({smoothing: Number(e.target.value)})}
+                    />
+                </label>
             </section>
             <TimelineEditor className="min-h-[96px] rounded border border-gray-700" />
         </div>

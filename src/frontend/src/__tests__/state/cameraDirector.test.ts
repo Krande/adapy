@@ -200,7 +200,8 @@ test("not locked to the view, navigating steps out of the camera and leaves the 
 test("recording samples the view while the clock plays and thins it into keys when it stops", () => {
     const id = addCamera(shot(0));
     selectCamera(id);
-    useSceneCameras.setState({recordHz: 20, recordTolerance: 0.001});
+    // Smoothing off: the corner is kept as it was flown (smoothing: cameraSmoothing.test.ts).
+    useSceneCameras.setState({recordHz: 20, recordTolerance: 0.001, recordSmoothing: 0});
     setRecording(true);
     assert.equal(director.recordingCamera(), id);
     clock.seek(0);
@@ -218,7 +219,9 @@ test("recording samples the view while the clock plays and thins it into keys wh
     clock.pause();
     assert.equal(useSceneCameras.getState().recording, false, "the take ended with the clock");
     const keys = cameraById(id)!.keys;
-    assert.ok(keys.length >= 3 && keys.length <= 5, `${keys.length} keys: the start, the corner, the end`);
+    // The start, the corner and the end, and the few beside the corner the playback spline needs to
+    // turn it within the tolerance: far fewer than the 40 samples.
+    assert.ok(keys.length >= 3 && keys.length <= 12, `${keys.length} keys`);
     assert.ok(keys.some((k) => Math.abs(k.shot.position[0] - 1) < 0.06 && Math.abs(k.shot.position[1]) < 0.06), "the corner is kept");
     useViewerHistoryStore.getState().undo();
     assert.equal(cameraById(id)!.keys.length, 0, "a take is one undo step");

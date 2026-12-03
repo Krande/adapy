@@ -39,6 +39,7 @@ import {
     type CopiedKeys,
     type KeyInterpolation,
 } from "./cameraKeyframes";
+import {recordingToKeys} from "./cameraSmoothing";
 
 export interface SceneCamera {
     id: string;
@@ -75,6 +76,9 @@ export interface SceneCamerasState {
     recordHz: number;
     /** How far (scene units) a simplified recording may stray from what was recorded; 0 keeps every sample. */
     recordTolerance: number;
+    /** How strongly a recording is smoothed before it is made into keys: the width (seconds) of the
+     *  smoothing window (cameraSmoothing.ts); 0 keeps the motion as it was sampled. */
+    recordSmoothing: number;
     /** The interpolation a new key gets. */
     defaultInterp: KeyInterpolation;
     /** The selected camera's move / turn gizmo is up. */
@@ -100,6 +104,7 @@ export const useSceneCameras = create<SceneCamerasState>()(() => ({
     recording: false,
     recordHz: 30,
     recordTolerance: 0.01,
+    recordSmoothing: 0.2,
     defaultInterp: "smooth",
     editing: false,
 }));
@@ -319,13 +324,23 @@ export function pasteCameraKeys(id: string, copied: CopiedKeys, at: number): voi
     commit("paste keys", mapCamera(id, (c) => ({...c, keys: pasteKeys(c.keys, copied, at, keyId)})));
 }
 
-/** Put a recording into the camera's keys: its span replaced by the simplified samples. */
-export function applyRecording(id: string, samples: readonly CameraSample[], tolerance = useSceneCameras.getState().recordTolerance): number {
+/** Put a recording into the camera's keys: its span replaced by smooth keys fitted, within
+ *  `tolerance`, to the samples smoothed over `smoothing` seconds (cameraSmoothing.ts). */
+export function applyRecording(
+    id: string,
+    samples: readonly CameraSample[],
+    tolerance = useSceneCameras.getState().recordTolerance,
+    smoothing = useSceneCameras.getState().recordSmoothing,
+): number {
     const camera = cameraById(id);
     if (!camera || !samples.length) return 0;
     let added = 0;
     commit(`record ${camera.name}`, mapCamera(id, (c) => {
-        const keys = mergeRecording(c.keys, samples, tolerance, () => (added++, keyId()));
+        const keys = mergeRecording(c.keys, samples, tolerance, keyId, (sorted) => {
+            const fitted = recordingToKeys(sorted, smoothing, tolerance, keyId);
+            added = fitted.length;
+            return fitted;
+        });
         return {...c, keys, shot: c.keys.length ? c.shot : copyShot(samples[0].shot)};
     }));
     return added;
@@ -354,10 +369,11 @@ export const setAutoKey = (on: boolean): void => useSceneCameras.setState({autoK
 export const setRecording = (on: boolean): void => useSceneCameras.setState({recording: on});
 export const setEditing = (on: boolean): void => useSceneCameras.setState({editing: on});
 export const setDefaultInterp = (interp: KeyInterpolation): void => useSceneCameras.setState({defaultInterp: interp});
-export const setRecordSettings = (change: {hz?: number; tolerance?: number}): void =>
+export const setRecordSettings = (change: {hz?: number; tolerance?: number; smoothing?: number}): void =>
     useSceneCameras.setState((s) => ({
         recordHz: change.hz !== undefined && change.hz > 0 ? Math.min(120, change.hz) : s.recordHz,
         recordTolerance: change.tolerance !== undefined && change.tolerance >= 0 ? change.tolerance : s.recordTolerance,
+        recordSmoothing: change.smoothing !== undefined && change.smoothing >= 0 ? Math.min(2, change.smoothing) : s.recordSmoothing,
     }));
 
 /** Back to no cameras (tests). */
@@ -365,6 +381,6 @@ export function resetSceneCameras(): void {
     lastStep = null;
     useSceneCameras.setState({
         doc: emptyDoc(), selectedId: null, activeId: null, lockToView: true, autoKey: false, recording: false,
-        recordHz: 30, recordTolerance: 0.01, defaultInterp: "smooth", editing: false,
+        recordHz: 30, recordTolerance: 0.01, recordSmoothing: 0.2, defaultInterp: "smooth", editing: false,
     });
 }

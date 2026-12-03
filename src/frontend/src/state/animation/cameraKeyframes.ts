@@ -21,8 +21,9 @@ export interface CameraShot {
  *  - `constant`: holds its shot until the next key (a cut);
  *  - `linear`: straight on at an even speed;
  *  - `ease`: straight on, starting and stopping gently (ease in and out);
- *  - `smooth`: a curve through the neighbouring keys (a Hermite spline whose tangents follow the
- *    keys before and after, in time), so a path of several keys has no corners. */
+ *  - `smooth`: a curve through the neighbouring keys (a monotone cubic Hermite spline whose tangents
+ *    follow the keys before and after, in time), so a path of several keys has no corners and no
+ *    overshoot past a key. */
 export type KeyInterpolation = "constant" | "linear" | "ease" | "smooth";
 
 export const KEY_INTERPOLATIONS: readonly KeyInterpolation[] = ["constant", "linear", "ease", "smooth"];
@@ -89,9 +90,20 @@ function hermite(p1: number, p2: number, m1: number, m2: number, dt: number, u: 
 /** The slope (per second) of one number of the keys at key `i`: the finite difference over its
  *  neighbours in time, one-sided at the ends. */
 function slope(keys: readonly CameraKeyframe[], i: number, read: (s: CameraShot) => number): number {
-    const prev = keys[Math.max(0, i - 1)], next = keys[Math.min(keys.length - 1, i + 1)];
-    const dt = next.t - prev.t;
-    return dt > 0 ? (read(next.shot) - read(prev.shot)) / dt : 0;
+    const secant = (a: number, b: number): number => {
+        const dt = keys[b].t - keys[a].t;
+        return dt > 0 ? (read(keys[b].shot) - read(keys[a].shot)) / dt : 0;
+    };
+    const last = keys.length - 1;
+    if (i <= 0) return last > 0 ? secant(0, 1) : 0;
+    if (i >= last) return secant(last - 1, last);
+    // Monotone between keys (Fritsch-Butland): a key that is a turning point has no slope, and
+    // elsewhere the slope is the weighted harmonic mean of the two secants, so the curve never
+    // overshoots a key -- a camera path does not swing past where it was keyed.
+    const d0 = secant(i - 1, i), d1 = secant(i, i + 1);
+    if (d0 * d1 <= 0) return 0;
+    const h0 = keys[i].t - keys[i - 1].t, h1 = keys[i + 1].t - keys[i].t;
+    return (3 * (h0 + h1)) / ((2 * h1 + h0) / d0 + (h1 + 2 * h0) / d1);
 }
 
 const READERS: ((s: CameraShot) => number)[] = [
@@ -273,12 +285,15 @@ export function mergeRecording(
     samples: readonly CameraSample[],
     tolerance: number,
     makeId: () => string,
+    /** What the samples become: left out, the straight-line thinning as linear keys. */
+    toKeys?: (sorted: readonly CameraSample[]) => CameraKeyframe[],
 ): CameraKeyframe[] {
     if (!samples.length) return [...keys];
     const sorted = [...samples].sort((a, b) => a.t - b.t);
     const t0 = sorted[0].t, t1 = sorted[sorted.length - 1].t;
-    const kept = simplifySamples(sorted, tolerance).map((i) => sorted[i]);
     const outside = keys.filter((k) => k.t < t0 - KEY_TIME_EPSILON || k.t > t1 + KEY_TIME_EPSILON);
+    if (toKeys) return sortKeys([...outside, ...toKeys(sorted)]);
+    const kept = simplifySamples(sorted, tolerance).map((i) => sorted[i]);
     return sortKeys([...outside, ...kept.map((s) => ({id: makeId(), t: s.t, shot: copyShot(s.shot), interp: "linear" as const}))]);
 }
 
