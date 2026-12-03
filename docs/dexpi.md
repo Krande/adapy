@@ -135,6 +135,24 @@ a = build_procedural_assembly(b.doc)  # the lines are routed as pipes
 `doc["route_clearance"]` (metres) sets the gap a run keeps from equipment, beyond its own radius;
 without it the gap is a quarter of the run's radius, at least 5 cm.
 
+Routed runs and the steel they pass:
+
+* **Never through a doorway.** A door opening, and the walkway `doc["door_walkway"]` metres
+  (default 1.0) in front of and behind it, is a hard obstacle: a run crosses that wall through the
+  wall, with a penetration.
+* **Penetrations.** Where a pipe passes through a built deck or bulkhead plate, the plate gets a hole
+  (pipe outside diameter + 2 x 20 mm), a welded sleeve through it (wall = the plate thickness, at
+  least 6 mm, 50 mm proud of each face) and, for a hole of 100 mm or more, a compensation collar
+  round the sleeve (half the hole diameter wide, at least 50 mm, as thick as the plate) on the
+  stiffened side, so the other face stays flush. `doc["penetration"]` overrides any of these
+  (`clearance`, `sleeve`, `sleeve_wt`, `sleeve_projection`, `collar_min_hole`, `collar_width`,
+  `collar_thickness`).
+* **Between the stiffeners.** With `doc["route_around_structure"]` (always on for a structure
+  another engine built), the beams are obstacles: a run keeps the reach of its penetration detail
+  clear of every stiffener and girder in the plate's plane, so it crosses a deck or a bulkhead in
+  the plate field between them. A crossing that still overlaps a beam is detailed all the same and
+  the run gets a warning naming the beam.
+
 In Ada Studio: open the model, go to **Systems**, **Import P&ID (DEXPI)…**, pick the file. The
 panel lists each P&ID equipment with the model equipment it binds to (a dropdown binds what the tags
 do not match) and each line, wired or not and why. **Apply P&ID** writes it as one undo step; the
