@@ -24,8 +24,9 @@ import pytest
 pytest.importorskip("nats")
 pytest.importorskip("asyncpg")
 
-#: The native stacks a worker that never converts must not load at startup.
-NATIVE = ("adacpp", "gmsh")
+#: The native stacks a worker that never converts must not load at startup. ``ada.fem.meshing``
+#: imports the ``gmsh`` Python package at module level, so it must stay off these paths too.
+NATIVE = ("adacpp", "gmsh", "ada.fem.meshing")
 
 
 def _run(*parts: str, env: dict[str, str] | None = None) -> dict:
@@ -169,6 +170,8 @@ def test_a_conversion_in_a_fresh_process_finds_its_converter(tmp_path):
         _REPORT,
     )
     assert out["populated"] is True and out["entries"] > 0
+    # Filling the registry probes adacpp, but meshes nothing: the gmsh package stays unloaded.
+    assert "gmsh" not in out["loaded"] and "ada.fem.meshing" not in out["loaded"]
 
 
 def test_a_pair_registered_before_first_use_still_overrides_the_builtin():
