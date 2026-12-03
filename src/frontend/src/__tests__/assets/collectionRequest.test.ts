@@ -10,6 +10,8 @@ import {
   requestNode,
   requestNodes,
   requestOptionChoices,
+  startOptionChoices,
+  awaitOptionChoices,
   unchangedOf,
   nothingOf,
   requestOptions,
@@ -319,4 +321,36 @@ test("an older server that names no scope is read from the scope that asked", as
   };
   await requestCollection({ api: wrapped, wait: noWait }, "project:p1", "vendor", REQ, "alpha");
   assert.deepEqual(reads, ["project:p1:fetch.json", "project:p1:publish.json"]);
+});
+test("a choices job started with refresh options sends them over the declared ones, under the collection", async () => {
+  const { api, calls } = fakeApi({ fetchSummary: { option_choices: {} } });
+  const job = await startOptionChoices({ api, now: () => 0 }, "s", { ...REQ, options: { action: "list-choices", refresh: false } }, "ALPHA", {
+    refresh: true,
+    project: "OTHER",
+  });
+  const sent = (calls[0].args[1] as { options: Record<string, unknown> }).options;
+  assert.equal(sent.refresh, true);
+  assert.equal(sent.action, "list-choices");
+  assert.equal(sent.project, "ALPHA", "a refresh never changes which collection");
+  assert.equal(job.refresh, true);
+  assert.equal(job.jobId, "j-fetch");
+});
+
+test("waiting for a choices job never throws for its outcome: done, failed, or still running", async () => {
+  const job = { jobId: "j-fetch", derivedKey: "fetch.json", scope: "s", refresh: false, startedAt: "t" };
+  const done = fakeApi({ fetchSummary: { option_choices: { a: [] } } });
+  assert.deepEqual(await awaitOptionChoices({ api: done.api, wait: noWait }, job), { state: "done", summary: { option_choices: { a: [] } } });
+
+  const failed = fakeApi({ fetchStatus: "error", fetchSummary: { warnings: ["w"] } });
+  assert.deepEqual(await awaitOptionChoices({ api: failed.api, wait: noWait }, job), {
+    state: "failed",
+    status: "error",
+    error: "boom",
+    summary: { warnings: ["w"] },
+  });
+
+  let t = 0;
+  const slow = fakeApi({ ticks: 1000 });
+  const out = await awaitOptionChoices({ api: slow.api, wait: async () => void (t += 60_000), now: () => t }, job, 5 * 60_000);
+  assert.equal(out.state, "running");
 });

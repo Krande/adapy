@@ -1,6 +1,69 @@
 # CHANGELOG
 
 
+## v0.193.1 (2026-12-03)
+
+### Bug Fixes
+
+- STEP tessellation pool stops respawning workers that die on start; fem_tasks imports gmsh lazily
+  ([#651](https://github.com/Krande/adapy/pull/651),
+  [`c5071c2`](https://github.com/Krande/adapy/commit/c5071c29be980cbb9363d2bacbc11f559d6847a9))
+
+
+## v0.193.0 (2026-12-03)
+
+### Features
+
+- Remember the plugin-access gates workers advertise
+  ([#650](https://github.com/Krande/adapy/pull/650),
+  [`a374a85`](https://github.com/Krande/adapy/commit/a374a855b6ab7e5f8409e267035a55499b1a0595))
+
+
+## v0.192.8 (2026-12-03)
+
+### Bug Fixes
+
+- A browser build's procedural toast stays done after its upload is stored
+  ([#649](https://github.com/Krande/adapy/pull/649),
+  [`4c9cb8d`](https://github.com/Krande/adapy/commit/4c9cb8d56d74edcd9e5f9b1ffa9b3c45ef331d8a))
+
+
+## v0.192.7 (2026-12-03)
+
+### Bug Fixes
+
+- No exception text in the asset providers listing
+  ([#645](https://github.com/Krande/adapy/pull/645),
+  [`dfbec11`](https://github.com/Krande/adapy/commit/dfbec1105a9d0fcb0fd5e03d973ae1657e7ba5d5))
+
+
+## v0.192.6 (2026-12-03)
+
+### Bug Fixes
+
+- Native IFC writer at parity (placement, GlobalIds, writer records level 2), one export plan for
+  both IFC writers, ada-cpp 0.52 ([#643](https://github.com/Krande/adapy/pull/643),
+  [`bf60540`](https://github.com/Krande/adapy/commit/bf605400e0adb26e00fe7dbe37328ca368cf278d))
+
+
+## v0.192.5 (2026-12-03)
+
+### Bug Fixes
+
+- Provider options panel never saves an empty listing, shows survey context, follows long choices
+  jobs ([#646](https://github.com/Krande/adapy/pull/646),
+  [`266ff05`](https://github.com/Krande/adapy/commit/266ff05899019350b9e8e6296dc56dbc8f6dd18a))
+
+
+## v0.192.4 (2026-12-03)
+
+### Bug Fixes
+
+- Resolve open code scanning and Dependabot alerts
+  ([#644](https://github.com/Krande/adapy/pull/644),
+  [`fe20b7f`](https://github.com/Krande/adapy/commit/fe20b7f9829400076190bf8b3bf4ae6c4330a72a))
+
+
 ## v0.192.3 (2026-12-03)
 
 ### Bug Fixes

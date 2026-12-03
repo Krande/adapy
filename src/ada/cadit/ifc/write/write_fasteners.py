@@ -1,13 +1,8 @@
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING
 
-from ada.cadit.ifc.utils import (
-    create_axis,
-    create_property_set,
-    write_elem_property_sets,
-)
+from ada.cadit.ifc.utils import create_axis, write_elem_property_sets
 from ada.cadit.ifc.write.shapes.prim_extrude_area import generate_ifc_prim_extrude_geom
 from ada.cadit.ifc.write.shapes.prim_sweep_area import generate_ifc_prim_sweep_geom
 
@@ -106,24 +101,14 @@ def write_ifc_fastener(weld: Weld) -> ifcopenshell.entity_instance:
         PredefinedType="WELD",
     )
 
-    # https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/lexical/Pset_FastenerWeld.htm
-    create_property_set("Pset_FastenerWeld", f, dict(Type1=weld.type.value), ifc_store.owner_history)
-
+    # The weld's sets as every IFC writer states them (plan.model.weld_property_sets):
+    # https://standards.buildingsmart.org/IFC/RELEASE/IFC4_3/lexical/Pset_FastenerWeld.htm and the
     # adapy reconstruction params (geometry/Pset can't carry them): the weld profile + xdir.
     # p1/p2 come from the Axis; weld_type from Pset_FastenerWeld. Members/groove are not
     # round-tripped (the bead geometry is rebuilt from profile + p1/p2 + xdir).
-    write_elem_property_sets(
-        {
-            "weld_type": weld.type.value,
-            "xdir": json.dumps([float(c) for c in weld.xdir]),
-            "profile": json.dumps([[float(c) for c in pt] for pt in weld.profile]),
-            # Member GUIDs are resolved back to the welded elements in a post-import pass
-            # (members may be imported after the weld).
-            "members": json.dumps([m.guid for m in weld.members]),
-        },
-        ifc_fastener,
-        f,
-        ifc_store.owner_history,
-    )
+    from ada.cadit.ifc.plan.model import weld_property_sets
+
+    # Both sets are related to the fastener (Pset_FastenerWeld used to be created unrelated).
+    write_elem_property_sets(weld_property_sets(weld), ifc_fastener, f, ifc_store.owner_history)
 
     return ifc_fastener

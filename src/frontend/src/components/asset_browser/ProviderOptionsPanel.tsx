@@ -5,12 +5,19 @@
 // Rendered from the provider's own declarations (`asset_request_options` naming entries of its
 // `job_options`); where it declares a choices job, "List choices" runs it and a list option becomes
 // checkboxes, each with the provider's description of what it adds. Core names no option.
+//
+// The choices job is followed by `@/assets/choicesJobs`, not by this panel: it may outlast the
+// panel (and any one wait), a job that fails or answers nothing never replaces the saved listing,
+// and "Survey again" sends the same job with the provider's refresh options (`refresh: true`
+// unless its `asset_request_options.refresh` declares others).
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import { requestOptionChoices, type CollectionRequestDeps } from "@/assets/collectionRequest";
+import { choicesKey, type ChoicesJobs } from "@/assets/choicesJobs";
+import type { CollectionRequestDeps } from "@/assets/collectionRequest";
 import {
-  parseOptionChoices,
+  surveyLine,
+  type ChoicesSurvey,
   type ListedChoices,
   type OptionChoice,
   type ProviderOptionValues,
@@ -18,10 +25,10 @@ import {
 } from "@/assets/providerOptions";
 import type { PluginJobOption } from "@/components/admin/pluginOptionFields";
 import { providerIdTitle } from "@/assets/providerNames";
-import type { AssetRequestOptions } from "@/services/assetScopeCollections";
+import { DEFAULT_CHOICES_REFRESH, type AssetRequestOptions } from "@/services/assetScopeCollections";
 import { useMeStore } from "@/state/meStore";
 import { useProviderName } from "@/state/providerNamesStore";
-import { readProviderOptions, saveListedChoices, saveProviderOptions } from "@/services/providerOptions";
+import { choicesJobs, readProviderOptions, saveProviderOptions } from "@/services/providerOptions";
 
 /** One shared "nothing stored" value, so a section's draft is not reset on every render. */
 const NOTHING_SET: ProviderOptionValues = Object.freeze({});
@@ -37,8 +44,18 @@ function asList(v: unknown): string[] {
   return typeof v === "string" && v.trim() ? [v.trim()] : [];
 }
 
+/** What the list is shown with: the job's warnings and how current the provider's inventory is. */
+interface ChoicesContext {
+  warnings: readonly string[];
+  survey: ChoicesSurvey | null;
+}
+
+function contextOf(cached: ListedChoices | null): ChoicesContext {
+  return { warnings: cached?.warnings ?? [], survey: cached?.survey ?? null };
+}
+
 /** One provider's options for the collection: a draft, saved as a whole. */
-const ProviderSection: React.FC<{
+export const ProviderSection: React.FC<{
   scope: string;
   collection: string;
   providerId: string;
@@ -48,20 +65,51 @@ const ProviderSection: React.FC<{
   cached: ListedChoices | null;
   deps: (onStage: (s: string) => void) => CollectionRequestDeps;
   onSaved: () => void;
-}> = ({ scope, collection, providerId, declared, stored, cached, deps, onSaved }) => {
+  /** The choices jobs this panel follows; the app's own unless a test passes others. */
+  jobs?: ChoicesJobs;
+}> = ({ scope, collection, providerId, declared, stored, cached, deps, onSaved, jobs = choicesJobs }) => {
   const providerName = useProviderName()(providerId);
   const [draft, setDraft] = useState<Record<string, unknown>>({ ...stored });
   const [choices, setChoices] = useState<Readonly<Record<string, readonly OptionChoice[]>> | null>(cached?.options ?? null);
   const [listedAt, setListedAt] = useState<string | null>(cached?.listed_at ?? null);
+  const [context, setContext] = useState<ChoicesContext>(contextOf(cached));
   useEffect(() => {
     setChoices(cached?.options ?? null);
     setListedAt(cached?.listed_at ?? null);
+    setContext(contextOf(cached));
   }, [cached]);
-  const [listing, setListing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   useEffect(() => setDraft({ ...stored }), [stored]);
+
+  // The choices job for this collection and provider lives in `jobs`, not here: it outlives the
+  // panel, and opening the panel again attaches to it rather than starting another.
+  const key = choicesKey(collection, providerId);
+  const run = useSyncExternalStore(
+    jobs.subscribe,
+    () => jobs.get(key),
+    () => jobs.get(key),
+  );
+  const running = run?.phase === "running";
+  const jobDeps = () => deps(() => undefined);
+  // Opening the panel resumes waiting for a job that outlasted the last wait, or one started
+  // before a reload: its answer is picked up when it finishes.
+  useEffect(() => {
+    if (declared.choices) void jobs.resume(jobDeps(), collection, providerId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, jobs, declared.choices]);
+  // A job that answers while the panel is open: show it now, and re-read the saved document.
+  const seen = useRef(run);
+  useEffect(() => {
+    if (run === seen.current) return;
+    seen.current = run;
+    if (run?.phase !== "done") return;
+    setChoices(run.answer.options);
+    setListedAt(run.at);
+    setContext({ warnings: run.answer.warnings, survey: run.answer.survey });
+    if (!run.saveError) onSaved();
+  }, [run, onSaved]);
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(stored);
   const set = (name: string, value: unknown) => {
@@ -69,24 +117,13 @@ const ProviderSection: React.FC<{
     setDraft((d) => ({ ...d, [name]: value }));
   };
 
-  const listChoices = async () => {
+  const listChoices = (refresh: boolean) => {
     if (!declared.choices) return;
-    setListing("asking the provider…");
-    setError(null);
-    try {
-      const summary = await requestOptionChoices(deps((s) => setListing(s)), scope, declared.choices, collection);
-      const listed = parseOptionChoices(summary);
-      setChoices(listed);
-      setListedAt(new Date().toISOString());
-      // Kept for the next visit, and for every admin. Best effort: the list is on
-      // screen either way, and a failed save only means asking again next time.
-      saveListedChoices(collection, providerId, listed).catch(() => undefined);
-    } catch (e) {
-      setError(`Could not list the choices: ${message(e)}`);
-    } finally {
-      setListing(null);
-    }
+    void jobs.start(jobDeps(), scope, collection, providerId, declared.choices, refresh ? (declared.refresh ?? DEFAULT_CHOICES_REFRESH).options : null);
   };
+  const checkAgain = () => void jobs.resume(jobDeps(), collection, providerId);
+  const refreshDecl = declared.refresh ?? DEFAULT_CHOICES_REFRESH;
+  const survey = surveyLine(context.survey);
 
   const save = async () => {
     setBusy(true);
@@ -112,7 +149,9 @@ const ProviderSection: React.FC<{
       const offered = choices?.[decl.name];
       if (offered) {
         // Stored values the provider no longer offers stay visible, so unticking them is possible.
-        const extra = list.filter((v) => !offered.some((c) => c.value === v)).map((v) => ({ value: v, label: v, description: "not offered now" }));
+        const extra: OptionChoice[] = list
+          .filter((v) => !offered.some((c) => c.value === v))
+          .map((v) => ({ value: v, label: v, description: "not offered now" }));
         return (
           <ul className="space-y-0.5 max-h-48 overflow-auto">
             {offered.length === 0 && extra.length === 0 && <li className="text-gray-500">The provider offers none for {collection.toUpperCase()}.</li>}
@@ -128,6 +167,9 @@ const ProviderSection: React.FC<{
                   <span className="min-w-0">
                     <span className="text-gray-100 break-all">{c.label}</span>
                     {c.description && <span className="block text-gray-400 break-words">{c.description}</span>}
+                    {c.unread && !c.description?.includes(c.unread) && (
+                      <span className="block text-amber-300 break-words">Could not be read: {c.unread}</span>
+                    )}
                   </span>
                 </label>
               </li>
@@ -195,19 +237,61 @@ const ProviderSection: React.FC<{
             {providerName}
           </span>
         {declared.choices && (
-          <button type="button" className={BTN} disabled={!!listing} onClick={() => void listChoices()} title={declared.choices.label}>
-            {listing ? "Listing…" : choices ? "List again" : "List choices"}
+          <button type="button" className={BTN} disabled={running} onClick={() => listChoices(false)} title={declared.choices.label}>
+            {running ? "Listing…" : choices ? "List again" : "List choices"}
+          </button>
+        )}
+        {declared.choices && (
+          <button type="button" className={BTN} disabled={running} onClick={() => listChoices(true)} title={refreshDecl.description}>
+            {refreshDecl.label}
           </button>
         )}
         <button type="button" className={BTN} disabled={busy || !dirty} onClick={() => void save()}>
           {busy ? "Saving…" : "Save"}
         </button>
       </div>
-      {listing && <div className="text-gray-400">{listing}</div>}
-      {!listing && listedAt && choices && (
+      {declared.choices && <div className="text-gray-500">{refreshDecl.label}: {refreshDecl.description}</div>}
+      {run?.phase === "running" && (
+        <div className="text-gray-400">
+          {run.stage ?? "asking the provider…"} The job keeps running if this panel is closed; its answer is saved when it
+          finishes.
+        </div>
+      )}
+      {run?.phase === "stalled" && (
+        <div className="text-amber-300 break-words">
+          {run.message}{" "}
+          <button type="button" className={BTN} onClick={checkAgain}>
+            Check again
+          </button>
+        </div>
+      )}
+      {run?.phase === "failed" && (
+        <div className="text-red-300 break-words">
+          Could not list the choices: {run.message}
+          {run.warnings.length > 0 && (
+            <ul className="list-disc pl-4">
+              {run.warnings.map((w, i) => (
+                <li key={i}>{w}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {run?.phase === "done" && run.saveError && (
+        <div className="text-amber-300 break-words">Listed, but the listing could not be saved for next time: {run.saveError}</div>
+      )}
+      {!running && listedAt && choices && (
         <div className="text-gray-500" title={listedAt}>
           Choices as listed {new Date(listedAt).toLocaleString()}. List again if the source has changed.
         </div>
+      )}
+      {choices && survey && <div className="text-gray-400">{survey}</div>}
+      {choices && context.warnings.length > 0 && (
+        <ul className="list-disc pl-4 text-amber-300 break-words">
+          {context.warnings.map((w, i) => (
+            <li key={i}>{w}</li>
+          ))}
+        </ul>
       )}
       {declared.decls.map((decl) => (
         <div key={decl.name} className="space-y-0.5">

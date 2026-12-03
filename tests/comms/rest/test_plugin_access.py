@@ -209,6 +209,33 @@ class _Switches:
         async def project_exists(pool, pid):
             return True
 
+        # plugin_gate_advertisements (migration 063): {(kind, ident): row}
+        self.advertised: dict[tuple[str, str], dict] = {}
+        self.advertised_writes = 0
+
+        async def upsert_advertised(pool, *, kind, ident, gate, advertised_by=None, worker_pool=None):
+            self.advertised_writes += 1
+            prev = self.advertised.get((kind, ident))
+            now = time.time()
+            self.advertised[(kind, ident)] = {
+                "kind": kind,
+                "ident": ident,
+                "gate": gate,
+                "first_seen": prev["first_seen"] if prev and prev["gate"] == gate else now,
+                "last_seen": now,
+                "advertised_by": advertised_by,
+                "worker_pool": worker_pool,
+            }
+
+        async def list_advertised(pool):
+            return [self.advertised[k] for k in sorted(self.advertised)]
+
+        async def delete_advertised(pool, *, kind, ident):
+            return self.advertised.pop((kind, ident), None) is not None
+
+        monkeypatch.setattr(dbm, "upsert_advertised_gate", upsert_advertised)
+        monkeypatch.setattr(dbm, "list_advertised_gates", list_advertised)
+        monkeypatch.setattr(dbm, "delete_advertised_gate", delete_advertised)
         monkeypatch.setattr(dbm, "plugin_access_rows_for", rows_for)
         monkeypatch.setattr(dbm, "set_plugin_access", set_access)
         monkeypatch.setattr(dbm, "clear_plugin_access", clear)
@@ -226,6 +253,7 @@ class _GatedSim(FakeSimulationProvider):
 @pytest.fixture
 def gated(tmp_path, monkeypatch):
     plugins.reset_registry()
+    pa.RECORDER.clear()
     register_simulation_provider(_GatedSim("gated-sim"))
     register_simulation_provider(FakeSimulationProvider("plain-sim"))
     (tmp_path / "store" / SCOPE).mkdir(parents=True)
@@ -550,6 +578,294 @@ def test_an_ungated_providers_runs_are_seen_as_before(gated):
     assert gated.get(f"/api/scopes/user:me/blobs/{run['artefacts'][0]['key']}").status_code == 200
 
 
+# --- advertised gates, remembered (migration 063) ------------------------------------------------
+#
+# The deployed API runs without the plugin's code: it declares no gate itself and learns them from
+# the workers' advertisements, which it remembers so they hold while no such worker is online.
+
+STALE_AFTER_S = 60.0
+
+
+def _worker(worker_id: str = "w1", *, provider: str = "robot", gate: str | None = GATE, age_s: float = 0.0) -> dict:
+    """A worker-registry row as the snapshot holds it, advertising one simulation provider."""
+    spec = {"id": provider, "domain": "robotics", "capability": "robot-pool", "serving": True}
+    if gate is not None:
+        spec["access_gate"] = gate
+    return {"worker_id": worker_id, "last_heartbeat": time.time() - age_s, "simulation_providers": [spec]}
+
+
+def _advertise(c, *workers: dict) -> int:
+    """What the worker-registry refresh does with a snapshot (``background_tasks.remember_advertised_gates``)."""
+    import asyncio
+
+    return asyncio.run(
+        pa.RECORDER.record(c.app.state.db_pool, list(workers), now=time.time(), stale_after_s=STALE_AFTER_S)
+    )
+
+
+def test_the_live_workers_advertisements_are_what_is_remembered():
+    plugin_worker = {
+        "worker_id": "w2",
+        "last_heartbeat": time.time(),
+        "plugin_specs": [{"slug": "gated-plug", "access_gate": "Plug-Gate", "worker_capability": "Plug-Pool"}],
+    }
+    got = pa.advertised_gate_mappings(
+        [
+            _worker("w9", provider="b"),
+            _worker("w1", provider="b", gate="first"),
+            _worker(gate=None),
+            _worker("old", provider="gone", age_s=600),
+            plugin_worker,
+        ],
+        now=time.time(),
+        stale_after_s=STALE_AFTER_S,
+    )
+    assert got == {
+        # Several workers on one id: the first by worker id names it, whatever the listing order.
+        ("simulation_providers", "b"): {"gate": "first", "advertised_by": "w1", "worker_pool": "robot-pool"},
+        ("plugin_jobs", "gated-plug"): {"gate": "plug-gate", "advertised_by": "w2", "worker_pool": "plug-pool"},
+    }  # no gate, and a stale worker, are not advertisements
+
+
+def test_the_recorder_writes_only_what_changed_and_touches_last_seen_now_and_then():
+    class _Store:
+        def __init__(self):
+            self.writes = []
+
+    store = _Store()
+    clock = [1000.0]
+    rec = pa.GateAdvertisementRecorder(touch_after_s=3600.0, clock=lambda: clock[0])
+
+    async def upsert(pool, **kw):
+        store.writes.append(kw)
+
+    import asyncio
+
+    orig = dbm.upsert_advertised_gate
+    dbm.upsert_advertised_gate = upsert
+    try:
+
+        def tick(*workers):
+            return asyncio.run(rec.record(object(), list(workers), now=time.time(), stale_after_s=STALE_AFTER_S))
+
+        assert tick(_worker()) == 1
+        assert store.writes[0] == {
+            "kind": "simulation_providers",
+            "ident": "robot",
+            "gate": GATE,
+            "advertised_by": "w1",
+            "worker_pool": "robot-pool",
+        }
+        # Every heartbeat after that, nothing changed: nothing written.
+        for _ in range(5):
+            clock[0] += 15.0
+            assert tick(_worker()) == 0
+        # The gate changed: written at once.
+        assert tick(_worker(gate="robot-sim-2")) == 1 and store.writes[-1]["gate"] == "robot-sim-2"
+        # Unchanged for an hour: written once more, to move last_seen.
+        clock[0] += 3600.0
+        assert tick(_worker(gate="robot-sim-2")) == 1
+        assert tick(_worker(gate="robot-sim-2")) == 0
+        # Forgotten (an admin removed the row): written again on the next advertisement.
+        rec.forget("simulation_providers", "robot")
+        assert tick(_worker(gate="robot-sim-2")) == 1
+        # Without a database there is nowhere to write.
+        assert asyncio.run(rec.record(None, [_worker()], now=time.time(), stale_after_s=STALE_AFTER_S)) == 0
+    finally:
+        dbm.upsert_advertised_gate = orig
+
+
+def test_a_failed_write_is_retried_on_the_next_refresh():
+    import asyncio
+
+    calls = []
+
+    async def flaky(pool, **kw):
+        calls.append(kw)
+        if len(calls) == 1:
+            raise RuntimeError("database blip")
+
+    rec = pa.GateAdvertisementRecorder()
+    orig = dbm.upsert_advertised_gate
+    dbm.upsert_advertised_gate = flaky
+    try:
+
+        def run():
+            return asyncio.run(rec.record(object(), [_worker()], now=time.time(), stale_after_s=STALE_AFTER_S))
+
+        assert run() == 0
+        assert run() == 1
+        assert run() == 0
+    finally:
+        dbm.upsert_advertised_gate = orig
+
+
+def test_the_registry_refresh_remembers_and_never_raises(monkeypatch):
+    import asyncio
+
+    from ada.comms.rest import background_tasks
+
+    seen = []
+
+    async def record(pool, workers, *, now, stale_after_s):
+        seen.append((pool, list(workers), stale_after_s))
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(pa.RECORDER, "record", record)
+
+    class _Queue:
+        WORKER_STALE_AFTER_S = 45.0
+
+    pool = object()
+    asyncio.run(background_tasks.remember_advertised_gates(_Queue(), {"workers": [_worker()]}, pool))
+    assert seen and seen[0][0] is pool and seen[0][2] == 45.0
+    asyncio.run(background_tasks.remember_advertised_gates(_Queue(), {"workers": [_worker()]}, None))
+    assert len(seen) == 1  # no database: not asked
+
+
+@pytest.fixture
+def slim_legacy_run(gated):
+    """A done run of provider ``robot`` whose record has no ``access_gate`` (stored before records kept
+    it), on an API that does not import the plugin: nothing is declared in code. A worker advertised
+    ``robot`` -> the gate once; it is since gone."""
+    register_simulation_provider(FakeSimulationProvider("robot"))
+    r = _start(gated, "robot")
+    assert r.status_code == 200, r.text
+    run = _wait_done(gated, r.json()["run"]["run_id"])
+    assert run["status"] == "done" and run["artefacts"] and "access_gate" not in run["provider"], run
+    unregister_simulation_provider("robot")
+    assert "robot" not in pa.declared_provider_gates()
+    # Before the worker advertised, nothing knows the gate: the run is seen, as it was under #640's bug.
+    assert [x["run_id"] for x in gated.get("/api/scopes/user:me/simulations").json()["runs"]] == [run["run_id"]]
+    assert _advertise(gated, _worker()) == 1
+    # ...and the worker goes offline: its heartbeat is stale, and the provider is not listed.
+    assert _advertise(gated, _worker(age_s=3600)) == 0
+    assert all(p["id"] != "robot" for p in gated.get("/api/simulation/providers").json()["providers"])
+    return run
+
+
+def test_a_remembered_gate_hides_a_legacy_run_from_an_ungranted_scope_with_the_worker_offline(gated, slim_legacy_run):
+    run_id = slim_legacy_run["run_id"]
+    assert gated.switches.advertised[("simulation_providers", "robot")]["gate"] == GATE
+    assert gated.get("/api/scopes/user:me/simulations").json()["runs"] == []
+    r = gated.get(f"/api/scopes/user:me/simulations/{run_id}")
+    assert _refused(r) and r.json()["detail"]["plugin"] == GATE, r.text
+    for artefact in slim_legacy_run["artefacts"]:
+        assert _refused(gated.get(f"/api/scopes/user:me/blobs/{artefact['key']}")), artefact["key"]
+    # Granted: seen again, with no worker online.
+    gated.switches.rows.append(_row("scope", SCOPE, True))
+    assert [x["run_id"] for x in gated.get("/api/scopes/user:me/simulations").json()["runs"]] == [run_id]
+    assert gated.get(f"/api/scopes/user:me/simulations/{run_id}").status_code == 200
+
+
+def test_a_remembered_gate_stays_listed_for_the_admin_with_no_worker_online(gated, slim_legacy_run):
+    unregister_simulation_provider("gated-sim")  # nothing online names the gate either
+    body = gated.get("/api/admin/plugin-access").json()
+    gates = {g["id"]: g["sources"] for g in body["gates"]}
+    assert gates[GATE] == ["advertised:simulation_providers:robot"]
+    [row] = body["advertised"]
+    assert {k: row[k] for k in ("kind", "ident", "gate", "advertised_by", "worker_pool")} == {
+        "kind": "simulation_providers",
+        "ident": "robot",
+        "gate": GATE,
+        "advertised_by": "w1",
+        "worker_pool": "robot-pool",
+    }
+    assert row["first_seen"] and row["last_seen"]
+    # Granted and revoked as any other gate.
+    ref = {"principal_kind": "scope", "principal": SCOPE, "plugin_id": GATE}
+    assert gated.put("/api/admin/plugin-access", json={**ref, "enabled": True}).status_code == 200
+    assert gated.get(f"/api/scopes/user:me/simulations/{slim_legacy_run['run_id']}").status_code == 200
+    assert gated.request("DELETE", "/api/admin/plugin-access", json=ref).json() == {"removed": True}
+    assert _refused(gated.get(f"/api/scopes/user:me/simulations/{slim_legacy_run['run_id']}"))
+
+
+def test_precedence_binding_then_code_then_remembered():
+    plugins.reset_registry()
+    try:
+        none = pa.parse_bindings(None)
+        remembered = {"simulation_providers": {"robot": GATE}, "plugin_jobs": {}}
+        # The remembered gate alone.
+        assert pa.gates_for({}, "robot", "simulation_providers", none, remembered) == {GATE}
+        assert pa.gates_for({}, "other", "simulation_providers", none, remembered) == set()
+        # An explicit binding wins: the remembered row is not consulted.
+        bound = pa.parse_bindings('{"simulation_providers": {"robot": "bound-gate"}}')
+        assert pa.gates_for({}, "robot", "simulation_providers", bound, remembered) == {"bound-gate"}
+        # So does a declaration in code.
+        declare_access_gate("robot", "code-gate")
+        assert pa.gates_for({}, "robot", "simulation_providers", none, remembered) == {"code-gate"}
+        # Binding and code stay OR-ed with each other, as before.
+        assert pa.gates_for({}, "robot", "simulation_providers", bound, remembered) == {"bound-gate", "code-gate"}
+        # A record (or live spec) that carries its own gate is never given a second, stale one.
+        plugins.reset_registry()
+        assert pa.gates_for({"access_gate": "own"}, "robot", "simulation_providers", none, remembered) == {"own"}
+    finally:
+        plugins.reset_registry()
+
+
+def test_a_binding_beats_the_remembered_gate_for_a_legacy_run(gated, slim_legacy_run):
+    run_id = slim_legacy_run["run_id"]
+    gated.switches.settings[pa.BINDINGS_SETTING] = '{"simulation_providers": {"robot": "bound-gate"}}'
+    r = gated.get(f"/api/scopes/user:me/simulations/{run_id}")
+    assert _refused(r) and r.json()["detail"]["plugin"] == "bound-gate"
+    # The remembered gate being on does not open it; the bound one does.
+    gated.switches.rows.append(_row("scope", SCOPE, True))
+    assert _refused(gated.get(f"/api/scopes/user:me/simulations/{run_id}"))
+    gated.switches.rows.append(_row("scope", SCOPE, True, "bound-gate"))
+    assert gated.get(f"/api/scopes/user:me/simulations/{run_id}").status_code == 200
+
+
+def test_an_admin_removes_a_stale_remembered_gate(gated, slim_legacy_run):
+    run_id = slim_legacy_run["run_id"]
+    url = "/api/admin/plugin-access/advertised"
+    for bad in ({"kind": "nope", "ident": "robot"}, {"kind": "simulation_providers", "ident": " "}, {}):
+        assert gated.request("DELETE", url, json=bad).status_code == 400
+    ref = {"kind": "simulation_providers", "ident": "robot"}
+    assert gated.request("DELETE", url, json=ref).json() == {"removed": True}
+    assert gated.request("DELETE", url, json=ref).json() == {"removed": False}
+    assert gated.switches.audits[-1]["action"] == "plugin_access_forget_advertised"
+    assert gated.switches.audits[-1]["key"] == "simulation_providers:robot"
+    body = gated.get("/api/admin/plugin-access").json()
+    assert body["advertised"] == []
+    assert all("advertised:simulation_providers:robot" not in g["sources"] for g in body["gates"])
+    # Nothing gates the legacy run any more.
+    assert gated.get(f"/api/scopes/user:me/simulations/{run_id}").status_code == 200
+    # A worker that still advertises it writes it again (this process forgot it had written it).
+    assert _advertise(gated, _worker()) == 1
+    assert _refused(gated.get(f"/api/scopes/user:me/simulations/{run_id}"))
+
+
+def test_an_unreadable_store_refuses_listings_and_fetches(gated, slim_legacy_run, monkeypatch):
+    async def broken(pool):
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(dbm, "list_advertised_gates", broken)
+    gated.switches.rows.append(_row("scope", SCOPE, True))  # even where it would be on
+    run_id = slim_legacy_run["run_id"]
+    for r in (
+        gated.get("/api/scopes/user:me/simulations"),
+        gated.get(f"/api/scopes/user:me/simulations/{run_id}"),
+        gated.get(f"/api/scopes/user:me/blobs/{slim_legacy_run['artefacts'][0]['key']}"),
+        _start(gated, "gated-sim"),
+    ):
+        assert r.status_code == 503 and r.json()["detail"]["code"] == pa.ACCESS_UNAVAILABLE_CODE, r.text
+    # The admin page still answers, the switches usable; the remembered rows are null.
+    body = gated.get("/api/admin/plugin-access").json()
+    assert body["advertised"] is None and body["rows"]
+
+
+def test_the_advertisements_migration_is_the_next_one():
+    mig = pathlib.Path(pa.__file__).parent / "migrations"
+    names = sorted(p.name for p in mig.glob("*.sql"))
+    assert names[-1] == "063_plugin_gate_advertisements.sql"
+    assert [p.name for p in mig.glob("063_*.sql")] == ["063_plugin_gate_advertisements.sql"]
+    sql = (mig / "063_plugin_gate_advertisements.sql").read_text(encoding="utf-8")
+    assert "CREATE TABLE IF NOT EXISTS plugin_gate_advertisements" in sql
+    assert "PRIMARY KEY (kind, ident)" in sql
+    for column in ("first_seen", "last_seen", "advertised_by", "worker_pool"):
+        assert column in sql
+
+
 # --- live Postgres ------------------------------------------------------------------------------
 
 
@@ -595,3 +911,40 @@ async def test_switches_round_trip_and_the_table_refuses_what_it_must():
             assert await store.clear_plugin_access(pool, principal_kind="user", principal=sub, plugin_id=gate) is False
         finally:
             await pool.execute("DELETE FROM plugin_access WHERE plugin_id = $1", gate)
+
+
+@needs_postgres
+@pytest.mark.asyncio
+async def test_the_advertisements_migration_applies_and_the_store_round_trips():
+    from ada.comms.rest.db import plugin_gates as store
+
+    ident = f"zz-test-{uuid.uuid4().hex[:8]}"
+    async with _pool() as pool:  # init_pool applies every pending migration, 063 included
+        try:
+            applied = await pool.fetchval(
+                "SELECT 1 FROM schema_version WHERE version = '063_plugin_gate_advertisements'"
+            )
+            assert applied == 1
+            await store.upsert_advertised_gate(
+                pool, kind="simulation_providers", ident=ident, gate=GATE, advertised_by="w1", worker_pool="p"
+            )
+            [first] = [r for r in await store.list_advertised_gates(pool) if r["ident"] == ident]
+            assert first["gate"] == GATE and first["advertised_by"] == "w1" and first["worker_pool"] == "p"
+            # The same gate again: last_seen moves, first_seen stays.
+            await store.upsert_advertised_gate(pool, kind="simulation_providers", ident=ident, gate=GATE)
+            [again] = [r for r in await store.list_advertised_gates(pool) if r["ident"] == ident]
+            assert again["first_seen"] == first["first_seen"] and again["last_seen"] >= first["last_seen"]
+            assert again["advertised_by"] is None
+            # A new gate starts the row over.
+            await store.upsert_advertised_gate(pool, kind="simulation_providers", ident=ident, gate="other")
+            [moved] = [r for r in await store.list_advertised_gates(pool) if r["ident"] == ident]
+            assert moved["gate"] == "other" and moved["first_seen"] >= again["last_seen"]
+            assert (await pa.read_advertised_gates(pool))["simulation_providers"][ident] == "other"
+            with pytest.raises(Exception):
+                await store.upsert_advertised_gate(pool, kind="simulation_providers", ident=ident, gate="BAD ID")
+            with pytest.raises(ValueError):
+                await store.upsert_advertised_gate(pool, kind="nope", ident=ident, gate=GATE)
+            assert await store.delete_advertised_gate(pool, kind="simulation_providers", ident=ident) is True
+            assert await store.delete_advertised_gate(pool, kind="simulation_providers", ident=ident) is False
+        finally:
+            await pool.execute("DELETE FROM plugin_gate_advertisements WHERE ident = $1", ident)

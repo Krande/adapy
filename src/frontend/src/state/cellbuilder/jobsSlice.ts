@@ -243,7 +243,12 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
               compileJob: { ...shown, derivedKey: stored.key },
               ...(stillShown ? (lod === "detail" ? { detailKey: stored.key } : { resultKey: stored.key }) : {}),
             });
-            setProceduralToast(label, { stage: "rendered in browser, stored on the server", derivedKey: stored.key });
+            setProceduralToast(label, {
+              status: "done",
+              progress: 1,
+              stage: "rendered in browser, stored on the server",
+              derivedKey: stored.key,
+            });
           })
           .catch(() => undefined);
       }

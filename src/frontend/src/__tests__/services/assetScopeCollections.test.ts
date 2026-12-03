@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
 import {
+  DEFAULT_CHOICES_REFRESH,
   assetProviderCollections,
   changeFeedSource,
   collectionChoices,
@@ -146,6 +147,29 @@ test("assetProviderCollections reads declared request options as the spec's own 
     label: "List them",
     requiresAdmin: true,
   });
+  // No refresh declared: the generic "Survey again" sending `refresh: true`.
+  assert.deepEqual(p.requestOptions?.refresh, DEFAULT_CHOICES_REFRESH);
+  assert.deepEqual(DEFAULT_CHOICES_REFRESH.options, { refresh: true });
+});
+
+test("a provider may declare its own refresh for the choices job; without a choices job there is none", () => {
+  const spec = (request_options: Record<string, unknown>) => ({
+    id: "exporter",
+    asset_provider_id: "vendor",
+    asset_collections_field: "c",
+    c: [],
+    job_options: [{ name: "dbs", type: "string_list" }],
+    asset_request_options: { options: ["dbs"], ...request_options },
+  });
+  const choices = { options: { action: "list" }, collection_option: "project" };
+  const [own] = assetProviderCollections([
+    spec({ choices, refresh: { label: "Rescan project", description: "Reads every site.", options: { full_survey: true } } }),
+  ]);
+  assert.deepEqual(own.requestOptions?.refresh, { label: "Rescan project", description: "Reads every site.", options: { full_survey: true } });
+  const [partial] = assetProviderCollections([spec({ choices, refresh: { label: "Rescan" } })]);
+  assert.deepEqual(partial.requestOptions?.refresh, { ...DEFAULT_CHOICES_REFRESH, label: "Rescan" });
+  const [none] = assetProviderCollections([spec({ refresh: { label: "Rescan" } })]);
+  assert.equal(none.requestOptions?.refresh, null);
 });
 
 test("request options naming nothing declared are no request options", () => {

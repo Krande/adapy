@@ -105,7 +105,7 @@ const POLL_INTERVAL_MS = 3000;
  *  system is measured in tens of minutes, and giving up early would strand a
  *  result that is about to arrive. */
 const FETCH_TIMEOUT_MS = 90 * 60_000;
-const PUBLISH_TIMEOUT_MS = 15 * 60_000;
+export const PUBLISH_TIMEOUT_MS = 15 * 60_000;
 
 /** The options core sends: the declared ones, the collection under the declared
  *  name, and a `requested_at` stamp so a second request is a second job rather
@@ -291,24 +291,113 @@ async function stageAndPublish(
   };
 }
 
+/** A started choices job: enough to find it again -- poll it, read its summary -- after the panel
+ *  that started it is closed, or the page reloaded. */
+export interface OptionChoicesJob {
+  jobId: string;
+  derivedKey: string;
+  /** Where the job ran, and so where its summary is read. */
+  scope: string;
+  /** Whether it was the provider's slow full survey (the `refresh` request), not a quick listing. */
+  refresh: boolean;
+  startedAt: string;
+}
+
+/** How long one wait for a choices job lasts before the panel says "still running". Not a limit on
+ *  the job: it is never cancelled, and a later check reads its result. */
+export const OPTION_CHOICES_WAIT_MS = PUBLISH_TIMEOUT_MS;
+
+/** Start a provider's choices job (`asset_request_options.choices`) for `collection`. With
+ *  `refresh`, its declared refresh options (`refresh: true` unless it declares others) are sent too:
+ *  a provider that answers from a quick inventory re-surveys its source first. A provider that does
+ *  not know the option ignores it and simply lists again. */
+export async function startOptionChoices(
+  deps: CollectionRequestDeps,
+  scope: string,
+  req: AssetCollectionRequest,
+  collection: string,
+  refresh?: Readonly<Record<string, unknown>> | null,
+): Promise<OptionChoicesJob> {
+  const now = deps.now ?? (() => Date.now());
+  const startedAt = new Date(now()).toISOString();
+  // Over the declared options (a refresh changes what the job does), under the collection and the
+  // stamp (it never changes which collection, or makes the job a cache hit).
+  const options = requestOptions({ ...req, options: { ...req.options, ...(refresh ?? {}) } }, collection, startedAt);
+  deps.onStage?.(`asking ${req.pluginId} for the choices for ${collection}`);
+  const job = await deps.api.pluginJob(req.pluginId, { options }, { scope });
+  const jobScope = job.scope ?? scope;
+  const label = refresh ? `${req.label} (survey): ${collection}` : `${req.label}: ${collection}`;
+  deps.trackJob?.({ jobId: job.job_id, label, derivedKey: job.derived_key, scope: jobScope });
+  return { jobId: job.job_id, derivedKey: job.derived_key, scope: jobScope, refresh: !!refresh, startedAt };
+}
+
+/** Where a choices job stands after one wait for it. `running` is the wait giving up, NOT the job:
+ *  check again later. `failed` carries the job's status and error, and its summary when it left one
+ *  (a provider's warnings explain a failure as often as a success). */
+export type OptionChoicesOutcome =
+  | { state: "done"; summary: unknown }
+  | { state: "failed"; status: string; error: string | null; summary: unknown }
+  | { state: "running"; status: string; stage: string | null };
+
+/** Wait up to `timeoutMs` for a choices job; never throws for the job's own outcome. */
+export async function awaitOptionChoices(
+  deps: CollectionRequestDeps,
+  job: OptionChoicesJob,
+  timeoutMs: number = OPTION_CHOICES_WAIT_MS,
+): Promise<OptionChoicesOutcome> {
+  const st = await pollJob(deps, job.jobId, timeoutMs, (s) => deps.onStage?.(s));
+  const read = async () => {
+    try {
+      return await deps.api.readJson(job.scope, job.derivedKey);
+    } catch {
+      return undefined;
+    }
+  };
+  if (st.status === "done") return { state: "done", summary: await read() };
+  if (st.status === "error" || st.status === "cancelled") {
+    return { state: "failed", status: st.status, error: st.error, summary: await read() };
+  }
+  return { state: "running", status: st.status, stage: st.stage ?? null };
+}
+
 /** Ask a provider what its request options can be set to for `collection`
  *  (`asset_request_options.choices`), and return the job's summary -- `option_choices` on it is
- *  read by `@/assets/providerOptions`. Nothing is staged or published. */
+ *  read by `@/assets/providerOptions`. Nothing is staged or published. Throws when the job fails or
+ *  outlasts the wait; the panel uses `startOptionChoices`/`awaitOptionChoices`, which do not. */
 export async function requestOptionChoices(
   deps: CollectionRequestDeps,
   scope: string,
   req: AssetCollectionRequest,
   collection: string,
 ): Promise<unknown> {
+  const job = await startOptionChoices(deps, scope, req, collection);
+  const out = await awaitOptionChoices(deps, job);
+  if (out.state === "done") return out.summary;
+  if (out.state === "failed") {
+    throw new CollectionRequestError(`the choices for ${collection} ${out.status}${out.error ? `: ${out.error}` : ""}`);
+  }
+  throw new CollectionRequestError(
+    `the choices for ${collection} are still ${out.status} after ${Math.round(OPTION_CHOICES_WAIT_MS / 60000)} min`,
+  );
+}
+
+/** Poll until the job is terminal or `timeoutMs` has passed; the last status read either way. */
+async function pollJob(
+  deps: CollectionRequestDeps,
+  jobId: string,
+  timeoutMs: number,
+  stage: (s: string) => void,
+): Promise<{ status: string; stage?: string; error: string | null }> {
+  const wait = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = deps.now ?? (() => Date.now());
-  const options = requestOptions(req, collection, new Date(now()).toISOString());
-  const stage = (s: string) => deps.onStage?.(s);
-  stage(`asking ${req.pluginId} for the choices for ${collection}`);
-  const job = await deps.api.pluginJob(req.pluginId, { options }, { scope });
-  const jobScope = job.scope ?? scope;
-  deps.trackJob?.({ jobId: job.job_id, label: `${req.label}: ${collection}`, derivedKey: job.derived_key, scope: jobScope });
-  await pollToTerminal(deps, job.job_id, PUBLISH_TIMEOUT_MS, `the choices for ${collection}`, stage);
-  return deps.api.readJson(jobScope, job.derived_key);
+  const startedAt = now();
+  for (;;) {
+    const st = await deps.api.jobStatus(jobId);
+    if (st.status === "done" || st.status === "error" || st.status === "cancelled") return st;
+    if (now() - startedAt >= timeoutMs) return st;
+    if (st.stage) stage(st.stage);
+    await wait(POLL_INTERVAL_MS);
+  }
 }
 
 async function pollToTerminal(

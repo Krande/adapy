@@ -1,29 +1,8 @@
-"""Entity-class choice for routed flow segments.
-
-A route pipe carries ``segment_ifc_class`` metadata when it stands in for a
-different distribution service (cable tray, duct): the straight segments then
-emit that class and elbows the matching fitting class.
-"""
+"""Entity-class choice for routed flow segments: kept as an import path; the decision lives in the
+backend-neutral ``ada.cadit.ifc.plan.classes``, shared with the native writer."""
 
 from __future__ import annotations
 
-_VALID_SEGMENT_CLASSES = ("IfcPipeSegment", "IfcCableSegment", "IfcDuctSegment")
+from ada.cadit.ifc.plan.classes import fitting_entity_class, segment_entity_class
 
-
-def segment_entity_class(pipe_seg) -> str:
-    """Entity class for a straight segment, from the segment's (or its parent
-    pipe's) ``segment_ifc_class`` metadata; defaults to ``IfcPipeSegment``."""
-    meta = getattr(pipe_seg, "metadata", None) or {}
-    cls = meta.get("segment_ifc_class")
-    if cls is None and pipe_seg.parent is not None:
-        cls = (getattr(pipe_seg.parent, "metadata", None) or {}).get("segment_ifc_class")
-    if cls is None:
-        return "IfcPipeSegment"
-    if cls not in _VALID_SEGMENT_CLASSES:
-        raise ValueError(f"Unsupported segment_ifc_class {cls!r}; expected one of {_VALID_SEGMENT_CLASSES}")
-    return cls
-
-
-def fitting_entity_class(pipe_seg) -> str:
-    """Fitting class matching the segment class (IfcPipeFitting/IfcCableFitting/IfcDuctFitting)."""
-    return segment_entity_class(pipe_seg).replace("Segment", "Fitting")
+__all__ = ["segment_entity_class", "fitting_entity_class"]

@@ -15,6 +15,9 @@ import pytest
 from ada_cli import CliUsageError
 from ada_cli import desktop as d
 
+#: The line :func:`d.print_sign_in` starts with; the allowed origins follow it.
+SIGN_IN_PAGES = "ada desktop: sign-in pages allowed (navigation only): "
+
 # ── the port ──────────────────────────────────────────────────────────────
 
 
@@ -489,7 +492,8 @@ def test_no_sso_is_passed_to_the_shell():
 def test_print_sign_in_mentions_entra_and_sso(capsys):
     d.print_sign_in(["https://login.microsoftonline.com/"], _ns())
     out = capsys.readouterr().out
-    assert "https://login.microsoftonline.com" in out and "Entra ID" in out and "Windows account: on" in out
+    assert SIGN_IN_PAGES + "https://login.microsoftonline.com" in out.splitlines()
+    assert "Entra ID" in out and "Windows account: on" in out
     d.print_sign_in(["https://login.microsoftonline.com/"], _ns(no_sso=True))
     assert "Windows account: off" in capsys.readouterr().out
     d.print_sign_in(["https://idp.example.org/"], _ns())
@@ -572,7 +576,7 @@ def test_run_dev_backend_prints_the_redirect_uri_and_never_starts_a_viewer(monke
     assert d.run_dev_backend(args, d.Server(url="https://s.example.com/", name="work")) == 130
     out = capsys.readouterr().out
     assert "Register this redirect URI for the app's SPA platform: http://localhost:39198/auth/callback" in out
-    assert "https://idp.example.org" in out
+    assert SIGN_IN_PAGES + "https://idp.example.org" in out.splitlines()
     assert len(started) == 1 and started[0][0] == ["node", "vite"]  # Vite only: no uvicorn viewer
 
 

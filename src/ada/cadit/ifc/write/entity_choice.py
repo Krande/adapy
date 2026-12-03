@@ -1,29 +1,15 @@
-"""Resolve an object's :data:`ada.base.ifc_types.IFC_ENTITY_KEY` against the schema being written."""
+"""Resolve an object's :data:`ada.base.ifc_types.IFC_ENTITY_KEY` against the schema being written.
+
+The decision lives in the backend-neutral ``ada.cadit.ifc.plan.classes``; this module only answers
+its schema questions from ifcopenshell's schema wrapper."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
-from ada.base.ifc_types import IFC_ENTITY_KEY
-from ada.config import logger
+from ada.cadit.ifc.plan.classes import IfcEntityChoice, resolve_entity_choice
 
-
-@dataclass(frozen=True)
-class IfcEntityChoice:
-    entity: str
-    predefined_type: str | None = None
-    #: Set with ``predefined_type == "USERDEFINED"``: the requested value the schema does not list.
-    object_type: str | None = None
-
-    def attributes(self) -> dict[str, Any]:
-        """The ``PredefinedType``/``ObjectType`` attributes to create the entity with."""
-        out: dict[str, Any] = {}
-        if self.predefined_type:
-            out["PredefinedType"] = self.predefined_type
-        if self.object_type:
-            out["ObjectType"] = self.object_type
-        return out
+__all__ = ["IfcEntityChoice", "IfcOpenShellSchemaInfo", "resolve_ifc_entity"]
 
 
 def _schema_keys(f) -> list[str]:
@@ -57,34 +43,35 @@ def _predefined_items(decl) -> tuple[str, ...] | None:
     return None
 
 
+@dataclass
+class IfcOpenShellSchemaInfo:
+    """``plan.classes.IfcSchemaInfo`` answered from the schema of the ifcopenshell file ``f``."""
+
+    f: object
+
+    @property
+    def schema_keys(self) -> list[str]:
+        return _schema_keys(self.f)
+
+    def element_entity(self, entity: str) -> str | None:
+        decl = _declaration(self.f, entity) if entity else None
+        if decl is None or not hasattr(decl, "is_abstract") or decl.is_abstract() or not _is_element(decl):
+            return None
+        return decl.name()
+
+    def predefined_items(self, entity: str) -> tuple[str, ...] | None:
+        decl = _declaration(self.f, entity)
+        return _predefined_items(decl) if decl is not None else None
+
+    def enum_items(self, enum: str) -> frozenset[str]:
+        try:
+            decl = _declaration(self.f, enum)
+            return frozenset(decl.enumeration_items()) if decl is not None else frozenset()
+        except Exception:  # noqa: BLE001 - not an enumeration
+            return frozenset()
+
+
 def resolve_ifc_entity(metadata: dict | None, f) -> IfcEntityChoice | None:
-    """The entity ``metadata`` asks for in the schema of ``f``, or None to write the default.
-
-    A per-schema override replaces the keys it names. An entity that is not a concrete
-    ``IfcElement`` subtype in the schema is ignored with a warning. A predefined type the
-    entity's enumeration does not list is written as ``USERDEFINED`` with the value as
-    ``ObjectType``.
-    """
-    spec = (metadata or {}).get(IFC_ENTITY_KEY)
-    if not isinstance(spec, dict) or not spec.get("entity"):
-        return None
-    resolved = {k: spec.get(k) for k in ("entity", "predefined_type")}
-    overrides = {str(k).upper(): v for k, v in (spec.get("schemas") or {}).items()}
-    for key in _schema_keys(f):
-        if isinstance(overrides.get(key), dict):
-            resolved.update(overrides[key])
-            break
-
-    entity = str(resolved.get("entity") or "").strip()
-    decl = _declaration(f, entity) if entity else None
-    if decl is None or not hasattr(decl, "is_abstract") or decl.is_abstract() or not _is_element(decl):
-        logger.warning("ifc-write: %r is not a concrete IfcElement in %s; writing the default entity", entity, f.schema)
-        return None
-
-    predefined = str(resolved.get("predefined_type") or "").strip().upper() or None
-    items = _predefined_items(decl)
-    if predefined is None or items is None:
-        return IfcEntityChoice(decl.name())
-    if predefined in items:
-        return IfcEntityChoice(decl.name(), predefined)
-    return IfcEntityChoice(decl.name(), "USERDEFINED", predefined)
+    """The entity ``metadata`` asks for in the schema of ``f``, or None to write the default
+    (``plan.classes.resolve_entity_choice``)."""
+    return resolve_entity_choice(metadata, IfcOpenShellSchemaInfo(f))
