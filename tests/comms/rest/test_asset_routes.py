@@ -130,23 +130,46 @@ def test_providers_always_offers_the_built_in_published_one(client_and_revision)
 def test_a_broken_provider_is_listed_without_its_exception_text(client_and_revision, monkeypatch, caplog):
     """A provider whose factory raised still shows -- but its exception text, which can carry the
     hosts, paths or credentials of its configuration, stays in the server log (CodeQL
-    py/stack-trace-exposure)."""
-    from ada.comms.rest.routes import assets as assets_routes
+    py/stack-trace-exposure). Driven through the real registry, where the exception is caught."""
+    from ada.assets import registry
 
-    secret = "OperationalError: could not connect to postgres://svc:hunter2@10.0.0.5/catalogue"
-    monkeypatch.setattr(
-        assets_routes, "asset_providers", lambda: [{"id": "broken", "label": "Broken", "error": secret, "delivery": []}]
-    )
+    def boom():
+        raise ConnectionError("could not connect to postgres://svc:hunter2@10.0.0.5/catalogue")
+
+    # setitem, not register_asset_provider: monkeypatch takes the registration back out afterwards.
+    monkeypatch.setitem(registry._REGISTRY, "broken", registry._Registration(id="broken", factory=boom, label="Broken"))
     client, _ = client_and_revision
     # adapy's logger does not propagate to the root one caplog listens on: hand it caplog's handler.
-    monkeypatch.setattr(assets_routes.logger, "handlers", [*assets_routes.logger.handlers, caplog.handler])
-    with caplog.at_level("WARNING", logger=assets_routes.logger.name):
+    monkeypatch.setattr(registry.logger, "handlers", [*registry.logger.handlers, caplog.handler])
+    with caplog.at_level("WARNING", logger=registry.logger.name):
         r = client.get(_scope_url("providers"))
     assert r.status_code == 200, r.text
     (entry,) = [p for p in r.json()["providers"] if p["id"] == "broken"]
-    assert entry["error"] == assets_routes.PROVIDER_LOAD_FAILED
-    assert "hunter2" not in r.text
+    assert entry == {"id": "broken", "label": "Broken", "delivery": [], "error": registry.PROVIDER_LOAD_FAILED}
+    assert "hunter2" not in r.text and "ConnectionError" not in r.text
     assert "hunter2" in caplog.text
+
+
+def test_provider_entries_are_built_from_an_allowlist(client_and_revision, monkeypatch):
+    """Whatever else a registry entry carries, the listing serves only the known fields -- and an
+    ``error`` value is never copied, only flagged with the fixed message."""
+    from ada.comms.rest.routes import assets as assets_routes
+
+    monkeypatch.setattr(
+        assets_routes,
+        "asset_providers",
+        lambda: [
+            {"id": "ok", "label": "OK", "live": True, "delivery": ["mesh"], "capabilities": ["tree"], "debug": "x1"},
+            {"id": "bad", "label": "Bad", "delivery": [], "error": "Traceback: secret-x2"},
+        ],
+    )
+    client, _ = client_and_revision
+    r = client.get(_scope_url("providers"))
+    assert r.status_code == 200, r.text
+    by_id = {p["id"]: p for p in r.json()["providers"]}
+    assert by_id["ok"] == {"id": "ok", "label": "OK", "live": True, "delivery": ["mesh"], "capabilities": ["tree"]}
+    assert by_id["bad"]["error"] == assets_routes.PROVIDER_LOAD_FAILED
+    assert "x1" not in r.text and "secret-x2" not in r.text
 
 
 def test_index_folds_without_listing_the_whole_scope(client_and_revision):

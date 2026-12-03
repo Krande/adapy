@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 8e8661fa1a8cac84d239d0c0df58a54ffae012713b216f42872658207aa80a82
-bundle-sha256 f441268ed255701a4585d05960238b8686956ee93ceb291f54bf86275d54438c
+inputs-sha256 001b8503cf8da1b442728c28d2b4acd2d39b0c5d1d8cdfcf7f1b20a827290e41
+bundle-sha256 9675f3dbfe05b22f30ed768f2065c5d7698eddf74015e47c78f4f85e2c068f37
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.52.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -87,7 +87,7 @@ src/frontend/src/components/admin/FrontendLoadsTab.tsx 8e1cf5e460276a15c08879059
 src/frontend/src/components/admin/GeometryCompareGallery.tsx 97b6fa5a181b114b126720d0ec5536eafab3e443
 src/frontend/src/components/admin/IssueTargetTab.tsx 1faeb0a62682ffd14756664c9c88a50fa9c83ad9
 src/frontend/src/components/admin/PerformanceTab.tsx c1eabffedb806f09303295fc7df7dc2576c0ac04
-src/frontend/src/components/admin/PluginAccessTab.tsx 8bd46e7d4c3a9347e2f4100b2a801717be6b806e
+src/frontend/src/components/admin/PluginAccessTab.tsx 7d2d150939acef19828ff6d5ccb5ff5416038bdb
 src/frontend/src/components/admin/PluginOptionsForm.tsx 7360c8c4104c2d5594a2aa0f33dceaf31aeaed20
 src/frontend/src/components/admin/ProceduralDefaultEngineSetting.tsx 18da0102b19b1812da40b08b50e438a91d146aa6
 src/frontend/src/components/admin/ProceduralEngineAdminPanel.tsx c36999129583456889d4bbb2fa1f97d2cbc82929
@@ -807,7 +807,7 @@ src/frontend/src/services/api/localJobs.ts 380c7c76c7dc160ce2b7abdb9ac4d64285e7d
 src/frontend/src/services/api/metrics.ts 21a548edc37fdeb46d89df8c05084ec1c9954cba
 src/frontend/src/services/api/nodeBounds.ts 3502a1696a3e7f6d71036cd76fb0c1bf415aac07
 src/frontend/src/services/api/nodeRelations.ts dd4b4d1505f1192b150410e429b1e9ffde7f8c6e
-src/frontend/src/services/api/pluginAccess.ts fc7325719dcd91918172d2dce61d97bba15f705d
+src/frontend/src/services/api/pluginAccess.ts b210166704684d6a0c38e2f7fa4fe044d83c91ee
 src/frontend/src/services/api/plugins.ts 4c51d95b8533376961bd1825dbabbc24bdacd091
 src/frontend/src/services/api/preferences.ts 9ebaeb668d5d1681b54b483c2ae8fc58f4099597
 src/frontend/src/services/api/procedural.ts 3d3f656446ab4bca5266e479f8ae2e80fb160d6c
@@ -955,7 +955,7 @@ src/frontend/src/state/cellbuilder/fieldHelp.ts 92ca4f5686aa7a4546ffc9202e722a17
 src/frontend/src/state/cellbuilder/groupViewStore.ts 01672d7ec3afcb1252f3a2eaffe26db9289b0c29
 src/frontend/src/state/cellbuilder/historySlice.ts 4bb39882aad14a52ee6f95e9c09ae3cec8400294
 src/frontend/src/state/cellbuilder/index.ts 705c69de3031d62a9cb0f61ba7d2f5f21d3c5bcb
-src/frontend/src/state/cellbuilder/jobsSlice.ts dc468c6ef15a978ed71f2a421a1f9df533528714
+src/frontend/src/state/cellbuilder/jobsSlice.ts 7d8dd05e73fa7ba3a266500148b4851363008dfb
 src/frontend/src/state/cellbuilder/loftCells.ts 73255b57c593140150fb926989ac77d0a3a85832
 src/frontend/src/state/cellbuilder/loftSlice.ts 2fe546e29f6a4072cd64314d033bdcf050a09fb5
 src/frontend/src/state/cellbuilder/mirrorSlice.ts 405ce28b9c609284da3b99d6fa5d34c636d48d95
@@ -964,7 +964,7 @@ src/frontend/src/state/cellbuilder/proceduralIoSupport.ts d256a3955368f2784ffaec
 src/frontend/src/state/cellbuilder/refsSlice.ts 9a2c2e70da198beb5f80680e1e08500fb294e6eb
 src/frontend/src/state/cellbuilder/relocationsSlice.ts 30bb20c7e72d15ecf2ac24553e0ef79ac9a79a3c
 src/frontend/src/state/cellbuilder/selectionSlice.ts 27bbc6ba818c29000d391543cc4e2a1f105351bd
-src/frontend/src/state/cellbuilder/shared.ts f11f7979656b1224b892c880f7d64a8cdf3d31b9
+src/frontend/src/state/cellbuilder/shared.ts e541400284204da42a8fd2864f3a9bca049ee340
 src/frontend/src/state/cellbuilder/state.ts e6c04f003c426ae0ebc9455ade39645236a1a0b1
 src/frontend/src/state/cellbuilder/store.ts 25860f8b284c96e826c8246360e25b49e30adfa9
 src/frontend/src/state/cellbuilder/systemsSlice.ts 9ddff2bdc71c10471649b421ef4d3fbaea43d5c2

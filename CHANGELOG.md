@@ -1,6 +1,24 @@
 # CHANGELOG
 
 
+## v0.192.8 (2026-12-03)
+
+### Bug Fixes
+
+- A browser build's procedural toast stays done after its upload is stored
+  ([#649](https://github.com/Krande/adapy/pull/649),
+  [`4c9cb8d`](https://github.com/Krande/adapy/commit/4c9cb8d56d74edcd9e5f9b1ffa9b3c45ef331d8a))
+
+
+## v0.192.7 (2026-12-03)
+
+### Bug Fixes
+
+- No exception text in the asset providers listing
+  ([#645](https://github.com/Krande/adapy/pull/645),
+  [`dfbec11`](https://github.com/Krande/adapy/commit/dfbec1105a9d0fcb0fd5e03d973ae1657e7ba5d5))
+
+
 ## v0.192.6 (2026-12-03)
 
 ### Bug Fixes
