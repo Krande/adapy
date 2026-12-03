@@ -407,6 +407,48 @@ test("colour by design material: per-object categorical colours from CAD metadat
   }
 });
 
+test("colour by design material resolves a compiled model's INTEGER draw-range ids through id_hierarchy before the metadata lookup", async () => {
+  useLineageStore.getState().clear();
+  loadedSourceGroups.clear();
+  // A compiled procedural GLB's own draw-range ids are a plain running integer ("5", "6", ...),
+  // nothing like the Beam/Plate display names `metadataByName` is keyed by -- `id_hierarchy`
+  // (set on the loaded group's own userData, prepareLoadedModel.ts) is what resolves one to the
+  // other; unlike the stub groups above (whose range ids already ARE the names, by construction).
+  const group = (m: unknown, idHierarchy: Record<string, [string, string | number]>) =>
+    ({ traverse: (cb: (o: unknown) => void) => cb(m), userData: { id_hierarchy: idHierarchy } }) as unknown as THREE.Group;
+  const hull = stubMesh(["5", "6", "7"]);
+  loadedSourceGroups.set("hull.glb", group(hull, {
+    "5": ["Leg_07", "4"],
+    "6": ["Floor_02_pl", "4"],
+    "7": ["Unrelated_no_metadata", "4"],
+  }));
+  useLineageStore.getState().register({
+    kind: "cad",
+    fileName: "hull.glb",
+    assemblyGuid: "a1",
+    root: null,
+    objectGuids: {},
+    // Keyed by the DISPLAY NAME, never the draw-range id.
+    objectMetadata: {
+      Leg_07: { material: { name: "S420" } },
+      Floor_02_pl: { material: { name: "S355" } },
+    },
+  });
+  try {
+    await CB.applyColorBy("design:material");
+    const st = useColorByStore.getState();
+    assert.deepEqual(st.legend!.entries.map((e) => e.label), ["S355", "S420"]);
+    assert.ok(hull.painted!.has("5"), "range 5 (Leg_07) resolved and painted");
+    assert.ok(hull.painted!.has("6"), "range 6 (Floor_02_pl) resolved and painted");
+    assert.notDeepEqual(hull.painted!.get("5"), hull.painted!.get("6"), "S420 vs S355");
+    assert.ok(!hull.painted!.has("7"), "range 7 resolves to a name with no metadata at all: left unpainted");
+    await CB.resetColorBy();
+  } finally {
+    useLineageStore.getState().clear();
+    loadedSourceGroups.clear();
+  }
+});
+
 test("colour by design thickness: numeric, categorical by distinct value sorted ascending, not insertion order", async () => {
   useLineageStore.getState().clear();
   loadedSourceGroups.clear();

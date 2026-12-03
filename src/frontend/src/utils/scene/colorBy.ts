@@ -23,6 +23,7 @@ import {useLineageStore} from "@/state/lineageStore";
 import {loadedSourceGroups} from "@/state/modelState";
 import {requestRender} from "@/state/perfStore";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
+import {idHierarchyOf, resolveRangeName} from "@/utils/scene/meshLookup";
 import {categoryColor, isPropertyField} from "@/utils/scene/fea/propertyColors";
 import {noteOwnerPainted} from "@/utils/scene/fea/modeSceneColor";
 import {selectFeaResultComponent} from "@/utils/scene/fea/resultSelection";
@@ -220,6 +221,11 @@ function paintModels(): ColorByLegendData {
  * first. Paints through `CustomBatchedMesh.setRangeColors`, keyed by the object's own name (the
  * draw-range id), exactly like `paintModels()` -- added to the SAME `painted` set, so
  * `clearModelPaint()` already undoes this too.
+ *
+ * `metadataByName` is keyed by the object's DISPLAY name (lineageStore.ts), not its draw-range id
+ * -- the same thing for an IFC-sourced model, but a compiled PROCEDURAL model's own range ids are
+ * a plain running integer ("5", "6", ...). `idHierarchyOf`/`resolveRangeName` (`meshLookup.ts`)
+ * resolve a range id back to that name via the group's own `id_hierarchy`, read once per group.
  */
 function paintDesignProperty(key: "material" | "section" | "thickness"): ColorByLegendData {
     const prop = DESIGN_PROPERTIES.find((p) => p.key === key)!;
@@ -232,10 +238,12 @@ function paintDesignProperty(key: "material" | "section" | "thickness"): ColorBy
         if (!cad) continue;
         const group = loadedSourceGroups.get(cad.fileName);
         if (!group) continue;
+        const hierarchy = idHierarchyOf(group);
         group.traverse((o) => {
             if (!(o instanceof CustomBatchedMesh) || o === (feaMesh as unknown)) return;
             for (const rangeId of o.drawRanges.keys()) {
-                const value = prop.valueOf(cad.metadataByName.get(rangeId));
+                const name = resolveRangeName(hierarchy, rangeId);
+                const value = prop.valueOf(cad.metadataByName.get(name));
                 if (value === null || value === undefined || value === "") continue;
                 hits.push({mesh: o, rangeId, value});
             }

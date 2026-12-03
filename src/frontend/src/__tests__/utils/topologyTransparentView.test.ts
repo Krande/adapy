@@ -31,6 +31,13 @@ function group(m: unknown): THREE.Group {
     return {traverse: (cb: (o: unknown) => void) => cb(m)} as unknown as THREE.Group;
 }
 
+/** Same stand-in group, carrying `id_hierarchy` the way a loaded model's own group does
+ *  (prepareLoadedModel.ts) -- a compiled procedural model's draw-range ids are a plain running
+ *  integer, resolved to the display name `metadataByName` is keyed by via this map. */
+function groupWithHierarchy(m: unknown, idHierarchy: Record<string, [string, string | number]>): THREE.Group {
+    return {traverse: (cb: (o: unknown) => void) => cb(m), userData: {id_hierarchy: idHierarchy}} as unknown as THREE.Group;
+}
+
 function setup() {
     useLineageStore.getState().clear();
     loadedSourceGroups.clear();
@@ -65,6 +72,30 @@ test("on: a Beam stays out of the transparent set; a Plate, and anything untagge
         TV.applyTopologyTransparentView(true);
         assert.equal(m.calls.length, 1);
         assert.deepEqual([...m.calls[0]!].sort(), ["Plate1", "Untagged1"], "untagged defaults to translucent, Beam stays opaque");
+    } finally {
+        setup();
+    }
+});
+
+test("on: a compiled model's INTEGER draw-range ids resolve through id_hierarchy before the metadata lookup", () => {
+    setup();
+    try {
+        // "5"/"6"/"7" are the GLB's own draw-range ids (a plain running integer, as a compiled
+        // procedural model's are); the Beam/Plate display names metadataByName is keyed by are
+        // only reachable through id_hierarchy.
+        const m = stubMesh(["5", "6", "7"], true);
+        loadedSourceGroups.set("ship.glb", groupWithHierarchy(m, {
+            "5": ["Leg_07", "4"],
+            "6": ["Floor_02_pl", "4"],
+            "7": ["Unrelated_no_metadata", "4"],
+        }));
+        useLineageStore.getState().register({
+            kind: "cad", fileName: "ship.glb", assemblyGuid: "a1", root: null, objectGuids: {},
+            objectMetadata: {Leg_07: {type: "Beam"}, Floor_02_pl: {type: "Plate"}}, // range "7" resolves to a name with no entry at all
+        });
+        TV.applyTopologyTransparentView(true);
+        assert.equal(m.calls.length, 1);
+        assert.deepEqual([...m.calls[0]!].sort(), ["6", "7"], "range 6 (a Plate) and the untagged range 7 are translucent; range 5 (a Beam) stays out");
     } finally {
         setup();
     }
@@ -209,6 +240,36 @@ test("also calls the active viewport's generic setTransparentView, with the BEAM
 
         TV.applyTopologyTransparentView(false);
         assert.equal(calls[1], null, "off: the viewport is told null too");
+    } finally {
+        withdraw();
+        setup();
+    }
+});
+
+test("the viewport's keep set also resolves a compiled model's INTEGER range ids through id_hierarchy -- BEAM range ids, not names", () => {
+    setup();
+    const calls: Array<{keep: ReadonlyMap<string, ReadonlySet<string>>; opacity: number} | null> = [];
+    const withdraw = setActiveViewport({
+        kind: "native",
+        unavailable: () => null,
+        setTransparentView: (view: {keep: ReadonlyMap<string, ReadonlySet<string>>; opacity: number} | null) => void calls.push(view),
+    } as never);
+    try {
+        const m = stubMesh(["5", "6"], true);
+        loadedSourceGroups.set("ship.glb", groupWithHierarchy(m, {
+            "5": ["Leg_07", "4"],
+            "6": ["Floor_02_pl", "4"],
+        }));
+        useLineageStore.getState().register({
+            kind: "cad", fileName: "ship.glb", assemblyGuid: "a1", root: null, objectGuids: {},
+            objectMetadata: {Leg_07: {type: "Beam"}, Floor_02_pl: {type: "Plate"}},
+        });
+
+        TV.applyTopologyTransparentView(true);
+        assert.equal(calls.length, 1);
+        // Range "5" (Leg_07, a Beam) -- the native viewport's own draw-range id space, never the
+        // resolved display name, and never range "6" (the Plate).
+        assert.deepEqual([...calls[0]!.keep.get("ship.glb")!], ["5"]);
     } finally {
         withdraw();
         setup();

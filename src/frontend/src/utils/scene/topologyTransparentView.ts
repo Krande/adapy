@@ -5,9 +5,12 @@
  * (`CustomBatchedMesh.is_design` gates it).
  *
  * The classification source is the SAME one `colorBy.ts`'s design-property painter already
- * reads -- `useLineageStore`'s per-CAD-file `metadataByName`, keyed by the object's own name
- * (the draw-range id) -- not `CustomBatchedMesh.ada_ext_data` directly, so this agrees with
- * what the Properties panel and "Colour by Material/Section/Thickness" already call a Beam.
+ * reads -- `useLineageStore`'s per-CAD-file `metadataByName`, keyed by the object's own DISPLAY
+ * name -- not `CustomBatchedMesh.ada_ext_data` directly, so this agrees with what the Properties
+ * panel and "Colour by Material/Section/Thickness" already call a Beam. A draw-range id is
+ * resolved to that name via the group's own `id_hierarchy` (`idHierarchyOf`/`resolveRangeName`,
+ * `meshLookup.ts`) before the lookup -- the two already agree for an IFC-sourced model (its range
+ * ids ARE those names), but a compiled PROCEDURAL model's range ids are a plain running integer.
  * A range with no type metadata at all (an untagged solid) defaults to the translucent bucket:
  * conservative, since only an explicit "Beam" tag is a reason to keep something opaque.
  */
@@ -16,6 +19,7 @@ import {loadedSourceGroups} from "@/state/modelState";
 import {useLineageStore} from "@/state/lineageStore";
 import {requestRender} from "@/state/perfStore";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
+import {idHierarchyOf, resolveRangeName} from "@/utils/scene/meshLookup";
 import {useTopologyViewStore, type TopologyViewMode} from "@/state/topologyViewStore";
 import {activeViewport} from "@/viewport/api/viewportApi";
 
@@ -39,27 +43,28 @@ export function applyTopologyTransparentView(on: boolean): void {
     for (const entry of useLineageStore.getState().entries.values()) {
         const cad = entry.cad;
         if (!cad) continue;
-        if (on) {
-            const beams = new Set<string>();
-            for (const [rangeId, meta] of cad.metadataByName) {
-                if ((meta as {type?: string} | undefined)?.type === "Beam") beams.add(rangeId);
-            }
-            keepBeams.set(cad.fileName, beams);
-        }
         const group = loadedSourceGroups.get(cad.fileName);
         if (!group) continue;
+        const hierarchy = on ? idHierarchyOf(group) : null;
+        // The BEAM range ids (not names -- the native viewport's `keep` names the same draw-range
+        // space `CustomBatchedMesh.drawRanges` does), collected over every mesh of this file as
+        // the SAME loop below classifies them, so the metadata lookup happens once per range.
+        const beams = on ? new Set<string>() : null;
+        if (beams) keepBeams.set(cad.fileName, beams);
         group.traverse((o) => {
             if (!(o instanceof CustomBatchedMesh) || !o.is_design) return;
             if (!on) {
                 o.setTransparentView(null);
                 return;
             }
-            const ids = new Set<string>();
+            const translucent = new Set<string>();
             for (const rangeId of o.drawRanges.keys()) {
-                const meta = cad.metadataByName.get(rangeId) as {type?: string} | undefined;
-                if (meta?.type !== "Beam") ids.add(rangeId);
+                const name = resolveRangeName(hierarchy, rangeId);
+                const meta = cad.metadataByName.get(name) as {type?: string} | undefined;
+                if (meta?.type === "Beam") beams!.add(rangeId);
+                else translucent.add(rangeId);
             }
-            o.setTransparentView(ids);
+            o.setTransparentView(translucent);
         });
     }
     activeViewport()?.setTransparentView?.(
