@@ -59,6 +59,61 @@ def prepare_model_for_export(assembly) -> None:
     assembly.consolidate_materials()
 
 
+#: The assembly metadata key naming the file in the header, when it is written under another name
+#: than the one it is delivered as (a temporary path).
+HEADER_FILE_NAME_KEY = "ifc_file_name"
+
+#: The IfcApplication every file states as its writer (``IfcOwnerHistory.OwningApplication``).
+APPLICATION = {"version": "XXX", "full_name": "ADA", "identifier": "ADA"}
+
+
+def file_header_record(assembly, filepath) -> dict:
+    """The SPF header's FILE_NAME as the file is: its name (``HEADER_FILE_NAME_KEY`` or the path's),
+    a time stamp, the assembly user as author and their organization, and adapy as the system."""
+    import pathlib
+    from datetime import datetime, timezone
+
+    from ada._version import __version__ as ada_version
+
+    meta = getattr(assembly, "metadata", None) or {}
+    out = {
+        "name": str(meta.get(HEADER_FILE_NAME_KEY) or pathlib.Path(filepath).name),
+        "time_stamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "originating_system": f"adapy {ada_version}",
+    }
+    user = getattr(assembly, "user", None)
+    if user is not None:
+        person = " ".join(p for p in (user.given_name, user.family_name) if p) or user.user_id
+        out["author"] = [str(person)]
+        out["organization"] = [str(user.org_name or user.org_id or "")]
+    return out
+
+
+def owner_history_record(user) -> dict | None:
+    """The owner history a file states for ``user`` (person, organization, application)."""
+    if user is None:
+        return None
+    from datetime import datetime
+
+    return {
+        "person": {
+            "identification": user.user_id,
+            "family_name": user.family_name,
+            "given_name": user.given_name,
+            "middle_names": user.middle_names,
+            "prefix_titles": user.prefix_titles,
+            "suffix_titles": user.suffix_titles,
+            "roles": [str(user.role).upper()],
+        },
+        "organization": {"identification": user.org_id, "name": user.org_name, "description": user.org_description},
+        "application": dict(APPLICATION),
+        "state": "READWRITE",
+        "change_action": None,
+        "creation_date": int(datetime.now().timestamp()),
+        "last_modified_date": None,
+    }
+
+
 def opening_guid(boolean) -> str:
     """The GlobalId of the IfcOpeningElement a boolean is written as: the boolean's own."""
     return boolean.guid

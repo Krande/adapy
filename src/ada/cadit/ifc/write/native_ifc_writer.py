@@ -356,7 +356,17 @@ def native_write_ifc(assembly, out_path: str | pathlib.Path, schema: str = "IFC4
     if hasattr(adacpp.cad, "stream_ngeom_to_ifc"):
         kwargs = {}
         if writer_records_version() >= 1:
-            kwargs["model"] = plan_model_record(plan)
+            from ada.cadit.ifc.plan.model import (
+                file_header_record,
+                owner_history_record,
+            )
+
+            model = plan_model_record(plan)
+            model["file"] = file_header_record(assembly, out_path)
+            owner = owner_history_record(getattr(assembly, "user", None))
+            if owner is not None:
+                model["owner_history"] = owner
+            kwargs["model"] = model
         return adacpp.cad.stream_ngeom_to_ifc(records, str(out_path), schema=schema, unit_scale=unit_scale, **kwargs)
     # Older adacpp: the parallel-list form (colour sentinel alpha=-1 for "no colour").
     blobs = [r[1] for r in records]
