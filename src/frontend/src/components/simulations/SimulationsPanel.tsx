@@ -336,18 +336,23 @@ const StartForm: React.FC<{ scope: string; provider: SimulationProviderInfo; sub
   const [parameters, setParameters] = useState<Record<string, unknown>>(() => defaultParameters(provider.parameters_schema));
   const [inputs, setInputs] = useState<string[]>([]);
   const [kind, setKind] = useState<string>(provider.kinds[0]?.id ?? "");
+  // Why a plugin's form says the run cannot be started yet (`onProblemsChange`).
+  const [formProblems, setFormProblems] = useState<string[]>([]);
 
   // A different provider starts from its own defaults.
   useEffect(() => {
     setParameters(defaultParameters(provider.parameters_schema));
     setInputs([]);
     setKind(provider.kinds[0]?.id ?? "");
+    setFormProblems([]);
   }, [provider.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const custom = resolveSimulationProviderUi(contextFor(""), provider).parameters;
   const missing = missingRequired(provider.parameters_schema, parameters);
   // A subject is chosen and this provider cannot take its kind: not startable, and says why.
   const cannotTake = subject !== null && !providerAccepts(provider, subject.kind);
+  // Only a plugin's form reports problems; the generic form's are the schema's `required`.
+  const blocked = !!custom?.ui.renderParameters && formProblems.length > 0;
 
   return (
     <div className="flex flex-col gap-1.5 p-1 bg-[var(--ada-panel-surface)] rounded-sm">
@@ -382,6 +387,7 @@ const StartForm: React.FC<{ scope: string; provider: SimulationProviderInfo; sub
             inputs,
             onInputsChange: setInputs,
             subject: formSubject(provider, subject),
+            onProblemsChange: setFormProblems,
           })}
         </ErrorBoundary>
       ) : (
@@ -391,7 +397,7 @@ const StartForm: React.FC<{ scope: string; provider: SimulationProviderInfo; sub
         <button
           type="button"
           className={BUTTON}
-          disabled={starting || !provider.online || missing.length > 0 || cannotTake}
+          disabled={starting || !provider.online || missing.length > 0 || cannotTake || blocked}
           title={
             !provider.online
               ? "No worker serving this provider is online"
@@ -399,7 +405,9 @@ const StartForm: React.FC<{ scope: string; provider: SimulationProviderInfo; sub
                 ? `${provider.title} ${doesNotTake(subject!.kind)}`
                 : missing.length > 0
                   ? `Fill in: ${missing.join(", ")}`
-                  : undefined
+                  : blocked
+                    ? formProblems.join("\n")
+                    : undefined
           }
           onClick={() =>
             void startRun(scope, {

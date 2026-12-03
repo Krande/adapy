@@ -3,6 +3,7 @@
 // UI mounts so the slot hosts see a populated registry on first render.
 
 import { registerCoreUiShell } from "./coreUiShell";
+import { registerCoreFeaSimulation } from "./coreFeaSimulation";
 import { DEFAULT_UI_SHELL, registerBuiltinPlugins } from "./registry.generated";
 import { setBuildDefaultUiShellId } from "./uiShells";
 import { usePluginUiStore } from "./pluginUiStore";
@@ -49,6 +50,14 @@ export function loadPlugins(): void {
     // The catalogue is not on the render path; the viewer must boot without it.
     // eslint-disable-next-line no-console
     console.error("[layout] registerCorePanels failed", err);
+  }
+  // Core's own UI for FEA runs (the `fea` simulation domain): the run setup form and "Open
+  // result". Registered before the build's plugins, at the lowest priority, so theirs win.
+  try {
+    registerCoreFeaSimulation();
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error("[plugins] registerCoreFeaSimulation failed", err);
   }
   try {
     registerBuiltinPlugins();

@@ -721,6 +721,14 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          record one, store it in the scope (`animated-sequences/`) and put one on the clock.
 //          All additive: an older core has no `ctx.timeline`, so a plugin asks first
 //          (`ctx.timeline?.addTrack(...)`).
+//          Also in 1.46.0: `SimulationParameterFormArgs.onProblemsChange(problems)`: a plugin's
+//          start form says why the run cannot be started yet, and the Start button is disabled with
+//          the reasons as its tooltip while the list is not empty. And core's own `fea` domain UI
+//          (`core-fea`, lowest priority): the FEA run setup form (model, steps, supports, loads, the
+//          provider's solver section) for a provider whose schema takes
+//          `steps`/`boundary_conditions`/`loads`, and "Open result" (the run's `result` artefact in
+//          the FEA result view). Additive: a plugin's entry for a provider or the domain still wins;
+//          an older form never calls it.
 export const PLUGIN_API_VERSION = "1.46.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
