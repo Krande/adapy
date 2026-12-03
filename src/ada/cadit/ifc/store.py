@@ -213,8 +213,9 @@ class IfcStore:
         # contexts created below repopulate them lazily on first access.
         self.reset_query_caches()
 
-        a.consolidate_sections()
-        a.consolidate_materials()
+        from ada.cadit.ifc.plan.model import prepare_model_for_export
+
+        prepare_model_for_export(a)
 
         self.update_owner(a.user)
 

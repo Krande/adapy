@@ -51,6 +51,14 @@ __all__ = [
 # --------------------------------------------------------------------------------------------- #
 # Shared per-object helpers
 # --------------------------------------------------------------------------------------------- #
+def prepare_model_for_export(assembly) -> None:
+    """What every IFC writer does to the model before it writes it: equal sections and equal
+    materials consolidated into one each, so a file states one IfcProfileDef / IfcMaterial per
+    distinct section / material and every object refers to the one that survives."""
+    assembly.consolidate_sections()
+    assembly.consolidate_materials()
+
+
 def opening_guid(boolean) -> str:
     """The GlobalId of the IfcOpeningElement a boolean is written as: the boolean's own."""
     return boolean.guid
@@ -273,6 +281,8 @@ class IfcExportPlan:
     #: Relationships other than containment, groups and voids (IfcRelConnectsPorts ...): adacpp's
     #: ``relations`` form, reference attributes as GlobalIds.
     relations: list[dict] = field(default_factory=list)
+    #: Free-standing IfcDistributionPorts at the model boundary (a system's site terminals).
+    site_ports: list[PlanObject] = field(default_factory=list)
     #: Objects the walk could not describe, with the reason.
     skipped: list[tuple[str, str]] = field(default_factory=list)
 
@@ -594,11 +604,9 @@ def _groups(assembly, plan: IfcExportPlan, levels_by_guid: dict, pipe_segments: 
                 members = [m.guid for m in getattr(system, "members", ()) if hasattr(m, "guid")]
                 if not members:
                     continue
-                from ada.core.guid import create_guid
-
                 primary = ExportGroup(
                     ifc_class="IfcDistributionSystem",
-                    guid=(system.metadata or {}).get("ifc_member_system_guid") or create_guid(f"system:{system.guid}"),
+                    guid=member_system_guid(system),
                     name=str(system.name),
                 )
                 plan.groups.append(primary)
@@ -611,8 +619,10 @@ def _groups(assembly, plan: IfcExportPlan, levels_by_guid: dict, pipe_segments: 
         if len(system.ports) >= 2:
             p_start, p_end = system.ports[0], system.ports[-1]
             for port in (p_start, p_end):
-                if getattr(port, "is_site", False):
-                    plan.levels[0].ports.append(_port(port, description="site"))
+                if getattr(port, "is_site", False) and all(p.guid != port.guid for p in plan.site_ports):
+                    # A site terminal is a free-standing port at the model boundary: nested on no
+                    # element, contained in nothing (as the ifcopenshell writer's _write_site_port).
+                    plan.site_ports.append(_port(port, description="site"))
             plan.relations.append(
                 {
                     "ifc_class": "IfcRelConnectsPorts",
@@ -620,6 +630,22 @@ def _groups(assembly, plan: IfcExportPlan, levels_by_guid: dict, pipe_segments: 
                     "attributes": {"RelatingPort": p_start.guid, "RelatedPort": p_end.guid},
                 }
             )
+
+
+#: Where a system with no routed run keeps the GlobalId of the IfcDistributionSystem written for it.
+MEMBER_SYSTEM_GUID_KEY = "ifc_member_system_guid"
+
+
+def member_system_guid(system) -> str:
+    """The GlobalId of the IfcDistributionSystem a system with no routed run is written as: kept in
+    the system's metadata on first use, so every later write (by either writer) reuses it."""
+    from ada.core.guid import create_guid
+
+    meta = system.metadata
+    guid = meta.get(MEMBER_SYSTEM_GUID_KEY)
+    if not guid:
+        guid = meta[MEMBER_SYSTEM_GUID_KEY] = create_guid()
+    return guid
 
 
 def plan_schema_enum(plan: IfcExportPlan) -> frozenset[str]:

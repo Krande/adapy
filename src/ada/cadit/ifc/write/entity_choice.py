@@ -49,6 +49,13 @@ class IfcOpenShellSchemaInfo:
 
     f: object
 
+    @classmethod
+    def for_schema(cls, schema: str) -> "IfcOpenShellSchemaInfo":
+        """Answers for ``schema`` by name, without an ifcopenshell file (the native writer's use)."""
+        from types import SimpleNamespace
+
+        return cls(SimpleNamespace(schema_identifier=schema, schema=schema))
+
     @property
     def schema_keys(self) -> list[str]:
         return _schema_keys(self.f)

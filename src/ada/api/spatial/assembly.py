@@ -507,23 +507,32 @@ class Assembly(Part):
         # Native pure-C++ writer (adacpp blobs_to_ifc): emit analytic IFC solids from each shape's
         # NGEOM blob — no ifcopenshell/OCC. Needs an on-disk destination + lazy ShapeProxy shapes
         # (pairs with from_ifc(reader="native")). Raises if no shape carries a blob.
-        # ``writer=None`` asks select_ifc_backend for a writer of every element kind (ifcopenshell
-        # where installed; the native writer otherwise, or with ADAPY_IFC_BACKEND=native).
+        # ``writer=None`` asks select_ifc_backend for a writer of every element kind that also has
+        # what this call asks for (``write_requirements``): an in-memory file, the streaming writer,
+        # the FEM model, a representation override or IFC2X3 are the ifcopenshell writer's. The
+        # native writer is picked first where ``native_caps`` declares it complete.
         from ada.cadit.ifc.backend import (
-            CAP_WRITE_FILE_OBJECT,
-            CAP_WRITE_TYPED,
             OP_WRITE,
             select_ifc_backend,
+            write_requirements,
         )
 
-        require = {CAP_WRITE_TYPED}
-        if destination == "object":
-            require.add(CAP_WRITE_FILE_OBJECT)
+        schema = (self.metadata or {}).get("schema")
+        require = write_requirements(
+            file_object=destination == "object",
+            streaming=bool(streaming),
+            include_fem=bool(include_fem),
+            geom_repr_override=geom_repr_override is not None,
+            schema=schema,
+        )
         backend = select_ifc_backend(writer, operation=OP_WRITE, require=require)
         if backend.name == "native" and writer is None and destination == "object":
             backend = select_ifc_backend("ifcopenshell", operation=OP_WRITE)
         if backend.name == "native":
-            backend.write(self, destination)
+            kwargs = (
+                {"schema": str(schema).upper()} if schema and str(schema).upper() in ("IFC4", "IFC4X3_ADD2") else {}
+            )
+            backend.write(self, destination, **kwargs)
             if validate:
                 ifcopenshell.validate.validate(str(destination), logger)
             logger.info("IFC file creation complete (native)")

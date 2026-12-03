@@ -144,7 +144,23 @@ def _exact_sweep(geom) -> dict | None:
         return None
 
 
-def _shape_records(assembly, plan=None):
+def schema_info(schema: str = "IFC4X3_ADD2"):
+    """The schema answers the plan's entity choices need (``plan.classes.IfcSchemaInfo``), for a
+    file written natively in ``schema``: from ifcopenshell's schema tables where it is installed
+    (a lookup, no file), else taken as stated (adacpp validates what it writes)."""
+    from ada.cadit.ifc.plan.classes import PassThroughSchemaInfo
+
+    try:
+        import ifcopenshell.ifcopenshell_wrapper  # noqa: F401
+
+        from ada.cadit.ifc.write.entity_choice import IfcOpenShellSchemaInfo
+
+        return IfcOpenShellSchemaInfo.for_schema(schema)
+    except Exception:  # noqa: BLE001 - no ifcopenshell (the browser): pass requests through
+        return PassThroughSchemaInfo(schema)
+
+
+def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
     """(name, blob, rgba|None, transforms|None, paths|None[, description]) per emittable product
     + a skip count, from the export plan."""
     import numpy as np
@@ -160,7 +176,11 @@ def _shape_records(assembly, plan=None):
     )
     from ada.cadit.ngeom.serialize import _Encoder, _Unsupported
 
-    plan = plan if plan is not None else build_export_plan(assembly)
+    if plan is None:
+        from ada.cadit.ifc.plan.model import prepare_model_for_export
+
+        prepare_model_for_export(assembly)
+        plan = build_export_plan(assembly, schema_info(schema))
     with_members = member_records_version() >= 1
     with_products = writer_records_version() >= 1
     with_profiles = writer_records_version() >= 2
@@ -259,19 +279,23 @@ def _shape_records(assembly, plan=None):
             records.append((name, bytes(blob), prod.color, tfs, None, product_record(prod, blob_placed=False)))
         else:
             records.append((name, bytes(blob), prod.color, tfs, legacy_path(prod)))
+    if with_products:
+        for port in plan.site_ports:  # a product with no body and no container
+            records.append((port.name, b"", None, None, None, port.as_record()))
     return records, skipped, plan
 
 
 def native_write_ifc(assembly, out_path: str | pathlib.Path, schema: str = "IFC4X3_ADD2") -> dict:
     """Write ``assembly`` to an IFC file natively. Returns the losslessness audit dict
-    (solids_in/out, faces_in/out/dropped, drop_reasons). Raises if no shape yields an NGEOM blob."""
+    (solids_in/out, faces_in/out/dropped, drop_reasons). Raises if no shape yields an NGEOM blob
+    and the installed adacpp cannot write a model without products (writer records < 1)."""
     import adacpp
 
     from ada.base.units import Units
     from ada.cadit.ifc.native_caps import writer_records_version
 
-    records, skipped, plan = _shape_records(assembly)
-    if not records:
+    records, skipped, plan = _shape_records(assembly, schema=schema)
+    if not records and writer_records_version() < 1:
         raise RuntimeError("native IFC writer: no shape yields an NGEOM blob (stored or via solid_geom())")
     if skipped:
         logger.warning("native IFC writer: %d object(s) skipped (no NGEOM-serializable geometry)", skipped)
