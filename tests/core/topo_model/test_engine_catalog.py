@@ -54,6 +54,37 @@ def test_register_capabilities_is_idempotent_and_flags_grouping():
     assert default["supports_grouping"] is True
 
 
+# ── loft_profile: what an engine understands of loft_members ──
+
+
+def test_builtin_engine_advertises_loft_profile():
+    profile = BUILTIN_ENGINES["adapy-default"]["loft_profile"]
+    assert profile["owns_structure"] is True
+    assert set(profile["station_types"]) == {"rectangle", "circle", "intersection"}
+    assert {"NAME", "INCLUDE", "LOFT_AXIS"} <= set(profile["honours"])
+
+
+def test_specs_advertise_builtins_loft_profile():
+    specs = {s["slug"]: s for s in procedural_engine_specs()}
+    assert specs["adapy-default"]["loft_profile"]["owns_structure"] is True
+
+
+def test_a_registration_without_loft_profile_omits_the_key():
+    # Additive: an engine that never mentions loft_profile carries no such key
+    # (never a falsy placeholder), same as the exact-dict assertion above pins
+    # for supports_grouping alone.
+    register_procedural_engine_capabilities("no-loft-engine", supports_grouping=False)
+    spec = next(s for s in procedural_engine_specs() if s["slug"] == "no-loft-engine")
+    assert "loft_profile" not in spec
+
+
+def test_a_registration_carries_its_loft_profile():
+    profile = {"station_types": ["rectangle"], "owns_structure": False, "honours": ["INCLUDE"]}
+    register_procedural_engine_capabilities("loft-engine", supports_grouping=False, loft_profile=profile)
+    spec = next(s for s in procedural_engine_specs() if s["slug"] == "loft-engine")
+    assert spec["loft_profile"] == profile
+
+
 # ── adapy-default acts on a grouped doc (per-structure placement) ────
 
 

@@ -45,6 +45,14 @@ _BUILTIN_ENGINE = {
     # models, each placed at its origin (see ada.topo_model.structures); a doc
     # with no groups still compiles the single model it always did.
     "supports_grouping": True,
+    # What adapy-default understands of loft_members -- see
+    # ada.topo_model.engine_catalog.register_procedural_engine_capabilities'
+    # ``loft_profile`` doc for the shape.
+    "loft_profile": {
+        "station_types": ["rectangle", "circle", "intersection"],
+        "owns_structure": True,
+        "honours": ["NAME", "INCLUDE", "LOFT_AXIS"],
+    },
     "doc": {"kind": "builtin", "entrypoint": "ada.topo_model.wasm_compile:compile_doc", "supports_excel": True},
 }
 # Kept ada-free here (slim API): the built-ins as the viewer lists them. Every
@@ -141,6 +149,7 @@ def _local_engine(queue: JobQueue, engine_id: str) -> dict | None:
         "revision": 0,
         "origin": "local",
         "supports_grouping": bool(spec.get("supports_grouping", False)),
+        "loft_profile": spec.get("loft_profile"),
         "field_help": field_help_for(spec),
         "doc": {"kind": "server", "entrypoint": spec["entrypoint"]},
     }
@@ -198,7 +207,10 @@ async def scope_engine_list(request: Request, scope_obj: Scope, ctx: RestContext
         e["origin"] = "db"
     # Built-ins first, then the scope's registered engines.
     summaries = [
-        {k: e[k] for k in ("id", "slug", "name", "description", "revision", "origin", "supports_grouping")}
+        {
+            k: e[k]
+            for k in ("id", "slug", "name", "description", "revision", "origin", "supports_grouping", "loft_profile")
+        }
         for e in _BUILTIN_ENGINES
     ]
     # Fold each engine's advertised capability flags (from live, non-stale
@@ -212,6 +224,9 @@ async def scope_engine_list(request: Request, scope_obj: Scope, ctx: RestContext
         summary["supports_grouping"] = bool(
             spec.get("supports_grouping") if spec is not None else summary.get("supports_grouping", False)
         )
+        # Same fold for the loft_profile dict capability -- None (no live spec,
+        # no static default) means "advertises no loft capability", not False.
+        summary["loft_profile"] = spec.get("loft_profile") if spec is not None else summary.get("loft_profile")
         # What the doc's columns mean (the builder's field help): adapy's, under a live worker's
         # text for this engine. On every engine, so the viewer reads one place.
         summary["field_help"] = field_help_for(spec)
@@ -242,6 +257,7 @@ async def scope_engine_list(request: Request, scope_obj: Scope, ctx: RestContext
             "revision": 0,
             "origin": "worker",
             "supports_grouping": bool(spec.get("supports_grouping", False)),
+            "loft_profile": spec.get("loft_profile"),
             "field_help": field_help_for(spec),
         }
         for slug, spec in sorted(engine_caps.items())

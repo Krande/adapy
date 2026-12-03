@@ -111,6 +111,16 @@ class EngineBinding(BaseModel):
 # does). A registered engine says the same through its
 # registration (``register_procedural_engine_capabilities(supports_excel=...)``)
 # or its manifest; one that says nothing has one.
+#
+# ``loft_profile`` advertises what an engine understands of ``loft_members``'
+# station stacks, like ``supports_grouping`` but shaped as a dict rather than a
+# bool (see ``ada.topo_model.engine_catalog.register_procedural_engine_capabilities``):
+# ``station_types`` (the ``LoftStation.TYPE`` values it resolves -- an engine
+# ignoring ``"intersection"`` simply omits it), ``owns_structure`` (whether one
+# loft member always belongs to exactly one structure -- its structure row IS
+# the loft), and ``honours`` (which of the additive station/member fields --
+# ``NAME``, ``INCLUDE``, ``LOFT_AXIS`` -- it actually acts on, rather than
+# merely round-tripping). adapy-default honours all of the additive fields above.
 BUILTIN_ENGINES: dict[str, dict] = {
     DEFAULT_ENGINE_SLUG: {
         "name": "adapy default",
@@ -118,6 +128,11 @@ BUILTIN_ENGINES: dict[str, dict] = {
         "entrypoint": "ada.topo_model.wasm_compile:compile_doc",
         "supports_grouping": True,
         "supports_excel": True,
+        "loft_profile": {
+            "station_types": ["rectangle", "circle", "intersection"],
+            "owns_structure": True,
+            "honours": ["NAME", "INCLUDE", "LOFT_AXIS"],
+        },
     },
 }
 
