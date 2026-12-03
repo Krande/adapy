@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.192.7 (2026-12-03)
+
+### Bug Fixes
+
+- No exception text in the asset providers listing
+  ([#645](https://github.com/Krande/adapy/pull/645),
+  [`dfbec11`](https://github.com/Krande/adapy/commit/dfbec1105a9d0fcb0fd5e03d973ae1657e7ba5d5))
+
+
 ## v0.192.6 (2026-12-03)
 
 ### Bug Fixes
