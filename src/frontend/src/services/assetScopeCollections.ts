@@ -302,6 +302,35 @@ export interface AssetRequestOptions {
   pluginId: string;
   decls: readonly PluginJobOption[];
   choices: AssetCollectionRequest | null;
+  /** How to ask the choices job to survey its source again rather than answer from what it knows
+   *  (`asset_request_options.refresh`). Always set when `choices` is: see `parseChoicesRefresh`. */
+  refresh: ChoicesRefresh | null;
+}
+
+/** A choices job's "survey again": `{label?, description?, options?}` on
+ *  `asset_request_options.refresh`. The options are sent over the choices job's own; undeclared,
+ *  they are `{refresh: true}` and the label is "Survey again" -- so every provider gets the button,
+ *  and one that ignores the option simply lists again. */
+export interface ChoicesRefresh {
+  label: string;
+  description: string;
+  options: Readonly<Record<string, unknown>>;
+}
+
+export const DEFAULT_CHOICES_REFRESH: ChoicesRefresh = {
+  label: "Survey again",
+  description: "Asks the provider to survey its source again before listing, instead of answering from what it surveyed last. On a large source this can take minutes.",
+  options: { refresh: true },
+};
+
+function parseChoicesRefresh(raw: unknown): ChoicesRefresh {
+  if (!isRecord(raw)) return DEFAULT_CHOICES_REFRESH;
+  return {
+    label: typeof raw.label === "string" && raw.label.trim() ? raw.label.trim() : DEFAULT_CHOICES_REFRESH.label,
+    description:
+      typeof raw.description === "string" && raw.description.trim() ? raw.description.trim() : DEFAULT_CHOICES_REFRESH.description,
+    options: isRecord(raw.options) && Object.keys(raw.options).length ? { ...raw.options } : DEFAULT_CHOICES_REFRESH.options,
+  };
 }
 
 function parseRequestOptions(pluginId: string, spec: Record<string, unknown>): AssetRequestOptions | null {
@@ -312,7 +341,8 @@ function parseRequestOptions(pluginId: string, spec: Record<string, unknown>): A
   const byName = new Map(declaredOptions(spec).map((d) => [d.name, d]));
   const decls = names.map((n) => byName.get(n)).filter((d): d is PluginJobOption => !!d);
   if (!decls.length) return null;
-  return { pluginId, decls, choices: parseRequest(pluginId, raw.choices, requiresAdminOf(spec)) };
+  const choices = parseRequest(pluginId, raw.choices, requiresAdminOf(spec));
+  return { pluginId, decls, choices, refresh: choices ? parseChoicesRefresh(raw.refresh) : null };
 }
 
 /** A declared request: `asset_collection_request` on a plugin spec.
