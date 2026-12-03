@@ -268,6 +268,10 @@ export interface MassGlyph {
    * Mass magnitude (drives glyph size).
    */
   mass: number;
+  /**
+   * What this point mass represents: equipment mass, a DESIGN_MASS tuning mass, or a plain point mass. Omitted when the source did not say -- the viewer then treats it as a plain point mass.
+   */
+  kind?: "equipment" | "design" | "point";
   [k: string]: unknown;
 }
 export interface BcGlyph {

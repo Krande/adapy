@@ -43,7 +43,12 @@
       "properties": {
         "name": { "type": "string", "description": "Mass point name." },
         "position": { "$ref": "#/definitions/Vec3", "description": "Mass centre of gravity." },
-        "mass": { "type": "number", "description": "Mass magnitude (drives glyph size)." }
+        "mass": { "type": "number", "description": "Mass magnitude (drives glyph size)." },
+        "kind": {
+          "type": "string",
+          "enum": ["equipment", "design", "point"],
+          "description": "What this point mass represents: equipment mass, a DESIGN_MASS tuning mass, or a plain point mass. Omitted when the source did not say -- the viewer then treats it as a plain point mass."
+        }
       },
       "required": ["position", "mass"]
     },

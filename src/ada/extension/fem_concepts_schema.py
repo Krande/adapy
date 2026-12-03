@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field, RootModel, conint
 
@@ -18,6 +18,12 @@ class MassGlyph(BaseModel):
     name: Optional[str] = Field(None, description="Mass point name.")
     position: Vec3 = Field(..., description="Mass centre of gravity.")
     mass: float = Field(..., description="Mass magnitude (drives glyph size).")
+    kind: Optional[Literal["equipment", "design", "point"]] = Field(
+        None,
+        description="What this point mass represents: equipment mass, a DESIGN_MASS tuning mass, or a "
+        "plain point mass. Omitted when the source did not say -- the viewer then treats it as a plain "
+        "point mass.",
+    )
 
 
 class BcGlyph(BaseModel):
