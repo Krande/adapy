@@ -13,10 +13,12 @@ import {setRecordSettings, useSceneCameras} from "./sceneCameras";
 import * as sequences from "./sequences";
 
 export interface SequenceDevHooks {
-    /** Start recording; `camera` settings override the Timeline panel's for this take. */
-    start(name: string, camera?: {hz?: number; smoothing?: number; tolerance?: number}): void;
-    /** Stop: a summary of the sequence now on the clock. */
-    stop(): {duration: number; steps: Record<string, number>; cameraKeys: number} | null;
+    /** Start recording; `camera` settings override the Timeline panel's for this take. Returns the
+     *  time it started (ms since the epoch), so a scenario places the sequence's 0 in its video. */
+    start(name: string, camera?: {hz?: number; smoothing?: number; tolerance?: number}): number;
+    /** Stop: a summary of the sequence now on the clock -- each channel's step count and the steps'
+     *  times (seconds), which line two recordings of the same run up step by step. */
+    stop(): {duration: number; steps: Record<string, number>; times: Record<string, number[]>; cameraKeys: number} | null;
     /** Store the sequence on the clock in the scope (another one: `scope`, e.g. "user:me"); its key. */
     save(name?: string, scope?: string): Promise<string | null>;
     /** Put a stored sequence on the clock. */
@@ -36,14 +38,20 @@ export function installSequenceDevHooks(): void {
     const hooks: SequenceDevHooks = {
         start: (name, camera) => {
             if (camera) setRecordSettings(camera);
+            const at = Date.now();
             sequences.startSequenceRecording(name);
+            return at;
         },
         stop: () => {
             const doc = sequences.stopSequenceRecording();
             if (!doc) return null;
             const steps: Record<string, number> = {};
-            for (const [id, c] of Object.entries(doc.channels)) steps[id] = c.steps.length;
-            return {duration: doc.duration, steps, cameraKeys: doc.camera?.keys.length ?? 0};
+            const times: Record<string, number[]> = {};
+            for (const [id, c] of Object.entries(doc.channels)) {
+                steps[id] = c.steps.length;
+                times[id] = c.steps.map((s) => Math.round(s.t * 1000) / 1000);
+            }
+            return {duration: doc.duration, steps, times, cameraKeys: doc.camera?.keys.length ?? 0};
         },
         save: (name, scope) => sequences.saveSequence(name, scope),
         open: async (key, scope) => (await sequences.openStoredSequence(key, scope)) !== null,

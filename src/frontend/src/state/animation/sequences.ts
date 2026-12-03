@@ -26,6 +26,7 @@ import {
     type AnimatedSequenceDoc,
 } from "./animatedSequence";
 import {captureBuilderSession, registerBuilderChannels, restoreBuilderSession, type BuilderSession} from "./builderChannels";
+import {formInputChannel} from "./formInputChannel";
 import {captureLayout, layoutChannel, restoreLayout, type LayoutValue} from "./layoutChannel";
 import {registerSequenceChannel} from "./sequenceChannels";
 import {cameraDirector, viewShot} from "./cameraDirector";
@@ -61,6 +62,7 @@ export function sequencePlayer(): SequencePlayer {
     if (player) return player;
     registerBuilderChannels();
     registerSequenceChannel(layoutChannel);
+    registerSequenceChannel(formInputChannel);
     cameraDirector();
     player = new SequencePlayer({
         clock: playbackClock,
