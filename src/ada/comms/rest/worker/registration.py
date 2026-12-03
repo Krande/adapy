@@ -112,6 +112,19 @@ def _connection_specs_for_heartbeat(capabilities: list[str]) -> list[dict]:
     return out
 
 
+def _serves_default_pool(capabilities: list[str]) -> bool:
+    """Whether this worker pulls from the default (``base``) pool -- where core's clash passes and
+    checkers run (they advertise ``capability: None``, which the API routes to that pool).
+
+    Only such a worker imports ``ada.clash.identify`` to register them. That import registers the
+    convex-contact checker only where adacpp can run it, so it imports adacpp (and gmsh's native
+    library with it); a worker scoped to a plugin's pool could not run those checks anyway, and
+    should neither pay for that probe at startup nor die with it when the native library is broken.
+    A plugin's own passes and checkers still list: they are in the registry whoever imports what.
+    """
+    return any(capability_token(c) == "base" for c in capabilities)
+
+
 def _clash_passes_for_heartbeat(capabilities: list[str]) -> list[dict]:
     """This worker's registered clash PASSES, in the same catalog shape as the connection specs.
 
@@ -128,19 +141,20 @@ def _clash_passes_for_heartbeat(capabilities: list[str]) -> list[dict]:
     attributed unambiguously and answers ``None`` rather than a guess.
     """
     try:
-        from ada.clash.identify import CORE_PASS_NAMES
+        from ada.clash.builtin_names import CORE_PASS_NAMES
         from ada.clash.passes import list_passes
     except Exception:
         logger.exception("worker: ada.clash unavailable for the clash_passes heartbeat (non-fatal)")
         return []
 
-    try:
-        # Importing `identify` is what registers core's three passes -- they are registered at
-        # import, not at check time, for the same reason `register_builtin_specs` is called here:
-        # a pass that only appeared once a check had run would flicker on the panel's first load.
-        import ada.clash.identify  # noqa: F401,PLC0415 - imported for its registration side effect
-    except Exception:
-        logger.exception("worker: core clash passes unavailable for the heartbeat (non-fatal)")
+    if _serves_default_pool(capabilities):
+        try:
+            # Importing `identify` is what registers core's three passes -- they are registered at
+            # import, not at check time, for the same reason `register_builtin_specs` is called here:
+            # a pass that only appeared once a check had run would flicker on the panel's first load.
+            import ada.clash.identify  # noqa: F401,PLC0415 - imported for its registration side effect
+        except Exception:
+            logger.exception("worker: core clash passes unavailable for the heartbeat (non-fatal)")
 
     own = sorted({t for c in capabilities if (t := capability_token(c)) and t != "base"})
     own_capability = own[0] if len(own) == 1 else None
@@ -174,7 +188,8 @@ def _clash_checkers_for_heartbeat(capabilities: list[str]) -> list[dict]:
     which is why the API refuses to route one rather than guess.
     """
     try:
-        import ada.clash.identify  # noqa: F401,PLC0415 - registers core's passes, which core's checker lists
+        if _serves_default_pool(capabilities):
+            import ada.clash.identify  # noqa: F401,PLC0415 - registers core's passes, which core's checker lists
         from ada.clash.builtin_names import CORE_CHECKERS
         from ada.clash.passes import list_checkers
     except Exception:

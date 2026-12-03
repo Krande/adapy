@@ -19,7 +19,7 @@ from fastapi import HTTPException
 
 from ada.config import logger
 
-from .converter import TARGET_FORMATS, is_derived_key
+from .converter import is_derived_key, target_formats
 from .converters.keys import file_sidecar_keys, is_file_sidecar_key, joint_thumb_keys
 from .scope import Scope
 from .storage import Storage
@@ -91,7 +91,7 @@ def derived_source_of(derived_key: str) -> tuple[str, str] | None:
     # `.sif`; fall back to the bare match otherwise (avoids
     # mis-attributing a non-SIF source whose name happens to
     # contain `.s<digits>.`).
-    for tgt in TARGET_FORMATS:
+    for tgt in target_formats():
         suffix = "." + tgt
         if stripped.endswith(suffix):
             without_tgt = stripped[: -len(suffix)]

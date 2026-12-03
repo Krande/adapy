@@ -95,12 +95,11 @@ def is_fea_artefact_source(src_key_or_path) -> bool:
     return suffix in FEA_ARTEFACT_SOURCE_EXTS
 
 
-# ``TARGET_FORMATS`` is computed at the bottom of this module from
-# :class:`ConverterRegistry.all_targets` once every ``@converter``
-# registration has fired. Module-level so other code can
-# ``from .converter import TARGET_FORMATS`` without paying a method
-# call on every check. The set's content is the same shape it always
-# was (no leading dots; ``{"glb", "ifc", "xml", ...}``).
+# ``TARGET_FORMATS`` is the facade's snapshot of
+# :class:`ConverterRegistry.all_targets`, taken on first access once the
+# built-in families have registered (see ``converter.target_formats``).
+# The set's content is the same shape it always was (no leading dots;
+# ``{"glb", "ifc", "xml", ...}``).
 
 
 def _ext(key: str) -> str:
@@ -581,9 +580,9 @@ def is_fea_result_key(key: str) -> bool:
 def _target_formats() -> frozenset[str]:
     """The facade's ``TARGET_FORMATS`` snapshot (taken once every built-in family has registered),
     read at call time so this module carries no import-time dependency on the facade."""
-    from ..converter import TARGET_FORMATS
+    from ..converter import target_formats
 
-    return TARGET_FORMATS
+    return target_formats()
 
 
 #: Per-file siblings written BESIDE a user file (not under ``_derived/``): the export provenance
