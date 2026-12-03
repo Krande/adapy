@@ -163,6 +163,7 @@ def new_run_record(
     ``{"kind", "key"}`` of what the run is on (``ada.simulation.subjects``); ``batch`` is
     ``{"id", "label", "source"}`` of the runs it was started with (``ada.simulation.batches``,
     already checked), or None."""
+    gate = provider.get("access_gate")
     return {
         "schema": RUN_SCHEMA,
         "run_id": _checked(run_id),
@@ -171,6 +172,9 @@ def new_run_record(
             "domain": str(provider.get("domain") or ""),
             "engine": str(provider.get("engine") or ""),
             "version": str(provider.get("version") or ""),
+            # The scope-gated plugin its runs are under: kept, so who may see the run is decided
+            # from the record, whether or not a worker of the provider is online later.
+            **({"access_gate": gate.strip().lower()} if isinstance(gate, str) and gate.strip() else {}),
         },
         "kind": kind,
         "subject": {"kind": str(subject["kind"]), "key": str(subject["key"])} if subject else None,

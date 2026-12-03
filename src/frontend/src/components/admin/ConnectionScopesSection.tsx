@@ -39,9 +39,18 @@ const ConnectionScopesSection: React.FC<{rows: readonly SpecProviderScopeRow[]}>
         })();
     }, []);
 
+    // `change` must not read the event: it runs after an await, by which time React has put the
+    // controlled select / checkbox back to the value it drew, so a choice read from it then is the
+    // old one and the save writes nothing new. The handlers below read the control when it fires.
     const persist = useCallback(async (capability: string, change: (m: ConnectionScopesMap) => ConnectionScopesMap) => {
         setBusy(capability);
         setError(null);
+        let previous: ConnectionScopesMap | null = null;
+        // Shown at once, so the control keeps the choice while it is saved.
+        setMap((cur) => {
+            previous = cur;
+            return change(cur);
+        });
         try {
             // Applied to the STORED value, so another admin's edit to another pool is kept.
             const latest = parseConnectionScopes(await viewerApi.getPublicSetting(CONNECTION_SCOPES_KEY).catch(() => null));
@@ -49,6 +58,7 @@ const ConnectionScopesSection: React.FC<{rows: readonly SpecProviderScopeRow[]}>
             await viewerApi.adminSetSetting(CONNECTION_SCOPES_KEY, serialiseConnectionScopes(next));
             setMap(next);
         } catch (e) {
+            if (previous) setMap(previous);
             setError(e instanceof Error ? e.message : String(e));
         } finally {
             setBusy(null);
@@ -95,9 +105,10 @@ const ConnectionScopesSection: React.FC<{rows: readonly SpecProviderScopeRow[]}>
                                     value={scopes === null ? "all" : "some"}
                                     disabled={busy === cap}
                                     aria-label={`Scopes offering ${cap}'s connection specs`}
-                                    onChange={(e) =>
-                                        void persist(cap, (m) => withScopes(m, cap, e.target.value === "all" ? null : []))
-                                    }
+                                    onChange={(e) => {
+                                        const restricted = e.target.value !== "all";
+                                        void persist(cap, (m) => withScopes(m, cap, restricted ? [] : null));
+                                    }}
                                 >
                                     <option value="all">Every scope</option>
                                     <option value="some">Only the scopes ticked</option>
@@ -111,7 +122,10 @@ const ConnectionScopesSection: React.FC<{rows: readonly SpecProviderScopeRow[]}>
                                                 type="checkbox"
                                                 checked={scopes.includes(row.key)}
                                                 disabled={busy === cap}
-                                                onChange={(e) => void persist(cap, (m) => toggleScope(m, cap, row.key, e.target.checked))}
+                                                onChange={(e) => {
+                                                    const on = e.target.checked;
+                                                    void persist(cap, (m) => toggleScope(m, cap, row.key, on));
+                                                }}
                                             />
                                             <span className={row.stale ? "text-gray-400" : ""}>{row.label}</span>
                                         </label>

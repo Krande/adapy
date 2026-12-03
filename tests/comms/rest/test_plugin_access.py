@@ -9,6 +9,7 @@ import os
 import pathlib
 import re
 import tempfile
+import time
 import uuid
 
 os.environ.setdefault("ADA_VIEWER_STORAGE_KIND", "local")
@@ -30,8 +31,10 @@ from ada.comms.rest.config import (  # noqa: E402
 )
 from ada.comms.rest.routes import plugin_access as routes  # noqa: E402
 from ada.simulation import (  # noqa: E402
+    declare_access_gate,
     register_simulation_provider,
     simulation_provider_specs,
+    unregister_simulation_provider,
 )
 from ada.simulation.testing import FakeSimulationProvider  # noqa: E402
 
@@ -398,6 +401,153 @@ def test_the_bindings_setting_is_checked_when_it_is_written(gated):
     assert gated.post(url, json={"value": "nope"}).status_code == 400
     r = gated.post(url, json={"value": '{"simulation_providers": {"robot": "Robot-Sim"}}'})
     assert r.status_code == 200 and r.json()["value"] == '{"simulation_providers": {"robot": "robot-sim"}}'
+
+
+# --- a gated provider's runs, with no worker of it online -----------------------------------------
+
+
+def _wait_done(c, run_id: str, scope: str = "user:me", timeout_s: float = 60.0) -> dict:
+    deadline = time.monotonic() + timeout_s
+    run: dict = {}
+    while time.monotonic() < deadline:
+        r = c.get(f"/api/scopes/{scope}/simulations/{run_id}")
+        assert r.status_code == 200, r.text
+        run = r.json()["run"]
+        if run["status"] in ("done", "error", "cancelled"):
+            return run
+        time.sleep(0.02)
+    raise AssertionError(f"run {run_id} did not end: {run}")
+
+
+def _go_offline(provider_id: str = "gated-sim") -> None:
+    """The provider's worker is gone: nothing serves it any more. What is left is what the plugin
+    declared where the API imports it (its ``ada.plugins`` entry point)."""
+    unregister_simulation_provider(provider_id)
+    declare_access_gate(provider_id, GATE)
+
+
+@pytest.fixture
+def stored_run(gated):
+    """A done run of the gated provider in the caller's personal scope, its worker since gone."""
+    gated.switches.rows.append(_row("scope", SCOPE, True))
+    r = _start(gated, "gated-sim")
+    assert r.status_code == 200, r.text
+    run = _wait_done(gated, r.json()["run"]["run_id"])
+    assert run["status"] == "done" and run["artefacts"], run
+    # The record keeps the gate the run is under.
+    assert run["provider"]["access_gate"] == GATE
+    gated.switches.rows.clear()
+    _go_offline()
+    assert all(p["id"] != "gated-sim" for p in gated.get("/api/simulation/providers").json()["providers"])
+    return run
+
+
+def test_the_gate_is_offered_to_the_admin_with_no_worker_online(gated):
+    _go_offline()
+    gates = {g["id"]: g["sources"] for g in gated.get("/api/admin/plugin-access").json()["gates"]}
+    # No switch names it and no worker advertises it: the declaration alone lists it.
+    assert gates[GATE] == ["declared:simulation_provider:gated-sim"]
+    # And it can be granted and revoked.
+    ref = {"principal_kind": "scope", "principal": SCOPE, "plugin_id": GATE}
+    assert gated.put("/api/admin/plugin-access", json={**ref, "enabled": True}).status_code == 200
+    assert gated.get("/api/scopes/user:me/plugin-access").json()["enabled"] == [GATE]
+    assert gated.request("DELETE", "/api/admin/plugin-access", json=ref).json() == {"removed": True}
+    assert gated.get("/api/scopes/user:me/plugin-access").json()["enabled"] == []
+
+
+def test_a_declared_gate_gates_the_provider_without_its_spec():
+    plugins.reset_registry()
+    try:
+        declare_access_gate("robot", "Robot-Sim")
+        assert pa.gates_for({}, "robot", "simulation_providers", pa.parse_bindings(None)) == {GATE}
+        assert pa.gates_for({}, "robot", "plugin_jobs", pa.parse_bindings(None)) == set()
+        with pytest.raises(ValueError):
+            declare_access_gate("Not An Id", GATE)
+    finally:
+        plugins.reset_registry()
+
+
+def test_an_ungranted_scope_neither_lists_nor_reads_nor_fetches_the_runs(gated, stored_run):
+    run_id = stored_run["run_id"]
+    listed = gated.get("/api/scopes/user:me/simulations").json()
+    assert listed["runs"] == []
+    r = gated.get(f"/api/scopes/user:me/simulations/{run_id}")
+    assert _refused(r) and r.json()["detail"]["plugin"] == GATE, r.text
+    key = stored_run["artefacts"][0]["key"]
+    r = gated.get(f"/api/scopes/user:me/blobs/{key}")
+    assert _refused(r), r.text
+    # The record itself is a file of the run, and it is not served either.
+    assert _refused(gated.get(f"/api/scopes/user:me/blobs/_simulations/{run_id}/run.json"))
+
+
+def test_a_granted_scope_replays_the_runs_with_no_worker_online(gated, stored_run):
+    run_id = stored_run["run_id"]
+    gated.switches.rows.append(_row("scope", SCOPE, True))
+    listed = gated.get("/api/scopes/user:me/simulations").json()
+    assert [r["run_id"] for r in listed["runs"]] == [run_id]
+    run = _wait_done(gated, run_id)
+    assert run["status"] == "done"
+    for artefact in run["artefacts"]:
+        r = gated.get(f"/api/scopes/user:me/blobs/{artefact['key']}")
+        assert r.status_code == 200, (artefact["key"], r.text)
+    # Starting a new one is what needs the worker.
+    assert _start(gated, "gated-sim").status_code in (404, 409)
+
+
+def test_a_user_switch_off_hides_the_runs_where_the_scope_is_on(gated, stored_run):
+    gated.switches.rows += [_row("scope", SCOPE, True), _row("user", ME, False)]
+    assert gated.get("/api/scopes/user:me/simulations").json()["runs"] == []
+    assert _refused(gated.get(f"/api/scopes/user:me/simulations/{stored_run['run_id']}"))
+
+
+@pytest.fixture
+def legacy_run(gated):
+    """A done run stored before records kept their gate: provider ``robot``, no ``access_gate`` on the record,
+    in a batch. Its worker is since gone; the plugin declares ``robot`` -> the gate where the API imports it."""
+    register_simulation_provider(FakeSimulationProvider("robot"))
+    r = gated.post(
+        "/api/scopes/user:me/simulations",
+        json={"provider": "robot", "parameters": {"steps": 1}, "batch": {"id": "legacy-b1", "label": "old press"}},
+    )
+    assert r.status_code == 200, r.text
+    run = _wait_done(gated, r.json()["run"]["run_id"])
+    assert run["status"] == "done" and run["artefacts"], run
+    assert "access_gate" not in run["provider"], "the shape of a record written before the gate was kept"
+    unregister_simulation_provider("robot")
+    declare_access_gate("robot", GATE)
+    return run
+
+
+def test_a_legacy_record_is_gated_by_its_provider_id_for_an_ungranted_scope(gated, legacy_run):
+    run_id = legacy_run["run_id"]
+    assert gated.get("/api/scopes/user:me/simulations").json()["runs"] == []
+    assert gated.get("/api/scopes/user:me/simulations?batch=legacy-b1").json()["runs"] == []
+    assert gated.get("/api/scopes/user:me/simulations/batches").json()["batches"] == []
+    assert gated.get("/api/scopes/user:me/simulations/batches/legacy-b1").status_code == 404
+    r = gated.get(f"/api/scopes/user:me/simulations/{run_id}")
+    assert _refused(r) and r.json()["detail"]["plugin"] == GATE, r.text
+    for artefact in legacy_run["artefacts"]:
+        assert _refused(gated.get(f"/api/scopes/user:me/blobs/{artefact['key']}")), artefact["key"]
+
+
+def test_a_legacy_record_is_seen_by_a_granted_scope_with_no_worker_online(gated, legacy_run):
+    run_id = legacy_run["run_id"]
+    assert all(p["id"] != "robot" for p in gated.get("/api/simulation/providers").json()["providers"])
+    gated.switches.rows.append(_row("scope", SCOPE, True))
+    assert [x["run_id"] for x in gated.get("/api/scopes/user:me/simulations").json()["runs"]] == [run_id]
+    assert [b["id"] for b in gated.get("/api/scopes/user:me/simulations/batches").json()["batches"]] == ["legacy-b1"]
+    assert gated.get(f"/api/scopes/user:me/simulations/{run_id}").status_code == 200
+    for artefact in legacy_run["artefacts"]:
+        assert gated.get(f"/api/scopes/user:me/blobs/{artefact['key']}").status_code == 200, artefact["key"]
+
+
+def test_an_ungated_providers_runs_are_seen_as_before(gated):
+    r = _start(gated, "plain-sim")
+    assert r.status_code == 200
+    run = _wait_done(gated, r.json()["run"]["run_id"])
+    assert "access_gate" not in run["provider"]
+    assert [x["run_id"] for x in gated.get("/api/scopes/user:me/simulations").json()["runs"]] == [run["run_id"]]
+    assert gated.get(f"/api/scopes/user:me/blobs/{run['artefacts'][0]['key']}").status_code == 200
 
 
 # --- live Postgres ------------------------------------------------------------------------------

@@ -55,6 +55,17 @@ export function modeHasOwnProvider<P extends ScopedProvider>(
 }
 
 /**
+ * What the panel says when nothing here can start a run -- no provider of the mode is listed, or none
+ * listed has a worker online -- while the scope has runs: starting is what is missing, and the runs
+ * already there open as always (their results are the scope's files, not the worker's). Null when
+ * there are no runs to say it of.
+ */
+export function startUnavailableNote(runCount: number): string | null {
+  if (runCount <= 0) return null;
+  return "New runs cannot be started until a worker is online. The runs below can still be opened and replayed.";
+}
+
+/**
  * The mode to switch to before a run's result opens: the provider's declared mode, when the UI on
  * screen offers it and it is not already the active one; else null (stay).
  */

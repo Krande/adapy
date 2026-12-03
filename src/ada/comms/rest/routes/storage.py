@@ -40,6 +40,7 @@ from .deps import (
     content_encoding_for,
     format_label,
     is_accepted_source,
+    optional_pool,
     parse_move_body,
     parse_rename_body,
     rest_context,
@@ -281,6 +282,39 @@ async def _serve_blob_range(
     )
 
 
+def _run_id_of_key(key: str) -> str | None:
+    """The run a key of a simulation run's directory belongs to (``_simulations/<run_id>/...``, or
+    what was derived from it under ``_derived/``), else None."""
+    clean = key.lstrip("/")
+    if clean.startswith("_derived/"):
+        clean = clean[len("_derived/") :]
+    parts = clean.split("/")
+    if len(parts) < 3 or parts[0] != "_simulations" or not parts[1] or parts[1].startswith("_"):
+        return None
+    return parts[1]
+
+
+async def _require_run_access(
+    ctx: RestContext, request: Request, user: User, scope_obj: Scope, key: str
+) -> dict | None:
+    """403 (``plugin_access_off``) for a file of a run of a scope-gated provider that is not turned on
+    for ``user`` here (``plugin_access.RunAccess``); the run's record when the key is a run's, else None."""
+    from ..plugin_access import RunAccess
+    from ..simulation_runs import read_run
+
+    run_id = _run_id_of_key(key)
+    if run_id is None:
+        return None
+    try:
+        record = await read_run(ctx.storage, scope_obj, run_id)
+    except Exception:  # noqa: BLE001 - an unreadable record names no provider: the file is served as before
+        return None
+    if record is None:
+        return None
+    (await RunAccess.load(optional_pool(request), user, scope_obj)).require(record)
+    return record
+
+
 @router.get("/scopes/{scope}/blobs/{key:path}")
 async def api_scope_blob_get(
     key: str,
@@ -295,11 +329,14 @@ async def api_scope_blob_get(
 
     storage = ctx.storage
     _reject_preference_key(key)
+    # A run's file is read where the run may be seen: a gated provider's only where it is on.
+    record = await _require_run_access(ctx, request, user, scope_obj, key)
     # An artefact of a run handed off to a remote Ada Studio is read from the remote, ranges and all.
     relay = relay_of(request)
     if relay is not None and is_simulation_key(key):
-        run_id = key.lstrip("/").split("/")[1] if key.lstrip("/").count("/") >= 2 else None
-        record = await read_run(storage, scope_obj, run_id) if run_id else None
+        if record is None:
+            run_id = key.lstrip("/").split("/")[1] if key.lstrip("/").count("/") >= 2 else None
+            record = await read_run(storage, scope_obj, run_id) if run_id else None
         if record is not None and record.get("remote"):
             return await relay.proxy_blob(record, key, request)
     # A granted provider dataset's blob -- a delivery's mesh ``url``, a build's derived key -- is
@@ -1014,6 +1051,7 @@ async def api_scope_download_url(
     if not key:
         raise HTTPException(status_code=400, detail="key required")
     _reject_preference_key(key)
+    await _require_run_access(ctx, request, user, scope_obj, key)
     # A read like GET /blobs: a granted dataset's blob is presigned where it lies, the store.
     read_scope = await _read_scope(ctx, request, scope_obj, key)
     meta = await storage.head(read_scope, key)

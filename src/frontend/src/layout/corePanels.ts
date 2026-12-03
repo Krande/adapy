@@ -39,7 +39,7 @@ import { useOptionsStore } from "@/state/optionsStore";
 import { useSceneInfoStore } from "@/state/sceneInfoStore";
 import { SEARCH_WINDOW_TITLE, useSearchWindowStore } from "@/state/searchWindowStore";
 import { useServerInfoStore } from "@/state/serverInfoStore";
-import { useSimulationStore } from "@/state/simulationStore";
+import { simulationsOffered, useSimulationStore } from "@/state/simulationStore";
 import { useTableNavStore } from "@/state/tableNavStore";
 import { useTreeViewStore } from "@/state/treeViewStore";
 import { useViewerPanelStore, type ViewerPanel } from "@/state/viewerPanelStore";
@@ -516,9 +516,10 @@ export function corePanelSpecs(): PanelSpec[] {
       frame: "host",
     },
     {
-      // Simulation providers and the scope's runs. Offered once the server lists a provider
-      // (the list is fetched at sign-in, see AuthGate), so a deployment without any shows no
-      // button for it.
+      // Simulation providers and the scope's runs. Offered once the server lists a provider, or
+      // the open scope has runs the caller may see (both fetched at sign-in, the runs again on
+      // every scope switch: AuthGate, state/simulationScopeSync) -- so runs whose provider has no
+      // worker online can still be replayed, and a deployment with neither shows no button for it.
       id: CORE_PANEL_IDS.simulations,
       title: "Robotic Simulations",
       icon: SimulationRunsIcon,
@@ -531,7 +532,7 @@ export function corePanelSpecs(): PanelSpec[] {
         (s) => s.panelOpen,
         (open, s) => s.setPanelOpen(open),
       ),
-      available: (env) => env.restMode !== false && useSimulationStore.getState().providers.length > 0,
+      available: (env) => env.restMode !== false && simulationsOffered(useSimulationStore.getState()),
       // Its plugin sections are given a plugin context, which reads the viewer's stores.
       constraints: { requiresRest: true, requiresViewerProvider: true },
       placement: column(110),

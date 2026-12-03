@@ -295,7 +295,7 @@ that does not opt in is never looked up.
 | Where | Declaration |
 |---|---|
 | Frontend registration | `registerPlugin({..., access: "scope"})`, or `access: {gate: "<id>"}` to share one switch between registrations; `PropertyProvider.access` / `CommandSpec.access` (a gate id) for what is registered outside `registerPlugin` |
-| Simulation provider | an `access_gate = "<id>"` attribute on the provider object (advertised as `access_gate` on its spec) |
+| Simulation provider | an `access_gate = "<id>"` attribute on the provider object (advertised as `access_gate` on its spec), and `ada.simulation.declare_access_gate("<provider>", "<id>")` where the API imports the plugin, so the API knows the gate with no worker of it online |
 | Backend plugin (jobs) | `register_plugin_backend(..., access_gate="<id>")` |
 | Deployment (optional) | the admin-only setting `admin.plugin_access.bindings`: `{"simulation_providers": {"<provider>": "<gate>"}, "plugin_jobs": {"<plugin>": "<gate>"}}`, OR-ed with what workers advertise, so an older worker cannot open a gate |
 
@@ -307,6 +307,12 @@ on a gated provider, and a gated plugin's job, with 403 and the detail
 `{"code": "plugin_access_off", "plugin", "scope", "message"}`; switches that cannot be read refuse with
 503 `plugin_access_unavailable`. Without a database nothing is gated: there is nowhere to keep the
 switches and no admin panel.
+
+A gated provider's runs are seen under the same switch: the scope's run list leaves them out where it
+is off, and reading one, or one of its artefacts, is the same 403. That is decided from the stored run
+record (which keeps the provider's `access_gate`), the bindings and the gates declared in code -- not
+from the workers -- so with no worker of the provider online its runs stay viewable where the gate is
+on (only starting one needs the worker), and the gate stays listed in Admin > Plugins.
 
 #### Worker pools
 

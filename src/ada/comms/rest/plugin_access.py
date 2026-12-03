@@ -25,6 +25,14 @@ to try it.
 Where the gate is enforced on the server: starting a simulation run (``routes/simulations.py`` and
 the connections' batch start), and a plugin's job (``routes/plugin_jobs.py``). The refusal is a 403
 whose detail is ``{"code": "plugin_access_off", "plugin": <gate>, "scope": <prefix>, "message"}``.
+Seeing a gated provider's runs is under the same gate (:class:`RunAccess`): the scope's run list
+leaves them out, reading one is the 403, and so is fetching one of its artefacts. That is decided
+from the stored run record and the gates declared in code, so it holds while no worker of the
+provider is online -- and so does starting a run being refused (409) for want of one.
+
+A provider declares its gate to the API in code (``ada.simulation.declare_access_gate``, made at
+import by the plugin's ``ada.plugins`` entry point), beside what its workers advertise: so the gate
+is listed in Admin > Plugins, and can be granted or revoked, while none of its workers is online.
 
 Which server-side thing belongs to which gate is OR-ed across sources, like the plugin-job admin
 gate (``routes/plugins.PLUGIN_JOB_ADMIN_SETTING``): the declaration a worker advertises, and an
@@ -140,7 +148,27 @@ def gates_for(spec: Mapping | None, ident: str, kind: str, bindings: Mapping[str
     bound = (bindings.get(kind) or {}).get(ident)
     if bound:
         out.add(bound)
+    if kind == "simulation_providers":
+        # Declared in code where the API imports the plugin: holds with no worker online, and for a
+        # run stored before its provider declared a gate.
+        in_code = gate_id(declared_provider_gates().get(ident))
+        if in_code:
+            out.add(in_code)
     return out
+
+
+def declared_provider_gates() -> dict[str, str]:
+    """``{provider id: gate}`` that installed plugins declared in this process
+    (``ada.simulation.declare_access_gate``), worker or not. Empty where the seam cannot be read."""
+    try:
+        from ada.simulation.registry import declared_access_gates
+    except Exception:  # noqa: BLE001 - a slim API without the simulation seam declares nothing
+        return {}
+    try:
+        return declared_access_gates()
+    except Exception:  # noqa: BLE001
+        logger.exception("plugin access: could not read the declared simulation provider gates")
+        return {}
 
 
 def effective_enabled(rows: Iterable[Mapping], gate: str, scope: str, user_sub: str | None) -> bool:
@@ -201,18 +229,66 @@ async def require_plugin_access(pool, user, scope: Scope, gates: Iterable[str]) 
     rows = await rows_for(pool, scope, sub, gates)
     for gate in gates:
         if not effective_enabled(rows, gate, scope.prefix(), sub):
-            raise HTTPException(
-                status_code=403,
-                detail={
-                    "code": ACCESS_OFF_CODE,
-                    "plugin": gate,
-                    "scope": scope.prefix(),
-                    "message": (
-                        f"the plugin {gate!r} is not turned on for this scope or for you; "
-                        "an administrator turns it on under Admin > Plugins"
-                    ),
-                },
-            )
+            raise HTTPException(status_code=403, detail=access_off_detail(gate, scope))
+
+
+class RunAccess:
+    """Who may SEE a scope's simulation runs: a run of a gated provider is listed, read and replayed
+    (its artefacts fetched) only where that gate is on for the caller in the scope, as its start is.
+
+    Decided from the run's stored record (``provider``, which keeps its ``access_gate``), the
+    bindings and the gates declared in code -- never from the workers, so a provider with no worker
+    online keeps its runs viewable where it is on, and hidden where it is not. Reads the switches
+    once (:meth:`load`); a run of an ungated provider is always allowed."""
+
+    def __init__(self, scope: Scope, user_sub: str | None, bindings, rows: list[dict] | None) -> None:
+        self.scope = scope
+        self.user_sub = user_sub
+        self._bindings = bindings
+        #: None: not enforced (no database).
+        self._rows = rows
+
+    @classmethod
+    async def load(cls, pool, user, scope: Scope) -> "RunAccess":
+        sub = getattr(user, "sub", None)
+        if pool is None:
+            return cls(scope, sub, {k: {} for k in BINDING_KINDS}, None)
+        bindings = await read_bindings(pool)
+        return cls(scope, sub, bindings, await rows_for(pool, scope, sub))
+
+    def gates(self, record: Mapping) -> set[str]:
+        provider = record.get("provider") if isinstance(record.get("provider"), Mapping) else {}
+        return gates_for(provider, str(provider.get("id") or ""), "simulation_providers", self._bindings)
+
+    def closed_gate(self, record: Mapping) -> str | None:
+        """The first gate of the run's provider that is off for the caller here; None when it may be seen."""
+        if self._rows is None:
+            return None
+        for gate in sorted(self.gates(record)):
+            if not effective_enabled(self._rows, gate, self.scope.prefix(), self.user_sub):
+                return gate
+        return None
+
+    def allows(self, record: Mapping) -> bool:
+        return self.closed_gate(record) is None
+
+    def require(self, record: Mapping) -> None:
+        """403 ``plugin_access_off`` for a run the caller may not see."""
+        gate = self.closed_gate(record)
+        if gate is not None:
+            raise HTTPException(status_code=403, detail=access_off_detail(gate, self.scope))
+
+
+def access_off_detail(gate: str, scope: Scope) -> dict:
+    return {
+        "code": ACCESS_OFF_CODE,
+        "plugin": gate,
+        "scope": scope.prefix(),
+        "message": (
+            f"the plugin {gate!r} is not turned on for this scope or for you; "
+            "an administrator turns it on under Admin > Plugins"
+        ),
+    }
 
 
 async def require_provider_access(pool, user, scope: Scope, provider: Mapping) -> None:
