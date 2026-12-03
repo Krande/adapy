@@ -16,9 +16,18 @@ Four disciplines are recognised, matching the viewer's four hues:
 
 Discipline is read from the routed geometry's ``segment_ifc_class`` metadata (the
 tag that survives tessellation) with an object-type fallback, mirroring the
-frontend ``classifyMedium``/``classifyEquipment`` heuristics. Everything else
-(equipment placeholders, misc shapes) is counted in the object total but is not a
-discipline and does not contribute to the discipline mass roll-up.
+frontend ``classifyMedium``/``classifyEquipment`` heuristics.
+
+Everything else -- equipment placeholders and :class:`ada.MassPoint` mass points --
+is not a discipline, but still has a mass and a centre of gravity, so it is rolled
+up separately (``non_discipline``, :data:`NON_DISCIPLINE_ORDER`) rather than left out
+of ``total_mass``/``total_cog`` the way it used to be. A mass point's own
+``metadata["mass_kind"]`` (set by the producer that placed it, e.g. a DESIGN_MASS
+tuning mass) tells ``design_masses`` apart from a plain ``point_masses`` entry; a
+Shape that is not a mass point (an equipment placeholder) is always ``equipment``.
+This is the same split the viewer's mass overlay uses for its own per-contribution
+breakdown (``fem_concepts.masses[].kind`` / ``object_metadata``), so the Stats
+panel's total and the overlay's total agree.
 
 The output is a plain JSON-able ``dict`` (see :func:`model_takeoff`); the compile
 worker stores it gzip-at-rest as a ``.stats.json`` sibling of the procedural GLB.
@@ -52,8 +61,21 @@ _SEG_CLASS_DISCIPLINE: dict[str, str] = {
     "IfcCableSegment": "electrical",
 }
 
+# Non-discipline mass categories -- the viewer mass overlay's own three (its other three,
+# Beams/Plates, are the "structural" discipline above). Kept in sync with
+# ada.extension.fem_concepts_builder's "equipment" | "design" | "point" MassGlyph.kind values.
+NonDiscipline = Literal["equipment", "point_masses", "design_masses"]
+NON_DISCIPLINE_NAMES: dict[str, str] = {
+    "equipment": "Equipment",
+    "point_masses": "Point masses",
+    "design_masses": "Design masses",
+}
+NON_DISCIPLINE_ORDER: tuple[str, ...] = ("equipment", "point_masses", "design_masses")
+
 _KG_PER_TONNE = 1000.0
-SCHEMA_VERSION = 2
+# 3: total_mass/total_cog now include equipment/point/design masses (schema 2 left them out
+# entirely); the new "non_discipline" roll-up carries their own mass/cog/count.
+SCHEMA_VERSION = 3
 
 # Fabrication-detail joint spec_name -> (slug, display name). The slug matches the
 # Detailing engine's advertised joint-type slug (see detailing_catalog.py) so the
@@ -203,14 +225,16 @@ def model_takeoff(part: "Part", *, source_name: str | None = None) -> dict:
 
     ``part`` is a compiled :class:`ada.Part`/:class:`ada.Assembly` (the procedural
     builder's output). Returns a plain JSON-able ``dict`` with total mass + COG +
-    object count, a per-discipline mass/COG roll-up, and per-discipline take-off
+    object count (now including equipment/point/design masses -- see
+    :data:`NON_DISCIPLINE_ORDER`), a per-discipline mass/COG roll-up (``disciplines``)
+    plus the non-discipline one (``non_discipline``), and per-discipline take-off
     tables (beams-by-section, plates-by-thickness, pipe/duct/tray segments by size,
     fittings, major items). All lengths are metres, areas m^2, masses tonnes.
     """
     import ada
 
     disc_acc: dict[str, _Acc] = {k: _Acc() for k in DISCIPLINE_ORDER}
-    other_acc = _Acc()
+    non_disc_acc: dict[str, _Acc] = {k: _Acc() for k in NON_DISCIPLINE_ORDER}
 
     bbox_min = np.full(3, np.inf)
     bbox_max = np.full(3, -np.inf)
@@ -341,18 +365,31 @@ def model_takeoff(part: "Part", *, source_name: str | None = None) -> dict:
             row["mass"] += mass_kg / _KG_PER_TONNE
             disc_acc["electrical"].add(mid, mass_kg)
 
-    # --- non-discipline objects (equipment, misc shapes): count only ------
-    from ada import Shape
+    # --- non-discipline objects: equipment placeholders and mass points ---
+    from ada import MassPoint, Shape
 
     n_objects = 0
     for obj in part.get_all_physical_objects():
         n_objects += 1
-        if classify_discipline(obj) == "other":
-            mass = getattr(obj, "mass", None)
-            if isinstance(obj, Shape) and mass:
-                cog = getattr(obj, "cog_abs", None)
-                if cog is not None:
-                    other_acc.add(cog, float(mass))
+        if classify_discipline(obj) != "other":
+            continue
+        mass = getattr(obj, "mass", None)
+        if not (isinstance(obj, Shape) and mass):
+            continue
+        cog = getattr(obj, "cog_abs", None)
+        if cog is None:
+            continue
+        if isinstance(obj, MassPoint):
+            mass_kind = (getattr(obj, "metadata", None) or {}).get("mass_kind")
+            if mass_kind == "design":
+                key = "design_masses"
+            elif mass_kind == "equipment":
+                key = "equipment"
+            else:
+                key = "point_masses"  # unset or "point": a plain point mass
+        else:
+            key = "equipment"  # a non-MassPoint Shape with a mass: an equipment placeholder
+        non_disc_acc[key].add(cog, float(mass))
 
     # --- roll-up ----------------------------------------------------------
     def _round_rows(rows: list[dict], numeric: tuple[str, ...]) -> list[dict]:
@@ -382,6 +419,10 @@ def model_takeoff(part: "Part", *, source_name: str | None = None) -> dict:
         total.mass += disc_acc[k].mass
         total.moment += disc_acc[k].moment
         total.count += disc_acc[k].count
+    for k in NON_DISCIPLINE_ORDER:
+        total.mass += non_disc_acc[k].mass
+        total.moment += non_disc_acc[k].moment
+        total.count += non_disc_acc[k].count
 
     disciplines = []
     for k in DISCIPLINE_ORDER:
@@ -390,6 +431,19 @@ def model_takeoff(part: "Part", *, source_name: str | None = None) -> dict:
             {
                 "key": k,
                 "name": DISCIPLINE_NAMES[k],
+                "mass": acc.mass_t(),
+                "cog": acc.cog(),
+                "count": acc.count,
+            }
+        )
+
+    non_discipline = []
+    for k in NON_DISCIPLINE_ORDER:
+        acc = non_disc_acc[k]
+        non_discipline.append(
+            {
+                "key": k,
+                "name": NON_DISCIPLINE_NAMES[k],
                 "mass": acc.mass_t(),
                 "cog": acc.cog(),
                 "count": acc.count,
@@ -417,6 +471,7 @@ def model_takeoff(part: "Part", *, source_name: str | None = None) -> dict:
         "total_cog": total.cog(),
         "bbox": bbox,
         "disciplines": disciplines,
+        "non_discipline": non_discipline,
         "structural": {
             "mass": disc_acc["structural"].mass_t(),
             "beams": beams_rows,
