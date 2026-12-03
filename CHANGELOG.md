@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.192.6 (2026-12-03)
+
+### Bug Fixes
+
+- Native IFC writer at parity (placement, GlobalIds, writer records level 2), one export plan for
+  both IFC writers, ada-cpp 0.52 ([#643](https://github.com/Krande/adapy/pull/643),
+  [`bf60540`](https://github.com/Krande/adapy/commit/bf605400e0adb26e00fe7dbe37328ca368cf278d))
+
+
 ## v0.192.5 (2026-12-03)
 
 ### Bug Fixes
