@@ -1293,6 +1293,19 @@ export class NativeScene {
         this.invalidate();
     }
 
+    /** Set the vertical field of view (degrees), keeping the camera where it is, looking where it looks. */
+    setCameraFov(fovDeg: number): void {
+        const pose = this.renderer.cameraPose();
+        if (!(fovDeg > 0) || Math.abs(pose.fov - fovDeg) < 1e-6) return;
+        this.stopDragGlide();
+        this.renderer.cameraSetPose(
+            // Against the world's up, as `setOrbitPivot`: the camera's own up leans with its pitch.
+            pose.eye[0], pose.eye[1], pose.eye[2], pose.target[0], pose.target[1], pose.target[2], WORLD_UP[0], WORLD_UP[1], WORLD_UP[2],
+            fovDeg, pose.orthographic, pose.orthographic ? pose.orthoHeight : 0, 0,
+        );
+        this.invalidate();
+    }
+
     /** Orbit about `point` from now on: the camera stays where it is and turns to look at the
      *  point, over a short time. What a double-click on the model does. */
     setOrbitPivot(point: readonly [number, number, number], seconds = MOVE_SECONDS): void {

@@ -347,6 +347,13 @@ export function createThreeViewport(h: ThreeViewportHandles): ViewportApi {
             }
             requestRender();
         },
+        setCameraFov: (fovDeg) => {
+            const camera = getViewerRuntime().camera.current ?? h.camera;
+            if (!(fovDeg > 0) || Math.abs(camera.fov - fovDeg) < 1e-6) return;
+            camera.fov = fovDeg;
+            camera.updateProjectionMatrix();
+            requestRender();
+        },
         orbitStep: (right, up) =>
             void cameraKeys().then((m) => {
                 m.orbitByStep(h.controls, h.camera, right, up);

@@ -173,6 +173,10 @@ export interface ViewportApi {
     cameraPose(): ViewportCameraPose | null;
     /** Put the camera at `eye` looking at `target`, rolled by `roll` radians about that direction. */
     setCameraPose(eye: Point3, target: Point3, roll: number): void;
+    /** Set the camera's vertical field of view (degrees), keeping where it is and what it looks at:
+     *  what looking through a scene camera with its own lens needs. Optional: a viewport without it
+     *  keeps its own field of view. */
+    setCameraFov?(fovDeg: number): void;
     fitAll(): void;
     fitSelection(): void;
     setView(view: CameraView): void;
