@@ -212,7 +212,9 @@ export const startLoftResize = (ctx: CellBuilderScene, cell: BuilderCell): boole
     const idx =
         ctx.loftActive && ctx.loftActive.member === member.NAME ? ctx.loftActive.index : cell.loft.bay;
     const station = member.STATIONS[idx];
-    if (!station) return false;
+    // An "intersection" station has no section dims of its own (WIDTH/HEIGHT/RADIUS) -- it is
+    // resolved from its neighbours, so there is nothing here to resize.
+    if (!station || station.TYPE === "intersection") return false;
     const section = station.TYPE;
     ctx.numEntry = {
         kind: "loftResize",
