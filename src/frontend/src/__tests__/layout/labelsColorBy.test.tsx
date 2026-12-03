@@ -226,7 +226,7 @@ test("an FEA result's property fields are offered, and the others are not", () =
   fea.reset();
 });
 
-test("C2: an FEA result's property fields are withdrawn while a mode owns the scene colouring (its own, not an FEA result) -- e.g. Topology Output", async () => {
+test("an FEA result's property fields are withdrawn in a mode that shows no FEA mesh at all -- e.g. Topology Output", async () => {
   const { notifyActiveModeSceneColor, _resetSceneColorOwnerForTests } = await import("@/utils/scene/fea/modeSceneColor");
   _resetSceneColorOwnerForTests();
   const fea = useFeaAnimationStore.getState();
@@ -235,23 +235,67 @@ test("C2: an FEA result's property fields are withdrawn while a mode owns the sc
   fea.setManifest({
     fields: [{ name_canonical: "thickness", category: "property" }],
   } as never);
-  assert.deepEqual(CB.feaPropertyFields(), [{ id: "fea:thickness", label: "thickness" }], "offered: results owns the colouring");
+  assert.deepEqual(CB.feaPropertyFields(), [{ id: "fea:thickness", label: "thickness" }], "offered: no mode active yet");
 
-  // Topology Output declares `sceneColor: "own"` (desktopShell.ts): entering it takes the scene
-  // colouring off `results`, the same as a plugin's `ownsSceneColor` mode.
-  notifyActiveModeSceneColor({ id: "topology-output", ownsSceneColor: true });
-  assert.deepEqual(CB.feaPropertyFields(), [], "withdrawn: an owning mode is on top, not results");
-  assert.deepEqual(CB.colorBySources().map((s) => s.id), [], "and so out of the combined picker too");
+  try {
+    // Topology Output shows no FEA mesh at all (core's own default, `behaviour.feaMesh: false`,
+    // `@/layout/modes.ts`'s CORE_MODES) and also declares `sceneColor: "own"` (desktopShell.ts):
+    // entering it takes the scene colouring off `results` too, the same as a plugin's
+    // `ownsSceneColor` mode -- both are reported together, as `ComposedLayout.tsx`'s mode-change
+    // effect reports them.
+    M.setShellModes([{ id: Mode.TopologyOutput, label: "Model", order: 0, behaviour: { feaMesh: false } }], Mode.TopologyOutput);
+    notifyActiveModeSceneColor({ id: "topology-output", ownsSceneColor: true });
+    assert.deepEqual(CB.feaPropertyFields(), [], "withdrawn: no FEA mesh here, whatever owns the scene colouring");
+    assert.deepEqual(CB.colorBySources().map((s) => s.id), [], "and so out of the combined picker too");
 
-  // Leaving it (back to a results-owned mode, e.g. FEM Results) gives the FEA entries back.
-  notifyActiveModeSceneColor({ id: "fem-results" });
-  assert.deepEqual(CB.feaPropertyFields(), [{ id: "fea:thickness", label: "thickness" }], "offered again once results owns it back");
+    // Leaving it (back to a results-owned mode, e.g. FEM Results, which shows no mesh of its own
+    // either but DOES show the FEA mesh) gives the FEA entries back.
+    M.setShellModes([{ id: Mode.FemResults, label: "Results", order: 0 }], Mode.FemResults);
+    notifyActiveModeSceneColor({ id: "fem-results" });
+    assert.deepEqual(CB.feaPropertyFields(), [{ id: "fea:thickness", label: "thickness" }], "offered again: FEM Results shows the mesh");
+  } finally {
+    M.setShellModes([]);
+  }
 
   _resetSceneColorOwnerForTests();
   fea.reset();
 });
 
-test("desktopShell: Topology Output declares sceneColor: 'own' (C2) -- its own Material/Section/Thickness colouring, not an FEA result's", () => {
+test("Fem > Model keeps offering an FEA result's property fields even while it owns the scene colouring: it shows the mesh too, just no result loaded yet", async () => {
+  const { notifyActiveModeSceneColor, _resetSceneColorOwnerForTests } = await import("@/utils/scene/fea/modeSceneColor");
+  _resetSceneColorOwnerForTests();
+  const fea = useFeaAnimationStore.getState();
+  fea.reset();
+  fea.setSessionActive(true);
+  fea.setManifest({
+    fields: [{ name_canonical: "material", category: "property" }],
+  } as never);
+
+  try {
+    // Fem > Model declares `ownsSceneColor: true` (it suspends a result field left on from
+    // FEM Results) but says nothing about `feaMesh`, so it keeps core's default (true): unlike
+    // Topology Output, it shows the FEA mesh itself, with or without a result loaded.
+    M.setShellModes([{ id: Mode.FemModel, label: "Model", order: 0 }], Mode.FemModel);
+    notifyActiveModeSceneColor({ id: "fem-model", ownsSceneColor: true });
+    assert.notEqual(
+      (await import("@/state/sceneColorOwnerStore")).useSceneColorOwnerStore.getState().activeOwner(),
+      (await import("@/state/sceneColorOwnerStore")).RESULTS_OWNER,
+      "sanity: the mode does own the scene colouring here",
+    );
+    assert.deepEqual(
+      CB.feaPropertyFields(),
+      [{ id: "fea:material", label: "material" }],
+      "offered: Fem > Model shows the FEA mesh, scene-colour ownership notwithstanding",
+    );
+  } finally {
+    M.setShellModes([]);
+  }
+
+  _resetSceneColorOwnerForTests();
+  fea.reset();
+});
+
+test("desktopShell: Topology Output declares sceneColor: 'own' -- its own Material/Section/Thickness colouring, not an FEA result's", () => {
   const declared = D.desktopUiShellSpec().layout!.modes!.find((m) => m.id === Mode.TopologyOutput)!;
   assert.equal(M.modeOwnsSceneColor({ id: declared.id, label: declared.label ?? declared.id, order: 0, behaviour: declared.behaviour }), true);
 });

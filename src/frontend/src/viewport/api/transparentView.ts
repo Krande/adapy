@@ -1,4 +1,4 @@
-// T3: Topology Output's "Transparent" view, as both viewports take it: everything of some
+// Topology Output's "Transparent" view, as both viewports take it: everything of some
 // models but the few kept (a beam, a stiffener, a girder) drawn translucent, in ITS OWN colour
 // (never a fixed de-emphasising tint, unlike `./objectFade.ts`'s fade) -- so the few stay fully
 // opaque while the rest reads as see-through, not greyed out. No three.js here.

@@ -204,7 +204,7 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       void import("@/utils/cellbuilder/groupView").then(({ reapplyGroupViewToResult }) =>
         reapplyGroupViewToResult(),
       );
-      // T3: see the matching call in viewResult() above.
+      // See the matching call in viewResult() above.
       void import("@/utils/scene/topologyTransparentView").then(({ reapplyTopologyTransparentView }) =>
         reapplyTopologyTransparentView(),
       );
@@ -425,7 +425,7 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       void import("@/utils/cellbuilder/groupView").then(({ reapplyGroupViewToResult }) =>
         reapplyGroupViewToResult(),
       );
-      // T3: and the View toolbar's current Default/Transparent pick -- a freshly loaded mesh
+      // And the View toolbar's current Default/Transparent pick -- a freshly loaded mesh
       // starts with nothing of its own even while Transparent view is already on.
       void import("@/utils/scene/topologyTransparentView").then(({ reapplyTopologyTransparentView }) =>
         reapplyTopologyTransparentView(),

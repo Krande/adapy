@@ -42,7 +42,7 @@ test("a recoloured range is exactly the colour asked for; the others keep the me
     assert.deepEqual(colorOf(m, 0), [0.216, 0.216, 0.216]);
     // One material and one group: no draw call per object.
     assert.equal(m.geometry.groups.length, 1);
-    // Four material slots: original, selected, hidden, and T3's Transparent-view (unused here).
+    // Four material slots: original, selected, hidden, and Transparent-view (unused here).
     assert.equal((m.material as THREE.Material[]).length, 4);
 });
 

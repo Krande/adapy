@@ -145,7 +145,7 @@ export interface CellInclude {
 }
 
 /** A plugin's rule for a CELL's exclusion by something core does not know the shape of -- the
- *  cell analogue of `refInclude.ts`'s `IncludeParentsRule`/`setIncludeParents` (I3: equipment and
+ *  cell analogue of `refInclude.ts`'s `IncludeParentsRule`/`setIncludeParents` (equipment and
  *  openings name conditions the same way a ref can, excluded when every one they name is
  *  unticked -- this is the seam that rule is applied through, generic over whatever "a parent"
  *  turns out to mean). `true` excludes; at most one rule registered at a time, a later

@@ -107,7 +107,7 @@ test("open: a dialog with a Close button and the present rider kinds, ticked, wi
   }
 });
 
-test("M6: 'Also mirror' sits ABOVE the preview info box (which resizes with the selection), not below it", async () => {
+test("'Also mirror' sits ABOVE the preview info box (which resizes with the selection), not below it", async () => {
   model();
   st().selectItems(["room"], "only");
   st().openMirror();

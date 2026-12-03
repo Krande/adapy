@@ -292,7 +292,7 @@ test("forgetting the remembered jobs keeps the ones this page is watching", with
   memory.delete(JOBS_KEY);
 }));
 
-// K2: a driver with side effects too specific for a generic `JobFinisher` (the cell builder's
+// A driver with side effects too specific for a generic `JobFinisher` (the cell builder's
 // own compile driver) polls a job itself, outside `trackJob`/`watch`. `markJobWatchedElsewhere`
 // is how it still makes itself visible to a second restore path (`useRestoreInflightJobs`'s
 // `/my-jobs` scan) -- so that scan does not start its own, independent poll of the very same job

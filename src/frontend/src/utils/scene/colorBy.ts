@@ -26,7 +26,7 @@ import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {categoryColor, isPropertyField} from "@/utils/scene/fea/propertyColors";
 import {noteOwnerPainted} from "@/utils/scene/fea/modeSceneColor";
 import {selectFeaResultComponent} from "@/utils/scene/fea/resultSelection";
-import {RESULTS_OWNER, useSceneColorOwnerStore} from "@/state/sceneColorOwnerStore";
+import {activeModeDef, modeShowsFeaMesh} from "@/layout/shellModes";
 
 export const COLOR_BY_MODEL = "model";
 export const COLOR_BY_FEA_PREFIX = "fea:";
@@ -77,19 +77,22 @@ function cssRgb(rank: number): string {
     return `rgb(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)})`;
 }
 
-/** The FEA model-property fields of the loaded result -- offered only while an FEA result is
- *  actually what the active mode shows (C2). `sessionActive` alone is not enough: it stays true
- *  across a mode switch (cleared only when the scene is replaced or the FEA picker is closed),
- *  so a session opened in FEM Results used to keep offering "Properties/MATERIAL" in Topology
- *  Output too -- where it painted the FEA mesh (not shown there), not the compiled model the
- *  "Material" design-property entry already colours correctly. A mode that paints its own
- *  colouring (Topology Output's own Material/Section/Thickness, declared `sceneColor: "own"`)
- *  takes the scene-colour ownership off `RESULTS_OWNER` while it is active
- *  (`utils/scene/fea/modeSceneColor.ts`) -- the same fact this reads. */
+/** The FEA model-property fields of the loaded result -- offered only while the active mode's own
+ *  content actually includes the FEA mesh (`behaviour.feaMesh`, see `@/layout/modes.ts`; default
+ *  true -- a shell with no modes, or a mode that says nothing, is unaffected). `sessionActive`
+ *  alone is not enough: it stays true across a mode switch (cleared only when the scene is
+ *  replaced or the FEA picker is closed), so a session opened in FEM Results used to keep offering
+ *  "Properties/MATERIAL" in Topology Output too -- where there is no FEA mesh to paint at all, not
+ *  the compiled model the "Material" design-property entry already colours correctly.
+ *
+ *  This is deliberately NOT the scene-colour ownership check (`activeOwner()`): a mode can own the
+ *  colouring (suspend an active result field) while still showing the mesh -- the FE model mode,
+ *  with its own material/section/thickness but no result loaded yet -- and that mode must keep
+ *  offering these fields, as the scene-colour owner on its own cannot tell the two cases apart. */
 export function feaPropertyFields(): {id: string; label: string}[] {
     const {manifest, sessionActive} = useFeaAnimationStore.getState();
     if (!sessionActive || !manifest) return [];
-    if (useSceneColorOwnerStore.getState().activeOwner() !== RESULTS_OWNER) return [];
+    if (!modeShowsFeaMesh(activeModeDef())) return [];
     return manifest.fields
         .filter((f) => isPropertyField(f))
         .map((f) => ({id: COLOR_BY_FEA_PREFIX + f.name_canonical, label: f.group_path?.join(" / ") ?? f.name_canonical}));

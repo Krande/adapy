@@ -1752,7 +1752,7 @@ export class NativeScene {
         }
     }
 
-    // --- T3: Topology Output's Transparent view -------------------------------------------------
+    // --- Topology Output's Transparent view ------------------------------------------------------
     //
     // The SAME ghost-instance mechanism as `fade`/`writeGhost` above (a translucent sibling
     // instance of the same geometry draws the segments the main instance hides), kept in its OWN
@@ -1766,7 +1766,7 @@ export class NativeScene {
     // WHITE: a segment with no colour of its own (0, the untouched default) then draws the file's
     // own material colour unmultiplied, the same colour the main instance would show it in.
 
-    /** T3 (`ViewportApi.setTransparentView`): by source, the ids kept fully opaque (a beam, a
+    /** Topology Output's Transparent view (`ViewportApi.setTransparentView`): by source, the ids kept fully opaque (a beam, a
      *  stiffener, a girder); everything else named is drawn by the white-tinted ghost instead. */
     private transparentView: {keep: ReadonlyMap<string, ReadonlySet<string>>; opacity: number} | null = null;
     /** Per instance with a translucent object, the ghost that draws them -- see `ghosts` above,
@@ -1823,7 +1823,7 @@ export class NativeScene {
     }
 
     /** Every segment's state as the renderer takes it: hidden, else faded (drawn by the instance's
-     *  ghost instead), else T3's Transparent view (drawn by ITS OWN ghost, in its own colour --
+     *  ghost instead), else Transparent view (drawn by ITS OWN ghost, in its own colour --
      *  see `writeTransparentGhost`), else the colour a tool marked it with, else the selection's
      *  colour, else the colour the user gave the object, else the default colour where its file
      *  gave it none. */
@@ -1863,7 +1863,7 @@ export class NativeScene {
                         ghosted++;
                     }
                 }
-                // T3: everything the Transparent view does not name to keep (a beam, say) is
+                // Everything the Transparent view does not name to keep (a beam, say) is
                 // hidden here and drawn instead by the white-tinted transparent ghost, in its own
                 // colour (segment colour 0 = the file's own) at reduced opacity -- checked AFTER
                 // `fade` (an active joint-focus fade wins if, unusually, both are on at once: an

@@ -87,7 +87,7 @@ test("rows carry their effective include state and dim when not built; the check
   assert.match(html, /aria-label="Include leg in build"[^>]*aria-checked="true"/, "its own flag stays true");
   assert.match(html, /title="Left out of the build with its structure"/);
   assert.match(html, /title="Left out of the build \(INCLUDE = false\)"/);
-  // I4: "leg" is ticked but excluded BY ITS STRUCTURE -- its checkbox greys out like its name,
+  // "leg" is ticked but excluded BY ITS STRUCTURE -- its checkbox greys out like its name,
   // so the row does not read as plainly built. "tank" is unticked on its OWN flag: a plain,
   // unchecked checkbox already says so, so it is not additionally dimmed.
   assert.match(html, /class="[^"]*opacity-50[^"]*"[^>]*aria-label="Include leg in build"/, "excluded-by-structure dims the checkbox too");
@@ -98,7 +98,7 @@ test("rows carry their effective include state and dim when not built; the check
   );
 });
 
-test("I3: a plugin's setCellIncludeRule excludes equipment/an opening in the Model panel the same way an excluded ref already dims (I4)", async () => {
+test("a plugin's setCellIncludeRule excludes equipment/an opening in the Model panel the same way an excluded ref already dims", async () => {
   const {setCellIncludeRule} = await import("@/utils/cellbuilder/include");
   setView("flat");
   try {
@@ -108,7 +108,7 @@ test("I3: a plugin's setCellIncludeRule excludes equipment/an opening in the Mod
     assert.equal(rowState(html, "door"), "excluded-by-parent");
     assert.equal(rowState(html, "buoy"), "included", "the rule excludes by name, not every cell");
     // Its own flag is untouched (ticked); the name/swatch dims (stateClass) and the checkbox
-    // dims too (I4's checkboxDimmed), same as "excluded-by-structure" above.
+    // dims too (checkboxDimmed), same as "excluded-by-structure" above.
     assert.match(html, /aria-label="Include pump in build"[^>]*aria-checked="true"/);
     assert.match(html, /class="[^"]*opacity-50[^"]*"[^>]*aria-label="Include pump in build"/);
     assert.match(html, /title="Left out of the build by something else \(its own flag is untouched\)"/);

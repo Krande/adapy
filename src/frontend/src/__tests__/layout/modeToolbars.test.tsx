@@ -97,7 +97,7 @@ test("playback commands are refused without a result, and drive the store with o
   C.resetCommands();
 });
 
-test("C3: the step slider's visibility follows the SESSION's result, never the live colour-by field", async () => {
+test("the step slider's visibility follows the SESSION's result, never the live colour-by field", async () => {
   setup();
   // renderToStaticMarkup reads a zustand store's INITIAL snapshot, not its live one -- the
   // other tests in this file that render a loaded toolbar (`setServerState`'s own doc comment,
@@ -277,7 +277,7 @@ test("the facade publishes the toolbars, and the API version moved with them", (
   }
 });
 
-test("T3: the View toolbar picks Default/Transparent through setTopologyViewMode, and Topology Output places it", async () => {
+test("the View toolbar picks Default/Transparent through setTopologyViewMode, and Topology Output places it", async () => {
   setup();
   useTopologyViewStore.setState({ mode: "default" });
   try {

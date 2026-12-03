@@ -146,7 +146,7 @@ export interface ViewportApi {
     setObjectMarks?: ViewportObjectColors["setObjectMarks"];
     // Objects a tool fades for a while, around the few it keeps solid (./objectFade.ts; no undo step).
     setObjectFade?: ViewportObjectFade["setObjectFade"];
-    // T3: Topology Output's Transparent view, around the few kept opaque (./transparentView.ts).
+    // Topology Output's Transparent view, around the few kept opaque (./transparentView.ts).
     setTransparentView?: ViewportTransparentView["setTransparentView"];
     /** Where the origin of the model loaded from `sourceName` is in the world: the offset its
      *  loader moved it by (state/sceneFrameStore has the scene's one offset). Null when no such model

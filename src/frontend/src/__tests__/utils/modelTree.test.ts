@@ -84,7 +84,7 @@ test("include: own flag, structure of each component, and the space it is placed
   assert.equal(itemIncludeState({ ...cells.leg, params: { INCLUDE: false } }, cells, groups), "excluded", "its own flag is reported first");
 });
 
-test("I3: a plugin's setCellIncludeRule excludes a cell (equipment, an opening, ...) the same way setIncludeParents already excludes a ref", () => {
+test("a plugin's setCellIncludeRule excludes a cell (equipment, an opening, ...) the same way setIncludeParents already excludes a ref", () => {
   try {
     assert.equal(itemIncludeState(cells.pumpA, cells, groups), "included", "unset by default: no cell is excluded this way");
 
@@ -174,7 +174,7 @@ test("a loft band belongs to its member's structure", () => {
   assert.deepEqual(labels(group(jacket.children, "Unassigned").children), ["riser_bay0", "clamp"]);
 });
 
-test("L1-A: a loft-ONLY structure (adapy's loft-* templates: no spaces at all) files under its own group, not Unassigned, once the member's STRUCTURE_NAME names a real group", () => {
+test("a loft-ONLY structure (adapy's loft-* templates: no spaces at all) files under its own group, not Unassigned, once the member's STRUCTURE_NAME names a real group", () => {
   // Mirrors the fix to templates_data/loft-box.json: one loft member, STRUCTURE_NAME = the
   // member's own structure, and a matching top-level `groups` entry -- both were missing before,
   // which left `itemStructure` with nothing to match and bucketed the whole model as Unassigned.

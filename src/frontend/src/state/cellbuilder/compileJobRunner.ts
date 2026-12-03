@@ -187,7 +187,7 @@ export function makeStartCompileJob(set: CellBuilderSet, get: CellBuilderGet) {
       // Marked the moment this run learns the id -- before anything else async runs -- so
       // `useRestoreInflightJobs`'s own `/my-jobs` scan, however it happens to interleave, sees
       // this job as already being polled and does not start a second poll of its own against
-      // the same id (K2: `services/jobTracking`'s `markJobWatchedElsewhere`). Released on every
+      // the same id (`services/jobTracking`'s `markJobWatchedElsewhere`). Released on every
       // path out of `poll` below, including superseded.
       const unwatch = markJobWatchedElsewhere(jobId);
       const poll = async () => {

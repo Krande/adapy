@@ -1,4 +1,4 @@
-// T3: Topology Output's Transparent view on the three.js-free viewport (`ViewportApi.setTransparentView`):
+// Topology Output's Transparent view on the three.js-free viewport (`ViewportApi.setTransparentView`):
 // the SAME ghost-instance mechanism `objectFade.test.ts` pins for `setObjectFade`, but its own
 // state slot, its own ghost, and -- the point of this file -- a WHITE tint instead of the fixed
 // fade grey, so a translucent object's own colour (segment colour 0, left untouched) is what the
@@ -132,7 +132,7 @@ function picture(instance: number): string {
 const ghosts = () => [...h.fake.made].filter(([, m]) => m.geometry !== undefined).map(([id, m]) => ({id, ...m}));
 const view = (keep: Record<string, string[]>, opacity: number) => ({keep: new Map(Object.entries(keep).map(([k, v]) => [k, new Set(v)])), opacity});
 
-test("the API feature-detects: present on native, absent on three.js today (T3 stays on CustomBatchedMesh there)", async () => {
+test("the API feature-detects: present on native, absent on three.js today (Transparent view stays on CustomBatchedMesh there)", async () => {
     assert.equal(typeof api.setTransparentView, "function", "native implements it");
     const {readFileSync} = await import("node:fs");
     const threeViewport = readFileSync(new URL("../../viewport/api/threeViewport.ts", import.meta.url), "utf8");

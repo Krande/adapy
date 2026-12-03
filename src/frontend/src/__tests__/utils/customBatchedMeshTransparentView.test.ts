@@ -1,4 +1,4 @@
-// T3: Topology Output's "Transparent" view on CustomBatchedMesh -- the 4th material slot
+// Topology Output's "Transparent" view on CustomBatchedMesh -- the 4th material slot
 // (translucent, in the mesh's own colour), which ranges route to it, picking-only exclusion
 // (`setPickExcluded`/`getPickHiddenRanges`), and that a hidden range still looks hidden even
 // while this is on.

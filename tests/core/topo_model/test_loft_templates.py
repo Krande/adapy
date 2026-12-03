@@ -1,4 +1,4 @@
-"""L1-A: the loft demo templates (box/column/jacket/floater) file under their own
+"""The loft demo templates (box/column/jacket/floater) file under their own
 structure in the viewer's Model panel, not "Unassigned".
 
 The viewer's ``itemStructure`` (``utils/cellbuilder/include.ts``) only resolves a

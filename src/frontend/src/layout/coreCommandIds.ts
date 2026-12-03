@@ -43,7 +43,7 @@ export const CORE_COMMAND_IDS = {
   viewRight: "core:view.right",
   viewIsometric: "core:view.isometric",
   edges: "core:edges",
-  /** T3: Topology Output's View toolbar -- toggles Default/Transparent (plates and solids ~30%
+  /** Topology Output's View toolbar -- toggles Default/Transparent (plates and solids ~30%
    *  opaque, in their own colour; beams/stiffeners/girders stay opaque). */
   topologyTransparentView: "core:view.topology-transparent",
   orthographic: "core:view.orthographic",

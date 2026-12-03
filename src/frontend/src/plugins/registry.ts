@@ -703,13 +703,13 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          on `/scene`'s `registerSceneAnnotations`: arrowheads at a line's own end(s), the same
 //          cone look the builder's resize/move dimension lines use -- a grid-spacing dimension
 //          wants both ends marked, a plain reference line none.
-//          T3: Topology Output's "View" toolbar, Default/Transparent. New core mode toolbar id
+//          Topology Output's "View" toolbar, Default/Transparent. New core mode toolbar id
 //          `"view"` (`CORE_MODE_TOOLBAR_IDS`, `ViewToolbar` on `/layout`): a picker over
 //          `CustomBatchedMesh.setTransparentView`, applied to every loaded design model by
 //          `utils/scene/topologyTransparentView.ts`'s `setTopologyViewMode`/
 //          `applyTopologyTransparentView`. `CORE_COMMAND_IDS.topologyTransparentView`
 //          (`core:view.topology-transparent`) is the same pick as a palette/menu toggle.
-//          I3: `itemIncludeState`'s "excluded-by-parent" is no longer a REF-only state --
+//          `itemIncludeState`'s "excluded-by-parent" is no longer a REF-only state --
 //          `setCellIncludeRule(rule)` (`rule: CellIncludeRule = (cell: CellInclude) => boolean`,
 //          `CellInclude` = `{id?, name, kind}`) is the cell analogue of `setIncludeParents`, read
 //          on every `itemIncludeState` call for a space/equipment/opening the same way a ref's

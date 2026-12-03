@@ -126,7 +126,7 @@ export const BlueprintLegend: React.FC<{groups: readonly CellGroup[]; className?
 /** The row's look for its include state: dimmed when it is not built. */
 const stateClass = (state: IncludeState) => (state === "included" ? "" : "opacity-50");
 
-/** Whether a row's CHECKBOX should grey out too (I4), not only its name: this item's own flag
+/** Whether a row's CHECKBOX should grey out too, not only its name: this item's own flag
  *  is untouched -- it reads as excluded (and so dims) only because something ELSE is, its
  *  structure, its space, or a plugin's parent rule (e.g. a condition sheet with every name it
  *  lists unticked). A plain `"excluded"` checkbox already says so plainly, unchecked -- it is
@@ -155,7 +155,7 @@ const MarkCheckbox: React.FC<{
   label: string;
   title: string;
   disabled?: boolean;
-  /** Grey it out like `stateClass` dims the row's name (I4) -- a row excluded by something
+  /** Grey it out like `stateClass` dims the row's name -- a row excluded by something
    *  ELSE than its own flag, see `checkboxDimmed`. Still interactive: dimming is a "this
    *  isn't what decided it" look, not a disablement. */
   dimmed?: boolean;

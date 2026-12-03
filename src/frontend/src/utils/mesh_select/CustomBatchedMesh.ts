@@ -101,14 +101,14 @@ export class CustomBatchedMesh extends THREE.Mesh {
     // Cached materials to avoid per-click allocations for non-vertex-colored meshes
     private _matSelected?: THREE.Material;
     private _matInvisible?: THREE.Material;
-    /** T3: Topology Output's "Transparent" view -- a clone of ``originalMaterial`` kept
+    /** Topology Output's "Transparent" view -- a clone of ``originalMaterial`` kept
      *  translucent (see ``syncTransparentMaterial``), slot 3. */
     private _matTransparent?: THREE.Material;
-    /** T3: ranges drawn by the transparent slot while this is non-null (an empty Set is "on,
+    /** Ranges drawn by the transparent slot while this is non-null (an empty Set is "on,
      *  nothing to make translucent" -- an all-beam structure, say); null is "off". Set by
      *  ``setTransparentView``, read by ``updateGroups``. */
     private transparentRangeIds: ReadonlySet<string> | null = null;
-    /** T3 picking: ranges this mesh's PICKER should treat as a gap for its next sync only --
+    /** Transparent-view picking: ranges this mesh's PICKER should treat as a gap for its next sync only --
      *  never the real materials/groups. Set for the length of one retry pick (``setPickExcluded``)
      *  so "click through a transparent plate" can ask "what, if anything, is behind it" without
      *  touching anything a real hide/show would. */
@@ -149,7 +149,7 @@ export class CustomBatchedMesh extends THREE.Mesh {
         // Initialize cached materials to avoid per-click allocations
         this._matSelected = selectedMaterial.clone();
         this._matInvisible = new THREE.MeshBasicMaterial({ visible: false });
-        // T3: starts as a plain clone; `syncTransparentMaterial` (called whenever
+        // Starts as a plain clone; `syncTransparentMaterial` (called whenever
         // `transparentRangeIds` is set) keeps its colour/map in step with `originalMaterial`
         // and (re)applies the translucent look every time, so a later `setOwnColor` or palette
         // paint is never stale while Transparent view is on.
@@ -233,7 +233,7 @@ export class CustomBatchedMesh extends THREE.Mesh {
             this._disposeSelectionOverlay();
         }
         // Keep four material slots: 0=original, 1=selected overlay (only for non-vertex-colored),
-        // 2=invisible, 3=T3's Transparent-view translucent look. Use cached instances to avoid
+        // 2=invisible, 3=the Transparent-view translucent look. Use cached instances to avoid
         // per-selection allocations.
         if (this.transparentRangeIds) this.syncTransparentMaterial();
         this.material = [
@@ -1128,7 +1128,7 @@ export class CustomBatchedMesh extends THREE.Mesh {
         return this.hiddenRanges;
     }
 
-    /** T3 picking: ranges the picker should skip on its NEXT sync, on top of the real hidden
+    /** Transparent-view picking: ranges the picker should skip on its NEXT sync, on top of the real hidden
      *  set -- the real hidden set, plus a transient pick-only exclusion (`setPickExcluded`), if
      *  one is set. `GpuMeshPicker.syncHiddenGroups` reads this instead of `getHiddenRanges`
      *  directly; nothing else does, so a plain pick with no exclusion in flight behaves exactly
@@ -1141,7 +1141,7 @@ export class CustomBatchedMesh extends THREE.Mesh {
         return out;
     }
 
-    /** T3 picking: exclude `ids` from the picker's next sync only (null clears it). Touches no
+    /** Transparent-view picking: exclude `ids` from the picker's next sync only (null clears it). Touches no
      *  real visibility, material or group -- `updateGroups` never reads this -- so the real
      *  render is untouched; only `GpuMeshPicker`'s own pick-only geometry sees it, for exactly
      *  the one pick the caller makes before clearing it again. Bumps `hiddenChangeCounter`
@@ -1221,12 +1221,12 @@ export class CustomBatchedMesh extends THREE.Mesh {
         return mat && mat.visible ? mat.opacity : null;
     }
 
-    /** T3's own opacity, Topology Output's Transparent view: GeniE-like, legible as "see-through"
+    /** Topology Output's Transparent view's own opacity: GeniE-like, legible as "see-through"
      *  without reading as ghosted/faded. */
     public static readonly TRANSPARENT_VIEW_OPACITY = 0.3;
 
     /**
-     * T3: Topology Output's "Transparent" view. `ids` names the ranges to draw at
+     * Topology Output's "Transparent" view. `ids` names the ranges to draw at
      * `TRANSPARENT_VIEW_OPACITY`, in their OWN colour (see `syncTransparentMaterial`) -- the
      * caller's job to decide which (a plate/solid, never a tagged Beam); `null` turns it off.
      * An empty, non-null Set is "on, nothing to make translucent here" (an all-beam structure),

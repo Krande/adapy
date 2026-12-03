@@ -8,7 +8,7 @@
 //   section         section planes: one per axis, on / off, flip, the offset slider, remove
 //   representation  edges, an FEA result's undeformed outline, element edges and colours, node / element number labels
 //   colorBy         colour the scene by a property (an FEA section / material / thickness, the models), and reset
-//   view            T3: Topology Output's Default / Transparent picker (plates and solids ~30% opaque)
+//   view            Topology Output's Default / Transparent picker (plates and solids ~30% opaque)
 //   build           the procedural builder: model name and revision, undo / redo, compile, commit, close,
 //                   and the tools: placement (cell, loft, opening and equipment with their type pickers),
 //                   the move / rotate / resize gizmos, the view (topology / simulation / detail, result over
@@ -69,7 +69,7 @@ export function PlaybackToolbar({className = BAR}: {className?: string}) {
   const period = useFeaAnimationStore((s) => s.period);
   const setPeriod = useFeaAnimationStore((s) => s.setPeriod);
   const scale = useFeaAnimationStore((s) => s.scaleFactor);
-  // C3: shown while an active session's RESULT has more than one step, whatever "Colour by" is
+  // Shown while an active session's RESULT has more than one step, whatever "Colour by" is
   // currently painted -- never hidden just because a property field (material/section/
   // thickness, always a single step) happens to be the one on screen. The slider's own
   // value/max still follow the LIVE field (`nSteps`): a property field disables it (nothing to
@@ -238,7 +238,7 @@ export function ColorByToolbar({className = BAR}: {className?: string}) {
 }
 
 /**
- * T3: Topology Output's "View" picker -- Default (as always) or Transparent (plates and solids
+ * Topology Output's "View" picker -- Default (as always) or Transparent (plates and solids
  * drawn ~30% opaque in their own colour, edges still drawn; beams/stiffeners/girders stay
  * opaque; restorable to Default with one pick). `setTopologyViewMode` both moves the store and
  * applies it to the loaded meshes, the one path this `<select>` and `ID.topologyTransparentView`

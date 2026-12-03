@@ -1,5 +1,5 @@
 /**
- * T3: Topology Output's "Transparent" view. Every loaded design (CAD) model's plates and solids
+ * Topology Output's "Transparent" view. Every loaded design (CAD) model's plates and solids
  * are drawn translucent, in their own colour; beams, stiffeners and girders (every ada.Beam --
  * object metadata `type: "Beam"`) stay fully opaque. An FEA result mesh is never touched
  * (`CustomBatchedMesh.is_design` gates it).
@@ -27,7 +27,7 @@ import {activeViewport} from "@/viewport/api/viewportApi";
  *
  * Two paths, kept deliberately independent so neither depends on the other's plumbing:
  *  - three.js: `CustomBatchedMesh.setTransparentView`, per mesh, found by walking
- *    `loadedSourceGroups` (unchanged from the first cut of T3);
+ *    `loadedSourceGroups` (unchanged from the first cut of Transparent view);
  *  - whichever viewport is active (three OR native): `ViewportApi.setTransparentView`, with the
  *    BEAM ids (the inverse set -- what stays opaque), the same shape `setObjectFade`'s `keep`
  *    already takes. A no-op on three.js today (it has no implementation there, see below); the
@@ -81,4 +81,20 @@ export function setTopologyViewMode(mode: TopologyViewMode): void {
  *  nothing of its own even while Transparent view is already on. A no-op in "default". */
 export function reapplyTopologyTransparentView(): void {
     applyTopologyTransparentView(useTopologyViewStore.getState().mode === "transparent");
+}
+
+/**
+ * Keep the scene in step with whether the active mode shows the View toolbar at all (`inScope`:
+ * the mode's own `toolbars` names "view", as only Topology Output's does today -- `desktopShell.ts`).
+ * Called from the SAME mode-change report `notifyActiveModeSceneColor`/`setFeaDeformationShown`
+ * already run from (`ComposedLayout.tsx`'s `useModeEffects`), on every switch.
+ *
+ * The toggle used to be global: turn Transparent view on in Topology Output, switch to another
+ * mode (Build, FEM Results), and the compiled model stayed translucent there too, with no View
+ * toolbar left on screen to turn it back off. Leaving the scope puts the scene back to Default
+ * WITHOUT touching the user's own pick (`useTopologyViewStore`), so it is never lost, only not
+ * drawn where there is no control for it; returning to the scope re-applies that pick exactly as
+ * it was left. A no-op whenever the stored pick is already "default". */
+export function notifyActiveModeTopologyView(inScope: boolean): void {
+    applyTopologyTransparentView(inScope && useTopologyViewStore.getState().mode === "transparent");
 }

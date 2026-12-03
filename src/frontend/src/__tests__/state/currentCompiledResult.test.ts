@@ -1,4 +1,4 @@
-// D1: `currentCompiledResult()` / `subscribeCompiledResult(cb)` answer "what is Output actually
+// `currentCompiledResult()` / `subscribeCompiledResult(cb)` answer "what is Output actually
 // showing" from ONE seam, covering every way a compiled result gets there -- a worker compile, a
 // GLB loaded by key (a Storage row, an Excel-run startup model), or a browser build -- unlike
 // `compileJob`, which only ever reflects the last IN-VIEWER compile and so misses the other two.

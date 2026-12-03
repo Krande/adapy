@@ -283,6 +283,11 @@ function useModeEffects(shellId: string | null): void {
       notifyActiveModeSceneColor(mode ? {id: mode.id, ownsSceneColor: modeOwnsSceneColor(mode)} : null);
       // A mode that shows no deformation holds the FEA model undeformed while it is active.
       setFeaDeformationShown(MODE_DEFORMATION_OWNER, modeShowsDeformation(mode));
+      // T3: a mode's own `toolbars` naming "view" is the one place that control is shown; leaving
+      // it puts the scene back to Default, returning to it restores the user's own pick.
+      void import("@/utils/scene/topologyTransparentView").then(({notifyActiveModeTopologyView}) =>
+        notifyActiveModeTopologyView(!!mode?.toolbars?.includes("view")),
+      );
       if (!mode || modeSwitching().remember === false) return;
       try {
         localStorage.setItem(modeKey(shellId), mode.id);
@@ -310,6 +315,10 @@ function useModeEffects(shellId: string | null): void {
       // Leaving the shell (an in-place switch): a mode that owned the scene
       // colouring gives it back, as leaving that mode would.
       notifyActiveModeSceneColor(null);
+      // T3: the shell going away is leaving Topology Output's scope too, same as any other mode change.
+      void import("@/utils/scene/topologyTransparentView").then(({notifyActiveModeTopologyView}) =>
+        notifyActiveModeTopologyView(false),
+      );
     };
   }, [shellId]);
 }

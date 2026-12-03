@@ -213,7 +213,7 @@ def test_equipment_seated_relative_to_cell():
 
 
 def test_equipment_hung_below_a_floor_builds_and_is_not_dropped():
-    """E2: equipment inserted on a floor's "bottom" side (hanging under it) is a
+    """Equipment inserted on a floor's "bottom" side (hanging under it) is a
     GLOBAL_COORDS unit whose absolute Z sits BELOW the cell's own floor -- the
     viewer's builder (``placeInCell``/``toDoc``) always writes this kind of
     equipment as GLOBAL_COORDS=True with its already-correct absolute Z,

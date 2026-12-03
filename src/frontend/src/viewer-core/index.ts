@@ -841,7 +841,7 @@
 //          `CurrentCompiledResult` (the compiled procedural result Topology Output is actually
 //          showing, whether or not anything compiled in this viewer session); `SceneAnnotationLine`
 //          gains `arrows` (`"both" | "start" | "end" | "none"`). On `/layout`: `ViewToolbar`
-//          (T3's Topology Output View picker), kept in step with `CORE_MODE_TOOLBARS` already
+//          (Topology Output's View picker), kept in step with `CORE_MODE_TOOLBARS` already
 //          exported here. On the root: `setCellIncludeRule` and the types `CellIncludeRule`,
 //          `CellInclude` (the cell analogue of `setIncludeParents`/`IncludeParentsRule`).
 //          See PLUGIN_API_VERSION's 1.45.0 note.

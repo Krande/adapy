@@ -188,16 +188,17 @@ export function desktopUiShellSpec(): UiShellSpec {
           id: Mode.TopologyOutput,
           label: "Model",
           hint: "The model, its tree and properties",
-          // T3: "view" (Default/Transparent) is here, not on FEM Results or Build -- it is
+          // "view" (Default/Transparent) is here, not on FEM Results or Build -- it is
           // Topology Output's own "the compiled model" control, like colorBy on this same mode.
           toolbars: ["section", "representation", "colorBy", "view"],
-          // C2: this mode's "Colour by" paints the compiled model's OWN design properties
+          // This mode's "Colour by" paints the compiled model's OWN design properties
           // (Material, Section, Thickness) -- its own colouring, not an FEA result's. Declaring
           // `sceneColor: "own"` takes the scene-colour ownership off the FEA field while this
           // mode is active (suspended, restored on leaving, same as a plugin's `ownsSceneColor`
-          // mode) and keeps the FEA "Properties/*" colour-by entries from being offered here at
-          // all (`utils/scene/colorBy.ts`'s `feaPropertyFields`), so there is nothing to pick
-          // that would paint a mesh this mode does not show.
+          // mode); core's own default for the mode (`feaMesh: false`, `@/layout/modes.ts`) is what
+          // actually keeps the FEA "Properties/*" colour-by entries from being offered here at all
+          // (`utils/scene/colorBy.ts`'s `feaPropertyFields`) -- there is no FEA mesh to paint, not
+          // merely another mode on top of the FEA field.
           behaviour: { builder: "compare", sceneColor: "own" },
         },
         {

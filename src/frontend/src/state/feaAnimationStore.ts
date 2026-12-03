@@ -280,7 +280,7 @@ const DEFAULT_RANGE: [number, number] = [-1, 1];
 const DEFAULT_PERIOD = 2.0;
 
 /**
- * C3: how many steps the SESSION's real result has, independent of which field is currently
+ * How many steps the SESSION's real result has, independent of which field is currently
  * painted. `nSteps` above tracks the CURRENTLY APPLIED field's own step count -- including a
  * `category: "property"` field (a material/section/thickness colouring, "painted like a
  * result"), which always carries `n_steps: 1` (`services/api/fea.ts`'s own doc comment on

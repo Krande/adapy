@@ -161,6 +161,15 @@ export function modeShowsDeformation(mode: ShellMode | null): boolean {
   return mode.behaviour?.deformation ?? mode.showsDeformation !== false;
 }
 
+/** Does `mode`'s own content include the FEA mesh (`behaviour.feaMesh`, default true) -- independent
+ *  of whether it owns the scene colouring (`modeOwnsSceneColor`): a mode can do both at once. No
+ *  active mode (a shell with none, or none yet reported): true, the same default as a mode that
+ *  says nothing. */
+export function modeShowsFeaMesh(mode: ShellMode | null): boolean {
+  if (!mode) return true;
+  return mode.behaviour?.feaMesh ?? true;
+}
+
 /**
  * Mark a mode in the switcher: a count of things waiting there, a dot, or (null)
  * nothing. For a mode that is not the active one, so the user sees work elsewhere.

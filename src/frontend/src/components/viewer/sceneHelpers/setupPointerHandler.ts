@@ -290,7 +290,7 @@ export function setupPointerHandler(
         //     CustomBatchedMesh) meshes + empty-space clicks still work
         //     via the legacy path.
         try {
-            // T3: resolves through a Transparent-view plate/solid to whatever is behind it,
+            // Resolves through a Transparent-view plate/solid to whatever is behind it,
             // keeping the plate itself only when nothing is (see pickThroughTransparency.ts).
             // A no-op identical to plain pickMeshAt while Transparent view is off anywhere in
             // the scene (isRangeTransparentView is false for every range then).
@@ -388,7 +388,7 @@ export function setupPointerHandler(
         // Separate nearest mesh vs nearest points from raycast results
         let nearestMesh: THREE.Intersection | null = null;
         let nearestPoints: THREE.Intersection | null = null;
-        // T3: the nearest hit that is a Transparent-view range (CustomBatchedMesh.setTransparentView),
+        // The nearest hit that is a Transparent-view range (CustomBatchedMesh.setTransparentView),
         // kept only as a fallback -- raycaster.intersectObjects already returns hits distance-sorted,
         // so skipping it here and continuing the loop is exactly "look for what is behind it".
         let nearestTransparentMesh: THREE.Intersection | null = null;

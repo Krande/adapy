@@ -1,4 +1,4 @@
-// T3: applying/clearing Topology Output's Transparent view over every loaded design model, and
+// Applying/clearing Topology Output's Transparent view over every loaded design model, and
 // the store/apply pairing (setTopologyViewMode) the toolbar and the palette command both go
 // through. Same lightweight-stub convention `labelsColorBy.test.tsx` uses for a CustomBatchedMesh
 // stand-in (Object.create(CustomBatchedMesh.prototype)), since the real constructor needs a WebGL-
@@ -138,6 +138,49 @@ test("reapplyTopologyTransparentView: a no-op in 'default', re-applies the curre
         useTopologyViewStore.getState().setMode("transparent");
         TV.reapplyTopologyTransparentView();
         assert.deepEqual([...m.calls[1]!], ["Plate1"]);
+    } finally {
+        setup();
+    }
+});
+
+test("notifyActiveModeTopologyView: leaving the mode that shows the View toolbar puts the scene back to Default, without losing the user's own pick", () => {
+    setup();
+    try {
+        const m = stubMesh(["Plate1"], true);
+        loadedSourceGroups.set("ship.glb", group(m));
+        useLineageStore.getState().register({
+            kind: "cad", fileName: "ship.glb", assemblyGuid: "a1", root: null, objectGuids: {},
+            objectMetadata: {Plate1: {type: "Plate"}},
+        });
+        useTopologyViewStore.getState().setMode("transparent"); // the user's pick, from a previous visit.
+
+        TV.notifyActiveModeTopologyView(true); // entering Topology Output (its mode's `toolbars` names "view").
+        assert.deepEqual([...m.calls[0]!], ["Plate1"], "in scope: the pick is applied");
+
+        TV.notifyActiveModeTopologyView(false); // switched to a mode with no View toolbar at all.
+        assert.deepEqual(m.calls[1], null, "out of scope: back to Default on the SCREEN...");
+        assert.equal(useTopologyViewStore.getState().mode, "transparent", "...but the user's own pick is untouched");
+
+        TV.notifyActiveModeTopologyView(true); // back to Topology Output.
+        assert.deepEqual([...m.calls[2]!], ["Plate1"], "returning restores the pick exactly as it was left");
+    } finally {
+        setup();
+    }
+});
+
+test("notifyActiveModeTopologyView: a no-op (still Default) while the stored pick is 'default', in or out of scope", () => {
+    setup();
+    try {
+        const m = stubMesh(["Plate1"], true);
+        loadedSourceGroups.set("ship.glb", group(m));
+        useLineageStore.getState().register({
+            kind: "cad", fileName: "ship.glb", assemblyGuid: "a1", root: null, objectGuids: {},
+            objectMetadata: {Plate1: {type: "Plate"}},
+        });
+        TV.notifyActiveModeTopologyView(true);
+        assert.deepEqual(m.calls, [null], "in scope, but the pick is Default: told to clear (idempotent)");
+        TV.notifyActiveModeTopologyView(false);
+        assert.deepEqual(m.calls, [null, null], "out of scope too: still Default, nothing new to undo");
     } finally {
         setup();
     }
