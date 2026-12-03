@@ -83,6 +83,13 @@ export interface JobWatchdogOptions {
     inactivityMs?: number;
     maxMs?: number;
     phaseBudgets?: Partial<Record<JobPhaseKind, PhaseBudget>>;
+    /** The phase the worker is already in when the job is posted (pyodide_converter.ts tracks
+     *  it): a job queued behind a background step is watched with that step's window from the
+     *  start. Without it, a job posted while the prewarm is inside a long synchronous import (an
+     *  "import" phase: no heartbeat, and the worker cannot even read the job's message yet) got
+     *  the default window, never heard the phase message sent before it, and was killed after
+     *  JOB_INACTIVITY_MS of a healthy import. */
+    initialPhase?: JobPhase | null;
     /** Timer injection (tests). */
     setTimer?: (fn: () => void, ms: number) => unknown;
     clearTimer?: (handle: unknown) => void;
@@ -107,7 +114,7 @@ export function startJobWatchdog(onExpire: (message: string) => void, opts: JobW
     const setTimer = opts.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
     const clearTimer = opts.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
     let done = false;
-    let current: JobPhase | null = null;
+    let current: JobPhase | null = isPhase(opts.initialPhase) ? {kind: opts.initialPhase.kind, label: opts.initialPhase.label} : null;
     // The phase whose heartbeats ran past their budget (and so no longer count), if any.
     let overran: JobPhase | null = null;
     let lastLine = "";

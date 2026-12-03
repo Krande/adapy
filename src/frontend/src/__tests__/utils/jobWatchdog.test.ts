@@ -209,6 +209,53 @@ describe("Pyodide job watchdog: phases and the heartbeat", () => {
     assert.deepEqual(expired, []);
   });
 
+  // A job posted while the prewarm is inside a synchronous import (a plugin's register hook, the
+  // IFC stack's first imports): that phase was announced before the job was watched, it cannot
+  // beat, and the worker cannot even read the job's message until it ends. Seeded with the
+  // worker's phase, the job gets the import's window, not the plain two minutes.
+  it("a job posted during a prewarm's import gets the import's window from the start", () => {
+    for (const seeded of [true, false]) {
+      const c = clock();
+      const expired: string[] = [];
+      const w = startJobWatchdog((m) => expired.push(m), {
+        label: "plugin job",
+        ...c,
+        maxMs: 1e9,
+        ...(seeded ? { initialPhase: importing } : {}),
+      });
+      c.advance(JOB_INACTIVITY_MS + 30_000);
+      if (!seeded) {
+        assert.equal(expired.length, 1, "unseeded: killed after the plain window, mid-import");
+        continue;
+      }
+      assert.deepEqual(expired, []);
+      // The import ends; the job's own steps follow under the plain window again.
+      w.hear({ type: "phase", phase: null });
+      c.advance(JOB_INACTIVITY_MS - 1);
+      assert.deepEqual(expired, []);
+      c.advance(1);
+      assert.equal(expired.length, 1);
+    }
+  });
+
+  it("a seeded phase that is stuck is still caught, by name; a malformed seed is ignored", () => {
+    const c = clock();
+    const expired: string[] = [];
+    startJobWatchdog((m) => expired.push(m), { label: "plugin job", ...c, maxMs: 1e9, initialPhase: importing });
+    c.advance(PHASE_BUDGETS.import.inactivityMs);
+    assert.match(expired[0] ?? "", /in "Registering engine-plugin"; worker terminated/);
+    const c2 = clock();
+    const expired2: string[] = [];
+    startJobWatchdog((m) => expired2.push(m), {
+      label: "plugin job",
+      ...c2,
+      maxMs: 1e9,
+      initialPhase: { kind: "nap", label: "x" } as never,
+    });
+    c2.advance(JOB_INACTIVITY_MS);
+    assert.equal(expired2.length, 1);
+  });
+
   it("the absolute cap still holds over heartbeats", () => {
     const c = clock();
     const expired: string[] = [];
@@ -248,8 +295,11 @@ describe("Pyodide converter wiring", () => {
 
   it("watches the conversion, plugin and core jobs, and every worker message reaches the watchdog", () => {
     for (const label of ["conversion", "plugin job", "core job"]) {
-      assert.match(src, new RegExp(`startJobWatchdog\\(\\(message\\) => fail\\(message, true\\), \\{label: "${label}"\\}\\)`));
+      assert.match(src, new RegExp(`watchJob\\(worker, \\(message\\) => fail\\(message, true\\), \\{label: "${label}"\\}\\)`));
     }
+    // ... each watchdog starting from the phase the worker is already in (a prewarm's step).
+    assert.match(src, /return startJobWatchdog\(onExpire, \{\.\.\.opts, initialPhase: workerPhases\.get\(worker\) \?\? null\}\);/);
+    assert.match(src, /trackWorkerPhase\(worker\);/);
     // hear(): heartbeats and phase changes are told apart from progress (see the phase tests).
     assert.equal((src.match(/const data = e\.data;\s*(\/\/[^\n]*\n\s*)*watchdog\.hear\(data\);/g) || []).length, 3);
     assert.doesNotMatch(src, /watchdog\.touch\(\)/);
