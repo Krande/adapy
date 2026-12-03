@@ -6,7 +6,10 @@
 import {playbackClock} from "@/state/playbackClock";
 import {settlePlayback} from "@/state/playbackSettle";
 
-import {setRecordSettings} from "./sceneCameras";
+import {useCellBuilderStore} from "@/state/cellBuilderStore";
+import {activeViewport} from "@/viewport/api/viewportApi";
+
+import {setRecordSettings, useSceneCameras} from "./sceneCameras";
 import * as sequences from "./sequences";
 
 export interface SequenceDevHooks {
@@ -24,6 +27,8 @@ export interface SequenceDevHooks {
     close(): void;
     /** What the last save, open or list said went wrong, or null. */
     error(): string | null;
+    /** What is on screen now, for a scenario to check: the model's spaces, the session, the camera looked through and the view's camera, the clock. */
+    state(): Record<string, unknown>;
 }
 
 export function installSequenceDevHooks(): void {
@@ -50,6 +55,20 @@ export function installSequenceDevHooks(): void {
         },
         close: () => sequences.closeSequence(),
         error: () => sequences.useSequences.getState().error,
+        state: () => {
+            const b = useCellBuilderStore.getState();
+            return {
+                cells: Object.keys(b.cells).length,
+                active: b.active,
+                repMode: b.repMode,
+                sideBySide: b.sideBySide,
+                result: b.resultSourceName,
+                lookingThrough: useSceneCameras.getState().activeId,
+                view: activeViewport()?.cameraPose() ?? null,
+                time: playbackClock.time(),
+                loaded: sequences.useSequences.getState().loaded,
+            };
+        },
     };
     (window as unknown as {__adaSequences: SequenceDevHooks}).__adaSequences = hooks;
 }
