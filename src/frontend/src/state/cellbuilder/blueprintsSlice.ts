@@ -13,7 +13,7 @@ import {capabilities} from "@/services/capabilities";
 import type {ProceduralBlueprintOption} from "@/services/viewerApi";
 import {resolveSelectedBlueprint} from "@/utils/cellbuilder/blueprints";
 import {isGroupIncluded, type CellGroup} from "@/utils/cellbuilder/groups";
-import {cellIdsForStructure, loftMemberNamesForStructure, refIdsForStructure, spaceNamesInStructure} from "@/utils/cellbuilder/cascadeDelete";
+import {cellIdsForStructure, loftMemberNamesForStructure, orderRefIdsForCascadeRemoval, refIdsForStructure, spaceNamesInStructure} from "@/utils/cellbuilder/cascadeDelete";
 import type {BuilderCell} from "./types";
 import type {CellBuilderSlice} from "./state";
 import {currentScopePart} from "./shared";
@@ -214,11 +214,14 @@ export const createBlueprintsSlice: CellBuilderSlice<BlueprintsSlice> = (set, ge
       const loftNames = loftMemberNamesForStructure(get().loftMembers, name);
       const cellIds = cellIdsForStructure(get().cells, get().groups, get().loftMembers, name);
       const refIds = refIdsForStructure(get().refs, name, spaceNames);
+      // Only the ones `removeRef` will actually remove -- see cellsSlice.ts's own `removeCell`
+      // for why a read-only ref must not inflate the toast's count.
+      const removableRefIds = refIds.filter((rid) => get().refs[rid]?.edit.remove);
       // Loft members first, through their own action (removeLoftMember): it drops the
       // member's doc entry AND its band cells together, which `cellIds` above already counts
       // towards the total but cannot itself remove (a band's shape comes from its member, not
       // the other way round).
-      const childCount = cellIds.size + loftNames.length + refIds.length;
+      const childCount = cellIds.size + loftNames.length + removableRefIds.length;
       get().beginTransaction();
       for (const memberName of loftNames) get().removeLoftMember(memberName);
       withHistory((s) => {
@@ -231,11 +234,17 @@ export const createBlueprintsSlice: CellBuilderSlice<BlueprintsSlice> = (set, ge
         }
         return { groups, cells, dirty: true, activeGroup: s.activeGroup === name ? null : s.activeGroup };
       });
-      for (const refId of refIds) get().removeRef(refId);
+      // Grouped per provider, DESCENDING position -- see orderRefIdsForCascadeRemoval.
+      for (const refId of orderRefIdsForCascadeRemoval(get().refs, refIds)) get().removeRef(refId);
       get().endTransaction();
       if (childCount > 0) {
         const noun = childCount === 1 ? "item" : "items";
-        showCascadeDeleteToast(`Deleted structure ${name} and ${childCount} ${noun} in it`, () => get().undo());
+        // Undo must only ever undo THIS cascade -- see cellsSlice.ts's own `removeCell` for why
+        // this is guarded by the undo stack's depth rather than calling `undo()` unconditionally.
+        const historyDepth = get().past.length;
+        showCascadeDeleteToast(`Deleted structure ${name} and ${childCount} ${noun} in it`, () => {
+          if (get().past.length === historyDepth) get().undo();
+        });
       }
     },
 

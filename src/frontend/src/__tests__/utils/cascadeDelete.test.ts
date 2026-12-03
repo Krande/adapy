@@ -8,6 +8,7 @@ import {
   cellIdsForSpace,
   cellIdsForStructure,
   loftMemberNamesForStructure,
+  orderRefIdsForCascadeRemoval,
   refIdsForSpace,
   refIdsForStructure,
   spaceNamesInStructure,
@@ -116,6 +117,25 @@ test("refIdsForSpace: by the ref's own .space field, whatever kind drew it (a vo
   assert.deepEqual(refIdsForSpace(refs, "no-such-space"), []);
 });
 
+test("refIdsForSpace: a same-named space in a different structure is not swept up (deleting A/deck keeps B/deck's loads)", () => {
+  const crossRefs: Record<string, BuilderRef> = Object.fromEntries(
+    [
+      ref("a-deck-load", {space: "deck", structure: "A"}),
+      ref("b-deck-load", {space: "deck", structure: "B"}),
+      ref("unscoped-deck-load", {space: "deck"}), // blank structure resolves to whichever is asked
+      ref("any-deck-load", {space: "deck", structure: "*"}), // "*" resolves too
+    ].map((r) => [r.id, r]),
+  );
+  assert.deepEqual(
+    [...refIdsForSpace(crossRefs, "deck", "A")].sort(),
+    ["a-deck-load", "any-deck-load", "unscoped-deck-load"],
+  );
+  assert.deepEqual(
+    [...refIdsForSpace(crossRefs, "deck", "B")].sort(),
+    ["any-deck-load", "b-deck-load", "unscoped-deck-load"],
+  );
+});
+
 test("refIdsForStructure: scoped to it directly, or placed in one of its own spaces -- never '*' (every structure)", () => {
   const jacketSpaces = spaceNamesInStructure(cells, "Jacket");
   assert.deepEqual([...refIdsForStructure(refs, "Jacket", jacketSpaces)].sort(), ["r3", "r5"]);
@@ -126,4 +146,53 @@ test("refIdsForStructure: scoped to it directly, or placed in one of its own spa
 test("refIdsForStructure: a ref for every structure ('*') is never swept up by deleting just one", () => {
   const jacketSpaces = spaceNamesInStructure(cells, "Jacket");
   assert.ok(!refIdsForStructure(refs, "Jacket", jacketSpaces).includes("r4"));
+});
+
+test("refIdsForStructure: a same-named space in a different structure is not swept up either", () => {
+  // Jacket's own "leg" collides in name with a space of the same name under a second,
+  // unrelated structure "Other" -- its ref must survive deleting Jacket.
+  const crossCells: Record<string, BuilderCell> = {
+    ...cells,
+    otherLeg: box("otherLeg", "cell", [200, 200, -30], {size: [2, 2, 10], group: "Other"}),
+  };
+  const crossRefs: Record<string, BuilderRef> = {
+    ...refs,
+    r7: ref("r7", {space: "leg", structure: "Other"}), // the OTHER structure's own "leg"
+  };
+  const jacketSpaces = spaceNamesInStructure(crossCells, "Jacket");
+  assert.deepEqual([...refIdsForStructure(crossRefs, "Jacket", jacketSpaces)].sort(), ["r3", "r5"]);
+});
+
+test("orderRefIdsForCascadeRemoval: a positional-key provider is removed DESCENDING, so a later row is never shifted under a pending id", () => {
+  // A fake positional-key provider: three loads in two spaces, keyed by their array position
+  // ("#0".."#2") the way a provider with no name of its own for each row would. Deleting S1
+  // must remove L0 and L1 (both in S1) while L2 (in S2) survives -- the regression this guards
+  // is deleting ascending, which (once the provider's own project() re-indexes after the first
+  // removal) ends up deleting L0 and L2 instead, or leaving L1 behind.
+  const posRefs: Record<string, BuilderRef> = Object.fromEntries(
+    [
+      ref("pos:#0", {owner: "pos", key: "#0", name: "L0", space: "S1"}),
+      ref("pos:#1", {owner: "pos", key: "#1", name: "L1", space: "S1"}),
+      ref("pos:#2", {owner: "pos", key: "#2", name: "L2", space: "S2"}),
+    ].map((r) => [r.id, r]),
+  );
+  const toRemove = refIdsForSpace(posRefs, "S1");
+  assert.deepEqual([...toRemove].sort(), ["pos:#0", "pos:#1"]);
+
+  const ordered = orderRefIdsForCascadeRemoval(posRefs, toRemove);
+  assert.deepEqual([...ordered], ["pos:#1", "pos:#0"]); // highest position first
+
+  // Simulate the provider: removing re-indexes whatever remains, keyed fresh by position.
+  let state = [
+    {key: "#0", name: "L0", space: "S1"},
+    {key: "#1", name: "L1", space: "S1"},
+    {key: "#2", name: "L2", space: "S2"},
+  ];
+  const removeByKey = (key: string) => {
+    const i = state.findIndex((r) => r.key === key);
+    if (i < 0) return; // a stale id after re-indexing -- the bug this guards against
+    state = state.filter((_, idx) => idx !== i).map((r, idx) => ({...r, key: `#${idx}`}));
+  };
+  for (const id of ordered) removeByKey(id.split(":")[1]);
+  assert.deepEqual(state.map((r) => r.name), ["L2"]); // L0 and L1 gone, L2 kept
 });

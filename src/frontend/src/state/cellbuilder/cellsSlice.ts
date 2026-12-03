@@ -13,7 +13,7 @@ import {Vector3} from "three";
 import {useModelState} from "@/state/modelState";
 import {structureNameToGroup} from "@/utils/cellbuilder/groups";
 import {isItemIncluded, itemStructure, placedCells, withInclude} from "@/utils/cellbuilder/include";
-import {cellIdsForSpace, refIdsForSpace} from "@/utils/cellbuilder/cascadeDelete";
+import {cellIdsForSpace, orderRefIdsForCascadeRemoval, refIdsForSpace} from "@/utils/cellbuilder/cascadeDelete";
 import {rehomeEquipmentParams} from "@/utils/cellbuilder/equipmentHost";
 import {PORT_OVERRIDES_KEY, readPortOverrides, withPortOverride} from "@/utils/cellbuilder/ports";
 import {BOX_FACE_SIDES, applyFaceOffset, nearestFaceStraddled, quantize, quantizeVec, withAxisLength, type Vec3} from "@/utils/cellbuilder/snap";
@@ -532,8 +532,12 @@ export const createCellsSlice: CellBuilderSlice<CellsSlice> = (set, get) => {
       const cell = get().cells[id];
       if (!cell) return;
       const cellIds = cellIdsForSpace(get().cells, cell);
-      const refIds = cell.kind === "cell" ? refIdsForSpace(get().refs, cell.name) : [];
-      const childCount = cellIds.size - 1 + refIds.length;
+      const refIds = cell.kind === "cell" ? refIdsForSpace(get().refs, cell.name, cell.group) : [];
+      // Only the ones `removeRef` will actually remove -- a read-only ref (its provider offers
+      // no `remove`, or this ref's own `edit.remove` is false) is left exactly where it is, so
+      // counting it as "deleted" in the toast would overstate what the cascade did.
+      const removableRefIds = refIds.filter((rid) => get().refs[rid]?.edit.remove);
+      const childCount = cellIds.size - 1 + removableRefIds.length;
       const inTransaction = childCount > 0;
       if (inTransaction) get().beginTransaction();
       withHistory((s) => {
@@ -555,11 +559,21 @@ export const createCellsSlice: CellBuilderSlice<CellsSlice> = (set, get) => {
           gizmoMode: selectionGone ? "none" : s.gizmoMode,
         };
       });
-      for (const refId of refIds) get().removeRef(refId);
+      // Grouped per provider, DESCENDING position: a positional-key provider re-projects its
+      // rows fresh after each removal, so going front-to-back would shift a later target under
+      // a still-pending id (see orderRefIdsForCascadeRemoval's own docstring).
+      for (const refId of orderRefIdsForCascadeRemoval(get().refs, refIds)) get().removeRef(refId);
       if (inTransaction) get().endTransaction();
       if (childCount > 0) {
         const noun = childCount === 1 ? "item" : "items";
-        showCascadeDeleteToast(`Deleted ${cell.name} and ${childCount} ${noun} inside it`, () => get().undo());
+        // Undo must only ever undo THIS cascade: guarded by the undo stack's own depth right
+        // now, right after the cascade's one history entry landed. Another edit before the
+        // toast is dismissed pushes (or pops) its own entry, changing that depth -- Undo then
+        // does nothing rather than reach past it and take back the WRONG step.
+        const historyDepth = get().past.length;
+        showCascadeDeleteToast(`Deleted ${cell.name} and ${childCount} ${noun} inside it`, () => {
+          if (get().past.length === historyDepth) get().undo();
+        });
       }
     },
 

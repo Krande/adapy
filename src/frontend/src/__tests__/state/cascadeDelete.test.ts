@@ -11,6 +11,7 @@ await import("../fixtures/panelRealm");
 
 const {useCellBuilderStore} = await import("@/state/cellBuilderStore");
 const {registerBuilderRefs} = await import("@/plugins/builderRefs");
+const {useCascadeDeleteToastStore} = await import("@/state/cellbuilder/cascadeDeleteToast");
 
 const st = () => useCellBuilderStore.getState();
 const cellNamed = (name: string) => Object.values(st().cells).find((c) => c.name === name);
@@ -152,5 +153,107 @@ test("deleting a plain equipment or opening (no children of its own) removes jus
     assert.equal(st().past.length, pastBefore + 1, "still exactly one step");
     assert.ok(cellNamed("deckA"), "unrelated items untouched");
     assert.ok(st().refs["cascade-test:r1"]);
+  });
+});
+
+/** A positional-key provider: its own rows have no name of their own, so each ref is keyed by
+ *  its array POSITION ("#0", "#1", ...) -- `remove` splices the row out and every row after it
+ *  re-indexes, exactly the shape `orderRefIdsForCascadeRemoval` exists for. */
+function registerPositionalRefs() {
+  return registerBuilderRefs({
+    owner: "positional-test",
+    project: (extras) =>
+      ((extras.posRefs as TestRow[] | undefined) ?? []).map((r, i) => ({
+        key: `#${i}`,
+        name: r.key,
+        kindLabel: "Load",
+        origin: [0, 0, 0],
+        size: [1, 1, 1],
+        ...(r.space ? {space: r.space} : {}),
+        edit: {move: false, resize: false, rename: false, remove: true},
+      })),
+    remove: (ref) => {
+      const rows = (st().docExtras.posRefs as TestRow[] | undefined) ?? [];
+      const i = Number(ref.key.slice(1));
+      st().setDocExtra("posRefs", rows.filter((_, idx) => idx !== i));
+    },
+  });
+}
+
+test("cascade-deleting through a positional-key provider removes every row in the space, none left over from re-indexing", () => {
+  withDoc(() => {
+    const off = registerPositionalRefs();
+    try {
+      // L0 and L1 in deckA (the space about to go), L2 in deckB -- the exact "[L0 S1, L1 S1,
+      // L2 S2], delete S1" shape the bug was found in: deleting ascending used to re-index L1
+      // into L0's old slot before the second removeRef call reached it, leaving L1 behind (or
+      // removing L2 instead).
+      st().setDocExtra("posRefs", [
+        {key: "L0", space: "deckA"},
+        {key: "L1", space: "deckA"},
+        {key: "L2", space: "deckB"},
+      ]);
+      st().removeCell(cellId("deckA"));
+      const names = Object.values(st().refs)
+        .filter((r) => r.owner === "positional-test")
+        .map((r) => r.name);
+      assert.deepEqual(names, ["L2"]);
+    } finally {
+      off();
+    }
+  });
+});
+
+test("the cascade toast's count excludes a read-only ref removeRef cannot actually remove", () => {
+  withDoc(() => {
+    // deckB (tankB its only child, r2 its only ref): no other fixture cell shares its origin,
+    // so the count below is exactly cells + removable refs, nothing a geometric coincidence
+    // elsewhere in the fixture could also sweep in.
+    const off = registerBuilderRefs({
+      owner: "readonly-test",
+      project: (extras) =>
+        ((extras.readonlyRefs as TestRow[] | undefined) ?? []).map((r) => ({
+          key: r.key,
+          name: r.key,
+          kindLabel: "Load",
+          origin: [0, 0, 0],
+          size: [1, 1, 1],
+          ...(r.space ? {space: r.space} : {}),
+          edit: {move: false, resize: false, rename: false, remove: false}, // read-only
+        })),
+      // No `remove` at all -- `toRef` already forces `edit.remove` false whenever a provider
+      // offers none, same as a provider that opts out on purpose.
+    });
+    try {
+      st().setDocExtra("readonlyRefs", [{key: "ro1", space: "deckB"}]);
+      st().removeCell(cellId("deckB"));
+      // deckB's own cascade (tankB, r2) is unaffected by the read-only ref at all -- its count
+      // must not include "ro1", which removeRef left exactly where it was.
+      const toast = useCascadeDeleteToastStore.getState().current;
+      assert.ok(toast);
+      assert.doesNotMatch(toast!.message, /\bro1\b/);
+      assert.match(toast!.message, /Deleted deckB and 2 items inside it/);
+      assert.ok(st().refs["readonly-test:ro1"], "left exactly where it was, not removed");
+    } finally {
+      off();
+      useCascadeDeleteToastStore.getState().dismiss();
+    }
+  });
+});
+
+test("the cascade toast's Undo only ever undoes the cascade -- a later edit disables it", () => {
+  withDoc(() => {
+    st().removeCell(cellId("deckB"));
+    const toast = useCascadeDeleteToastStore.getState().current;
+    assert.ok(toast, "the cascade removed children, so a toast shows");
+    // Another, unrelated edit lands before the toast is dismissed (the user kept working, or
+    // auto-dismiss hasn't fired yet) -- Undo must not reach past it and take back the WRONG step.
+    st().removeCell(cellId("buoy"));
+    const depthAfterSecondEdit = st().past.length;
+    toast!.undo();
+    assert.equal(st().past.length, depthAfterSecondEdit, "the guarded Undo did nothing");
+    assert.equal(cellNamed("buoy"), undefined, "the second edit is still in effect");
+    assert.equal(cellNamed("deckB"), undefined, "the cascade was not undone either");
+    useCascadeDeleteToastStore.getState().dismiss();
   });
 });
