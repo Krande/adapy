@@ -4,16 +4,58 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { buildFileMenuItems } from "@/components/storage/storageMenuItems";
 import {
   defaultSetup,
+  isFemModelKey,
   isFeaSetupSchema,
   modelCandidates,
   nextName,
   parametersFromSetup,
   resultArtefactKey,
+  runModelKey,
   setupFromParameters,
   setupProblems,
+  splitObjectProperties,
 } from "@/services/simulations/feaRunSetup";
+import { domainsInView } from "@/state/simulationStore";
+
+test("a mesh offered as a fem-model subject is the run's model", () => {
+  assert.equal(isFemModelKey("m/a_T1.FEM"), true);
+  assert.equal(isFemModelKey("a.glb"), false);
+  assert.equal(isFemModelKey("_simulations/01a/artefacts/model/fea.med"), false);
+  assert.equal(runModelKey(["picked.inp"], { kind: "fem-model", key: "offered.FEM" }), "offered.FEM");
+  assert.equal(runModelKey(["picked.inp"], { kind: "weld-assembly", key: "w.json" }), "picked.inp");
+  assert.equal(runModelKey([], null), undefined);
+});
+
+test("a nested object of the solver schema gets a form of its own", () => {
+  const schema = {
+    type: "object",
+    properties: { cpus: { type: "integer" }, code_aster: { type: "object", title: "Code_Aster", properties: { linear_solver: { type: "string" } } } },
+  } as never;
+  const { flat, nested } = splitObjectProperties(schema);
+  assert.deepEqual(Object.keys((flat as { properties: object }).properties), ["cpus"]);
+  assert.deepEqual(nested.map(([n]) => n), ["code_aster"]);
+});
+
+test("the Kind filter offers the domains of runs whose provider is offline", () => {
+  const domains = [
+    { id: "fea", title: "FEA", description: "", artefact_roles: [] },
+    { id: "robotics", title: "Robotics", description: "", artefact_roles: [] },
+  ];
+  // One FEA provider online, robot runs listed: both kinds are offered (the bug: only FEA was, so no filter).
+  assert.deepEqual(domainsInView(domains, ["fea"], ["robotics", "fea"]).map((d) => d.id), ["fea", "robotics"]);
+  assert.deepEqual(domainsInView(domains, [], ["cfd"]), [{ id: "cfd", title: "cfd" }]);
+});
+
+test("a mesh's storage menu says 'Run FEA on this…'", () => {
+  const base = { isLoaded: false, busy: false, canMutate: false, onToggle: () => {} };
+  const file = { name: "m/a_T1.FEM" } as never;
+  const withFea = buildFileMenuItems(file, { ...base, onRunFea: () => {} } as never);
+  assert.ok(withFea.some((i) => i.key === "run-fea" && i.label === "Run FEA on this…"));
+  assert.ok(!buildFileMenuItems(file, base as never).some((i) => i.key === "run-fea"));
+});
 
 const SCHEMA = { type: "object", properties: { steps: {}, boundary_conditions: {}, loads: {}, solver: {} } } as never;
 

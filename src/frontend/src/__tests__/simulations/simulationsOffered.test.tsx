@@ -1,4 +1,4 @@
-// The Robotic Simulations panel is offered while the server lists a provider OR the open scope has
+// The Simulations panel is offered while the server lists a provider OR the open scope has
 // runs the caller may see: with no worker online the server lists no provider, and the runs already
 // made must still be reachable to replay. A deployment with neither shows no button at all. In the
 // panel, such a run keeps its Replay (the plugin is resolved from the run's own provider id), and the

@@ -126,8 +126,8 @@ export const CLASSIC_TOOLBAR: Readonly<Record<PanelId, ToolbarRecipe>> = {
     content: <CellBuilderIcon />,
   },
   [CORE_PANEL_IDS.simulations]: {
-    title: () => "Toggle robotic simulations panel",
-    ariaLabel: () => "Toggle robotic simulations panel",
+    title: () => "Toggle simulations panel",
+    ariaLabel: () => "Toggle simulations panel",
     content: <SimulationRunsIcon />,
   },
   [CORE_PANEL_IDS.wsStatus]: {title: () => "Connection", content: null, omitWhenUnavailable: true, statusMenu: true},

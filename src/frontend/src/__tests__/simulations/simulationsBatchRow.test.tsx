@@ -1,4 +1,4 @@
-// The Robotic Simulations panel's runs list with batches: a batch is one line (label, provider, how
+// The Simulations panel's runs list with batches: a batch is one line (label, provider, how
 // many runs and in which status, its progress), closed at first; opened, its runs are listed under
 // it, indented, each the run line a run of no batch has, with the cancelled ones behind a toggle and
 // the rest of a long batch behind "Show more".

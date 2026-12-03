@@ -44,6 +44,60 @@ from .registry import JobContext, SyntheticFormatHandler
 SIMULATION_RUN_KIND = "simulation_run"
 
 
+class ProgressThrottle:
+    """At most one progress write per ``interval`` seconds, and none lost.
+
+    * A STAGE CHANGE is written at once: it is what a person reads ("solving", "storing the
+      results"), and stages often follow each other within milliseconds.
+    * A tick of the same stage inside the interval is held, and the latest held one is written when
+      the interval is over (``call_later``) -- the trailing edge -- unless a newer write came first.
+
+    ``write(fraction, stage)`` does the write; ``call_later(delay, fn)`` runs ``fn`` later. Both are
+    called from whatever thread reports, so the state is locked.
+    """
+
+    def __init__(self, write, call_later, interval: float = 0.25, clock=time.monotonic):
+        import threading
+
+        self._write = write
+        self._call_later = call_later
+        self._interval = interval
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._last_write = float("-inf")
+        self._last_stage: str | None = None
+        self._pending: tuple[float, str] | None = None
+        self._flush_scheduled = False
+
+    def report(self, fraction: float, stage: str) -> None:
+        with self._lock:
+            now = self._clock()
+            changed = stage != self._last_stage
+            if changed or fraction >= 1.0 or now - self._last_write >= self._interval:
+                self._pending = None
+                self._last_write, self._last_stage = now, stage
+                send = (fraction, stage)
+                schedule = None
+            else:
+                self._pending = (fraction, stage)
+                send = None
+                schedule = None if self._flush_scheduled else self._interval - (now - self._last_write)
+                self._flush_scheduled = self._flush_scheduled or schedule is not None
+        if send is not None:
+            self._write(*send)
+        if schedule is not None:
+            self._call_later(max(0.0, schedule), self.flush)
+
+    def flush(self) -> None:
+        with self._lock:
+            self._flush_scheduled = False
+            pending, self._pending = self._pending, None
+            if pending is not None:
+                self._last_write, self._last_stage = self._clock(), pending[1]
+        if pending is not None:
+            self._write(*pending)
+
+
 def unserved_provider_reason(provider_id: str) -> str:
     """Why this worker cannot run ``provider_id``: the one sentence for a misrouted job."""
     here = sorted(p.id for p in simulation_providers())
@@ -215,23 +269,26 @@ async def _run_granted(
     # fields and writes it back, so a progress tick and an artefact update running interleaved
     # would each write the other's field back to its old value.
     status_lock = asyncio.Lock()
-    last_progress_write = 0.0
 
     async def _update(**fields) -> None:
         async with status_lock:
             await queue.update(job_id, **fields)
 
-    def on_progress(fraction: float, stage: str) -> None:
-        # Called on the provider's thread. Throttled like the conversion progress callback, and
-        # fire-and-forget: the provider does not wait for the status write.
-        nonlocal last_progress_write
-        _touch_liveness()
-        now = time.monotonic()
-        if now - last_progress_write < 0.25 and fraction < 1.0:
-            return
-        last_progress_write = now
+    progress_state = ProgressThrottle(
         # Kept below 1.0: only the final status says the run is over.
-        asyncio.run_coroutine_threadsafe(_update(stage=stage or "running", progress=min(fraction, 0.99)), loop)
+        write=lambda fraction, stage: asyncio.run_coroutine_threadsafe(
+            _update(stage=stage or "running", progress=min(fraction, 0.99)), loop
+        ),
+        call_later=lambda delay, fn: loop.call_soon_threadsafe(loop.call_later, delay, fn),
+    )
+
+    def on_progress(fraction: float, stage: str) -> None:
+        # Called on the provider's thread; fire-and-forget: the provider does not wait for the
+        # status write. Throttled (ProgressThrottle), never dropped: a stage that follows another
+        # within the interval used to be thrown away, and the run then read "applying the
+        # settings" for the whole of a solve that had long since moved on.
+        _touch_liveness()
+        progress_state.report(fraction, stage)
 
     def on_artefacts(artefacts: list[dict], complete: bool) -> None:
         # Waited for, unlike progress: by the time ``store_artefact`` returns, a viewer that

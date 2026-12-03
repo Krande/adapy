@@ -6,6 +6,8 @@ import {writeToClipboard} from "@/utils/clipboard/copySelectionNames";
 import {canOpenInScene} from "@/utils/scene/fileKinds";
 import {openFolderInGallery} from "@/services/galleryFolder";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
+import {isFemModelKey} from "@/services/simulations/feaRunSetup";
+import {runFeaOn} from "@/services/simulations/runFeaOn";
 import {buildFileMenuItems, buildFolderMenuItems, type SelectionMenuContext} from "../storageMenuItems";
 import {FOLDER_MIME, KEYS_MIME, basenameOf, dirnameOf} from "./helpers";
 import type {useProceduralModels} from "./useProceduralModels";
@@ -113,6 +115,10 @@ export function useDragAndMenus(p: {
                     : undefined,
             onDownload: runtime.isRestMode() ? () => onDownloadFile(f.name) : undefined,
             onConvert: onConvert ? () => onConvert(f.name) : undefined,
+            onRunFea:
+                runtime.isRestMode() && isFemModelKey(f.name)
+                    ? () => runFeaOn(scopeUrlPart(useScopeStore.getState().current), f.name)
+                    : undefined,
             onCancelLoad: cancelLoadFor?.(f.name),
             onDismissLoadStatus: dismissLoadFor?.(f.name),
             selection: selectionFor?.(f.name),

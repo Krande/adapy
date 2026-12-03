@@ -22,6 +22,24 @@ export function findFirstMesh(root: THREE.Object3D): THREE.Mesh | null {
     return found;
 }
 
+/** The object a result is drawn on: the first triangle mesh, or -- for a model of line elements
+ *  only (a beam frame), whose bake writes its nodes as a POINTS primitive and its elements as the
+ *  `line_edges` sidecar -- that point cloud. Both carry the node positions the fields are painted
+ *  on and the result's line segments are hung under, which is all the session does with it; a
+ *  Points is returned under the Mesh type the session handle holds for that reason. Before, such a
+ *  result failed to open at all ("loaded GLB has no mesh"). */
+export function findResultObject(root: THREE.Object3D): THREE.Mesh | null {
+    const mesh = findFirstMesh(root);
+    if (mesh) return mesh;
+    let points: THREE.Points | null = null;
+    root.traverse((obj) => {
+        if (points) return;
+        const p = obj as THREE.Points;
+        if (p.isPoints && p.geometry?.getAttribute("position")) points = p;
+    });
+    return points as unknown as THREE.Mesh | null;
+}
+
 export function snapshotBasePositions(geometry: THREE.BufferGeometry): Float32Array {
     const attr = geometry.getAttribute("position");
     if (!attr || attr.itemSize !== 3) {

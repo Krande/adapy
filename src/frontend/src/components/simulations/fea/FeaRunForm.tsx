@@ -16,7 +16,10 @@ import type { SimulationParameterFormArgs } from "@/plugins/registryTypes/slots"
 import { filesApi } from "@/services/api/files";
 import {
   DOF_LABELS,
+  FEM_MODEL_KIND,
   SUPPORT_PRESETS,
+  runModelKey,
+  splitObjectProperties,
   defaultSetup,
   modelCandidates,
   nextName,
@@ -127,10 +130,13 @@ export const FeaRunForm: React.FC<{ args: SimulationParameterFormArgs; onProblem
     setSetupState(next);
     onChange(parametersFromSetup(next, value));
   };
-  // The parameters start as the form's own default setup, not the schema's empty arrays.
+  // The parameters carry the form's setup, not the schema's empty arrays -- and again whenever they
+  // lose it. Once on mount was not enough: the panel resets the parameters to the schema's defaults
+  // in ITS effect on a provider change, which React runs after this child's, so a run started
+  // without touching the form went out with no steps at all ("no analysis step").
   useEffect(() => {
-    onChange(parametersFromSetup(setup, value));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!setup.run_deck_as_is && !Array.isArray(value.steps)) onChange(parametersFromSetup(setup, value));
+  }, [value]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     let live = true;
@@ -143,7 +149,11 @@ export const FeaRunForm: React.FC<{ args: SimulationParameterFormArgs; onProblem
     };
   }, [scope]);
 
-  const problems = useMemo(() => setupProblems(setup, inputs), [setup, inputs]);
+  // A mesh offered with "Run FEA on this…" is the run's subject: it is the model, and the picker
+  // gives way to it (the run is started ON it; core puts its key first among the inputs).
+  const subject = args.subject && args.subject.kind === FEM_MODEL_KIND ? args.subject : null;
+  const modelKey = runModelKey(inputs, subject);
+  const problems = useMemo(() => setupProblems(setup, modelKey ? [modelKey] : []), [setup, modelKey]);
   useEffect(() => onProblems?.(problems), [problems]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const stepNames = setup.steps.map((s) => s.name);
@@ -162,6 +172,15 @@ export const FeaRunForm: React.FC<{ args: SimulationParameterFormArgs; onProblem
     <div className="flex flex-col gap-1.5" data-fea-run-form>
       {/* MODEL */}
       <div className="flex flex-col gap-1">
+        {subject ? (
+          <div className="flex items-center gap-2" data-fea-subject>
+            <span className="text-[var(--ada-panel-text)] w-20 shrink-0">Model</span>
+            <span className="text-[var(--ada-panel-text)] truncate" title={subject.key}>
+              {subject.label}
+            </span>
+            <span className="text-[var(--ada-panel-text-muted)]">(offered)</span>
+          </div>
+        ) : (
         <label className="flex items-center gap-2">
           <span className="text-[var(--ada-panel-text)] w-20 shrink-0">Model</span>
           <select
@@ -178,8 +197,9 @@ export const FeaRunForm: React.FC<{ args: SimulationParameterFormArgs; onProblem
             ))}
           </select>
         </label>
+        )}
         {listError && <div className="text-[var(--ada-fail)]">{listError}</div>}
-        {models !== null && models.length === 0 && (
+        {!subject && models !== null && models.length === 0 && (
           <div className="text-[var(--ada-panel-text-muted)]">
             Mesh a model first (Topology › Output › Mesh), or upload a .FEM / .inp / .med.
           </div>
@@ -367,12 +387,28 @@ export const FeaRunForm: React.FC<{ args: SimulationParameterFormArgs; onProblem
           <div className={HEAD}>
             <span>Solver · {provider.engine}</span>
           </div>
-          <SchemaForm
-            schema={solver}
-            // The schema's defaults shown (CPUs 2, 3600 s ...) rather than empty boxes the server would fill.
-            value={(setup.solver ?? (value.solver as Record<string, unknown>) ?? defaultParameters(solver)) as Record<string, unknown>}
-            onChange={(next) => setSetup({ ...setup, solver: next })}
-          />
+          {(() => {
+            // The schema's defaults shown (CPUs 2, 3600 s ...) rather than empty boxes the server would
+            // fill; a nested object (the Code_Aster options) as a small form of its own under a heading
+            // rather than SchemaForm's JSON text box.
+            const current = (setup.solver ?? (value.solver as Record<string, unknown>) ?? defaultParameters(solver)) as Record<string, unknown>;
+            const { flat, nested } = splitObjectProperties(solver);
+            return (
+              <>
+                <SchemaForm schema={flat} value={current} onChange={(next) => setSetup({ ...setup, solver: { ...current, ...next } })} />
+                {nested.map(([name, sub]) => (
+                  <div key={name} className="flex flex-col gap-0.5 pl-1 border-l border-[var(--ada-panel-border)]" data-fea-solver-section={name}>
+                    <span className="text-[var(--ada-panel-text-muted)]">{(sub as { title?: string }).title ?? name}</span>
+                    <SchemaForm
+                      schema={sub}
+                      value={((current[name] as Record<string, unknown> | undefined) ?? defaultParameters(sub)) as Record<string, unknown>}
+                      onChange={(next) => setSetup({ ...setup, solver: { ...current, [name]: next } })}
+                    />
+                  </div>
+                ))}
+              </>
+            );
+          })()}
         </div>
       )}
 

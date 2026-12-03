@@ -197,6 +197,37 @@ export function modelCandidates(keys: readonly string[]): string[] {
   });
 }
 
+/** An object schema split in two: the schema of its non-object properties (`flat`), and each
+ *  object property's own schema (`nested`, by name) -- so a form can show an object property as a
+ *  small form of its own instead of a JSON text box. */
+export function splitObjectProperties(schema: ParameterSchema): { flat: ParameterSchema; nested: [string, ParameterSchema][] } {
+  const s = schema as { properties?: Record<string, { type?: unknown; properties?: unknown }> };
+  const props = s.properties ?? {};
+  const flatProps: Record<string, unknown> = {};
+  const nested: [string, ParameterSchema][] = [];
+  for (const [name, sub] of Object.entries(props)) {
+    if (sub && sub.type === "object" && sub.properties && typeof sub.properties === "object") nested.push([name, sub as ParameterSchema]);
+    else flatProps[name] = sub;
+  }
+  return { flat: { ...(schema as object), properties: flatProps } as ParameterSchema, nested };
+}
+
+/** The subject kind of a finite element mesh (`ada.simulation.subjects.FEM_MODEL_KIND`). */
+export const FEM_MODEL_KIND = "fem-model";
+
+/** Whether a storage key is a mesh an FEA provider can be started on (`fem-model`): by its suffix,
+ *  as the server tells it (`FEM_MODEL_SUFFIXES`). A run's own artefacts are not offered. */
+export function isFemModelKey(key: string): boolean {
+  if (key.startsWith("_simulations/")) return false;
+  return MODEL_SUFFIXES.some((s) => key.toLowerCase().endsWith(s));
+}
+
+/** The model a run of this form is on: the chosen subject (a mesh offered with "Run FEA on this"),
+ *  else the first input the form picked. */
+export function runModelKey(inputs: readonly string[], subject?: { kind: string; key: string } | null): string | undefined {
+  return subject && subject.kind === FEM_MODEL_KIND ? subject.key : inputs[0];
+}
+
 /** A name not yet used among `taken`: `<base>1`, `<base>2`, ... */
 export function nextName(base: string, taken: readonly string[]): string {
   for (let i = 1; ; i++) if (!taken.includes(`${base}${i}`)) return `${base}${i}`;

@@ -25,6 +25,30 @@ import {withFeaEdgeColor} from "../threeEdgeLook";
 // The shell grid is faded by how far apart its edges are on screen (../edgeFade.ts has the numbers,
 // which the three.js-free viewport fades by too).
 
+/** A model of line elements only has no faces to paint: its result is drawn on its nodes (a point
+ *  cloud, sessionSetup's findResultObject), and its beams are these edges. So the edges take the
+ *  node colours a nodal field paints onto the cloud's `color` attribute -- shared, not copied, so
+ *  every repaint shows at once -- and fall back to their own colour when no field is painted. */
+function followNodeColours(segments: THREE.LineSegments, nodes: THREE.Object3D & {geometry: THREE.BufferGeometry}): void {
+    const material = segments.material as THREE.LineBasicMaterial;
+    const own = material.color.clone();
+    segments.onBeforeRender = () => {
+        const colour = nodes.geometry.getAttribute("color");
+        const using = segments.geometry.getAttribute("color");
+        if (colour && using !== colour) {
+            segments.geometry.setAttribute("color", colour);
+            material.vertexColors = true;
+            material.color.set(0xffffff);
+            material.needsUpdate = true;
+        } else if (!colour && using) {
+            segments.geometry.deleteAttribute("color");
+            material.vertexColors = false;
+            material.color.copy(own);
+            material.needsUpdate = true;
+        }
+    };
+}
+
 /** Median length of a sample of `edges` (index pairs into `position`), in model units. */
 function typicalEdgeLength(position: THREE.BufferAttribute, edges: Uint32Array): number {
     if (position.itemSize === 3 && !(position as {isInterleavedBufferAttribute?: boolean}).isInterleavedBufferAttribute) {
@@ -205,6 +229,7 @@ export async function installElementEdges(
                 beamSegments.renderOrder = 3;
                 clipWithModel(beamSegments);
                 beamSegments.layers.set(1);
+                if ((mesh as unknown as THREE.Points).isPoints) followNodeColours(beamSegments, mesh);
                 mesh.add(beamSegments);
             }
         } catch (err) {

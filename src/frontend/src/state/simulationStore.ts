@@ -475,3 +475,18 @@ export function providersByDomain(
   }
   return groups.filter((g) => g.providers.length > 0);
 }
+
+/** The domains something in view belongs to -- a provider (`providerDomains`) or a run or batch
+ *  (`runDomains`) -- in the domains' own order, then any the list does not name. What the panel's
+ *  "Kind" filter offers: runs of a domain whose provider is offline still need filtering to. */
+export function domainsInView(
+  domains: readonly SimulationDomain[],
+  providerDomains: readonly string[],
+  runDomains: readonly string[],
+): { id: string; title: string }[] {
+  const present = new Set([...providerDomains, ...runDomains].filter(Boolean));
+  const out: { id: string; title: string }[] = domains.filter((d) => present.has(d.id)).map((d) => ({ id: d.id, title: d.title }));
+  const known = new Set(domains.map((d) => d.id));
+  for (const id of present) if (!known.has(id)) out.push({ id, title: id });
+  return out;
+}

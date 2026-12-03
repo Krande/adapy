@@ -522,9 +522,9 @@ export function corePanelSpecs(): PanelSpec[] {
       // every scope switch: AuthGate, state/simulationScopeSync) -- so runs whose provider has no
       // worker online can still be replayed, and a deployment with neither shows no button for it.
       id: CORE_PANEL_IDS.simulations,
-      title: "Robotic Simulations",
+      title: "Simulations",
       icon: SimulationRunsIcon,
-      hint: "Toggle robotic simulations panel",
+      hint: "Toggle simulations panel",
       body: classicBody(CORE_PANEL_IDS.simulations),
       content: classicContent(CORE_PANEL_IDS.simulations),
       watch: watchStores(useSimulationStore),

@@ -1,4 +1,4 @@
-// The simulations panel (`core:simulations`, titled "Robotic Simulations"): what can be simulated
+// The simulations panel (`core:simulations`, titled "Simulations"): what can be simulated
 // here, and the runs of the open scope.
 //
 // Four parts, top to bottom:
@@ -59,7 +59,7 @@ import { defaultParameters, missingRequired } from "@/services/simulations/schem
 import { useViewerStores } from "@/state/AdaViewerContext";
 import { useRunConsoleStore } from "@/state/runConsoleStore";
 import { scopeUrlPart, useScopeStore } from "@/state/scopeStore";
-import { providersByDomain, useSimulationStore } from "@/state/simulationStore";
+import { domainsInView, providersByDomain, useSimulationStore } from "@/state/simulationStore";
 import {
   acceptingFirst,
   chosenSubject,
@@ -95,7 +95,7 @@ import { SchemaForm } from "./SchemaForm";
 import { SimulationsFrame } from "./SimulationsFrame";
 
 /** The panel's name, wherever it is shown. */
-export const SIMULATIONS_PANEL_TITLE = "Robotic Simulations";
+export const SIMULATIONS_PANEL_TITLE = "Simulations";
 
 const BUTTON = "rounded-sm bg-[var(--ada-panel-surface)] px-2 py-0.5 text-[var(--ada-panel-text)] hover:bg-[color-mix(in_srgb,var(--ada-panel-text)_20%,transparent)] disabled:opacity-40 disabled:hover:bg-[var(--ada-panel-surface)]";
 const STATUS_DOT: Record<string, string> = {
@@ -626,6 +626,13 @@ export const SimulationsBody: React.FC<{ initialRunsOpen?: boolean }> = ({ initi
   const modeBatches = modeFilter ? batches.filter((b) => providerShownInMode(b.provider, mode)) : batches;
 
   const groups = useMemo(() => providersByDomain(domains, modeProviders), [domains, modeProviders]);
+  // The "Kind" filter offers every domain something here belongs to: a provider OR a run or batch.
+  // By providers alone it went missing exactly when it was needed -- one FEA provider online and
+  // thousands of robot runs listed (their provider offline) left the FEA runs to be scrolled for.
+  const filterDomains = useMemo(
+    () => domainsInView(domains, groups.map((g) => g.domain.id), [...modeRuns, ...modeBatches].map((r) => r.provider.domain)),
+    [domains, groups, modeRuns, modeBatches],
+  );
   const shownGroups = domainFilter ? groups.filter((g) => g.domain.id === domainFilter) : groups;
   const shownRuns = domainFilter ? modeRuns.filter((r) => r.provider.domain === domainFilter) : modeRuns;
   const shownBatches = domainFilter ? modeBatches.filter((b) => b.provider.domain === domainFilter) : modeBatches;
@@ -683,18 +690,19 @@ export const SimulationsBody: React.FC<{ initialRunsOpen?: boolean }> = ({ initi
 
   return (
     <div className="flex flex-col gap-2 text-xs text-[var(--ada-panel-text)] min-w-0">
-      {groups.length > 1 && (
+      {filterDomains.length > 1 && (
         <label className="flex items-center gap-2">
           <span className="text-[var(--ada-panel-text)]">Kind</span>
           <select
             className="text-gray-100 bg-gray-700 border border-gray-600 rounded-sm px-1 py-0.5"
+            aria-label="Kind of simulation"
             value={domainFilter}
             onChange={(e) => setDomainFilter(e.target.value)}
           >
             <option value="">All</option>
-            {groups.map((g) => (
-              <option key={g.domain.id} value={g.domain.id}>
-                {g.domain.title}
+            {filterDomains.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.title}
               </option>
             ))}
           </select>
