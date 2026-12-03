@@ -3,14 +3,10 @@ name: "CodeQL"
 on:
   workflow_dispatch:
 
-  # A Python change is analysed on its pull request (the fix is checked before merge) and again on
-  # main, where the analysis closes the alerts it no longer finds -- without waiting for the monthly run.
+  # A Python change is analysed once it lands on main, where the analysis closes the alerts it no
+  # longer finds -- without waiting for the scheduled run. Not on pull requests: nearly every PR
+  # touches Python, and the analysis there would add CI time to all of them for little gain.
   push:
-    branches: [ main ]
-    paths:
-      - '**.py'
-      - '.github/workflows/codeql-analysis.yml'
-  pull_request:
     branches: [ main ]
     paths:
       - '**.py'
@@ -26,7 +22,7 @@ on:
     #        │  │ │ │ │
     #        │  │ │ │ │
     #        *  * * * *
-    - cron: '30 1 1 * *' # run at 01:30 UTC on the first day of every month
+    - cron: '30 1 * * 1' # run at 01:30 UTC every Monday
 
 jobs:
   analyze:
