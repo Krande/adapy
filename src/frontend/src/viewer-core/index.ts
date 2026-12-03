@@ -872,7 +872,15 @@
 //          directly. The scene menu's right-click on a selection gains "Centre of gravity…",
 //          turning the overlay on pinned to that selection -- no new seam of its own (it is drawn
 //          by core's existing scene-menu components, which a shell already hosts or replaces).
-export const VIEWER_CORE_API_VERSION = "1.47.0";
+//   1.48.0 Kept in step with PLUGIN_API_VERSION 1.48.0. Additive: on `/app`, `engineLoftProfile`
+//          / `loftProfile()` / `useLoftProfile()` (`LoftProfile` = `{station_types, owns_structure,
+//          honours}`) -- what the selected (or any named) engine advertises about `loft_members`
+//          (`ProceduralEngineSummary.loft_profile`), the same lookup pair `engineFieldHelp` /
+//          `fieldHelp` / `useFieldHelp` already is. See PLUGIN_API_VERSION's 1.48.0 note for the
+//          rest of the loft editing work this release carries -- the loft slice's new actions and
+//          `loft.ts`'s preview-geometry fixes are store/utility internals a shell reaches through
+//          the existing builder store, not new named seams on this facade.
+export const VIEWER_CORE_API_VERSION = "1.48.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —

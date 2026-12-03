@@ -125,6 +125,20 @@ export interface ProceduralEngineSummary {
    */
   supports_grouping?: boolean;
   /**
+   * What the engine understands about `loft_members`, advertised the same way as
+   * `supports_grouping` but shaped as a dict: `station_types` lists the `LoftStation.TYPE`
+   * values it resolves ("rectangle"/"circle"/"intersection"); `owns_structure` says whether one
+   * member always belongs to exactly one structure (so a copy of it needs its OWN structure, see
+   * `duplicateSlice.ts`); `honours` names the additive station/member fields it actually acts on
+   * (NAME/INCLUDE/LOFT_AXIS, say), as opposed to merely round-tripping them unread. Absent means
+   * no loft capability is advertised -- `loft_members` are round-tripped only, never interpreted.
+   */
+  loft_profile?: {
+    station_types: string[];
+    owns_structure: boolean;
+    honours: string[];
+  };
+  /**
    * What the doc's columns mean, for the builder's field help: `{list: {COLUMN: text}}` (lists
    * "spaces", "equipments", "openings", ..., and "structures" / "supports"), plain text. adapy's
    * entity descriptions under the engine's own, which win per column. Absent from an older server.

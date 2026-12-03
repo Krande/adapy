@@ -741,7 +741,39 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          plugin that replaces them decides for itself whether to carry it over). See
 //          VIEWER_CORE_API_VERSION's 1.47.0 note for the rest (`massTakeoffNow`,
 //          `MASS_CATEGORY_DEFS`, `useMassOverlayStore` on `/scene`).
-export const PLUGIN_API_VERSION = "1.47.0";
+//   1.48.0 Loft member editing (adapy frontend). Additive, all feature-detectable. A per-engine
+//          capability, advertised like `supports_grouping` but shaped as a dict:
+//          `ProceduralEngineSummary.loft_profile` = `{station_types: string[], owns_structure:
+//          boolean, honours: string[]}` (absent = no loft capability -- `loft_members` round-trip
+//          only, never interpreted). `engineLoftProfile(engines, slug)` / `loftProfile()` /
+//          `useLoftProfile()` on `/app` read it the same way `engineFieldHelp`/`fieldHelp`/
+//          `useFieldHelp` already read `field_help`.
+//          "The viewer cannot repair it" fixes: the loft slice's `setLoftMemberStructure` /
+//          `setLoftMemberIncluded` (a loft band carries no STRUCTURE_NAME/INCLUDE of its own --
+//          both are the parent MEMBER's); `setCellGroup`/`setCellsIncluded` route a loft band cell
+//          onto them instead of writing fields nothing read back. `itemIncludeState`'s own
+//          `isItemIncluded` now reads a loft band's `loft.included` (carried on every
+//          `LoftBand`, `memberToBands`) instead of hardcoding "always built" -- an excluded
+//          member's bands still exist (drawn dashed/ghosted), they no longer vanish outright. The
+//          Model panel's structure tree files a loft band as a PEER of its structure's spaces,
+//          never swept into "Unassigned" (modelTree.ts).
+//          Preview fidelity (`utils/cellbuilder/loft.ts`): circle stations sample `SEGMENTS`
+//          (default 36, matching the build, not the stale viewer default of 16); a rectangle
+//          station's `CORNER_RADIUS > 0` draws the rounded 12-point outline; an `"intersection"`
+//          station (no outline of its own) is resolved by linear interpolation between its
+//          nearest included explicit neighbours, by Z; an `INCLUDE: false` STATION is skipped
+//          entirely, as if never authored; `LOFT_AXIS` ("X"/"Y"/"Z", default "Z") rotates the
+//          whole stack before `PLACEMENT` -- all mirroring the backend `TopoLoftMember` exactly.
+//          `insertStation` keeps `STATIONS` sorted by Z.
+//          Mirror (`mirrorSlice.ts`): a loft member -- refused entirely before this -- mirrors as
+//          a WHOLE member (every bay), the reflection composed into `PLACEMENT` alone
+//          (`mirrorMember`; `STATIONS`/`LOFT_AXIS` untouched), under a freshly-numbered name, in
+//          the SAME undo step and Move-arming Duplicate already ends in.
+//          Duplicate (`duplicateSlice.ts`): a copied loft member whose engine advertises
+//          `loft_profile.owns_structure` gets its OWN new structure (a fresh group, same
+//          blueprint) instead of sharing the original's -- two members can never share one
+//          structure under such an engine ("the structure row IS the loft").
+export const PLUGIN_API_VERSION = "1.48.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(
