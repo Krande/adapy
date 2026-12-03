@@ -623,8 +623,8 @@ export const SimulationsBody: React.FC<{ initialRunsOpen?: boolean }> = ({ initi
   const shownBatches = domainFilter ? modeBatches.filter((b) => b.provider.domain === domainFilter) : modeBatches;
   const items = useMemo(() => runListItems(shownRuns, shownBatches), [shownRuns, shownBatches]);
   const runCount = listedRunCount(shownRuns, shownBatches);
-  // Nothing listed here can start a run (no provider of the mode, or none with a worker online).
-  const noStarter = !!modeEmpty || (modeProviders.length > 0 && modeProviders.every((p) => !p.online));
+  // Nothing listed here can start a run: no provider at all, none of the mode, or none with a worker online.
+  const noStarter = !!modeEmpty || modeProviders.every((p) => !p.online);
   const startNote = providersLoaded && !providersError && noStarter ? startUnavailableNote(runCount) : null;
   const toggleRun = (runId: string) => setExpandedRun(runId === expandedRun ? null : runId);
   const selected = providers.find((p) => p.id === selectedId) ?? null;
