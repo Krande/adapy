@@ -77,6 +77,34 @@ test("on: a Beam stays out of the transparent set; a Plate, and anything untagge
     }
 });
 
+// A plugin UI's own "compare with a compiled output" toggle (Topology > Input drawing the
+// compiled model beside the cell builder's own editable cells) reuses this outright for the
+// compiled model -- safe only because the loop below is driven by `useLineageStore`'s registered
+// CAD entries, never by walking the whole scene or even all of `loadedSourceGroups`. The builder's
+// own cells are drawn in their own three.js group (never loaded as a CAD/GLB asset, so never
+// registered in useLineageStore) -- even one that happened to sit in `loadedSourceGroups` under
+// the builder's own group name, with no lineage entry, is never reached.
+test("on: never reaches a mesh with no lineage entry, even one sitting in loadedSourceGroups (the cell builder's own layer)", () => {
+    setup();
+    try {
+        const ship = stubMesh(["Beam1"], true);
+        const builderCells = stubMesh(["Cell1"], true);
+        loadedSourceGroups.set("ship.glb", group(ship));
+        // Stands in for the cell builder's own scene group: present, but never registered with
+        // useLineageStore -- the one thing that matters here.
+        loadedSourceGroups.set("__cellbuilder__", group(builderCells));
+        useLineageStore.getState().register({
+            kind: "cad", fileName: "ship.glb", assemblyGuid: "a1", root: null, objectGuids: {},
+            objectMetadata: {Beam1: {type: "Beam"}},
+        });
+        TV.applyTopologyTransparentView(true);
+        assert.equal(ship.calls.length, 1, "the loaded design model IS visited");
+        assert.deepEqual(builderCells.calls, [], "the builder's own layer is never visited");
+    } finally {
+        setup();
+    }
+});
+
 test("on: a compiled model's INTEGER draw-range ids resolve through id_hierarchy before the metadata lookup", () => {
     setup();
     try {

@@ -449,6 +449,44 @@ test("colour by design material resolves a compiled model's INTEGER draw-range i
   }
 });
 
+// Topology > Input's "Compare with output" (a plugin UI's own toggle) reuses design colour-by
+// outright for the compiled output model sitting beside the cell builder's own editable cells --
+// safe only because this painter is driven by `useLineageStore`'s registered CAD entries, never by
+// walking the whole scene (or even all of `loadedSourceGroups`). The builder's own cells are drawn
+// in their own three.js group (never loaded as a CAD/GLB asset, so never registered here) -- even
+// one that happened to share a key with a loaded source, with no lineage entry of its own, is
+// never reached.
+test("colour by design material never reaches a mesh with no lineage entry, even one sitting in loadedSourceGroups (the cell builder's own layer)", async () => {
+  useLineageStore.getState().clear();
+  loadedSourceGroups.clear();
+  const group = (m: unknown) => ({ traverse: (cb: (o: unknown) => void) => cb(m) }) as unknown as THREE.Group;
+  const hull = stubMesh(["B1"]);
+  const builderCells = stubMesh(["Cell1"]);
+  loadedSourceGroups.set("hull.glb", group(hull));
+  // Stands in for the cell builder's own scene group: present, but never registered with
+  // useLineageStore (it was never loaded as a CAD/GLB asset) -- the one thing that matters here.
+  loadedSourceGroups.set("__cellbuilder__", group(builderCells));
+  useLineageStore.getState().register({
+    kind: "cad",
+    fileName: "hull.glb",
+    assemblyGuid: "a1",
+    root: null,
+    objectGuids: {},
+    objectMetadata: { B1: { material: { name: "S420" } } },
+  });
+  try {
+    await CB.applyColorBy("design:material");
+    assert.ok(hull.painted!.has("B1"), "the loaded design model IS painted");
+    assert.equal(builderCells.painted, undefined, "the builder's own layer is never painted");
+    await CB.resetColorBy();
+    assert.equal(hull.resets, 1);
+    assert.equal(builderCells.resets, 0, "nothing to undo there either");
+  } finally {
+    useLineageStore.getState().clear();
+    loadedSourceGroups.clear();
+  }
+});
+
 test("colour by design thickness: numeric, categorical by distinct value sorted ascending, not insertion order", async () => {
   useLineageStore.getState().clear();
   loadedSourceGroups.clear();
