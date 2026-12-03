@@ -242,3 +242,95 @@ async def test_ack_wait_reaches_a_new_consumer_and_an_existing_one():
     q._js = js = _FakeJs(existing=1800.0)
     await q.pull_subscribe("vendor")
     assert js.updated == [] and js.subscribed[-1]["ack_wait"] == float(JobQueue._ACK_WAIT_SECONDS)
+
+
+# --- the job's identity, for a plugin that recognises its own redeliveries ---------------------------
+
+
+ENTRY_MODULE = "_test_identity_plugin"
+
+
+def _install_entrypoint(monkeypatch, fn) -> None:
+    import sys
+    import types
+
+    import ada.plugins as plugins_mod
+
+    mod = types.ModuleType(ENTRY_MODULE)
+    mod.run = fn
+    monkeypatch.setitem(sys.modules, ENTRY_MODULE, mod)
+    monkeypatch.setattr(plugins_mod, "plugin_backend_spec", lambda pid: {"job_entrypoint": f"{ENTRY_MODULE}:run"})
+
+
+async def _run_plugin(monkeypatch, delivery: int) -> None:
+    from ada.comms.rest.formats import plugin as plugin_mod
+    from ada.comms.rest.formats.registry import JobContext
+
+    async def audit_done(*a, **kw):
+        return None
+
+    monkeypatch.setattr(plugin_mod, "_audit_done", audit_done)
+
+    class Storage:
+        async def put_bytes(self, scope, key, data, **kw):
+            return None
+
+    class Queue:
+        async def update(self, job_id, **kw):
+            return None
+
+    job = Job(
+        job_id="job-7",
+        source_key="_synthetic/plugin",
+        derived_key="_derived/s.json",
+        status="running",
+        target_format="plugin_job",
+        conversion_options={"plugin_id": "demo", "options": {}},
+    )
+    ctx = JobContext(scope=object(), storage=Storage(), queue=Queue(), db_pool=None, started_at=0.0, delivery=delivery)
+    await plugin_mod.PluginJobHandler().run(job, ctx)
+
+
+@pytest.mark.asyncio
+async def test_an_entrypoint_that_asks_gets_the_job_id_and_the_delivery(monkeypatch):
+    seen = {}
+
+    def run(options, *, storage, scope, on_progress, derived_prefix, job_id, delivery):
+        seen.update(job_id=job_id, delivery=delivery)
+        return {"ok": True}
+
+    _install_entrypoint(monkeypatch, run)
+    await _run_plugin(monkeypatch, delivery=4)
+    assert seen == {"job_id": "job-7", "delivery": 4}
+
+
+@pytest.mark.asyncio
+async def test_an_entrypoint_that_does_not_ask_is_called_as_before(monkeypatch):
+    seen = []
+
+    def run(options, *, storage, scope, on_progress, derived_prefix):
+        seen.append(True)
+        return {"ok": True}
+
+    _install_entrypoint(monkeypatch, run)
+    await _run_plugin(monkeypatch, delivery=2)
+    assert seen == [True]
+
+
+@pytest.mark.asyncio
+async def test_the_delivery_number_reaches_the_handler_from_the_worker(audited, monkeypatch):
+    q, _ = _queue()
+    await _job(q)
+    got = []
+
+    class Handler:
+        skip_cached_short_circuit = True
+        needs_source = False
+
+        async def run(self, job, ctx):
+            got.append(ctx.delivery)
+
+    monkeypatch.setattr(process_module, "resolve", lambda job: Handler())
+    monkeypatch.setattr(process_module, "_report_job_status_over_api", _noop)
+    await process_module._process_one("job-1", q, None, None, None, delivery_count=3, lease_owner="w#1")
+    assert got == [3]

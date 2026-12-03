@@ -1972,3 +1972,119 @@ async def test_a_cancelled_run_is_never_adopted_against_postgres(monkeypatch):
     finally:
         await pool.execute("DELETE FROM asset_sweep_runs WHERE provider = $1", provider)
         await dbm.close_pool(pool)
+
+
+# --- "not now": a provider that asks to be retried later -----------------------------------------
+
+
+LOCKED = {
+    "asset_retry_later": True,
+    "status": "project_locked",
+    "retry_after_s": 0,
+    "message": "the project is open in another session",
+}
+
+
+def _retry_world(world, monkeypatch, summaries: list[dict]):
+    """A world whose ALPHA answers ``summaries`` in turn, with re-queue and pending read from it."""
+    w = world(fetch_summaries={"ALPHA": summaries[0]})
+    answers = iter(summaries)
+    real_enqueue = w.enqueue
+
+    async def enqueue(ctx, **kw):
+        w.fetch_summaries["ALPHA"] = next(answers)
+        return await real_enqueue(ctx, **kw)
+
+    async def requeue(pool, run_id, position, *, by=None):
+        w.items[position]["status"] = "pending"
+        return {"reopened": False, "item": {"position": position, "collection": "ALPHA"}}
+
+    async def pending(pool, run_id):
+        return [(p, "ALPHA") for p, i in w.items.items() if i.get("status") == "pending"]
+
+    async def count(pool, run_id, status):
+        return sum(1 for i in w.items.values() if i.get("status") == status)
+
+    monkeypatch.setattr(sweeps, "enqueue_plugin_job", enqueue)
+    monkeypatch.setattr(dbm, "requeue_asset_sweep_item", requeue)
+    monkeypatch.setattr(dbm, "pending_asset_sweep_items", pending)
+    monkeypatch.setattr(dbm, "count_asset_sweep_items", count)
+    return w
+
+
+async def _drive_alpha(w, run=None):
+    await sweeps._drive(
+        w.ctx,
+        None,
+        dict(run or RUN),
+        scope_obj=Scope.shared(),
+        spec=SPEC,
+        entry=SWEEP_ENTRY,
+        collections=["ALPHA"],
+        user=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_locked_collection_is_skipped_not_failed_and_retried_once_in_the_sweep(world, monkeypatch):
+    w = _retry_world(world, monkeypatch, [LOCKED, {"asset_staging_id": "s-a"}])
+    await _drive_alpha(w)
+    # Tried again once it was due, and published then.
+    assert len(w.enqueued) == 2 and w.items[0]["status"] == "done"
+    assert w.finished == ("done", None)
+
+
+@pytest.mark.asyncio
+async def test_the_retry_later_retry_is_bounded_to_one(world, monkeypatch):
+    w = _retry_world(world, monkeypatch, [LOCKED, LOCKED, LOCKED])
+    await _drive_alpha(w)
+    assert len(w.enqueued) == 2  # the first try and its one retry, no more
+    item = w.items[0]
+    assert item["status"] == "skipped" and item["message"].startswith("not run now -- project_locked:")
+    assert "tried again later" not in item["message"] and "error" not in item
+    assert w.finished == ("done", None)  # a skip is not a failure of the sweep
+
+
+@pytest.mark.asyncio
+async def test_retry_later_without_a_time_is_skipped_and_not_retried(world, monkeypatch):
+    w = _retry_world(world, monkeypatch, [{**LOCKED, "retry_after_s": None}])
+    await _drive_alpha(w)
+    assert len(w.enqueued) == 1 and w.items[0]["status"] == "skipped"
+    assert "the project is open in another session" in w.items[0]["message"]
+
+
+@pytest.mark.asyncio
+async def test_an_older_providers_locked_error_is_a_skip_too(world, monkeypatch):
+    w = _retry_world(world, monkeypatch, [{"asset_staging_id": "s-a"}])
+    real_enqueue = sweeps.enqueue_plugin_job
+
+    async def enqueue(ctx, **kw):
+        job = await real_enqueue(ctx, **kw)
+        w.jobs_status[job] = "failed-locked"
+        return job
+
+    async def status(job_id):
+        if w.jobs_status.get(job_id) == "failed-locked":
+            return SimpleNamespace(
+                status="error", payload={"error": "project_locked: skipped: held by another session"}
+            )
+        return await w._status(job_id)
+
+    monkeypatch.setattr(sweeps, "enqueue_plugin_job", enqueue)
+    w.ctx.jobs.status = status
+    await _drive_alpha(w)
+    item = w.items[0]
+    assert item["status"] == "skipped" and "project_locked: held by another session" in item["message"]
+    assert w.finished == ("done", None)
+
+
+def test_retry_later_answers_are_recognised_and_other_errors_are_not():
+    assert sweeps.retry_later_of(LOCKED) == {
+        "reason": "project_locked",
+        "message": "the project is open in another session",
+        "retry_after_s": 0.0,
+    }
+    assert sweeps.retry_later_of({"asset_staging_id": "s"}) is None
+    assert sweeps.retry_later_of_error("project_locked: skipped: busy")["reason"] == "project_locked"
+    assert sweeps.retry_later_of_error("the job was error") is None
+    assert sweeps.retry_later_of_error("RuntimeError: skipped: x") is None  # not a reason token

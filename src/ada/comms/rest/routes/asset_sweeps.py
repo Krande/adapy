@@ -77,6 +77,12 @@ pass rather than after ``HEARTBEAT_STALE_S`` (:func:`hand_off_sweeps`). A run re
 automatically ``AUTO_RESUME_CAP`` times since its last manual resume is left for a human; a
 cancelled one is never adopted.
 
+NOT NOW IS NOT A FAILURE. A provider job may answer ``{"asset_retry_later": true, "status": "<reason>",
+"retry_after_s": n, "message": ...}`` (e.g. ``project_locked``: someone holds the collection open),
+or -- an older path -- fail with an error starting ``<reason>: skipped:``. The item then ends
+``skipped`` with that reason, and with a ``retry_after_s`` it is tried ONCE more in the same sweep,
+when it is due (:func:`_await_retry_later`); after that it stays skipped, re-queueable by hand.
+
 SKIP CURRENT. Cancel stops the whole sweep; ``POST /asset-sweeps/{id}/skip`` stops only the
 collection in flight -- its job is cancelled, its row says who skipped it, and the sweep carries on
 with the next collection. A skipped collection is not a failure of the sweep.
@@ -107,6 +113,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -667,6 +674,9 @@ async def _drive(
             retry = pair is None
             if retry:
                 if not deferred:
+                    # Nothing left but a collection that asked to be retried later: wait for it.
+                    if await _await_retry_later(pool, run):
+                        continue
                     return
                 # Nothing new to start: try the waiting ones again, after a poll's pause.
                 await asyncio.sleep(POLL_INTERVAL_S)
@@ -799,6 +809,11 @@ async def _sweep_one(
             status, fields = await _fetch_and_publish(
                 ctx, pool, run, position, collection, settings=settings, timings=timings, **kw
             )
+            # "Not now" (the collection is held open elsewhere): skipped, and tried once more later
+            # in this sweep when the provider said when.
+            if status == "skipped" and _schedule_retry_later(run, position, collection, fields.get("_retry_after_s")):
+                fields["message"] = f"{fields['message']} (tried again later in this sweep)"
+            fields.pop("_retry_after_s", None)
             blocked = None if status in ("done", "unchanged") else f"the collection did not publish ({status})"
         else:
             status, fields = await _sweep_targets(
@@ -957,6 +972,7 @@ async def _sweep_targets(
         except Exception as exc:  # noqa: BLE001 - this target's failure; the others still run
             logger.warning("asset sweep %s: %s %s failed: %s", run["id"], collection, key, exc)
             status, fields = "error", {"error": str(exc)}
+        fields.pop("_retry_after_s", None)  # a target that said "not now" is that target's skip
         per[key] = {"status": status, **{k: v for k, v in fields.items() if v is not None}, "timings": own}
         for phase in ("queued_ms", "fetch_ms", "publish_ms"):
             if phase in own:
@@ -1001,7 +1017,7 @@ async def _fetch_and_publish(
     fields)`` -- ``done`` / ``unchanged`` / ``nothing``, or ``error`` when a staged part failed to
     publish -- and raises when the job or the only publish failed. ``target`` sends the targets
     setting as that ONE value (the provider's job does one target)."""
-    run_id, provider, plugin_id = run["id"], run["provider"], run["plugin_id"]
+    provider, plugin_id = run["provider"], run["plugin_id"]
     options = await build_options(
         pool,
         spec,
@@ -1028,6 +1044,125 @@ async def _fetch_and_publish(
     # Sources tab's request sends none: a provider stages under `assets/_staging/` on its own,
     # and a prefix outside it is refused (by the E3D provider after the whole export ran).
     derived_key, _ = job_keys(plugin_id, options)
+    try:
+        derived_key = await _fetch(
+            ctx, pool, run, position, spec, entry, item, timings, options, derived_key, scope_obj, user, target
+        )
+    except RuntimeError as exc:
+        # An older provider path says "not now" as a job error with a stable prefix.
+        later = retry_later_of_error(str(exc))
+        if later is None:
+            raise
+        return "skipped", _retry_later_fields(later)
+    summary = _json_of(await ctx.storage.get_bytes(scope_obj, derived_key))
+    if not isinstance(summary, dict):
+        raise RuntimeError("the provider's job answered without a summary")
+    if isinstance(summary.get("timings"), dict):
+        timings["provider"] = summary["timings"]
+    if isinstance(summary.get("login"), dict):
+        timings["login"] = summary["login"]
+    later = retry_later_of(summary)
+    if later is not None:
+        return "skipped", _retry_later_fields(later)
+    return await _publish_fetched(ctx, pool, run, position, summary, timings, scope_obj, user, item, target)
+
+
+#: A provider job's error that means "not now" rather than "failed": ``<reason>: skipped: ...``.
+_RETRY_LATER_ERROR = re.compile(r"^(?P<reason>[a-z][a-z0-9_]*): skipped:\s*(?P<message>.*)$", re.DOTALL)
+#: The longest wait for a retry-later collection's one retry within its sweep.
+MAX_RETRY_LATER_S = 2 * 3600
+
+
+def retry_later_of(summary: dict) -> dict | None:
+    """A provider's "not now" answer, or None: a summary with ``asset_retry_later: true``, its
+    ``status`` the reason (``project_locked`` -- someone holds the collection open), a ``message``
+    and optionally ``retry_after_s``. ``{reason, message, retry_after_s}``."""
+    if not isinstance(summary, dict) or summary.get("asset_retry_later") is not True:
+        return None
+    reason = str(summary.get("status") or "retry_later")
+    after = summary.get("retry_after_s")
+    try:
+        after = float(after) if after is not None and not isinstance(after, bool) else None
+    except (TypeError, ValueError):
+        after = None
+    return {
+        "reason": reason,
+        "message": str(summary.get("message") or "the provider asked to try again later"),
+        "retry_after_s": after if after is not None and after >= 0 else None,
+    }
+
+
+def retry_later_of_error(text: str) -> dict | None:
+    """The same answer from an older provider path, as a job error ``<reason>: skipped: <message>``
+    (``project_locked: skipped: ...``); no retry time. None for any other error."""
+    m = _RETRY_LATER_ERROR.match((text or "").strip())
+    if m is None:
+        return None
+    return {"reason": m["reason"], "message": m["message"].strip() or m["reason"], "retry_after_s": None}
+
+
+def _retry_later_fields(later: dict) -> dict:
+    """The item's fields for a retry-later answer: ``skipped`` with the provider's reason, and the
+    retry time for :func:`_sweep_one` (not a column; taken off before the item is written)."""
+    message = later["message"]
+    if not message.startswith(later["reason"]):
+        message = f"{later['reason']}: {message}"
+    return {"message": f"not run now -- {message}", "_retry_after_s": later["retry_after_s"]}
+
+
+def _schedule_retry_later(run: dict, position: int, collection: str, after_s: float | None) -> bool:
+    """Run a retry-later collection ONCE more in this sweep, ``after_s`` from now (at most
+    :data:`MAX_RETRY_LATER_S`). False when it already had its retry, or no time was given."""
+    if after_s is None:
+        return False
+    done = run.setdefault("_retried_later", set())
+    if position in done:
+        return False
+    done.add(position)
+    due = time.monotonic() + min(float(after_s), MAX_RETRY_LATER_S)
+    run.setdefault("_retry_later", {})[position] = (collection, due)
+    return True
+
+
+async def _await_retry_later(pool, run: dict) -> bool:
+    """A lane with nothing else to start: wait for the earliest retry-later collection to be due
+    (heartbeating the run; a cancel ends the wait) and put it back to ``pending`` for the lanes.
+    False when none is scheduled."""
+    scheduled = run.get("_retry_later") or {}
+    if not scheduled:
+        return False
+    position = min(scheduled, key=lambda p: scheduled[p][1])
+    collection, due = scheduled.pop(position)
+    while True:
+        if await db_module.heartbeat_asset_sweep_run(pool, run["id"]) != "running":
+            raise _Cancelled
+        remaining = due - time.monotonic()
+        if remaining <= 0:
+            break
+        await asyncio.sleep(min(POLL_INTERVAL_S, remaining) if POLL_INTERVAL_S > 0 else remaining)
+    requeued = await db_module.requeue_asset_sweep_item(pool, run["id"], position, by="retry later")
+    logger.info("asset sweep %s: %s is tried again (it asked to be retried later)", run["id"], collection)
+    return requeued is not None
+
+
+async def _fetch(
+    ctx: RestContext,
+    pool,
+    run: dict,
+    position: int,
+    spec: dict,
+    entry: dict,
+    item,
+    timings: dict,
+    options: dict,
+    derived_key: str,
+    scope_obj: Scope,
+    user,
+    target: tuple[str, Any] | None,
+) -> str:
+    """The provider job of one collection (or one target of it), run to its end: a new one, or the
+    one a resume re-attached to. Returns where its summary is."""
+    run_id, plugin_id = run["id"], run["plugin_id"]
     reattach = _take_reattach(run, position, target)
     if reattach is not None:
         # A resumed run: the provider job the old driver left in flight is not asked again from the
@@ -1060,13 +1195,23 @@ async def _fetch_and_publish(
             timings["queued_ms"], timings["fetch_ms"] = await _wait(
                 ctx, pool, run_id, fetch_job, fetch_timeout(entry), position=position
             )
-    summary = _json_of(await ctx.storage.get_bytes(scope_obj, derived_key))
-    if not isinstance(summary, dict):
-        raise RuntimeError("the provider's job answered without a summary")
-    if isinstance(summary.get("timings"), dict):
-        timings["provider"] = summary["timings"]
-    if isinstance(summary.get("login"), dict):
-        timings["login"] = summary["login"]
+    return derived_key
+
+
+async def _publish_fetched(
+    ctx: RestContext,
+    pool,
+    run: dict,
+    position: int,
+    summary: dict,
+    timings: dict,
+    scope_obj: Scope,
+    user,
+    item,
+    target: tuple[str, Any] | None,
+) -> tuple[str, dict]:
+    """What one provider job answered (``summary``), published: see :func:`_fetch_and_publish`."""
+    run_id, provider = run["id"], run["provider"]
 
     if summary.get("asset_unchanged") is True:
         return "unchanged", {"revision": summary.get("revision"), "message": summary.get("message")}

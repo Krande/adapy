@@ -55,11 +55,12 @@ _FINISHED = frozenset({JOB_STATUS_DONE, JOB_STATUS_ERROR, "cancelled"})
 async def _update_unless_finished(queue, job_id: str, **fields) -> bool:
     """Write ``fields`` to the job record unless the job has already finished -- as a
     compare-and-set on the record's revision (``JobQueue.update_unless_terminal``), so a stale
-    delivery can never land a status over a newer ``done``. A queue without one (the queue-less
-    viewer's in-process queue) checks, then writes. True when written."""
-    cas = getattr(queue, "update_unless_terminal", None)
-    if cas is not None:
-        return await cas(job_id, **fields) is not None
+    delivery can never land a status over a newer ``done``. Any other queue (a queue-less
+    server's job process, the only writer of its job) checks, then writes. True when written."""
+    # Asked by type, not by attribute: the job process's stand-in queue (local_runner) raises on
+    # any attribute it does not have.
+    if isinstance(queue, JobQueue):
+        return await queue.update_unless_terminal(job_id, **fields) is not None
     job = await queue.get(job_id)
     if job is None or job.status in _FINISHED:
         return False
@@ -226,7 +227,13 @@ async def _process_one(
         await _report_job_status_over_api(job_id, {"status": "running", "worker_image_tag": state._WORKER_IMAGE_TAG})
 
     ctx = JobContext(
-        scope=scope, storage=storage, queue=queue, db_pool=db_pool, started_at=started_at, model_row=model_row
+        scope=scope,
+        storage=storage,
+        queue=queue,
+        db_pool=db_pool,
+        started_at=started_at,
+        model_row=model_row,
+        delivery=delivery_count,
     )
 
     # Synthetic jobs (no source file): the model doc lives in postgres or the job
