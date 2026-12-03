@@ -1,13 +1,13 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 203a8f09a88c13830757fc059ec9b223fc93f088ad2ef2f69f96780220d13866
-bundle-sha256 f7bc3cecdff1220737d92ef0b7e616a3659925e73cbc60d8c68d4d3ac869490d
+inputs-sha256 2e81b82f4904fc8f4494b53f40d42500f4e42ec62ffde708e123e35ea9c53fa2
+bundle-sha256 44c9ee6f9589ac09ba34a3fe153324173f6fee0b855d3fc65a761de64ca359ce
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
 src/frontend/embed-script.cjs 1685f9c36e13c27adc7576ed6c84970dad32cdfb
-src/frontend/package-lock.json 1ad1120a758bd29d34bd6e4206aa396a90f481ce
+src/frontend/package-lock.json e3202a347877404297b9cf382c77913c4ae9fcb0
 src/frontend/package.json d9c6cef283aa09925a4599dfcb55af6b7c72d1f2
 src/frontend/packages/plugins/demo/package.json 460ae9409c0611500dab6d78f1171ce3ad688e16
 src/frontend/packages/plugins/demo/plugin.manifest.json 133c6e0f0b54b94ac9675c03896a392b4490bc55
@@ -30,9 +30,8 @@ src/frontend/src/assets/attributeSearch.ts e9f2b520b7d68587b30e949a3b2c50e4081c0
 src/frontend/src/assets/buildUpload.ts 8c14eab7d5e5461262c352d77629bacb918ac02e
 src/frontend/src/assets/changeRuns.ts 6826bac981f027e59b8f52306b2a57d3b985cc99
 src/frontend/src/assets/changes.ts 51299d39716df3796f26bd1643d6234d65ad705b
-src/frontend/src/assets/choicesJobs.ts 6cb2b07155bf0819e570bf99ebe968ac429d1e38
 src/frontend/src/assets/collectionChoices.ts 20536f08b4e9f35bba8a854c26d3dc3c1356ace3
-src/frontend/src/assets/collectionRequest.ts b8782dcb43d05631ae34d5ec7521f828904bf403
+src/frontend/src/assets/collectionRequest.ts a4aea84ea370c9ddd2b541d95ccd00b603e9ce4d
 src/frontend/src/assets/coverage.ts 5bb3e6d2c1b4ed1a59e0b0566d0fb02a7eb4099b
 src/frontend/src/assets/delivery.ts e41044cad775781933d3fbbdea968b4b01227f5c
 src/frontend/src/assets/floatingWindow.ts f196749921aa28f672277ce0a6c392408104fc4c
@@ -48,7 +47,7 @@ src/frontend/src/assets/otherProviders.ts 58efb99dbf75fc4c22b436aa590c8d1c042436
 src/frontend/src/assets/projection.ts 8f1d2761e00c1e311128d164889179f8fdbecf96
 src/frontend/src/assets/providerGrants.ts 7b68bb8345d3cba7d182ab437b0c402a72b28b98
 src/frontend/src/assets/providerNames.ts bf9feb4d97740a4c6f2a1db4b5f5a7d641fe9296
-src/frontend/src/assets/providerOptions.ts 30da69c183063fdf9e4455b1c33b4c2199a302a1
+src/frontend/src/assets/providerOptions.ts b7dd716db4d088971bdca7ebeb751712dad0157e
 src/frontend/src/assets/providerStore.ts e7142f2ee3fa9e7255c222759d7ccef85f6a1ca6
 src/frontend/src/assets/recentSearches.ts 35ddf1bdd91174a75bd0ef092b18dd9524944b16
 src/frontend/src/assets/resolve.ts db3b0a68a1f26db55c5e43d7de24c0397b30c032
@@ -181,7 +180,7 @@ src/frontend/src/components/asset_browser/AttributeSearchSection.tsx 9f66cc8b6cd
 src/frontend/src/components/asset_browser/AttributeSearchWindow.tsx 664bb0d9d1312a24429c2c5b8aae01c804046222
 src/frontend/src/components/asset_browser/ChangeRunsPanel.tsx c9153dcddec750bcc5e0a1bf19d397d941ab6000
 src/frontend/src/components/asset_browser/FilesTab.tsx 851d04da74149f266f8bab9b8f004a448628e41a
-src/frontend/src/components/asset_browser/ProviderOptionsPanel.tsx 3ddb709a27a5940cf53e6e962e67e8fc49e1c5d2
+src/frontend/src/components/asset_browser/ProviderOptionsPanel.tsx e99dd4e10d1a450c8d9bb2b062251597cc68e8d8
 src/frontend/src/components/asset_browser/RequestCollection.tsx e988c98b3052b2c2b285caa371f5b03c3cecc898
 src/frontend/src/components/asset_browser/SearchExportDialog.tsx 6a271b5e04d1bc61665507c62a0dfc9b2a76c2ab
 src/frontend/src/components/asset_browser/SearchExportRuns.tsx 64c393ddf8965495b3e7ed26c0f773af974da753
@@ -825,7 +824,7 @@ src/frontend/src/services/api/types/audit.ts 73ead3fcabb19707060a2654fee17b00be0
 src/frontend/src/services/api/types/common.ts fd7c5cb316ee746fe22fb43d925e316321b5dc6c
 src/frontend/src/services/api/viewerControl.ts 97e3bcc704a1aab4a3f3af0f5cf2b2e4c96bb4fb
 src/frontend/src/services/api/workers.ts d6d1b307475fac0730da7820716f94f6647f3ec6
-src/frontend/src/services/assetScopeCollections.ts aa849f45cbb9e6e7056036aee6e55f7172ca9d70
+src/frontend/src/services/assetScopeCollections.ts 63ba5bb14672e2c1616b712152ebea3735590056
 src/frontend/src/services/assetView.ts 50ba83fa041c447cacca519332093acd026eb512
 src/frontend/src/services/assets.ts 5aa618bc75f15a02d86755c542e04920dc6d85bd
 src/frontend/src/services/audit/wasmSweep.ts 0606b25383ef8f32cc03c1bbc1a4ea6b22cfa311
@@ -899,7 +898,7 @@ src/frontend/src/services/groupSourceDeps.ts 91822eaa1b3322c49102bb691a831697842
 src/frontend/src/services/jobTracking.ts 5c40b2e0225b008d8099783afef4dfce147317bd
 src/frontend/src/services/localViewer.ts c431b82a2a16095d5de47ad5a422419b3f217f26
 src/frontend/src/services/operationTracking.ts 5cd368216747855d40f8aa1dc33cde8460b5ac0d
-src/frontend/src/services/providerOptions.ts b0c8f275ee3f1ca9168de846d4513f6652453b58
+src/frontend/src/services/providerOptions.ts cc2bab67804716b70bec2908d7077ada9de955a9
 src/frontend/src/services/providerRescan.ts f07cd8951bba1edfd395384c76e7998a34911830
 src/frontend/src/services/savedGroups.ts 10d2c0b61e1a1af4e8f3fe2199006d7a3f7f03e1
 src/frontend/src/services/savedSceneStates.ts 7180fe20efb2431735192aa27e12bda972510d63

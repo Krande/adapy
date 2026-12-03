@@ -180,7 +180,13 @@ def _public_provider(entry: dict) -> dict:
     if "error" not in entry:
         return entry
     logger.warning("asset provider %r failed to load: %s", entry["id"], entry["error"])
-    return {**entry, "error": PROVIDER_LOAD_FAILED}
+    # Built field by field, never by copying ``entry``: nothing of the exception text can ride along.
+    return {
+        "id": entry["id"],
+        "label": entry.get("label", entry["id"]),
+        "delivery": list(entry.get("delivery") or []),
+        "error": PROVIDER_LOAD_FAILED,
+    }
 
 
 def _is_published(provider: str) -> bool:

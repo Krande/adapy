@@ -15,6 +15,10 @@ mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("application/wasm", ".wasm")
 
 
+def _one_line(text: str) -> str:
+    return text.replace("\r\n", "").replace("\r", "").replace("\n", "")
+
+
 def make_handler(dist: Path, upstream):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -34,7 +38,8 @@ def make_handler(dist: Path, upstream):
             for k, v in resp.getheaders():
                 if k.lower() in ("transfer-encoding", "connection", "content-length"):
                     continue
-                self.send_header(k, v)
+                # Upstream headers are passed on with any line break removed: none can split the reply.
+                self.send_header(_one_line(k), _one_line(v))
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             if self.command != "HEAD":
