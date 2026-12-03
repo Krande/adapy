@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.192.3 (2026-12-03)
+
+### Bug Fixes
+
+- Install heavy Pyodide runtime stacks (ifcopenshell) only when a job imports them
+  ([#642](https://github.com/Krande/adapy/pull/642),
+  [`d0b76bb`](https://github.com/Krande/adapy/commit/d0b76bbd5e5d1851093eebf5c2ed810a8f5522af))
+
+
 ## v0.192.2 (2026-12-03)
 
 ### Bug Fixes
