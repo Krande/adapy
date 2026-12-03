@@ -75,6 +75,24 @@ export function exportFileName(sourceName: string | null, fieldName: string | nu
     return `${base}${field ? `_${field}` : ""}.${ext}`;
 }
 
+// ---- the playback clock's animation -------------------------------------------------
+
+/** The most frames a timeline export renders (a long recording at a high rate is cut to this). */
+export const MAX_TIMELINE_FRAMES = 7200;
+
+/** The clock times a timeline export renders: from `start` to `end` seconds at `fps`, both ends
+ *  included (the last frame is the end itself), at most `MAX_TIMELINE_FRAMES`. */
+export function planTimelineFrames(start: number, end: number, fps: number): number[] {
+    const rate = Number.isFinite(fps) && fps > 0 ? fps : 24;
+    const lo = Math.max(0, Number.isFinite(start) ? start : 0);
+    const hi = Math.max(lo, Number.isFinite(end) ? end : lo);
+    const n = Math.min(MAX_TIMELINE_FRAMES, Math.floor((hi - lo) * rate + 1e-9) + 1);
+    const times: number[] = [];
+    for (let i = 0; i < n; i++) times.push(lo + i / rate);
+    if (hi - times[times.length - 1] > 1e-6 && times.length < MAX_TIMELINE_FRAMES) times.push(hi);
+    return times;
+}
+
 // ---- export settings --------------------------------------------------------------
 
 export type ExportFormat = "mp4" | "gif";
