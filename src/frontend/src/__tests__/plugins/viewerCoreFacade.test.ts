@@ -152,6 +152,10 @@ test("the root entry point re-exports only the dependency-free leaves", () => {
     "@/utils/cellbuilder/blueprintColours",
     // The builder refs' types (type-only here; the module's own imports are types too).
     "@/state/cellbuilder/refsSlice",
+    // Topology Input's per-kind "Show" toggles: a plain persisted store (zustand + localStorage,
+    // no DOM/scene) and its pure classification rule (type-only imports of the builder's types).
+    "@/state/kindVisibilityStore",
+    "@/utils/cellbuilder/kindVisibility",
     // Builder cell-menu items: a plain module-level registry, no store or DOM (unlike builder
     // refs, which need the store to refresh their projection).
     "@/plugins/builderCellMenuItems",

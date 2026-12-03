@@ -44,10 +44,16 @@ import {
 import {setResultScale, setResultStep} from "@/utils/scene/fea/playbackActions";
 import {setTopologyViewMode} from "@/utils/scene/topologyTransparentView";
 import {useTopologyViewStore, type TopologyViewMode} from "@/state/topologyViewStore";
+import {useKindVisibilityStore} from "@/state/kindVisibilityStore";
+import {isKindVisible, kindToggles} from "@/utils/cellbuilder/kindVisibility";
+// The eye glyphs (components/icons), not commandIcons.tsx's own `ViewIcon` (a camera-view cube):
+// renamed on import so the two never get confused at a call site.
+import ShowKindOnIcon from "@/components/icons/ViewIcon";
+import ShowKindOffIcon from "@/components/icons/ViewOffIcon";
 
 import {CORE_COMMAND_IDS as ID} from "./coreCommandIds";
 import {PauseIcon, PlayIcon} from "./commandIcons";
-import {CommandButton, type CommandButtonProps} from "./CommandButton";
+import {CommandButton, COMMAND_BUTTON, COMMAND_BUTTON_ON, type CommandButtonProps} from "./CommandButton";
 import {SectionPositionInput} from "./SectionPositionInput";
 import {SplitButton, type SplitButtonItem} from "./SplitButton";
 import {workingPlane} from "./coreCommands";
@@ -394,6 +400,45 @@ export function BuilderViewTools() {
 }
 
 /**
+ * Topology Input's per-kind "Show" toggles (Spaces, Equipment, Openings; a plugin's own ref
+ * kinds too, Loads/Supports/Modifications in the Docked UI, when it has opted in --
+ * `BuilderRefProvider.visibilityKind`). One icon toggle button per kind the builder actually
+ * draws right now (`kindToggles`'s own rule: a model with none of a kind offers no button for
+ * it), each on by default. Independent of Hide/Unhide all: a kind toggle only ever changes
+ * `kindVisibilityStore`, never the per-item hidden set, and vice versa.
+ */
+export function BuilderShowTools() {
+  useBuilderKey();
+  const cells = useCellBuilderStore.getState().cells;
+  const refs = useCellBuilderStore.getState().refs;
+  const kindVisibility = useKindVisibilityStore((s) => s.kindVisibility);
+  const toggles = kindToggles(cells, Object.values(refs));
+  if (!toggles.length) return null;
+  return (
+    <div className={BAR} role="group" aria-label="Show" data-builder-tools="show">
+      {toggles.map(({key, label}) => {
+        const on = isKindVisible(kindVisibility, key);
+        return (
+          <button
+            key={key}
+            type="button"
+            className={`${COMMAND_BUTTON} ${on ? COMMAND_BUTTON_ON : ""}`}
+            aria-label={`Show ${label}`}
+            aria-pressed={on}
+            title={on ? `Hide ${label} in 3D (still listed, and still built)` : `Show ${label} in 3D again`}
+            data-show-kind={key}
+            onClick={() => useKindVisibilityStore.getState().setKindVisible(key, !on)}
+          >
+            {on ? <ShowKindOnIcon /> : <ShowKindOffIcon />}
+            <span className="ml-1">{label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
  * The procedural builder: which model is open and whether it has unsaved changes, undo / redo, compile
  * (on the server, forced, in the browser), commit, and closing the model. Each button is a core command,
  * greyed with its reason when the model is read-only, the connection cannot compile, or there is nothing to do.
@@ -435,6 +480,8 @@ export function BuilderToolbar({className = BAR}: {className?: string}) {
           <BuilderGizmoTools />
           {DIVIDER}
           <BuilderViewTools />
+          {DIVIDER}
+          <BuilderShowTools />
         </>
       )}
     </div>

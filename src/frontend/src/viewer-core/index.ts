@@ -849,6 +849,15 @@
 //          plugin's mode can now ask for core's own ready-made toolbars, the same field a
 //          shell's own mode already had); an older core simply never reads it, and
 //          `CoreModeToolbars` already skips an id it does not know.
+//          Topology Input's per-kind "Show" toggles: `useKindVisibilityStore`/`kindVisible`/
+//          `isKindVisible`/`kindToggles`/`cellKindKey`/`refKindKey`/`CELL_KIND_LABELS` on the
+//          root; `BuilderRefProvider.visibilityKind` and `BuilderRef.visibilityKind` on
+//          `/state/cellbuilder/refsSlice` (a provider's own kind-toggle group, carried onto
+//          every ref it projects); `ModelTreeInput.kindVisible` and `kindHidden` on `ItemNode`/
+//          `ModelGroupNode`/`ModelRefNode` (`buildModelTree`): a toggled-off item stays listed
+//          (so it can still be found) but reads `kindHidden: true`. Nothing here removes an
+//          item or a tree row; an older caller that never passes `kindVisible` sees
+//          `kindHidden: false` throughout, exactly as before this feature existed.
 export const VIEWER_CORE_API_VERSION = "1.46.0";
 
 // ---------------------------------------------------------------------------
@@ -1280,6 +1289,15 @@ export { DEFAULT_MODEL_VIEW, MODEL_VIEWS, buildModelTree, nodeItemIds } from "@/
 export type { GroupNode as ModelGroupNode, IncludeMark, ItemNode, ModelNode, ModelTreeInput, ModelView, RefNode as ModelRefNode } from "@/utils/cellbuilder/modelTree";
 // Builder refs (1.31.0): the shape of a plugin's ref and of its provider; `registerBuilderRefs` is on /app.
 export type { BuilderRef, BuilderRefEdit, BuilderRefProvider, BuilderRefSpec } from "@/state/cellbuilder/refsSlice";
+// Topology Input's per-kind "Show" toggles (1.46.0): one toggle per kind the builder actually
+// draws right now (`kindToggles`), Spaces/Equipment/Openings built in, a plugin's own ref kind
+// opted in through `BuilderRefProvider.visibilityKind` above. `useKindVisibilityStore` is the
+// one state (remembered per browser, never the doc) a shell's own toggle buttons read and write;
+// `kindVisible`/`isKindVisible` are the read-only rule `buildModelTree`'s own `kindVisible` input
+// and a shell's toolbar both want, live or pure.
+export { useKindVisibilityStore, kindVisible, KIND_VISIBILITY_STORAGE_KEY } from "@/state/kindVisibilityStore";
+export { CELL_KIND_LABELS, cellKindKey, isKindVisible, kindToggles, refKindKey } from "@/utils/cellbuilder/kindVisibility";
+export type { KindToggle } from "@/utils/cellbuilder/kindVisibility";
 // Builder cell-menu items (1.43.0): a plugin's rows in the
 // builder's 3D right-click menu for a picked space SIDE (e.g. a shell's per-side "Add
 // modification…"). Unlike builder refs this needs no live scene handle or store, so the

@@ -723,6 +723,13 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          `toolbar`. An older core simply never reads the field at all (harmless to set on any
 //          core); `CoreModeToolbars` already skips an id it does not itself know, so no feature
 //          check of its own is needed either way.
+//          `BuilderRefProvider.visibilityKind` (`./registryTypes` re-export of
+//          `@/state/cellbuilder/refsSlice`): groups a provider's refs under one Topology Input
+//          "Show" toggle (`useKindVisibilityStore`/`kindToggles`/`isKindVisible` on the root).
+//          Omitted: the provider's refs are never gated by a kind toggle, exactly as before this
+//          field existed. `buildModelTree`'s `ModelTreeInput.kindVisible` and the resulting
+//          `kindHidden` on `ItemNode`/`ModelGroupNode`/`ModelRefNode` are the same addition's
+//          other half, for a shell's own Model-panel tree.
 export const PLUGIN_API_VERSION = "1.46.0";
 
 /** What the Simulations panel writes on a run's open-result button. */

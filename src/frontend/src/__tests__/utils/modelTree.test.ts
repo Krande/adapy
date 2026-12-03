@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { BuilderCell } from "@/state/cellbuilder/types";
+import type { BuilderRef } from "@/state/cellbuilder/refsSlice";
 import type { CellGroup } from "@/utils/cellbuilder/groups";
 import { isItemIncluded, itemCell, itemIncludeState, itemStructure, setCellIncludeRule, withInclude } from "@/utils/cellbuilder/include";
 import {
@@ -187,4 +188,56 @@ test("a loft-ONLY structure (adapy's loft-* templates: no spaces at all) files u
   assert.equal(itemStructure(band, { box_bay0: band }, [], members), undefined, "and only when that group actually exists -- the bug this pins");
   const nodes = buildModelTree("tree", { cells: { box_bay0: band }, groups: boxGroup, loftMembers: members });
   assert.deepEqual(labels(nodes), ["Box(1)"], "a loft-only model is ONE structure, no 'Unassigned' bucket at all");
+});
+
+// Topology Input's per-kind "Show" toggles (kindVisibility.ts): a toggled-off kind stays listed
+// in the tree (kindHidden, not removed) -- only the 3D view and picking drop it.
+
+test("kindHidden: false throughout with no kindVisible given at all -- an older caller sees nothing new", () => {
+  const flat = buildModelTree("flat", { cells, groups });
+  assert.ok(flat.every((n) => n.type === "item" && n.kindHidden === false));
+});
+
+test("kindHidden: an item's own cell kind, read off kindVisible -- equipment off leaves spaces/openings alone", () => {
+  const flat = buildModelTree("flat", { cells, groups, kindVisible: (key) => key !== "equipment" });
+  const byId = Object.fromEntries(flat.filter((n) => n.type === "item").map((n) => [n.cell.id, n]));
+  assert.equal(byId.deckA.kindHidden, false, "a space ('cell' kind) is unaffected by equipment's own toggle");
+  assert.equal(byId.doorA.kindHidden, false, "an opening likewise");
+  assert.equal(byId.pumpA.kindHidden, true, "equipment IS this toggle's own kind");
+  assert.equal(byId.tankB.kindHidden, true);
+});
+
+test("kindHidden: a space's own GroupNode (kind: 'cell') is gated by the SAME toggle as its item rows", () => {
+  const nodes = buildModelTree("tree", { cells, groups, kindVisible: (key) => key !== "cell" });
+  const topside = group(nodes, "Topside");
+  const deckA = group(topside.children, "deckA");
+  assert.equal(deckA.kindHidden, true, "Spaces' own toggle gates the space's GROUP row too, not only loose items");
+  // What is PLACED in it keeps its own (different) kind's answer -- "cell" being off never
+  // cascades onto equipment/openings sitting inside the space, same independence hide/unhide has.
+  const pump = deckA.children.find((n) => n.type === "item" && n.cell.id === "pumpA");
+  assert.ok(pump && pump.kindHidden === false, "equipment placed in a kind-hidden space is not itself kind-hidden");
+});
+
+test("kindHidden: structure/No-structure/Unassigned rows are never kind-hidden themselves -- they are not an item of any kind", () => {
+  const nodes = buildModelTree("tree", { cells, groups, kindVisible: () => false });
+  const topside = group(nodes, "Topside");
+  assert.equal(topside.kindHidden, false, "a structure row is not itself a toggleable kind");
+  // Jacket's own "clamp" (equipment, no space) is the one Unassigned bucket this fixture has.
+  const jacket = group(nodes, "Jacket");
+  const unassigned = group(jacket.children, "Unassigned");
+  assert.equal(unassigned.kindHidden, false);
+});
+
+test("kindHidden: a ref reads its PROVIDER's own visibilityKind, never a per-ref override", () => {
+  const ref = (key: string, visibilityKind?: {key: string; label: string}): BuilderRef => ({
+    id: `p:${key}`, owner: "p", key, name: key, kindLabel: "Load", origin: [0, 0, 0],
+    size: [1, 1, 1], include: true, look: "box",
+    edit: {move: false, resize: false, rename: false, remove: false}, visibilityKind,
+  });
+  const refs = [ref("a", {key: "loads", label: "Loads"}), ref("b")];
+  const nodes = buildModelTree("flat", {cells: {}, groups: [], refs, kindVisible: (key) => key !== "loads"});
+  const trailing = group(nodes, "Other");
+  const byId = Object.fromEntries((trailing.refs ?? []).map((n) => [n.ref.id, n]));
+  assert.equal(byId["p:a"].kindHidden, true, "opted into 'loads', and 'loads' is off");
+  assert.equal(byId["p:b"].kindHidden, false, "no visibilityKind at all: never gated");
 });

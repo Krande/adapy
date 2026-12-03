@@ -11,8 +11,10 @@
 import * as THREE from "three";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import {useCompanionModelStore} from "@/state/companionModelStore";
+import {useKindVisibilityStore} from "@/state/kindVisibilityStore";
 import {requestRender} from "@/state/perfStore";
 import {bandFaceIds} from "@/utils/cellbuilder/loft";
+import {cellKindKey, isKindVisible} from "@/utils/cellbuilder/kindVisibility";
 import {includeLook, itemIncludeState} from "@/utils/cellbuilder/include";
 import {useIncludeViewStore} from "@/state/includeViewStore";
 import {BOX_FACE_SIDES} from "@/utils/cellbuilder/snap";
@@ -225,13 +227,20 @@ const edgeLines = (geometry: THREE.BufferGeometry, color: number, dashed: boolea
 
 // Per-cell hide (the "Hide selected" analogue): a hidden cell's box is made
 // invisible; pickBuilderMesh also drops it so it stops absorbing clicks. So is a
-// component the include view hides ("Included only").
+// component the include view hides ("Included only"), and so is a cell whose own
+// kind toggle (Spaces/Equipment/Openings, Topology Input's "Show" toggles) is off --
+// independent of the hidden set, never changed by Hide/Unhide all (kindVisibility.ts's
+// header note has the full rule).
 export const applyCellVisibility = (ctx: CellBuilderScene) => {
-    const hidden = useCellBuilderStore.getState().hiddenCellIds;
+    const st = useCellBuilderStore.getState();
+    const hidden = st.hiddenCellIds;
+    const kv = useKindVisibilityStore.getState().kindVisibility;
     for (const [cellId, mesh] of ctx.meshById) {
         // A cell shown as CAD hides its placeholder box (the CAD stands in).
         const shown = (mesh.userData.__includeLook as {visible: boolean} | undefined)?.visible ?? true;
-        mesh.visible = shown && !hidden.includes(cellId) && !ctx.cadPreviewShown.has(cellId);
+        const cell = st.cells[cellId];
+        const kindShown = !cell || isKindVisible(kv, cellKindKey(cell));
+        mesh.visible = shown && kindShown && !hidden.includes(cellId) && !ctx.cadPreviewShown.has(cellId);
     }
 };
 

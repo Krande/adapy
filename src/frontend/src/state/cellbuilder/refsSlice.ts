@@ -60,11 +60,19 @@ export interface BuilderRef {
   /** What the builder's info label (I) shows under its kind and name, a line each (its
    *  size when absent). The provider words it: core knows nothing of the row. */
   info?: string[];
+  /** This ref's own kind-toggle group (`utils/cellbuilder/kindVisibility.ts`'s Topology Input
+   *  "Show" toggles, 1.46.0) -- carried straight from its provider's own
+   *  `BuilderRefProvider.visibilityKind`, never set per-ref. Absent for a provider that has not
+   *  opted in: its refs are never gated by a kind toggle, drawn exactly as before this field
+   *  existed. */
+  visibilityKind?: {key: string; label: string};
 }
 
 /** What `project` returns for one ref: the ref without its id and owner, which the builder
- *  gives it; `include`, `look` and `edit` default to true, "box" and nothing editable. */
-export type BuilderRefSpec = Omit<BuilderRef, "id" | "owner" | "include" | "look" | "edit"> & {
+ *  gives it; `include`, `look` and `edit` default to true, "box" and nothing editable.
+ *  `visibilityKind` too: it is the PROVIDER's own (`BuilderRefProvider.visibilityKind`), never a
+ *  per-ref choice, so a spec cannot set it differently from one ref to the next. */
+export type BuilderRefSpec = Omit<BuilderRef, "id" | "owner" | "include" | "look" | "edit" | "visibilityKind"> & {
   include?: boolean;
   look?: BuilderRef["look"];
   edit?: Partial<BuilderRefEdit>;
@@ -75,6 +83,12 @@ export type BuilderRefSpec = Omit<BuilderRef, "id" | "owner" | "include" | "look
 export interface BuilderRefProvider {
   /** Names the provider; a ref's id is `owner:key`. Registering an owner again replaces it. */
   owner: string;
+  /** Groups every ref this provider projects under one Topology Input "Show" toggle
+   *  (`utils/cellbuilder/kindVisibility.ts`, 1.46.0): a stable key (never shown) and the label
+   *  its button/tooltip reads ("Loads", "Supports", "Modifications", ...). Omitted: this
+   *  provider's refs are never gated by a kind toggle at all -- the safe default for a provider
+   *  that predates this field, drawn exactly as before it existed. */
+  visibilityKind?: {key: string; label: string};
   /** The refs for this doc. Called when the doc's extras or the cells change, not otherwise. */
   project(docExtras: Readonly<Record<string, unknown>>, cells: Readonly<Record<string, BuilderCell>>): BuilderRefSpec[];
   setIncluded?(ref: BuilderRef, on: boolean): void;
@@ -122,6 +136,7 @@ function toRef(provider: BuilderRefProvider, spec: BuilderRefSpec): BuilderRef {
     size: [...spec.size] as Vec3,
     include: spec.include ?? true,
     look: spec.look ?? "box",
+    ...(provider.visibilityKind ? {visibilityKind: provider.visibilityKind} : {}),
     edit: {
       move: edit.move && !!provider.write,
       resize: edit.resize && !!provider.write,
