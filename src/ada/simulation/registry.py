@@ -24,7 +24,9 @@ from .interfaces import (
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "declare_access_gate",
     "declare_storage_read_prefixes",
+    "declared_access_gates",
     "get_simulation_provider",
     "register_simulation_provider",
     "reset_simulation_providers",
@@ -157,8 +159,45 @@ def storage_read_prefixes(provider_id: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys([*declared, *(p for p in (own or ()) if isinstance(p, str))]))
 
 
+#: provider id -> the plugin-access gate its runs are under (declared in code, worker or not).
+_ACCESS_GATES: dict[str, str] = {}
+
+
+def declare_access_gate(provider_id: str, gate: str) -> None:
+    """Say which scope-gated plugin a provider's runs belong to (``access_gate``), without
+    registering the provider.
+
+    The API decides who may start, list and replay a provider's runs by that gate
+    (``ada.comms.rest.plugin_access``), and it lists the gate in Admin > Plugins. A registered
+    provider's ``access_gate`` attribute only reaches the API while a worker serving it advertises
+    it; this declaration, made where the API imports the plugin (its ``ada.plugins`` entry point),
+    holds with no worker online: the gate can still be granted and revoked, and the runs already
+    stored stay under it. Replaces an earlier declaration."""
+    if not isinstance(provider_id, str) or not PROVIDER_ID_PATTERN.match(provider_id):
+        raise ValueError(f"not a simulation provider id: {provider_id!r}")
+    cleaned = gate.strip().lower() if isinstance(gate, str) else ""
+    if not cleaned:
+        raise ValueError(f"not a gate id: {gate!r}")
+    with _LOCK:
+        _ACCESS_GATES[provider_id] = cleaned
+
+
+def declared_access_gates() -> dict[str, str]:
+    """``{provider id: gate}`` as declared (``declare_access_gate``), and of every registered
+    provider that carries ``access_gate``."""
+    with _LOCK:
+        out = dict(_ACCESS_GATES)
+        providers = list(_PROVIDERS.values())
+    for provider in providers:
+        gate = getattr(provider, "access_gate", None)
+        if isinstance(gate, str) and gate.strip():
+            out.setdefault(provider.id, gate.strip().lower())
+    return out
+
+
 def reset_simulation_providers() -> None:
     """Clear the registry -- for tests only."""
     with _LOCK:
         _PROVIDERS.clear()
         _READ_PREFIXES.clear()
+        _ACCESS_GATES.clear()

@@ -53,6 +53,7 @@ import {
   modeToOpenIn,
   providerShownInMode,
   simulationsFilterFor,
+  startUnavailableNote,
 } from "@/services/simulations/modeScope";
 import { defaultParameters, missingRequired } from "@/services/simulations/schemaForm";
 import { useViewerStores } from "@/state/AdaViewerContext";
@@ -413,7 +414,10 @@ const StartForm: React.FC<{ scope: string; provider: SimulationProviderInfo; sub
           {starting ? "Starting…" : subject && !cannotTake ? `Start on ${subject.label}` : "Start"}
         </button>
         {!provider.online && (
-          <span className="text-[var(--ada-warn)]">offline{provider.unavailable_reason ? `: ${provider.unavailable_reason}` : ""}</span>
+          <span className="text-[var(--ada-warn)]">
+            offline{provider.unavailable_reason ? `: ${provider.unavailable_reason}` : ""} · no new runs until a worker is
+            online; existing runs can still be replayed
+          </span>
         )}
         {cannotTake && <span className="text-[var(--ada-warn)]">{doesNotTake(subject!.kind)}</span>}
       </div>
@@ -619,6 +623,9 @@ export const SimulationsBody: React.FC<{ initialRunsOpen?: boolean }> = ({ initi
   const shownBatches = domainFilter ? modeBatches.filter((b) => b.provider.domain === domainFilter) : modeBatches;
   const items = useMemo(() => runListItems(shownRuns, shownBatches), [shownRuns, shownBatches]);
   const runCount = listedRunCount(shownRuns, shownBatches);
+  // Nothing listed here can start a run (no provider of the mode, or none with a worker online).
+  const noStarter = !!modeEmpty || (modeProviders.length > 0 && modeProviders.every((p) => !p.online));
+  const startNote = providersLoaded && !providersError && noStarter ? startUnavailableNote(runCount) : null;
   const toggleRun = (runId: string) => setExpandedRun(runId === expandedRun ? null : runId);
   const selected = providers.find((p) => p.id === selectedId) ?? null;
 
@@ -733,6 +740,12 @@ export const SimulationsBody: React.FC<{ initialRunsOpen?: boolean }> = ({ initi
       {modeEmpty && !providersError && (
         <div className="text-[var(--ada-panel-text-muted)]" data-simulations-mode-empty>
           {modeEmpty}
+        </div>
+      )}
+      {/* Nothing here can start a run, and there are runs: say that starting is what is missing. */}
+      {startNote && (
+        <div className="text-[var(--ada-warn)]" data-simulations-start-unavailable>
+          {startNote}
         </div>
       )}
       {providersLoaded && groups.length === 0 && !providersError && !modeEmpty && (

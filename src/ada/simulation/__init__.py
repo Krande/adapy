@@ -43,7 +43,9 @@ from .interfaces import (
     simulation_domain,
 )
 from .registry import (
+    declare_access_gate,
     declare_storage_read_prefixes,
+    declared_access_gates,
     get_simulation_provider,
     register_simulation_provider,
     reset_simulation_providers,
@@ -75,7 +77,9 @@ __all__ = [
     "SimulationContext",
     "SimulationProvider",
     "SimulationResult",
+    "declare_access_gate",
     "declare_storage_read_prefixes",
+    "declared_access_gates",
     "get_simulation_provider",
     "provider_capability",
     "storage_read_prefixes",

@@ -12,8 +12,9 @@ Admin side (``/api/admin``, admin-only like every route there):
 
 ``GET    /admin/plugin-access?principal_kind=&principal=&plugin_id=``
     ``{rows, gates}``: the switches, each filter optional, and every gate this server knows of -- what
-    the online simulation providers and backend plugins declare, the bindings setting, and every gate
-    a switch names -- each with where it was seen.
+    the online simulation providers and backend plugins declare, what installed plugins declare in
+    code (``ada.simulation.declare_access_gate``: there with no worker online), the bindings setting,
+    and every gate a switch names -- each with where it was seen.
 ``PUT    /admin/plugin-access``  ``{principal_kind: scope | user, principal, plugin_id, enabled, note?}``
     turn a plugin on or off for a scope (a storage prefix: ``shared``, ``projects/<uuid>``,
     ``users/<sub>``) or for a user (an OIDC sub). For a user, ``enabled: false`` is an explicit off
@@ -40,6 +41,7 @@ from ..auth import User
 from ..plugin_access import (
     BINDINGS_SETTING,
     access_view,
+    declared_provider_gates,
     gate_id,
     gate_of_spec,
     read_bindings,
@@ -152,6 +154,10 @@ async def known_gates(ctx: RestContext, request: Request, pool, rows: list[dict]
             add(gate_of_spec(spec), f"plugin:{slug}")
     except Exception:  # noqa: BLE001
         logger.exception("plugin access: could not list the backend plugins")
+    # Declared in code by the installed plugins: listed with no worker of theirs online, so an admin
+    # can still grant and revoke them (an offline worker is not a reason to lose the switch).
+    for provider_id, gate in declared_provider_gates().items():
+        add(gate_id(gate), f"declared:simulation_provider:{provider_id}")
     for kind, mapping in (await read_bindings(pool)).items():
         for ident, gate in mapping.items():
             add(gate, f"binding:{kind}:{ident}")

@@ -138,6 +138,9 @@ def summarise_batch(batch: Mapping[str, Any], records: Iterable[Mapping[str, Any
         pid = str(provider.get("id") or "")
         if pid and pid not in providers:
             providers[pid] = {"id": pid, "domain": str(provider.get("domain") or "")}
+        if pid and provider.get("access_gate") and "access_gate" not in providers[pid]:
+            # Who may see the batch: its runs' gate (``ada.comms.rest.plugin_access.RunAccess``).
+            providers[pid]["access_gate"] = str(provider["access_gate"])
         created = str(record.get("created_at") or "")
         if newest is None or created > str(newest.get("created_at") or ""):
             newest = record

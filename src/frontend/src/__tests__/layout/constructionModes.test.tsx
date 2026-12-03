@@ -115,6 +115,16 @@ test("a run's result opens in its provider's mode, where the UI offers it", () =
   assert.equal(S.modeToOpenIn(null, Mode.TopologyOutput, offered), null, "none declared: stay");
 });
 
+test("with no worker to start a run, the panel says starting is what is missing and the runs still open", () => {
+  assert.equal(S.startUnavailableNote(0), null, "no runs: nothing to say of them");
+  const note = S.startUnavailableNote(3)!;
+  assert.match(note, /new runs cannot be started until a worker is online/i);
+  assert.match(note, /can still be opened and replayed/i);
+  const panel = readFileSync(new URL("../../components/simulations/SimulationsPanel.tsx", import.meta.url), "utf8");
+  assert.match(panel, /data-simulations-start-unavailable/);
+  assert.match(panel, /existing runs can still be replayed/, "an offline provider's start form says it too");
+});
+
 test("a simulation provider UI declares the mode its runs belong to", () => {
   R.registerPlugin({
     id: "cell-sim-test",
