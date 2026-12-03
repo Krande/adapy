@@ -13,6 +13,7 @@ import {Vector3} from "three";
 import {useModelState} from "@/state/modelState";
 import {structureNameToGroup} from "@/utils/cellbuilder/groups";
 import {isItemIncluded, itemStructure, placedCells, withInclude} from "@/utils/cellbuilder/include";
+import {cellIdsForSpace, refIdsForSpace} from "@/utils/cellbuilder/cascadeDelete";
 import {rehomeEquipmentParams} from "@/utils/cellbuilder/equipmentHost";
 import {PORT_OVERRIDES_KEY, readPortOverrides, withPortOverride} from "@/utils/cellbuilder/ports";
 import {BOX_FACE_SIDES, applyFaceOffset, nearestFaceStraddled, quantize, quantizeVec, withAxisLength, type Vec3} from "@/utils/cellbuilder/snap";
@@ -23,6 +24,7 @@ import {makeWithHistory} from "./historySlice";
 import {holdCellBuilderFrame} from "./cellFrame";
 import {extrasForSpaceRename} from "./refsSlice";
 import {BUILDER_DOC_KEYS} from "./docCodec";
+import {showCascadeDeleteToast} from "./cascadeDeleteToast";
 
 /**
  * A GLOBAL opening's SPACE_NAME/SPACE_SIDE are metadata the tree files it by, not read for its
@@ -520,19 +522,46 @@ export const createCellsSlice: CellBuilderSlice<CellsSlice> = (set, get) => {
       const faceIndex = BOX_FACE_SIDES.findIndex((side) => side.axis === axis && side.positive);
       s.resizeCellWithOpenings(id, faceIndex, { origin: next.origin, size: next.size });
     },
-    removeCell: (id) =>
+    // Cascading: deleting a Space also deletes every item placed in it (equipment, openings,
+    // and a plugin's own loads/supports/modifications that name it) -- the user's own report,
+    // "we don't want to end up having a lot of unassigned items if the level item above is
+    // deleted". Equipment and openings have no children of their own, so for those `cellIds`
+    // below is just `{id}`: this is the one `removeCell` every caller (Classic, the Docked UI,
+    // the Delete key, a row menu) already goes through, so the cascade reaches all of them.
+    removeCell: (id) => {
+      const cell = get().cells[id];
+      if (!cell) return;
+      const cellIds = cellIdsForSpace(get().cells, cell);
+      const refIds = cell.kind === "cell" ? refIdsForSpace(get().refs, cell.name) : [];
+      const childCount = cellIds.size - 1 + refIds.length;
+      const inTransaction = childCount > 0;
+      if (inTransaction) get().beginTransaction();
       withHistory((s) => {
-        if (!s.cells[id]) return {};
         const cells = { ...s.cells };
-        delete cells[id];
+        let removedAny = false;
+        for (const cid of cellIds) {
+          if (cells[cid]) {
+            delete cells[cid];
+            removedAny = true;
+          }
+        }
+        if (!removedAny) return {};
+        const selectionGone = !!s.selection?.cellId && cellIds.has(s.selection.cellId);
         return {
           cells,
           dirty: true,
-          selection: s.selection?.cellId === id ? null : s.selection,
-          selectedCellIds: s.selectedCellIds.filter((cid) => cid !== id),
-          gizmoMode: s.selection?.cellId === id ? "none" : s.gizmoMode,
+          selection: selectionGone ? null : s.selection,
+          selectedCellIds: s.selectedCellIds.filter((cid) => !cellIds.has(cid)),
+          gizmoMode: selectionGone ? "none" : s.gizmoMode,
         };
-      }),
+      });
+      for (const refId of refIds) get().removeRef(refId);
+      if (inTransaction) get().endTransaction();
+      if (childCount > 0) {
+        const noun = childCount === 1 ? "item" : "items";
+        showCascadeDeleteToast(`Deleted ${cell.name} and ${childCount} ${noun} inside it`, () => get().undo());
+      }
+    },
 
   };
 };
