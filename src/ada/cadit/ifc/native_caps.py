@@ -14,12 +14,17 @@ complete enough to be the default writer; the native backend declares ``CAP_WRIT
 
 from __future__ import annotations
 
-#: The writer-records version the native writer needs before it is the default IFC writer: level 2,
-#: where it states a beam's section and material as the ifcopenshell writer does (material profile
-#: sets). Level 1 writes every product, the spatial structure and the groups at parity
-#: (``tests/core/cadit/ifc/parity/test_native_writer_parity.py``) but not that; until a level-2
-#: adacpp is installed, ifcopenshell stays the default writer wherever it is installed.
-WRITE_TYPED_MIN_WRITER_RECORDS: int | None = 2
+#: The writer-records version the native writer needs before it is the default IFC writer, or None
+#: while it is not the default at any level. At level 2 (ada-cpp 0.52) the two-writer parity test
+#: (``tests/core/cadit/ifc/parity/test_native_writer_parity.py``) is clean on the procedural models,
+#: beams included, but the wider IFC suite run with the native writer as the default still shows
+#: what it does not state like the ifcopenshell writer: CSG primitives (IfcRightCircularCylinder /
+#: IfcRightCircularCone written as extrusions), mapped instances and tessellated shapes of a read
+#: model, spline plates, the IfcBuildingStorey containers some tests expect, the FEM / streaming /
+#: in-memory options, and the returned ``ifcopenshell.file`` callers use. Set it to 2 once those are
+#: covered; until then ifcopenshell stays the default writer wherever it is installed and the native
+#: writer serves where it is not (the browser) or when asked for.
+WRITE_TYPED_MIN_WRITER_RECORDS: int | None = None
 
 
 def _probe(name: str) -> int:

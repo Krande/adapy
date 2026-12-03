@@ -149,16 +149,21 @@ def _shape_records(assembly, plan=None):
     + a skip count, from the export plan."""
     import numpy as np
 
+    from ada import Beam, PipeSegElbow, PipeSegStraight
     from ada.api.fasteners import Weld
     from ada.api.shapes import ShapeProxy
     from ada.cadit.ifc.native_caps import member_records_version, writer_records_version
     from ada.cadit.ifc.plan.model import build_export_plan
-    from ada.cadit.ifc.write.native_member_records import member_record
+    from ada.cadit.ifc.write.native_member_records import (
+        member_record,
+        pipe_body_record,
+    )
     from ada.cadit.ngeom.serialize import _Encoder, _Unsupported
 
     plan = plan if plan is not None else build_export_plan(assembly)
     with_members = member_records_version() >= 1
     with_products = writer_records_version() >= 1
+    with_profiles = writer_records_version() >= 2
     paths_by_level = _legacy_paths(plan)
     records: list[tuple] = []
     skipped = len(plan.skipped)
@@ -184,13 +189,17 @@ def _shape_records(assembly, plan=None):
             records.append((name, bytes(blob), None, None, None, product_record(prod)))
             continue
         member = (
-            member_record(obj, prod, tapered=with_products)
+            member_record(obj, prod, tapered=with_products, parametric=with_profiles)
             if with_members and not isinstance(obj, ShapeProxy)
             else None
         )
         if member is not None:
             if with_products:  # the member keys ride on the product description
                 rec = {**product_record(prod), **member, **beam_material_profile(obj)}
+                if "material_profile" in rec and type(obj) is Beam:
+                    # One profile def per section, shared by its members, as the ifcopenshell
+                    # writer's get_profile_def(section) (writer records level 2).
+                    rec["profile"] = {**rec["profile"], "key": obj.section.guid}
                 records.append((name, b"", member.get("color"), None, None, rec))
             else:
                 records.append((name, b"", member.get("color"), None, legacy_path(prod), member))
@@ -213,6 +222,15 @@ def _shape_records(assembly, plan=None):
             continue
         # Non-proxy (or a proxy without a stored blob): serialize the parametric solid_geom().
         try:
+            if with_products and isinstance(obj, (PipeSegStraight, PipeSegElbow)):
+                try:
+                    body = pipe_body_record(obj, parametric=with_profiles)
+                except Exception as exc:  # noqa: BLE001 - not expressible: the blob is written instead
+                    logger.debug(f"native IFC writer: pipe segment {name} written from its blob ({exc})")
+                    body = None
+                if body is not None:
+                    records.append((name, b"", prod.color, None, None, {**product_record(prod), **body}))
+                    continue
             geom = obj.solid_geom()
             if with_products:
                 sweep = _exact_sweep(geom)

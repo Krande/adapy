@@ -55,16 +55,22 @@ def _polyline(points, close: bool = False) -> dict:
     return {"kind": "polyline", "points": _closed(pts) if close else pts, "segments": None}
 
 
-def section_profile_record(section: Section) -> dict | None:
+def section_profile_record(section: Section, parametric: bool = False) -> dict | None:
     """The profile the ifcopenshell writer writes for ``section`` (``write_sections``), with the
     section's parameter bag (``sections_props.section_param_props``) attached; None for a section
-    type that writer has no profile for."""
+    type that writer has no profile for. ``parametric``: the installed adacpp reads a parametric
+    profile (writer records >= 2), so an I / T / channel section is written as the parametric
+    profile ``plan.profiles.parametric_profile`` decides on, as the ifcopenshell writer does."""
+    from ada.cadit.ifc.plan.profiles import parametric_profile
     from ada.cadit.ifc.sections_props import ADA_SECTION_PSET, section_param_props
     from ada.sections.categories import BaseTypes
 
     st = section.type
     rec: dict = {"kind": "curves", "name": section.name, "inners": []}
-    if st in (BaseTypes.IPROFILE, BaseTypes.TPROFILE, BaseTypes.CHANNEL, BaseTypes.FLATBAR):
+    param = parametric_profile(section) if parametric else None
+    if param is not None:
+        rec = {"kind": "parametric", "ifc_class": param[0], "name": section.name, "attributes": dict(param[1])}
+    elif st in (BaseTypes.IPROFILE, BaseTypes.TPROFILE, BaseTypes.CHANNEL, BaseTypes.FLATBAR):
         rec["outer"] = _polyline(section.get_section_profile(True).outer_curve.points2d)
     elif st == BaseTypes.ANGULAR:
         rec["outer"] = _polyline(section.get_section_profile(True).outer_curve.points2d, close=True)
@@ -215,7 +221,7 @@ def _schema():
     return PassThroughSchemaInfo()
 
 
-def _beam_record(beam: Beam, product=None) -> dict | None:
+def _beam_record(beam: Beam, product=None, parametric: bool = False) -> dict | None:
     from ada import Beam
     from ada.geom import solids as geo_so
 
@@ -224,7 +230,7 @@ def _beam_record(beam: Beam, product=None) -> dict | None:
     geo = beam.solid_geom().geometry
     if not isinstance(geo, geo_so.ExtrudedAreaSolid):
         return None
-    profile = section_profile_record(beam.section)
+    profile = section_profile_record(beam.section, parametric=parametric)
     common = _common(beam, product)
     if profile is None or common is None:
         return None
@@ -340,18 +346,60 @@ def sweep_record(frs) -> dict | None:
     return {"profile": profile, "directrix": directrix, "fixed_reference": tuple(ifc.fixed_reference)}
 
 
-def member_record(obj, product=None, tapered: bool = False) -> dict | None:
+def pipe_body_record(seg, parametric: bool = False) -> dict | None:
+    """A pipe segment's body as an adacpp product record body (writer records >= 1), from the
+    section's profile as the ifcopenshell writer writes it (``get_profile_def(section)``): a
+    straight segment as ``profile`` + ``extrusion``, an elbow as ``revolve`` (its axis in the
+    revolution's own frame, as ``IfcRevolvedAreaSolid`` states it). None for a segment with
+    booleans or a section with no profile record."""
+    import math
+
+    import numpy as np
+
+    from ada import PipeSegElbow, PipeSegStraight
+    from ada.geom import solids as geo_so
+
+    if getattr(seg, "booleans", None):
+        return None
+    profile = section_profile_record(seg.section, parametric=parametric)
+    if profile is None:
+        return None
+    geo = seg.solid_geom().geometry
+    if isinstance(seg, PipeSegStraight) and isinstance(geo, geo_so.ExtrudedAreaSolid):
+        return {"profile": profile, "extrusion": _extrusion(geo)}
+    if isinstance(seg, PipeSegElbow) and isinstance(geo, geo_so.RevolvedAreaSolid):
+        pos = geo.position
+        z = np.array(pos.axis, dtype=float)
+        x = np.array(pos.ref_direction, dtype=float)
+        z = z / (np.linalg.norm(z) or 1.0)
+        x = x / (np.linalg.norm(x) or 1.0)
+        rot = np.column_stack([x, np.cross(z, x), z])
+        loc = rot.T @ (np.asarray(geo.axis.location, dtype=float) - np.asarray(pos.location, dtype=float))
+        direction = rot.T @ np.asarray(geo.axis.axis, dtype=float)
+        return {
+            "revolve": {
+                "profile": profile,
+                "axis": (_v3(loc), _v3(direction)),
+                "angle": math.radians(float(geo.angle)),
+                "position": {"origin": _v3(pos.location), "axis": _v3(pos.axis), "ref": _v3(pos.ref_direction)},
+            }
+        }
+    return None
+
+
+def member_record(obj, product=None, tapered: bool = False, parametric: bool = False) -> dict | None:
     """The member description of a straight ``Beam`` or a flat ``Plate``, or None for anything the
     native writer should write from its solid instead. ``product``: the object's entry in the
     export plan (``plan.model.ExportProduct``), built here when not given. ``tapered``: also a
-    ``BeamTapered`` (``extrusion.end_profile``, adacpp writer records >= 1)."""
+    ``BeamTapered`` (``extrusion.end_profile``, adacpp writer records >= 1). ``parametric``: a
+    section's parametric profile (writer records >= 2)."""
     from ada import Beam, BeamTapered, Plate
 
     try:
         if tapered and type(obj) is BeamTapered:
             return _tapered_record(obj, product)
         if isinstance(obj, Beam):
-            return _beam_record(obj, product)
+            return _beam_record(obj, product, parametric=parametric)
         if isinstance(obj, Plate):
             return _plate_record(obj, product)
     except Exception as exc:  # noqa: BLE001 - a member this cannot describe is still written, as a solid
