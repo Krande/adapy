@@ -8,6 +8,7 @@
  */
 
 import {nextFreeName} from "@/utils/cellbuilder/names";
+import {engineLoftProfile} from "./loftProfile";
 import {builderRefId, builderRefProvider, type BuilderRef} from "./refsSlice";
 import {regenLoftMemberCells} from "./loftCells";
 import {nextId} from "./shared";
@@ -59,9 +60,15 @@ export const createDuplicateSlice: CellBuilderSlice<DuplicateSlice> = (set, get)
         // A loft member is copied WHOLE (every bay) the first time any one of its selected bays
         // is reached; later bays of the same member are skipped (already copied).
         const copiedMembers = new Set<string>();
+        // An engine that owns one structure per loft member (loft_profile.owns_structure) gets a
+        // FRESH structure for the copy -- under "the structure row IS the loft", two members can
+        // never share one. Other engines (or none advertising the capability) keep today's
+        // behaviour: the copy stays in the original's structure, like a duplicated space does.
+        const ownsStructure = Boolean(engineLoftProfile(s0.engines, s0.selectedEngine)?.owns_structure);
         set((s) => {
           let cells = s.cells;
           let loftMembers = s.loftMembers;
+          let groups = s.groups;
           for (const id of cellIds) {
             const cell = s.cells[id];
             if (!cell) continue;
@@ -72,7 +79,13 @@ export const createDuplicateSlice: CellBuilderSlice<DuplicateSlice> = (set, get)
               const member = loftMembers.find((m) => m.NAME === memberName);
               if (!member) continue;
               const name = nextFreeLoftName(nameStem(memberName), loftMembers);
-              const clone = {...member, NAME: name};
+              let clone = {...member, NAME: name};
+              if (ownsStructure && member.STRUCTURE_NAME && groups.some((g) => g.name === member.STRUCTURE_NAME)) {
+                const origGroup = groups.find((g) => g.name === member.STRUCTURE_NAME);
+                const newGroupName = nextFreeName(nameStem(member.STRUCTURE_NAME), groups.map((g) => ({name: g.name})));
+                groups = [...groups, {name: newGroupName, blueprint: origGroup?.blueprint ?? ""}];
+                clone = {...clone, STRUCTURE_NAME: newGroupName};
+              }
               cells = regenLoftMemberCells(cells, clone);
               loftMembers = [...loftMembers, clone];
               for (const c of Object.values(cells)) {
@@ -85,8 +98,8 @@ export const createDuplicateSlice: CellBuilderSlice<DuplicateSlice> = (set, get)
             cells = {...cells, [newId]: {...cell, id: newId, name}};
             newCellIds.push(newId);
           }
-          if (cells === s.cells && loftMembers === s.loftMembers) return {};
-          return {cells, loftMembers, dirty: true};
+          if (cells === s.cells && loftMembers === s.loftMembers && groups === s.groups) return {};
+          return {cells, loftMembers, ...(groups !== s.groups ? {groups} : {}), dirty: true};
         });
 
         // Each provider's own refs, duplicated in one call per owner (a batch, not one call per
