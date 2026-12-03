@@ -6,18 +6,21 @@
 //      (SelectionSection); a plugin's ref gets a minimal one (its kind, name, box where it may
 //      move or resize) unless its provider draws its own (`BuilderRefEdit.form`);
 //   74 a structure on its own -- picked, or the active one with nothing else picked: its name,
-//      position (its origin: everything in it is placed relative to it), blueprint, include
-//      and colour.
+//      position (its origin: everything in it is placed relative to it) and blueprint. Include
+//      and colour are NOT repeated here (2026-12-03 review feedback): the Model panel's own
+//      checkbox and swatch (GroupsSection.tsx) are enough, and this section drew nothing of its
+//      own for either -- `setGroupIncluded`/`isGroupIncluded` and the group's stored colour are
+//      unchanged, only these two Properties rows are gone.
 
 import React from "react";
 import { useCellBuilderStore } from "@/state/cellBuilderStore";
 import type { BuilderRef } from "@/state/cellbuilder/refsSlice";
 import { selectedRef, selectionPlace } from "@/utils/cellbuilder/boxTarget";
-import { isGroupIncluded, type CellGroup } from "@/utils/cellbuilder/groups";
-import { GroupBlueprintSelect, GroupColourInput, renameStructure } from "@/components/viewer/cellbuilder/panel/GroupsSection";
+import { type CellGroup } from "@/utils/cellbuilder/groups";
+import { GroupBlueprintSelect, renameStructure } from "@/components/viewer/cellbuilder/panel/GroupsSection";
 import { lengthStep } from "./fields";
 import { SelectionSection, useItemParents } from "./SelectionSection";
-import { Field, FieldCheck, PropertyItemLayout, propertyInputCls } from "./PropertyItemLayout";
+import { Field, PropertyItemLayout, propertyInputCls } from "./PropertyItemLayout";
 
 /** The structure and the space of the builder's pick (`selectionPlace`); with nothing picked,
  *  the active structure. */
@@ -118,11 +121,9 @@ export const BuilderStructureSection: React.FC = () => {
   const active = useCellBuilderStore((s) => s.active);
   const selection = useCellBuilderStore((s) => s.selection);
   const groups = useCellBuilderStore((s) => s.groups);
-  const setGroupIncluded = useCellBuilderStore((s) => s.setGroupIncluded);
   const { structure: name } = useBuilderPlace();
   const group = name ? groups.find((g) => g.name === name) : undefined;
   if (!active || !group || selection) return null;
-  const included = isGroupIncluded(group);
   return (
     <div className="mt-2 border-t border-gray-500/60" data-builder-section="structure">
       <PropertyItemLayout
@@ -133,23 +134,13 @@ export const BuilderStructureSection: React.FC = () => {
           { title: "Placement", fields: <StructurePosition group={group} /> },
           {
             title: "Build",
+            // 2026-12-03 review feedback: Include and Colour used to have their own rows
+            // here too, repeating what the Model panel's own checkbox (and swatch) already does --
+            // gone now; `setGroupIncluded`/a structure's stored colour are otherwise unchanged.
             fields: (
-              <>
-                <Field label="Blueprint" help={{ list: "structures", column: "BLUEPRINT" }}>
-                  <GroupBlueprintSelect group={group} />
-                </Field>
-                <Field label="Include" help={{ list: "structures", column: "INCLUDE" }}>
-                  <FieldCheck
-                    label={included ? "built" : "left out"}
-                    ariaLabel={`Include structure ${group.name} in build`}
-                    checked={included}
-                    onChange={(v) => setGroupIncluded(group.name, v)}
-                  />
-                </Field>
-                <Field label="Colour">
-                  <GroupColourInput name={group.name} />
-                </Field>
-              </>
+              <Field label="Blueprint" help={{ list: "structures", column: "BLUEPRINT" }}>
+                <GroupBlueprintSelect group={group} />
+              </Field>
             ),
           },
         ]}
