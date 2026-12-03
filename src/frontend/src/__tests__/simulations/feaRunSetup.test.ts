@@ -123,8 +123,8 @@ test("round-trips through the parameters the schema takes", () => {
 });
 
 test("offers meshes first, then decks, and nothing else", () => {
-  assert.deepEqual(modelCandidates(["b.zip", "a.glb", "_derived/param_models-mesh/x-gmsh.FEM", "c.inp", "c.inp", "d.med", "_simulations/01a/artefacts/model/fea.med"]), [
-    "_derived/param_models-mesh/x-gmsh.FEM",
+  assert.deepEqual(modelCandidates(["b.zip", "a.glb", "_derived/procedural-mesh/x-gmsh.FEM", "c.inp", "c.inp", "d.med", "_simulations/01a/artefacts/model/fea.med"]), [
+    "_derived/procedural-mesh/x-gmsh.FEM",
     "c.inp",
     "d.med",
     "b.zip",
