@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 fffd6ca2e986d6646f22bfa9c2fff366a72acc60f37647806b068b149595d575
-bundle-sha256 f67cd1a5b0662140be61acb1f0ef49a0cae6ae0574b076826483d4dd7af91e50
+inputs-sha256 6eb1b4b3490b3ee9d934ebede06a720d7607c2d3a912a9b36e80910409fc2dba
+bundle-sha256 2e4d9f8eb80d5eeba92e69fcae99b5a9d389e71798f934fbebf1c1513d2277af
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.52.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -945,14 +945,14 @@ src/frontend/src/state/animation/cameraGizmo.ts 0fcddc62aae2b280f1687fec43552641
 src/frontend/src/state/animation/cameraKeyframes.ts e6d55d477694e1f09d8e64a6b3f6ace19ea5bb4d
 src/frontend/src/state/animation/cameraSmoothing.ts 1583cd4a364d7ab762470c7b2011478aa1fb11db
 src/frontend/src/state/animation/formInputChannel.ts 7ddaddfe67494c99dfadddf31c709a9075ad9eca
-src/frontend/src/state/animation/layoutChannel.ts d92fa2100db47c549abafe2168c1882467fc8252
+src/frontend/src/state/animation/layoutChannel.ts 9750f127622f02fd93db1c884dc5d6a980b84f55
 src/frontend/src/state/animation/sceneCameras.ts 58d4ff7e38b3825d5367eb9e60ff7ee1987a21f8
 src/frontend/src/state/animation/sequenceChannels.ts 7615259587ba762810cbb03b830ae06233aa26c0
 src/frontend/src/state/animation/sequenceDevHooks.ts 825c4e5afaedd66df6cf583a41d58a4b8a047924
 src/frontend/src/state/animation/sequenceDiff.ts f2bd989a8ca6b9254edfea89b833de981fb7dcdc
 src/frontend/src/state/animation/sequenceEdits.ts 2c1146f0842af3971d450afc613efef439172106
 src/frontend/src/state/animation/sequenceModel.ts a7582a7599e26c66c99674f2a21ad841bc762690
-src/frontend/src/state/animation/sequences.ts ec46f8a26b9a8ff6b5b29fd66598b359ff069d36
+src/frontend/src/state/animation/sequences.ts 2f03460fed058752b8ca8b19e8aaf344b40b1c91
 src/frontend/src/state/animation/timelinePanelStore.ts e8342b6f7a664e3cbaf17eb5bd1e7fd152fd0d06
 src/frontend/src/state/animation/timelineStore.ts 85944dfa4c780fdd7a92669fa6e161d2df172e21
 src/frontend/src/state/animationStore.ts 79b8eb664bbcd85f59bc8fe362ec21d1f18c2e90
