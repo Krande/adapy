@@ -122,7 +122,20 @@ export const PositionedMenu: React.FC<PositionedMenuProps> = ({
             if (ignoreOutsideRef?.current?.contains(target)) return;
             onClose();
         };
-        const onScroll = anchor.kind === "rect" ? place : onClose;
+        // Point anchors close on a background scroll (there's no element left to
+        // re-anchor to), but a scroll whose target sits inside this menu's own node
+        // doesn't count as "background" — that's exactly what fires when the menu's
+        // own `overflow-y-auto` scrollport (or an open flyout's, which renders as a
+        // plain nested child here, not a separate portal: see `MenuRows` below) is
+        // scrolled to reach an item below the fold. Without this check the menu
+        // closed itself the instant anyone scrolled inside it.
+        const onScroll =
+            anchor.kind === "rect"
+                ? place
+                : (e: Event) => {
+                      if (menuRef.current?.contains(e.target as Node)) return;
+                      onClose();
+                  };
         // Escape closes it, as any menu: the Scene's right-click menu over the 3D view had no
         // other way out than a click elsewhere.
         const onKey = (e: KeyboardEvent) => {
