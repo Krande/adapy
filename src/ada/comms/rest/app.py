@@ -255,8 +255,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.worker_registry_task = None
         if queue.enabled:
             await refresh_worker_registry(queue, _worker_registry)
+            # And remember the plugin-access gates the workers advertise (migration 063), so they
+            # keep applying while no worker of a gated provider is online.
+            await background_tasks.remember_advertised_gates(queue, _worker_registry, app.state.db_pool)
             app.state.worker_registry_task = asyncio.create_task(
-                background_tasks.worker_registry_refresh_loop(queue, _worker_registry),
+                background_tasks.worker_registry_refresh_loop(queue, _worker_registry, app.state.db_pool),
                 name="worker-registry-refresh",
             )
         # Completed-job KV cleanup. Keeps the shared bucket lean (the KV is a

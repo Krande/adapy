@@ -298,6 +298,7 @@ that does not opt in is never looked up.
 | Simulation provider | an `access_gate = "<id>"` attribute on the provider object (advertised as `access_gate` on its spec), and `ada.simulation.declare_access_gate("<provider>", "<id>")` where the API imports the plugin, so the API knows the gate with no worker of it online |
 | Backend plugin (jobs) | `register_plugin_backend(..., access_gate="<id>")` |
 | Deployment (optional) | the admin-only setting `admin.plugin_access.bindings`: `{"simulation_providers": {"<provider>": "<gate>"}, "plugin_jobs": {"<plugin>": "<gate>"}}`, OR-ed with what workers advertise, so an older worker cannot open a gate |
+| Remembered (automatic) | what workers advertised before, kept by the API in `plugin_gate_advertisements` (migration 063); used only where none of the above names a gate (see below) |
 
 The rule for a user working in a scope: the user's own switch decides when there is one (On, or Off,
 which wins over the scope's On); else the scope's switch; else off. It applies to admins too. The
@@ -313,6 +314,32 @@ is off, and reading one, or one of its artefacts, is the same 403. That is decid
 record (which keeps the provider's `access_gate`), the bindings and the gates declared in code -- not
 from the workers -- so with no worker of the provider online its runs stay viewable where the gate is
 on (only starting one needs the worker), and the gate stays listed in Admin > Plugins.
+
+An API that does not install the plugin (a slim API image) declares nothing in code, so it would know
+a gate only while a worker advertising it is online. It therefore REMEMBERS what workers advertise
+(table `plugin_gate_advertisements`, migration 063): on each worker-registry refresh the API upserts
+`provider id -> gate` (and `plugin slug -> gate`) for every live worker's spec with an `access_gate`,
+with `first_seen`, `last_seen` and the worker and pool that advertised it. It writes a row only when
+it changes, or at most about once an hour per row and API process to move `last_seen`, so a quiet
+fleet costs no writes. Admin > Plugins lists those rows under "Advertised by workers", where a stale
+one can be removed (`DELETE /api/admin/plugin-access/advertised` `{kind, ident}`); a worker that
+still advertises it writes it again.
+
+Which gate a provider id is under, in order of precedence:
+
+1. the admin bindings setting (`admin.plugin_access.bindings`), and
+2. the gates declared in code (`ada.simulation.declare_access_gate`) -- these two are OR-ed with the
+   spec or stored run record at hand, as before, so neither a worker nor a binding can drop a gate
+   the other names;
+3. a remembered advertisement -- only when none of the above names a gate for the id.
+
+An explicit binding or a declaration is a decision someone made for this deployment; a remembered row
+is a record of what some worker said at some point, and may be stale (the provider renamed its gate,
+or is gone). So it only fills the gap -- a legacy run record with no `access_gate` of its own, on an
+API without the plugin's code -- and never adds a second gate where a current source already names
+one. The remembered rows are read with the switches: when they cannot be read, run listings and
+fetches refuse with 503 `plugin_access_unavailable` rather than serve a legacy run ungated. Plugin-job
+starts do not consult them (a job needs a live worker, whose spec carries its gate).
 
 #### Worker pools
 

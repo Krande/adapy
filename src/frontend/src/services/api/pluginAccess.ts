@@ -20,10 +20,23 @@ export interface PluginAccessRow {
 }
 
 /** A gate the server knows of, and where it saw it (`simulation_provider:<id>`, `plugin:<id>`,
- *  `binding:<kind>:<id>`, `switch`). */
+ *  `declared:simulation_provider:<id>`, `binding:<kind>:<id>`, `advertised:<kind>:<id>`, `switch`). */
 export interface PluginAccessGate {
   id: string;
   sources: string[];
+}
+
+export type AdvertisedGateKind = "simulation_providers" | "plugin_jobs";
+
+/** A gate a worker advertised for a provider (or plugin), remembered after the worker is gone. */
+export interface AdvertisedGate {
+  kind: AdvertisedGateKind;
+  ident: string;
+  gate: string;
+  first_seen: string | null;
+  last_seen: string | null;
+  advertised_by: string | null;
+  worker_pool: string | null;
 }
 
 export interface PluginAccessRef {
@@ -43,8 +56,9 @@ export const pluginAccessApi = {
     return jsonOrThrow<PluginAccessAnswer>(r, "scopePluginAccess");
   },
 
-  /** Admin: every switch, and every gate the server knows of. */
-  async adminPluginAccess(): Promise<{ rows: PluginAccessRow[]; gates: PluginAccessGate[] }> {
+  /** Admin: every switch, every gate the server knows of, and the remembered advertisements
+   *  (null when they could not be read). */
+  async adminPluginAccess(): Promise<{ rows: PluginAccessRow[]; gates: PluginAccessGate[]; advertised?: AdvertisedGate[] | null }> {
     const r = await authedFetch(`${runtime.apiBase()}/admin/plugin-access`);
     return jsonOrThrow(r, "adminPluginAccess");
   },
@@ -59,5 +73,11 @@ export const pluginAccessApi = {
   async adminClearPluginAccess(body: PluginAccessRef): Promise<{ removed: boolean }> {
     const r = await authedFetch(`${runtime.apiBase()}/admin/plugin-access`, json("DELETE", body));
     return jsonOrThrow(r, "adminClearPluginAccess");
+  },
+
+  /** Admin: forget a stale remembered advertisement (a worker still advertising it writes it again). */
+  async adminForgetAdvertisedGate(body: { kind: AdvertisedGateKind; ident: string }): Promise<{ removed: boolean }> {
+    const r = await authedFetch(`${runtime.apiBase()}/admin/plugin-access/advertised`, json("DELETE", body));
+    return jsonOrThrow(r, "adminForgetAdvertisedGate");
   },
 };
