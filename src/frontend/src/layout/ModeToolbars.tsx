@@ -8,7 +8,8 @@
 //   section         section planes: one per axis, on / off, flip, the offset slider, remove
 //   representation  edges, an FEA result's undeformed outline, element edges and colours, node / element number labels
 //   colorBy         colour the scene by a property (an FEA section / material / thickness, the models), and reset
-//   view            Topology Output's Default / Transparent picker (plates and solids ~30% opaque)
+//   view            Default / Transparent picker, any mode that lists it (plates/solids ~30% opaque,
+//                   beams/stiffeners/girders and an FEA model's beam-solid mesh stay opaque)
 //   build           the procedural builder: model name and revision, undo / redo, compile, commit, close,
 //                   and the tools: placement (cell, loft, opening and equipment with their type pickers),
 //                   the move / rotate / resize gizmos, the view (topology / simulation / detail, result over
@@ -253,11 +254,13 @@ export function ColorByToolbar({className = BAR}: {className?: string}) {
 }
 
 /**
- * Topology Output's "View" picker -- Default (as always) or Transparent (plates and solids
- * drawn ~30% opaque in their own colour, edges still drawn; beams/stiffeners/girders stay
- * opaque; restorable to Default with one pick). `setTopologyViewMode` both moves the store and
- * applies it to the loaded meshes, the one path this `<select>` and `ID.topologyTransparentView`
- * (the palette/menu toggle) both go through.
+ * The "View" picker -- Default (as always) or Transparent (plates, solids and an FEA model's
+ * shells/plates drawn ~30% opaque in their own colour, edges still drawn; a design model's
+ * beams/stiffeners/girders and an FEA model's beam-solid mesh stay opaque; restorable to Default
+ * with one pick). One shared setting (`useTopologyViewStore`) across every mode that offers it --
+ * Topology Output, Fem > Model/Results, and a plugin mode. `setTopologyViewMode`
+ * both moves the store and applies it to the loaded meshes, the one path this `<select>` and
+ * `ID.topologyTransparentView` (the palette/menu toggle) both go through.
  */
 export function ViewToolbar({className = BAR}: {className?: string}) {
   const mode = useTopologyViewStore((s) => s.mode);

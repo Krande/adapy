@@ -110,6 +110,15 @@ export interface PluginModeSpec {
    */
   toolbar?: (ctx: AdaPluginContext) => React.ReactNode;
   /**
+   * Core's own ready-made toolbars for the mode (`UiShellMode.toolbars`, 1.46.0), drawn before
+   * `toolbar` above -- the same ids a shell's own mode names (`"view"`, `"colorBy"`, ...; the
+   * full list is core's `CORE_MODE_TOOLBAR_IDS`). An id a core this plugin is pinned to does not
+   * have yet is silently skipped (`CoreModeToolbars` filters to its own known ids), so this needs
+   * no feature check of its own; omit it entirely for a plugin mode with no use for any of them,
+   * exactly as before this field existed.
+   */
+  toolbars?: readonly string[];
+  /**
    * While this mode is active, core suspends the viewer's active FEA field
    * colouring — vertex colours and legend — and restores it, exactly as it was,
    * on leaving. For a mode that paints its own colouring (a check overlay, a

@@ -17,18 +17,32 @@ const {setActiveViewport} = await import("@/viewport/api/viewportApi");
 const TV = await import("@/utils/scene/topologyTransparentView");
 
 /** A stand-in CustomBatchedMesh that records `setTransparentView` calls instead of touching a
- *  real geometry/material. */
-function stubMesh(ids: string[], isDesign: boolean) {
+ *  real geometry/material. `feaBeamSolids` stands in for `tryLoadBeamSolids`'s own
+ *  `userData.feaBeamSolids` tag -- the FEA beam-solid sidecar mesh `applyTopologyTransparentView`
+ *  leaves alone entirely. */
+function stubMesh(ids: string[], isDesign: boolean, feaBeamSolids = false) {
     const m = Object.create(CustomBatchedMesh.prototype) as InstanceType<typeof CustomBatchedMesh> & {
         calls: (ReadonlySet<string> | null)[];
     };
-    Object.assign(m, {drawRanges: new Map(ids.map((i) => [i, [0, 3]])), is_design: isDesign, calls: []});
+    Object.assign(m, {
+        drawRanges: new Map(ids.map((i) => [i, [0, 3]])),
+        is_design: isDesign,
+        userData: feaBeamSolids ? {feaBeamSolids: true} : {},
+        calls: [],
+    });
     m.setTransparentView = ((ids2: ReadonlySet<string> | null) => void m.calls.push(ids2)) as never;
     return m;
 }
 
 function group(m: unknown): THREE.Group {
     return {traverse: (cb: (o: unknown) => void) => cb(m)} as unknown as THREE.Group;
+}
+
+/** A group of several meshes -- a source whose shells and beam-solid sidecar are two separate
+ *  `CustomBatchedMesh` objects under the same loaded source, as a real FEA load has them
+ *  (`tryLoadBeamSolids`'s own `node0`/`node1` convention). */
+function groupOfMany(ms: unknown[]): THREE.Group {
+    return {traverse: (cb: (o: unknown) => void) => ms.forEach(cb)} as unknown as THREE.Group;
 }
 
 /** Same stand-in group, carrying `id_hierarchy` the way a loaded model's own group does
@@ -145,18 +159,67 @@ test("a PlateCurved range is also translucent", () => {
     }
 });
 
-test("a non-design mesh (an FEA result, say) is never touched", () => {
+// An FEA mesh has no per-range "type" metadata to read at all (unlike a design model's), so it
+// is classified by GEOMETRY -- which mesh its draw ranges live on -- instead: the main mesh
+// (shells/plates/solids) goes translucent whole; a SEPARATE beam-solid sidecar mesh
+// (`userData.feaBeamSolids`) is left alone.
+
+test("on: an FEA mesh with no beam-solid tag goes translucent whole -- every one of its own draw ranges", () => {
+    setup();
+    try {
+        const m = stubMesh(["Elem1", "Elem2"], false);
+        loadedSourceGroups.set("result.glb", group(m));
+        TV.applyTopologyTransparentView(true);
+        assert.equal(m.calls.length, 1);
+        assert.deepEqual([...m.calls[0]!].sort(), ["Elem1", "Elem2"], "no design metadata to read at all, so the whole mesh goes translucent");
+    } finally {
+        setup();
+    }
+});
+
+test("off: an FEA mesh is told null (clear) too, the same as a design mesh", () => {
     setup();
     try {
         const m = stubMesh(["Elem1"], false);
         loadedSourceGroups.set("result.glb", group(m));
-        useLineageStore.getState().register({
-            kind: "cad", fileName: "result.glb", assemblyGuid: "a1", root: null, objectGuids: {},
-            objectMetadata: {Elem1: {}},
-        });
-        TV.applyTopologyTransparentView(true);
-        assert.deepEqual(m.calls, [], "is_design is false: left alone");
+        TV.applyTopologyTransparentView(false);
+        assert.deepEqual(m.calls, [null]);
     } finally {
+        setup();
+    }
+});
+
+test("on: an FEA beam-solid mesh (userData.feaBeamSolids) is never called at all -- left at its ordinary opaque material", () => {
+    setup();
+    try {
+        const shells = stubMesh(["Elem1"], false);
+        const beamSolids = stubMesh(["E1", "E2"], false, /* feaBeamSolids */ true);
+        loadedSourceGroups.set("result.glb", groupOfMany([shells, beamSolids]));
+        TV.applyTopologyTransparentView(true);
+        assert.deepEqual([...shells.calls[0]!], ["Elem1"], "the shells still go translucent");
+        assert.deepEqual(beamSolids.calls, [], "the beam-solid mesh is never told anything -- it stays opaque by simply not being touched");
+    } finally {
+        setup();
+    }
+});
+
+test("on: a native-viewport source with a beam-solid mesh keeps ITS ids opaque too, alongside the shells' translucent set", () => {
+    setup();
+    const calls: Array<{keep: ReadonlyMap<string, ReadonlySet<string>>; opacity: number} | null> = [];
+    const withdraw = setActiveViewport({
+        kind: "native",
+        unavailable: () => null,
+        setTransparentView: (view: {keep: ReadonlyMap<string, ReadonlySet<string>>; opacity: number} | null) => void calls.push(view),
+    } as never);
+    try {
+        const shells = stubMesh(["Elem1"], false);
+        const beamSolids = stubMesh(["E1", "E2"], false, /* feaBeamSolids */ true);
+        loadedSourceGroups.set("result.glb", groupOfMany([shells, beamSolids]));
+        TV.applyTopologyTransparentView(true);
+        assert.equal(calls.length, 1);
+        assert.deepEqual([...calls[0]!.keep.get("result.glb")!].sort(), ["E1", "E2"], "the beam-solid mesh's own range ids, so the native viewport's ghost mechanism keeps them opaque too");
+    } finally {
+        withdraw();
         setup();
     }
 });

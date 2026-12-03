@@ -845,7 +845,11 @@
 //          exported here. On the root: `setCellIncludeRule` and the types `CellIncludeRule`,
 //          `CellInclude` (the cell analogue of `setIncludeParents`/`IncludeParentsRule`).
 //          See PLUGIN_API_VERSION's 1.45.0 note.
-export const VIEWER_CORE_API_VERSION = "1.45.0";
+//   1.46.0 Kept in step with PLUGIN_API_VERSION 1.46.0. Additive: `PluginModeSpec.toolbars` (a
+//          plugin's mode can now ask for core's own ready-made toolbars, the same field a
+//          shell's own mode already had); an older core simply never reads it, and
+//          `CoreModeToolbars` already skips an id it does not know.
+export const VIEWER_CORE_API_VERSION = "1.46.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —

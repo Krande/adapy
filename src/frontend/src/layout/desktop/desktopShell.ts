@@ -188,8 +188,8 @@ export function desktopUiShellSpec(): UiShellSpec {
           id: Mode.TopologyOutput,
           label: "Model",
           hint: "The model, its tree and properties",
-          // "view" (Default/Transparent) is here, not on FEM Results or Build -- it is
-          // Topology Output's own "the compiled model" control, like colorBy on this same mode.
+          // "view" (Default/Transparent) is here and on FEM Results below -- not on Build, which
+          // has no compiled/meshed model of its own to make see-through.
           toolbars: ["section", "representation", "colorBy", "view"],
           // This mode's "Colour by" paints the compiled model's OWN design properties
           // (Material, Section, Thickness) -- its own colouring, not an FEA result's. Declaring
@@ -207,7 +207,9 @@ export function desktopUiShellSpec(): UiShellSpec {
           hint: "Simulation results under the view",
           grid: DESKTOP_RESULTS_GRID,
           open: [tree, objectInfo, simulation],
-          toolbars: ["playback", "representation", "colorBy"],
+          // "view": the FEA mesh's own shells/plates ~30% opaque, its beam-solid mesh (and any
+          // line-rendered beam) stays opaque.
+          toolbars: ["playback", "representation", "colorBy", "view"],
           behaviour: { builder: "compare" },
         },
         {

@@ -717,7 +717,13 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          calls it); a Conditions sheet naming equipment/openings is the motivating case -- the
 //          Model panel dims them and a 3D view that reads `itemIncludeState` hides them, exactly
 //          as an excluded ref already does, with no new core concept of "a condition" at all.
-export const PLUGIN_API_VERSION = "1.45.0";
+//   1.46.0 Additive, all feature-detectable. `PluginModeSpec.toolbars` (`./registryTypes/slots`):
+//          a plugin's own mode can now ask for core's ready-made toolbars by id (the same field
+//          `UiShellMode.toolbars` already gives a shell's own mode), drawn before the mode's own
+//          `toolbar`. An older core simply never reads the field at all (harmless to set on any
+//          core); `CoreModeToolbars` already skips an id it does not itself know, so no feature
+//          check of its own is needed either way.
+export const PLUGIN_API_VERSION = "1.46.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(

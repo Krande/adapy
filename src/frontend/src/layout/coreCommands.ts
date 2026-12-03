@@ -533,7 +533,7 @@ export function coreCommandSpecs(): CommandSpec[] {
     },
     {
       id: ID.topologyTransparentView,
-      label: "Transparent view (Topology Output)",
+      label: "Transparent view",
       group: "View",
       checked: () => useTopologyViewStore.getState().mode === "transparent",
       watch: (onChange) => useTopologyViewStore.subscribe(onChange),

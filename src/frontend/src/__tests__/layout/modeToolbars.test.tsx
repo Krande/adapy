@@ -264,7 +264,23 @@ test("the Desktop UI's modes name core toolbars that exist", () => {
   const named = modes.flatMap((m) => m.toolbars ?? []);
   assert.ok(named.includes("playback") && named.includes("section") && named.includes("representation"));
   for (const id of named) assert.ok((M.CORE_MODE_TOOLBAR_IDS as readonly string[]).includes(id), id);
-  assert.deepEqual(modes.find((m) => m.id === Mode.FemResults)!.toolbars, ["playback", "representation", "colorBy"]);
+  assert.deepEqual(modes.find((m) => m.id === Mode.FemResults)!.toolbars, ["playback", "representation", "colorBy", "view"]);
+});
+
+test("a plugin's own mode can ask for core's ready-made toolbars too (PluginModeSpec.toolbars, 1.46.0)", async () => {
+  const { registerPlugin } = await import("@/plugins/registry");
+  const { shellModes } = await import("@/layout/ComposedLayout");
+  registerPlugin({
+    id: "toolbars-seam-test",
+    version: "1.0.0",
+    coreApiRange: ">=1.46 <2.0",
+    modes: [{ id: "toolbars-seam-test-mode", label: "T", toolbars: ["view"] }],
+  });
+  // A shell with at least one of its own modes, so `shellModes` merges the plugins' in too
+  // (`shellModes`'s own early return: no modes of its own means no plugin modes either).
+  const own = shellModes({ id: "s", label: "S", layout: { modes: [{ id: Mode.TopologyOutput }] } } as never);
+  const plugin = own.find((m) => m.id === "toolbars-seam-test-mode")!;
+  assert.deepEqual(plugin.toolbars, ["view"], "the plugin's own toolbars list reaches the merged ShellMode, same as a shell's own mode's");
 });
 
 test("the facade publishes the toolbars, and the API version moved with them", () => {
