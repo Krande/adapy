@@ -247,3 +247,19 @@ test("a sequence's stored files (compiled results) are listed once and renamed t
     ]);
     assert.deepEqual(renamed.channels.result.initial, {key: null});
 });
+test("an edited sequence replaces the one on the clock where it is, and its steps are shown again", async () => {
+    const model = fakeState("model", {spaces: 9});
+    registerSequenceChannel(model.channel);
+    const clock = new PlaybackClock();
+    const {p} = player(clock);
+    p.load(sequence());
+    clock.seek(2.5);
+    await p.settled();
+    assert.deepEqual(model.get(), {spaces: 2});
+    const edited = sequence();
+    edited.channels.model.steps = [{t: 1, value: {spaces: 1}}, {t: 3, value: {spaces: 2}}];
+    p.update(edited);
+    await p.settled();
+    assert.equal(clock.time(), 2.5, "the time stays");
+    assert.deepEqual(model.get(), {spaces: 1}, "the state there from the edited steps");
+});

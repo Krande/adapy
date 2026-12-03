@@ -87,6 +87,15 @@ export function sameValue(channel: Pick<SequenceChannel, "equals">, a: unknown, 
     return JSON.stringify(a) === JSON.stringify(b);
 }
 
+let assetScope: string | null = null;
+
+/** The scope the sequence on the clock keeps its stored files in (its results), or null for the
+ *  current one: what a channel loads a value's files from. Set by the player. */
+export const sequenceAssetScope = (): string | null => assetScope;
+export function setSequenceAssetScope(scope: string | null): void {
+    assetScope = scope;
+}
+
 /** Forget every channel (tests). */
 export function resetSequenceChannels(): void {
     channels.clear();

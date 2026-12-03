@@ -31,12 +31,16 @@ import {registerSequenceChannel} from "./sequenceChannels";
 import {cameraDirector, viewShot} from "./cameraDirector";
 import {putSceneCamera, SEQUENCE_CAMERA_PREFIX, setLookThrough, useSceneCameras} from "./sceneCameras";
 import {registerTimelineTrack} from "./timelineStore";
+import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
+import {useMeStore} from "@/state/meStore";
+import {useScopeStore} from "@/state/scopeStore";
+import {deleteSteps, retimeSteps, sequenceSummary, type SequenceSummary} from "./sequenceEdits";
 
 export interface SequencesState {
     /** Recording: since when, and what so far. */
     recording: {name: string; startedAt: number} | null;
     /** The sequence on the clock, or null. */
-    loaded: {name: string; key: string | null; duration: number} | null;
+    loaded: {name: string; key: string | null; duration: number; edited?: boolean} | null;
     /** The sequences stored in the scope, as last listed. */
     stored: {key: string; name: string; size: number | null; lastModified: string | null}[];
     busy: string | null;
@@ -81,6 +85,9 @@ export function sequencePlayer(): SequencePlayer {
                     clockTrack: "core:animated-sequence",
                     keys: track.steps.map((s, k) => ({id: String(k), t: s.t, label: s.label ?? track.label})),
                     activateKey: (key) => seek(track.steps[Number(key)]?.t ?? 0),
+                    // Edited on the timeline as the cameras' keys are: one undo step each.
+                    moveKeys: (moves) => retimeSequenceSteps(id, new Map([...moves].map(([k, t]) => [Number(k), t]))),
+                    deleteKeys: (keys) => deleteSequenceSteps(id, keys.map(Number)),
                 }),
             );
             return () => handles.forEach((h) => h.remove());
@@ -176,32 +183,42 @@ export async function saveSequence(name?: string, inScope?: string): Promise<str
     const doc = loadedSequence();
     if (!doc) return null;
     const named = name?.trim() ? {...doc, name: name.trim()} : doc;
+    const saved = await busy("Saving…", () => storeDocument(named, inScope ?? currentScopePart()));
+    if (!saved) return null;
+    if (player?.sequence() === doc) player.update(saved.stored);
+    useSequences.setState({loaded: {name: named.name, key: saved.key, duration: named.duration}});
+    void listSequences();
+    return saved.key;
+}
+
+/** Store `doc` in `scope` with copies of the results it shows; its key, or null when it failed. */
+async function saveDocument(doc: AnimatedSequenceDoc, scope: string): Promise<string | null> {
+    const saved = await busy("Saving…", () => storeDocument(doc, scope));
+    void listSequences();
+    return saved?.key ?? null;
+}
+
+async function storeDocument(named: AnimatedSequenceDoc, scope: string): Promise<{key: string; stored: AnimatedSequenceDoc}> {
     const key = sequenceKey(named.name);
-    return busy("Saving…", async () => {
-        const scope = inScope ?? currentScopePart();
-        if (!runtime.isRestMode()) {
-            window.localStorage.setItem(LOCAL_PREFIX + scope + ":" + key, serialiseSequence(named));
-        } else {
-            const {filesApi} = await import("@/services/api/files");
-            // The compiled results it shows go with it: a copy of each beside it, so it plays the
-            // same wherever it is opened, and after the scope it was recorded in has moved on.
-            const from = named.scope ?? currentScopePart();
-            const copies = new Map<string, string>();
-            for (const asset of sequenceAssets(named)) {
-                const target = sequenceAssetKey(named.name, asset);
-                if (asset === target && from === scope) continue;
-                const bytes = await filesApi.getBlob(from as never, asset);
-                await filesApi.putBlob(scope as never, target, new Blob([bytes], {type: "model/gltf-binary"}));
-                copies.set(asset, target);
-            }
-            const stored = {...withSequenceAssets(named, (k) => copies.get(k) ?? k), scope};
-            await filesApi.putBlob(scope as never, key, new Blob([serialiseSequence(stored)], {type: "application/json"}));
-            if (player?.sequence() === doc) player.load(stored);
-        }
-        useSequences.setState({loaded: {name: named.name, key, duration: named.duration}});
-        void listSequences();
-        return key;
-    });
+    if (!runtime.isRestMode()) {
+        window.localStorage.setItem(LOCAL_PREFIX + scope + ":" + key, serialiseSequence(named));
+        return {key, stored: named};
+    }
+    const {filesApi} = await import("@/services/api/files");
+    // The compiled results it shows go with it: a copy of each beside it, so it plays the same
+    // wherever it is opened, and after the scope it was recorded in has moved on.
+    const from = named.scope ?? currentScopePart();
+    const copies = new Map<string, string>();
+    for (const asset of sequenceAssets(named)) {
+        const target = sequenceAssetKey(named.name, asset);
+        if (asset === target && from === scope) continue;
+        const bytes = await filesApi.getBlob(from as never, asset);
+        await filesApi.putBlob(scope as never, target, new Blob([bytes], {type: "model/gltf-binary"}));
+        copies.set(asset, target);
+    }
+    const stored = {...withSequenceAssets(named, (k) => copies.get(k) ?? k), scope};
+    await filesApi.putBlob(scope as never, key, new Blob([serialiseSequence(stored)], {type: "application/json"}));
+    return {key, stored};
 }
 
 /** The sequences stored in the scope. */
@@ -289,5 +306,199 @@ export function pickSequenceFile(): Promise<AnimatedSequenceDoc | null> {
             });
         };
         input.click();
+    });
+}
+
+// ── Editing the sequence on the clock ───────────────────────────────────────
+
+/** Put an edited version of the loaded sequence on the clock as one undo step. */
+function editLoaded(label: string, change: (doc: AnimatedSequenceDoc) => AnimatedSequenceDoc): void {
+    const before = loadedSequence();
+    if (!before || !player) return;
+    const after = change(before);
+    if (after === before) return;
+    const put = (doc: AnimatedSequenceDoc) => {
+        if (player?.sequence()) player.update(doc);
+        useSequences.setState((s) => (s.loaded ? {loaded: {...s.loaded, duration: doc.duration, edited: true}} : {}));
+    };
+    put(after);
+    useViewerHistoryStore.getState().record({label, undo: () => put(before), redo: () => put(after)});
+}
+
+/** Move steps of a channel of the loaded sequence (step index -> seconds). */
+export function retimeSequenceSteps(channel: string, moves: ReadonlyMap<number, number>): void {
+    editLoaded(`retime ${moves.size} step${moves.size === 1 ? "" : "s"}`, (doc) => retimeSteps(doc, channel, moves));
+}
+
+/** Delete steps of a channel of the loaded sequence. */
+export function deleteSequenceSteps(channel: string, indices: readonly number[]): void {
+    editLoaded(`delete ${indices.length} step${indices.length === 1 ? "" : "s"}`, (doc) => deleteSteps(doc, channel, indices));
+}
+
+// ── The stored sequences, row by row ────────────────────────────────────────
+
+const summaries = new Map<string, {stamp: string; summary: SequenceSummary}>();
+
+/** A stored sequence's duration and step and key counts (read once per version of the file). */
+export async function storedSequenceSummary(key: string, lastModified: string | null): Promise<SequenceSummary | null> {
+    const stamp = `${currentScopePart()}|${key}|${lastModified ?? ""}`;
+    const held = summaries.get(key);
+    if (held && held.stamp === stamp) return held.summary;
+    const text = await readStored(key, currentScopePart()).catch(() => null);
+    if (!text) return null;
+    let summary: SequenceSummary;
+    try {
+        summary = sequenceSummary(parseSequence(text));
+    } catch {
+        return null; // not a sequence this viewer reads: listed, with no summary
+    }
+    summaries.set(key, {stamp, summary});
+    return summary;
+}
+
+async function readStored(key: string, scope: string): Promise<string | null> {
+    if (!runtime.isRestMode()) return window.localStorage.getItem(LOCAL_PREFIX + scope + ":" + key);
+    const {filesApi} = await import("@/services/api/files");
+    return new TextDecoder().decode(await filesApi.getBlob(scope as never, key));
+}
+
+/** Whether the sequence stored at `key` is the one on the clock and the clock is playing it. */
+export const isPlayingStored = (key: string): boolean => useSequences.getState().loaded?.key === key && playbackClock.state().playing;
+
+/** The row's play button: put the stored sequence on the clock (if it is not), back to its start
+ *  -- the model as it was then -- and play it; pressed while it plays, pause it. One plays at a time. */
+export async function togglePlayStored(key: string): Promise<void> {
+    if (isPlayingStored(key)) return playbackClock.pause();
+    if (useSequences.getState().loaded?.key !== key && !(await openStoredSequence(key))) return;
+    await backToStart();
+    playbackClock.play();
+}
+
+/** The clock back to the sequence's start, and the start on screen (the model as it was then). */
+export async function backToStart(): Promise<void> {
+    const doc = loadedSequence();
+    if (!doc) return;
+    playbackClock.pause();
+    playbackClock.seek(doc.range?.start ?? 0);
+    await player?.settled();
+}
+
+/** Open the stored sequence and its tracks in the Timeline panel. */
+export async function editStoredInTimeline(key: string): Promise<void> {
+    if (useSequences.getState().loaded?.key !== key && !(await openStoredSequence(key))) return;
+    const {reveal, CORE_PANEL_IDS} = await import("@/layout/panelActions");
+    reveal(CORE_PANEL_IDS.timeline);
+}
+
+/** The files a stored sequence owns: itself and its copied results (`<name>.files/`). */
+function ownedKeys(key: string, doc: AnimatedSequenceDoc | null): string[] {
+    const folder = key.replace(/\.sequence\.json$/, ".files/");
+    const assets = doc ? sequenceAssets(doc).filter((k) => k.startsWith(folder)) : [];
+    return [key, ...assets];
+}
+
+/** Delete a stored sequence and its copied results from the scope; the open one is closed first
+ *  (the user's own model given back). */
+export async function deleteStoredSequence(key: string): Promise<boolean> {
+    const done = await busy("Deleting…", async () => {
+        const scope = currentScopePart();
+        const text = await readStored(key, scope).catch(() => null);
+        const doc = text ? parseSequence(text) : null;
+        if (useSequences.getState().loaded?.key === key) closeSequence();
+        if (!runtime.isRestMode()) {
+            window.localStorage.removeItem(LOCAL_PREFIX + scope + ":" + key);
+        } else {
+            const {filesApi} = await import("@/services/api/files");
+            for (const k of ownedKeys(key, doc)) await filesApi.deleteBlob(scope as never, k);
+        }
+        summaries.delete(key);
+        return true;
+    });
+    void listSequences();
+    return done === true;
+}
+
+/** Rename a stored sequence: stored again under the new name (with its results), the old one deleted. */
+export async function renameStoredSequence(key: string, name: string): Promise<string | null> {
+    const refusal = sequenceNameRefusal(name, key);
+    if (refusal) {
+        useSequences.setState({error: refusal});
+        return null;
+    }
+    const clean = name.trim();
+    const scope = currentScopePart();
+    const text = await readStored(key, scope).catch(() => null);
+    if (!text) return null;
+    const old = parseSequence(text);
+    // Stored again under the new name: the results it keeps are copied into its new folder and the
+    // sequence points at the copies; then the old file and folder go.
+    const saved = await busy("Renaming…", () => storeDocument({...old, name: clean}, scope));
+    if (!saved) return null;
+    await busy("Renaming…", async () => {
+        if (!runtime.isRestMode()) return void window.localStorage.removeItem(LOCAL_PREFIX + scope + ":" + key);
+        const {filesApi} = await import("@/services/api/files");
+        for (const k of ownedKeys(key, old)) await filesApi.deleteBlob(scope as never, k);
+    });
+    summaries.delete(key);
+    // The sequence on the clock follows its new name, where it is.
+    if (useSequences.getState().loaded?.key === key) {
+        const from = key.replace(/\.sequence\.json$/, ".files/");
+        const to = saved.key.replace(/\.sequence\.json$/, ".files/");
+        const onClock = player?.sequence();
+        if (onClock) player!.update({...withSequenceAssets(onClock, (k) => (k.startsWith(from) ? to + k.slice(from.length) : k)), name: clean});
+        useSequences.setState((s) => (s.loaded ? {loaded: {...s.loaded, name: clean, key: saved.key}} : {}));
+    }
+    void listSequences();
+    return saved.key;
+}
+
+/** Why `name` cannot be a sequence's name in this scope, or null: it must say something, have no
+ *  folder in it, and not be the name of another sequence here (`except`: the one being renamed). */
+export function sequenceNameRefusal(name: string, except?: string): string | null {
+    const clean = name.trim();
+    if (!clean) return "A sequence needs a name";
+    if (/[\\/]/.test(clean)) return "A sequence's name has no folder in it";
+    const key = sequenceKey(clean);
+    if (key === `${SEQUENCE_FOLDER}sequence.sequence.json` && !/[A-Za-z0-9]/.test(clean)) return "A sequence's name needs a letter or a digit";
+    if (key !== except && useSequences.getState().stored.some((s) => s.key === key)) return `There is a sequence called "${clean}" here already`;
+    return null;
+}
+
+/** Save the loaded sequence under another name in the current scope. */
+export async function saveSequenceAs(name: string): Promise<string | null> {
+    const refusal = sequenceNameRefusal(name);
+    if (refusal) {
+        useSequences.setState({error: refusal});
+        return null;
+    }
+    return saveSequence(name);
+}
+/** Why the current scope's sequences cannot be written here (saved, renamed, deleted), or null when
+ *  they can: a personal or project scope can; the shared scope and the stores only an administrator
+ *  writes to need one. The server has the last word: what it refuses is said where it happened. */
+export function sequenceWriteRefusal(): string | null {
+    const scope = useScopeStore.getState().current;
+    if (!scope || scope.kind === "user" || scope.kind === "project") return null;
+    return useMeStore.getState().isAdmin ? null : `Only an administrator changes the files of ${scope.name}`;
+}
+
+/** Save a stored sequence as a JSON download, without opening it. */
+export async function downloadStored(key: string): Promise<boolean> {
+    const text = await readStored(key, currentScopePart()).catch(() => null);
+    if (!text || typeof document === "undefined") return false;
+    const url = URL.createObjectURL(new Blob([text], {type: "application/json"}));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = key.slice(key.lastIndexOf("/") + 1);
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return true;
+}
+
+/** List the scope's sequences again whenever the scope changes; returns the undo. */
+export function watchScopeSequences(): () => void {
+    void listSequences();
+    return useScopeStore.subscribe((s, prev) => {
+        if (s.current !== prev.current) void listSequences();
     });
 }

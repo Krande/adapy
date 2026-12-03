@@ -20,7 +20,7 @@ import {hasEmbeddedDoc, useCellBuilderStore, type CellBuilderState} from "@/stat
 import {cellsFromDoc, docExtras, groupsFromDoc, loftMembersFromDoc, systemsFromDoc, unplacedOpeningsFromDoc} from "@/state/cellbuilder/docCodec";
 import type {ProceduralDoc} from "@/services/viewerApi";
 
-import {registerSequenceChannel, type SequenceChannel} from "./sequenceChannels";
+import {registerSequenceChannel, sequenceAssetScope, type SequenceChannel} from "./sequenceChannels";
 
 /** The model's state: its document, the session's name and revision and whether it has edits not
  *  committed (what the builder's header shows); null with no model open. */
@@ -179,7 +179,7 @@ export const builderResultChannel: SequenceChannel<BuilderResultValue> = {
             }
             if (shown && key && shownKey === key) continue;
             // Stored: the same result, loaded. Not stored (built in the browser, never uploaded): built again.
-            if (key) await s.viewResult(key, lod);
+            if (key) await s.viewResult(key, lod, undefined, sequenceAssetScope() ?? undefined);
             else await s.compilePreview(false, lod);
         }
     },

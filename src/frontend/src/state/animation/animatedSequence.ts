@@ -26,7 +26,7 @@ import type {PlaybackClock, PlaybackTrackHandle} from "@/state/playbackClock";
 
 import {copyShot, type CameraKeyframe, type CameraSample, type CameraShot} from "./cameraKeyframes";
 import {recordingToKeys} from "./cameraSmoothing";
-import {listSequenceChannels, sameValue, sequenceChannel, type SequenceChannel} from "./sequenceChannels";
+import {listSequenceChannels, sameValue, sequenceChannel, setSequenceAssetScope, type SequenceChannel} from "./sequenceChannels";
 
 export const SEQUENCE_FORMAT = "ada.viewer/animated-sequence@1";
 export const SEQUENCE_FOLDER = "animated-sequences/";
@@ -153,8 +153,10 @@ export function withSequenceAssets(doc: AnimatedSequenceDoc, rename: (key: strin
 /** Where a saved sequence keeps its copy of a stored file: beside it, in a folder of its own. */
 export function sequenceAssetKey(sequenceName: string, key: string): string {
     const base = sequenceKey(sequenceName).replace(/\.sequence\.json$/, ".files/");
-    // The whole key, flattened: two results named alike in different folders stay two files.
-    return `${base}${key.replace(/[^A-Za-z0-9._-]+/g, "_")}`;
+    // A copy already (another sequence's, or this one's before a rename): its own name. Else the
+    // whole key, flattened: two results named alike in different folders stay two files.
+    const copied = key.startsWith(SEQUENCE_FOLDER) && key.includes(".files/");
+    return `${base}${copied ? key.slice(key.lastIndexOf("/") + 1) : key.replace(/[^A-Za-z0-9._-]+/g, "_")}`;
 }
 
 /** The file a sequence is stored as in a scope: `animated-sequences/<name>.sequence.json`. */
@@ -343,6 +345,7 @@ export class SequencePlayer {
     load(doc: AnimatedSequenceDoc): void {
         this.close();
         this.doc = doc;
+        setSequenceAssetScope(doc.scope ?? null);
         const missing = Object.keys(doc.channels).filter((id) => !sequenceChannel(id));
         if (missing.length) this.deps.onMissing?.(missing);
         this.cameraId = this.deps.putCamera(doc.camera);
@@ -366,6 +369,27 @@ export class SequencePlayer {
         this.changed();
     }
 
+    /** Put an edited version of the sequence on the clock in place of the one there (its steps
+     *  retimed or deleted), keeping the time: the state there is shown again from the new steps. */
+    update(doc: AnimatedSequenceDoc): void {
+        if (!this.doc) return this.load(doc);
+        this.doc = doc;
+        setSequenceAssetScope(doc.scope ?? null);
+        const samples = Object.values(doc.channels).flatMap((c) => c.steps.map((s) => s.t));
+        this.track?.setDuration(doc.duration);
+        this.track?.setSamples(samples.length ? samples : null);
+        this.untrack?.();
+        this.untrack = this.deps.showTracks?.(doc, (t) => {
+            this.deps.clock.pause();
+            this.deps.clock.seek(t);
+        }) ?? null;
+        if (this.cameraId) this.deps.putCamera(doc.camera);
+        // The steps' indices moved: every channel is put back from the new steps.
+        this.applied.clear();
+        this.show(this.deps.clock.time());
+        this.changed();
+    }
+
     /** Take the sequence off the clock; what it put on screen stays as it is. */
     close(): void {
         if (!this.doc) return;
@@ -382,6 +406,7 @@ export class SequencePlayer {
         this.target.clear();
         this.applied.clear();
         this.doc = null;
+        setSequenceAssetScope(null);
         this.changed();
     }
 

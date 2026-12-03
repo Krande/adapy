@@ -278,6 +278,17 @@ the playback clock, look through, and record into. It is drawn as a frustum in t
   stores the sequence in your scope under `animated-sequences/`. **Open stored…** puts one back on
   the timeline, and **⤓** / **Open file…** save and open it as a file. Export it as a video like any
   other animation.
+- **The Sequences tab.** The Scene panel's **Sequences** tab lists the animated sequences of the
+  scope you are working in, with each one's length, steps, camera keys and when it was saved. **▶**
+  on a row plays it from its start: the model goes back to how it was then and is built again step
+  by step while the camera flies as it did. Press it again to pause. Double-click a row, or press
+  **✎**, to open it on the timeline editor. **Aa** renames it in place (Enter saves, Escape
+  cancels), **⤓** downloads it, and **✕** deletes it with the results kept beside it. **● Record**
+  starts a new one, with the camera's **Hz**, **Smooth** and **Tolerance** under **Settings**, and
+  **Import…** opens one from a file. The sequence that is open is summed up below the list: **⏮**
+  back to its start, play, **Save** (in this scope), **Save as…**, download, close (your own model
+  comes back), and each track's steps. Click a step to go to its time, and **✕** deletes it (undo
+  with **Ctrl+Z**).
 
 The cameras and their keys are saved in your browser, and every edit can be undone with
 **Ctrl+Z**. The camera animation and both video exports work on both viewports: the three.js one,

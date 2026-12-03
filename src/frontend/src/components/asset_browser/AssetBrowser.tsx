@@ -1,5 +1,6 @@
-// The tab shell inside the tree drawer: `Scene | Systems | Sources` (ids `files` / `systems` /
-// `assets`), a fixed set. Systems is core's listing of the relations index (`SystemsTab`).
+// The tab shell inside the tree drawer: `Scene | Systems | Sources | Sequences` (ids `files` /
+// `systems` / `assets` / `sequences`), a fixed set. Systems is core's listing of the relations index
+// (`SystemsTab`); Sequences the scope's animated sequences (`SequencesTab`).
 //
 // NOT A REGISTRY. Out-of-tree code extends the browser through asset providers
 // (collections inside `Assets`) and the existing `panels` slot, never by adding
@@ -26,6 +27,9 @@ import type { SceneTreeProps } from "@/components/tree_view/TreeViewComponent";
 import AssetsTabView from "./AssetsTab";
 import FilesTabView from "./FilesTab";
 import SystemsTab from "./SystemsTab";
+
+// Loaded with its first visit: the animated sequences bring the builder's store with them.
+const SequencesTab = React.lazy(() => import("./SequencesTab"));
 
 // Memoized: neither takes props, and both re-render from their own stores. Without it every tab
 // switch -- and every drawer resize, which a switch also makes (a width per tab) -- re-rendered both
@@ -55,6 +59,7 @@ const TABS: readonly { id: AssetBrowserTab; label: string; title: string }[] = [
     { id: "files", label: "Scene", title: "What is loaded in the scene" },
     { id: "systems", label: "Systems", title: "The systems of the loaded collections -- HVAC, piping -- from the relations providers publish" },
     { id: "assets", label: "Sources", title: "Project trees from the providers, published in this scope" },
+    { id: "sequences", label: "Sequences", title: "The animated sequences of this scope: recorded modelling sessions and their camera, to play again, edit and export" },
 ];
 
 /** The header strip. Rendered in the drawer's title slot so the tree below keeps
@@ -112,6 +117,13 @@ const AssetBrowser: React.FC<TreeBodyProps> = ({ sceneTree }) => {
             {withAssets && tab === "systems" && (
                 <div className="flex-1 min-h-0 flex flex-col">
                     <SystemsTab />
+                </div>
+            )}
+            {withAssets && tab === "sequences" && (
+                <div className="flex-1 min-h-0 flex flex-col">
+                    <React.Suspense fallback={<div className="p-2 text-xs text-gray-400">Loading…</div>}>
+                        <SequencesTab />
+                    </React.Suspense>
                 </div>
             )}
             {withAssets && offered("assets") && (assetsVisited || tab === "assets") && (

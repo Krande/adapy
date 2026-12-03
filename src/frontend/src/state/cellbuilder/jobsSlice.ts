@@ -78,6 +78,9 @@ export interface JobsSlice {
      * can show whether its result is loaded — and for the active model the two
      * rules agree, because that name IS active.name. */
     sourceName?: string,
+    /** The scope the result is stored in: the current one when left out (an animated sequence
+     *  keeps its results in the scope it was saved to). */
+    scope?: string,
   ) => Promise<void>;
   hideResult: () => void;
   hideDetail: () => void;
@@ -410,7 +413,7 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
     setBuildSim: (on) => set({ buildSim: on }),
     setBuildDetail: (on) => set({ buildDetail: on }),
 
-    viewResult: async (derivedKey: string, lod = "sim", explicitSourceName?: string) => {
+    viewResult: async (derivedKey: string, lod = "sim", explicitSourceName?: string, scope?: string) => {
       const active = get().active;
       const base = active ? active.name : derivedKey;
       // Simulation and detail are distinct scene sources so they never collide.
@@ -429,7 +432,7 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       // loaded; a caller-named result (the storage panel opening a result as "the" model) keeps
       // the plain "replace" it had.
       await load_glb_by_url_rest(
-        currentScopePart(),
+        scope ?? currentScopePart(),
         derivedKey,
         sourceName,
         false,
