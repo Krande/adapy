@@ -33,6 +33,7 @@ from ada.assoc.keys import file_key, is_element_key, node_key
 from ada.assoc.records import ACTIVE_SIM_STATUSES, params_hash
 from ada.assoc.resolve import target_anchor
 from ada.assoc.store import MAX_LIMIT, Intent, LinkQuery
+from ada.config import logger
 
 from .. import auth as auth_module
 from ..assoc_links import link_store
@@ -48,6 +49,9 @@ _KINDS = ("contact", "connection", "weld", "subject", "sim_run")
 #: The most connections one batch call starts; ``next`` goes on from there.
 BATCH_PAGE = 100
 POLICIES = ("missing", "failed", "all")
+#: What a batch caller is told about a connection whose run raised unexpectedly; the exception
+#: itself is logged on the server.
+BATCH_START_FAILED = "the run could not be started; see the server log"
 GROUPS_BLOB_KEY = "_groups/groups.json"
 
 
@@ -491,9 +495,11 @@ async def api_simulation_batch_start(
                 raise
             failed.append({"ck": ck, "error": str(exc.detail)})
             continue
-        except Exception as exc:  # noqa: BLE001 - one connection is not the batch
+        except Exception:  # noqa: BLE001 - one connection is not the batch
             await store.release_intent(intent)
-            failed.append({"ck": ck, "error": f"{type(exc).__name__}: {exc}"})
+            # The exception text can carry hosts, paths or credentials: it stays in the server log.
+            logger.exception("simulation batch %s: could not start a run for %s", batch, ck)
+            failed.append({"ck": ck, "error": BATCH_START_FAILED})
             continue
         await store.set_intent_run(intent, record["run_id"])
         started.append({"ck": ck, "run_id": record["run_id"]})
