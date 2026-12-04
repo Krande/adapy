@@ -11,6 +11,8 @@ export type SceneTab =
     | "mesh"
     | "measure"
     | "fem"
+    // The scope's animated sequences: always offered (`ALWAYS_OFFERED`).
+    | "sequences"
     // The Joints group's tabs, which moved to the Connections panel (`core:component-controls`):
     // still names a shell may give in `tabs` / `hiddenTabs`, so its options keep compiling, but
     // the Scene panel offers none of them (`MOVED_SCENE_TABS`).
@@ -44,7 +46,13 @@ export const TAB_META: SceneTabDef[] = [
     {id: "mesh", label: "Mesh"},
     {id: "measure", label: "Measure"},
     {id: "tools", label: "Tools"},
+    {id: "sequences", label: "Sequences"},
 ];
+
+/** Tabs offered in every Scene panel, whatever a shell's `tabs` / `hiddenTabs` say and whatever is
+ *  loaded, open or recorded: the animated sequences (record one, or play one back) are reached from
+ *  here in every mode. */
+export const ALWAYS_OFFERED: readonly SceneTab[] = ["sequences"];
 
 /** The FE model's concepts, a tab only where a host asks for it (`SceneBody`'s `femTab`). */
 export const FEM_TAB: SceneTabDef = {id: "fem", label: "FEM", ctx: true};
@@ -56,7 +64,7 @@ export const FEM_TAB: SceneTabDef = {id: "fem", label: "FEM", ctx: true};
 // the strip lays them out. (The JOINT workflow was a group here too, "Joints"; it is the
 // Connections panel's now.)
 
-export type SceneGroup = "model" | "view" | "fem" | "measure" | "tools";
+export type SceneGroup = "model" | "view" | "fem" | "measure" | "tools" | "sequences";
 
 export interface SceneGroupDef {
     id: SceneGroup;
@@ -73,6 +81,7 @@ export const SCENE_GROUPS: readonly SceneGroupDef[] = [
     // Tools is the server's utilities, which need a connection measuring does not.
     {id: "measure", label: "Measure", tabs: ["measure"]},
     {id: "tools", label: "Tools", tabs: ["tools"]},
+    {id: "sequences", label: "Sequences", tabs: ["sequences"]},
 ];
 
 export interface OfferedGroup {
@@ -109,6 +118,7 @@ export const MODE_TO_TAB: Record<SceneInfoMode, SceneTab> = {
     measure: "measure",
     fem: "model",
     overlays: "overlays",
+    sequences: "sequences",
     // The modes of the tabs that moved to the Connections panel: an opener that still sets one
     // is sent there (`layout/connectionsTabActions`' `redirectMovedSceneModes`); here they land
     // on Model, the tab a mode with no tab of its own falls back to.
@@ -126,6 +136,7 @@ export const TAB_TO_MODE: Record<SceneTab, SceneInfoMode> = {
     mesh: "mesh",
     measure: "measure",
     fem: "fem",
+    sequences: "sequences",
     connection: "connection",
     clashes: "clashes",
     joints: "joints",
@@ -153,7 +164,10 @@ export function sceneTabs(opts: SceneTabOptions, ctxAvailable: Partial<Record<Sc
     const picked = opts.tabs
         ? opts.tabs.map((id) => all.find((t) => t.id === id)).filter((t): t is SceneTabDef => !!t)
         : all;
-    return picked.filter((t) => !opts.hiddenTabs?.includes(t.id) && (!t.ctx || ctxAvailable[t.id]));
+    const offered = picked.filter((t) => ALWAYS_OFFERED.includes(t.id) || (!opts.hiddenTabs?.includes(t.id) && (!t.ctx || ctxAvailable[t.id])));
+    // A shell's own list that leaves one out still gets it, last.
+    for (const id of ALWAYS_OFFERED) if (!offered.some((t) => t.id === id)) offered.push(all.find((t) => t.id === id)!);
+    return offered;
 }
 
 /** The tab the store's mode lands on, or the first offered when that one is not. */

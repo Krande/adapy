@@ -305,6 +305,13 @@ export function corePanelSpecs(): PanelSpec[] {
       capabilities: { mirrored: true },
       placement: column(40),
       toolbar: { order: 70 },
+      // The animated sequences, a tab of this panel in every mode (`sceneTabs`' `ALWAYS_OFFERED`):
+      // the palette's "Sequences" opens the panel on it from anywhere.
+      tabs: [{ id: "sequences", label: "Sequences", aliases: ["animated sequences", "recordings", "record sequence"] }],
+      selectTab: (tabId) => {
+        if (tabId === "sequences") useSceneInfoStore.getState().setMode("sequences");
+        else console.warn(`[layout] Scene panel: unknown tab "${tabId}"`);
+      },
     },
     {
       id: CORE_PANEL_IDS.wsStatus,
