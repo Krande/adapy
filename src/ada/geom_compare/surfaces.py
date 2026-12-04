@@ -317,6 +317,7 @@ class ExactFace:
     radius: float | None = None
     ref_tris: np.ndarray | None = None  # (k, 3, 3) fine reference triangulation
     ref_normals: np.ndarray | None = None  # (k, 3) its outward normals
+    ref_deflection: float = 0.0  # the chord the reference triangulation was meshed to
 
     @property
     def analytic(self) -> bool:
@@ -365,7 +366,10 @@ def exact_faces(shape, backend, ref_deflection: float) -> list[ExactFace]:
             ext = np.sort(bbox[3:] - bbox[:3])
             small = ext[ext > 1e-9]
             defl = min(ref_deflection, 2e-3 * float(small[0])) if len(small) else ref_deflection
-            m = backend.tessellate(f, max(defl, 1e-7))
+            # ...but not so fine a long curved face meshes to millions of triangles.
+            defl = max(defl, 1e-4 * float(np.linalg.norm(ext)), 1e-7)
+            ef.ref_deflection = defl
+            m = backend.tessellate(f, defl)
             p = np.asarray(m.positions, dtype=float).reshape(-1, 3)
             t = np.asarray(m.indices, dtype=np.int64).reshape(-1, 3)
             ef.ref_tris = p[t]
@@ -587,18 +591,29 @@ def _compare_into(res: ObjectResult, obj, profile: TessProfile, tol: Tolerances,
     best_dist = np.full(n_t, np.inf)
     best_align = np.zeros(n_t)
     penalty = 0.1 * diag
+    in_box = []
     for f in faces:
         pad = 0.02 * float(np.linalg.norm(f.bbox[3:] - f.bbox[:3])) + 1e-3 * diag + atol
-        inb = np.all((C >= f.bbox[:3] - pad) & (C <= f.bbox[3:] + pad), axis=1)
+        in_box.append(np.all((C >= f.bbox[:3] - pad) & (C <= f.bbox[3:] + pad), axis=1))
+    n_cand = np.sum(in_box, axis=0) if in_box else np.zeros(n_t, dtype=int)
+    for f, inb in zip(faces, in_box):
         idx = np.nonzero(inb)[0]
         if len(idx) == 0:
             continue
         dn = f.distance_normal(C[idx])
-        if f.ref_tris is not None and len(f.ref_tris):
-            d_ref, near = _point_triangles_distance(C[idx], f.ref_tris)
-            ns = dn[1] if dn is not None else f.ref_normals[near]
-        elif dn is not None:
+        if dn is not None:
+            # Off the surface exactly; outside the face's bounds by what the reference mesh says
+            # beyond its own chord -- asked only where another face is a candidate too.
+            # (A plane bounded by straight lines meshes exactly: no chord to forgive.)
             d_ref, ns = np.abs(dn[0]), dn[1]
+            shared = n_cand[idx] > 1
+            if f.ref_tris is not None and len(f.ref_tris) and shared.any():
+                d_in, _near = _point_triangles_distance(C[idx[shared]], f.ref_tris)
+                chord = 0.0 if (f.kind == "plane" and not f.curved_edges) else 1.5 * f.ref_deflection
+                d_ref[shared] += np.maximum(0.0, d_in - chord)
+        elif f.ref_tris is not None and len(f.ref_tris):
+            d_ref, near = _point_triangles_distance(C[idx], f.ref_tris)
+            ns = f.ref_normals[near]
         else:
             continue
         align = np.einsum("ij,ij->i", N[idx], ns)
@@ -654,6 +669,13 @@ def _compare_into(res: ObjectResult, obj, profile: TessProfile, tol: Tolerances,
                 "volume",
                 f"mesh {res.mesh_volume:.6g} vs exact {res.exact_volume:.6g} m3 ({res.volume_rel:+.3%}, tol {vol_rtol:.2%})",
             )
+    # A spike: any vertex outside the solid's box. (The backend's box of a curved face can be
+    # loose, never tight, so this never fires on a sound mesh.)
+    used = P[np.unique(T.reshape(-1))]
+    lo, hi = np.array([xmin, ymin, zmin]), np.array([xmax, ymax, zmax])
+    reach = float(max((lo - used.min(0)).max(), (used.max(0) - hi).max()))
+    if reach > tol.vertex_rtol * diag + atol:
+        res.add("spike", f"the mesh reaches {reach:.4g} m outside the solid's box")
     if not res.watertight:
         res.add(
             "watertight",
@@ -703,7 +725,11 @@ def _face_result(f: ExactFace, sel, P, T, vid, A, C, N, good, profile, tol: Tole
     mc = (C[sel] * w[:, None]).sum(0) / fa
     fr.mesh_centroid = np.round(mc, 9).tolist()
     fr.centroid_dev = float(np.linalg.norm(mc - f.centroid)) if np.all(np.isfinite(f.centroid)) else None
-    vtx = np.unique(T[sel].reshape(-1))
+    # Box and off-surface distance from triangles with a shape: a needle sliver along an edge
+    # (where a kernel left a T-junction) is placed by a noisy normal; a spike that leaves the
+    # body is caught on the whole object instead.
+    sel_firm = sel[good[sel]] if good[sel].any() else sel
+    vtx = np.unique(T[sel_firm].reshape(-1))
     vp = P[vtx]
     fr.mesh_bbox = np.round(np.r_[vp.min(0), vp.max(0)], 9).tolist()
 
@@ -743,7 +769,9 @@ def _face_result(f: ExactFace, sel, P, T, vid, A, C, N, good, profile, tol: Tole
     if fr.flipped_area > 0.5 * fa:
         fr.issues.append(("flipped_face", f"{f.kind} face: {fr.flipped_area / fa:.0%} of its mesh faces inward", "error"))
     elif fr.flipped_area > 1e-6 * fa:
-        fr.issues.append(("flipped_triangles", f"{f.kind} face: {fr.flipped_area / fa:.2%} of its area flipped", "error"))
+        # A few inverted slivers (a hair of the area) are noise to the eye; more is a fault.
+        sev = "error" if fr.flipped_area > 1e-3 * fa else "warning"
+        fr.issues.append(("flipped_triangles", f"{f.kind} face: {fr.flipped_area / fa:.3%} of its area flipped", sev))
     if fr.centroid_dev is not None and fr.centroid_dev > cen_tol:
         fr.issues.append(("centroid", f"{f.kind} face centroid off by {fr.centroid_dev:.4g} m (tol {cen_tol:.3g})", "error"))
     # float32 vertices tilt a narrow face's mesh by up to (position noise / width).
