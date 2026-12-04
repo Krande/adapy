@@ -320,6 +320,15 @@ const RecordBar: React.FC = () => {
                     <label title="How far the played-back camera path may stray from the smoothed motion (scene units)">
                         Tolerance <input type="number" min={0} step={0.005} className={NUM} aria-label="Recording tolerance" value={cam.recordTolerance} onChange={(e) => setRecordSettings({tolerance: Number(e.target.value)})} />
                     </label>
+                    <label className="flex items-center gap-1" title="Whether Lock to view is on when a sequence starts (recorded or played back): navigating while looking through its camera moves the camera. You can still flip it while it runs">
+                        <input
+                            type="checkbox"
+                            aria-label="Lock to view when a sequence starts"
+                            checked={cam.lockToViewDefault}
+                            onChange={(e) => setRecordSettings({lockToViewDefault: e.target.checked})}
+                        />
+                        Lock to view at start
+                    </label>
                 </div>
             </details>
         </div>

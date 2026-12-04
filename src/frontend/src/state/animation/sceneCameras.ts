@@ -83,6 +83,46 @@ export interface SceneCamerasState {
     defaultInterp: KeyInterpolation;
     /** The selected camera's move / turn gizmo is up. */
     editing: boolean;
+    /** What Lock to view is when a sequence starts (recorded or played back): only where it starts,
+     *  the user flips it as before. Saved with the recording settings. */
+    lockToViewDefault: boolean;
+}
+
+/** The recording settings (and Lock to view's default), saved in the browser beside the cameras:
+ *  `RECORD_SETTINGS_KEY`. Each one read back only when it is of the right kind. */
+export const RECORD_SETTINGS_KEY = "ada.viewer.sceneCameras.recordSettings@1";
+
+interface RecordSettings {
+    recordHz: number;
+    recordTolerance: number;
+    recordSmoothing: number;
+    lockToViewDefault: boolean;
+}
+
+const DEFAULT_RECORD_SETTINGS: RecordSettings = {recordHz: 30, recordTolerance: 0.01, recordSmoothing: 0.2, lockToViewDefault: true};
+
+export function loadRecordSettings(): RecordSettings {
+    try {
+        const raw = typeof localStorage !== "undefined" ? localStorage.getItem(RECORD_SETTINGS_KEY) : null;
+        const saved = raw ? (JSON.parse(raw) as Partial<RecordSettings>) : {};
+        const num = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : fallback);
+        return {
+            recordHz: Math.min(120, Math.max(1, num(saved.recordHz, DEFAULT_RECORD_SETTINGS.recordHz))),
+            recordTolerance: num(saved.recordTolerance, DEFAULT_RECORD_SETTINGS.recordTolerance),
+            recordSmoothing: Math.min(2, num(saved.recordSmoothing, DEFAULT_RECORD_SETTINGS.recordSmoothing)),
+            lockToViewDefault: typeof saved.lockToViewDefault === "boolean" ? saved.lockToViewDefault : DEFAULT_RECORD_SETTINGS.lockToViewDefault,
+        };
+    } catch {
+        return {...DEFAULT_RECORD_SETTINGS};
+    }
+}
+
+function saveRecordSettings(s: RecordSettings): void {
+    try {
+        localStorage.setItem(RECORD_SETTINGS_KEY, JSON.stringify({recordHz: s.recordHz, recordTolerance: s.recordTolerance, recordSmoothing: s.recordSmoothing, lockToViewDefault: s.lockToViewDefault}));
+    } catch {
+        // No storage, or full: the settings still hold for this session.
+    }
 }
 
 export const CAMERA_COLORS = ["#f472b6", "#38bdf8", "#facc15", "#4ade80", "#fb923c", "#a78bfa", "#f87171", "#2dd4bf"];
@@ -97,19 +137,20 @@ let counter = 0;
 export const newId = (prefix: string): string => `${prefix}-${Date.now().toString(36)}-${(++counter).toString(36)}`;
 const keyId = () => newId("k");
 
-export const useSceneCameras = create<SceneCamerasState>()(() => ({
-    doc: loadDoc(),
-    selectedId: null,
-    activeId: null,
-    lockToView: true,
-    autoKey: false,
-    recording: false,
-    recordHz: 30,
-    recordTolerance: 0.01,
-    recordSmoothing: 0.2,
-    defaultInterp: "smooth",
-    editing: false,
-}));
+export const useSceneCameras = create<SceneCamerasState>()(() => {
+    const settings = loadRecordSettings();
+    return {
+        doc: loadDoc(),
+        selectedId: null,
+        activeId: null,
+        lockToView: settings.lockToViewDefault,
+        autoKey: false,
+        recording: false,
+        ...settings,
+        defaultInterp: "smooth",
+        editing: false,
+    };
+});
 
 // ── Persistence ──────────────────────────────────────────────────────────────
 
@@ -388,18 +429,26 @@ export const setAutoKey = (on: boolean): void => useSceneCameras.setState({autoK
 export const setRecording = (on: boolean): void => useSceneCameras.setState({recording: on});
 export const setEditing = (on: boolean): void => useSceneCameras.setState({editing: on});
 export const setDefaultInterp = (interp: KeyInterpolation): void => useSceneCameras.setState({defaultInterp: interp});
-export const setRecordSettings = (change: {hz?: number; tolerance?: number; smoothing?: number}): void =>
+/** Change the recording settings (and Lock to view's default); they are saved (`RECORD_SETTINGS_KEY`). */
+export const setRecordSettings = (change: {hz?: number; tolerance?: number; smoothing?: number; lockToViewDefault?: boolean}): void => {
     useSceneCameras.setState((s) => ({
         recordHz: change.hz !== undefined && change.hz > 0 ? Math.min(120, change.hz) : s.recordHz,
         recordTolerance: change.tolerance !== undefined && change.tolerance >= 0 ? change.tolerance : s.recordTolerance,
         recordSmoothing: change.smoothing !== undefined && change.smoothing >= 0 ? Math.min(2, change.smoothing) : s.recordSmoothing,
+        lockToViewDefault: typeof change.lockToViewDefault === "boolean" ? change.lockToViewDefault : s.lockToViewDefault,
     }));
+    saveRecordSettings(useSceneCameras.getState());
+};
+
+/** What Lock to view starts as for a sequence: put in place when one starts (recorded or played). */
+export const setLockToViewDefault = (on: boolean): void => setRecordSettings({lockToViewDefault: on});
+export const applyLockToViewDefault = (): void => setLockToView(useSceneCameras.getState().lockToViewDefault);
 
 /** Back to no cameras (tests). */
 export function resetSceneCameras(): void {
     lastStep = null;
     useSceneCameras.setState({
         doc: emptyDoc(), selectedId: null, activeId: null, lockToView: true, autoKey: false, recording: false,
-        recordHz: 30, recordTolerance: 0.01, recordSmoothing: 0.2, defaultInterp: "smooth", editing: false,
+        ...DEFAULT_RECORD_SETTINGS, defaultInterp: "smooth", editing: false,
     });
 }

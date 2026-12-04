@@ -332,6 +332,18 @@ export const TimelinePanelBody: React.FC = () => {
                         onChange={(e) => setRecordSettings({smoothing: Number(e.target.value)})}
                     />
                 </label>
+                <label
+                    className="flex items-center gap-1"
+                    title="Whether Lock to view is on when a sequence starts (recorded or played back); you can still flip it while it runs"
+                >
+                    <input
+                        type="checkbox"
+                        aria-label="Lock to view when a sequence starts"
+                        checked={s.lockToViewDefault}
+                        onChange={(e) => setRecordSettings({lockToViewDefault: e.target.checked})}
+                    />
+                    Lock at start
+                </label>
             </section>
             <SequenceBar />
             <TimelineEditor className="min-h-[96px] rounded border border-gray-700" />
