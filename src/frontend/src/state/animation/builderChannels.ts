@@ -23,6 +23,7 @@ import type {ProceduralDoc} from "@/services/viewerApi";
 import {registerSequenceChannel, sequenceAssetScope, type SequenceChannel} from "./sequenceChannels";
 import {isSequenceModel, openedSequenceModel, SEQUENCE_MODEL_ID, sequenceModelKey, type SequenceModelRef} from "./sequenceModel";
 import {currentScopePart} from "@/state/cellbuilder/shared";
+import {sequenceStarterSpaces, withoutStarterSpaces} from "./starterCells";
 
 /** The model's state: its document, the session's name and revision and whether it has edits not
  *  committed (what the builder's header shows); null with no model open. */
@@ -193,7 +194,9 @@ export const builderModelChannel: SequenceChannel<BuilderModelValue | null> = {
         // The cells come back with new ids: what is selected and hidden stays so, by name (the view's
         // channel puts its own back only at its own steps).
         const s = store();
-        const fields = modelFieldsFromDoc(value.doc);
+        // A shell's starter space the user never built on is not shown (./starterCells.ts): a
+        // sequence saved before it was left out of recordings still has it.
+        const fields = modelFieldsFromDoc(withoutStarterSpaces(value.doc, sequenceStarterSpaces()));
         const cells = fields.cells ?? {};
         const picked = s.selection?.cellId ? s.cells[s.selection.cellId]?.name : undefined;
         const [pickedId] = picked ? idsOf(cells, [picked]) : [];
@@ -333,6 +336,15 @@ export const shellModeChannel: SequenceChannel<string | null> = {
 
 /** The builder as the user had it before a sequence was put on the clock: given back when it is closed. */
 export type BuilderSession = Partial<CellBuilderState>;
+
+/** Take a sequence's replayed model out of the builder, as closing a model does (its results too),
+ *  without the replay's own Close (which would end the sequence again): for a sequence ended by the
+ *  scene being emptied, where the user's own model is not put back. */
+export function clearReplayedModel(): void {
+    if (!store().active && !hasEmbeddedDoc(store())) return;
+    useCellBuilderStore.setState({active: null});
+    store().close();
+}
 
 const SESSION_FIELDS = [
     "active", "cells", "loftMembers", "systems", "groups", "docExtras", "unplacedOpenings", "blueprintOptions", "equipmentCad",

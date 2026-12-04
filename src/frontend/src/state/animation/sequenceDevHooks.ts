@@ -9,6 +9,8 @@ import {settlePlayback} from "@/state/playbackSettle";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import {activeViewport} from "@/viewport/api/viewportApi";
 
+import {SEQUENCE_CLOCK_TRACK} from "./animatedSequence";
+import {cameraDirector} from "./cameraDirector";
 import {setRecordSettings, useSceneCameras} from "./sceneCameras";
 import * as sequences from "./sequences";
 
@@ -77,6 +79,13 @@ export function installSequenceDevHooks(): void {
                 loaded: sequences.useSequences.getState().loaded,
                 models: sequences.useSequences.getState().models,
                 modelsNotice: sequences.useSequences.getState().modelsNotice,
+                // What a sequence leaves behind, if anything: the scene's cameras, what the director
+                // draws of them, the clock's tracks.
+                cameras: useSceneCameras.getState().doc.cameras.map((c) => ({id: c.id, name: c.name, keys: c.keys.length})),
+                drawing: cameraDirector().drawing(),
+                clockTracks: playbackClock.state().tracks,
+                sequenceTrack: playbackClock.hasTrack(SEQUENCE_CLOCK_TRACK),
+                cellNames: Object.values(b.cells).map((c) => c.name),
             };
         },
     };

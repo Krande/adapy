@@ -448,6 +448,16 @@ export class CameraDirector {
 
     private drawn = new Map<string, {frustum: number; path: number}>();
 
+    /** What the director draws in the view now: the cameras whose frustum is drawn, those whose
+     *  path is, and the one with a move gizmo up (for a check that nothing was left behind). */
+    drawing(): {cameras: string[]; paths: string[]; gizmo: string | null} {
+        return {
+            cameras: [...this.drawn.keys()],
+            paths: [...this.drawn].filter(([, h]) => h.path >= 0).map(([id]) => id),
+            gizmo: this.gizmo?.cameraId ?? null,
+        };
+    }
+
     /** Draw every visible camera but the one looked through, and the selected one's path. */
     private redraw(): void {
         const layer = this.layer;

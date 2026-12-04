@@ -50,6 +50,32 @@ export const SEQUENCE_REPLAY_REFUSAL = "A sequence is replaying: the model shown
 
 export const sequenceModelKey = (ref: Pick<SequenceModelRef, "scope" | "modelId">): string => `${ref.scope}|${ref.modelId}`;
 
+// ── Leaving a replay from outside ────────────────────────────────────────────
+//
+// Closing the replayed model (the builder's Close, its panel's ✕) or clearing the scene (Remove
+// all, a scope switch) ends the sequence too: everything it brought into the scene goes -- its
+// camera and path, its timeline tracks, the transport bar when nothing else drives the clock.
+// ./sequences.ts installs the closer; the builder's store and the scene's teardown call it.
+
+export interface CloseReplayOptions {
+    /** Give the user's own model back (Close). False when the scene is being emptied (Remove all):
+     *  the replay goes, and the model the user had before it is not put back. Default true. */
+    restoreModel?: boolean;
+}
+
+let replayCloser: ((opts: CloseReplayOptions) => void) | null = null;
+
+export function setReplayCloser(closer: ((opts: CloseReplayOptions) => void) | null): void {
+    replayCloser = closer;
+}
+
+/** End the sequence on the clock, if a closer is installed. Returns whether one was. */
+export function closeReplay(opts: CloseReplayOptions = {}): boolean {
+    if (!replayCloser) return false;
+    replayCloser(opts);
+    return true;
+}
+
 // The referenced models the sequence on the clock opened, by `sequenceModelKey`. Set by ./sequences.ts
 // before the sequence plays, read by the model channel when it puts a step back.
 let resolved = new Map<string, ResolvedSequenceModel>();
