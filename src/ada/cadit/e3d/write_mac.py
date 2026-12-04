@@ -7,7 +7,11 @@ from typing import TYPE_CHECKING, Callable, Iterable
 
 import numpy as np
 
-from ada.api.beams.justification import Justification, get_justification
+from ada.api.beams.justification import (
+    Justification,
+    beam_no_offset_reference,
+    get_justification,
+)
 from ada.base.units import Units
 from ada.cadit.e3d.placement import (
     E3DNamer,
@@ -25,21 +29,43 @@ if TYPE_CHECKING:
 _MM = 1_000.0  # m -> mm
 
 
+#: Decimals the angles of a direction are written with: 0.001 degrees is 0.02 mm over a metre. Whole
+#: degrees (the writer's old ``{:.0f}``) turned a skew YDIR or a sloped panel's ORI by up to 0.5
+#: degrees, 9 mm over a metre.
+DEG_DECIMALS = 3
+
+
+def fmt_deg(value: float, decimals: int = DEG_DECIMALS) -> str:
+    """An angle in degrees with ``decimals`` decimals, trailing zeros trimmed (``30``, ``26.565``)."""
+    text = f"{value:.{decimals}f}".rstrip("0").rstrip(".")
+    return "0" if text in ("-0", "") else text
+
+
 def vector_to_orientation(v: np.ndarray, tol: float = 1e-6) -> str:
     """
-    Turn a 3D vector v (in global coords) into an AVEVA E3D orientation string.
+    Turn a 3D vector v (in global coords) into an AVEVA E3D direction, spelled as E3D itself writes
+    one (``U``, ``E``, ``E 26.565 N``, ``N 45 W 35.264 U``): each ``<angle> <axis>`` turns the direction
+    so far that many degrees towards that axis.
      - Horizontal bearing from East=0°, anticlockwise through N, W, S.
      - Tilt above/below horizontal → U/D.
+    Angles to :data:`DEG_DECIMALS` decimals; one that rounds to a cardinal is written as that cardinal.
     """
-    x, y, z = v
+    x, y, z = (float(c) for c in v)
+    n = sqrt(x * x + y * y + z * z)
+    if n > 0:
+        x, y, z = x / n, y / n, z / n
     h = sqrt(x * x + y * y)
+    tilt = degrees(atan2(abs(z), h))
 
-    # pure vertical
-    if h < tol:
+    # pure vertical (or within the written precision of it)
+    if h < tol or float(fmt_deg(90.0 - tilt)) == 0.0:
         return "U" if z > 0 else "D"
 
     # bearing from East=0°, anticlockwise
     bearing = degrees(atan2(y, x)) % 360
+    if float(fmt_deg(360.0 - bearing)) == 0.0:
+        bearing = 0.0
+    tol = 0.5 * 10.0**-DEG_DECIMALS
 
     # map cardinals to angles
     cardinal_angles = {
@@ -60,17 +86,16 @@ def vector_to_orientation(v: np.ndarray, tol: float = 1e-6) -> str:
         for (d1, a1), (d2, a2) in zip(sorted_cards, sorted_cards[1:]):
             if a1 < b < a2:
                 delta = b - a1
-                return f"{d1}{delta:.0f}{d2}"
-        return ""  # fallback
+                return f"{d1} {fmt_deg(delta)} {d2}"
+        return "E"  # unreachable: every bearing is a cardinal or between two
 
-    # horizontal only?
-    if abs(z) < tol:
+    # horizontal only (or within the written precision of it)?
+    if float(fmt_deg(tilt)) == 0.0:
         return horiz_str(bearing)
 
     # tilted
-    tilt = degrees(atan2(abs(z), h))
     vert = "U" if z > 0 else "D"
-    return f"{horiz_str(bearing)}{tilt:.0f}{vert}"
+    return f"{horiz_str(bearing)} {fmt_deg(tilt)} {vert}"
 
 
 def matrix_to_orientation_map(matrix: np.ndarray) -> dict[str, str]:
@@ -103,6 +128,20 @@ def matrix_to_orientation_str(mat4: np.ndarray) -> str:
     return f"Y is {omap['Y']} and Z is {omap['Z']}"
 
 
+#: Decimals a length in mm is written with: 0.01 mm, well below any modelling tolerance. Whole mm
+#: (the writer's old ``{:.0f}``) turned a 7.7 mm plate into an 8 mm one and moved points by up to 0.5 mm.
+MM_DECIMALS = 2
+
+
+def fmt_mm(value: float, decimals: int = MM_DECIMALS) -> str:
+    """A length in mm as the macro writes it: ``decimals`` places, trailing zeros trimmed
+    (``7.7``, ``8``, ``-1300.25``), never ``-0``."""
+    text = f"{float(value):.{decimals}f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return "0" if text in ("-0", "") else text
+
+
 def _coord_e_n_u(pt: Node | Point, units: Units = Units.M) -> str:
     """convert coordinate (x,y,z) in [m] -> 'E ...mm N ...mm U ...mm'"""
     if len(pt) == 3:
@@ -112,7 +151,68 @@ def _coord_e_n_u(pt: Node | Point, units: Units = Units.M) -> str:
         x, y = (c * _MM if units == Units.M else c for c in pt)
     else:
         raise ValueError(f"Invalid point {pt} with {len(pt)} coordinates")
-    return f"E {x:.0f}mm N {y:.0f}mm U {z:.0f}mm"
+    return f"E {fmt_mm(x)}mm N {fmt_mm(y)}mm U {fmt_mm(z)}mm"
+
+
+#: E3D GTYPEs of the bulb flat (Holland profile) and of the angle. adapy draws both as its ANGULAR
+#: outline; E3D's catalogues draw them differently (see :func:`gensec_orientation`).
+BULB_FLAT_GTYPES = ("HP",)
+ANGLE_GTYPES = ("L", "LEQ", "LUN", "ANGL")
+
+
+@dataclass(frozen=True)
+class GensecOrientation:
+    """How a GENSEC is turned so E3D draws the profile where adapy does.
+
+    ``ydir`` is the SPINE's YDIR (world), ``lmirr`` the GENSEC's LMIRR, ``jusline`` a JUSLINE the
+    profile family needs (``None``: the beam's own justification decides)."""
+
+    ydir: np.ndarray
+    lmirr: bool = False
+    jusline: str | None = None
+
+
+def gensec_orientation(beam: Beam, gtype: str | None = None) -> GensecOrientation:
+    """The FALLBACK orientation, by GTYPE, for a section whose catalogue drawing is not known.
+
+    A catalogue entry's own drawing decides when there is one (:mod:`ada.cadit.e3d.gensec_profile`):
+    catalogues draw one GTYPE opposite ways (a bulb flat's bulb at +Y in some, at -Y in others) and
+    do not all have the p-lines named below, so this rule is right only for catalogues drawn as the
+    ones it was measured on, and the macro's header says when it was used.
+
+    E3D's section frame of a GENSEC (the POINSP's WTRANS rows): Z runs from the first POINSP to
+    the second, Y is the SPINE's YDIR (square to Z) turned by BANG, and X = Y x Z. With LMIRR the
+    profile is mirrored in X. adapy places a profile point (u, v) at ``u * yvec + v * up`` with
+    ``yvec = up x xvec``, so YDIR = ``up`` at BANG 0 makes E3D's (X, Y) adapy's (yvec, up): a
+    symmetric profile, a channel (web at -X, flanges to +X in both) and an angle need nothing else.
+
+    adapy's ANGULAR outline (an angle and a bulb flat alike) has its web at u = 0..t_w and its
+    flange / bulb at the -up end, reaching to +yvec. In E3D (measured on the outlines E3D's own
+    geometry engine draws for some 27 000 angles and 5 800 bulb flats, in their WTRANS frame,
+    LMIRR false; with LMIRR true each is the mirror image in X):
+
+    - an angle's flange is at -Y and reaches to +X -- adapy's outline as it is: YDIR ``up``, and the
+      line on the web tip at the back of the web, ``LTOP``;
+    - a bulb flat's bulb is at +Y and reaches to +X -- adapy's outline reflected in depth, which no
+      roll gives. YDIR ``-up`` puts the bulb at -up and X at -yvec; LMIRR mirrors it back to +yvec.
+      The line on the web tip at the back of the web is then ``LBOT`` (an L / R line follows LMIRR).
+
+    The ``bangle 180`` written for every ANGULAR profile before had the bulb flat's bulb at the
+    right end but on the wrong side of the web, and an angle rolled 180 degrees.
+    """
+    up = np.asarray(beam.up, dtype=float)
+    if beam.section.type != BaseTypes.ANGULAR:
+        return GensecOrientation(ydir=up)
+    g = (gtype or "").strip().upper()
+    if g in BULB_FLAT_GTYPES:
+        bulb = True
+    elif g in ANGLE_GTYPES:
+        bulb = False
+    else:
+        bulb = beam.section.name.strip().upper().startswith("HP")
+    if bulb:
+        return GensecOrientation(ydir=-up, lmirr=True, jusline="LBOT")
+    return GensecOrientation(ydir=up, jusline="LTOP")
 
 
 def _gtype_from_section(sec_key: str) -> str:
@@ -123,6 +223,12 @@ def _gtype_from_section(sec_key: str) -> str:
     return re.match(r"[A-Za-z]+", sec_key).group(0).upper()
 
 
+#: The PLOOP justification the macro writes: the loop's plane is the plate's BOTTOM face (adapy's
+#: plate occupies [0, t] along +normal from its outline). E3D's TOP / UTOP put the steel on the other
+#: side of the plane, a whole thickness away.
+PANEL_SJUS = "UBOT"
+
+
 def _plate_vertices(plate: Plate) -> list[str]:
     """
     Return (list_of_E-N-U_strings, thickness_mm) for the given plate.
@@ -130,7 +236,7 @@ def _plate_vertices(plate: Plate) -> list[str]:
     # vertices
     verts: list[Point] = plate.poly.points2d
 
-    # enforce CCW order in E-N plane so SJUS UTOP works the same everywhere
+    # enforce CCW order about the panel's Z (the plate's local 2D frame) so SJUS reads the same everywhere
     verts_ccw = list(verts) if _area_2d_z(verts) >= 0 else list(reversed(verts))
 
     return [_coord_e_n_u(v, plate.units) for v in verts_ccw]
@@ -231,6 +337,11 @@ class E3DWriter:
     beam_material_map: dict[str, str] | Callable[[Beam], str] | None = None
     panel_material_map: dict[str, str] | Callable[[Plate], str] | None = None
     beam_gtype_map: dict[str, str] | Callable[[Beam], str] | None = None
+    #: Per section name, the chosen catalogue entry's drawing of it (its ``geometry``: outline,
+    #: p-line points, ``draws_solid``; see :mod:`ada.cadit.e3d.gensec_profile`). It decides YDIR,
+    #: LMIRR and JUSLINE; a section without one is oriented by its GTYPE (:func:`gensec_orientation`)
+    #: and the macro's header says so.
+    beam_geometry_map: dict[str, dict] | Callable[[Beam], dict] | None = None
     strict: bool = False
     root: E3DRoot | None = None
     #: Names already used in the target project, which the macro must not reuse (E3D names are global).
@@ -240,6 +351,8 @@ class E3DWriter:
     #: everything below a SITE lives in that SITE's database.
     site_db: str | None = None
     _unmapped: dict[tuple[str, str], E3DUnmapped] = field(default_factory=dict, init=False, repr=False)
+    #: Per section name, what the header says about how it was oriented (see :meth:`_orient`).
+    _orient_notes: dict[str, str] = field(default_factory=dict, init=False, repr=False)
 
     def _resolve(self, kind: str, key: str, obj, mapped: str | None, catalogued: str | None, fallback: str) -> str:
         """The map's answer, else the catalogue's, else (strict) a recorded miss, else ``fallback``."""
@@ -285,6 +398,59 @@ class E3DWriter:
             return mapped or catalogued or _gtype_from_section(sec_key)
         return self._resolve("beam_gtype", sec_key, beam, None, None, "")
 
+    def _beam_geometry(self, beam: Beam) -> dict | None:
+        """The chosen catalogue entry's drawing of the beam's section: the map's, else the one its
+        catalogue ref carries (``ada.catalogue``), else None."""
+        sec_key = beam.section.name
+        mapped = _lookup(self.beam_geometry_map, sec_key, beam, "beam_geometry_map")
+        if isinstance(mapped, dict):
+            return mapped
+        cat = _catalogue(beam.section).get("geometry")
+        return cat if isinstance(cat, dict) else None
+
+    def _orient(self, beam: Beam, gtype: str, spref: str, own_jus: str) -> GensecOrientation:
+        """YDIR, LMIRR and JUSLINE from the catalogue entry's drawing (:func:`.gensec_profile.fit_profile`),
+        else from the GTYPE (:func:`gensec_orientation`). What was done is noted per section for the
+        macro's header: a fallback, a JUSLINE off adapy's node line, an entry that draws nothing."""
+        from ada.cadit.e3d.gensec_profile import CatalogueDrawing, fit_profile
+
+        key = beam.section.name
+        drawing = CatalogueDrawing.from_dict(self._beam_geometry(beam))
+        if drawing is not None and drawing.draws_solid is False:
+            self._orient_notes.setdefault(
+                key,
+                f"WARNING: {spref} draws no solid in E3D (wire lines only, or nothing): every {key} member is invisible",
+            )
+        fit = fit_profile(beam, drawing, preferred_jusline=own_jus) if drawing is not None else None
+        if fit is None:
+            if key not in self._orient_notes:
+                self._orient_notes[key] = (
+                    f"WARNING: {key} ({spref}) is oriented by its GTYPE {gtype}, not by the catalogue's drawing "
+                    "(none was given): check its YDIR, LMIRR and JUSLINE in E3D"
+                )
+            ori = gensec_orientation(beam, gtype)
+            if (
+                ori.jusline is not None
+                and not beam.offset_helper.has_offset_intent()
+                and beam_no_offset_reference() == "centroid"
+            ):
+                # The GTYPE rule's line is the web tip, the profile ORIGIN; a beam that states no offset has
+                # its centroid on the node line (``Config().geom_beam_no_offset_reference``): the neutral axis.
+                ori = GensecOrientation(ydir=ori.ydir, lmirr=ori.lmirr, jusline="NA")
+            return ori
+        up = np.asarray(beam.up, dtype=float)
+        if fit.residual_mm is not None and fit.residual_mm > 1.0:
+            self._orient_notes.setdefault(
+                key,
+                f"NOTE: {key} ({spref}): JUSLINE {fit.jusline} is {fit.residual_mm:.0f} mm from adapy's node line "
+                "(the catalogue has no p-line there)",
+            )
+        elif fit.jusline is None:
+            self._orient_notes.setdefault(
+                key, f"NOTE: {key} ({spref}): the catalogue states no p-lines; JUSLINE {own_jus}"
+            )
+        return GensecOrientation(ydir=fit.up_sign * up, lmirr=fit.lmirr, jusline=fit.jusline)
+
     def create_beam_pml(self, beam: Beam, name: str | None = None) -> str:
         from ada import Point
 
@@ -298,21 +464,17 @@ class E3DWriter:
         p2 = beam.n2.p - beam.n1.p
         start_pos = _coord_e_n_u(p1, beam.n1.units)
         end_pos = _coord_e_n_u(p2, beam.n1.units)
-        vec_up_str = vector_to_orientation(beam.up)
-
-        bangle_str = ""
         just = get_justification(beam)  # todo instead use beam.justification ?
         if just == Justification.TOS:
-            jus_str = "CTOP"
+            own_jus = "CTOP"
         elif just == Justification.NA:
-            jus_str = "NA"
+            own_jus = "NA"
         else:
             logger.info(f"Unknown Justification: {just}")
-            jus_str = "NA"
+            own_jus = "NA"
+        ori = self._orient(beam, gtype, spref, own_jus)
+        jus_str = ori.jusline or own_jus
 
-        if beam.section.type == BaseTypes.ANGULAR:
-            jus_str = "CBOTTOM"  # angular sections are always bottom justified
-            bangle_str = "bangle 180"
         # PML code to create beam
         lines = [
             f"new GENSEC {name or e3d_name(beam.name)}",
@@ -321,9 +483,9 @@ class E3DWriter:
             f"MATREF {matref}",
             f"SPREF {spref}",
             f"POSITION {origin}",
-            bangle_str,
+            *(["LMIRR TRUE"] if ori.lmirr else []),
             "new SPINE",
-            f"ydir {vec_up_str}",
+            f"ydir {vector_to_orientation(ori.ydir)}",
             "new POINSP",
             f"  POSITION {start_pos}",
             "new POINSP",
@@ -350,8 +512,12 @@ class E3DWriter:
             f"SPREF {spref}",
             f"MATREF {matref}",
             "new PLOOP",
-            f"HEIG {panel_thick:.0f}mm",
-            "SJUS UTOP",
+            f"HEIG {fmt_mm(panel_thick)}mm",
+            # adapy extrudes a plate from its outline along +normal: the steel is [0, t] above the
+            # PLOOP's plane, i.e. the plane is the plate's BOTTOM face. E3D draws UTOP as [-t, 0] -- the
+            # other side, a whole thickness off (seen in E3D's own RVM of an import: a 8 mm deck plate
+            # drawn at z -1300..-1292 for a model plate at -1300..-1308, ORI Z down). UBOT is [0, t].
+            f"SJUS {PANEL_SJUS}",
         ]
 
         for i, v in enumerate(verts_enu, start=1):
@@ -384,10 +550,10 @@ class E3DWriter:
             f"{go_parent}"
             f"var !count COLLECT ALL {level} WITH ( NAME EQ '{name}' ){within}\n"
             "if (!count.Size() EQ 1) then\n"
-            f"   $P {lvl} [{name}] found\n"
+            f"   $P {lvl} [{name}] exists: adding to it\n"
             f"   !{lvl} = !count[1]\n"
             f"else\n"
-            f"   $P {lvl} [{name}] NOT found\n"
+            f"   $P {lvl} [{name}] is new: creating it\n"
             f"   new {lvl} {name}{in_db}\n"
             f"   !{lvl} = {name}\n"
             f"endif\n\n"
@@ -410,6 +576,7 @@ class E3DWriter:
         from ada import Beam, Plate
 
         self._unmapped = {}
+        self._orient_notes = {}
         parts_by_path: dict[str, Part] = {}
 
         def index(p: Part, path: str) -> None:
@@ -444,4 +611,6 @@ class E3DWriter:
                     logger.warning(f"Unsupported object {type(obj)}")
         if self._unmapped:
             raise E3DUnmappedError(list(self._unmapped.values()))
+        if self._orient_notes:
+            out[1:1] = [f"--* {note} *--" for _, note in sorted(self._orient_notes.items())] + [""]
         return "\n".join(out)

@@ -9,6 +9,7 @@
  */
 
 import {capabilities} from "@/services/capabilities";
+import {isSequenceModel, SEQUENCE_REPLAY_REFUSAL} from "@/state/animation/sequenceModel";
 import type {CompileJobState} from "./types";
 import type {CellBuilderSlice} from "./state";
 import {currentScopePart, proceduralToastKey, setProceduralToast} from "./shared";
@@ -39,6 +40,11 @@ export interface JobsSlice {
   resultSourceName: string | null;
   /** Source name of the compiled DETAIL result currently loaded in the scene. */
   detailSourceName: string | null;
+  /** The stored key of the simulation / detail result on screen ("" while one built in the browser
+   *  is not stored yet), or null with none shown: what an animated sequence records to show the
+   *  same result again (state/animation/builderChannels.ts). */
+  resultKey: string | null;
+  detailKey: string | null;
   setAutoCompile: (v: boolean) => void;
   /** Compile the active model. ``force`` recompiles even if the revision's GLB
    * is already cached — used when the compiler engine changed but the document
@@ -73,6 +79,9 @@ export interface JobsSlice {
      * can show whether its result is loaded — and for the active model the two
      * rules agree, because that name IS active.name. */
     sourceName?: string,
+    /** The scope the result is stored in: the current one when left out (an animated sequence
+     *  keeps its results in the scope it was saved to). */
+    scope?: string,
   ) => Promise<void>;
   hideResult: () => void;
   hideDetail: () => void;
@@ -197,7 +206,7 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       // never move the camera; only this result's own prior load is replaced
       await load_glb_from_bytes(bytes, sourceName, false, "replaceSource");
       set({
-        ...(lod === "detail" ? { detailSourceName: sourceName } : { resultSourceName: sourceName }),
+        ...(lod === "detail" ? { detailSourceName: sourceName, detailKey: "" } : { resultSourceName: sourceName, resultKey: "" }),
         compileJob: { jobId: null, derivedKey: "", status: "done" },
       });
       void import("@/utils/cellbuilder/groupView").then(({ reapplyGroupViewToResult }) =>
@@ -230,7 +239,11 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
           .then((stored) => {
             // Still this build's result on screen: it now has a stored key, like a server build's.
             if (stored.outcome !== "uploaded" || get().compileJob !== shown || !shown) return;
-            set({ compileJob: { ...shown, derivedKey: stored.key } });
+            const stillShown = lod === "detail" ? get().detailSourceName === sourceName : get().resultSourceName === sourceName;
+            set({
+              compileJob: { ...shown, derivedKey: stored.key },
+              ...(stillShown ? (lod === "detail" ? { detailKey: stored.key } : { resultKey: stored.key }) : {}),
+            });
             setProceduralToast(label, {
               status: "done",
               progress: 1,
@@ -308,6 +321,8 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
     compileLogIsCurrentRun: false,
     resultSourceName: null,
     detailSourceName: null,
+    resultKey: null,
+    detailKey: null,
     buildSim: true,
     buildDetail: false,
     setAutoCompile: (autoCompile) => set({ autoCompile }),
@@ -318,6 +333,11 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       // view use; interactive previewing is compilePreview() (no commit).
       const s = get();
       if (!s.active) return;
+      // A sequence's replayed model has no stored revision to build (state/animation/sequenceModel.ts).
+      if (isSequenceModel(s.active)) {
+        set({ conflict: SEQUENCE_REPLAY_REFUSAL });
+        return;
+      }
       if (s.dirty) {
         const ok = await get().commit();
         // commit() auto-compiles on success when enabled; avoid double-run.
@@ -404,7 +424,7 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
     setBuildSim: (on) => set({ buildSim: on }),
     setBuildDetail: (on) => set({ buildDetail: on }),
 
-    viewResult: async (derivedKey: string, lod = "sim", explicitSourceName?: string) => {
+    viewResult: async (derivedKey: string, lod = "sim", explicitSourceName?: string, scope?: string) => {
       const active = get().active;
       const base = active ? active.name : derivedKey;
       // Simulation and detail are distinct scene sources so they never collide.
@@ -423,7 +443,7 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       // loaded; a caller-named result (the storage panel opening a result as "the" model) keeps
       // the plain "replace" it had.
       await load_glb_by_url_rest(
-        currentScopePart(),
+        scope ?? currentScopePart(),
         derivedKey,
         sourceName,
         false,
@@ -432,8 +452,8 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       );
       set(
         lod === "detail"
-          ? { detailSourceName: sourceName }
-          : { resultSourceName: sourceName },
+          ? { detailSourceName: sourceName, detailKey: derivedKey }
+          : { resultSourceName: sourceName, resultKey: derivedKey },
       );
       // A (re)loaded result arrives fully shown and in its own colours: put the
       // Groups section's hidden groups and colour-by-group back on it.
@@ -469,14 +489,14 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       const sourceName = get().resultSourceName;
       if (!sourceName) return;
       void import("@/utils/scene/handlers/unload_any_source").then(({ unload_any_source }) => unload_any_source(sourceName));
-      set({ resultSourceName: null });
+      set({ resultSourceName: null, resultKey: null });
     },
 
     hideDetail: () => {
       const sourceName = get().detailSourceName;
       if (!sourceName) return;
       void import("@/utils/scene/handlers/unload_any_source").then(({ unload_any_source }) => unload_any_source(sourceName));
-      set({ detailSourceName: null });
+      set({ detailSourceName: null, detailKey: null });
     },
   };
 };

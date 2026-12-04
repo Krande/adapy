@@ -12,6 +12,7 @@
 import {ProceduralCommitConflictError, capabilities} from "@/services/capabilities";
 import type {ProceduralDoc} from "@/services/viewerApi";
 import {activeShellMode} from "@/layout/shellModes";
+import {closeReplay, isSequenceModel, SEQUENCE_REPLAY_REFUSAL} from "@/state/animation/sequenceModel";
 import {groupToStructureName, normalizeGroups} from "@/utils/cellbuilder/groups";
 import type {CellBuilderSlice} from "./state";
 import {currentScopePart} from "./shared";
@@ -19,7 +20,7 @@ import {makeWithHistory} from "./historySlice";
 import {runBeforeCommit} from "./beforeCommit";
 import {startAdvertisementWatch, stopAdvertisementWatch} from "./advertisementWatch";
 import {releaseCellBuilderFrame} from "./cellFrame";
-import {BUILDER_DOC_KEYS, OPENING_SIDES, localOpeningColumns, type OpeningSide, unplacedOpeningsFromDoc, cellsFromDoc, containingCellName, DOC_SCHEMA_VERSION, docExtras, groupsFromDoc, loftMembersFromDoc, systemsFromDoc} from "./docCodec";
+import {BUILDER_DOC_KEYS, OPENING_SIDES, localOpeningColumns, type OpeningSide, unplacedOpeningsFromDoc, cellsFromDoc, containingCellName, DOC_SCHEMA_VERSION, docExtras, groupsFromDoc, loftMembersFromDoc, systemToDoc, systemsFromDoc} from "./docCodec";
 
 /** Why the model now open in the builder got there, when a shell needs to tell one open from
  *  another -- today just `"restore"` (see `lastOpenOrigin` below). A plain module-level flag,
@@ -79,7 +80,14 @@ export interface DocumentSlice {
    * what `setupCameraControlsHandlers` reads before auto-compiling, so it must
    * mean "there is somewhere to save this", not merely "there is something to
    * look at". */
-  active: { modelId: string; name: string; revision: number } | null;
+  active: {
+    modelId: string;
+    name: string;
+    revision: number;
+    /** A sequence replaying this model's recording (state/animation/sequenceModel.ts): read-only,
+     *  nothing commits to it. */
+    replay?: boolean;
+  } | null;
   /** The loaded doc's top-level keys the builder does not own (docCodec.docExtras): written back
    *  untouched by toDoc, so a commit keeps an engine's own lists (a run tool's `modifications`). */
   docExtras: Record<string, unknown>;
@@ -239,6 +247,9 @@ export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) =
       void get().fetchDetailingEngines();
     },
     close: () => {
+      // Closing a sequence's replayed model ends the sequence: its camera, path and tracks go, and
+      // the user's own model comes back (state/animation/sequenceModel.ts).
+      if (isSequenceModel(get().active) && closeReplay()) return;
       openOrigin = null;
       // The builder's claim on the scene frame ends with the model (cellFrame.ts).
       releaseCellBuilderFrame();
@@ -366,21 +377,7 @@ export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) =
         // The ones the builder could not draw, as they came.
         ...get().unplacedOpenings,
       ];
-      const systems = Object.values(get().systems).map((sys) => ({
-        NAME: sys.name,
-        TYPE: sys.type,
-        MEDIUM: sys.medium ?? null,
-        CONNECTIONS: sys.connections.map((c) =>
-          c.site
-            ? {
-                SITE: c.site,
-                POSITION: c.position ?? [0, 0, 0],
-                DIRECTION: c.direction ?? "IN",
-                DIRECTION_VECTOR: c.directionVector ?? [0, 0, 1],
-              }
-            : { EQUIPMENT: c.equipment, PORT: c.port },
-        ),
-      }));
+      const systems = Object.values(get().systems).map(systemToDoc);
       // Loft members carry the (Phase 3a) station/placement edits — emit the
       // live array, only when present so box-only docs stay byte-identical
       // (mirrors the backend's conditional dump).
@@ -453,6 +450,11 @@ export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) =
     commit: async () => {
       const s = get();
       if (!s.active || s.committing) return false;
+      // A sequence's replayed model is its recording: there is no model of the user's to commit it to.
+      if (isSequenceModel(s.active)) {
+        set({ conflict: SEQUENCE_REPLAY_REFUSAL });
+        return false;
+      }
       set({ committing: true, conflict: null });
       try {
         // The shell's and the plugins' checks first (beforeCommit.ts): one may veto the commit.

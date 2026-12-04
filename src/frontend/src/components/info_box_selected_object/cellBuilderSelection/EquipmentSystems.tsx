@@ -2,6 +2,7 @@
 
 import React from "react";
 import { useCellBuilderStore } from "@/state/cellBuilderStore";
+import { equipmentPorts } from "@/state/cellbuilder/dexpiImport";
 
 const SYSTEM_TYPE_COLOR: Record<string, string> = {
   piping: "#38bdf8",
@@ -21,7 +22,9 @@ const PORT_CATEGORY_COLOR: Record<string, string> = {
 export const EquipmentSystems: React.FC<{
   equipmentName: string;
   equipmentType?: string;
-}> = ({ equipmentName, equipmentType }) => {
+  /** The row's own ports (`PORTS`: a P&ID import's nozzles), on top of the type's. */
+  ownPorts?: unknown;
+}> = ({ equipmentName, equipmentType, ownPorts }) => {
   const systems = useCellBuilderStore((st) => st.systems);
   const equipmentTypes = useCellBuilderStore((st) => st.equipmentTypes);
   const [open, setOpen] = React.useState(true);
@@ -29,16 +32,22 @@ export const EquipmentSystems: React.FC<{
     sys.connections.some((c) => c.equipment === equipmentName),
   );
 
-  // This equipment's type ports, and which are wired up by a system — so the
-  // unconnected I/O (what the red "!" overlay flags) can be listed explicitly.
-  const ports = React.useMemo(() => {
-    if (!equipmentType) return [];
+  // This equipment's ports -- its type's and its own -- and which are wired up by
+  // a system, so the unconnected I/O (what the red "!" overlay flags) can be
+  // listed explicitly.
+  const typeKnown = React.useMemo(() => {
+    if (!equipmentType) return null;
     const key = equipmentType.toLowerCase();
-    const t =
+    return (
       equipmentTypes.find((o) => o.slug.toLowerCase() === key) ??
-      equipmentTypes.find((o) => o.name.toLowerCase() === key);
-    return t?.ports ?? [];
+      equipmentTypes.find((o) => o.name.toLowerCase() === key) ??
+      null
+    );
   }, [equipmentType, equipmentTypes]);
+  const ports = React.useMemo(
+    () => equipmentPorts(typeKnown?.ports ?? [], ownPorts),
+    [typeKnown, ownPorts],
+  );
   const connectedPorts = new Set<string>();
   for (const sys of Object.values(systems))
     for (const c of sys.connections)
@@ -109,6 +118,14 @@ export const EquipmentSystems: React.FC<{
                   >
                     {p.name}
                   </span>
+                  {p.fromPid && (
+                    <span
+                      className="text-[10px] text-sky-300"
+                      title={`Nozzle from the P&ID${p.nominalDiameter ? `, DN ${Math.round(p.nominalDiameter * 1000)}` : ""}`}
+                    >
+                      P&ID
+                    </span>
+                  )}
                   <span className="ml-auto text-gray-500">
                     {p.direction} · {p.category}
                     {p.direction === "IN" ? " · missing" : ""}
@@ -117,7 +134,7 @@ export const EquipmentSystems: React.FC<{
               ))}
             </div>
           )}
-          {equipmentType && ports.length === 0 && (
+          {equipmentType && !typeKnown && ports.length === 0 && (
             <div className="text-gray-600 italic">
               Port list unavailable (type not loaded).
             </div>

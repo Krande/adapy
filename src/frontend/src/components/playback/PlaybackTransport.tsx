@@ -18,6 +18,7 @@ import {
   listPlaybackActions,
   playbackActionState,
   playbackActionsVersion,
+  SEQUENCE_STOP_ACTION_ID,
   subscribePlaybackActions,
 } from "@/layout/playbackActions";
 import { isPanelOpen, toggle } from "@/layout/reveal";
@@ -52,8 +53,15 @@ const getState = () => playbackClock.state();
 
 /** Do what one of the transport's keys asks. */
 export function runPlaybackKey(action: PlaybackKeyAction): void {
-  if (action.kind === "marker") playbackClock.seekMarker(action.direction);
+  if (action.kind === "stop") sequenceStopAction()?.run();
+  else if (action.kind === "marker") playbackClock.seekMarker(action.direction);
   else playbackClock.step(action.direction, timelineView.get().stepSize, { shift: action.shift, alt: action.alt });
+}
+
+/** The animated sequence's Stop, while it is offered (a sequence on the transport); else null. */
+function sequenceStopAction() {
+  const spec = listPlaybackActions().find((a) => a.id === SEQUENCE_STOP_ACTION_ID);
+  return spec && playbackActionState(spec) ? spec : null;
 }
 
 /** The time, to the millisecond; a click turns it into a field to type a time to go to. */
@@ -130,7 +138,7 @@ const PlaybackTransport: React.FC = () => {
     if (tracks === 0) timelineView.resetZoom();
   }, [tracks]);
   // The keys, while something is timed on screen.
-  useEffect(() => installPlaybackKeys(() => playbackClock.state().tracks > 0, runPlaybackKey), []);
+  useEffect(() => installPlaybackKeys(() => playbackClock.state().tracks > 0, runPlaybackKey, () => sequenceStopAction() !== null), []);
   // Zoomed in, the window pages on as the time leaves it (playing, a step, a marker).
   const shown = timelineView.window(state.duration);
   useEffect(() => {

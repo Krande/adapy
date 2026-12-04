@@ -89,6 +89,7 @@ TransportFeature = Literal[
     "engine_build",
     "export_search",
     "export_selection",
+    "fea_export",
     "geometry_compare",
     "job_status_report",
     "plugin_jobs",
@@ -123,6 +124,7 @@ FEATURE_UNAVAILABLE_DETAIL: dict[str, str] = {
     "clash_detail": "clash detail disabled (no NATS configured)",
     "export_search": "search-result export disabled (no NATS configured)",
     "export_selection": "selection export disabled (no NATS configured)",
+    "fea_export": "FEA object export disabled (no NATS configured)",
     "geometry_compare": "geometry comparison disabled (no NATS configured)",
     "plugin_jobs": "plugin jobs disabled (no NATS configured)",
     "procedural_build": "procedural build disabled (no NATS configured)",
@@ -901,6 +903,20 @@ class LocalJobTransport(_BaseTransport):
         this process reads, or a published node whose provider is installed here -- told apart
         by what the route put in the options, as ``_submit_clash_check`` does."""
         opts = dict(req.conversion_options or {})
+        if req.target_format == "asset_download":
+            # A provider's own format: written here by the provider registered in this process.
+            job = local_jobs.start_asset_download(
+                options=opts, derived_key=req.derived_key or "", storage=self._storage, scope=req.scope
+            )
+            return SubmittedJob(
+                job_id=job.job_id,
+                derived_key=job.derived_key,
+                status=job.status,
+                stage=job.stage,
+                progress=job.progress,
+                target_capability=None,
+                payload=job.as_json(),
+            )
         if req.target_format == "export_selection_group":
             try:
                 job = local_jobs.start_export_selection_group(

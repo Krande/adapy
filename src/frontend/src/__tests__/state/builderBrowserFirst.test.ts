@@ -67,7 +67,9 @@ test("the browser build is shown first and stored on the server in the backgroun
   assert.match(b, /void import\("@\/services\/conversion\/compiledUpload"\)/);
   assert.ok(!/await [^;]*scheduleCompiledUpload/.test(b), "the view never waits on the upload");
   // Once stored, the result carries the stored key, as a server build's does.
-  assert.match(b, /set\(\{ compileJob: \{ \.\.\.shown, derivedKey: stored\.key \} \}\)/);
+  assert.match(b, /compileJob: \{ \.\.\.shown, derivedKey: stored\.key \}/);
+  // ... and so does the result on screen, for a sequence that shows it again (builderChannels.ts).
+  assert.match(b, /resultKey: stored\.key/);
   assert.match(b, /compileProceduralViaPyodide\(/);
   // An engine a baked plugin wheel registers runs through that plugin's install plan.
   assert.match(b, /route\.kind === "baked"[\s\S]*?runProceduralEngineViaPyodide\(route\.engine, doc, \{ onLog, lod, signal \}\)/);

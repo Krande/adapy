@@ -28,6 +28,7 @@ import {sectionAxis, sectionConstant} from "@/utils/scene/sectionOffset";
 import {activeViewport} from "@/viewport/api/viewportApi";
 import {useNativeViewport} from "@/viewport/native/nativeModel";
 import {hasEmbeddedDoc, useCellBuilderStore} from "@/state/cellBuilderStore";
+import {isSequenceModel, SEQUENCE_REPLAY_REFUSAL} from "@/state/animation/sequenceModel";
 import {useColorByStore} from "@/state/colorByStore";
 import {useLabelsStore} from "@/state/labelsStore";
 import {typePickerItems} from "@/utils/cellbuilder/ports";
@@ -351,7 +352,11 @@ export function BuilderToolbar({className = BAR}: {className?: string}) {
       <span className="mr-1 max-w-48 truncate font-semibold" data-builder-model="" title={s.active?.modelId ?? undefined}>
         {s.active ? `${s.active.name} r${s.active.revision}` : loaded ? "Model from the scene (read-only)" : "No procedural model"}
       </span>
-      {s.dirty && (
+      {isSequenceModel(s.active) ? (
+        <span className="mr-1 whitespace-nowrap text-lime-400" data-builder-replaying="" title={SEQUENCE_REPLAY_REFUSAL}>
+          replaying, read-only
+        </span>
+      ) : s.dirty && (
         <span className="mr-1 whitespace-nowrap text-amber-400" data-builder-dirty="">
           unsaved
         </span>

@@ -16,6 +16,11 @@ and ``path`` (the row names from below the root down to it), because names repea
 SEVERAL ELEMENTS, from one model or several, are a third form: ``group`` (``_submit_group_export``),
 written as one file with one part per member.
 
+A PROVIDER'S OWN FORMAT is a fourth: a node's provider may offer its source format, cut to the
+selection (``ada.assets.download_formats``), listed by ``GET .../export-selection/formats`` and
+asked for here by its id as ``format`` (``_submit_provider_download``). Same route, same gates,
+same download; the provider writes the file on a worker that advertised the format.
+
 A NODE DELIVERED AS A MESH IS REFUSED HERE, not in the job: a mesh-only provider hands over
 triangles and no objects, so there is nothing to write a STEP from and an IFC could only be a
 tessellated shell of what the user thinks they are downloading. Saying so before anything is
@@ -36,20 +41,24 @@ from .. import auth as auth_module
 from ..auth import User
 from ..browser_jobs import job_fields
 from ..job_transport import JobRequest
+from ..queue import capability_token
 from ..scope import Scope
 from ..selection_export import (
     SELECTION_EXPORT_FORMATS,
     SELECTION_SOURCE_EXTS,
     SelectionExportError,
+    download_filename,
     export_filename,
     group_export_derived_key,
     parse_export_options,
+    provider_download_derived_key,
     selection_derived_key,
 )
 from .clash_check import (
     _asset_source_key,
     _geometry_options_token,
     _group_from_body,
+    _licensed_pools,
     _reads,
     _resolve_group,
     _route_with_reader,
@@ -125,10 +134,22 @@ async def api_export_selection(
     name. ``label`` only names the download when no element is selected -- the model as the viewer
     calls it. ``export_options``: how the file is written (``step_schema``: AP214, the default, or
     AP242).
+
+    ``format`` may also be a download format the node's PROVIDER offers (``GET
+    .../export-selection/formats``): the node form only, written by the provider
+    (:func:`_submit_provider_download`).
     """
     fmt = str(body.get("format") or "").lower()
+    if not fmt:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"'format' must be one of {sorted(SELECTION_EXPORT_FORMATS)}, or a download format the "
+                f"node's provider offers (GET .../export-selection/formats)"
+            ),
+        )
     if fmt not in SELECTION_EXPORT_FORMATS:
-        raise HTTPException(status_code=400, detail=f"'format' must be one of {sorted(SELECTION_EXPORT_FORMATS)}")
+        return await _submit_provider_download(body, request, ctx, scope_obj, user, fmt)
     export_options = _export_options_from_body(body, user)
     if body.get("group") is not None:
         return await _submit_group_export(body, request, ctx, scope_obj, user, fmt, export_options)
@@ -237,6 +258,190 @@ async def api_export_selection(
         ),
     )
     return JSONResponse({**job_fields(submitted), "derived_key": derived_key, "cached": False, "filename": filename})
+
+
+#: The job kind a download in a provider's own format runs as (``formats/export_selection.py``).
+#: A literal, as the other kinds are here.
+ASSET_DOWNLOAD_KIND = "asset_download"
+
+
+async def _download_format_entries(ctx: RestContext) -> dict[str, dict]:
+    """``{"<provider>/<format>": entry}``: every download format a live worker advertises
+    (``asset_download_formats`` on its heartbeat), or -- with no queue -- what this process
+    registered, since it is the one that would write the file."""
+    if ctx.jobs.kind == "local":
+        try:
+            from ada.assets.download_formats import download_formats
+        except ImportError:
+            return {}
+        return {
+            row["slug"]: {**row, "writable_pools": [None] if row.get("available", True) else []}
+            for row in download_formats()
+        }
+    return await ctx.jobs.advertised_specs("asset_download_formats")
+
+
+def _writable_pools(entry: dict) -> set[str | None]:
+    pools = entry.get("writable_pools")
+    if isinstance(pools, list):
+        return {(capability_token(p) or None) if isinstance(p, str) else None for p in pools}
+    return set() if entry.get("available") is False else {None}
+
+
+def _download_pool(entry: dict) -> str | None:
+    """The pool a download in ``entry``'s format is routed to: the default pool when a worker
+    there writes it, else one that needs no licence, else any. 409 when none can."""
+    pools = _writable_pools(entry)
+    if not pools:
+        reason = entry.get("error")
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"download format {entry.get('id')!r} of provider {entry.get('provider')!r} is advertised, "
+                f"and no live worker can write it right now{f' ({reason})' if reason else ''}"
+            ),
+        )
+    if None in pools:
+        return None
+    named = sorted(p for p in pools if p is not None)
+    licensed = _licensed_pools(entry)
+    return next((p for p in named if p not in licensed), named[0])
+
+
+def _format_row(entry: dict) -> dict:
+    """What the viewer's menu is told about one provider format."""
+    row = {
+        "provider": entry.get("provider"),
+        "id": entry.get("id"),
+        "label": entry.get("label") or entry.get("id"),
+        "extension": entry.get("extension"),
+        "media_type": entry.get("media_type") or "application/octet-stream",
+        # What produces the file: a job of this kind, started by POSTing the format's id as
+        # `format` to `export-selection` with the node -- the same route, gates and download as
+        # core's own formats.
+        "job_kind": ASSET_DOWNLOAD_KIND,
+        "available": bool(_writable_pools(entry)),
+    }
+    if entry.get("description"):
+        row["description"] = entry["description"]
+    return row
+
+
+@router.get("/scopes/{scope}/export-selection/formats")
+async def api_export_selection_formats(
+    scope_obj: Scope = Depends(scope_from_path),
+    ctx: RestContext = Depends(rest_context),
+) -> JSONResponse:
+    """The download formats PROVIDERS offer for their own nodes, beside core's STEP and IFC.
+
+    ``{formats: [{provider, id, label, extension, media_type, description?, job_kind, available}]}``.
+    The viewer offers a format for a selection in a node that ``provider`` published, and starts it
+    by POSTing ``format: id`` to ``export-selection``. Listed while a live worker advertises it;
+    ``available`` is false when one advertises it and none can write it right now.
+    """
+    entries = await _download_format_entries(ctx)
+    rows = [_format_row(e) for e in entries.values() if e.get("provider") and e.get("id")]
+    return JSONResponse({"formats": sorted(rows, key=lambda r: (str(r["provider"]), str(r["id"])))})
+
+
+async def _submit_provider_download(
+    body: dict,
+    request: Request,
+    ctx: RestContext,
+    scope_obj: Scope,
+    user: User,
+    fmt: str,
+) -> JSONResponse:
+    """A published node's selection in its provider's OWN format (``ada.assets.download_formats``).
+
+    The node form only -- ``{format, collection, subject, revision?, node?, provider?, element?,
+    path?, label?, force?}`` -- since a provider's format is written by the provider that published
+    the node. The same gates as core's formats: the scope (``scope_from_path``), the provider grants
+    the manifest is read through (``_reads``), the transport's ``export_selection`` feature (with its
+    execution policy and worker access) and the audit row. The job runs on a pool whose worker
+    advertised the format.
+    """
+    if body.get("group") is not None or body.get("source_key"):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"'format' must be one of {sorted(SELECTION_EXPORT_FORMATS)} for a file or a group: {fmt!r} "
+                f"could only be a provider's own format, which is written for one published node "
+                f"('collection' + 'subject')"
+            ),
+        )
+    collection = str(body.get("collection") or "")
+    subject = str(body.get("subject") or "")
+    if not (collection and subject):
+        raise HTTPException(status_code=400, detail="'collection' and 'subject' are required for a provider's format")
+    element, path = _selection_from_body(body)
+
+    ctx.jobs.require("export_selection")
+    reads = _reads(ctx, scope_obj, request)
+    token_key, manifest = await _asset_source_key(reads, collection, subject, body.get("revision") or None)
+    asked_provider = str(body.get("provider") or "")
+    if asked_provider and asked_provider != manifest.provider:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"subject {subject!r} at {manifest.revision} was produced by provider "
+                f"{manifest.provider!r}, not {asked_provider!r}"
+            ),
+        )
+    entry = (await _download_format_entries(ctx)).get(f"{manifest.provider}/{fmt}")
+    if entry is None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"provider {manifest.provider!r} offers no download format {fmt!r} here (no live worker "
+                f"advertises it); core's own are {sorted(SELECTION_EXPORT_FORMATS)}"
+            ),
+        )
+    capability = _download_pool(entry)
+
+    node = str(body.get("node") or subject)
+    target = {"collection": collection, "subject": subject, "revision": manifest.revision, "node": node}
+    extension = str(entry.get("extension") or ".bin")
+    filename = download_filename(element or str(body.get("label") or "") or None, extension)
+    content_token = await _source_content_token(reads, token_key)
+    derived_key = provider_download_derived_key(
+        content_token, target, provider=manifest.provider, fmt=fmt, element=element, path=path, filename=filename
+    )
+    answer = {"derived_key": derived_key, "filename": filename, "media_type": entry.get("media_type")}
+
+    if not bool(body.get("force")) and await ctx.storage.exists(scope_obj, derived_key):
+        return JSONResponse({"job_id": None, "cached": True, **answer})
+
+    submitted = await ctx.jobs.submit(
+        JobRequest(
+            source_key=token_key,
+            target_format=ASSET_DOWNLOAD_KIND,
+            scope=scope_obj,
+            feature="export_selection",
+            derived_prefix=derived_key.rsplit("/", 1)[0],
+            derived_key=derived_key,
+            conversion_options={
+                **target,
+                "provider": manifest.provider,
+                "format": fmt,
+                "extension": extension,
+                "element": element,
+                "path": path,
+            },
+            target_capability=capability,
+        ),
+        before_dispatch=lambda submitted: ctx.audit(
+            request,
+            user,
+            scope_obj,
+            "export_selection",
+            key=derived_key,
+            target_format=ASSET_DOWNLOAD_KIND,
+            status="queued",
+            job_id=submitted.job_id,
+        ),
+    )
+    return JSONResponse({**job_fields(submitted), "cached": False, **answer})
 
 
 async def _submit_group_export(

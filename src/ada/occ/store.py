@@ -108,7 +108,9 @@ class OCCStore:
                     return None
                 except (RuntimeError, BaseException) as e:
                     exc = traceback.format_exc()
-                    err_msg = f'Failed to add shape {obj.name} due to "{e}" from {name_ref} in {exc}'
+                    # obj_, not the enclosing loop's obj: a lone object (not a Part) has no loop,
+                    # and naming obj there raised a NameError that hid the real build error.
+                    err_msg = f'Failed to add shape {getattr(obj_, "name", obj_)} due to "{e}" from {name_ref} in {exc}'
                     if Config().general_occ_silent_fail:
                         logger.warning(err_msg)
                         return None
@@ -121,7 +123,10 @@ class OCCStore:
                     return None
                 except (RuntimeError, BaseException) as e:
                     exc = traceback.format_exc()
-                    err_msg = f"Failed to create shell geometry for {obj.name} due to {e} from {name_ref} in {exc}"
+                    err_msg = (
+                        f"Failed to create shell geometry for {getattr(obj_, 'name', obj_)} due to {e} "
+                        f"from {name_ref} in {exc}"
+                    )
                     if Config().general_occ_silent_fail:
                         logger.warning(err_msg)
                         return None

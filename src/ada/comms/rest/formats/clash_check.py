@@ -23,7 +23,7 @@ import traceback as tb_module
 import asyncpg
 
 from ada.cadit.ifc.read.native_members import load_members_or_model
-from ada.clash import ClashOptions, run_clash_check
+from ada.clash import ClashOptions
 from ada.clash.builtin_specs import BUILTIN_SPEC_NAMES, register_builtin_specs
 from ada.config import logger
 
@@ -109,6 +109,11 @@ async def _run_clash_check(
     # registry is concerned and the registry is process-global. Done here, in the parent, before
     # the fork: the child inherits the registry and the live-capability answers as plain data.
     register_builtin_specs()
+    # Imported per run, in the parent before the fork, like the registry above: importing
+    # ``ada.clash.identify`` registers the convex-contact checker, which probes adacpp. At module
+    # level that probe ran in every worker that merely loaded the format handlers.
+    from ada.clash import run_clash_check
+
     capability_of = await _capability_of_factory(queue)
     provenance = {"adapy_version": _adapy_version()}
 

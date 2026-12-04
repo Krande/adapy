@@ -302,8 +302,18 @@ def build_manifest(
         if primary.difference:
             scalar_range_payload = _centred_on_zero(scalar_range_payload)
 
+        eigen = (primary.analysis_kind or None) == "eigen"
         steps = [
-            _step_entry(i, v, _format_step_label_simple(primary.n_steps, primary.name, v), step_names)
+            _step_entry(
+                i,
+                v,
+                (
+                    eigen_step_label(i, v, primary.step_values_are)
+                    if eigen
+                    else _format_step_label_simple(primary.n_steps, primary.name, v)
+                ),
+                step_names,
+            )
             for i, v in enumerate(primary.step_values)
         ]
 
@@ -582,11 +592,21 @@ def _step_entry(i: int, v: float, label: str, step_names: "dict[int, str] | None
 
 
 def _format_step_label(spec: FieldSpec, i: int, v: float) -> str:
-    """Picker-display label per step. Single-step fields show the field
-    name; multi-step fields show the step value with `:g` formatting,
-    matching meshio's convention so existing fixtures keep their look."""
+    """Picker-display label per step. An eigen field's steps are its modes, "Mode 1 – 19.46 Hz"
+    (:func:`eigen_step_label`); otherwise single-step fields show the field name and multi-step
+    fields the step value with `:g` formatting, matching meshio's convention."""
 
+    if _infer_analysis_kind(spec) == "eigen":
+        return eigen_step_label(i, v, getattr(spec, "step_values_are", "value"))
     return _format_step_label_simple(spec.n_steps, spec.name, v)
+
+
+def eigen_step_label(i: int, v: float, values_are: str = "value") -> str:
+    """``"Mode 1 – 19.46 Hz"`` for the ``i``-th mode at ``v`` Hz; ``"Mode 3"`` when ``v`` is only the
+    mode's number (``values_are == "index"``: a Sesam result read without its SESTRA.LIS)."""
+    if values_are == "index":
+        return f"Mode {int(round(v))}"
+    return f"Mode {i + 1} – {v:.4g} Hz"
 
 
 def _format_step_label_simple(n_steps: int, name: str, v: float) -> str:

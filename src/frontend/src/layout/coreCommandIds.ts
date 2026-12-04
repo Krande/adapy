@@ -81,6 +81,16 @@ export const CORE_COMMAND_IDS = {
   stopResults: "core:results-stop",
   stepBack: "core:results-step-back",
   stepForward: "core:results-step-forward",
+  /** Scene cameras and their animation (state/animation/cameraActions.ts, the Timeline panel). */
+  cameraAdd: "core:camera-add",
+  cameraLookThrough: "core:camera-look-through",
+  cameraInsertKey: "core:camera-insert-key",
+  cameraDeleteKey: "core:camera-delete-key",
+  cameraRecord: "core:camera-record",
+  timelineNextKey: "core:timeline-next-key",
+  timelinePrevKey: "core:timeline-prev-key",
+  cameraExportPath: "core:camera-export-path",
+  cameraImportPath: "core:camera-import-path",
   /** Section planes: add one on an axis (it becomes the one the toolbar edits), switch it on or off, flip it, remove all. */
   sectionX: "core:section.x",
   sectionY: "core:section.y",

@@ -218,6 +218,13 @@ sentence saying why.
   version, "add every older version" for the bundle, the scopes that will read the result, and **Import n
   robots**. Then the results, robot by robot.
 
+**One tab per subject.** A plugin that has its own Admin tab for the same robot assets (a list and an upload,
+say) draws this as a section of it instead: `RobotBundlesSection` (`@/viewer-core/app`, plugin API 1.46.0) is
+the same download and import, framed and as tall as its content, with `onImported` to refresh the host tab's own
+list. The plugin's tab then declares `asTab.supersedes: "robots"`, and core leaves its own tab out of the strip
+while that tab is shown; `/admin#robots` opens the plugin's tab. With no plugin claiming it, core's tab is there
+as above.
+
 ![Robot bundles at desktop width](../screenshots/robot-bundles/desktop-list.png)
 
 ![The import preview at desktop width](../screenshots/robot-bundles/desktop-preview.png)

@@ -21,6 +21,7 @@ from ada.api.systems import Port, PortDirection
 
 __all__ = [
     "EQUIPMENT_ARCHETYPES",
+    "add_instance_ports",
     "apply_equipment_rotation",
     "build_equipment_from_catalog",
     "create_exhaust_fan",
@@ -301,6 +302,36 @@ _PORT_DIRECTIONS = {
 }
 
 
+def _port_from_spec(spec: dict) -> Port:
+    """A :class:`Port` from one catalog-shaped port document."""
+    direction = _PORT_DIRECTIONS.get(str(spec.get("direction", "INOUT")).upper(), PortDirection.INOUT)
+    nominal_diameter = spec.get("nominal_diameter")
+    return Port(
+        spec["name"],
+        tuple(spec.get("position", (0, 0, 0))),
+        tuple(spec.get("direction_vector", (0, 0, 1))),
+        direction,
+        spec.get("category", "process"),
+        tag=spec.get("tag"),
+        nominal_diameter=float(nominal_diameter) if nominal_diameter is not None else None,
+        spec=spec.get("spec"),
+    )
+
+
+def add_instance_ports(eq: ada.Equipment, specs: Iterable[dict] | None) -> ada.Equipment:
+    """Add an equipment row's own ``PORTS`` (see :class:`ada.topology.entities.TopoEquipment`)
+    to a built equipment, in place, before it is rotated: positions are local to the base centre,
+    like a catalog port's. An entry named like a port the type already gave replaces that port, so
+    a P&ID nozzle can redefine a type's ``suction``. A spec with no name is skipped."""
+    for spec in specs or []:
+        if not isinstance(spec, dict) or not spec.get("name"):
+            continue
+        port = _port_from_spec(spec)
+        eq.ports[:] = [p for p in eq.ports if p.name != port.name]
+        eq.add_port(port)
+    return eq
+
+
 def build_equipment_from_catalog(
     name: str,
     origin: Iterable[float],
@@ -326,20 +357,7 @@ def build_equipment_from_catalog(
 
     eq = ada.Equipment(name, mass, cog=cog, origin=origin, lx=lx, ly=ly, lz=lz, ifc_element_class=ifc_class)
     for spec in catalog_doc.get("ports") or []:
-        direction = _PORT_DIRECTIONS.get(str(spec.get("direction", "INOUT")).upper(), PortDirection.INOUT)
-        nominal_diameter = spec.get("nominal_diameter")
-        eq.add_port(
-            Port(
-                spec["name"],
-                tuple(spec.get("position", (0, 0, 0))),
-                tuple(spec.get("direction_vector", (0, 0, 1))),
-                direction,
-                spec.get("category", "process"),
-                tag=spec.get("tag"),
-                nominal_diameter=float(nominal_diameter) if nominal_diameter is not None else None,
-                spec=spec.get("spec"),
-            )
-        )
+        eq.add_port(_port_from_spec(spec))
     if add_body:
         _add_body(eq, name)
     return eq

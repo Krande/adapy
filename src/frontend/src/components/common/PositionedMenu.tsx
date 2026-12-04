@@ -11,7 +11,9 @@
 // Rect anchors re-place on resize/scroll so the menu tracks the button
 // position without re-opening; point anchors instead close on scroll —
 // there's no element to track, and a context menu drifting away from
-// the row it was opened on reads as a bug.
+// the row it was opened on reads as a bug. A scroll of the menu's own
+// list (a long menu capped at 80vh) is not the anchor moving; both
+// anchor kinds ignore it.
 
 import React, {useLayoutEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
@@ -112,7 +114,15 @@ export const PositionedMenu: React.FC<PositionedMenuProps> = ({
             if (ignoreOutsideRef?.current?.contains(target)) return;
             onClose();
         };
-        const onScroll = anchor.kind === "rect" ? place : onClose;
+        // A scroll INSIDE the menu is the menu's own max-h scrollport (a long row menu past 80vh):
+        // reaching a deep item that way must neither close a point menu nor re-place a rect one.
+        // Only a scroll of the page or of the list behind it means the anchor moved.
+        const onScroll = (e: Event) => {
+            const target = e.target;
+            if (target instanceof Node && menuRef.current?.contains(target)) return;
+            if (anchor.kind === "rect") place();
+            else onClose();
+        };
         // Escape closes it, as any menu: the Scene's right-click menu over the 3D view had no
         // other way out than a click elsewhere.
         const onKey = (e: KeyboardEvent) => {

@@ -13,6 +13,7 @@ import { activeShellMode, listShellModes, setShellMode } from "./shellModes";
 import { modeAvailable } from "./modeRequirements";
 import { isPanelOpen, revealPanel, toggle as togglePanel } from "./reveal";
 import { isGateOpen, noteGatedRegistration, subscribePluginAccess } from "@/plugins/pluginAccess";
+import { setPanelActionCommandSink } from "./cleanPanels";
 import { coreShortcutKeys, registerShortcut, registerShortcutSource, shortcutOverrides, unregisterShortcut, type ShortcutKeys } from "./shortcuts";
 
 export interface CommandSpec {
@@ -102,6 +103,9 @@ export function unregisterCommand(id: string): void {
   _commands.delete(id);
   changed();
 }
+
+// A panel header's actions are palette commands too (`./cleanPanels`), registered through here.
+setPanelActionCommandSink({ registerCommand, unregisterCommand });
 
 /** The chord to show beside a command: its `keys`, else its core `shortcut`'s, else its display-only `chordLabel`. */
 export function commandChord(c: Pick<CommandSpec, "keys" | "chordLabel" | "shortcut">): string | undefined {

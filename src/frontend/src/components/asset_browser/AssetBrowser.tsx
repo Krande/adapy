@@ -1,5 +1,7 @@
 // The tab shell inside the tree drawer: `Scene | Systems | Sources` (ids `files` / `systems` /
-// `assets`), a fixed set. Systems is core's listing of the relations index (`SystemsTab`).
+// `assets`), a fixed set. Systems is core's listing of the relations index (`SystemsTab`). The
+// animated sequences are the Scene panel's tab (`info_box_scene/sceneTabs.ts`), offered in every
+// mode; a stored `sequences` tab from before shows the Scene tab here.
 //
 // NOT A REGISTRY. Out-of-tree code extends the browser through asset providers
 // (collections inside `Assets`) and the existing `panels` slot, never by adding
@@ -40,6 +42,7 @@ export function assetsTabAvailable(): boolean {
 /** Is this tab offered in this window? A pop-out window has the Scene and Systems tabs: Sources
  *  loads models into a scene it does not have. */
 function offered(tab: AssetBrowserTab): boolean {
+    if (tab === "sequences") return false; // the Scene panel's now
     return !(isMirroredWindow() && tab === "assets");
 }
 

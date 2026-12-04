@@ -44,12 +44,16 @@ MANIFEST_VERSION = 2
 #      ``fea.nodelabels.json`` (``mesh.node_labels_url``), and ``fea.stamp.json``
 #      carries the freshness stamps so a server never reads the manifest to
 #      decide whether to serve it (see manifest.split_manifest)
+#   7  modes labelled "Mode n – f Hz" (or "Mode n" with no frequency known); an
+#      Abaqus result's static and modal steps are separate fields; a Sesam eigen
+#      result is tagged eigen from its modal load factors and labelled from the
+#      run's SESTRA.LIS, fetched beside it for the bake
 #
 # The REST API compares this against ``bake_version`` in a cached manifest —
 # via its own pinned copy (EXPECTED_FEA_BAKE_VERSION in comms/rest/converter),
 # because the slim API container cannot import ada.fem. A test asserts the two
 # stay equal.
-FEA_BAKE_VERSION = 6
+FEA_BAKE_VERSION = 7
 
 
 # Element-field blob format (AFEL). Same fixed-header pattern as

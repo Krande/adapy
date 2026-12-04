@@ -19,6 +19,7 @@ based scaffold for callers that build penetrations directly.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -35,6 +36,11 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Penetration",
+    "PipePenetrationDetail",
+    "PlateCrossing",
+    "find_plate_crossings",
+    "pipe_penetration",
+    "plate_penetrations",
     "PenetrationBlueprintBase",
     "StandardPenetrations",
     "find_face_crossings",
@@ -174,6 +180,126 @@ def _cut_wall_hole(pen: Penetration, hole: ada.Shape) -> None:
         pl.add_boolean(hole)
 
 
+@dataclass(frozen=True)
+class PipePenetrationDetail:
+    """How a pipe passes through a steel plate (a deck or a bulkhead): a round hole, a welded
+    sleeve (spigot) through it and, for a larger hole, a compensation collar (an annular doubler
+    welded round the sleeve) -- the usual detail for a pipe through stiffened plating.
+
+    All lengths in metres. ``None`` derives the value from the pipe and the plate:
+
+    * hole radius = pipe outside radius + ``clearance``;
+    * sleeve wall = the plate thickness, at least 6 mm; it stands ``sleeve_projection`` proud of
+      each face of the plate;
+    * collar (only for a hole of diameter >= ``collar_min_hole``): width = half the hole diameter,
+      at least 50 mm, thickness = the plate thickness, on the plate's stiffened side (so the other
+      face -- a floor's walking surface -- stays flush).
+    """
+
+    clearance: float = 0.02
+    sleeve: bool = True
+    sleeve_wt: float | None = None
+    sleeve_projection: float = 0.05
+    collar_min_hole: float = 0.1
+    collar_width: float | None = None
+    collar_thickness: float | None = None
+
+    @classmethod
+    def from_options(cls, options: dict | None) -> "PipePenetrationDetail":
+        """From ``doc["penetration"]``: the fields above by name; anything else is ignored."""
+        if not isinstance(options, dict):
+            return cls()
+        names = set(cls.__dataclass_fields__)
+        return cls(**{k: v for k, v in options.items() if k in names})
+
+    def hole_radius(self, pipe_radius: float) -> float:
+        return float(pipe_radius) + float(self.clearance)
+
+    def sleeve_wall(self, plate_t: float) -> float:
+        return float(self.sleeve_wt) if self.sleeve_wt is not None else max(float(plate_t), 0.006)
+
+    def has_collar(self, pipe_radius: float) -> bool:
+        return 2.0 * self.hole_radius(pipe_radius) >= float(self.collar_min_hole)
+
+    def collar_outer_radius(self, pipe_radius: float, plate_t: float) -> float:
+        hole_r = self.hole_radius(pipe_radius)
+        inner = hole_r + (self.sleeve_wall(plate_t) if self.sleeve else 0.0)
+        width = float(self.collar_width) if self.collar_width is not None else max(0.05, hole_r)
+        return inner + width
+
+    def footprint_radius(self, pipe_radius: float, plate_t: float) -> float:
+        """How far from the pipe's axis the detail reaches in the plate's plane."""
+        if self.has_collar(pipe_radius):
+            return self.collar_outer_radius(pipe_radius, plate_t)
+        return self.hole_radius(pipe_radius) + (self.sleeve_wall(plate_t) if self.sleeve else 0.0)
+
+
+def _ring(name: str, p1, p2, r_out: float, r_in: float, color: str) -> ada.Shape:
+    """A hollow cylinder (tube or flat ring) between ``p1`` and ``p2``."""
+    a = np.asarray(p1, dtype=float)
+    b = np.asarray(p2, dtype=float)
+    d = (b - a) / max(float(np.linalg.norm(b - a)), 1e-9)
+    ring = ada.PrimCyl(name, tuple(a), tuple(b), r_out, color=color)
+    ring.add_boolean(ada.PrimCyl(f"{name}_bore", tuple(a - d * 0.01), tuple(b + d * 0.01), r_in))
+    return ring
+
+
+def pipe_penetration(
+    name: str,
+    point,
+    normal,
+    pipe_radius: float,
+    plate_t: float,
+    detail: PipePenetrationDetail | None = None,
+    *,
+    face_low: float | None = None,
+    stiffened_side: int = 1,
+) -> tuple[ada.Part, ada.PrimCyl]:
+    """The detail of one pipe through one plate, and the hole to cut in it.
+
+    ``point`` is where the pipe's axis meets the plate and ``normal`` the plate's normal. The plate
+    spans ``face_low .. face_low + plate_t`` along ``normal`` measured from ``point`` (default:
+    centred on it). ``stiffened_side`` (+1 or -1, along ``normal``) is the face the collar goes on.
+    Returns ``(Part(name) / [sleeve, collar], hole)``; the caller cuts ``hole`` in the plate.
+    """
+    detail = detail or PipePenetrationDetail()
+    n = np.asarray(tuple(normal), dtype=float)
+    n /= np.linalg.norm(n)
+    c = np.asarray(tuple(point), dtype=float)
+    t = float(plate_t)
+    lo = -t / 2.0 if face_low is None else float(face_low)
+    hi = lo + t
+    hole_r = detail.hole_radius(pipe_radius)
+    wall = detail.sleeve_wall(t)
+
+    reach = max(abs(lo), abs(hi)) + detail.sleeve_projection + 0.05
+    hole = ada.PrimCyl(f"{name}_hole", tuple(c - n * reach), tuple(c + n * reach), hole_r)
+
+    shapes: list[ada.Shape] = []
+    if detail.sleeve:
+        p1 = c + n * (lo - detail.sleeve_projection)
+        p2 = c + n * (hi + detail.sleeve_projection)
+        shapes.append(_ring(f"{name}_sleeve", p1, p2, hole_r + wall, hole_r, "red"))
+    if detail.has_collar(pipe_radius):
+        ct = float(detail.collar_thickness) if detail.collar_thickness is not None else t
+        r_in = hole_r + (wall if detail.sleeve else 0.0)
+        face = hi if stiffened_side >= 0 else lo
+        sign = 1.0 if stiffened_side >= 0 else -1.0
+        p1 = c + n * face
+        p2 = c + n * (face + sign * ct)
+        shapes.append(_ring(f"{name}_collar", p1, p2, detail.collar_outer_radius(pipe_radius, t), r_in, "red"))
+    part = ada.Part(name) / shapes
+    part.metadata["penetration"] = {
+        "hole_diameter": round(2 * hole_r, 6),
+        "sleeve_wall": round(wall, 6) if detail.sleeve else None,
+        "collar_outer_diameter": (
+            round(2 * detail.collar_outer_radius(pipe_radius, t), 6) if detail.has_collar(pipe_radius) else None
+        ),
+        "plate_thickness": round(t, 6),
+    }
+    return part, hole
+
+
 def standard_penetration_modeller(
     pen: Penetration,
     name: str,
@@ -184,6 +310,7 @@ def standard_penetration_modeller(
     cable_block_size: float = _CABLE_BLOCK_SIZE,
     duct_frame_size: float = _DUCT_FRAME_SIZE,
     tray_duct_clearance: float = _TRAY_DUCT_CLEARANCE,
+    pipe_detail: PipePenetrationDetail | None = None,
 ) -> ada.Part:
     """Build the detail part for one crossing and cut the matching hole in the
     crossed wall plate. A pipe run gets a round sleeve + circular hole; a
@@ -196,13 +323,18 @@ def standard_penetration_modeller(
     n = np.asarray(tuple(pen.normal), dtype=float)
     n /= np.linalg.norm(n)
     x = np.asarray(tuple(pen.point), dtype=float)
-    p1 = tuple(x - n * depth / 2)
-    p2 = tuple(x + n * depth / 2)
 
     if isinstance(pen.system, PipingSystem):
-        hole_r = pen.system.pipe_radius + sleeve_clearance
-        detail: ada.Shape = ada.PrimCyl(f"{name}_sleeve", p1, p2, hole_r + sleeve_wt, color="red")
-        hole = ada.PrimCyl(f"{name}_hole", p1, p2, hole_r)
+        # The pipe detail of a deck/bulkhead: hole, sleeve and (for a larger hole) a collar, sized
+        # from the pipe and the crossed plate (see PipePenetrationDetail).
+        wall_part = pen.face.associated_part
+        plates = list(wall_part.get_all_physical_objects(by_type=ada.Plate)) if wall_part is not None else []
+        plate_t = max((float(pl.t) for pl in plates), default=0.01)
+        if pipe_detail is None:
+            pipe_detail = PipePenetrationDetail(clearance=sleeve_clearance)
+        part, hole = pipe_penetration(name, pen.point, n, pen.system.pipe_radius, plate_t, pipe_detail)
+        _cut_wall_hole(pen, hole)
+        return part
     else:
         # Rectangular cut sized to the tray/duct section + tolerance each side.
         sec_w, sec_h = _rect_section_wh(pen.system)
@@ -246,10 +378,12 @@ def standard_design_rules(
     cable_block_size: float = _CABLE_BLOCK_SIZE,
     duct_frame_size: float = _DUCT_FRAME_SIZE,
     tray_duct_clearance: float = _TRAY_DUCT_CLEARANCE,
+    pipe_detail: PipePenetrationDetail | None = None,
 ) -> DesignRules:
     """A :class:`~ada.topology.design_rules.DesignRules` with default routing and
     the standard penetration detail (:func:`standard_penetration_modeller`).
-    This is the ruleset the demo and the viewer compile use."""
+    This is the ruleset the demo and the viewer compile use. ``pipe_detail``
+    sets how a pipe passes through a plate (default :class:`PipePenetrationDetail`)."""
 
     def model_penetration(pen: Penetration, name: str) -> ada.Part:
         return standard_penetration_modeller(
@@ -261,9 +395,188 @@ def standard_design_rules(
             cable_block_size=cable_block_size,
             duct_frame_size=duct_frame_size,
             tray_duct_clearance=tray_duct_clearance,
+            pipe_detail=pipe_detail,
         )
 
     return DesignRules(model_penetration=model_penetration)
+
+
+@dataclass
+class PlateCrossing:
+    """One routed run through one plate: where its axis meets the plate's mid-plane."""
+
+    system: object
+    plate: ada.Plate
+    point: np.ndarray
+    normal: np.ndarray
+    #: Signed distance of the plate's faces from ``point`` along ``normal``.
+    face_low: float
+    #: Beams (stiffeners/girders) the detail's footprint overlaps -- empty when the run passes
+    #: through a plate field between them.
+    hits: list = None  # type: ignore[assignment]
+
+
+def _plate_frame(plate: ada.Plate):
+    outline, normal = plate.outline_global()
+    pts = np.asarray(outline, dtype=float)
+    n = np.asarray(tuple(normal), dtype=float)
+    n /= np.linalg.norm(n)
+    u = pts[1] - pts[0] if len(pts) > 1 else np.array([1.0, 0.0, 0.0])
+    u = u - n * (u @ n)
+    u /= max(float(np.linalg.norm(u)), 1e-12)
+    v = np.cross(n, u)
+    uv = np.column_stack(((pts - pts[0]) @ u, (pts - pts[0]) @ v))
+    return pts[0], n, u, v, uv, pts.min(axis=0), pts.max(axis=0)
+
+
+def _inside_polygon(x: float, y: float, poly: np.ndarray) -> bool:
+    inside = False
+    j = len(poly) - 1
+    for i in range(len(poly)):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-30) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def find_plate_crossings(
+    systems: list,
+    plates: list[ada.Plate],
+    beams: list | None = None,
+    detail: PipePenetrationDetail | None = None,
+) -> list[PlateCrossing]:
+    """Every place a routed run's axis passes through one of ``plates`` (decks, bulkheads), in
+    run order. A run that lies IN a plate's plane is not a crossing. ``beams`` are checked against
+    each crossing's detail footprint (see :attr:`PlateCrossing.hits`)."""
+    from ada.topology.routing import system_route_polylines
+
+    frames = [(pl, _plate_frame(pl)) for pl in plates]
+    beam_boxes = [(bm, *_aabb(bm)) for bm in beams or []]
+    out: list[PlateCrossing] = []
+    for system in systems:
+        for poly in system_route_polylines(system):
+            pts = [np.asarray([float(v) for v in p]) for p in poly or []]
+            for a, b in zip(pts, pts[1:]):
+                seg_lo, seg_hi = np.minimum(a, b), np.maximum(a, b)
+                d = b - a
+                length = float(np.linalg.norm(d))
+                if length < 1e-9:
+                    continue
+                for pl, (p0, n, u, v, uv, bb_lo, bb_hi) in frames:
+                    t = float(pl.t)
+                    if np.any(seg_hi < bb_lo - t - 1e-6) or np.any(seg_lo > bb_hi + t + 1e-6):
+                        continue
+                    if abs(d @ n) / length < 0.5:  # along the plate, not through it
+                        continue
+                    mid = t / 2.0
+                    d0, d1 = (a - p0) @ n - mid, (b - p0) @ n - mid
+                    if d0 * d1 > 0 or d0 == d1:
+                        continue
+                    x = a + d * (d0 / (d0 - d1))
+                    if not _inside_polygon(float((x - p0) @ u), float((x - p0) @ v), uv):
+                        continue
+                    out.append(PlateCrossing(system, pl, x, n, -mid, []))
+    for cr in out:
+        reach = (detail or PipePenetrationDetail()).footprint_radius(
+            getattr(cr.system, "pipe_radius", 0.05), float(cr.plate.t)
+        )
+        for bm, lo, hi in beam_boxes:
+            # The beam's box grown by the detail's reach in the plate's plane and by the plate's
+            # thickness across it: the crossing inside it means the hole or collar cuts the beam.
+            grow = np.full(3, reach) * (1.0 - np.abs(cr.normal)) + np.abs(cr.normal) * float(cr.plate.t)
+            if np.all(cr.point >= lo - grow) and np.all(cr.point <= hi + grow):
+                cr.hits.append(bm)
+    return out
+
+
+def _aabb(obj) -> tuple[np.ndarray, np.ndarray]:
+    """The world box of a beam's solid (see :func:`ada.topo_model._grid.beam_boxes` for why not
+    :meth:`ada.Beam.bbox`), falling back to its line-centred box without a solid kernel."""
+    from ada.cad import active_backend
+
+    try:
+        b = active_backend().bbox(obj.solid_occ())
+        return np.asarray(b[:3], dtype=float), np.asarray(b[3:], dtype=float)
+    except Exception:  # noqa: BLE001
+        bb = obj.bbox()
+        return np.asarray([float(v) for v in bb.p1]), np.asarray([float(v) for v in bb.p2])
+
+
+def _stiffened_side(crossing: PlateCrossing, beams: list) -> int:
+    """+1 or -1 along the plate normal: the side of the plate its nearest beams are on (where the
+    collar goes, leaving the other face flush); +1 when no beam is near."""
+    best, side = float("inf"), 1
+    for bm in beams:
+        lo, hi = _aabb(bm)
+        c = (lo + hi) / 2.0
+        rel = c - crossing.point
+        along = float(rel @ crossing.normal)
+        if abs(along) < 1e-6:
+            continue
+        dist = float(np.linalg.norm(rel - crossing.normal * along))
+        if dist < best and abs(along) < 1.5:
+            best, side = dist, (1 if along > 0 else -1)
+    return side
+
+
+def plate_penetrations(
+    systems: list,
+    plates: list[ada.Plate],
+    beams: list | None = None,
+    detail: PipePenetrationDetail | None = None,
+) -> tuple[list[ada.Part], list[PlateCrossing]]:
+    """Penetration details where piping runs pass through ``plates``, for a structure that has no
+    topology cell graph to say which faces are built (an external engine's plates): a hole cut in
+    the plate, a sleeve and, for a larger hole, a collar on the stiffened side (``detail``). A
+    crossing whose detail overlaps a beam is still detailed, and the run gets a
+    :class:`~ada.topology.routing.RunWarning` naming the beam -- the router keeps runs clear of
+    beams where it is told about them, so this is the case it could not avoid.
+
+    Returns ``(detail parts, crossings)``. Non-piping runs are skipped (a tray or duct transit is
+    not this detail)."""
+    from ada.api.systems.base import PipingSystem
+    from ada.topology.routing import RunWarning
+
+    detail = detail or PipePenetrationDetail()
+    beams = list(beams or [])
+    piping = [s for s in systems if isinstance(s, PipingSystem)]
+    crossings = find_plate_crossings(piping, plates, beams, detail)
+    parts: list[ada.Part] = []
+    counts: dict[str, int] = {}
+    for cr in crossings:
+        i = counts.get(cr.system.name, 0)
+        counts[cr.system.name] = i + 1
+        name = f"{cr.system.name}_pen_{i:02d}"
+        part, hole = pipe_penetration(
+            name,
+            cr.point,
+            cr.normal,
+            cr.system.pipe_radius,
+            float(cr.plate.t),
+            detail,
+            face_low=cr.face_low,
+            stiffened_side=_stiffened_side(cr, beams),
+        )
+        cr.plate.add_boolean(hole)
+        part.metadata["penetration"]["plate"] = cr.plate.name
+        if cr.hits:
+            names = sorted({bm.name for bm in cr.hits})
+            part.metadata["penetration"]["cuts"] = names
+            warnings = getattr(cr.system, "route_warnings", None)
+            if warnings is None:
+                warnings = []
+                cr.system.route_warnings = warnings
+            warnings.append(
+                RunWarning(
+                    position=tuple(float(v) for v in cr.point),
+                    message=f"penetration through {cr.plate.name} cuts {', '.join(names)}",
+                    suggestion="move the run or the equipment so it passes between the stiffeners",
+                )
+            )
+        parts.append(part)
+    return parts, crossings
 
 
 class PenetrationBlueprintBase(BlueprintBase):

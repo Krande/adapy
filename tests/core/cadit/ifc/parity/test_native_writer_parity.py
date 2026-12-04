@@ -143,6 +143,8 @@ _NON_MEMBERS = _ROUTED | _EQUIPMENT | {"IfcBuildingElementProxy", "IfcFastener"}
 _SECTIONED = frozenset({"IfcBeam", "IfcColumn", "IfcMember", "IfcPlate"}) | _ROUTED
 _DEMO = frozenset({"steel_demo"})
 _PROBES = frozenset({"probe_m", "probe_mm"})
+#: The steel demo's pipe penetration detail (topo_model.penetration): hollow cylinders.
+_HOLLOW_CSG = frozenset({"CoolingWater_pen_00_sleeve", "CoolingWater_pen_00_collar"})
 
 KNOWN_GAPS: dict[str, list[Gap]] = {
     "class_counts": [
@@ -201,6 +203,16 @@ KNOWN_GAPS: dict[str, list[Gap]] = {
             until=None,
             since=3,
         ),
+        Gap(
+            "a hollow CSG cylinder (a pipe penetration's sleeve and collar: a cylinder with a bore boolean) "
+            "is a bare IfcRightCircularCylinder plus an opening from the ifcopenshell writer, which "
+            "ifcopenshell 0.9 builds no shape from; the native writer states the IfcBooleanResult",
+            _DEMO,
+            frozenset({"IfcBuildingElementProxy"}),
+            _HOLLOW_CSG,
+            until=None,
+            since=3,
+        ),
     ],
     "csg_items": [
         Gap(
@@ -209,6 +221,15 @@ KNOWN_GAPS: dict[str, list[Gap]] = {
             None,
             frozenset({"IfcBuildingElementProxy"}),
             until=3,
+        ),
+        Gap(
+            "a hollow CSG cylinder's native body is an IfcBooleanResult (cylinder minus bore), not a "
+            "top-level IfcRightCircularCylinder",
+            _DEMO,
+            frozenset({"IfcBuildingElementProxy"}),
+            _HOLLOW_CSG,
+            until=None,
+            since=3,
         ),
     ],
     "openings": [],

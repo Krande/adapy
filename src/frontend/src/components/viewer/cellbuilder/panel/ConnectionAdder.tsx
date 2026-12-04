@@ -9,6 +9,7 @@
 import React from "react";
 
 import {useCellBuilderStore, type SystemConnection} from "@/state/cellBuilderStore";
+import {instancePorts} from "@/state/cellbuilder/dexpiImport";
 import {inputCls} from "./chrome";
 
 // Standard archetype ports (kept in sync with ada.topo_model.equipment); a
@@ -46,8 +47,15 @@ export const ConnectionAdder: React.FC<{
   const [mode, setMode] = React.useState<"equip" | "site">("equip");
   const [eq, setEq] = React.useState("");
   const [port, setPort] = React.useState("");
-  const eqType = Object.values(cells).find((c) => c.name === eq)?.equipmentType;
-  const portOptions = eqType ? (ARCHETYPE_PORTS[eqType] ?? []) : [];
+  const eqCell = Object.values(cells).find((c) => c.name === eq);
+  const eqType = eqCell?.equipmentType;
+  // The archetype's ports, then the row's own (a P&ID import's nozzles).
+  const portOptions = [
+    ...new Set([
+      ...(eqType ? (ARCHETYPE_PORTS[eqType] ?? []) : []),
+      ...instancePorts(eqCell?.params.PORTS).map((p) => p.name),
+    ]),
+  ];
   const [siteName, setSiteName] = React.useState("");
   const [pos, setPos] = React.useState<[string, string, string]>([
     "0",

@@ -65,6 +65,21 @@ def strtobool(val: str) -> int:
         raise ValueError(f"invalid truth value {val!r}")
 
 
+#: The values of ``geom_beam_no_offset_reference``: what a beam that states no offset has on its node line.
+BEAM_NO_OFFSET_REFERENCES = ("centroid", "origin")
+
+
+def _beam_no_offset_reference(value) -> str:
+    """``geom_beam_no_offset_reference``: one of :data:`BEAM_NO_OFFSET_REFERENCES`, case and spaces ignored."""
+    text = str(value).strip().lower()
+    if text not in BEAM_NO_OFFSET_REFERENCES:
+        raise ConfigError(
+            f"geom_beam_no_offset_reference (ADA_GEOM_BEAM_NO_OFFSET_REFERENCE): {value!r} is not one of "
+            f"{', '.join(repr(v) for v in BEAM_NO_OFFSET_REFERENCES)}"
+        )
+    return text
+
+
 class ConfigEntry(NamedTuple):
     name: str
     cast: Type
@@ -257,6 +272,15 @@ class Config:
                 # sense-corrected normal, one side face per boundary edge). Off => the
                 # historical zero-thickness bare face. Env: ADA_GEOM_THICKEN_CURVED_SHELLS.
                 ConfigEntry("thicken_curved_shells", bool, True),
+                # Where a beam that states no offset (no e1/e2, justification NA/unset) sits on its
+                # node line. "centroid" (the default) = the section's centroid is on the node line,
+                # as GeniE does. "origin" = the profile's origin is on it: an angle's or a bulb
+                # flat's web top, a T's mid-height (for an I, a box or a tube the two are the same
+                # point). Under "origin" a no-offset angle or T carries the centroid shift as a FEM
+                # eccentricity (Sesam GECCEN, Code_Aster offset nodes). Read by every consumer through
+                # ``ada.api.beams.justification.beam_no_offset_reference``.
+                # Env: ADA_GEOM_BEAM_NO_OFFSET_REFERENCE.
+                ConfigEntry("beam_no_offset_reference", _beam_no_offset_reference, "centroid"),
             ],
         ),
         ConfigSection(

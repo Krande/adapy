@@ -1,4 +1,4 @@
-// The simulations panel (`core:simulations`, titled "Robotic Simulations"): what can be simulated
+// The simulations panel (`core:simulations`, titled "Simulations"): what can be simulated
 // here, and the runs of the open scope.
 //
 // Four parts, top to bottom:
@@ -29,7 +29,10 @@ import { activeModeDef, activeShellMode, shellModesVersion, subscribeShellModes 
 import { makePluginContext } from "@/plugins/context";
 import { activateMode, modeOffered } from "@/plugins/pluginModes";
 import { openResultButtonLabel, resolveSimulationProviderUi, type AdaPluginContext } from "@/plugins/registry";
+import type { ScopeUrl } from "@/services/api/client";
 import { filesApi } from "@/services/api/files";
+import { isFeaObjectKey } from "@/services/simulations/feaObject";
+import { runFeaOn } from "@/services/simulations/runFeaOn";
 import {
   isActiveRun,
   type SimulationArtefact,
@@ -59,7 +62,7 @@ import { defaultParameters, missingRequired } from "@/services/simulations/schem
 import { useViewerStores } from "@/state/AdaViewerContext";
 import { useRunConsoleStore } from "@/state/runConsoleStore";
 import { scopeUrlPart, useScopeStore } from "@/state/scopeStore";
-import { providersByDomain, useSimulationStore } from "@/state/simulationStore";
+import { domainsInView, providersByDomain, useSimulationStore } from "@/state/simulationStore";
 import {
   acceptingFirst,
   chosenSubject,
@@ -95,7 +98,7 @@ import { SchemaForm } from "./SchemaForm";
 import { SimulationsFrame } from "./SimulationsFrame";
 
 /** The panel's name, wherever it is shown. */
-export const SIMULATIONS_PANEL_TITLE = "Robotic Simulations";
+export const SIMULATIONS_PANEL_TITLE = "Simulations";
 
 const BUTTON = "rounded-sm bg-[var(--ada-panel-surface)] px-2 py-0.5 text-[var(--ada-panel-text)] hover:bg-[color-mix(in_srgb,var(--ada-panel-text)_20%,transparent)] disabled:opacity-40 disabled:hover:bg-[var(--ada-panel-surface)]";
 const STATUS_DOT: Record<string, string> = {
@@ -130,6 +133,9 @@ function usePluginContextFor(): (pluginId: string) => AdaPluginContext {
   return (pluginId) => makePluginContext(pluginId, stores, theme);
 }
 
+/** A result file the FEA result view opens. */
+const FEA_RESULT_FILE = /\.(rmed|sin|sif|odb|frd|sqlite)$/i;
+
 const ArtefactList: React.FC<{ scope: string; artefacts: readonly SimulationArtefact[] }> = ({ scope, artefacts }) => {
   const [error, setError] = useState<string | null>(null);
   if (artefacts.length === 0) return null;
@@ -156,6 +162,23 @@ const ArtefactList: React.FC<{ scope: string; artefacts: readonly SimulationArte
             {a.partial ? " · partial" : ""}
             {a.size != null ? ` · ${sizeLabel(a.size)}` : ""}
           </span>
+          {/* Each result of a run opens on its own: a run split by analysis (Sestra's static and modes)
+              has one per analysis. */}
+          {a.role === "result" && !a.partial && FEA_RESULT_FILE.test(a.name) && (
+            <button
+              type="button"
+              className={BUTTON}
+              data-open-result={a.name}
+              onClick={() => {
+                setError(null);
+                import("@/utils/scene/handlers/load_fea_streaming")
+                  .then(({ load_fea_with_defaults }) => load_fea_with_defaults(a.key))
+                  .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+              }}
+            >
+              Open
+            </button>
+          )}
         </li>
       ))}
       {error && <li className="text-[var(--ada-fail)] break-words">{error}</li>}
@@ -295,6 +318,17 @@ const RunRow: React.FC<{
           {subjectLabel && (
             <div className="text-[var(--ada-panel-text-muted)]">
               On {subjectLabel} <span className="text-[var(--ada-panel-text-muted)]">· {run.subject?.kind}</span>
+              {run.subject && isFeaObjectKey(run.subject.key) && (
+                <button
+                  type="button"
+                  className={`${BUTTON} ml-1`}
+                  title="Open the FEA object this run was started from: its settings and all its runs"
+                  data-open-fea-object
+                  onClick={() => void runFeaOn(scope as ScopeUrl, run.subject!.key).catch((e) => setOpenError(String(e)))}
+                >
+                  Open FEA object
+                </button>
+              )}
             </div>
           )}
           <div className="text-[var(--ada-panel-text-muted)]">
@@ -336,18 +370,23 @@ const StartForm: React.FC<{ scope: string; provider: SimulationProviderInfo; sub
   const [parameters, setParameters] = useState<Record<string, unknown>>(() => defaultParameters(provider.parameters_schema));
   const [inputs, setInputs] = useState<string[]>([]);
   const [kind, setKind] = useState<string>(provider.kinds[0]?.id ?? "");
+  // Why a plugin's form says the run cannot be started yet (`onProblemsChange`).
+  const [formProblems, setFormProblems] = useState<string[]>([]);
 
   // A different provider starts from its own defaults.
   useEffect(() => {
     setParameters(defaultParameters(provider.parameters_schema));
     setInputs([]);
     setKind(provider.kinds[0]?.id ?? "");
+    setFormProblems([]);
   }, [provider.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const custom = resolveSimulationProviderUi(contextFor(""), provider).parameters;
   const missing = missingRequired(provider.parameters_schema, parameters);
   // A subject is chosen and this provider cannot take its kind: not startable, and says why.
   const cannotTake = subject !== null && !providerAccepts(provider, subject.kind);
+  // Only a plugin's form reports problems; the generic form's are the schema's `required`.
+  const blocked = !!custom?.ui.renderParameters && formProblems.length > 0;
 
   return (
     <div className="flex flex-col gap-1.5 p-1 bg-[var(--ada-panel-surface)] rounded-sm">
@@ -382,6 +421,7 @@ const StartForm: React.FC<{ scope: string; provider: SimulationProviderInfo; sub
             inputs,
             onInputsChange: setInputs,
             subject: formSubject(provider, subject),
+            onProblemsChange: setFormProblems,
           })}
         </ErrorBoundary>
       ) : (
@@ -391,7 +431,7 @@ const StartForm: React.FC<{ scope: string; provider: SimulationProviderInfo; sub
         <button
           type="button"
           className={BUTTON}
-          disabled={starting || !provider.online || missing.length > 0 || cannotTake}
+          disabled={starting || !provider.online || missing.length > 0 || cannotTake || blocked}
           title={
             !provider.online
               ? "No worker serving this provider is online"
@@ -399,7 +439,9 @@ const StartForm: React.FC<{ scope: string; provider: SimulationProviderInfo; sub
                 ? `${provider.title} ${doesNotTake(subject!.kind)}`
                 : missing.length > 0
                   ? `Fill in: ${missing.join(", ")}`
-                  : undefined
+                  : blocked
+                    ? formProblems.join("\n")
+                    : undefined
           }
           onClick={() =>
             void startRun(scope, {
@@ -408,6 +450,8 @@ const StartForm: React.FC<{ scope: string; provider: SimulationProviderInfo; sub
               inputs,
               ...(kind ? { kind } : {}),
               ...(subject ? { subject: { kind: subject.kind, key: subject.key } } : {}),
+              // An FEA object's runs are filed in its batch: the object lists them by its id.
+              ...(subject?.batch && !cannotTake ? { batch: subject.batch } : {}),
             })
           }
         >
@@ -618,6 +662,13 @@ export const SimulationsBody: React.FC<{ initialRunsOpen?: boolean }> = ({ initi
   const modeBatches = modeFilter ? batches.filter((b) => providerShownInMode(b.provider, mode)) : batches;
 
   const groups = useMemo(() => providersByDomain(domains, modeProviders), [domains, modeProviders]);
+  // The "Kind" filter offers every domain something here belongs to: a provider OR a run or batch.
+  // By providers alone it went missing exactly when it was needed -- one FEA provider online and
+  // thousands of robot runs listed (their provider offline) left the FEA runs to be scrolled for.
+  const filterDomains = useMemo(
+    () => domainsInView(domains, groups.map((g) => g.domain.id), [...modeRuns, ...modeBatches].map((r) => r.provider.domain)),
+    [domains, groups, modeRuns, modeBatches],
+  );
   const shownGroups = domainFilter ? groups.filter((g) => g.domain.id === domainFilter) : groups;
   const shownRuns = domainFilter ? modeRuns.filter((r) => r.provider.domain === domainFilter) : modeRuns;
   const shownBatches = domainFilter ? modeBatches.filter((b) => b.provider.domain === domainFilter) : modeBatches;
@@ -675,18 +726,19 @@ export const SimulationsBody: React.FC<{ initialRunsOpen?: boolean }> = ({ initi
 
   return (
     <div className="flex flex-col gap-2 text-xs text-[var(--ada-panel-text)] min-w-0">
-      {groups.length > 1 && (
+      {filterDomains.length > 1 && (
         <label className="flex items-center gap-2">
           <span className="text-[var(--ada-panel-text)]">Kind</span>
           <select
             className="text-gray-100 bg-gray-700 border border-gray-600 rounded-sm px-1 py-0.5"
+            aria-label="Kind of simulation"
             value={domainFilter}
             onChange={(e) => setDomainFilter(e.target.value)}
           >
             <option value="">All</option>
-            {groups.map((g) => (
-              <option key={g.domain.id} value={g.domain.id}>
-                {g.domain.title}
+            {filterDomains.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.title}
               </option>
             ))}
           </select>

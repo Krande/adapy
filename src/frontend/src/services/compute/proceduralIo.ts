@@ -27,7 +27,7 @@ import {
 } from "./executionPolicy";
 import {bakedEngineWheel, type ListedEngine} from "./proceduralBrowserEngine";
 
-export type ProceduralIoAction = "export_xlsx" | "import_xlsx" | "propose_relocations" | "export_model";
+export type ProceduralIoAction = "export_xlsx" | "import_xlsx" | "propose_relocations" | "export_model" | "bind_dexpi";
 export type ProceduralModelFormat = "ifc" | "gxml" | "gnx";
 
 export interface ProceduralIoTask {
@@ -62,7 +62,8 @@ export function proceduralIoQualifier(slug: string | null | undefined): string {
 /** Where the browser runs this task, or why it cannot. */
 export function proceduralIoRoute(task: ProceduralIoTask): ProceduralIoRoute {
     const {action, slug, engines, manifest} = task;
-    if (action === "propose_relocations") return {kind: "browser", engine: null, engineId: null};
+    // Binding a P&ID is core's (ada.cadit.dexpi.bind), whatever engine compiles the model.
+    if (action === "propose_relocations" || action === "bind_dexpi") return {kind: "browser", engine: null, engineId: null};
     if (action === "export_model") {
         // The server's export-model is the built-in engine's alone; another engine's
         // refusal is the worker's to give, as before.

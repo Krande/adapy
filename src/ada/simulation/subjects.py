@@ -8,7 +8,11 @@ this module. A run is started on a subject by naming its kind and key
 (``POST /scopes/{scope}/simulations`` with ``subject``), and the provider finds it as
 ``case.subject``.
 
-The one kind so far is ``weld-assembly``: a part with welds assigned -- its members as closed
+``fem-model`` is a finite element mesh (:data:`FEM_MODEL_KIND`): a file of a format ``ada.fem`` reads,
+told by its suffix (:data:`FEM_MODEL_SUFFIXES`). Any mesh in a scope can be offered as one ("Run FEA on
+this"), and an FEA provider that accepts it analyses it.
+
+The other kind is ``weld-assembly``: a part with welds assigned -- its members as closed
 triangle meshes and each weld's root line with the two face normals at the seam. Its file is JSON
 (``application/json``; gzip is allowed, ``.json.gz``, and found by its magic) of schema
 :data:`WELD_ASSEMBLY_SCHEMA` or :data:`WELD_ASSEMBLY_SCHEMA_CURVED`, in metres, in the PART FRAME (+Z
@@ -58,6 +62,10 @@ from typing import Any, Iterable, Mapping
 
 __all__ = [
     "SUBJECT_KINDS",
+    "FEM_MODEL_KIND",
+    "FEM_MODEL_MEDIA_TYPE",
+    "FEM_MODEL_SUFFIXES",
+    "is_fem_model_key",
     "WELD_ASSEMBLY_KIND",
     "WELD_ASSEMBLY_MEDIA_TYPE",
     "WELD_ASSEMBLY_SCHEMA",
@@ -84,6 +92,23 @@ WELD_ASSEMBLY_SCHEMA_CURVED = "ada-weld-assembly/2"
 #: The schemas :func:`parse_weld_assembly` reads.
 WELD_ASSEMBLY_SCHEMAS = (WELD_ASSEMBLY_SCHEMA, WELD_ASSEMBLY_SCHEMA_CURVED)
 WELD_ASSEMBLY_MEDIA_TYPE = "application/json"
+
+#: A finite element model: a mesh (nodes, elements, sections, sets) in one of the FEM formats the
+#: readers of ``ada.fem`` read -- a Sesam ``.FEM`` deck (what the viewer's Mesh writes), an Abaqus or
+#: CalculiX ``.inp``, a Code_Aster ``.med``. Its supports, loads and steps, if any, are the model's
+#: own; an FEA provider says in its parameters what it adds to them. The format is the file's suffix.
+FEM_MODEL_KIND = "fem-model"
+FEM_MODEL_MEDIA_TYPE = "application/octet-stream"
+#: The suffixes (lower case) of a ``fem-model`` subject's file, by FEM format. ``.adafea`` is the ADA Studio FEA
+#: object (``ada.simulation.fea_object``): a mesh by reference plus its analysis settings, solved by any FEA provider.
+FEM_MODEL_SUFFIXES = {".fem": "sesam", ".inp": "abaqus", ".med": "code_aster", ".adafea": "ada-fea"}
+
+
+def is_fem_model_key(key: str) -> bool:
+    """Whether a storage key names a file that can be offered as a ``fem-model`` subject."""
+    name = key.rsplit("/", 1)[-1].lower()
+    return any(name.endswith(s) for s in FEM_MODEL_SUFFIXES)
+
 
 #: Steel, for a member whose material does not say [kg/m3].
 STEEL_DENSITY = 7850.0
@@ -114,6 +139,14 @@ SUBJECT_KINDS: dict[str, SubjectKind] = {
             f"with the two face normals at the seam ({WELD_ASSEMBLY_SCHEMA}; {WELD_ASSEMBLY_SCHEMA_CURVED} "
             "for curved and closed seams).",
             WELD_ASSEMBLY_MEDIA_TYPE,
+        ),
+        SubjectKind(
+            FEM_MODEL_KIND,
+            "FE model",
+            "A finite element mesh in a format ada.fem reads: a Sesam .FEM deck (the viewer's Mesh), an "
+            "Abaqus .inp or a Code_Aster .med; or an ADA Studio FEA object (.adafea: a mesh by reference "
+            "with its analysis settings). An FEA provider that accepts it analyses it.",
+            FEM_MODEL_MEDIA_TYPE,
         ),
     )
 }

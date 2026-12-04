@@ -62,10 +62,66 @@ const CENTER = 0.4;
 const EDGE_BAND = 0.25;
 
 /**
+ * How deep a node's edge drop zones are, per kind of node: a fraction of the node's size along
+ * that axis, clamped to a range in px, so a zone scales with what it splits but neither vanishes
+ * on a small group nor becomes a slab across a large view.
+ *
+ * The conventions this follows (dockable editors and docking libraries): an edge zone of 20-25 %
+ * of the TARGET panel, not of the window (dockview's default activation size is 20 %, golden-layout
+ * and FlexLayout use 25 %), with the rest of a group its centre, which stacks the panel there as a
+ * tab; a translucent preview of where the panel lands (half the target at an edge, all of it in
+ * the centre); and a drag threshold of a few px before any of it shows.
+ *
+ *   - `edges`: the view, which only splits (its middle is free to float a window over). Its zones
+ *     were a quarter of the view each way -- a quarter of the height across the whole width at the
+ *     top and the bottom; now a fifth, and at most 96 px deep.
+ *   - `all`: a group of the grid. A quarter of it each way, 24 to 120 px, and never more than 40 %,
+ *     so a centre is always left to stack into.
+ */
+export const DOCK_ZONE_GEOMETRY = {
+  edges: { fraction: 0.2, min: 32, max: 96, cap: 0.5 },
+  all: { fraction: 0.25, min: 24, max: 120, cap: 0.4 },
+} as const;
+
+/** The pointer travel, in px, before dragging a window by its title bar starts docking (tabs use the same). */
+export const DOCK_DRAG_THRESHOLD_PX = 5;
+
+/** The depth of a node's edge zone along an axis `size` px long. */
+export function edgeZoneDepth(size: number, mode: "edges" | "all"): number {
+  const g = DOCK_ZONE_GEOMETRY[mode];
+  return Math.min(Math.max(g.fraction * size, g.min), g.max, g.cap * size);
+}
+
+/**
+ * Where in a node `w` x `h` px a pointer at (`x`, `y`) -- px from the node's top left -- drops.
+ * An edge when the pointer is within that edge's zone (`edgeZoneDepth`); in a corner, where two
+ * zones meet, the one the pointer is deeper inside, relative to its depth. Outside every zone:
+ * `"all"` its middle (`"center"`), `"edges"` nowhere (null). Pure: the drop-zone geometry.
+ */
+export function dropEdgeIn(x: number, y: number, w: number, h: number, mode: "edges" | "all"): DropEdge | null {
+  if (!(w > 0) || !(h > 0)) return null;
+  const dx = edgeZoneDepth(w, mode);
+  const dy = edgeZoneDepth(h, mode);
+  const candidates: [DropEdge, number][] = [
+    ["left", x / dx],
+    ["right", (w - x) / dx],
+    ["top", y / dy],
+    ["bottom", (h - y) / dy],
+  ];
+  let best: [DropEdge, number] | null = null;
+  for (const c of candidates) if (c[1] < 1 && (!best || c[1] < best[1])) best = c;
+  if (best) return best[0];
+  return mode === "all" ? "center" : null;
+}
+
+/**
  * Where in a node a pointer at (`rx`, `ry`) -- its position as fractions of
  * the node's width and height -- drops. `"all"`: its middle when within it,
  * else the nearest edge. `"edges"`: the nearest edge within `EDGE_BAND` of it,
  * else nowhere (null), so the rest of the node is free to float a panel over.
+ *
+ * Kept for callers that have only fractions; the hit test (`dropTargetAt`) now uses the node's
+ * size in px (`dropEdgeIn`).
  */
 export function edgeAt(rx: number, ry: number, mode: "edges" | "all"): DropEdge | null {
   if (mode === "all" && Math.abs(rx - 0.5) <= CENTER / 2 && Math.abs(ry - 0.5) <= CENTER / 2) return "center";
@@ -97,7 +153,7 @@ export function dropTargetAt(elements: readonly DropCandidate[], x = 0, y = 0): 
     if (edges === "edges" || edges === "all") {
       const r = target.getBoundingClientRect?.();
       if (!r || r.width <= 0 || r.height <= 0) continue;
-      const edge = edgeAt((x - r.left) / r.width, (y - r.top) / r.height, edges);
+      const edge = dropEdgeIn(x - r.left, y - r.top, r.width, r.height, edges);
       if (!edge) continue;
       return { zone, index: null, edge };
     }

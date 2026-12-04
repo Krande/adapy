@@ -49,8 +49,15 @@ function saveSettings(settings: ExportSettings) {
  * aspect / frame rate / overlay options, progress and cancel. A time history
  * exports every frame of the run; a static step or mode shape one cycle of its
  * deformation sweep. */
-const AnimationExportButton: React.FC = () => {
-    const timeHistory = useFeaAnimationStore((s) => s.timeHistory);
+const AnimationExportButton: React.FC<{
+    /** What it exports: the FEA result (default), or the playback clock's animation -- its play range,
+     *  else all of it -- as the Timeline panel shows it. Either is filmed through a scene camera the
+     *  view looks through. */
+    source?: "fea" | "timeline";
+}> = ({source = "fea"}) => {
+    const feaTimeHistory = useFeaAnimationStore((s) => s.timeHistory);
+    // The clock's animation always has a frame rate to choose.
+    const timeHistory = source === "timeline" || feaTimeHistory;
     const [open, setOpen] = useState(false);
     const [settings, setSettings] = useState<ExportSettings>(loadSettings);
     const [progress, setProgress] = useState<ExportProgress | null>(null);
@@ -77,8 +84,9 @@ const AnimationExportButton: React.FC = () => {
         abortRef.current = controller;
         setProgress({done: 0, total: 0});
         try {
-            const {exportFeaAnimation} = await import("@/utils/scene/fea/animationExport/exportAnimation");
-            await exportFeaAnimation({settings, signal: controller.signal, onProgress: setProgress});
+            const m = await import("@/utils/scene/fea/animationExport/exportAnimation");
+            const exporter = source === "timeline" ? m.exportTimelineAnimation : m.exportFeaAnimation;
+            await exporter({settings, signal: controller.signal, onProgress: setProgress});
         } catch (err) {
             if (!(err instanceof DOMException && err.name === "AbortError")) {
                 setError(err instanceof Error ? err.message : String(err));
@@ -192,7 +200,7 @@ const AnimationExportButton: React.FC = () => {
                             checked={settings.legend}
                             onChange={(e) => update({legend: e.target.checked})}
                         />
-                        <span>Legend and time</span>
+                        <span>{source === "timeline" ? "Time" : "Legend and time"}</span>
                     </label>
                     <label className="flex items-center gap-2">
                         <input

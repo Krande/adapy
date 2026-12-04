@@ -892,8 +892,20 @@ def build_polycurve(
 
         return [LineSegment(p1=local_points2d[0], p2=local_points2d[1])]
 
-    local_points2d = _merge_repeated_points(local_points2d, is_closed)
-    segc = SegCreator(local_points2d, tol=tol, debug=debug, debug_name=debug_name, is_closed=is_closed)
+    given_tol = tol
+    n_given = len(local_points2d)
+    local_points2d = _merge_repeated_points(
+        local_points2d, is_closed, atol=_degenerate_edge_length(local_points2d, tol)
+    )
+    if is_closed and n_given >= 3 and len(local_points2d) < 3:
+        raise ValueError(
+            f"The closed curve has {len(local_points2d)} distinct point(s) of the {n_given} given: "
+            "the outline has no area to build."
+        )
+    tol = _feature_tolerance(local_points2d, tol, is_closed)
+    segc = SegCreator(
+        local_points2d, tol=tol, debug=debug, debug_name=debug_name or "PolyCurveDebugging", is_closed=is_closed
+    )
     segments = segc.build()
     if (
         is_closed
@@ -902,10 +914,55 @@ def build_polycurve(
         and not any(s.__class__.__name__ == "ArcSegment" for s in segments)
     ):
         raise ValueError(
-            f"The closed curve collapsed to {len(segments)} straight segment(s): its edges are shorter than the "
-            f"point tolerance ({tol}) and were merged away. Pass a smaller `tol` for a profile this thin or small."
+            f"The closed curve collapsed to {len(segments)} straight segment(s) from {len(local_points2d)} "
+            f"distinct points (point tolerance {given_tol}, {tol} used): the outline has no area to build."
         )
     return segments
+
+
+#: An edge shorter than this fraction of the outline's bounding-box diagonal is a repeated point (float noise
+#: of a vertex written twice), not geometry: 3 µm on a 300 mm section, 0.1 mm on a 10 m plate.
+DEGENERATE_EDGE_REL = 1e-5
+
+#: When an outline has real edges shorter than the point tolerance, the tolerance used is this fraction of
+#: its shortest edge, so every edge survives and the corners still snap where they should.
+SHORT_EDGE_TOL_FRACTION = 0.1
+
+
+def _bbox_diagonal(points: list[tuple]) -> float:
+    xy = np.asarray([p[:2] for p in points], dtype=float)
+    if len(xy) == 0:
+        return 0.0
+    return float(np.linalg.norm(xy.max(axis=0) - xy.min(axis=0)))
+
+
+def _degenerate_edge_length(points: list[tuple], tol: float) -> float:
+    """How short an edge must be to be a repeated point rather than geometry: a size-relative sliver
+    (:data:`DEGENERATE_EDGE_REL` of the bounding-box diagonal), never more than ``tol``, never under 1e-9."""
+    return min(tol, max(1e-9, DEGENERATE_EDGE_REL * _bbox_diagonal(points)))
+
+
+def _feature_tolerance(points: list[tuple], tol: float, is_closed: bool) -> float:
+    """The point tolerance ``points`` can be built with without losing any of its edges.
+
+    ``tol`` (1 mm by default) is the distance under which the segment builder treats two points as one and
+    drops the edge between them. That is right for noise, and wrong for a real edge: a 0.5 mm chamfer on a
+    12 mm plate strip, or a whole profile a millimetre across, lost its short edges, leaving a gap OCC could
+    not make a face of, or a curve with no area at all. Repeated points are merged before this is asked
+    (:func:`_degenerate_edge_length`), so every edge left is real: where the shortest of them is under
+    ``tol``, the tolerance becomes :data:`SHORT_EDGE_TOL_FRACTION` of it. An outline whose edges are all at
+    least ``tol`` long is built exactly as before."""
+    n = len(points)
+    if n < 2:
+        return tol
+    xy = np.asarray([p[:2] for p in points], dtype=float)
+    edges = np.diff(xy, axis=0)
+    if is_closed:
+        edges = np.vstack([edges, xy[0] - xy[-1]])
+    shortest = float(np.min(np.linalg.norm(edges, axis=1)))
+    if shortest >= tol:
+        return tol
+    return max(shortest * SHORT_EDGE_TOL_FRACTION, 1e-12)
 
 
 def _merge_repeated_points(points: list[tuple], is_closed: bool, atol: float = 1e-9) -> list[tuple]:

@@ -382,6 +382,24 @@ class TopoEquipment(_TopoConfigBoundModel):
 
     LOADCASE_NAME: Annotated[str | None, Field(description="Loadcase to place Equipment")] = ""
 
+    # Ports of THIS equipment, on top of whatever its type (DESCRIPTION: a catalog slug or an
+    # archetype) gives it -- the nozzles a P&ID import binds to the unit (see
+    # ``ada.cadit.dexpi.bind``). Each entry has the catalog port shape (``name``, ``position`` local
+    # to the base centre, ``direction_vector``, ``direction``, ``category``, ``nominal_diameter``,
+    # ...); an entry named like a type port replaces it. None (the default) leaves a document that
+    # never used it byte-identical.
+    PORTS: Annotated[
+        list[dict[str, Any]] | None,
+        Field(
+            description=(
+                "Ports of this equipment in addition to its type's (an entry with a type port's name "
+                "replaces it): name, position (local to the base centre), direction_vector, direction, "
+                "category, nominal_diameter. Written by a P&ID (DEXPI) import."
+            ),
+            json_schema_extra={"excel": {"codec": "jsonlist"}},
+        ),
+    ] = None
+
     _origin: ada.Point = PrivateAttr(default=None)
     _geom_resolved: bool = PrivateAttr(default=False)
 
@@ -678,6 +696,15 @@ class TopoSystem(_TopoConfigBoundModel):
         Literal["piping", "duct", "cable", "electrical"], Field(description="Service type of the system")
     ] = "piping"
     MEDIUM: Annotated[str | None, Field(description="Conveyed medium, e.g. 'water' or 'air'")] = None
+    NOMINAL_DIAMETER: Annotated[
+        float | None,
+        Field(
+            description=(
+                "Nominal diameter of a piping run in metres (DN 100 = 0.1); the routed pipe takes the "
+                "matching outside diameter. Unset keeps the default pipe size."
+            )
+        ),
+    ] = None
     CONNECTIONS: Annotated[
         list[SystemConnection],
         Field(
@@ -1124,7 +1151,7 @@ _FIELD_HELP_ENTITIES: dict[str, type[BaseModel]] = {
 }
 
 # Columns that are not one value a user types: carried, never shown as a field.
-_FIELD_HELP_SKIP = {"METADATA"}
+_FIELD_HELP_SKIP = {"METADATA", "PORTS"}
 
 
 def entity_field_help() -> dict[str, dict[str, str]]:

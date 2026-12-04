@@ -47,11 +47,37 @@ def el_to_beam(bm_el: ET.Element, parent: Part, edge_curve_resolver=None, hinges
 
     if len(segs) > 0:
         apply_offsets_and_alignments(name, bm_el, segs)
+        keep_no_offset_on_centroid(segs)
         apply_end_hinges(bm_el, segs, hinges)
     else:
         logger.warning(f"No segments found for beam {name}")
 
     return segs
+
+
+def keep_no_offset_on_centroid(segs: list["Beam"]) -> None:
+    """A GeniE beam with no curve offset has its section centroid on its node line. So does an adapy beam
+    that states none -- unless ``Config().geom_beam_no_offset_reference`` is ``"origin"``, which puts the
+    profile origin there. Then an angle or a T read with no offset states the zero curve offset to its
+    centroid as numbers (``e = centroid shift``: ``curve_offset_local`` is then ``-e + shift = 0``), so it
+    stays where GeniE has it."""
+    from ada.api.beams.justification import (
+        beam_no_offset_reference,
+        section_centroid_offset_local,
+    )
+
+    if beam_no_offset_reference() != "origin":
+        return
+    for seg in segs:
+        if type(seg) is not Beam or seg.offset_helper.has_offset_intent():
+            continue  # a straight beam's offset only: a curved segment has no curve offset to hold it
+        shift = section_centroid_offset_local(seg.section, strict=False)
+        if not np.any(shift):
+            continue
+        e = np.asarray(convert_offset_to_global_csys(shift, seg), dtype=float)
+        seg.e1 = Direction(*e)
+        seg.e2 = Direction(*e)
+        seg.justification = Justification.CUSTOM
 
 
 def apply_offsets_and_alignments(name: str, bm_el: ET.Element, segs: list["Beam"]):

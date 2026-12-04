@@ -25,6 +25,9 @@ export interface SimulationSubject {
   readonly label: string;
   /** Who offered it, for a person ("Connection studio"); a plugin's id when it did not say. */
   readonly source?: string;
+  /** The run batch every run started on it is filed in: an ADA Studio FEA object's (`fea-<id>`), so the
+   *  object lists its runs by its id. */
+  readonly batch?: { readonly id: string; readonly label: string; readonly source?: { readonly kind: "group" | "node" | "fea-object"; readonly key: string } };
 }
 
 /** What identifies an offer: the same file in the same scope is one subject. */

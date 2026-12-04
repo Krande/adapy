@@ -1,0 +1,217 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The P&ID of the "two-storey module" demo with a process loop over both floors: the pump in the
+  Workshop draws from the Tank in the Store, pushes through a cartridge Filter upstairs in the
+  Office, and the filtrate drops back into the Tank. Tags match the equipment names of the
+  procedural demo model (Pump, Tank, Filter), so importing it into that model binds all three
+  without a mapping. The Switchboard is not on this P&ID: DEXPI carries piping and instrument
+  signal lines, not power cabling, so it stays unconnected.
+
+  Line 100 (DN100): Tank outlet N1 -> ball valve HV-100 -> Pump suction S (ground floor).
+  Line 101 (DN80):  Pump discharge D -> check valve NRV-101 -> Filter inlet N1 (up through the deck).
+  Line 102 (DN80):  Filter outlet N2 -> ball valve HV-102 -> Tank return N2 (back down through the deck).
+-->
+<PlantModel>
+  <PlantInformation OriginatingSystem="adapy" OriginatingSystemVendor="adapy" SchemaVersion="4.1.1" Units="mm" ProjectName="Two-storey module, process loop" />
+  <Equipment ID="Tank-1" ComponentClass="Tank">
+    <GenericAttributes Set="DexpiAttributes" Number="2">
+      <GenericAttribute Name="TagNameAssignmentClass" Format="string" Value="Tank" />
+      <GenericAttribute Name="EquipmentDescriptionAssignmentClass" Format="string" Value="Process water tank" />
+    </GenericAttributes>
+    <Position>
+      <Location X="300" Y="100" Z="0" />
+      <Axis X="0" Y="0" Z="1" />
+      <Reference X="1" Y="0" Z="0" />
+    </Position>
+    <Nozzle ID="Tank-1-N1" ComponentClass="Nozzle">
+      <GenericAttributes Set="DexpiAttributes" Number="1">
+        <GenericAttribute Name="SubTagNameAssignmentClass" Format="string" Value="N1" />
+      </GenericAttributes>
+      <ConnectionPoints NumPoints="2" FlowOut="1">
+        <Node ID="Tank-1-N1-DefaultNode" />
+        <Node ID="Tank-1-N1-Node-1" Type="process">
+          <GenericAttributes Set="DexpiAttributes" Number="2">
+            <GenericAttribute Name="NominalDiameterNumericalValueRepresentationAssignmentClass" Format="string" Value="100" />
+            <GenericAttribute Name="NominalDiameterTypeRepresentationAssignmentClass" Format="string" Value="DN" />
+          </GenericAttributes>
+        </Node>
+      </ConnectionPoints>
+    </Nozzle>
+    <Nozzle ID="Tank-1-N2" ComponentClass="Nozzle">
+      <GenericAttributes Set="DexpiAttributes" Number="1">
+        <GenericAttribute Name="SubTagNameAssignmentClass" Format="string" Value="N2" />
+      </GenericAttributes>
+      <ConnectionPoints NumPoints="2" FlowIn="1">
+        <Node ID="Tank-1-N2-DefaultNode" />
+        <Node ID="Tank-1-N2-Node-1" Type="process">
+          <GenericAttributes Set="DexpiAttributes" Number="2">
+            <GenericAttribute Name="NominalDiameterNumericalValueRepresentationAssignmentClass" Format="string" Value="80" />
+            <GenericAttribute Name="NominalDiameterTypeRepresentationAssignmentClass" Format="string" Value="DN" />
+          </GenericAttributes>
+        </Node>
+      </ConnectionPoints>
+    </Nozzle>
+  </Equipment>
+  <Equipment ID="CentrifugalPump-1" ComponentClass="CentrifugalPump">
+    <GenericAttributes Set="DexpiAttributes" Number="2">
+      <GenericAttribute Name="TagNameAssignmentClass" Format="string" Value="Pump" />
+      <GenericAttribute Name="EquipmentDescriptionAssignmentClass" Format="string" Value="Circulation pump" />
+    </GenericAttributes>
+    <Position>
+      <Location X="100" Y="100" Z="0" />
+      <Axis X="0" Y="0" Z="1" />
+      <Reference X="1" Y="0" Z="0" />
+    </Position>
+    <Nozzle ID="CentrifugalPump-1-S" ComponentClass="Nozzle">
+      <GenericAttributes Set="DexpiAttributes" Number="1">
+        <GenericAttribute Name="SubTagNameAssignmentClass" Format="string" Value="S" />
+      </GenericAttributes>
+      <ConnectionPoints NumPoints="2" FlowIn="1">
+        <Node ID="CentrifugalPump-1-S-DefaultNode" />
+        <Node ID="CentrifugalPump-1-S-Node-1" Type="process">
+          <GenericAttributes Set="DexpiAttributes" Number="2">
+            <GenericAttribute Name="NominalDiameterNumericalValueRepresentationAssignmentClass" Format="string" Value="100" />
+            <GenericAttribute Name="NominalDiameterTypeRepresentationAssignmentClass" Format="string" Value="DN" />
+          </GenericAttributes>
+        </Node>
+      </ConnectionPoints>
+    </Nozzle>
+    <Nozzle ID="CentrifugalPump-1-D" ComponentClass="Nozzle">
+      <GenericAttributes Set="DexpiAttributes" Number="1">
+        <GenericAttribute Name="SubTagNameAssignmentClass" Format="string" Value="D" />
+      </GenericAttributes>
+      <ConnectionPoints NumPoints="2" FlowOut="1">
+        <Node ID="CentrifugalPump-1-D-DefaultNode" />
+        <Node ID="CentrifugalPump-1-D-Node-1" Type="process">
+          <GenericAttributes Set="DexpiAttributes" Number="2">
+            <GenericAttribute Name="NominalDiameterNumericalValueRepresentationAssignmentClass" Format="string" Value="80" />
+            <GenericAttribute Name="NominalDiameterTypeRepresentationAssignmentClass" Format="string" Value="DN" />
+          </GenericAttributes>
+        </Node>
+      </ConnectionPoints>
+    </Nozzle>
+  </Equipment>
+  <Equipment ID="Filter-1" ComponentClass="Filter">
+    <GenericAttributes Set="DexpiAttributes" Number="2">
+      <GenericAttribute Name="TagNameAssignmentClass" Format="string" Value="Filter" />
+      <GenericAttribute Name="EquipmentDescriptionAssignmentClass" Format="string" Value="Cartridge filter" />
+    </GenericAttributes>
+    <Position>
+      <Location X="200" Y="200" Z="0" />
+      <Axis X="0" Y="0" Z="1" />
+      <Reference X="1" Y="0" Z="0" />
+    </Position>
+    <Nozzle ID="Filter-1-N1" ComponentClass="Nozzle">
+      <GenericAttributes Set="DexpiAttributes" Number="1">
+        <GenericAttribute Name="SubTagNameAssignmentClass" Format="string" Value="N1" />
+      </GenericAttributes>
+      <ConnectionPoints NumPoints="2" FlowIn="1">
+        <Node ID="Filter-1-N1-DefaultNode" />
+        <Node ID="Filter-1-N1-Node-1" Type="process">
+          <GenericAttributes Set="DexpiAttributes" Number="2">
+            <GenericAttribute Name="NominalDiameterNumericalValueRepresentationAssignmentClass" Format="string" Value="80" />
+            <GenericAttribute Name="NominalDiameterTypeRepresentationAssignmentClass" Format="string" Value="DN" />
+          </GenericAttributes>
+        </Node>
+      </ConnectionPoints>
+    </Nozzle>
+    <Nozzle ID="Filter-1-N2" ComponentClass="Nozzle">
+      <GenericAttributes Set="DexpiAttributes" Number="1">
+        <GenericAttribute Name="SubTagNameAssignmentClass" Format="string" Value="N2" />
+      </GenericAttributes>
+      <ConnectionPoints NumPoints="2" FlowOut="1">
+        <Node ID="Filter-1-N2-DefaultNode" />
+        <Node ID="Filter-1-N2-Node-1" Type="process">
+          <GenericAttributes Set="DexpiAttributes" Number="2">
+            <GenericAttribute Name="NominalDiameterNumericalValueRepresentationAssignmentClass" Format="string" Value="80" />
+            <GenericAttribute Name="NominalDiameterTypeRepresentationAssignmentClass" Format="string" Value="DN" />
+          </GenericAttributes>
+        </Node>
+      </ConnectionPoints>
+    </Nozzle>
+  </Equipment>
+  <PipingNetworkSystem ID="PipingNetworkSystem-100" ComponentClass="PipingNetworkSystem">
+    <GenericAttributes Set="DexpiAttributes" Number="5">
+      <GenericAttribute Name="LineNumberAssignmentClass" Format="string" Value="100" />
+      <GenericAttribute Name="FluidCodeAssignmentClass" Format="string" Value="PW" />
+      <GenericAttribute Name="PipingClassCodeAssignmentClass" Format="string" Value="A1" />
+      <GenericAttribute Name="NominalDiameterNumericalValueRepresentationAssignmentClass" Format="string" Value="100" />
+      <GenericAttribute Name="NominalDiameterTypeRepresentationAssignmentClass" Format="string" Value="DN" />
+    </GenericAttributes>
+    <PipingNetworkSegment ID="PipingNetworkSegment-100-1" ComponentClass="PipingNetworkSegment">
+      <GenericAttributes Set="DexpiAttributes" Number="1">
+        <GenericAttribute Name="SegmentNumberAssignmentClass" Format="string" Value="1" />
+      </GenericAttributes>
+      <PipingComponent ID="BallValve-100" ComponentClass="BallValve">
+        <GenericAttributes Set="DexpiAttributes" Number="3">
+          <GenericAttribute Name="TagNameAssignmentClass" Format="string" Value="HV-100" />
+          <GenericAttribute Name="NominalDiameterNumericalValueRepresentationAssignmentClass" Format="string" Value="100" />
+          <GenericAttribute Name="NominalDiameterTypeRepresentationAssignmentClass" Format="string" Value="DN" />
+        </GenericAttributes>
+        <ConnectionPoints NumPoints="3" FlowIn="1" FlowOut="2">
+          <Node ID="BallValve-100-DefaultNode" />
+          <Node ID="BallValve-100-Node-1" Type="process" />
+          <Node ID="BallValve-100-Node-2" Type="process" />
+        </ConnectionPoints>
+      </PipingComponent>
+      <Connection FromID="Tank-1-N1" FromNode="1" ToID="BallValve-100" ToNode="1" />
+      <Connection FromID="BallValve-100" FromNode="2" ToID="CentrifugalPump-1-S" ToNode="1" />
+    </PipingNetworkSegment>
+  </PipingNetworkSystem>
+  <PipingNetworkSystem ID="PipingNetworkSystem-101" ComponentClass="PipingNetworkSystem">
+    <GenericAttributes Set="DexpiAttributes" Number="5">
+      <GenericAttribute Name="LineNumberAssignmentClass" Format="string" Value="101" />
+      <GenericAttribute Name="FluidCodeAssignmentClass" Format="string" Value="PW" />
+      <GenericAttribute Name="PipingClassCodeAssignmentClass" Format="string" Value="A1" />
+      <GenericAttribute Name="NominalDiameterNumericalValueRepresentationAssignmentClass" Format="string" Value="80" />
+      <GenericAttribute Name="NominalDiameterTypeRepresentationAssignmentClass" Format="string" Value="DN" />
+    </GenericAttributes>
+    <PipingNetworkSegment ID="PipingNetworkSegment-101-1" ComponentClass="PipingNetworkSegment">
+      <GenericAttributes Set="DexpiAttributes" Number="1">
+        <GenericAttribute Name="SegmentNumberAssignmentClass" Format="string" Value="1" />
+      </GenericAttributes>
+      <PipingComponent ID="CheckValve-101" ComponentClass="SwingCheckValve">
+        <GenericAttributes Set="DexpiAttributes" Number="3">
+          <GenericAttribute Name="TagNameAssignmentClass" Format="string" Value="NRV-101" />
+          <GenericAttribute Name="NominalDiameterNumericalValueRepresentationAssignmentClass" Format="string" Value="80" />
+          <GenericAttribute Name="NominalDiameterTypeRepresentationAssignmentClass" Format="string" Value="DN" />
+        </GenericAttributes>
+        <ConnectionPoints NumPoints="3" FlowIn="1" FlowOut="2">
+          <Node ID="CheckValve-101-DefaultNode" />
+          <Node ID="CheckValve-101-Node-1" Type="process" />
+          <Node ID="CheckValve-101-Node-2" Type="process" />
+        </ConnectionPoints>
+      </PipingComponent>
+      <Connection FromID="CentrifugalPump-1-D" FromNode="1" ToID="CheckValve-101" ToNode="1" />
+      <Connection FromID="CheckValve-101" FromNode="2" ToID="Filter-1-N1" ToNode="1" />
+    </PipingNetworkSegment>
+  </PipingNetworkSystem>
+  <PipingNetworkSystem ID="PipingNetworkSystem-102" ComponentClass="PipingNetworkSystem">
+    <GenericAttributes Set="DexpiAttributes" Number="5">
+      <GenericAttribute Name="LineNumberAssignmentClass" Format="string" Value="102" />
+      <GenericAttribute Name="FluidCodeAssignmentClass" Format="string" Value="PW" />
+      <GenericAttribute Name="PipingClassCodeAssignmentClass" Format="string" Value="A1" />
+      <GenericAttribute Name="NominalDiameterNumericalValueRepresentationAssignmentClass" Format="string" Value="80" />
+      <GenericAttribute Name="NominalDiameterTypeRepresentationAssignmentClass" Format="string" Value="DN" />
+    </GenericAttributes>
+    <PipingNetworkSegment ID="PipingNetworkSegment-102-1" ComponentClass="PipingNetworkSegment">
+      <GenericAttributes Set="DexpiAttributes" Number="1">
+        <GenericAttribute Name="SegmentNumberAssignmentClass" Format="string" Value="1" />
+      </GenericAttributes>
+      <PipingComponent ID="BallValve-102" ComponentClass="BallValve">
+        <GenericAttributes Set="DexpiAttributes" Number="3">
+          <GenericAttribute Name="TagNameAssignmentClass" Format="string" Value="HV-102" />
+          <GenericAttribute Name="NominalDiameterNumericalValueRepresentationAssignmentClass" Format="string" Value="80" />
+          <GenericAttribute Name="NominalDiameterTypeRepresentationAssignmentClass" Format="string" Value="DN" />
+        </GenericAttributes>
+        <ConnectionPoints NumPoints="3" FlowIn="1" FlowOut="2">
+          <Node ID="BallValve-102-DefaultNode" />
+          <Node ID="BallValve-102-Node-1" Type="process" />
+          <Node ID="BallValve-102-Node-2" Type="process" />
+        </ConnectionPoints>
+      </PipingComponent>
+      <Connection FromID="Filter-1-N2" FromNode="1" ToID="BallValve-102" ToNode="1" />
+      <Connection FromID="BallValve-102" FromNode="2" ToID="Tank-1-N2" ToNode="1" />
+    </PipingNetworkSegment>
+  </PipingNetworkSystem>
+</PlantModel>

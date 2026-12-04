@@ -29,6 +29,14 @@ CONVEX_CONTACT_PASS = "convex-contact"
 #: pool: the api decides that from this list, before anything that registers checkers loads.
 CORE_CHECKERS = (BUILTIN_CHECKER, CONVEX_CONTACT_CHECKER)
 
+#: Core's own passes, by name. The clash counterpart of ``BUILTIN_SPEC_NAMES``: these run
+#: wherever core runs and so always advertise ``capability: None``. Anything else in the registry
+#: was contributed, and is attributed to the pool that carries it. The convex-contact pass is
+#: core's too, though it belongs to its own checker rather than to core's default one. Here rather
+#: than in ``identify`` (which re-exports it) so a worker can attribute passes without importing
+#: ``identify``, whose import registers the passes and probes adacpp for the convex-contact one.
+CORE_PASS_NAMES = frozenset({"beam-beam", "plate-beam", "plate-plate", CONVEX_CONTACT_PASS})
+
 __all__ = [
     "BOX_JOINT_SPEC_NAME",
     "BUILTIN_CHECKER",
@@ -36,5 +44,6 @@ __all__ = [
     "CONVEX_CONTACT_CHECKER",
     "CONVEX_CONTACT_PASS",
     "CORE_CHECKERS",
+    "CORE_PASS_NAMES",
     "GIRDER_GUSSET_SPEC_NAME",
 ]

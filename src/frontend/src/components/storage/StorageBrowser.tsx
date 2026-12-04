@@ -29,6 +29,7 @@ import {useDragAndMenus} from "./browser/useDragAndMenus";
 import {useListKeyboardNav} from "./browser/useListKeyboardNav";
 import {useRowLoads} from "./browser/useRowLoads";
 import {useStorageAssetTypes} from "./browser/AssetTypeSections";
+import ModelActionsBar from "@/components/models/ModelActionsBar";
 import {selectionMenuItems, type SelectionMenuContext} from "./storageMenuItems";
 import type {ProceduralModelSummary} from "@/services/viewerApi";
 
@@ -431,6 +432,8 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
                 uploadLoaded={uploads.uploadLoaded}
                 uploadTotal={uploads.uploadTotal}
             />
+            {/* What backend plugins offer for the selected model (plugin API 1.46.0). */}
+            <ModelActionsBar/>
             {unsavedName !== null && <UnsavedModelRow name={unsavedName}/>}
             <FileTreeList
                 files={files}

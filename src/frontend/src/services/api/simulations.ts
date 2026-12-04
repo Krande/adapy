@@ -107,7 +107,8 @@ export interface SimulationSubjectRef {
 export interface SimulationBatchRef {
   readonly id: string;
   readonly label?: string;
-  readonly source?: { readonly kind: "group" | "node"; readonly key: string } | null;
+  /** `fea-object`: an ADA Studio FEA object's runs (its key; the batch id is `fea-<object id>`). */
+  readonly source?: { readonly kind: "group" | "node" | "fea-object"; readonly key: string } | null;
 }
 
 /** A batch's line (`GET .../simulations/batches`): its runs counted by status, from their records. */

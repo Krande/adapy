@@ -1,5 +1,6 @@
 import type {ProceduralTypeOption} from "@/services/api/proceduralCatalog";
 import type {BuilderCell, BuilderSystem} from "@/state/cellbuilder/types";
+import {equipmentPorts} from "@/state/cellbuilder/dexpiImport";
 import type {Point3} from "@/viewport/api/billboards";
 import {
   classifyEquipment,
@@ -70,7 +71,9 @@ export function layoutTypeIcons(input: TypeIconInput): TypeIcon[] {
 
   for (const cell of equipmentCells) {
     const opt = cell.equipmentType ? bySlug.get(cell.equipmentType) : undefined;
-    const ports = opt?.ports;
+    // The type's ports and the row's own (a P&ID import's nozzles), as the compiler sees them.
+    const own = cell.params?.PORTS;
+    const ports = own ? equipmentPorts(opt?.ports ?? [], own) : opt?.ports;
     const c = centerOf(cell);
     if (show.equipment) {
       out.push({

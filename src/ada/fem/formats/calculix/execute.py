@@ -42,7 +42,7 @@ class CalculixExecute(LocalExecute):
         from ada.fem.formats.general import FEATypes
 
         exe_path = self.get_exe(FEATypes.CALCULIX)
-        out = self._run_local(f"{exe_path} -i {self.analysis_name}", exit_on_complete=exit_on_complete)
+        out = self._run_local([str(exe_path), "-i", self.analysis_name], exit_on_complete=exit_on_complete)
         return out
 
 

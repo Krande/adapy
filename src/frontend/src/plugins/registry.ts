@@ -25,6 +25,7 @@ export type { ScenePick, ScenePickOptions, ScenePickSession } from "./scenePicks
 export type { PluginModes, PluginModeActivateOptions } from "./pluginModes";
 export type { PluginAppearance, PluginAppearanceSnapshot } from "./pluginAppearance";
 export type { PluginEffects, EffectsDescription } from "./pluginEffects";
+export type { PluginTimeline, PluginTimelineKey, PluginTimelineTrack, PluginTimelineTrackHandle, PluginSceneCameraInfo, PluginSequenceChannel } from "./pluginTimeline";
 export type { PluginAccess, PluginAccessSpec, PluginAccessAnswer } from "./pluginAccess";
 export { isGateOpen as isPluginGateOpen, subscribePluginAccess } from "./pluginAccess";
 export type { AppearancePresetId } from "@/state/appearanceStore";
@@ -704,7 +705,73 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          `setFileDropHandler(false)`; `null` restores core's dialog. It returns the undo. A drop
 //          an inner zone claims (`preventDefault`) never reaches it. Additive: a shell that does
 //          not call it gets the dialog.
-export const PLUGIN_API_VERSION = "1.45.0";
+// 1.46.0 — The animation timeline: `ctx.timeline` (plugins/pluginTimeline.ts). `addTrack({id, label,
+//          keys, moveKeys?, deleteKeys?, insertKey?, copyKeys?, pasteKeys?, activateKey?, ...})` puts
+//          a row of keys on the timeline editor of core's new Timeline panel (`core:timeline`): with
+//          the callbacks the user drags, deletes, inserts, copies and pastes them there (the plugin
+//          keeps the keys and does its own undo); without them they are shown read-only. `playbackTrack`
+//          names the plugin's own `ctx.playback` track the row stands for, so the clock's read-only row
+//          for it is not listed again. `setRange` / `range` are the clock's new play range (in / out
+//          points: play and loop within them); `open()` opens the panel; `cameras()` lists the scene
+//          cameras the user made and `lookThrough(id | null)` steps the view into one (its animation
+//          plays through the view) or out. Removed with `ctx.scene.remove(pluginId)`.
+//          Animated sequences: `addChannel({id, label, capture, subscribe, apply, ...})` records a
+//          state of the plugin's own in a sequence (the modelling steps a shell adds), and
+//          `recordSequence(name)` / `stopSequence()` / `saveSequence(name?)` / `openSequence(key)`
+//          record one, store it in the scope (`animated-sequences/`) and put one on the clock.
+//          All additive: an older core has no `ctx.timeline`, so a plugin asks first
+//          (`ctx.timeline?.addTrack(...)`).
+//          Also in 1.46.0: `SimulationParameterFormArgs.onProblemsChange(problems)`: a plugin's
+//          start form says why the run cannot be started yet, and the Start button is disabled with
+//          the reasons as its tooltip while the list is not empty. And core's own `fea` domain UI
+//          (`core-fea`, lowest priority): the FEA run setup form (model, steps, supports, loads, the
+//          provider's solver section) for a provider whose schema takes
+//          `steps`/`boundary_conditions`/`loads`, and "Open result" (the run's `result` artefact in
+//          the FEA result view). Additive: a plugin's entry for a provider or the domain still wins;
+//          an older form never calls it.
+//          Also in 1.46.0: one Admin tab per subject. `asTab.supersedes` on an `admin` panel names a
+//          core Admin tab it takes the place of: core leaves its own tab out while the plugin's is
+//          shown, and the core tab's deep link opens the plugin's. For the robot assets,
+//          `RobotBundlesSection` (@/viewer-core/app) is core's bundle download and import (the
+//          "Robot bundles" tab's content, 1.37.0) drawn as a section of the plugin's own tab, with
+//          `onImported` to refresh the plugin's list. Without a plugin claiming it, core's "Robot
+//          bundles" tab is there as before. Additive: an older core ignores `supersedes` and has no
+//          `RobotBundlesSection` (a plugin asks first).
+//          Also in 1.46.0: core's Compile log panel, `CORE_PANEL_IDS.compileLog` (`core:compile-log`):
+//          the last procedural compile's state and its engine messages, fed by core's compile job
+//          runner. A shell may name it in its layout, `reveal` it on `onCompileFailed`, or keep its
+//          own panel around `CompileLogView`. Additive: an older core has no such id (a shell asks
+//          `getPanel` first).
+//          Also in 1.46.0: clean panels, the user's setting (`LayoutPrefs.cleanPanels`, default off):
+//          core's panel headers show their title only, and their actions are in the header's
+//          right-click menu (in normal mode too) and in the palette. A shell's own window frame gets
+//          the same by passing its actions as data, `WindowFrame`'s new `menuActions` / `onClose`;
+//          an `actions` node it passes is drawn as before in both modes. A grid node's edge drop
+//          zones are now a fraction of the node clamped in px (`dropTargetAt`), and a window's
+//          title-bar drag reports nothing to `onDragMove` before 5 px of travel. Additive.
+//          Also in 1.46.0: a provider's own download formats. A provider registers a writer for its
+//          published nodes (`ada.assets.download_formats.register_asset_download_format(provider,
+//          id, factory, label=, extension=, media_type=, description=?, available=?)`); a worker
+//          advertises it on its heartbeat (`asset_download_formats`), `GET /api/scopes/{scope}/
+//          export-selection/formats` lists `{provider, id, label, extension, media_type,
+//          description?, job_kind: "asset_download", available}`, and the object panel's "Download
+//          as…" offers it after STEP and IFC for one selection in a node that provider published.
+//          It is started like core's formats -- `POST .../export-selection` with `format: <id>` and
+//          the node -- through the same gates, and runs as an `asset_download` job on a pool that
+//          advertised the format. Additive: an older server has no listing and the menu shows
+//          core's formats only.
+//          Also in 1.46.0: model actions, declared by a BACKEND plugin's spec (no frontend package
+//          needed; ada.comms.rest.routes.model_actions): `model_actions` are buttons on the selected
+//          model (the edited procedural model, else the loaded file) in the storage browser, each
+//          shown / enabled by key presence under the plugin's own `_derived/<plugin>/` and disabled
+//          with the plugin's reason; running one is a plugin job with `model_ref` in its options. An
+//          action whose `result` is `report` answers an `ada.report@1` document (utils/reports/
+//          adaReport) that core draws generically: counts per row, findings (click: select and
+//          frame the element; failing ones coloured in the 3D view), downloads, run history. And
+//          `client_uploads` (a client may PUT declared suffixes under a declared prefix of the
+//          plugin's `_derived/<plugin>/`, through the ordinary blob route) and `stamp_user` (a
+//          job's options carry `_submitted_by`). Additive: a spec without them is unchanged.
+export const PLUGIN_API_VERSION = "1.46.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(
@@ -1112,6 +1179,8 @@ export interface AdminTabEntry {
   pluginId: string;
   panel: PanelSlot;
   label: string;
+  /** The core Admin tab this one takes the place of (`asTab.supersedes`), if any. */
+  supersedes?: string;
 }
 
 /** `admin` panels, filtered by activation exactly like `getPanelsForRegion` and
@@ -1124,6 +1193,7 @@ export function getAdminTabs(ctx: AdaPluginContext): AdminTabEntry[] {
     pluginId,
     panel,
     label: panel.asTab?.label ?? panel.id,
+    ...(panel.asTab?.supersedes ? { supersedes: panel.asTab.supersedes } : {}),
   }));
 }
 

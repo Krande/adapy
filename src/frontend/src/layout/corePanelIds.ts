@@ -25,6 +25,8 @@ export const CORE_PANEL_IDS = {
   systemAdmin: "core:system-admin",
   /** What the page has logged (Ctrl+K "Console"). */
   console: "core:console",
+  /** The last procedural compile's state and engine messages (Ctrl+K "Compile log"). */
+  compileLog: "core:compile-log",
   admin: "core:admin",
   convert: "core:convert",
   /** Every viewer setting, one tab per section (Options' "Settings"). */
@@ -35,6 +37,8 @@ export const CORE_PANEL_IDS = {
   layers: "core:layers",
   /** The console of the run whose result is on screen: what its actors are doing, and its log. */
   runConsole: "core:run-console",
+  /** The scene cameras and the animation timeline editor: keys, recording, stepping into a camera. */
+  timeline: "core:timeline",
 } as const;
 
 export type CorePanelId = (typeof CORE_PANEL_IDS)[keyof typeof CORE_PANEL_IDS];

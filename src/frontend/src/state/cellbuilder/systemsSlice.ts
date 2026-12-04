@@ -22,6 +22,8 @@ export interface SystemsSlice {
   removeSystem: (id: string) => void;
   addSystemConnection: (id: string, conn: SystemConnection) => void;
   removeSystemConnection: (id: string, index: number) => void;
+  /** Replace every system at once (one undo step) -- a P&ID import's result. */
+  setSystems: (systems: Record<string, BuilderSystem>) => void;
   /** Systems whose connections reference the given equipment name. */
   systemsForEquipment: (equipmentName: string) => BuilderSystem[];
 }
@@ -90,6 +92,7 @@ export const createSystemsSlice: CellBuilderSlice<SystemsSlice> = (set, get) => 
           dirty: true,
         };
       }),
+    setSystems: (systems) => withHistory(() => ({ systems: { ...systems }, dirty: true })),
     systemsForEquipment: (equipmentName) =>
       Object.values(get().systems).filter((sys) =>
         sys.connections.some((c) => c.equipment === equipmentName),

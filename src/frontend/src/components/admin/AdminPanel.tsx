@@ -9,7 +9,7 @@ import {usePlacedElsewhereVersion} from "@/layout/usePlacedElsewhere";
 import AuditTab from "./AuditTab";
 import PerformanceTab from "./PerformanceTab";
 import ProceduralTab from "./ProceduralTab";
-import {auditHash, parseAdminHash, parseTabId} from "./adminTabs";
+import {auditHash, parseAdminHash, parseTabId, shownTab, supersededTabs} from "./adminTabs";
 import type {AuditSubTab, PerformanceSubTab, ProceduralSubTab} from "./adminTabs";
 import ConversionSettingsTab from "./ConversionSettingsTab";
 import ExecutionPolicyTab from "./execution/ExecutionPolicyTab";
@@ -96,7 +96,11 @@ const AdminPanel: React.FC<AdminPanelProps> = ({embedded = false, initialTab}) =
     // this component re-rendered the whole panel on each one.
     const [initialSub, setInitialSub] = useState<string | undefined>(initial.sub);
     const auditUserSub = useAuditFilterStore((s) => s.filters.user_sub);
-    const activePlugin = pluginTabs.find((t) => t.panel.id === tab) ?? null;
+    // A plugin tab may take the place of one of core's (`asTab.supersedes`, plugin API 1.46.0): core's
+    // is left out of the strip, and the core tab's id -- a deep link, a bookmark -- shows the plugin's.
+    const superseded = supersededTabs(pluginTabs);
+    const shown = shownTab(tab, superseded);
+    const activePlugin = pluginTabs.find((t) => t.panel.id === shown) ?? null;
 
     /** Jump to the audit log narrowed to one user. Works embedded too — it
      * never goes through the hash, it only ends up reflected in it. */
@@ -165,55 +169,15 @@ const AdminPanel: React.FC<AdminPanelProps> = ({embedded = false, initialTab}) =
         <div className="h-full flex flex-col bg-gray-900 text-white overflow-hidden">
             <header className="flex items-center gap-2 border-b border-gray-800 px-3 py-2 sm:px-4 shrink-0">
                 <div className="flex-1 min-w-0 overflow-x-auto flex gap-1 text-sm">
-                    <TabButton active={tab === "audit"} onClick={() => setTab("audit")}>
-                        Audit
-                    </TabButton>
-                    <TabButton active={tab === "issues"} onClick={() => setTab("issues")}>
-                        Issues
-                    </TabButton>
-                    <TabButton active={tab === "performance"} onClick={() => setTab("performance")}>
-                        Performance
-                    </TabButton>
-                    <TabButton active={tab === "projects"} onClick={() => setTab("projects")}>
-                        Projects
-                    </TabButton>
-                    <TabButton active={tab === "users"} onClick={() => setTab("users")}>
-                        Users
-                    </TabButton>
-                    <TabButton active={tab === "tokens"} onClick={() => setTab("tokens")}>
-                        CLI Tokens
-                    </TabButton>
-                    <TabButton active={tab === "providers"} onClick={() => setTab("providers")}>
-                        Providers
-                    </TabButton>
-                    <TabButton active={tab === "plugins"} onClick={() => setTab("plugins")}>
-                        Plugins
-                    </TabButton>
-                    <TabButton active={tab === "robots"} onClick={() => setTab("robots")}>
-                        Robot bundles
-                    </TabButton>
-                    <TabButton active={tab === "storage"} onClick={() => setTab("storage")}>
-                        Storage
-                    </TabButton>
-                    <TabButton active={tab === "database"} onClick={() => setTab("database")}>
-                        Database
-                    </TabButton>
-                    <TabButton active={tab === "workers"} onClick={() => setTab("workers")}>
-                        Workers
-                    </TabButton>
-                    <TabButton active={tab === "conversion"} onClick={() => setTab("conversion")}>
-                        Conversion
-                    </TabButton>
-                    <TabButton active={tab === "execution"} onClick={() => setTab("execution")}>
-                        Execution
-                    </TabButton>
-                    <TabButton active={tab === "procedural"} onClick={() => setTab("procedural")}>
-                        Procedural Engine
-                    </TabButton>
+                    {CORE_TABS.filter(({id}) => !superseded.has(id)).map(({id, label}) => (
+                        <TabButton key={id} active={shown === id} onClick={() => setTab(id)}>
+                            {label}
+                        </TabButton>
+                    ))}
                     {pluginTabs.map(({panel, label}) => (
                         <TabButton
                             key={panel.id}
-                            active={tab === panel.id}
+                            active={shown === panel.id}
                             onClick={() => setTab(panel.id)}
                         >
                             {label}
@@ -233,23 +197,23 @@ const AdminPanel: React.FC<AdminPanelProps> = ({embedded = false, initialTab}) =
                 </div>
             </header>
             <main className="flex-1 min-h-0 overflow-hidden">
-                {tab === "audit" && <AuditTab initialSubTab={initialSub as AuditSubTab | undefined}/>}
-                {tab === "issues" && <IssueTargetTab/>}
-                {tab === "performance" && (
+                {shown === "audit" && <AuditTab initialSubTab={initialSub as AuditSubTab | undefined}/>}
+                {shown === "issues" && <IssueTargetTab/>}
+                {shown === "performance" && (
                     <PerformanceTab initialSubTab={initialSub as PerformanceSubTab | undefined}/>
                 )}
-                {tab === "projects" && <ProjectsTab/>}
-                {tab === "users" && <UsersTab onOpenAudit={openAuditForUser}/>}
-                {tab === "tokens" && <CliTokensTab/>}
-                {tab === "providers" && <ProvidersTab/>}
-                {tab === "plugins" && <PluginAccessTab/>}
-                {tab === "robots" && <RobotBundlesTab/>}
-                {tab === "storage" && <StorageTab/>}
-                {tab === "database" && <DatabaseTab/>}
-                {tab === "workers" && <WorkersTab/>}
-                {tab === "conversion" && <ConversionSettingsTab/>}
-                {tab === "execution" && <ExecutionPolicyTab/>}
-                {tab === "procedural" && (
+                {shown === "projects" && <ProjectsTab/>}
+                {shown === "users" && <UsersTab onOpenAudit={openAuditForUser}/>}
+                {shown === "tokens" && <CliTokensTab/>}
+                {shown === "providers" && <ProvidersTab/>}
+                {shown === "plugins" && <PluginAccessTab/>}
+                {shown === "robots" && <RobotBundlesTab/>}
+                {shown === "storage" && <StorageTab/>}
+                {shown === "database" && <DatabaseTab/>}
+                {shown === "workers" && <WorkersTab/>}
+                {shown === "conversion" && <ConversionSettingsTab/>}
+                {shown === "execution" && <ExecutionPolicyTab/>}
+                {shown === "procedural" && (
                     <ProceduralTab initialSubTab={initialSub as ProceduralSubTab | undefined}/>
                 )}
                 {activePlugin && (
@@ -294,6 +258,25 @@ const AdminPanel: React.FC<AdminPanelProps> = ({embedded = false, initialTab}) =
         </div>
     );
 };
+
+/** Core's own tabs, in the strip's order. */
+const CORE_TABS: readonly {id: string; label: string}[] = [
+    {id: "audit", label: "Audit"},
+    {id: "issues", label: "Issues"},
+    {id: "performance", label: "Performance"},
+    {id: "projects", label: "Projects"},
+    {id: "users", label: "Users"},
+    {id: "tokens", label: "CLI Tokens"},
+    {id: "providers", label: "Providers"},
+    {id: "plugins", label: "Plugins"},
+    {id: "robots", label: "Robot bundles"},
+    {id: "storage", label: "Storage"},
+    {id: "database", label: "Database"},
+    {id: "workers", label: "Workers"},
+    {id: "conversion", label: "Conversion"},
+    {id: "execution", label: "Execution"},
+    {id: "procedural", label: "Procedural Engine"},
+];
 
 const TabButton: React.FC<{
     active: boolean;

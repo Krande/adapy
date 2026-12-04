@@ -36,6 +36,7 @@ import {isSpaceMouseSupported, isWebHidSupported, requestSpaceMouse} from "@/uti
 import {registerCommand, type CommandSpec} from "./commands";
 import {CORE_COMMAND_IDS as ID} from "./coreCommandIds";
 import {customisablePanels, customisablePanelsRequired, setCustomisablePanels} from "./customisable";
+import {cleanPanelsOn, setCleanPanels} from "./cleanPanels";
 import {CORE_PANEL_IDS, reveal as revealPanel} from "./panelActions";
 import type {SettingsSectionId} from "@/components/settings/settingsSections";
 import {settingsHost, showSettingsTab} from "@/components/settings/settingsTab";
@@ -298,6 +299,9 @@ export function optionDescriptors(): OptionDescriptor[] {
     {kind: "toggle", id: "customisable-panels", title: "Customisable panels", group: "Layout", keywords: ["float", "dock", "windows", "layout", ...GEN],
       setters: ["setCustomisablePanels"], get: () => customisablePanels(), set: (v) => setCustomisablePanels(v),
       when: () => !customisablePanelsRequired()},
+    {kind: "toggle", id: "clean-panels", title: "Clean panels", group: "Layout",
+      keywords: ["minimal", "chrome", "header", "buttons", "context menu", "right-click", "layout", ...GEN],
+      setters: ["setCleanPanels"], get: () => cleanPanelsOn(), set: (v) => setCleanPanels(v)},
     // --- Theme: the classic top bar's buttons (one switch per button, so the list is opened, not toggled) ---
     {kind: "open", id: "toolbar-buttons", title: "Top bar buttons…", group: "Theme", keywords: ["toolbar", "top bar", "buttons", "hide", "show", "layout", ...GEN],
       setters: ["setButtonShown"], focus: "toolbar-buttons"},

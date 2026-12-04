@@ -173,5 +173,20 @@ variable and reloads.
 | `meshing` | `check_hanging_nodes`, `array_backed` (default on: FEM meshes use `MeshArrays`) |
 | `fem_convert_options` | `ecc_to_mpc`, `hinges_to_coupling` |
 | `procedures` | `script_dir` |
+| `geom` | `thickness_anchor`, `beam_no_offset_reference` |
 
-Other sections: `gxml`, `sat`, `geom`, `fea`, `code_aster`, `websockets`.
+Other sections: `gxml`, `sat`, `fea`, `code_aster`, `websockets`.
+
+`geom_beam_no_offset_reference` (`ADA_GEOM_BEAM_NO_OFFSET_REFERENCE`) is what a beam that states no
+offset (no `e1`/`e2`, justification NA or unset) has on its node line: `"centroid"` (the default)
+puts the section's centroid there, as GeniE does; `"origin"` puts the profile origin there, i.e. an
+angle's or a bulb flat's web top and a T's mid-height. For an I, a box or a tube the two are the same
+point. The solid, the COG, the FEM eccentricity (Sesam GECCEN, Code_Aster offset nodes), the IFC, STEP
+and GLB exports, the E3D JUSLINE and the GeniE/IFC/FEM readers all follow it; under `"origin"` a
+no-offset angle or T carries its centroid shift as an eccentricity.
+
+```python
+from ada.config import Config
+
+Config().update_config_globally("geom_beam_no_offset_reference", "origin")
+```

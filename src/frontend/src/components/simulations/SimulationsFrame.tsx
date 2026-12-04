@@ -1,4 +1,4 @@
-// The Robotic Simulations panel's classic frame: the menu-column card on desktop, and on phones a
+// The Simulations panel's classic frame: the menu-column card on desktop, and on phones a
 // bottom sheet like the Scene panel's (`useBottomSheet`): drag the handle to resize it, flick it
 // down to close it. The heading stays pinned; the body scrolls under it -- on desktop too, where the
 // card is never taller than the window: a start form of many fields was cut off below the screen's

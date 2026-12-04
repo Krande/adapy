@@ -1,4 +1,4 @@
-"""``fea_execute_dir``: where the launch scripts go, and where the solver runs.
+﻿"""``fea_execute_dir``: where the launch scripts go, and where the solver runs.
 
 The contract of the original ``LocalExecute`` (2021): ``run.bat``/``stop.bat`` are written to
 ``<fea_execute_dir>/<analysis name>``, and the solver runs in the deck's folder -- the batch file
@@ -114,5 +114,49 @@ def test_stop_bat_only_when_there_is_a_stop_command(execute_dir, deck, monkeypat
     stop_bat = execute_dir / "job1" / "stop.bat"
     assert stop_bat.is_file()
     assert "abaqus terminate job=job1" in stop_bat.read_text()
-    assert f"cd /d {deck.parent}" in stop_bat.read_text()
+    assert f'cd /d "{deck.parent}"' in stop_bat.read_text()
     assert (execute_dir / "job1" / "run.bat").is_file()
+
+
+@windows_only
+@pytest.mark.parametrize("percent", [False, True])
+def test_run_bat_works_with_spaces_in_paths(tmp_path, monkeypatch, percent):
+    """The generated run.bat must run as written: the solver under "C:\\Program Files\\..." and an analysis
+    folder with spaces (or a %) in its name. A fake solver records its working folder and arguments."""
+    from ada.fem.formats.sesam.execute import SesamExecute
+
+    tag = "100%" if percent else "run"
+    exe_dir = tmp_path / f"Program Files {tag}" / "DNV" / "Sestra V11"
+    exe_dir.mkdir(parents=True)
+    fake = exe_dir / "sestra.bat"
+    fake.write_text('@echo off\r\n(echo %CD%& echo %*)> "%~dp0called.txt"\r\n')
+    analysis_dir = tmp_path / f"my scratch {tag}" / "job1"
+    analysis_dir.mkdir(parents=True)
+    (analysis_dir / "job1T1.FEM").write_text("")
+    monkeypatch.setattr(SesamExecute, "get_exe", lambda self, fea_software: fake)
+    monkeypatch.setattr(
+        utils, "run_process", lambda cmd, timeout=None, **kw: subprocess.CompletedProcess(cmd, 0, "", "")
+    )
+
+    exe = SesamExecute(analysis_dir / "job1T1.FEM")
+    exe.run()
+
+    run_bat = exe.execute_dir / "run.bat"
+    subprocess.run(["cmd", "/c", str(run_bat)], check=True, capture_output=True)
+    cwd, args = (exe_dir / "called.txt").read_text().splitlines()[:2]
+    assert pathlib.Path(cwd) == analysis_dir
+    assert args.split() == ["/dsf", "job1T1T100"]  # adapy names the analysis after the T1 file
+
+
+@windows_only
+def test_commands_are_argument_lists(deck, recorded_runs, monkeypatch):
+    """Every solver hands subprocess a list, so an executable path with spaces stays one argument."""
+    spaced = pathlib.Path("C:/Program Files/Solver/bin/solver.exe")
+    monkeypatch.setattr(CalculixExecute, "get_exe", lambda self, fea_software: spaced)
+    monkeypatch.setattr(AbaqusExecute, "get_exe", lambda self, fea_software: spaced)
+
+    CalculixExecute(deck).run()
+    AbaqusExecute(deck, cpus=2).run()
+
+    assert recorded_runs[0]["cmd"] == [str(spaced), "-i", "job1"]
+    assert recorded_runs[1]["cmd"] == [str(spaced), "job=job1", "CPUS=2", "interactive"]

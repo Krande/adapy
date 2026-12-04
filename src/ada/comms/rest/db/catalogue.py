@@ -9,6 +9,10 @@ entry's ``attrs`` (``ada.assets/reference-data@1``):
                   BaseTypes`` values: ``I``, ``BOX``, ``TUB``, ``T``, ``HP``, ``UNP``, ``CIRC``, ``FB``)
                   or ``PLATE`` (``dims.t`` its thickness); ``dims`` use adapy's ``Section`` parameter
                   names, in ``units`` (``mm`` unless it says otherwise).
+    ``section_geometry``  how the source DRAWS the section: ``{loops: [[[x, y], ...], ...], points:
+                  {<line name>: [x, y]}, draws_solid, units, frame}`` in the profile's own frame (x
+                  across, y up, mm) -- the outline, where each justification line sits, and false
+                  ``draws_solid`` for an entry that draws no solid. Served as the row's ``geometry``.
     ``material``  ``{family, grade, rho, E, v, sig_y, sig_u, alpha, zeta, description, source?}`` --
                   whatever the source knows, in SI units (Pa, kg/m3, 1/K); ``family`` one of
                   :data:`FAMILIES`.
@@ -338,6 +342,7 @@ def _section_row(r) -> dict:
         "gtype": attrs.get("gtype") or (section or {}).get("gtype"),
         "params": attrs.get("params") or [],
         "plines": attrs.get("plines") or [],
+        "geometry": attrs.get("section_geometry") if isinstance(attrs.get("section_geometry"), dict) else None,
     }
 
 

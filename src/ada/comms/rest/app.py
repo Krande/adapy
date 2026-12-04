@@ -57,9 +57,11 @@ from .routes.element_links import router as element_links_router
 from .routes.equipment_types import router as equipment_types_router
 from .routes.export_selection import router as export_selection_router
 from .routes.fea import router as fea_router
+from .routes.fea_objects import router as fea_objects_router
 from .routes.job_storage import router as job_storage_router
 from .routes.local_jobs import apply_launch_limits
 from .routes.local_jobs import router as local_jobs_router
+from .routes.model_actions import router as model_actions_router
 from .routes.plugin_jobs import router as plugin_jobs_router
 from .routes.plugins import router as plugins_router
 from .routes.preferences import router as preferences_router
@@ -509,6 +511,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # (routes/plugin_jobs.py). No fixed/parameterised path collision with any
     # neighbour, so registration order relative to them doesn't matter.
     api.include_router(plugin_jobs_router)
+    api.include_router(model_actions_router)
 
     # External-source change tracking (routes/source_nodes.py). Same note:
     # ``/scopes/{scope}/source-nodes`` has no fixed/parameterised sibling to
@@ -580,6 +583,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Per-scope catalogs the cellbuilder places by slug, and the procedural-engine registry
     # (routes/equipment_types.py, routes/system_templates.py, routes/procedural_engines.py).
     api.include_router(equipment_types_router)
+    api.include_router(fea_objects_router)
     api.include_router(system_templates_router)
     api.include_router(procedural_engines_router)
 

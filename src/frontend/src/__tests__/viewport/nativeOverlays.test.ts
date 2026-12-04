@@ -111,6 +111,20 @@ test("what is drawn is made again after a load emptied the scene, where it was m
     assert.equal(scene.onLoaded.size, 0);
 });
 
+test("what is added while a load is under way (the scene emptied, not yet told) is drawn once, and removed for good", () => {
+    const {scene, drawn, layer} = fakeScene();
+    const before = layer.addLines({segments: new Float32Array([0, 0, 0, 1, 0, 0])});
+    // The load empties the renderer's scene; its owner redraws (a clear, then the lines again)
+    // before the load says it is done.
+    scene.sceneEpoch++;
+    layer.remove(before);
+    const during = layer.addLines({segments: new Float32Array([0, 0, 0, 2, 0, 0])});
+    for (const listener of scene.onLoaded) listener();
+    assert.equal(drawn.length, 2, "not drawn a second time when the load is done");
+    layer.remove(during);
+    assert.ok(drawn.every((d) => d.removed), "nothing is left on screen");
+});
+
 test("an annotation's instance is unlit, not picked, and in front of the faces it lies on", () => {
     const heap = new ArrayBuffer(1 << 12);
     let top = 8;

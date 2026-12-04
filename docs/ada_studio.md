@@ -216,6 +216,97 @@ The keys work while the transport is on screen. A text field, tree or list with 
 own arrow keys, and a gallery walk keeps its plain ← / →. While the transport is shown, **Shift+←** / **→** step through the timeline. At other times they
 select the tree's siblings. The shortcuts dialog lists all of these keys under **Playback**.
 
+## Cameras and the animation timeline
+
+The **Timeline** panel (**Alt+T**, or "Timeline" in the command palette) holds the scene cameras
+and an animation timeline editor. A camera is an object in the scene that you can animate along
+the playback clock, look through, and record into. It is drawn as a frustum in the view.
+
+- **Add a camera.** **+ Camera** (or **Alt+C**) adds a camera where the view is, looking where it
+  looks. Click a camera in the view or in the list to select it. Double-click its name to rename
+  it, untick it to hide it, and **✕** deletes it.
+- **Step into a camera.** **View** (or **Alt+V**) makes the view look through the camera, with its
+  field of view. **Exit** (or **Alt+V** again) steps out to the free view you had. While you look
+  through a camera, its animation plays through the view.
+- **Lock to view.** With **Lock to view** on, navigating while you look through a camera moves
+  the camera. A camera without keys simply moves. A camera with a key at the playhead has that
+  key updated. Elsewhere, the move is held until the time changes, as in other animation tools,
+  and **K** keys it. With **Auto-key** on, every move is keyed. With **Lock to view** off,
+  navigating steps out of the camera.
+- **Move the camera in the view.** **Move** shows the camera's gizmo: **G** moves it, **R** turns
+  it, **X** / **Y** / **Z** lock an axis, and **Enter** or **Escape** finishes.
+- **Keys.** **K** (or **◆+ Key**) keys the camera at the playhead: the camera you look through,
+  else the selected one. With no camera, one is made from the view first. **Alt+K** deletes the
+  selected keys, or the key at the playhead. The interpolation list sets how the selected keys go
+  on to the next one: *Constant* (a cut), *Linear*, *Ease in/out*, or *Smooth*, a spline through
+  the keys. With no keys selected, it sets what new keys get. **Alt+↑** / **Alt+↓** go to the
+  next and previous key of any track.
+- **Record.** **● Rec** (or **Alt+R**) plays the clock from the start of the play range and
+  records the view's camera into the camera at **Rec Hz** samples a second. Navigate as it plays.
+  When the clock stops, or you press **Alt+R** again, the take is simplified to keys within
+  **Simplify** scene units of what was recorded and replaces the keys in the time it covered. A
+  take is one undo step.
+- **The timeline editor.** It shows one row per camera, other tracks that panels and plugins put
+  on it, and each replay or timed layer on the playback clock as a read-only row. Click a key to
+  select it. **Shift**-click adds to the selection, **Ctrl**-click toggles, and a drag over empty
+  space selects what the box covers. Drag selected keys to retime them. They snap to other keys,
+  the playhead, markers and the **Snap** step. Hold **Alt** to drag without snapping.
+  Double-click a key to go to it. Click or drag on the ruler to move the playhead. The wheel zooms
+  about the pointer, **Shift**+wheel pans, and **⤢** shows it all. With the editor focused,
+  **Delete** removes the selected keys, **Ctrl+C** / **Ctrl+V** copy them and paste them at the
+  playhead, and **Ctrl+A** selects all.
+- **Play range.** **In** and **Out** set where playing starts and stops (and loops) at the
+  playhead. **✕ Range** plays all of it again. **Length** sets how long the camera animation is,
+  so there is time to animate in with nothing else on the clock.
+- **Save and open a path.** **⤓** saves a camera's path as `<name>.camera.json`, and **Open
+  path…** opens one as a new camera.
+- **Export a video.** The export button in the panel renders the play range, or all of it, as an
+  MP4 or a GIF, through the camera you look through. The FE result export in the Simulation panel
+  is filmed through that camera too.
+- **Smooth recordings.** A take is smoothed before it becomes keys, so the jitter of a 3D mouse
+  does not turn into hundreds of keys. **Smooth** sets how much, in seconds (0 keeps the motion as
+  it was sampled). **Simplify** is how far the played-back path may stray from the smoothed motion,
+  in scene units. The keys are fitted to the curve that playback draws, so the path stays within
+  that distance and has no corners or overshoot.
+- **Animated sequences.** **● Record sequence** records everything you do from then on, until
+  **■ Stop**: every modelling step in the builder (sheet rows, spaces placed and resized, renames,
+  sides left out, doors, equipment, a P&ID applied, a compile and the result it showed, the side by
+  side view, the mode) and the camera you fly. The sequence then goes on the timeline. Scrub back
+  to 0 and the model is as it was at the start. Play it and the model is built again, step by step
+  at the times they were made, while the camera flies as it did. A compiled result is loaded from
+  where the compile stored it, and the clock waits for it, so it appears at its time. **Save**
+  stores the sequence in your scope under `animated-sequences/`. **Open stored…** puts one back on
+  the timeline, and **⤓** / **Open file…** save and open it as a file. Export it as a video like any
+  other animation. Text typed into a field (a name, a position, a size) is recorded as it is typed,
+  so the replay shows it filling up before it is entered. While a sequence is open, the model on
+  screen is its recording: the builder is read-only (the toolbar says **replaying, read-only**),
+  edits and **Commit** are refused with the reason, and **Close** closes the sequence and gives you
+  your own model back. A saved sequence keeps each step as what changed since the step before, with
+  the whole model every 20 steps, so it is a small part of the size it would be with the whole
+  model at every step. Sequences saved before this format still open. A sequence recorded on a
+  stored procedural model names it (its scope, id and revision), and opening the sequence opens
+  that model from storage: the replay shows it under its own name, read-only. A sequence recorded
+  across several models opens each of them. One that has been deleted, or that you may not read, is
+  listed as such under the open sequence, and the replay shows it as it was recorded.
+- **The Sequences tab.** The Scene panel's **Sequences** tab (in every mode, whatever is open or
+  loaded; the command palette's **Sequences** opens it) lists the animated sequences of the
+  scope you are working in, with each one's length, steps, camera keys and when it was saved. **▶**
+  on a row plays it from its start: the model goes back to how it was then and is built again step
+  by step while the camera flies as it did. Press it again to pause. Double-click a row, or press
+  **✎**, to open it on the timeline editor. **Aa** renames it in place (Enter saves, Escape
+  cancels), **⤓** downloads it, and **✕** deletes it with the results kept beside it. **● Record**
+  starts a new one, with the camera's **Hz**, **Smooth** and **Tolerance** under **Settings**, and
+  **Import…** opens one from a file. The sequence that is open is summed up below the list: **⏮**
+  back to its start, play, **Save** (in this scope), **Save as…**, download, close (your own model
+  comes back), and each track's steps. Click a step to go to its time, and **✕** deletes it (undo
+  with **Ctrl+Z**).
+
+The cameras and their keys are saved in your browser, and every edit can be undone with
+**Ctrl+Z**. The camera animation and both video exports work on both viewports: the three.js one,
+and the WebGPU viewport without three.js, where the frames are drawn by the WebGPU renderer. Cameras do not roll, and they use the same
+perspective or orthographic setting as the free view. A time history in the Simulation panel can also show its steps on a timeline with the
+**◆** button beside the export button.
+
 ## What else is in it
 
 - **Assets and sources:** project trees that providers publish into a scope, with a

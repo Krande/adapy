@@ -28,7 +28,9 @@ import {listUiShells, activeUiShellId, setActiveUiShell} from "@/plugins/uiShell
 import {promptDialog} from "@/plugins/dialogs";
 import {capabilities} from "@/services/capabilities";
 import {workerPreferred} from "@/services/compute/executionPolicy";
+import {isSequenceModel, SEQUENCE_REPLAY_REFUSAL} from "@/state/animation/sequenceModel";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
+import {useSceneCameras} from "@/state/animation/sceneCameras";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {useGalleryStore} from "@/state/galleryStore";
 import {useBBoxSelectionStore} from "@/state/bboxSelectionStore";
@@ -230,6 +232,7 @@ function placementType(picked: string | null, types: readonly {slug: string}[]):
 /** Editing, compiling and committing need a model opened from storage, on a connection that can edit it. */
 const builderReadOnly = () =>
   noBuilderModel() ??
+  (isSequenceModel(useCellBuilderStore.getState().active) ? SEQUENCE_REPLAY_REFUSAL : null) ??
   (useCellBuilderStore.getState().active
     ? capabilities.procedural.canEdit
       ? null
@@ -283,6 +286,7 @@ export function coreCommandSpecs(): CommandSpec[] {
   const visibility = () => import("@/utils/scene/visibility");
   const selection = () => import("@/utils/scene/selectionCommands");
   const playback = () => import("@/utils/scene/fea/playbackActions");
+  const animation = () => import("@/state/animation/cameraActions");
   const colorBy = () => import("@/utils/scene/colorBy");
   const navigation = () => import("@/utils/tree_view/treeNavigation");
   const specs: CommandSpec[] = [
@@ -717,6 +721,77 @@ export function coreCommandSpecs(): CommandSpec[] {
       disabledReason: noResults,
       run: () => void playback().then((m) => m.stepResults(1)),
     },
+    // Scene cameras and their animation on the playback clock (the Timeline panel).
+    {
+      id: ID.cameraAdd,
+      label: "Add camera from view",
+      group: "Animation",
+      shortcut: "core:anim-add-camera",
+      disabledReason: noScene,
+      run: () => void animation().then((m) => m.addCameraFromView()),
+    },
+    {
+      id: ID.cameraLookThrough,
+      label: "Look through camera / step out",
+      group: "Animation",
+      shortcut: "core:anim-look-through",
+      disabledReason: () => noScene() ?? (useSceneCameras.getState().doc.cameras.length ? null : "No scene camera"),
+      checked: () => useSceneCameras.getState().activeId !== null,
+      watch: (cb) => useSceneCameras.subscribe(cb),
+      run: () => void animation().then((m) => m.toggleLookThrough()),
+    },
+    {
+      id: ID.cameraInsertKey,
+      label: "Insert camera key at playhead",
+      group: "Animation",
+      shortcut: "core:anim-insert-key",
+      disabledReason: noScene,
+      run: () => void animation().then((m) => m.insertCameraKey()),
+    },
+    {
+      id: ID.cameraDeleteKey,
+      label: "Delete camera key",
+      group: "Animation",
+      shortcut: "core:anim-delete-key",
+      run: () => void animation().then((m) => m.deleteKeys()),
+    },
+    {
+      id: ID.cameraRecord,
+      label: "Record camera take",
+      group: "Animation",
+      shortcut: "core:anim-toggle-record",
+      disabledReason: noScene,
+      checked: () => useSceneCameras.getState().recording,
+      watch: (cb) => useSceneCameras.subscribe(cb),
+      run: () => void animation().then((m) => m.toggleRecord()),
+    },
+    {
+      id: ID.timelineNextKey,
+      label: "Next key",
+      group: "Animation",
+      shortcut: "core:anim-next-key",
+      run: () => void animation().then((m) => m.seekKey(1)),
+    },
+    {
+      id: ID.timelinePrevKey,
+      label: "Previous key",
+      group: "Animation",
+      shortcut: "core:anim-prev-key",
+      run: () => void animation().then((m) => m.seekKey(-1)),
+    },
+    {
+      id: ID.cameraExportPath,
+      label: "Save camera path (JSON)…",
+      group: "Animation",
+      disabledReason: () => (useSceneCameras.getState().doc.cameras.length ? null : "No scene camera"),
+      run: () => void animation().then((m) => m.downloadCameraPath()),
+    },
+    {
+      id: ID.cameraImportPath,
+      label: "Open camera path (JSON)…",
+      group: "Animation",
+      run: () => void animation().then((m) => m.openCameraPath().catch((err) => console.error("[camera] could not open the path", err))),
+    },
     // Section planes
     ...(["x", "y", "z"] as const).map(
       (axis): CommandSpec => ({
@@ -1041,7 +1116,11 @@ export function coreCommandSpecs(): CommandSpec[] {
       label: "Close procedural model",
       group: "Build",
       disabledReason: () => (useCellBuilderStore.getState().active ? null : "No procedural model is open"),
-      run: () => useCellBuilderStore.getState().close(),
+      // A sequence's replayed model: closing it closes the sequence, and the user's own model is back.
+      run: () =>
+        isSequenceModel(useCellBuilderStore.getState().active)
+          ? void import("@/state/animation/sequences").then((m) => m.closeSequence())
+          : useCellBuilderStore.getState().close(),
     },
     // Placement: the tools that put a component in the model (a second press puts the tool away).
     {

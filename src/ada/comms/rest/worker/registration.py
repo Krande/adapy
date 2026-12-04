@@ -112,6 +112,19 @@ def _connection_specs_for_heartbeat(capabilities: list[str]) -> list[dict]:
     return out
 
 
+def _serves_default_pool(capabilities: list[str]) -> bool:
+    """Whether this worker pulls from the default (``base``) pool -- where core's clash passes and
+    checkers run (they advertise ``capability: None``, which the API routes to that pool).
+
+    Only such a worker imports ``ada.clash.identify`` to register them. That import registers the
+    convex-contact checker only where adacpp can run it, so it imports adacpp (and gmsh's native
+    library with it); a worker scoped to a plugin's pool could not run those checks anyway, and
+    should neither pay for that probe at startup nor die with it when the native library is broken.
+    A plugin's own passes and checkers still list: they are in the registry whoever imports what.
+    """
+    return any(capability_token(c) == "base" for c in capabilities)
+
+
 def _clash_passes_for_heartbeat(capabilities: list[str]) -> list[dict]:
     """This worker's registered clash PASSES, in the same catalog shape as the connection specs.
 
@@ -128,19 +141,20 @@ def _clash_passes_for_heartbeat(capabilities: list[str]) -> list[dict]:
     attributed unambiguously and answers ``None`` rather than a guess.
     """
     try:
-        from ada.clash.identify import CORE_PASS_NAMES
+        from ada.clash.builtin_names import CORE_PASS_NAMES
         from ada.clash.passes import list_passes
     except Exception:
         logger.exception("worker: ada.clash unavailable for the clash_passes heartbeat (non-fatal)")
         return []
 
-    try:
-        # Importing `identify` is what registers core's three passes -- they are registered at
-        # import, not at check time, for the same reason `register_builtin_specs` is called here:
-        # a pass that only appeared once a check had run would flicker on the panel's first load.
-        import ada.clash.identify  # noqa: F401,PLC0415 - imported for its registration side effect
-    except Exception:
-        logger.exception("worker: core clash passes unavailable for the heartbeat (non-fatal)")
+    if _serves_default_pool(capabilities):
+        try:
+            # Importing `identify` is what registers core's three passes -- they are registered at
+            # import, not at check time, for the same reason `register_builtin_specs` is called here:
+            # a pass that only appeared once a check had run would flicker on the panel's first load.
+            import ada.clash.identify  # noqa: F401,PLC0415 - imported for its registration side effect
+        except Exception:
+            logger.exception("worker: core clash passes unavailable for the heartbeat (non-fatal)")
 
     own = sorted({t for c in capabilities if (t := capability_token(c)) and t != "base"})
     own_capability = own[0] if len(own) == 1 else None
@@ -174,7 +188,8 @@ def _clash_checkers_for_heartbeat(capabilities: list[str]) -> list[dict]:
     which is why the API refuses to route one rather than guess.
     """
     try:
-        import ada.clash.identify  # noqa: F401,PLC0415 - registers core's passes, which core's checker lists
+        if _serves_default_pool(capabilities):
+            import ada.clash.identify  # noqa: F401,PLC0415 - registers core's passes, which core's checker lists
         from ada.clash.builtin_names import CORE_CHECKERS
         from ada.clash.passes import list_checkers
     except Exception:
@@ -250,6 +265,46 @@ def _asset_concept_readers_for_heartbeat(capabilities: list[str]) -> list[dict]:
                 "readable_pools": serves if readable else [],
                 "licensed_pools": licensed_served if readable else [],
                 "union_fields": ["readable_pools", "licensed_pools"],
+            }
+        )
+    return out
+
+
+def _asset_download_formats_for_heartbeat(capabilities: list[str]) -> list[dict]:
+    """The download formats providers registered in this process (``ada.assets.download_formats``):
+    what the viewer's "Download as..." offers beside STEP and IFC for a node of that provider.
+
+    The catalog shape and pool attribution of :func:`_asset_concept_readers_for_heartbeat`, keyed
+    by ``<provider>/<format>``: ``writable_pools`` (unioned across workers) is where a download in
+    that format can be routed, and a format whose writer reports itself unavailable is advertised
+    with none, so the API can say why instead of queueing a job nobody can run.
+    """
+    try:
+        from ada.assets.download_formats import download_formats
+    except Exception:
+        logger.exception("worker: ada.assets.download_formats unavailable for the heartbeat (non-fatal)")
+        return []
+    tokens = {t for c in capabilities if (t := capability_token(c))}
+    own = sorted(t for t in tokens if t != "base")
+    own_capability = own[0] if len(own) == 1 else None
+    serves: list[str | None] = ([None] if "base" in tokens or not tokens else []) + own
+    try:
+        rows = download_formats()
+    except Exception:
+        logger.exception("worker: listing download formats failed (non-fatal)")
+        return []
+    licensed = licensed_pools(capabilities)
+    licensed_served = [p for p in serves if p is not None and p in licensed]
+    out: list[dict] = []
+    for row in rows:
+        writable = bool(row.get("available", True))
+        out.append(
+            {
+                **row,
+                "capability": own_capability,
+                "writable_pools": serves if writable else [],
+                "licensed_pools": licensed_served if writable else [],
+                "union_fields": ["writable_pools", "licensed_pools"],
             }
         )
     return out
@@ -558,6 +613,7 @@ async def build_registration(queue: JobQueue) -> Registration:
                     "clash_passes": clash_passes,
                     "clash_checkers": clash_checkers,
                     "asset_concept_readers": _asset_concept_readers_for_heartbeat(capabilities),
+                    "asset_download_formats": _asset_download_formats_for_heartbeat(capabilities),
                     "simulation_providers": _simulation_providers_for_heartbeat(capabilities),
                     "started_at": started_at,
                     "last_heartbeat": time.time(),

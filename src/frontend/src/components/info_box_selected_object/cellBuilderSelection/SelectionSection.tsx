@@ -127,7 +127,7 @@ function useEquipmentGroups(cell: BuilderCell): PropertyItemGroup[] {
         </>
       ),
     },
-    { title: "Systems", fields: <EquipmentSystems equipmentName={cell.name} equipmentType={cell.equipmentType} /> },
+    { title: "Systems", fields: <EquipmentSystems equipmentName={cell.name} equipmentType={cell.equipmentType} ownPorts={cell.params.PORTS} /> },
   ];
   if (hasCad) out.push({ title: "CAD", fields: <ShowAsCadToggle cell={cell} /> });
   return out;

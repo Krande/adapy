@@ -68,7 +68,7 @@ test("the strip: core's groups, then the plugin's tabs in order; core's tab on s
   const plain = render();
   registerDemo();
   const html = render();
-  assert.deepEqual(tabLabels(html), ["Model", "View", "Measure", "Tools", "Early", "Late"]);
+  assert.deepEqual(tabLabels(html), ["Model", "View", "Measure", "Tools", "Sequences", "Early", "Late"]);
   assert.match(html, /aria-selected="true"[^>]*>Model</);
   assert.match(html, />2<\/span>/, "the tab's badge");
   assert.doesNotMatch(html, /the early tab|the late tab|a section, not a tab|gated|elsewhere/);

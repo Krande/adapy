@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from .. import local_shutdown
-from ..converter import LEGACY_CONVERT_EXTS
+from ..converter import legacy_convert_exts
 from .deps import (
     RestContext,
     convert_enabled,
@@ -91,7 +91,7 @@ async def api_config(request: Request, ctx: RestContext = Depends(rest_context))
     # 415. .sif is stream-readable AND legacy-convertable so it
     # falls out of this set and continues to get the eager GLB
     # preview path.
-    streaming_only_exts = sorted(e for e in extra_source_exts if e not in LEGACY_CONVERT_EXTS)
+    streaming_only_exts = sorted(e for e in extra_source_exts if e not in legacy_convert_exts())
     # Merged conversion matrix across live workers. The /convert
     # page reads this to populate the target dropdown per source
     # extension. Empty in dev / desktop mode (queue disabled) or
@@ -154,7 +154,7 @@ async def config_js(request: Request, ctx: RestContext = Depends(rest_context)) 
     # Cached snapshot — no NATS on the request path (see RestContext.worker_registry).
     worker_tag: str | None = ctx.worker_registry["image_tag"] if queue.enabled else None
     extra_source_exts = await worker_advertised_exts(queue, ctx.worker_registry)
-    streaming_only_exts = sorted(e for e in extra_source_exts if e not in LEGACY_CONVERT_EXTS)
+    streaming_only_exts = sorted(e for e in extra_source_exts if e not in legacy_convert_exts())
     conversion_matrix = await worker_advertised_conversions(queue, ctx.worker_registry)
 
     adapy_version = resolve_adapy_version()

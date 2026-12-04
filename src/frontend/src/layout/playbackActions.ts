@@ -29,6 +29,10 @@ export interface PlaybackActionSpec {
     run(): void;
 }
 
+/** The animated sequence's Stop (state/animation/sequences.ts): beside play while a sequence is on the
+ *  transport, and what the transport's stop key (Ctrl+. / ⌘.) presses. */
+export const SEQUENCE_STOP_ACTION_ID = "core:sequence-stop";
+
 const actions = new Map<string, PlaybackActionSpec & {owner: string}>();
 let version = 0;
 const listeners = new Set<() => void>();
