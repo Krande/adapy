@@ -880,7 +880,24 @@
 //          rest of the loft editing work this release carries -- the loft slice's new actions and
 //          `loft.ts`'s preview-geometry fixes are store/utility internals a shell reaches through
 //          the existing builder store, not new named seams on this facade.
-export const VIEWER_CORE_API_VERSION = "1.48.0";
+//   1.49.0 Kept in step with PLUGIN_API_VERSION 1.49.0. Additive, on `/scene`'s
+//          `registerSceneAnnotations`: `SceneAnnotationLine` gains `labelPixelHeight` (a
+//          CONSTANT screen size, CSS pixels, replacing the previous round's distance-
+//          compensated world-space sizing -- `gridOverlay.ts` now asks for 12px on a grid
+//          line's own name, 11 on a spacing figure); every label is now drawn through the
+//          viewer's own label manager (`viewport/api/billboards.ts`'s `BillboardLayer`, the SAME
+//          one load markers and FEA number labels already use, via the overlay manager) instead
+//          of a sprite `sceneAnnotations.ts` built and sized by hand -- a constant screen size
+//          and real section-plane clipping on either renderer, not approximated per registration.
+//          Also additive: `currentViewAxis()` -- which principal axis (if any) the camera is
+//          currently close enough to be looking along, with hysteresis (enter within 12 degrees,
+//          leave past 18) -- `gridOverlay.ts`'s own view-plane mode reads it fresh from `lines()`
+//          on every redraw; core itself redraws every registered id when the axis it reports
+//          changes. An older core simply never has `currentViewAxis` at all (feature-detected,
+//          `typeof ... === "function"`), and a plugin's `labelPixelHeight` is harmless on a core
+//          that has not yet moved its labels onto the billboard layer -- it simply has nothing
+//          there to read the field at all.
+export const VIEWER_CORE_API_VERSION = "1.49.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —

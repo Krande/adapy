@@ -1,34 +1,108 @@
 // Pure maths for `sceneAnnotations.ts`'s own labels (grid lines/spacing, and anything else a
-// plugin registers through `registerSceneAnnotations`): how big a label's sprite should be at a
-// given camera distance, and which labels to hide when their screen-space boxes overlap. No
-// three.js here on purpose -- the same discipline `viewport/api/billboards.ts` keeps -- so the
-// maths is node-testable without a renderer, and `sceneAnnotations.ts` is the one place that
-// turns a real camera and real sprites into the plain numbers these functions take.
+// plugin registers through `registerSceneAnnotations`): which labels to hide when their
+// screen-space boxes overlap, and which principal axis (if any) the camera is currently looking
+// along. No three.js here on purpose -- the same discipline `viewport/api/billboards.ts` keeps
+// -- so the maths is node-testable without a renderer.
+//
+// Label SIZING itself is deliberately NOT here any more. An earlier round gave `sceneAnnotations
+// .ts` its own hand-rolled `THREE.Sprite` + canvas-texture + distance-compensated world-height
+// formula (`labelWorldHeight`, clamped at both ends) -- and it read differently from different
+// distances and directions regardless: "zoom out a bit they get smaller, zoom out more they get
+// larger" is exactly what clamping a distance-proportional size produces (constant mid-range,
+// but either clamp flattens back to a FIXED world size, which shrinks or grows with distance
+// like anything else in the scene), and "the Y labels are huge, the Z labels tiny" from the same
+// Left view is the same formula read at two genuinely different distances (the two axes' own
+// lines sit at different points, `gridOverlay.ts`'s own per-axis margins). adapy already HAS a
+// label manager that gets this right, used for load markers and FEA number labels alike: the
+// viewport's own billboard layer (`viewport/api/billboards.ts`'s `BillboardLayer`, reached
+// through `ViewportApi.billboards(name)` / `SceneHandle.addLabels`) draws a `Billboard` with
+// `sizing: "screen"` at a FIXED pixel height, on either renderer (three.js or the three.js-free
+// one), clipped by section planes like any other overlay -- a genuinely constant screen size,
+// not a world size compensated to read as one. `sceneAnnotations.ts` now draws every label
+// through it instead of its own sprite; this module keeps only the two things the manager does
+// NOT already do for a GROUP of labels: decide which of several overlapping ones to show
+// (`declutterLabels`, by priority) and which principal axis the camera is close enough to be
+// looking along (`detectViewAxis`, with hysteresis) -- `gridOverlay.ts`'s own view-plane mode.
 
-/** The label's world-space HEIGHT at `distance` from the camera: proportional to distance (so,
- *  with the sprite's own `sizeAttenuation` on, its SCREEN size stays roughly constant across the
- *  "normal" viewing range `[min, max]` covers), clamped at both ends --
- *
- *  - below `min`: a close-up label never shrinks to an unreadably small world size.
- *  - above `max`: once the proportional size would exceed it, the world size is capped, so a
- *    camera that keeps pulling back makes the label's SCREEN size keep shrinking too -- it does
- *    not hold a constant pixel size forever the way the previous `sizeAttenuation: false` sprite
- *    did (the cause of G5's "labels overlap when we zoom out": a constant pixel size covers more
- *    and more of the shrinking screen gap between neighbours as the camera pulls back). "Even if
- *    they get very small when zoomed out a lot" is the accepted trade-off for that.
- */
-export function labelWorldHeight(distance: number, opts: {factor: number; min: number; max: number}): number {
-    const proportional = Math.max(0, distance) * opts.factor;
-    return Math.min(opts.max, Math.max(opts.min, proportional));
+/** The pixel height `sceneAnnotations.ts` draws a label with when its own `SceneAnnotationLine`
+ *  never set one (an older plugin, or a direct call in a test) -- a grid LINE's own name, the
+ *  bigger of the two `gridOverlay.ts` actually asks for (12 px lines, 11 px spacing figures). */
+export const DEFAULT_LABEL_PIXEL_HEIGHT = 12;
+
+/** A plain, frame-agnostic 3D vector -- `detectViewAxis`'s own input, never a `THREE.Vector3`:
+ *  the one place that owns a real camera (`sceneAnnotations.ts`) hands in its forward direction
+ *  as three numbers, same discipline as `DeclutterBox` below. */
+export interface Vec3 {
+    x: number;
+    y: number;
+    z: number;
 }
 
-/** The defaults `sceneAnnotations.ts` draws grid/dimension labels with -- tuned for a structure
- *  sized tens of metres, a label a few tenths of a metre tall at a normal viewing distance. */
-export const DEFAULT_LABEL_HEIGHT_OPTS: {factor: number; min: number; max: number} = {
-    factor: 0.022,
-    min: 0.12,
-    max: 1.6,
+export type ViewAxis = "x" | "y" | "z";
+
+const AXIS_UNIT: Readonly<Record<ViewAxis, Vec3>> = {
+    x: {x: 1, y: 0, z: 0},
+    y: {x: 0, y: 1, z: 0},
+    z: {x: 0, y: 0, z: 1},
 };
+
+function dot(a: Vec3, b: Vec3): number {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+function length(v: Vec3): number {
+    return Math.hypot(v.x, v.y, v.z);
+}
+
+/** The angle (degrees) a camera's own forward direction may drift from an axis it has not
+ *  entered yet before `detectViewAxis` picks it up at all -- "within about 15 degrees" read as
+ *  "comfortably inside 15", so a camera parked at exactly a standard view (0 degrees) is never
+ *  on the edge of its own threshold. */
+export const VIEW_AXIS_ENTER_DEG = 12;
+/** The angle (degrees) a camera's own forward direction must drift PAST the axis it already
+ *  reads as before `detectViewAxis` leaves it -- wider than `VIEW_AXIS_ENTER_DEG` on purpose
+ *  (hysteresis): a camera orbiting right at the edge of the enter threshold would otherwise
+ *  flip in and out of plane mode every frame ("must not flicker"), never settling on either
+ *  side of a single boundary. */
+export const VIEW_AXIS_LEAVE_DEG = 18;
+
+/** Which principal axis (if any) a camera's own `forward` direction (the way it is looking,
+ *  unit length or not -- normalised here) is currently close enough to be treated as looking
+ *  ALONG, for `gridOverlay.ts`'s own view-plane mode: null in a genuinely oblique view (the
+ *  existing on-the-structure-edges behaviour there).
+ *
+ *  Hysteresis, not a single threshold: `previous` (the axis the LAST call returned, or null) is
+ *  kept as long as `forward` stays within `leaveDeg` of it; only once it drifts further than
+ *  that does this look for a NEW axis to enter, and only commits to one within `enterDeg` of it
+ *  (`enterDeg` < `leaveDeg`, so the two thresholds never fight over the same orbit position --
+ *  "enter at 12, leave at 18" is this exact pair). A camera looking squarely down +Z or -Z reads
+ *  the same ("z": this only ever asks "which axis", a structure's own near/far face is a
+ *  SEPARATE, position-based question `gridOverlay.ts` answers for itself).
+ *
+ *  A degenerate `forward` (length ~0 -- a camera with no orientation yet) changes nothing:
+ *  `previous` is returned unchanged, same as "nothing new to go on this frame". */
+export function detectViewAxis(
+    forward: Vec3,
+    previous: ViewAxis | null,
+    enterDeg: number = VIEW_AXIS_ENTER_DEG,
+    leaveDeg: number = VIEW_AXIS_LEAVE_DEG,
+): ViewAxis | null {
+    const len = length(forward);
+    if (!(len > 1e-9)) return previous;
+    const f: Vec3 = {x: forward.x / len, y: forward.y / len, z: forward.z / len};
+    const enterCos = Math.cos((enterDeg * Math.PI) / 180);
+    const leaveCos = Math.cos((leaveDeg * Math.PI) / 180);
+    if (previous) {
+        const d = Math.abs(dot(f, AXIS_UNIT[previous]));
+        if (d >= leaveCos) return previous;
+    }
+    let best: {axis: ViewAxis; d: number} | null = null;
+    for (const axis of ["x", "y", "z"] as const) {
+        const d = Math.abs(dot(f, AXIS_UNIT[axis]));
+        if (!best || d > best.d) best = {axis, d};
+    }
+    return best && best.d >= enterCos ? best.axis : null;
+}
 
 /** One label's screen-space footprint for the declutter pass: `x`/`y` its projected centre and
  *  `halfW`/`halfH` its projected half-extents, in any consistent unit (`sceneAnnotations.ts`

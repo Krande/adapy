@@ -1,24 +1,69 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {declutterLabels, labelWorldHeight, type DeclutterBox} from "@/utils/scene/labelDeclutter";
+import {declutterLabels, detectViewAxis, VIEW_AXIS_ENTER_DEG, VIEW_AXIS_LEAVE_DEG, type DeclutterBox, type Vec3} from "@/utils/scene/labelDeclutter";
 
-test("labelWorldHeight: proportional to distance, clamped at both ends", () => {
-    const opts = {factor: 0.02, min: 0.1, max: 1.0};
-    // Within the normal range: exactly distance * factor.
-    assert.equal(labelWorldHeight(10, opts), 0.2);
-    assert.equal(labelWorldHeight(25, opts), 0.5);
-    // Close up: the proportional value would be smaller than the floor -- held at `min`.
-    assert.equal(labelWorldHeight(1, opts), 0.1);
-    assert.equal(labelWorldHeight(0, opts), 0.1);
-    // Zoomed far out: the proportional value would exceed the ceiling -- held at `max`, so the
-    // label's SCREEN size (world height / distance) keeps shrinking as distance keeps growing.
-    assert.equal(labelWorldHeight(1000, opts), 1.0);
-    assert.ok(labelWorldHeight(1000, opts) / 1000 < labelWorldHeight(25, opts) / 25, "screen size at 1000m is smaller than at 25m");
+const v = (x: number, y: number, z: number): Vec3 => ({x, y, z});
+
+test("detectViewAxis: a camera looking straight down an axis enters plane mode for it", () => {
+    assert.equal(detectViewAxis(v(0, 0, -1), null), "z"); // looking down +Z -> Top
+    assert.equal(detectViewAxis(v(0, 0, 1), null), "z"); // looking up -Z -> Bottom: same axis, unsigned
+    assert.equal(detectViewAxis(v(1, 0, 0), null), "x"); // Left/Right
+    assert.equal(detectViewAxis(v(0, 1, 0), null), "y"); // Front/Back
 });
 
-test("labelWorldHeight: a negative distance (should never happen) reads as zero, not a negative size", () => {
-    assert.equal(labelWorldHeight(-5, {factor: 0.02, min: 0.1, max: 1.0}), 0.1);
+test("detectViewAxis: an oblique direction (comfortably past the enter threshold on every axis) stays null", () => {
+    assert.equal(detectViewAxis(v(1, 1, 1), null), null);
+});
+
+test("detectViewAxis: within the enter threshold of an axis commits to it; just past does not", () => {
+    const justInside = Math.PI / 2 - (VIEW_AXIS_ENTER_DEG - 1) * (Math.PI / 180);
+    const justOutside = Math.PI / 2 - (VIEW_AXIS_ENTER_DEG + 1) * (Math.PI / 180);
+    // A forward direction tilted off straight-down-Z by just under/over the enter angle, in the XZ plane.
+    assert.equal(detectViewAxis(v(Math.cos(justInside), 0, -Math.sin(justInside)), null), "z");
+    assert.equal(detectViewAxis(v(Math.cos(justOutside), 0, -Math.sin(justOutside)), null), null);
+});
+
+test("detectViewAxis: hysteresis -- once in a state, only LEAVES past the wider leave threshold, not the enter one", () => {
+    // Just past enter (12 deg) but still well inside leave (18 deg): a camera that already
+    // reads "z" keeps it; a camera starting fresh from here would not have entered it at all.
+    const between = Math.PI / 2 - ((VIEW_AXIS_ENTER_DEG + VIEW_AXIS_LEAVE_DEG) / 2) * (Math.PI / 180);
+    const tilted = v(Math.cos(between), 0, -Math.sin(between));
+    assert.equal(detectViewAxis(tilted, null), null, "too far off-axis to enter from oblique");
+    assert.equal(detectViewAxis(tilted, "z"), "z", "but close enough to KEEP an already-entered axis");
+});
+
+test("detectViewAxis: past the leave threshold, the axis is dropped back to oblique (null)", () => {
+    const pastLeave = Math.PI / 2 - (VIEW_AXIS_LEAVE_DEG + 2) * (Math.PI / 180);
+    const tilted = v(Math.cos(pastLeave), 0, -Math.sin(pastLeave));
+    assert.equal(detectViewAxis(tilted, "z"), null);
+});
+
+test("detectViewAxis: a degenerate (zero-length) forward direction changes nothing", () => {
+    assert.equal(detectViewAxis(v(0, 0, 0), "x"), "x");
+    assert.equal(detectViewAxis(v(0, 0, 0), null), null);
+});
+
+test("detectViewAxis: never flickers across a single orbit sweep from Top through oblique to Front", () => {
+    // Sweep the forward direction from straight down (Top, axis z) through 90 degrees to
+    // straight along +Y (Front, axis y), in one-degree steps, carrying the state forward --
+    // the real way a camera orbit would feed this function one frame at a time.
+    let axis: "x" | "y" | "z" | null = "z";
+    let flips = 0;
+    let lastNonNull: "x" | "y" | "z" | null = axis;
+    for (let deg = 0; deg <= 90; deg++) {
+        const rad = (deg * Math.PI) / 180;
+        const forward = v(0, Math.sin(rad), -Math.cos(rad));
+        const next = detectViewAxis(forward, axis);
+        if (next !== axis) flips++;
+        axis = next;
+        if (axis) lastNonNull = axis;
+    }
+    // Exactly two transitions over the whole sweep: z -> null (leaving Top) and null -> y
+    // (entering Front) -- never back and forth between them.
+    assert.equal(flips, 2);
+    assert.equal(lastNonNull, "y");
+    assert.equal(axis, "y");
 });
 
 const box = (id: string, x: number, y: number, priority = 0, half = 0.5): DeclutterBox => ({id, x, y, halfW: half, halfH: half, priority});

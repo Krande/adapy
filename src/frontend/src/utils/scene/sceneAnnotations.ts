@@ -2,25 +2,39 @@
 // lines and the spacing between them): the plugin states WHAT to draw (`lines()`, pulled fresh
 // on every redraw so the plugin's own data can change between redraws without core knowing its
 // shape) and WHEN (`when()`, re-checked on every actual render frame so a mode switch or similar
-// needs no explicit nudge); core draws it, in the SAME look `cellDimensions.ts`'s own dimension
-// lines use (dashed, a canvas-sprite label), through a managed `THREE.Group` per registration.
+// needs no explicit nudge); core draws it -- the LINES itself (dashed, arrowheaded, the same
+// look `cellDimensions.ts`'s own dimension lines use) through a managed `THREE.Group` per
+// registration, and every LABEL through the viewer's own label manager instead of a sprite of
+// its own (`viewport/api/billboards.ts`'s `BillboardLayer`, the SAME one load markers and FEA
+// number labels draw through, `SceneHandle.addLabels`/`NumberLabels.tsx`'s own route to it) --
+// see `labelDeclutter.ts`'s own header note on why. That manager already draws a constant
+// SCREEN size on either renderer and clips with the section planes; what it does NOT do for a
+// whole GROUP of labels -- decide which of several overlapping ones to show, and which axis the
+// camera is close enough to be looking along -- is `labelDeclutter.ts`'s `declutterLabels` /
+// `detectViewAxis`, run here against the viewport on screen (`activeViewport()`).
 //
 // Coordinates are model space -- the SAME, unrecentred frame the builder's own cells use. The
-// drawn group carries the scene's current recentring translation itself (`state/modelState.ts`'s
-// `translation`, the same one `components/viewer/cellbuilder/sceneContext.ts`'s `syncOffset`
-// applies to the cell container), kept in step by a subscription here: a plugin names a line's
-// endpoints once, in the builder's own frame, and never has to know whether (or how far) the
-// scene happens to be recentred right now, or repeat the work core's own loader/recentring
-// already does for every other model in the scene.
+// drawn LINE group carries the scene's current recentring translation itself
+// (`state/modelState.ts`'s `translation`, the same one `components/viewer/cellbuilder/
+// sceneContext.ts`'s `syncOffset` applies to the cell container), kept in step by a subscription
+// here: a plugin names a line's endpoints once, in the builder's own frame, and never has to
+// know whether (or how far) the scene happens to be recentred right now. A label's billboard is
+// positioned directly in the viewport's world (`ViewportApi.projectToScreen`/`cameraPose`
+// already read the scene as it stands), so its own position is translated the same way before
+// being handed to the billboard layer.
 //
-// No picking: every line and label disables its own raycast (`Object3D.raycast = () => {}`,
-// the same convention `cellbuilder/mirrorPreviewOverlay.ts` and friends use), so an annotation
-// never stands in front of whatever a click is meant to reach.
+// No picking: every line disables its own raycast (`Object3D.raycast = () => {}`, the same
+// convention `cellbuilder/mirrorPreviewOverlay.ts` and friends use), so a line never stands in
+// front of whatever a click is meant to reach; a label billboard is never pickable either (no
+// `tag`), for the same reason.
 
 import * as THREE from "three";
 import {useModelState} from "@/state/modelState";
 import {requestRender} from "@/state/perfStore";
-import {declutterLabels, labelWorldHeight, DEFAULT_LABEL_HEIGHT_OPTS, type DeclutterBox} from "./labelDeclutter";
+import {activeViewport, followActiveViewport} from "@/viewport/api/viewportApi";
+import {sceneOverlays, type OverlayHandle} from "@/viewport/api/overlayManager";
+import type {Billboard} from "@/viewport/api/billboards";
+import {declutterLabels, detectViewAxis, DEFAULT_LABEL_PIXEL_HEIGHT, type DeclutterBox, type ViewAxis, type Vec3} from "./labelDeclutter";
 
 /** One world-space line a plugin draws, optionally labelled. Coordinates are model space -- see
  *  `registerSceneAnnotations`. */
@@ -46,6 +60,12 @@ export interface SceneAnnotationLine {
      *  matching spacing's, two different registrations, still compete), not just within one
      *  `lines()` call; default 0 for a caller that never sets it. */
     priority?: number;
+    /** The label's CONSTANT screen size, in CSS pixels tall -- the viewer's own label manager
+     *  draws it at exactly this height from every side and at every zoom level (see this
+     *  module's own header note). Default `DEFAULT_LABEL_PIXEL_HEIGHT` (12, a grid line's own
+     *  name); `gridOverlay.ts` asks for 11 on a spacing figure instead, the two sizes its own
+     *  `GRID_LINE_PRIORITY`/`GRID_SPACING_PRIORITY` already tell apart. */
+    labelPixelHeight?: number;
 }
 
 /** A plugin's own set of annotation lines, redrawn by core (see `registerSceneAnnotations`). */
@@ -71,13 +91,31 @@ interface Registration {
 /** Every registered spec, by id. */
 const registered = new Map<string, Registration>();
 
-/** What is actually drawn for a registered id: its own sub-group of `root`, and the `when()`
- *  result its content was last built for. */
+/** What is actually drawn for a registered id: its own sub-group of `root` (lines/arrowheads
+ *  only -- labels are the billboard layer's), and the `when()` result its content was last
+ *  built for. */
 interface Drawn {
     group: THREE.Group;
     lastWhen: boolean;
 }
 const drawn = new Map<string, Drawn>();
+
+/** One label a registered id's own `lines()` asked for, computed by `redraw` alongside its
+ *  three.js group and handed to the billboard layer by `syncLabels`. `key` is unique across
+ *  EVERY spec (`${specId}::${line.id}`), since declutter and the billboard layer's own handles
+ *  both work across every registration together. */
+interface LabelRequest {
+    key: string;
+    position: readonly [number, number, number];
+    text: string;
+    color: number;
+    priority: number;
+    pixelHeight: number;
+}
+
+/** Every registered id's own current labels (in `lines()`' own order), kept apart from `drawn`'s
+ *  three.js groups so `syncLabels` can read them without walking three.js objects at all. */
+const labelsById = new Map<string, LabelRequest[]>();
 
 /** The container every spec's own sub-group lives under, carrying the scene's translation; null
  *  until `mountSceneAnnotations` runs (nothing to draw into yet -- `registerSceneAnnotations`
@@ -87,34 +125,19 @@ let root: THREE.Group | null = null;
 const DEFAULT_COLOR = 0x9ca3af;
 const DASH_SIZE = 0.15;
 const GAP_SIZE = 0.08;
+const RENDER_ORDER = 7;
+
+/** The label plate's own pixels (dark rounded plate, the line's own colour, bold monospace --
+ *  the same look `cellDimensions.ts`'s own dimension labels use), as a `BillboardImage.draw`. */
 const LABEL_W = 256;
 const LABEL_H = 64;
 const LABEL_PLATE = "rgba(17,24,39,0.86)";
-/** The label's aspect ratio (width / height) -- its canvas's own, kept whatever world height
- *  `updateLabelLayout` gives it. */
 const LABEL_ASPECT = LABEL_W / LABEL_H;
-/** A sane starting size (world metres) for the gap between creation and this spec's own first
- *  `updateLabelLayout` pass (the very next render frame, unconditionally -- see `redraw`): never
- *  drawn gigantic or invisible for that one frame even on a camera-less mount (a test, or a core
- *  too old to hand one in at all). */
-const INITIAL_LABEL_HEIGHT = DEFAULT_LABEL_HEIGHT_OPTS.min;
-const RENDER_ORDER = 7;
 
-/** A length label sprite in the same look `cellDimensions.ts`'s own dimension labels use (a
- *  dark rounded plate, the line's own colour, bold monospace) -- duplicated rather than reached
- *  into, the same call `buildSceneScope.ts`'s `builderMaxX` makes for a few lines of its own: a
- *  cellbuilder-only module is not a seam a general scene feature should depend on.
- *
- *  `sizeAttenuation: true` (a REAL world-space size, not the fixed on-screen one
- *  this used to draw with) -- `updateLabelLayout` is what then keeps that size readable across
- *  the zoom range (`labelWorldHeight`) and hides one of two that still end up overlapping on
- *  screen (`declutterLabels`); `priority` is carried on `userData` for that second pass to read. */
-function labelSprite(text: string, color: number, priority: number): THREE.Sprite {
+function labelCanvas(text: string, color: number): HTMLCanvasElement {
     const canvas = document.createElement("canvas");
     canvas.width = LABEL_W;
     canvas.height = LABEL_H;
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
     const g = canvas.getContext("2d");
     if (g) {
         g.fillStyle = LABEL_PLATE;
@@ -131,16 +154,8 @@ function labelSprite(text: string, color: number, priority: number): THREE.Sprit
         g.textAlign = "center";
         g.textBaseline = "middle";
         g.fillText(text, LABEL_W / 2, LABEL_H / 2 + 2);
-        tex.needsUpdate = true;
     }
-    const sprite = new THREE.Sprite(
-        new THREE.SpriteMaterial({map: tex, depthTest: false, transparent: true, sizeAttenuation: true, toneMapped: false}),
-    );
-    sprite.scale.set(INITIAL_LABEL_HEIGHT * LABEL_ASPECT, INITIAL_LABEL_HEIGHT, 1);
-    sprite.renderOrder = RENDER_ORDER + 1;
-    sprite.userData.__label = true;
-    sprite.userData.__priority = priority;
-    return sprite;
+    return canvas;
 }
 
 function midpoint(a: readonly [number, number, number], b: readonly [number, number, number]): [number, number, number] {
@@ -165,9 +180,10 @@ function arrowHead(tip: THREE.Vector3, dir: THREE.Vector3, color: number, headLe
     return cone;
 }
 
-/** One drawn line (and its label and arrowheads, if it has them), never picked and never
- *  counted into a fit. */
-function buildLine(ln: SceneAnnotationLine): THREE.Object3D[] {
+/** One drawn line's own three.js objects (the dashed shaft and its arrowheads, if any -- never
+ *  a label: that is `LabelRequest`, drawn through the billboard layer instead), and the label
+ *  request it asked for, if it had one. */
+function buildLine(specId: string, ln: SceneAnnotationLine): {objects: THREE.Object3D[]; label: LabelRequest | null} {
     const color = ln.color ?? DEFAULT_COLOR;
     const dashed = ln.dashed ?? true;
     const from = new THREE.Vector3(...ln.from);
@@ -182,37 +198,37 @@ function buildLine(ln: SceneAnnotationLine): THREE.Object3D[] {
     line.userData.__excludeFromFit = true;
     line.raycast = () => {};
     if (dashed) line.computeLineDistances();
-    const out: THREE.Object3D[] = [line];
+    const objects: THREE.Object3D[] = [line];
     const arrows = ln.arrows ?? "none";
     if (arrows !== "none") {
         const length = from.distanceTo(to);
         if (length > 1e-6) {
             const dir = to.clone().sub(from).normalize();
             const headLen = Math.min(Math.max(ARROW_HEAD_MIN, length / 8), ARROW_HEAD_MAX, length * 0.4);
-            if (arrows === "end" || arrows === "both") out.push(arrowHead(to, dir, color, headLen));
-            if (arrows === "start" || arrows === "both") out.push(arrowHead(from, dir.clone().negate(), color, headLen));
+            if (arrows === "end" || arrows === "both") objects.push(arrowHead(to, dir, color, headLen));
+            if (arrows === "start" || arrows === "both") objects.push(arrowHead(from, dir.clone().negate(), color, headLen));
         }
     }
-    if (ln.label) {
-        const at = ln.labelAt ?? midpoint(ln.from, ln.to);
-        const sprite = labelSprite(ln.label, color, ln.priority ?? 0);
-        sprite.position.set(at[0], at[1], at[2]);
-        sprite.userData.__excludeFromFit = true;
-        sprite.raycast = () => {};
-        out.push(sprite);
-    }
-    return out;
+    const label: LabelRequest | null = ln.label
+        ? {
+              key: `${specId}::${ln.id}`,
+              position: ln.labelAt ?? midpoint(ln.from, ln.to),
+              text: ln.label,
+              color,
+              priority: ln.priority ?? 0,
+              pixelHeight: ln.labelPixelHeight ?? DEFAULT_LABEL_PIXEL_HEIGHT,
+          }
+        : null;
+    return {objects, label};
 }
 
-/** Remove and free everything drawn in `group` (not the group itself: it is reused across
- *  redraws, only disposed -- with its parent -- on unregister). */
+/** Remove and free every line/arrowhead drawn in `group` (not the group itself: it is reused
+ *  across redraws, only disposed -- with its parent -- on unregister). No sprite to worry about
+ *  here any more: a label lives in the billboard layer, not this group. */
 function clearGroup(group: THREE.Group): void {
     for (let i = group.children.length - 1; i >= 0; i--) {
         const o = group.children[i];
-        if (o instanceof THREE.Sprite) {
-            o.material.map?.dispose();
-            o.material.dispose();
-        } else if (o instanceof THREE.Line || o instanceof THREE.Mesh) {
+        if (o instanceof THREE.Line || o instanceof THREE.Mesh) {
             o.geometry.dispose();
             (o.material as THREE.Material).dispose();
         }
@@ -220,10 +236,95 @@ function clearGroup(group: THREE.Group): void {
     }
 }
 
+/** This module's one entry in the overlay manager (`viewport/api/overlayManager.ts`) -- every
+ *  OTHER module that draws over the scene goes through it rather than a viewport's own
+ *  `billboards()`/`overlays()`/`images()` directly (`overlaysThroughManager.test.ts`'s own
+ *  guard), so a renderer switch and the manager's bookkeeping reach this module's labels the
+ *  same as everyone else's. `"until-removed"`: nothing here is tied to a loaded model or an FEA
+ *  result, and a scene clear (Remove all) does not take a grid's own LINES away either (they
+ *  answer to `when()`/registration, not to what is loaded) -- only this module's own
+ *  `mountSceneAnnotations` cleanup removes it. No `draw` callback: `syncLabels` below manages
+ *  the layer's own billboards directly, there is nothing for the manager to redraw on its own. */
+let overlayHandle: OverlayHandle | null = null;
+const BILLBOARD_LAYER_NAME = "scene-annotations";
+
+function billboardLayer() {
+    overlayHandle ??= sceneOverlays.register({owner: "core:scene-annotations", lifetime: {kind: "until-removed"}});
+    return overlayHandle.labels(BILLBOARD_LAYER_NAME);
+}
+
+/** Every billboard this module currently has drawn, by its `LabelRequest.key`. */
+const billboardHandles = new Map<string, number>();
+
+/** Project every VISIBLE registered id's own current labels to screen, decide which of any that
+ *  still overlap to show (`declutterLabels`), and bring the billboard layer's own handles in
+ *  step with the result: added, updated (a redraw changed its text/position/colour) or removed
+ *  (hidden by declutter, off screen, or its spec no longer visible/registered at all). A no-op
+ *  with no viewport on screen, or nothing to draw -- whatever billboards this module still holds
+ *  from before are dropped (nothing left to project them against). */
+function syncLabels(): void {
+    const viewport = activeViewport();
+    const layer = billboardLayer();
+    const requests: LabelRequest[] = [];
+    for (const [id, d] of drawn) {
+        if (!d.group.visible) continue;
+        for (const r of labelsById.get(id) ?? []) requests.push(r);
+    }
+    if (!viewport || !layer || !requests.length) {
+        billboardHandles.clear();
+        return;
+    }
+    const world = new Float32Array(requests.length * 3);
+    requests.forEach((r, i) => {
+        world[i * 3] = r.position[0];
+        world[i * 3 + 1] = r.position[1];
+        world[i * 3 + 2] = r.position[2];
+    });
+    const screen = new Float32Array(requests.length * 3);
+    viewport.projectToScreen(world, requests.length, screen);
+    const boxes: DeclutterBox[] = [];
+    const inView: boolean[] = new Array(requests.length).fill(false);
+    for (let i = 0; i < requests.length; i++) {
+        const x = screen[i * 3];
+        const y = screen[i * 3 + 1];
+        const depth = screen[i * 3 + 2];
+        if (!(Number.isFinite(x) && Number.isFinite(y) && depth >= 0 && depth <= 1)) continue; // behind the camera, or past the far plane
+        inView[i] = true;
+        const halfH = requests[i].pixelHeight / 2;
+        const halfW = (requests[i].pixelHeight * LABEL_ASPECT) / 2;
+        boxes.push({id: String(i), x, y, halfW, halfH, priority: requests[i].priority});
+    }
+    const hidden = declutterLabels(boxes);
+    const kept = new Set<string>();
+    for (let i = 0; i < requests.length; i++) {
+        if (!inView[i] || hidden.has(String(i))) continue;
+        const req = requests[i];
+        kept.add(req.key);
+        const billboard: Billboard = {
+            position: req.position,
+            image: {key: `scene-annotation:${req.color}:${req.text}`, draw: () => labelCanvas(req.text, req.color), crisp: true},
+            height: req.pixelHeight,
+            sizing: "screen",
+            order: RENDER_ORDER + 1,
+            clipped: true,
+        };
+        const existing = billboardHandles.get(req.key);
+        if (existing !== undefined) layer.update(existing, billboard);
+        else billboardHandles.set(req.key, layer.add(billboard));
+    }
+    for (const [key, handle] of [...billboardHandles]) {
+        if (kept.has(key)) continue;
+        layer.remove(handle);
+        billboardHandles.delete(key);
+    }
+}
+
 /** Rebuild (or remove) what is drawn for `id`: the one place a redraw happens, called by
- *  registration, `requestSceneAnnotationsRedraw`, and the per-frame `when()` check below. A
- *  no-op before `mountSceneAnnotations` runs (`root` null) -- nothing to draw into yet; the
- *  mount itself redraws every already-registered id. */
+ *  registration, `requestSceneAnnotationsRedraw`, the per-frame `when()` check below, and a
+ *  view-axis change (every registered id, since `gridOverlay.ts`'s own view-plane mode reads
+ *  `currentViewAxis()` fresh from `lines()` itself). A no-op before `mountSceneAnnotations` runs
+ *  (`root` null) -- nothing to draw into yet; the mount itself redraws every already-registered
+ *  id. */
 function redraw(id: string): void {
     if (!root) return;
     const reg = registered.get(id);
@@ -233,6 +334,8 @@ function redraw(id: string): void {
             clearGroup(existing.group);
             root.remove(existing.group);
             drawn.delete(id);
+            labelsById.delete(id);
+            syncLabels();
             requestRender();
         }
         return;
@@ -246,13 +349,20 @@ function redraw(id: string): void {
         drawn.set(id, d);
     }
     clearGroup(d.group);
-    if (visible) for (const ln of reg.spec.lines()) for (const o of buildLine(ln)) d.group.add(o);
+    const labels: LabelRequest[] = [];
+    if (visible) {
+        for (const ln of reg.spec.lines()) {
+            const built = buildLine(id, ln);
+            for (const o of built.objects) d.group.add(o);
+            if (built.label) labels.push(built.label);
+        }
+    }
+    labelsById.set(id, labels);
     d.group.visible = visible;
     d.lastWhen = visible;
-    // Content just changed (new labels, or none left) -- size and declutter the result AT ONCE,
-    // not on whatever the next throttled ticker pass happens to be (`updateLabelLayout`'s own
-    // header note on the throttle that otherwise applies).
-    updateLabelLayout(getCamera());
+    // Content or visibility just changed -- bring the billboard layer's own labels in step AT
+    // ONCE, not on whatever the next camera-change event happens to be.
+    syncLabels();
     requestRender();
 }
 
@@ -267,57 +377,50 @@ function checkWhenFlips(): void {
     }
 }
 
-/** How often `updateLabelLayout` is actually allowed to run from the per-frame ticker (the
- *  camera can move every frame while the user orbits; the declutter pass need not keep up with
- *  every one of them -- "keep it cheap"). A fresh `redraw()` (content or a
- *  `when()` flip) always runs it at once regardless, bypassing this gate -- see `redraw`. */
-const LABEL_LAYOUT_THROTTLE_MS = 120;
-let lastLabelLayoutAt = 0;
-const lastCameraPos = new THREE.Vector3(NaN, NaN, NaN);
-const lastCameraQuat = new THREE.Quaternion(NaN, NaN, NaN, NaN);
+/** Which principal axis (if any) the viewport's own camera is currently close enough to be
+ *  looking along, with hysteresis (`detectViewAxis`); null in an oblique view. `gridOverlay.ts`'s
+ *  own view-plane mode reads this (through `lines()`, pulled fresh on every redraw) to decide
+ *  whether to draw the grid on the structure's own edges (oblique, today's look) or in one
+ *  shared plane at its near face (`cameraPosition` -- which end of the held axis is nearer the
+ *  camera is a position question, answered there, not here). */
+let lastViewAxis: ViewAxis | null = null;
+/** The camera's own position the last time `lastViewAxis` was computed, in MODEL space (the
+ *  scene's current recentring translation already undone -- the same frame `gridOverlay.ts`'s
+ *  own structure boxes are in, so a caller never has to know the scene is recentred at all). */
+let lastCameraPosition: readonly [number, number, number] = [0, 0, 0];
 
-/** Size every currently-drawn label for `camera`'s own distance to it (`labelWorldHeight`), then
- *  hide whichever still overlap another on screen once sized (`declutterLabels`) -- across every
- *  registered spec's labels together, so a grid line's own label and the matching spacing
- *  figure's (two different registrations) compete on equal footing. A no-op with no camera (an
- *  older core, by signature, or a test that mounts with none) -- the labels simply keep the
- *  fixed `INITIAL_LABEL_HEIGHT` they were created with, same as before this feature existed. */
-function updateLabelLayout(camera: THREE.PerspectiveCamera | null): void {
-    if (!camera) return;
-    const fovRad = (camera.fov * Math.PI) / 180;
-    const tanHalfFov = Math.tan(fovRad / 2);
-    if (!(tanHalfFov > 0)) return; // a degenerate/zero FOV: nothing sane to project against
-    const aspect = camera.aspect || 1;
-    const sprites: THREE.Sprite[] = [];
-    const boxes: DeclutterBox[] = [];
-    for (const d of drawn.values()) {
-        if (!d.group.visible) continue;
-        for (const child of d.group.children) {
-            if (!(child instanceof THREE.Sprite) || !child.userData.__label) continue;
-            const distance = camera.position.distanceTo(child.position);
-            if (!(distance > 1e-6)) continue; // the camera sitting exactly on the label: nothing to project
-            const h = labelWorldHeight(distance, DEFAULT_LABEL_HEIGHT_OPTS);
-            const w = h * LABEL_ASPECT;
-            child.scale.set(w, h, 1);
-            child.visible = true;
-            const proj = child.position.clone().project(camera);
-            if (proj.z < -1 || proj.z > 1) continue; // behind the camera or past the far plane
-            const ndcHalfH = h / (2 * distance * tanHalfFov);
-            const ndcHalfW = w / (2 * distance * tanHalfFov * aspect);
-            const id = String(sprites.length);
-            sprites.push(child);
-            boxes.push({id, x: proj.x, y: proj.y, halfW: ndcHalfW, halfH: ndcHalfH, priority: (child.userData.__priority as number) ?? 0});
+/** Called whenever the viewport on screen says its camera moved (or a different viewport took
+ *  its place): keeps `lastViewAxis`/`lastCameraPosition` current, redrawing every registered id
+ *  when the axis itself changed (so a plugin's `lines()` sees the new `currentViewAxis()` at
+ *  once, not on whatever next touches it), and otherwise just brings the labels' own screen
+ *  positions (hence declutter) up to date -- a camera move alone never changes which axis, if
+ *  any, it is looking along, but it always changes where a label projects to. */
+function onViewportCameraChange(): void {
+    const viewport = activeViewport();
+    const pose = viewport?.cameraPose() ?? null;
+    if (pose) {
+        const forward: Vec3 = {
+            x: pose.target[0] - pose.eye[0],
+            y: pose.target[1] - pose.eye[1],
+            z: pose.target[2] - pose.eye[2],
+        };
+        const next = detectViewAxis(forward, lastViewAxis);
+        const t = root?.position ?? null;
+        lastCameraPosition = t ? [pose.eye[0] - t.x, pose.eye[1] - t.y, pose.eye[2] - t.z] : [...pose.eye];
+        if (next !== lastViewAxis) {
+            lastViewAxis = next;
+            for (const id of registered.keys()) redraw(id); // each redraw already re-syncs the labels too
+            return;
         }
     }
-    if (!sprites.length) return;
-    const hidden = declutterLabels(boxes);
-    for (let i = 0; i < sprites.length; i++) if (hidden.has(boxes[i].id)) sprites[i].visible = false;
+    syncLabels();
 }
 
-/** The camera `mountSceneAnnotations` was given, read by the ticker and by an immediate
- *  content/visibility redraw alike -- a plain closure variable (one mounted viewport at a time,
- *  the same assumption `root`/`drawn` already make). */
-let getCamera: () => THREE.PerspectiveCamera | null = () => null;
+/** The axis (and the camera's own current position, model space) `gridOverlay.ts`'s view-plane
+ *  mode reads; null in an oblique view, or before any viewport has reported a camera at all. */
+export function currentViewAxis(): {axis: ViewAxis; cameraPosition: readonly [number, number, number]} | null {
+    return lastViewAxis ? {axis: lastViewAxis, cameraPosition: lastCameraPosition} : null;
+}
 
 /** Register a plugin's own world-space annotation lines (`owner`: an id/name for diagnostics,
  *  the same role it plays for `registerColorBySource`). Draws (or schedules, if no viewport has
@@ -346,26 +449,19 @@ export function requestSceneAnnotationsRedraw(id: string): void {
     redraw(id);
 }
 
-/** Add the annotations container to `scene` and start its render-frame `when()` poll; returns
- *  the matching teardown. One call per mounted three.js viewport (`SceneAnnotationsController`,
- *  `CanvasWrapper.tsx` -- the SAME viewport `cellDimensions.ts` itself draws into).
- *
- *  `camera`: how `updateLabelLayout` reaches the viewport's own camera to size
- *  and declutter labels against -- a plain function, not the camera itself, since the SAME
- *  `THREE.PerspectiveCamera` instance is reused and moved every frame (`AdaViewerContext`'s own
- *  `ViewerRuntime.camera` ref) rather than replaced; a caller with none (an older mount site, or
- *  a test) gets the previous behaviour -- labels keep the fixed size they were created with. */
-export function mountSceneAnnotations(scene: THREE.Scene, camera?: () => THREE.PerspectiveCamera | null): () => void {
+/** Add the LINE container to `scene` and start its render-frame `when()` poll and its labels'
+ *  camera-change sync; returns the matching teardown. One call per mounted three.js viewport
+ *  (`SceneAnnotationsController`, `CanvasWrapper.tsx` -- the SAME viewport `cellDimensions.ts`
+ *  itself draws into). Labels no longer need this viewport's own `THREE.Camera` at all -- they
+ *  go through `activeViewport()` (`followActiveViewport`/`onCameraChange`, renderer-neutral),
+ *  whichever viewport that happens to be; `scene` is still needed, for the LINE group alone. */
+export function mountSceneAnnotations(scene: THREE.Scene): () => void {
     root = new THREE.Group();
     root.name = "__scene_annotations__";
     root.userData.__excludeFromFit = true;
     const t = useModelState.getState().translation;
     root.position.set(t?.x ?? 0, t?.y ?? 0, t?.z ?? 0);
     scene.add(root);
-    getCamera = camera ?? (() => null);
-    lastCameraPos.set(NaN, NaN, NaN);
-    lastCameraQuat.set(NaN, NaN, NaN, NaN);
-    lastLabelLayoutAt = 0;
 
     const unsubTranslation = useModelState.subscribe((s, prev) => {
         if (s.translation === prev.translation || !root) return;
@@ -375,23 +471,8 @@ export function mountSceneAnnotations(scene: THREE.Scene, camera?: () => THREE.P
 
     // A degenerate, always-visible point: `onBeforeRender` is this module's one hook into the
     // render loop (plain `THREE.Object3D`/`Group` never gets it -- only a drawn leaf does), used
-    // to re-check every registered spec's `when()` each actual frame (`checkWhenFlips`) and,
-    // to keep labels sized and decluttered against the current camera
-    // (`maybeUpdateLabelLayout`, throttled -- its own header note). It cannot live under `root`
-    // or inside a spec's own (possibly hidden) group: either could be invisible exactly when a
-    // flip needs noticing.
-    const maybeUpdateLabelLayout = () => {
-        const cam = getCamera();
-        if (!cam) return;
-        const moved = !cam.position.equals(lastCameraPos) || !cam.quaternion.equals(lastCameraQuat);
-        if (!moved) return;
-        const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-        if (now - lastLabelLayoutAt < LABEL_LAYOUT_THROTTLE_MS) return;
-        lastLabelLayoutAt = now;
-        lastCameraPos.copy(cam.position);
-        lastCameraQuat.copy(cam.quaternion);
-        updateLabelLayout(cam);
-    };
+    // to re-check every registered spec's `when()` each actual frame (`checkWhenFlips`). Labels
+    // no longer ride this loop at all -- `onViewportCameraChange` is event-driven instead.
     const ticker = new THREE.Points(
         new THREE.BufferGeometry().setFromPoints([new THREE.Vector3()]),
         new THREE.PointsMaterial({size: 0, transparent: true, opacity: 0, depthTest: false}),
@@ -399,15 +480,21 @@ export function mountSceneAnnotations(scene: THREE.Scene, camera?: () => THREE.P
     ticker.name = "__scene_annotations_ticker__";
     ticker.frustumCulled = false;
     ticker.raycast = () => {};
-    ticker.onBeforeRender = () => {
-        checkWhenFlips();
-        maybeUpdateLabelLayout();
-    };
+    ticker.onBeforeRender = () => checkWhenFlips();
     scene.add(ticker);
+
+    lastViewAxis = null;
+    lastCameraPosition = [0, 0, 0];
+    const stopFollowingCamera = followActiveViewport((viewport) => viewport.onCameraChange(onViewportCameraChange));
+    onViewportCameraChange(); // the view axis and every label's placement, against the camera as it stands now
 
     for (const id of registered.keys()) redraw(id);
 
     return () => {
+        stopFollowingCamera();
+        overlayHandle?.remove();
+        overlayHandle = null;
+        billboardHandles.clear();
         for (const id of [...drawn.keys()]) {
             const d = drawn.get(id);
             if (!d) continue;
@@ -415,13 +502,14 @@ export function mountSceneAnnotations(scene: THREE.Scene, camera?: () => THREE.P
             root?.remove(d.group);
         }
         drawn.clear();
+        labelsById.clear();
         unsubTranslation();
         ticker.geometry.dispose();
         (ticker.material as THREE.Material).dispose();
         scene.remove(ticker);
         if (root) scene.remove(root);
         root = null;
-        getCamera = () => null;
+        lastViewAxis = null;
     };
 }
 

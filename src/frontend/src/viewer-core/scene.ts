@@ -224,12 +224,17 @@ export { useLabelsStore } from "@/state/labelsStore";
 // A plugin's own world-space 3D annotation lines with labels (1.44.0): the Docked UI's input
 // grid lines and the spacing between them, drawn in the same look the builder's own dimension
 // lines use. `formatLength` is the cell-dimension length formatter ("6.875m"), re-exported as
-// the one a plugin's own labels would otherwise have to reimplement.
+// the one a plugin's own labels would otherwise have to reimplement. (1.49.0) `currentViewAxis()`:
+// which principal axis (if any) the camera is currently close enough to be looking along, with
+// hysteresis -- for a plugin's own view-plane mode (`gridOverlay.ts`'s, say), read fresh from
+// `lines()` on every redraw.
 export {
   registerSceneAnnotations,
   requestSceneAnnotationsRedraw,
+  currentViewAxis,
 } from "@/utils/scene/sceneAnnotations";
 export type { SceneAnnotationLine, SceneAnnotationSpec } from "@/utils/scene/sceneAnnotations";
+export type { ViewAxis } from "@/utils/scene/labelDeclutter";
 
 // The mass-and-COG overview (1.47.0): the top-right overlay and COG marker are core's own (drawn
 // by `MassOverlayController`, mounted unconditionally); a shell's toolbar reaches the toggle

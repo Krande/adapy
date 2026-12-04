@@ -773,7 +773,18 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          `loft_profile.owns_structure` gets its OWN new structure (a fresh group, same
 //          blueprint) instead of sharing the original's -- two members can never share one
 //          structure under such an engine ("the structure row IS the loft").
-export const PLUGIN_API_VERSION = "1.48.0";
+//   1.49.0 Additive, all feature-detectable. Fixes three reported problems with the preview
+//          grid overlay, all on `/scene`'s existing `registerSceneAnnotations` seam (1.44.0):
+//          a 0m spacing at a structure's own ends (the fix is entirely in `gridOverlay.ts`'s own
+//          `overlayLinesOf`, deduping coordinates within 1e-6m -- never a core change); erratic
+//          world-space label sizing, replaced by a genuinely constant screen size drawn through
+//          the viewer's own label manager (`SceneAnnotationLine.labelPixelHeight`, see
+//          VIEWER_CORE_API_VERSION's own 1.49.0 note for the full reasoning); and a grid that
+//          only ever drew on the structure's own edges, never in the view's own plane for a
+//          standard axis-aligned view (`currentViewAxis()`, same note). A plugin on an older
+//          core simply keeps today's behaviour on all three -- nothing here is required to draw
+//          the overlay at all, only to draw it better.
+export const PLUGIN_API_VERSION = "1.49.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(
