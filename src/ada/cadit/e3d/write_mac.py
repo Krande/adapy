@@ -25,21 +25,43 @@ if TYPE_CHECKING:
 _MM = 1_000.0  # m -> mm
 
 
+#: Decimals the angles of a direction are written with: 0.001 degrees is 0.02 mm over a metre. Whole
+#: degrees (the writer's old ``{:.0f}``) turned a skew YDIR or a sloped panel's ORI by up to 0.5
+#: degrees, 9 mm over a metre.
+DEG_DECIMALS = 3
+
+
+def fmt_deg(value: float, decimals: int = DEG_DECIMALS) -> str:
+    """An angle in degrees with ``decimals`` decimals, trailing zeros trimmed (``30``, ``26.565``)."""
+    text = f"{value:.{decimals}f}".rstrip("0").rstrip(".")
+    return "0" if text in ("-0", "") else text
+
+
 def vector_to_orientation(v: np.ndarray, tol: float = 1e-6) -> str:
     """
-    Turn a 3D vector v (in global coords) into an AVEVA E3D orientation string.
+    Turn a 3D vector v (in global coords) into an AVEVA E3D direction, spelled as E3D itself writes
+    one (``U``, ``E``, ``E 26.565 N``, ``N 45 W 35.264 U``): each ``<angle> <axis>`` turns the direction
+    so far that many degrees towards that axis.
      - Horizontal bearing from East=0°, anticlockwise through N, W, S.
      - Tilt above/below horizontal → U/D.
+    Angles to :data:`DEG_DECIMALS` decimals; one that rounds to a cardinal is written as that cardinal.
     """
-    x, y, z = v
+    x, y, z = (float(c) for c in v)
+    n = sqrt(x * x + y * y + z * z)
+    if n > 0:
+        x, y, z = x / n, y / n, z / n
     h = sqrt(x * x + y * y)
+    tilt = degrees(atan2(abs(z), h))
 
-    # pure vertical
-    if h < tol:
+    # pure vertical (or within the written precision of it)
+    if h < tol or float(fmt_deg(90.0 - tilt)) == 0.0:
         return "U" if z > 0 else "D"
 
     # bearing from East=0°, anticlockwise
     bearing = degrees(atan2(y, x)) % 360
+    if float(fmt_deg(360.0 - bearing)) == 0.0:
+        bearing = 0.0
+    tol = 0.5 * 10.0**-DEG_DECIMALS
 
     # map cardinals to angles
     cardinal_angles = {
@@ -60,17 +82,16 @@ def vector_to_orientation(v: np.ndarray, tol: float = 1e-6) -> str:
         for (d1, a1), (d2, a2) in zip(sorted_cards, sorted_cards[1:]):
             if a1 < b < a2:
                 delta = b - a1
-                return f"{d1}{delta:.0f}{d2}"
-        return ""  # fallback
+                return f"{d1} {fmt_deg(delta)} {d2}"
+        return "E"  # unreachable: every bearing is a cardinal or between two
 
-    # horizontal only?
-    if abs(z) < tol:
+    # horizontal only (or within the written precision of it)?
+    if float(fmt_deg(tilt)) == 0.0:
         return horiz_str(bearing)
 
     # tilted
-    tilt = degrees(atan2(abs(z), h))
     vert = "U" if z > 0 else "D"
-    return f"{horiz_str(bearing)}{tilt:.0f}{vert}"
+    return f"{horiz_str(bearing)} {fmt_deg(tilt)} {vert}"
 
 
 def matrix_to_orientation_map(matrix: np.ndarray) -> dict[str, str]:

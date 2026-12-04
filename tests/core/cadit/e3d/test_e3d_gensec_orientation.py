@@ -39,19 +39,17 @@ _AXES = {
     "U": np.array([0, 0, 1.0]),
     "D": np.array([0, 0, -1.0]),
 }
-_ORI = re.compile(r"^([ENWSUD])(?:(\d+)([ENWS]))?(?:(\d+)([UD]))?$")
 
 
 def _direction(text: str) -> np.ndarray:
-    """An E3D direction as the writer spells it (``U``, ``W``, ``E45N``, ``N45W30U``): each
-    ``<angle><axis>`` turns the direction so far that many degrees towards that axis."""
-    m = _ORI.match(text.strip())
-    assert m, f"not a direction: {text!r}"
-    v = _AXES[m.group(1)]
-    for ang, ax in ((m.group(2), m.group(3)), (m.group(4), m.group(5))):
-        if ang:
-            a = math.radians(float(ang))
-            v = math.cos(a) * v + math.sin(a) * _AXES[ax]
+    """An E3D direction (``U``, ``W``, ``E 45 N``, ``N 26.565 W 35.264 U``): each ``<angle> <axis>``
+    turns the direction so far that many degrees towards that axis."""
+    toks = text.split()
+    assert toks and toks[0] in _AXES and len(toks) % 2 == 1, f"not a direction: {text!r}"
+    v = _AXES[toks[0]]
+    for ang, ax in zip(toks[1::2], toks[2::2]):
+        a = math.radians(float(ang))
+        v = math.cos(a) * v + math.sin(a) * _AXES[ax]
     return v / np.linalg.norm(v)
 
 
@@ -245,3 +243,22 @@ def test_a_jusline_off_the_node_line_is_reported():
     a = ada.Assembly("A") / (ada.Part("P") / beam)
     mac = E3DWriter(beam_geometry_map={"SHS200x10": drawing}).write_macro(a)
     assert re.search(r"NOTE: SHS200x10 .*JUSLINE \w+ is 141 mm from adapy's node line", mac)  # a corner of the 200 box
+
+
+def test_a_skew_ydir_is_written_to_a_thousandth_of_a_degree():
+    up = np.array([0.0, -1.0, 7.0]) / math.sqrt(50.0)
+    g = _gensec(E3DWriter().create_beam_pml(ada.Beam("bm", (0, 0, 0), (1, 0, 0), "IPE300", up=tuple(up))))
+    assert np.degrees(np.arccos(np.clip(np.dot(g["ydir"], up), -1, 1))) < 1e-3
+
+
+@pytest.mark.parametrize(
+    "xdir, normal",
+    [((1, 0, 0), (0, -1, 3)), ((1, 1, 0), (-1, 1, 5)), ((0, 1, 0), (2, 0, -7))],
+)
+def test_a_sloped_panel_s_ori_is_its_own_axes_to_a_thousandth_of_a_degree(xdir, normal):
+    pl = ada.Plate("pl", points=((0, 0), (1, 0), (1, 1), (0, 1)), t=0.01, xdir=xdir, normal=normal)
+    m = re.search(r"ORI Y is (.+) and Z is (.+)", E3DWriter().create_plate_pml(pl))
+    y, z = _direction(m.group(1)), _direction(m.group(2))
+    for got, want in ((y, pl.poly.ydir), (z, pl.poly.normal)):
+        want = np.asarray(want, dtype=float) / np.linalg.norm(want)
+        assert np.degrees(np.arccos(np.clip(np.dot(got, want), -1, 1))) < 1e-3
