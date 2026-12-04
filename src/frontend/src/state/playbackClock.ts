@@ -129,6 +129,11 @@ export class PlaybackClock {
     private markerList: PlaybackMarkerEntry[] | null = null;
     private playRange: {start: number; end: number} | null = null;
 
+    /** Whether a track with this id is on the clock. */
+    hasTrack(id: string): boolean {
+        return this.tracks.some((t) => t.id === id);
+    }
+
     /** Register a track. It is shown at once, at the clock's time. */
     addTrack(track: PlaybackTrack): PlaybackTrackHandle {
         const held: Held = {

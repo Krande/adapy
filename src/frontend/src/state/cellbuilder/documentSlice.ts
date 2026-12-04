@@ -12,7 +12,7 @@
 import {ProceduralCommitConflictError, capabilities} from "@/services/capabilities";
 import type {ProceduralDoc} from "@/services/viewerApi";
 import {activeShellMode} from "@/layout/shellModes";
-import {isSequenceModel, SEQUENCE_REPLAY_REFUSAL} from "@/state/animation/sequenceModel";
+import {closeReplay, isSequenceModel, SEQUENCE_REPLAY_REFUSAL} from "@/state/animation/sequenceModel";
 import {groupToStructureName, normalizeGroups} from "@/utils/cellbuilder/groups";
 import type {CellBuilderSlice} from "./state";
 import {currentScopePart} from "./shared";
@@ -247,6 +247,9 @@ export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) =
       void get().fetchDetailingEngines();
     },
     close: () => {
+      // Closing a sequence's replayed model ends the sequence: its camera, path and tracks go, and
+      // the user's own model comes back (state/animation/sequenceModel.ts).
+      if (isSequenceModel(get().active) && closeReplay()) return;
       openOrigin = null;
       // The builder's claim on the scene frame ends with the model (cellFrame.ts).
       releaseCellBuilderFrame();
