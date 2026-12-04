@@ -150,3 +150,9 @@ def test_the_export_job_writes_every_format(store, tmp_path):
         assert info["format"] == fmt and info["fea_object"]["id"] == obj.id and info["mesh_changed"] is False
         for m in must:
             assert any(m in n for n in names), (fmt, m, names)
+
+
+def test_an_fea_object_is_listed_in_storage():
+    from ada.comms.rest.handlers import _infer_file_type
+
+    assert _infer_file_type("fea-dev/cantilever.adafea") is not None
