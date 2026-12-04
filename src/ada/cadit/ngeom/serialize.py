@@ -648,15 +648,18 @@ class _Encoder:
             pts.pop()
         return pts
 
-    def _poly_face_bound(self, curve, outer: bool) -> int:
+    def _poly_face_bound(self, curve, outer: bool, reverse: bool = False) -> int:
         pts = self._loop_points_3d(curve)
+        if reverse:
+            pts = pts[::-1]
         loop = self._add(_POLY_LOOP, self.i32(len(pts)) + self._v3_raw(pts))
         return self._add(_FACE_BOUND, self.i32(loop) + self.i32(1 if outer else 0))
 
-    def _conic_edge_loop(self, curve) -> int:
+    def _conic_edge_loop(self, curve, sense: bool = True) -> int:
         """EDGE_LOOP with one full conic (circle/ellipse) edge, parameter [0, 2pi].
         Lets round profiles (pipes, circular columns) tessellate at the requested
-        deflection instead of being dropped to a polyline."""
+        deflection instead of being dropped to a polyline. ``sense=False`` runs the
+        edge clockwise (the oriented edge's orientation flag)."""
         import math
 
         import numpy as np
@@ -671,21 +674,27 @@ class _Encoder:
         edge = self._add(_EDGE_CURVE, self.v3(s) + self.v3(s) + self.i32(cref) + self.i32(1))
         oedge = self._add(
             _ORIENTED_EDGE,
-            self.i32(edge) + self.i32(1) + self.i32(0) + self.i32(1) + self.f64(0.0) + self.f64(2 * math.pi),
+            self.i32(edge)
+            + self.i32(1 if sense else 0)
+            + self.i32(0)
+            + self.i32(1)
+            + self.f64(0.0)
+            + self.f64(2 * math.pi),
         )
         return self._add(_EDGE_LOOP, self.i32(1) + self.i32(oedge))
 
-    def _curve_face_bound(self, curve, outer: bool) -> int:
+    def _curve_face_bound(self, curve, outer: bool, reverse: bool = False) -> int:
         """FACE_BOUND for one profile boundary curve: Circle/Ellipse -> a conic edge
         loop; polyline / IndexedPolyCurve -> a POLY_LOOP. The hole (inner) bound is
-        emitted with orientation=0 so the decoder reverses it into a proper hole."""
+        emitted with orientation=0 so the decoder reverses it into a proper hole.
+        ``reverse`` runs the loop the other way round."""
         import ada.geom.curves as _cu
 
         conic = tuple(t for t in (getattr(_cu, "Circle", None), getattr(_cu, "Ellipse", None)) if t is not None)
         if conic and isinstance(curve, conic):
-            loop = self._conic_edge_loop(curve)
+            loop = self._conic_edge_loop(curve, sense=not reverse)
             return self._add(_FACE_BOUND, self.i32(loop) + self.i32(1 if outer else 0))
-        return self._poly_face_bound(curve, outer)
+        return self._poly_face_bound(curve, outer, reverse=reverse)
 
     def _planar_face(self, bounds: list[int]) -> int:
         """A planar FACE_SURFACE in the local XY plane (z=0) from boundary refs."""
@@ -714,8 +723,18 @@ class _Encoder:
         if outer is None:
             raise _Unsupported(f"profile {type(profile).__name__}")
         bounds = [self._curve_face_bound(outer, True)]
-        for ic in getattr(profile, "inner_curves", None) or []:
-            bounds.append(self._curve_face_bound(ic, False))
+        inners = getattr(profile, "inner_curves", None) or []
+        if inners:
+            from ada.geom.sweep_frames import loop_signed_area
+
+            outer_ccw = loop_signed_area(outer) > 0.0
+        for ic in inners:
+            # A void must run opposite to the outline. libtess2 and cdt ring each loop as it
+            # runs and take no hint from the bound's orientation flag, so a void wound like the
+            # outline (adapy's box and tube sections, a hand-made poly section) came out with
+            # its walls facing into the material: an inside-out bore and twice the volume.
+            # The taxonomy kernels orient the loops themselves and are unaffected.
+            bounds.append(self._curve_face_bound(ic, False, reverse=(loop_signed_area(ic) > 0.0) == outer_ccw))
         return self._planar_face(bounds)
 
     def extruded_area_solid(self, eas) -> int:
