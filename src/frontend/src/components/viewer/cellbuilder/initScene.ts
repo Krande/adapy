@@ -369,11 +369,14 @@ export function initCellBuilderScene(host: BuilderViewHost): () => void {
     });
     // Topology Input's per-kind "Show" toggles (kindVisibilityStore.ts): a flip re-applies both
     // layers' visibility (and so picking, which filters on mesh.visible) -- never a rebuild, the
-    // same ephemeral-visibility pattern hiddenCellIds/hiddenRefIds already use just above.
+    // same ephemeral-visibility pattern hiddenCellIds/hiddenRefIds already use just above. Also
+    // the info label (infoLabel.ts): turning off the kind of whatever is SELECTED right now must
+    // drop its label too, not just the box it used to sit over.
     const unsubKindVisibility = useKindVisibilityStore.subscribe((s, prev) => {
         if (s.kindVisibility !== prev.kindVisibility) {
             applyCellVisibility(ctx);
             applyRefVisibility(ctx);
+            syncInfoLabel(ctx);
             requestRender();
         }
     });

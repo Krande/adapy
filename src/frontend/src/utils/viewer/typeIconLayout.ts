@@ -32,6 +32,20 @@ export interface TypeIconInput {
   routeCentre: (system: string) => Point3 | null;
 }
 
+/** `cells` with every equipment cell dropped while Topology Input's own "Equipment" Show
+ * toggle (kindVisibility.ts) is off -- `layoutTypeIcons` derives its own equipment icons AND the
+ * "missing input" warning from `cells`, so filtering here (the caller's job, `TypeIconController
+ * .tsx`'s `rebuild`) drops both at once; cells of any other kind are untouched, so the kind
+ * toggle's own per-KIND rule (`isKindVisible`'s own convention) still holds. `equipmentVisible`
+ * true (the common case) returns `cells` itself, not a copy. */
+export function iconCells(
+  cells: Record<string, BuilderCell>,
+  equipmentVisible: boolean,
+): Record<string, BuilderCell> {
+  if (equipmentVisible) return cells;
+  return Object.fromEntries(Object.entries(cells).filter(([, c]) => c.kind !== "equipment"));
+}
+
 /** Icon world size relative to the model (falls back to the cells' extent when
  * no GLB is loaded yet — the cellbuilder case). `bounds` is the model's box,
  * min xyz then max xyz. */

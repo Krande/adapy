@@ -3,12 +3,14 @@ import React from "react";
 import { useModelState } from "@/state/modelState";
 import { sceneOffset, useSceneFrameStore } from "@/state/sceneFrameStore";
 import { useCellBuilderStore } from "@/state/cellBuilderStore";
+import { useKindVisibilityStore } from "@/state/kindVisibilityStore";
 import { useObjectInfoStore } from "@/state/objectInfoStore";
 import { useTreeViewStore } from "@/state/treeViewStore";
 import { useTypeIconsStore } from "@/state/typeIconsStore";
+import { isKindVisible } from "@/utils/cellbuilder/kindVisibility";
 import { systemRouteRanges } from "@/utils/viewer/pipeTrace";
 import { boltImage, diskImage, dropImage, warnImage } from "@/utils/viewer/iconImages";
-import { layoutTypeIcons, typeIconScale, type TypeIcon } from "@/utils/viewer/typeIconLayout";
+import { iconCells, layoutTypeIcons, typeIconScale, type TypeIcon } from "@/utils/viewer/typeIconLayout";
 import type { EquipIcon, MediumMarker } from "@/utils/viewer/typeIconClassify";
 import type { BillboardImage } from "@/viewport/api/billboards";
 import { register, type OverlayHandle } from "@/viewport/api/overlayManager";
@@ -70,8 +72,13 @@ function init(viewport: ViewportApi, h: OverlayHandle): (() => void) | void {
     if (!icons.enabled) return;
     const cb = useCellBuilderStore.getState();
     const t = sceneOffset();
+    // Topology Input's "Equipment" Show toggle (kindVisibility.ts) must drop this
+    // overlay's own equipment icons (and the "missing input" warning over them, which this
+    // module derives from the SAME filtered cells below) too, not just the cell's own box --
+    // this overlay draws independently of applyCellVisibility's mesh-visibility gate.
+    const kv = useKindVisibilityStore.getState().kindVisibility;
     const placed = layoutTypeIcons({
-      cells: cb.cells,
+      cells: iconCells(cb.cells, isKindVisible(kv, "equipment")),
       systems: cb.systems,
       equipmentTypes: cb.equipmentTypes,
       show: { equipment: icons.showEquipment, media: icons.showMedia, missing: icons.showMissing },
@@ -111,6 +118,10 @@ function init(viewport: ViewportApi, h: OverlayHandle): (() => void) | void {
     )
       rebuild();
   });
+  // The Equipment Show toggle flipping must drop (or bring back) these icons at once.
+  const unsubKindVisibility = useKindVisibilityStore.subscribe((s, prev) => {
+    if (s.kindVisibility !== prev.kindVisibility) rebuild();
+  });
   const unsubModel = useModelState.subscribe((s, prev) => {
     if (s.boundingBox !== prev.boundingBox) rebuild();
   });
@@ -130,6 +141,7 @@ function init(viewport: ViewportApi, h: OverlayHandle): (() => void) | void {
     offClick();
     unsubIcons();
     unsubCells();
+    unsubKindVisibility();
     unsubModel();
     unsubFrame();
     unsubLoaded();

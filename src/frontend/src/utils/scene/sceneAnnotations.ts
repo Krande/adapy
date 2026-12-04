@@ -20,6 +20,7 @@
 import * as THREE from "three";
 import {useModelState} from "@/state/modelState";
 import {requestRender} from "@/state/perfStore";
+import {declutterLabels, labelWorldHeight, DEFAULT_LABEL_HEIGHT_OPTS, type DeclutterBox} from "./labelDeclutter";
 
 /** One world-space line a plugin draws, optionally labelled. Coordinates are model space -- see
  *  `registerSceneAnnotations`. */
@@ -39,6 +40,12 @@ export interface SceneAnnotationLine {
      *  `"start"`, `"end"`, `"both"`, or none (the default) -- a grid-spacing dimension wants
      *  both, a plain reference line none. */
     arrows?: "both" | "start" | "end" | "none";
+    /** Declutter: which of two overlapping labels on screen survives -- the
+     *  higher one (a grid line's own name over the spacing figure between two of them, say).
+     *  Declutter runs across EVERY registered spec's labels together (so a line's own and its
+     *  matching spacing's, two different registrations, still compete), not just within one
+     *  `lines()` call; default 0 for a caller that never sets it. */
+    priority?: number;
 }
 
 /** A plugin's own set of annotation lines, redrawn by core (see `registerSceneAnnotations`). */
@@ -83,14 +90,26 @@ const GAP_SIZE = 0.08;
 const LABEL_W = 256;
 const LABEL_H = 64;
 const LABEL_PLATE = "rgba(17,24,39,0.86)";
-const LABEL_SCALE: readonly [number, number] = [0.12, 0.03];
+/** The label's aspect ratio (width / height) -- its canvas's own, kept whatever world height
+ *  `updateLabelLayout` gives it. */
+const LABEL_ASPECT = LABEL_W / LABEL_H;
+/** A sane starting size (world metres) for the gap between creation and this spec's own first
+ *  `updateLabelLayout` pass (the very next render frame, unconditionally -- see `redraw`): never
+ *  drawn gigantic or invisible for that one frame even on a camera-less mount (a test, or a core
+ *  too old to hand one in at all). */
+const INITIAL_LABEL_HEIGHT = DEFAULT_LABEL_HEIGHT_OPTS.min;
 const RENDER_ORDER = 7;
 
 /** A length label sprite in the same look `cellDimensions.ts`'s own dimension labels use (a
  *  dark rounded plate, the line's own colour, bold monospace) -- duplicated rather than reached
  *  into, the same call `buildSceneScope.ts`'s `builderMaxX` makes for a few lines of its own: a
- *  cellbuilder-only module is not a seam a general scene feature should depend on. */
-function labelSprite(text: string, color: number): THREE.Sprite {
+ *  cellbuilder-only module is not a seam a general scene feature should depend on.
+ *
+ *  `sizeAttenuation: true` (a REAL world-space size, not the fixed on-screen one
+ *  this used to draw with) -- `updateLabelLayout` is what then keeps that size readable across
+ *  the zoom range (`labelWorldHeight`) and hides one of two that still end up overlapping on
+ *  screen (`declutterLabels`); `priority` is carried on `userData` for that second pass to read. */
+function labelSprite(text: string, color: number, priority: number): THREE.Sprite {
     const canvas = document.createElement("canvas");
     canvas.width = LABEL_W;
     canvas.height = LABEL_H;
@@ -115,10 +134,12 @@ function labelSprite(text: string, color: number): THREE.Sprite {
         tex.needsUpdate = true;
     }
     const sprite = new THREE.Sprite(
-        new THREE.SpriteMaterial({map: tex, depthTest: false, transparent: true, sizeAttenuation: false, toneMapped: false}),
+        new THREE.SpriteMaterial({map: tex, depthTest: false, transparent: true, sizeAttenuation: true, toneMapped: false}),
     );
-    sprite.scale.set(LABEL_SCALE[0], LABEL_SCALE[1], 1);
+    sprite.scale.set(INITIAL_LABEL_HEIGHT * LABEL_ASPECT, INITIAL_LABEL_HEIGHT, 1);
     sprite.renderOrder = RENDER_ORDER + 1;
+    sprite.userData.__label = true;
+    sprite.userData.__priority = priority;
     return sprite;
 }
 
@@ -174,7 +195,7 @@ function buildLine(ln: SceneAnnotationLine): THREE.Object3D[] {
     }
     if (ln.label) {
         const at = ln.labelAt ?? midpoint(ln.from, ln.to);
-        const sprite = labelSprite(ln.label, color);
+        const sprite = labelSprite(ln.label, color, ln.priority ?? 0);
         sprite.position.set(at[0], at[1], at[2]);
         sprite.userData.__excludeFromFit = true;
         sprite.raycast = () => {};
@@ -228,6 +249,10 @@ function redraw(id: string): void {
     if (visible) for (const ln of reg.spec.lines()) for (const o of buildLine(ln)) d.group.add(o);
     d.group.visible = visible;
     d.lastWhen = visible;
+    // Content just changed (new labels, or none left) -- size and declutter the result AT ONCE,
+    // not on whatever the next throttled ticker pass happens to be (`updateLabelLayout`'s own
+    // header note on the throttle that otherwise applies).
+    updateLabelLayout(getCamera());
     requestRender();
 }
 
@@ -241,6 +266,58 @@ function checkWhenFlips(): void {
         if (!d || d.lastWhen !== visible) redraw(id);
     }
 }
+
+/** How often `updateLabelLayout` is actually allowed to run from the per-frame ticker (the
+ *  camera can move every frame while the user orbits; the declutter pass need not keep up with
+ *  every one of them -- "keep it cheap"). A fresh `redraw()` (content or a
+ *  `when()` flip) always runs it at once regardless, bypassing this gate -- see `redraw`. */
+const LABEL_LAYOUT_THROTTLE_MS = 120;
+let lastLabelLayoutAt = 0;
+const lastCameraPos = new THREE.Vector3(NaN, NaN, NaN);
+const lastCameraQuat = new THREE.Quaternion(NaN, NaN, NaN, NaN);
+
+/** Size every currently-drawn label for `camera`'s own distance to it (`labelWorldHeight`), then
+ *  hide whichever still overlap another on screen once sized (`declutterLabels`) -- across every
+ *  registered spec's labels together, so a grid line's own label and the matching spacing
+ *  figure's (two different registrations) compete on equal footing. A no-op with no camera (an
+ *  older core, by signature, or a test that mounts with none) -- the labels simply keep the
+ *  fixed `INITIAL_LABEL_HEIGHT` they were created with, same as before this feature existed. */
+function updateLabelLayout(camera: THREE.PerspectiveCamera | null): void {
+    if (!camera) return;
+    const fovRad = (camera.fov * Math.PI) / 180;
+    const tanHalfFov = Math.tan(fovRad / 2);
+    if (!(tanHalfFov > 0)) return; // a degenerate/zero FOV: nothing sane to project against
+    const aspect = camera.aspect || 1;
+    const sprites: THREE.Sprite[] = [];
+    const boxes: DeclutterBox[] = [];
+    for (const d of drawn.values()) {
+        if (!d.group.visible) continue;
+        for (const child of d.group.children) {
+            if (!(child instanceof THREE.Sprite) || !child.userData.__label) continue;
+            const distance = camera.position.distanceTo(child.position);
+            if (!(distance > 1e-6)) continue; // the camera sitting exactly on the label: nothing to project
+            const h = labelWorldHeight(distance, DEFAULT_LABEL_HEIGHT_OPTS);
+            const w = h * LABEL_ASPECT;
+            child.scale.set(w, h, 1);
+            child.visible = true;
+            const proj = child.position.clone().project(camera);
+            if (proj.z < -1 || proj.z > 1) continue; // behind the camera or past the far plane
+            const ndcHalfH = h / (2 * distance * tanHalfFov);
+            const ndcHalfW = w / (2 * distance * tanHalfFov * aspect);
+            const id = String(sprites.length);
+            sprites.push(child);
+            boxes.push({id, x: proj.x, y: proj.y, halfW: ndcHalfW, halfH: ndcHalfH, priority: (child.userData.__priority as number) ?? 0});
+        }
+    }
+    if (!sprites.length) return;
+    const hidden = declutterLabels(boxes);
+    for (let i = 0; i < sprites.length; i++) if (hidden.has(boxes[i].id)) sprites[i].visible = false;
+}
+
+/** The camera `mountSceneAnnotations` was given, read by the ticker and by an immediate
+ *  content/visibility redraw alike -- a plain closure variable (one mounted viewport at a time,
+ *  the same assumption `root`/`drawn` already make). */
+let getCamera: () => THREE.PerspectiveCamera | null = () => null;
 
 /** Register a plugin's own world-space annotation lines (`owner`: an id/name for diagnostics,
  *  the same role it plays for `registerColorBySource`). Draws (or schedules, if no viewport has
@@ -271,14 +348,24 @@ export function requestSceneAnnotationsRedraw(id: string): void {
 
 /** Add the annotations container to `scene` and start its render-frame `when()` poll; returns
  *  the matching teardown. One call per mounted three.js viewport (`SceneAnnotationsController`,
- *  `CanvasWrapper.tsx` -- the SAME viewport `cellDimensions.ts` itself draws into). */
-export function mountSceneAnnotations(scene: THREE.Scene): () => void {
+ *  `CanvasWrapper.tsx` -- the SAME viewport `cellDimensions.ts` itself draws into).
+ *
+ *  `camera`: how `updateLabelLayout` reaches the viewport's own camera to size
+ *  and declutter labels against -- a plain function, not the camera itself, since the SAME
+ *  `THREE.PerspectiveCamera` instance is reused and moved every frame (`AdaViewerContext`'s own
+ *  `ViewerRuntime.camera` ref) rather than replaced; a caller with none (an older mount site, or
+ *  a test) gets the previous behaviour -- labels keep the fixed size they were created with. */
+export function mountSceneAnnotations(scene: THREE.Scene, camera?: () => THREE.PerspectiveCamera | null): () => void {
     root = new THREE.Group();
     root.name = "__scene_annotations__";
     root.userData.__excludeFromFit = true;
     const t = useModelState.getState().translation;
     root.position.set(t?.x ?? 0, t?.y ?? 0, t?.z ?? 0);
     scene.add(root);
+    getCamera = camera ?? (() => null);
+    lastCameraPos.set(NaN, NaN, NaN);
+    lastCameraQuat.set(NaN, NaN, NaN, NaN);
+    lastLabelLayoutAt = 0;
 
     const unsubTranslation = useModelState.subscribe((s, prev) => {
         if (s.translation === prev.translation || !root) return;
@@ -288,9 +375,23 @@ export function mountSceneAnnotations(scene: THREE.Scene): () => void {
 
     // A degenerate, always-visible point: `onBeforeRender` is this module's one hook into the
     // render loop (plain `THREE.Object3D`/`Group` never gets it -- only a drawn leaf does), used
-    // solely to re-check every registered spec's `when()` each actual frame. It cannot live
-    // under `root` or inside a spec's own (possibly hidden) group: either could be invisible
-    // exactly when a flip needs noticing.
+    // to re-check every registered spec's `when()` each actual frame (`checkWhenFlips`) and,
+    // to keep labels sized and decluttered against the current camera
+    // (`maybeUpdateLabelLayout`, throttled -- its own header note). It cannot live under `root`
+    // or inside a spec's own (possibly hidden) group: either could be invisible exactly when a
+    // flip needs noticing.
+    const maybeUpdateLabelLayout = () => {
+        const cam = getCamera();
+        if (!cam) return;
+        const moved = !cam.position.equals(lastCameraPos) || !cam.quaternion.equals(lastCameraQuat);
+        if (!moved) return;
+        const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+        if (now - lastLabelLayoutAt < LABEL_LAYOUT_THROTTLE_MS) return;
+        lastLabelLayoutAt = now;
+        lastCameraPos.copy(cam.position);
+        lastCameraQuat.copy(cam.quaternion);
+        updateLabelLayout(cam);
+    };
     const ticker = new THREE.Points(
         new THREE.BufferGeometry().setFromPoints([new THREE.Vector3()]),
         new THREE.PointsMaterial({size: 0, transparent: true, opacity: 0, depthTest: false}),
@@ -298,7 +399,10 @@ export function mountSceneAnnotations(scene: THREE.Scene): () => void {
     ticker.name = "__scene_annotations_ticker__";
     ticker.frustumCulled = false;
     ticker.raycast = () => {};
-    ticker.onBeforeRender = checkWhenFlips;
+    ticker.onBeforeRender = () => {
+        checkWhenFlips();
+        maybeUpdateLabelLayout();
+    };
     scene.add(ticker);
 
     for (const id of registered.keys()) redraw(id);
@@ -317,6 +421,7 @@ export function mountSceneAnnotations(scene: THREE.Scene): () => void {
         scene.remove(ticker);
         if (root) scene.remove(root);
         root = null;
+        getCamera = () => null;
     };
 }
 

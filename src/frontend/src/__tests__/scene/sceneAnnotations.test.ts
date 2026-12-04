@@ -26,6 +26,22 @@ function mount(): { scene: THREE.Scene; unmount: () => void } {
   return { scene, unmount };
 }
 
+/** A camera looking down +Z from the origin, far enough back that every label this file's own
+ *  tests place sits comfortably in front of it. */
+function straightCamera(z: number): THREE.PerspectiveCamera {
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 10000);
+  camera.position.set(0, 0, z);
+  camera.lookAt(0, 0, 0);
+  camera.updateMatrixWorld(true);
+  return camera;
+}
+
+function mountWithCamera(camera: THREE.PerspectiveCamera): { scene: THREE.Scene; unmount: () => void } {
+  const scene = new THREE.Scene();
+  const unmount = SA.mountSceneAnnotations(scene, () => camera);
+  return { scene, unmount };
+}
+
 function reset(): void {
   useModelState.setState({ translation: null });
 }
@@ -265,6 +281,75 @@ test("unregister disposes its own group; a later registration under the same id 
     assert.equal(group(), undefined, "owner-2's own unregister disposes it");
   } finally {
     unmount();
+  }
+});
+
+// Labels shrink with camera distance (world-space size) and decluttering hides the
+// lower-priority one of two that still overlap once sized -- see utils/scene/labelDeclutter.ts
+// for the maths this exercises end to end, through the real camera/sprite plumbing.
+
+test("a label farther from the camera is drawn smaller (world-space size, not a fixed on-screen one)", () => {
+  reset();
+  const near = straightCamera(20);
+  const { scene, unmount } = mountWithCamera(near);
+  try {
+    const off = SA.registerSceneAnnotations(
+      { id: "h", lines: () => [{ id: "l1", from: [0, 0, 0], to: [1, 0, 0], label: "near" }] },
+      "test",
+    );
+    try {
+      const sprite = (scene.getObjectByName("__scene_annotation__h") as THREE.Group).children.find(
+        (c) => c instanceof THREE.Sprite,
+      ) as THREE.Sprite;
+      const nearHeight = sprite.scale.y;
+      // Pull the camera much farther back and let the ticker's own throttled pass catch up --
+      // the real path a camera move takes (`mountSceneAnnotations`'s own `maybeUpdateLabelLayout`).
+      near.position.set(0, 0, 2000);
+      near.updateMatrixWorld(true);
+      tick(scene);
+      assert.ok(sprite.scale.y > nearHeight, `label grew from ${nearHeight} to ${sprite.scale.y} as the camera pulled back`);
+      // Still shrinks relative to the much bigger distance (the "even if they get very small"
+      // trade-off this behaviour accepts) -- the SCREEN size (world height / distance) fell.
+      assert.ok(sprite.scale.y / 2000 < nearHeight / 20, "screen-space size fell even though the world size grew");
+    } finally {
+      off();
+    }
+  } finally {
+    unmount();
+    reset();
+  }
+});
+
+test("two labels that project to the same spot on screen -- the lower-priority one (spacing) is hidden, the line's own survives", () => {
+  reset();
+  const camera = straightCamera(50);
+  const { scene, unmount } = mountWithCamera(camera);
+  try {
+    const off = SA.registerSceneAnnotations(
+      {
+        id: "i",
+        lines: () => [
+          { id: "line", from: [0, 0, 0], to: [1, 0, 0], label: "X1", labelAt: [5, 0, 0], priority: 2 },
+          { id: "spacing", from: [0, 1, 0], to: [1, 1, 0], label: "4m", labelAt: [5, 0, 0], priority: 1 },
+        ],
+      },
+      "test",
+    );
+    try {
+      const group = scene.getObjectByName("__scene_annotation__i") as THREE.Group;
+      const sprites = group.children.filter((c) => c instanceof THREE.Sprite) as THREE.Sprite[];
+      assert.equal(sprites.length, 2);
+      // Both sit at the exact same world point: `buildLine` draws the two lines' own sprites in
+      // `lines()`'s own order, so sprites[0] is "line"'s (priority 2) and sprites[1] "spacing"'s
+      // (priority 1).
+      assert.equal(sprites[0].visible, true, "the higher-priority (line) label stays visible");
+      assert.equal(sprites[1].visible, false, "the lower-priority (spacing) label at the same spot is hidden");
+    } finally {
+      off();
+    }
+  } finally {
+    unmount();
+    reset();
   }
 });
 
