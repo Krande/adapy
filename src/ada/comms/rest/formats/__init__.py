@@ -21,6 +21,7 @@ from . import (
     export_search,
     export_selection,
     fea,
+    fea_object,
     geometry_compare,
     parity,
     plugin,
@@ -87,6 +88,8 @@ register(fea.FeaSourceIndexHandler())
 # fetches the source itself, and only for a recipe that needs the raw records.
 register(fea.FeaCaseHandler())
 register(fea.FeaEnvelopeHandler())
+# Synthetic: an ADA Studio FEA object's decks for one solver; it reads the object and its mesh itself.
+register(fea_object.FeaObjectExportHandler())
 register(parity.ParityHandler())
 register(clash_check.ClashCheckHandler())
 register(clash_detail.ClashDetailHandler())

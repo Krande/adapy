@@ -61,6 +61,11 @@ _EXT_TO_TYPE: dict[str, FileTypeDC] = {
     ".db": FileTypeDC.SQLITE,
     ".xlsx": FileTypeDC.XLSX,
     ".csv": FileTypeDC.CSV,
+    # An ADA Studio FEA object (ada.simulation.fea_object). FileTypeDC has no data type for it, so it rides
+    # on IFC like the other formats the viewer tells apart by extension; it is opened from its menu ("Open
+    # FEA object"), never loaded into the scene (``canOpenInScene`` is false for it). Without an entry
+    # here it was stored and missing from Storage.
+    ".adafea": FileTypeDC.IFC,
 }
 
 # Convertable CAD/FEM source formats with no dedicated FileTypeDC entry.

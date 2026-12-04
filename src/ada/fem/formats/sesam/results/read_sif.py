@@ -1005,6 +1005,10 @@ class Sif2Mesh:
             return
         if not factors:
             return
+        # Modal load factors are written by an eigenvalue run only: the result is modal whether or not
+        # its SESTRA.LIS (the frequencies) is at hand. Without this a mode set read from storage alone
+        # had no evidence of being modal and was baked as static load cases 1..n.
+        result.analysis_kind = "eigen"
         summary = result.get_eig_summary()
         if not summary.modes:
             # The streamed SIN read converts a header with no fields yet (sin_field_stream._open_part), whose summary

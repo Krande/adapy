@@ -336,6 +336,10 @@ class ResultsSqliteStreamReader:
             ]
             | None
         ) = None
+        # Field name -> its (StepID, Frame) pairs; a field split by step kind has its step's only.
+        self._field_step_pairs: dict[str, list[tuple[int, float]]] = {}
+        # (spec.name, elem_type, support) -> its (StepID, Frame) pairs, the same for element fields.
+        self._element_step_pairs: dict[tuple[str, str, str], list[tuple[int, float]]] = {}
         self._ensure_indexes()
 
     # ----- setup ----------------------------------------------------------
@@ -354,9 +358,9 @@ class ResultsSqliteStreamReader:
             cur = self._conn.execute("SELECT ID FROM ModelInstances ORDER BY ID LIMIT 1")
             row = cur.fetchone()
             if row is None:
-                raise ValueError(f"no rows in ModelInstances; {self._path} holds no " f"exported model")
+                raise ValueError(f"no rows in ModelInstances; {self._path} holds no exported model")
             raise ValueError(
-                f"no Points rows for any InstanceID in {self._path}; " f"the export ran but produced an empty mesh"
+                f"no Points rows for any InstanceID in {self._path}; the export ran but produced an empty mesh"
             )
         return [int(r[0]) for r in rows]
 
@@ -472,9 +476,7 @@ class ResultsSqliteStreamReader:
             offset += n
 
         if not all_points:
-            raise ValueError(
-                f"no Points rows found for any of {len(self._instance_ids)} " f"instance(s) in {self._path}"
-            )
+            raise ValueError(f"no Points rows found for any of {len(self._instance_ids)} instance(s) in {self._path}")
         points = np.vstack(all_points)
         self._n_points_total = int(points.shape[0])
 
@@ -603,6 +605,68 @@ class ResultsSqliteStreamReader:
         kinds = {cache.get(int(sid)) for sid in step_ids}
         return kinds.pop() if len(kinds) == 1 else None
 
+    def _step_names(self) -> dict[int, str]:
+        cache = getattr(self, "_step_name_cache", None)
+        if cache is None:
+            cache = self._step_name_cache = {
+                int(sid): str(name or "") for sid, name in self._conn.execute("SELECT ID, Name FROM Steps")
+            }
+        return cache
+
+    def _eigen_frequencies(self) -> dict[tuple[int, int], float]:
+        """``(step, mode) -> Hz`` from the modal steps' history output (``EIGFREQ``); empty without it."""
+        cache = getattr(self, "_eig_cache", None)
+        if cache is None:
+            cache = {}
+            try:
+                rows = self._conn.execute(
+                    """SELECT ho.StepID, ho.Frame, ho.Value FROM HistOutput ho
+                       JOIN FieldVars fv ON fv.FieldID = ho.FieldVarID WHERE fv.Name = 'EIGFREQ'"""
+                ).fetchall()
+            except Exception:  # noqa: BLE001 - an export without history output: modes are numbered only
+                rows = []
+            for sid, frame, value in rows:
+                cache[(int(sid), int(round(float(frame))))] = float(value)
+            self._eig_cache = cache
+        return cache
+
+    def _split_by_step_kind(
+        self, pairs: list[tuple[int, float]]
+    ) -> list[tuple[str, list[tuple[int, float]], str | None]]:
+        """A field's ``(step, frame)`` pairs as the fields the bake shows: one, named as the field, when its
+        steps are of one kind; else one per step, named ``"<step>: <field>"``, each with its own kind -- a
+        static step's deflection and a modal step's mode shapes are not frames of one field (merged, they
+        were baked as one "transient" field stepping 0, 1, 0, 1, 2 ...). A modal step's frame 0 is its base
+        state, not a mode, and is left out."""
+        by_sid: dict[int, list[tuple[int, float]]] = {}
+        for sid, frm in pairs:
+            by_sid.setdefault(int(sid), []).append((int(sid), float(frm)))
+        kinds = {sid: self._steps_kind([sid]) for sid in by_sid}
+        out = []
+        split = len(set(kinds.values())) > 1
+        names = self._step_names() if split else {}
+        groups = [([sid], by_sid[sid]) for sid in by_sid] if split else [(list(by_sid), list(pairs))]
+        for sids, members in groups:
+            kind = self._steps_kind(sids)
+            if kind == "eigen":
+                members = [p for p in members if p[1] != 0.0]
+            if not members:
+                continue
+            prefix = f"{names.get(sids[0]) or f'Step-{sids[0]}'}: " if split else ""
+            out.append((prefix, sorted(members), kind))
+        return out
+
+    def _step_values(self, pairs: list[tuple[int, float]], kind: str | None) -> tuple[list[float], str]:
+        """The step values of ``pairs`` and what they are: a mode's frequency in Hz (``EIGFREQ``), or its
+        number when the history output has none; a static or dynamic frame's value (its time)."""
+        if kind == "eigen":
+            eig = self._eigen_frequencies()
+            freqs = [eig.get((sid, int(round(frm)))) for sid, frm in pairs]
+            if freqs and all(f is not None for f in freqs):
+                return [float(f) for f in freqs], "value"
+            return [float(int(round(frm))) for _, frm in pairs], "index"
+        return [float(frm) for _, frm in pairs], "value"
+
     def field_specs(self) -> list[FieldSpec]:
         if self._field_specs_cache is not None:
             return self._field_specs_cache
@@ -646,21 +710,25 @@ class ResultsSqliteStreamReader:
                 # stress). Skipped for Stage 2 nodal-only.
                 continue
 
-            step_values = [float(r[1]) for r in step_rows]
-            name = desc or components[0]
-            specs.append(
-                FieldSpec(
-                    name=name,
-                    components=components,
-                    n_steps=len(step_rows),
-                    n_points=n_points,
-                    support="nodal",
-                    step_values=step_values,
-                    category=_classify_abaqus_field(desc, components),
-                    analysis_kind=self._steps_kind(int(r[0]) for r in step_rows),
+            base = desc or components[0]
+            for prefix, pairs, kind in self._split_by_step_kind([(int(r[0]), float(r[1])) for r in step_rows]):
+                name = prefix + base
+                step_values, values_are = self._step_values(pairs, kind)
+                specs.append(
+                    FieldSpec(
+                        name=name,
+                        components=components,
+                        n_steps=len(pairs),
+                        n_points=n_points,
+                        support="nodal",
+                        step_values=step_values,
+                        category=_classify_abaqus_field(desc, components),
+                        analysis_kind=kind,
+                        step_values_are=values_are,
+                    )
                 )
-            )
-            field_groups[name] = field_var_ids
+                field_groups[name] = field_var_ids
+                self._field_step_pairs[name] = pairs
 
         self._field_groups = field_groups
         self._field_specs_cache = specs
@@ -678,14 +746,8 @@ class ResultsSqliteStreamReader:
         # FieldSpec.components order).
         var_to_col = {fid: i for i, fid in enumerate(field_var_ids)}
 
-        # Enumerate the (StepID, Frame) pairs for this field across
-        # all instances; spec.n_steps already collapsed duplicates.
-        step_rows = self._conn.execute(
-            f"SELECT DISTINCT StepID, Frame FROM FieldNodes "
-            f"WHERE FieldVarID IN ({','.join('?' * len(field_var_ids))}) "
-            f"ORDER BY StepID, Frame",
-            tuple(field_var_ids),
-        ).fetchall()
+        # The (StepID, Frame) pairs of this field (of its step, when the field was split by step kind).
+        step_rows = self._field_step_pairs[field_name]
 
         for i, (step_id, frame) in enumerate(step_rows):
             arr = np.zeros((spec.n_points, spec.n_components), dtype=np.float32)
@@ -714,7 +776,7 @@ class ResultsSqliteStreamReader:
                     arr[offset : offset + n, col] = values[:n]
             yield StepValues(
                 step_index=i,
-                step_value=float(frame),
+                step_value=float(spec.step_values[i]),
                 values=arr,
             )
 
@@ -833,7 +895,6 @@ class ResultsSqliteStreamReader:
             if n_ips_combined < 1:
                 n_ips_combined = 1
             step_sorted = sorted(all_step_values_set)
-            step_values = [frm for _, frm in step_sorted]
 
             # When multiple Location buckets exist for the same (desc,
             # type), append a suffix to the spec name so they don't
@@ -844,23 +905,28 @@ class ResultsSqliteStreamReader:
             existing_for_base = sum(1 for s in specs if s.name.startswith(base_name) and s.elem_type == meshio_type)
             if existing_for_base > 0:
                 name = f"{base_name} ({support})"
-            specs.append(
-                ElementFieldSpec(
-                    name=name,
-                    components=components,
-                    n_steps=len(step_sorted),
-                    analysis_kind=self._steps_kind(sid for sid, _ in step_sorted),
-                    elem_type=meshio_type,
-                    n_elements=len(combined_labels),
-                    n_ips=n_ips_combined,
-                    element_labels=combined_labels,
-                    step_values=step_values,
-                    ip_layout=[],
-                    category=_classify_abaqus_field(desc, components),
-                    support=support,
+            # One field per step when the steps differ in kind (see _split_by_step_kind).
+            for prefix, pairs, kind in self._split_by_step_kind(step_sorted):
+                step_values, values_are = self._step_values(pairs, kind)
+                specs.append(
+                    ElementFieldSpec(
+                        name=prefix + name,
+                        components=components,
+                        n_steps=len(pairs),
+                        analysis_kind=kind,
+                        elem_type=meshio_type,
+                        n_elements=len(combined_labels),
+                        n_ips=n_ips_combined,
+                        element_labels=combined_labels,
+                        step_values=step_values,
+                        ip_layout=[],
+                        category=_classify_abaqus_field(desc, components),
+                        support=support,
+                        step_values_are=values_are,
+                    )
                 )
-            )
-            buckets[(name, meshio_type, support)] = inst_buckets
+                buckets[(prefix + name, meshio_type, support)] = inst_buckets
+                self._element_step_pairs[(prefix + name, meshio_type, support)] = pairs
 
         self._element_field_buckets = buckets
         self._element_field_specs_cache = specs
@@ -897,6 +963,10 @@ class ResultsSqliteStreamReader:
                     seen.add(key)
                     step_pairs.append(key)
         step_pairs.sort()
+        only = self._element_step_pairs.get((spec.name, spec.elem_type, spec.support))
+        if only is not None:
+            wanted = set(only)
+            step_pairs = [p for p in step_pairs if p in wanted]
 
         for i, (step_id, frame) in enumerate(step_pairs):
             arr = np.zeros(
@@ -947,7 +1017,7 @@ class ResultsSqliteStreamReader:
                     arr[offset : offset + rows_to_write, :ips_to_write, col] = v2d[:, :ips_to_write]
             yield ElementStepValues(
                 step_index=i,
-                step_value=float(frame),
+                step_value=float(spec.step_values[i]) if i < len(spec.step_values) else float(frame),
                 values=arr,
             )
 

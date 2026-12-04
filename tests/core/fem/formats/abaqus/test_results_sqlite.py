@@ -216,7 +216,7 @@ def test_stream_reader_beam(copy_of):
         assert [(c.cell_type, c.data.shape) for c in geom.cell_blocks] == [("line", (10, 2))]
 
         specs = {s.name: s for s in reader.field_specs()}
-        disp = specs["Spatial displacement"]
+        disp = specs["modes: Spatial displacement"]
         assert disp.components == ["U1", "U2", "U3"] and disp.category == "displacement"
         last = list(reader.iter_field_steps(disp.name))[-1]
         assert last.values.shape == (11, 3)
@@ -319,3 +319,27 @@ def test_exporter_chosen_by_name(exporters, monkeypatch):
     monkeypatch.setenv(read_odb.ODB_EXPORTER_ENV, "nope")
     with pytest.raises(KeyError, match="no ODB exporter"):
         get_odb_exporter()
+
+
+def test_stream_reader_static_and_modes_are_separate_fields(copy_of):
+    """A static step and a modal step are two fields, each of its own kind, the modes labelled by frequency.
+
+    Merged, they were one "transient" field stepping 0, 1, 0, 1, 2 ... (the modal step's frame 0 included)."""
+    from ada.fem.results.artefacts.manifest import _format_step_label
+
+    with ResultsSqliteStreamReader(copy_of("beam")) as reader:
+        specs = {s.name: s for s in reader.field_specs()}
+        static = specs["static: Spatial displacement"]
+        modes = specs["modes: Spatial displacement"]
+        assert static.analysis_kind == "static" and modes.analysis_kind == "eigen"
+        assert modes.n_steps == 4 and modes.step_values_are == "value"
+        assert all(f > 0 for f in modes.step_values) and modes.step_values == sorted(modes.step_values)
+        assert _format_step_label(modes, 0, modes.step_values[0]) == f"Mode 1 – {modes.step_values[0]:.4g} Hz"
+        steps = list(reader.iter_field_steps(modes.name))
+        assert [s.step_value for s in steps] == modes.step_values
+        # the static field's last frame is the static deflection: the tip moves down
+        tip = list(reader.iter_field_steps(static.name))[-1].values
+        assert tip[:, 1].min() < 0
+        elem = [s for s in reader.element_field_specs() if s.name.endswith("SF") or "Section force" in s.name]
+        assert all(s.analysis_kind in ("static", "eigen") for s in reader.element_field_specs())
+        assert elem == [] or all(s.analysis_kind is not None for s in elem)

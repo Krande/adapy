@@ -17,6 +17,7 @@ import { filesApi } from "@/services/api/files";
 import {
   DOF_LABELS,
   FEM_MODEL_KIND,
+  MODEL_SUFFIXES,
   SUPPORT_PRESETS,
   runModelKey,
   splitObjectProperties,
@@ -35,8 +36,11 @@ import {
   type FeaTarget,
   type StepType,
 } from "@/services/simulations/feaRunSetup";
+import { feaObjectKeyFor, isFeaObjectKey, saveFeaObject, type FeaObject } from "@/services/simulations/feaObject";
+import { runFeaOn } from "@/services/simulations/runFeaOn";
 import { defaultParameters } from "@/services/simulations/schemaForm";
 import SchemaForm from "../SchemaForm";
+import FeaObjectCard from "./FeaObjectCard";
 
 const INPUT = "text-gray-100 bg-gray-700 border border-gray-600 rounded-sm px-1 py-0.5 min-w-0";
 const BUTTON =
@@ -156,6 +160,42 @@ export const FeaRunForm: React.FC<{ args: SimulationParameterFormArgs; onProblem
   const problems = useMemo(() => setupProblems(setup, modelKey ? [modelKey] : []), [setup, modelKey]);
   useEffect(() => onProblems?.(problems), [problems]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // An ADA Studio FEA object as the subject: its settings fill the form (once per object and revision),
+  // and its mesh goes among the inputs, which is what lets the provider read it.
+  const objectKey = subject && isFeaObjectKey(subject.key) ? subject.key : null;
+  const [appliedObject, setAppliedObject] = useState<string | null>(null);
+  const onObjectLoaded = (obj: FeaObject) => {
+    if (!inputs.includes(obj.mesh.key)) onInputsChange([obj.mesh.key]);
+    const tag = `${objectKey}@${obj.id}#${obj.revision}`;
+    if (appliedObject === tag) return;
+    setAppliedObject(tag);
+    if (Array.isArray(obj.setup.steps)) setSetup(setupFromParameters(obj.setup));
+  };
+  // "Save as FEA object": the mesh and this setup, kept as a format-neutral object beside the mesh.
+  const meshKey = !objectKey && modelKey && MODEL_SUFFIXES.some((s) => modelKey.toLowerCase().endsWith(s)) ? modelKey : null;
+  const [objectName, setObjectName] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const saveAsObject = async () => {
+    if (!meshKey) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const name = objectName.trim() || (meshKey.split("/").pop() ?? "analysis").replace(/\.[^.]+$/, "");
+      const saved = await saveFeaObject(scope, {
+        key: feaObjectKeyFor(meshKey, name),
+        name,
+        mesh_key: meshKey,
+        setup: parametersFromSetup(setup, {}),
+      });
+      await runFeaOn(scope, saved.key); // the object is the subject from here on: runs are filed under it
+    } catch (e) {
+      setSaveError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const stepNames = setup.steps.map((s) => s.name);
   const solver = solverSchema(provider.parameters_schema);
   const editStep = (i: number, s: Partial<FeaStep>) => {
@@ -197,6 +237,34 @@ export const FeaRunForm: React.FC<{ args: SimulationParameterFormArgs; onProblem
             ))}
           </select>
         </label>
+        )}
+        {objectKey && (
+          <FeaObjectCard scope={scope} objectKey={objectKey} setup={parametersFromSetup(setup, {})} onLoaded={onObjectLoaded} />
+        )}
+        {meshKey && !setup.run_deck_as_is && (
+          <div className="flex items-center gap-1 flex-wrap" data-fea-save-object>
+            <input
+              className={`${INPUT} w-36`}
+              aria-label="FEA object name"
+              placeholder={(meshKey.split("/").pop() ?? "").replace(/\.[^.]+$/, "")}
+              value={objectName}
+              onChange={(e) => setObjectName(e.target.value)}
+            />
+            <button
+              type="button"
+              className={BUTTON}
+              disabled={saving || problems.length > 0}
+              title={
+                problems.length > 0
+                  ? problems.join("\n")
+                  : "Keep this mesh and these settings as an ADA Studio FEA object: solve it on any FEA provider, export its decks, and see every run started from it"
+              }
+              onClick={() => void saveAsObject()}
+            >
+              {saving ? "Saving…" : "Save as FEA object"}
+            </button>
+            {saveError && <span className="text-[var(--ada-fail)] break-words">{saveError}</span>}
+          </div>
         )}
         {listError && <div className="text-[var(--ada-fail)]">{listError}</div>}
         {!subject && models !== null && models.length === 0 && (

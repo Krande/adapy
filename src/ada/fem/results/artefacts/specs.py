@@ -110,6 +110,10 @@ class FieldSpec:
     analysis_kind: Literal["static", "eigen", "transient"] | None = None
     #: The values are a difference of two results: the manifest centres the range on zero.
     difference: bool = False
+    #: What ``step_values`` hold: the physical value (a time, an eigenfrequency in Hz) or only the step's
+    #: number (a Sesam result case, a mode with no frequency known). An eigen step is labelled "Mode n -- f Hz"
+    #: from a value, "Mode n" from a number (``manifest.eigen_step_label``).
+    step_values_are: Literal["value", "index"] = "value"
 
     @property
     def n_components(self) -> int:
@@ -173,6 +177,8 @@ class ElementFieldSpec:
     analysis_kind: Literal["static", "eigen", "transient"] | None = None
     #: As :attr:`FieldSpec.difference`.
     difference: bool = False
+    #: As :attr:`FieldSpec.step_values_are`.
+    step_values_are: Literal["value", "index"] = "value"
 
     @property
     def n_components(self) -> int:
