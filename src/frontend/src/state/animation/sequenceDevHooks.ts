@@ -89,6 +89,8 @@ export function installSequenceDevHooks(): void {
                 cellNames: Object.values(b.cells).map((c) => c.name),
                 // The shell's starter spaces a replay leaves out, as last asked (./starterCells.ts).
                 starters: sequenceStarterSpaces(),
+                lockToView: useSceneCameras.getState().lockToView,
+                lockToViewDefault: useSceneCameras.getState().lockToViewDefault,
             };
         },
     };
