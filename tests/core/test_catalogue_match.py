@@ -255,3 +255,47 @@ def test_a_tee_with_no_equivalent_stays_unresolved():
             "dims_mm": {"h": 300, "w_top": 500, "w_btn": 20, "t_w": 20, "t_ftop": 32, "t_fbtn": 32}}  # fmt: skip
     r = _one({"sections": [need]}, rows)
     assert r["chosen"] is None and r["candidates"] == [] and r["alternatives"][0]["ref"] == "/STD/T200x200x15x20"
+
+
+# --- params: what each offered entry is, in the reference's naming ---------------------------------
+
+
+def test_each_offered_section_carries_its_completed_params_and_what_differs(out):
+    r = _by(out)["section", "BG200x200x10x12"]
+    first = r["alternatives"][0]
+    assert first["ref"] == "/LIB/BOX200x12.5"
+    assert first["params"] == {
+        "type": "BOX",
+        "dims_mm": {"h": 200.0, "w_top": 200.0, "w_btn": 200.0, "t_w": 12.5, "t_ftop": 12.5, "t_fbtn": 12.5},
+        "differs": ["t_w", "t_ftop", "t_fbtn"],
+    }
+    chosen = _by(out)["section", "BG150x150x8x8"]["candidates"][0]
+    assert chosen["params"]["differs"] == []
+
+
+def test_a_single_wall_thickness_is_shown_as_the_three_the_reference_names():
+    rows = [_section("/LIB/SHS200x10", "BOX", {"h": 200, "t": 10})]
+    refs = {"sections": [{"key": "B", "type": "BOX", "dims_mm": {"h": 200, "w_top": 200, "t_w": 10, "t_ftop": 10}}]}
+    r = match_references(refs, rows, [])["results"][0]
+    assert r["candidates"][0]["params"]["dims_mm"] == {
+        "h": 200.0, "w_top": 200.0, "t_w": 10.0, "t_ftop": 10.0, "w_btn": 200.0, "t_fbtn": 10.0,
+    }  # fmt: skip
+
+
+def test_another_type_differs_by_type_and_an_untyped_row_does_not(out):
+    hp = _by(out)["section", "HP220x10"]
+    box = next(a for a in hp["alternatives"] if a["params"]["type"] == "BOX")
+    assert box["params"]["differs"] == ["type"]
+    tee = _by(out)["section", "TG300x500x20x32"]
+    assert all(
+        e["params"]["differs"] == [] for e in tee["candidates"] + tee["alternatives"] if e["params"]["type"] is None
+    )
+
+
+def test_plates_and_materials_carry_their_params(out):
+    pl = _by(out)["plate", "PL10"]
+    assert pl["candidates"][0]["params"] == {"type": "PLATE", "dims_mm": {"t": 10.0}, "differs": []}
+    assert {"type": "PLATE", "dims_mm": {"t": 12.0}, "differs": ["t"]} in [a["params"] for a in pl["alternatives"]]
+    m = _by(out)["material", "S355"]
+    soft = next(e for e in m["candidates"] + m["alternatives"] if e["ref"] == "/MAT/S355-SOFT")
+    assert soft["params"] == {"sig_y_Pa": 2.35e8, "differs": ["sig_y_Pa"]}
