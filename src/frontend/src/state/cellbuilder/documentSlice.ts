@@ -80,7 +80,14 @@ export interface DocumentSlice {
    * what `setupCameraControlsHandlers` reads before auto-compiling, so it must
    * mean "there is somewhere to save this", not merely "there is something to
    * look at". */
-  active: { modelId: string; name: string; revision: number } | null;
+  active: {
+    modelId: string;
+    name: string;
+    revision: number;
+    /** A sequence replaying this model's recording (state/animation/sequenceModel.ts): read-only,
+     *  nothing commits to it. */
+    replay?: boolean;
+  } | null;
   /** The loaded doc's top-level keys the builder does not own (docCodec.docExtras): written back
    *  untouched by toDoc, so a commit keeps an engine's own lists (a run tool's `modifications`). */
   docExtras: Record<string, unknown>;

@@ -75,6 +75,8 @@ export function installSequenceDevHooks(): void {
                 view: activeViewport()?.cameraPose() ?? null,
                 time: playbackClock.time(),
                 loaded: sequences.useSequences.getState().loaded,
+                models: sequences.useSequences.getState().models,
+                modelsNotice: sequences.useSequences.getState().modelsNotice,
             };
         },
     };

@@ -283,8 +283,13 @@ the playback clock, look through, and record into. It is drawn as a frustum in t
   edits and **Commit** are refused with the reason, and **Close** closes the sequence and gives you
   your own model back. A saved sequence keeps each step as what changed since the step before, with
   the whole model every 20 steps, so it is a small part of the size it would be with the whole
-  model at every step. Sequences saved before this format still open.
-- **The Sequences tab.** The Scene panel's **Sequences** tab lists the animated sequences of the
+  model at every step. Sequences saved before this format still open. A sequence recorded on a
+  stored procedural model names it (its scope, id and revision), and opening the sequence opens
+  that model from storage: the replay shows it under its own name, read-only. A sequence recorded
+  across several models opens each of them. One that has been deleted, or that you may not read, is
+  listed as such under the open sequence, and the replay shows it as it was recorded.
+- **The Sequences tab.** The Scene panel's **Sequences** tab (in every mode, whatever is open or
+  loaded; the command palette's **Sequences** opens it) lists the animated sequences of the
   scope you are working in, with each one's length, steps, camera keys and when it was saved. **▶**
   on a row plays it from its start: the model goes back to how it was then and is built again step
   by step while the camera flies as it did. Press it again to pause. Double-click a row, or press

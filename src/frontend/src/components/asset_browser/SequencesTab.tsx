@@ -150,6 +150,36 @@ const SequenceRow: React.FC<{entry: {key: string; name: string; lastModified: st
     );
 };
 
+/** The stored models the sequence on the clock was recorded on: opened (shown under their own ids,
+ *  read-only while it plays), or why not (deleted, not readable here: replayed as recorded). */
+const SequenceModels: React.FC = () => {
+    const models = useSequences((s) => s.models);
+    const notice = useSequences((s) => s.modelsNotice);
+    if (!models.length) return null;
+    return (
+        <div className="mt-1" data-sequence-models="true">
+            <ul aria-label="Models of the sequence">
+                {models.map((m) => (
+                    <li key={`${m.ref.scope}|${m.ref.modelId}`} className="flex items-center gap-1" data-sequence-model={m.status}>
+                        <span className="min-w-0 flex-1 truncate" title={`${m.ref.scope} · ${m.ref.modelId}`}>
+                            {m.name ?? m.ref.name ?? m.ref.modelId}
+                            {m.ref.revision !== undefined ? <span className="text-gray-400"> · recorded at r{m.ref.revision}</span> : null}
+                        </span>
+                        <span className={m.status === "loaded" ? "text-lime-400" : "text-amber-400"}>
+                            {m.status === "loaded" ? "opened, read-only" : m.status === "gone" ? "deleted" : "not readable here"}
+                        </span>
+                    </li>
+                ))}
+            </ul>
+            {notice && (
+                <p className="mt-1 text-amber-400" role="status" data-sequence-models-notice="true">
+                    {notice}
+                </p>
+            )}
+        </div>
+    );
+};
+
 /** The sequence on the clock: its controls and its tracks' steps. */
 const LoadedSequence: React.FC<{refusal: string | null}> = ({refusal}) => {
     const clock = useClock();
@@ -201,6 +231,7 @@ const LoadedSequence: React.FC<{refusal: string | null}> = ({refusal}) => {
                     ✕
                 </button>
             </div>
+            <SequenceModels />
             <ul className="mt-1">
                 <li className="flex items-center gap-1 text-gray-400">
                     <span className="flex-1">Camera</span>
