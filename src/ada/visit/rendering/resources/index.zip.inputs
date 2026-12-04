@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 782d0b827765101e4b4b6312ebefbf665631f09ecb002e753dccd39a7b6e0e8e
-bundle-sha256 f311ca2d1a57be4a7df21850ebf9125837aea5bc9968bef55f1f8e3a4b33993f
+inputs-sha256 cea97ef71d530c0634862a25badbff7abb078d386fd8a9ba28e1f33a334bde5c
+bundle-sha256 85e34b2118d18ee0bebb3d08f66450f76527a5f409aaca09c4b38f5ff0ee3366
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -480,11 +480,11 @@ src/frontend/src/components/viewer/NameLabelController.tsx 284f93294ae6f3b1b7718
 src/frontend/src/components/viewer/ProceduralFollowerController.tsx d59a9ff3a1f4c1ed36eac967c351dfc655bdc164
 src/frontend/src/components/viewer/RenderRecordingHud.tsx 2962586a46204ecdfcf77ce8be77113870d46c25
 src/frontend/src/components/viewer/RequestDesignGeometryButton.tsx 87ce30bf0b43f6428941c6c058af33f8377f6025
-src/frontend/src/components/viewer/SceneAnnotationsController.tsx bed785ab7f098e27424c857c7b0dce925894529c
+src/frontend/src/components/viewer/SceneAnnotationsController.tsx 55c8d54a96a4eeda168d57b8901fc0fe1ca2e6fe
 src/frontend/src/components/viewer/SectionPlanesController.tsx 8e974af91e6366b128dd8d0be0d802d19c0dba04
 src/frontend/src/components/viewer/SpaceMouseConnectChip.tsx 8b7d08eaded37e615320b44d3c1e650690316d36
 src/frontend/src/components/viewer/ThreeCanvas.tsx aa223616a43b3fd1ba6d738fdc44f734d3f65ade
-src/frontend/src/components/viewer/TypeIconController.tsx 4c103c096c7ebb3cf43f2caf57a028cdad3fb635
+src/frontend/src/components/viewer/TypeIconController.tsx fafde94ccda75f0cfdd7311fa950653db3b5d01e
 src/frontend/src/components/viewer/cellbuilder/CascadeDeleteToastRow.tsx ec81633f60989724381a5f05c4f2174e2ee85fa8
 src/frontend/src/components/viewer/cellbuilder/builderGrid.ts 18c798354d2473a2a91f3384be2959ee884eed9e
 src/frontend/src/components/viewer/cellbuilder/cadPreview.ts d2739d51616ce0b882bfc1b2111ecf90ecce792d
@@ -495,8 +495,8 @@ src/frontend/src/components/viewer/cellbuilder/cogOverlay.ts ce04709652d3c4c7e60
 src/frontend/src/components/viewer/cellbuilder/frameOpened.ts b3359891f1bf3cb4060fa86f26b93f8a2bacfd0e
 src/frontend/src/components/viewer/cellbuilder/geometryHelpers.ts 9546d7e63329bf3107d1ca00600f58ac33e7d80b
 src/frontend/src/components/viewer/cellbuilder/gizmoBox.ts e434937b4612c8a859d8d8377382c86fc41be7b2
-src/frontend/src/components/viewer/cellbuilder/infoLabel.ts 5398975bcc0bbfb86cd897a7dd812689bf767fd8
-src/frontend/src/components/viewer/cellbuilder/initScene.ts 778324fc60aa57146dcc08570991a1c99c6a1683
+src/frontend/src/components/viewer/cellbuilder/infoLabel.ts ead01fe0df4e983c37790d050870d4bd953c82f1
+src/frontend/src/components/viewer/cellbuilder/initScene.ts b448f226b3bf018f757dcd8af70cfd96480bb0c4
 src/frontend/src/components/viewer/cellbuilder/insertTools.ts 773c486f5e25fb3f5ebf1330ddf75bd70506c560
 src/frontend/src/components/viewer/cellbuilder/keyboard.ts 7fc762fb2c044bb2f043e3824c33de0162e4bc58
 src/frontend/src/components/viewer/cellbuilder/meshRebuild.ts c79c6d67022c74119883da26327586f059522534
@@ -1409,6 +1409,7 @@ src/frontend/src/utils/scene/handlers/view_picked_fea_render.ts 9d94e78c0f053c97
 src/frontend/src/utils/scene/heldHidden.ts f9173e3b7204731f64b1f4a8bae8233833bd898c
 src/frontend/src/utils/scene/jointFocusOverlay.ts 624671c121bcd783b3eef8765daa72d1bac0f450
 src/frontend/src/utils/scene/jointViewExit.ts da5bb28cc8466c5abcca6e3e8a9f042028ffa964
+src/frontend/src/utils/scene/labelDeclutter.ts 9895f1484aad615146309dd532d6344b7d086338
 src/frontend/src/utils/scene/loadGLTFfrombase64.ts 9be0fcfbace3351201807cacd3fd84533272a34e
 src/frontend/src/utils/scene/loadMetrics.ts cf32da4581fa351b9da232d8dc98bda7287562a6
 src/frontend/src/utils/scene/loadTimingEntries.ts 0257c46c4e49df0e209720f7f3db7f1727697016
@@ -1427,7 +1428,7 @@ src/frontend/src/utils/scene/refreshEdgeOverlays.ts af543de2058b5c071c1d7c2f7eec
 src/frontend/src/utils/scene/renderInputSummary.ts 3c061065ea917620c528ae1ffafe9ed02bb2df57
 src/frontend/src/utils/scene/renderProfiler.ts 63910b12865a641a6b3eb386d25c4cfec8935dc1
 src/frontend/src/utils/scene/savedSceneStates.ts 849812b4d695d4206208a874938d4c5900c80152
-src/frontend/src/utils/scene/sceneAnnotations.ts b9cd754fae299a7a7b649fe3d2c4e601e83d3659
+src/frontend/src/utils/scene/sceneAnnotations.ts b51a254442d8911d8247b8eb12babbe6669a862c
 src/frontend/src/utils/scene/sceneColor.ts 86000e7b9fe18379e05cbc9cde22389bf2ef60c8
 src/frontend/src/utils/scene/sceneRecord.ts 236139c28c5836965a489b2f121dff59b9af7073
 src/frontend/src/utils/scene/sceneRestore.ts 2552517503f27202ef96cacd316ea5cbf488399a
@@ -1489,7 +1490,7 @@ src/frontend/src/utils/viewer/nameLabels.ts cd11811a64122b5242bfdde921357e58e936
 src/frontend/src/utils/viewer/pipeTrace.ts d409d57f2e66ba787ecdedba42729d9d418540f7
 src/frontend/src/utils/viewer/systemColors.ts d0bb52d49bc4faf66f688f54bde0818f9a1a80bd
 src/frontend/src/utils/viewer/typeIconClassify.ts b0d51bcf1590a7e89ea5b1ed256c5430535db291
-src/frontend/src/utils/viewer/typeIconLayout.ts d0d77f47f11ce8cb842f668f3f1506d6109ed64a
+src/frontend/src/utils/viewer/typeIconLayout.ts e928aa2642bfa48c7b4123ac73ba0e1942a5631a
 src/frontend/src/utils/wasm/emscriptenLoader.ts e32c3b96623d7a233b766dda36d1721bce0079d7
 src/frontend/src/utils/wasm/wasmUtilityRegistry.ts 0c201af78885eab14efa01023f17cac5a909e3f7
 src/frontend/src/utils/wasm/wasmUtilityTypes.ts e641649f072889d00aad5e417e4aa76b38e1a26b
