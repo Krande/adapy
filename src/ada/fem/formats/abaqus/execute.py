@@ -2,11 +2,18 @@ import pathlib
 import shutil
 
 from ada.fem.exceptions import FEASolverNotInstalled
-from ada.fem.formats.utils import LocalExecute
+from ada.fem.formats.utils import LocalExecute, get_exe_path
 
 
 def get_latest_version():
-    abaqus_exe_path = shutil.which("abaqus")
+    from ada.fem.formats.general import FEATypes
+
+    # The executable every run uses ([fea] fem_exe_paths first, then PATH), not only an `abaqus` on PATH:
+    # an installation that wrote no Commands folder is run through its own launcher, configured by path.
+    try:
+        abaqus_exe_path = get_exe_path(FEATypes.ABAQUS)
+    except FileNotFoundError:
+        abaqus_exe_path = None
     if abaqus_exe_path is None:
         # As every other solver that is not there: callers that run what is installed catch this one.
         raise FEASolverNotInstalled("Unable to find abaqus in the system path")
@@ -34,10 +41,14 @@ def run_abaqus(
     if metadata is None:
         metadata = {}
 
-    aba_version = metadata.get("abaqus_version", get_latest_version())
+    # The release is only needed to build a user-subroutine launch script, so it is looked up only then
+    # (``dict.get``'s default is evaluated eagerly: every run without Abaqus on PATH failed here).
+    aba_version = metadata.get("abaqus_version")
     subr_path = metadata.get("subroutine_path", None)
 
     if subr_path is not None:
+        if aba_version is None:
+            aba_version = get_latest_version()
         if isinstance(subr_path, str):
             subr_path = pathlib.Path(subr_path).resolve().absolute()
 
