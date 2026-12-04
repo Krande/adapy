@@ -67,6 +67,10 @@ export type {
 export { robotBundlesApi, saveBundle } from "@/services/api/robotBundles";
 export type { RobotBundleDownload, RobotBundleSelection } from "@/services/api/robotBundles";
 export { ROBOT_BUNDLE_SCHEMA, ROBOT_BUNDLE_SUFFIX } from "@/assets/robotBundles";
+// (1.46.0) The same download and import as a section of a plugin's own robot-asset Admin tab, which
+// then claims core's "Robot bundles" tab (`asTab.supersedes: "robots"`) so there is one tab.
+export { RobotBundlesSection } from "@/components/admin/RobotBundlesTab";
+export type { RobotBundlesSectionProps } from "@/components/admin/RobotBundlesTab";
 export type {
   RobotAssetGrant,
   RobotAssetList,

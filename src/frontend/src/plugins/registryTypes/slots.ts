@@ -377,6 +377,13 @@ export interface PanelSlot {
     // shows each as before. Members are ordered by `order`, and the group takes the place of
     // its first member. Only `fem-sidebar` Simulation tabs are grouped.
     group?: string;
+    // (1.46.0) `admin` tabs only: the id of one of core's own Admin tabs this tab takes the
+    // place of ("robots"). While the tab is shown, core leaves its own tab out of the strip
+    // and a deep link to it (`/admin#robots`) opens this one, so one subject has one tab. A
+    // tab that claims core's should carry what core's had: core exports the embeddable part
+    // where there is one (`RobotBundlesSection` on `@/viewer-core/app` for "robots"). An
+    // unknown id is ignored; an older core ignores the field and shows both tabs.
+    supersedes?: string;
   };
 }
 

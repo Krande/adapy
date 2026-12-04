@@ -729,6 +729,14 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          `steps`/`boundary_conditions`/`loads`, and "Open result" (the run's `result` artefact in
 //          the FEA result view). Additive: a plugin's entry for a provider or the domain still wins;
 //          an older form never calls it.
+//          Also in 1.46.0: one Admin tab per subject. `asTab.supersedes` on an `admin` panel names a
+//          core Admin tab it takes the place of: core leaves its own tab out while the plugin's is
+//          shown, and the core tab's deep link opens the plugin's. For the robot assets,
+//          `RobotBundlesSection` (@/viewer-core/app) is core's bundle download and import (the
+//          "Robot bundles" tab's content, 1.37.0) drawn as a section of the plugin's own tab, with
+//          `onImported` to refresh the plugin's list. Without a plugin claiming it, core's "Robot
+//          bundles" tab is there as before. Additive: an older core ignores `supersedes` and has no
+//          `RobotBundlesSection` (a plugin asks first).
 export const PLUGIN_API_VERSION = "1.46.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
@@ -1137,6 +1145,8 @@ export interface AdminTabEntry {
   pluginId: string;
   panel: PanelSlot;
   label: string;
+  /** The core Admin tab this one takes the place of (`asTab.supersedes`), if any. */
+  supersedes?: string;
 }
 
 /** `admin` panels, filtered by activation exactly like `getPanelsForRegion` and
@@ -1149,6 +1159,7 @@ export function getAdminTabs(ctx: AdaPluginContext): AdminTabEntry[] {
     pluginId,
     panel,
     label: panel.asTab?.label ?? panel.id,
+    ...(panel.asTab?.supersedes ? { supersedes: panel.asTab.supersedes } : {}),
   }));
 }
 
