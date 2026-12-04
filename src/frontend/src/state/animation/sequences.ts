@@ -49,7 +49,6 @@ import {
 } from "./sequenceModel";
 import {capabilities} from "@/services/capabilities";
 import {newModelSeed} from "@/state/cellbuilder/builderDefaults";
-import {viewerApi} from "@/services/viewerApi";
 import {keptStarterReasons, mergeStarterSpaces, sequenceStarterSpaces, setSequenceStarterSpaces, starterSpacesOf, withoutStarterSpaces, type StarterSpace} from "./starterCells";
 import {formInputChannel} from "./formInputChannel";
 import {captureLayout, layoutChannel, restoreLayout, type LayoutValue} from "./layoutChannel";
@@ -173,9 +172,7 @@ export function startSequenceRecording(name: string): void {
 export async function refreshStarterSpaces(extra: readonly StarterSpace[] = []): Promise<void> {
     const [seed, templates] = await Promise.all([
         newModelSeed().catch(() => null),
-        runtime.isRestMode()
-            ? viewerApi.listProceduralTemplates(currentScopePart() as never).catch(() => [])
-            : Promise.resolve([]),
+        Promise.resolve(capabilities.procedural.listTemplates?.(currentScopePart()) ?? []).catch(() => []),
     ]);
     const docs = [seed?.doc, ...templates.filter((t) => typeof t.id === "string" && t.id.endsWith(":new")).map((t) => t.doc)];
     setSequenceStarterSpaces(mergeStarterSpaces([...docs.flatMap((d) => starterSpacesOf(d)), ...extra]));

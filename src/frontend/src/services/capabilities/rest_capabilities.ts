@@ -180,6 +180,11 @@ export class RESTProceduralModelCapability implements ProceduralModelCapability 
     throw new CapabilityUnavailableError("listModels", this.transport);
   }
 
+  async listTemplates(scope: string): Promise<{ id: string; engine: string; doc: ProceduralDoc }[]> {
+    const { viewerApi } = await api();
+    return viewerApi.listProceduralTemplates(scope as never);
+  }
+
   async fetchModel(source: ProceduralModelSource): Promise<ProceduralModelResult> {
     const { scope, modelId } = source;
     if (!scope || !modelId) return { available: false };

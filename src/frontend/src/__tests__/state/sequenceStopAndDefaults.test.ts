@@ -147,6 +147,27 @@ test("a sequence's own starters are left out with no shell or template known", a
     assert.deepEqual(Object.values(useCellBuilderStore.getState().cells).map((c) => c.name), ["Workshop"]);
 });
 
+test("with no shell hook, the starters come from the scope's `<engine>:new` templates", async () => {
+    const {capabilities} = await import("@/services/capabilities");
+    const proc = capabilities.procedural as {listTemplates?: unknown};
+    const was = proc.listTemplates;
+    proc.listTemplates = async () => [
+        {id: "pm-engine:new", engine: "pm-engine", doc: pdoc([STARTER])},
+        {id: "some-example", engine: "pm-engine", doc: pdoc([{NAME: "NotAStarter", X: 0, Y: 0, Z: 0, DX: 1, DY: 1, DZ: 1}])},
+    ];
+    try {
+        await S.refreshStarterSpaces();
+        assert.deepEqual(ST.sequenceStarterSpaces().map((s) => s.NAME), ["Space1"], "only a `:new` template's");
+        proc.listTemplates = async () => {
+            throw new Error("offline");
+        };
+        await S.refreshStarterSpaces([STARTER as never]);
+        assert.deepEqual(ST.sequenceStarterSpaces().map((s) => s.NAME), ["Space1"], "a failed list: the sequence's own still count");
+    } finally {
+        proc.listTemplates = was;
+    }
+});
+
 test("the starter matches within a tolerance, and numbers written as text", () => {
     const starters = ST.starterSpacesOf(pdoc([STARTER]));
     assert.ok(ST.isStarterSpace({...STARTER, DX: 10 + 1e-9, Z: "0"}, starters));
