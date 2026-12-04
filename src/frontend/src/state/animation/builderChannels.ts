@@ -21,7 +21,8 @@ import {cellsFromDoc, docExtras, groupsFromDoc, loftMembersFromDoc, systemsFromD
 import type {ProceduralDoc} from "@/services/viewerApi";
 
 import {registerSequenceChannel, sequenceAssetScope, type SequenceChannel} from "./sequenceChannels";
-import {SEQUENCE_MODEL_ID} from "./sequenceModel";
+import {isSequenceModel, openedSequenceModel, SEQUENCE_MODEL_ID, sequenceModelKey, type SequenceModelRef} from "./sequenceModel";
+import {currentScopePart} from "@/state/cellbuilder/shared";
 
 /** The model's state: its document, the session's name and revision and whether it has edits not
  *  committed (what the builder's header shows); null with no model open. */
@@ -30,6 +31,18 @@ export interface BuilderModelValue {
     doc: ProceduralDoc;
     revision?: number;
     dirty?: boolean;
+    /** The stored model this was the state of (none: a document with no stored model behind it, or
+     *  a sequence recorded before the references): the replay opens it and shows the step under its
+     *  id (./sequenceModel.ts). */
+    ref?: SequenceModelRef;
+}
+
+/** The stored models the model channel's states name, each once (the first state's name and
+ *  revision): what a sequence was recorded on. */
+export function referencedModels(values: readonly (BuilderModelValue | null | undefined)[]): SequenceModelRef[] {
+    const out = new Map<string, SequenceModelRef>();
+    for (const v of values) if (v?.ref && !out.has(sequenceModelKey(v.ref))) out.set(sequenceModelKey(v.ref), v.ref);
+    return [...out.values()];
 }
 
 export {SEQUENCE_MODEL_ID};
@@ -122,7 +135,10 @@ export const builderModelChannel: SequenceChannel<BuilderModelValue | null> = {
     capture: () => {
         const s = store();
         if (!s.active && !hasEmbeddedDoc(s)) return null;
-        return {name: s.active?.name ?? null, doc: s.toDoc(), revision: s.active?.revision ?? 0, dirty: s.dirty};
+        // A stored model (not a sequence's own replay): named, so the replay opens it.
+        const ref: SequenceModelRef | undefined =
+            s.active && !isSequenceModel(s.active) ? {scope: currentScopePart(), modelId: s.active.modelId, name: s.active.name, revision: s.active.revision} : undefined;
+        return {name: s.active?.name ?? null, doc: s.toDoc(), revision: s.active?.revision ?? 0, dirty: s.dirty, ...(ref ? {ref} : {})};
     },
     subscribe: (onChange) => {
         // A drag changes the model every frame inside one transaction: ten steps a second of it, and
@@ -162,9 +178,18 @@ export const builderModelChannel: SequenceChannel<BuilderModelValue | null> = {
             useCellBuilderStore.setState({...EMPTY_MODEL, active: null, dirty: false});
             return;
         }
-        // Recorded with no session (a document read off the scene): shown so too, read-only -- never
-        // under the user's own model, where an edit or a commit would write the recording over it.
-        const active = value.name !== null ? {modelId: SEQUENCE_MODEL_ID, name: value.name, revision: value.revision ?? 0} : null;
+        // Recorded on a stored model the sequence opened: shown under that model's own id, marked as a
+        // replay (read-only, nothing commits to it). One it could not open, or a step naming none:
+        // under the placeholder id. Recorded with no session (a document read off the scene): shown
+        // so too, read-only -- never under the user's own model, where an edit or a commit would
+        // write the recording over it.
+        const opened = openedSequenceModel(value.ref);
+        const active =
+            value.name === null
+                ? null
+                : opened
+                  ? {modelId: opened.ref.modelId, name: opened.name ?? value.name, revision: value.revision ?? opened.ref.revision ?? 0, replay: true}
+                  : {modelId: SEQUENCE_MODEL_ID, name: value.name, revision: value.revision ?? 0};
         // The cells come back with new ids: what is selected and hidden stays so, by name (the view's
         // channel puts its own back only at its own steps).
         const s = store();

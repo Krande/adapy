@@ -26,7 +26,23 @@ import {
     withSequenceAssets,
     type AnimatedSequenceDoc,
 } from "./animatedSequence";
-import {captureBuilderSession, registerBuilderChannels, restoreBuilderSession, type BuilderSession} from "./builderChannels";
+import {
+    builderModelChannel,
+    captureBuilderSession,
+    referencedModels,
+    registerBuilderChannels,
+    restoreBuilderSession,
+    type BuilderModelValue,
+    type BuilderSession,
+} from "./builderChannels";
+import {
+    sequenceModelKey,
+    sequenceModelsNotice,
+    setResolvedSequenceModels,
+    type ResolvedSequenceModel,
+    type SequenceModelRef,
+} from "./sequenceModel";
+import {capabilities} from "@/services/capabilities";
 import {formInputChannel} from "./formInputChannel";
 import {captureLayout, layoutChannel, restoreLayout, type LayoutValue} from "./layoutChannel";
 import {registerSequenceChannel} from "./sequenceChannels";
@@ -47,9 +63,13 @@ export interface SequencesState {
     stored: {key: string; name: string; size: number | null; lastModified: string | null}[];
     busy: string | null;
     error: string | null;
+    /** The stored models the sequence on the clock was recorded on, and how each was found. */
+    models: ResolvedSequenceModel[];
+    /** What to say about the ones that could not be opened (deleted, not readable here), or null. */
+    modelsNotice: string | null;
 }
 
-export const useSequences = create<SequencesState>()(() => ({recording: null, loaded: null, stored: [], busy: null, error: null}));
+export const useSequences = create<SequencesState>()(() => ({recording: null, loaded: null, stored: [], busy: null, error: null, models: [], modelsNotice: null}));
 
 const LOCAL_PREFIX = "ada.viewer.sequence:";
 
@@ -138,25 +158,77 @@ export function stopSequenceRecording(): AnimatedSequenceDoc | null {
     const r = recorder;
     if (!r) return null;
     recorder = null;
-    const doc = r.stop();
+    const recorded = r.stop();
     useSequences.setState({recording: null});
-    loadSequence(doc, null);
+    // The stored models it was recorded on: named in the sequence, and open already (just used).
+    const models = sequenceModelRefs(recorded);
+    const doc = models.length ? {...recorded, models} : recorded;
+    loadSequence(doc, null, models.map((ref) => ({ref, status: "loaded" as const, name: ref.name, revision: ref.revision})));
     return doc;
+}
+
+/** The stored models `doc` was recorded on: its `models`, and any its model channel's states name. */
+export function sequenceModelRefs(doc: AnimatedSequenceDoc): SequenceModelRef[] {
+    const track = doc.channels[builderModelChannel.id];
+    const values = track ? [track.initial, ...track.steps.map((s) => s.value)] : [];
+    const out = new Map<string, SequenceModelRef>();
+    for (const ref of [...(doc.models ?? []), ...referencedModels(values as (BuilderModelValue | null)[])]) {
+        const key = sequenceModelKey(ref);
+        if (!out.has(key)) out.set(key, ref);
+    }
+    return [...out.values()];
+}
+
+/** Open the stored models `doc` was recorded on: each read from storage, to be shown under its own id
+ *  in the replay; one deleted, or not readable by this viewer, is said so (and replays as recorded). */
+export async function resolveSequenceModels(doc: AnimatedSequenceDoc): Promise<ResolvedSequenceModel[]> {
+    return Promise.all(
+        sequenceModelRefs(doc).map(async (ref): Promise<ResolvedSequenceModel> => {
+            try {
+                const found = await capabilities.procedural.fetchModel({scope: ref.scope, modelId: ref.modelId});
+                if (found.available) return {ref, status: "loaded", name: found.name ?? ref.name, revision: found.revision};
+                return {ref, status: found.gone ? "gone" : "unreadable"};
+            } catch {
+                return {ref, status: "unreadable"};
+            }
+        }),
+    );
+}
+
+function showResolved(models: ResolvedSequenceModel[]): void {
+    setResolvedSequenceModels(models);
+    useSequences.setState({models, modelsNotice: sequenceModelsNotice(models)});
 }
 
 export const recordingProgress = () => recorder?.progress() ?? null;
 
 // ── Playing ──────────────────────────────────────────────────────────────────
 
-/** Put `doc` on the clock: scrub to see the state at any time, play it to see it again. */
-export function loadSequence(doc: AnimatedSequenceDoc, key: string | null): void {
+// Resolves once the stored models of the sequence on the clock are opened (or found missing).
+let modelsReady: Promise<void> = Promise.resolve();
+
+/** Put `doc` on the clock: scrub to see the state at any time, play it to see it again. The stored
+ *  models it was recorded on are opened first: `resolved` when the caller has them (an opened file
+ *  of storage, a recording just made), else read now and the sequence shown again once they are. */
+export function loadSequence(doc: AnimatedSequenceDoc, key: string | null, resolved?: ResolvedSequenceModel[]): void {
     // The user's own mode and panels, given back when the sequence is closed.
     if (userLayout === null) userMode = activeShellMode();
     userLayout ??= captureLayout();
     userBuilder ??= captureBuilderSession();
+    showResolved(resolved ?? []);
     sequencePlayer().load(doc);
     useSequences.setState({loaded: {name: doc.name, key, duration: doc.duration}});
+    modelsReady = resolved || !sequenceModelRefs(doc).length
+        ? Promise.resolve()
+        : resolveSequenceModels(doc).then((models) => {
+              if (player?.sequence() !== doc) return;
+              showResolved(models);
+              player.update(doc); // every step put back again, under the opened models' ids
+          });
 }
+
+/** Resolves once the sequence on the clock has its stored models opened. */
+export const sequenceModelsReady = (): Promise<void> => modelsReady;
 
 export function closeSequence(): void {
     player?.close();
@@ -167,6 +239,8 @@ export function closeSequence(): void {
     userMode = null;
     if (userBuilder) restoreBuilderSession(userBuilder);
     userBuilder = null;
+    showResolved([]);
+    modelsReady = Promise.resolve();
     useSequences.setState({loaded: null});
 }
 
@@ -269,7 +343,8 @@ export async function openStoredSequence(key: string, inScope?: string): Promise
         }
         if (!text) throw new Error(`No sequence at ${key}`);
         const doc = parseSequence(text);
-        loadSequence(doc, key);
+        // The models it was recorded on, opened before it goes on the clock.
+        loadSequence(doc, key, await resolveSequenceModels(doc));
         return doc;
     });
 }
@@ -386,6 +461,7 @@ export async function togglePlayStored(key: string): Promise<void> {
 export async function backToStart(): Promise<void> {
     const doc = loadedSequence();
     if (!doc) return;
+    await modelsReady;
     playbackClock.pause();
     playbackClock.seek(doc.range?.start ?? 0);
     await player?.settled();

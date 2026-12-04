@@ -23,6 +23,8 @@
 // whole value is the shorter of the two. A recorded model changes a little at a time, so its steps
 // are a small part of the whole document each. `@1` (read too): every step its whole value. In
 // memory a sequence is the same either way: every step its whole value (unchanged parts shared).
+// `models` (optional, added to @2 without a new version: a reader that does not know it leaves it
+// out, and a file without it replays as before) names the stored models it was recorded on.
 //
 // No React, no three.js.
 
@@ -32,6 +34,7 @@ import {copyShot, type CameraKeyframe, type CameraSample, type CameraShot} from 
 import {recordingToKeys} from "./cameraSmoothing";
 import {listSequenceChannels, sameValue, sequenceChannel, setSequenceAssetScope, type SequenceChannel} from "./sequenceChannels";
 import {applyPatch, asJson, diffJson, type PatchOp} from "./sequenceDiff";
+import type {SequenceModelRef} from "./sequenceModel";
 
 /** The format a sequence is saved in. */
 export const SEQUENCE_FORMAT = "ada.viewer/animated-sequence@2";
@@ -81,6 +84,24 @@ export interface AnimatedSequenceDoc {
     channels: Record<string, SequenceChannelTrack>;
     /** The view it was recorded in (CSS pixels), for an export at the same size. */
     view?: {width: number; height: number};
+    /** The stored models it was recorded on (scope, id, name and revision when recorded), each
+     *  once: the replay opens them before it plays (./sequences.ts). Absent in a sequence recorded
+     *  before them, which replays its documents under a placeholder id. */
+    models?: SequenceModelRef[];
+}
+
+/** The `models` of a parsed file: the well-formed references, or none. */
+function parseModelRefs(raw: unknown): SequenceModelRef[] | undefined {
+    if (!Array.isArray(raw)) return undefined;
+    const refs = raw
+        .filter((m): m is Record<string, unknown> => !!m && typeof m === "object" && typeof m.scope === "string" && typeof m.modelId === "string")
+        .map((m) => ({
+            scope: m.scope as string,
+            modelId: m.modelId as string,
+            ...(typeof m.name === "string" ? {name: m.name} : {}),
+            ...(typeof m.revision === "number" && Number.isFinite(m.revision) ? {revision: m.revision} : {}),
+        }));
+    return refs.length ? refs : undefined;
 }
 
 // ── The document ─────────────────────────────────────────────────────────────
@@ -186,6 +207,7 @@ export function parseSequence(text: string): AnimatedSequenceDoc {
         const steps = decoded.filter((s) => typeof s.t === "number" && Number.isFinite(s.t)).sort((a, b) => a.t - b.t);
         channels[id] = {label: String(c.label ?? id), initial, steps};
     }
+    const models = parseModelRefs((d as {models?: unknown}).models);
     const camera = d.camera && Array.isArray(d.camera.keys) && d.camera.shot ? {name: String(d.camera.name ?? "Sequence camera"), shot: d.camera.shot, keys: d.camera.keys} : null;
     return {
         format: SEQUENCE_FORMAT,
@@ -197,6 +219,7 @@ export function parseSequence(text: string): AnimatedSequenceDoc {
         camera,
         channels,
         ...(d.view && Number.isFinite(d.view.width) && Number.isFinite(d.view.height) ? {view: {width: d.view.width, height: d.view.height}} : {}),
+        ...(models ? {models} : {}),
     };
 }
 
