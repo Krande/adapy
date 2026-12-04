@@ -749,6 +749,17 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          an `actions` node it passes is drawn as before in both modes. A grid node's edge drop
 //          zones are now a fraction of the node clamped in px (`dropTargetAt`), and a window's
 //          title-bar drag reports nothing to `onDragMove` before 5 px of travel. Additive.
+//          Also in 1.46.0: model actions, declared by a BACKEND plugin's spec (no frontend package
+//          needed; ada.comms.rest.routes.model_actions): `model_actions` are buttons on the selected
+//          model (the edited procedural model, else the loaded file) in the storage browser, each
+//          shown / enabled by key presence under the plugin's own `_derived/<plugin>/` and disabled
+//          with the plugin's reason; running one is a plugin job with `model_ref` in its options. An
+//          action whose `result` is `report` answers an `ada.report@1` document (utils/reports/
+//          adaReport) that core draws generically: counts per row, findings (click: select and
+//          frame the element; failing ones coloured in the 3D view), downloads, run history. And
+//          `client_uploads` (a client may PUT declared suffixes under a declared prefix of the
+//          plugin's `_derived/<plugin>/`, through the ordinary blob route) and `stamp_user` (a
+//          job's options carry `_submitted_by`). Additive: a spec without them is unchanged.
 export const PLUGIN_API_VERSION = "1.46.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
