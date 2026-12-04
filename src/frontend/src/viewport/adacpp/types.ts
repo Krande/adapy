@@ -359,6 +359,8 @@ export interface GpuAdapterInfoLike {
     vendor?: string;
     architecture?: string;
     description?: string;
+    /** A software adapter (e.g. SwiftShader): WebGPU works, but on the CPU. */
+    isFallbackAdapter?: boolean;
 }
 export interface GpuDeviceLike {
     readonly lost: Promise<{message: string}>;
