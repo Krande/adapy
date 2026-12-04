@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.194.0 (2026-12-04)
+
+### Features
+
+- **viewer**: Scene cameras with an animation timeline, and a P&ID (DEXPI) bound to a procedural
+  model ([#647](https://github.com/Krande/adapy/pull/647),
+  [`b50c421`](https://github.com/Krande/adapy/commit/b50c421d7019e54dec3132176d83f4dd1fffcec6))
+
+
 ## v0.193.2 (2026-12-03)
 
 ### Bug Fixes
