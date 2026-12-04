@@ -34,7 +34,8 @@ def test_streaming_roundtrip(tmp_path):
 def test_streaming_matches_normal_object_count(tmp_path):
     import ifcopenshell
 
-    n = _model().to_ifc(tmp_path / "normal.ifc")
+    # The streaming writer is measured against the in-memory ifcopenshell writer it stands in for.
+    n = _model().to_ifc(tmp_path / "normal.ifc", writer="ifcopenshell")
     _model().to_ifc(tmp_path / "stream.ifc", streaming=True)
 
     fn = ifcopenshell.open(str(tmp_path / "normal.ifc"))
@@ -256,7 +257,7 @@ def test_streaming_typed_roundtrip_matches_python_writer(tmp_path):
 
     streamed, normal = tmp_path / "typed_stream.ifc", tmp_path / "typed_normal.ifc"
     _typed_mix_model().to_ifc(streamed, streaming=True)
-    _typed_mix_model().to_ifc(normal)
+    _typed_mix_model().to_ifc(normal, writer="ifcopenshell")
 
     fs = ifcopenshell.open(str(streamed))
     assert len(fs.by_type("IfcBeam")) == 1

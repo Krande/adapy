@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.193.2 (2026-12-03)
+
+### Bug Fixes
+
+- Native IFC writer is the default (ada-cpp 0.53, level-3 records); section outlines cached on
+  values ([#648](https://github.com/Krande/adapy/pull/648),
+  [`a58e9f4`](https://github.com/Krande/adapy/commit/a58e9f40dab292786975bbcf36d8eaed17eac3b0))
+
+
 ## v0.193.1 (2026-12-03)
 
 ### Bug Fixes

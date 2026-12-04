@@ -39,21 +39,12 @@ def _plate_body(plate: Plate, f) -> "ifcopenshell.entity_instance":  # noqa: F82
     B-spline IfcCompositeCurve segment — so those plates emit the exact analytic B-rep instead
     (planar caps/sides + the spline side face as the degree-1-in-v extrusion surface).
     """
-    from ada.api.curves import SplineSegment
+    from ada.cadit.ifc.plan.model import plate_brep_shell
     from ada.cadit.ifc.write.geom.surfaces import create_closed_shell
-    from ada.config import Config
-    from ada.geom.primitive_brep import (
-        extruded_loop_to_shell,
-        thickness_anchor_base_offset,
-    )
 
-    segs = plate.poly.segments3d
-    if any(isinstance(s, SplineSegment) for s in segs):
-        base_off = thickness_anchor_base_offset(Config().geom_thickness_anchor, plate.t)
-        shell = extruded_loop_to_shell(segs, plate.poly.normal, plate.t, base_offset=base_off)
-        if shell is not None:
-            return f.create_entity("IfcAdvancedBrep", Outer=create_closed_shell(shell, f))
-        logger.warning("plate %r: analytic B-rep build failed; falling back to the extruded solid", plate.name)
+    shell = plate_brep_shell(plate)  # the decision both writers take
+    if shell is not None:
+        return f.create_entity("IfcAdvancedBrep", Outer=create_closed_shell(shell, f))
     return extruded_area_solid(plate.solid_geom().geometry, f)
 
 

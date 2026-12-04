@@ -287,10 +287,6 @@ def _resolve_distribution_system(ifc_store: IfcStore, system: System) -> ifcopen
     return None
 
 
-#: Where a system with no routed run keeps the GlobalId of the IfcDistributionSystem written for it.
-_MEMBER_SYSTEM_GUID_KEY = "ifc_member_system_guid"
-
-
 def write_ifc_systems(ifc_store: IfcStore, systems: list[System]) -> int:
     """Fold each System onto its route's IfcDistributionSystem: system name +
     PredefinedType, equipment membership, and IfcRelConnectsPorts between the
@@ -309,10 +305,11 @@ def write_ifc_systems(ifc_store: IfcStore, systems: list[System]) -> int:
         if ifc_system is None and member_elems:
             # No routed run: the system is its plain members (``System.members``), and is written
             # for them even when there is one -- once, reused by a later sync.
-            ifc_system = _get_by_guid_or_none(ifc_store, system.metadata.get(_MEMBER_SYSTEM_GUID_KEY) or "")
+            from ada.cadit.ifc.plan.model import member_system_guid
+
+            guid = member_system_guid(system)  # the one every IFC writer gives it
+            ifc_system = _get_by_guid_or_none(ifc_store, guid)
             if ifc_system is None:
-                guid = create_guid()
-                system.metadata[_MEMBER_SYSTEM_GUID_KEY] = guid
                 ifc_system = f.create_entity(
                     "IfcDistributionSystem", guid, ifc_store.owner_history, system.name, None, None, None, "NOTDEFINED"
                 )

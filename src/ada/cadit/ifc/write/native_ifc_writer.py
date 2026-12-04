@@ -144,26 +144,52 @@ def _exact_sweep(geom) -> dict | None:
         return None
 
 
-def _shape_records(assembly, plan=None):
+def schema_info(schema: str = "IFC4X3_ADD2"):
+    """The schema answers the plan's entity choices need (``plan.classes.IfcSchemaInfo``), for a
+    file written natively in ``schema``: from ifcopenshell's schema tables where it is installed
+    (a lookup, no file), else taken as stated (adacpp validates what it writes)."""
+    from ada.cadit.ifc.plan.classes import PassThroughSchemaInfo
+
+    try:
+        import ifcopenshell.ifcopenshell_wrapper  # noqa: F401
+
+        from ada.cadit.ifc.write.entity_choice import IfcOpenShellSchemaInfo
+
+        return IfcOpenShellSchemaInfo.for_schema(schema)
+    except Exception:  # noqa: BLE001 - no ifcopenshell (the browser): pass requests through
+        return PassThroughSchemaInfo(schema)
+
+
+def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
     """(name, blob, rgba|None, transforms|None, paths|None[, description]) per emittable product
     + a skip count, from the export plan."""
     import numpy as np
 
-    from ada import Beam, PipeSegElbow, PipeSegStraight
+    from ada import Beam, PipeSegElbow, PipeSegStraight, Plate
     from ada.api.fasteners import Weld
     from ada.api.shapes import ShapeProxy
     from ada.cadit.ifc.native_caps import member_records_version, writer_records_version
-    from ada.cadit.ifc.plan.model import build_export_plan
+    from ada.cadit.ifc.plan.model import (
+        build_export_plan,
+        csg_items,
+        mesh_items,
+        plate_brep_shell,
+    )
     from ada.cadit.ifc.write.native_member_records import (
         member_record,
         pipe_body_record,
     )
     from ada.cadit.ngeom.serialize import _Encoder, _Unsupported
 
-    plan = plan if plan is not None else build_export_plan(assembly)
+    if plan is None:
+        from ada.cadit.ifc.plan.model import prepare_model_for_export
+
+        prepare_model_for_export(assembly)
+        plan = build_export_plan(assembly, schema_info(schema))
     with_members = member_records_version() >= 1
     with_products = writer_records_version() >= 1
     with_profiles = writer_records_version() >= 2
+    with_csg = writer_records_version() >= 3
     paths_by_level = _legacy_paths(plan)
     records: list[tuple] = []
     skipped = len(plan.skipped)
@@ -218,10 +244,32 @@ def _shape_records(assembly, plan=None):
             if with_products and (tfs is None or len(tfs) <= 1):
                 # A single stored transform places the blob; without one the plan's placement does.
                 row = (name, row[1], rgba, tfs, None, product_record(prod, blob_placed=tfs is None))
+            elif with_csg and tfs:
+                # One shape placed several times: the first placement is the product, every other
+                # one a mapped item of its body on a product of its own.
+                from ada.core.guid import create_guid
+
+                row = (name, row[1], rgba, tfs[:1], None, product_record(prod, blob_placed=False))
+                records.append(row)
+                for k, tf in enumerate(tfs[1:], start=1):
+                    inst = {
+                        **product_record(prod),
+                        "guid": create_guid(f"{prod.guid}:instance:{k}"),
+                        "placement": [float(v) for v in np.eye(4).flatten(order="F")],
+                        "mapped_items": [{"source": prod.guid, "transform": [float(v) for v in tf]}],
+                    }
+                    inst.pop("openings", None)
+                    records.append((f"{name}_{k}", b"", rgba, None, None, inst))
+                continue
             records.append(row)
             continue
         # Non-proxy (or a proxy without a stored blob): serialize the parametric solid_geom().
         try:
+            if with_csg and not prod.openings:
+                items = csg_items(obj)
+                if items is not None:
+                    records.append((name, b"", prod.color, None, None, {**product_record(prod), "items": items}))
+                    continue
             if with_products and isinstance(obj, (PipeSegStraight, PipeSegElbow)):
                 try:
                     body = pipe_body_record(obj, parametric=with_profiles)
@@ -231,7 +279,24 @@ def _shape_records(assembly, plan=None):
                 if body is not None:
                     records.append((name, b"", prod.color, None, None, {**product_record(prod), **body}))
                     continue
+            if with_csg and type(obj) is Plate and not obj.booleans:
+                shell = plate_brep_shell(obj)
+                if shell is not None:  # a spline-edged plate: its analytic B-rep, as IfcAdvancedBrep
+                    from ada.geom import Geometry
+                    from ada.geom.solids import AdvancedBrep
+
+                    enc = _Encoder()
+                    blob = enc.finish([(enc.root(Geometry(obj.guid, AdvancedBrep(shell), obj.color)), name)])
+                    tfs = [list(np.asarray(prod.placement, dtype="float32"))]
+                    rec = product_record(prod, blob_placed=False)
+                    records.append((name, bytes(blob), prod.color, tfs, None, rec))
+                    continue
             geom = obj.solid_geom()
+            if with_csg and not geom.bool_operations:
+                items = mesh_items(geom.geometry)
+                if items is not None:
+                    records.append((name, b"", prod.color, None, None, {**product_record(prod), "items": items}))
+                    continue
             if with_products:
                 sweep = _exact_sweep(geom)
                 if sweep is not None:
@@ -259,19 +324,30 @@ def _shape_records(assembly, plan=None):
             records.append((name, bytes(blob), prod.color, tfs, None, product_record(prod, blob_placed=False)))
         else:
             records.append((name, bytes(blob), prod.color, tfs, legacy_path(prod)))
+    if with_products:
+        for port in plan.site_ports:  # a product with no body and no container
+            records.append((port.name, b"", None, None, None, port.as_record()))
+    if with_csg:
+        # Part instances: mapped items of their source's body (the sources precede in the stream).
+        written = {r[5].get("guid") for r in records if len(r) > 5 and r[5]}
+        for proxy, mapped in plan.instances:
+            items = [{"source": src, "transform": tf} for src, tf in mapped if src in written]
+            if items:
+                records.append((proxy.name, b"", None, None, None, {**proxy.as_record(), "mapped_items": items}))
     return records, skipped, plan
 
 
 def native_write_ifc(assembly, out_path: str | pathlib.Path, schema: str = "IFC4X3_ADD2") -> dict:
     """Write ``assembly`` to an IFC file natively. Returns the losslessness audit dict
-    (solids_in/out, faces_in/out/dropped, drop_reasons). Raises if no shape yields an NGEOM blob."""
+    (solids_in/out, faces_in/out/dropped, drop_reasons). Raises if no shape yields an NGEOM blob
+    and the installed adacpp cannot write a model without products (writer records < 1)."""
     import adacpp
 
     from ada.base.units import Units
     from ada.cadit.ifc.native_caps import writer_records_version
 
-    records, skipped, plan = _shape_records(assembly)
-    if not records:
+    records, skipped, plan = _shape_records(assembly, schema=schema)
+    if not records and writer_records_version() < 1:
         raise RuntimeError("native IFC writer: no shape yields an NGEOM blob (stored or via solid_geom())")
     if skipped:
         logger.warning("native IFC writer: %d object(s) skipped (no NGEOM-serializable geometry)", skipped)
@@ -280,7 +356,17 @@ def native_write_ifc(assembly, out_path: str | pathlib.Path, schema: str = "IFC4
     if hasattr(adacpp.cad, "stream_ngeom_to_ifc"):
         kwargs = {}
         if writer_records_version() >= 1:
-            kwargs["model"] = plan_model_record(plan)
+            from ada.cadit.ifc.plan.model import (
+                file_header_record,
+                owner_history_record,
+            )
+
+            model = plan_model_record(plan)
+            model["file"] = file_header_record(assembly, out_path)
+            owner = owner_history_record(getattr(assembly, "user", None))
+            if owner is not None:
+                model["owner_history"] = owner
+            kwargs["model"] = model
         return adacpp.cad.stream_ngeom_to_ifc(records, str(out_path), schema=schema, unit_scale=unit_scale, **kwargs)
     # Older adacpp: the parallel-list form (colour sentinel alpha=-1 for "no colour").
     blobs = [r[1] for r in records]

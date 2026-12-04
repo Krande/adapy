@@ -111,7 +111,8 @@ class AngularProfile(ProfileBase):
             logger.debug(f'Export of "{section.type}" profile to parametric IFC profile is not yet added')
 
         section_profile = section.get_section_profile(True)
-        points2d = section_profile.outer_curve.points2d
+        # A copy: the outline is cached and shared between sections of the same dimensions.
+        points2d = list(section_profile.outer_curve.points2d)
         if not points2d[0].is_equal(points2d[-1]):
             points2d.append(points2d[0])
 
