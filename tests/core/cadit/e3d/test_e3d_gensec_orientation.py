@@ -1,14 +1,21 @@
-"""Round trip of a beam's orientation through the E3D macro: the GENSEC lines the writer emits,
-turned into E3D's section frame and profile by E3D's own convention (implemented here), must put
-the profile exactly where adapy draws it.
+"""Round trip of a beam's orientation through the E3D macro.
 
-E3D's convention, as the POINSP's WTRANS rows give it on exported members:
+The GENSEC lines the writer emits are turned into what E3D draws -- by E3D's convention, implemented
+here, and the CATALOGUE ENTRY'S OWN DRAWING of the section (its outline and where each p-line sits)
+-- and that must be exactly where adapy draws the beam: the same outline, the same way round, the
+same place across the spine.
+
+E3D's convention (the POINSP's WTRANS rows on exported members):
 
 - Z runs from the first POINSP to the second; Y is the SPINE's YDIR made square to Z and turned by
   BANG (Y = cos(b) Y0 - sin(b) X0); X = Y x Z.
-- LMIRR mirrors the profile in X, and an L / R justification line goes with it.
-- The catalogue outline, LMIRR false: an angle's flange is at -Y reaching to +X, a bulb flat's bulb
-  at +Y reaching to +X, a channel's web at -X with its flanges to +X.
+- LMIRR mirrors the profile, and its p-lines, in X.
+- The JUSLINE's point of the (mirrored) profile is put on the spine. A JUSLINE the catalogue has
+  no p-line of is a failure here (E3D quietly centres the section instead).
+
+The catalogues are synthetic and come in every handedness: the same section drawn as adapy draws
+it, upside down, mirrored, and both -- one bulb flat with its bulb at +Y, another at -Y -- and with
+two unrelated sets of p-line names, so the writer cannot pass by assuming a convention or a name.
 """
 
 from __future__ import annotations
@@ -22,7 +29,6 @@ import pytest
 import ada
 from ada.api.beams.geom_beams import straight_beam_frame
 from ada.cadit.e3d.write_mac import E3DWriter, gensec_orientation
-from ada.sections.categories import BaseTypes
 from ada.sections.profiles import build_section_profile
 
 _AXES = {
@@ -66,7 +72,7 @@ def _gensec(pml: str) -> dict:
         elif key == "GTYPE":
             g["gtype"] = rest.strip()
         elif key == "JUSLINE":
-            g["jusl"] = rest.strip().upper()
+            g["jusl"] = rest.strip()
         elif key in ("BANGLE", "BANG"):
             g["bang"] = float(rest)
         elif key == "LMIRR":
@@ -89,31 +95,52 @@ def _e3d_frame(g: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return np.cross(y, z), y, z
 
 
-def _e3d_outline(gtype: str, uv: np.ndarray) -> np.ndarray:
-    """E3D's catalogue outline (LMIRR false) of the profile adapy draws as ``uv``: an angle's is
-    adapy's own (flange at -Y to +X), a bulb flat's has the bulb at +Y (to +X)."""
-    if gtype == "HP":
-        return np.column_stack([uv[:, 0], -uv[:, 1]])
-    return uv.copy()
-
-
-def _jusl_point(jusl: str, xy: np.ndarray, lmirr: bool) -> np.ndarray:
-    """The justification line's point in the (mirrored) outline's own coordinates."""
-    (x0, y0), (x1, y1) = xy.min(axis=0), xy.max(axis=0)
-    if jusl == "NA":
-        return xy.mean(axis=0)
-    side = {"L": x0, "R": x1, "C": (x0 + x1) / 2}[jusl[0]]
-    if lmirr and jusl[0] in "LR":
-        side = x1 if jusl[0] == "L" else x0
-    height = {"TOP": y1, "BOT": y0, "BOTTOM": y0}[jusl[1:]]
-    return np.array([side, height])
-
-
-def _adapy_world(beam: ada.Beam) -> np.ndarray:
+def _adapy(beam: ada.Beam):
+    """adapy's outline (u, v metres), its world points at the start, and the frame."""
     fr = straight_beam_frame(beam)
     prof = build_section_profile(beam.section, True)
     uv = np.array([(p[0], p[1]) for p in prof.outer_curve.points2d])
     return uv, np.array([fr.origin + u * fr.yvec + v * fr.up for u, v in uv]), fr
+
+
+#: Two unrelated p-line naming schemes over one grid of the section: columns left / centroid /
+#: centre / right of its box, rows bottom / centroid / middle / top -- as a catalogue has lines on
+#: its box and on its neutral axes.
+_NAMES = {
+    "lr": (("L", "G", "C", "R"), ("BOT", "NA", "MID", "TOP")),
+    "web": (("P", "Q", "W", "S"), ("BF", "NW", "MW", "TW")),
+}
+
+
+def _centroid(xy: np.ndarray) -> np.ndarray:
+    x, y = xy[:, 0], xy[:, 1]
+    x1, y1 = np.roll(x, -1), np.roll(y, -1)
+    c = x * y1 - x1 * y
+    a = c.sum() / 2
+    return np.array([((x + x1) * c).sum(), ((y + y1) * c).sum()]) / (6 * a)
+
+
+def _catalogue(beam: ada.Beam, a: int, b: int, names: str, shift=(13.0, -7.0)) -> dict:
+    """A catalogue drawing of ``beam``'s section: adapy's outline (mm) as ``(a u, b v)`` -- so a=-1
+    is mirrored and b=-1 upside down -- moved off the origin, with p-lines named by ``names``."""
+    uv, _, _ = _adapy(beam)
+    xy = np.column_stack([a * uv[:, 0], b * uv[:, 1]]) * 1000.0 + np.asarray(shift)
+    lo, hi = xy.min(axis=0), xy.max(axis=0)
+    g = _centroid(xy)
+    cols, rows = (lo[0], g[0], (lo[0] + hi[0]) / 2, hi[0]), (lo[1], g[1], (lo[1] + hi[1]) / 2, hi[1])
+    cn, rn = _NAMES[names]
+    points = {f"{cn[c]}{rn[r]}": [cols[c], rows[r]] for r in range(4) for c in range(4)}
+    return {"loops": [xy.tolist()], "points": points, "draws_solid": True}
+
+
+def _drawn_by_e3d(g: dict, drawing: dict) -> np.ndarray:
+    """Where E3D draws the outline at the start of the member, world metres."""
+    assert g["jusl"] in drawing["points"], f"JUSLINE {g['jusl']} is no p-line of the catalogue"
+    x, y, _ = _e3d_frame(g)
+    m = -1.0 if g["lmirr"] else 1.0
+    jx, jy = drawing["points"][g["jusl"]]
+    p1 = g["pos"][0] + g["poinsp"][0]
+    return np.array([p1 + m * (px - jx) / 1000.0 * x + (py - jy) / 1000.0 * y for px, py in drawing["loops"][0]])
 
 
 _DIRECTIONS = {
@@ -129,7 +156,7 @@ _DIRECTIONS = {
 
 
 def _ups(p1, p2) -> list[tuple[float, float, float]]:
-    """Up vectors square to the beam: both ways along two axes square to it, and 45 degrees."""
+    """Up vectors square to the beam: both ways along the axes square to it, and 45 degrees."""
     x = np.subtract(p2, p1, dtype=float)
     x /= np.linalg.norm(x)
     out = []
@@ -141,70 +168,80 @@ def _ups(p1, p2) -> list[tuple[float, float, float]]:
     return out
 
 
+#: The handedness of a catalogue: (a, b) for (x, y) = (a u, b v) of adapy's outline.
+_HANDS = {"as-adapy": (1, 1), "upside-down": (1, -1), "mirrored": (-1, 1), "rotated": (-1, -1)}
+_SECTIONS = ("HP220x10", "HP180x8", "L100x10", "UNP200", "TG300x500x20x32", "IPE300", "SHS200x10")
+
+
+def _beam(sec, direction, up, at_web_tip: bool) -> ada.Beam:
+    p1, p2 = _DIRECTIONS[direction]
+    beam = ada.Beam("bm", p1, p2, sec, up=up)
+    if at_web_tip:
+        # A stated zero offset puts the profile's origin on the node line -- an angle's or a bulb
+        # flat's web tip, as a stiffener sits on its plate -- where no offset puts its centroid there.
+        beam = ada.Beam("bm", p1, p2, sec, up=up, e1=(0.0, 0.0, 0.0), e2=(0.0, 0.0, 0.0))
+    return beam
+
+
 _CASES = [
-    (sec, d, up)
-    for sec in ("HP220x10", "HP180x8", "L100x10", "UNP200", "TG300x500x20x32", "IPE300", "SHS200x10")
+    (sec, d, up, hand, names, tip)
+    for sec in _SECTIONS
     for d, (p1, p2) in _DIRECTIONS.items()
     for up in _ups(p1, p2)
+    for hand in _HANDS
+    for names, tip in (("lr", False), ("web", True))
 ]
 
 
-@pytest.mark.parametrize("sec,direction,up", _CASES)
-def test_the_macro_puts_the_profile_where_adapy_draws_it(sec, direction, up):
-    p1, p2 = _DIRECTIONS[direction]
-    beam = ada.Beam("bm", p1, p2, sec, up=up)
-    g = _gensec(E3DWriter().create_beam_pml(beam))
-    x, y, z = _e3d_frame(g)
-    uv, adapy_pts, fr = _adapy_world(beam)
-
-    if beam.section.type != BaseTypes.ANGULAR:
-        # E3D's (X, Y) is adapy's (yvec, up), so the profile is drawn in adapy's plane, either way up
-        assert np.allclose(z, fr.xvec, atol=1e-6)
-        assert np.allclose(y, fr.up, atol=1e-6), (g["ydir"], fr.up)
-        assert np.allclose(x, fr.yvec, atol=1e-6)
-        assert not g["lmirr"] and g["bang"] == 0
-        return
-
-    xy = _e3d_outline(g["gtype"], uv)
-    if g["lmirr"]:
-        xy[:, 0] *= -1
-    line = _jusl_point(g["jusl"], xy, g["lmirr"])
-    e3d_pts = np.array([p1 + (px - line[0]) * x + (py - line[1]) * y for px, py in xy])
-
-    # the same outline, the same way round: equal point sets once the justification is set aside
-    e3d_c = e3d_pts - e3d_pts.mean(axis=0)
-    ada_c = adapy_pts - adapy_pts.mean(axis=0)
-    for p in ada_c:
-        assert np.min(np.linalg.norm(e3d_c - p, axis=1)) < 1e-4, (sec, direction, up, g)
-    # and the justification line is adapy's profile origin: the web tip at the back of the web
-    ada_origin = fr.origin - adapy_pts.mean(axis=0)
-    e3d_origin = np.asarray(p1, dtype=float) - e3d_pts.mean(axis=0)
-    assert np.allclose(
-        ada_origin - np.dot(ada_origin, fr.up) * fr.up, e3d_origin - np.dot(e3d_origin, fr.up) * fr.up, atol=1e-4
-    )
+@pytest.mark.parametrize("sec,direction,up,hand,names,at_tip", _CASES)
+def test_e3d_draws_the_catalogue_profile_where_adapy_draws_the_beam(sec, direction, up, hand, names, at_tip):
+    beam = _beam(sec, direction, up, at_tip)
+    drawing = _catalogue(beam, *_HANDS[hand], names)
+    writer = E3DWriter(beam_geometry_map={beam.section.name: drawing})
+    g = _gensec(writer.create_beam_pml(beam))
+    assert g["bang"] == 0
+    _, adapy_pts, fr = _adapy(beam)
+    e3d_pts = _drawn_by_e3d(g, drawing)
+    # the same outline, the same way round, in the same place across the member (both at its start
+    # plane: compare across, not along)
+    plane = lambda p: np.column_stack([p @ fr.yvec, p @ fr.up])  # noqa: E731
+    a, e = plane(adapy_pts), plane(e3d_pts)
+    for p in a:
+        assert np.min(np.linalg.norm(e - p, axis=1)) < 1e-3, (sec, direction, up, hand, g)
 
 
-@pytest.mark.parametrize(
-    "sec,gtype,ydir_sign,lmirr,jusl",
-    [
-        ("HP220x10", "HP", -1, True, "LBOT"),
-        ("L100x10", "L", 1, False, "LTOP"),
-        ("L100x10", "LEQ", 1, False, "LTOP"),
-        # the catalogue's family decides: an adapy L matched to an E3D angle spelled ANGL
-        ("L100x10", "ANGL", 1, False, "LTOP"),
-        ("UNP200", "UNP", 1, False, None),
-        ("IPE300", "IPE", 1, False, None),
-    ],
-)
-def test_orientation_by_profile_family(sec, gtype, ydir_sign, lmirr, jusl):
-    beam = ada.Beam("bm", (0, 0, 0), (1, 0, 0), sec, up=(0, 0, 1))
-    ori = gensec_orientation(beam, gtype)
-    assert np.allclose(ori.ydir, ydir_sign * np.asarray(beam.up, dtype=float))
-    assert ori.lmirr is lmirr and ori.jusline == jusl
+def test_the_old_bulb_flat_rule_fails_against_a_catalogue_drawn_the_other_way():
+    """The regression this test is for: a GTYPE rule (YDIR -up, LMIRR, LBOT) measured on one
+    catalogue put every bulb at the wrong end, and on a line the other catalogue does not have."""
+    beam = ada.Beam("bm", (0, 0, 0), (0, 2, 0), "HP220x10", up=(0, 0, -1))
+    drawing = _catalogue(beam, 1, 1, "web")
+    ori = gensec_orientation(beam, "HP")
+    assert ori.jusline not in drawing["points"]
+    # the catalogue's drawing decides instead: here it is adapy's own way round
+    g = _gensec(E3DWriter(beam_geometry_map={"HP220x10": drawing}).create_beam_pml(beam))
+    assert not g["lmirr"] and np.allclose(g["ydir"], beam.up)
 
 
-def test_a_bulb_flat_is_mirrored_not_rolled():
-    pml = E3DWriter().create_beam_pml(ada.Beam("bm", (0, 0, 0), (0, 1, 0), "HP220x10", up=(0, 0, -1)))
-    lines = [ln.strip() for ln in pml.splitlines()]
-    assert "LMIRR TRUE" in lines and "ydir U" in lines and "JUSLINE LBOT" in lines
-    assert not any(ln.lower().startswith("bang") for ln in lines)
+def test_a_section_without_a_catalogue_drawing_is_flagged_in_the_header():
+    a = ada.Assembly("A") / (ada.Part("P") / ada.Beam("bm", (0, 0, 0), (1, 0, 0), "HP220x10", up=(0, 0, 1)))
+    mac = E3DWriter().write_macro(a)
+    assert "WARNING: HP220x10" in mac.split("new GENSEC")[0]
+
+
+def test_an_entry_that_draws_nothing_is_flagged_in_the_header():
+    beam = ada.Beam("bm", (0, 0, 0), (1, 0, 0), "TG300x500x20x32", up=(0, 0, 1))
+    a = ada.Assembly("A") / (ada.Part("P") / beam)
+    mac = E3DWriter(
+        beam_geometry_map={"TG300x500x20x32": {"loops": [], "points": {}, "draws_solid": False}}
+    ).write_macro(a)
+    assert "draws no solid" in mac.split("new GENSEC")[0]
+
+
+def test_a_jusline_off_the_node_line_is_reported():
+    beam = ada.Beam("bm", (0, 0, 0), (1, 0, 0), "SHS200x10", up=(0, 0, 1))
+    drawing = _catalogue(beam, 1, 1, "lr")
+    for k in [k for k in drawing["points"] if k[0] in "GC" or k[1:] in ("NA", "MID")]:
+        del drawing["points"][k]  # nothing on the box's centre lines
+    a = ada.Assembly("A") / (ada.Part("P") / beam)
+    mac = E3DWriter(beam_geometry_map={"SHS200x10": drawing}).write_macro(a)
+    assert re.search(r"NOTE: SHS200x10 .*JUSLINE \w+ is 141 mm from adapy's node line", mac)  # a corner of the 200 box

@@ -20,7 +20,11 @@ A reference resolves by the first rule that applies:
    contains the key;
 
 and a material entry whose E, yield strength or density contradicts the reference's by more than
-``prop_tol_rel`` is never offered. The best candidate is ``chosen``; ``alternatives`` lists the other
+``prop_tol_rel`` is never offered. A section entry whose catalogue draws no solid (its ``geometry``
+says ``draws_solid: false``) is never a candidate either, whatever agrees -- a member placed with it
+would be invisible -- and is listed among the alternatives with a note saying so. Every entry offered
+carries the row's ``geometry`` (how the catalogue draws the section) when it has one, for a client to
+pass on to whatever places the section. The best candidate is ``chosen``; ``alternatives`` lists the other
 entries of the same kind for a person to pick from: same section type first, closest first.
 
 EXACT SECTION MATCH. A catalogue states a profile by the dimensions that define it -- one wall
@@ -170,7 +174,20 @@ def section_row(row: dict) -> dict:
         "type": section.get("type"),
         "dims_mm": dims,
         "gtype": row.get("gtype") or section.get("gtype"),
+        "geometry": row.get("geometry") if isinstance(row.get("geometry"), dict) else None,
     }
+
+
+#: The note an entry whose catalogue draws no solid carries. Such an entry is never chosen, whatever
+#: agrees: a member placed with it is invisible in the model (E3D draws it as wire lines only, or
+#: nothing). It is still offered among the alternatives, saying so.
+NO_GEOMETRY_NOTE = "draws no geometry: a member of it shows as wire lines only, or nothing"
+
+
+def draws_nothing(s: dict) -> bool:
+    """The catalogue says this entry draws no solid (``geometry.draws_solid`` false)."""
+    g = s.get("geometry")
+    return isinstance(g, dict) and g.get("draws_solid") is False
 
 
 def material_row(row: dict) -> dict:
@@ -349,6 +366,8 @@ def _attach(entries: list[dict], rows: list[dict], params: Callable[[dict], dict
         row = by_ref.get(e["ref"])
         if row is not None:
             e["params"] = params(row)
+            if row.get("geometry"):
+                e["geometry"] = row["geometry"]
 
 
 def _tie_note(key: str, n: int, how: str) -> str | None:
@@ -367,9 +386,10 @@ def match_section(ref: dict, profiles: list[dict], opts: MatchOptions, *, requir
     describe = (f"{typ or ''} " + " ".join(f"{k}={_fmt(v)}" for k, v in dims.items())).strip()
     seen: set[str] = set()
     cands: list[dict] = []
+    blank = {s["ref"] for s in profiles if draws_nothing(s)}
     if ref.get("catalogue_ref"):
         for s in profiles:
-            if s["ref"] == ref["catalogue_ref"] and s["ref"] not in seen:
+            if s["ref"] == ref["catalogue_ref"] and s["ref"] not in seen and s["ref"] not in blank:
                 seen.add(s["ref"])
                 cands.append(
                     _cand(s, "catalogue", 0.0, "the reference's own catalogue entry", ref.get("catalogue_gtype"))
@@ -390,7 +410,7 @@ def match_section(ref: dict, profiles: list[dict], opts: MatchOptions, *, requir
     # Same name: offered unless its dimensions contradict the reference's.
     named, contradicted = [], []
     for s in profiles:
-        if s["ref"] in seen or not same_name(s["ref"], s.get("name"), key):
+        if s["ref"] in seen or s["ref"] in blank or not same_name(s["ref"], s.get("name"), key):
             continue
         c = check(s)
         if c is not None and c.misses:
@@ -406,7 +426,7 @@ def match_section(ref: dict, profiles: list[dict], opts: MatchOptions, *, requir
 
     by_dims = []
     for s in profiles:
-        if s["ref"] in seen:
+        if s["ref"] in seen or s["ref"] in blank:
             continue
         c = check(s)
         if c is not None and c.exact:
@@ -427,10 +447,13 @@ def match_section(ref: dict, profiles: list[dict], opts: MatchOptions, *, requir
     for s in sorted((s for s in profiles if s["ref"] not in seen), key=alt_rank)[: opts.max_alternatives]:
         c = check(s)
         if c is None:
-            alts.append(_cand(s, None, 0.0, None))
+            alts.append(_cand(s, None, 0.0, NO_GEOMETRY_NOTE if s["ref"] in blank else None))
             continue
         why = "; ".join(c.misses)
-        alts.append(_cand(s, None, c.score, f"same name, but {why}" if s["ref"] in contra else why or None))
+        note = f"same name, but {why}" if s["ref"] in contra else why or None
+        if s["ref"] in blank:
+            note = f"{NO_GEOMETRY_NOTE}; {note}" if note else NO_GEOMETRY_NOTE
+        alts.append(_cand(s, None, c.score, note))
     _attach(cands + alts, profiles, lambda s: _section_params(s, stype, need, opts))
     return _result(SECTION, ref, describe, cands, alts, require_gtype, ref.get("catalogue_gtype"), tie)
 

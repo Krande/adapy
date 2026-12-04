@@ -299,3 +299,35 @@ def test_plates_and_materials_carry_their_params(out):
     m = _by(out)["material", "S355"]
     soft = next(e for e in m["candidates"] + m["alternatives"] if e["ref"] == "/MAT/S355-SOFT")
     assert soft["params"] == {"sig_y_Pa": 2.35e8, "differs": ["sig_y_Pa"]}
+
+
+# --- an entry that draws no solid ----------------------------------------------------------------
+
+
+def _drawn(row, draws_solid):
+    return {**row, "geometry": {"loops": [[[0, 0], [10, 0], [10, 10]]] if draws_solid else [], "points": {},
+                                "draws_solid": draws_solid}}  # fmt: skip
+
+
+def test_an_entry_that_draws_nothing_is_never_chosen_but_is_offered_saying_so():
+    dims = {"h": 300, "w_top": 500, "t_w": 20, "t_ftop": 32}
+    blank = _drawn(_section("/LIB/T300", "T", dims, name="TG300x500x20x32", gtype="TEE"), False)
+    drawn = _drawn(_section("/LIB/T300B", "T", dims, gtype="TEE"), True)
+    ref = {"key": "TG300x500x20x32", "type": "T", "dims_mm": dims, "catalogue_ref": "/LIB/T300"}
+    r = _by(match_references({"sections": [ref]}, [blank, drawn], []))["section", "TG300x500x20x32"]
+    # not by its own ref, not by name, not by its dimensions: the one that draws is chosen
+    assert r["chosen"]["ref"] == "/LIB/T300B"
+    assert [c["ref"] for c in r["candidates"]] == ["/LIB/T300B"]
+    alt = next(a for a in r["alternatives"] if a["ref"] == "/LIB/T300")
+    assert alt["note"].startswith("draws no geometry")
+    # what each entry draws travels with it, for the client to pass on
+    assert r["candidates"][0]["geometry"]["draws_solid"] is True and alt["geometry"]["draws_solid"] is False
+
+
+def test_only_entries_that_draw_nothing_leave_the_reference_unresolved():
+    dims = {"h": 300, "w_top": 500, "t_w": 20, "t_ftop": 32}
+    blank = _drawn(_section("/LIB/T300", "T", dims, gtype="TEE"), False)
+    ref = {"key": "TG300x500x20x32", "type": "T", "dims_mm": dims}
+    r = _by(match_references({"sections": [ref]}, [blank], []))["section", "TG300x500x20x32"]
+    assert r["chosen"] is None and not r["resolved"]
+    assert r["alternatives"][0]["note"].startswith("draws no geometry")

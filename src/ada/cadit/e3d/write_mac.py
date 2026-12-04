@@ -134,7 +134,12 @@ class GensecOrientation:
 
 
 def gensec_orientation(beam: Beam, gtype: str | None = None) -> GensecOrientation:
-    """The YDIR, LMIRR and (for angular profiles) JUSLINE that make E3D draw ``beam`` as adapy does.
+    """The FALLBACK orientation, by GTYPE, for a section whose catalogue drawing is not known.
+
+    A catalogue entry's own drawing decides when there is one (:mod:`ada.cadit.e3d.gensec_profile`):
+    catalogues draw one GTYPE opposite ways (a bulb flat's bulb at +Y in some, at -Y in others) and
+    do not all have the p-lines named below, so this rule is right only for catalogues drawn as the
+    ones it was measured on, and the macro's header says when it was used.
 
     E3D's section frame of a GENSEC (the POINSP's WTRANS rows): Z runs from the first POINSP to
     the second, Y is the SPINE's YDIR (square to Z) turned by BANG, and X = Y x Z. With LMIRR the
@@ -293,6 +298,11 @@ class E3DWriter:
     beam_material_map: dict[str, str] | Callable[[Beam], str] | None = None
     panel_material_map: dict[str, str] | Callable[[Plate], str] | None = None
     beam_gtype_map: dict[str, str] | Callable[[Beam], str] | None = None
+    #: Per section name, the chosen catalogue entry's drawing of it (its ``geometry``: outline,
+    #: p-line points, ``draws_solid``; see :mod:`ada.cadit.e3d.gensec_profile`). It decides YDIR,
+    #: LMIRR and JUSLINE; a section without one is oriented by its GTYPE (:func:`gensec_orientation`)
+    #: and the macro's header says so.
+    beam_geometry_map: dict[str, dict] | Callable[[Beam], dict] | None = None
     strict: bool = False
     root: E3DRoot | None = None
     #: Names already used in the target project, which the macro must not reuse (E3D names are global).
@@ -302,6 +312,8 @@ class E3DWriter:
     #: everything below a SITE lives in that SITE's database.
     site_db: str | None = None
     _unmapped: dict[tuple[str, str], E3DUnmapped] = field(default_factory=dict, init=False, repr=False)
+    #: Per section name, what the header says about how it was oriented (see :meth:`_orient`).
+    _orient_notes: dict[str, str] = field(default_factory=dict, init=False, repr=False)
 
     def _resolve(self, kind: str, key: str, obj, mapped: str | None, catalogued: str | None, fallback: str) -> str:
         """The map's answer, else the catalogue's, else (strict) a recorded miss, else ``fallback``."""
@@ -347,6 +359,50 @@ class E3DWriter:
             return mapped or catalogued or _gtype_from_section(sec_key)
         return self._resolve("beam_gtype", sec_key, beam, None, None, "")
 
+    def _beam_geometry(self, beam: Beam) -> dict | None:
+        """The chosen catalogue entry's drawing of the beam's section: the map's, else the one its
+        catalogue ref carries (``ada.catalogue``), else None."""
+        sec_key = beam.section.name
+        mapped = _lookup(self.beam_geometry_map, sec_key, beam, "beam_geometry_map")
+        if isinstance(mapped, dict):
+            return mapped
+        cat = _catalogue(beam.section).get("geometry")
+        return cat if isinstance(cat, dict) else None
+
+    def _orient(self, beam: Beam, gtype: str, spref: str, own_jus: str) -> GensecOrientation:
+        """YDIR, LMIRR and JUSLINE from the catalogue entry's drawing (:func:`.gensec_profile.fit_profile`),
+        else from the GTYPE (:func:`gensec_orientation`). What was done is noted per section for the
+        macro's header: a fallback, a JUSLINE off adapy's node line, an entry that draws nothing."""
+        from ada.cadit.e3d.gensec_profile import CatalogueDrawing, fit_profile
+
+        key = beam.section.name
+        drawing = CatalogueDrawing.from_dict(self._beam_geometry(beam))
+        if drawing is not None and drawing.draws_solid is False:
+            self._orient_notes.setdefault(
+                key,
+                f"WARNING: {spref} draws no solid in E3D (wire lines only, or nothing): every {key} member is invisible",
+            )
+        fit = fit_profile(beam, drawing, preferred_jusline=own_jus) if drawing is not None else None
+        if fit is None:
+            if key not in self._orient_notes:
+                self._orient_notes[key] = (
+                    f"WARNING: {key} ({spref}) is oriented by its GTYPE {gtype}, not by the catalogue's drawing "
+                    "(none was given): check its YDIR, LMIRR and JUSLINE in E3D"
+                )
+            return gensec_orientation(beam, gtype)
+        up = np.asarray(beam.up, dtype=float)
+        if fit.residual_mm is not None and fit.residual_mm > 1.0:
+            self._orient_notes.setdefault(
+                key,
+                f"NOTE: {key} ({spref}): JUSLINE {fit.jusline} is {fit.residual_mm:.0f} mm from adapy's node line "
+                "(the catalogue has no p-line there)",
+            )
+        elif fit.jusline is None:
+            self._orient_notes.setdefault(
+                key, f"NOTE: {key} ({spref}): the catalogue states no p-lines; JUSLINE {own_jus}"
+            )
+        return GensecOrientation(ydir=fit.up_sign * up, lmirr=fit.lmirr, jusline=fit.jusline)
+
     def create_beam_pml(self, beam: Beam, name: str | None = None) -> str:
         from ada import Point
 
@@ -360,18 +416,16 @@ class E3DWriter:
         p2 = beam.n2.p - beam.n1.p
         start_pos = _coord_e_n_u(p1, beam.n1.units)
         end_pos = _coord_e_n_u(p2, beam.n1.units)
-        ori = gensec_orientation(beam, gtype)
-
         just = get_justification(beam)  # todo instead use beam.justification ?
-        if ori.jusline:
-            jus_str = ori.jusline
-        elif just == Justification.TOS:
-            jus_str = "CTOP"
+        if just == Justification.TOS:
+            own_jus = "CTOP"
         elif just == Justification.NA:
-            jus_str = "NA"
+            own_jus = "NA"
         else:
             logger.info(f"Unknown Justification: {just}")
-            jus_str = "NA"
+            own_jus = "NA"
+        ori = self._orient(beam, gtype, spref, own_jus)
+        jus_str = ori.jusline or own_jus
 
         # PML code to create beam
         lines = [
@@ -474,6 +528,7 @@ class E3DWriter:
         from ada import Beam, Plate
 
         self._unmapped = {}
+        self._orient_notes = {}
         parts_by_path: dict[str, Part] = {}
 
         def index(p: Part, path: str) -> None:
@@ -508,4 +563,6 @@ class E3DWriter:
                     logger.warning(f"Unsupported object {type(obj)}")
         if self._unmapped:
             raise E3DUnmappedError(list(self._unmapped.values()))
+        if self._orient_notes:
+            out[1:1] = [f"--* {note} *--" for _, note in sorted(self._orient_notes.items())] + [""]
         return "\n".join(out)
