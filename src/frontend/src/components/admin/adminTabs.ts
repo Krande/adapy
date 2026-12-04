@@ -105,6 +105,25 @@ export function parseTabId(raw: string, extra: ReadonlySet<string>): {tab: strin
     return {tab: "audit"};
 }
 
+/** Core tabs a plugin's Admin tab takes the place of (`asTab.supersedes`, plugin API 1.46.0), as
+ * core tab id -> the plugin tab's id. Only ids of core's own tabs count, and the first claim wins
+ * (the tabs arrive ordered), so a typo or a second claimant cannot hide anything else. */
+export function supersededTabs(
+    pluginTabs: readonly {panel: {id: string}; supersedes?: string}[],
+): ReadonlyMap<string, string> {
+    const out = new Map<string, string>();
+    for (const t of pluginTabs) {
+        if (t.supersedes && VALID_TABS.has(t.supersedes) && !out.has(t.supersedes)) out.set(t.supersedes, t.panel.id);
+    }
+    return out;
+}
+
+/** The tab to show for ``tab``: the plugin tab that took a core tab's place, or ``tab`` itself. A
+ * deep link to the core tab (``#robots``) therefore opens the one that is there. */
+export function shownTab(tab: string, superseded: ReadonlyMap<string, string>): string {
+    return superseded.get(tab) ?? tab;
+}
+
 /** The one audit filter the hash carries: ``#audit?user_sub=<sub>``.
  *
  * Only the user, deliberately. It is the filter other panels hand over (the
