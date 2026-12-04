@@ -10,8 +10,9 @@
 
 import { runtime } from "@/runtime/config";
 import { postCoreJob } from "@/services/compute/coreJobs";
+import type { ProviderDownloadFormat } from "@/utils/export/selectionExport";
 
-import { type ScopeUrl } from "./client";
+import { authedFetch, jsonOrThrow, type ScopeUrl } from "./client";
 
 export interface SelectionExportResponse {
   readonly job_id: string | null;
@@ -23,6 +24,12 @@ export interface SelectionExportResponse {
 }
 
 export const selectionExportApi = {
+  /** The download formats providers offer for their own nodes, beside STEP and IFC. */
+  async listProviderFormats(scope: ScopeUrl): Promise<ProviderDownloadFormat[]> {
+    const r = await authedFetch(`${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/export-selection/formats`);
+    const body = await jsonOrThrow<{ formats?: ProviderDownloadFormat[] }>(r, "listProviderFormats");
+    return Array.isArray(body.formats) ? body.formats : [];
+  },
   async exportSelection(scope: ScopeUrl, body: Record<string, unknown>): Promise<SelectionExportResponse> {
     return postCoreJob<SelectionExportResponse>(
       scope,

@@ -270,6 +270,46 @@ def _asset_concept_readers_for_heartbeat(capabilities: list[str]) -> list[dict]:
     return out
 
 
+def _asset_download_formats_for_heartbeat(capabilities: list[str]) -> list[dict]:
+    """The download formats providers registered in this process (``ada.assets.download_formats``):
+    what the viewer's "Download as..." offers beside STEP and IFC for a node of that provider.
+
+    The catalog shape and pool attribution of :func:`_asset_concept_readers_for_heartbeat`, keyed
+    by ``<provider>/<format>``: ``writable_pools`` (unioned across workers) is where a download in
+    that format can be routed, and a format whose writer reports itself unavailable is advertised
+    with none, so the API can say why instead of queueing a job nobody can run.
+    """
+    try:
+        from ada.assets.download_formats import download_formats
+    except Exception:
+        logger.exception("worker: ada.assets.download_formats unavailable for the heartbeat (non-fatal)")
+        return []
+    tokens = {t for c in capabilities if (t := capability_token(c))}
+    own = sorted(t for t in tokens if t != "base")
+    own_capability = own[0] if len(own) == 1 else None
+    serves: list[str | None] = ([None] if "base" in tokens or not tokens else []) + own
+    try:
+        rows = download_formats()
+    except Exception:
+        logger.exception("worker: listing download formats failed (non-fatal)")
+        return []
+    licensed = licensed_pools(capabilities)
+    licensed_served = [p for p in serves if p is not None and p in licensed]
+    out: list[dict] = []
+    for row in rows:
+        writable = bool(row.get("available", True))
+        out.append(
+            {
+                **row,
+                "capability": own_capability,
+                "writable_pools": serves if writable else [],
+                "licensed_pools": licensed_served if writable else [],
+                "union_fields": ["writable_pools", "licensed_pools"],
+            }
+        )
+    return out
+
+
 def _simulation_providers_for_heartbeat(capabilities: list[str]) -> list[dict]:
     """The simulation providers registered in this process, in the heartbeat catalog shape:
     id, domain, engine and what the provider's ``describe()`` says (title, version, kinds,
@@ -573,6 +613,7 @@ async def build_registration(queue: JobQueue) -> Registration:
                     "clash_passes": clash_passes,
                     "clash_checkers": clash_checkers,
                     "asset_concept_readers": _asset_concept_readers_for_heartbeat(capabilities),
+                    "asset_download_formats": _asset_download_formats_for_heartbeat(capabilities),
                     "simulation_providers": _simulation_providers_for_heartbeat(capabilities),
                     "started_at": started_at,
                     "last_heartbeat": time.time(),

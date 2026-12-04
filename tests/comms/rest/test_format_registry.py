@@ -51,6 +51,8 @@ CHAIN_KINDS = [
     ("export_selection_asset", True),
     # And a group's members, read like a group clash check's.
     ("export_selection_group", True),
+    # And a node's selection in its provider's own format, written by the provider.
+    ("asset_download", True),
     ("export_search_asset", True),
     # Synthetic: two providers' built GLBs of one collection, compared element by element.
     ("geometry_compare", True),
@@ -65,6 +67,8 @@ CHAIN_KINDS = [
     # bake in storage; the handler fetches the source itself, and only for a raw-record recipe.
     ("fea_case", True),
     ("fea_envelope", True),
+    # Synthetic: an FEA object's decks for one solver; it reads the object and its mesh itself.
+    ("fea_object_export", True),
     ("parity", False),
     ("clash_check", False),
     ("clash_detail", False),
@@ -109,8 +113,11 @@ def test_every_chain_kind_resolves_to_its_own_handler(kind, synthetic):
     assert handler.needs_source is (not synthetic)
     # The cache-exempt kinds: equipment_bbox's output is a DB side-effect, not the blob, a
     # clash_contacts annotate job's derived key is the run it rewrites, and a simulation_run's is
-    # the run record, which exists before the run starts.
-    assert handler.skip_cached_short_circuit is (kind in ("equipment_bbox", "clash_contacts", "simulation_run"))
+    # the run record, which exists before the run starts; an FEA object's export is asked for again
+    # when the object changes under the same key.
+    assert handler.skip_cached_short_circuit is (
+        kind in ("equipment_bbox", "clash_contacts", "simulation_run", "fea_object_export")
+    )
 
 
 def test_registered_kinds_are_exactly_the_chain_plus_the_convert_fallback():

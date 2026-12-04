@@ -30,13 +30,17 @@ import {
     groupExportBody,
     planGroupExport,
     planSelectionExport,
+    downloadMenuItems,
+    providerDownloadBody,
     resolveSelectedRow,
     runExportBody,
     selectionExportBody,
     type GroupExportLog,
+    type ProviderDownloadFormat,
     type SelectionExportDeps,
     type SelectionExportFormat,
 } from '@/utils/export/selectionExport';
+import {selectionExportApi} from '@/services/api/selectionExport';
 import {
     missingFromPlan,
     noGeometryQuestion,
@@ -97,7 +101,10 @@ const DownloadSelectionButton: React.FC<{inMenu?: boolean}> = ({inMenu = false})
     const configRef = useRef<HTMLButtonElement>(null);
     const closeConfig = useCallback(() => setConfigOpen(false), []);
     const exportOptions = useExportOptionsStore();
-    const [busy, setBusy] = useState<SelectionExportFormat | 'request' | null>(null);
+    /** What is being written: one of core's formats, a provider format's label, or a request. */
+    const [busy, setBusy] = useState<string | null>(null);
+    /** The formats providers offer for their own nodes (`GET .../export-selection/formats`). */
+    const [providerFormats, setProviderFormats] = useState<readonly ProviderDownloadFormat[] | null>(null);
     /** What the geometry provider lacks of the current selection, asked as it changes; null when
      *  it has all of it, or nothing is read from another provider. */
     const [coverage, setCoverage] = useState<NoProviderGeometry | null>(null);
@@ -135,6 +142,11 @@ const DownloadSelectionButton: React.FC<{inMenu?: boolean}> = ({inMenu = false})
             .listGeometryProviders(scope)
             .then((list) => live && setProviders(list))
             .catch(() => live && setProviders(null));
+        // A server without the listing (older) offers none: core's formats are unaffected.
+        selectionExportApi
+            .listProviderFormats(scope)
+            .then((list) => live && setProviderFormats(list))
+            .catch(() => live && setProviderFormats(null));
         return () => {
             live = false;
         };
@@ -171,6 +183,25 @@ const DownloadSelectionButton: React.FC<{inMenu?: boolean}> = ({inMenu = false})
     const blocker = useGroup ? groupExportBlocker(group, provider) : plan.ok ? null : plan.reason;
     const reason = blocker ?? (count === 0 && !plan.ok ? captured.reason ?? plan.reason : null);
     const enabled = reason === null;
+    // Core's formats, and a provider's own for ONE selection in a node it published: its source
+    // cut to the selection. Not for a group -- that is several nodes, written as one STEP or IFC.
+    const menuItems = downloadMenuItems({plan, group: useGroup, reason, providerFormats});
+
+    const onProviderExport = async (fmt: ProviderDownloadFormat) => {
+        if (!enabled || busy || !plan.ok || !fmt.available) return;
+        setOpen(false);
+        setBusy(fmt.label);
+        setError(null);
+        setNote(null);
+        setMissing(null);
+        try {
+            await runExportBody(deps, scope, providerDownloadBody(plan.request, fmt.id));
+        } catch (e) {
+            setError(describeExportError(e));
+        } finally {
+            setBusy(null);
+        }
+    };
 
     const groupLabel = groupExportLabel(
         captured.members.map((m, i) => m.element ?? (i === 0 && plan.ok ? plan.request.label : '') ?? ''),
@@ -399,7 +430,9 @@ const DownloadSelectionButton: React.FC<{inMenu?: boolean}> = ({inMenu = false})
                     aria-expanded={open}
                 >
                     <DownloadIcon/>
-                    {busy ? `Exporting ${busy.toUpperCase()}…` : count > 1 ? `Download as… (${count})` : 'Download as…'}
+                    {busy
+                        ? `Exporting ${SELECTION_EXPORT_FORMATS.some((f) => f.format === busy) || busy === 'request' ? busy.toUpperCase() : busy}…`
+                        : count > 1 ? `Download as… (${count})` : 'Download as…'}
                 </button>
                 {/* How the files are written: open while an export runs too -- a choice made then
                     applies to the next one. Marked when it differs from the defaults. */}
@@ -461,17 +494,23 @@ const DownloadSelectionButton: React.FC<{inMenu?: boolean}> = ({inMenu = false})
                             </select>
                         </label>
                     )}
-                    {SELECTION_EXPORT_FORMATS.map(({format, label}) => (
+                    {/* Core's formats, then the node's provider's own: what it advertised, and
+                        nothing core knows about them beyond that. */}
+                    {menuItems.map((item) => (
                         <button
-                            key={format}
+                            key={item.key}
                             type="button"
                             role="menuitem"
-                            disabled={!enabled}
-                            title={enabled ? undefined : reason ?? undefined}
-                            onClick={() => void onExport(format)}
+                            disabled={item.disabled}
+                            title={item.title}
+                            onClick={() =>
+                                void (item.provider
+                                    ? onProviderExport(item.provider)
+                                    : onExport(item.format as SelectionExportFormat))
+                            }
                             className="block w-full text-left text-[11px] text-white px-2 py-1 hover:bg-gray-600 disabled:opacity-40 disabled:hover:bg-transparent"
                         >
-                            {label}
+                            {item.label}
                         </button>
                     ))}
                 </FloatingMenu>

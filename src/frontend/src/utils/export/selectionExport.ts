@@ -220,8 +220,12 @@ export function planSelectionExport(args: {
   return { ok: true, request: { target: { kind: "file", sourceKey: sourceName }, element, path, label } };
 }
 
-/** The route's body for `request` in `format` -- exactly one way of naming the model. */
-export function selectionExportBody(request: SelectionExportRequest, format: SelectionExportFormat): Record<string, unknown> {
+/** The route's body for `request` in `format` -- exactly one way of naming the model. `format` is
+ *  one of core's, or the id of a format the node's provider offers (`providerDownloadBody`). */
+export function selectionExportBody(
+  request: SelectionExportRequest,
+  format: SelectionExportFormat | string,
+): Record<string, unknown> {
   const { target } = request;
   const named =
     target.kind === "file"
@@ -240,6 +244,92 @@ export function selectionExportBody(request: SelectionExportRequest, format: Sel
     path: request.path,
     label: request.label,
   };
+}
+
+// --- a provider's own formats --------------------------------------------------------------
+//
+// A provider may offer its node's source format, cut to the selection, beside STEP and IFC
+// (`GET .../export-selection/formats`, `ada.assets.download_formats`). Core knows nothing about
+// such a format but what the provider advertised: a label, a file extension, a media type. It is
+// offered for a selection in a node THAT provider published, and asked for through the same route
+// with its id as `format`, so the job, the poll and the download are the ones above.
+
+/** One format a provider advertised (`GET /api/scopes/{scope}/export-selection/formats`). */
+export interface ProviderDownloadFormat {
+  readonly provider: string;
+  readonly id: string;
+  readonly label: string;
+  readonly extension: string;
+  readonly media_type: string;
+  readonly description?: string;
+  /** The job kind the server runs it as. */
+  readonly job_kind?: string;
+  /** False when a worker advertises it and none can write it right now. */
+  readonly available: boolean;
+}
+
+/** The provider formats the menu offers for `plan`: those of the provider that published the
+ *  selected node, in the order advertised. None for a file, or a selection that cannot be exported. */
+export function providerFormatsFor(
+  plan: SelectionExportPlan,
+  formats: readonly ProviderDownloadFormat[] | null,
+): ProviderDownloadFormat[] {
+  if (!plan.ok || plan.request.target.kind !== "node" || !formats) return [];
+  const provider = plan.request.target.provider;
+  return formats.filter((f) => f.provider === provider && f.id && f.label);
+}
+
+/** One row of the "Download as…" menu: one of core's formats, or a provider's (`provider` set). */
+export interface DownloadMenuItem {
+  readonly key: string;
+  readonly label: string;
+  /** What is sent as `format`. */
+  readonly format: string;
+  readonly provider?: ProviderDownloadFormat;
+  readonly disabled: boolean;
+  readonly title?: string;
+}
+
+/** The menu's rows: core's formats, then -- for one selection in a published node -- the formats
+ *  that node's provider offers. `reason` is why nothing can be exported (null when it can). */
+export function downloadMenuItems(args: {
+  readonly plan: SelectionExportPlan;
+  /** The selection is exported as a group (several elements, or read from another provider). */
+  readonly group: boolean;
+  readonly reason: string | null;
+  readonly providerFormats: readonly ProviderDownloadFormat[] | null;
+}): DownloadMenuItem[] {
+  const { plan, group, reason, providerFormats } = args;
+  const blocked = reason !== null;
+  const core: DownloadMenuItem[] = SELECTION_EXPORT_FORMATS.map(({ format, label }) => ({
+    key: format,
+    label,
+    format,
+    disabled: blocked,
+    ...(blocked ? { title: reason ?? undefined } : {}),
+  }));
+  const offered = group ? [] : providerFormatsFor(plan, providerFormats);
+  return [
+    ...core,
+    ...offered.map((f) => ({
+      key: `${f.provider}/${f.id}`,
+      label: f.label,
+      format: f.id,
+      provider: f,
+      disabled: blocked || !f.available,
+      title: blocked
+        ? (reason ?? undefined)
+        : !f.available
+          ? "No worker that can write this format is running right now"
+          : f.description,
+    })),
+  ];
+}
+
+/** The route's body for `request` in a provider's own format `formatId`. The provider is named so
+ *  the server refuses rather than writes when the node has since been published by another. */
+export function providerDownloadBody(request: SelectionExportRequest, formatId: string): Record<string, unknown> {
+  return selectionExportBody(request, formatId);
 }
 
 // --- several elements, and where their geometry is read from --------------------------------

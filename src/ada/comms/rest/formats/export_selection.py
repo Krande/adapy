@@ -34,6 +34,7 @@ from ..selection_export import (
     export_group_selection,
     export_source_selection,
     failure_log,
+    write_provider_download,
 )
 from ..worker.audit import _audit_done
 from .registry import JobContext, SourceFormatHandler, SyntheticFormatHandler
@@ -41,8 +42,12 @@ from .registry import JobContext, SourceFormatHandler, SyntheticFormatHandler
 EXPORT_SELECTION_KIND = "export_selection"
 EXPORT_SELECTION_ASSET_KIND = "export_selection_asset"
 EXPORT_SELECTION_GROUP_KIND = "export_selection_group"
+#: A node's selection in its provider's own format (``ada.assets.download_formats``).
+ASSET_DOWNLOAD_KIND = "asset_download"
 
 __all__ = [
+    "ASSET_DOWNLOAD_KIND",
+    "AssetDownloadHandler",
     "EXPORT_SELECTION_ASSET_KIND",
     "EXPORT_SELECTION_GROUP_KIND",
     "EXPORT_SELECTION_KIND",
@@ -84,24 +89,30 @@ async def _export_and_upload(
     ctx: JobContext,
     produce: Callable[[object], object],
     report: Callable[[], dict | None] | None = None,
+    suffix: str | None = None,
 ) -> None:
     """Run ``produce(out_path)`` off the loop, then store the file at the job's derived key.
 
     ``report()``, when given and not None, is stored as JSON at ``<derived key>.log.json`` before
     the job is done, so a client that sees "done" can read it -- and also when ``produce`` fails
     with a :class:`SelectionExportError` carrying a ``detail``, with that ``detail`` as ``error``.
-    """
-    fmt = str((job.conversion_options or {}).get("format") or "")
-    if fmt not in SELECTION_EXPORT_FORMATS:
-        await _fail(
-            job,
-            ctx,
-            "export",
-            f"unsupported export format {fmt!r} (expected one of {sorted(SELECTION_EXPORT_FORMATS)})",
-        )
-        return
 
-    out_path = new_temp_path(suffix=SELECTION_EXPORT_FORMATS[fmt])
+    ``suffix``: the temporary file's ending for a provider's own format; without it the job's
+    ``format`` must be one of core's.
+    """
+    if suffix is None:
+        fmt = str((job.conversion_options or {}).get("format") or "")
+        if fmt not in SELECTION_EXPORT_FORMATS:
+            await _fail(
+                job,
+                ctx,
+                "export",
+                f"unsupported export format {fmt!r} (expected one of {sorted(SELECTION_EXPORT_FORMATS)})",
+            )
+            return
+        suffix = SELECTION_EXPORT_FORMATS[fmt]
+
+    out_path = new_temp_path(suffix=suffix)
     loop = asyncio.get_running_loop()
     try:
         try:
@@ -209,6 +220,59 @@ class ExportSelectionAssetHandler(SyntheticFormatHandler):
             )
 
         await _export_and_upload(job, ctx, _produce)
+
+
+class AssetDownloadHandler(SyntheticFormatHandler):
+    """A published node's selection in its PROVIDER's own format (``ada.assets.download_formats``).
+
+    Synthetic like ``export_selection_asset``: the provider reads its own source through the
+    storage facade -- with the scope's grants -- and writes the file; core stores it at the derived
+    key the route chose, and the provider's report, if it gives one, beside it as ``.log.json``.
+    """
+
+    kind = ASSET_DOWNLOAD_KIND
+
+    async def run(self, job: Job, ctx: JobContext) -> None:
+        from ..worker.source_nodes import _SyncStorageFacade
+
+        opts = job.conversion_options or {}
+        collection = str(opts.get("collection") or "")
+        subject = str(opts.get("subject") or "")
+        fmt = str(opts.get("format") or "")
+        if not collection or not subject or not fmt:
+            await _fail(
+                job,
+                ctx,
+                "export",
+                f"{ASSET_DOWNLOAD_KIND} needs 'collection', 'subject' and 'format' in conversion_options (got {sorted(opts)})",
+            )
+            return
+
+        storage = _SyncStorageFacade(ctx.storage, ctx.scope, asyncio.get_running_loop(), ctx.db_pool)
+        reports: list[dict] = []
+
+        def _produce(out_path):
+            report = write_provider_download(
+                collection=collection,
+                subject=subject,
+                storage=storage,
+                fmt=fmt,
+                out_path=out_path,
+                revision=opts.get("revision") or None,
+                node=opts.get("node") or None,
+                element=opts.get("element") or None,
+                path=opts.get("path") or (),
+            )
+            if report is not None:
+                reports.append(report)
+
+        await _export_and_upload(
+            job,
+            ctx,
+            _produce,
+            lambda: reports[0] if reports else None,
+            suffix=str(opts.get("extension") or ".bin"),
+        )
 
 
 class ExportSelectionGroupHandler(SyntheticFormatHandler):

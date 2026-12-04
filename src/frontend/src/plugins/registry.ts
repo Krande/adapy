@@ -749,6 +749,17 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          an `actions` node it passes is drawn as before in both modes. A grid node's edge drop
 //          zones are now a fraction of the node clamped in px (`dropTargetAt`), and a window's
 //          title-bar drag reports nothing to `onDragMove` before 5 px of travel. Additive.
+//          Also in 1.46.0: a provider's own download formats. A provider registers a writer for its
+//          published nodes (`ada.assets.download_formats.register_asset_download_format(provider,
+//          id, factory, label=, extension=, media_type=, description=?, available=?)`); a worker
+//          advertises it on its heartbeat (`asset_download_formats`), `GET /api/scopes/{scope}/
+//          export-selection/formats` lists `{provider, id, label, extension, media_type,
+//          description?, job_kind: "asset_download", available}`, and the object panel's "Download
+//          as…" offers it after STEP and IFC for one selection in a node that provider published.
+//          It is started like core's formats -- `POST .../export-selection` with `format: <id>` and
+//          the node -- through the same gates, and runs as an `asset_download` job on a pool that
+//          advertised the format. Additive: an older server has no listing and the menu shows
+//          core's formats only.
 export const PLUGIN_API_VERSION = "1.46.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
