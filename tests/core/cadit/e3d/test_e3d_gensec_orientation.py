@@ -210,6 +210,64 @@ def test_e3d_draws_the_catalogue_profile_where_adapy_draws_the_beam(sec, directi
         assert np.min(np.linalg.norm(e - p, axis=1)) < 1e-3, (sec, direction, up, hand, g)
 
 
+@pytest.fixture(params=["centroid", "origin"])
+def no_offset_reference(request):
+    """``Config().geom_beam_no_offset_reference``, put back as it was afterwards."""
+    import os
+
+    from ada.config import Config
+
+    env = "ADA_GEOM_BEAM_NO_OFFSET_REFERENCE"
+    before = os.environ.get(env)
+    try:
+        Config().update_config_globally("geom_beam_no_offset_reference", request.param)
+        yield request.param
+    finally:
+        if before is None:
+            os.environ.pop(env, None)
+            Config().reload_config()
+        else:
+            Config().update_config_globally("geom_beam_no_offset_reference", before)
+
+
+#: The p-line row a beam that states no offset has on its node line, by reference and section (the "lr" rows:
+#: BOT, NA = centroid, MID = box middle, TOP). An I's centroid is its middle.
+_NO_OFFSET_ROW = {
+    "centroid": {"HP220x10": "NA", "L100x10": "NA", "TG300x500x20x32": "NA", "IPE300": "NA"},
+    "origin": {"HP220x10": "TOP", "L100x10": "TOP", "TG300x500x20x32": "MID", "IPE300": "MID"},
+}
+
+
+@pytest.mark.parametrize("sec", list(_NO_OFFSET_ROW["centroid"]))
+@pytest.mark.parametrize("hand", list(_HANDS))
+def test_the_jusline_of_a_beam_with_no_offset_follows_the_config(sec, hand, no_offset_reference):
+    beam = ada.Beam("bm", (0, 0, 0), (2, 0, 0), sec, up=(0, 0, 1))
+    drawing = _catalogue(beam, *_HANDS[hand], "lr")
+    g = _gensec(E3DWriter(beam_geometry_map={sec: drawing}).create_beam_pml(beam))
+    # the chosen line is on the row the config puts on the node line
+    row = _NO_OFFSET_ROW[no_offset_reference][sec]
+    if _HANDS[hand][1] < 0 and row in ("TOP", "BOT"):
+        row = "BOT" if row == "TOP" else "TOP"  # an upside-down catalogue has adapy's top as its bottom
+    assert drawing["points"][g["jusl"]][1] == pytest.approx(drawing["points"][f"C{row}"][1], abs=0.5), g["jusl"]
+    # and E3D draws it where adapy does
+    _, adapy_pts, fr = _adapy(beam)
+    plane = lambda p: np.column_stack([p @ fr.yvec, p @ fr.up])  # noqa: E731
+    a, e = plane(adapy_pts), plane(_drawn_by_e3d(g, drawing))
+    for p in a:
+        assert np.min(np.linalg.norm(e - p, axis=1)) < 1e-3
+
+
+@pytest.mark.parametrize("sec, gtype", [("HP220x10", "HP"), ("L100x10", "L")])
+def test_the_gtype_fallback_jusline_of_a_beam_with_no_offset_follows_the_config(sec, gtype, no_offset_reference):
+    beam = ada.Beam("bm", (0, 0, 0), (2, 0, 0), sec, up=(0, 0, 1))
+    g = _gensec(E3DWriter(beam_gtype_map={sec: gtype}).create_beam_pml(beam))
+    tip = gensec_orientation(beam, gtype).jusline  # the web tip: the profile origin
+    assert g["jusl"] == ("NA" if no_offset_reference == "centroid" else tip)
+    # a stated zero offset is the profile origin either way
+    stated = ada.Beam("bm", (0, 0, 0), (2, 0, 0), sec, up=(0, 0, 1), e1=(0, 0, 0), e2=(0, 0, 0))
+    assert _gensec(E3DWriter(beam_gtype_map={sec: gtype}).create_beam_pml(stated))["jusl"] == tip
+
+
 def test_the_old_bulb_flat_rule_fails_against_a_catalogue_drawn_the_other_way():
     """The regression this test is for: a GTYPE rule (YDIR -up, LMIRR, LBOT) measured on one
     catalogue put every bulb at the wrong end, and on a line the other catalogue does not have."""

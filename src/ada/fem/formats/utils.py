@@ -832,6 +832,17 @@ def line_elem_to_beam(elem: Elem, parent: Part, prefix="bm") -> Beam:
                 bm.e1 = tuple(float(v) for v in shift + np.asarray(e1))
             if e2 is not None:
                 bm.e2 = tuple(float(v) for v in shift + np.asarray(e2))
+    else:
+        from ada.api.beams.justification import beam_no_offset_reference
+
+        if beam_no_offset_reference() == "origin":
+            # An element with no offset has its centroid on its nodes. A beam with none would have its profile
+            # ORIGIN there under ``geom_beam_no_offset_reference = "origin"``, so an angle or a T states the zero
+            # offset to its centroid instead: ``e = centroid_shift`` (the ``ecc = 0`` case of the rule above).
+            shift = centroid_shift_global(elem)
+            if np.any(shift):
+                bm.e1 = tuple(float(v) for v in shift)
+                bm.e2 = tuple(float(v) for v in shift)
     return bm
 
 

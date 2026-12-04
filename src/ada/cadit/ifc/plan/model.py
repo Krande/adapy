@@ -119,9 +119,17 @@ def cardinal_point(beam) -> int:
     https://standards.buildingsmart.org/IFC/RELEASE/IFC4_1/FINAL/HTML/schema/ifcmaterialresource/lexical/ifccardinalpointreference.htm
     """
     from ada.api.beams.justification import Justification as jt
-    from ada.api.beams.justification import get_justification
+    from ada.api.beams.justification import beam_no_offset_reference, get_justification
+    from ada.sections.categories import BaseTypes
 
     just = get_justification(beam)  # todo instead use bm.justification
+    if just == jt.NA and beam.section.type in (BaseTypes.ANGULAR, BaseTypes.TPROFILE):
+        # No offset stated: what is on the node line is ``Config().geom_beam_no_offset_reference``'s -- the
+        # geometric centroid (10), or the profile origin: a T's mid-depth centre (5), an angle's web top, its back
+        # at the profile's -x with the flange reaching to +x (7, top left).
+        if beam_no_offset_reference() == "centroid":
+            return 10
+        return 7 if beam.section.type == BaseTypes.ANGULAR else 5
     value = {jt.NA: 5, jt.TOS: 8}.get(just, None)
     if value is None:
         if just != jt.NA:

@@ -7,7 +7,11 @@ from typing import TYPE_CHECKING, Callable, Iterable
 
 import numpy as np
 
-from ada.api.beams.justification import Justification, get_justification
+from ada.api.beams.justification import (
+    Justification,
+    beam_no_offset_reference,
+    get_justification,
+)
 from ada.base.units import Units
 from ada.cadit.e3d.placement import (
     E3DNamer,
@@ -424,7 +428,16 @@ class E3DWriter:
                     f"WARNING: {key} ({spref}) is oriented by its GTYPE {gtype}, not by the catalogue's drawing "
                     "(none was given): check its YDIR, LMIRR and JUSLINE in E3D"
                 )
-            return gensec_orientation(beam, gtype)
+            ori = gensec_orientation(beam, gtype)
+            if (
+                ori.jusline is not None
+                and not beam.offset_helper.has_offset_intent()
+                and beam_no_offset_reference() == "centroid"
+            ):
+                # The GTYPE rule's line is the web tip, the profile ORIGIN; a beam that states no offset has
+                # its centroid on the node line (``Config().geom_beam_no_offset_reference``): the neutral axis.
+                ori = GensecOrientation(ydir=ori.ydir, lmirr=ori.lmirr, jusline="NA")
+            return ori
         up = np.asarray(beam.up, dtype=float)
         if fit.residual_mm is not None and fit.residual_mm > 1.0:
             self._orient_notes.setdefault(
