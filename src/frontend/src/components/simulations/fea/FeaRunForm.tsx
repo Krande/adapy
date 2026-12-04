@@ -164,7 +164,14 @@ export const FeaRunForm: React.FC<{ args: SimulationParameterFormArgs; onProblem
   // and its mesh goes among the inputs, which is what lets the provider read it.
   const objectKey = subject && isFeaObjectKey(subject.key) ? subject.key : null;
   const [appliedObject, setAppliedObject] = useState<string | null>(null);
+  const [objectMesh, setObjectMesh] = useState<string | null>(null);
+  // Again whenever the inputs lose it: the panel resets them on a provider change, and a run started on
+  // the object without its mesh is refused by the provider ("not among the run's inputs").
+  useEffect(() => {
+    if (objectKey && objectMesh && !inputs.includes(objectMesh)) onInputsChange([objectMesh]);
+  }, [objectKey, objectMesh, inputs]); // eslint-disable-line react-hooks/exhaustive-deps
   const onObjectLoaded = (obj: FeaObject) => {
+    setObjectMesh(obj.mesh.key);
     if (!inputs.includes(obj.mesh.key)) onInputsChange([obj.mesh.key]);
     const tag = `${objectKey}@${obj.id}#${obj.revision}`;
     if (appliedObject === tag) return;
