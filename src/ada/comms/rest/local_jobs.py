@@ -1705,6 +1705,71 @@ def start_export_selection(
     return job
 
 
+def start_asset_download(
+    *,
+    options: dict[str, Any],
+    derived_key: str,
+    storage: Any,
+    scope: Any,
+) -> LocalJob:
+    """A published node's selection in its provider's own format, in a thread -- the queue-less
+    twin of the worker's ``asset_download`` kind, through the same ``write_provider_download``."""
+    from ada.comms.rest.selection_export import EXPORT_LOG_SUFFIX, SelectionExportError, write_provider_download
+    from ada.comms.rest.worker import _SyncStorageFacade
+    from ada.core.file_system import new_temp_path
+
+    sync_storage = _SyncStorageFacade(storage, scope, asyncio.get_running_loop())
+    job = LocalJob(
+        job_id=f"local-{uuid.uuid4().hex[:16]}",
+        plugin_id="export_selection",
+        scope_kind=getattr(scope, "kind", "shared"),
+        scope_id=getattr(scope, "id", None),
+        derived_key=derived_key,
+    )
+    registry.add(job)
+
+    def _run() -> None:
+        out_path = new_temp_path(suffix=str(options.get("extension") or ".bin"))
+        try:
+            job.stage, job.progress = "export", 0.3
+            report = write_provider_download(
+                collection=str(options.get("collection") or ""),
+                subject=str(options.get("subject") or ""),
+                storage=sync_storage,
+                fmt=str(options.get("format") or ""),
+                out_path=out_path,
+                revision=options.get("revision") or None,
+                node=options.get("node") or None,
+                element=options.get("element") or None,
+                path=options.get("path") or (),
+            )
+            if job.status != STATUS_RUNNING:
+                return
+            job.stage, job.progress = "upload", 0.9
+            sync_storage.put_path(derived_key, out_path)
+            if report is not None:
+                sync_storage.put_bytes(f"{derived_key}{EXPORT_LOG_SUFFIX}", json.dumps(report).encode("utf-8"))
+            job.status, job.stage, job.progress = STATUS_DONE, "done", 1.0
+        except Exception as exc:  # noqa: BLE001 — the provider's failure is data, not ours
+            if job.status != STATUS_RUNNING:
+                return
+            if job.cancel_event.is_set():
+                job.status, job.stage = STATUS_CANCELLED, "cancelled"
+                return
+            job.status, job.stage = STATUS_ERROR, "error"
+            if isinstance(exc, SelectionExportError):
+                job.error = str(exc)
+                return
+            logger.exception("local asset_download %s failed", job.job_id)
+            job.error = f"{type(exc).__name__}: {exc}"
+            logger.debug("local asset_download traceback:\n%s", traceback.format_exc())
+        finally:
+            out_path.unlink(missing_ok=True)
+
+    _start_queued(job, _run, "local-asset-download")
+    return job
+
+
 def start_export_selection_group(
     *,
     options: dict[str, Any],

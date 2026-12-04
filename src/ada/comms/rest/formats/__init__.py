@@ -71,6 +71,8 @@ register(clash_contacts.ClashContactsHandler())
 register(export_selection.ExportSelectionAssetHandler())
 # And several elements as one file: a group's members, read like a group clash check's.
 register(export_selection.ExportSelectionGroupHandler())
+# And a node's selection in its provider's own format, written by the provider.
+register(export_selection.AssetDownloadHandler())
 # Synthetic as well: attribute-search hits, each read through the geometry provider's concepts
 # and written as IFC into the user's target scope.
 register(export_search.ExportSearchAssetHandler())
