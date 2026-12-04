@@ -12,14 +12,28 @@ A reference resolves by the first rule that applies:
 1. ``catalogue`` -- it already names a catalogue entry (``catalogue_ref``) the catalogue has;
 2. ``name``      -- an entry whose name, or the last ``/`` segment of its ref, is the reference's
    key (any case); for a material also an entry whose grade is;
-3. ``match``     -- a section of the same type (spelling aliases folded) whose every dimension both
-   sides name is within ``max(dim_tol_mm, dim_tol_rel * value)`` (at least ``min_dims`` compared),
-   ranked by the largest relative miss; a plate of the same thickness (``plate_tol_mm``); a material
-   whose ref, name or grade contains the key;
+3. ``match``     -- a section of the same type (spelling aliases folded) that is an EXACT match
+   (below); a plate of the same thickness (``plate_tol_mm``); a material whose ref, name or grade
+   contains the key;
 
 and a material entry whose E, yield strength or density contradicts the reference's by more than
 ``prop_tol_rel`` is never offered. The best candidate is ``chosen``; ``alternatives`` lists the other
-entries of the same kind (same section type first), for a person to pick from.
+entries of the same kind for a person to pick from: same section type first, closest first.
+
+EXACT SECTION MATCH. A catalogue states a profile by the dimensions that define it -- one wall
+thickness ``t`` for a hollow section, a diameter ``d`` for a tube -- and a reference by adapy's
+``Section`` parameters. The row is completed the way adapy builds it
+(:func:`ada.catalogue.build.section_dims`: ``t`` is ``t_w``, ``t_ftop`` and ``t_fbtn`` of a BOX, the
+web ``t_w`` of an HP, the wall ``wt`` of a TUB; ``d`` is ``2 r``), then every dimension that
+identifies the type (:data:`GOVERNING`) the reference states must be stated by the row and agree:
+a thickness within ``max(thk_tol_mm, thk_tol_rel * value)``, any other dimension within
+``max(dim_tol_mm, dim_tol_rel * value)``. So a box whose web and flanges differ never matches a
+hollow section of one wall thickness, and a dimension only one side states is no agreement.
+
+An entry of the same NAME is offered too, unless its dimensions contradict the reference (then it
+is an alternative, its note saying where). Same-name entries rank: dimensions that agree, then any
+mapped dimensions, then a ``gtype``, then ``ref`` order; the result's ``note`` says how many there
+were and that the catalogue does not mark a project's own specs apart from shared ones.
 """
 
 from __future__ import annotations
@@ -46,13 +60,39 @@ TYPE_ALIASES = {
 
 _UNIT_TO_MM = {"m": 1000.0, "cm": 10.0, "in": 25.4, "mm": 1.0}
 
+#: Per section type, the ``Section`` parameters that identify a profile: an exact match needs every
+#: one of them the reference states. Left out: a T's ``w_btn`` / ``t_fbtn`` (adapy keeps the web
+#: there, a catalogue the flange), a root radius, and an HP bulb flat's ``w_top`` (see
+#: :func:`governing_dims`).
+GOVERNING: dict[str, tuple[str, ...]] = {
+    "I": ("h", "w_top", "w_btn", "t_w", "t_ftop", "t_fbtn"),
+    "BOX": ("h", "w_top", "w_btn", "t_w", "t_ftop", "t_fbtn"),
+    "UNP": ("h", "w_top", "t_w", "t_ftop"),
+    "T": ("h", "w_top", "t_w", "t_ftop"),
+    "HP": ("h", "w_top", "t_w"),
+    "TUB": ("r", "wt"),
+    "CIRC": ("r",),
+    "FB": ("h", "w_top"),
+}
+
+#: The parameters that are a plate thickness, held to the thickness tolerance (a flat bar's
+#: ``w_top`` is its thickness).
+_THICKNESS = frozenset({"t_w", "t_ftop", "t_fbtn", "wt", "t"})
+
 
 @dataclass(frozen=True)
 class MatchOptions:
-    """Tolerances and limits; the defaults are what the docstring above describes."""
+    """Tolerances and limits; the defaults are what the docstring above describes.
+
+    ``thk_tol_mm`` / ``thk_tol_rel``: a thickness is held to 0.1 mm or 1 %, whichever is larger.
+    Standard thickness series step by 0.3 mm or more (6 / 6.3, 12 / 12.5), which the outer
+    dimensions' 0.5 mm would not tell apart; 0.1 mm still absorbs a metre-to-millimetre round trip
+    and a catalogue's two-decimal storage."""
 
     dim_tol_mm: float = 0.5
     dim_tol_rel: float = 0.005
+    thk_tol_mm: float = 0.1
+    thk_tol_rel: float = 0.01
     min_dims: int = 2
     plate_tol_mm: float = 0.01
     prop_tol_rel: float = 0.03
@@ -65,6 +105,8 @@ class MatchOptions:
         for name, kind in (
             ("dim_tol_mm", float),
             ("dim_tol_rel", float),
+            ("thk_tol_mm", float),
+            ("thk_tol_rel", float),
             ("min_dims", int),
             ("plate_tol_mm", float),
             ("prop_tol_rel", float),
@@ -143,19 +185,85 @@ def is_plate(s: dict) -> bool:
     return str(s.get("use") or "").lower() == "plate" or str(s.get("type") or "").upper() == "PLATE"
 
 
-def dims_distance(need: dict[str, float], cand: dict[str, float], opts: MatchOptions) -> tuple[float | None, int]:
-    """The largest relative miss over the dimensions both name, or ``None`` when one is out of
-    tolerance; and how many were compared."""
-    worst, compared = 0.0, 0
-    for k, v in need.items():
-        if k not in cand:
+def completed_dims(stype: str, dims: dict[str, float]) -> dict[str, float]:
+    """``dims`` in ``Section`` parameters, completed as adapy builds a section of ``stype``
+    (:func:`ada.catalogue.build.section_dims`); as given when that cannot complete them."""
+    from .build import CatalogueError, section_dims
+
+    try:
+        return section_dims(stype, dims)
+    except CatalogueError:
+        return dict(dims)
+
+
+def _tol(key: str, stype: str, value: float, opts: MatchOptions) -> float:
+    if key in _THICKNESS or (stype == "FB" and key == "w_top"):
+        return max(opts.thk_tol_mm, opts.thk_tol_rel * abs(value))
+    return max(opts.dim_tol_mm, opts.dim_tol_rel * abs(value))
+
+
+def _is_bulb(need: dict[str, float], opts: MatchOptions) -> bool:
+    """An HP whose flange is no plate of the web's thickness: a bulb flat (adapy's HP180x10), not an
+    angle (``L100x10``)."""
+    t_w, t_f = need.get("t_w"), need.get("t_ftop")
+    return t_w is not None and t_f is not None and abs(t_f - t_w) > _tol("t_w", "HP", t_w, opts)
+
+
+def governing_dims(stype: str, need: dict[str, float], opts: MatchOptions) -> tuple[str, ...]:
+    """The dimensions of ``need`` an exact match must agree on: :data:`GOVERNING` for the type that
+    ``need`` states (every dimension it states for a type not listed). A bulb flat is identified by
+    its depth and web (EN 10067's ``HP h x t``); its width is stated overall by one catalogue and as
+    the bulb's overhang by another, so it is only held as an upper bound (:func:`compare_dims`)."""
+    keys = GOVERNING.get(stype)
+    if keys is None:
+        return tuple(need)
+    if stype == "HP" and _is_bulb(need, opts):
+        keys = tuple(k for k in keys if k != "w_top")
+    return tuple(k for k in keys if k in need)
+
+
+@dataclass(frozen=True)
+class DimsCheck:
+    """How a catalogue row's dimensions agree with a reference's.
+
+    ``exact``: every governing dimension stated by both and within tolerance (at least
+    ``min(min_dims, governing)`` of them). ``worst``: the largest relative miss. ``score``: the
+    ranking, the sum of relative misses, a dimension the row does not state counting 1 -- so a
+    thickness off by a step (8 vs 10: 0.25) weighs more than an outer size off by one (150 vs 160:
+    0.07). ``misses``: what disagrees, for a person."""
+
+    exact: bool
+    worst: float
+    score: float
+    compared: int
+    misses: tuple[str, ...]
+
+
+def compare_dims(stype: str, need: dict[str, float], cand: dict[str, float], opts: MatchOptions) -> DimsCheck:
+    """``need`` (a reference's ``Section`` parameters, mm) against ``cand`` (a catalogue row's,
+    completed by :func:`completed_dims`), both of section type ``stype``."""
+    keys = governing_dims(stype, need, opts)
+    worst = score = 0.0
+    compared = 0
+    misses: list[str] = []
+    for k in keys:
+        v = need[k]
+        if cand.get(k) is None:
+            score += 1.0
+            misses.append(f"{k} not stated")
             continue
         compared += 1
         diff = abs(cand[k] - v)
-        if diff > max(opts.dim_tol_mm, opts.dim_tol_rel * abs(v)):
-            return None, compared
-        worst = max(worst, diff / abs(v) if v else diff)
-    return worst, compared
+        rel = diff / abs(v) if v else diff
+        worst, score = max(worst, rel), score + rel
+        if diff > _tol(k, stype, v, opts):
+            misses.append(f"{k} {_fmt(cand[k])} (needs {_fmt(v)})")
+    if stype == "HP" and "w_top" not in keys and need.get("w_top") is not None and cand.get("w_top") is not None:
+        if cand["w_top"] > need["w_top"] + _tol("w_top", stype, need["w_top"], opts):
+            score += (cand["w_top"] - need["w_top"]) / need["w_top"]
+            misses.append(f"w_top {_fmt(cand['w_top'])} (a bulb flat {_fmt(need['w_top'])} wide at most)")
+    exact = bool(keys) and not misses and compared >= min(opts.min_dims, len(keys))
+    return DimsCheck(exact, worst, score, compared, tuple(misses))
 
 
 def _material_props(ref: dict) -> tuple[float | None, float | None, float | None]:
@@ -174,7 +282,7 @@ def _cand(row: dict, source: str | None, distance: float, note: str | None, gtyp
 
 
 def _result(kind: str, ref: dict, describe: str, candidates: list[dict], alternatives: list[dict],
-            needs_gtype: bool, gtype_fallback: str | None = None) -> dict:  # fmt: skip
+            needs_gtype: bool, gtype_fallback: str | None = None, note: str | None = None) -> dict:  # fmt: skip
     chosen = None
     if candidates:
         c = candidates[0]
@@ -194,7 +302,15 @@ def _result(kind: str, ref: dict, describe: str, candidates: list[dict], alterna
         "resolved": bool(chosen) and (not needs_gtype or bool(chosen.get("gtype"))),
         "candidates": candidates,
         "alternatives": alternatives,
+        "note": note,
     }
+
+
+def _tie_note(key: str, n: int, how: str) -> str | None:
+    if n < 2:
+        return None
+    return (f"{n} catalogue entries are named {key}; ranked by {how}, then ref order (the catalogue does "
+            "not mark a project's own specs apart from shared ones)")  # fmt: skip
 
 
 # --- per kind ------------------------------------------------------------------------------------
@@ -213,29 +329,64 @@ def match_section(ref: dict, profiles: list[dict], opts: MatchOptions, *, requir
                 cands.append(
                     _cand(s, "catalogue", 0.0, "the reference's own catalogue entry", ref.get("catalogue_gtype"))
                 )
+    stype = canon_type(typ)
+    need = completed_dims(stype, dims) if dims else {}
+    checks: dict[str, DimsCheck] = {}
+
+    def check(s: dict) -> DimsCheck | None:
+        """The row's agreement with the reference, or None when either side states no dimensions
+        or the row is of another type."""
+        if not need or not s["dims_mm"] or canon_type(s.get("type")) != stype:
+            return None
+        if s["ref"] not in checks:
+            checks[s["ref"]] = compare_dims(stype, need, completed_dims(stype, s["dims_mm"]), opts)
+        return checks[s["ref"]]
+
+    # Same name: offered unless its dimensions contradict the reference's.
+    named, contradicted = [], []
     for s in profiles:
-        if s["ref"] not in seen and same_name(s["ref"], s.get("name"), key):
-            seen.add(s["ref"])
-            cands.append(_cand(s, "name", 0.0, "same name"))
+        if s["ref"] in seen or not same_name(s["ref"], s.get("name"), key):
+            continue
+        c = check(s)
+        if c is not None and c.misses:
+            contradicted.append((s, c))
+            continue
+        rank = (0 if c is not None and c.exact else 1 if s["dims_mm"] else 2, 0 if s.get("gtype") else 1, str(s["ref"]))
+        named.append((rank, s, c))
+    for _, s, c in sorted(named, key=lambda x: x[0]):
+        seen.add(s["ref"])
+        note = "same name, dimensions agree" if c is not None and c.exact else "same name"
+        cands.append(_cand(s, "name", 0.0, note))
+    tie = _tie_note(key, len(named), "dimensions that agree, then mapped dimensions, then a gtype")
+
     by_dims = []
-    if typ:
-        for s in profiles:
-            if s["ref"] in seen or canon_type(s.get("type")) != canon_type(typ):
-                continue
-            d, n = dims_distance(dims, s["dims_mm"], opts)
-            if d is None or n < opts.min_dims:
-                continue
-            by_dims.append(_cand(s, "match", d, f"{canon_type(typ)}, {n} dimensions within tolerance"))
+    for s in profiles:
+        if s["ref"] in seen:
+            continue
+        c = check(s)
+        if c is not None and c.exact:
+            by_dims.append(_cand(s, "match", c.worst, f"{stype}, {c.compared} dimensions within tolerance"))
     for c in sorted(by_dims, key=lambda c: (c["distance"], str(c["ref"]))):
-        if c["ref"] not in seen:
-            seen.add(c["ref"])
-            cands.append(c)
-    alts = [
-        _cand(s, None, 0.0, None)
-        for s in sorted(profiles, key=lambda s: (canon_type(s.get("type")) != canon_type(typ), str(s["ref"])))
-        if s["ref"] not in seen
-    ][: opts.max_alternatives]
-    return _result(SECTION, ref, describe, cands, alts, require_gtype, ref.get("catalogue_gtype"))
+        seen.add(c["ref"])
+        cands.append(c)
+
+    # The rest, for a person: same type and closest first, a same-name entry that contradicts the
+    # reference saying where.
+    contra = {s["ref"]: c for s, c in contradicted}
+
+    def alt_rank(s: dict) -> tuple:
+        c = check(s)
+        return (canon_type(s.get("type")) != stype, c is None, c.score if c else 0.0, str(s["ref"]))
+
+    alts = []
+    for s in sorted((s for s in profiles if s["ref"] not in seen), key=alt_rank)[: opts.max_alternatives]:
+        c = check(s)
+        if c is None:
+            alts.append(_cand(s, None, 0.0, None))
+            continue
+        why = "; ".join(c.misses)
+        alts.append(_cand(s, None, c.score, f"same name, but {why}" if s["ref"] in contra else why or None))
+    return _result(SECTION, ref, describe, cands, alts, require_gtype, ref.get("catalogue_gtype"), tie)
 
 
 def match_plate(ref: dict, plates: list[dict], opts: MatchOptions) -> dict:
@@ -248,18 +399,32 @@ def match_plate(ref: dict, plates: list[dict], opts: MatchOptions) -> dict:
             if s["ref"] == ref["catalogue_ref"] and s["ref"] not in seen:
                 seen.add(s["ref"])
                 cands.append(_cand(s, "catalogue", 0.0, "the reference's own catalogue entry"))
+
+    def agrees(s: dict) -> bool | None:
+        st = s["dims_mm"].get("t")
+        return None if t is None or st is None else abs(st - t) <= opts.plate_tol_mm
+
+    named, contra = [], {}
     for s in plates:
-        if s["ref"] not in seen and same_name(s["ref"], s.get("name"), key):
-            seen.add(s["ref"])
-            cands.append(_cand(s, "name", 0.0, "same name"))
+        if s["ref"] in seen or not same_name(s["ref"], s.get("name"), key):
+            continue
+        a = agrees(s)
+        if a is False:
+            contra[s["ref"]] = f"same name, but t {_fmt(s['dims_mm']['t'])} (needs {_fmt(t)})"
+            continue
+        named.append(((0 if a else 1, 0 if s.get("gtype") else 1, str(s["ref"])), s, a))
+    for _, s, a in sorted(named, key=lambda x: x[0]):
+        seen.add(s["ref"])
+        cands.append(_cand(s, "name", 0.0, "same name, thickness agrees" if a else "same name"))
+    tie = _tie_note(key, len(named), "a thickness that agrees, then a gtype")
     if t is not None:
         for s in sorted(plates, key=lambda s: str(s["ref"])):
-            st = s["dims_mm"].get("t")
-            if s["ref"] not in seen and st is not None and abs(st - t) <= opts.plate_tol_mm:
+            if s["ref"] not in seen and s["ref"] not in contra and agrees(s):
                 seen.add(s["ref"])
                 cands.append(_cand(s, "match", 0.0, f"t={_fmt(t)}"))
-    alts = [_cand(s, None, 0.0, None) for s in sorted(plates, key=lambda s: str(s["ref"])) if s["ref"] not in seen]
-    return _result(PLATE, ref, describe, cands, alts[: opts.max_alternatives], False)
+    alts = [_cand(s, None, 0.0, contra.get(s["ref"])) for s in sorted(plates, key=lambda s: str(s["ref"]))
+            if s["ref"] not in seen]  # fmt: skip
+    return _result(PLATE, ref, describe, cands, alts[: opts.max_alternatives], False, note=tie)
 
 
 def match_material(ref: dict, materials: list[dict], opts: MatchOptions) -> dict:
@@ -328,7 +493,7 @@ def match_references(
     catalogue ``sections`` / ``materials`` rows (the catalogue endpoints' row shape).
 
     ``{results: [{kind, key, describe, count, example, chosen, resolved, candidates,
-    alternatives}], resolved, total}``, sections first, then plates, then materials. With
+    alternatives, note}], resolved, total}``, sections first, then plates, then materials. With
     ``require_gtype`` a section only counts as resolved when its chosen entry names a ``gtype``."""
     opts = options or MatchOptions()
     rows = [section_row(r) for r in sections if isinstance(r, dict) and r.get("ref")]

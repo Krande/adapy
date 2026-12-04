@@ -187,12 +187,13 @@ async def api_catalogue_match(
 
     Body: ``{sections: [{key, type, dims_mm, catalogue_ref?, catalogue_gtype?, count?, example?}],
     plates: [{key, thickness_mm, ...}], materials: [{key, E?, sig_y?, rho?, used_by?, ...}],
-    collection?, provider?, require_gtype?, options?: {dim_tol_mm, dim_tol_rel, min_dims,
-    plate_tol_mm, prop_tol_rel, max_alternatives}}``.
+    collection?, provider?, require_gtype?, options?: {dim_tol_mm, dim_tol_rel, thk_tol_mm,
+    thk_tol_rel, min_dims, plate_tol_mm, prop_tol_rel, max_alternatives}}``.
 
     ``{results: [{kind, key, describe, count, example, chosen: {ref, name, gtype, source} | null,
-    resolved, candidates: [{ref, name, gtype, source, distance, note}], alternatives}], resolved,
-    total, catalogue: {sections, materials}}`` -- the last two the number of catalogue rows read."""
+    resolved, candidates: [{ref, name, gtype, source, distance, note}], alternatives, note}],
+    resolved, total, catalogue: {sections, materials}}`` -- the last two the number of catalogue
+    rows read."""
     from ada.catalogue.match import MatchOptions, match_references
 
     from ..db.catalogue import CatalogueQueryError, parse_catalogue_query
