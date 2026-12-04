@@ -45,6 +45,7 @@ were and that the catalogue does not mark a project's own specs apart from share
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
@@ -205,6 +206,43 @@ def material_row(row: dict) -> dict:
 
 def is_plate(s: dict) -> bool:
     return str(s.get("use") or "").lower() == "plate" or str(s.get("type") or "").upper() == "PLATE"
+
+
+# The order alternatives are offered in. A person picks from them when nothing matched and takes the
+# first plausible one, so plain reference order put scratch and placeholder entries first. Plates:
+# those that state a thickness, nearest first; materials: those that state properties, nearest first,
+# steel grades before other names; placeholder-looking names last.
+
+_REPEATED = re.compile(r"(.)\1{3,}")
+_GRADE = re.compile(r"(?:^|[^A-Z0-9])(?:S|GR\.?|GRADE|NV-?[A-Z]{0,2}|[ADE]H)\s*-?\d{2,3}(?![0-9])")
+
+
+def looks_placeholder(ref: Any) -> bool:
+    """A reference whose last segment repeats one character four times or more, or holds no letter
+    or digit at all."""
+    tail = str(ref or "").rstrip("/").rsplit("/", 1)[-1]
+    return bool(_REPEATED.search(tail)) or not any(ch.isalnum() for ch in tail)
+
+
+def looks_grade(m: dict) -> bool:
+    """A material row that states a grade, or whose ref or name names a steel grade."""
+    if m.get("grade"):
+        return True
+    return any(_GRADE.search(str(v or "").upper()) for v in (m.get("ref"), m.get("name")))
+
+
+def plate_alt_rank(s: dict, t: float | None) -> tuple:
+    st = s["dims_mm"].get("t")
+    gap = abs(st - t) if st is not None and t is not None else 0.0
+    return (st is None, gap, looks_placeholder(s["ref"]), str(s["ref"]))
+
+
+def material_alt_rank(need: tuple[float | None, float | None, float | None], m: dict) -> tuple:
+    stated = list(zip(need, (m["E"], m["sig_y"], m["rho"])))
+    has_props = any(b is not None for _, b in stated)
+    # A property the reference states and the row does not counts as a full miss.
+    distance = max((abs(a - b) / a if b is not None else 1.0 for a, b in stated if a), default=0.0)
+    return (not has_props, distance, not looks_grade(m), looks_placeholder(m["ref"]), str(m["ref"]))
 
 
 def completed_dims(stype: str, dims: dict[str, float]) -> dict[str, float]:
@@ -491,7 +529,7 @@ def match_plate(ref: dict, plates: list[dict], opts: MatchOptions) -> dict:
             if s["ref"] not in seen and s["ref"] not in contra and agrees(s):
                 seen.add(s["ref"])
                 cands.append(_cand(s, "match", 0.0, f"t={_fmt(t)}"))
-    alts = [_cand(s, None, 0.0, contra.get(s["ref"])) for s in sorted(plates, key=lambda s: str(s["ref"]))
+    alts = [_cand(s, None, 0.0, contra.get(s["ref"])) for s in sorted(plates, key=lambda s: plate_alt_rank(s, t))
             if s["ref"] not in seen]  # fmt: skip
     alts = alts[: opts.max_alternatives]
     _attach(cands + alts, plates, lambda s: _plate_params(s, t, opts))
@@ -547,7 +585,11 @@ def match_material(ref: dict, materials: list[dict], opts: MatchOptions) -> dict
             if c["ref"] not in seen:
                 seen.add(c["ref"])
                 cands.append(c)
-    alts = [_cand(m, None, 0.0, None) for m in sorted(materials, key=lambda m: str(m["ref"])) if m["ref"] not in seen]
+    alts = [
+        _cand(m, None, 0.0, None)
+        for m in sorted(materials, key=lambda m: material_alt_rank((e, fy, rho), m))
+        if m["ref"] not in seen
+    ]
     alts = alts[: opts.max_alternatives]
     _attach(cands + alts, materials, lambda m: _material_params((e, fy, rho), m, opts))
     return _result(MATERIAL, ref, " ".join(parts), cands, alts, False)
