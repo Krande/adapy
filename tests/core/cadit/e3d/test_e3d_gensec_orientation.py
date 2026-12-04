@@ -154,11 +154,13 @@ _DIRECTIONS = {
 
 
 def _ups(p1, p2) -> list[tuple[float, float, float]]:
-    """Up vectors square to the beam: both ways along the axes square to it, and 45 degrees."""
+    """Up vectors square to the beam: both ways along the axes square to it, 45 degrees, and skew ones
+    (the last four) whose E3D directions are no whole number of degrees."""
     x = np.subtract(p2, p1, dtype=float)
     x /= np.linalg.norm(x)
     out = []
-    for cand in ((0, 0, 1), (0, 0, -1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (-1, 1, 0), (-1, 0, 1)):
+    for cand in ((0, 0, 1), (0, 0, -1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (-1, 1, 0), (-1, 0, 1),
+                 (0, -7, 1), (0, 1, 3), (1, 0, 3), (-1, 1, 3)):  # fmt: skip
         c = np.asarray(cand, dtype=float)
         c /= np.linalg.norm(c)
         if abs(np.dot(c, x)) < 1e-9:
