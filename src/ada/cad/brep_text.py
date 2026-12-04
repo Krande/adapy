@@ -246,6 +246,52 @@ class Plane:
     location: np.ndarray
     axis: np.ndarray
     x_dir: np.ndarray
+    #: The frame's Y direction as written. With ``x_dir`` it fixes the surface's own normal
+    #: (``x_dir x y_dir``), which is ``-axis`` for a left-handed frame. None where not read.
+    y_dir: np.ndarray | None = None
+
+
+@dataclass(frozen=True)
+class Cylinder:
+    """``P(u, v) = location + radius (cos u x_dir + sin u y_dir) + v axis``."""
+
+    location: np.ndarray
+    axis: np.ndarray
+    x_dir: np.ndarray
+    y_dir: np.ndarray
+    radius: float
+
+
+@dataclass(frozen=True)
+class Cone:
+    """``P(u, v) = location + (radius + v sin a) (cos u x_dir + sin u y_dir) + v cos a axis``,
+    ``a`` the semi-angle and ``radius`` the one at ``location``."""
+
+    location: np.ndarray
+    axis: np.ndarray
+    x_dir: np.ndarray
+    y_dir: np.ndarray
+    radius: float
+    semi_angle: float
+
+
+@dataclass(frozen=True)
+class Sphere:
+    location: np.ndarray
+    axis: np.ndarray
+    x_dir: np.ndarray
+    y_dir: np.ndarray
+    radius: float
+
+
+@dataclass(frozen=True)
+class Torus:
+    location: np.ndarray
+    axis: np.ndarray
+    x_dir: np.ndarray
+    y_dir: np.ndarray
+    major_radius: float
+    minor_radius: float
 
 
 def _read_surface(tk: _Tokens):
@@ -253,10 +299,16 @@ def _read_surface(tk: _Tokens):
     analytic = {1: 0, 2: 1, 3: 2, 4: 1, 5: 2}
     if kind in analytic:
         frame = [np.array(tk.floats(3)) for _ in range(4)]
-        tk.floats(analytic[kind])
+        extra = tk.floats(analytic[kind])
         if kind == 1:
-            return Plane(frame[0], frame[1], frame[2])
-        return _Unconverted(_SURFACE_KINDS[kind])
+            return Plane(frame[0], frame[1], frame[2], frame[3])
+        if kind == 2:
+            return Cylinder(*frame, extra[0])
+        if kind == 3:
+            return Cone(*frame, extra[0], extra[1])
+        if kind == 4:
+            return Sphere(*frame, extra[0])
+        return Torus(*frame, extra[0], extra[1])
     if kind == 6:
         tk.floats(3)
         _read_curve(tk)
@@ -333,7 +385,17 @@ def _move(m: np.ndarray, geom):
         poles = np.array([_move_point(m, p) for p in geom.poles])
         return BSpline(geom.degree, poles, geom.weights, geom.knots, geom.multiplicities)
     if isinstance(geom, Plane):
-        return Plane(_move_point(m, geom.location), r @ geom.axis, r @ geom.x_dir)
+        y_dir = None if geom.y_dir is None else r @ geom.y_dir
+        return Plane(_move_point(m, geom.location), r @ geom.axis, r @ geom.x_dir, y_dir)
+    if isinstance(geom, (Cylinder, Cone, Sphere, Torus)):
+        frame = (_move_point(m, geom.location), r @ geom.axis, r @ geom.x_dir, r @ geom.y_dir)
+        if isinstance(geom, Cylinder):
+            return Cylinder(*frame, geom.radius)
+        if isinstance(geom, Cone):
+            return Cone(*frame, geom.radius, geom.semi_angle)
+        if isinstance(geom, Sphere):
+            return Sphere(*frame, geom.radius)
+        return Torus(*frame, geom.major_radius, geom.minor_radius)
     return geom
 
 
@@ -482,7 +544,7 @@ def read_planar_face(text: str) -> PlanarFace:
     _nat, _tol, surf_idx, surf_loc = face.lines[0].split()[:4]
     plane = surfaces[int(surf_idx)]
     if not isinstance(plane, Plane):
-        what = plane.kind if isinstance(plane, _Unconverted) else "an unknown surface"
+        what = surface_kind(plane) if plane is not None else "an unknown surface"
         raise BrepTextUnsupported(f"a face on a {what}, not a plane")
     plane = _move(face_m @ locs[int(surf_loc)], plane)
 
@@ -585,3 +647,67 @@ def _connect(edges: list[FaceEdge]) -> list[FaceEdge]:
     if out[-1].end != out[0].start:
         raise BrepTextUnsupported("a wire that does not close")
     return out
+
+
+def surface_kind(surface) -> str:
+    """The surface's kind as :data:`_SURFACE_KINDS` names it ("plane", "cylinder", ...)."""
+    if isinstance(surface, _Unconverted):
+        return surface.kind
+    names = {Plane: "plane", Cylinder: "cylinder", Cone: "cone", Sphere: "sphere", Torus: "torus"}
+    return names.get(type(surface), "an unknown surface")
+
+
+@dataclass(frozen=True)
+class FaceSurface:
+    """A face's surface, read into global coordinates, and what its boundary is made of.
+
+    ``surface`` is a :class:`Plane`, :class:`Cylinder`, :class:`Cone`, :class:`Sphere` or
+    :class:`Torus` -- or, for every other kind, a placeholder whose kind :func:`surface_kind`
+    names. ``reversed`` is the face's own orientation: its material side is opposite the
+    surface's own normal. ``n_wires`` counts the face's bounding wires (outer plus holes);
+    ``curved_edges`` is True when any edge's 3D curve is not a straight line.
+    """
+
+    surface: object
+    reversed: bool
+    n_wires: int
+    curved_edges: bool
+
+
+def read_face_surface(text: str) -> FaceSurface:
+    """The surface of the face the BREP text holds as its root (any surface kind).
+
+    Unlike :func:`read_planar_face` this reads no edge records, so it takes a face on any
+    surface; it raises :class:`BrepTextUnsupported` only for text that is not a face.
+    """
+    sections = _split_sections(text)
+    if "TShapes" not in sections or re.search(r"CASCADE Topology V\d+", text) is None:
+        raise BrepTextUnsupported("text that is not OCCT BREP")
+    n_loc, loc_lines = sections.get("Locations", (0, []))
+    locs = _read_locations(_Tokens("\n".join(loc_lines)), n_loc)
+
+    n_curves, curve_lines = sections.get("Curves", (0, []))
+    tk = _Tokens("\n".join(curve_lines))
+    curves = [_read_curve(tk) for _ in range(n_curves)]
+    curved_edges = any(not isinstance(c, Line) for c in curves)
+
+    n_surf, surf_lines = sections.get("Surfaces", (0, []))
+    tk = _Tokens("\n".join(surf_lines))
+    surfaces = [None] + [_read_surface(tk) for _ in range(n_surf)]
+
+    n_shapes, shape_lines = sections["TShapes"]
+    body = list(shape_lines)
+    while body and not body[-1].strip():
+        body.pop()
+    root_tok = body.pop().split() if not body[-1].rstrip().endswith("*") else ["+1", "0"]
+    shapes = _read_tshapes(body)
+    if len(shapes) != n_shapes:
+        raise BrepTextUnsupported(f"a TShapes section of {n_shapes} records that reads as {len(shapes)}")
+    root_orient, root_ref, root_loc = root_tok[0][0], int(root_tok[0][1:]), int(root_tok[1])
+    face = shapes[n_shapes - root_ref]
+    if face.kind != "Fa":
+        raise BrepTextUnsupported(f"a root shape of kind {face.kind!r}, not a face")
+    _nat, _tol, surf_idx, surf_loc = face.lines[0].split()[:4]
+    surface = _move(locs[root_loc] @ locs[int(surf_loc)], surfaces[int(surf_idx)])
+    n_wires = sum(1 for _o, ref, _l in face.children if shapes[n_shapes - ref].kind == "Wi")
+    return FaceSurface(surface, root_orient == "-", n_wires, curved_edges)
