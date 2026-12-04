@@ -36,8 +36,48 @@ export function starterSpacesOf(seed: ProceduralDoc | null | undefined): Starter
         .map((s) => Object.fromEntries(KEY_FIELDS.map((k) => [k, s[k] ?? null])) as StarterSpace);
 }
 
-const same = (a: unknown, b: unknown): boolean =>
-    typeof a === "number" || typeof b === "number" ? Number(a) === Number(b) : (a ?? null) === (b ?? null);
+/** Lengths agree to this (scene units, relative to their size): a value written through a form or a
+ *  unit conversion and read back is the same value. */
+const TOLERANCE = 1e-6;
+
+const same = (a: unknown, b: unknown): boolean => {
+    if (typeof a === "number" || typeof b === "number" || (typeof a === "string" && typeof b === "string" && a.trim() !== "" && !Number.isNaN(Number(a)) && !Number.isNaN(Number(b)))) {
+        const x = Number(a);
+        const y = Number(b);
+        return Number.isFinite(x) && Number.isFinite(y) && Math.abs(x - y) <= TOLERANCE * Math.max(1, Math.abs(x), Math.abs(y));
+    }
+    return (a ?? null) === (b ?? null);
+};
+
+/** Starters, each once (a seed and a template, or a sequence's own list, may name the same one). */
+export function mergeStarterSpaces(starters: readonly StarterSpace[]): StarterSpace[] {
+    const out: StarterSpace[] = [];
+    for (const st of starters) {
+        if (!st || typeof st !== "object" || typeof st.NAME !== "string") continue;
+        if (!out.some((o) => KEY_FIELDS.every((k) => same(o[k], st[k])))) out.push(st);
+    }
+    return out;
+}
+
+/** Why the spaces of `doc` that look like a starter were kept (none: nothing kept that looks like
+ *  one): for a one-time note in the console when a replay shows one. */
+export function keptStarterReasons(doc: ProceduralDoc | null | undefined, starters: readonly StarterSpace[]): string[] {
+    const spaces = (doc as {spaces?: unknown} | null | undefined)?.spaces;
+    if (!Array.isArray(spaces)) return [];
+    const reasons: string[] = [];
+    for (const s of spaces as Row[]) {
+        if (!s || typeof s !== "object") continue;
+        const like = starters.find((st) => st.NAME === s.NAME && same(s.STRUCTURE_NAME, st.STRUCTURE_NAME));
+        if (!like) continue;
+        if (!KEY_FIELDS.every((k) => same(s[k], like[k]))) {
+            const moved = KEY_FIELDS.filter((k) => !same(s[k], like[k])).map((k) => `${k} ${JSON.stringify(s[k])} (seed ${JSON.stringify(like[k])})`);
+            reasons.push(`"${String(s.NAME)}" differs from the seed's: ${moved.join(", ")} -- kept as the user's`);
+        } else if (referenced(doc as unknown as Row, String(s.NAME))) {
+            reasons.push(`"${String(s.NAME)}" is built on (something in the model names it) -- kept as the user's`);
+        }
+    }
+    return reasons;
+}
 
 /** Whether `space` is one of `starters`, as the seed made it. */
 export function isStarterSpace(space: unknown, starters: readonly StarterSpace[]): boolean {
@@ -73,7 +113,14 @@ export function withoutStarterSpaces<T extends ProceduralDoc>(doc: T, starters: 
 let current: StarterSpace[] = [];
 
 export function setSequenceStarterSpaces(starters: readonly StarterSpace[]): void {
-    current = [...starters];
+    current = mergeStarterSpaces(starters);
+}
+
+/** A sequence's own `starterSpaces` from a file: the well-formed entries, or none. */
+export function parseStarterSpaces(raw: unknown): StarterSpace[] | undefined {
+    if (!Array.isArray(raw)) return undefined;
+    const list = raw.filter((s): s is Row => !!s && typeof s === "object" && typeof (s as Row).NAME === "string").map((s) => Object.fromEntries(KEY_FIELDS.map((k) => [k, s[k] ?? null])) as StarterSpace);
+    return list.length ? list : undefined;
 }
 
 export const sequenceStarterSpaces = (): readonly StarterSpace[] => current;

@@ -35,6 +35,7 @@ import {recordingToKeys} from "./cameraSmoothing";
 import {listSequenceChannels, sameValue, sequenceChannel, setSequenceAssetScope, type SequenceChannel} from "./sequenceChannels";
 import {applyPatch, asJson, diffJson, type PatchOp} from "./sequenceDiff";
 import type {SequenceModelRef} from "./sequenceModel";
+import {parseStarterSpaces, type StarterSpace} from "./starterCells";
 
 /** The format a sequence is saved in. */
 export const SEQUENCE_FORMAT = "ada.viewer/animated-sequence@2";
@@ -88,6 +89,9 @@ export interface AnimatedSequenceDoc {
      *  once: the replay opens them before it plays (./sequences.ts). Absent in a sequence recorded
      *  before them, which replays its documents under a placeholder id. */
     models?: SequenceModelRef[];
+    /** The starter spaces of the new-model seeds known when it was recorded (./starterCells.ts):
+     *  left out of the replay wherever it is opened, whatever seeds are known there. */
+    starterSpaces?: StarterSpace[];
 }
 
 /** The `models` of a parsed file: the well-formed references, or none. */
@@ -208,6 +212,7 @@ export function parseSequence(text: string): AnimatedSequenceDoc {
         channels[id] = {label: String(c.label ?? id), initial, steps};
     }
     const models = parseModelRefs((d as {models?: unknown}).models);
+    const starterSpaces = parseStarterSpaces((d as {starterSpaces?: unknown}).starterSpaces);
     const camera = d.camera && Array.isArray(d.camera.keys) && d.camera.shot ? {name: String(d.camera.name ?? "Sequence camera"), shot: d.camera.shot, keys: d.camera.keys} : null;
     return {
         format: SEQUENCE_FORMAT,
@@ -220,6 +225,7 @@ export function parseSequence(text: string): AnimatedSequenceDoc {
         channels,
         ...(d.view && Number.isFinite(d.view.width) && Number.isFinite(d.view.height) ? {view: {width: d.view.width, height: d.view.height}} : {}),
         ...(models ? {models} : {}),
+        ...(starterSpaces ? {starterSpaces} : {}),
     };
 }
 

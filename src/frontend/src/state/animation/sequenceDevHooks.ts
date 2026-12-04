@@ -12,6 +12,7 @@ import {activeViewport} from "@/viewport/api/viewportApi";
 import {SEQUENCE_CLOCK_TRACK} from "./animatedSequence";
 import {cameraDirector} from "./cameraDirector";
 import {setRecordSettings, useSceneCameras} from "./sceneCameras";
+import {sequenceStarterSpaces} from "./starterCells";
 import * as sequences from "./sequences";
 
 export interface SequenceDevHooks {
@@ -86,6 +87,8 @@ export function installSequenceDevHooks(): void {
                 clockTracks: playbackClock.state().tracks,
                 sequenceTrack: playbackClock.hasTrack(SEQUENCE_CLOCK_TRACK),
                 cellNames: Object.values(b.cells).map((c) => c.name),
+                // The shell's starter spaces a replay leaves out, as last asked (./starterCells.ts).
+                starters: sequenceStarterSpaces(),
             };
         },
     };
