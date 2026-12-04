@@ -93,8 +93,8 @@ function inStructure(params: Record<string, unknown>, structure: string | undefi
 
 /**
  * A brand-new equipment or opening's own CONDITION_NAMES: "*" (built in every condition), never
- * blank. Batch 6's shared Conditions rule (a UI plugin's own, `conditionScope.ts` on the custom-ui
- * repo; this file only carries the column) reads a blank CONDITION_NAMES as "built only while its
+ * blank. A UI plugin's shared Conditions rule (its own `conditionScope.ts`; this file only
+ * carries the column) reads a blank CONDITION_NAMES as "built only while its
  * structure has no active condition" -- exactly right for an item an Excel import left blank on
  * purpose, but wrong for one just placed in the viewer: a structure that already has a condition
  * active would grey the new box out the moment it lands, ticked yet never built, with no hint why

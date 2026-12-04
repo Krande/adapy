@@ -1,4 +1,4 @@
-// Batch 6: a brand-new equipment or opening gets CONDITION_NAMES ["*"] (built in every
+// A brand-new equipment or opening gets CONDITION_NAMES ["*"] (built in every
 // condition), never blank. A UI plugin's own Conditions rule (custom-ui's conditionScope.ts;
 // this repo only carries the column) reads a blank CONDITION_NAMES as "built only while the
 // item's structure has no active condition" -- right for an Excel import that left it blank on
