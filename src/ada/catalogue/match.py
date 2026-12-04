@@ -39,7 +39,7 @@ were and that the catalogue does not mark a project's own specs apart from share
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 SECTION = "section"
 PLATE = "plate"
@@ -306,6 +306,47 @@ def _result(kind: str, ref: dict, describe: str, candidates: list[dict], alterna
     }
 
 
+# --- what each offered entry is ------------------------------------------------------------------
+#
+# Every candidate and alternative carries ``params``: the catalogue row's own parameters in the
+# reference's naming (a section's COMPLETED as the matcher compares them: BOX ``t`` -> ``t_w`` /
+# ``t_ftop`` / ``t_fbtn``, TUB ``d``/``t`` -> ``r``/``wt``, the HP web ...), and ``differs``: the
+# parameters that disagree with the reference beyond the matcher's tolerance (``type`` for a row of
+# another type). A client compares an entry with the reference at a glance; one that predates the
+# field shows nothing.
+
+
+def _section_params(s: dict, stype: str, need: dict[str, float], opts: MatchOptions) -> dict:
+    st = canon_type(s.get("type"))
+    dims = completed_dims(st, s["dims_mm"]) if s["dims_mm"] else {}
+    differs = ["type"] if stype and st and st != stype else []  # a row with no type is not "another type"
+    if st == stype:
+        differs += [
+            k for k, v in dims.items() if need.get(k) is not None and abs(v - need[k]) > _tol(k, stype, need[k], opts)
+        ]
+    return {"type": s.get("type"), "dims_mm": dims, "differs": differs}
+
+
+def _plate_params(s: dict, t: float | None, opts: MatchOptions) -> dict:
+    st = s["dims_mm"].get("t")
+    differs = ["t"] if t is not None and st is not None and abs(st - t) > opts.plate_tol_mm else []
+    return {"type": "PLATE", "dims_mm": {"t": st} if st is not None else {}, "differs": differs}
+
+
+def _material_params(need: tuple[float | None, float | None, float | None], m: dict, opts: MatchOptions) -> dict:
+    props = {"E_Pa": m["E"], "sig_y_Pa": m["sig_y"], "rho_kg_m3": m["rho"]}
+    differs = [k for k, a in zip(props, need) if not _agree(a, props[k], opts.prop_tol_rel)]
+    return {**{k: v for k, v in props.items() if v is not None}, "differs": differs}
+
+
+def _attach(entries: list[dict], rows: list[dict], params: Callable[[dict], dict]) -> None:
+    by_ref = {r["ref"]: r for r in rows}
+    for e in entries:
+        row = by_ref.get(e["ref"])
+        if row is not None:
+            e["params"] = params(row)
+
+
 def _tie_note(key: str, n: int, how: str) -> str | None:
     if n < 2:
         return None
@@ -386,6 +427,7 @@ def match_section(ref: dict, profiles: list[dict], opts: MatchOptions, *, requir
             continue
         why = "; ".join(c.misses)
         alts.append(_cand(s, None, c.score, f"same name, but {why}" if s["ref"] in contra else why or None))
+    _attach(cands + alts, profiles, lambda s: _section_params(s, stype, need, opts))
     return _result(SECTION, ref, describe, cands, alts, require_gtype, ref.get("catalogue_gtype"), tie)
 
 
@@ -424,7 +466,9 @@ def match_plate(ref: dict, plates: list[dict], opts: MatchOptions) -> dict:
                 cands.append(_cand(s, "match", 0.0, f"t={_fmt(t)}"))
     alts = [_cand(s, None, 0.0, contra.get(s["ref"])) for s in sorted(plates, key=lambda s: str(s["ref"]))
             if s["ref"] not in seen]  # fmt: skip
-    return _result(PLATE, ref, describe, cands, alts[: opts.max_alternatives], False, note=tie)
+    alts = alts[: opts.max_alternatives]
+    _attach(cands + alts, plates, lambda s: _plate_params(s, t, opts))
+    return _result(PLATE, ref, describe, cands, alts, False, note=tie)
 
 
 def match_material(ref: dict, materials: list[dict], opts: MatchOptions) -> dict:
@@ -477,7 +521,9 @@ def match_material(ref: dict, materials: list[dict], opts: MatchOptions) -> dict
                 seen.add(c["ref"])
                 cands.append(c)
     alts = [_cand(m, None, 0.0, None) for m in sorted(materials, key=lambda m: str(m["ref"])) if m["ref"] not in seen]
-    return _result(MATERIAL, ref, " ".join(parts), cands, alts[: opts.max_alternatives], False)
+    alts = alts[: opts.max_alternatives]
+    _attach(cands + alts, materials, lambda m: _material_params((e, fy, rho), m, opts))
+    return _result(MATERIAL, ref, " ".join(parts), cands, alts, False)
 
 
 def match_references(
