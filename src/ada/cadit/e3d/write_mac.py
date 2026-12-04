@@ -179,6 +179,12 @@ def _gtype_from_section(sec_key: str) -> str:
     return re.match(r"[A-Za-z]+", sec_key).group(0).upper()
 
 
+#: The PLOOP justification the macro writes: the loop's plane is the plate's BOTTOM face (adapy's
+#: plate occupies [0, t] along +normal from its outline). E3D's TOP / UTOP put the steel on the other
+#: side of the plane, a whole thickness away.
+PANEL_SJUS = "UBOT"
+
+
 def _plate_vertices(plate: Plate) -> list[str]:
     """
     Return (list_of_E-N-U_strings, thickness_mm) for the given plate.
@@ -186,7 +192,7 @@ def _plate_vertices(plate: Plate) -> list[str]:
     # vertices
     verts: list[Point] = plate.poly.points2d
 
-    # enforce CCW order in E-N plane so SJUS UTOP works the same everywhere
+    # enforce CCW order about the panel's Z (the plate's local 2D frame) so SJUS reads the same everywhere
     verts_ccw = list(verts) if _area_2d_z(verts) >= 0 else list(reversed(verts))
 
     return [_coord_e_n_u(v, plate.units) for v in verts_ccw]
@@ -405,7 +411,11 @@ class E3DWriter:
             f"MATREF {matref}",
             "new PLOOP",
             f"HEIG {panel_thick:.0f}mm",
-            "SJUS UTOP",
+            # adapy extrudes a plate from its outline along +normal: the steel is [0, t] above the
+            # PLOOP's plane, i.e. the plane is the plate's BOTTOM face. E3D draws UTOP as [-t, 0] -- the
+            # other side, a whole thickness off (seen in E3D's own RVM of an import: a 8 mm deck plate
+            # drawn at z -1300..-1292 for a model plate at -1300..-1308, ORI Z down). UBOT is [0, t].
+            f"SJUS {PANEL_SJUS}",
         ]
 
         for i, v in enumerate(verts_enu, start=1):
