@@ -55,6 +55,7 @@ from .routes.deps import (  # noqa: F401 — _merge_spec re-exported for tests/i
 )
 from .routes.element_links import router as element_links_router
 from .routes.equipment_types import router as equipment_types_router
+from .routes.fea_objects import router as fea_objects_router
 from .routes.export_selection import router as export_selection_router
 from .routes.fea import router as fea_router
 from .routes.job_storage import router as job_storage_router
@@ -580,6 +581,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Per-scope catalogs the cellbuilder places by slug, and the procedural-engine registry
     # (routes/equipment_types.py, routes/system_templates.py, routes/procedural_engines.py).
     api.include_router(equipment_types_router)
+    api.include_router(fea_objects_router)
     api.include_router(system_templates_router)
     api.include_router(procedural_engines_router)
 

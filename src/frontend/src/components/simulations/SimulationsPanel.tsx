@@ -29,7 +29,10 @@ import { activeModeDef, activeShellMode, shellModesVersion, subscribeShellModes 
 import { makePluginContext } from "@/plugins/context";
 import { activateMode, modeOffered } from "@/plugins/pluginModes";
 import { openResultButtonLabel, resolveSimulationProviderUi, type AdaPluginContext } from "@/plugins/registry";
+import type { ScopeUrl } from "@/services/api/client";
 import { filesApi } from "@/services/api/files";
+import { isFeaObjectKey } from "@/services/simulations/feaObject";
+import { runFeaOn } from "@/services/simulations/runFeaOn";
 import {
   isActiveRun,
   type SimulationArtefact,
@@ -130,6 +133,9 @@ function usePluginContextFor(): (pluginId: string) => AdaPluginContext {
   return (pluginId) => makePluginContext(pluginId, stores, theme);
 }
 
+/** A result file the FEA result view opens. */
+const FEA_RESULT_FILE = /\.(rmed|sin|sif|odb|frd|sqlite)$/i;
+
 const ArtefactList: React.FC<{ scope: string; artefacts: readonly SimulationArtefact[] }> = ({ scope, artefacts }) => {
   const [error, setError] = useState<string | null>(null);
   if (artefacts.length === 0) return null;
@@ -156,6 +162,23 @@ const ArtefactList: React.FC<{ scope: string; artefacts: readonly SimulationArte
             {a.partial ? " · partial" : ""}
             {a.size != null ? ` · ${sizeLabel(a.size)}` : ""}
           </span>
+          {/* Each result of a run opens on its own: a run split by analysis (Sestra's static and modes)
+              has one per analysis. */}
+          {a.role === "result" && !a.partial && FEA_RESULT_FILE.test(a.name) && (
+            <button
+              type="button"
+              className={BUTTON}
+              data-open-result={a.name}
+              onClick={() => {
+                setError(null);
+                import("@/utils/scene/handlers/load_fea_streaming")
+                  .then(({ load_fea_with_defaults }) => load_fea_with_defaults(a.key))
+                  .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+              }}
+            >
+              Open
+            </button>
+          )}
         </li>
       ))}
       {error && <li className="text-[var(--ada-fail)] break-words">{error}</li>}
@@ -295,6 +318,17 @@ const RunRow: React.FC<{
           {subjectLabel && (
             <div className="text-[var(--ada-panel-text-muted)]">
               On {subjectLabel} <span className="text-[var(--ada-panel-text-muted)]">· {run.subject?.kind}</span>
+              {run.subject && isFeaObjectKey(run.subject.key) && (
+                <button
+                  type="button"
+                  className={`${BUTTON} ml-1`}
+                  title="Open the FEA object this run was started from: its settings and all its runs"
+                  data-open-fea-object
+                  onClick={() => void runFeaOn(scope as ScopeUrl, run.subject!.key).catch((e) => setOpenError(String(e)))}
+                >
+                  Open FEA object
+                </button>
+              )}
             </div>
           )}
           <div className="text-[var(--ada-panel-text-muted)]">
@@ -416,6 +450,8 @@ const StartForm: React.FC<{ scope: string; provider: SimulationProviderInfo; sub
               inputs,
               ...(kind ? { kind } : {}),
               ...(subject ? { subject: { kind: subject.kind, key: subject.key } } : {}),
+              // An FEA object's runs are filed in its batch: the object lists them by its id.
+              ...(subject?.batch && !cannotTake ? { batch: subject.batch } : {}),
             })
           }
         >

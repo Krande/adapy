@@ -387,6 +387,14 @@ class ConversionReport:
 _active: contextvars.ContextVar[ConversionReport | None] = contextvars.ContextVar("ada_conversion_report", default=None)
 
 
+def is_collecting() -> bool:
+    """Whether a :func:`collect` block is open: what a writer reports reaches someone who asked for it.
+
+    A writer that would leave something out may do so with a finding only then; otherwise the finding is
+    a log line nobody reads, and the writer refuses instead (the Sesam writer's left-out steps)."""
+    return _active.get() is not None
+
+
 def current() -> ConversionReport:
     """The report being collected, or a throwaway that only logs.
 

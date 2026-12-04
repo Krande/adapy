@@ -110,6 +110,23 @@ def written_step(steps: Sequence[Step]) -> Step | None:
     return steps[0] if steps else None
 
 
+class SesamStepsNotWritten(ValueError):
+    """A Sesam deck holds one analysis, and these steps would not be in it.
+
+    ``left_out`` are the steps the deck cannot hold (:func:`written_steps`). Run them as decks of their own:
+    ``ada.fem.analysis.split_by_analysis`` divides an analysis into one per analysis, which is what the FEA
+    worker and the FEA object's export do."""
+
+    def __init__(self, steps: Sequence[Step], left_out: Sequence[Step]):
+        self.steps = list(steps)
+        self.left_out = list(left_out)
+        names = ", ".join(f"{s.name} ({s.type})" for s in self.left_out)
+        super().__init__(
+            f"a Sesam deck holds one analysis: {names} would not be written. Write one deck per analysis "
+            "(ada.fem.analysis.split_by_analysis), or pass metadata sesam_omit_steps=True to leave them out"
+        )
+
+
 def written_steps(steps: Sequence[Step]) -> list[Step]:
     """The steps a Sesam conversion writes: the first (:func:`written_step`), and when it is static every static step
     after it up to the first that is not, or that has boundary conditions of its own -- each becomes load cases of the

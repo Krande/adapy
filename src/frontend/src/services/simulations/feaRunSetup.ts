@@ -150,8 +150,8 @@ export function setupProblems(setup: FeaSetup, inputs: readonly string[]): strin
   if (!model) out.push("Choose the model (a mesh) to analyse");
   else if (setup.run_deck_as_is && !DECK_SUFFIXES.some((s) => model.toLowerCase().endsWith(s)))
     out.push("A deck run unchanged is an Abaqus .inp or a Code_Aster .comm+.med zip");
-  else if (!setup.run_deck_as_is && !MODEL_SUFFIXES.some((s) => model.toLowerCase().endsWith(s)))
-    out.push("The model is a mesh: .FEM, .inp or .med");
+  else if (!setup.run_deck_as_is && ![...MODEL_SUFFIXES, ".adafea"].some((s) => model.toLowerCase().endsWith(s)))
+    out.push("The model is a mesh: .FEM, .inp or .med (or an FEA object)");
   if (setup.run_deck_as_is) return out;
 
   if (setup.steps.length === 0) out.push("Add at least one analysis step");
@@ -219,7 +219,8 @@ export const FEM_MODEL_KIND = "fem-model";
  *  as the server tells it (`FEM_MODEL_SUFFIXES`). A run's own artefacts are not offered. */
 export function isFemModelKey(key: string): boolean {
   if (key.startsWith("_simulations/")) return false;
-  return MODEL_SUFFIXES.some((s) => key.toLowerCase().endsWith(s));
+  // An ADA Studio FEA object (`.adafea`) is a fem-model too: a mesh by reference with its settings.
+  return [...MODEL_SUFFIXES, ".adafea"].some((s) => key.toLowerCase().endsWith(s));
 }
 
 /** The model a run of this form is on: the chosen subject (a mesh offered with "Run FEA on this"),

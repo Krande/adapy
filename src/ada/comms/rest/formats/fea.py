@@ -110,6 +110,35 @@ class ArtefactUploader:
                 self._error = exc
 
 
+#: Where a Sesam result's SESTRA.LIS (its eigenfrequencies) is kept beside it in storage: the same
+#: folder, or a simulation run's ``logs/`` beside its artefacts.
+SESTRA_LIS_CANDIDATES = ("SESTRA.LIS", "logs/SESTRA.LIS")
+
+
+def sestra_lis_keys(source_key: str) -> list[str]:
+    """The storage keys a ``.SIN``'s SESTRA.LIS may be at, nearest first."""
+    folder = source_key.rsplit("/", 1)[0] + "/" if "/" in source_key else ""
+    return [folder + c for c in SESTRA_LIS_CANDIDATES]
+
+
+async def fetch_sestra_lis(storage, scope, source_key: str, dest_dir: pathlib.Path) -> pathlib.Path | None:
+    """Put the ``.SIN``'s SESTRA.LIS beside the local source, where the Sesam reader looks for the
+    eigenfrequencies (``read_lis_eigen_data``). A mode set baked without it is labelled by mode number only.
+    None when there is none; never fails the bake."""
+    for key in sestra_lis_keys(source_key):
+        try:
+            if not await storage.exists(scope, key):
+                continue
+            data = await storage.get_bytes(scope, key)
+        except Exception:  # noqa: BLE001 - the frequencies are an extra; the bake stands without them
+            logger.info("fea bake: could not read %s", key, exc_info=True)
+            continue
+        target = dest_dir / "SESTRA.LIS"
+        target.write_bytes(data)
+        return target
+    return None
+
+
 async def _run_fea_artefact_bake(
     *,
     job: Job,
@@ -248,6 +277,9 @@ async def _run_fea_artefact_bake(
 
         src_path = pathlib.Path(progressive.path)
         unregister = register_progressive_file(progressive)
+
+    if pathlib.PurePosixPath(job.source_key).suffix.lower() == ".sin":
+        await fetch_sestra_lis(storage, scope, job.source_key, pathlib.Path(src_path).parent)
 
     bake_dir = pathlib.Path(tempfile.mkdtemp(prefix="fea-bake-"))
     try:

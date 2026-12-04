@@ -120,6 +120,7 @@ def to_fem(assembly, name, analysis_dir=None, metadata=None, model_data_only=Fal
     from .write_springs import property_records
     from .write_springs import spring_matnos as spring_matnos_for
     from .write_steps import (
+        SesamStepsNotWritten,
         free_dofs_lower_bound,
         report_steps,
         write_sestra_inp,
@@ -181,6 +182,19 @@ def to_fem(assembly, name, analysis_dir=None, metadata=None, model_data_only=Fal
     # step used to be dropped with a log line, and an explicit or dynamic first step raised.
     steps = list(assembly.fem.steps) + ([] if assembly.fem is part.fem else list(part.fem.steps))
     step = written_step(steps)
+    # A deck that would leave an analysis step out is refused unless the caller collects the conversion
+    # report (where the omission is said, step by step: a format conversion) or asks for it (metadata
+    # ``sesam_omit_steps=True``). Otherwise the omission was a log line: written, Sestra ran the first
+    # analysis, ended "successfully", and the steps after it were simply missing from the results (static +
+    # eigen gave no modes). Split the analysis into one deck per analysis instead
+    # (``ada.fem.analysis.split_by_analysis``). The FEM file alone (``model_data_only``) drops no step.
+    from ada.fem.formats.conversion_report import is_collecting
+
+    if not model_data_only and not metadata.get("sesam_omit_steps") and not is_collecting():
+        kept = written_steps(steps)
+        left_out = [s for s in steps if all(s is not k for k in kept)]
+        if left_out:
+            raise SesamStepsNotWritten(steps, left_out)
     # ``model_data_only``: the FEM file alone, no Sestra control file beside it.
     sestra_inp = (
         not model_data_only

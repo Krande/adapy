@@ -117,7 +117,7 @@ export function useDragAndMenus(p: {
             onConvert: onConvert ? () => onConvert(f.name) : undefined,
             onRunFea:
                 runtime.isRestMode() && isFemModelKey(f.name)
-                    ? () => runFeaOn(scopeUrlPart(useScopeStore.getState().current), f.name)
+                    ? () => void runFeaOn(scopeUrlPart(useScopeStore.getState().current), f.name)
                     : undefined,
             onCancelLoad: cancelLoadFor?.(f.name),
             onDismissLoadStatus: dismissLoadFor?.(f.name),

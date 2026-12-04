@@ -193,10 +193,14 @@ export function buildFileMenuItems(
         });
     }
     if (ctx.onRunFea) {
+        const feaObject = file.name.toLowerCase().endsWith(".adafea");
         items.push({
             key: "run-fea",
-            label: "Run FEA on this…",
-            title: "Analyse this mesh: open the Simulations panel with it chosen for an FEA provider.",
+            // An ADA Studio FEA object opens with its settings, its run history and its exports.
+            label: feaObject ? "Open FEA object" : "Run FEA on this…",
+            title: feaObject
+                ? "Open this FEA object: its mesh, its settings and every run started from it; run it on any FEA provider or export its decks."
+                : "Analyse this mesh: open the Simulations panel with it chosen for an FEA provider.",
             onClick: ctx.onRunFea,
         });
     }

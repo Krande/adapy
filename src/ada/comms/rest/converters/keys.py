@@ -170,7 +170,7 @@ _FEA_ARTEFACT_SUFFIX = ".fea/"
 # labels, ...) instead of serving its old artefacts forever. A pinned copy of
 # ``ada.fem.results.artefacts.FEA_BAKE_VERSION`` — the slim API container
 # cannot import ada.fem — kept equal by a test.
-EXPECTED_FEA_BAKE_VERSION = 6
+EXPECTED_FEA_BAKE_VERSION = 7
 
 
 #: How much of a stored manifest's DECOMPRESSED head the API reads to find its
@@ -497,6 +497,8 @@ def is_subject_key(key: str) -> bool:
     from ada.simulation.subjects import SUBJECT_KINDS
 
     name = key.lstrip("/").rsplit("/", 1)[-1].lower()
+    if name.endswith(".adafea"):  # an ADA Studio FEA object (ada.simulation.fea_object): a fem-model subject
+        return True
     return any(name.endswith(f".{kind}.json") or name.endswith(f".{kind}.json.gz") for kind in SUBJECT_KINDS)
 
 

@@ -99,8 +99,9 @@ WELD_ASSEMBLY_MEDIA_TYPE = "application/json"
 #: own; an FEA provider says in its parameters what it adds to them. The format is the file's suffix.
 FEM_MODEL_KIND = "fem-model"
 FEM_MODEL_MEDIA_TYPE = "application/octet-stream"
-#: The suffixes (lower case) of a ``fem-model`` subject's file, by FEM format.
-FEM_MODEL_SUFFIXES = {".fem": "sesam", ".inp": "abaqus", ".med": "code_aster"}
+#: The suffixes (lower case) of a ``fem-model`` subject's file, by FEM format. ``.adafea`` is the ADA Studio FEA
+#: object (``ada.simulation.fea_object``): a mesh by reference plus its analysis settings, solved by any FEA provider.
+FEM_MODEL_SUFFIXES = {".fem": "sesam", ".inp": "abaqus", ".med": "code_aster", ".adafea": "ada-fea"}
 
 
 def is_fem_model_key(key: str) -> bool:
@@ -143,7 +144,8 @@ SUBJECT_KINDS: dict[str, SubjectKind] = {
             FEM_MODEL_KIND,
             "FE model",
             "A finite element mesh in a format ada.fem reads: a Sesam .FEM deck (the viewer's Mesh), an "
-            "Abaqus .inp or a Code_Aster .med. An FEA provider that accepts it analyses it.",
+            "Abaqus .inp or a Code_Aster .med; or an ADA Studio FEA object (.adafea: a mesh by reference "
+            "with its analysis settings). An FEA provider that accepts it analyses it.",
             FEM_MODEL_MEDIA_TYPE,
         ),
     )

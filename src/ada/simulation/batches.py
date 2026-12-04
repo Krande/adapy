@@ -47,8 +47,9 @@ __all__ = [
 ]
 
 BATCHES_PREFIX = f"{RUNS_PREFIX}_batches/"
-#: What a batch can be started from.
-BATCH_SOURCE_KINDS = ("group", "node")
+#: What a batch can be started from. ``fea-object``: an ADA Studio FEA object (``ada.simulation.fea_object``),
+#: whose runs are its batch (``fea-<object id>``), so the object lists them by its id.
+BATCH_SOURCE_KINDS = ("group", "node", "fea-object")
 
 _BATCH_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _MAX_LABEL = 200
