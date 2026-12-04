@@ -26,7 +26,7 @@ import {createPortal} from "react-dom";
 import {Rnd} from "react-rnd";
 
 import {clampRect, defaultRect, parseStoredRect, type Extent, type WindowRect} from "@/assets/floatingWindow";
-import {pointerOf} from "@/layout/dockDrag";
+import {DOCK_DRAG_THRESHOLD_PX, pointerOf} from "@/layout/dockDrag";
 import {useWindowDock} from "./PanelFrame";
 import {useIsNarrow} from "@/utils/useIsMobile";
 
@@ -122,6 +122,7 @@ export function FloatingWindow({
   onActivate,
   children,
 }: FloatingWindowProps) {
+  const dragFrom = useRef<DragFrom | null>(null);
   const dock = useWindowDock();
   const dragMove = onDragMove ?? dock?.onDragMove;
   const dragEnd = onDragEnd ?? dock?.onDragEnd;
@@ -173,7 +174,7 @@ export function FloatingWindow({
         style={overlay ? style : {zIndex, ...style}}
         dragHandleClassName={dragHandleClassName}
         {...activation(onActivate)}
-        {...dragReport(dragMove)}
+        {...dragReport(dragMove, dragFrom)}
         onDragStop={(e, d) => {
           const p = dragEnd ? pointerOf(e) : null;
           if (p && dragEnd!(p)) return;
@@ -196,13 +197,38 @@ export function FloatingWindow({
   );
 }
 
-/** `Rnd`'s drag handler reporting the pointer, passed only when set. */
-function dragReport(onDragMove?: (pointer: {x: number; y: number}) => void): {onDrag?: (e: unknown) => void} {
+/** Where a title-bar drag began, and whether it has travelled far enough to be reported. */
+type DragFrom = {x: number; y: number; on: boolean};
+
+/** Has a drag from `from` to `p` travelled the dock threshold (`DOCK_DRAG_THRESHOLD_PX`). */
+export function pastDragThreshold(from: {x: number; y: number}, p: {x: number; y: number}, threshold = DOCK_DRAG_THRESHOLD_PX): boolean {
+  return Math.hypot(p.x - from.x, p.y - from.y) >= threshold;
+}
+
+/**
+ * `Rnd`'s drag handlers reporting the pointer, passed only when set. Nothing is reported until the
+ * pointer has travelled the threshold from the press, so a click on the title bar (or a twitch)
+ * never brings up the drop targets.
+ */
+function dragReport(
+  onDragMove: ((pointer: {x: number; y: number}) => void) | undefined,
+  from: React.RefObject<DragFrom | null>,
+): {onDragStart?: (e: unknown) => void; onDrag?: (e: unknown) => void} {
   if (!onDragMove) return {};
   return {
+    onDragStart: (e: unknown) => {
+      const p = pointerOf(e);
+      from.current = p ? {...p, on: false} : null;
+    },
     onDrag: (e: unknown) => {
       const p = pointerOf(e);
-      if (p) onDragMove(p);
+      if (!p) return;
+      const f = from.current;
+      if (f && !f.on) {
+        if (!pastDragThreshold(f, p)) return;
+        f.on = true;
+      }
+      onDragMove(p);
     },
   };
 }
@@ -239,6 +265,7 @@ function UncontrolledWindow({
   children,
 }: Omit<FloatingWindowProps, "children" | "remember" | "fullScreenWhenNarrow"> & {children: React.ReactNode}) {
   const first = useRef<WindowRect | null>(null);
+  const dragFrom = useRef<DragFrom | null>(null);
   if (first.current === null) {
     const r = typeof initialRect === "function" ? initialRect() : initialRect;
     first.current = r ?? defaultRect(viewport(), {width: 800, height: 600}, minSize ?? {width: 0, height: 0});
@@ -252,7 +279,7 @@ function UncontrolledWindow({
       style={overlay ? style : {zIndex, ...style}}
       dragHandleClassName={dragHandleClassName}
       {...activation(onActivate)}
-      {...dragReport(onDragMove)}
+      {...dragReport(onDragMove, dragFrom)}
       {...dropReport(onDragEnd)}
     >
       {children}

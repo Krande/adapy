@@ -194,6 +194,12 @@ export interface LayoutPrefs {
   markingMenuByShell?: Record<string, boolean>;
   /** A composed shell's global panels, open state and size, by shell id. Absent: each mode's starting state. */
   globalPanels?: Record<string, GlobalPanelsPrefs>;
+  /**
+   * Clean panels (`./cleanPanels`): panel headers show their title only, and their actions (float,
+   * dock, move, pop out, minimise, close...) are in the header's right-click menu and the palette.
+   * Not per shell: a person's taste follows them across UIs. Absent: off.
+   */
+  cleanPanels?: boolean;
 }
 
 /**

@@ -742,6 +742,13 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          runner. A shell may name it in its layout, `reveal` it on `onCompileFailed`, or keep its
 //          own panel around `CompileLogView`. Additive: an older core has no such id (a shell asks
 //          `getPanel` first).
+//          Also in 1.46.0: clean panels, the user's setting (`LayoutPrefs.cleanPanels`, default off):
+//          core's panel headers show their title only, and their actions are in the header's
+//          right-click menu (in normal mode too) and in the palette. A shell's own window frame gets
+//          the same by passing its actions as data, `WindowFrame`'s new `menuActions` / `onClose`;
+//          an `actions` node it passes is drawn as before in both modes. A grid node's edge drop
+//          zones are now a fraction of the node clamped in px (`dropTargetAt`), and a window's
+//          title-bar drag reports nothing to `onDragMove` before 5 px of travel. Additive.
 export const PLUGIN_API_VERSION = "1.46.0";
 
 /** What the Simulations panel writes on a run's open-result button. */

@@ -24,7 +24,9 @@
 import React, {Suspense, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 
+import {panelMenuItems, useCleanPanels, usePanelActionCommands} from "@/layout/cleanPanels";
 import type {PanelAction, PanelFrameProps, PanelMenuItem} from "@/layout/panel";
+import {getPanel} from "@/layout/registry";
 import {useUiFrozen} from "@/layout/uiFreeze";
 import {PANEL_ACTIONS_ATTR, ZONE_ATTR, ZONE_PANEL_ATTR} from "@/layout/zoneKeys";
 import {
@@ -90,12 +92,186 @@ export function usePanelHeaderActions(): readonly PanelAction[] {
 
 const NO_ACTIONS: readonly PanelAction[] = [];
 
-/** The layout host's actions in a panel's own header; nothing when it offers none. */
+/**
+ * The layout host's actions in a panel's own header; nothing when it offers none. The header row it
+ * sits in also opens them as a right-click menu, and in clean-panel mode (`@/layout/cleanPanels`)
+ * that menu (and the palette) is the only place they are: the buttons are not drawn.
+ */
 export function PanelHeaderActions() {
   const panelId = useContext(PanelHeaderActionsContext)?.panelId;
   const actions = usePanelHeaderActions();
+  const clean = useCleanPanels();
+  const anchor = useRef<HTMLSpanElement>(null);
+  const items = panelMenuItems(actions);
+  const ctx = usePanelContextMenu(() => items);
+  usePanelActionCommands(panelId, panelId ? getPanel(panelId)?.title : undefined, items);
+  const open = ctx.openAt;
+  useEffect(() => {
+    // The header row is the panel's own markup: the menu is put on it from here.
+    const row = anchor.current?.parentElement;
+    if (!row || actions.length === 0) return;
+    const onMenu = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      open(e.clientX, e.clientY);
+    };
+    row.addEventListener("contextmenu", onMenu);
+    row.setAttribute(PANEL_HEADER_MENU_ATTR, "");
+    return () => {
+      row.removeEventListener("contextmenu", onMenu);
+      row.removeAttribute(PANEL_HEADER_MENU_ATTR);
+    };
+  }, [actions, open]);
   if (actions.length === 0) return null;
-  return <WindowHeaderActions panelId={panelId}>{actions.map(actionButton)}</WindowHeaderActions>;
+  return (
+    <>
+      {!clean && <WindowHeaderActions panelId={panelId}>{actions.map(actionButton)}</WindowHeaderActions>}
+      <span ref={anchor} hidden />
+      {ctx.menu}
+    </>
+  );
+}
+
+/** On a panel header whose right-click opens its actions' menu. */
+export const PANEL_HEADER_MENU_ATTR = "data-panel-header-menu";
+
+/** Where a context menu opened, and what it lists. */
+interface ContextMenuAt {
+  x: number;
+  y: number;
+}
+
+/**
+ * A header's right-click menu: `onContextMenu` for the header element (or `openAt` from a listener),
+ * and the menu to render while it is open. Lists `items()` as they are when it opens; with none,
+ * the browser's own menu is left alone.
+ */
+export function usePanelContextMenu(items: () => readonly PanelMenuItem[]): {
+  onContextMenu: (e: React.MouseEvent) => void;
+  openAt: (x: number, y: number) => void;
+  menu: React.ReactNode;
+} {
+  const [at, setAt] = useState<ContextMenuAt | null>(null);
+  const read = useRef(items);
+  read.current = items;
+  const openAt = React.useCallback((x: number, y: number) => {
+    if (read.current().length > 0) setAt({x, y});
+  }, []);
+  const onContextMenu = (e: React.MouseEvent) => {
+    if (read.current().length === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setAt({x: e.clientX, y: e.clientY});
+  };
+  const menu = at ? <PanelContextMenu at={at} items={read.current()} onClose={() => setAt(null)} /> : null;
+  return {onContextMenu, openAt, menu};
+}
+
+/**
+ * The right-click menu itself, on the page body at the pointer (moved in to stay on screen). Arrows,
+ * Home and End move between the items, Right opens a submenu and Left closes it, Esc or a press
+ * elsewhere closes the menu.
+ */
+export function PanelContextMenu({at, items, onClose}: {at: ContextMenuAt; items: readonly PanelMenuItem[]; onClose(): void}) {
+  const menu = useRef<HTMLDivElement>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const list = () => Array.from(menu.current?.querySelectorAll<HTMLElement>(`[role="${MENU_ITEM}"]:not([disabled])`) ?? []);
+  useLayoutEffect(() => {
+    const m = menu.current;
+    if (!m) return;
+    const w = m.offsetWidth;
+    const h = m.offsetHeight;
+    m.style.left = `${Math.max(4, Math.min(at.x, window.innerWidth - w - 4))}px`;
+    m.style.top = `${Math.max(4, Math.min(at.y, window.innerHeight - h - 4))}px`;
+  }, [at, expanded]);
+  useEffect(() => {
+    list()[0]?.focus();
+    const away = (e: PointerEvent) => {
+      if (!menu.current?.contains(e.target as Node)) onClose();
+    };
+    document.addEventListener("pointerdown", away, true);
+    return () => document.removeEventListener("pointerdown", away, true);
+  }, []);
+  useEffect(() => {
+    if (expanded) menu.current?.querySelector<HTMLElement>(`[role="group"] [role="${MENU_ITEM}"]:not([disabled])`)?.focus();
+  }, [expanded]);
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const all = list();
+    const i = all.indexOf(document.activeElement as HTMLElement);
+    const go = (j: number) => all[(j + all.length) % all.length]?.focus();
+    if (e.key === "ArrowDown") go(i + 1);
+    else if (e.key === "ArrowUp") go(i - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(all.length - 1);
+    else if (e.key === "Escape" || e.key === "Tab") onClose();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  return createPortal(
+    <div
+      ref={menu}
+      role="menu"
+      aria-label="Panel actions"
+      data-panel-context-menu=""
+      className="fixed z-[70] min-w-48 rounded-md border border-gray-600 bg-gray-800 py-1 text-sm text-white shadow-lg"
+      style={{left: at.x, top: at.y}}
+      onKeyDown={onKeyDown}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {items.map((item) => {
+        if (!item.items) return <MenuItemButton key={item.id} item={item} onRun={onClose} />;
+        const open = expanded === item.id;
+        const sub = open ? subItems(item) : [];
+        return (
+          <React.Fragment key={item.id}>
+            <button
+              type="button"
+              role={MENU_ITEM}
+              disabled={item.disabled}
+              aria-haspopup="menu"
+              aria-expanded={open}
+              data-submenu={item.id}
+              className={MENU_ITEM_CLASS}
+              onClick={() => setExpanded(open ? null : item.id)}
+              onKeyDown={(e) => {
+                if (e.key !== "ArrowRight" || open) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setExpanded(item.id);
+              }}
+            >
+              <span className="w-2" aria-hidden="true" />
+              <span className="flex-1">{item.label}</span>
+              <span aria-hidden="true" className="text-gray-400">
+                {open ? "▾" : "▸"}
+              </span>
+            </button>
+            {open && (
+              <div role="group" aria-label={item.label} className="border-l border-gray-600 ml-4">
+                {sub.length === 0 ? (
+                  <div className="px-3 py-1.5 text-gray-500">Nothing to choose</div>
+                ) : (
+                  sub.map((s) => (
+                    <MenuItemButton
+                      key={s.id}
+                      item={s}
+                      onRun={onClose}
+                      onBack={() => {
+                        setExpanded(null);
+                        menu.current?.querySelector<HTMLElement>(`[data-submenu="${item.id}"]`)?.focus();
+                      }}
+                    />
+                  ))
+                )}
+              </div>
+            )}
+          </React.Fragment>
+        );
+      })}
+    </div>,
+    document.body,
+  );
 }
 
 /** An action's title-bar button: a menu button when it has a menu. */
@@ -416,6 +592,15 @@ export interface WindowFrameProps {
   dragHandleClassName?: string | null;
   /** Title-bar buttons, after the title. */
   actions?: React.ReactNode;
+  /**
+   * The title bar's actions as data instead of `actions`: drawn as its buttons, listed in its
+   * right-click menu and the palette, and in clean-panel mode in the menu and the palette only.
+   */
+  menuActions?: readonly PanelAction[];
+  /** With `menuActions`: the close button (and the menu's Close). */
+  onClose?: () => void;
+  /** The panel the window shows, for the palette's commands; the host's panel by default. */
+  panelId?: string;
   children?: React.ReactNode;
 }
 
@@ -457,25 +642,59 @@ export function WindowDockActions() {
   return <WindowHeaderActions panelId={dock.panelId}>{dock.actions.map(actionButton)}</WindowHeaderActions>;
 }
 
-/** A floating window's card: title bar over a body that may load lazily. */
-export function WindowFrame({title, subtitle, dragHandleClassName, actions, children}: WindowFrameProps) {
+/**
+ * A floating window's card: title bar over a body that may load lazily. The whole title bar drags
+ * the window (minus its buttons); right-click it for its actions. In clean-panel mode the host's
+ * actions and `menuActions` are not drawn as buttons, so the bar is a drag strip end to end; a
+ * caller's own `actions` node stays, as nothing else would reach it.
+ */
+export function WindowFrame({title, subtitle, dragHandleClassName, actions, menuActions, onClose, panelId, children}: WindowFrameProps) {
   const dock = useWindowDock();
   const frozen = useUiFrozen();
-  const offered = dock && !frozen && dock.actions.length > 0;
+  const clean = useCleanPanels();
+  const offered = !!dock && !frozen && dock.actions.length > 0;
+  const own = frozen ? NO_ACTIONS : (menuActions ?? NO_ACTIONS);
+  const items = panelMenuItems([...(offered ? dock!.actions : NO_ACTIONS), ...own], onClose);
+  const ctx = usePanelContextMenu(() => items);
+  const id = panelId ?? dock?.panelId;
+  usePanelActionCommands(id, typeof title === "string" ? title : id ? getPanel(id)?.title : undefined, items);
+  const close = onClose && (
+    <WindowHeaderButton onClick={onClose} title="Close" ariaLabel="Close panel">
+      <CloseGlyph />
+    </WindowHeaderButton>
+  );
+  const ownButtons =
+    !clean && (own.length > 0 || close) ? (
+      <WindowHeaderActions>
+        {own.map(actionButton)}
+        {close}
+      </WindowHeaderActions>
+    ) : null;
+  const trailing = (
+    <>
+      {actions}
+      {ownButtons}
+    </>
+  );
   return (
     <div className={WINDOW_CARD} {...windowDockAttrs(dock)}>
-      <div className={windowHeaderClass(dragHandleClassName)}>
+      <div
+        className={windowHeaderClass(dragHandleClassName)}
+        onContextMenu={ctx.onContextMenu}
+        {...(items.length > 0 ? {[PANEL_HEADER_MENU_ATTR]: ""} : {})}
+      >
         <span className="font-medium text-sm truncate">{title}</span>
         {subtitle != null && <span className="hidden sm:inline text-xs text-gray-400 truncate">{subtitle}</span>}
-        {offered ? (
-          <div className="ml-auto flex items-center gap-1" {...{[PANEL_ACTIONS_ATTR]: dock.panelId}}>
-            {dock.actions.map(actionButton)}
-            {actions}
+        {offered && !clean ? (
+          <div className="ml-auto flex items-center gap-1" {...{[PANEL_ACTIONS_ATTR]: dock!.panelId}}>
+            {dock!.actions.map(actionButton)}
+            {trailing}
           </div>
         ) : (
-          actions
+          trailing
         )}
       </div>
+      {ctx.menu}
       <div className="flex-1 min-h-0 overflow-hidden" {...panelBodyAttrs}>
         <WindowDockContext.Provider value={null}>
           <Suspense fallback={<div className="p-4 text-sm text-gray-400">Loading…</div>}>{children}</Suspense>
@@ -491,42 +710,50 @@ export function WindowFrame({title, subtitle, dragHandleClassName, actions, chil
  * from the host (float, dock to..., close), so the frame has no opinion on them.
  */
 export function PanelFrame({panelId, title, host, actions, onClose, dragHandleClassName, children}: PanelFrameProps) {
-  const frozen = useUiFrozen();
-  const buttons = (frozen ? NO_ACTIONS : actions).map(actionButton);
-  const close = onClose && (
-    <WindowHeaderButton onClick={onClose} title="Close" ariaLabel="Close panel">
-      <CloseGlyph />
-    </WindowHeaderButton>
-  );
+  // Frozen: no rearranging actions, as buttons or in the menu; close stays.
+  const own = useUiFrozen() ? NO_ACTIONS : actions;
   if (host.kind === "float" || host.kind === "window") {
     return (
-      <WindowFrame
-        title={title}
-        dragHandleClassName={dragHandleClassName}
-        actions={
-          (buttons.length > 0 || close) && (
-            <WindowHeaderActions>
-              {buttons}
-              {close}
-            </WindowHeaderActions>
-          )
-        }
-      >
+      <WindowFrame title={title} dragHandleClassName={dragHandleClassName} menuActions={own} onClose={onClose} panelId={panelId}>
         {children}
       </WindowFrame>
     );
   }
   return (
+    <CardFrame panelId={panelId} title={title} actions={own} onClose={onClose} dragHandleClassName={dragHandleClassName}>
+      {children}
+    </CardFrame>
+  );
+}
+
+/** `PanelFrame` in a stack, a dock or a sheet: a card whose heading row carries the actions (or, clean, its right-click menu). */
+function CardFrame({panelId, title, actions, onClose, dragHandleClassName, children}: Omit<PanelFrameProps, "host">) {
+  const frozen = useUiFrozen();
+  const clean = useCleanPanels();
+  const own = frozen ? NO_ACTIONS : actions;
+  const items = panelMenuItems(own, onClose);
+  const ctx = usePanelContextMenu(() => items);
+  usePanelActionCommands(panelId, title, items);
+  const close = onClose && (
+    <WindowHeaderButton onClick={onClose} title="Close" ariaLabel="Close panel">
+      <CloseGlyph />
+    </WindowHeaderButton>
+  );
+  return (
     <PanelCard data-panel-id={panelId} {...panelBodyAttrsFor(panelId)}>
-      <div className={dragHandleClassName ? `flex items-center gap-2 ${dragHandleClassName}` : "flex items-center gap-2"}>
+      <div
+        className={dragHandleClassName ? `flex items-center gap-2 ${dragHandleClassName}` : "flex items-center gap-2"}
+        onContextMenu={ctx.onContextMenu}
+      >
         <h2 className="font-bold">{title}</h2>
-        {(buttons.length > 0 || close) && (
+        {!clean && (own.length > 0 || close) && (
           <WindowHeaderActions panelId={dragHandleClassName ? panelId : undefined}>
-            {buttons}
+            {own.map(actionButton)}
             {close}
           </WindowHeaderActions>
         )}
       </div>
+      {ctx.menu}
       {children}
     </PanelCard>
   );

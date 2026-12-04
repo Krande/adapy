@@ -846,7 +846,10 @@
 //          `PluginSceneCameraInfo`; the core panel id `CORE_PANEL_IDS.timeline`. See
 //          PLUGIN_API_VERSION's 1.46.0 note. Also additive: `asTab.supersedes` on an `admin` panel
 //          slot and `RobotBundlesSection` (+ `RobotBundlesSectionProps`) on `/app`. Also additive:
-//          the core panel id `CORE_PANEL_IDS.compileLog` (core's Compile log panel).
+//          the core panel id `CORE_PANEL_IDS.compileLog` (core's Compile log panel). And clean
+//          panels: `WindowFrameProps.menuActions` / `onClose` / `panelId` (a window's actions as
+//          data: buttons, right-click menu and palette commands), `LayoutPrefs.cleanPanels`; and
+//          `dropTargetAt` sizes a grid node's edge zones in px (a fraction of the node, clamped).
 export const VIEWER_CORE_API_VERSION = "1.46.0";
 
 // ---------------------------------------------------------------------------

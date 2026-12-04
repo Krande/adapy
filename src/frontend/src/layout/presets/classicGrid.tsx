@@ -28,10 +28,13 @@ import {
   FloatGlyph,
   MinimiseGlyph,
   PinGlyph,
+  PANEL_HEADER_MENU_ATTR,
   WindowHeaderButton,
   WindowHeaderMenuButton,
   MoreGlyph,
+  usePanelContextMenu,
 } from "@/components/ui/PanelFrame";
+import {panelMenuItems, useCleanPanels, usePanelActionCommands} from "../cleanPanels";
 import {GROUP_DIVIDER, GROUP_HEADER, groupTabClass, panelBodyAttrsFor} from "@/components/ui/panelChrome";
 
 /** A collapsed group's strip: the tab strip's surface. */
@@ -42,6 +45,8 @@ import {
   DROP_AXIS_ATTR,
   DROP_EDGES_ATTR,
   DROP_INDEX_ATTR,
+  DOCK_DRAG_THRESHOLD_PX,
+  DOCK_ZONE_GEOMETRY,
   cancelDockDrag,
   dockDragStore,
   endDockDragAt,
@@ -51,7 +56,7 @@ import {
 } from "../dockDrag";
 import type {LayoutDoc} from "../layout";
 import {PanelMount} from "../LayoutHost";
-import type {PanelAction, PanelId, PanelProps, RegisteredPanel} from "../panel";
+import type {PanelAction, PanelId, PanelMenuItem, PanelProps, RegisteredPanel} from "../panel";
 import {updateGrid} from "../reducers";
 import {getPanel, isPanelAvailable, listPanels} from "../registry";
 import {hide, reveal} from "../reveal";
@@ -171,7 +176,7 @@ const DIVIDER = 4;
 /** An arrow key's step on a divider, in px. */
 const KEY_STEP = 16;
 /** The pointer travel that turns a press on a tab into a drag. */
-const DRAG_START = 5;
+const DRAG_START = DOCK_DRAG_THRESHOLD_PX;
 
 // ---------------------------------------------------------------------------
 // Dragging a docked panel by its tab.
@@ -290,12 +295,42 @@ function useDropEdge(zone: string): DropEdge | null {
   return useStore(dockDragStore, (s) => (s.over === zone && s.index === null ? (s.edge ?? null) : null));
 }
 
-/** A node's outline while a drag is on, and the area the panel would take while the pointer is over it. */
-function DropPreview({zone, share}: {zone: string; share: number}) {
+/**
+ * The depth of a node's edge zone as CSS, the same rule as `edgeZoneDepth` (a fraction of the node,
+ * clamped in px, capped as a fraction), so the zones drawn are the zones hit.
+ */
+export function edgeZoneCss(mode: "edges" | "all"): string {
+  const g = DOCK_ZONE_GEOMETRY[mode];
+  return `min(max(${g.fraction * 100}%, ${g.min}px), ${g.max}px, ${g.cap * 100}%)`;
+}
+
+/** The faint edge zones of a node while a drag is on: where a drop splits it. */
+function EdgeZones({mode}: {mode: "edges" | "all"}) {
+  const d = edgeZoneCss(mode);
+  const band = "absolute border-dashed border-blue-300/40 bg-blue-400/[0.06]";
+  return (
+    <>
+      <div data-drop-zone="left" className={`${band} border-r`} style={{left: 0, top: 0, bottom: 0, width: d}} />
+      <div data-drop-zone="right" className={`${band} border-l`} style={{right: 0, top: 0, bottom: 0, width: d}} />
+      <div data-drop-zone="top" className={`${band} border-b`} style={{left: 0, right: 0, top: 0, height: d}} />
+      <div data-drop-zone="bottom" className={`${band} border-t`} style={{left: 0, right: 0, bottom: 0, height: d}} />
+    </>
+  );
+}
+
+/** A node's outline and edge zones while a drag is on, and the area the panel would take while the pointer is over it. */
+function DropPreview({zone, share, mode}: {zone: string; share: number; mode: "edges" | "all"}) {
   const edge = useDropEdge(zone);
   return (
-    <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-20 rounded-sm border-2 border-dashed border-gray-400/60">
-      {edge && <div className="absolute rounded-sm border-2 border-blue-400 bg-blue-500/30" style={previewArea(edge, edge === "center" ? 1 : share)} />}
+    <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-20 overflow-hidden rounded-sm border-2 border-dashed border-gray-400/60">
+      <EdgeZones mode={mode} />
+      {edge && (
+        <div
+          data-drop-preview={edge}
+          className="absolute rounded-sm border-2 border-blue-400 bg-blue-500/30 transition-all duration-75 ease-out"
+          style={previewArea(edge, edge === "center" ? 1 : share)}
+        />
+      )}
     </div>
   );
 }
@@ -319,7 +354,7 @@ export function ViewportDropTarget({viewport}: {viewport: React.RefObject<HTMLEl
   const zone = gridZone(VIEWPORT_NODE);
   return createPortal(
     <div {...dropAttrs(zone, {[DROP_EDGES_ATTR]: "edges"})} className="fixed z-[43]" style={rect} aria-hidden="true">
-      <DropPreview zone={zone} share={splitShare(VIEWPORT_NODE)} />
+      <DropPreview zone={zone} share={splitShare(VIEWPORT_NODE)} mode="edges" />
     </div>,
     document.body,
   );
@@ -700,6 +735,55 @@ function GroupTab({
   );
 }
 
+/**
+ * A group's header strip (or a stacked panel's header): right-click it -- a tab, or the strip -- for
+ * that panel's actions (`itemsFor` the tab's panel, or the shown one); its panel's actions are
+ * palette commands while it is on screen.
+ */
+function GroupHeaderBar({
+  panel,
+  itemsFor,
+  children,
+}: {
+  panel: RegisteredPanel;
+  itemsFor(id: PanelId | null): PanelMenuItem[];
+  children: React.ReactNode;
+}) {
+  const target = useRef<PanelId | null>(null);
+  const ctx = usePanelContextMenu(() => itemsFor(target.current));
+  usePanelActionCommands(panel.id, panel.title, itemsFor(panel.id));
+  return (
+    <div
+      className={GROUP_HEADER}
+      {...{[PANEL_HEADER_MENU_ATTR]: ""}}
+      onContextMenu={(e) => {
+        const tab = (e.target as HTMLElement | null)?.closest?.(`[${GRID_TAB_ATTR}]`);
+        target.current = tab?.getAttribute(GRID_TAB_ATTR) ?? null;
+        ctx.onContextMenu(e);
+      }}
+    >
+      {children}
+      {ctx.menu}
+    </div>
+  );
+}
+
+/** The empty rest of a group's tab strip: a grab area that drags the shown panel out, as its tab does. */
+function HeaderGrab({panel, dropProps}: {panel: RegisteredPanel; dropProps: Record<string, string>}) {
+  const drag = useTabDrag(panel);
+  const frozen = useUiFrozen();
+  return (
+    <div
+      aria-hidden="true"
+      data-header-grab={panel.id}
+      title={frozen ? undefined : `Drag to move ${panel.title}`}
+      className={`min-w-4 flex-1 self-stretch ${frozen ? "" : "cursor-grab"}`}
+      {...dropProps}
+      {...drag}
+    />
+  );
+}
+
 /** A panel's own actions in a group: float, move, pop out, pin (when the shell asks). */
 function panelActions(p: RegisteredPanel, doc: LayoutDoc, pinned: readonly PanelId[], chrome: ReturnType<typeof classicGroupChrome>): PanelAction[] {
   const on = pinned.includes(p.id);
@@ -831,6 +915,7 @@ function GridGroup({
   const ops = useGridOps();
   const pinned = ops.usePinned();
   const chrome = ops.chrome();
+  const clean = useCleanPanels();
   const [{width, height}, measure] = useSize();
   const markAt = (i: number, n: number): "before" | "after" | null =>
     hover === null ? null : hover === i ? "before" : hover >= n && i === n - 1 ? "after" : null;
@@ -848,6 +933,12 @@ function GridGroup({
   // Close stays in the bar; in a narrow dock the rest fold into a "more" menu.
   // Frozen: none of the rearranging actions (float, move, pin, add, collapse); close stays.
   const actions = frozen ? [] : compactActions([...ops.panelActions(active, doc, pinned, chrome), ...groupActions(group, chrome, ops)], width, MoreGlyph);
+  // The right-click menu: the actions of the tab clicked (or the shown one), uncompacted.
+  const itemsFor = (id: PanelId | null): PanelMenuItem[] => {
+    const p = panels.find((x) => x.id === id) ?? active;
+    const own = frozen ? [] : [...ops.panelActions(p, doc, pinned, chrome), ...groupActions(group, chrome, ops)];
+    return panelMenuItems(own, p.capabilities.closable ? () => ops.close(p.id) : undefined);
+  };
   return (
     <section
       ref={measure}
@@ -856,12 +947,12 @@ function GridGroup({
       {...(dragging ? dropAttrs(zone, {[DROP_EDGES_ATTR]: "all"}) : {})}
       className={GROUP_SECTION}
     >
-      <div className={GROUP_HEADER}>
+      <GroupHeaderBar panel={active} itemsFor={itemsFor}>
         <div
           role="tablist"
           aria-label={groupLabel(group.panels)}
           {...(dragging ? dropAttrs(zone, {[DROP_INDEX_ATTR]: String(panels.length)}) : {})}
-          className="flex min-w-0 flex-1 self-stretch items-center gap-0.5 overflow-hidden"
+          className="flex min-w-0 shrink self-stretch items-center gap-0.5 overflow-hidden"
         >
           {panels.map((p, i) => (
             <GroupTab
@@ -876,15 +967,19 @@ function GridGroup({
             />
           ))}
         </div>
-        <div className="flex items-center gap-1" {...{[PANEL_ACTIONS_ATTR]: active.id}}>
-          {actions.map(actionButton)}
-          {active.capabilities.closable && (
-            <WindowHeaderButton onClick={close} title="Close" ariaLabel="Close panel">
-              <CloseGlyph />
-            </WindowHeaderButton>
-          )}
-        </div>
-      </div>
+        {/* The rest of the strip drags the shown panel out, as its tab does. */}
+        <HeaderGrab panel={active} dropProps={dragging ? dropAttrs(zone, {[DROP_INDEX_ATTR]: String(panels.length)}) : {}} />
+        {!clean && (
+          <div className="flex items-center gap-1" {...{[PANEL_ACTIONS_ATTR]: active.id}}>
+            {actions.map(actionButton)}
+            {active.capabilities.closable && (
+              <WindowHeaderButton onClick={close} title="Close" ariaLabel="Close panel">
+                <CloseGlyph />
+              </WindowHeaderButton>
+            )}
+          </div>
+        )}
+      </GroupHeaderBar>
       <div className="relative flex-1 min-h-0">
         {panels.map((p) => (
           <div
@@ -901,7 +996,7 @@ function GridGroup({
           </div>
         ))}
       </div>
-      {dragging && <DropPreview zone={zone} share={splitShare(group.id)} />}
+      {dragging && <DropPreview zone={zone} share={splitShare(group.id)} mode="all" />}
     </section>
   );
 }
@@ -934,7 +1029,10 @@ function StackedGroup({
   const zone = gridZone(group.id);
   const ops = useGridOps();
   const frozen = useUiFrozen();
+  const clean = useCleanPanels();
   const own = groupActions(group, chrome, ops);
+  const itemsOf = (p: RegisteredPanel, i: number): PanelMenuItem[] =>
+    panelMenuItems(frozen ? [] : [...ops.panelActions(p, doc, pinned, chrome), ...(i === 0 ? own : [])], p.capabilities.closable ? () => ops.close(p.id) : undefined);
   return (
     <section
       ref={sectionRef}
@@ -945,25 +1043,27 @@ function StackedGroup({
     >
       {panels.map((p, i) => (
         <div key={p.id} className="flex min-h-0 flex-1 flex-col" {...{[ZONE_PANEL_ATTR]: p.id}}>
-          <div className={GROUP_HEADER}>
+          <GroupHeaderBar panel={p} itemsFor={() => itemsOf(p, i)}>
             <div className="flex min-w-0 flex-1 items-center px-1 text-xs font-medium" {...{[GRID_TAB_ATTR]: p.id}} tabIndex={-1}>
               {tabLabel(p, chrome.tabIcons)}
             </div>
-            <div className="flex items-center gap-1" {...{[PANEL_ACTIONS_ATTR]: p.id}}>
-              {(frozen ? [] : compactActions([...ops.panelActions(p, doc, pinned, chrome), ...(i === 0 ? own : [])], width, MoreGlyph)).map(actionButton)}
-              {p.capabilities.closable && (
-                <WindowHeaderButton onClick={() => ops.close(p.id)} title="Close" ariaLabel={`Close ${p.title}`}>
-                  <CloseGlyph />
-                </WindowHeaderButton>
-              )}
-            </div>
-          </div>
+            {!clean && (
+              <div className="flex items-center gap-1" {...{[PANEL_ACTIONS_ATTR]: p.id}}>
+                {(frozen ? [] : compactActions([...ops.panelActions(p, doc, pinned, chrome), ...(i === 0 ? own : [])], width, MoreGlyph)).map(actionButton)}
+                {p.capabilities.closable && (
+                  <WindowHeaderButton onClick={() => ops.close(p.id)} title="Close" ariaLabel={`Close ${p.title}`}>
+                    <CloseGlyph />
+                  </WindowHeaderButton>
+                )}
+              </div>
+            )}
+          </GroupHeaderBar>
           <div className={`relative min-h-0 flex-1 ${bodyClass(p)}`} {...panelBodyAttrsFor(p.id)}>
             <GroupPanel panel={p} contents={contents} active />
           </div>
         </div>
       ))}
-      {dragging && <DropPreview zone={zone} share={splitShare(group.id)} />}
+      {dragging && <DropPreview zone={zone} share={splitShare(group.id)} mode="all" />}
     </section>
   );
 }
