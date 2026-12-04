@@ -43,6 +43,20 @@ export interface ProviderOptionsDoc {
 export interface ListedChoices {
   readonly listed_at: string;
   readonly options: Readonly<Record<string, readonly OptionChoice[]>>;
+  /** What the job said alongside its answer (`warnings`), shown with the cached list. */
+  readonly warnings?: readonly string[];
+  /** The provider's word on how current its inventory is, when it gave one. */
+  readonly survey?: ChoicesSurvey;
+}
+
+/** How current a provider's answer is. A provider that lists from an inventory of its source (a
+ *  design-database provider, say, whose full survey of a large project takes minutes) answers at once
+ *  from what it surveyed last, and says when that was:
+ *  `sites_surveyed` (bool), `inventory_surveyed_at` (ISO time) and `inventory_fresh` (bool). */
+export interface ChoicesSurvey {
+  readonly surveyed: boolean;
+  readonly at?: string;
+  readonly fresh?: boolean;
 }
 
 export const EMPTY_PROVIDER_OPTIONS: ProviderOptionsDoc = { schema: PROVIDER_OPTIONS_SCHEMA, providers: {} };
@@ -89,7 +103,18 @@ export function parseProviderOptionsDoc(raw: unknown): ProviderOptionsDoc {
     for (const [id, listed] of Object.entries(value.choices)) {
       if (!id || !isRecord(listed) || typeof listed.listed_at !== "string") continue;
       // The same reading as a job's summary: malformed entries dropped, not guessed at.
-      choices[id] = { listed_at: listed.listed_at, options: parseOptionChoices({ option_choices: listed.options }) };
+      const warnings = stringList(listed.warnings);
+      const survey = isRecord(listed.survey) ? surveyOf({
+        sites_surveyed: listed.survey.surveyed,
+        inventory_surveyed_at: listed.survey.at,
+        inventory_fresh: listed.survey.fresh,
+      }) : null;
+      choices[id] = {
+        listed_at: listed.listed_at,
+        options: parseOptionChoices({ option_choices: listed.options }),
+        ...(warnings.length ? { warnings } : {}),
+        ...(survey ? { survey } : {}),
+      };
     }
   }
   return {
@@ -106,8 +131,15 @@ export function withListedChoices(
   providerId: string,
   options: Readonly<Record<string, readonly OptionChoice[]>>,
   at: string,
+  context: { warnings?: readonly string[]; survey?: ChoicesSurvey | null } = {},
 ): ProviderOptionsDoc {
-  return { ...doc, choices: { ...(doc.choices ?? {}), [providerId]: { listed_at: at, options } } };
+  const listed: ListedChoices = {
+    listed_at: at,
+    options,
+    ...(context.warnings?.length ? { warnings: [...context.warnings] } : {}),
+    ...(context.survey ? { survey: context.survey } : {}),
+  };
+  return { ...doc, choices: { ...(doc.choices ?? {}), [providerId]: listed } };
 }
 
 export function serialiseProviderOptionsDoc(doc: ProviderOptionsDoc): string {
@@ -147,6 +179,9 @@ export interface OptionChoice {
   readonly value: string;
   readonly label: string;
   readonly description?: string;
+  /** Why the provider could not read this one (`unread`), when it says so on the choice itself.
+   *  A provider may instead put the reason in `description`; either is shown. */
+  readonly unread?: string;
 }
 
 /** `option_choices` off a choices job's summary: option name -> its choices. Anything malformed
@@ -165,9 +200,54 @@ export function parseOptionChoices(summary: unknown): Record<string, OptionChoic
       seen.add(value);
       const label = isRecord(c) && typeof c.label === "string" && c.label ? c.label : value;
       const description = isRecord(c) && typeof c.description === "string" && c.description ? c.description : undefined;
-      choices.push({ value, label, ...(description ? { description } : {}) });
+      const unread = isRecord(c) && typeof c.unread === "string" && c.unread.trim() ? c.unread.trim() : undefined;
+      choices.push({ value, label, ...(description ? { description } : {}), ...(unread ? { unread } : {}) });
     }
     out[name] = choices;
   }
   return out;
+}
+
+function stringList(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((s): s is string => typeof s === "string" && s.trim().length > 0) : [];
+}
+
+function surveyOf(s: Record<string, unknown>): ChoicesSurvey | null {
+  if (typeof s.sites_surveyed !== "boolean") return null;
+  const at = typeof s.inventory_surveyed_at === "string" && s.inventory_surveyed_at.trim() ? s.inventory_surveyed_at : undefined;
+  return {
+    surveyed: s.sites_surveyed,
+    ...(at ? { at } : {}),
+    ...(typeof s.inventory_fresh === "boolean" ? { fresh: s.inventory_fresh } : {}),
+  };
+}
+
+/** Everything the panel reads off a choices job's summary.
+ *
+ *  `options` is null when the summary carries NO answer -- missing, unreadable, or without an
+ *  `option_choices` naming at least one option. That is not "the provider offers nothing": a job
+ *  that ran out of time or failed half way leaves such a summary, and saving it as the listing
+ *  would wipe the last good one. An option listed with no choices (`{dbs: []}`) IS an answer. */
+export interface ChoicesAnswer {
+  readonly options: Record<string, OptionChoice[]> | null;
+  readonly warnings: string[];
+  readonly survey: ChoicesSurvey | null;
+}
+
+export function readChoicesSummary(summary: unknown): ChoicesAnswer {
+  if (!isRecord(summary)) return { options: null, warnings: [], survey: null };
+  const options = parseOptionChoices(summary);
+  return {
+    options: Object.keys(options).length ? options : null,
+    warnings: stringList(summary.warnings),
+    survey: surveyOf(summary),
+  };
+}
+
+/** "sites surveyed at <time>", "… (may be out of date)", or "sites not surveyed yet". */
+export function surveyLine(survey: ChoicesSurvey | null | undefined, formatTime: (iso: string) => string = (iso) => new Date(iso).toLocaleString()): string | null {
+  if (!survey) return null;
+  if (!survey.surveyed) return "Sites not surveyed yet.";
+  const when = survey.at ? ` at ${formatTime(survey.at)}` : "";
+  return `Sites surveyed${when}${survey.fresh === false ? " (may be out of date — survey again to refresh)" : ""}.`;
 }

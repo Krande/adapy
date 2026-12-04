@@ -10,11 +10,18 @@ from ada.config import logger
 if TYPE_CHECKING:
     from ada import Beam, Plate
 
+#: Where a model defines its sets. An analysis refers to sets elsewhere (``<set set_ref="..."/>``
+#: under ``analysis_domain/.../create_mesh/mirror_model/sets``); those are references, not sets.
+SET_DEFINITIONS = ".//structure_domain/sets/set"
+
 
 def get_sets(xml_root: ET.Element, parent: Part) -> Dict[str, Group]:
     el_sets = dict()
-    for el_set in xml_root.findall(".//set"):
-        name = el_set.attrib["name"]
+    for el_set in xml_root.findall(SET_DEFINITIONS):
+        name = el_set.attrib.get("name")
+        if not name:
+            logger.debug(f"genie xml reader: a set without a name is skipped ({el_set.attrib})")
+            continue
         members = list(filter(lambda x: x is not None, [get_concept(m, parent) for m in el_set.findall(".//concept")]))
         el_sets[name] = Group(name, members, parent=parent, change_type=ChangeAction.ADDED)
 

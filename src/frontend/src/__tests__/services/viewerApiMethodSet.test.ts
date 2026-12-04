@@ -111,12 +111,15 @@ const EXPECTED_METHODS = [
   "scopeProviderGrants",
   // Scope-gated plugins (pluginAccess): what is on for the caller in a scope, and the admin's switches.
   "scopePluginAccess", "adminPluginAccess", "adminSetPluginAccess", "adminClearPluginAccess",
+  "adminForgetAdvertisedGate",
   // Apply changes: reset a collection's cursor (assetSchedules).
   "adminResetAssetApplyCursor",
   // A provider's shared worker budget across its runs (assetSchedules).
   "adminAssetRunsMaxParallel", "adminSetAssetRunsMaxParallel",
   // The caller's own preference documents (preferences).
   "getPreference", "setPreference",
+  // A procedural model's one stored compile: its status, and a browser compile storing itself.
+  "proceduralCompiledStatus", "proceduralCompiledTicket", "putProceduralCompiled",
 ].sort();
 
 test("viewerApi exposes exactly the pinned method set", () => {

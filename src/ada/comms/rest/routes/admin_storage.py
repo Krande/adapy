@@ -152,6 +152,12 @@ async def admin_storage_purge_derived(
     if src:
         keys = [k for k in keys if (derived_source_of(k) or ("",))[0] == src]
     failed = await ctx.storage.delete_many(scope_obj, keys)
+    if not src:
+        # "Clear all derived" also clears the procedural compiles of the old
+        # per-revision scheme (never the models' current stored compiles).
+        from ..procedural_compiled import sweep_legacy_compiles
+
+        keys = keys + await sweep_legacy_compiles(ctx.storage, scope_obj)
     await ctx.audit(
         request,
         user,
@@ -162,6 +168,35 @@ async def admin_storage_purge_derived(
         error=f"{len(failed)} of {len(keys)} derived blobs not deleted" if failed else None,
     )
     return JSONResponse({"deleted": len(keys) - len(failed), "errors": failed})
+
+
+@router.delete("/scopes/{scope}/procedural-compiles/legacy")
+async def admin_storage_purge_legacy_compiles(
+    request: Request,
+    scope_obj: Scope = Depends(scope_from_path),
+    user: User = Depends(auth_module.current_user),
+    ctx: RestContext = Depends(rest_context),
+) -> JSONResponse:
+    """Delete every procedural compile artifact of the old per-revision / per-preview
+    scheme in the scope (``_procedural/{id}/r{rev}…glb`` with its sidecars, and
+    ``preview/``), plus structural handoffs a failed detailing stage left behind.
+
+    A model's own old objects already go the next time it is compiled (the lazy sweep
+    in ``procedural_compiled.store_compiled``); this is for the models nobody compiles
+    again. The stored compiles, model records, run logs and exports are untouched.
+    Returns ``{"deleted": n, "errors": [keys]}``."""
+    from ..procedural import PROCEDURAL_PREFIX
+    from ..procedural_compiled import sweep_legacy_compiles
+
+    deleted = await sweep_legacy_compiles(ctx.storage, scope_obj)
+    handoffs = [
+        e.key
+        for e in await ctx.storage.list_prefix(scope_obj, PROCEDURAL_PREFIX)
+        if e.key.count("/") == 3 and e.key.split("/")[2] == "structural"
+    ]
+    failed = await ctx.storage.delete_many(scope_obj, handoffs) if handoffs else []
+    await ctx.audit(request, user, scope_obj, "delete", key=PROCEDURAL_PREFIX, status="ok" if not failed else "error")
+    return JSONResponse({"deleted": len(deleted) + len(handoffs) - len(failed), "errors": failed})
 
 
 @router.post("/scopes/{scope}/keys/move-to-folder")

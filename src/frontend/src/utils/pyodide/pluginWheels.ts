@@ -11,7 +11,8 @@
 //     "wheel": "<plugin>-1.0-py3-none-any.whl",
 //     "entrypoint": "pkg.module:run",        // plugin job callable
 //     "register": "pkg.module:register",     // run once after install
-//     "deps": ["adapy", "adacpp", "pandas"], // what the plugin imports in the browser
+//     "deps": ["adapy", "adacpp", "pandas"], // what the plugin imports in the browser (a heavy
+//                                            // runtime stack -- LAZY_RUNTIME_DEPS -- only on first import)
 //     "packages": [                          // dependency files baked next to the wheel,
 //       {"name": "pandas", "file": "pandas-....whl", "sha256": "<hex>", "source": "pyodide"},
 //       {"name": "openpyxl", "file": "openpyxl-....whl", "sha256": "<hex>", "source": "wheel"}
@@ -111,6 +112,14 @@ const RUNTIME_DEPS: Record<string, RuntimeDep> = {
     trimesh: "trimesh",
     pyquaternion: "pyquaternion",
 };
+
+/** Runtime stacks too heavy to install before a plugin is known to use them. A plugin that
+ * names one in `deps` gets it on demand: the worker installs it the first time the plugin's
+ * code imports it (a job, or its register hook, that fails with `ModuleNotFoundError` for it
+ * is run again once it is installed -- pyodide_worker.js withRuntimeDeps), never ahead of the
+ * job and never in the background prewarm. ifcopenshell is tens of MB with its dependencies,
+ * and most jobs of a plugin that lists it (a procedural model's compile) never import it. */
+export const LAZY_RUNTIME_DEPS: ReadonlySet<RuntimeDep> = new Set<RuntimeDep>(["ifcopenshell"]);
 
 /** The worker's stacks that are a single pure wheel, which a build may bake next
  * to the plugin wheels (manifest `runtime`: {"trimesh": {"file", "sha256"}}).
@@ -286,8 +295,12 @@ export interface PluginInstallPlan {
     wheelSha256?: string;
     entrypoint?: string;
     register?: string;
-    /** The worker's own stacks (adapy runtime, adacpp, ifcopenshell, ...). */
+    /** The worker's own stacks installed with the plugin (adapy runtime, adacpp, trimesh, ...). */
     runtime: RuntimeDep[];
+    /** The worker's own stacks the plugin may import, installed only when it does
+     * (LAZY_RUNTIME_DEPS: ifcopenshell). Informational for the worker, which installs any stack
+     * it can provide on demand. */
+    lazyRuntime: RuntimeDep[];
     /** Loaded by name from Pyodide's index; baked ones are redirected to /wheels/ by the lock. */
     pyodidePackages: string[];
     /** Baked non-Pyodide wheels, installed in order with deps=False. */
@@ -303,6 +316,7 @@ function planOne(id: string, entry: PluginWheelEntry, siblings: (dep: string) =>
     const baked = entry.packages ?? [];
     const bakedNames = new Set(baked.map((p) => p.name));
     const runtime: RuntimeDep[] = [];
+    const lazyRuntime: RuntimeDep[] = [];
     const pyodidePackages: string[] = [];
     const micropip: string[] = [];
     const siblingDeps: string[] = [];
@@ -312,7 +326,7 @@ function planOne(id: string, entry: PluginWheelEntry, siblings: (dep: string) =>
     for (const pkg of baked) if (pkg.source === "pyodide") push(pyodidePackages, pkg.name);
     for (const dep of entry.deps ?? []) {
         const n = normalizeName(dep);
-        if (RUNTIME_DEPS[n]) push(runtime, RUNTIME_DEPS[n]);
+        if (RUNTIME_DEPS[n]) push(LAZY_RUNTIME_DEPS.has(RUNTIME_DEPS[n]) ? lazyRuntime : runtime, RUNTIME_DEPS[n]);
         else if (siblings(dep)) push(siblingDeps, dep);
         else if (bakedNames.has(n)) continue;
         else if (PYODIDE_INDEX_DEPS.has(n)) push(pyodidePackages, dep);
@@ -326,6 +340,7 @@ function planOne(id: string, entry: PluginWheelEntry, siblings: (dep: string) =>
             ...(entry.entrypoint ? {entrypoint: entry.entrypoint} : {}),
             ...(entry.register ? {register: entry.register} : {}),
             runtime,
+            lazyRuntime,
             pyodidePackages,
             bakedWheels: baked.filter((p) => p.source === "wheel"),
             micropip,

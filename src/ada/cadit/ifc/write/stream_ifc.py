@@ -385,8 +385,9 @@ def stream_assembly_to_ifc(
         fused.append((part, len(shells)))
 
     # ── preamble: spatial structure, sections, materials ──
-    assembly.consolidate_sections()
-    assembly.consolidate_materials()
+    from ada.cadit.ifc.plan.model import prepare_model_for_export
+
+    prepare_model_for_export(assembly)
     store.update_owner(assembly.user)
     store.reset_query_caches()
     writer.sync_spatial_hierarchy(include_fem=include_fem)

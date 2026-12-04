@@ -160,7 +160,8 @@ describe("planPluginInstall", () => {
     it("loads baked Pyodide packages by name, baked wheels in order, and leaves only the unbaked to micropip", () => {
         const [plan] = W.planPluginInstall(MANIFEST, "engine");
         assert.equal(plan.id, "engine");
-        assert.deepEqual(plan.runtime, ["adapy", "adacpp", "ifcopenshell"]);
+        assert.deepEqual(plan.runtime, ["adapy", "adacpp"]);
+        assert.deepEqual(plan.lazyRuntime, ["ifcopenshell"]);
         // Baked first (in the manifest's order), then index packages nothing baked.
         assert.deepEqual(plan.pyodidePackages, ["python-dateutil", "pandas", "scipy", "numpy", "pydantic"]);
         assert.deepEqual(plan.bakedWheels.map((p) => p.file), ["et_xmlfile-2.0.0-py3-none-any.whl", "openpyxl-3.1.5-py2.py3-none-any.whl"]);
@@ -178,6 +179,23 @@ describe("planPluginInstall", () => {
         assert.deepEqual(plan.pyodidePackages, ["scipy", "Pillow"]);
         assert.deepEqual(plan.micropip, ["pandas"]);
         assert.deepEqual(plan.bakedWheels, []);
+    });
+
+    it("never installs ifcopenshell ahead of use: it is a lazy runtime stack, whoever names it", () => {
+        assert.deepEqual([...W.LAZY_RUNTIME_DEPS], ["ifcopenshell"]);
+        const m = W.parsePluginWheelsManifest({
+            plugins: {
+                pm: {wheel: "pm-1-py3-none-any.whl", deps: ["adapy", "IfcOpenShell", "trimesh", "pyquaternion"]},
+                plain: {wheel: "plain-1-py3-none-any.whl", deps: ["adapy"]},
+            },
+        });
+        const [pm] = W.planPluginInstall(m, "pm");
+        assert.deepEqual(pm.runtime, ["adapy", "trimesh", "pyquaternion"], "the light stacks still install with the plugin");
+        assert.deepEqual(pm.lazyRuntime, ["ifcopenshell"]);
+        assert.deepEqual(pm.micropip, [], "never through micropip either");
+        assert.deepEqual(W.planPluginInstall(m, "plain")[0].lazyRuntime, []);
+        // The prewarm's plans are the same plans: nothing in them installs ifcopenshell.
+        for (const plan of W.planPluginsInstall(m, ["pm", "plain"])) assert.ok(!plan.runtime.includes("ifcopenshell"), plan.id);
     });
 
     it("takes gmsh from the adacpp wheel, never from micropip", () => {

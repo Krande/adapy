@@ -1,4 +1,5 @@
-// Open files from the user's disk (File -> Open, or dropped on the 3D view). GLB and glTF are
+// Open files from the user's disk (File -> Open; files dropped on the window go through the
+// "Store dropped files" dialog in `components/fileDrop`, which falls back here). GLB and glTF are
 // read in the browser and loaded straight into the scene, in any viewer: nothing is uploaded and
 // nothing is kept in storage. Other formats need the server to convert them: on a REST viewer
 // that converts, the user is asked, then the file is uploaded to storage and loaded as a stored
@@ -49,13 +50,7 @@ export async function openLocalFiles(files: readonly File[], opts: OpenLocalOpti
     const uploads = plans.filter((p) => p.plan.kind === "upload").map((p) => p.file);
     const local = plans.filter((p) => p.plan.kind === "scene").map((p) => p.file);
 
-    if (refused.length) {
-        await alertDialog({
-            title: refused.length === 1 ? `Cannot open ${refused[0].file.name}` : `Cannot open ${refused.length} files`,
-            body: refused.map((p) => (refused.length === 1 ? "" : `${p.file.name}: `) + (p.plan as {reason: string}).reason),
-            tone: "danger",
-        });
-    }
+    await reportRefused(refused.map((p) => ({file: p.file, reason: (p.plan as {reason: string}).reason})));
 
     let first = opts.placement !== "add" || useModelState.getState().loadedSourceNames.size === 0;
     for (const file of local) {
@@ -98,25 +93,12 @@ export async function openLocalFiles(files: readonly File[], opts: OpenLocalOpti
     }
 }
 
-/** Accept files dropped from the desktop on `el` (the 3D view), adding them to the scene.
- *  Drags that carry no files (a storage row, a panel tab) are left to their own targets. */
-export function bindLocalFileDrop(el: HTMLElement): () => void {
-    const carriesFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
-    const over = (e: DragEvent) => {
-        if (!carriesFiles(e)) return;
-        e.preventDefault();
-        if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
-    };
-    const drop = (e: DragEvent) => {
-        if (!carriesFiles(e)) return;
-        e.preventDefault();
-        const files = Array.from(e.dataTransfer?.files ?? []);
-        void openLocalFiles(files, {placement: "add"});
-    };
-    el.addEventListener("dragover", over);
-    el.addEventListener("drop", drop);
-    return () => {
-        el.removeEventListener("dragover", over);
-        el.removeEventListener("drop", drop);
-    };
+/** Tell the user, once, which files cannot be opened and why. */
+export async function reportRefused(refused: readonly {file: File; reason: string}[]): Promise<void> {
+    if (refused.length === 0) return;
+    await alertDialog({
+        title: refused.length === 1 ? `Cannot open ${refused[0].file.name}` : `Cannot open ${refused.length} files`,
+        body: refused.map((p) => (refused.length === 1 ? "" : `${p.file.name}: `) + p.reason),
+        tone: "danger",
+    });
 }

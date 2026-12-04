@@ -315,7 +315,8 @@ async def test_a_redelivered_job_for_a_finished_run_does_not_run_it_again(storag
     queue = _FakeQueue(job)
     await _process_one(job.job_id, queue, storage, None, None, delivery_count=2)
     assert calls == [record["run_id"]]
-    assert queue.updates[-1]["status"] == "done"
+    # The record says it is done: the second delivery is a duplicate, dropped without a write.
+    assert queue.updates == [] and job.status == "done"
 
 
 # ══ the queue-less viewer: end to end ════════════════════════════════

@@ -371,6 +371,13 @@ export interface PanelSlot {
     // Optional count/label rendered as a badge on the tab button. Wrapped in a
     // try/catch by core; a throw disables the plugin rather than the panel.
     badge?: (ctx: AdaPluginContext) => number | string | null;
+    // (1.45.0) The plugin's tabs that belong together, by a shared name ("Capacity"). A
+    // declaration, not a layout: a UI that groups plugin tabs (core's own Simulation panel
+    // does) shows a group as ONE tab of that name with its members as sub-tabs, labelled by
+    // their `label` less a leading group name ("Capacity run" -> "Run"); a UI that does not
+    // shows each as before. Members are ordered by `order`, and the group takes the place of
+    // its first member. Only `fem-sidebar` Simulation tabs are grouped.
+    group?: string;
   };
 }
 

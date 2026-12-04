@@ -116,6 +116,7 @@ test("the root entry point re-exports only the dependency-free leaves", () => {
     "@/plugins/propertyProviders",
     "@/plugins/dialogs",
     "@/plugins/loadClaims",
+    "@/utils/fileDrop/fileDropHandler",
     "@/layout/panel",
     "@/layout/registry",
     "@/layout/reveal",

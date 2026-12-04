@@ -23,7 +23,8 @@ def test_export_basic(tmp_path):
         Part("MyBldg", metadata=dict(ifctype="building")) / [bm, bm1, bm2, bm3, bm4, bm5, pl1]
     )
 
-    ifc_obj = a.to_ifc(tmp_path / "my_test.ifc", file_obj_only=False)
+    # The in-memory file only the ifcopenshell writer returns.
+    ifc_obj = a.to_ifc(tmp_path / "my_test.ifc", file_obj_only=False, writer="ifcopenshell")
 
     assert ifc_obj
 

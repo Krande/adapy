@@ -20,10 +20,19 @@ export function proceduralToastKey(name: string): string {
   return `Procedural: ${name}`;
 }
 
+// A patch that sets `status` starts a new state of the toast: fields it leaves out reset (an
+// error from an earlier run does not linger on a fresh "running" one). A patch without a
+// `status` (a stage line, a stored key arriving later) only updates the toast as it stands --
+// it must never move it: falling back to "queued" here turned a finished build's toast back
+// into a queued one that never clears, and a running one's progress back to 0.
 export function setProceduralToast(name: string, patch: Partial<ConversionJob>): void {
   const key = proceduralToastKey(name);
   const conv = useConversionStore.getState();
   const prev = conv.jobs[key];
+  if (prev && patch.status === undefined) {
+    conv.setJob(key, { ...prev, ...patch });
+    return;
+  }
   conv.setJob(key, {
     sourceKey: key,
     jobId: prev?.jobId ?? "",

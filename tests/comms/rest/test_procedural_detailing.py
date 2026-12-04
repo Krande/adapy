@@ -288,10 +288,6 @@ def test_external_detailing_compile_enqueues_chained_job(monkeypatch, tmp_path: 
     # queue at the enqueue boundary (no pg / NATS / external image needed).
 
     from ada.comms.rest import db as db_module
-    from ada.comms.rest.procedural import (
-        procedural_structural_ifc_key,
-        procedural_structural_sections_key,
-    )
     from ada.comms.rest.queue import Job, JobQueue
 
     settings = _settings(tmp_path)
@@ -353,15 +349,20 @@ def test_external_detailing_compile_enqueues_chained_job(monkeypatch, tmp_path: 
     build = next(c for c in calls if c["target_format"] == "procedural_build")
     detail = next(c for c in calls if c["target_format"] == "procedural_detail")
 
-    ifc_key = procedural_structural_ifc_key("m1", 2, None)
-    sections_key = procedural_structural_sections_key("m1", 2, None)
+    # The handoff is this compile's own (a per-compile token under structural/), so the
+    # detail stage can never be handed an earlier compile's artifact.
+    ifc_key = build["conversion_options"]["structural_ifc_key"]
+    sections_key = build["conversion_options"]["structural_sections_key"]
+    assert ifc_key.startswith("_procedural/m1/structural/") and ifc_key.endswith(".ifc")
+    assert sections_key == ifc_key[: -len(".ifc")] + ".sections.json"
 
     # Structural stage: runs no in-process detailing but emits the neutral artifact.
     assert build["conversion_options"]["detailing_external"] is True
     assert build["conversion_options"]["detailing"] is None
-    assert build["conversion_options"]["structural_ifc_key"] == ifc_key
-    assert build["conversion_options"]["structural_sections_key"] == sections_key
-    assert build["derived_key"] == "_procedural/m1/r2.glb"  # plain structural key
+    assert build["derived_key"] == "_procedural/m1/compiled.glb"  # the stored structural compile
+    # Both stages carry one order stamp; each its own product's fingerprint.
+    assert build["conversion_options"]["issued_at"] == detail["conversion_options"]["issued_at"]
+    assert build["conversion_options"]["fingerprint"] != detail["conversion_options"]["fingerprint"]
 
     # Chained detail stage: routed to the engine's capability with the artifact keys
     # + the entrypoint the live worker advertised.
@@ -369,14 +370,14 @@ def test_external_detailing_compile_enqueues_chained_job(monkeypatch, tmp_path: 
     assert detail["conversion_options"]["detailing_entrypoint"] == "ext_detailing.adapy:detail"
     assert detail["conversion_options"]["structural_ifc_key"] == ifc_key
     assert detail["conversion_options"]["structural_sections_key"] == sections_key
-    assert detail["derived_key"] == "_procedural/m1/r2.det-ext-detail.glb"
+    assert detail["derived_key"] == "_procedural/m1/compiled.det.glb"
 
     # The endpoint returns the detail job + the detailing GLB key, plus the
     # structural job/key so a caller can load both layers.
     assert body["job_id"] == "job-procedural_detail"
-    assert body["derived_key"] == "_procedural/m1/r2.det-ext-detail.glb"
+    assert body["derived_key"] == "_procedural/m1/compiled.det.glb"
     assert body["structural_job_id"] == "job-procedural_build"
-    assert body["structural_key"] == "_procedural/m1/r2.glb"
+    assert body["structural_key"] == "_procedural/m1/compiled.glb"
 
 
 def test_procedural_detail_waits_for_structural_artifact(monkeypatch):

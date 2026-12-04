@@ -106,11 +106,15 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
   // can always be asked for again once this one settles.
   const inFlightCompiles = new Map<string, Promise<void>>();
 
-  // Build the CURRENT document in the browser (Pyodide/WASM) and show it.
-  // LOCAL ONLY: nothing is uploaded or cached on the server (the browser has no
-  // catalog DB, so its result is not the server's and must not stand in for it).
-  // Committing still stores the model itself on the server. Drives compileJob
-  // like a server build so the toolbar, busy guards and failure surface agree.
+  // Build the CURRENT document in the browser (Pyodide/WASM) and show it, then
+  // store it on the server IN THE BACKGROUND as the model's one stored compile
+  // (services/conversion/compiledUpload.ts) -- the object a server compile writes
+  // and whatever needs "the compiled model" afterwards reads. The view never waits
+  // on that upload, and it is skipped quietly where the user may not write. The
+  // browser resolves no catalogs, so the server stamps no catalog fingerprint on
+  // it: for a model that places catalog items a server compile still rebuilds it.
+  // Drives compileJob like a server build so the toolbar, busy guards and failure
+  // surface agree; once stored, compileJob.derivedKey names the stored key.
   // "server-only": the selected engine cannot run in a browser (at this lod). Which
   // engines can is decided by browserEngineRoute (services/compute/proceduralBrowserEngine).
   const runBrowserCompile = async (
@@ -158,6 +162,14 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
         detailing: get().selectedDetailing,
       });
       if (route.kind === "server-only") return toServer();
+      // The stamp this build stores itself with, asked for NOW: the server orders compiles
+      // of a model by when they were asked for, so one that finishes late never overwrites
+      // a newer one. Null where there is no server store (the websocket transport).
+      const ticket = capabilities.procedural.supports("storeCompiled")
+        ? capabilities.procedural
+            .compiledTicket(currentScopePart(), active.modelId, doc, { lod, engine: get().selectedEngine })
+            .catch(() => null)
+        : null;
       const onLog = (m: string) => setProceduralToast(label, { stage: m });
       const pyodide = await import("@/utils/pyodide/pyodide_converter");
       const { load_glb_from_bytes } = await import(
@@ -216,7 +228,35 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
           modelMaxX(placedCells(get().cells, get().groups, get().loftMembers)),
         );
       }
-      setProceduralToast(label, { status: "done", progress: 1, stage: "rendered in browser (not saved)" });
+      setProceduralToast(label, {
+        status: "done",
+        progress: 1,
+        stage: ticket ? "rendered in browser" : "rendered in browser (not saved)",
+      });
+      if (ticket) {
+        // In the background, after the model is shown: never awaited here.
+        const shown = get().compileJob;
+        const scope = currentScopePart();
+        void import("@/services/conversion/compiledUpload")
+          .then(({ scheduleCompiledUpload }) =>
+            scheduleCompiledUpload(
+              { scope, modelId: active.modelId, label: active.name, bytes, ticket },
+              { api: capabilities.procedural },
+            ),
+          )
+          .then((stored) => {
+            // Still this build's result on screen: it now has a stored key, like a server build's.
+            if (stored.outcome !== "uploaded" || get().compileJob !== shown || !shown) return;
+            set({ compileJob: { ...shown, derivedKey: stored.key } });
+            setProceduralToast(label, {
+              status: "done",
+              progress: 1,
+              stage: "rendered in browser, stored on the server",
+              derivedKey: stored.key,
+            });
+          })
+          .catch(() => undefined);
+      }
       return "done";
     } catch (e) {
       if (isUserCancel(e)) {

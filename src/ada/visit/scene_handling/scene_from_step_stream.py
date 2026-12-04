@@ -38,6 +38,81 @@ class StepStreamSource:
 # parallelism, so the conversion runs sequentially.
 _POOL_MIN_SOLIDS = 500
 
+# A pool worker that dies before it has delivered a single result did not die on a solid:
+# it died starting up (a native library that cannot load or initialise on this machine, a
+# missing dependency). Replacing it at once replaces it with one that dies the same way, two
+# per solid (the crash retry), so a model of thousands of solids became thousands of
+# processes started and crashed back to back. This many such deaths IN A ROW stop the pool.
+_STARTUP_DEATH_LIMIT = 4
+# Between those replacements: 0.5 s, doubling, at most this long.
+_STARTUP_DEATH_MAX_DELAY_S = 4.0
+
+# Exit codes worth a name in the log: Windows NTSTATUS crash codes (as the unsigned exit code
+# Windows reports) and the POSIX signals multiprocessing reports as a negative exit code.
+_CRASH_CODES = {
+    0xC000001D: "illegal instruction: a native library uses CPU instructions this machine does not have",
+    0xC0000005: "access violation",
+    0xC0000409: "stack buffer overrun / fail-fast",
+    0xC00000FD: "stack overflow",
+    0xC0000135: "a DLL it needs was not found",
+    0xC0000139: "an entry point in a DLL was not found",
+    -4: "SIGILL: illegal instruction (a native library uses CPU instructions this machine does not have)",
+    -6: "SIGABRT",
+    -7: "SIGBUS",
+    -9: "SIGKILL (killed, often by the OOM killer)",
+    -11: "SIGSEGV: segmentation fault",
+}
+
+
+def describe_exit_code(code: int | None) -> str:
+    """``code`` as a person reads it: ``0xC000001D (illegal instruction: ...)``, ``-11 (SIGSEGV ...)``."""
+    if code is None:
+        return "no exit code (still running?)"
+    unsigned = code & 0xFFFFFFFF if code < 0 and code < -255 else code
+    name = _CRASH_CODES.get(unsigned) or _CRASH_CODES.get(code)
+    shown = f"0x{unsigned:08X}" if unsigned >= 0xC0000000 else str(code)
+    return f"{shown} ({name})" if name else shown
+
+
+class StartupDeaths:
+    """Consecutive pool-worker deaths before a first result, and what to do about the next one.
+
+    :meth:`died` is told of each worker found dead; a worker that had delivered something died
+    on a solid (OCC), which says nothing about the next worker, and resets the count. One that
+    had not is a startup death: :meth:`died` returns how long to wait before replacing it
+    (0.5 s, doubling, capped) and raises :class:`PoolWorkersCannotStart` at the limit.
+    """
+
+    def __init__(self, limit: int = _STARTUP_DEATH_LIMIT, max_delay_s: float = _STARTUP_DEATH_MAX_DELAY_S):
+        self.limit = limit
+        self.max_delay_s = max_delay_s
+        self.count = 0
+
+    def delivered(self) -> None:
+        self.count = 0
+
+    def died(self, exitcode: int | None, delivered: int) -> float:
+        if delivered:
+            self.count = 0
+            return 0.0
+        self.count += 1
+        if self.count >= self.limit:
+            raise PoolWorkersCannotStart(self.count, exitcode)
+        return min(0.5 * 2 ** (self.count - 1), self.max_delay_s)
+
+
+class PoolWorkersCannotStart(RuntimeError):
+    """The tessellation pool's workers die before delivering anything; replacing them again is futile."""
+
+    def __init__(self, deaths: int, exitcode: int | None):
+        self.deaths = deaths
+        self.exitcode = exitcode
+        super().__init__(
+            f"the STEP tessellation worker process died before delivering a single result {deaths} times in a "
+            f"row (last exit code {describe_exit_code(exitcode)}); not starting another"
+        )
+
+
 # Every this many solids a tessellation worker (and the sequential loop) runs an
 # explicit gc + glibc ``malloc_trim`` so the native OCC heap freed per solid is returned
 # to the OS instead of fragmenting upward across the worker's lifetime (a TopoDS_Shape's
@@ -760,6 +835,8 @@ def _tessellate_stream(source: StepStreamSource, graph, bt, sink) -> dict:
                 "since": None,
                 "task": None,
                 "mem_retried": False,
+                # Results delivered by THIS process: 0 when it dies means it died starting up.
+                "delivered": 0,
             }
 
         def _respawn(i):
@@ -767,6 +844,26 @@ def _tessellate_stream(source: StepStreamSource, graph, bt, sink) -> dict:
                 slots[i]["conn"].close()
             slots[i] = _spawn()
             return slots[i]
+
+        startup_deaths = StartupDeaths()
+
+        def _replace_dead(i):
+            """Replace slot ``i``'s worker, found dead: at once after a death on a solid, after a
+            growing pause after a death on start, and not at all (``PoolWorkersCannotStart``)
+            after ``_STARTUP_DEATH_LIMIT`` of those in a row."""
+            dead = slots[i]["proc"]
+            code = dead.exitcode
+            delay = startup_deaths.died(code, slots[i]["delivered"])
+            if not slots[i]["delivered"]:
+                logger.warning(
+                    "scene_from_step_stream: a tessellation worker died before delivering anything "
+                    "(exit code %s); %d in a row, replacing it in %.1fs",
+                    describe_exit_code(code),
+                    startup_deaths.count,
+                    delay,
+                )
+                _time.sleep(delay)
+            return _respawn(i)
 
         try:
             slots = [_spawn() for _ in range(n_workers)]
@@ -841,7 +938,7 @@ def _tessellate_stream(source: StepStreamSource, graph, bt, sink) -> dict:
                         # Replace a worker that died while idle (crash between
                         # dispatches) before handing it work.
                         if not slot["proc"].is_alive():
-                            slot = _respawn(i)
+                            slot = _replace_dead(i)
                         slot["busy"] = True
                         # The product name (for logs / skip ids) without building the geom.
                         slot["gid"] = idx.prod_names.get(_rid)
@@ -876,6 +973,8 @@ def _tessellate_stream(source: StepStreamSource, graph, bt, sink) -> dict:
                             _prof["qmax"] = max(_prof["qmax"], len(ready) - 1)
                             _prof["backlog_sum"] += len(ready) - 1
                             _t_get = _time.monotonic()
+                        slot["delivered"] += 1
+                        startup_deaths.delivered()
                         if slot["busy"]:
                             slot["busy"] = False
                             slot["gid"] = None
@@ -918,7 +1017,7 @@ def _tessellate_stream(source: StepStreamSource, graph, bt, sink) -> dict:
                             was_retry = slot["mem_retried"]
                             slot["proc"].join(timeout=2)
                             busy -= 1
-                            _respawn(i)
+                            _replace_dead(i)
                             # One retry on a fresh worker: covers both the soft-cap
                             # recycle race (worker exited between delivering its result
                             # and the parent's next dispatch — the root is perfectly

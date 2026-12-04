@@ -18,8 +18,10 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from ada.assets.provider import AssetTreeProvider, provider_capabilities
+from ada.config import logger
 
 __all__ = [
+    "PROVIDER_LOAD_FAILED",
     "AssetProviderError",
     "asset_provider",
     "asset_providers",
@@ -28,6 +30,11 @@ __all__ = [
     "registered_provider_ids",
     "registered_provider_labels",
 ]
+
+
+#: What :func:`asset_providers` reports for a provider whose factory raised. It still appears -- a
+#: silently missing provider looks like one that was never installed -- but the exception is logged.
+PROVIDER_LOAD_FAILED = "provider failed to load; see the server log"
 
 
 class AssetProviderError(LookupError):
@@ -114,7 +121,8 @@ def asset_providers() -> list[dict]:
 
     Instantiates each provider, because capabilities are read off the object. A provider whose
     factory raises is reported with its error rather than omitted -- a silently missing provider
-    looks identical to one that was never installed.
+    looks identical to one that was never installed. Its ``error`` is the fixed
+    :data:`PROVIDER_LOAD_FAILED`; the exception itself is logged, never returned.
     """
     out: list[dict] = []
     for provider_id in registered_provider_ids():
@@ -123,8 +131,11 @@ def asset_providers() -> list[dict]:
         entry: dict[str, Any] = {"id": provider_id, "label": reg.label or provider_id}
         try:
             caps = provider_capabilities(asset_provider(provider_id))
-        except Exception as exc:  # noqa: BLE001 - a broken provider must be visible, not absent
-            entry["error"] = f"{type(exc).__name__}: {exc}"
+        except Exception:  # noqa: BLE001 - a broken provider must be visible, not absent
+            # The exception text stays in the server log: built from the provider's configuration,
+            # it can carry hosts, paths or credentials, and this listing is served to scope readers.
+            logger.warning("asset provider %r failed to load", provider_id, exc_info=True)
+            entry["error"] = PROVIDER_LOAD_FAILED
             entry["delivery"] = []
             out.append(entry)
             continue

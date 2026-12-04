@@ -247,6 +247,8 @@ export type {
   ProceduralTemplate,
   ProceduralDoc,
   ProceduralCompileResponse,
+  ProceduralCompiledStatus,
+  ProceduralCompiledTicket,
   ProceduralXlsxDetect,
   ProceduralRelocation,
   ProceduralRelocationResult,

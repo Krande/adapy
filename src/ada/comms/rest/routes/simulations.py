@@ -54,7 +54,7 @@ from .. import pending_uploads
 from ..assoc_links import drop_sim_run_links, sim_run_link
 from ..auth import User
 from ..job_transport import JobRequest
-from ..plugin_access import require_provider_access
+from ..plugin_access import RunAccess, require_provider_access
 from ..scope import Scope
 from ..simulation_admin import (
     RunOps,
@@ -409,9 +409,11 @@ async def api_simulation_list(
     before: str | None = None,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """The scope's runs, newest first: ``{"runs": [...], "next": run_id | null}``, each run as
-    ``GET .../{run_id}`` returns it.
+    ``GET .../{run_id}`` returns it. A run of a scope-gated provider that is not turned on for the
+    caller here is left out (``plugin_access.RunAccess``), whether or not a worker of it is online.
 
     * ``limit`` (default 50, at most 200): how many runs are returned;
     * ``provider`` / ``domain``: only that provider's, or that kind's, runs;
@@ -425,6 +427,7 @@ async def api_simulation_list(
     limit = max(1, min(int(limit), 200))
     _require_domain(domain)
     statuses = _statuses_from(status)
+    access = await RunAccess.load(optional_pool(request), user, scope_obj)
     await purge_deleted(ctx.storage, scope_obj, ctx.jobs)
     if batch is None:
         ids = await list_run_ids(ctx.storage, scope_obj)
@@ -448,6 +451,8 @@ async def api_simulation_list(
                 continue
             if domain is not None and record["provider"].get("domain") != domain:
                 continue
+            if not access.allows(record):
+                continue
             view = await _view(ctx, request, scope_obj, record, strict=False)
             if statuses is not None and view.get("status") not in statuses:
                 continue
@@ -461,12 +466,20 @@ async def api_simulation_list(
     return FiniteJSONResponse({"runs": runs, "next": next_id})
 
 
+def _batch_seen(access: RunAccess, batch: dict) -> bool:
+    """A batch is listed when one of its providers' runs may be seen (``RunAccess``)."""
+    providers = batch.get("providers") or [batch.get("provider") or {}]
+    return any(access.allows({"provider": p}) for p in providers if isinstance(p, dict))
+
+
 @router.get("/scopes/{scope}/simulations/batches")
 async def api_simulation_batches(
+    request: Request,
     provider: str | None = None,
     domain: str | None = None,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """The scope's batches of runs, the newest first: ``{"batches": [...], "unbatched": n}``, each
     ``{id, label, source, provider, providers, count, counts: {done, running, queued, error,
@@ -480,6 +493,8 @@ async def api_simulation_batches(
     await purge_deleted(ctx.storage, scope_obj, ctx.jobs)
     index = await batch_index(ctx.storage, scope_obj)
     batches = await batch_summaries(ctx.storage, scope_obj, index)
+    access = await RunAccess.load(optional_pool(request), user, scope_obj)
+    batches = [b for b in batches if _batch_seen(access, b)]
     if provider is not None:
         batches = [b for b in batches if any(p["id"] == provider for p in b["providers"])]
     if domain is not None:
@@ -492,13 +507,17 @@ async def api_simulation_batches(
 @router.get("/scopes/{scope}/simulations/batches/{batch_id}")
 async def api_simulation_batch(
     batch_id: str,
+    request: Request,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """One batch's line: ``{"batch": {...}}`` as ``GET .../batches`` lists it; 404 for a batch the
-    scope has no runs of. Its runs are ``GET .../simulations?batch=<id>``."""
+    scope has no runs of, or none the caller may see. Its runs are ``GET .../simulations?batch=<id>``."""
     run_ids = await batch_run_ids(ctx.storage, scope_obj, _batch_id_from(batch_id))
     summaries = await batch_summaries(ctx.storage, scope_obj, {batch_id: run_ids} if run_ids else {})
+    access = await RunAccess.load(optional_pool(request), user, scope_obj)
+    summaries = [b for b in summaries if _batch_seen(access, b)]
     if not summaries:
         raise HTTPException(status_code=404, detail=f"no batch {batch_id!r} in this scope")
     return FiniteJSONResponse({"batch": summaries[0]})
@@ -539,14 +558,19 @@ async def api_simulation_read(
     request: Request,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
     """One run: ``{"run": {...}}``. The record (``run_id``, ``provider``, ``kind``,
     ``parameters``, ``inputs``, ``started_by``, ``created_at`` / ``started_at`` /
     ``finished_at``, ``status``, ``stage``, ``progress``, ``error``, ``job_id``, ``artefacts``,
     ``summary``) and ``cancel_requested``. While the run is going, its progress and artefact
     list are the job's, so an artefact with ``partial: true`` can be fetched before the end;
-    its ``revision`` goes up each time it is stored again."""
+    its ``revision`` goes up each time it is stored again.
+
+    403 (``plugin_access_off``) for a run of a scope-gated provider that is not turned on for the
+    caller here; a run whose provider has no worker online is read as any other."""
     record = await _require_run(ctx, scope_obj, run_id)
+    (await RunAccess.load(optional_pool(request), user, scope_obj)).require(record)
     return FiniteJSONResponse({"run": await _view(ctx, request, scope_obj, record, strict=True)})
 
 

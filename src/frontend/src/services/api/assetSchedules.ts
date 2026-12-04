@@ -232,6 +232,13 @@ export interface SweepRun {
   /** A skip of the item at this position, asked for and not yet carried out. Absent on an older
    *  API. A skipped item ends `skipped` with the message "skipped by <user>". */
   skip_position?: number | null;
+  /** Resumes after its driver was lost (a restart): every one, and the automatic ones (an API
+   *  instance adopting it) since the last manual one; the latest, and who -- a user, or
+   *  `auto: <instance>`. Absent on an older API. */
+  resumed_count?: number;
+  auto_resumed_count?: number;
+  last_resumed_at?: string | null;
+  last_resumed_by?: string | null;
   counts?: Partial<Record<SweepItem["status"], number>>;
   items?: SweepItem[];
 }

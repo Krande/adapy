@@ -690,7 +690,21 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          translation to the drawn group itself, the same offset the cell container carries, so
 //          a plugin's lines sit on the cells whatever the recentring. `formatLength` (the cell
 //          dimension's own "6.875m" formatter) is re-exported alongside it.
-//   1.45.0 Additive, all feature-detectable. `currentCompiledResult()` / `subscribeCompiledResult(cb)`
+// 1.45.0 — `asTab.group`: a plugin declares which of its Simulation tabs belong together
+//          ("Capacity"). How a group is shown is each UI's choice: core's own Simulation panel
+//          (`SimulationControls`) folds a group into ONE tab with its members as sub-tabs; the
+//          embeddable `SimulationBody` does so only when asked (`groupPluginTabs`), so a shell
+//          keeps its layout unless it opts in. Likewise `modelTabFirst` (Model before Results),
+//          on in core's own panel and off in `SimulationBody` unless asked. Additive: a plugin
+//          that names no group, or a host that predates it, shows each tab as before.
+//          Also: files dragged from the desktop and dropped anywhere on the window open core's
+//          "Store dropped files" dialog (scope, folder, open after storing; GLB / glTF may open
+//          without storing), in every UI under core's root. A shell takes the drop itself with
+//          `setFileDropHandler(fn)` (called with the files) or turns the layer off with
+//          `setFileDropHandler(false)`; `null` restores core's dialog. It returns the undo. A drop
+//          an inner zone claims (`preventDefault`) never reaches it. Additive: a shell that does
+//          not call it gets the dialog.
+//   1.46.0 Additive, all feature-detectable. `currentCompiledResult()` / `subscribeCompiledResult(cb)`
 //          on `/scene` (`CurrentCompiledResult` = `{sourceName, storageKey, local}`): the compiled
 //          procedural result Topology Output is actually showing, covering every way it got
 //          there -- a worker compile's own storage key, the key a Storage row / an Excel-run
@@ -717,7 +731,7 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          calls it); a Conditions sheet naming equipment/openings is the motivating case -- the
 //          Model panel dims them and a 3D view that reads `itemIncludeState` hides them, exactly
 //          as an excluded ref already does, with no new core concept of "a condition" at all.
-//   1.46.0 Additive, all feature-detectable. `PluginModeSpec.toolbars` (`./registryTypes/slots`):
+//   1.47.0 Additive, all feature-detectable. `PluginModeSpec.toolbars` (`./registryTypes/slots`):
 //          a plugin's own mode can now ask for core's ready-made toolbars by id (the same field
 //          `UiShellMode.toolbars` already gives a shell's own mode), drawn before the mode's own
 //          `toolbar`. An older core simply never reads the field at all (harmless to set on any
@@ -730,7 +744,7 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          field existed. `buildModelTree`'s `ModelTreeInput.kindVisible` and the resulting
 //          `kindHidden` on `ItemNode`/`ModelGroupNode`/`ModelRefNode` are the same addition's
 //          other half, for a shell's own Model-panel tree.
-//   1.47.0 Additive, all feature-detectable. The mass-and-COG overview: `"mass"` joins
+//   1.48.0 Additive, all feature-detectable. The mass-and-COG overview: `"mass"` joins
 //          `CORE_MODE_TOOLBAR_IDS` (so a plugin's own mode can ask for it through
 //          `PluginModeSpec.toolbars`, exactly as it already could for `"view"`), and
 //          `CORE_COMMAND_IDS.massOverlay` is a new key on the existing `CORE_COMMAND_IDS` export
@@ -739,9 +753,9 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          only a toolbar button (`MassToolbar`, or a `CommandButton` of its own) and the scene
 //          menu's new "Centre of gravity…" item (drawn by core's own scene-menu components; a
 //          plugin that replaces them decides for itself whether to carry it over). See
-//          VIEWER_CORE_API_VERSION's 1.47.0 note for the rest (`massTakeoffNow`,
+//          VIEWER_CORE_API_VERSION's 1.48.0 note for the rest (`massTakeoffNow`,
 //          `MASS_CATEGORY_DEFS`, `useMassOverlayStore` on `/scene`).
-//   1.48.0 Loft member editing (adapy frontend). Additive, all feature-detectable. A per-engine
+//   1.49.0 Loft member editing (adapy frontend). Additive, all feature-detectable. A per-engine
 //          capability, advertised like `supports_grouping` but shaped as a dict:
 //          `ProceduralEngineSummary.loft_profile` = `{station_types: string[], owns_structure:
 //          boolean, honours: string[]}` (absent = no loft capability -- `loft_members` round-trip
@@ -773,18 +787,18 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          `loft_profile.owns_structure` gets its OWN new structure (a fresh group, same
 //          blueprint) instead of sharing the original's -- two members can never share one
 //          structure under such an engine ("the structure row IS the loft").
-//   1.49.0 Additive, all feature-detectable. Fixes three reported problems with the preview
+//   1.50.0 Additive, all feature-detectable. Fixes three reported problems with the preview
 //          grid overlay, all on `/scene`'s existing `registerSceneAnnotations` seam (1.44.0):
 //          a 0m spacing at a structure's own ends (the fix is entirely in `gridOverlay.ts`'s own
 //          `overlayLinesOf`, deduping coordinates within 1e-6m -- never a core change); erratic
 //          world-space label sizing, replaced by a genuinely constant screen size drawn through
 //          the viewer's own label manager (`SceneAnnotationLine.labelPixelHeight`, see
-//          VIEWER_CORE_API_VERSION's own 1.49.0 note for the full reasoning); and a grid that
+//          VIEWER_CORE_API_VERSION's own 1.50.0 note for the full reasoning); and a grid that
 //          only ever drew on the structure's own edges, never in the view's own plane for a
 //          standard axis-aligned view (`currentViewAxis()`, same note). A plugin on an older
 //          core simply keeps today's behaviour on all three -- nothing here is required to draw
 //          the overlay at all, only to draw it better.
-export const PLUGIN_API_VERSION = "1.49.0";
+export const PLUGIN_API_VERSION = "1.50.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(

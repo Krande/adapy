@@ -422,9 +422,14 @@ test-compat = { cmd = "pytest tests -m pyocc --ignore=tests/profiling --ignore=t
 # 0.50 for the SIN record index in C++ (`adacpp.fea.sin.build_index`, and `adacpp_sin` in the
 # browser, adacpp#93); 0.50.1 for the clash contact patch that no longer depends on a mesh's vertex
 # order (adacpp#94).
+# 0.52 for the IFC writer records (adacpp#97, #98; `ifc_writer_records_version() == 2`): the native
+# IFC writer takes a product description for any class (own GlobalId, material, property sets,
+# openings, exact sweeps, tapered members, material profile sets, parametric profiles) and the
+# project, spatial structure and groups (`model=`). 0.53 (adacpp#99, level 3): CSG primitives,
+# mapped instances and face sets -- where the native IFC writer becomes the default writer.
 # KEEP IN STEP with ADACPP_BASE_IMAGE in deploy/Dockerfile.viewer: the browser runs the
 # same release's wasm build of this same code.
-ada-cpp = ">=0.50.1,<0.51"
+ada-cpp = ">=0.53.0,<0.54"
 
 # ada-cpp CAD backend (AdacppBackend) with ADAPY_CAD_BACKEND=adacpp set explicitly --
 # native CPython build of the wasm-capable kernel. Brings its own occt (8.0.1 since the
@@ -523,7 +528,10 @@ ada-cpp = ">=0.50.1,<0.51"
 # `adacpp_sin` module, the same bytes adapy's sin_index writes.
 # 0.50.1 (adacpp#94): a clash contact patch no longer depends on the order of a mesh's vertices
 # (coal's support-set hull), so the worker and the browser agree on the patch of one contact.
-ada-cpp = ">=0.50.1,<0.51"
+# 0.52 (adacpp#97, #98): IFC writer records, level 2. REQUIRED for the same reason as 0.48: the
+# native writer, the default-writer gate and the two-writer parity test all read
+# `ifc_writer_records_version()`. 0.53 (adacpp#99): level 3, the native writer's default level.
+ada-cpp = ">=0.53.0,<0.54"
 
 [feature.adacpp.activation.env]
 ADAPY_CAD_BACKEND = "adacpp"

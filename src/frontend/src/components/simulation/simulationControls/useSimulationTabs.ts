@@ -16,6 +16,7 @@ import { useFemConceptsStore } from "@/state/femConceptsStore";
 import { useSimPanelStore } from "@/state/simPanelStore";
 import { useColorStore } from "@/state/colorLegendStore";
 import { useIsMobile } from "@/utils/useIsMobile";
+import type { SimulationTabLayout } from "./types";
 
 /**
  * The Simulation panel's tab state: which tabs exist (results, the FE model, the
@@ -23,8 +24,11 @@ import { useIsMobile } from "@/utils/useIsMobile";
  * in a follower window. The frame needs the last for its header, the content the
  * rest, so both take it from here.
  */
-export function useSimulationTabs(forcedTabId?: string, opts: {excludeDockedTabs?: boolean; builtinTabs?: boolean} = {}) {
+export function useSimulationTabs(forcedTabId?: string, opts: SimulationTabLayout = {}) {
     const builtin = opts.builtinTabs !== false;
+    // How this UI lays the strip out: Model before Results, and plugin tab groups folded.
+    const modelTabFirst = !!opts.modelTabFirst;
+    const groupPluginTabs = !!opts.groupPluginTabs;
     const sessionActive = useFeaAnimationStore((s) => s.sessionActive);
     // Panel-visibility now lives in tableNavStore so external
     // triggers (ObjectInfoBoxComponent's "Show in data" button) can
@@ -97,6 +101,7 @@ export function useSimulationTabs(forcedTabId?: string, opts: {excludeDockedTabs
     return {
         forcedTabId, stores, tabs, legendTab, modelTab, activeTab, selectTab, activePluginTab,
         sessionActive, hasResults, showSimData, togglePanel, onOpenWindow, builtin,
+        modelTabFirst, groupPluginTabs,
     };
 }
 

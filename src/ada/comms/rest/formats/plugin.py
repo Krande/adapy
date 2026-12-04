@@ -41,10 +41,16 @@ async def _run_plugin_job(
     queue: "JobQueue",
     db_pool: "asyncpg.Pool | None",
     started_at: float,
+    delivery: int = 1,
 ) -> None:
     """Run a plugin's on-demand backend job — the generic dispatch (core names no
     plugin). Synthetic: no source file; the plugin fetches whatever it needs via
     the scope-bound storage facade.
+
+    An entrypoint that declares them also gets ``job_id`` (this job's id) and ``delivery`` (which
+    delivery of its queue message this is, 1 the first time): what a plugin needs to recognise a
+    redelivery of work it already did or is doing -- an external session it holds, a lock it
+    took -- instead of starting it again.
 
     ``conversion_options`` carries ``{"plugin_id": str, "options": dict,
     "derived_prefix": str | None}``. The worker resolves the plugin's advertised
@@ -154,10 +160,16 @@ async def _run_plugin_job(
         # keyword.
         _accepts_source_nodes = "source_nodes" in _sig.parameters or _has_varkw
         _accepts_limits = "job_limits" in _sig.parameters or _has_varkw
+        # The job's identity, the same way: only to an entrypoint that names them (or takes
+        # **kwargs), each on its own.
+        _accepts_job_id = "job_id" in _sig.parameters or _has_varkw
+        _accepts_delivery = "delivery" in _sig.parameters or _has_varkw
     except (TypeError, ValueError):
         _accepts_cancel = False
         _accepts_source_nodes = False
         _accepts_limits = False
+        _accepts_job_id = False
+        _accepts_delivery = False
 
     # --- In-process profiling harness (toggle + per-task filter gated) ------
     # Read the same admin toggle the convert path reads (`profile_conversions`)
@@ -192,6 +204,10 @@ async def _run_plugin_job(
             kwargs["cancel_event"] = cancel_event
         if _accepts_limits:
             kwargs["job_limits"] = job_limits
+        if _accepts_job_id:
+            kwargs["job_id"] = job_id
+        if _accepts_delivery:
+            kwargs["delivery"] = int(delivery)
         # A pool where there is one, the API where there is not, and the kwarg
         # left ABSENT when neither is configured. Passing a recorder that
         # cannot reach anything would turn a supported deployment into a
@@ -331,4 +347,5 @@ class PluginJobHandler(SyntheticFormatHandler if not False else SourceFormatHand
             queue=ctx.queue,
             db_pool=ctx.db_pool,
             started_at=ctx.started_at,
+            delivery=getattr(ctx, "delivery", 1),
         )

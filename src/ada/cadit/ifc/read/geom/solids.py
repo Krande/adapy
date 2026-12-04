@@ -109,19 +109,19 @@ def fixed_reference_swept_area_solid(
     # StartParam / EndParam are intentionally dropped: for a bounded directrix (IfcGradientCurve) the
     # whole curve is swept. FixedReference (default +Z) IS kept — the native ngeom sweep uses it to
     # orient the profile frame (no Frenet roll).
-    from ada.geom.direction import Direction
+    #
+    # The entity is read with IFC's semantics into adapy's sweep convention
+    # (``plan.sweeps.adapy_fixed_reference_sweep``, the inverse of what the writers state).
+    from ada.cadit.ifc.plan.sweeps import adapy_fixed_reference_sweep
 
     position = axis3d(ifc_entity.Position) if ifc_entity.Position is not None else Axis2Placement3D()
     fixed_ref = (
-        Direction(*ifc_entity.FixedReference.DirectionRatios)
+        tuple(ifc_entity.FixedReference.DirectionRatios)
         if getattr(ifc_entity, "FixedReference", None) is not None
-        else Direction(0.0, 0.0, 1.0)
+        else (0.0, 0.0, 1.0)
     )
-    return geo_so.FixedReferenceSweptAreaSolid(
-        swept_area=get_surface(ifc_entity.SweptArea),
-        position=position,
-        directrix=get_curve(ifc_entity.Directrix),
-        fixed_reference=fixed_ref,
+    return adapy_fixed_reference_sweep(
+        get_surface(ifc_entity.SweptArea), position, get_curve(ifc_entity.Directrix), fixed_ref
     )
 
 

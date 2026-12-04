@@ -127,6 +127,15 @@ export interface SimulationState {
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
+/**
+ * Is the Simulations panel offered: the server lists a provider, OR the open scope has runs (or
+ * batches) the caller may see. A provider whose workers are all gone drops off the list, and its
+ * runs must still be reachable to replay; a deployment with neither shows no button at all.
+ */
+export function simulationsOffered(s: Pick<SimulationState, "providers" | "runs" | "batches">): boolean {
+  return s.providers.length > 0 || s.runs.length > 0 || s.batches.length > 0;
+}
+
 /** `runs` with `run` in place of the entry with its id, or first when it is new. */
 export function upsertRun(runs: readonly SimulationRun[], run: SimulationRun): SimulationRun[] {
   return runs.some((r) => r.run_id === run.run_id)

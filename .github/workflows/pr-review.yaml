@@ -15,15 +15,19 @@ name: Review Pull Request
 # code with this repository's credentials. deputy is pinned to an immutable
 # tag, receives only GITHUB_TOKEN, and does not need `contents: write`.
 #
-# pull_request_target so the job (and GITHUB_TOKEN) can comment and label even
-# on fork PRs. It checks out the BASE ref only and never runs any PR-head code.
+# `pull_request`, not `pull_request_target`, which GitHub blocks on public
+# repositories by default. Same-repo PRs get a comment and labels as before; a
+# fork PR's token is read-only, so deputy still runs the checks (and passes or
+# fails the job) but writes the review to the job summary instead. It checks
+# out the BASE ref only (the version preview needs a branch, not the PR's
+# detached merge ref) and never runs any PR-head code.
 #
 # deputy runs through its action; the `uses:` ref is the pin, where Dependabot
 # can see it and bump both workflows together.
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, edited, labeled, unlabeled]
+  pull_request:
+    types: [opened, synchronize, edited, labeled, unlabeled, reopened]
     branches: [main, develop]
 
 permissions:
@@ -42,11 +46,11 @@ jobs:
       - name: Checkout base ref (full history for the version calc)
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.ref }}   # base branch — never the untrusted PR head
+          ref: ${{ github.event.pull_request.base.ref }}   # base branch — never the PR head
           fetch-depth: 0
 
       - name: Review the PR (checks + sticky comment); fails if a check fails
-        uses: Krande/deputy@v0.10.0
+        uses: Krande/deputy@v0.12.0
         with:
           command: pr-review
           github-token: ${{ secrets.GITHUB_TOKEN }}

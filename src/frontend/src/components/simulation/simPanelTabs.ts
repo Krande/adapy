@@ -85,6 +85,58 @@ export function withoutDockedTabs<T extends {panel: {dock?: unknown; region?: un
     return tabs.filter((t) => !panelNamesDock(t.panel));
 }
 
+// ----- plugin tab groups (`asTab.group`) -------------------------------------------------------
+
+interface GroupableTab {
+    panel: {id: string};
+    asTab: {label: string; group?: string};
+}
+
+/** One entry of the tab strip: a plugin tab on its own, or a group of them shown as one tab. */
+export type SimStripItem<T extends GroupableTab> =
+    | {kind: "tab"; tab: T}
+    | {kind: "group"; group: string; members: T[]};
+
+/** The strip's plugin entries. With `grouping`, tabs sharing an `asTab.group` become one entry
+ *  in the place of the first of them, its members in the order given (the tabs' own order);
+ *  without, every tab is its own entry, as before groups existed. */
+export function simStripItems<T extends GroupableTab>(tabs: readonly T[], grouping: boolean): SimStripItem<T>[] {
+    const out: SimStripItem<T>[] = [];
+    const groups = new Map<string, {kind: "group"; group: string; members: T[]}>();
+    for (const tab of tabs) {
+        const name = grouping ? tab.asTab.group?.trim() : undefined;
+        if (!name) {
+            out.push({kind: "tab", tab});
+            continue;
+        }
+        let g = groups.get(name);
+        if (!g) {
+            g = {kind: "group", group: name, members: []};
+            groups.set(name, g);
+            out.push(g);
+        }
+        g.members.push(tab);
+    }
+    return out;
+}
+
+/** The group entry tab `id` is a member of, or null (not grouped, or no such tab). */
+export function simGroupOf<T extends GroupableTab>(items: readonly SimStripItem<T>[], id: string): {group: string; members: T[]} | null {
+    for (const item of items) {
+        if (item.kind === "group" && item.members.some((m) => m.panel.id === id)) return item;
+    }
+    return null;
+}
+
+/** A member's sub-tab label: its own label less a leading group name ("Capacity run" in the
+ *  "Capacity" group -> "Run"); the label as it is when it does not start with the name. */
+export function simSubTabLabel(label: string, group: string): string {
+    const lead = group.trim();
+    if (!label.toLowerCase().startsWith(`${lead.toLowerCase()} `)) return label;
+    const rest = label.slice(lead.length).trim();
+    return rest ? rest.charAt(0).toUpperCase() + rest.slice(1) : label;
+}
+
 /** The toolbar's Simulation button: shown for results, and for an FE model without any. */
 export function simulationButtonShown(s: {hasAnimation: boolean; sessionActive: boolean; feModel: boolean}): boolean {
     return s.hasAnimation || s.sessionActive || s.feModel;

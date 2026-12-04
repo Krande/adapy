@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ada import PipeSegElbow, Units
+from ada.cadit.ifc.plan.classes import fitting_entity_class, fitting_predefined_type
 from ada.cadit.ifc.utils import (
     add_colour,
     create_absolute_placement,
@@ -13,7 +14,6 @@ from ada.cadit.ifc.utils import (
     write_elem_property_sets,
 )
 from ada.cadit.ifc.write.geom import solids as igeo_so
-from ada.cadit.ifc.write.pipes.entity_class import fitting_entity_class
 from ada.core.constants import O
 from ada.core.utils import to_real
 from ada.core.vector_transforms import global_2_local_nodes
@@ -52,8 +52,7 @@ def write_pipe_elbow_seg(ifc_store: IfcStore, pipe_elbow: PipeSegElbow):  # -> i
         ObjectPlacement=pfitting_placement,
         Representation=ifc_elbow,
         Tag=None,
-        # IfcCableFittingTypeEnum has no BEND literal
-        PredefinedType="NOTDEFINED" if fitting_class == "IfcCableFitting" else "BEND",
+        PredefinedType=fitting_predefined_type(fitting_class),
     )
 
     props = dict(

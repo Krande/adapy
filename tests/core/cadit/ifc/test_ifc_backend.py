@@ -29,10 +29,28 @@ def test_unknown_backend_raises(no_env):
 
 
 def test_full_read_and_write_pick_ifcopenshell(no_env):
-    # Only ifcopenshell reads and writes every element kind.
+    from ada.cadit.ifc.native_caps import native_writes_typed
+
+    # Only ifcopenshell reads every element kind and authors; the native writer writes every kind
+    # (and so is picked first) where native_caps declares it complete.
     assert ib.select_ifc_backend(operation=ib.OP_READ, require={ib.CAP_READ_TYPED}).name == "ifcopenshell"
-    assert ib.select_ifc_backend(operation=ib.OP_WRITE, require={ib.CAP_WRITE_TYPED}).name == "ifcopenshell"
+    writer = ib.select_ifc_backend(operation=ib.OP_WRITE, require={ib.CAP_WRITE_TYPED}).name
+    assert writer == ("native" if native_writes_typed() else "ifcopenshell")
     assert ib.select_ifc_backend(operation=ib.OP_AUTHOR, require={ib.CAP_AUTHOR}).name == "ifcopenshell"
+
+
+def test_options_only_the_ifcopenshell_writer_has_select_it(no_env):
+    # Streaming, the FEM model, a representation override, IFC2X3 and an in-memory file are the
+    # ifcopenshell writer's, whichever writer is the default.
+    for kw in (
+        {"streaming": True},
+        {"include_fem": True},
+        {"geom_repr_override": True},
+        {"schema": "IFC2X3"},
+        {"file_object": True},
+    ):
+        req = ib.write_requirements(**kw)
+        assert ib.select_ifc_backend(operation=ib.OP_WRITE, require=req).name == "ifcopenshell", kw
 
 
 @pytest.mark.skipif(not _native_ok(), reason="adacpp without IfcNgeomStream")

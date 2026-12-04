@@ -26,6 +26,7 @@ import {installSpaceMousePoseDriver} from "./sceneHelpers/spaceMousePoseDriver";
 import {installCameraHomeOnEmpty} from "./sceneHelpers/cameraHomeOnEmpty";
 import {installAnnouncedGroups} from "@/utils/groups/extensionGroups";
 import {bindViewerHistoryReset} from "@/utils/scene/viewerHistoryBindings";
+import {bindViewerShortcutsUnscoped} from "./sceneHelpers/viewerShortcuts";
 
 // Its own chunk, which imports no three.js.
 const NativeViewport = React.lazy(() => import("@/viewport/native/NativeViewport"));
@@ -149,6 +150,10 @@ const CanvasWrapper: React.FC<CanvasWrapperProps> = ({legend = true}) => {
   // Models loaded and removed are undo steps on that viewport too; the three.js viewport binds
   // the same history itself while it is up.
   React.useEffect(() => (native ? bindViewerHistoryReset() : undefined), [native]);
+  // And the viewer's keys (Shift+Enter compiles the builder's model, the gallery, Options, tree focus,
+  // copy names, ...): the three.js viewport binds them itself; that one's chunk cannot (they reach
+  // three.js through what they act on), so they are bound here while it is on screen.
+  React.useEffect(() => (native ? bindViewerShortcutsUnscoped() : undefined), [native]);
   if (native) {
     return (
       <div className="relative w-full h-full">

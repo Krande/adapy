@@ -10,8 +10,10 @@ import {
   parseOptionChoices,
   parseProviderOptionsDoc,
   providerOptionsKey,
+  readChoicesSummary,
   requestValues,
   serialiseProviderOptionsDoc,
+  surveyLine,
   withListedChoices,
   withProviderValues,
 } from "../../assets/providerOptions";
@@ -92,4 +94,53 @@ test("choices are read off the summary; malformed ones dropped, duplicates once"
     }),
     { dbs: [{ value: "A", label: "Alpha", description: "2 sites" }, { value: "B", label: "B" }] },
   );
+});
+
+test("a choices summary with no option_choices is NO answer, not an empty one", () => {
+  for (const s of [undefined, null, "x", {}, { option_choices: {} }, { option_choices: "nope" }, { warnings: ["w"] }]) {
+    assert.equal(readChoicesSummary(s).options, null, JSON.stringify(s));
+  }
+  assert.deepEqual(readChoicesSummary({ warnings: ["w", 3, ""] }).warnings, ["w"]);
+  // An option listed with no choices is an answer.
+  assert.deepEqual(readChoicesSummary({ option_choices: { dbs: [] } }).options, { dbs: [] });
+});
+
+test("a choices summary carries the provider's warnings and how current its inventory is", () => {
+  const a = readChoicesSummary({
+    option_choices: { dbs: [{ value: "A", unread: " locked " }] },
+    sites_surveyed: true,
+    inventory_surveyed_at: "2026-12-01T09:00:00Z",
+    inventory_fresh: false,
+    warnings: ["one database could not be read"],
+  });
+  assert.deepEqual(a.options, { dbs: [{ value: "A", label: "A", unread: "locked" }] });
+  assert.deepEqual(a.warnings, ["one database could not be read"]);
+  assert.deepEqual(a.survey, { surveyed: true, at: "2026-12-01T09:00:00Z", fresh: false });
+  // A provider that says nothing about a survey gets no survey line.
+  assert.equal(readChoicesSummary({ option_choices: { dbs: [] } }).survey, null);
+});
+
+test("the survey line", () => {
+  const fmt = (iso: string) => `<${iso}>`;
+  assert.equal(surveyLine(null), null);
+  assert.equal(surveyLine({ surveyed: false }), "Sites not surveyed yet.");
+  assert.equal(surveyLine({ surveyed: true, at: "T", fresh: true }, fmt), "Sites surveyed at <T>.");
+  assert.match(surveyLine({ surveyed: true, at: "T", fresh: false }, fmt)!, /^Sites surveyed at <T> \(may be out of date/);
+});
+
+test("a listing's warnings and survey are kept in the document and read back", () => {
+  const doc = withListedChoices(EMPTY_PROVIDER_OPTIONS, "vendor", { dbs: [{ value: "A", label: "A" }] }, "t1", {
+    warnings: ["w1"],
+    survey: { surveyed: true, at: "t0", fresh: true },
+  });
+  const back = parseProviderOptionsDoc(serialiseProviderOptionsDoc(doc));
+  assert.deepEqual(back.choices?.vendor, {
+    listed_at: "t1",
+    options: { dbs: [{ value: "A", label: "A" }] },
+    warnings: ["w1"],
+    survey: { surveyed: true, at: "t0", fresh: true },
+  });
+  // Without context, nothing extra is written.
+  const plain = withListedChoices(EMPTY_PROVIDER_OPTIONS, "vendor", {}, "t1");
+  assert.deepEqual(plain.choices?.vendor, { listed_at: "t1", options: {} });
 });

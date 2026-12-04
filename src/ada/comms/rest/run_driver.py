@@ -28,14 +28,19 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import os
+import socket
 import time
+import uuid
 from typing import Any, Awaitable, Callable, Coroutine
 
 from ada.config import logger
 
 __all__ = [
+    "INSTANCE_ID",
     "ItemSkipped",
     "POLL_INTERVAL_S",
+    "RunAdopted",
     "RunBeat",
     "RunCancelled",
     "json_of",
@@ -47,12 +52,23 @@ __all__ = [
 
 POLL_INTERVAL_S = 3.0
 
+#: This API process, as a run's ``owner`` names it: the host (a pod's name), the pid and a random
+#: tail, so a restarted process on the same host is a different owner.
+INSTANCE_ID = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:6]}"
+
 #: Drivers in flight in this process. Held so the event loop's weak reference is not the only one.
 _DRIVERS: set[asyncio.Task] = set()
 
 
 class RunCancelled(Exception):
     """The run is no longer ``running`` (cancelled, or finished elsewhere): stop driving it."""
+
+
+class RunAdopted(BaseException):
+    """This process no longer owns the run: another API instance adopted it, or this one handed
+    it off at shutdown. The driver stops WITHOUT touching the run -- no job cancelled, no item
+    written -- since its new owner carries on with both. A ``BaseException``, like a task's
+    cancellation, so no ``except Exception`` on the way out records it as a failure."""
 
 
 class ItemSkipped(Exception):
@@ -105,7 +121,20 @@ def spawn(coro: Coroutine[Any, Any, None], *, name: str) -> asyncio.Task:
     task = asyncio.create_task(coro, name=name)
     _DRIVERS.add(task)
     task.add_done_callback(_DRIVERS.discard)
+    task.add_done_callback(_note_adopted)
     return task
+
+
+def _note_adopted(task: asyncio.Task) -> None:
+    """A driver that ended on :class:`RunAdopted` ended as designed: say so, and retrieve the
+    exception so asyncio does not report it as never retrieved."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if isinstance(exc, RunAdopted):
+        logger.info("%s: stopped, the run is driven by another API instance now", task.get_name())
+    elif exc is not None:  # retrieved above, so it would otherwise go unreported
+        logger.error("%s: the driver ended on an exception", task.get_name(), exc_info=exc)
 
 
 async def _cancel_job(ctx, job_id: str, label: str) -> None:

@@ -20,7 +20,7 @@ import {
     type BootRuntimeWheel,
     type PluginInstallPlan,
 } from "./pluginWheels";
-import {startJobWatchdog, type JobPhase} from "./jobWatchdog";
+import {startJobWatchdog, type JobPhase, type JobWatchdog, type JobWatchdogOptions} from "./jobWatchdog";
 import {JobCancelledError} from "@/services/compute/browserJobs";
 
 let workerPromise: Promise<Worker> | null = null;
@@ -227,6 +227,24 @@ type WorkerMessage =
       }
     | {type: "error"; reqId?: number; message: string};
 
+// The long step each worker is in now (pyodide_worker.js inPhase), heard whether or not a job
+// is watching: a job posted while the worker is inside a step the prewarm began is watched with
+// that step's window from the start (jobWatchdog.ts initialPhase).
+const workerPhases = new WeakMap<Worker, JobPhase | null>();
+
+function trackWorkerPhase(worker: Worker): void {
+    worker.addEventListener("message", (e: MessageEvent<WorkerMessage>) => {
+        const data = e.data;
+        if (data && data.type === "phase") workerPhases.set(worker, data.phase ?? null);
+        else if (data && data.type === "heartbeat") workerPhases.set(worker, data.phase);
+    });
+}
+
+/** The job watchdog for a job on `worker`, starting from the phase the worker is in. */
+function watchJob(worker: Worker, onExpire: (message: string) => void, opts: JobWatchdogOptions): JobWatchdog {
+    return startJobWatchdog(onExpire, {...opts, initialPhase: workerPhases.get(worker) ?? null});
+}
+
 /** Terminate the live worker (the "subprocess") and reset state so the next
  * call spawns a fresh one. Never touches the page/main thread. */
 function killWorker(): void {
@@ -293,6 +311,7 @@ function spawnWorker(): Promise<Worker> {
             : new Worker(
                   new URL("./pyodide_worker.js", import.meta.url),
               );
+        trackWorkerPhase(worker);
         const interruptBuffer = newInterruptBuffer();
         interruptView = interruptBuffer ? new Int32Array(interruptBuffer) : null;
         const onMessage = (e: MessageEvent<WorkerMessage>) => {
@@ -501,7 +520,7 @@ function awaitWorkerResult(
         const onError = () => fail("wasm worker crashed (likely out-of-memory); it was restarted", true);
         // Hung or thrashing against the memory limit: terminate the worker so it
         // can't wedge the engine; the next conversion gets a fresh one.
-        const watchdog = startJobWatchdog((message) => fail(message, true), {label: "conversion"});
+        const watchdog = watchJob(worker, (message) => fail(message, true), {label: "conversion"});
         worker.addEventListener("message", onMessage);
         worker.addEventListener("error", onError);
     }));
@@ -886,7 +905,7 @@ async function runPluginJobInSlot(opts: PluginJobRunOptions): Promise<PluginJobR
             }
         };
         const onError = () => fail("wasm worker crashed (likely out-of-memory); it was restarted", true);
-        const watchdog = startJobWatchdog((message) => fail(message, true), {label: "plugin job"});
+        const watchdog = watchJob(worker, (message) => fail(message, true), {label: "plugin job"});
         worker.addEventListener("message", onMessage);
         worker.addEventListener("error", onError);
     }));
@@ -986,7 +1005,7 @@ async function runCoreJobInSlot(claim: CoreJobClaimMessage, opts: CoreJobRunOpti
             }
         };
         const onError = () => fail("wasm worker crashed (likely out-of-memory); it was restarted", true);
-        const watchdog = startJobWatchdog((message) => fail(message, true), {label: "core job"});
+        const watchdog = watchJob(worker, (message) => fail(message, true), {label: "core job"});
         worker.addEventListener("message", onMessage);
         worker.addEventListener("error", onError);
     }));

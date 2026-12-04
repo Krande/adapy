@@ -7,9 +7,9 @@ import numpy as np
 
 from ada.config import Config, logger
 from ada.core.utils import to_real
-from ada.sections.categories import SectionCat
 from ada.sections.concept import Section
 
+from ..plan.profiles import parametric_profile
 from ..sections_props import write_profile_section_props
 from ..utils import create_ifcindexpolyline, create_ifcpolyline
 
@@ -74,59 +74,30 @@ class ProfileBase:
 
 
 @dataclass
-class IProfile(ProfileBase):
+class _ParametricOrOutline(ProfileBase):
+    """An I, T or channel section: the parametric profile ``plan.profiles.parametric_profile``
+    decides on (shared with the native writer), else its outline as a polyline."""
+
     def get_ifc_type(self) -> str:
-        if Config().general_force_param_profiles is False:
-            return "IfcArbitraryClosedProfileDef"
-        else:
-            return "IfcIShapeProfileDef"
+        param = parametric_profile(self.section)
+        return param[0] if param is not None else "IfcArbitraryClosedProfileDef"
 
     def get_ifc_props(self, f: ifcopenshell.file) -> dict:
-        section = self.section
-        if Config().general_force_param_profiles is False:
-            section_profile = section.get_section_profile(True)
-            polyline = create_ifcpolyline(f, section_profile.outer_curve.points2d)
-
-            sec_props = dict(OuterCurve=polyline)
-        else:
-            if SectionCat.is_strong_axis_symmetric(section) is False:
-                logger.info("Note! IfcAsymmetricIShapeProfileDef as it is not supported by ifcopenshell v IFC4")
-            sec_props = dict(
-                OverallWidth=section.w_top,
-                OverallDepth=section.h,
-                WebThickness=section.t_w,
-                FlangeThickness=section.t_ftop,
-            )
-        return sec_props
+        param = parametric_profile(self.section)
+        if param is not None:
+            return dict(param[1])
+        section_profile = self.section.get_section_profile(True)
+        return dict(OuterCurve=create_ifcpolyline(f, section_profile.outer_curve.points2d))
 
 
 @dataclass
-class TProfile(ProfileBase):
-    def get_ifc_type(self) -> str:
-        if Config().general_force_param_profiles is False:
-            return "IfcArbitraryClosedProfileDef"
-        else:
-            return "IfcTShapeProfileDef"
+class IProfile(_ParametricOrOutline):
+    pass
 
-    def get_ifc_props(self, f) -> dict:
-        section = self.section
-        if Config().general_force_param_profiles is False:
-            section_profile = section.get_section_profile(True)
-            polyline = create_ifcpolyline(f, section_profile.outer_curve.points2d)
 
-            sec_props = dict(OuterCurve=polyline)
-        else:
-            if SectionCat.is_strong_axis_symmetric(section) is False:
-                logger.info(
-                    "Note! Not using IfcAsymmetricIShapeProfileDef as it is not supported by ifcopenshell v IFC4"
-                )
-            sec_props = dict(
-                FlangeWidth=section.w_top,
-                Depth=section.h,
-                WebThickness=section.t_w,
-                FlangeThickness=section.t_ftop,
-            )
-        return sec_props
+@dataclass
+class TProfile(_ParametricOrOutline):
+    pass
 
 
 @dataclass
@@ -140,7 +111,8 @@ class AngularProfile(ProfileBase):
             logger.debug(f'Export of "{section.type}" profile to parametric IFC profile is not yet added')
 
         section_profile = section.get_section_profile(True)
-        points2d = section_profile.outer_curve.points2d
+        # A copy: the outline is cached and shared between sections of the same dimensions.
+        points2d = list(section_profile.outer_curve.points2d)
         if not points2d[0].is_equal(points2d[-1]):
             points2d.append(points2d[0])
 
@@ -214,25 +186,8 @@ class FlatBarProfile(ProfileBase):
 
 
 @dataclass
-class ChannelProfile(ProfileBase):
-    def get_ifc_type(self) -> str:
-        if Config().general_force_param_profiles is False:
-            return "IfcArbitraryClosedProfileDef"
-        else:
-            return "IfcUShapeProfileDef"
-
-    def get_ifc_props(self, f: ifcopenshell.file) -> dict:
-        section = self.section
-        if Config().general_force_param_profiles is False:
-            section_profile = section.get_section_profile(True)
-            polyline = create_ifcpolyline(f, section_profile.outer_curve.points2d)
-
-            props = dict(OuterCurve=polyline)
-        else:
-            props = dict(
-                Depth=section.h, FlangeWidth=section.w_top, WebThickness=section.t_w, FlangeThickness=section.t_ftop
-            )
-        return props
+class ChannelProfile(_ParametricOrOutline):
+    pass
 
 
 @dataclass

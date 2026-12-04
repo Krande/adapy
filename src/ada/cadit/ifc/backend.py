@@ -20,7 +20,10 @@ asks :func:`select_ifc_backend` for an operation and the capabilities it needs:
    has them all, the first available backend that can do the operation at all is used, with a
    warning, so a runtime without ifcopenshell still reads and writes what the native side covers.
 
-The native writer writes members only where ``adacpp.cad.ifc_member_records_version() >= 1``.
+The native writer writes members only where ``adacpp.cad.ifc_member_records_version() >= 1``, and
+is declared able to write every element kind (``CAP_WRITE_TYPED``, which makes it the default
+writer) only once ``native_caps.native_writes_typed()``; every adacpp probe is read in
+``ada.cadit.ifc.native_caps``.
 """
 
 from __future__ import annotations
@@ -55,6 +58,10 @@ CAP_WRITE_SHAPES = "write.shapes"  # every object with a solid, as a body
 CAP_WRITE_MEMBERS = "write.members"  # straight beams and flat plates as IfcBeam / IfcPlate
 CAP_WRITE_TYPED = "write.typed"  # every element kind, the spatial tree, nested property sets
 CAP_WRITE_FILE_OBJECT = "write.file_object"  # returns an in-memory file instead of writing a path
+CAP_WRITE_STREAMING = "write.streaming"  # the memory-bounded streaming writer (to_ifc(streaming=True))
+CAP_WRITE_FEM = "write.fem"  # the analysis model (IfcStructural*, to_ifc(include_fem=True))
+CAP_WRITE_GEOM_OVERRIDE = "write.geom_repr_override"  # a per-object representation override
+CAP_WRITE_IFC2X3 = "write.schema.ifc2x3"  # the IFC2X3 schema
 # Tessellation and queries.
 CAP_TESSELLATE_GLB = "tessellate.glb"  # IFC file -> GLB
 CAP_QUERY_PRODUCTS = "query.products"  # products with a body: guid, name, spatial parent
@@ -99,6 +106,30 @@ class IfcBackend(Protocol):
     def author(self, assembly): ...
 
 
+def write_requirements(
+    *,
+    file_object: bool = False,
+    streaming: bool = False,
+    include_fem: bool = False,
+    geom_repr_override: bool = False,
+    schema: str | None = None,
+) -> frozenset[str]:
+    """The capabilities a ``to_ifc`` call needs, from the options it was given: a writer is picked
+    for what the caller asked for, not only for the element kinds it writes."""
+    req = {CAP_WRITE_TYPED}
+    if file_object:
+        req.add(CAP_WRITE_FILE_OBJECT)
+    if streaming:
+        req.add(CAP_WRITE_STREAMING)
+    if include_fem:
+        req.add(CAP_WRITE_FEM)
+    if geom_repr_override:
+        req.add(CAP_WRITE_GEOM_OVERRIDE)
+    if schema and str(schema).upper() == "IFC2X3":
+        req.add(CAP_WRITE_IFC2X3)
+    return frozenset(req)
+
+
 def _operation_caps(caps: Iterable[str], operation: str) -> bool:
     caps = set(caps)
     if operation == OP_AUTHOR:
@@ -122,9 +153,9 @@ class NativeIfcBackend:
 
     @staticmethod
     def member_records_version() -> int:
-        from ada.cadit.ifc.write.native_ifc_writer import native_ifc_member_records
+        from ada.cadit.ifc.native_caps import member_records_version
 
-        return native_ifc_member_records()
+        return member_records_version()
 
     def capabilities(self) -> frozenset[str]:
         try:
@@ -140,9 +171,13 @@ class NativeIfcBackend:
         if hasattr(cad, "IfcNgeomStream") and native_members_available() and self.member_records_version() >= 1:
             caps.add(CAP_READ_MEMBERS)
         if hasattr(cad, "stream_ngeom_to_ifc") or hasattr(cad, "blobs_to_ifc"):
+            from ada.cadit.ifc.native_caps import native_writes_typed
+
             caps.add(CAP_WRITE_SHAPES)
             if self.member_records_version() >= 1:
                 caps.add(CAP_WRITE_MEMBERS)
+            if native_writes_typed():
+                caps.add(CAP_WRITE_TYPED)
         if hasattr(cad, "stream_ifc_to_glb"):
             caps.add(CAP_TESSELLATE_GLB)
         return frozenset(caps)
@@ -236,6 +271,10 @@ class IfcOpenShellBackend:
                 CAP_WRITE_MEMBERS,
                 CAP_WRITE_TYPED,
                 CAP_WRITE_FILE_OBJECT,
+                CAP_WRITE_STREAMING,
+                CAP_WRITE_FEM,
+                CAP_WRITE_GEOM_OVERRIDE,
+                CAP_WRITE_IFC2X3,
                 CAP_TESSELLATE_GLB,
                 CAP_QUERY_PRODUCTS,
                 CAP_QUERY_ALL_PRODUCTS,

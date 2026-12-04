@@ -42,6 +42,7 @@ from ada.comms.rest.procedural import (  # noqa: E402
     RUN_LOG_RETENTION,
     doc_content_hash,
     is_valid_run_id,
+    procedural_compiled_glb_key,
     procedural_glb_key,
     procedural_log_key,
     procedural_preview_glb_key,
@@ -236,7 +237,7 @@ def test_second_compile_of_the_same_doc_gets_its_own_log(monkeypatch):
     # serving run 1's error; now each run owns its own blob and the artifact
     # pointer follows the latest run.
     storage = _FakeStorage()
-    derived_key = procedural_glb_key("m1", 2)
+    derived_key = procedural_compiled_glb_key("m1")
 
     def _boom(doc, **kw):
         raise RuntimeError("engine exploded")
@@ -268,7 +269,7 @@ def test_failed_run_log_survives_the_success_that_follows(monkeypatch):
     # A failure's log must stay independently retrievable AFTER a later run
     # succeeds — the run id is the handle the admin audit row keeps.
     storage = _FakeStorage()
-    derived_key = procedural_glb_key("m1", 2)
+    derived_key = procedural_compiled_glb_key("m1")
 
     def _boom(doc, **kw):
         raise RuntimeError("bad blueprint")
@@ -293,7 +294,7 @@ def test_run_that_dies_before_the_engine_still_leaves_a_log(monkeypatch):
     # the engine. It must still write its own log rather than leaving the reader
     # with whatever the previous run wrote.
     storage = _FakeStorage()
-    derived_key = procedural_glb_key("m1", 2)
+    derived_key = procedural_compiled_glb_key("m1")
 
     async def _no_model(pool, model_id):
         return None
@@ -330,7 +331,7 @@ def test_run_log_reaches_the_audit_row(monkeypatch):
         monkeypatch,
         storage,
         job_id="audited",
-        derived_key=procedural_glb_key("m1", 2),
+        derived_key=procedural_compiled_glb_key("m1"),
         compile_fn=lambda doc, **kw: (b"glTF", {}),
     )
     assert patched, "no audit row patched"
@@ -351,7 +352,7 @@ def test_old_run_logs_are_pruned(monkeypatch):
         monkeypatch,
         storage,
         job_id="fresh",
-        derived_key=procedural_glb_key("m1", 2),
+        derived_key=procedural_compiled_glb_key("m1"),
         compile_fn=lambda doc, **kw: (b"glTF", {}),
     )
     assert storage.deleted, "retention sweep deleted nothing"
@@ -498,7 +499,7 @@ def test_compile_opens_an_audit_row_for_the_run(monkeypatch, tmp_path: pathlib.P
     assert row["job_id"] == "job-xyz"
     assert row["status"] == "queued"
     assert row["target_format"] == "procedural_build"
-    assert row["key"] == procedural_glb_key("m1", 2)
+    assert row["key"] == procedural_compiled_glb_key("m1")
 
 
 async def _noop():

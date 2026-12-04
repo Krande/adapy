@@ -49,6 +49,7 @@ from .asset_exports import (
     update_asset_export_item,
 )
 from .asset_sweeps import (
+    AUTO_RESUME_CAP,
     acquire_asset_worker_slot,
     add_asset_sweep_run_warnings,
     asset_sweep_item_status,
@@ -59,8 +60,10 @@ from .asset_sweeps import (
     count_asset_sweep_items,
     finish_asset_sweep_run,
     get_asset_sweep_run,
+    hand_off_asset_sweep_runs,
     heartbeat_asset_sweep_run,
     insert_asset_sweep_run,
+    interrupted_asset_sweep_runs,
     list_asset_sweep_runs,
     merge_asset_sweep_run_summary,
     pending_asset_sweep_items,
@@ -237,6 +240,11 @@ from .plugin_access import (
     plugin_access_rows_for,
     set_plugin_access,
 )
+from .plugin_gates import (
+    delete_advertised_gate,
+    list_advertised_gates,
+    upsert_advertised_gate,
+)
 from .plugin_jobs import (  # noqa: F401
     _PLUGIN_JOB_SCHEDULE_COLS as _PLUGIN_JOB_SCHEDULE_COLS,
 )
@@ -390,6 +398,9 @@ __all__ = [
     "insert_asset_sweep_run",
     "running_asset_sweep",
     "heartbeat_asset_sweep_run",
+    "AUTO_RESUME_CAP",
+    "interrupted_asset_sweep_runs",
+    "hand_off_asset_sweep_runs",
     "finish_asset_sweep_run",
     "cancel_asset_sweep_run",
     "update_asset_sweep_item",
@@ -418,6 +429,10 @@ __all__ = [
     "list_plugin_access",
     "plugin_access_rows_for",
     "set_plugin_access",
+    # advertised plugin-access gates (migration 063)
+    "delete_advertised_gate",
+    "list_advertised_gates",
+    "upsert_advertised_gate",
     "merge_asset_sweep_run_summary",
     "claim_asset_sweep_item",
     "acquire_asset_worker_slot",

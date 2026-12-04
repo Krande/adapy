@@ -10,7 +10,10 @@ viewer) - one ``_procedural/<id>/model.json`` in the scope's storage
 ada.topology pydantic dumps) is the single source of truth. Commit and
 compile are separate: PUT bumps the revision under optimistic
 concurrency, POST /compile enqueues a procedural_build worker job whose
-GLB lands at _procedural/{id}/r{rev}.glb (hidden from file listings).
+GLB overwrites the model's ONE stored compile,
+_procedural/{id}/compiled{_detail}{.det}.glb (hidden from file listings),
+with a .meta.json sidecar naming the doc hash / revision it was compiled from.
+A browser-built compile stores itself there too (PUT .../compiled).
 
 Included by ``create_app`` right after the catalog-listing router
 (``routes/plugins.py``): the fixed-segment ``procedural-models/<catalog>``
@@ -126,14 +129,30 @@ async def api_procedural_list(
     ctx: RestContext = Depends(rest_context),
     scope_obj: Scope = Depends(scope_from_path),
 ) -> JSONResponse:
-    from ..procedural import procedural_glb_key
+    from ..procedural import (
+        compiled_current_for_revision,
+        procedural_compiled_glb_key,
+        procedural_glb_key,
+    )
+    from ..procedural_compiled import read_compiled_meta
 
     models = await model_store(request, ctx).list(scope_obj)
     out = []
     for m in models:
-        glb_key = procedural_glb_key(m["id"], m["revision"])
         m = dict(m)
-        m["latest_glb_key"] = glb_key if await ctx.storage.exists(scope_obj, glb_key) else None
+        # The model's stored (simulation) compile, offered only while it is a compile of
+        # the current revision: a stale one is not "the result", the model needs a recompile.
+        glb_key = procedural_compiled_glb_key(m["id"])
+        meta = await read_compiled_meta(ctx.storage, scope_obj, glb_key)
+        if meta is not None:
+            current = compiled_current_for_revision(meta, m["revision"])
+            m["latest_glb_key"] = glb_key if current else None
+            m["latest_glb_stale"] = not current
+        else:
+            # A model last compiled before the one-object-per-model scheme: its
+            # revision-stamped GLB still shows until the next compile replaces it.
+            legacy = procedural_glb_key(m["id"], m["revision"])
+            m["latest_glb_key"] = legacy if await ctx.storage.exists(scope_obj, legacy) else None
         out.append(m)
     return JSONResponse({"models": out})
 
@@ -486,35 +505,13 @@ async def api_procedural_commit(
                 "current_revision": current["revision"] if current else None,
             },
         )
-    # Promote-on-commit: if this exact doc was already previewed (same hash),
-    # copy that preview blob to the committed revision key instead of forcing
-    # a recompile — so what the user saw is byte-identical to the committed
-    # revision, and a subsequent compile short-circuits to the cache. Best
-    # effort: a miss just means the normal (auto-)compile builds it.
+    # Promote-on-commit: a stored compile of exactly this doc (a preview of it, in the
+    # browser or on a worker) IS the new revision's compile -- what the user saw is
+    # what got committed. Its sidecar is re-stamped with the new revision, so the
+    # model listing offers it and the next compile is a cache hit; no bytes move.
+    # Best effort: a miss just means the normal (auto-)compile builds it.
     try:
-        from ..procedural import (
-            doc_content_hash,
-            procedural_catalog_fp_key,
-            procedural_glb_key,
-            procedural_preview_glb_key,
-        )
-
-        engine = (row.get("engine") or "").strip() or None
-        if engine == "adapy-default":
-            engine = None
-        preview_key = procedural_preview_glb_key(model_id, doc_content_hash(normalized), engine, "sim")
-        revision_key = procedural_glb_key(model_id, new_revision, engine)
-        if await ctx.storage.exists(scope_obj, preview_key) and not await ctx.storage.exists(scope_obj, revision_key):
-            data = await ctx.storage.get_bytes(scope_obj, preview_key)
-            await ctx.storage.put_bytes(scope_obj, revision_key, data, content_encoding="gzip")
-            # Carry the catalog-fingerprint sidecar across too, so the first
-            # post-commit compile short-circuits to cache instead of rebuilding
-            # once to (re)establish it (catalog-bearing models only).
-            try:
-                fp = await ctx.storage.get_bytes(scope_obj, procedural_catalog_fp_key(preview_key))
-                await ctx.storage.put_bytes(scope_obj, procedural_catalog_fp_key(revision_key), fp)
-            except Exception:
-                pass
+        await promote_stored_compiles(ctx.storage, scope_obj, model_id, normalized, new_revision)
     except Exception:
         logger.warning("procedural: promote-on-commit failed for %s (non-fatal)", model_id, exc_info=True)
     return JSONResponse({"id": row["id"], "revision": new_revision})
@@ -600,6 +597,82 @@ def parse_detailing_options(raw: str | None) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+async def promote_stored_compiles(storage: Storage, scope_obj: Scope, model_id: str, doc: dict, revision: int) -> int:
+    """Re-stamp every stored compile variant of ``doc`` as a compile of ``revision``
+    (the commit of that very doc). Returns how many were promoted."""
+    from ..procedural import doc_content_hash, procedural_compiled_variant_keys
+    from ..procedural_compiled import read_compiled_meta, write_compiled_meta
+
+    doc_hash = doc_content_hash(doc)
+    promoted = 0
+    for key in procedural_compiled_variant_keys(model_id):
+        meta = await read_compiled_meta(storage, scope_obj, key)
+        if not meta or meta.get("doc_hash") != doc_hash:
+            continue
+        rev = meta.get("revision")
+        if isinstance(rev, int) and rev > revision:
+            continue
+        await write_compiled_meta(storage, scope_obj, key, {**meta, "revision": revision, "preview": False})
+        promoted += 1
+    return promoted
+
+
+def canonical_doc_hash(row: dict, doc: dict) -> str:
+    """The content hash a stored compile of ``doc`` is recorded under.
+
+    Normalised the way a commit normalises it (the model's engine stamped on a doc
+    that names none, then :func:`validate_doc`), and -- when that is the very doc the
+    model's current revision holds -- spelled exactly as the stored revision hashes,
+    so a compile of an unchanged doc (a preview, a browser build) reads as the
+    revision's own compile to every consumer that hashes the stored doc."""
+    from ..procedural import doc_content_hash, validate_doc
+
+    if not doc.get("engine") and row.get("engine"):
+        doc = {**doc, "engine": row["engine"]}
+    try:
+        normalized = validate_doc(doc)
+    except ValueError:
+        normalized = doc
+    doc_hash = doc_content_hash(normalized)
+    stored = row.get("doc") or {}
+    stored_hash = doc_content_hash(stored)
+    if doc_hash == stored_hash:
+        return doc_hash
+    try:
+        if doc_hash == doc_content_hash(validate_doc(stored)):
+            return stored_hash
+    except ValueError:
+        pass
+    return doc_hash
+
+
+def compile_stamp(
+    row: dict,
+    doc_hash: str,
+    *,
+    engine: str | None,
+    lod: str,
+    detailing: str | None,
+    detailing_options: dict | None,
+) -> dict:
+    """The conversion options every compile job carries for its stored compile: what it
+    is of (``doc_hash``, ``fingerprint``), whether that is the committed revision's own
+    doc (``committed``) and when it was asked for (``issued_at``, this server's clock --
+    the order in which late finishers may or may not overwrite each other)."""
+    import time
+
+    from ..procedural import compile_fingerprint, doc_content_hash
+
+    return {
+        "doc_hash": doc_hash,
+        "committed": doc_hash == doc_content_hash(row.get("doc") or {}),
+        "issued_at": time.time(),
+        "fingerprint": compile_fingerprint(
+            doc_hash, engine=engine, lod=lod, detailing=detailing, detailing_options=detailing_options
+        ),
+    }
+
+
 @router.post("/scopes/{scope}/procedural-models/{model_id}/compile")
 async def api_procedural_compile(
     request: Request,
@@ -608,20 +681,22 @@ async def api_procedural_compile(
     scope_obj: Scope = Depends(scope_from_path),
     user: User = Depends(auth_module.current_user),
 ) -> JSONResponse:
-    from ..procedural import (
-        procedural_detailing_glb_key,
-        procedural_structural_ifc_key,
-        procedural_structural_sections_key,
-    )
+    import uuid
 
-    # ``?force=true`` recompiles even when the revision's GLB is already
-    # cached. The cache is keyed by the model REVISION, not the compiler
-    # version — so when the routing/topology engine changes but the document
-    # doesn't, a plain recompile would hand back the stale pre-change blob.
+    from ..procedural import (
+        doc_content_hash,
+        procedural_compiled_glb_key,
+        procedural_structural_handoff_keys,
+    )
+    from ..procedural_compiled import stored_compile_matches
+
+    # ``?force=true`` recompiles even when the stored compile already is this
+    # compile (same doc + settings fingerprint). The fingerprint does not cover
+    # the compiler version — so when the routing/topology engine changes but the
+    # document doesn't, a plain recompile would hand back the pre-change blob.
     # Force skips the endpoint short-circuit AND sets ``force_rebuild`` so the
     # worker's own redelivery short-circuit is bypassed too; the worker then
-    # overwrites the blob in place (same revision key), so no doc edit /
-    # revision bump is needed to pick up an engine fix.
+    # overwrites the model's one stored compile in place.
     force = (request.query_params.get("force") or "").strip().lower() in ("1", "true", "yes")
     # ``?lod=detail`` compiles the richer detail model into a separate,
     # revision-stamped derived key so it caches independently of the simulation
@@ -652,7 +727,14 @@ async def api_procedural_compile(
         engine = declared or None
         if engine == "adapy-default":
             engine = None
-    derived_key = procedural_detailing_glb_key(row["id"], row["revision"], engine, detailing, lod, detailing_options)
+    # The model's ONE stored compile of this variant (lod x detailed), overwritten by
+    # every compile of it; what it was compiled from is in its sidecar.
+    has_detailing = bool(detailing and detailing != "none")
+    derived_key = procedural_compiled_glb_key(row["id"], lod, detailed=has_detailing)
+    doc_hash = doc_content_hash(row.get("doc") or {})
+    stamp = compile_stamp(
+        row, doc_hash, engine=engine, lod=lod, detailing=detailing, detailing_options=detailing_options
+    )
 
     # The equipment/system catalogs are LIVE compile inputs the model revision
     # doesn't capture — a catalog edit must yield a fresh compile even though the
@@ -668,7 +750,7 @@ async def api_procedural_compile(
     det_spec = await resolve_detailing_engine(ctx.jobs, detailing)
     is_external_detailing = det_spec is not None
 
-    if not force and await ctx.storage.exists(scope_obj, derived_key):
+    if not force and await stored_compile_matches(ctx.storage, scope_obj, derived_key, stamp["fingerprint"]):
         if not await catalog_cache_stale(ctx.storage, scope_obj, derived_key, catalog_fp):
             return JSONResponse({"job_id": None, "derived_key": derived_key, "cached": True})
         # Cached artifact is stale w.r.t. the catalog — rebuild it in place
@@ -702,9 +784,16 @@ async def api_procedural_compile(
         # artifact + section sidecar the external engine reads. Stage 2: the
         # chained ``procedural_detail`` job on the detailing engine's capability
         # pool consumes those and writes the detailing-layer GLB to ``derived_key``.
-        structural_key = procedural_detailing_glb_key(row["id"], row["revision"], engine, None, lod)
-        structural_ifc_key = procedural_structural_ifc_key(row["id"], row["revision"], engine)
-        sections_key = procedural_structural_sections_key(row["id"], row["revision"], engine)
+        structural_key = procedural_compiled_glb_key(row["id"], lod, detailed=False)
+        # This compile's own handoff (a fresh token): the detailing stage waits for the
+        # IFC to appear, so a key an earlier compile also wrote would hand it stale input.
+        structural_ifc_key, sections_key = procedural_structural_handoff_keys(row["id"], uuid.uuid4().hex)
+        # The structural stage stores the structural product (no detailing): its own
+        # fingerprint, but the same order stamp as the compile it belongs to.
+        structural_stamp = {
+            **compile_stamp(row, doc_hash, engine=engine, lod=lod, detailing=None, detailing_options=None),
+            "issued_at": stamp["issued_at"],
+        }
 
         structural_job = await ctx.jobs.submit(
             JobRequest(
@@ -724,6 +813,7 @@ async def api_procedural_compile(
                     "structural_ifc_key": structural_ifc_key,
                     "structural_sections_key": sections_key,
                     "catalog_fingerprint": catalog_fp,
+                    **structural_stamp,
                 },
                 derived_key=structural_key,
                 force_rebuild=force,
@@ -747,6 +837,7 @@ async def api_procedural_compile(
                     "structural_ifc_key": structural_ifc_key,
                     "structural_sections_key": sections_key,
                     "catalog_fingerprint": catalog_fp,
+                    **stamp,
                 },
                 derived_key=derived_key,
                 force_rebuild=force,
@@ -789,6 +880,7 @@ async def api_procedural_compile(
                 "detailing": detailing,
                 "detailing_options": detailing_options,
                 "catalog_fingerprint": catalog_fp,
+                **stamp,
             },
             derived_key=derived_key,
             force_rebuild=force,
@@ -812,15 +904,16 @@ async def api_procedural_compile_preview(
 ) -> JSONResponse:
     """Compile the CURRENT (uncommitted) document — a *preview* — without
     minting a revision. The body carries ``{doc, engine?, lod?}``; the doc is
-    validated + normalized, hashed, and built to
-    ``_procedural/{id}/preview/{hash}.glb`` (content-keyed, so re-previewing an
-    unchanged doc is free). No DB write, no revision bump — the user commits
-    only when happy, and the commit promotes this exact blob (same hash) to the
-    revision key, so committed == previewed with no recompile.
+    validated + normalized, hashed, and built to the model's one stored compile
+    of the variant (overwriting it; re-previewing an unchanged doc is a cache hit
+    on the sidecar's fingerprint). No DB write, no revision bump — the user
+    commits only when happy, and the commit re-stamps this compile (same doc
+    hash) as the new revision's, so committed == previewed with no recompile.
 
     Mirrors :func:`api_procedural_compile` for engine routing / cache / enqueue,
     but the worker gets the doc inline (``conversion_options.preview_doc``)."""
-    from ..procedural import doc_content_hash, procedural_preview_glb_key, validate_doc
+    from ..procedural import procedural_compiled_glb_key, validate_doc
+    from ..procedural_compiled import stored_compile_matches
 
     body = await request.json()
     doc = body.get("doc")
@@ -848,15 +941,19 @@ async def api_procedural_compile_preview(
         if engine == "adapy-default":
             engine = None
 
-    doc_hash = doc_content_hash(normalized)
-    derived_key = procedural_preview_glb_key(row["id"], doc_hash, engine, lod, detailing, detailing_options)
+    doc_hash = canonical_doc_hash(row, doc)
+    has_detailing = bool(detailing and detailing != "none")
+    derived_key = procedural_compiled_glb_key(row["id"], lod, detailed=has_detailing)
+    stamp = compile_stamp(
+        row, doc_hash, engine=engine, lod=lod, detailing=detailing, detailing_options=detailing_options
+    )
 
-    # The preview key is content-keyed on the DOC, but catalog equipment/systems
+    # The cache hit is on the DOC, but catalog equipment/systems
     # are resolved live at compile — so a catalog edit must invalidate a cached
     # preview too (same reasoning as /compile). Fingerprint the referenced catalogs.
     catalog_fp = await catalog_fingerprint_for(pool, scope_obj, normalized, catalogs_here(request, ctx))
 
-    if not force and await ctx.storage.exists(scope_obj, derived_key):
+    if not force and await stored_compile_matches(ctx.storage, scope_obj, derived_key, stamp["fingerprint"]):
         if not await catalog_cache_stale(ctx.storage, scope_obj, derived_key, catalog_fp):
             return JSONResponse({"job_id": None, "derived_key": derived_key, "cached": True, "doc_hash": doc_hash})
         force = True
@@ -892,6 +989,7 @@ async def api_procedural_compile_preview(
                 "detailing_options": detailing_options,
                 "preview_doc": normalized,
                 "catalog_fingerprint": catalog_fp,
+                **stamp,
             },
             derived_key=derived_key,
             force_rebuild=force,
@@ -903,6 +1001,200 @@ async def api_procedural_compile_preview(
     )
     await audit_compile_run(ctx, request, user, scope_obj, job_id=job.job_id, derived_key=derived_key)
     return JSONResponse({"job_id": job.job_id, "derived_key": derived_key, "cached": False, "doc_hash": doc_hash})
+
+
+# ── The stored compile: status, and a browser compile storing itself ──
+#
+# A compile built in the browser (the in-browser procedural engine) used to stay in
+# that browser: nothing a later server step looks for -- the stored compile -- was
+# there. It now stores itself in the background the way a browser file conversion
+# does (``PUT /scopes/{scope}/derived``): it asks for a TICKET when it starts (the doc
+# hash, base revision and the server-clock order stamp a worker compile gets at
+# enqueue), then PUTs the GLB with it. The server writes it through the same
+# ordered :func:`~ada.comms.rest.procedural_compiled.store_compiled` the worker uses,
+# into the same one key per variant, so every consumer finds it.
+
+
+def _variant_from_query(request: Request) -> tuple[str, bool]:
+    lod = "detail" if (request.query_params.get("lod") or "").strip().lower() == "detail" else "sim"
+    detailed = (request.query_params.get("detailed") or "").strip().lower() in ("1", "true", "yes")
+    return lod, detailed
+
+
+@router.get("/scopes/{scope}/procedural-models/{model_id}/compiled")
+async def api_procedural_compiled_status(
+    request: Request,
+    model_id: str,
+    ctx: RestContext = Depends(rest_context),
+    scope_obj: Scope = Depends(scope_from_path),
+) -> JSONResponse:
+    """What the model's stored compile is (``?lod=sim|detail``, ``?detailed=1``).
+
+    Answers ``{key, exists, current, revision, doc_hash, model_revision,
+    model_doc_hash, source, issued_at, fingerprint, engine, detailing, preview,
+    compiled_at}``. ``current`` is the consumer's check: the stored GLB is a compile
+    of the model's current document. A stored compile that is not current is stale --
+    the caller asks for a recompile rather than use it."""
+    from ..procedural import (
+        compiled_is_current,
+        doc_content_hash,
+        procedural_compiled_glb_key,
+    )
+    from ..procedural_compiled import read_compiled_meta
+
+    row = await get_model_in_scope(model_store(request, ctx), model_id, scope_obj)
+    lod, detailed = _variant_from_query(request)
+    key = procedural_compiled_glb_key(row["id"], lod, detailed=detailed)
+    meta = await read_compiled_meta(ctx.storage, scope_obj, key)
+    exists = meta is not None and await ctx.storage.exists(scope_obj, key)
+    model_doc_hash = doc_content_hash(row.get("doc") or {})
+    meta = meta or {}
+    return JSONResponse(
+        {
+            "key": key,
+            "exists": exists,
+            "current": exists and compiled_is_current(meta, model_doc_hash),
+            "revision": meta.get("revision"),
+            "doc_hash": meta.get("doc_hash"),
+            "model_revision": row["revision"],
+            "model_doc_hash": model_doc_hash,
+            "source": meta.get("source"),
+            "issued_at": meta.get("issued_at"),
+            "fingerprint": meta.get("fingerprint"),
+            "engine": meta.get("engine"),
+            "detailing": meta.get("detailing"),
+            "preview": meta.get("preview"),
+            "compiled_at": meta.get("compiled_at"),
+        }
+    )
+
+
+@router.post("/scopes/{scope}/procedural-models/{model_id}/compiled/ticket")
+async def api_procedural_compiled_ticket(
+    request: Request,
+    model_id: str,
+    ctx: RestContext = Depends(rest_context),
+    scope_obj: Scope = Depends(scope_from_path),
+) -> JSONResponse:
+    """The stamp a browser compile of ``{doc}`` stores itself with (``?lod=``,
+    ``?engine=``): ``{key, lod, engine, revision, doc_hash, committed, issued_at,
+    fingerprint}``. Asked for when the compile STARTS, so ``issued_at`` orders it
+    against every other compile of the model by when it was asked for. Writes nothing."""
+    from ..procedural import procedural_compiled_glb_key, validate_doc
+
+    body = await request.json()
+    doc = body.get("doc") if isinstance(body, dict) else None
+    if not isinstance(doc, dict):
+        raise HTTPException(status_code=400, detail="doc (object) is required")
+    try:
+        validate_doc(doc)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=f"invalid procedural doc: {e}")
+    row = await get_model_in_scope(model_store(request, ctx), model_id, scope_obj)
+    lod, _ = _variant_from_query(request)
+    engine = (request.query_params.get("engine") or "").strip() or None
+    if engine is None:
+        engine = (doc.get("engine") or row.get("engine") or "").strip() or None
+    if engine == "adapy-default":
+        engine = None
+    doc_hash = canonical_doc_hash(row, doc)
+    stamp = compile_stamp(row, doc_hash, engine=engine, lod=lod, detailing=None, detailing_options=None)
+    return JSONResponse(
+        {
+            "key": procedural_compiled_glb_key(row["id"], lod),
+            "lod": lod,
+            "engine": engine,
+            "revision": row["revision"],
+            **stamp,
+        }
+    )
+
+
+# A browser's order stamp may not claim to be from the future: it would pin itself
+# ahead of every later compile. A little slack for the round trip.
+_TICKET_CLOCK_SLACK_S = 60.0
+
+
+@router.put("/scopes/{scope}/procedural-models/{model_id}/compiled")
+async def api_procedural_compiled_put(
+    request: Request,
+    model_id: str,
+    ctx: RestContext = Depends(rest_context),
+    scope_obj: Scope = Depends(scope_from_path),
+    user: User = Depends(auth_module.current_user),
+) -> JSONResponse:
+    """Store a browser-built compile as the model's stored compile of its variant.
+
+    Body: the GLB. Query, from the ticket: ``lod``, ``revision``, ``doc_hash``,
+    ``issued_at``, ``engine``. Overwrites the one key every compile of the variant
+    uses -- never a new object. Refused with 409 when the model has moved past
+    ``revision`` or a newer compile is already stored (an older compile finishing
+    late), so the caller gives up quietly, as it does on 401/403."""
+    import re
+    import time
+
+    from ..procedural import (
+        compiled_meta,
+        doc_content_hash,
+        procedural_compiled_glb_key,
+    )
+    from ..procedural_compiled import SUPERSEDED, store_compiled
+
+    row = await get_model_in_scope(model_store(request, ctx), model_id, scope_obj)
+    lod, _ = _variant_from_query(request)
+    q = request.query_params
+    doc_hash = (q.get("doc_hash") or "").strip()
+    if not re.fullmatch(r"[0-9a-f]{8,64}", doc_hash):
+        raise HTTPException(status_code=400, detail="doc_hash (hex) is required")
+    try:
+        revision = int(q.get("revision") or "")
+        issued_at = float(q.get("issued_at") or "")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="revision (int) and issued_at (float) are required")
+    if issued_at > time.time() + _TICKET_CLOCK_SLACK_S:
+        raise HTTPException(status_code=400, detail="issued_at is in the future")
+    if revision < row["revision"]:
+        raise HTTPException(status_code=409, detail="the model has moved on since this compile was asked for")
+    if revision > row["revision"]:
+        raise HTTPException(status_code=400, detail="revision is ahead of the model")
+    engine = (q.get("engine") or "").strip() or None
+
+    cl = request.headers.get("content-length")
+    if cl is not None:
+        try:
+            announced = int(cl)
+        except ValueError:
+            announced = -1
+        if announced > DIRECT_UPLOAD_THRESHOLD_BYTES:
+            raise HTTPException(status_code=413, detail=f"compile upload exceeds {DIRECT_UPLOAD_THRESHOLD_BYTES} bytes")
+    data = await request.body()
+    if not data:
+        raise HTTPException(status_code=400, detail="empty body")
+    if data[:4] != b"glTF":
+        raise HTTPException(status_code=415, detail="body is not a binary glTF (GLB)")
+
+    key = procedural_compiled_glb_key(row["id"], lod)
+    meta = compiled_meta(
+        doc_hash=doc_hash,
+        revision=revision,
+        issued_at=issued_at,
+        engine=engine,
+        lod=lod,
+        source="browser",
+        # The current revision's own doc, or an edit of it not committed yet.
+        preview=doc_hash != doc_content_hash(row.get("doc") or {}),
+    )
+    # No catalog-fingerprint sidecar: the browser resolves no catalogs, so for a model
+    # that places catalog items the server's compile cache treats this as stale and
+    # rebuilds it with the real catalog (catalog_cache_stale), while a catalog-free
+    # model's browser compile is the same product a worker would store.
+    outcome = await store_compiled(ctx.storage, scope_obj, key, data, meta, model_id=row["id"], clear_run_pointer=True)
+    if outcome == SUPERSEDED:
+        raise HTTPException(status_code=409, detail="a newer compile of this model is already stored")
+    await ctx.audit(request, user, scope_obj, "compile", key=key, target_format="procedural_build", status="done")
+    return JSONResponse(
+        {"key": key, "size": len(data), "current": not meta["preview"], "revision": revision}, status_code=201
+    )
 
 
 @router.get("/scopes/{scope}/procedural-models/{model_id}/compile-log")

@@ -5,6 +5,7 @@ import {useScopeStore, withProviderStore} from "@/state/scopeStore";
 import {followScope, recallScope} from "@/state/lastScope";
 import {useMeStore} from "@/state/meStore";
 import {subscribeSpecsToScope} from "@/state/componentSpecsStore";
+import {subscribeSimulationRunsToScope} from "@/state/simulationScopeSync";
 import {useSimulationStore} from "@/state/simulationStore";
 import {loadInitialServerState} from "@/utils/websocket/initWebSocket";
 import {subscribeFileListToScope} from "@/utils/scope/scopeChange";
@@ -67,6 +68,9 @@ const AuthGate: React.FC<{children: React.ReactNode}> = ({children}) => {
                 // Simulations panel is offered at all, so ask once, now that a
                 // token is in hand. A failure only leaves the panel unoffered.
                 void useSimulationStore.getState().loadProviders();
+                // ...and so do the open scope's runs: with no worker online there is no provider,
+                // and the runs already made must still be reachable to replay.
+                subscribeSimulationRunsToScope();
                 // initWebSocket's onConnect skipped the legacy RPCs
                 // when auth is enabled and no token was in hand yet
                 // (REST onConnect fires during initWebSocket, before
