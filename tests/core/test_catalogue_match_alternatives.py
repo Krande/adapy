@@ -2,8 +2,13 @@
 
 from ada.assets import catalogue_match as cm
 
+
 def _plate(ref, t=None):
-    return {"ref": ref, "use": "plate", "section": {"type": "PLATE", "dims": {} if t is None else {"t": t}, "units": "mm"}}
+    return {
+        "ref": ref,
+        "use": "plate",
+        "section": {"type": "PLATE", "dims": {} if t is None else {"t": t}, "units": "mm"},
+    }
 
 
 def _mat(ref, E=None, fy=None, rho=None, grade=None):
@@ -21,7 +26,11 @@ def test_plate_alternatives_with_a_thickness_come_first_nearest_first_and_placeh
     out = cm.match_references({"plates": [{"key": "PL07", "thickness_mm": 7.7}]}, rows, [])["results"][0]
     assert out["candidates"] == []
     assert [a["ref"] for a in out["alternatives"]] == [
-        "/CHK/8mm", "/CHK/6mm", "/CHK/10mm", "/A-NO-THICKNESS", "/SCRATCH/FIX-----vvvv------",
+        "/CHK/8mm",
+        "/CHK/6mm",
+        "/CHK/10mm",
+        "/A-NO-THICKNESS",
+        "/SCRATCH/FIX-----vvvv------",
     ]
 
 
