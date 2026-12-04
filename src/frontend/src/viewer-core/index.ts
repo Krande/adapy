@@ -845,7 +845,8 @@
 //          `PluginTimeline`, `PluginTimelineKey`, `PluginTimelineTrack`, `PluginTimelineTrackHandle`,
 //          `PluginSceneCameraInfo`; the core panel id `CORE_PANEL_IDS.timeline`. See
 //          PLUGIN_API_VERSION's 1.46.0 note. Also additive: `asTab.supersedes` on an `admin` panel
-//          slot and `RobotBundlesSection` (+ `RobotBundlesSectionProps`) on `/app`.
+//          slot and `RobotBundlesSection` (+ `RobotBundlesSectionProps`) on `/app`. Also additive:
+//          the core panel id `CORE_PANEL_IDS.compileLog` (core's Compile log panel).
 export const VIEWER_CORE_API_VERSION = "1.46.0";
 
 // ---------------------------------------------------------------------------

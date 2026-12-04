@@ -31,6 +31,7 @@ import { hasEmbeddedDoc, useCellBuilderStore } from "@/state/cellBuilderStore";
 import { useComponentControlsStore } from "@/state/componentControlsStore";
 import { useConnectionsOfferStore } from "@/state/connectionsOfferStore";
 import { useConsoleLogStore } from "@/state/consoleLogStore";
+import { useCompileLogPanelStore } from "@/state/compileLogPanelStore";
 import { useEquipmentCatalogStore } from "@/state/equipmentCatalogStore";
 import { useFeaAnimationStore } from "@/state/feaAnimationStore";
 import { useFemConceptsStore } from "@/state/femConceptsStore";
@@ -492,6 +493,31 @@ export function corePanelSpecs(): PanelSpec[] {
         startFloated: true,
         float: { w: 640, h: 380 },
         floatAt: { right: 12, top: 96, maxHeight: 0.6 },
+      }),
+    },
+    {
+      // The last procedural compile: its state and the engine's messages, fed by core's compile job
+      // runner (the builder's store). No top-bar button: Ctrl+K ("Compile log") or View > Panels.
+      // It starts in a window over the view, as the Console does, and docks like any panel.
+      id: CORE_PANEL_IDS.compileLog,
+      title: "Compile log",
+      hint: "Toggle the procedural compile log",
+      aliases: ["engine log", "build log", "compile errors"],
+      body: classicBody(CORE_PANEL_IDS.compileLog),
+      content: classicContent(CORE_PANEL_IDS.compileLog),
+      binding: bindStoreFlag(
+        useCompileLogPanelStore,
+        (s) => s.panelOpen,
+        (open, s) => s.setPanelOpen(open),
+      ),
+      available: () => true,
+      capabilities: { fill: true },
+      placement: classic({
+        zone: CLASSIC_ZONES.menuColumn,
+        order: 115,
+        startFloated: true,
+        float: { w: 560, h: 360 },
+        floatAt: { right: 12, top: 120, maxHeight: 0.6 },
       }),
     },
     {

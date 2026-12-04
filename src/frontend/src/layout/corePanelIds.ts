@@ -25,6 +25,8 @@ export const CORE_PANEL_IDS = {
   systemAdmin: "core:system-admin",
   /** What the page has logged (Ctrl+K "Console"). */
   console: "core:console",
+  /** The last procedural compile's state and engine messages (Ctrl+K "Compile log"). */
+  compileLog: "core:compile-log",
   admin: "core:admin",
   convert: "core:convert",
   /** Every viewer setting, one tab per section (Options' "Settings"). */

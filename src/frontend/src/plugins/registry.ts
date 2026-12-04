@@ -737,6 +737,11 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          `onImported` to refresh the plugin's list. Without a plugin claiming it, core's "Robot
 //          bundles" tab is there as before. Additive: an older core ignores `supersedes` and has no
 //          `RobotBundlesSection` (a plugin asks first).
+//          Also in 1.46.0: core's Compile log panel, `CORE_PANEL_IDS.compileLog` (`core:compile-log`):
+//          the last procedural compile's state and its engine messages, fed by core's compile job
+//          runner. A shell may name it in its layout, `reveal` it on `onCompileFailed`, or keep its
+//          own panel around `CompileLogView`. Additive: an older core has no such id (a shell asks
+//          `getPanel` first).
 export const PLUGIN_API_VERSION = "1.46.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
