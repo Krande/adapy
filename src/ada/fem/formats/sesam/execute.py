@@ -160,7 +160,8 @@ class SesamExecute(LocalExecute):
 
         exe_path = self.get_exe(FEATypes.SESAM)
         if run_cmd is None:
-            run_cmd = f"{exe_path} /dsf {self.analysis_name}T100"
+            # A list: the executable usually sits under "C:\Program Files\DNV\...".
+            run_cmd = [str(exe_path), "/dsf", f"{self.analysis_name}T100"]
         stop_cmd = None
         out = self._run_local(run_cmd, stop_cmd, exit_on_complete, bat_start_str)
         return out

@@ -451,13 +451,28 @@ def folder_prep(scratch_dir, analysis_name, overwrite):
     return analysis_dir
 
 
+def _bat_quote(path) -> str:
+    """A path for a batch file: quoted (spaces, as in ``C:\\Program Files``) and with ``%`` escaped."""
+    return '"' + str(path).replace("%", "%%") + '"'
+
+
+def _bat_command(cmd, after_call: bool = False) -> str:
+    """A command for a batch file. A list is quoted per argument, as ``subprocess`` would pass it; a string is
+    taken as an already formed command line. ``%`` is escaped either way (a batch file expands it), twice over
+    after ``call``, which expands the line a second time."""
+    line = subprocess.list2cmdline([str(c) for c in cmd]) if isinstance(cmd, (list, tuple)) else str(cmd)
+    return line.replace("%", "%%%%" if after_call else "%%")
+
+
 def run_windows(exe: LocalExecute, run_cmd, stop_cmd=None, exit_after=True, bat_start_str=None, run_in_shell=False):
+    # run.bat/stop.bat are for re-running or stopping the analysis by hand, so they must work as written: every
+    # path quoted, the solver command quoted per argument.
     if bat_start_str is None:
         bat_start_str = f"""echo OFF
 for %%* in (.) do set CurrDirName=%%~nx*
 title %CurrDirName%
-cd /d {exe.analysis_dir}
-echo ON\ncall {run_cmd}"""
+cd /d {_bat_quote(exe.analysis_dir)}
+echo ON\ncall {_bat_command(run_cmd, after_call=True)}"""
 
     if exit_after is False:
         bat_start_str += "\npause"
@@ -474,7 +489,7 @@ echo ON\ncall {run_cmd}"""
     # root of fea_execute_dir would be overwritten by every analysis and name only the last one.
     if stop_cmd is not None:
         with open(exe.execute_dir / stop_bat, "w") as d:
-            d.write(f"cd /d {exe.analysis_dir}\n{stop_cmd}")
+            d.write(f"cd /d {_bat_quote(exe.analysis_dir)}\n{_bat_command(stop_cmd)}")
 
     # The scripts are for re-running or stopping an analysis by hand; the solver itself is started by run_tool.
     return run_tool(exe, run_cmd, "Windows")

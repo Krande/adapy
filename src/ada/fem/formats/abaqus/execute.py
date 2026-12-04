@@ -90,10 +90,12 @@ class AbaqusExecute(LocalExecute):
         from ada.fem.formats.general import FEATypes
 
         exe_path = self.get_exe(FEATypes.ABAQUS)
-        gpus = "" if self._gpus is None else f"GPUS={self._gpus}"
+        # Lists, so a path with spaces stays one argument (and GPUS= is its own argument; it used to be glued
+        # onto CPUS=). The stop command uses the same executable: `abaqus` need not be on PATH.
+        gpus = [] if self._gpus is None else [f"GPUS={self._gpus}"]
         if run_cmd is None:
-            run_cmd = f"{exe_path} job={self.analysis_name} CPUS={self._cpus}{gpus} interactive"
-        stop_cmd = f"abaqus terminate job={self.analysis_name}"
+            run_cmd = [str(exe_path), f"job={self.analysis_name}", f"CPUS={self._cpus}", *gpus, "interactive"]
+        stop_cmd = [str(exe_path), "terminate", f"job={self.analysis_name}"]
         if not self.auto_execute:
             return self._run_local(run_cmd, stop_cmd, exit_on_complete, bat_start_str)
         # Opt-in (ADA_ABAQUS_LICENSE_WAIT_S): hold the start until the shared pool has this job's
