@@ -470,10 +470,12 @@ export function corePanelSpecs(): PanelSpec[] {
       placement: column(100),
     },
     {
-      // What the page has logged. No top-bar button: found with Ctrl+K ("Console") or View > Panels.
+      // What the page has logged. Off by default, no top-bar button: found with Ctrl+K ("Console")
+      // or View > Panels. It opens in a window of its own (the log needs room), dockable from there.
       id: CORE_PANEL_IDS.console,
       title: "Console",
-      hint: "Toggle the console",
+      hint: "Toggle the browser console log",
+      aliases: ["log", "browser console", "errors"],
       body: classicBody(CORE_PANEL_IDS.console),
       content: classicContent(CORE_PANEL_IDS.console),
       binding: bindStoreFlag(
@@ -482,7 +484,15 @@ export function corePanelSpecs(): PanelSpec[] {
         (open, s) => s.setIsVisible(open),
       ),
       available: () => true,
-      placement: column(110),
+      // The log scrolls within the room the panel is given.
+      capabilities: { fill: true },
+      placement: classic({
+        zone: CLASSIC_ZONES.menuColumn,
+        order: 110,
+        startFloated: true,
+        float: { w: 640, h: 380 },
+        floatAt: { right: 12, top: 96, maxHeight: 0.6 },
+      }),
     },
     {
       // The in-viewer admin window (Options' "Admin panel", Shift+P).

@@ -16,6 +16,22 @@ export interface ConsoleEntry {
   t: number;
   level: ConsoleLevel;
   text: string;
+  /** The stack of an error the entry carries, shown when the entry is expanded. */
+  stack?: string;
+}
+
+/** One entry as plain text, for a bug report: time, level, message and any stack. */
+export function consoleEntryText(e: ConsoleEntry): string {
+  const d = new Date(e.t);
+  const pad = (n: number, w = 2) => String(n).padStart(w, "0");
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+  const head = `${time} ${e.level.toUpperCase().padEnd(5)} ${e.text}`;
+  return e.stack && !e.text.includes(e.stack) ? `${head}\n${e.stack}` : head;
+}
+
+/** Entries as plain text, one per line (stacks indented below their entry). */
+export function consoleEntriesText(entries: readonly ConsoleEntry[]): string {
+  return entries.map(consoleEntryText).join("\n");
 }
 
 /** How many entries are kept; older ones fall off the front. */
