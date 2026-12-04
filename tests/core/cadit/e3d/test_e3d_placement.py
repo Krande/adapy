@@ -119,6 +119,20 @@ def test_the_macro_creates_exactly_the_plan_from_each_parent(root):
     assert mac.index(f"$!{holder.level.lower()}") < mac.index("new GENSEC") < mac.index("new PANEL")
 
 
+def test_each_element_says_whether_it_is_new_or_already_there():
+    """The find-or-create of every element prints what it does. On a first import every element is
+    new; the message names that as creating, not as a failed lookup."""
+    model = _flat()
+    writer = E3DWriter()
+    plan = writer.placement_plan(model)
+    mac = writer.write_macro(model)
+    for p in plan:
+        lvl = p.level.lower()
+        assert f"$P {lvl} [{p.name}] is new: creating it" in mac
+        assert f"$P {lvl} [{p.name}] exists: adding to it" in mac
+    assert "NOT found" not in mac
+
+
 def _repeated() -> ada.Assembly:
     """Two zones whose parts reuse names, an empty part, a name with a space -- as a pm-engine
     model has them."""

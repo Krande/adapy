@@ -115,6 +115,62 @@ def _coord_e_n_u(pt: Node | Point, units: Units = Units.M) -> str:
     return f"E {x:.0f}mm N {y:.0f}mm U {z:.0f}mm"
 
 
+#: E3D GTYPEs of the bulb flat (Holland profile) and of the angle. adapy draws both as its ANGULAR
+#: outline; E3D's catalogues draw them differently (see :func:`gensec_orientation`).
+BULB_FLAT_GTYPES = ("HP",)
+ANGLE_GTYPES = ("L", "LEQ", "LUN", "ANGL")
+
+
+@dataclass(frozen=True)
+class GensecOrientation:
+    """How a GENSEC is turned so E3D draws the profile where adapy does.
+
+    ``ydir`` is the SPINE's YDIR (world), ``lmirr`` the GENSEC's LMIRR, ``jusline`` a JUSLINE the
+    profile family needs (``None``: the beam's own justification decides)."""
+
+    ydir: np.ndarray
+    lmirr: bool = False
+    jusline: str | None = None
+
+
+def gensec_orientation(beam: Beam, gtype: str | None = None) -> GensecOrientation:
+    """The YDIR, LMIRR and (for angular profiles) JUSLINE that make E3D draw ``beam`` as adapy does.
+
+    E3D's section frame of a GENSEC (the POINSP's WTRANS rows): Z runs from the first POINSP to
+    the second, Y is the SPINE's YDIR (square to Z) turned by BANG, and X = Y x Z. With LMIRR the
+    profile is mirrored in X. adapy places a profile point (u, v) at ``u * yvec + v * up`` with
+    ``yvec = up x xvec``, so YDIR = ``up`` at BANG 0 makes E3D's (X, Y) adapy's (yvec, up): a
+    symmetric profile, a channel (web at -X, flanges to +X in both) and an angle need nothing else.
+
+    adapy's ANGULAR outline (an angle and a bulb flat alike) has its web at u = 0..t_w and its
+    flange / bulb at the -up end, reaching to +yvec. In E3D (measured on the outlines E3D's own
+    geometry engine draws for some 27 000 angles and 5 800 bulb flats, in their WTRANS frame,
+    LMIRR false; with LMIRR true each is the mirror image in X):
+
+    - an angle's flange is at -Y and reaches to +X -- adapy's outline as it is: YDIR ``up``, and the
+      line on the web tip at the back of the web, ``LTOP``;
+    - a bulb flat's bulb is at +Y and reaches to +X -- adapy's outline reflected in depth, which no
+      roll gives. YDIR ``-up`` puts the bulb at -up and X at -yvec; LMIRR mirrors it back to +yvec.
+      The line on the web tip at the back of the web is then ``LBOT`` (an L / R line follows LMIRR).
+
+    The ``bangle 180`` written for every ANGULAR profile before had the bulb flat's bulb at the
+    right end but on the wrong side of the web, and an angle rolled 180 degrees.
+    """
+    up = np.asarray(beam.up, dtype=float)
+    if beam.section.type != BaseTypes.ANGULAR:
+        return GensecOrientation(ydir=up)
+    g = (gtype or "").strip().upper()
+    if g in BULB_FLAT_GTYPES:
+        bulb = True
+    elif g in ANGLE_GTYPES:
+        bulb = False
+    else:
+        bulb = beam.section.name.strip().upper().startswith("HP")
+    if bulb:
+        return GensecOrientation(ydir=-up, lmirr=True, jusline="LBOT")
+    return GensecOrientation(ydir=up, jusline="LTOP")
+
+
 def _gtype_from_section(sec_key: str) -> str:
     """
     Extract the leading letters before the first digit. For example,
@@ -298,11 +354,12 @@ class E3DWriter:
         p2 = beam.n2.p - beam.n1.p
         start_pos = _coord_e_n_u(p1, beam.n1.units)
         end_pos = _coord_e_n_u(p2, beam.n1.units)
-        vec_up_str = vector_to_orientation(beam.up)
+        ori = gensec_orientation(beam, gtype)
 
-        bangle_str = ""
         just = get_justification(beam)  # todo instead use beam.justification ?
-        if just == Justification.TOS:
+        if ori.jusline:
+            jus_str = ori.jusline
+        elif just == Justification.TOS:
             jus_str = "CTOP"
         elif just == Justification.NA:
             jus_str = "NA"
@@ -310,9 +367,6 @@ class E3DWriter:
             logger.info(f"Unknown Justification: {just}")
             jus_str = "NA"
 
-        if beam.section.type == BaseTypes.ANGULAR:
-            jus_str = "CBOTTOM"  # angular sections are always bottom justified
-            bangle_str = "bangle 180"
         # PML code to create beam
         lines = [
             f"new GENSEC {name or e3d_name(beam.name)}",
@@ -321,9 +375,9 @@ class E3DWriter:
             f"MATREF {matref}",
             f"SPREF {spref}",
             f"POSITION {origin}",
-            bangle_str,
+            *(["LMIRR TRUE"] if ori.lmirr else []),
             "new SPINE",
-            f"ydir {vec_up_str}",
+            f"ydir {vector_to_orientation(ori.ydir)}",
             "new POINSP",
             f"  POSITION {start_pos}",
             "new POINSP",
@@ -384,10 +438,10 @@ class E3DWriter:
             f"{go_parent}"
             f"var !count COLLECT ALL {level} WITH ( NAME EQ '{name}' ){within}\n"
             "if (!count.Size() EQ 1) then\n"
-            f"   $P {lvl} [{name}] found\n"
+            f"   $P {lvl} [{name}] exists: adding to it\n"
             f"   !{lvl} = !count[1]\n"
             f"else\n"
-            f"   $P {lvl} [{name}] NOT found\n"
+            f"   $P {lvl} [{name}] is new: creating it\n"
             f"   new {lvl} {name}{in_db}\n"
             f"   !{lvl} = {name}\n"
             f"endif\n\n"
