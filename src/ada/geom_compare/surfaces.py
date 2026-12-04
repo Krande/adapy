@@ -1010,7 +1010,7 @@ def _case(kind: str, name: str, make: Callable):
 
 
 def synthetic_cases(include_slow: bool = True) -> list[Callable]:
-    """Every primitive kind adapy builds, as lazily-constructed cases: the CSG primitives, beams of
+    """Every primitive kind adapy builds, as lazily-constructed cases: the primitive solids, beams of
     every section family (and thin / small arbitrary profiles), tapered beams, booleans, plates and
     plates with holes. ``include_slow=False`` keeps a quick subset."""
     import ada

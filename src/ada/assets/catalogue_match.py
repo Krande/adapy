@@ -179,8 +179,8 @@ def section_row(row: dict) -> dict:
 
 
 #: The note an entry whose catalogue draws no solid carries. Such an entry is never chosen, whatever
-#: agrees: a member placed with it is invisible in the model (E3D draws it as wire lines only, or
-#: nothing). It is still offered among the alternatives, saying so.
+#: agrees: a member placed with it is invisible in the model (the source system draws it as wire
+#: lines only, or nothing). It is still offered among the alternatives, saying so.
 NO_GEOMETRY_NOTE = "draws no geometry: a member of it shows as wire lines only, or nothing"
 
 
