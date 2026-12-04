@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 3bfc55c4be6619bd7eb948b406e09bd6f1ab5fbb60e54f0fd7f7a72adc25ecf8
-bundle-sha256 ddb2702997dc3aa7784d6b7e11f3f4a8fead4360adc4c6acb78a43fee050c81a
+inputs-sha256 309e33142eb8ec30054654b4612d115ef97491e8f8683c2639e1f26f079d2b02
+bundle-sha256 c273670bc2d01af950fb78dfc1f81774fdaacb6bf296f5f4640031cf40daf5d9
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.50.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -960,7 +960,7 @@ src/frontend/src/state/cellbuilder/loftCells.ts 73255b57c593140150fb926989ac77d0
 src/frontend/src/state/cellbuilder/loftProfile.ts 79ccc5a476324294aaa14c615621371fb7c48c00
 src/frontend/src/state/cellbuilder/loftSlice.ts 212a59af274334747862942cec570cc0965892a6
 src/frontend/src/state/cellbuilder/mirrorSlice.ts 763232195dba8164ed860750ec0c4af65d869f47
-src/frontend/src/state/cellbuilder/placementSlice.ts ee9dc00194d454ab36ee8dd4e2571746567f0a23
+src/frontend/src/state/cellbuilder/placementSlice.ts e7d974e1ff2c1d5ec4d53b14ff7381165e9d3f1b
 src/frontend/src/state/cellbuilder/proceduralIoSupport.ts d256a3955368f2784ffaec22dbd5efcb3d9a942c
 src/frontend/src/state/cellbuilder/refsSlice.ts d97674b1726d0095a4db1fbeecd72aaa1f086cac
 src/frontend/src/state/cellbuilder/relocationsSlice.ts 30bb20c7e72d15ecf2ac24553e0ef79ac9a79a3c

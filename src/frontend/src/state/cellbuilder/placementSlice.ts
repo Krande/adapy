@@ -91,6 +91,19 @@ function inStructure(params: Record<string, unknown>, structure: string | undefi
   return next;
 }
 
+/**
+ * A brand-new equipment or opening's own CONDITION_NAMES: "*" (built in every condition), never
+ * blank. Batch 6's shared Conditions rule (a UI plugin's own, `conditionScope.ts` on the custom-ui
+ * repo; this file only carries the column) reads a blank CONDITION_NAMES as "built only while its
+ * structure has no active condition" -- exactly right for an item an Excel import left blank on
+ * purpose, but wrong for one just placed in the viewer: a structure that already has a condition
+ * active would grey the new box out the moment it lands, ticked yet never built, with no hint why
+ * (the bug this default fixes). A copy (Duplicate, Mirror) is NOT this path -- it spreads the
+ * source cell's own `params` (`duplicateSlice.ts`, `mirrorSlice.ts`), CONDITION_NAMES included, so
+ * it keeps whatever its source had, blank or not.
+ */
+const NEW_CONDITION_NAMES: Record<string, unknown> = { CONDITION_NAMES: ["*"] };
+
 export const createPlacementSlice: CellBuilderSlice<PlacementSlice> = (set) => {
   const withHistory = makeWithHistory(set);
 
@@ -138,7 +151,7 @@ export const createPlacementSlice: CellBuilderSlice<PlacementSlice> = (set) => {
           equipmentType: eqType,
           origin: placeInCell(cell, size, surface, side, step),
           size,
-          params: inStructure({ SPACE_NAME: cell.name, SPACE_LOC: spaceLoc }, cell.group),
+          params: inStructure({ SPACE_NAME: cell.name, SPACE_LOC: spaceLoc, ...NEW_CONDITION_NAMES }, cell.group),
         };
         return {
           cells: { ...s.cells, [id]: eqCell },
@@ -171,7 +184,7 @@ export const createPlacementSlice: CellBuilderSlice<PlacementSlice> = (set) => {
           equipmentType: eqType,
           origin,
           size,
-          params: inStructure({ SPACE_NAME: cell.name, SPACE_LOC: "FLOOR" }, cell.group),
+          params: inStructure({ SPACE_NAME: cell.name, SPACE_LOC: "FLOOR", ...NEW_CONDITION_NAMES }, cell.group),
         };
         return {
           cells: { ...s.cells, [id]: eqCell },
@@ -259,7 +272,7 @@ export const createPlacementSlice: CellBuilderSlice<PlacementSlice> = (set) => {
           // that structure's frame.
           ...(kind === "cell"
             ? { params: cellType?.metadata ? { ...cellType.metadata } : {}, ...(into ? { group: into } : {}) }
-            : { params: inStructure({}, into) }),
+            : { params: inStructure({ ...NEW_CONDITION_NAMES }, into) }),
         };
         // A freshly placed cell becomes the selection, but we leave the
         // Selected Object Info panel's visibility untouched.
@@ -330,7 +343,7 @@ export const createPlacementSlice: CellBuilderSlice<PlacementSlice> = (set) => {
           // X/Y/Z/DX/DY/DZ -- the compiled geometry is unchanged), but without it the tree files
           // this by geometry alone (containingCell), which an opening straddling a wall often
           // loses to float noise or the adjacent space, landing it as "unassigned".
-          params: inStructure({ SPACE_NAME: cell.name, SPACE_SIDE: side.label.replace("+", "") }, cell.group),
+          params: inStructure({ SPACE_NAME: cell.name, SPACE_SIDE: side.label.replace("+", ""), ...NEW_CONDITION_NAMES }, cell.group),
         };
         return {
           cells: { ...s.cells, [id]: opening },
