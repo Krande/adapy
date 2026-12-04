@@ -37,6 +37,7 @@ import {
     type BuilderSession,
 } from "./builderChannels";
 import {onSceneCleared} from "@/plugins/sceneCleared";
+import {notifyPlaybackActionsChanged, registerPlaybackAction, SEQUENCE_STOP_ACTION_ID} from "@/layout/playbackActions";
 import {
     sequenceModelKey,
     sequenceModelsNotice,
@@ -48,12 +49,13 @@ import {
 } from "./sequenceModel";
 import {capabilities} from "@/services/capabilities";
 import {newModelSeed} from "@/state/cellbuilder/builderDefaults";
-import {sequenceStarterSpaces, setSequenceStarterSpaces, starterSpacesOf, withoutStarterSpaces} from "./starterCells";
+import {viewerApi} from "@/services/viewerApi";
+import {keptStarterReasons, mergeStarterSpaces, sequenceStarterSpaces, setSequenceStarterSpaces, starterSpacesOf, withoutStarterSpaces, type StarterSpace} from "./starterCells";
 import {formInputChannel} from "./formInputChannel";
 import {captureLayout, layoutChannel, restoreLayout, type LayoutValue} from "./layoutChannel";
 import {registerSequenceChannel} from "./sequenceChannels";
 import {cameraDirector, viewShot} from "./cameraDirector";
-import {putSceneCamera, SEQUENCE_CAMERA_PREFIX, setLookThrough, useSceneCameras} from "./sceneCameras";
+import {applyLockToViewDefault, putSceneCamera, SEQUENCE_CAMERA_PREFIX, setLookThrough, useSceneCameras} from "./sceneCameras";
 import {registerTimelineTrack} from "./timelineStore";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 import {useMeStore} from "@/state/meStore";
@@ -157,14 +159,26 @@ export function startSequenceRecording(name: string): void {
         {name: name.trim() || "Animated sequence", scope: currentScopePart(), hz: s.recordHz, smoothing: s.recordSmoothing, tolerance: s.recordTolerance},
     );
     useSequences.setState({recording: {name, startedAt: Date.now()}, error: null});
+    // Lock to view as the user set it to start (the Sequences tab's or the Timeline's settings).
+    applyLockToViewDefault();
     // The shell's starter spaces, left out of what is recorded (./starterCells.ts).
     void refreshStarterSpaces();
 }
 
-/** Ask the shell for the seed it starts a new model with, for its starter spaces (./starterCells.ts):
- *  a lookup, never a model made. None when the shell has no seed, or its lookup fails. */
-export async function refreshStarterSpaces(): Promise<void> {
-    setSequenceStarterSpaces(starterSpacesOf((await newModelSeed())?.doc));
+/** The starter spaces of the new-model seeds known now (./starterCells.ts), from: the shell's own
+ *  seed (`BuilderDefaults.newModelDoc`, a lookup, never a model made); the scope's engine "new model"
+ *  templates (`<engine>:new`, the convention a shell finds its seed by), read here too so a UI with no
+ *  shell installed -- or one not mounted yet -- knows them; and those a sequence recorded (`extra`).
+ *  Each source may fail or have none; what the others give stands. */
+export async function refreshStarterSpaces(extra: readonly StarterSpace[] = []): Promise<void> {
+    const [seed, templates] = await Promise.all([
+        newModelSeed().catch(() => null),
+        runtime.isRestMode()
+            ? viewerApi.listProceduralTemplates(currentScopePart() as never).catch(() => [])
+            : Promise.resolve([]),
+    ]);
+    const docs = [seed?.doc, ...templates.filter((t) => typeof t.id === "string" && t.id.endsWith(":new")).map((t) => t.doc)];
+    setSequenceStarterSpaces(mergeStarterSpaces([...docs.flatMap((d) => starterSpacesOf(d)), ...extra]));
 }
 
 /** `doc` with the starter spaces left out of its model channel's states. */
@@ -187,8 +201,11 @@ export function stopSequenceRecording(): AnimatedSequenceDoc | null {
     const r = recorder;
     if (!r) return null;
     recorder = null;
-    // The shell's starter spaces the user never built on are not the user's work: not recorded.
-    const recorded = withoutStarters(r.stop());
+    // The shell's starter spaces the user never built on are not the user's work: not recorded. Those
+    // known are kept with the sequence, so it is replayed without one wherever it is opened.
+    const stopped = withoutStarters(r.stop());
+    const starters = sequenceStarterSpaces();
+    const recorded: AnimatedSequenceDoc = starters.length ? {...stopped, starterSpaces: [...starters]} : stopped;
     useSequences.setState({recording: null});
     // The stored models it was recorded on: named in the sequence, and open already (just used).
     const models = sequenceModelRefs(recorded);
@@ -245,19 +262,44 @@ export function loadSequence(doc: AnimatedSequenceDoc, key: string | null, resol
     if (userLayout === null) {
         userMode = activeShellMode();
         captureUserView();
+        // Lock to view as the user set it to start (the Sequences tab's or the Timeline's settings).
+        applyLockToViewDefault();
     }
     userLayout ??= captureLayout();
     userBuilder ??= captureBuilderSession();
     showResolved(resolved ?? []);
+    if (resolved) noteKeptStarters(doc);
     sequencePlayer().load(doc);
     useSequences.setState({loaded: {name: doc.name, key, duration: doc.duration}});
     modelsReady = resolved
         ? Promise.resolve()
-        : Promise.all([resolveSequenceModels(doc), refreshStarterSpaces()]).then(([models]) => {
+        : Promise.all([resolveSequenceModels(doc), refreshStarterSpaces(doc.starterSpaces)]).then(([models]) => {
               if (player?.sequence() !== doc) return;
               showResolved(models);
+              noteKeptStarters(doc);
               player.update(doc); // every step put back again: under the opened models' ids, no starter
           });
+}
+
+const notedStarters = new Set<string>();
+
+/** Say once in the console, per sequence, when its replay keeps a space that may be a shell's starter
+ *  (./starterCells.ts), and why: none known here, or one moved, resized or built on. */
+export function noteKeptStarters(doc: AnimatedSequenceDoc): string[] {
+    const key = `${doc.name}|${doc.createdAt}`;
+    if (notedStarters.has(key)) return [];
+    const starters = sequenceStarterSpaces();
+    const track = doc.channels[builderModelChannel.id];
+    const values = (track ? [track.initial, ...track.steps.map((s) => s.value)] : []) as (BuilderModelValue | null)[];
+    const reasons = new Set<string>();
+    if (!starters.length && values.some((v) => ((v?.doc as {spaces?: unknown[]} | undefined)?.spaces?.length ?? 0) > 0)) {
+        reasons.add("no new-model seed is known here (no shell seed, no `<engine>:new` template in this scope, none recorded with the sequence): a starter space cannot be told from the user's, and is shown");
+    }
+    for (const v of values) for (const r of keptStarterReasons(v?.doc, starters)) reasons.add(r);
+    if (!reasons.size) return [];
+    notedStarters.add(key);
+    console.info(`[sequence] "${doc.name}" keeps what may be a starter space: ${[...reasons].join("; ")}`);
+    return [...reasons];
 }
 
 /** Resolves once the sequence on the clock has its stored models opened. */
@@ -312,6 +354,23 @@ onSceneCleared((cleared) => {
     closeSequence({restoreModel: false});
 });
 setReplayCloser((opts) => closeSequence(opts));
+
+// The transport's Stop (beside play, and its Ctrl+. key): the same exit as the Sequences tab's ✕,
+// offered only while a sequence is on the transport. With only the user's own cameras on the clock
+// there is no Stop (nothing to close; their pause is the transport's own).
+registerPlaybackAction({
+    id: SEQUENCE_STOP_ACTION_ID,
+    label: "Stop",
+    title: "Stop and close sequence (Ctrl+.)",
+    icon: "stop",
+    beside: "play",
+    order: -100,
+    when: () => useSequences.getState().loaded !== null,
+    run: () => closeSequence(),
+});
+useSequences.subscribe((s, prev) => {
+    if ((s.loaded === null) !== (prev.loaded === null)) notifyPlaybackActionsChanged();
+});
 
 export const loadedSequence = (): AnimatedSequenceDoc | null => player?.sequence() ?? null;
 
@@ -414,7 +473,7 @@ export async function openStoredSequence(key: string, inScope?: string): Promise
         const doc = parseSequence(text);
         // The models it was recorded on, opened before it goes on the clock; the shell's starter
         // spaces known, so a sequence that recorded one does not show it.
-        const [models] = await Promise.all([resolveSequenceModels(doc), refreshStarterSpaces()]);
+        const [models] = await Promise.all([resolveSequenceModels(doc), refreshStarterSpaces(doc.starterSpaces)]);
         loadSequence(doc, key, models);
         return doc;
     });

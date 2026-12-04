@@ -334,4 +334,5 @@ export const CORE_SHORTCUTS: readonly CoreShortcutDef[] = [
   { id: "core:playback-step-forward-fine", keys: "Alt+ArrowRight", label: "Step forward a tenth of the step size", group: PLAYBACK, local: true },
   { id: "core:playback-prev-marker", keys: "[", label: "Go to the previous marker on the timeline", group: PLAYBACK, local: true, reserves: true },
   { id: "core:playback-next-marker", keys: "]", label: "Go to the next marker on the timeline", group: PLAYBACK, local: true, reserves: true },
+  { id: "core:playback-stop", keys: "Ctrl+.", label: "Stop and close the animated sequence on the transport (only while one is)", group: PLAYBACK, local: true },
 ];
