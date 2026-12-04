@@ -78,7 +78,7 @@ const SequenceBar: React.FC = () => {
                     <button type="button" className={BTN} title="Save it as a JSON file" onClick={() => downloadSequence()}>
                         ⤓
                     </button>
-                    <button type="button" className={BTN} title="Take it off the timeline (what is on screen stays)" data-sequence-close="true" onClick={() => closeSequence()}>
+                    <button type="button" className={BTN} title="Close the sequence: its camera and tracks go, your own model and view come back" data-sequence-close="true" onClick={() => closeSequence()}>
                         ✕
                     </button>
                 </>

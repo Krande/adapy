@@ -46,6 +46,7 @@ import {useTreeViewStore} from "@/state/treeViewStore";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {getViewerRuntime} from "@/state/viewerRuntime";
 import {notifySceneCleared} from "@/plugins/sceneCleared";
+import {closeReplay, isSequenceModel} from "@/state/animation/sequenceModel";
 import {forgetPreviewIfUnloaded} from "@/services/devConnections/previewOnShow";
 import {clearThreeSceneModels} from "@/utils/scene/clearThreeSceneModels";
 import {clearWeldTint} from "@/utils/scene/connectionWeldTint";
@@ -129,6 +130,9 @@ export async function clearScene(options: ClearSceneOptions = {}): Promise<void>
     if (!replacing) getViewerRuntime().simulationData.current = null;
 
     if (!keepProcedural) {
+        // A sequence's replay ends with the scene emptied (everything it brought goes with it), and
+        // the model the user had before it is not put back: Remove all means empty.
+        if (isSequenceModel(useCellBuilderStore.getState().active)) closeReplay({restoreModel: false});
         const cb = useCellBuilderStore.getState();
         if (cb.active) cb.close();
     }
