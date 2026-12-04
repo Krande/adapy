@@ -144,9 +144,9 @@ def test_part_to_gltf_survives_failed_object(tmp_path):
     assert [f.name for f in failures] == ["box_bad"]
 
 
-def test_part_to_gltf_skips_profile_collapsed_by_tolerance(tmp_path):
-    """A profile smaller than the point tolerance builds its curve lazily, at tessellation, and
-    used to abort the whole GLB from there."""
+def test_part_to_gltf_skips_profile_with_no_area(tmp_path):
+    """A profile with no area builds its curve lazily, at tessellation, and used to abort the whole
+    GLB from there. One smaller than the point tolerance is drawn: its edges are real."""
     import ada
     from ada.visit.tessellate import collect_tessellation_failures
 
@@ -154,6 +154,8 @@ def test_part_to_gltf_skips_profile_collapsed_by_tolerance(tmp_path):
     part.add_shape(ada.PrimBox("box_ok", (0, 0, 0), (1, 1, 1)))
     tiny = [(0, 0), (0.0004, 0), (0.0004, 0.0004), (0, 0.0004)]
     part.add_shape(ada.PrimExtrude("extrude_tiny", tiny, 1.0, (0, 0, 1), (0, 0, 0), (1, 0, 0)))
+    speck = [(0, 0), (1e-12, 0), (1e-12, 1e-12), (0, 1e-12)]
+    part.add_shape(ada.PrimExtrude("extrude_speck", speck, 1.0, (0, 0, 1), (0, 0, 0), (1, 0, 0)))
     assembly = ada.Assembly()
     assembly.add_part(part)
 
@@ -161,8 +163,8 @@ def test_part_to_gltf_skips_profile_collapsed_by_tolerance(tmp_path):
         assembly.to_gltf(tmp_path / "model.glb")
 
     assert (tmp_path / "model.glb").stat().st_size > 0
-    assert [(f.name, f.stage) for f in failures] == [("extrude_tiny", "geometry")]
-    assert "collapsed" in failures[0].error
+    assert [(f.name, f.stage) for f in failures] == [("extrude_speck", "geometry")]
+    assert "no area" in failures[0].error
 
 
 def test_tessellation_failures_outside_collector_are_only_logged():
