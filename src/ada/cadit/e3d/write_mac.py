@@ -103,6 +103,20 @@ def matrix_to_orientation_str(mat4: np.ndarray) -> str:
     return f"Y is {omap['Y']} and Z is {omap['Z']}"
 
 
+#: Decimals a length in mm is written with: 0.01 mm, well below any modelling tolerance. Whole mm
+#: (the writer's old ``{:.0f}``) turned a 7.7 mm plate into an 8 mm one and moved points by up to 0.5 mm.
+MM_DECIMALS = 2
+
+
+def fmt_mm(value: float, decimals: int = MM_DECIMALS) -> str:
+    """A length in mm as the macro writes it: ``decimals`` places, trailing zeros trimmed
+    (``7.7``, ``8``, ``-1300.25``), never ``-0``."""
+    text = f"{float(value):.{decimals}f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return "0" if text in ("-0", "") else text
+
+
 def _coord_e_n_u(pt: Node | Point, units: Units = Units.M) -> str:
     """convert coordinate (x,y,z) in [m] -> 'E ...mm N ...mm U ...mm'"""
     if len(pt) == 3:
@@ -112,7 +126,7 @@ def _coord_e_n_u(pt: Node | Point, units: Units = Units.M) -> str:
         x, y = (c * _MM if units == Units.M else c for c in pt)
     else:
         raise ValueError(f"Invalid point {pt} with {len(pt)} coordinates")
-    return f"E {x:.0f}mm N {y:.0f}mm U {z:.0f}mm"
+    return f"E {fmt_mm(x)}mm N {fmt_mm(y)}mm U {fmt_mm(z)}mm"
 
 
 #: E3D GTYPEs of the bulb flat (Holland profile) and of the angle. adapy draws both as its ANGULAR
@@ -410,7 +424,7 @@ class E3DWriter:
             f"SPREF {spref}",
             f"MATREF {matref}",
             "new PLOOP",
-            f"HEIG {panel_thick:.0f}mm",
+            f"HEIG {fmt_mm(panel_thick)}mm",
             # adapy extrudes a plate from its outline along +normal: the steel is [0, t] above the
             # PLOOP's plane, i.e. the plane is the plate's BOTTOM face. E3D draws UTOP as [-t, 0] -- the
             # other side, a whole thickness off (seen in E3D's own RVM of an import: a 8 mm deck plate
