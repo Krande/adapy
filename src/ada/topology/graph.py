@@ -323,7 +323,8 @@ class GraphFace:
         return EquationOfPlane(self.point_inside, self.normal)
 
     def get_connecting_coplanar_faces(self) -> list["GraphFace"]:
-        neighbours = set()
+        # Insertion-ordered (not a set of guid-hashed faces) so the result's order is stable.
+        neighbours: dict[GraphFace, None] = {}
         for edge in self.edges:
             if not edge.connected_graph_faces:
                 continue
@@ -334,15 +335,15 @@ class GraphFace:
                 ):
                     continue
                 if other:
-                    neighbours.add(other)
+                    neighbours[other] = None
         return list(neighbours)
 
     def get_connecting_faces(self) -> list["GraphFace"]:
-        neighbours = set()
+        neighbours: dict[GraphFace, None] = {}
         for edge in self.edges:
             for other in edge.connected_graph_faces:
                 if other != self:
-                    neighbours.add(other)
+                    neighbours[other] = None
         return list(neighbours)
 
     def get_adjacent_cell(self) -> "GraphCell | None":
@@ -524,19 +525,23 @@ class CellGraph:
         return [s for s in self._iter_non_horizontal_sides() if s.shared_face_connection is None]
 
     def get_internal_walls(self) -> list[GraphFace]:
-        sides = set()
+        # An insertion-ordered dict, not a set: a GraphFace hashes by its (random) guid
+        # string, so set order changes from one process to the next, and callers number
+        # the walls in this order (bh1, bh2, ...). The cell/face iteration order is stable.
+        sides: dict[GraphFace, None] = {}
         for side in self._iter_non_horizontal_sides():
             if side.shared_face_connection is None:
                 continue
             f1, f2 = side.shared_face_connection.face1, side.shared_face_connection.face2
-            sides.add(f1 if self._priority(f1.parent_cell) > self._priority(f2.parent_cell) else f2)
+            sides[f1 if self._priority(f1.parent_cell) > self._priority(f2.parent_cell) else f2] = None
         return list(sides)
 
     def get_external_floors(self) -> list[GraphFace]:
         return [s for s in self._iter_horizontal_sides() if s.shared_face_connection is None]
 
     def get_internal_floors(self) -> list[GraphFace]:
-        sides = set()
+        # Insertion-ordered for the same reason as get_internal_walls (deck numbering).
+        sides: dict[GraphFace, None] = {}
         up = ada.Direction(0, 0, 1)
         for side in self._iter_horizontal_sides():
             if side.shared_face_connection is None:
@@ -544,7 +549,7 @@ class CellGraph:
             f1, f2 = side.shared_face_connection.face1, side.shared_face_connection.face2
             if f1 in sides or f2 in sides:
                 continue
-            sides.add(f1 if f1.normal.is_equal(up) else f2 if f2.normal.is_equal(up) else f1)
+            sides[f1 if f1.normal.is_equal(up) else f2 if f2.normal.is_equal(up) else f1] = None
         return list(sides)
 
     def get_external_faces(self) -> list[GraphFace]:
