@@ -118,7 +118,7 @@ async def api_fea_object_export(
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     from ..job_transport import JobRequest
-    from ..formats.fea_object import KIND
+    from ada.simulation.fea_object import KIND
 
     key = _check_key(body.get("key"))
     fmt = body.get("format")

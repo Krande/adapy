@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 __all__ = [
+    "KIND",
     "MEDIA_TYPE",
     "ONE_ANALYSIS_SOLVERS",
     "SCHEMA",
@@ -36,6 +37,8 @@ __all__ = [
 SCHEMA = "ada.fea/analysis@1"
 SUFFIX = ".adafea"
 MEDIA_TYPE = "application/vnd.ada.fea+json"
+#: The job kind of an FEA object's export: the API submits it, a worker's format handler runs it.
+KIND = "fea_object_export"
 #: Solvers whose input deck holds one analysis: a mixed setup is run as one solve per analysis.
 ONE_ANALYSIS_SOLVERS = frozenset({"sestra", "sesam"})
 #: Export formats, by the name adapy's writers take (``Assembly.to_fem``).

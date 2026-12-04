@@ -25,7 +25,7 @@ from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job
 from ..worker.audit import _audit_done
 from .registry import JobContext, SyntheticFormatHandler
 
-KIND = "fea_object_export"
+from ada.simulation.fea_object import KIND  # noqa: E402 -- shared with the API route
 
 
 def export_zip(obj_bytes: bytes, mesh_path: pathlib.Path, fmt: str) -> bytes:

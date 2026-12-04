@@ -194,7 +194,7 @@ async def api_catalogue_match(
     resolved, candidates: [{ref, name, gtype, source, distance, note}], alternatives, note}],
     resolved, total, catalogue: {sections, materials}}`` -- the last two the number of catalogue
     rows read."""
-    from ada.catalogue.match import MatchOptions, match_references
+    from ada.assets.catalogue_match import MatchOptions, match_references
 
     from ..db.catalogue import CatalogueQueryError, parse_catalogue_query
 
