@@ -295,14 +295,97 @@ def test_an_entry_that_draws_nothing_is_flagged_in_the_header():
     assert "draws no solid" in mac.split("new GENSEC")[0]
 
 
-def test_a_jusline_off_the_node_line_is_reported():
+def test_a_jusline_off_the_node_line_moves_the_spine_and_says_so():
     beam = ada.Beam("bm", (0, 0, 0), (1, 0, 0), "SHS200x10", up=(0, 0, 1))
     drawing = _catalogue(beam, 1, 1, "lr")
     for k in [k for k in drawing["points"] if k[0] in "GC" or k[1:] in ("NA", "MID")]:
-        del drawing["points"][k]  # nothing on the box's centre lines
+        del drawing["points"][k]  # nothing on the box's centre lines: the nearest line is a corner
     a = ada.Assembly("A") / (ada.Part("P") / beam)
     mac = E3DWriter(beam_geometry_map={"SHS200x10": drawing}).write_macro(a)
-    assert re.search(r"NOTE: SHS200x10 .*JUSLINE \w+ is 141 mm from adapy's node line", mac)  # a corner of the 200 box
+    assert re.search(r"NOTE: SHS200x10 .*a spine runs off its node line", mac)
+    # ... 141 mm off, along the box's diagonal, so the box is still drawn where adapy draws it
+    g = _gensec(E3DWriter(beam_geometry_map={"SHS200x10": drawing}).create_beam_pml(beam))
+    assert np.linalg.norm(g["pos"][0]) == pytest.approx(0.1414, abs=1e-3)
+    _, adapy_pts, fr = _adapy(beam)
+    plane = lambda p: np.column_stack([p @ fr.yvec, p @ fr.up])  # noqa: E731
+    a_, e = plane(adapy_pts), plane(_drawn_by_e3d(g, drawing))
+    for p in a_:
+        assert np.min(np.linalg.norm(e - p, axis=1)) < 1e-3
+
+
+def _drawn_at_end(g: dict, drawing: dict) -> np.ndarray:
+    """Where E3D draws the outline at the END of the member, world metres."""
+    x, y, _ = _e3d_frame(g)
+    m = -1.0 if g["lmirr"] else 1.0
+    jx, jy = drawing["points"][g["jusl"]]
+    p2 = g["pos"][0] + g["poinsp"][1]
+    return np.array([p2 + m * (px - jx) / 1000.0 * x + (py - jy) / 1000.0 * y for px, py in drawing["loops"][0]])
+
+
+#: Explicit offsets along the local y, the local z, both, and at one end only (metres, local).
+_OFFSETS = {"y": ((0.05, 0.0), (0.05, 0.0)), "z": ((0.0, 0.05), (0.0, 0.05)), "yz": ((0.05, 0.05), (0.05, 0.05)),
+            "one_end": ((0.0, 0.05), (0.0, 0.0))}  # fmt: skip
+
+
+@pytest.mark.parametrize("sec", ("HP220x10", "L100x10", "TG300x500x20x32", "IPE300", "UNP200", "SHS200x10"))
+@pytest.mark.parametrize("direction", ("+X", "XY", "XZ", "+Z"))
+@pytest.mark.parametrize("hand", list(_HANDS))
+@pytest.mark.parametrize("offset", list(_OFFSETS))
+def test_an_explicit_offset_is_drawn_where_adapy_draws_the_beam_at_both_ends(sec, direction, hand, offset):
+    # The writer used to put the nearest p-line on the node line and leave the rest: a 50 mm offset
+    # was drawn up to 50 mm off. The spine now runs where that p-line must be, end by end.
+    p1, p2 = _DIRECTIONS[direction]
+    up = _ups(p1, p2)[0]
+    probe = ada.Beam("bm", p1, p2, sec, up=up)
+    (y1, z1), (y2, z2) = _OFFSETS[offset]
+    e1 = tuple(y1 * np.asarray(probe.yvec) + z1 * np.asarray(probe.up))
+    e2 = tuple(y2 * np.asarray(probe.yvec) + z2 * np.asarray(probe.up))
+    beam = ada.Beam("bm", p1, p2, sec, up=up, e1=e1, e2=e2)
+    drawing = _catalogue(beam, *_HANDS[hand], "lr")
+    g = _gensec(E3DWriter(beam_geometry_map={beam.section.name: drawing}).create_beam_pml(beam))
+    fr = straight_beam_frame(beam)
+    uv, _, _ = _adapy(beam)
+    plane = lambda p: np.column_stack([p @ fr.yvec, p @ fr.up])  # noqa: E731
+    for origin, e3d_pts in ((fr.origin, _drawn_by_e3d(g, drawing)), (fr.end, _drawn_at_end(g, drawing))):
+        a = plane(np.array([origin + u * fr.yvec + v * fr.up for u, v in uv]))
+        e = plane(e3d_pts)
+        for p in a:
+            assert np.min(np.linalg.norm(e - p, axis=1)) < 1e-3, (sec, direction, hand, offset, g)
+
+
+def test_an_inclined_member_s_centroid_shift_is_square_to_it(no_offset_reference):
+    # up = global Z is not square to a brace at 30 degrees: the centroid shift of an angle / bulb flat
+    # went along it, sliding the member 61 mm along its axis and leaving its centroid 16 mm off the line.
+    a, b = math.radians(30), math.radians(20)
+    p2 = (2 * math.cos(a) * math.cos(b), 2 * math.cos(a) * math.sin(b), 2 * math.sin(a))
+    beam = ada.Beam("bm", (0, 0, 0), p2, "HP200x10", up=(0, 0, 1))
+    fr = straight_beam_frame(beam)
+    d = np.asarray(fr.origin) - np.asarray(beam.n1.p, dtype=float)
+    assert abs(float(d @ fr.xvec)) < 1e-9  # no slide along the member
+    uv, _, _ = _adapy(beam)
+    centroid = _centroid(uv)
+    node = np.array([float(-d @ fr.yvec), float(-d @ fr.up)])
+    # the shift is across the depth only (the centroid's height, Cgz), square to the member
+    if no_offset_reference == "centroid":
+        assert node[1] == pytest.approx(centroid[1], abs=1e-6)
+    else:
+        assert node[1] == pytest.approx(0.0, abs=1e-6)
+    assert node[0] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_a_tapered_member_is_flagged_as_written_with_its_start_section():
+    beam = ada.BeamTapered("bm", (0, 0, 0), (2, 0, 0), "IG600x300x20x30", "IG400x300x20x30", up=(0, 0, 1))
+    a = ada.Assembly("A") / (ada.Part("P") / beam)
+    mac = E3DWriter().write_macro(a)
+    assert "WARNING: tapered IG600x300x20x30 -> IG400x300x20x30" in mac.split("new GENSEC")[0]
+
+
+@pytest.mark.parametrize("just", ("TOS", "flush_top", "flush_bottom"))
+def test_a_round_bar_takes_a_justification_on_its_radius(just):
+    beam = ada.Beam("bm", (0, 0, 0), (1, 0, 0), "CIRC50", up=(0, 0, 1), justification=just)
+    fr = straight_beam_frame(beam)  # raised TypeError: float(None) for its h
+    d = np.asarray(fr.origin) - np.asarray(beam.n1.p, dtype=float)
+    assert abs(float(d @ fr.up)) == pytest.approx(0.05, abs=1e-9)
 
 
 def test_a_skew_ydir_is_written_to_a_thousandth_of_a_degree():

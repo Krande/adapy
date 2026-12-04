@@ -170,6 +170,10 @@ class GensecOrientation:
     ydir: np.ndarray
     lmirr: bool = False
     jusline: str | None = None
+    #: Where the spine runs, both ends (model units), when that is not the node points: the
+    #: catalogue drawing's JUSLINE placed so the profile is drawn where adapy draws it
+    #: (:func:`ada.cadit.e3d.gensec_profile.spine_points`). None: the node points.
+    spine: tuple | None = None
 
 
 def gensec_orientation(beam: Beam, gtype: str | None = None) -> GensecOrientation:
@@ -437,19 +441,43 @@ class E3DWriter:
                 # The GTYPE rule's line is the web tip, the profile ORIGIN; a beam that states no offset has
                 # its centroid on the node line (``Config().geom_beam_no_offset_reference``): the neutral axis.
                 ori = GensecOrientation(ydir=ori.ydir, lmirr=ori.lmirr, jusline="NA")
+            if beam.section.type in (BaseTypes.TUBULAR, BaseTypes.CIRCULAR) and (ori.jusline in (None, "NA")):
+                # A tube or a round bar is drawn about its centre, on its neutral axis: the spine is the
+                # centre line adapy draws, offsets (e1 / e2, a justification) included.
+                from ada.api.beams.geom_beams import straight_beam_frame
+
+                frame = straight_beam_frame(beam)
+                spine = (np.asarray(frame.origin, dtype=float), np.asarray(frame.end, dtype=float))
+                nodes = (np.asarray(beam.n1.p, dtype=float), np.asarray(beam.n2.p, dtype=float))
+                if max(float(np.linalg.norm(s - n)) for s, n in zip(spine, nodes)) > 1e-8:
+                    ori = GensecOrientation(ydir=ori.ydir, lmirr=ori.lmirr, jusline="NA", spine=spine)
             return ori
+        from ada.cadit.e3d.gensec_profile import spine_points
+
         up = np.asarray(beam.up, dtype=float)
-        if fit.residual_mm is not None and fit.residual_mm > 1.0:
+        spine = spine_points(beam, drawing, fit)
+        if spine is not None:
+            nodes = (np.asarray(beam.n1.p, dtype=float), np.asarray(beam.n2.p, dtype=float))
+            moved = max(float(np.linalg.norm(s - n)) for s, n in zip(spine, nodes))
+            if moved * (1000.0 if beam.units == Units.M else 1.0) <= 0.01:
+                spine = None  # on the node line: the macro keeps the node points as they are
+            else:
+                self._orient_notes.setdefault(
+                    key,
+                    f"NOTE: {key} ({spref}): a spine runs off its node line (JUSLINE {fit.jusline}; an offset, or a "
+                    "line the catalogue has no p-line for) so the profile is drawn where adapy draws it",
+                )
+        elif fit.residual_mm is not None and fit.residual_mm > 1.0:
             self._orient_notes.setdefault(
                 key,
                 f"NOTE: {key} ({spref}): JUSLINE {fit.jusline} is {fit.residual_mm:.0f} mm from adapy's node line "
                 "(the catalogue has no p-line there)",
             )
-        elif fit.jusline is None:
+        if fit.jusline is None:
             self._orient_notes.setdefault(
                 key, f"NOTE: {key} ({spref}): the catalogue states no p-lines; JUSLINE {own_jus}"
             )
-        return GensecOrientation(ydir=fit.up_sign * up, lmirr=fit.lmirr, jusline=fit.jusline)
+        return GensecOrientation(ydir=fit.up_sign * up, lmirr=fit.lmirr, jusline=fit.jusline, spine=spine)
 
     def create_beam_pml(self, beam: Beam, name: str | None = None) -> str:
         from ada import Point
@@ -459,11 +487,6 @@ class E3DWriter:
         matref = self._get_beam_material(beam)
         spref = self._get_beam_spec(beam)
 
-        origin = _coord_e_n_u(beam.n1.p, beam.units)
-        p1 = Point(0, 0, 0)
-        p2 = beam.n2.p - beam.n1.p
-        start_pos = _coord_e_n_u(p1, beam.n1.units)
-        end_pos = _coord_e_n_u(p2, beam.n1.units)
         just = get_justification(beam)  # todo instead use beam.justification ?
         if just == Justification.TOS:
             own_jus = "CTOP"
@@ -474,6 +497,20 @@ class E3DWriter:
             own_jus = "NA"
         ori = self._orient(beam, gtype, spref, own_jus)
         jus_str = ori.jusline or own_jus
+        taper = getattr(beam, "taper", None)
+        if taper is not None and taper is not beam.section and getattr(taper, "name", None) != beam.section.name:
+            # A GENSEC draws one catalogue profile along its spine: the taper is not written.
+            self._orient_notes.setdefault(
+                f"{beam.section.name}->{taper.name}",
+                f"WARNING: tapered {beam.section.name} -> {taper.name} ({spref}) is written with its START section "
+                "along its whole length: a GENSEC draws one profile, so the taper is lost",
+            )
+        # The spine: the node points, or where the catalogue drawing's JUSLINE must run for the profile
+        # to be drawn where adapy draws it (``GensecOrientation.spine``).
+        s1, s2 = ori.spine if ori.spine is not None else (beam.n1.p, beam.n2.p)
+        origin = _coord_e_n_u(Point(*s1), beam.units)
+        start_pos = _coord_e_n_u(Point(0, 0, 0), beam.n1.units)
+        end_pos = _coord_e_n_u(Point(*(np.asarray(s2, dtype=float) - np.asarray(s1, dtype=float))), beam.n1.units)
 
         # PML code to create beam
         lines = [
