@@ -136,7 +136,10 @@ def stamp_submitter(options: dict, spec: dict | None, user: User) -> dict:
     """``options`` with ``_submitted_by`` when ``spec`` asks for it (``stamp_user``); else as given."""
     if not (spec or {}).get("stamp_user"):
         return options
-    who = {"sub": getattr(user, "sub", None), "display": getattr(user, "display_name", None) or getattr(user, "email", None)}
+    who = {
+        "sub": getattr(user, "sub", None),
+        "display": getattr(user, "display_name", None) or getattr(user, "email", None),
+    }
     return {**options, "_submitted_by": who}
 
 

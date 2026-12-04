@@ -68,7 +68,12 @@ async def api_fea_object_save(
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
-    from ada.simulation.fea_object import MESH_FORMATS, FeaAnalysis, FeaAnalysisError, FeaMeshRef
+    from ada.simulation.fea_object import (
+        MESH_FORMATS,
+        FeaAnalysis,
+        FeaAnalysisError,
+        FeaMeshRef,
+    )
 
     key = _check_key(body.get("key"))
     existing = await _read_object(ctx, scope_obj, key)
@@ -117,8 +122,9 @@ async def api_fea_object_export(
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
-    from ..job_transport import JobRequest
     from ada.simulation.fea_object import KIND
+
+    from ..job_transport import JobRequest
 
     key = _check_key(body.get("key"))
     fmt = body.get("format")

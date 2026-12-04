@@ -16,7 +16,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ada.comms.rest.app import create_app
-from ada.comms.rest.routes.model_actions import client_upload_allowed, plugin_key, stamp_submitter
+from ada.comms.rest.routes.model_actions import (
+    client_upload_allowed,
+    plugin_key,
+    stamp_submitter,
+)
 from ada.plugins import register_plugin_backend, reset_registry
 
 from .test_plugin_job_admin_gate import _settings
@@ -70,7 +74,9 @@ def _put(client, key, data=b"{}"):
 
 
 def test_plugin_keys_stay_in_the_plugins_namespace():
-    assert plugin_key(PLUGIN, "by-model/{model_ref}/x/", "procedural/u1") == f"_derived/{PLUGIN}/by-model/procedural/u1/x/"
+    assert (
+        plugin_key(PLUGIN, "by-model/{model_ref}/x/", "procedural/u1") == f"_derived/{PLUGIN}/by-model/procedural/u1/x/"
+    )
     for rel in ("../x", "/x", "a//b", "a\\b", ""):
         assert plugin_key(PLUGIN, rel) is None
 
@@ -83,7 +89,7 @@ def test_plugin_keys_stay_in_the_plugins_namespace():
         (f"_derived/{PLUGIN}/inbox/r1/a.db", 5000, False),  # over max_bytes
         (f"_derived/{PLUGIN}/elsewhere/a.db", 10, False),  # not a declared prefix
         (f"_derived/{PLUGIN}/inbox/../reports/a.db", 10, False),
-        (f"_derived/other-plugin/inbox/a.db", 10, False),
+        ("_derived/other-plugin/inbox/a.db", 10, False),
     ],
 )
 def test_client_upload_rule(key, size, ok):

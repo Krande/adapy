@@ -307,9 +307,11 @@ def build_manifest(
             _step_entry(
                 i,
                 v,
-                eigen_step_label(i, v, primary.step_values_are)
-                if eigen
-                else _format_step_label_simple(primary.n_steps, primary.name, v),
+                (
+                    eigen_step_label(i, v, primary.step_values_are)
+                    if eigen
+                    else _format_step_label_simple(primary.n_steps, primary.name, v)
+                ),
                 step_names,
             )
             for i, v in enumerate(primary.step_values)

@@ -336,7 +336,8 @@ def store_world(tmp_path):
     from ada.comms.rest.scope import Scope
     from ada.comms.rest.storage import Storage
 
-    from .test_clash_provider_store_members import NODES, SCOPE as MEMBER_SCOPE
+    from .test_clash_provider_store_members import NODES
+    from .test_clash_provider_store_members import SCOPE as MEMBER_SCOPE
     from .test_clash_provider_store_members import _publish as publish_to_store
 
     ps.clear_store_cache()
@@ -364,7 +365,13 @@ async def _call(storage, scope, jobs, body):
 
 @pytest.mark.asyncio
 async def test_a_granted_scope_queues_the_download_on_the_pool_that_advertised_it(store_world, monkeypatch):
-    from .test_clash_provider_store_members import COLLECTION, GEOMETRY_GRANT, PROVIDER, REV, _grants
+    from .test_clash_provider_store_members import (
+        COLLECTION,
+        GEOMETRY_GRANT,
+        PROVIDER,
+        REV,
+        _grants,
+    )
 
     storage, scope = store_world
     _grants(monkeypatch, [GEOMETRY_GRANT])
@@ -387,7 +394,13 @@ async def test_a_granted_scope_queues_the_download_on_the_pool_that_advertised_i
 
 @pytest.mark.asyncio
 async def test_an_ungranted_scope_is_told_the_node_is_provider_data(store_world, monkeypatch):
-    from .test_clash_provider_store_members import COLLECTION, GEOMETRY_GRANT, PROVIDER, REV, _grants
+    from .test_clash_provider_store_members import (
+        COLLECTION,
+        GEOMETRY_GRANT,
+        PROVIDER,
+        REV,
+        _grants,
+    )
 
     storage, scope = store_world
     _grants(monkeypatch, [{**GEOMETRY_GRANT, "target_scope": "users/someone-else"}])
@@ -408,7 +421,12 @@ async def test_an_ungranted_scope_is_told_the_node_is_provider_data(store_world,
 
 @pytest.mark.asyncio
 async def test_a_deployment_without_the_export_feature_refuses_it(store_world, monkeypatch):
-    from .test_clash_provider_store_members import COLLECTION, GEOMETRY_GRANT, PROVIDER, _grants
+    from .test_clash_provider_store_members import (
+        COLLECTION,
+        GEOMETRY_GRANT,
+        PROVIDER,
+        _grants,
+    )
 
     storage, scope = store_world
     _grants(monkeypatch, [GEOMETRY_GRANT])

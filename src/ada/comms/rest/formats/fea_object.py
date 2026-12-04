@@ -20,12 +20,11 @@ import traceback as tb_module
 import zipfile
 
 from ada.config import logger
+from ada.simulation.fea_object import KIND  # noqa: E402 -- shared with the API route
 
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job
 from ..worker.audit import _audit_done
 from .registry import JobContext, SyntheticFormatHandler
-
-from ada.simulation.fea_object import KIND  # noqa: E402 -- shared with the API route
 
 
 def export_zip(obj_bytes: bytes, mesh_path: pathlib.Path, fmt: str) -> bytes:

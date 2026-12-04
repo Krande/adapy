@@ -23,7 +23,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from ada.assets.catalogue_dims import CatalogueError, section_dims  # noqa: F401 -- re-exported
+from ada.assets.catalogue_dims import (  # noqa: F401 -- re-exported
+    CatalogueError,
+    section_dims,
+)
 from ada.base.units import Units
 
 #: The metadata key every catalogue-built object carries.

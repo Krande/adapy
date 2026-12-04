@@ -134,7 +134,9 @@ def test_run_bat_works_with_spaces_in_paths(tmp_path, monkeypatch, percent):
     analysis_dir.mkdir(parents=True)
     (analysis_dir / "job1T1.FEM").write_text("")
     monkeypatch.setattr(SesamExecute, "get_exe", lambda self, fea_software: fake)
-    monkeypatch.setattr(utils, "run_process", lambda cmd, timeout=None, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(
+        utils, "run_process", lambda cmd, timeout=None, **kw: subprocess.CompletedProcess(cmd, 0, "", "")
+    )
 
     exe = SesamExecute(analysis_dir / "job1T1.FEM")
     exe.run()

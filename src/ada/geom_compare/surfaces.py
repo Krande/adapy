@@ -82,7 +82,12 @@ class TessProfile:
 def available_profiles() -> list[TessProfile]:
     """The profiles this environment can run: adacpp's native mesher and its stream kernels when
     adacpp is installed, pythonocc's mesher when pythonocc is."""
-    from ada.cad.registry import CadBackendName, available_tess_tracks, backend_available, stream_tess_defaults
+    from ada.cad.registry import (
+        CadBackendName,
+        available_tess_tracks,
+        backend_available,
+        stream_tess_defaults,
+    )
 
     out: list[TessProfile] = []
     _defl, ang_deg = stream_tess_defaults()
@@ -373,7 +378,9 @@ def exact_faces(shape, backend, ref_deflection: float) -> list[ExactFace]:
             p = np.asarray(m.positions, dtype=float).reshape(-1, 3)
             t = np.asarray(m.indices, dtype=np.int64).reshape(-1, 3)
             ef.ref_tris = p[t]
-            ef.ref_normals = _unit(np.cross(ef.ref_tris[:, 1] - ef.ref_tris[:, 0], ef.ref_tris[:, 2] - ef.ref_tris[:, 0]))
+            ef.ref_normals = _unit(
+                np.cross(ef.ref_tris[:, 1] - ef.ref_tris[:, 0], ef.ref_tris[:, 2] - ef.ref_tris[:, 0])
+            )
         except Exception:  # noqa: BLE001 - classified by its surface alone
             ef.ref_tris = None
         faces.append(ef)
@@ -557,7 +564,13 @@ def _compare_into(res: ObjectResult, obj, profile: TessProfile, tol: Tolerances,
     cr = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
     area2 = np.linalg.norm(cr, axis=1)
     A = 0.5 * area2
-    emax2 = np.max([np.einsum("ij,ij->i", e, e) for e in (tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 1], tris[:, 0] - tris[:, 2])], axis=0)
+    emax2 = np.max(
+        [
+            np.einsum("ij,ij->i", e, e)
+            for e in (tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 1], tris[:, 0] - tris[:, 2])
+        ],
+        axis=0,
+    )
     # A triangle's normal means something only if it has area for its size: a needle sliver (as
     # BRepMesh leaves at a cone's apex) has a normal that is rounding noise.
     good = (A > 1e-14 * diag * diag) & (2.0 * A > 1e-5 * emax2)
@@ -567,7 +580,9 @@ def _compare_into(res: ObjectResult, obj, profile: TessProfile, tol: Tolerances,
     res.n_tris = len(T)
     res.mesh_area = float(A.sum())
     rc = P.mean(axis=0)
-    res.mesh_volume = float(np.einsum("ij,ij->i", tris[:, 0] - rc, np.cross(tris[:, 1] - rc, tris[:, 2] - rc)).sum() / 6)
+    res.mesh_volume = float(
+        np.einsum("ij,ij->i", tris[:, 0] - rc, np.cross(tris[:, 1] - rc, tris[:, 2] - rc)).sum() / 6
+    )
 
     # Watertightness on welded vertices.
     q = max(diag * 1e-7, atol)
@@ -761,19 +776,29 @@ def _face_result(f: ExactFace, sel, P, T, vid, A, C, N, good, profile, tol: Tole
     if tiny:
         return fr
     if fa < tol.missing_fraction * f.area:
-        fr.issues.append(("missing_face", f"{f.kind} face covered {fa / f.area:.1%} ({fa:.4g} of {f.area:.4g} m2)", "error"))
+        fr.issues.append(
+            ("missing_face", f"{f.kind} face covered {fa / f.area:.1%} ({fa:.4g} of {f.area:.4g} m2)", "error")
+        )
     elif abs(fa - f.area) > area_tol:
         fr.issues.append(
-            ("face_area", f"{f.kind} face: mesh {fa:.6g} vs exact {f.area:.6g} m2 ({fr.area_rel:+.3%}, tol {area_tol:.3g})", "error")
+            (
+                "face_area",
+                f"{f.kind} face: mesh {fa:.6g} vs exact {f.area:.6g} m2 ({fr.area_rel:+.3%}, tol {area_tol:.3g})",
+                "error",
+            )
         )
     if fr.flipped_area > 0.5 * fa:
-        fr.issues.append(("flipped_face", f"{f.kind} face: {fr.flipped_area / fa:.0%} of its mesh faces inward", "error"))
+        fr.issues.append(
+            ("flipped_face", f"{f.kind} face: {fr.flipped_area / fa:.0%} of its mesh faces inward", "error")
+        )
     elif fr.flipped_area > 1e-6 * fa:
         # A few inverted slivers (a hair of the area) are noise to the eye; more is a fault.
         sev = "error" if fr.flipped_area > 1e-3 * fa else "warning"
         fr.issues.append(("flipped_triangles", f"{f.kind} face: {fr.flipped_area / fa:.3%} of its area flipped", sev))
     if fr.centroid_dev is not None and fr.centroid_dev > cen_tol:
-        fr.issues.append(("centroid", f"{f.kind} face centroid off by {fr.centroid_dev:.4g} m (tol {cen_tol:.3g})", "error"))
+        fr.issues.append(
+            ("centroid", f"{f.kind} face centroid off by {fr.centroid_dev:.4g} m (tol {cen_tol:.3g})", "error")
+        )
     # float32 vertices tilt a narrow face's mesh by up to (position noise / width).
     width = float(np.sort(f.bbox[3:] - f.bbox[:3])[-2]) or face_diag
     normal_tol = max(tol.planar_normal_deg, math.degrees(4.0 * atol / max(width, 1e-12)))
@@ -781,7 +806,13 @@ def _face_result(f: ExactFace, sel, P, T, vid, A, C, N, good, profile, tol: Tole
         fr.issues.append(("normal", f"plane normal off by {fr.normal_dev_deg:.3f} deg", "error"))
     vtol = tol.vertex_rtol * diag + atol
     if fr.vertex_dev_max is not None and fr.vertex_dev_max > vtol:
-        fr.issues.append(("off_surface", f"{f.kind} face: a mesh vertex {fr.vertex_dev_max:.4g} m off the surface (tol {vtol:.3g})", "error"))
+        fr.issues.append(
+            (
+                "off_surface",
+                f"{f.kind} face: a mesh vertex {fr.vertex_dev_max:.4g} m off the surface (tol {vtol:.3g})",
+                "error",
+            )
+        )
     if fr.mesh_loops is not None and f.n_wires and fr.mesh_loops != f.n_wires:
         # With the area right, the loops differ by topology alone: a T-junction (a vertex on
         # another triangle's edge) joins two loops without opening or closing a hole.
@@ -924,7 +955,9 @@ def write_report(results: list[ObjectResult], out_dir: str | os.PathLike, prefix
         for r in results:
             for f in r.faces:
                 d = asdict(f)
-                w.writerow([r.profile, r.name, r.kind] + [d[k] for k in face_cols] + ["; ".join(i[1] for i in f.issues)])
+                w.writerow(
+                    [r.profile, r.name, r.kind] + [d[k] for k in face_cols] + ["; ".join(i[1] for i in f.issues)]
+                )
     obj_cols = [k for k in ObjectResult.__dataclass_fields__ if k not in ("faces", "findings")]
     with paths["objects"].open("w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
@@ -1116,13 +1149,18 @@ def synthetic_cases(include_slow: bool = True) -> list[Callable]:
             "Beam[poly]",
             "bm_poly_void",
             lambda: ada.Beam(
-                "bm_poly_void", (0, 0, 0), (2, 0, 0), poly_section("P2", rect(0.08, 0.08, 0.01), rect(0.07, 0.07, 0.005))
+                "bm_poly_void",
+                (0, 0, 0),
+                (2, 0, 0),
+                poly_section("P2", rect(0.08, 0.08, 0.01), rect(0.07, 0.07, 0.005)),
             ),
         ),
         _case(
             "Beam[poly]",
             "bm_poly_void_sharp",
-            lambda: ada.Beam("bm_poly_void_sharp", (0, 0, 0), (2, 0, 0), poly_section("P3", rect(0.1, 0.06), rect(0.08, 0.04))),
+            lambda: ada.Beam(
+                "bm_poly_void_sharp", (0, 0, 0), (2, 0, 0), poly_section("P3", rect(0.1, 0.06), rect(0.08, 0.04))
+            ),
         ),
         # Thin and small arbitrary profiles (in metres): a 12 x 300 mm strip with 0.5 mm chamfers,
         # and a 0.8 x 0.6 mm bar -- edges shorter than the profile builder's 1 mm tolerance.
@@ -1151,7 +1189,12 @@ def synthetic_cases(include_slow: bool = True) -> list[Callable]:
             "Plate",
             "pl_tilted",
             lambda: ada.Plate(
-                "pl_tilted", [(0, 0), (1.5, 0), (1.5, 0.8), (0.3, 1.0)], 0.012, origin=(1, 2, 3), normal=(0, 1, 1), xdir=(1, 0, 0)
+                "pl_tilted",
+                [(0, 0), (1.5, 0), (1.5, 0.8), (0.3, 1.0)],
+                0.012,
+                origin=(1, 2, 3),
+                normal=(0, 1, 1),
+                xdir=(1, 0, 0),
             ),
         ),
         _case("Plate+bool", "pl_holes", plate_with_holes),

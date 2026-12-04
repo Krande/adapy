@@ -1714,7 +1714,11 @@ def start_asset_download(
 ) -> LocalJob:
     """A published node's selection in its provider's own format, in a thread -- the queue-less
     twin of the worker's ``asset_download`` kind, through the same ``write_provider_download``."""
-    from ada.comms.rest.selection_export import EXPORT_LOG_SUFFIX, SelectionExportError, write_provider_download
+    from ada.comms.rest.selection_export import (
+        EXPORT_LOG_SUFFIX,
+        SelectionExportError,
+        write_provider_download,
+    )
     from ada.comms.rest.worker import _SyncStorageFacade
     from ada.core.file_system import new_temp_path
 

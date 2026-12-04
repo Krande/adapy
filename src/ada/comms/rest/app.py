@@ -55,9 +55,9 @@ from .routes.deps import (  # noqa: F401 — _merge_spec re-exported for tests/i
 )
 from .routes.element_links import router as element_links_router
 from .routes.equipment_types import router as equipment_types_router
-from .routes.fea_objects import router as fea_objects_router
 from .routes.export_selection import router as export_selection_router
 from .routes.fea import router as fea_router
+from .routes.fea_objects import router as fea_objects_router
 from .routes.job_storage import router as job_storage_router
 from .routes.local_jobs import apply_launch_limits
 from .routes.local_jobs import router as local_jobs_router

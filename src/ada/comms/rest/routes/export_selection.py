@@ -41,6 +41,7 @@ from .. import auth as auth_module
 from ..auth import User
 from ..browser_jobs import job_fields
 from ..job_transport import JobRequest
+from ..queue import capability_token
 from ..scope import Scope
 from ..selection_export import (
     SELECTION_EXPORT_FORMATS,
@@ -53,7 +54,6 @@ from ..selection_export import (
     provider_download_derived_key,
     selection_derived_key,
 )
-from ..queue import capability_token
 from .clash_check import (
     _asset_source_key,
     _geometry_options_token,
