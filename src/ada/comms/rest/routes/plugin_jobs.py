@@ -628,6 +628,12 @@ async def api_plugin_job(
         )
         await require_plugin_access(pool, user, scope_obj, gates)
 
+    # A plugin that records who ran it (``stamp_user``, routes.model_actions) gets the submitter in
+    # its options -- before the hash, so one user's cached summary is never another's.
+    from .model_actions import stamp_submitter
+
+    options = stamp_submitter(options, plugin_spec or locally_registered_spec(plugin_id), user)
+
     # Everything from here is shared with the plugin-job scheduler -- see
     # enqueue_plugin_job. The checks above (scope access, the admin gate) are
     # this route's alone, which is why they are not in the helper.

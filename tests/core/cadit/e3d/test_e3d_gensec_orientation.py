@@ -56,7 +56,7 @@ def _direction(text: str) -> np.ndarray:
 
 
 def _enu(text: str) -> np.ndarray:
-    m = re.match(r"E (-?\d+)mm N (-?\d+)mm U (-?\d+)mm", text.strip())
+    m = re.match(r"E (-?[\d.]+)mm N (-?[\d.]+)mm U (-?[\d.]+)mm", text.strip())
     return np.array([float(m.group(i)) for i in (1, 2, 3)]) / 1000.0
 
 
