@@ -372,8 +372,14 @@ class SceneConverter:
             # An explicit extras dict wins over the computed take-off, so a
             # caller can override or blank out ``model_stats`` if it needs to.
             extras_updates.update(explicit_extras)
+        # Which axis is up, said where a reader looks first: this writer keeps adapy's Z up unless
+        # ``force_y_is_up`` turned the scene, and the record writer's GLB is Z up too. trimesh names
+        # itself the generator, so without this a GLB of this writer (a model with a tapered beam,
+        # say) could not be told from a plain Y-up glTF, and a reader turned it on its side.
+        extras_updates.setdefault("up_axis", "Y" if self.params.force_y_is_up else "Z")
+        asset = tree.setdefault("asset", {})
+        asset["generator"] = "ada-py scene writer (trimesh)"
         if explicit_extras is not None or extras_updates:
-            asset = tree.setdefault("asset", {})
             extras = asset.get("extras") or {}
             extras.update(extras_updates)
             asset["extras"] = extras
