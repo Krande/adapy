@@ -217,6 +217,7 @@ from .issue_bot import (
     create_issue_recheck,
     latest_rechecks,
     list_issue_fp_rows,
+    list_recent_failures,
     list_rechecks_for_run,
     mark_audit_log_issue_bot,
     mark_audit_run_issue_bot,
@@ -224,6 +225,12 @@ from .issue_bot import (
     reset_audit_log_issue_bot,
     reset_audit_run_issue_bot,
     set_issue_recheck_verdict,
+)
+from .issue_reports import (
+    get_issue_report,
+    insert_issue_report,
+    list_issue_reports,
+    set_issue_report_post,
 )
 from .metrics import (
     aggregate_conversion_metrics,
@@ -522,6 +529,11 @@ __all__ = [
     "latest_rechecks",
     "pending_recheck_fps",
     "set_issue_recheck_verdict",
+    "list_recent_failures",
+    "insert_issue_report",
+    "get_issue_report",
+    "list_issue_reports",
+    "set_issue_report_post",
     "aggregate_conversion_metrics",
     "aggregate_view_load_metrics",
     "aggregate_view_load_hotspots",

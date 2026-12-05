@@ -246,6 +246,18 @@ def _plate_vertices(plate: Plate) -> list[str]:
     return [_coord_e_n_u(v, plate.units) for v in verts_ccw]
 
 
+def _plate_fillets(plate: Plate) -> list[float]:
+    """Per vertex, in the order :func:`_plate_vertices` writes them, the rounding of the outline at
+    that vertex (mm; 0 for a sharp corner): the plate's ``poly.radiis``, a vertex's arc as E3D's
+    PAVERT ``FRAD`` (a negative one rounds the other way, as the source gave it). An outline with
+    arcs written without them came out as the straight polygon of its vertices."""
+    verts = plate.poly.points2d
+    radii = getattr(plate.poly, "radiis", None) or {}
+    scale = _MM if plate.units == Units.M else 1.0
+    r = [float(radii.get(i, 0.0) or 0.0) * scale for i in range(len(verts))]
+    return r if _area_2d_z(verts) >= 0 else list(reversed(r))
+
+
 def _area_2d_z(nodes: list[Node | Point]) -> float:
     """Signed area of the polygon projected to the EN-plane."""
     a = 0.0
@@ -491,6 +503,8 @@ class E3DWriter:
 
         matref = self._get_beam_material(beam)
         spref = self._get_beam_spec(beam)
+        if hasattr(beam, "sweep_frames"):
+            return self._create_sweep_pml(beam, name or e3d_name(beam.name), gtype, matref, spref)
 
         just = get_justification(beam)  # todo instead use beam.justification ?
         if just == Justification.TOS:
@@ -528,7 +542,143 @@ class E3DWriter:
             f"  POSITION {end_pos}",
             "\n",
         ]
+        cuts = self._member_cuts(beam, name or e3d_name(beam.name), s1, s2, ori.ydir)
+        if cuts:
+            lines += [cuts, ""]
         return "\n".join(lines)
+
+    def _create_sweep_pml(self, beam, name: str, gtype: str, matref: str, spref: str) -> str:
+        """A swept (curved) member as a GENSEC whose spine runs through the sweep's stations
+        (``BeamSweep.sweep_frames``: arcs sampled at most 5 degrees apart), one POINSP each. Its
+        two ends alone made a straight chord of a bent bar. The profile keeps adapy's frame: on a
+        planar path the section axis that is the plane's normal is the spine's YDIR -- its z (adapy's
+        up) as it is, its y with the profile turned a quarter (BANG 90). A path that is not planar
+        takes the start station's section z as YDIR and says so in the header."""
+        from ada import Point
+
+        origins, dir_x, dir_y = beam.sweep_frames()
+        pts = np.asarray(origins, dtype=float)
+        centred = pts - pts.mean(axis=0)
+        _, sv, vt = np.linalg.svd(centred, full_matrices=False)
+        span = float(np.linalg.norm(pts.max(0) - pts.min(0))) or 1.0
+        planar = sv[-1] <= 1e-6 * span * len(pts) ** 0.5
+        if planar:
+            # On a planar path one of the section's axes is the plane's normal all along: the YDIR. The
+            # section's z (adapy's up) on it: as it is; its y on it: the profile turned a quarter.
+            normal = vt[-1]
+            sx, sy = np.asarray(dir_x[0], dtype=float), np.asarray(dir_y[0], dtype=float)
+            if abs(float(np.dot(sy, normal))) >= abs(float(np.dot(sx, normal))):
+                ydir, bang = sy, []
+            else:
+                ydir, bang = sx, ["BANG 90"]
+        else:
+            ydir = np.asarray(dir_y[0], dtype=float)
+            bang = []
+            self._orient_notes.setdefault(
+                f"sweep:{beam.name}",
+                f"WARNING: {beam.name} is swept along a path that is not planar: its profile is turned by the "
+                "start's frame only; check its roll along the path in E3D",
+            )
+        lines = [
+            f"new GENSEC {name}",
+            f"GTYPE {gtype}",
+            "JUSLINE NA",
+            f"MATREF {matref}",
+            f"SPREF {spref}",
+            f"POSITION {_coord_e_n_u(Point(*pts[0]), beam.units)}",
+            *bang,
+            "new SPINE",
+            f"ydir {vector_to_orientation(ydir)}",
+        ]
+        for kind, p in self._spine_points(beam, pts):
+            rel = f"  POSITION {_coord_e_n_u(Point(*(np.asarray(p, dtype=float) - pts[0])), beam.units)}"
+            if kind == "THRU":
+                # E3D's own arc: the CURVE's position is a point ON it, between the points around it
+                lines += ["new CURVE", "  CURTYP THRU", rel]
+            else:
+                lines += ["new POINSP", rel]
+        lines.append("\n")
+        cuts = self._member_cuts(beam, name, pts[0], pts[-1], ydir, stations=pts)
+        if cuts:
+            lines += [cuts, ""]
+        return "\n".join(lines)
+
+    @staticmethod
+    def _spine_points(beam, stations) -> list[tuple[str, tuple]]:
+        """The spine as E3D draws one: ``("POINSP", p)`` at each leg's ends and ``("THRU", m)``, a
+        CURVE at an arc's midpoint, between its two end points -- so E3D draws the exact arc, not
+        chords with a mitre at each. The sweep's stations (``stations``, arcs sampled into chords)
+        when the directrix is not a run of legs and circular arcs."""
+        segs = getattr(getattr(beam, "directrix", None), "segments", None) or []
+        names = {type(s).__name__ for s in segs}
+        if not segs or not names <= {"Edge", "ArcLine"}:
+            return [("POINSP", tuple(p)) for p in stations]
+        tol = 1e-9
+
+        def same(a, b) -> bool:
+            return float(np.linalg.norm(np.asarray(a, dtype=float) - np.asarray(b, dtype=float))) <= tol
+
+        out: list[tuple[str, tuple]] = [("POINSP", tuple(float(c) for c in segs[0].start))]
+        for s in segs:
+            if not same(s.start, out[-1][1]):
+                out.append(("POINSP", tuple(float(c) for c in s.start)))
+            if type(s).__name__ == "ArcLine":
+                out.append(("THRU", tuple(float(c) for c in s.midpoint)))
+            if not same(s.end, out[-1][1]):
+                out.append(("POINSP", tuple(float(c) for c in s.end)))
+        return out
+
+    def _member_cuts(self, beam: Beam, name: str, s1, s2, ydir, stations=None) -> str:
+        """The beam's cuts (its DIFFERENCE booleans) as the ``beam_boolean`` convention writes each, under
+        one datum chain on the GENSEC: JLDATU halfway along the spine, PLDATU on its neutral axis,
+        FIXING, TMPL (see :mod:`.emitters`). Empty when the beam has no cut written.
+
+        ``stations``: a curved spine's points in order (a sweep's). E3D places the JLDATU ZDIS ALONG
+        the spine and frames the FIXING by the spine's direction there; on a curve the datum goes at
+        the spine's START (ZDIS 0), framed by its first leg -- where E3D's own models put a bent
+        member's cut datum, and the one place the frame needs no tangent of the curve. The chord's
+        midpoint and direction turned a bent member's cuts by up to half its bend."""
+        from ada.cadit.e3d.emitters import (
+            E3DEmitContext,
+            member_cut_frame,
+            resolve_emitter,
+        )
+
+        booleans = getattr(beam, "booleans", None) or []
+        if not booleans:
+            return ""
+        fn = resolve_emitter("beam_boolean", self.conventions, self.emitters)
+        if fn is None:
+            return ""
+        scale = _MM if beam.units == Units.M else 1.0
+        if stations is not None and len(stations) > 2:
+            pts = np.asarray(stations, dtype=float)
+            frame = member_cut_frame(pts[0], pts[1], ydir)
+            zdis = 0.0
+        else:
+            frame = member_cut_frame(s1, s2, ydir)
+            zdis = float(np.linalg.norm(np.asarray(s2, dtype=float) - np.asarray(s1, dtype=float))) * scale / 2
+        ctx = E3DEmitContext(self, name=name, beam=beam, frame=frame)
+        negatives = [c for c in (fn(b, ctx) for b in booleans) if c]
+        if not negatives:
+            return ""
+        return "\n".join(
+            [
+                name,  # back to the GENSEC: its datum chain carries the cuts
+                "new JLDATU",
+                f"  ZDIS {fmt_mm(zdis)}mm",
+                "new PLDATU",
+                "  POSL NA",
+                "new FIXING",
+                "  CUTP U",
+                "new TMPL",
+                *negatives,
+                # back to the member's owner: a TMPL may own a GENSEC or a PANEL, so the next element
+                # would otherwise be made inside it
+                name,
+                "END",
+            ]
+        )
 
     def create_plate_pml(self, plate: Plate, name: str | None = None) -> str:
         # Note that PANEL can be created under STRU/FRMW/SBFR level
@@ -556,10 +706,13 @@ class E3DWriter:
             f"SJUS {PANEL_SJUS}",
         ]
 
+        fillets = _plate_fillets(plate)
         for i, v in enumerate(verts_enu, start=1):
+            frad = fillets[i - 1] if i - 1 < len(fillets) else 0.0
             lines += [
                 "NEW PAVERT",
                 f"  POS {v}",
+                *([f"  FRAD {fmt_mm(frad)}mm"] if abs(frad) > 1e-6 else []),
                 "END",
                 "",
             ]

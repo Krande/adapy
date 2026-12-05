@@ -8,6 +8,8 @@ export type AdminTab =
     // see LEGACY_AUDIT_HASHES in AdminPanel.
     | "audit"
     | "issues"
+    // Issues users reported from the viewer (Help > Report an issue).
+    | "reports"
     // "performance" absorbed frontend_loads; "procedural" absorbed equipment,
     // system and engines. The retired ids still resolve — see the LEGACY_*
     // maps in AdminPanel.

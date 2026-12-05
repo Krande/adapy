@@ -857,7 +857,8 @@ def test_an_unreadable_store_refuses_listings_and_fetches(gated, slim_legacy_run
 def test_the_advertisements_migration_is_the_next_one():
     mig = pathlib.Path(pa.__file__).parent / "migrations"
     names = sorted(p.name for p in mig.glob("*.sql"))
-    assert names[-1] == "063_plugin_gate_advertisements.sql"
+    # Later migrations may follow it (064_issue_reports.sql); 063 is this one, and only this one.
+    assert "063_plugin_gate_advertisements.sql" in names
     assert [p.name for p in mig.glob("063_*.sql")] == ["063_plugin_gate_advertisements.sql"]
     sql = (mig / "063_plugin_gate_advertisements.sql").read_text(encoding="utf-8")
     assert "CREATE TABLE IF NOT EXISTS plugin_gate_advertisements" in sql

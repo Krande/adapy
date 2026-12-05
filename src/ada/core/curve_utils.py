@@ -1159,6 +1159,23 @@ def segments3d_from_points3d(
         # left exactly as before.
         new_seg1 = arc = new_seg2 = None
         r_try = r
+        # The largest radius the legs can take: a fillet's tangent length is r / tan(phi / 2), phi the
+        # angle between the legs, and a leg that ends the path (or the previous arc) is all its own,
+        # one shared with the next corner half. A radius that fills its legs exactly -- a bend whose
+        # arc runs end to end, as the source system often draws one -- fails to build (no straight
+        # left), and halving it then drew a bend of half the radius with straight legs.
+        v1 = np.asarray(arc_start, dtype=float) - np.asarray(arc_intersection, dtype=float)
+        v2 = np.asarray(arc_end, dtype=float) - np.asarray(arc_intersection, dtype=float)
+        n1, n2 = float(np.linalg.norm(v1)), float(np.linalg.norm(v2))
+        r_fit = None
+        if n1 > 0 and n2 > 0:
+            phi = float(np.arccos(np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0)))
+            last = i == len(prelim_segments_zip) - 1
+            avail = min(n1, n2 if last else n2 / 2)
+            if 0 < phi < np.pi and avail > 2 * len_tol:
+                # leave a straight a little above the point tolerance: one shorter fails to build
+                r_fit = (avail - 2 * len_tol) * np.tan(phi / 2)
+        fitted = False
         for _attempt in range(12):
             try:
                 built = make_arc_segment(arc_start, arc_intersection, arc_end, r_try)
@@ -1169,6 +1186,9 @@ def segments3d_from_points3d(
             if built is not None and len(built) == 3 and getattr(built[1], "midpoint", None) is not None:
                 new_seg1, arc, new_seg2 = built
                 break
+            if not fitted and r_fit is not None and r_fit < r_try:
+                r_try, fitted = r_fit, True  # the largest radius the legs can take, before anything smaller
+                continue
             r_try *= 0.5  # radius overruns this corner; retry with a tighter fillet
         if arc is None:
             logger.error(f"Could not fit a fillet at {arc_intersection.tolist()}; skipping corner")

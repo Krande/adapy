@@ -91,3 +91,19 @@ def test_a_plate_s_material_family_is_read_from_its_spec_and_a_model_plate_s_fro
     assert cm.section_row(ALU)["family"] == "aluminium"
     assert cm.section_row(STEEL)["family"] == "steel"
     assert cm.family_of_props(210e9) == "steel" and cm.family_of_props(70e9) == "aluminium"
+
+
+def test_a_flat_bar_matches_a_row_that_names_its_depth_and_width_the_other_way_round():
+    from ada.assets.catalogue_match import MatchOptions, compare_dims
+
+    need = {"h": 90.0, "w_top": 3.0, "w_btn": 3.0}
+    turned = {"h": 3.0, "w_top": 90.0, "w_btn": 90.0}
+    assert compare_dims("FB", need, turned, MatchOptions()).exact
+    assert not compare_dims("FB", need, {"h": 3.0, "w_top": 100.0, "w_btn": 100.0}, MatchOptions()).exact
+
+
+def test_aluminium_is_not_read_from_a_word_that_only_contains_alu():
+    from ada.assets.catalogue_match import plate_family
+
+    assert plate_family({"ref": "/SPEC-A/VALUE-PLATES/PL10"}) != "aluminium"
+    assert plate_family({"ref": "/SPEC-B/ALU-PLATES/PL10"}) == "aluminium"
