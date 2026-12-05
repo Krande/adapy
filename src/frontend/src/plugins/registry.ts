@@ -798,7 +798,14 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          standard axis-aligned view (`currentViewAxis()`, same note). A plugin on an older
 //          core simply keeps today's behaviour on all three -- nothing here is required to draw
 //          the overlay at all, only to draw it better.
-export const PLUGIN_API_VERSION = "1.50.0";
+//   1.51.0 Additive: `groupColorOverrides(modelId)` / `onGroupColorOverrideChange(cb)` -- the
+//          user's own "Colour by group" per-group swatch, read-only, for a shell drawing its own
+//          copy of a structure's colour (the Docked UI's grid overlay). Also additive: the
+//          cell-type / opening-type registries (`ada.topo_model.register_procedural_cell_type` /
+//          `register_procedural_opening_type`) and the `/cell-types` / `/opening-types` REST
+//          routes take an engine, mirroring the structural-blueprint catalog; a caller that omits
+//          it keeps today's `adapy-default`-only behaviour.
+export const PLUGIN_API_VERSION = "1.51.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(

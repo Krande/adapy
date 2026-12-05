@@ -902,7 +902,14 @@
 //          `typeof ... === "function"`), and a plugin's `labelPixelHeight` is harmless on a core
 //          that has not yet moved its labels onto the billboard layer -- it simply has nothing
 //          there to read the field at all.
-export const VIEWER_CORE_API_VERSION = "1.50.0";
+//   1.51.0 Additive: `groupColorOverrides(modelId)` / `onGroupColorOverrideChange(cb)` -- the
+//          user's own "Colour by group" per-group swatch, read-only, for a shell drawing its own
+//          copy of a structure's colour (the Docked UI's grid overlay). Also additive: the
+//          cell-type / opening-type registries (`ada.topo_model.register_procedural_cell_type` /
+//          `register_procedural_opening_type`) and the `/cell-types` / `/opening-types` REST
+//          routes take an engine, mirroring the structural-blueprint catalog; a caller that omits
+//          it keeps today's `adapy-default`-only behaviour.
+export const VIEWER_CORE_API_VERSION = "1.51.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —
@@ -1372,6 +1379,15 @@ export type { RefInclude } from "@/utils/cellbuilder/refInclude";
 export { setIncludeParents } from "@/utils/cellbuilder/refInclude";
 export type { IncludeParentsRule } from "@/utils/cellbuilder/refInclude";
 export { blueprintColour, blueprintsInUse, structureColour } from "@/utils/cellbuilder/blueprintColours";
+// (1.51.0) The user's own "Colour by group" per-group swatch, read-only: a shell drawing its own
+// copy of a structure's colour (the Docked UI's grid overlay, say) used to see only `groupColor`'s
+// palette-by-position fallback, never a colour the user had actually picked, because nothing
+// published the override store this reads (`state/cellbuilder/groupViewStore.ts`'s own header
+// note has the full story). `groupColorOverrides(modelId)` is exactly `groupColor`'s own
+// `overrides` parameter shape, so a caller passes it straight through; `onGroupColorOverrideChange`
+// notifies when to redraw. Feature-detect: `typeof groupColorOverrides === "function"` on a core
+// before this existed.
+export { groupColorOverrides, onGroupColorOverrideChange } from "@/state/cellbuilder/groupViewStore";
 // (1.29.0) Weld types as people read them: a weld type's ISO 2553 symbol as an SVG icon (generated from
 // `ada.api.weld_symbols`, drawn in the browser, the same markup as the server's `to_svg`) and its short name.
 // Pure, no stores.
