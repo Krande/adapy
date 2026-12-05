@@ -6,7 +6,6 @@ from ada.api.primitives.base import Shape
 from ada.base.units import Units
 from ada.cad import ShapeHandle
 from ada.geom import Geometry
-from ada.geom.booleans import BooleanOperation
 
 
 class PrimCyl(Shape):
@@ -45,7 +44,7 @@ class PrimCyl(Shape):
         from ada.geom.solids import Cylinder
 
         cyl = Cylinder.from_2points(Point(*self.p1), Point(*self.p2), self.r)
-        booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in self.booleans]
+        booleans = [x.operation(self) for x in self.booleans]
         return Geometry(self.guid, cyl, self.color, bool_operations=booleans)
 
     def __repr__(self):

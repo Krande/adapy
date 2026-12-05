@@ -10,7 +10,6 @@ import ada.geom.surfaces as geo_su
 from ada.config import logger
 from ada.core.vector_transforms import transform_csys_to_csys
 from ada.geom import Geometry
-from ada.geom.booleans import BooleanOperation
 from ada.geom.curves import Circle, Edge
 from ada.geom.direction import Direction
 from ada.geom.placement import Axis2Placement3D
@@ -183,7 +182,7 @@ def straight_beam_to_geom(beam: Beam | PipeSegStraight, is_solid=True) -> Geomet
         else:
             raise NotImplementedError(f"Beam section type {beam.section.type} not implemented")
 
-    geom.bool_operations = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in beam.booleans]
+    geom.bool_operations = [x.operation(beam) for x in beam.booleans]
     return geom
 
 
@@ -236,7 +235,7 @@ def swept_beam_to_solid_geom(beam: BeamSweep) -> Geometry:
         fixed_reference=Direction(*dir_y[0]),
         precomputed_frames=(origins, dir_x, dir_y),
     )
-    booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in beam.booleans]
+    booleans = [x.operation(beam) for x in beam.booleans]
     return Geometry(beam.guid, solid, beam.color, bool_operations=booleans)
 
 

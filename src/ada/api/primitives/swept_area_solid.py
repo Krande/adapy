@@ -9,7 +9,6 @@ from ada.api.primitives.base import Shape
 from ada.api.transforms import Placement
 from ada.base.units import Units
 from ada.geom import Geometry
-from ada.geom.booleans import BooleanOperation
 from ada.geom.direction import Direction
 from ada.geom.placement import Axis2Placement3D
 
@@ -96,7 +95,7 @@ class PrimSweep(Shape):
             ydir=self.profile_curve_outer.ydir,
             zdir=self.profile_curve_outer.normal,
         )
-        booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in self.booleans]
+        booleans = [x.operation(self) for x in self.booleans]
 
         # The sweep curve expressed in the profile frame
         curve_pts = [p for p in self.sweep_curve.points3d]
@@ -122,7 +121,7 @@ class PrimSweep(Shape):
 
         # In the local system of the sweep. Consumers apply its absolute placement (see BackendGeom.world_matrix).
         a2place3d = Axis2Placement3D()
-        booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in self.booleans]
+        booleans = [x.operation(self) for x in self.booleans]
 
         transformed_sweep_curve = self.sweep_curve
 

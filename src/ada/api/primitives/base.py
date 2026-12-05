@@ -8,7 +8,6 @@ from ada.base.ifc_types import ShapeTypes
 from ada.base.physical_objects import BackendGeom
 from ada.base.units import Units
 from ada.geom import Geometry
-from ada.geom.booleans import BooleanOperation
 from ada.geom.points import Point
 from ada.materials.concept import Material
 from ada.materials.utils import get_material
@@ -311,9 +310,7 @@ class Shape(BackendGeom):
             # geometry-level bool_operations on ``self.geom`` (e.g. IfcBooleanClippingResult
             # cut by a half-space); overwriting with an empty list would drop those cuts.
             if self.booleans:
-                self.geom.bool_operations = [
-                    BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in self.booleans
-                ]
+                self.geom.bool_operations = [x.operation(self) for x in self.booleans]
 
             # In the local system of the shape, like every other object. Consumers that need world coordinates
             # apply the absolute placement of the shape (see BackendGeom.world_matrix).

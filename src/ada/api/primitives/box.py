@@ -7,7 +7,6 @@ from ada.api.primitives.base import Shape
 from ada.api.transforms import Placement
 from ada.base.units import Units
 from ada.geom import Geometry
-from ada.geom.booleans import BooleanOperation
 from ada.geom.direction import Direction
 from ada.geom.points import Point
 
@@ -44,7 +43,7 @@ class PrimBox(Shape):
 
         # In the local system of the box. Consumers apply its absolute placement (see BackendGeom.world_matrix).
         box = Box.from_2points(self.p1.copy(), self.p2.copy())
-        booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in self.booleans]
+        booleans = [x.operation(self) for x in self.booleans]
         return Geometry(self.guid, box, self.color, bool_operations=booleans)
 
     def get_bottom_points(self):

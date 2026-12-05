@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING, Iterable
 from ada.api.primitives.base import Shape
 from ada.base.units import Units
 from ada.geom import Geometry
-from ada.geom.booleans import BooleanOperation
 
 if TYPE_CHECKING:
     from ada import Point
@@ -29,7 +28,7 @@ class PrimSphere(Shape):
 
         # In the local system of the sphere. Consumers apply its absolute placement (see BackendGeom.world_matrix).
         sphere = Sphere(Point(*self.cog.copy()), self.radius)
-        booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in self.booleans]
+        booleans = [x.operation(self) for x in self.booleans]
         return Geometry(self.guid, sphere, self.color, bool_operations=booleans)
 
     @property

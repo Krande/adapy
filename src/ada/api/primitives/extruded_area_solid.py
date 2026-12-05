@@ -11,7 +11,6 @@ from ada.cad import ShapeHandle
 from ada.config import Config
 from ada.core.vector_utils import unit_vector, vector_length
 from ada.geom import Geometry
-from ada.geom.booleans import BooleanOperation
 
 
 class PrimExtrude(Shape):
@@ -80,7 +79,7 @@ class PrimExtrude(Shape):
         place = Axis2Placement3D(self.poly.origin, axis=self.poly.normal, ref_direction=self.poly.xdir)
 
         solid = ExtrudedAreaSolid(profile, place, self.extrude_depth, Direction(0, 0, 1))
-        booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in self.booleans]
+        booleans = [x.operation(self) for x in self.booleans]
         return Geometry(self.guid, solid, self.color, bool_operations=booleans)
 
     def __repr__(self):

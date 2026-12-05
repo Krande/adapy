@@ -41,7 +41,6 @@ class BeamCurved(Beam):
 
         from ada import Direction, Point
         from ada.api.beams import geom_beams as geo_conv
-        from ada.geom.booleans import BooleanOperation
         from ada.geom.placement import Axis2Placement3D
         from ada.geom.solids import FixedReferenceSweptAreaSolid
 
@@ -60,5 +59,5 @@ class BeamCurved(Beam):
 
         position = Axis2Placement3D(Point(*p1), Direction(*tangent), Direction(*ref))
         solid = FixedReferenceSweptAreaSolid(profile, position, self._curve3d, fixed_reference=Direction(*up))
-        booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in self.booleans]
+        booleans = [x.operation(self) for x in self.booleans]
         return Geometry(self.guid, solid, self.color, bool_operations=booleans)

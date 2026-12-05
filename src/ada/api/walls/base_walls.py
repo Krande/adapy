@@ -12,7 +12,6 @@ from ada.base.physical_objects import BackendGeom
 from ada.base.units import Units
 from ada.core.vector_utils import calc_yvec, unit_vector
 from ada.geom import Geometry
-from ada.geom.booleans import BooleanOperation
 from ada.geom.direction import Direction
 from ada.geom.placement import Axis2Placement3D
 from ada.geom.points import Point
@@ -257,7 +256,7 @@ class Wall(BackendGeom):
         # Origin location is already included in the outer_curve definition
         place = Axis2Placement3D(axis=poly.normal, ref_direction=poly.xdir)
         solid = ExtrudedAreaSolid(profile, place, self.height, Direction(0, 0, 1))
-        booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in self.booleans]
+        booleans = [x.operation(self) for x in self.booleans]
         return Geometry(self.guid, solid, self.color, bool_operations=booleans)
 
     @property
