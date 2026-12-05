@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 97bba1c43fa46b9c60b4828c644dc74596804d1069c71770acb23798b0842443
-bundle-sha256 551f11ffccf53d65bb020b838cce6723461b1df3e9fc27a1c21c8f97263b5f44
+inputs-sha256 310ff64e53f25d636f1b0dad1f769eaff816902c55c7a7e2c78f2cd5b644600f
+bundle-sha256 f361eb09fcbbe9444146c7e0e4a2e2bc83cab8661c3a259a4bd8343713e50eba
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.53.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -74,7 +74,7 @@ src/frontend/src/components/admin/AdminSection.tsx f33526d69cda8bd308854695de165
 src/frontend/src/components/admin/AdminSubTabs.tsx 3a0cbc8e702b3a65fe61c01c2ab3eb0ec16d6ff4
 src/frontend/src/components/admin/AdminTabShell.tsx 820c1119ae88c455b42b5e7ab45234f6c5054db6
 src/frontend/src/components/admin/AuditFilterBar.tsx 5f10e86a79dbc62d4c7ca6f9a3799e4d2cbc5672
-src/frontend/src/components/admin/AuditIssuesSection.tsx 199a4ba5ae1f34b9696176f2189e5bf48a4b9d4f
+src/frontend/src/components/admin/AuditIssuesSection.tsx bb4b585774ff68cf3abf124c1fbde5e9ba5c69b5
 src/frontend/src/components/admin/AuditOverviewTab.tsx ec156537b40b7ae311c1accb0c999c6961697a17
 src/frontend/src/components/admin/AuditTab.tsx 464166832734d032f3094f8dc7a1297977eb961b
 src/frontend/src/components/admin/ClashSpecProvidersSection.tsx a4897303b64da9765d24f65199963d5b266c87fe
@@ -802,7 +802,7 @@ src/frontend/src/plugins/urlParams.ts 6ce1057ed16b5b6197e66321ff5a96ffc875a10f
 src/frontend/src/register.tsx e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 src/frontend/src/runtime/config.ts 5ee15ee9ed8c110bd4ae258b0b5f4fa26a8b257e
 src/frontend/src/runtime/embedBuild.ts 758922ca736eb6fd788427d63975a7b8c985458b
-src/frontend/src/services/api/adminAudit.ts 73d545d119c4697f3775ffcc60d737ad228bf391
+src/frontend/src/services/api/adminAudit.ts e8e987bd08f8b87f700f95449038320a52bba8b3
 src/frontend/src/services/api/adminCorpus.ts e7cc208203c431713f308f9c7b51b9d7db2cef0a
 src/frontend/src/services/api/adminDb.ts a3f17a907ab8db6647fac717741869982748b9dd
 src/frontend/src/services/api/adminProjects.ts 9b17e65014ad038a75bf4146d78dc1873679dd56
