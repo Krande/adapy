@@ -52,6 +52,24 @@ __all__ = [
 
 POLL_INTERVAL_S = 3.0
 
+#: How long a job the worker's poison-pill guard wrote off ("exceeded N delivery attempts") is still
+#: waited for after its record last moved. That error is a verdict on deliveries, not on the work: a
+#: long job whose lease refreshes were lost is redelivered and written off while its first delivery
+#: is still running, and that delivery's progress keeps stamping the record (``updated_at``,
+#: ``JobQueue.update_progress``) and its finish replaces the error with ``done``
+#: (``JobQueue.finish``). A record that stops moving for this long has no runner left.
+POISON_ALIVE_S = float(os.environ.get("ADA_RUN_POISON_ALIVE_S", "") or 900.0)
+
+
+def _poison_aborted(payload: dict | None) -> bool:
+    """The job record ``payload`` (a snapshot's) ended only by the worker's poison-pill guard."""
+    if not isinstance(payload, dict):
+        return False
+    from .queue import is_poison_aborted
+
+    return is_poison_aborted(payload)
+
+
 #: This API process, as a run's ``owner`` names it: the host (a pod's name), the pid and a random
 #: tail, so a restarted process on the same host is a different owner.
 INSTANCE_ID = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:6]}"
@@ -167,6 +185,8 @@ async def wait_for_job(
     """
     t0 = time.monotonic()
     started: float | None = None
+    # A poison-pill write-off seen: the record's last ``updated_at`` and when (our clock) it moved.
+    poison_seen: tuple[float, float] | None = None
     while True:
         status = await beat()
         if status != "running":
@@ -184,7 +204,26 @@ async def wait_for_job(
             started = started if started is not None else now
             return ms(started - t0), ms(now - started)
         if state in ("error", "cancelled"):
-            detail = (snap.payload or {}).get("error") if snap is not None else None
+            payload = (snap.payload or {}) if snap is not None else {}
+            if state == "error" and _poison_aborted(payload) and now - t0 <= timeout_s:
+                # Written off by the poison-pill guard: wait on while a delivery is still at work
+                # (its progress keeps moving the record), so a finished export is not lost to it.
+                stamp = float(payload.get("updated_at") or 0.0)
+                if poison_seen is None or stamp > poison_seen[0]:
+                    if poison_seen is None:
+                        logger.warning(
+                            "%s: job %s was written off by the worker's delivery guard (%s); waiting up to "
+                            "%ds for a delivery still running it",
+                            label,
+                            job_id,
+                            payload.get("error"),
+                            int(POISON_ALIVE_S),
+                        )
+                    poison_seen = (stamp, now)
+                if now - poison_seen[1] < POISON_ALIVE_S:
+                    await asyncio.sleep(poll_s)
+                    continue
+            detail = payload.get("error")
             raise RuntimeError(str(detail or f"the job was {state}"))
         if snap is None and now - t0 > 60:
             raise RuntimeError("the job is no longer known to the queue")
