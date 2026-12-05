@@ -307,34 +307,39 @@ export const proceduralCatalogApi = {
     return typeof body.revision === "string" && body.revision ? body.revision : null;
   },
 
-  /** Space-cell types for the cellbuilder's + Cell picker: the union of the
-   * built-in blueprints and any advertised by live workers, each tagged with its
-   * origin and default size. */
+  /** Space-cell types for the cellbuilder's + Cell picker, scoped to the
+   * compile `engine` (default "adapy-default"): that engine's own types first,
+   * then the union of the built-in types and any advertised by live workers,
+   * each tagged with its origin and default size. The first entry is the
+   * engine's default. */
   async proceduralCellTypes(
     scope: ScopeUrl,
+    engine: string = "adapy-default",
   ): Promise<ProceduralCellTypeOption[]> {
     const r = await authedFetch(
-      `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/procedural-models/cell-types`,
+      `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/procedural-models/cell-types?engine=${encodeURIComponent(engine)}`,
     );
     const body = await jsonOrThrow<{ cell_types: ProceduralCellTypeOption[] }>(
       r,
-      `proceduralCellTypes(${scope})`,
+      `proceduralCellTypes(${scope}, ${engine})`,
     );
     return body.cell_types;
   },
 
-  /** Opening types for the cellbuilder's + Opening picker: the union of the
-   * built-in door/window types and any advertised by live workers, each tagged
-   * with its origin, subtype and default size. */
+  /** Opening types for the cellbuilder's + Opening picker, scoped to the
+   * compile `engine` (default "adapy-default"): that engine's own types first,
+   * then the union of the built-in door/window types and any advertised by
+   * live workers, each tagged with its origin, subtype and default size. */
   async proceduralOpeningTypes(
     scope: ScopeUrl,
+    engine: string = "adapy-default",
   ): Promise<ProceduralOpeningTypeOption[]> {
     const r = await authedFetch(
-      `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/procedural-models/opening-types`,
+      `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/procedural-models/opening-types?engine=${encodeURIComponent(engine)}`,
     );
     const body = await jsonOrThrow<{
       opening_types: ProceduralOpeningTypeOption[];
-    }>(r, `proceduralOpeningTypes(${scope})`);
+    }>(r, `proceduralOpeningTypes(${scope}, ${engine})`);
     return body.opening_types;
   },
 

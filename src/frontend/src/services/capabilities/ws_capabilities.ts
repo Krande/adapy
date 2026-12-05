@@ -440,7 +440,7 @@ export class WSProceduralModelCapability implements ProceduralModelCapability {
     throw new CapabilityUnavailableError(verb, this.transport);
   }
 
-  async listCatalog<K extends ProceduralCatalogKind>(_scope: string, kind: K): Promise<ProceduralCatalogs[K]> {
+  async listCatalog<K extends ProceduralCatalogKind>(_scope: string, kind: K, _engine?: string): Promise<ProceduralCatalogs[K]> {
     return this.unavailable(`listCatalog(${kind})`);
   }
 

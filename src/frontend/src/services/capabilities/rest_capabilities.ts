@@ -210,20 +210,22 @@ export class RESTProceduralModelCapability implements ProceduralModelCapability 
 
   // ---- Catalogs -----------------------------------------------------------------------------
 
-  async listCatalog<K extends ProceduralCatalogKind>(scope: string, kind: K): Promise<ProceduralCatalogs[K]> {
+  async listCatalog<K extends ProceduralCatalogKind>(scope: string, kind: K, engine?: string): Promise<ProceduralCatalogs[K]> {
     const { viewerApi } = await api();
     // One endpoint per catalog on the REST side; the seam keys them by kind. Typed through the
     // `ProceduralCatalogs` map so a consumer asking for `"engines"` gets `ProceduralEngineSummary[]`.
-    const byKind: { [P in ProceduralCatalogKind]: (scope: string) => Promise<ProceduralCatalogs[P]> } = {
+    // `cellTypes`/`openingTypes` are engine-scoped (like `listBlueprints`); every other kind
+    // ignores the extra argument.
+    const byKind: { [P in ProceduralCatalogKind]: (scope: string, engine?: string) => Promise<ProceduralCatalogs[P]> } = {
       equipmentTypes: (s) => viewerApi.proceduralEquipmentTypes(s),
-      cellTypes: (s) => viewerApi.proceduralCellTypes(s),
-      openingTypes: (s) => viewerApi.proceduralOpeningTypes(s),
+      cellTypes: (s, e) => viewerApi.proceduralCellTypes(s, e),
+      openingTypes: (s, e) => viewerApi.proceduralOpeningTypes(s, e),
       systemTypes: (s) => viewerApi.proceduralSystemTypes(s),
       designRulesets: (s) => viewerApi.proceduralDesignRulesets(s),
       engines: (s) => viewerApi.listProceduralEngines(s),
       detailingEngines: (s) => viewerApi.listDetailingEngines(s),
     };
-    return await byKind[kind](scope);
+    return await byKind[kind](scope, engine);
   }
 
   async listBlueprints(scope: string, engine: string): Promise<ProceduralBlueprintOption[]> {

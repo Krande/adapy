@@ -164,13 +164,19 @@ export const createCatalogsSlice: CellBuilderSlice<CatalogsSlice> = (set, get) =
     },
 
     fetchCellTypes: async (opts) => {
+      const engine = get().selectedEngine;
       try {
         const types = await capabilities.procedural.listCatalog(
           currentScopePart(),
           "cellTypes",
+          engine,
         );
+        // The engine changed while this was in flight: its own fetch answers.
+        if (get().selectedEngine !== engine) return;
         set((s) => ({
           cellTypes: types,
+          // The engine's own first type (types[0]) is its default -- same rule
+          // `resolveSelectedBlueprint` uses for the blueprint dropdown.
           selectedCellType:
             s.selectedCellType &&
             types.some((t) => t.slug === s.selectedCellType)
@@ -183,11 +189,14 @@ export const createCatalogsSlice: CellBuilderSlice<CatalogsSlice> = (set, get) =
     },
 
     fetchOpeningTypes: async (opts) => {
+      const engine = get().selectedEngine;
       try {
         const types = await capabilities.procedural.listCatalog(
           currentScopePart(),
           "openingTypes",
+          engine,
         );
+        if (get().selectedEngine !== engine) return;
         set((s) => ({
           openingTypes: types,
           selectedOpeningType:
@@ -228,13 +237,15 @@ export const createCatalogsSlice: CellBuilderSlice<CatalogsSlice> = (set, get) =
     // Engine selection is a compile-time choice, not part of the model document
     // — no history / no doc round-trip; just picks which engine the next compile
     // dispatches to (server and in-browser both resolve it identically). The
-    // offered BLUEPRINTS are engine-scoped, so a change refetches them and
-    // reconciles the selection (to the new engine's default if the current one
-    // isn't offered).
+    // offered BLUEPRINTS and CELL/OPENING TYPES are engine-scoped, so a change
+    // refetches them and reconciles the selection (to the new engine's default
+    // if the current one isn't offered).
     setSelectedEngine: (slug) => {
       // The user's choice: no default replaces it.
       set({ selectedEngine: slug || "adapy-default", engineIsDefault: false });
       void get().fetchBlueprints();
+      void get().fetchCellTypes();
+      void get().fetchOpeningTypes();
     },
 
     fetchEngines: async (opts) => {
@@ -253,6 +264,8 @@ export const createCatalogsSlice: CellBuilderSlice<CatalogsSlice> = (set, get) =
         if (preferred && preferred !== s.selectedEngine) {
           set({ selectedEngine: preferred });
           void get().fetchBlueprints();
+          void get().fetchCellTypes();
+          void get().fetchOpeningTypes();
         }
       } catch (e) {
         failed("engines", e, opts, { engines: [] });
