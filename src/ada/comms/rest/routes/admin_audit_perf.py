@@ -25,7 +25,7 @@ from ada.core.file_system import new_temp_path
 
 from .. import auth as auth_module
 from .. import db as db_module
-from .. import failure_capture
+from .. import failure_capture, issue_report
 from ..auth import User
 from ..scope import Scope
 from .deps import RestContext, require_pool, rest_context
@@ -44,6 +44,8 @@ _ISSUE_KIND_KEY = "audit.issue_target.kind"
 _ISSUE_REPO_KEY = "audit.issue_target.repo"
 _ISSUE_BASE_URL_KEY = "audit.issue_target.base_url"
 _ISSUE_TOKEN_ENV_KEY = "audit.issue_target.token_env_name"
+#: The instance's public URL, for the deep links issues carry (``issue_report.PUBLIC_URL_SETTING``).
+_ISSUE_PUBLIC_URL_KEY = issue_report.PUBLIC_URL_SETTING
 _ISSUE_TARGET_KINDS: frozenset[str] = frozenset({"disabled", "github", "forgejo"})
 
 
@@ -77,6 +79,18 @@ async def load_issue_target_config(pool) -> dict | None:
         "token": token,
         "token_env": token_env.strip(),
     }
+
+
+async def _admin_issues_link(pool) -> str | None:
+    """This instance's Admin > Issues page, for the issue body: the public URL setting, else
+    ``ADA_VIEWER_PUBLIC_URL``; ``None`` when neither is set."""
+    base = ""
+    try:
+        base = (await db_module.get_setting(pool, _ISSUE_PUBLIC_URL_KEY) or "").strip()
+    except Exception:  # noqa: BLE001 - the link is optional; the issue is not
+        base = ""
+    base = (base or issue_report.env_public_url()).rstrip("/")
+    return f"{base}/admin#issues" if base.startswith(("http://", "https://")) else None
 
 
 def _issue_claims(pool, cfg: dict):
@@ -158,6 +172,7 @@ async def run_issue_bot_for(pool, run: dict) -> None:
                 failed_jobs=failed,
                 skip_fps={rc["fp"] for rc in rechecks},
                 claims=_issue_claims(pool, cfg),
+                admin_link=await _admin_issues_link(pool),
             )
         except Exception as exc:
             logger.exception("issue-bot: sync_run_issues failed")
@@ -271,6 +286,7 @@ async def run_issue_bot_for_conversion(pool, row: dict) -> None:
             failed_jobs=[row],
             source_label="user conversion",
             claims=_issue_claims(pool, cfg),
+            admin_link=await _admin_issues_link(pool),
         )
     except Exception as exc:
         logger.exception(
@@ -315,6 +331,7 @@ async def admin_issue_target_get(request: Request) -> JSONResponse:
     repo = await db_module.get_setting(pool, _ISSUE_REPO_KEY) or ""
     base_url = await db_module.get_setting(pool, _ISSUE_BASE_URL_KEY) or ""
     token_env = await db_module.get_setting(pool, _ISSUE_TOKEN_ENV_KEY) or ""
+    public_url = await db_module.get_setting(pool, _ISSUE_PUBLIC_URL_KEY) or ""
     # ``token_present`` is the truthy-state of the env var on the
     # currently-serving replica. Replicas with different env
     # would disagree here — that's fine, the UI label is "as
@@ -327,6 +344,8 @@ async def admin_issue_target_get(request: Request) -> JSONResponse:
             "base_url": base_url,
             "token_env_name": token_env,
             "token_present": token_present,
+            "public_url": public_url,
+            "public_url_env": issue_report.env_public_url(),
         }
     )
 
@@ -357,6 +376,9 @@ async def admin_issue_target_set(
     repo = (body.get("repo") or "").strip()
     base_url = (body.get("base_url") or "").strip()
     token_env = (body.get("token_env_name") or "").strip()
+    public_url = (body.get("public_url") or "").strip().rstrip("/")
+    if public_url and not public_url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="public_url must be an http(s) URL")
     if kind != "disabled":
         if not repo or "/" not in repo:
             raise HTTPException(
@@ -377,6 +399,7 @@ async def admin_issue_target_set(
     await db_module.set_setting(pool, _ISSUE_REPO_KEY, repo, updated_by=user.sub)
     await db_module.set_setting(pool, _ISSUE_BASE_URL_KEY, base_url, updated_by=user.sub)
     await db_module.set_setting(pool, _ISSUE_TOKEN_ENV_KEY, token_env, updated_by=user.sub)
+    await db_module.set_setting(pool, _ISSUE_PUBLIC_URL_KEY, public_url, updated_by=user.sub)
     token_present = bool(token_env and os.environ.get(token_env))
     return JSONResponse(
         {
@@ -385,6 +408,8 @@ async def admin_issue_target_set(
             "base_url": base_url,
             "token_env_name": token_env,
             "token_present": token_present,
+            "public_url": public_url,
+            "public_url_env": issue_report.env_public_url(),
         }
     )
 

@@ -32,6 +32,7 @@ from contextlib import asynccontextmanager
 from typing import AsyncContextManager, AsyncIterator, Protocol
 
 from .issue_client import IssueClientError
+from .issue_report import redact
 
 # Volatile substring patterns. Each pattern is applied with a fixed
 # replacement so two failures that differ only in those substrings
@@ -215,8 +216,13 @@ def issue_body(
     run_id: str,
     run_started_at: str | None,
     source_label: str = "audit run",
+    admin_link: str | None = None,
 ) -> str:
     """Markdown body for a freshly-opened issue.
+
+    The error and the traceback are redacted (:func:`ada.comms.rest.issue_report.redact`): a
+    failure inside a presigned download quotes the link, signature included. ``admin_link`` is
+    this instance's admin issues page, where the fingerprint's cells are listed and rechecked.
 
     Includes the structural identity (so triagers can see "this is
     .step → .glb failing on the top-level converter call without
@@ -235,10 +241,12 @@ def issue_body(
     parts.append(f"**First seen in {source_label}:** `{run_id}`")
     if run_started_at:
         parts.append(f"**Failure observed:** {run_started_at}")
+    if admin_link:
+        parts.append(f"**Instance:** [admin issues panel]({admin_link}) (admin sign-in required)")
     if error_msg:
         parts.append("\n**Error message:**\n")
-        parts.append(f"```\n{error_msg.strip()}\n```")
-    excerpt = _excerpt(traceback)
+        parts.append(f"```\n{redact(error_msg).strip()}\n```")
+    excerpt = _excerpt(redact(traceback) if traceback else traceback)
     if excerpt:
         parts.append("\n**Traceback excerpt:**\n")
         parts.append(excerpt)
@@ -492,6 +500,7 @@ async def sync_run_issues(
     source_label: str = "audit run",
     skip_fps: frozenset[str] | set[str] = frozenset(),
     claims: IssueClaims | None = None,
+    admin_link: str | None = None,
 ) -> dict:
     """Sync one audit-run's failures against the configured forge.
 
@@ -550,7 +559,7 @@ async def sync_run_issues(
         label = fp_label(fp)
         try:
             async with store.hold(fp) as held:
-                outcome = await _sync_one(client, held, store, fp, label, ctx, run, source_label)
+                outcome = await _sync_one(client, held, store, fp, label, ctx, run, source_label, admin_link)
         except Exception as exc:  # IssueClientError, transport, or the claim store
             errors.append(f"sync {fp}: {exc}")
             continue
@@ -570,7 +579,9 @@ async def sync_run_issues(
     }
 
 
-async def _sync_one(client, held: HeldClaim, store: IssueClaims, fp, label, ctx, run, source_label) -> str:
+async def _sync_one(
+    client, held: HeldClaim, store: IssueClaims, fp, label, ctx, run, source_label, admin_link=None
+) -> str:
     """Comment on, reopen or open the issue for one fingerprint, with its claim held.
     Returns ``"commented"``, ``"reopened"`` or ``"opened"``.
 
@@ -627,6 +638,7 @@ async def _sync_one(client, held: HeldClaim, store: IssueClaims, fp, label, ctx,
             run_id=run["id"],
             run_started_at=run.get("started_at"),
             source_label=source_label,
+            admin_link=admin_link,
         ),
         labels=[
             _AUDIT_LABEL,

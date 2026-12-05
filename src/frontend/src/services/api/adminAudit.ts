@@ -90,6 +90,10 @@ export interface IssueTargetConfig {
   base_url: string;
   token_env_name: string;
   token_present: boolean;
+  /** This instance's public URL, for the deep links issues carry (blank: the env default). */
+  public_url?: string;
+  /** ``ADA_VIEWER_PUBLIC_URL`` as this API replica sees it. */
+  public_url_env?: string;
 }
 
 /** One recheck of an audit issue: a ``trigger='issue-recheck'`` run re-running the cells
@@ -496,6 +500,7 @@ export const adminAuditApi = {
     repo: string;
     base_url?: string;
     token_env_name?: string;
+    public_url?: string;
   }): Promise<IssueTargetConfig> {
     const r = await authedFetch(
       `${runtime.apiBase()}/admin/audit/issue-target`,

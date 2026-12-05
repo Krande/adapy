@@ -321,6 +321,14 @@ perspective or orthographic setting as the free view. A time history in the Simu
   artefact contributors and job kinds on the worker side.
 - **Administration:** users, projects, storage, workers, scheduled audits of conversions,
   and the issue bot that turns failures into tracked issues.
+- **Reporting an issue:** **Help > Report an issue** asks what happened, what you expected and
+  how to get there (or uses the undo history as the action trail, or the sequence on the
+  timeline), and adds versions, console errors, the open models and a screenshot. The report is
+  kept in the server's admin-only log (**Admin > Reports**), where an administrator replays the
+  sequence and downloads the attachments; the configured issue tracker gets only a short summary
+  and a link to that entry. Set the instance's public URL in **Admin > Issues** (or
+  `ADA_VIEWER_PUBLIC_URL`) for the link; attachments are stored in the `issue-reports` corpus
+  (`ADA_VIEWER_ISSUE_REPORT_CORPUS_SLUG`).
 
 [Viewer platform](architecture/platform.md) and [Frontend](architecture/frontend.md) describe
 how it is built.

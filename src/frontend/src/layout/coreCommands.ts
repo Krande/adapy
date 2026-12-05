@@ -665,6 +665,14 @@ export function coreCommandSpecs(): CommandSpec[] {
       run: () => void import("@/components/options/ShortcutsModal").then((m) => m.openShortcutsDialog()),
     },
     {id: ID.about, label: "About", group: "Help", run: () => openCoreDialog({kind: "about"})},
+    {
+      id: ID.reportIssue,
+      label: "Report an issue…",
+      group: "Help",
+      keywords: ["bug", "problem", "feedback"],
+      run: () => openCoreDialog({kind: "report-issue"}),
+      disabledReason: () => (runtime.isRestMode() ? null : "Reports go to a server; this viewer is not connected to one"),
+    },
     // The marking menu (`./MarkingMenu`) and the tool rail (`./ToolRail`).
     {
       id: ID.markingMenu,
