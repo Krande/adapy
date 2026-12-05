@@ -25,6 +25,7 @@ from ada.cadit.e3d.write_mac import (
 
 if TYPE_CHECKING:
     from ada import Beam, Part, Plate
+    from ada.cadit.e3d.write_mac import E3DWriter
 
 _MM = 1_000.0
 
@@ -129,9 +130,16 @@ def _material_need(material) -> MaterialNeed:
     )
 
 
-def e3d_needs(part: Part) -> E3DNeeds:
-    """Every distinct section, plate thickness and material an E3D macro of ``part`` references."""
+def e3d_needs(part: Part, writer: E3DWriter | None = None) -> E3DNeeds:
+    """Every distinct section, plate thickness and material an E3D macro of ``part`` references.
+
+    With ``writer``, as that writer writes it: an object its conventions write as other objects
+    (:mod:`ada.cadit.e3d.emitters`; a tapered girder as plates, say) needs what those need."""
     from ada import Beam, Plate
+
+    def objects(node):
+        for obj in _geometry_children(node):
+            yield from (writer.expanded(obj) if writer is not None else (obj,))
 
     sections: dict[str, SectionNeed] = {}
     panels: dict[str, PanelNeed] = {}
@@ -147,7 +155,7 @@ def e3d_needs(part: Part) -> E3DNeeds:
         need.count += 1
 
     for node in walk_hierarchy(part):
-        for obj in _geometry_children(node):
+        for obj in objects(node):
             if isinstance(obj, Beam):
                 need = sections.get(obj.section.name)
                 if need is None:

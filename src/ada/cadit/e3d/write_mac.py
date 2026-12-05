@@ -354,6 +354,11 @@ class E3DWriter:
     #: deferred database; ``None`` leaves it to E3D's current database. Only a new SITE needs it:
     #: everything below a SITE lives in that SITE's database.
     site_db: str | None = None
+    #: Per kind (``tapered_beam``, ``plate_boolean``, ...), the convention an object of that kind is
+    #: written by (:mod:`ada.cadit.e3d.emitters`); a kind not named takes the default convention.
+    conventions: dict[str, str] = field(default_factory=dict)
+    #: Per kind, an emitter given directly; it wins over :attr:`conventions`.
+    emitters: dict[str, Callable] = field(default_factory=dict)
     _unmapped: dict[tuple[str, str], E3DUnmapped] = field(default_factory=dict, init=False, repr=False)
     #: Per section name, what the header says about how it was oriented (see :meth:`_orient`).
     _orient_notes: dict[str, str] = field(default_factory=dict, init=False, repr=False)
@@ -497,14 +502,8 @@ class E3DWriter:
             own_jus = "NA"
         ori = self._orient(beam, gtype, spref, own_jus)
         jus_str = ori.jusline or own_jus
-        taper = getattr(beam, "taper", None)
-        if taper is not None and taper is not beam.section and getattr(taper, "name", None) != beam.section.name:
-            # A GENSEC draws one catalogue profile along its spine: the taper is not written.
-            self._orient_notes.setdefault(
-                f"{beam.section.name}->{taper.name}",
-                f"WARNING: tapered {beam.section.name} -> {taper.name} ({spref}) is written with its START section "
-                "along its whole length: a GENSEC draws one profile, so the taper is lost",
-            )
+        # (A tapered beam reaches here under the ``start_section`` convention, which says so in the
+        # header: a GENSEC draws one catalogue profile along its spine. See :mod:`.emitters`.)
         # The spine: the node points, or where the catalogue drawing's JUSLINE must run for the profile
         # to be drawn where adapy draws it (``GensecOrientation.spine``).
         s1, s2 = ori.spine if ori.spine is not None else (beam.n1.p, beam.n2.p)
@@ -565,7 +564,72 @@ class E3DWriter:
                 "",
             ]
 
+        cuts = [c for c in (self._emit_boolean(b, plate) for b in getattr(plate, "booleans", None) or []) if c]
+        if cuts:
+            # Back from the PLOOP to the PANEL: its negatives are the PANEL's own members.
+            lines += ["END", *cuts, ""]
         return "\n".join(lines)
+
+    # ----- conventions (:mod:`ada.cadit.e3d.emitters`) ---------------------------------
+    @staticmethod
+    def kind_of(obj) -> str | None:
+        """The emitter kind of ``obj``: ``beam``, ``tapered_beam`` or ``plate``."""
+        from ada import Beam, Plate
+        from ada.cadit.e3d.emitters import is_tapered
+
+        if isinstance(obj, Beam):
+            return "tapered_beam" if is_tapered(obj) else "beam"
+        if isinstance(obj, Plate):
+            return "plate"
+        return None
+
+    def emit(self, obj, owner: str | None = None, name: str | None = None):
+        """What the convention for ``obj``'s kind makes of it: None (the writer's own form), PML text,
+        or the adapy objects it is written as (see :mod:`ada.cadit.e3d.emitters`)."""
+        from ada.cadit.e3d.emitters import E3DEmitContext, resolve_emitter
+
+        kind = self.kind_of(obj)
+        fn = resolve_emitter(kind, self.conventions, self.emitters) if kind else None
+        if fn is None:
+            return None
+        return fn(obj, E3DEmitContext(self, owner=owner, name=name))
+
+    def expanded(self, obj, depth: int = 0) -> list:
+        """The objects ``obj`` is written as, after every convention that writes it as others."""
+        out = self.emit(obj) if depth < 3 else None
+        if isinstance(out, (list, tuple)):
+            return [x for sub in out for x in self.expanded(sub, depth + 1)]
+        return [obj]
+
+    def _emit_boolean(self, boolean, plate) -> str:
+        from ada.cadit.e3d.emitters import E3DEmitContext, resolve_emitter
+
+        fn = resolve_emitter("plate_boolean", self.conventions, self.emitters)
+        return (fn(boolean, E3DEmitContext(self, plate=plate)) or "") if fn else ""
+
+    def _write_object(self, obj, name: str, owner: str, namer: E3DNamer, depth: int = 0) -> str:
+        """``obj`` as its convention writes it; one written as other objects is marked in the macro
+        (``--* <name> is written as ...: <names> *--``) so a reader can put it back together."""
+        from ada import Beam, Plate
+
+        out = self.emit(obj, owner=owner, name=name) if depth < 3 else None
+        if isinstance(out, str):
+            return out
+        if isinstance(out, (list, tuple)):
+            kind = self.kind_of(obj)
+            from ada.cadit.e3d.emitters import DEFAULT_CONVENTIONS
+
+            conv = self.conventions.get(kind) or DEFAULT_CONVENTIONS.get(kind) or "direct"
+            names = [namer.take(sub.name, owner) for sub in out]
+            parts = [self._write_object(sub, n, owner, namer, depth + 1) for sub, n in zip(out, names)]
+            mark = f"--* {name} is written as {kind}={conv}: {' '.join(names)} *--"
+            return "\n".join([mark, *parts])
+        if isinstance(obj, Beam):
+            return self.create_beam_pml(obj, name=name)
+        if isinstance(obj, Plate):
+            return self.create_plate_pml(obj, name=name)
+        logger.warning(f"Unsupported object {type(obj)}")
+        return ""
 
     # ----- hierarchy ----------------------------------------------------------------
     def create_hierarchy(self, placement: E3DPlacement) -> str:
@@ -640,10 +704,8 @@ class E3DWriter:
                 continue
             for obj in _geometry_children(parts_by_path[placement.path]):
                 name = namer.take(obj.name, placement.name)
-                if isinstance(obj, Beam):
-                    out.append(self.create_beam_pml(obj, name=name))
-                elif isinstance(obj, Plate):
-                    out.append(self.create_plate_pml(obj, name=name))
+                if isinstance(obj, (Beam, Plate)):
+                    out.append(self._write_object(obj, name, placement.name, namer))
                 else:
                     logger.warning(f"Unsupported object {type(obj)}")
         if self._unmapped:
