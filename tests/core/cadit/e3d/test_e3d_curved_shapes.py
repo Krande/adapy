@@ -62,3 +62,14 @@ def test_a_plate_s_rounded_corner_is_written_as_its_fillet():
     pl = ada.Plate("pl", [(0, 0), (0.4, 0, 0.1), (0.4, 0.4), (0, 0.4)], 0.01)
     p = E3DWriter().write_macro(_model(pl)).split("new PANEL /pl")[1]
     assert p.count("FRAD") == 1 and "FRAD 100mm" in p
+
+
+def test_a_bent_member_s_cut_datum_is_halfway_along_its_spine_not_its_chord():
+    # the U: 0.5 m down, a half circle of radius 0.5 m (two quarter bends), 0.5 m up -- 2.571 m along,
+    # 1 m end to end
+    path = [(0, 0, 1.5), (0, 0, 0.5, 0.5), (1, 0, 0.5, 0.5), (1, 0, 1.5)]
+    bm = ada.BeamSweep("bar", path, "FB100x10", up=(0, 1, 0))
+    bm.add_boolean(ada.PrimCyl("hole", (0.5, -0.1, 0.0), (0.5, 0.1, 0.0), 0.02))
+    g = E3DWriter().write_macro(_model(bm)).split("new GENSEC /bar")[1]
+    zdis = float(re.search(r"ZDIS (-?[\d.]+)mm", g).group(1))
+    assert abs(zdis - (1000 + 500 * np.pi) / 2) < 5.0  # along the spine (stations: chords of the arc)
