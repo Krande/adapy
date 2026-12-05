@@ -117,3 +117,13 @@ test("a report's entry offers its attachments, and replays the sequence only whe
   assert.ok(!page.includes("Replay the sequence"));
   assert.ok(page.includes("open the admin panel from inside the viewer"));
 });
+
+test("Admin > Issues lists what the bot held back, and nothing when there is none", async () => {
+  const { HeldBackSection } = await import("@/components/admin/AuditIssuesSection");
+  const held = [
+    { fp: "f1", class: "environment" as const, why: "token:project_locked", count: 3, subjects: ["QQA", "QQB"], last_seen: null, conversion: " → plugin_job", example: "project_locked: QQA: locked" },
+  ];
+  const html = renderToStaticMarkup(<HeldBackSection held={held} />);
+  assert.ok(html.includes("data-held-back") && html.includes("QQA, QQB") && html.includes("3×"));
+  assert.equal(renderToStaticMarkup(<HeldBackSection held={[]} />), "");
+});

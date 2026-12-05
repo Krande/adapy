@@ -122,6 +122,21 @@ export interface AuditIssue {
   last_recheck: AuditIssueRecheck | null;
 }
 
+/** Failures the issue bot holds back -- recorded in the audit log, never posted -- grouped by
+ *  fingerprint (``audit_issue.held_back_groups``). */
+export interface HeldBackFailure {
+  fp: string;
+  class: "environment" | "input";
+  /** What decided the class: ``token:<t>``, ``type:<ExceptionName>`` or ``message``. */
+  why: string;
+  count: number;
+  /** Project or collection codes it hit, or sources when it names none. */
+  subjects: string[];
+  last_seen: string | null;
+  conversion: string;
+  example: string;
+}
+
 /** What a recheck request dispatched. */
 export interface AuditIssueRecheckStart {
   runs: { run_id: string; scope: string; worker_pool: string | null; cells: number; fps: string[] }[];
@@ -532,7 +547,7 @@ export const adminAuditApi = {
 
   /** Admin: open audit issues on the configured forge, with each one's failing-cell count
    * and latest recheck. ``configured: false`` when no issue target is set. */
-  async adminAuditIssues(): Promise<{ configured: boolean; issues: AuditIssue[] }> {
+  async adminAuditIssues(): Promise<{ configured: boolean; issues: AuditIssue[]; held?: HeldBackFailure[] }> {
     const r = await authedFetch(`${runtime.apiBase()}/admin/audit/issues`);
     return jsonOrThrow(r, "adminAuditIssues");
   },

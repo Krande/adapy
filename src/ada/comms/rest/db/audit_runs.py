@@ -489,7 +489,7 @@ async def list_failed_audit_run_jobs(
     rows = await pool.fetch(
         """
         SELECT id, key, scope_kind, scope_id, target_format,
-               status, error, traceback
+               status, error, traceback, log_key
         FROM audit_log
         WHERE audit_run_id = $1
           AND status IN ('error', 'failed')
@@ -507,6 +507,7 @@ async def list_failed_audit_run_jobs(
             "status": r["status"],
             "error": r["error"],
             "traceback": r["traceback"],
+            "log_key": r["log_key"],
         }
         for r in rows
     ]

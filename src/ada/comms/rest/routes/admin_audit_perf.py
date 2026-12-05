@@ -81,16 +81,54 @@ async def load_issue_target_config(pool) -> dict | None:
     }
 
 
-async def _admin_issues_link(pool) -> str | None:
-    """This instance's Admin > Issues page, for the issue body: the public URL setting, else
-    ``ADA_VIEWER_PUBLIC_URL``; ``None`` when neither is set."""
+async def _public_base(pool) -> str | None:
+    """This instance's public URL: the setting, else ``ADA_VIEWER_PUBLIC_URL``; ``None`` when
+    neither is an http(s) URL."""
     base = ""
     try:
         base = (await db_module.get_setting(pool, _ISSUE_PUBLIC_URL_KEY) or "").strip()
     except Exception:  # noqa: BLE001 - the link is optional; the issue is not
         base = ""
     base = (base or issue_report.env_public_url()).rstrip("/")
-    return f"{base}/admin#issues" if base.startswith(("http://", "https://")) else None
+    return base if base.startswith(("http://", "https://")) else None
+
+
+async def _admin_issues_link(pool) -> str | None:
+    """This instance's Admin > Issues page, for the issue body."""
+    base = await _public_base(pool)
+    return f"{base}/admin#issues" if base else None
+
+
+def _storage_of(request: Request):
+    """The app's storage, or ``None`` (a test app without one)."""
+    rest = getattr(request.app.state, "rest", None)
+    return getattr(rest, "storage", None)
+
+
+#: How much of a job log is read for the root cause: its end, where the reason is.
+_LOG_TAIL_BYTES = 64 * 1024
+
+
+async def _attach_log_text(storage, jobs: list[dict]) -> None:
+    """Give each failed row whose message names no reason (``audit_issue.reason_missing``) its job
+    log's text, for the issue body to quote the tail of. A row without a log, or a log that cannot
+    be read, is left as it is."""
+    from .. import audit_issue
+
+    if storage is None:
+        return
+    for job in jobs:
+        key = job.get("log_key")
+        if not key or not audit_issue.reason_missing(job.get("error")):
+            continue
+        kind = job.get("scope_kind")
+        scope = Scope.shared() if kind == "shared" else Scope(kind=kind, id=job.get("scope_id"))  # type: ignore[arg-type]
+        try:
+            data = await storage.get_bytes(scope, key)
+        except Exception:  # noqa: BLE001 - the issue is still worth opening without it
+            logger.debug("issue-bot: job log %s unreadable", key, exc_info=True)
+            continue
+        job["log_text"] = data[-_LOG_TAIL_BYTES:].decode("utf-8", errors="replace")
 
 
 def _issue_claims(pool, cfg: dict):
@@ -103,8 +141,9 @@ def _issue_claims(pool, cfg: dict):
     return db_module.PgIssueClaims(pool, target=f"{cfg['kind']}:{base}:{cfg['repo']}")
 
 
-async def run_issue_bot_for(pool, run: dict) -> None:
-    """Sync one finished audit run against the configured forge.
+async def run_issue_bot_for(pool, run: dict, storage=None) -> None:
+    """Sync one finished audit run against the configured forge. ``storage`` lets the bot quote a
+    job log's tail where a failure's message names no reason.
 
     Stamps the run's ``issue_bot_status`` to a terminal value
     ('done' / 'skipped' / 'failed'). Catches and records every
@@ -143,6 +182,7 @@ async def run_issue_bot_for(pool, run: dict) -> None:
             error=f"db read failed: {exc}",
         )
         return
+    await _attach_log_text(storage, failed)
 
     # No failures → nothing to publish, but we still rebuild the
     # dashboard so a clean run flips the dashboard back to "no
@@ -173,6 +213,7 @@ async def run_issue_bot_for(pool, run: dict) -> None:
                 skip_fps={rc["fp"] for rc in rechecks},
                 claims=_issue_claims(pool, cfg),
                 admin_link=await _admin_issues_link(pool),
+                public_url=await _public_base(pool),
             )
         except Exception as exc:
             logger.exception("issue-bot: sync_run_issues failed")
@@ -224,7 +265,8 @@ async def run_issue_bot_for(pool, run: dict) -> None:
     note = (
         f"opened={summary['opened']} commented={summary['commented']} "
         f"reopened={summary.get('reopened', 0)} unique={summary['unique_failures']} "
-        f"rechecked={len(rechecks)}"
+        f"rechecked={len(rechecks)} suppressed={summary.get('suppressed', 0)} "
+        f"held_back={summary.get('held_back') or {}}"
     )
     acted = bool(failed or rechecks)
     await db_module.mark_audit_run_issue_bot(
@@ -236,7 +278,7 @@ async def run_issue_bot_for(pool, run: dict) -> None:
     logger.info("issue-bot: synced run %s — %s", run_id, note)
 
 
-async def run_issue_bot_for_conversion(pool, row: dict) -> None:
+async def run_issue_bot_for_conversion(pool, row: dict, storage=None) -> None:
     """Sync ONE user-driven failed conversion against the forge.
 
     Reuses :func:`sync_run_issues` with a 1-job list and a
@@ -245,10 +287,19 @@ async def run_issue_bot_for_conversion(pool, row: dict) -> None:
     the dashboard rebuild — that's the responsibility of the
     audit-run bot pass; rebuilding on every single user
     failure would hammer the forge needlessly.
+
+    An environment or input failure is held back: marked ``skipped`` with the class, never posted.
     """
     from .. import audit_issue, issue_client
 
     audit_id = int(row["id"])
+    cls, why = audit_issue.classify_failure(row)
+    if cls != audit_issue.DEFECT:
+        await db_module.mark_audit_log_issue_bot(
+            pool, audit_id, status="skipped", error=f"held back: {cls} ({why or 'message'})"
+        )
+        return
+    await _attach_log_text(storage, [row])
     cfg = await load_issue_target_config(pool)
     if cfg is None:
         await db_module.mark_audit_log_issue_bot(
@@ -287,6 +338,7 @@ async def run_issue_bot_for_conversion(pool, row: dict) -> None:
             source_label="user conversion",
             claims=_issue_claims(pool, cfg),
             admin_link=await _admin_issues_link(pool),
+            public_url=await _public_base(pool),
         )
     except Exception as exc:
         logger.exception(
@@ -443,7 +495,7 @@ async def admin_audit_run_sync_issues(
     async def _kick() -> None:
         claimed = await db_module.claim_audit_run_for_issue_bot(pool)
         if claimed is not None:
-            await run_issue_bot_for(pool, claimed)
+            await run_issue_bot_for(pool, claimed, _storage_of(request))
 
     background_tasks.add_task(_kick)
     return JSONResponse({"id": run_id, "status": "queued"}, status_code=202)
@@ -475,7 +527,7 @@ async def admin_audit_log_sync_issue(
     async def _kick() -> None:
         claimed = await db_module.claim_failed_conversion_for_issue_bot(pool)
         if claimed is not None:
-            await run_issue_bot_for_conversion(pool, claimed)
+            await run_issue_bot_for_conversion(pool, claimed, _storage_of(request))
 
     background_tasks.add_task(_kick)
     return JSONResponse({"id": audit_id, "status": "queued"}, status_code=202)
@@ -603,11 +655,20 @@ async def start_issue_recheck(
 @router.get("/audit/issues")
 async def admin_audit_issues(request: Request) -> JSONResponse:
     """Open audit issues on the configured forge, each with its failing-cell count and its
-    latest recheck -- the list the admin rechecks from."""
+    latest recheck -- the list the admin rechecks from. ``held`` lists the failures of the last
+    ``held_days`` days the bot holds back (environment, input), grouped by fingerprint: recorded,
+    never posted."""
+    from .. import audit_issue
+
     pool = require_pool(request)
+    try:
+        held_days = max(1, min(int(request.query_params.get("held_days", 30)), 365))
+    except ValueError:
+        held_days = 30
+    held = audit_issue.held_back_groups(await db_module.list_recent_failures(pool, days=held_days))
     cfg = await load_issue_target_config(pool)
     if cfg is None:
-        return JSONResponse({"configured": False, "issues": []})
+        return JSONResponse({"configured": False, "issues": [], "held": held})
     try:
         open_fps = await _open_issue_fps(cfg)
     except Exception as exc:
@@ -633,6 +694,7 @@ async def admin_audit_issues(request: Request) -> JSONResponse:
                 }
                 for fp, issue in open_fps
             ],
+            "held": held,
         }
     )
 

@@ -85,15 +85,59 @@ _VOLATILE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
-def strip_volatile(s: str) -> str:
-    """Apply every :data:`_VOLATILE_PATTERNS` substitution to ``s``.
+#: Fingerprint version 2: what makes one root cause look like many, removed BEFORE the patterns
+#: above. Project and collection codes (``ABC/USR``, a leading ``ABC: ``, ``project ABC``,
+#: ``ABC was not found``), the note a retrying worker appends ("(1 of them failed within the last
+#: 6 h and were not booted again)") and per-worker suffixes (``daemon-w3``). The codes are not lost:
+#: :func:`failure_subjects` reads them back for the issue's occurrence list.
+_CODE = r"[A-Z][A-Z0-9_]{1,7}"
+_SUBJECT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\s*\(\d+ of them failed within the last [^)]*\)"), ""),
+    (re.compile(rf"\b{_CODE}/{_CODE}\b"), "<code>/<code>"),
+    (re.compile(rf"(?m)^((?:[a-z][a-z_]{{2,40}}: )?){_CODE}(?=: )"), r"\1<code>"),
+    (re.compile(rf"\b(project|booting|as user) {_CODE}\b"), r"\1 <code>"),
+    (re.compile(rf"\b{_CODE}(?= was not found\b)"), "<code>"),
+    # ``wN``, not ``w<n>``: an angle bracket would stop the path rule below from taking the rest.
+    (re.compile(r"(?<=[-_])w\d+\b"), "wN"),
+)
+
+_SUBJECT_READERS: tuple[re.Pattern[str], ...] = (
+    re.compile(rf"\b({_CODE})/{_CODE}\b"),
+    re.compile(rf"(?m)^(?:[a-z][a-z_]{{2,40}}: )?({_CODE}): "),
+    re.compile(rf"\bproject ({_CODE})\b"),
+    re.compile(rf"\b({_CODE}) was not found\b"),
+)
+
+#: The current fingerprint version. Issues opened under version 1 are found again through
+#: :func:`fingerprint_v1` and given the version-2 label (:func:`_sync_one`).
+FINGERPRINT_VERSION = 2
+
+
+def strip_volatile(s: str, *, version: int = FINGERPRINT_VERSION) -> str:
+    """Apply every :data:`_VOLATILE_PATTERNS` substitution to ``s`` (and, from version 2, the
+    :data:`_SUBJECT_PATTERNS` first).
 
     Exposed for unit tests that want to drill into the
     normalisation step independently of :func:`fingerprint`.
     """
     out = s
+    if version >= 2:
+        for pattern, repl in _SUBJECT_PATTERNS:
+            out = pattern.sub(repl, out)
     for pattern, repl in _VOLATILE_PATTERNS:
         out = pattern.sub(repl, out)
+    return out
+
+
+def failure_subjects(job: dict) -> list[str]:
+    """The project or collection codes a failure names (``ABC`` of ``ABC/USR``), in order, once
+    each: what version 2 leaves out of the fingerprint, kept for the issue's occurrence list."""
+    text = f"{job.get('error') or ''}\n{_last_traceback_frame(job.get('traceback'))}"
+    out: list[str] = []
+    for reader in _SUBJECT_READERS:
+        for m in reader.finditer(text):
+            if m.group(1) not in out:
+                out.append(m.group(1))
     return out
 
 
@@ -119,6 +163,7 @@ def fingerprint(
     target_format: str,
     error_msg: str | None,
     traceback: str | None,
+    version: int = FINGERPRINT_VERSION,
 ) -> str:
     """Compute a 16-char hex fingerprint of a job failure.
 
@@ -133,8 +178,8 @@ def fingerprint(
     to empty strings so a failure that recorded only one of them
     still hashes deterministically.
     """
-    norm_msg = strip_volatile((error_msg or "").strip())
-    norm_top = strip_volatile(_last_traceback_frame(traceback))
+    norm_msg = strip_volatile((error_msg or "").strip(), version=version)
+    norm_top = strip_volatile(_last_traceback_frame(traceback), version=version)
     payload = (
         f"{(source_ext or '').strip().lower()}|" f"{(target_format or '').strip().lower()}|" f"{norm_msg}|{norm_top}"
     )
@@ -152,6 +197,146 @@ def fingerprint_job(job: dict) -> str:
         error_msg=job.get("error"),
         traceback=job.get("traceback"),
     )
+
+
+def fingerprint_job_v1(job: dict) -> str:
+    """The version-1 fingerprint of a row: the label issues opened before version 2 carry."""
+    return fingerprint(
+        source_ext=_ext_of(job.get("key")),
+        target_format=(job.get("target_format") or "").strip().lower(),
+        error_msg=job.get("error"),
+        traceback=job.get("traceback"),
+        version=1,
+    )
+
+
+# ── Failure classes ────────────────────────────────────────────────────────────────────────────
+#
+# Not every failure is a defect. An environment failure (a project locked by someone else, a
+# refused account, nobody signed in on the worker, a project on no share, every copy blocked by
+# access) is for an operator; an input failure (an unsupported or broken file) is the file's. Both
+# stay in the audit log and are listed in Admin > Issues as held back, but never posted: a forge
+# issue for them is noise nobody can fix in code.
+#
+# Classified from what is structured first -- a ``<token>: `` prefix the worker put on the
+# message, then the exception type on the traceback's last line -- and from message patterns only
+# when neither says.
+
+DEFECT = "defect"
+ENVIRONMENT = "environment"
+INPUT = "input"
+
+#: Message prefixes (``<token>: ...``) a worker uses to say what kind of failure it is.
+_TOKEN_CLASS = {
+    "blocked_access": ENVIRONMENT,
+    "project_locked": ENVIRONMENT,
+    "sign_in_required": ENVIRONMENT,
+    "not_found_on_share": ENVIRONMENT,
+    "environment": ENVIRONMENT,
+    "input": INPUT,
+    "unsupported_input": INPUT,
+}
+
+#: Exception type names, matched on the class name's end (any module).
+_TYPE_SUFFIX_CLASS = (
+    ("AccessBlocked", ENVIRONMENT),
+    ("ProjectLocked", ENVIRONMENT),
+    ("BadCredentials", ENVIRONMENT),
+    ("AccessRefused", ENVIRONMENT),
+    ("NeedsSignIn", ENVIRONMENT),
+    ("SignInRequired", ENVIRONMENT),
+    ("EnvironmentFailure", ENVIRONMENT),
+    ("UnsupportedFormat", INPUT),
+    ("ACISBinaryBodyError", INPUT),
+    ("InputError", INPUT),
+)
+
+_MESSAGE_CLASS = (
+    (re.compile(r"(?i)project currently locked|\bis locked\b.*\bsession\b"), ENVIRONMENT),
+    (re.compile(r"(?i)invalid username or password|access is denied|access denied"), ENVIRONMENT),
+    (re.compile(r"(?i)sign-?in required|nobody is signed in|no access token"), ENVIRONMENT),
+    (re.compile(r"(?i)was not found under the project roots"), ENVIRONMENT),
+    (re.compile(r"(?i)unreadable on all copies|unable to open db communication db"), ENVIRONMENT),
+    (re.compile(r"(?i)file may be truncated|is not a \w+ results deck|has no RV\* result"), INPUT),
+)
+
+_TOKEN_RE = re.compile(r"^\s*([a-z][a-z_]{2,40}):\s")
+_TYPE_RE = re.compile(r"^(?:[\w.]+\.)?([A-Za-z_]\w*)(?::|$)")
+
+
+def classify_failure(job: dict) -> tuple[str, str]:
+    """``(class, why)`` of a failed row: :data:`DEFECT`, :data:`ENVIRONMENT` or :data:`INPUT`, and
+    what decided it (``token:blocked_access``, ``type:UnsupportedFormat``, ``message``, or ``""``
+    for a defect)."""
+    error = job.get("error") or ""
+    m = _TOKEN_RE.match(error)
+    if m and m.group(1) in _TOKEN_CLASS:
+        return _TOKEN_CLASS[m.group(1)], f"token:{m.group(1)}"
+    names: list[str] = []
+    for line in (_last_traceback_frame(job.get("traceback")), error):
+        t = _TYPE_RE.match(line.strip()) if line else None
+        if t:
+            names.append(t.group(1))
+    for name in names:
+        for suffix, cls in _TYPE_SUFFIX_CLASS:
+            if name.endswith(suffix):
+                return cls, f"type:{name}"
+    text = f"{error}\n{job.get('traceback') or ''}"
+    for pattern, cls in _MESSAGE_CLASS:
+        if pattern.search(text):
+            return cls, "message"
+    return DEFECT, ""
+
+
+def held_back_groups(rows: list[dict], *, example_chars: int = 300) -> list[dict]:
+    """The environment and input failures among ``rows`` (failed audit_log rows, newest first),
+    grouped by fingerprint for Admin > Issues: class, what decided it, how often, the projects or
+    sources it hit, when last, and one redacted example message. Most frequent first."""
+    groups: dict[str, dict] = {}
+    for row in rows:
+        cls, why = classify_failure(row)
+        if cls == DEFECT:
+            continue
+        fp = fingerprint_job(row)
+        g = groups.get(fp)
+        if g is None:
+            g = groups[fp] = {
+                "fp": fp,
+                "class": cls,
+                "why": why or "message",
+                "count": 0,
+                "subjects": [],
+                "last_seen": row.get("ts"),
+                "conversion": f"{_ext_of(row.get('key'))} → {(row.get('target_format') or '').lower()}",
+                "example": redact(row.get("error") or "")[:example_chars],
+            }
+        g["count"] += 1
+        for s in failure_subjects(row) or [sanitize_corpus_key(scope_of(row), row.get("key") or "")]:
+            if s not in g["subjects"] and len(g["subjects"]) < 20:
+                g["subjects"].append(s)
+    return sorted(groups.values(), key=lambda g: -g["count"])
+
+
+# ── Root cause ─────────────────────────────────────────────────────────────────────────────────
+
+#: A message that names no reason of its own: it ends in a colon, or points at a log.
+_NO_REASON = re.compile(r"(?i)(:\s*(its console is at\b.*)?$|carries the reason|see the (console|log))")
+
+LOG_TAIL_LINES = 20
+
+
+def reason_missing(error: str | None) -> bool:
+    """Whether ``error`` leaves its reason out (``"... not usable on this machine:"``, ``"its
+    console carries the reason"``): the issue body then quotes the job log's tail."""
+    return bool(error) and bool(_NO_REASON.search(error.strip()))
+
+
+def log_tail(text: str | None, lines: int = LOG_TAIL_LINES) -> str:
+    """The last ``lines`` non-empty lines of a job log, redacted."""
+    if not text:
+        return ""
+    kept = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
+    return redact("\n".join(kept[-lines:]))
 
 
 def sanitize_corpus_key(scope: str, key: str) -> str:
@@ -217,8 +402,15 @@ def issue_body(
     run_started_at: str | None,
     source_label: str = "audit run",
     admin_link: str | None = None,
+    root_cause: str | None = None,
+    log_link: str | None = None,
+    occurrence: str | None = None,
 ) -> str:
     """Markdown body for a freshly-opened issue.
+
+    ``root_cause`` is the job log's tail, given when the message itself names no reason
+    (:func:`reason_missing`); ``log_link`` the admin download of the whole log. ``occurrence``
+    starts the body's occurrence list (:func:`with_occurrence`).
 
     The error and the traceback are redacted (:func:`ada.comms.rest.issue_report.redact`): a
     failure inside a presigned download quotes the link, signature included. ``admin_link`` is
@@ -246,21 +438,76 @@ def issue_body(
     if error_msg:
         parts.append("\n**Error message:**\n")
         parts.append(f"```\n{redact(error_msg).strip()}\n```")
+    if root_cause:
+        parts.append("\n**Root cause (the job log's last lines; the message names none):**\n")
+        parts.append(f"```\n{root_cause.strip()}\n```")
+    if log_link:
+        parts.append(f"**Job log:** [download]({log_link}) (admin sign-in required)")
     excerpt = _excerpt(redact(traceback) if traceback else traceback)
     if excerpt:
         parts.append("\n**Traceback excerpt:**\n")
         parts.append(excerpt)
-    parts.append(
-        "\n---\n"
-        "_Auto-opened by the ada-py issue bot. Comments listing "
-        "further reproductions are appended whenever the same "
-        "fingerprint trips again — from either an audit sweep or "
-        "a regular user conversion. Once a fix ships, **Recheck** "
-        "this issue from the admin audit panel: the bot re-runs "
-        "every cell that reproduced it and closes the issue when "
-        "they all pass._"
+    body = "\n".join(parts) + "\n\n" + _OCC_START + "\n" + _OCC_END
+    if occurrence:
+        body = with_occurrence(body, occurrence, run_started_at)
+    return body + (
+        "\n\n---\n"
+        "_Auto-opened by the ada-py issue bot. Further reproductions are counted in the occurrence "
+        "list above (one line per project or source), not posted as comments. Environment and "
+        "input failures are held back in the admin audit panel and never posted. Once a fix ships, "
+        "**Recheck** this issue from the admin audit panel: the bot re-runs every cell that "
+        "reproduced it and closes the issue when they all pass._"
     )
-    return "\n".join(parts)
+
+
+# ── Occurrences ─────────────────────────────────────────────────────────────────────────────────
+#
+# A fingerprint that recurs is counted in its issue's body, one line per occurrence (a project
+# code, or the sanitised source when the failure names none), instead of a comment per recurrence.
+
+_OCC_START = "<!-- ada-occurrences:start -->"
+_OCC_END = "<!-- ada-occurrences:end -->"
+_OCC_LINE = re.compile(r"^- `(?P<what>[^`]+)` × (?P<n>\d+)(?: \(last (?P<last>[^)]*)\))?$")
+OCCURRENCES_MAX = 50
+
+
+def occurrence_of(job: dict, sanitized_source: str) -> str:
+    """What one reproduction is listed as: its project/collection codes, else its source."""
+    subjects = failure_subjects(job)
+    return ", ".join(subjects) if subjects else sanitized_source
+
+
+def occurrences(body: str | None) -> dict[str, tuple[int, str | None]]:
+    """The occurrence list in an issue body: ``{what: (count, last seen)}``."""
+    out: dict[str, tuple[int, str | None]] = {}
+    if not body or _OCC_START not in body:
+        return out
+    block = body.split(_OCC_START, 1)[1].split(_OCC_END, 1)[0]
+    for line in block.splitlines():
+        m = _OCC_LINE.match(line.strip())
+        if m:
+            out[m.group("what")] = (int(m.group("n")), m.group("last"))
+    return out
+
+
+def with_occurrence(body: str | None, what: str, when: str | None) -> str:
+    """``body`` with ``what`` counted once more in its occurrence list (added when new; the list
+    is added when the body has none). At most :data:`OCCURRENCES_MAX` lines, most frequent first."""
+    body = body or ""
+    seen = occurrences(body)
+    n, last = seen.get(what, (0, None))
+    seen[what] = (n + 1, when or last)
+    ranked = sorted(seen.items(), key=lambda kv: -kv[1][0])
+    shown = ranked[:OCCURRENCES_MAX]
+    lines = ["**Occurrences** (project or source, times seen):"]
+    lines += [f"- `{w}` × {c}" + (f" (last {t})" if t else "") for w, (c, t) in shown]
+    if len(ranked) > len(shown):
+        lines.append(f"- … and {len(ranked) - len(shown)} more")
+    block = _OCC_START + "\n" + "\n".join(lines) + "\n" + _OCC_END
+    if _OCC_START in body and _OCC_END in body:
+        head, rest = body.split(_OCC_START, 1)
+        return head + block + rest.split(_OCC_END, 1)[1]
+    return body.rstrip() + "\n\n" + block
 
 
 def comment_body(
@@ -501,8 +748,16 @@ async def sync_run_issues(
     skip_fps: frozenset[str] | set[str] = frozenset(),
     claims: IssueClaims | None = None,
     admin_link: str | None = None,
+    public_url: str | None = None,
 ) -> dict:
     """Sync one audit-run's failures against the configured forge.
+
+    Environment and input failures (:func:`classify_failure`) are not posted: they are counted in
+    ``held_back`` and stay in the audit log. A recurrence is counted in the issue body's occurrence
+    list (:func:`with_occurrence`) rather than commented. An issue closed as *not planned* is left
+    closed (``suppressed``); one closed as completed is reopened with a comment. ``public_url``
+    lets the body link the job log (``/api/admin/audit/<id>/log``) of a row with ``log_key``; a
+    row whose message names no reason has its ``log_text`` tail quoted as the root cause.
 
     For each failed job: fingerprint the failure, look up an open
     issue by ``audit-fp:<hash>`` label, post a reproduction comment
@@ -533,25 +788,47 @@ async def sync_run_issues(
     opened = 0
     commented = 0
     reopened = 0
+    suppressed = 0
     errors: list[str] = []
+    #: Failures not posted (environment / input), by class: the admin audit panel lists them.
+    held_back: dict[str, int] = {}
     # Deduplicate by fingerprint within the run so multiple cells
-    # tripping the same regression produce one comment, not N.
+    # tripping the same regression produce one issue update, not N.
     seen_fps: dict[str, dict] = {}
     for job in failed_jobs:
+        cls, _why = classify_failure(job)
+        if cls != DEFECT:
+            held_back[cls] = held_back.get(cls, 0) + 1
+            continue
         ext = _ext_of(job.get("key"))
         target = (job.get("target_format") or "").strip().lower()
         fp = fingerprint_job(job)
         scope = scope_of(job)
         sanitized = sanitize_corpus_key(scope, job.get("key") or "")
-        if fp in seen_fps or fp in skip_fps:
+        if fp in skip_fps:
             continue
+        what = occurrence_of(job, sanitized)
+        if fp in seen_fps:
+            if what not in seen_fps[fp]["occurrences"]:
+                seen_fps[fp]["occurrences"].append(what)
+            continue
+        root_cause = None
+        if reason_missing(job.get("error")):
+            root_cause = log_tail(job.get("log_text")) or None
+        log_link = None
+        if public_url and job.get("log_key") and job.get("id") is not None:
+            log_link = f"{public_url.rstrip('/')}/api/admin/audit/{job['id']}/log"
         seen_fps[fp] = {
             "fp": fp,
+            "fp_v1": fingerprint_job_v1(job),
             "source_ext": ext,
             "target_format": target,
             "sanitized_source": sanitized,
             "error": job.get("error"),
             "traceback": job.get("traceback"),
+            "root_cause": root_cause,
+            "log_link": log_link,
+            "occurrences": [what],
         }
 
     store = claims if claims is not None else _LOCAL_CLAIMS
@@ -567,6 +844,8 @@ async def sync_run_issues(
             opened += 1
         elif outcome == "reopened":
             reopened += 1
+        elif outcome == "suppressed":
+            suppressed += 1
         else:
             commented += 1
 
@@ -574,20 +853,31 @@ async def sync_run_issues(
         "opened": opened,
         "commented": commented,
         "reopened": reopened,
+        "suppressed": suppressed,
+        "held_back": held_back,
         "errors": errors,
         "unique_failures": len(seen_fps),
     }
 
 
+def _count_occurrences(ctx: dict, when: str | None, body: str) -> str:
+    for what in ctx.get("occurrences") or []:
+        body = with_occurrence(body, what, when)
+    return body
+
+
 async def _sync_one(
     client, held: HeldClaim, store: IssueClaims, fp, label, ctx, run, source_label, admin_link=None
 ) -> str:
-    """Comment on, reopen or open the issue for one fingerprint, with its claim held.
-    Returns ``"commented"``, ``"reopened"`` or ``"opened"``.
+    """Count a recurrence on, reopen, or open the issue for one fingerprint, with its claim held.
+    Returns ``"commented"`` (counted in the body), ``"reopened"``, ``"suppressed"`` (closed as not
+    planned: left alone) or ``"opened"``.
 
     The claimed issue number is asked first; the forge's label search only when there is
-    no claim (or a stale one), and a new issue only when the search finds none either.
-    Whatever issue the fingerprint lands on is recorded, so the next sync skips the search.
+    no claim (or a stale one); then an OPEN issue under the row's version-1 fingerprint (opened
+    before version 2), which is given this fingerprint's label; and a new issue only when none of
+    them finds one. Whatever issue the fingerprint lands on is recorded, so the next sync skips
+    the search.
     """
     issue = None
     number = await held.get()
@@ -604,22 +894,41 @@ async def _sync_one(
             existing = [i for i in existing if i.number == keep]
         found = existing or await client.list_issues_by_label(label, state="closed")
         issue = min(found, key=lambda i: i.number) if found else None
+    legacy = ctx.get("fp_v1")
+    if issue is None and legacy and legacy != fp:
+        older = await client.list_issues_by_label(fp_label(legacy), state="open")
+        if older:
+            issue = min(older, key=lambda i: i.number)
+            await client.add_labels(issue.number, labels=[label])
 
     if issue is not None:
         await held.record(issue.number)
-        body = comment_body(
-            fp=fp,
-            run_id=run["id"],
-            sanitized_source=ctx["sanitized_source"],
-            run_started_at=run.get("started_at"),
-            source_label=source_label,
-        )
-        outcome = "commented"
+        when = run.get("started_at")
         if (issue.state or "open") != "open":
+            if (getattr(issue, "state_reason", None) or "") == "not_planned":
+                # Closed by a person as not planned (a duplicate, an environment cause): the
+                # recurrence stays in the audit log; the issue is not reopened.
+                return "suppressed"
             await client.set_issue_state(issue.number, state="open")
-            body = "**Reopened: this fingerprint failed again after the issue was closed.**\n\n" + body
+            await client.comment_issue(
+                issue.number,
+                body="**Reopened: this fingerprint failed again after the issue was closed.**\n\n"
+                + comment_body(
+                    fp=fp,
+                    run_id=run["id"],
+                    sanitized_source=ctx["sanitized_source"],
+                    run_started_at=when,
+                    source_label=source_label,
+                ),
+            )
             outcome = "reopened"
-        await client.comment_issue(issue.number, body=body)
+        else:
+            outcome = "commented"
+        body = issue.body or ""
+        for what in ctx.get("occurrences") or [ctx["sanitized_source"]]:
+            body = with_occurrence(body, what, when)
+        if body != (issue.body or ""):
+            await client.update_issue_body(issue.number, body=body)
         return outcome
 
     created = await client.create_issue(
@@ -628,17 +937,23 @@ async def _sync_one(
             target_format=ctx["target_format"],
             fp=fp,
         ),
-        body=issue_body(
-            fp=fp,
-            source_ext=ctx["source_ext"],
-            target_format=ctx["target_format"],
-            sanitized_source=ctx["sanitized_source"],
-            error_msg=ctx["error"],
-            traceback=ctx["traceback"],
-            run_id=run["id"],
-            run_started_at=run.get("started_at"),
-            source_label=source_label,
-            admin_link=admin_link,
+        body=_count_occurrences(
+            ctx,
+            run.get("started_at"),
+            issue_body(
+                fp=fp,
+                source_ext=ctx["source_ext"],
+                target_format=ctx["target_format"],
+                sanitized_source=ctx["sanitized_source"],
+                error_msg=ctx["error"],
+                traceback=ctx["traceback"],
+                run_id=run["id"],
+                run_started_at=run.get("started_at"),
+                source_label=source_label,
+                admin_link=admin_link,
+                root_cause=ctx.get("root_cause"),
+                log_link=ctx.get("log_link"),
+            ),
         ),
         labels=[
             _AUDIT_LABEL,
@@ -825,7 +1140,8 @@ def recheck_verdict(fp: str, cells: list[tuple[str, str]], run_jobs: list[dict])
             passed += 1
         elif status in _FAIL_STATUSES:
             got = fingerprint_job(j)
-            if got == fp:
+            # An issue opened under version 1 is judged by either version of the row's fingerprint.
+            if fp in (got, fingerprint_job_v1(j)):
                 reproduced += 1
             else:
                 changed += 1
