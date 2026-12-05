@@ -23,6 +23,7 @@ from ada.cadit.e3d.write_mac import (
     panel_section_key,
     walk_hierarchy,
 )
+from ada.sections.categories import BaseTypes
 
 if TYPE_CHECKING:
     from ada import Beam, Part, Plate
@@ -106,6 +107,24 @@ def _material_prop(material, name: str) -> float | None:
         return None
 
 
+def _rectangle_dims(sec, units: Units) -> dict[str, float] | None:
+    """``{h, w_top, w_btn}`` (mm) of a section whose outline is an axis-aligned rectangle with no
+    inner loops; else None."""
+    try:
+        prof = sec.get_section_profile(True)
+        pts = [(float(p[0]), float(p[1])) for p in prof.outer_curve.points2d]
+        inner = getattr(prof, "inner_curves", None) or []
+    except Exception:  # noqa: BLE001 - a section that cannot draw its outline is no rectangle here
+        return None
+    if len(pts) != 4 or inner:
+        return None
+    xs, ys = sorted({round(x, 9) for x, _ in pts}), sorted({round(y, 9) for _, y in pts})
+    if len(xs) != 2 or len(ys) != 2:
+        return None
+    w, h = _to_mm(xs[1] - xs[0], units), _to_mm(ys[1] - ys[0], units)
+    return {"h": h, "w_top": w, "w_btn": w}
+
+
 def _section_need(beam: Beam) -> SectionNeed:
     sec = beam.section
     dims = {}
@@ -115,6 +134,15 @@ def _section_need(beam: Beam) -> SectionNeed:
             dims[name] = v
     cat = _catalogue(sec)
     sec_type = getattr(sec.type, "value", sec.type)
+    if not dims:
+        # A section given as its outline only (a polygon) states no dimensions for a matcher. One
+        # that is a rectangle IS a flat bar -- wherever the outline sits about the section's
+        # origin (a source's justification baked into it), which the writer places by the
+        # catalogue's drawing -- so it is asked for as one.
+        rect = _rectangle_dims(sec, beam.units)
+        if rect is not None:
+            sec_type = BaseTypes.FLATBAR.value
+            dims = rect
     return SectionNeed(
         key=sec.name,
         type=str(sec_type),

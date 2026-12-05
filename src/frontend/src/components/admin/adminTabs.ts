@@ -44,6 +44,7 @@ export const PROCEDURAL_SUB_TABS: readonly SubTabSpec<ProceduralSubTab>[] = [
 export const VALID_TABS: ReadonlySet<string> = new Set([
     "audit",
     "issues",
+    "reports",
     "performance",
     "projects",
     "users",
@@ -134,16 +135,30 @@ export function shownTab(tab: string, superseded: ReadonlyMap<string, string>): 
  * chips exist to prevent. */
 export const AUDIT_USER_PARAM = "user_sub";
 
+/** The one parameter the Reports tab's hash carries: the report a tracker issue links to. Built
+ *  server-side by ``ada.comms.rest.issue_report.report_link`` -- keep the two in step. */
+export const REPORT_ID_PARAM = "id";
+
+/** Hash for the Reports tab, optionally on one report. */
+export function reportsHash(reportId?: string | null): string {
+    return reportId ? `reports?${new URLSearchParams({[REPORT_ID_PARAM]: reportId}).toString()}` : "reports";
+}
+
 /** Split ``audit/log?user_sub=x`` into the tab path parseTabId expects and the
  * query. Parsing the query separately keeps parseTabId's rules untouched —
  * ``?`` never appears in a tab, sub-tab or plugin id. */
 export function parseAdminHash(
     raw: string,
     extra: ReadonlySet<string>,
-): {tab: string; sub?: string; userSub?: string} {
+): {tab: string; sub?: string; userSub?: string; reportId?: string} {
     const q = raw.indexOf("?");
     const path = q < 0 ? raw : raw.slice(0, q);
     const target = parseTabId(path, extra);
+    if (q >= 0 && target.tab === "reports") {
+        // The deep link a tracker issue carries: ``#reports?id=<report id>``.
+        const reportId = new URLSearchParams(raw.slice(q + 1)).get(REPORT_ID_PARAM)?.trim();
+        return reportId ? {...target, reportId} : target;
+    }
     if (q < 0 || target.tab !== "audit") return target;
     const userSub = new URLSearchParams(raw.slice(q + 1)).get(AUDIT_USER_PARAM)?.trim();
     return userSub ? {...target, userSub} : target;

@@ -240,7 +240,7 @@ def looks_grade(m: dict) -> bool:
 #: Words a catalogue uses for a plate of a material other than structural steel. A plate row states no
 #: material of its own, only the spec it is in, so the spec's words are what there is to go on.
 _NON_STEEL = (
-    ("aluminium", re.compile(r"ALU|ALUMIN|ALLOY|\bAL[-_ ]|\b(?:1050A?|5083|5754|6061|6082)\b")),
+    ("aluminium", re.compile(r"\bALU\b|ALUMIN|\bAL[-_ ]|\b(?:1050A?|5083|5754|6061|6082)\b")),
     ("stainless", re.compile(r"STAINLESS|\bSS[-_ ]?3\d\d|\b31[06]L?\b|DUPLEX|\b254\s?SMO")),
     ("composite", re.compile(r"\bGRP\b|\bFRP\b|COMPOSITE|FIBRE|FIBER")),
 )
@@ -343,7 +343,21 @@ class DimsCheck:
 
 def compare_dims(stype: str, need: dict[str, float], cand: dict[str, float], opts: MatchOptions) -> DimsCheck:
     """``need`` (a reference's ``Section`` parameters, mm) against ``cand`` (a catalogue row's,
-    completed by :func:`completed_dims`), both of section type ``stype``."""
+    completed by :func:`completed_dims`), both of section type ``stype``.
+
+    A flat bar's depth and width are a pair: which of its two parameters a catalogue calls the
+    depth differs between catalogues (and between projects), so the row is also compared turned
+    a quarter, and the better reading counts."""
+    check = _compare_dims(stype, need, cand, opts)
+    if stype == "FB" and not check.exact and cand.get("h") is not None and cand.get("w_top") is not None:
+        turned = {**cand, "h": cand["w_top"], "w_top": cand["h"], "w_btn": cand["h"]}
+        other = _compare_dims(stype, need, turned, opts)
+        if other.exact or other.score < check.score:
+            return other
+    return check
+
+
+def _compare_dims(stype: str, need: dict[str, float], cand: dict[str, float], opts: MatchOptions) -> DimsCheck:
     keys = governing_dims(stype, need, opts)
     worst = score = 0.0
     compared = 0

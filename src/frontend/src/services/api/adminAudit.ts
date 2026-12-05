@@ -90,6 +90,10 @@ export interface IssueTargetConfig {
   base_url: string;
   token_env_name: string;
   token_present: boolean;
+  /** This instance's public URL, for the deep links issues carry (blank: the env default). */
+  public_url?: string;
+  /** ``ADA_VIEWER_PUBLIC_URL`` as this API replica sees it. */
+  public_url_env?: string;
 }
 
 /** One recheck of an audit issue: a ``trigger='issue-recheck'`` run re-running the cells
@@ -116,6 +120,21 @@ export interface AuditIssue {
   /** A recheck run for it is still going. */
   rechecking: boolean;
   last_recheck: AuditIssueRecheck | null;
+}
+
+/** Failures the issue bot holds back -- recorded in the audit log, never posted -- grouped by
+ *  fingerprint (``audit_issue.held_back_groups``). */
+export interface HeldBackFailure {
+  fp: string;
+  class: "environment" | "input";
+  /** What decided the class: ``token:<t>``, ``type:<ExceptionName>`` or ``message``. */
+  why: string;
+  count: number;
+  /** Project or collection codes it hit, or sources when it names none. */
+  subjects: string[];
+  last_seen: string | null;
+  conversion: string;
+  example: string;
 }
 
 /** What a recheck request dispatched. */
@@ -496,6 +515,7 @@ export const adminAuditApi = {
     repo: string;
     base_url?: string;
     token_env_name?: string;
+    public_url?: string;
   }): Promise<IssueTargetConfig> {
     const r = await authedFetch(
       `${runtime.apiBase()}/admin/audit/issue-target`,
@@ -527,7 +547,7 @@ export const adminAuditApi = {
 
   /** Admin: open audit issues on the configured forge, with each one's failing-cell count
    * and latest recheck. ``configured: false`` when no issue target is set. */
-  async adminAuditIssues(): Promise<{ configured: boolean; issues: AuditIssue[] }> {
+  async adminAuditIssues(): Promise<{ configured: boolean; issues: AuditIssue[]; held?: HeldBackFailure[] }> {
     const r = await authedFetch(`${runtime.apiBase()}/admin/audit/issues`);
     return jsonOrThrow(r, "adminAuditIssues");
   },

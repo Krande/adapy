@@ -74,6 +74,10 @@ def _recognize_parametric(name, outer, inner, units, tol):
     from ada.sections.concept import Section
 
     rect = _axis_rectangle(outer, tol)
+    if rect is not None and not _centred(rect, tol):
+        # A FLATBAR / BOX is drawn centred on the section's origin: a rectangle off it (a
+        # justification baked into the outline) is kept as the POLY it is, offset and all.
+        return None
 
     # Hollow rectangle with one rectangular void -> BOX.
     if rect is not None and inner is not None:
@@ -113,6 +117,11 @@ def _recognize_parametric(name, outer, inner, units, tol):
             return sec
 
     return None
+
+
+def _centred(rect, tol) -> bool:
+    xmin, xmax, ymin, ymax = rect
+    return abs(xmin + xmax) <= 2 * tol and abs(ymin + ymax) <= 2 * tol
 
 
 def _recognize_i_or_t(name, outer, units, tol):

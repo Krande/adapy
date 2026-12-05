@@ -597,6 +597,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(fea_objects_router)
     api.include_router(system_templates_router)
     api.include_router(procedural_engines_router)
+    # Help > Report an issue (routes/issue_reports.py): one fixed path, ``/issue-reports``.
+    from .routes.issue_reports import router as issue_reports_router
+
+    api.include_router(issue_reports_router)
 
     app.include_router(api)
 
@@ -655,6 +659,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     admin.include_router(admin_execution_policy_router)
 
     admin.include_router(admin_storage_router)
+    # The issue-report log (routes/issue_reports.py, Admin > Reports): ``/issue-reports...``.
+    from .routes.issue_reports import admin_router as admin_issue_reports_router
+
+    admin.include_router(admin_issue_reports_router)
 
     app.include_router(admin)
 

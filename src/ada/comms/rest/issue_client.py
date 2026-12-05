@@ -56,6 +56,9 @@ class IssueRef:
     html_url: str | None
     labels: list[str]
     state: str
+    #: Why a closed issue was closed: ``"completed"``, ``"not_planned"`` (GitHub's
+    #: ``state_reason``); ``None`` where the forge does not say (Forgejo) or it is open.
+    state_reason: str | None = None
 
 
 class GitForgeClient(Protocol):
@@ -87,6 +90,8 @@ class GitForgeClient(Protocol):
     async def update_issue_body(self, number: int, *, body: str) -> None: ...
 
     async def set_issue_state(self, number: int, *, state: str) -> None: ...
+
+    async def add_labels(self, number: int, *, labels: Iterable[str]) -> None: ...
 
 
 # ── Base implementation (shared by GitHub + Forgejo) ───────────────
@@ -221,6 +226,15 @@ class _BaseClient:
             json={"state": state},
         )
 
+    async def add_labels(self, number: int, *, labels: Iterable[str]) -> None:
+        """Add ``labels`` to an issue, keeping its others (``POST .../issues/{n}/labels`` on both
+        forges): how an issue opened under an older fingerprint takes the current one's label."""
+        await self._request(
+            "POST",
+            self._issues_url(str(number), "labels"),
+            json={"labels": list(labels)},
+        )
+
 
 def _parse_issue(d: dict) -> IssueRef:
     return IssueRef(
@@ -230,6 +244,7 @@ def _parse_issue(d: dict) -> IssueRef:
         html_url=d.get("html_url"),
         labels=[(lab.get("name") if isinstance(lab, dict) else str(lab)) for lab in (d.get("labels") or [])],
         state=d.get("state") or "",
+        state_reason=d.get("state_reason"),
     )
 
 

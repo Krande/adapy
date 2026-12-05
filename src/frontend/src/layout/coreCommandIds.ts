@@ -51,6 +51,8 @@ export const CORE_COMMAND_IDS = {
   shortcuts: "core:shortcuts",
   /** The About dialog: the viewer's and the server's versions, links to the documentation. */
   about: "core:about",
+  /** Report an issue: kept in the server's admin issue-report log, linked from the issue tracker. */
+  reportIssue: "core:report-issue",
   newWindow: "core:new-window",
   resetLayout: "core:reset-layout",
   /** Lock the panel arrangement (UI freeze): checked while frozen; offered where the shell does not opt out (`UiShellChrome.uiFreeze`). */

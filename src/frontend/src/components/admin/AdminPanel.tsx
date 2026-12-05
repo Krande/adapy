@@ -8,7 +8,8 @@ import {usePlacedElsewhereVersion} from "@/layout/usePlacedElsewhere";
 import AuditTab from "./AuditTab";
 import PerformanceTab from "./PerformanceTab";
 import ProceduralTab from "./ProceduralTab";
-import {auditHash, parseAdminHash, parseTabId, shownTab, supersededTabs} from "./adminTabs";
+import {auditHash, parseAdminHash, parseTabId, reportsHash, shownTab, supersededTabs} from "./adminTabs";
+import IssueReportsTab from "./IssueReportsTab";
 import type {AuditSubTab, PerformanceSubTab, ProceduralSubTab} from "./adminTabs";
 import ConversionSettingsTab from "./ConversionSettingsTab";
 import ExecutionPolicyTab from "./execution/ExecutionPolicyTab";
@@ -44,7 +45,7 @@ import { useIsAdmin } from "@/state/role";
 // the address bar never claims a filter the screen is not showing.
 
 
-function readTabFromHash(extra: ReadonlySet<string>): {tab: string; sub?: string; userSub?: string} {
+function readTabFromHash(extra: ReadonlySet<string>): {tab: string; sub?: string; userSub?: string; reportId?: string} {
     return parseAdminHash((window.location.hash || "").replace(/^#/, "").trim(), extra);
 }
 
@@ -79,7 +80,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({embedded = false, initialTab}) =
     // One parser for both entry points, so a retired id like "audit_runs"
     // resolves the same whether it arrives in the URL hash or from an in-app
     // trigger (the audit-sweep toast passes exactly that).
-    const initial: {tab: string; sub?: string; userSub?: string} = syncHash
+    const initial: {tab: string; sub?: string; userSub?: string; reportId?: string} = syncHash
         ? readTabFromHash(pluginTabIds)
         : parseTabId(initialTab ?? "audit", pluginTabIds);
     const [tab, setTab] = useState<string>(() => {
@@ -95,6 +96,8 @@ const AdminPanel: React.FC<AdminPanelProps> = ({embedded = false, initialTab}) =
     // thereafter; re-serialising every sub-tab click into the URL would mean
     // this component re-rendered the whole panel on each one.
     const [initialSub, setInitialSub] = useState<string | undefined>(initial.sub);
+    // The report a deep link (``#reports?id=<id>``, what a tracker issue carries) opens on.
+    const [reportId, setReportId] = useState<string | undefined>(initial.reportId);
     const auditUserSub = useAuditFilterStore((s) => s.filters.user_sub);
     // A plugin tab may take the place of one of core's (`asTab.supersedes`, plugin API 1.46.0): core's
     // is left out of the strip, and the core tab's id -- a deep link, a bookmark -- shows the plugin's.
@@ -119,6 +122,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({embedded = false, initialTab}) =
             const next = readTabFromHash(pluginTabIds);
             applyAuditUser(next.userSub);
             setInitialSub(next.sub);
+            setReportId(next.reportId);
             setTab(next.tab);
         };
         window.addEventListener("hashchange", onChange);
@@ -127,13 +131,14 @@ const AdminPanel: React.FC<AdminPanelProps> = ({embedded = false, initialTab}) =
 
     useEffect(() => {
         if (!syncHash) return;
-        const desired = tab === "audit" ? `#${auditHash(auditUserSub)}` : `#${tab}`;
+        const desired =
+            tab === "audit" ? `#${auditHash(auditUserSub)}` : tab === "reports" ? `#${reportsHash(reportId)}` : `#${tab}`;
         if (window.location.hash !== desired) {
             // ``replaceState`` so each tab switch doesn't pollute the
             // back-button history with a long chain of admin tabs.
             window.history.replaceState(null, "", desired);
         }
-    }, [syncHash, tab, auditUserSub]);
+    }, [syncHash, tab, auditUserSub, reportId]);
 
     if (!isAdmin) {
         // Non-admin landed on /admin directly (or auth dropped them
@@ -199,6 +204,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({embedded = false, initialTab}) =
             <main className="flex-1 min-h-0 overflow-hidden">
                 {shown === "audit" && <AuditTab initialSubTab={initialSub as AuditSubTab | undefined}/>}
                 {shown === "issues" && <IssueTargetTab/>}
+                {shown === "reports" && <IssueReportsTab initialReportId={reportId} embedded={embedded}/>}
                 {shown === "performance" && (
                     <PerformanceTab initialSubTab={initialSub as PerformanceSubTab | undefined}/>
                 )}
@@ -263,6 +269,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({embedded = false, initialTab}) =
 const CORE_TABS: readonly {id: string; label: string}[] = [
     {id: "audit", label: "Audit"},
     {id: "issues", label: "Issues"},
+    {id: "reports", label: "Reports"},
     {id: "performance", label: "Performance"},
     {id: "projects", label: "Projects"},
     {id: "users", label: "Users"},

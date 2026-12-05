@@ -119,3 +119,70 @@ def test_the_none_convention_leaves_cuts_out_and_says_so():
 def test_a_plate_need_says_its_material_family_for_the_matcher():
     pl = ada.Plate("pl", [(0, 0), (1, 0), (1, 1), (0, 1)], 0.01, mat="S355")
     assert e3d_needs(_model(pl)).panels[0].material_family == "steel"
+
+
+def test_a_section_given_as_a_rectangular_outline_is_asked_for_as_a_flat_bar():
+    from ada.api.curves import CurvePoly2d
+    from ada.sections.categories import BaseTypes
+
+    outline = CurvePoly2d(
+        [(0, -0.006), (0, 0), (0.04, 0), (0.04, -0.006)], origin=(0, 0, 0), xdir=(1, 0, 0), normal=(0, 0, 1)
+    )
+    sec = ada.Section("FB_outline", sec_type=BaseTypes.POLY, outer_poly=outline)
+    need = e3d_needs(_model(ada.Beam("bm", (0, 0, 0), (1, 0, 0), sec))).sections[0]
+    assert need.type == BaseTypes.FLATBAR.value == "FB"
+    assert need.dims_mm == pytest.approx({"h": 6.0, "w_top": 40.0, "w_btn": 40.0})
+
+
+def test_a_part_that_says_its_e3d_level_keeps_it():
+    from ada.cadit.e3d.placement import placement_plan
+
+    stru = ada.Part("S")
+    stru.metadata["e3d_level"] = "STRU"
+    frmw = ada.Part("F")
+    frmw.metadata["e3d_level"] = "FRMW"
+    sub = ada.Part("B")
+    sub.metadata["e3d_level"] = "SBFR"
+    sub.add_beam(ada.Beam("bm", (0, 0, 0), (1, 0, 0), "IPE300"))
+    frmw.add_part(sub)
+    stru.add_part(frmw)
+    asm = ada.Assembly("A")
+    asm.add_part(stru)  # by depth alone S would be a ZONE, F a STRU, B a FRMW
+    levels = {p.path.rsplit("/", 1)[-1] or "A": p.level for p in placement_plan(asm) if not p.implicit}
+    assert levels == {"A": "SITE", "S": "STRU", "F": "FRMW", "B": "SBFR"}
+    assert [p.level for p in placement_plan(asm) if p.implicit] == ["ZONE"]  # the level between, made
+
+
+def test_a_full_turn_revolve_cut_is_written_as_an_nrev_about_its_axis():
+    import re
+
+    from ada.cadit.e3d.write_mac import E3DWriter
+
+    pl = ada.Plate("pl", [(-0.1, -0.1), (0.1, -0.1), (0.1, 0.1), (-0.1, 0.1)], 0.03)
+    # a counterbore-like groove: radial along x, axial along y of the profile plane, turned about global z
+    prof = [(0.0, -0.005), (0.06, -0.005), (0.06, 0.02), (0.025, 0.02), (0.025, 0.0), (0.0, 0.0)]
+    pl.add_boolean(ada.PrimRevolve("rev", prof, 360.0, origin=(0, 0, 0.01), xdir=(1, 0, 0), normal=(0, -1, 0)))
+    mac = E3DWriter().write_macro(_model(pl))
+    rev = mac.split("new NREV")[1].split("new PAVERT")[0]
+    assert "ANGL 360" in rev
+    verts = [tuple(float(v) for v in m.groups()) for m in re.finditer(r"VERT\s+POS E (-?[\d.]+)mm N (-?[\d.]+)mm", rev)]
+    # written (axial, radial): profile point (u, v) mm is E v, N u (adapy may run the loop either way)
+    assert set(verts) == {(-5.0, 0.0), (-5.0, 60.0), (20.0, 60.0), (20.0, 25.0), (0.0, 25.0), (0.0, 0.0)}
+
+
+def test_a_partial_revolve_cut_is_left_out_and_said():
+    from ada.cadit.e3d.write_mac import E3DWriter
+
+    pl = ada.Plate("pl", [(-0.1, -0.1), (0.1, -0.1), (0.1, 0.1), (-0.1, 0.1)], 0.03)
+    pl.add_boolean(
+        ada.PrimRevolve(
+            "rev",
+            [(0, 0), (0.05, 0), (0.05, 0.01), (0, 0.01)],
+            90.0,
+            origin=(0, 0, 0),
+            xdir=(1, 0, 0),
+            normal=(0, -1, 0),
+        )
+    )
+    mac = E3DWriter().write_macro(_model(pl))
+    assert "new NREV" not in mac and "less than a full turn" in mac
