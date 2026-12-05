@@ -24,7 +24,12 @@ from ada.assets.keys import staging_prefix  # noqa: E402
 from ada.comms.rest import auth as auth_module  # noqa: E402
 from ada.comms.rest.app import create_app  # noqa: E402
 from ada.comms.rest.auth import User  # noqa: E402
-from ada.comms.rest.config import AuthConfig, LocalConfig, QueueConfig, Settings  # noqa: E402
+from ada.comms.rest.config import (  # noqa: E402
+    AuthConfig,
+    LocalConfig,
+    QueueConfig,
+    Settings,
+)
 
 SUB = "local-dev"
 STAGING = "/api/scopes/user:me/assets/staging"
