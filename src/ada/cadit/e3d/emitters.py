@@ -15,6 +15,8 @@ kind               the object                                       built-in con
 ``plate``          a plate                                          (none: the writer's PANEL)
 ``plate_boolean``  one boolean (a cut) of a plate                   ``negatives`` (default),
                                                                     ``none``
+``beam_boolean``   one boolean (a cut) of a beam                    ``fixing`` (default),
+                                                                    ``none``
 =================  ===============================================  =============================
 
 An emitter is ``emitter(obj, ctx) -> None | str | list``:
@@ -46,10 +48,14 @@ if TYPE_CHECKING:
 
 Emitter = Callable[[Any, "E3DEmitContext"], "str | Sequence[Beam | Plate] | None"]
 
-KINDS = ("beam", "tapered_beam", "plate", "plate_boolean")
+KINDS = ("beam", "tapered_beam", "plate", "plate_boolean", "beam_boolean")
 
 #: The convention used for a kind :attr:`E3DWriter.conventions` does not name.
-DEFAULT_CONVENTIONS: dict[str, str] = {"tapered_beam": "start_section", "plate_boolean": "negatives"}
+DEFAULT_CONVENTIONS: dict[str, str] = {
+    "tapered_beam": "start_section",
+    "plate_boolean": "negatives",
+    "beam_boolean": "fixing",
+}
 
 _REGISTRY: dict[tuple[str, str], Emitter] = {}
 
@@ -60,13 +66,16 @@ _MM = 1_000.0
 class E3DEmitContext:
     """What an emitter may use besides the object: the writer (its maps, its ``create_*_pml``), the
     E3D element the object goes under and the name the writer gives it (both None when the writer
-    only asks what the object needs, :func:`~ada.cadit.e3d.needs.e3d_needs`), and for a
-    ``plate_boolean`` the plate it cuts."""
+    only asks what the object needs, :func:`~ada.cadit.e3d.needs.e3d_needs`), for a
+    ``plate_boolean`` the plate it cuts, and for a ``beam_boolean`` the beam it cuts with its cuts'
+    frame (:func:`member_cut_frame`, columns X, Y, Z)."""
 
     writer: E3DWriter
     owner: str | None = None
     name: str | None = None
     plate: Plate | None = None
+    beam: Beam | None = None
+    frame: np.ndarray | None = None
 
     def note(self, key: str, text: str) -> None:
         """A line for the macro's header (once per ``key``)."""
@@ -219,22 +228,39 @@ def _negatives(boolean, ctx: E3DEmitContext):
     """A cut as E3D's negative primitive under the PANEL, the solid exactly as modelled: a cylinder
     as NCYL, a box as NBOX, an extrusion as NXTR with its LOOP. Positions and orientations are in the
     PANEL's own frame, which is what an element under a PANEL is placed in."""
+    plate = ctx.plate
+    if not _cut_written(boolean, plate.name, ctx):
+        return ""
+    point, direction = _plate_frame(plate)
+    return _negative_pml(boolean.primitive, point, direction, _MM if plate.units == Units.M else 1.0)
+
+
+def _cut_written(boolean, host: str, ctx: E3DEmitContext) -> bool:
+    """The boolean is a cut E3D has a negative primitive for; else the header says why it is left out."""
     from ada import PrimBox, PrimCyl, PrimExtrude
-    from ada.cadit.e3d.write_mac import fmt_mm
     from ada.geom.booleans import BoolOpEnum
 
-    plate = ctx.plate
     prim = boolean.primitive
-    what = f"{plate.name}: {type(prim).__name__} {prim.name}"
+    what = f"{host}: {type(prim).__name__} {prim.name}"
     if boolean.bool_op != BoolOpEnum.DIFFERENCE:
         ctx.note(
             f"bool:{what}", f"WARNING: {what} is a {boolean.bool_op} boolean: only cuts are written; it is left out"
         )
-        return ""
+        return False
     if not isinstance(prim, (PrimCyl, PrimBox, PrimExtrude)):
         ctx.note(f"bool:{what}", f"WARNING: {what}: no E3D negative for this primitive; the cut is left out")
-        return ""
-    point, direction = _plate_frame(plate)
+        return False
+    return True
+
+
+def _negative_pml(prim, point, direction, scale: float, pos_suffix: str = "", extra: tuple[str, ...] = ()) -> str:
+    """The negative primitive for ``prim`` (a PrimCyl, PrimBox or PrimExtrude): ``point`` maps a model
+    point to the position written (mm), ``direction`` a model direction to the frame the ORI is
+    written in; ``pos_suffix`` follows the position (``WRT /*``), ``extra`` are further attribute
+    lines. Ends back at the owner."""
+    from ada import PrimBox, PrimCyl
+    from ada.cadit.e3d.write_mac import fmt_mm
+
     g = prim.solid_geom().geometry
     m = prim.world_matrix()
 
@@ -249,17 +275,18 @@ def _negatives(boolean, ctx: E3DEmitContext):
     loc = np.asarray(g.position.location, dtype=float)
     z_w = np.asarray(g.position.axis, dtype=float)
     x_w = np.asarray(g.position.ref_direction, dtype=float)
-    scale = _MM if plate.units == Units.M else 1.0
     z_l, x_l = direction(wdir(z_w)), direction(wdir(x_w))
+    extra_lines = [f"  {e}" for e in extra]
     if isinstance(prim, PrimCyl):
         h = float(g.height)
         centre = point(world(loc + z_w / np.linalg.norm(z_w) * h / 2))
         return "\n".join([
             "new NCYL",
-            f"  POS {_pos(centre)}",
-            f"  ORI {_ori(x_l, z_l)}",
             f"  DIAM {fmt_mm(2 * float(g.radius) * scale)}mm",
             f"  HEIG {fmt_mm(h * scale)}mm",
+            *extra_lines,
+            f"  ORI {_ori(x_l, z_l)}",
+            f"  POS {_pos(centre)}{pos_suffix}",
             "END",
         ])  # fmt: skip
     if isinstance(prim, PrimBox):
@@ -270,19 +297,21 @@ def _negatives(boolean, ctx: E3DEmitContext):
         centre = point(world(loc + xn * lx / 2 + yn * ly / 2 + zn * lz / 2))
         return "\n".join([
             "new NBOX",
-            f"  POS {_pos(centre)}",
-            f"  ORI {_ori(x_l, z_l)}",
             f"  XLEN {fmt_mm(lx * scale)}mm",
             f"  YLEN {fmt_mm(ly * scale)}mm",
             f"  ZLEN {fmt_mm(lz * scale)}mm",
+            *extra_lines,
+            f"  ORI {_ori(x_l, z_l)}",
+            f"  POS {_pos(centre)}{pos_suffix}",
             "END",
         ])  # fmt: skip
     # PrimExtrude: its profile in its own frame (origin, xdir, normal), extruded along the normal
     lines = [
         "new NXTR",
-        f"  POS {_pos(point(world(loc)))}",
-        f"  ORI {_ori(x_l, z_l)}",
         f"  HEIG {fmt_mm(float(prim.extrude_depth) * scale)}mm",
+        *extra_lines,
+        f"  ORI {_ori(x_l, z_l)}",
+        f"  POS {_pos(point(world(loc)))}{pos_suffix}",
         "new LOOP",
     ]
     for p in prim.poly.points2d:
@@ -294,3 +323,64 @@ def _negatives(boolean, ctx: E3DEmitContext):
         ]
     lines += ["END", "END"]
     return "\n".join(lines)
+
+
+# ------------------------------------------------------------------------------- beam_boolean
+
+#: The attributes a member cut's negative primitive carries. ``NAPP 2`` is what makes the negative cut
+#: the GENSEC two levels above its template (the FIXING's datum chain); without it the cut is stored
+#: but no geometry is cut. ``OBST 2`` and ``LEVE 0 10``: a hard obstruction, drawn at every level.
+MEMBER_CUT_ATTRIBUTES = ("LEVE 0 10", "OBST 2", "NAPP 2")
+
+
+def member_cut_frame(spine_start, spine_end, ydir) -> np.ndarray:
+    """The frame a member cut's FIXING (and its TMPL) has under a GENSEC, as columns (X, Y, Z):
+    Y along the member (first POINSP to second), Z the spine's YDIR made square to it (the member's
+    roll, BANG, does not turn it), X = Y x Z. A negative's ORI is written in this frame."""
+    y = np.asarray(spine_end, dtype=float) - np.asarray(spine_start, dtype=float)
+    y = y / np.linalg.norm(y)
+    z = np.asarray(ydir, dtype=float)
+    z = z - np.dot(z, y) * y
+    if np.linalg.norm(z) < 1e-9:  # YDIR along the member: any square direction will do
+        z = np.array([0.0, 0.0, 1.0]) if abs(y[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+        z = z - np.dot(z, y) * y
+    z = z / np.linalg.norm(z)
+    return np.column_stack([np.cross(y, z), y, z])
+
+
+@register_emitter("beam_boolean", "none")
+def _no_member_cuts(boolean, ctx: E3DEmitContext):
+    ctx.note("beam_boolean=none", "NOTE: member cuts are not written (convention beam_boolean=none)")
+    return ""
+
+
+@register_emitter("beam_boolean", "fixing")
+def _member_cut(boolean, ctx: E3DEmitContext):
+    """A cut of a member as the negative primitive E3D cuts a GENSEC with: under a TMPL of a FIXING
+    on the member's datum chain (JLDATU > PLDATU > FIXING > TMPL, which the writer opens once per
+    member), with :data:`MEMBER_CUT_ATTRIBUTES`. Its position is written in world coordinates
+    (``WRT /*``), its orientation in the FIXING's frame (:func:`member_cut_frame`)."""
+    beam = ctx.beam
+    if not _cut_written(boolean, beam.name, ctx):
+        return ""
+    rot = ctx.frame
+    inv_world = None
+    mb = beam.world_matrix()
+    if mb is not None:
+        inv_world = np.linalg.inv(np.asarray(mb, dtype=float))
+    scale = _MM if beam.units == Units.M else 1.0
+
+    def point(p_world):
+        p = np.asarray(p_world, dtype=float)
+        if inv_world is not None:
+            p = (inv_world @ np.append(p, 1.0))[:3]
+        return p * scale
+
+    def direction(d_world):
+        d = np.asarray(d_world, dtype=float)
+        if inv_world is not None:
+            d = inv_world[:3, :3] @ d
+        d = rot.T @ d
+        return d / np.linalg.norm(d)
+
+    return _negative_pml(boolean.primitive, point, direction, scale, " WRT /*", MEMBER_CUT_ATTRIBUTES)

@@ -528,7 +528,51 @@ class E3DWriter:
             f"  POSITION {end_pos}",
             "\n",
         ]
+        cuts = self._member_cuts(beam, name or e3d_name(beam.name), s1, s2, ori.ydir)
+        if cuts:
+            lines += [cuts, ""]
         return "\n".join(lines)
+
+    def _member_cuts(self, beam: Beam, name: str, s1, s2, ydir) -> str:
+        """The beam's cuts (its DIFFERENCE booleans) as the ``beam_boolean`` convention writes each, under
+        one datum chain on the GENSEC: JLDATU halfway along the spine, PLDATU on its neutral axis,
+        FIXING, TMPL (see :mod:`.emitters`). Empty when the beam has no cut written."""
+        from ada.cadit.e3d.emitters import (
+            E3DEmitContext,
+            member_cut_frame,
+            resolve_emitter,
+        )
+
+        booleans = getattr(beam, "booleans", None) or []
+        if not booleans:
+            return ""
+        fn = resolve_emitter("beam_boolean", self.conventions, self.emitters)
+        if fn is None:
+            return ""
+        frame = member_cut_frame(s1, s2, ydir)
+        ctx = E3DEmitContext(self, name=name, beam=beam, frame=frame)
+        negatives = [c for c in (fn(b, ctx) for b in booleans) if c]
+        if not negatives:
+            return ""
+        scale = _MM if beam.units == Units.M else 1.0
+        length = float(np.linalg.norm(np.asarray(s2, dtype=float) - np.asarray(s1, dtype=float))) * scale
+        return "\n".join(
+            [
+                name,  # back to the GENSEC: its datum chain carries the cuts
+                "new JLDATU",
+                f"  ZDIS {fmt_mm(length / 2)}mm",
+                "new PLDATU",
+                "  POSL NA",
+                "new FIXING",
+                "  CUTP U",
+                "new TMPL",
+                *negatives,
+                # back to the member's owner: a TMPL may own a GENSEC or a PANEL, so the next element
+                # would otherwise be made inside it
+                name,
+                "END",
+            ]
+        )
 
     def create_plate_pml(self, plate: Plate, name: str | None = None) -> str:
         # Note that PANEL can be created under STRU/FRMW/SBFR level
