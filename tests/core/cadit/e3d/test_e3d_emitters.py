@@ -114,3 +114,8 @@ def test_a_box_cut_is_an_nbox_at_its_centre():
 def test_the_none_convention_leaves_cuts_out_and_says_so():
     mac = E3DWriter(conventions={"plate_boolean": "none"}).write_macro(_model(_plate_with_cuts((0, 0, 1), (1, 0, 0))))
     assert "new NCYL" not in mac and "plate cut-outs are not written" in mac
+
+
+def test_a_plate_need_says_its_material_family_for_the_matcher():
+    pl = ada.Plate("pl", [(0, 0), (1, 0), (1, 1), (0, 1)], 0.01, mat="S355")
+    assert e3d_needs(_model(pl)).panels[0].material_family == "steel"

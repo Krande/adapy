@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING
 
+from ada.assets.catalogue_match import family_of_props
 from ada.base.units import Units
 from ada.cadit.e3d.write_mac import (
     _catalogue,
@@ -55,6 +56,10 @@ class PanelNeed:
     catalogue_ref: str | None
     count: int = 0
     example: str = ""
+    #: The material family of the plates of this thickness (``steel``, ``aluminium``), by their
+    #: modulus; None when they are of several, or it is not known. A matcher offers a plate of
+    #: another family only as an alternative.
+    material_family: str | None = None
 
 
 @dataclass
@@ -173,6 +178,8 @@ def e3d_needs(part: Part, writer: E3DWriter | None = None) -> E3DNeeds:
                         catalogue_ref=_catalogue(obj).get("ref"),
                         example=obj.name,
                     )
+                fam = family_of_props(_material_prop(obj.material, "E"))
+                pneed.material_family = fam if pneed.count == 0 or pneed.material_family == fam else None
                 pneed.count += 1
                 _material(obj, "panel")
 
