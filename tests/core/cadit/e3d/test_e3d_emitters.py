@@ -98,7 +98,7 @@ def test_plate_cuts_are_written_as_negatives_in_the_panel_s_frame(normal, xdir):
     assert "DIAM 200mm" in ncyl and "HEIG 200mm" in ncyl and "Z is U" in ncyl
     nxtr = after_loop.split("new NXTR")[1]
     np.testing.assert_allclose(_pos(nxtr), [1600, 300, -150], atol=0.02)
-    assert "HEIG 300mm" in nxtr and nxtr.count("new VERTEX") == 3 and "POS E 200mm N 0mm U 0mm" in nxtr
+    assert "HEIG 300mm" in nxtr and nxtr.count("new VERT\n") == 3 and "POS E 200mm N 0mm U 0mm" in nxtr
     # the negatives are the PANEL's: the PLOOP is left before the first one
     assert re.search(r"END\s+END\s+new NCYL", after_loop)
 

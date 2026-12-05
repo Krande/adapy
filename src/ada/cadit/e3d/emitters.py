@@ -286,10 +286,10 @@ def _negatives(boolean, ctx: E3DEmitContext):
         "new LOOP",
     ]
     for p in prim.poly.points2d:
-        frad = f" FRAD {fmt_mm(float(p[2]) * scale)}mm" if len(p) > 2 and p[2] else ""
         lines += [
-            "new VERTEX",
-            f"  POS E {fmt_mm(float(p[0]) * scale)}mm N {fmt_mm(float(p[1]) * scale)}mm U 0mm{frad}",
+            "new VERT",  # a LOOP's vertex (a PLOOP's is a PAVERT)
+            f"  POS E {fmt_mm(float(p[0]) * scale)}mm N {fmt_mm(float(p[1]) * scale)}mm U 0mm",
+            *([f"  FRAD {fmt_mm(float(p[2]) * scale)}mm"] if len(p) > 2 and p[2] else []),
             "END",
         ]
     lines += ["END", "END"]
