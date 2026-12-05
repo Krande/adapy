@@ -590,13 +590,43 @@ class E3DWriter:
             "new SPINE",
             f"ydir {vector_to_orientation(ydir)}",
         ]
-        for p in pts:
-            lines += ["new POINSP", f"  POSITION {_coord_e_n_u(Point(*(p - pts[0])), beam.units)}"]
+        for kind, p in self._spine_points(beam, pts):
+            rel = f"  POSITION {_coord_e_n_u(Point(*(np.asarray(p, dtype=float) - pts[0])), beam.units)}"
+            if kind == "THRU":
+                # E3D's own arc: the CURVE's position is a point ON it, between the points around it
+                lines += ["new CURVE", "  CURTYP THRU", rel]
+            else:
+                lines += ["new POINSP", rel]
         lines.append("\n")
         cuts = self._member_cuts(beam, name, pts[0], pts[-1], ydir)
         if cuts:
             lines += [cuts, ""]
         return "\n".join(lines)
+
+    @staticmethod
+    def _spine_points(beam, stations) -> list[tuple[str, tuple]]:
+        """The spine as E3D draws one: ``("POINSP", p)`` at each leg's ends and ``("THRU", m)``, a
+        CURVE at an arc's midpoint, between its two end points -- so E3D draws the exact arc, not
+        chords with a mitre at each. The sweep's stations (``stations``, arcs sampled into chords)
+        when the directrix is not a run of legs and circular arcs."""
+        segs = getattr(getattr(beam, "directrix", None), "segments", None) or []
+        names = {type(s).__name__ for s in segs}
+        if not segs or not names <= {"Edge", "ArcLine"}:
+            return [("POINSP", tuple(p)) for p in stations]
+        tol = 1e-9
+
+        def same(a, b) -> bool:
+            return float(np.linalg.norm(np.asarray(a, dtype=float) - np.asarray(b, dtype=float))) <= tol
+
+        out: list[tuple[str, tuple]] = [("POINSP", tuple(float(c) for c in segs[0].start))]
+        for s in segs:
+            if not same(s.start, out[-1][1]):
+                out.append(("POINSP", tuple(float(c) for c in s.start)))
+            if type(s).__name__ == "ArcLine":
+                out.append(("THRU", tuple(float(c) for c in s.midpoint)))
+            if not same(s.end, out[-1][1]):
+                out.append(("POINSP", tuple(float(c) for c in s.end)))
+        return out
 
     def _member_cuts(self, beam: Beam, name: str, s1, s2, ydir) -> str:
         """The beam's cuts (its DIFFERENCE booleans) as the ``beam_boolean`` convention writes each, under

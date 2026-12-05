@@ -151,3 +151,38 @@ def test_a_part_that_says_its_e3d_level_keeps_it():
     levels = {p.path.rsplit("/", 1)[-1] or "A": p.level for p in placement_plan(asm) if not p.implicit}
     assert levels == {"A": "SITE", "S": "STRU", "F": "FRMW", "B": "SBFR"}
     assert [p.level for p in placement_plan(asm) if p.implicit] == ["ZONE"]  # the level between, made
+
+
+def test_a_full_turn_revolve_cut_is_written_as_an_nrev_about_its_axis():
+    import re
+
+    from ada.cadit.e3d.write_mac import E3DWriter
+
+    pl = ada.Plate("pl", [(-0.1, -0.1), (0.1, -0.1), (0.1, 0.1), (-0.1, 0.1)], 0.03)
+    # a counterbore-like groove: radial along x, axial along y of the profile plane, turned about global z
+    prof = [(0.0, -0.005), (0.06, -0.005), (0.06, 0.02), (0.025, 0.02), (0.025, 0.0), (0.0, 0.0)]
+    pl.add_boolean(ada.PrimRevolve("rev", prof, 360.0, origin=(0, 0, 0.01), xdir=(1, 0, 0), normal=(0, -1, 0)))
+    mac = E3DWriter().write_macro(_model(pl))
+    rev = mac.split("new NREV")[1].split("new PAVERT")[0]
+    assert "ANGL 360" in rev
+    verts = [tuple(float(v) for v in m.groups()) for m in re.finditer(r"VERT\s+POS E (-?[\d.]+)mm N (-?[\d.]+)mm", rev)]
+    # written (axial, radial): profile point (u, v) mm is E v, N u (adapy may run the loop either way)
+    assert set(verts) == {(-5.0, 0.0), (-5.0, 60.0), (20.0, 60.0), (20.0, 25.0), (0.0, 25.0), (0.0, 0.0)}
+
+
+def test_a_partial_revolve_cut_is_left_out_and_said():
+    from ada.cadit.e3d.write_mac import E3DWriter
+
+    pl = ada.Plate("pl", [(-0.1, -0.1), (0.1, -0.1), (0.1, 0.1), (-0.1, 0.1)], 0.03)
+    pl.add_boolean(
+        ada.PrimRevolve(
+            "rev",
+            [(0, 0), (0.05, 0), (0.05, 0.01), (0, 0.01)],
+            90.0,
+            origin=(0, 0, 0),
+            xdir=(1, 0, 0),
+            normal=(0, -1, 0),
+        )
+    )
+    mac = E3DWriter().write_macro(_model(pl))
+    assert "new NREV" not in mac and "less than a full turn" in mac

@@ -27,12 +27,20 @@ def test_a_swept_member_s_spine_runs_through_its_bend_not_its_chord():
         [[float(v) for v in m.groups()] for m in re.finditer(rf"POSITION E {_NUM}mm N {_NUM}mm U {_NUM}mm", g)]
     )
     origin, spine = pts[0], pts[1:] + pts[0]
-    assert len(spine) > 10  # the bend sampled, not two end points
+    # legs as POINSPs at their ends, each bend E3D's own arc: a CURVE (THRU) at the arc's midpoint
+    assert g.count("new CURVE") == 2 and g.count("CURTYP THRU") == 2
     assert abs(spine[:, 2].min() - 500) < 1e-6  # the bottom of the U
-    # the bends' stations lie on their arcs (centres (500, 1000) +- 500 in x, z)
-    bend = spine[(spine[:, 2] < 999) & (spine[:, 0] < 499)]
-    assert len(bend) > 5
-    np.testing.assert_allclose(np.hypot(bend[:, 0] - 500, bend[:, 2] - 1000), 500, atol=0.01)
+    curves = (
+        np.array(
+            [
+                [float(v) for v in m.groups()]
+                for m in re.finditer(rf"CURTYP THRU\s+POSITION E {_NUM}mm N {_NUM}mm U {_NUM}mm", g)
+            ]
+        )
+        + pts[0]
+    )
+    # the arcs' midpoints lie on them (both bends round the one centre (500, 1000), radius 500)
+    np.testing.assert_allclose(np.hypot(curves[:, 0] - 500, curves[:, 2] - 1000), 500, atol=0.01)
     np.testing.assert_allclose(spine[0], [0, 0, 1500], atol=1e-6)
     np.testing.assert_allclose(spine[-1], [1000, 0, 1500], atol=1e-6)
     np.testing.assert_allclose(origin, spine[0])

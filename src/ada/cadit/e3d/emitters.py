@@ -247,7 +247,14 @@ def _cut_written(boolean, host: str, ctx: E3DEmitContext) -> bool:
             f"bool:{what}", f"WARNING: {what} is a {boolean.bool_op} boolean: only cuts are written; it is left out"
         )
         return False
-    if not isinstance(prim, (PrimCyl, PrimBox, PrimExtrude)):
+    from ada import PrimRevolve
+
+    if isinstance(prim, PrimRevolve) and abs(float(prim.revolve_angle) - 360.0) > 1e-6:
+        ctx.note(
+            f"bool:{what}", f"WARNING: {what}: a revolve of less than a full turn is not written; the cut is left out"
+        )
+        return False
+    if not isinstance(prim, (PrimCyl, PrimBox, PrimExtrude, PrimRevolve)):
         ctx.note(f"bool:{what}", f"WARNING: {what}: no E3D negative for this primitive; the cut is left out")
         return False
     return True
@@ -258,9 +265,11 @@ def _negative_pml(prim, point, direction, scale: float, pos_suffix: str = "", ex
     point to the position written (mm), ``direction`` a model direction to the frame the ORI is
     written in; ``pos_suffix`` follows the position (``WRT /*``), ``extra`` are further attribute
     lines. Ends back at the owner."""
-    from ada import PrimBox, PrimCyl
+    from ada import PrimBox, PrimCyl, PrimRevolve
     from ada.cadit.e3d.write_mac import fmt_mm
 
+    if isinstance(prim, PrimRevolve):
+        return _negative_revolution(prim, point, direction, scale, pos_suffix, extra)
     g = prim.solid_geom().geometry
     m = prim.world_matrix()
 
@@ -319,6 +328,46 @@ def _negative_pml(prim, point, direction, scale: float, pos_suffix: str = "", ex
             "new VERT",  # a LOOP's vertex (a PLOOP's is a PAVERT)
             f"  POS E {fmt_mm(float(p[0]) * scale)}mm N {fmt_mm(float(p[1]) * scale)}mm U 0mm",
             *([f"  FRAD {fmt_mm(float(p[2]) * scale)}mm"] if len(p) > 2 and p[2] else []),
+            "END",
+        ]
+    lines += ["END", "END"]
+    return "\n".join(lines)
+
+
+def _negative_revolution(
+    prim, point, direction, scale: float, pos_suffix: str = "", extra: tuple[str, ...] = ()
+) -> str:
+    """A full-turn PrimRevolve as E3D's NREV: its LOOP's outline (x ALONG the NREV's local X, y out
+    from it) revolved about local X. adapy's profile lies in its plane (``xdir`` radial, ``normal x
+    xdir`` along the axis it turns about), so the NREV's X is that axis, its Y the profile's xdir, and
+    each vertex ``(u, v)`` of the profile is written ``(v, u)``."""
+    from ada.cadit.e3d.write_mac import fmt_mm
+
+    poly = prim.poly
+    m = prim.world_matrix()
+    rot = np.eye(3) if m is None else np.asarray(m, dtype=float)[:3, :3]
+
+    def world(p):
+        p = np.asarray(p, dtype=float)
+        return p if m is None else (np.asarray(m, dtype=float) @ np.append(p, 1.0))[:3]
+
+    xdir = rot @ np.asarray(poly.xdir, dtype=float)
+    normal = rot @ np.asarray(poly.normal, dtype=float)
+    axis = np.cross(normal, xdir)
+    x_l, y_l = direction(axis), direction(xdir)
+    z_l = np.cross(x_l, y_l)
+    lines = [
+        "new NREV",
+        "  ANGL 360",
+        *[f"  {e}" for e in extra],
+        f"  ORI {_ori(x_l, z_l)}",
+        f"  POS {_pos(point(world(poly.origin)))}{pos_suffix}",
+        "new LOOP",
+    ]
+    for p in poly.points2d:
+        lines += [
+            "new VERT",
+            f"  POS E {fmt_mm(float(p[1]) * scale)}mm N {fmt_mm(float(p[0]) * scale)}mm U 0mm",
             "END",
         ]
     lines += ["END", "END"]
