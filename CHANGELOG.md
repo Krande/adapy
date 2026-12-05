@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.196.0 (2026-12-05)
+
+### Features
+
+- E3D member cuts that cut the GENSEC (beam_boolean)
+  ([#654](https://github.com/Krande/adapy/pull/654),
+  [`47d8eb7`](https://github.com/Krande/adapy/commit/47d8eb7ab167037526cfbc6c83808d9562a6f2de))
+
+
 ## v0.195.0 (2026-12-05)
 
 ### Features
