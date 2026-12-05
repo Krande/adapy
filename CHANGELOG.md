@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.195.0 (2026-12-05)
+
+### Features
+
+- E3D writer conventions (plate cuts, stepped tapers); beams land where adapy draws them; catalogue
+  alternatives in a useful order ([#653](https://github.com/Krande/adapy/pull/653),
+  [`e40207b`](https://github.com/Krande/adapy/commit/e40207b2913fac3170c3c76586d2d1911f4c1b6f))
+
+
 ## v0.194.0 (2026-12-04)
 
 ### Features
