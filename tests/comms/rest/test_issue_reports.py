@@ -314,3 +314,14 @@ def test_posting_without_a_tracker_is_skipped(monkeypatch):
     out = asyncio.run(routes.post_report_issue(object(), {"id": "r1", "summary": "s", "env": {}}))
     assert out == {"status": "skipped"}
     assert rows["r1"]["status"] == "skipped"
+
+
+def test_the_issue_reports_migration():
+    import pathlib
+
+    mig = pathlib.Path(ir.__file__).parent / "migrations"
+    assert [p.name for p in mig.glob("064_*.sql")] == ["064_issue_reports.sql"]
+    sql = (mig / "064_issue_reports.sql").read_text(encoding="utf-8")
+    assert "CREATE TABLE IF NOT EXISTS issue_reports" in sql
+    for column in ("trail", "console_errors", "env", "model", "assets", "post_status", "issue_url"):
+        assert column in sql
