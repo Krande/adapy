@@ -13,7 +13,6 @@ import {filesApi} from '@/services/api/files';
 import {pluginsApi} from '@/services/api/plugins';
 import {assetProviderCollections} from '@/services/assetScopeCollections';
 import {useConversionStore} from '@/state/conversionStore';
-import {useMeStore} from '@/state/meStore';
 import {
     IFC_SCHEMAS,
     STEP_SCHEMAS,
@@ -51,6 +50,7 @@ import {
 } from '@/utils/export/missingGeometry';
 import {requestUnmatchedMembers} from '@/utils/groups/groupRequest';
 import type {GroupMember} from '@/utils/groups/savedGroups';
+import { isAdminNow } from "@/state/role";
 
 /** A failed group export the geometry provider had nothing for, waiting on the user: request the
  *  members' geometry (then export again), or not. */
@@ -258,7 +258,7 @@ const DownloadSelectionButton: React.FC<{inMenu?: boolean}> = ({inMenu = false})
                 outcome,
                 declared: assetProviderCollections(plugins.plugins ?? []),
                 readable: providers,
-                isAdmin: useMeStore.getState().isAdmin,
+                isAdmin: isAdminNow(),
                 providerName,
             });
         } catch {

@@ -8,7 +8,6 @@ import {bindCoreShortcuts, type CoreShortcutHandler} from "@/layout/shortcuts";
 import {CORE_PANEL_IDS, toggle as togglePanel} from "@/layout/panelActions";
 import {needsPreviewCompile, useCellBuilderStore} from "@/state/cellBuilderStore";
 import {useGalleryStore} from "@/state/galleryStore";
-import {useMeStore} from "@/state/meStore";
 import {requestRender} from "@/state/perfStore";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {useTreeViewStore} from "@/state/treeViewStore";
@@ -18,6 +17,7 @@ import {groupSelectionFromKeyboard} from "@/utils/groups/groupShortcut";
 import {openLocalFilePicker} from "@/utils/scene/handlers/localOpenPlan";
 import {selectChildLevel, selectParentLevel, selectSibling} from "@/utils/tree_view/treeNavigation";
 import {toggleTreeFocus} from "@/utils/tree_view/treeKeyboard";
+import { isAdminNow } from "@/state/role";
 
 type Run = () => void | boolean;
 
@@ -62,13 +62,13 @@ export function viewerShortcutHandlers(wrap: (run: Run, when?: When) => CoreShor
         // The admin panel, toggled -- offered to the same people as Options' "Admin panel" button;
         // for anyone else the key does nothing.
         "core:toggle-admin": wrap(() => {
-            if (!useMeStore.getState().isAdmin) return false;
+            if (!isAdminNow()) return false;
             togglePanel(CORE_PANEL_IDS.admin);
         }),
         // Start / end a render-profiling session (administrators only). A render is requested so
         // the profiler sees the switch at once, not on the next camera move.
         "core:render-profiling": wrap(() => {
-            if (!useMeStore.getState().isAdmin) return false;
+            if (!isAdminNow()) return false;
             const m = useViewMetricsStore.getState();
             m.setCollectRenderMetrics(!m.collectRenderMetrics);
             requestRender();

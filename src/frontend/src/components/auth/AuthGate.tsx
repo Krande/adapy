@@ -8,6 +8,7 @@ import {subscribeSpecsToScope} from "@/state/componentSpecsStore";
 import {subscribeSimulationRunsToScope} from "@/state/simulationScopeSync";
 import {useSimulationStore} from "@/state/simulationStore";
 import {loadInitialServerState} from "@/utils/websocket/initWebSocket";
+import {ViewAsUserBanner} from "./ViewAsUser";
 import {subscribeFileListToScope} from "@/utils/scope/scopeChange";
 
 // Gates the REST-mode app behind a verified bearer token. When auth
@@ -33,7 +34,9 @@ async function loadMe(): Promise<void> {
         });
         // A tab without a scope of its own (a new window, a restarted browser) starts in the one
         // this user last browsed.
-        useScopeStore.getState().setAvailable(withProviderStore(me.scopes, me.isAdmin), recallScope(me.sub));
+        // The provider store is an admin's scope: listed by the EFFECTIVE role, so "Show as user"
+        // lists the scopes a regular user has (`state/role.ts`).
+        useScopeStore.getState().setAvailable(withProviderStore(me.scopes, useMeStore.getState().isAdmin), recallScope(me.sub));
         if (me.sub) followScope(me.sub);
     } catch (err) {
         console.warn("failed to load /api/me", err);
@@ -92,7 +95,14 @@ const AuthGate: React.FC<{children: React.ReactNode}> = ({children}) => {
         };
     }, [enabled]);
 
-    if (!enabled || signedIn) return <>{children}</>;
+    if (!enabled || signedIn) {
+        return (
+            <>
+                {children}
+                <ViewAsUserBanner/>
+            </>
+        );
+    }
     if (!ready) {
         return (
             <div className="flex h-full w-full items-center justify-center bg-gray-900 text-white text-sm">

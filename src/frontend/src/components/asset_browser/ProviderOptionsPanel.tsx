@@ -26,9 +26,9 @@ import {
 import type { PluginJobOption } from "@/components/admin/pluginOptionFields";
 import { providerIdTitle } from "@/assets/providerNames";
 import { DEFAULT_CHOICES_REFRESH, type AssetRequestOptions } from "@/services/assetScopeCollections";
-import { useMeStore } from "@/state/meStore";
 import { useProviderName } from "@/state/providerNamesStore";
 import { choicesJobs, readProviderOptions, saveProviderOptions } from "@/services/providerOptions";
+import { useIsAdmin } from "@/state/role";
 
 /** One shared "nothing stored" value, so a section's draft is not reset on every render. */
 const NOTHING_SET: ProviderOptionValues = Object.freeze({});
@@ -317,7 +317,7 @@ const ProviderOptionsPanel: React.FC<{
   providers: ReadonlyMap<string, AssetRequestOptions>;
   deps: (onStage: (s: string) => void) => CollectionRequestDeps;
 }> = ({ scope, collection, providers, deps }) => {
-  const isAdmin = useMeStore((s) => s.isAdmin);
+  const isAdmin = useIsAdmin();
   const [doc, setDoc] = useState<ProviderOptionsDoc | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);

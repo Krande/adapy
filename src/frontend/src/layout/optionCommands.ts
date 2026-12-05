@@ -20,7 +20,6 @@ import {appearanceIsDefault, useAppearanceStore} from "@/state/appearanceStore";
 import {useExecutionPreferenceStore} from "@/state/executionPolicyStore";
 import {ENGINE_LABELS, EXEC_ENGINES, EXEC_OPERATIONS, OPERATION_LABELS, type ExecEngine} from "@/services/compute/executionPolicyModel";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
-import {useMeStore} from "@/state/meStore";
 import {useModelState} from "@/state/modelState";
 import {useOptionsStore} from "@/state/optionsStore";
 import {usePerfStore, requestRender} from "@/state/perfStore";
@@ -41,6 +40,7 @@ import {CORE_PANEL_IDS, reveal as revealPanel} from "./panelActions";
 import type {SettingsSectionId} from "@/components/settings/settingsSections";
 import {settingsHost, showSettingsTab} from "@/components/settings/settingsTab";
 import {revealInScroller} from "@/utils/dom/revealInScroller";
+import { isAdminNow } from "@/state/role";
 
 /** The id of the command for option `id`: `core:option.<id>`; a choice's values add `.<value>`. */
 export const optionCommandId = (id: string, value?: string): string => `core:option.${id}${value === undefined ? "" : `.${value}`}`;
@@ -215,7 +215,7 @@ export function optionDescriptors(): OptionDescriptor[] {
       const setter = `set${key[0].toUpperCase()}${key.slice(1)}`;
       return {
         kind: "toggle", id: `metrics-${key}`, title: label, group: "Performance", keywords: ["admin", "metrics", "profiling", "fps", ...GEN],
-        setters: [setter], when: () => useMeStore.getState().isAdmin,
+        setters: [setter], when: () => isAdminNow(),
         get: () => useViewMetricsStore.getState()[key],
         set: (v) => (useViewMetricsStore.getState() as unknown as Record<string, (b: boolean) => void>)[setter](v),
       };

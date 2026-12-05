@@ -771,7 +771,11 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          `client_uploads` (a client may PUT declared suffixes under a declared prefix of the
 //          plugin's `_derived/<plugin>/`, through the ordinary blob route) and `stamp_user` (a
 //          job's options carry `_submitted_by`). Additive: a spec without them is unchanged.
-export const PLUGIN_API_VERSION = "1.46.0";
+// 1.47.0 — The role the UI renders for, from `@/viewer-core/app`: `useIsAdmin()`, `isAdminNow()` and
+//          `useViewAsUser()` (state/role.ts). An admin's "Show as user" makes every admin-vs-user branch
+//          render the regular user's version; a plugin that reads the role from these follows it, one
+//          that reads /api/me or a token does not. UI only: the API keeps the real rights. Additive.
+export const PLUGIN_API_VERSION = "1.47.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(

@@ -5,7 +5,6 @@ import React, { useSyncExternalStore } from "react";
 import { listToastSlots, subscribeToastSlots, toastSlotsVersion } from "@/layout/toastSlots";
 import { useConversionStore } from "@/state/conversionStore";
 import { useCompressionStore } from "@/state/compressionStore";
-import { useMeStore } from "@/state/meStore";
 import { useLoadQueueStore } from "@/state/loadQueueStore";
 import { useGalleryStore } from "@/state/galleryStore";
 import { eitherClaimed, withoutClaimed, type IsClaimed } from "./claimedLoads";
@@ -15,6 +14,7 @@ import { CompressionToast } from "./conversionProgress/CompressionToast";
 import { UnifiedToast } from "./conversionProgress/UnifiedToast";
 import { ErrorStack } from "./conversionProgress/errors";
 import { toastRows } from "./conversionProgress/toastRows";
+import { isAdminNow } from "@/state/role";
 
 export interface ConversionProgressProps {
     /** Loads whose progress the host tells elsewhere, left out of the toast, in addition to
@@ -73,7 +73,7 @@ const ConversionProgress: React.FC<ConversionProgressProps> = ({isClaimed: hostC
     // internally and returns null whenever no audits are running,
     // so an empty container is invisible. The toast + sweeps only
     // render when there's actually something to show.
-    const isAdmin = useMeStore.getState().isAdmin;
+    const isAdmin = isAdminNow();
     const toastSlots = listToastSlots();
     if (allVisible.length === 0 && visibleSweeps.length === 0 && !loadQueueActive && !isAdmin && toastSlots.length === 0) {
         return null;

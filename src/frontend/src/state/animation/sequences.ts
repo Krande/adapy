@@ -57,9 +57,9 @@ import {cameraDirector, viewShot} from "./cameraDirector";
 import {applyLockToViewDefault, putSceneCamera, SEQUENCE_CAMERA_PREFIX, setLookThrough, useSceneCameras} from "./sceneCameras";
 import {registerTimelineTrack} from "./timelineStore";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
-import {useMeStore} from "@/state/meStore";
 import {useScopeStore} from "@/state/scopeStore";
 import {deleteSteps, retimeSteps, sequenceSummary, type SequenceSummary} from "./sequenceEdits";
+import { isAdminNow } from "@/state/role";
 
 export interface SequencesState {
     /** Recording: since when, and what so far. */
@@ -690,7 +690,7 @@ export async function saveSequenceAs(name: string): Promise<string | null> {
 export function sequenceWriteRefusal(): string | null {
     const scope = useScopeStore.getState().current;
     if (!scope || scope.kind === "user" || scope.kind === "project") return null;
-    return useMeStore.getState().isAdmin ? null : `Only an administrator changes the files of ${scope.name}`;
+    return isAdminNow() ? null : `Only an administrator changes the files of ${scope.name}`;
 }
 
 /** Save a stored sequence as a JSON download, without opening it. */

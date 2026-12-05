@@ -16,8 +16,8 @@ import { assetProviderCollections } from "@/services/assetScopeCollections";
 import { loaderFor } from "@/state/assetBrowserLoader";
 import { useAssetBrowserStore } from "@/state/assetBrowserStore";
 import type { GeometryCheckFlowDeps } from "@/state/clashCheckStore";
-import { useMeStore } from "@/state/meStore";
 import { resolveElementRows } from "@/utils/groups/groupAssetRows";
+import { isAdminNow } from "@/state/role";
 
 export async function geometryRequestDeps(
   scope: string,
@@ -34,7 +34,7 @@ export async function geometryRequestDeps(
       const plugins = await pluginsApi.listBackendPlugins().catch(() => ({ plugins: [] as unknown[] }));
       return assetProviderCollections(plugins.plugins ?? []).find((p) => p.providerId === provider)?.nodeRequest ?? null;
     },
-    isAdmin: useMeStore.getState().isAdmin,
+    isAdmin: isAdminNow(),
     resolveRows: (s, members) => resolveElementRows(s, members),
     // Jobs go to the global toast, exactly as the saved group's "Request geometry…" sends them.
     request: requestDeps((stage) => onStage(stage), trackJob),

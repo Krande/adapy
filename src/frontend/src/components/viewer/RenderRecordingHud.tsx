@@ -1,7 +1,7 @@
 import React, {useEffect, useState} from "react";
-import {useMeStore} from "@/state/meStore";
 import {useViewMetricsStore} from "@/state/viewMetricsStore";
 import {type LiveProfile, renderProfiler} from "@/utils/scene/renderProfiler";
+import { useIsAdmin } from "@/state/role";
 
 // Shown while a render-profiling session records (Shift+R, or the Performance
 // option): that it is recording, for how long, and the live frame rate and
@@ -23,7 +23,7 @@ function fpsClass(fps: number): string {
 
 const RenderRecordingHud: React.FC = () => {
     const on = useViewMetricsStore((s) => s.collectRenderMetrics);
-    const isAdmin = useMeStore((s) => s.isAdmin);
+    const isAdmin = useIsAdmin();
     const [live, setLive] = useState<LiveProfile | null>(null);
 
     useEffect(() => {

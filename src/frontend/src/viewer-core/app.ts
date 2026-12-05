@@ -204,6 +204,14 @@ export {
 export type { PanelTheme, ThemePresetId } from "@/state/themeStore";
 
 // ---------------------------------------------------------------------------
+// The signed-in user's role, as the UI renders for it (1.47.0). The ONE role check: an admin's,
+// unless they turned on "Show as user", when every admin-vs-user branch -- core's and a plugin's --
+// renders the regular user's version. A plugin reads the role here, never from /api/me or a token,
+// or its admin controls stay on in the "user" view. UI only: the API keeps the real rights.
+// ---------------------------------------------------------------------------
+export { isAdminNow, useIsAdmin, useViewAsUser } from "@/state/role";
+
+// ---------------------------------------------------------------------------
 // File classification. What a filename means (FEA result, streaming FEA result,
 // loadable geometry) is core's call — a shell that re-derives it will drift.
 //
