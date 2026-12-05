@@ -119,3 +119,33 @@ def test_the_none_convention_leaves_cuts_out_and_says_so():
 def test_a_plate_need_says_its_material_family_for_the_matcher():
     pl = ada.Plate("pl", [(0, 0), (1, 0), (1, 1), (0, 1)], 0.01, mat="S355")
     assert e3d_needs(_model(pl)).panels[0].material_family == "steel"
+
+
+def test_a_section_given_as_a_rectangular_outline_is_asked_for_as_a_flat_bar():
+    from ada.api.curves import CurvePoly2d
+    from ada.sections.categories import BaseTypes
+
+    outline = CurvePoly2d([(0, -0.006), (0, 0), (0.04, 0), (0.04, -0.006)], origin=(0, 0, 0), xdir=(1, 0, 0), normal=(0, 0, 1))
+    sec = ada.Section("FB_outline", sec_type=BaseTypes.POLY, outer_poly=outline)
+    need = e3d_needs(_model(ada.Beam("bm", (0, 0, 0), (1, 0, 0), sec))).sections[0]
+    assert need.type == BaseTypes.FLATBAR.value == "FB"
+    assert need.dims_mm == pytest.approx({"h": 6.0, "w_top": 40.0, "w_btn": 40.0})
+
+
+def test_a_part_that_says_its_e3d_level_keeps_it():
+    from ada.cadit.e3d.placement import placement_plan
+
+    stru = ada.Part("S")
+    stru.metadata["e3d_level"] = "STRU"
+    frmw = ada.Part("F")
+    frmw.metadata["e3d_level"] = "FRMW"
+    sub = ada.Part("B")
+    sub.metadata["e3d_level"] = "SBFR"
+    sub.add_beam(ada.Beam("bm", (0, 0, 0), (1, 0, 0), "IPE300"))
+    frmw.add_part(sub)
+    stru.add_part(frmw)
+    asm = ada.Assembly("A")
+    asm.add_part(stru)  # by depth alone S would be a ZONE, F a STRU, B a FRMW
+    levels = {p.path.rsplit("/", 1)[-1] or "A": p.level for p in placement_plan(asm) if not p.implicit}
+    assert levels == {"A": "SITE", "S": "STRU", "F": "FRMW", "B": "SBFR"}
+    assert [p.level for p in placement_plan(asm) if p.implicit] == ["ZONE"]  # the level between, made

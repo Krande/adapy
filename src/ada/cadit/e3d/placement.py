@@ -28,6 +28,11 @@ if TYPE_CHECKING:
 
 #: E3D's structural design levels, top down.
 E3D_LEVELS: tuple[str, ...] = ("SITE", "ZONE", "STRU", "FRMW", "SBFR")
+#: A part's metadata key naming the E3D level it is (``STRU``, ``FRMW``, ...): a model read from E3D
+#: keeps its structure where the part's depth alone would put it at another level. A level above
+#: what its depth allows is ignored (E3D's levels only go down: SITE > ZONE > STRU > FRMW > SBFR).
+LEVEL_KEY = "e3d_level"
+
 #: The levels that may own a GENSEC or a PANEL.
 GEOMETRY_LEVELS: tuple[str, ...] = ("FRMW", "SBFR")
 
@@ -151,6 +156,18 @@ def placement_plan(
         if prune_empty and not _holds_geometry(p):
             return
         beams, plates = _direct_geometry(p)
+        declared = str((getattr(p, "metadata", None) or {}).get(LEVEL_KEY) or "").upper()
+        if declared in E3D_LEVELS and E3D_LEVELS.index(declared) > E3D_LEVELS.index(level):
+            # A part that says which E3D level it is (a model read from E3D) keeps it: the levels
+            # between are made implicit, as for geometry held too high up.
+            lvl = level
+            while lvl != declared:
+                implicit = E3DPlacement(
+                    path=path, name=namer.take(f"{p.name}_{lvl}"), level=lvl, parent=parent, implicit=True
+                )
+                plan.append(implicit)
+                parent, lvl = implicit.name, _next_level(lvl)
+            level = declared
         me = E3DPlacement(path=path, name=namer.take(p.name, parent), level=level, parent=parent)
         plan.append(me)
         holder = me
