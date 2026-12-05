@@ -341,19 +341,27 @@ async def _plan_staging(pool, storage, scope: str, spec: dict, now: datetime) ->
         return [], []
     since = min(g["newest"] for g in old.values()) - timedelta(days=1)
     live_since, running_keys = await _in_flight_staging(pool, since)
+    # ONLY ORPHANED STAGING GOES (``staging_classes``). Age alone once took everything old -- a
+    # finished export a sweep had stopped waiting for went with the leftovers. Now a group that is
+    # the newest export of its collection and target (``publishable``) is kept and listed with the
+    # reason, as is one a job or live run may still own (``in_use``); publishing or discarding a
+    # publishable one is the admin's call, in the Sources tab.
+    from ..staging_classes import IN_USE, ORPHANED, classify_staging
+    from ..staging_report import read_summaries
+
+    summaries = await read_summaries(storage, scope_obj)
+    flying = {sid for sid in old if any(sid in k for k in running_keys)}
+    classes = classify_staging(old, summaries, now=now, in_flight_ids=flying, live_since=live_since)
     items, protected = [], []
     for sid, g in sorted(old.items()):
-        why = None
-        if live_since is not None and live_since <= g["newest"]:
-            why = "a sweep that started before its last write is still running"
-        elif any(sid in k for k in running_keys):
-            why = "a queued or running job names it"
+        c = classes[sid]
         doc = {"scope": scope, "staging_id": sid, "files": len(g["keys"]), "bytes": g["bytes"],
-               "newest": g["newest"].isoformat()}  # fmt: skip
-        if why:
-            protected.append({**doc, "reason": why})
+               "newest": g["newest"].isoformat(), "class": c["class"]}  # fmt: skip
+        if c["class"] == ORPHANED:
+            items.append({**doc, "keys": g["keys"], "reason": c["reason"]})
         else:
-            items.append({**doc, "keys": g["keys"]})
+            why = c["reason"] if c["class"] == IN_USE else f"{c['reason']}: publish or discard it in the Sources tab"
+            protected.append({**doc, "reason": why})
     return items, protected
 
 

@@ -241,6 +241,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 db_retention_loop(app.state.db_pool),
                 name="db-retention",
             )
+        # Staging retention: once a day, the orphaned staging older than its setting -- a dry run
+        # that only records what it would delete unless an admin turned that off. Idle until set.
+        app.state.staging_retention_task = None
+        if app.state.db_pool is not None:
+            from .staging_retention import staging_retention_loop
+
+            app.state.staging_retention_task = asyncio.create_task(
+                staging_retention_loop(app.state.db_pool, storage),
+                name="staging-retention",
+            )
         # Stale-worker GC. A pod that crashes / scales down can leave its registry entry behind
         # (unregister_worker is best-effort); without pruning these accumulate and pollute the
         # capability matrix. Drop entries unseen for WORKER_PRUNE_AFTER_S (2 days), checked hourly.
@@ -313,6 +323,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "issue_bot_task",
             "profile_parser_task",
             "db_retention_task",
+            "staging_retention_task",
             "worker_prune_task",
             "worker_registry_task",
             "job_cleanup_task",

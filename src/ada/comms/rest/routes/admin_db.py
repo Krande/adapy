@@ -176,6 +176,47 @@ async def admin_db_retention_set(request: Request, user: User = Depends(auth_mod
     return JSONResponse({"retention": saved, "last_run": await si.get_retention_last_run(pool)})
 
 
+# --- staging retention (``staging_retention.py``): orphaned staging, dry run unless told ---------
+
+
+@router.get("/db/staging-retention")
+async def admin_db_staging_retention(request: Request) -> JSONResponse:
+    from .. import staging_retention as sr
+
+    pool = require_pool(request)
+    return JSONResponse({"retention": await sr.get_staging_retention(pool), "last_run": await sr.get_last_run(pool)})
+
+
+@router.put("/db/staging-retention")
+async def admin_db_staging_retention_set(
+    request: Request, user: User = Depends(auth_module.current_user)
+) -> JSONResponse:
+    """``{older_than_days: days|null, dry_run: true|false}``; ``dry_run`` defaults to true."""
+    from .. import staging_retention as sr
+
+    pool = require_pool(request)
+    try:
+        saved = await sr.set_staging_retention(pool, await _body(request), updated_by=user.sub)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse({"retention": saved, "last_run": await sr.get_last_run(pool)})
+
+
+@router.post("/db/staging-retention/run")
+async def admin_db_staging_retention_run(
+    request: Request, ctx: RestContext = Depends(rest_context), user: User = Depends(auth_module.current_user)
+) -> JSONResponse:
+    """Run the staging retention now, as its daily tick would (its own ``dry_run`` decides whether
+    anything is deleted). 400 while it has no ``older_than_days``."""
+    from .. import staging_retention as sr
+
+    pool = require_pool(request)
+    record = await sr.staging_retention_tick(pool, ctx.storage, force=True)
+    if record is None:
+        raise HTTPException(status_code=400, detail="staging retention is off: set older_than_days first")
+    return JSONResponse({"last_run": record})
+
+
 # --- attribute-index shares ---------------------------------------------------------------------
 
 #: The kinds of scope a partition may be shared into. Not a corpus: corpora are admin-only
