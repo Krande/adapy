@@ -634,9 +634,10 @@ class E3DWriter:
         FIXING, TMPL (see :mod:`.emitters`). Empty when the beam has no cut written.
 
         ``stations``: a curved spine's points in order (a sweep's). E3D places the JLDATU ZDIS ALONG
-        the spine and frames the FIXING by the spine's tangent there, so the datum goes at the station
-        nearest half the spine's length and the frame takes the tangent at it -- the chord's direction
-        turned a bent member's cuts by up to half its bend."""
+        the spine and frames the FIXING by the spine's direction there; on a curve the datum goes at
+        the spine's START (ZDIS 0), framed by its first leg -- where E3D's own models put a bent
+        member's cut datum, and the one place the frame needs no tangent of the curve. The chord's
+        midpoint and direction turned a bent member's cuts by up to half its bend."""
         from ada.cadit.e3d.emitters import (
             E3DEmitContext,
             member_cut_frame,
@@ -652,13 +653,8 @@ class E3DWriter:
         scale = _MM if beam.units == Units.M else 1.0
         if stations is not None and len(stations) > 2:
             pts = np.asarray(stations, dtype=float)
-            seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
-            run = np.concatenate([[0.0], np.cumsum(seg)])
-            k = int(np.argmin(np.abs(run - run[-1] / 2)))
-            k = min(max(k, 1), len(pts) - 2)
-            tangent = pts[k + 1] - pts[k - 1]  # the central difference: the arc's tangent at the station
-            frame = member_cut_frame(pts[k], pts[k] + tangent, ydir)
-            zdis = float(run[k]) * scale
+            frame = member_cut_frame(pts[0], pts[1], ydir)
+            zdis = 0.0
         else:
             frame = member_cut_frame(s1, s2, ydir)
             zdis = float(np.linalg.norm(np.asarray(s2, dtype=float) - np.asarray(s1, dtype=float))) * scale / 2
