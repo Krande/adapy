@@ -17,7 +17,9 @@ def test_a_bend_whose_arc_fills_its_legs_keeps_its_radius():
     segs = bm.directrix.segments
     arcs = [s for s in segs if type(s).__name__ == "ArcLine"]
     assert len(arcs) == 1
-    straight = sum(float(np.linalg.norm(np.asarray(s.end) - np.asarray(s.start))) for s in segs if type(s).__name__ == "Edge")
+    straight = sum(
+        float(np.linalg.norm(np.asarray(s.end) - np.asarray(s.start))) for s in segs if type(s).__name__ == "Edge"
+    )
     assert straight < 0.01  # the arc runs (nearly) end to end
     mid = np.asarray(arcs[0].midpoint, dtype=float)
     centre_dist = np.linalg.norm(mid - corner)

@@ -17,13 +17,13 @@ from typing import TYPE_CHECKING
 
 from ada.assets.catalogue_match import family_of_props
 from ada.base.units import Units
-from ada.sections.categories import BaseTypes
 from ada.cadit.e3d.write_mac import (
     _catalogue,
     _geometry_children,
     panel_section_key,
     walk_hierarchy,
 )
+from ada.sections.categories import BaseTypes
 
 if TYPE_CHECKING:
     from ada import Beam, Part, Plate

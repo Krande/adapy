@@ -12,7 +12,11 @@ import ada
 def _cut_plate():
     pl = ada.Plate("pl", [(0, 0), (2, 0), (2, 1), (0, 1)], 0.01, origin=(10, 20, 5))
     pl.add_boolean(ada.PrimCyl("hole", (10.5, 20.5, 4.9), (10.5, 20.5, 5.1), 0.1))
-    pl.add_boolean(ada.PrimExtrude("tri", [(0, 0), (0.2, 0), (0.1, 0.2)], 0.3, normal=(0, 0, 1), origin=(11.5, 20.3, 4.85), xdir=(1, 0, 0)))
+    pl.add_boolean(
+        ada.PrimExtrude(
+            "tri", [(0, 0), (0.2, 0), (0.1, 0.2)], 0.3, normal=(0, 0, 1), origin=(11.5, 20.3, 4.85), xdir=(1, 0, 0)
+        )
+    )
     return pl
 
 

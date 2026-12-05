@@ -85,7 +85,11 @@ def _axis2_matrix_2d(pos) -> np.ndarray:
     if pos is None:
         return m
     loc = np.asarray(pos.Location.Coordinates, dtype=float)
-    x = np.asarray(pos.RefDirection.DirectionRatios, dtype=float) if getattr(pos, "RefDirection", None) else np.array([1.0, 0.0])
+    x = (
+        np.asarray(pos.RefDirection.DirectionRatios, dtype=float)
+        if getattr(pos, "RefDirection", None)
+        else np.array([1.0, 0.0])
+    )
     x = x / np.linalg.norm(x)
     m[:2, 0], m[:2, 1], m[:2, 2] = x, np.array([-x[1], x[0]]), loc
     return m

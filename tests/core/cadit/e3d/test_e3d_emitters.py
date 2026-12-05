@@ -125,7 +125,9 @@ def test_a_section_given_as_a_rectangular_outline_is_asked_for_as_a_flat_bar():
     from ada.api.curves import CurvePoly2d
     from ada.sections.categories import BaseTypes
 
-    outline = CurvePoly2d([(0, -0.006), (0, 0), (0.04, 0), (0.04, -0.006)], origin=(0, 0, 0), xdir=(1, 0, 0), normal=(0, 0, 1))
+    outline = CurvePoly2d(
+        [(0, -0.006), (0, 0), (0.04, 0), (0.04, -0.006)], origin=(0, 0, 0), xdir=(1, 0, 0), normal=(0, 0, 1)
+    )
     sec = ada.Section("FB_outline", sec_type=BaseTypes.POLY, outer_poly=outline)
     need = e3d_needs(_model(ada.Beam("bm", (0, 0, 0), (1, 0, 0), sec))).sections[0]
     assert need.type == BaseTypes.FLATBAR.value == "FB"
