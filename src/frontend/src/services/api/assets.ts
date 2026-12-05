@@ -215,10 +215,12 @@ export const assetsApi = {
 
   /** What is staged and not yet published, grouped by staging id -- the store's
    *  memory of a request or upload nobody finished publishing. */
-  async listStaging(scope: ScopeUrl): Promise<{
-    staged: { staging_id: string; files: { file: string; key: string; size: number | null }[]; size: number }[];
+  async listStaging(scope: ScopeUrl, opts: { classify?: boolean } = {}): Promise<{
+    staged: WireStagedGroup[];
+    /** With `classify`: bytes and groups per class. */
+    totals?: Partial<Record<StagingClass | "unknown", { groups: number; bytes: number }>>;
   }> {
-    const r = await authedFetch(`${base(scope)}/staging`);
+    const r = await authedFetch(`${base(scope)}/staging${opts.classify ? "?classify=1" : ""}`);
     return jsonOrThrow(r, "listStaging");
   },
 
@@ -227,6 +229,13 @@ export const assetsApi = {
     const q = stagingId ? `?staging_id=${encodeURIComponent(stagingId)}` : "";
     const r = await authedFetch(`${base(scope)}/staging${q}`, { method: "DELETE" });
     return jsonOrThrow(r, "clearStaging");
+  },
+
+  /** Delete every staged group the server classifies orphaned at this moment -- never a
+   *  publishable or in-use one (`DELETE /assets/staging?only=orphaned`). */
+  async discardOrphanedStaging(scope: ScopeUrl): Promise<{ ok: boolean; deleted: number; groups: number; failed: string[] }> {
+    const r = await authedFetch(`${base(scope)}/staging?only=orphaned`, { method: "DELETE" });
+    return jsonOrThrow(r, "discardOrphanedStaging");
   },
 
   /** Every file in this scope's asset areas -- published, staged and cached builds -- classified. */
@@ -319,6 +328,23 @@ export interface WireAssetFile {
   provider?: string;
   node?: string | null;
   fingerprint?: string;
+}
+
+/** What a staged group IS (`ada.comms.rest.staging_classes`): a finished export never published
+ *  (`publishable`), one nothing will publish (`orphaned`), or one a job or live run may own (`in_use`). */
+export type StagingClass = "publishable" | "orphaned" | "in_use";
+
+/** One `assets/_staging/<id>/` group; the class fields only with `listStaging(…, {classify: true})`. */
+export interface WireStagedGroup {
+  staging_id: string;
+  files: { file: string; key: string; size: number | null }[];
+  size: number;
+  class?: StagingClass | null;
+  reason?: string | null;
+  newest?: string | null;
+  collection?: string | null;
+  target?: string | null;
+  produced_at?: string | null;
 }
 
 export interface WireAssetFiles {

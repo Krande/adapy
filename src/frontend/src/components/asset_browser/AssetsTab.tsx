@@ -40,7 +40,6 @@ import AssetTree, { type SetEditing } from "./AssetTree";
 import { ancestorsOf } from "@/assets/hierarchy";
 import { formatRevision } from "./format";
 import ChangeRunsPanel from "./ChangeRunsPanel";
-import AttributeSearchSection from "./AttributeSearchSection";
 import RequestCollection, { requestDeps } from "./RequestCollection";
 import TreeLegend from "./TreeLegend";
 import ProviderOptionsPanel from "./ProviderOptionsPanel";
@@ -58,6 +57,7 @@ import { AssetRowMenu } from "./assetsTab/AssetRowMenu";
 import { RequestPicker } from "./assetsTab/RequestControls";
 import { useNodeRequests, useProviderRequestSpecs } from "./assetsTab/useNodeRequests";
 import { useSavedTreeView } from "./assetsTab/useSavedTreeView";
+import { useIsAdmin } from "@/state/role";
 
 export { realDeliveryDeps } from "./assetsTab/delivery";
 export { requestRowLoad } from "./assetsTab/loads";
@@ -402,7 +402,7 @@ const AssetsTab: React.FC = () => {
 
     // Which providers can be asked for ONE node (`asset_node_request`), read off the live specs, and
     // which declare request options for this collection (`./assetsTab/useNodeRequests`).
-    const isAdmin = useMeStore((s) => s.isAdmin);
+    const isAdmin = useIsAdmin();
     const { nodeRequests, collectionOptionProviders } = useProviderRequestSpecs(scope, collection);
     // Per node, so a request keeps its progress while the user looks at other rows.
     const nodeRequestsFor = useNodeRequests(view, scope, isAdmin, nodeRequests, () => loader.refresh(scope));
@@ -432,8 +432,6 @@ const AssetsTab: React.FC = () => {
                     scope={scope}
                     onPublished={(c) => void onPublished(c)}
                     onChanged={() => void loader.refresh(scope)}
-                    // Every collection of every provider, so not on the toolbar of the tree's one.
-                    belowRequest={<AttributeSearchSection />}
                 />
                 <ChangeRunsPanel
                     scope={scope}
