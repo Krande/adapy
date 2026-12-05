@@ -401,6 +401,8 @@ def _finish_native(model, glb_path: pathlib.Path, params) -> None:
             extras["procedural_doc"] = doc
     if params.gltf_asset_extras_dict:
         extras.update(params.gltf_asset_extras_dict)
+    # The record writer draws in the model's own frame: Z up (the scene writer says the same).
+    extras.setdefault("up_axis", "Z")
     try:
         guid = model.get_assembly().guid
     except Exception:  # noqa: BLE001 - a part outside an assembly has no lineage anchor

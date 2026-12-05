@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING
 
+from ada.assets.catalogue_match import family_of_props
 from ada.base.units import Units
 from ada.cadit.e3d.write_mac import (
     _catalogue,
@@ -25,6 +26,7 @@ from ada.cadit.e3d.write_mac import (
 
 if TYPE_CHECKING:
     from ada import Beam, Part, Plate
+    from ada.cadit.e3d.write_mac import E3DWriter
 
 _MM = 1_000.0
 
@@ -54,6 +56,10 @@ class PanelNeed:
     catalogue_ref: str | None
     count: int = 0
     example: str = ""
+    #: The material family of the plates of this thickness (``steel``, ``aluminium``), by their
+    #: modulus; None when they are of several, or it is not known. A matcher offers a plate of
+    #: another family only as an alternative.
+    material_family: str | None = None
 
 
 @dataclass
@@ -129,9 +135,16 @@ def _material_need(material) -> MaterialNeed:
     )
 
 
-def e3d_needs(part: Part) -> E3DNeeds:
-    """Every distinct section, plate thickness and material an E3D macro of ``part`` references."""
+def e3d_needs(part: Part, writer: E3DWriter | None = None) -> E3DNeeds:
+    """Every distinct section, plate thickness and material an E3D macro of ``part`` references.
+
+    With ``writer``, as that writer writes it: an object its conventions write as other objects
+    (:mod:`ada.cadit.e3d.emitters`; a tapered girder as plates, say) needs what those need."""
     from ada import Beam, Plate
+
+    def objects(node):
+        for obj in _geometry_children(node):
+            yield from (writer.expanded(obj) if writer is not None else (obj,))
 
     sections: dict[str, SectionNeed] = {}
     panels: dict[str, PanelNeed] = {}
@@ -147,7 +160,7 @@ def e3d_needs(part: Part) -> E3DNeeds:
         need.count += 1
 
     for node in walk_hierarchy(part):
-        for obj in _geometry_children(node):
+        for obj in objects(node):
             if isinstance(obj, Beam):
                 need = sections.get(obj.section.name)
                 if need is None:
@@ -165,6 +178,8 @@ def e3d_needs(part: Part) -> E3DNeeds:
                         catalogue_ref=_catalogue(obj).get("ref"),
                         example=obj.name,
                     )
+                fam = family_of_props(_material_prop(obj.material, "E"))
+                pneed.material_family = fam if pneed.count == 0 or pneed.material_family == fam else None
                 pneed.count += 1
                 _material(obj, "panel")
 

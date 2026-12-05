@@ -3,9 +3,9 @@ import React, {useEffect, useMemo, useState} from "react";
 import {ModalButton, ModalFrame} from "@/components/ui/ModalFrame";
 import {alertDialog, errorText} from "@/plugins/dialogs";
 import {viewerApi} from "@/services/viewerApi";
-import {useMeStore} from "@/state/meStore";
 import {type ScopeOption, scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {defaultUploadScope, folderChoices, storedKey, uploadScopes} from "@/utils/fileDrop/dropLogic";
+import { useIsAdmin } from "@/state/role";
 
 // "Store dropped files": where files dropped on the window are kept (a scope and a folder in it),
 // whether they are opened once stored, and -- for GLB / glTF, which open without the server --
@@ -28,7 +28,7 @@ const scopeKeyOf = (s: ScopeOption) => `${s.kind}:${s.id ?? ""}`;
 export const StoreDroppedFilesDialog: React.FC<StoreDroppedFilesDialogProps> = ({files, allLocal, onCancel, onOpenLocal, onDone}) => {
     const available = useScopeStore((s) => s.available);
     const current = useScopeStore((s) => s.current);
-    const isAdmin = useMeStore((s) => s.isAdmin);
+    const isAdmin = useIsAdmin();
     const offered = useMemo(() => uploadScopes(available, current, isAdmin), [available, current, isAdmin]);
     const [scope, setScope] = useState<ScopeOption | null>(() => defaultUploadScope(offered, current));
     const [folders, setFolders] = useState<string[]>([]);

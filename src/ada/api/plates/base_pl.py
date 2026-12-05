@@ -167,14 +167,13 @@ class Plate(BackendGeom):
 
     def shell_geom(self) -> Geometry:
         import ada.geom.surfaces as geo_su
-        from ada.geom.booleans import BooleanOperation
         from ada.geom.placement import Axis2Placement3D
 
         outer_curve = self.poly.curve_geom()
         place = Axis2Placement3D(self.poly.orientation.origin, axis=self.poly.normal, ref_direction=self.poly.xdir)
         face = geo_su.CurveBoundedPlane(geo_su.Plane(place), outer_curve, inner_boundaries=[])
 
-        booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in self.booleans]
+        booleans = [x.operation(self) for x in self.booleans]
         return Geometry(self.guid, face, self.color, bool_operations=booleans)
 
     def solid_geom(self) -> Geometry:
@@ -182,7 +181,6 @@ class Plate(BackendGeom):
 
         import ada.geom.solids as geo_so
         import ada.geom.surfaces as geo_su
-        from ada.geom.booleans import BooleanOperation
         from ada.geom.placement import Axis2Placement3D
 
         # In the local system of the plate. Consumers that need world coordinates apply the absolute placement of
@@ -204,7 +202,7 @@ class Plate(BackendGeom):
         # Origin location is already included in the outer_curve definition
         place = Axis2Placement3D(location=origin, axis=normal, ref_direction=xdir)
         solid = geo_so.ExtrudedAreaSolid(profile, place, self.t, Direction(0, 0, 1))
-        booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in self.booleans]
+        booleans = [x.operation(self) for x in self.booleans]
         return Geometry(self.guid, solid, self.color, bool_operations=booleans)
 
     def copy_to(self, name: str = None, origin=None, xdir=None, n=None):

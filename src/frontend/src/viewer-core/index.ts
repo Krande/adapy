@@ -850,7 +850,9 @@
 //          panels: `WindowFrameProps.menuActions` / `onClose` / `panelId` (a window's actions as
 //          data: buttons, right-click menu and palette commands), `LayoutPrefs.cleanPanels`; and
 //          `dropTargetAt` sizes a grid node's edge zones in px (a fraction of the node, clamped).
-export const VIEWER_CORE_API_VERSION = "1.46.0";
+//   1.47.0 Kept in step with PLUGIN_API_VERSION 1.47.0. Additive: `useIsAdmin`, `isAdminNow` and
+//          `useViewAsUser` on `/app` -- the one role check, which follows an admin's "Show as user".
+export const VIEWER_CORE_API_VERSION = "1.47.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —

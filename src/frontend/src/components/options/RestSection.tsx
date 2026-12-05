@@ -1,10 +1,11 @@
 import React, {useState} from "react";
 import {runtime} from "@/runtime/config";
-import {useMeStore} from "@/state/meStore";
 import {useScopeStore, ScopeOption, scopeUrlPart} from "@/state/scopeStore";
 import {CORE_PANEL_IDS, reveal} from "@/layout/panelActions";
 import {getUser, isAuthEnabled, signIn, signOut} from "@/services/auth/oidc";
 import {applyScopeChange} from "@/utils/scope/scopeChange";
+import { useIsAdmin } from "@/state/role";
+import {ViewAsUserToggle} from "@/components/auth/ViewAsUser";
 
 // REST-mode controls inside the options drawer. Replaces the cluster
 // of menu-bar buttons (scope picker / admin / user pill) — those don't
@@ -25,6 +26,7 @@ const RestSection: React.FC = () => {
             <ScopeSelector/>
             <ConvertButton/>
             <AdminButton/>
+            <ViewAsUserToggle/>
         </div>
     );
 };
@@ -135,7 +137,7 @@ const ScopeSelector: React.FC = () => {
 };
 
 const AdminButton: React.FC = () => {
-    const isAdmin = useMeStore((s) => s.isAdmin);
+    const isAdmin = useIsAdmin();
     if (!isAdmin) return null;
     return (
         <button

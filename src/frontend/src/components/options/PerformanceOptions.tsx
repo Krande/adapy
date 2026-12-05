@@ -2,11 +2,11 @@ import React from "react";
 import {usePerfStore, requestRender} from "@/state/perfStore";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useViewMetricsStore} from "@/state/viewMetricsStore";
-import {useMeStore} from "@/state/meStore";
 import {useAdacppRenderStatus} from "@/viewport/adacpp/adacppViewport";
 import {useWebGpuAdapter} from "@/viewport/adacpp/rendererModule";
 import {useNativeViewport} from "@/viewport/native/nativeModel";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
+import { useIsAdmin } from "@/state/role";
 
 // Phase A perf-toggle panel. Each row is an opt-in A/B switch for one
 // rendering-cost lever. Defaults reproduce the pre-toggle behaviour so
@@ -362,7 +362,7 @@ const PerformanceOptions: React.FC = () => {
 // the render loop, posting rows to the backend that the admin "Frontend
 // Loads" tab aggregates. Hidden entirely for non-admins.
 const AdminMetricsRows: React.FC = () => {
-    const isAdmin = useMeStore((s) => s.isAdmin);
+    const isAdmin = useIsAdmin();
     const {
         collectLoadMetrics, setCollectLoadMetrics,
         profileCalls, setProfileCalls,

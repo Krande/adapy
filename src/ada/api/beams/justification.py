@@ -339,7 +339,9 @@ class OffsetHelper:
                     else:
                         e_abs = -zv_abs * float(sec0.h)
 
-                elif sec0.type == sec0.TYPES.TUBULAR:
+                elif sec0.type in (sec0.TYPES.TUBULAR, sec0.TYPES.CIRCULAR):
+                    # A round bar has a radius and no h, as a tube (``resolve_justification`` agrees):
+                    # flush top / bottom on its radius, not a TypeError on ``float(None)``.
                     e_abs = flush_factor * zv_abs * float(sec0.r)
 
                 else:

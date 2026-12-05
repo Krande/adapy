@@ -615,20 +615,38 @@ async def _run() -> None:
         ka_stop = asyncio.Event()
 
         async def _keep_alive(m=msg, jid=job_id) -> None:
+            # A failed refresh is a WARNING, not a debug line: enough of them in a row and the queue
+            # redelivers a job that is still running, which surfaced as "exceeded N delivery
+            # attempts" on exports that had in fact finished -- with nothing in the log saying the
+            # lease had been lost. Counted, so a long outage says how long it has lasted.
+            misses = 0
             while not ka_stop.is_set():
                 try:
                     await asyncio.wait_for(ka_stop.wait(), timeout=IN_PROGRESS_REFRESH_SECONDS)
                 except asyncio.TimeoutError:
                     try:
                         await m.in_progress()
-                    except Exception:
-                        logger.debug("worker: in_progress refresh failed for %s", jid)
+                        if misses:
+                            logger.warning(
+                                "worker: lease of job %s refreshed again after %d failed refresh(es)", jid, misses
+                            )
+                        misses = 0
+                    except Exception as exc:  # noqa: BLE001 - the job runs on; the log says the lease is at risk
+                        misses += 1
+                        logger.warning(
+                            "worker: lease refresh (in_progress) failed for job %s (%d in a row, ~%ds without "
+                            "a refresh): %s. Past the pool's ack_wait the queue redelivers it.",
+                            jid,
+                            misses,
+                            misses * IN_PROGRESS_REFRESH_SECONDS,
+                            exc,
+                        )
                     refresh = getattr(queue, "refresh_lease", None)
                     if refresh is not None:
                         try:
                             await refresh(jid, lease_owner)
-                        except Exception:
-                            logger.debug("worker: job lease refresh failed for %s", jid)
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning("worker: job record lease refresh failed for %s: %s", jid, exc)
                 else:
                     return
 

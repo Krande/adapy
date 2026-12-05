@@ -1,7 +1,7 @@
 import {useMemo} from "react";
 import {viewerApi, MoveKeysResult, MovedKeyEntry} from "@/services/viewerApi";
 import {useScopeStore, scopeUrlPart} from "@/state/scopeStore";
-import {useMeStore} from "@/state/meStore";
+import { useIsAdmin } from "@/state/role";
 
 // Single predicate + dispatch point for every mutating storage action
 // in the user-facing panel. Personal scope → everyone, via the
@@ -26,7 +26,7 @@ export interface StorageMutations {
 
 export function useStorageMutations(): StorageMutations {
     const scope = useScopeStore((s) => s.current);
-    const isAdmin = useMeStore((s) => s.isAdmin);
+    const isAdmin = useIsAdmin();
 
     return useMemo(() => {
         const scopeUrl = scopeUrlPart(scope);

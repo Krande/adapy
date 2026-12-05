@@ -21,6 +21,7 @@ import {
 import type {GroupMember} from "@/utils/groups/savedGroups";
 import type {Operation} from "@/services/operationTracking";
 import type {BoxSiteLoadOutcome} from "@/utils/bboxSelection/boxSiteLoad";
+import { isAdminNow } from "@/state/role";
 
 // "Request from source" on a selection box (see `utils/bboxSelection/boxRequest.ts`): one request
 // per box at a time, kept here so it outlives the box's menu -- the Scene panel's box list shows
@@ -343,7 +344,7 @@ export async function prepareBoxRequest(boxId: string, mode: BoxSelectMode): Pro
         const choices = boxRequestChoices({
             members,
             declared: assetProviderCollections(plugins.plugins ?? []),
-            isAdmin: useMeStore.getState().isAdmin,
+            isAdmin: isAdminNow(),
             providerName,
             rankFirst,
         });

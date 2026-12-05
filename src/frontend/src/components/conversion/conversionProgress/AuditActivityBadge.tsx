@@ -1,10 +1,10 @@
 // Admin-only badge for running audit sweeps, polled from the audit-active endpoint.
 
 import React from "react";
-import { useMeStore } from "@/state/meStore";
 import { useViewerPanelStore } from "@/state/viewerPanelStore";
 import { useAuditToastStore } from "@/state/auditToastStore";
 import { useAuditActivity } from "./useAuditActivity";
+import { useIsAdmin } from "@/state/role";
 
 function fmtCellElapsed(ms: number | null): string {
     if (ms == null) return "";
@@ -20,7 +20,7 @@ function fmtCellElapsed(ms: number | null): string {
 // running_runs == 0 so the slot frees up for the conversion toast
 // the moment sweeps drain.
 export const AuditActivityBadge: React.FC = () => {
-    const isAdmin = useMeStore((s) => s.isAdmin);
+    const isAdmin = useIsAdmin();
     const openPanel = useViewerPanelStore((s) => s.openPanel);
     const toastHidden = useAuditToastStore((s) => s.hidden);
     const summary = useAuditActivity(isAdmin);

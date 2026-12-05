@@ -10,7 +10,6 @@ import ada.geom.surfaces as geo_su
 from ada.config import logger
 from ada.core.vector_transforms import transform_csys_to_csys
 from ada.geom import Geometry
-from ada.geom.booleans import BooleanOperation
 from ada.geom.curves import Circle, Edge
 from ada.geom.direction import Direction
 from ada.geom.placement import Axis2Placement3D
@@ -105,9 +104,16 @@ def straight_beam_frame(beam: Beam | PipeSegStraight) -> BeamFrame:
         oz1 = oz1 - cgz + float(beam.section.h) / 2.0
         oz2 = oz2 - cgz + float(beam.section.h) / 2.0
 
-    # Offset endpoints in GLOBAL space using current axes
-    p1_off = p1 + ox1 * xvec + oy1 * yvec + oz1 * up
-    p2_off = p2 + ox2 * xvec + oy2 * yvec + oz2 * up
+    # Offset endpoints in GLOBAL space along the beam's LOCAL axes. ``beam.up`` is the up the beam was
+    # given, which need not be square to an inclined member's axis (a brace with up = global Z), so the
+    # local z is rebuilt square to it: a local-z offset -- the centroid shift of an angle or a T among
+    # them -- along the raw up would also slide the member along its own axis and leave its centroid
+    # off the node line (an inclined HP200x10 at 30 degrees: 61 mm along the axis, 16 mm off the line).
+    up_local = _cross3(xvec, yvec)
+    n_up = np.linalg.norm(up_local)
+    up_local = up_local / n_up if n_up > 1e-12 else up
+    p1_off = p1 + ox1 * xvec + oy1 * yvec + oz1 * up_local
+    p2_off = p2 + ox2 * xvec + oy2 * yvec + oz2 * up_local
 
     # New axis & length derived from offset endpoints (this is what fixes Bm3/Bm4/Bm6 visuals)
     v = p2_off - p1_off
@@ -176,7 +182,7 @@ def straight_beam_to_geom(beam: Beam | PipeSegStraight, is_solid=True) -> Geomet
         else:
             raise NotImplementedError(f"Beam section type {beam.section.type} not implemented")
 
-    geom.bool_operations = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in beam.booleans]
+    geom.bool_operations = [x.operation(beam) for x in beam.booleans]
     return geom
 
 
@@ -229,7 +235,7 @@ def swept_beam_to_solid_geom(beam: BeamSweep) -> Geometry:
         fixed_reference=Direction(*dir_y[0]),
         precomputed_frames=(origins, dir_x, dir_y),
     )
-    booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in beam.booleans]
+    booleans = [x.operation(beam) for x in beam.booleans]
     return Geometry(beam.guid, solid, beam.color, bool_operations=booleans)
 
 

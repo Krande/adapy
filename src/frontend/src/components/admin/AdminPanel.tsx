@@ -1,7 +1,6 @@
 import React, {useEffect, useState} from "react";
 import {AdminTab, AdminTabDeepLink} from "@/state/adminPanelStore";
 import {auditFiltersForUser, useAuditFilterStore} from "@/state/auditFilterStore";
-import {useMeStore} from "@/state/meStore";
 import {useViewerPanelStore} from "@/state/viewerPanelStore";
 import ErrorBoundary from "@/components/common/ErrorBoundary";
 import {disablePlugin, getAdminTabs, makePluginContextStandalone} from "@/plugins";
@@ -23,6 +22,7 @@ import DatabaseTab from "./database/DatabaseTab";
 import CliTokensTab from "./tokens/CliTokensTab";
 import UsersTab from "./users/UsersTab";
 import WorkersTab from "./WorkersTab";
+import { useIsAdmin } from "@/state/role";
 
 // Path-mounted admin page (``/admin``) — full-screen on every
 // viewport, with the active tab serialised into the URL hash so a
@@ -69,7 +69,7 @@ interface AdminPanelProps {
 
 const AdminPanel: React.FC<AdminPanelProps> = ({embedded = false, initialTab}) => {
     const syncHash = !embedded;
-    const isAdmin = useMeStore((s) => s.isAdmin);
+    const isAdmin = useIsAdmin();
     // Plugin-contributed tabs. Recomputed each render (like PluginPanelRegion)
     // so a plugin whose activation predicate flips shows/hides its tab live.
     // A tab the layout shows in a group or window of its own leaves the strip.

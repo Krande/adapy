@@ -45,6 +45,7 @@ were and that the catalogue does not mark a project's own specs apart from share
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
@@ -167,7 +168,8 @@ def section_row(row: dict) -> dict:
     section = row.get("section") if isinstance(row.get("section"), dict) else {}
     scale = _UNIT_TO_MM.get(str(section.get("units") or "mm").strip().lower(), 1.0)
     dims = {k: float(v) * scale for k, v in (section.get("dims") or {}).items() if _num(v) is not None}
-    return {
+    attrs = row.get("attrs") if isinstance(row.get("attrs"), dict) else {}
+    out = {
         "ref": row.get("ref"),
         "name": row.get("name"),
         "use": row.get("use"),
@@ -175,7 +177,12 @@ def section_row(row: dict) -> dict:
         "dims_mm": dims,
         "gtype": row.get("gtype") or section.get("gtype"),
         "geometry": row.get("geometry") if isinstance(row.get("geometry"), dict) else None,
+        # the spec a row is in, and its words: a plate's only clue to its material
+        "spec": row.get("spec") or attrs.get("spec") or row.get("owner"),
+        "description": row.get("spec_description") or attrs.get("spec_description") or row.get("description"),
     }
+    out["family"] = plate_family(out) if is_plate(out) else None
+    return out
 
 
 #: The note an entry whose catalogue draws no solid carries. Such an entry is never chosen, whatever
@@ -205,6 +212,80 @@ def material_row(row: dict) -> dict:
 
 def is_plate(s: dict) -> bool:
     return str(s.get("use") or "").lower() == "plate" or str(s.get("type") or "").upper() == "PLATE"
+
+
+# The order alternatives are offered in. A person picks from them when nothing matched and takes the
+# first plausible one, so plain reference order put scratch and placeholder entries first. Plates:
+# those that state a thickness, nearest first; materials: those that state properties, nearest first,
+# steel grades before other names; placeholder-looking names last.
+
+_REPEATED = re.compile(r"(.)\1{3,}")
+_GRADE = re.compile(r"(?:^|[^A-Z0-9])(?:S|GR\.?|GRADE|NV-?[A-Z]{0,2}|[ADE]H)\s*-?\d{2,3}(?![0-9])")
+
+
+def looks_placeholder(ref: Any) -> bool:
+    """A reference whose last segment repeats one character four times or more, or holds no letter
+    or digit at all."""
+    tail = str(ref or "").rstrip("/").rsplit("/", 1)[-1]
+    return bool(_REPEATED.search(tail)) or not any(ch.isalnum() for ch in tail)
+
+
+def looks_grade(m: dict) -> bool:
+    """A material row that states a grade, or whose ref or name names a steel grade."""
+    if m.get("grade"):
+        return True
+    return any(_GRADE.search(str(v or "").upper()) for v in (m.get("ref"), m.get("name")))
+
+
+#: Words a catalogue uses for a plate of a material other than structural steel. A plate row states no
+#: material of its own, only the spec it is in, so the spec's words are what there is to go on.
+_NON_STEEL = (
+    ("aluminium", re.compile(r"ALU|ALUMIN|ALLOY|\bAL[-_ ]|\b(?:1050A?|5083|5754|6061|6082)\b")),
+    ("stainless", re.compile(r"STAINLESS|\bSS[-_ ]?3\d\d|\b31[06]L?\b|DUPLEX|\b254\s?SMO")),
+    ("composite", re.compile(r"\bGRP\b|\bFRP\b|COMPOSITE|FIBRE|FIBER")),
+)
+
+
+def plate_family(s: dict) -> str | None:
+    """The material family a plate row's catalogue words name -- ``steel`` for a structural steel
+    grade, ``aluminium`` / ``stainless`` / ``composite``, or None when they name none."""
+    text = " ".join(str(s.get(k) or "") for k in ("ref", "name", "spec", "description")).upper()
+    for family, words in _NON_STEEL:
+        if words.search(text):
+            return family
+    return "steel" if _GRADE.search(text) else None
+
+
+def family_of_props(E: float | None) -> str | None:
+    """The material family a modulus says: steel (about 200 GPa), aluminium (about 70 GPa)."""
+    if E is None:
+        return None
+    if 180e9 <= E <= 230e9:
+        return "steel"
+    if 60e9 <= E <= 80e9:
+        return "aluminium"
+    return None
+
+
+def _family_clash(s: dict, family: str | None) -> bool:
+    """The row's family is known and is not the reference's (a stainless plate is not a carbon steel
+    one, nor the other way round)."""
+    own = s.get("family")
+    return bool(family and own and own != family)
+
+
+def plate_alt_rank(s: dict, t: float | None, family: str | None = None) -> tuple:
+    st = s["dims_mm"].get("t")
+    gap = abs(st - t) if st is not None and t is not None else 0.0
+    return (_family_clash(s, family), st is None, gap, looks_placeholder(s["ref"]), str(s["ref"]))
+
+
+def material_alt_rank(need: tuple[float | None, float | None, float | None], m: dict) -> tuple:
+    stated = list(zip(need, (m["E"], m["sig_y"], m["rho"])))
+    has_props = any(b is not None for _, b in stated)
+    # A property the reference states and the row does not counts as a full miss.
+    distance = max((abs(a - b) / a if b is not None else 1.0 for a, b in stated if a), default=0.0)
+    return (not has_props, distance, not looks_grade(m), looks_placeholder(m["ref"]), str(m["ref"]))
 
 
 def completed_dims(stype: str, dims: dict[str, float]) -> dict[str, float]:
@@ -348,10 +429,15 @@ def _section_params(s: dict, stype: str, need: dict[str, float], opts: MatchOpti
     return {"type": s.get("type"), "dims_mm": dims, "differs": differs}
 
 
-def _plate_params(s: dict, t: float | None, opts: MatchOptions) -> dict:
+def _plate_params(s: dict, t: float | None, opts: MatchOptions, family: str | None = None) -> dict:
     st = s["dims_mm"].get("t")
     differs = ["t"] if t is not None and st is not None and abs(st - t) > opts.plate_tol_mm else []
-    return {"type": "PLATE", "dims_mm": {"t": st} if st is not None else {}, "differs": differs}
+    if _family_clash(s, family):
+        differs.append("material")
+    out = {"type": "PLATE", "dims_mm": {"t": st} if st is not None else {}, "differs": differs}
+    if s.get("family"):
+        out["material_family"] = s["family"]
+    return out
 
 
 def _material_params(need: tuple[float | None, float | None, float | None], m: dict, opts: MatchOptions) -> dict:
@@ -469,13 +555,21 @@ def match_plate(ref: dict, plates: list[dict], opts: MatchOptions) -> dict:
                 seen.add(s["ref"])
                 cands.append(_cand(s, "catalogue", 0.0, "the reference's own catalogue entry"))
 
+    # The material the plate is of (the reference's ``material_family``): a plate of another material
+    # is never a match, whatever its thickness or name -- only an alternative, after those of its own.
+    family = ref.get("material_family")
+    contra: dict[str, str] = {}
+    for s in plates:
+        if _family_clash(s, family):
+            contra[s["ref"]] = f"a {s['family']} plate, the reference is {family}"
+
     def agrees(s: dict) -> bool | None:
         st = s["dims_mm"].get("t")
         return None if t is None or st is None else abs(st - t) <= opts.plate_tol_mm
 
-    named, contra = [], {}
+    named = []
     for s in plates:
-        if s["ref"] in seen or not same_name(s["ref"], s.get("name"), key):
+        if s["ref"] in seen or s["ref"] in contra or not same_name(s["ref"], s.get("name"), key):
             continue
         a = agrees(s)
         if a is False:
@@ -491,10 +585,10 @@ def match_plate(ref: dict, plates: list[dict], opts: MatchOptions) -> dict:
             if s["ref"] not in seen and s["ref"] not in contra and agrees(s):
                 seen.add(s["ref"])
                 cands.append(_cand(s, "match", 0.0, f"t={_fmt(t)}"))
-    alts = [_cand(s, None, 0.0, contra.get(s["ref"])) for s in sorted(plates, key=lambda s: str(s["ref"]))
+    alts = [_cand(s, None, 0.0, contra.get(s["ref"])) for s in sorted(plates, key=lambda s: plate_alt_rank(s, t, family))
             if s["ref"] not in seen]  # fmt: skip
     alts = alts[: opts.max_alternatives]
-    _attach(cands + alts, plates, lambda s: _plate_params(s, t, opts))
+    _attach(cands + alts, plates, lambda s: _plate_params(s, t, opts, family))
     return _result(PLATE, ref, describe, cands, alts, False, note=tie)
 
 
@@ -547,7 +641,11 @@ def match_material(ref: dict, materials: list[dict], opts: MatchOptions) -> dict
             if c["ref"] not in seen:
                 seen.add(c["ref"])
                 cands.append(c)
-    alts = [_cand(m, None, 0.0, None) for m in sorted(materials, key=lambda m: str(m["ref"])) if m["ref"] not in seen]
+    alts = [
+        _cand(m, None, 0.0, None)
+        for m in sorted(materials, key=lambda m: material_alt_rank((e, fy, rho), m))
+        if m["ref"] not in seen
+    ]
     alts = alts[: opts.max_alternatives]
     _attach(cands + alts, materials, lambda m: _material_params((e, fy, rho), m, opts))
     return _result(MATERIAL, ref, " ".join(parts), cands, alts, False)

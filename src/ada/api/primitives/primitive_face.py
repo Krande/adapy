@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 from ada.api.curves import CurvePoly2d
 from ada.api.primitives.base import Shape
 from ada.geom import Geometry
-from ada.geom.booleans import BooleanOperation
 from ada.geom.surfaces import CurveBoundedPlane, Plane
 
 if TYPE_CHECKING:
@@ -48,7 +47,7 @@ class PrimFace(Shape):
         place = Axis2Placement3D(self.poly.origin, axis=self.poly.normal, ref_direction=self.poly.xdir)
         plane = Plane(place)
         surface = CurveBoundedPlane(plane, outer_curve)
-        booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in self.booleans]
+        booleans = [x.operation(self) for x in self.booleans]
 
         return Geometry(self.guid, surface, self.color, bool_operations=booleans)
 

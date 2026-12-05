@@ -29,10 +29,11 @@ import { conversionApi } from "@/services/api/conversion";
 import { assetProviderCollections, type AssetProviderCollections } from "@/services/assetScopeCollections";
 import { COLLECTION_SPLITS_KEY, parseCollectionSplits } from "@/services/collectionSplits";
 import { viewerApi } from "@/services/viewerApi";
-import { useMeStore } from "@/state/meStore";
 import { useProviderName } from "@/state/providerNamesStore";
 
 import AssetFiles, { DeleteButton, formatSize } from "./AssetFiles";
+import { useIsAdmin } from "@/state/role";
+import { discardable, sortStaged, stagedSubject, stagingClassOf, stagingTotals, STAGING_CLASS_LABEL, STAGING_CLASS_TONE } from "@/assets/stagingView";
 
 const OWNER = "assets";
 
@@ -104,10 +105,8 @@ const RequestCollection: React.FC<{
     onPublished: (collection: string) => void;
     /** Called after a file or revision was deleted, so the tab re-reads what is published. */
     onChanged?: () => void;
-    /** A section drawn directly below the request (and its progress), above staging and Files. */
-    belowRequest?: React.ReactNode;
-}> = ({ scope, onPublished, onChanged, belowRequest }) => {
-    const isAdmin = useMeStore((s) => s.isAdmin);
+}> = ({ scope, onPublished, onChanged }) => {
+    const isAdmin = useIsAdmin();
     const pn = useProviderName();
     const [providers, setProviders] = useState<AssetProviderCollections[] | null>(null);
     const [staged, setStaged] = useState<Staged[]>([]);
@@ -124,7 +123,7 @@ const RequestCollection: React.FC<{
         // A provider job stages into the provider store, whichever scope asked, so an admin's
         // unpublished requests are listed from there as well; a member has none to see.
         const stagedIn = async (s: string): Promise<Staged[]> =>
-            (await assetsApi.listStaging(s as ScopeUrl).catch(() => ({ staged: [] }))).staged.map((x) => ({ ...x, scope: s }));
+            (await assetsApi.listStaging(s as ScopeUrl, { classify: true }).catch(() => ({ staged: [] }))).staged.map((x) => ({ ...x, scope: s }));
         const [plugins, rawSplits, ownStaged, storeStaged] = await Promise.all([
             viewerApi.listBackendPlugins().catch(() => ({ plugins: [] })),
             viewerApi.getPublicSetting(COLLECTION_SPLITS_KEY).catch(() => null),
@@ -203,19 +202,50 @@ const RequestCollection: React.FC<{
         [load],
     );
 
+    /** Delete the orphaned groups of every listed scope: the server reclassifies and takes only those. */
+    const discardOrphaned = useCallback(async () => {
+        const groups = discardable(staged);
+        const size = formatSize(groups.reduce((n, g) => n + g.size, 0));
+        if (
+            !window.confirm(
+                `Discard ${groups.length} orphaned staging group${groups.length === 1 ? "" : "s"} (${size})?\n\n` +
+                    "Nothing will publish them: no export names them any more, or a newer export of the same " +
+                    "collection exists. Exports ready to publish and staging still in use are kept.",
+            )
+        )
+            return;
+        setBusy(true);
+        setError(null);
+        try {
+            const failed: string[] = [];
+            for (const s of new Set(groups.map((g) => g.scope))) {
+                failed.push(...(await assetsApi.discardOrphanedStaging(s as ScopeUrl)).failed);
+            }
+            if (failed.length) setError(`${failed.length} staged file${failed.length === 1 ? "" : "s"} could not be deleted.`);
+        } catch (e) {
+            setError(e instanceof Error ? e.message : String(e));
+        } finally {
+            setBusy(false);
+            await load();
+        }
+    }, [staged, load]);
+
+    // Provider jobs, staging and the scope's raw files are an admin's: a member reads what the
+    // scheduled sweeps keep current, through their scope's grants (`sourcesTabAccess`). A member is
+    // offered none of the three, so this whole block -- its "Reading providers" line and its border
+    // with it -- is not drawn for them at all.
+    const access = sourcesTabAccess(isAdmin);
+    if (!access.requests && !access.staging && !access.files) return null;
+
     if (providers === null) {
         return (
             <div className="px-2 py-2 space-y-1.5 border-b border-gray-700/70 text-xs">
                 <div className="text-gray-400">Reading providers…</div>
-                {belowRequest}
             </div>
         );
     }
 
     const request = provider?.request ?? null;
-    // Provider jobs, staging and the scope's raw files are an admin's: a member reads what the
-    // scheduled sweeps keep current, through their scope's grants (`sourcesTabAccess`).
-    const access = sourcesTabAccess(isAdmin);
     const blockedForUser = !access.requests;
 
     return (
@@ -309,37 +339,65 @@ const RequestCollection: React.FC<{
             {stage && <div className="text-gray-300">{stage}…</div>}
             {error && <div className="text-red-300 break-words">{error}</div>}
             {done && <div className="text-green-300">{done}</div>}
-            {belowRequest}
-
             {access.staging && staged.length > 0 && (
-                <details>
+                <details data-testid="staged-section">
                     <summary className="cursor-pointer text-gray-400">
                         Staged, not published ({staged.length} · {formatSize(staged.reduce((n, s) => n + s.size, 0))})
                     </summary>
-                    <div className="mt-1 flex items-center">
+                    {/* What the staged bytes ARE (`@/assets/stagingView`): exports ready to publish,
+                        orphaned leftovers nothing will publish, and staging still in use. */}
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1" data-testid="staged-totals">
+                        {stagingTotals(staged).filter((t) => t.cls !== "unknown").map((t) => (
+                            <span key={t.cls} className={STAGING_CLASS_TONE[t.cls]}>
+                                {STAGING_CLASS_LABEL[t.cls]}: {t.groups} · {formatSize(t.bytes)}
+                            </span>
+                        ))}
+                        <span className="ml-auto" />
+                        {discardable(staged).length > 0 && (
+                            <button
+                                type="button"
+                                className="h-6 px-2 rounded-md border border-amber-800 bg-gray-800 text-amber-200 hover:bg-amber-950 disabled:opacity-50"
+                                disabled={busy}
+                                title="Delete the orphaned staging only: nothing will publish it. Exports ready to publish and staging in use are kept."
+                                onClick={() => void discardOrphaned()}
+                            >
+                                Discard orphaned
+                            </button>
+                        )}
                         <button
                             type="button"
-                            className="ml-auto h-6 px-2 rounded-md border border-red-900 bg-gray-800 text-red-200 hover:bg-red-950 disabled:opacity-50"
+                            className="h-6 px-2 rounded-md border border-red-900 bg-gray-800 text-red-200 hover:bg-red-950 disabled:opacity-50"
                             disabled={busy}
-                            title="Delete every staged file listed here"
+                            title="Delete every staged file listed here, exports ready to publish included"
                             onClick={() => void removeStaged(staged, "everything staged")}
                         >
                             Clear all
                         </button>
                     </div>
                     <ul className="mt-1 space-y-1 max-h-72 overflow-y-auto pr-1">
-                        {staged.map((s) => (
+                        {sortStaged(staged).map((s) => (
                             <li key={`${s.scope}/${s.staging_id}`}>
                             <StagedFiles>
                             <summary className="flex items-center gap-2 cursor-pointer rounded px-1 hover:bg-white/5">
+                                {s.class && (
+                                    <span
+                                        className={`shrink-0 text-[10px] uppercase tracking-wide ${STAGING_CLASS_TONE[stagingClassOf(s)]}`}
+                                        title={s.reason ?? undefined}
+                                        data-testid="staged-class"
+                                    >
+                                        {STAGING_CLASS_LABEL[stagingClassOf(s)]}
+                                    </span>
+                                )}
                                 <code className="truncate text-gray-300" title={s.staging_id}>
-                                    {s.staging_id}
+                                    {stagedSubject(s) ?? s.staging_id}
                                 </code>
-                                <span className="text-gray-500 truncate">
+                                <span className="text-gray-500 truncate" title={s.newest ? `last written ${s.newest}` : undefined}>
                                     {s.files.length} file{s.files.length === 1 ? "" : "s"} · {formatSize(s.size)}
                                 </span>
                                 <span className="ml-auto" />
-                                {providers.length > 0 && isAdmin && (
+                                {/* Publish what is ready (or not classified); an orphaned group is an
+                                    older export or a leftover, and one in use is a job's. */}
+                                {providers.length > 0 && isAdmin && (!s.class || s.class === "publishable") && (
                                     <button
                                         type="button"
                                         className="h-6 px-2 rounded-md border border-gray-700 bg-gray-800 text-gray-100 hover:bg-gray-700 disabled:opacity-50"

@@ -392,6 +392,8 @@ def entry_settings(spec: dict, entry: dict) -> list[dict]:
     # A comparison builds both sides itself: "pre-build meshes" would add nothing to it.
     if entry.get("kind") in DRIVEN_KINDS and entry.get("kind") != GEOMETRY_COMPARE:
         out.append(dict(PREBUILD_MESHES_SETTING, choices=[dict(c) for c in PREBUILD_MESHES_SETTING["choices"]]))
+    if entry.get("kind") == SWEEP:
+        out.append(dict(FETCH_WAIT_SETTING, choices=[dict(c) for c in FETCH_WAIT_SETTING["choices"]]))
     return out
 
 
@@ -481,11 +483,35 @@ PREBUILD_MESHES_SETTING: dict = {
     "store_default": False,
     "choices": [{"value": False, "label": "No"}, {"value": True, "label": "Yes"}],
 }
+#: CORE's own choice on sweeps: how long core waits for one collection's provider job (one target
+#: of it) before it gives up waiting -- the provider's declared ``fetch_timeout_s`` when left unset.
+#: A whole project's geometry can outrun a provider's default by many hours; the job itself is never
+#: cancelled by this wait, only no longer waited for (``asset_sweeps.fetch_timeout``). Never sent to
+#: the provider; unset is not stored.
+FETCH_WAIT = "fetch_timeout_s"
+FETCH_WAIT_SETTING: dict = {
+    "name": FETCH_WAIT,
+    "type": "enum",
+    "title": "Wait for each job",
+    "description": "How long to wait for one collection's job (each target of it) before giving up on it. "
+    "The provider's own limit when left as is; a project whose geometry takes longer needs more.",
+    "default": None,
+    "multiple": False,
+    "source": "enum",
+    "core": True,
+    "store_default": False,
+    "choices": [
+        {"value": 8 * 3600, "label": "8 hours"},
+        {"value": 12 * 3600, "label": "12 hours"},
+        {"value": 24 * 3600, "label": "24 hours"},
+        {"value": 48 * 3600, "label": "48 hours"},
+    ],
+}
 #: Settings core adds to an entry of a kind, beside what the provider declares -- all taken off the
 #: options before a provider job is sent.
 CORE_SETTINGS: dict[str, tuple[str, ...]] = {
     APPLY_CHANGES: (MISSING_FULL_EXPORT, PREBUILD_MESHES),
-    SWEEP: (PREBUILD_MESHES,),
+    SWEEP: (PREBUILD_MESHES, FETCH_WAIT),
 }
 
 

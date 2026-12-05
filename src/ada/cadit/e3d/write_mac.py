@@ -170,6 +170,10 @@ class GensecOrientation:
     ydir: np.ndarray
     lmirr: bool = False
     jusline: str | None = None
+    #: Where the spine runs, both ends (model units), when that is not the node points: the
+    #: catalogue drawing's JUSLINE placed so the profile is drawn where adapy draws it
+    #: (:func:`ada.cadit.e3d.gensec_profile.spine_points`). None: the node points.
+    spine: tuple | None = None
 
 
 def gensec_orientation(beam: Beam, gtype: str | None = None) -> GensecOrientation:
@@ -350,6 +354,11 @@ class E3DWriter:
     #: deferred database; ``None`` leaves it to E3D's current database. Only a new SITE needs it:
     #: everything below a SITE lives in that SITE's database.
     site_db: str | None = None
+    #: Per kind (``tapered_beam``, ``plate_boolean``, ...), the convention an object of that kind is
+    #: written by (:mod:`ada.cadit.e3d.emitters`); a kind not named takes the default convention.
+    conventions: dict[str, str] = field(default_factory=dict)
+    #: Per kind, an emitter given directly; it wins over :attr:`conventions`.
+    emitters: dict[str, Callable] = field(default_factory=dict)
     _unmapped: dict[tuple[str, str], E3DUnmapped] = field(default_factory=dict, init=False, repr=False)
     #: Per section name, what the header says about how it was oriented (see :meth:`_orient`).
     _orient_notes: dict[str, str] = field(default_factory=dict, init=False, repr=False)
@@ -437,19 +446,43 @@ class E3DWriter:
                 # The GTYPE rule's line is the web tip, the profile ORIGIN; a beam that states no offset has
                 # its centroid on the node line (``Config().geom_beam_no_offset_reference``): the neutral axis.
                 ori = GensecOrientation(ydir=ori.ydir, lmirr=ori.lmirr, jusline="NA")
+            if beam.section.type in (BaseTypes.TUBULAR, BaseTypes.CIRCULAR) and (ori.jusline in (None, "NA")):
+                # A tube or a round bar is drawn about its centre, on its neutral axis: the spine is the
+                # centre line adapy draws, offsets (e1 / e2, a justification) included.
+                from ada.api.beams.geom_beams import straight_beam_frame
+
+                frame = straight_beam_frame(beam)
+                spine = (np.asarray(frame.origin, dtype=float), np.asarray(frame.end, dtype=float))
+                nodes = (np.asarray(beam.n1.p, dtype=float), np.asarray(beam.n2.p, dtype=float))
+                if max(float(np.linalg.norm(s - n)) for s, n in zip(spine, nodes)) > 1e-8:
+                    ori = GensecOrientation(ydir=ori.ydir, lmirr=ori.lmirr, jusline="NA", spine=spine)
             return ori
+        from ada.cadit.e3d.gensec_profile import spine_points
+
         up = np.asarray(beam.up, dtype=float)
-        if fit.residual_mm is not None and fit.residual_mm > 1.0:
+        spine = spine_points(beam, drawing, fit)
+        if spine is not None:
+            nodes = (np.asarray(beam.n1.p, dtype=float), np.asarray(beam.n2.p, dtype=float))
+            moved = max(float(np.linalg.norm(s - n)) for s, n in zip(spine, nodes))
+            if moved * (1000.0 if beam.units == Units.M else 1.0) <= 0.01:
+                spine = None  # on the node line: the macro keeps the node points as they are
+            else:
+                self._orient_notes.setdefault(
+                    key,
+                    f"NOTE: {key} ({spref}): a spine runs off its node line (JUSLINE {fit.jusline}; an offset, or a "
+                    "line the catalogue has no p-line for) so the profile is drawn where adapy draws it",
+                )
+        elif fit.residual_mm is not None and fit.residual_mm > 1.0:
             self._orient_notes.setdefault(
                 key,
                 f"NOTE: {key} ({spref}): JUSLINE {fit.jusline} is {fit.residual_mm:.0f} mm from adapy's node line "
                 "(the catalogue has no p-line there)",
             )
-        elif fit.jusline is None:
+        if fit.jusline is None:
             self._orient_notes.setdefault(
                 key, f"NOTE: {key} ({spref}): the catalogue states no p-lines; JUSLINE {own_jus}"
             )
-        return GensecOrientation(ydir=fit.up_sign * up, lmirr=fit.lmirr, jusline=fit.jusline)
+        return GensecOrientation(ydir=fit.up_sign * up, lmirr=fit.lmirr, jusline=fit.jusline, spine=spine)
 
     def create_beam_pml(self, beam: Beam, name: str | None = None) -> str:
         from ada import Point
@@ -459,11 +492,6 @@ class E3DWriter:
         matref = self._get_beam_material(beam)
         spref = self._get_beam_spec(beam)
 
-        origin = _coord_e_n_u(beam.n1.p, beam.units)
-        p1 = Point(0, 0, 0)
-        p2 = beam.n2.p - beam.n1.p
-        start_pos = _coord_e_n_u(p1, beam.n1.units)
-        end_pos = _coord_e_n_u(p2, beam.n1.units)
         just = get_justification(beam)  # todo instead use beam.justification ?
         if just == Justification.TOS:
             own_jus = "CTOP"
@@ -474,6 +502,14 @@ class E3DWriter:
             own_jus = "NA"
         ori = self._orient(beam, gtype, spref, own_jus)
         jus_str = ori.jusline or own_jus
+        # (A tapered beam reaches here under the ``start_section`` convention, which says so in the
+        # header: a GENSEC draws one catalogue profile along its spine. See :mod:`.emitters`.)
+        # The spine: the node points, or where the catalogue drawing's JUSLINE must run for the profile
+        # to be drawn where adapy draws it (``GensecOrientation.spine``).
+        s1, s2 = ori.spine if ori.spine is not None else (beam.n1.p, beam.n2.p)
+        origin = _coord_e_n_u(Point(*s1), beam.units)
+        start_pos = _coord_e_n_u(Point(0, 0, 0), beam.n1.units)
+        end_pos = _coord_e_n_u(Point(*(np.asarray(s2, dtype=float) - np.asarray(s1, dtype=float))), beam.n1.units)
 
         # PML code to create beam
         lines = [
@@ -528,7 +564,72 @@ class E3DWriter:
                 "",
             ]
 
+        cuts = [c for c in (self._emit_boolean(b, plate) for b in getattr(plate, "booleans", None) or []) if c]
+        if cuts:
+            # Back from the PLOOP to the PANEL: its negatives are the PANEL's own members.
+            lines += ["END", *cuts, ""]
         return "\n".join(lines)
+
+    # ----- conventions (:mod:`ada.cadit.e3d.emitters`) ---------------------------------
+    @staticmethod
+    def kind_of(obj) -> str | None:
+        """The emitter kind of ``obj``: ``beam``, ``tapered_beam`` or ``plate``."""
+        from ada import Beam, Plate
+        from ada.cadit.e3d.emitters import is_tapered
+
+        if isinstance(obj, Beam):
+            return "tapered_beam" if is_tapered(obj) else "beam"
+        if isinstance(obj, Plate):
+            return "plate"
+        return None
+
+    def emit(self, obj, owner: str | None = None, name: str | None = None):
+        """What the convention for ``obj``'s kind makes of it: None (the writer's own form), PML text,
+        or the adapy objects it is written as (see :mod:`ada.cadit.e3d.emitters`)."""
+        from ada.cadit.e3d.emitters import E3DEmitContext, resolve_emitter
+
+        kind = self.kind_of(obj)
+        fn = resolve_emitter(kind, self.conventions, self.emitters) if kind else None
+        if fn is None:
+            return None
+        return fn(obj, E3DEmitContext(self, owner=owner, name=name))
+
+    def expanded(self, obj, depth: int = 0) -> list:
+        """The objects ``obj`` is written as, after every convention that writes it as others."""
+        out = self.emit(obj) if depth < 3 else None
+        if isinstance(out, (list, tuple)):
+            return [x for sub in out for x in self.expanded(sub, depth + 1)]
+        return [obj]
+
+    def _emit_boolean(self, boolean, plate) -> str:
+        from ada.cadit.e3d.emitters import E3DEmitContext, resolve_emitter
+
+        fn = resolve_emitter("plate_boolean", self.conventions, self.emitters)
+        return (fn(boolean, E3DEmitContext(self, plate=plate)) or "") if fn else ""
+
+    def _write_object(self, obj, name: str, owner: str, namer: E3DNamer, depth: int = 0) -> str:
+        """``obj`` as its convention writes it; one written as other objects is marked in the macro
+        (``--* <name> is written as ...: <names> *--``) so a reader can put it back together."""
+        from ada import Beam, Plate
+
+        out = self.emit(obj, owner=owner, name=name) if depth < 3 else None
+        if isinstance(out, str):
+            return out
+        if isinstance(out, (list, tuple)):
+            kind = self.kind_of(obj)
+            from ada.cadit.e3d.emitters import DEFAULT_CONVENTIONS
+
+            conv = self.conventions.get(kind) or DEFAULT_CONVENTIONS.get(kind) or "direct"
+            names = [namer.take(sub.name, owner) for sub in out]
+            parts = [self._write_object(sub, n, owner, namer, depth + 1) for sub, n in zip(out, names)]
+            mark = f"--* {name} is written as {kind}={conv}: {' '.join(names)} *--"
+            return "\n".join([mark, *parts])
+        if isinstance(obj, Beam):
+            return self.create_beam_pml(obj, name=name)
+        if isinstance(obj, Plate):
+            return self.create_plate_pml(obj, name=name)
+        logger.warning(f"Unsupported object {type(obj)}")
+        return ""
 
     # ----- hierarchy ----------------------------------------------------------------
     def create_hierarchy(self, placement: E3DPlacement) -> str:
@@ -603,10 +704,8 @@ class E3DWriter:
                 continue
             for obj in _geometry_children(parts_by_path[placement.path]):
                 name = namer.take(obj.name, placement.name)
-                if isinstance(obj, Beam):
-                    out.append(self.create_beam_pml(obj, name=name))
-                elif isinstance(obj, Plate):
-                    out.append(self.create_plate_pml(obj, name=name))
+                if isinstance(obj, (Beam, Plate)):
+                    out.append(self._write_object(obj, name, placement.name, namer))
                 else:
                     logger.warning(f"Unsupported object {type(obj)}")
         if self._unmapped:

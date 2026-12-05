@@ -46,7 +46,6 @@ class BeamRevolve(Beam):
         import numpy as np
 
         from ada import Direction, Point
-        from ada.geom.booleans import BooleanOperation
         from ada.geom.solids import RevolvedAreaSolid
 
         p1 = np.asarray(self.curve.p1, dtype=float)
@@ -67,5 +66,5 @@ class BeamRevolve(Beam):
         axis = Axis1Placement(location=Point(*rot_origin), axis=Direction(*rot_axis))
 
         solid = RevolvedAreaSolid(profile, position, axis, self.curve.angle)
-        booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in self.booleans]
+        booleans = [x.operation(self) for x in self.booleans]
         return Geometry(self.guid, solid, self.color, bool_operations=booleans)

@@ -189,14 +189,13 @@ class PipeSegStraight(BackendGeom):
     def solid_geom(self) -> Geometry:
         import ada.geom.solids as geo_so
         from ada.api.beams.geom_beams import section_to_arbitrary_profile_def_with_voids
-        from ada.geom.booleans import BooleanOperation
 
         profile = section_to_arbitrary_profile_def_with_voids(self.section)
 
         place = Axis2Placement3D(location=self.p1.p, axis=self.xvec1, ref_direction=self.zvec1)
         solid = geo_so.ExtrudedAreaSolid(profile, place, self.length, Direction(0, 0, 1))
 
-        booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in self.booleans]
+        booleans = [x.operation(self) for x in self.booleans]
         return Geometry(self.guid, solid, self.color, bool_operations=booleans)
 
     def shell_geom(self) -> Geometry:
@@ -311,7 +310,6 @@ class PipeSegElbow(BackendGeom):
 
     def solid_geom(self) -> Geometry:
         from ada import Direction
-        from ada.geom.booleans import BooleanOperation
         from ada.geom.solids import RevolvedAreaSolid
 
         profile = section_to_arbitrary_profile_def_with_voids(self.section)
@@ -329,7 +327,7 @@ class PipeSegElbow(BackendGeom):
 
         solid = RevolvedAreaSolid(profile, position, axis, revolve_angle)
 
-        booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in self.booleans]
+        booleans = [x.operation(self) for x in self.booleans]
 
         return Geometry(self.guid, solid, self.color, bool_operations=booleans)
 

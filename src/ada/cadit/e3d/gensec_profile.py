@@ -132,6 +132,44 @@ def adapy_profile(beam: Beam) -> tuple[list[np.ndarray], np.ndarray] | None:
     return [uv], node
 
 
+def spine_points(beam: Beam, drawing: CatalogueDrawing, fit: ProfileFit) -> tuple[np.ndarray, np.ndarray] | None:
+    """Where the spine runs (both ends, model units) so that E3D, putting ``fit.jusline``'s p-line on it,
+    draws ``drawing`` where adapy draws ``beam`` -- the node points themselves when that p-line is where
+    adapy's node line runs, moved by the rest when it is not (an explicit ``e1`` / ``e2``, a line the
+    catalogue has no p-line for). None without a JUSLINE or an outline to place it by.
+
+    Per end: adapy's node point in the profile's (u, v) is placed in the drawn box by its fractions,
+    as :func:`fit_profile` does, giving the catalogue point ``target`` that must land on the node line.
+    E3D puts the p-line point ``P`` on the spine, so the spine runs through the node point plus
+    ``P - target`` drawn back into (yvec, up) -- measured from the profile's own origin, so an offset
+    along the member moves the spine with the solid."""
+    from ada.api.beams.geom_beams import straight_beam_frame
+    from ada.base.units import Units
+
+    if fit.jusline is None or fit.jusline not in drawing.points or not drawing.loops:
+        return None
+    mine = adapy_profile(beam)
+    if mine is None:
+        return None
+    a_shape = _shape(mine[0])
+    k, m = fit.up_sign, (-1 if fit.lmirr else 1)
+    drawn_shape = _shape([np.column_stack([k * m * lp[:, 0], k * lp[:, 1]]) for lp in drawing.loops])
+    if a_shape is None or drawn_shape is None:
+        return None
+    frame = straight_beam_frame(beam)
+    per_mm = 1000.0 if beam.units == Units.M else 1.0  # the drawing is in mm
+    p = drawing.points[fit.jusline]
+    p_drawn = np.array([k * m * p[0], k * p[1]])
+    out = []
+    for node_p, origin in ((beam.n1.p, frame.origin), (beam.n2.p, frame.end)):
+        d = np.asarray(node_p, dtype=float) - np.asarray(origin, dtype=float)
+        node = np.array([float(np.dot(d, frame.yvec)), float(np.dot(d, frame.up))])
+        f = _fractions(node, a_shape[1], a_shape[2])
+        du, dv = (p_drawn - (drawn_shape[1] + f * drawn_shape[2])) / per_mm
+        out.append(np.asarray(origin, dtype=float) + (node[0] + du) * frame.yvec + (node[1] + dv) * frame.up)
+    return out[0], out[1]
+
+
 def fit_profile(beam: Beam, drawing: CatalogueDrawing, preferred_jusline: str | None = None) -> ProfileFit | None:
     """The YDIR sign, LMIRR and JUSLINE that make E3D draw ``drawing`` where adapy draws ``beam``, or
     None when either side has no outline to compare."""

@@ -58,8 +58,9 @@ BLOBS = {
 def test_the_core_checkbox_is_offered_on_sweeps_and_apply_changes_and_never_stored_off():
     sweep = {"id": "s", "kind": "sweep", "options": {}, "collection_option": "project"}
     names = [s["name"] for s in sched.entry_settings({}, sweep)]
-    assert names == ["prebuild_meshes"]
-    [setting] = sched.entry_settings({}, sweep)
+    # Beside it, core's other sweep choice: how long to wait for each job (asset_sweeps.fetch_timeout).
+    assert names == ["prebuild_meshes", "fetch_timeout_s"]
+    setting = sched.entry_settings({}, sweep)[0]
     assert setting["type"] == "bool" and setting["title"] == "Pre-build meshes" and setting["default"] is False
     assert "prebuild_meshes" not in [s["name"] for s in sched.entry_settings({}, {**sweep, "kind": "change-check"})]
 

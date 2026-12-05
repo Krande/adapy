@@ -49,7 +49,6 @@ import {
   type ScalarValue,
 } from "@/assets/attributeSearch";
 import { compactQuery, exportQueryParts, selectedTotal } from "@/assets/searchExport";
-import { useMeStore } from "@/state/meStore";
 import { useProviderName } from "@/state/providerNamesStore";
 import {
   attributeSearchApi,
@@ -70,6 +69,7 @@ import { compareProjects } from "@/utils/sortProjects";
 
 import SearchExportDialog from "./SearchExportDialog";
 import SearchExportRuns from "./SearchExportRuns";
+import { useIsAdmin } from "@/state/role";
 
 const CONTROL = "h-7 rounded-md border border-gray-700 bg-gray-800 px-2 text-xs text-gray-100 placeholder:text-gray-500";
 const BTN_PRIMARY =
@@ -324,7 +324,7 @@ const AttributeSearchPanel: React.FC = () => {
   const resultScope = useAttributeSearchStore((s) => s.scope);
   const { setForm, setPicks, loadPicks, run, loadMore, toggleSelected, selectAll, resetForm } =
     useAttributeSearchStore.getState();
-  const isAdmin = useMeStore((s) => s.isAdmin);
+  const isAdmin = useIsAdmin();
   // "All scopes" is an admin's; a form remembered from an admin session asks nothing of anyone else.
   const allScopes = isAdmin && form.allScopes;
   useEffect(() => {
