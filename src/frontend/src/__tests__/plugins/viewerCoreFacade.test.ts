@@ -168,6 +168,8 @@ test("the root entry point re-exports only the dependency-free leaves", () => {
     "@/utils/weldTypeNames",
     // Settings profile sections: the registry and its types only, no imports at all.
     "@/utils/settings/settingsProfile",
+    // The group-colour-override read seam (1.51.0): a plain zustand store, no DOM/three.js.
+    "@/state/cellbuilder/groupViewStore",
   ];
   const specs = importSpecifiers(readFileSync(join(facadeDir, "index.ts"), "utf8"));
   const offenders = specs.filter((s) => !DEP_FREE_LEAVES.includes(s));
