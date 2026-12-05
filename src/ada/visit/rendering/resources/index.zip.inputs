@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 3032109df69a1e408bd44290d8f1baa602922ece5a6d677737ce4db8c6348ee4
-bundle-sha256 e552f5aba75567d806f9af65eabb35cca920f4b59bffd016102724c182ecbed6
+inputs-sha256 1c2931abdfbfb39b65ac50dd7edd80dc9a9c08eb018ccdd57c7a0e4c814668b4
+bundle-sha256 b165574f8baeced4bc14a39001d88a23465a679a9fe79cb9e63f328e57b4c8d9
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.53.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -766,7 +766,7 @@ src/frontend/src/plugins/pluginUiStore.ts 964311171a9ea8c32114d52b7f901abc2c24f1
 src/frontend/src/plugins/propertyProviders.ts 0b4cd1fcadaef8183cf2ef30d3b35025914822dd
 src/frontend/src/plugins/registry.generated.css 65b0f00a8c6dd85ec7550f5e38bd7d4679f56066
 src/frontend/src/plugins/registry.generated.ts a16322ca6cc5ded5f53b9333634397e460569d5e
-src/frontend/src/plugins/registry.ts 18228b43bc4d3a02562d6a81af50cc2910aec75c
+src/frontend/src/plugins/registry.ts f97234d86e1891ed0a5b55cf2a6377e002952dd5
 src/frontend/src/plugins/registryTypes/playback.ts 3971fca8b3a69ab0b9d4e0b5055d0240a2fff3c0
 src/frontend/src/plugins/registryTypes/scene.ts ae5dea8afa772897d36aeacda821440bf716e930
 src/frontend/src/plugins/registryTypes/slots.ts 890c208f851cabf771b66330280c0f78d905d4b6
@@ -815,7 +815,7 @@ src/frontend/src/services/api/pluginAccess.ts fc7325719dcd91918172d2dce61d97bba1
 src/frontend/src/services/api/plugins.ts 4c51d95b8533376961bd1825dbabbc24bdacd091
 src/frontend/src/services/api/preferences.ts 9ebaeb668d5d1681b54b483c2ae8fc58f4099597
 src/frontend/src/services/api/procedural.ts 3d3f656446ab4bca5266e479f8ae2e80fb160d6c
-src/frontend/src/services/api/proceduralCatalog.ts 2c53320b702a7c168ad01f15dc94b842848e8c29
+src/frontend/src/services/api/proceduralCatalog.ts 9cbc1c0fef660d6d74c633b9d404634ad027e31e
 src/frontend/src/services/api/providerGrants.ts 885a4e3b322284018422a2e40a96c7030a910a7f
 src/frontend/src/services/api/referenceData.ts fb96b0c0abb9c0d6e6e6c49f604e6e889b07b8d7
 src/frontend/src/services/api/robotBundles.ts dfbfd042a2f673dbebd2978bd2e0d2fab19ae50f
@@ -835,9 +835,9 @@ src/frontend/src/services/assets.ts 5aa618bc75f15a02d86755c542e04920dc6d85bd
 src/frontend/src/services/audit/wasmSweep.ts 0606b25383ef8f32cc03c1bbc1a4ea6b22cfa311
 src/frontend/src/services/auth/oidc.ts f3cbdaaa7aa853d8dda3b9fb28ac962d862f7069
 src/frontend/src/services/capabilities/index.ts 93810f5190aa7b35a9a5d789b286ec0852c5560c
-src/frontend/src/services/capabilities/rest_capabilities.ts 023b628e40d935f3d028a186f28143ab37c949c1
-src/frontend/src/services/capabilities/types.ts c44364d1f6198dddcf1edf679cc84dce60bd2fc2
-src/frontend/src/services/capabilities/ws_capabilities.ts 1d8b838351418b9892dc27011767253e1918b242
+src/frontend/src/services/capabilities/rest_capabilities.ts 92d441a2e0d8c3fcac6dcbb6be20734446f127a0
+src/frontend/src/services/capabilities/types.ts 3328fca601b1871a177a8df5478fb2655dabca3c
+src/frontend/src/services/capabilities/ws_capabilities.ts d18f5824ccfb60bbf289d14e0d6d7c7a579756f8
 src/frontend/src/services/clash/browserClashCheck.ts b7f83bf44c716eb7f9e671e7d1778bb896ccd99e
 src/frontend/src/services/clash/contactRuns.ts 23c81d8f4cd4aad43868fa6610644706155db4c0
 src/frontend/src/services/clashSpecProviders.ts 7b03e19f9fec35fcd8e8b2929969fff72400cb3c
@@ -946,7 +946,7 @@ src/frontend/src/state/cellbuilder/bounds.ts a6fea44b90c665cdb521a9e1ac9b47e5d75
 src/frontend/src/state/cellbuilder/builderDefaults.ts a046b95b68e70e5ca2641494b7ee1466937368f8
 src/frontend/src/state/cellbuilder/builderVisibility.ts 8f3f5a14134af7b84832e3b7408a2f45440d7891
 src/frontend/src/state/cellbuilder/cascadeDeleteToast.ts 361bf9f3f8010bf596c91faf87af5b15ae9e0683
-src/frontend/src/state/cellbuilder/catalogsSlice.ts 207c6ab81e74ea8c2ed78e4226e13885dc73de16
+src/frontend/src/state/cellbuilder/catalogsSlice.ts 4eeb530b938fec4d0f500db5e390eeac891fdc3c
 src/frontend/src/state/cellbuilder/cellFrame.ts 25ddd8ba8c6611dfd198c710008553079715b49a
 src/frontend/src/state/cellbuilder/cellsSlice.ts af240cce690c8f42545548b9be9560f3158dc786
 src/frontend/src/state/cellbuilder/compileFailures.ts 3e7f66bb03877ae41eac30a4a662443f8ec4e3ff
@@ -958,7 +958,7 @@ src/frontend/src/state/cellbuilder/documentSlice.ts c68db045d67e30e1a39f749ea5ea
 src/frontend/src/state/cellbuilder/duplicateSlice.ts e3da9fe8bdfa7f380465be5a272d107790a03a8b
 src/frontend/src/state/cellbuilder/exportImportSlice.ts 76e1b3234fd26159415e52372ddc08c76db698c8
 src/frontend/src/state/cellbuilder/fieldHelp.ts 92ca4f5686aa7a4546ffc9202e722a179d4ca185
-src/frontend/src/state/cellbuilder/groupViewStore.ts 01672d7ec3afcb1252f3a2eaffe26db9289b0c29
+src/frontend/src/state/cellbuilder/groupViewStore.ts 082015de01386220e203d08885ef8013651a7604
 src/frontend/src/state/cellbuilder/historySlice.ts 4bb39882aad14a52ee6f95e9c09ae3cec8400294
 src/frontend/src/state/cellbuilder/index.ts 10940a7ca26784d3ae0864c6cdf2bb04dbb60e78
 src/frontend/src/state/cellbuilder/jobsSlice.ts b4efc5ad5cf667e7721117f5d30ffd8d51d37d04
@@ -966,7 +966,7 @@ src/frontend/src/state/cellbuilder/loftCells.ts 73255b57c593140150fb926989ac77d0
 src/frontend/src/state/cellbuilder/loftProfile.ts 79ccc5a476324294aaa14c615621371fb7c48c00
 src/frontend/src/state/cellbuilder/loftSlice.ts 212a59af274334747862942cec570cc0965892a6
 src/frontend/src/state/cellbuilder/mirrorSlice.ts 763232195dba8164ed860750ec0c4af65d869f47
-src/frontend/src/state/cellbuilder/placementSlice.ts e7d974e1ff2c1d5ec4d53b14ff7381165e9d3f1b
+src/frontend/src/state/cellbuilder/placementSlice.ts 5678e294dd53bafe15cc0862a9b7a76041929c9c
 src/frontend/src/state/cellbuilder/proceduralIoSupport.ts d256a3955368f2784ffaec22dbd5efcb3d9a942c
 src/frontend/src/state/cellbuilder/refsSlice.ts d97674b1726d0095a4db1fbeecd72aaa1f086cac
 src/frontend/src/state/cellbuilder/relocationsSlice.ts 30bb20c7e72d15ecf2ac24553e0ef79ac9a79a3c
@@ -1512,7 +1512,7 @@ src/frontend/src/utils/weldSymbols.ts 5591f36077c474b3cb2fc0075b60a81f1a7c80e9
 src/frontend/src/utils/weldTypeNames.ts 44a66f31d3a44606fde7a8da308c5b2c4c3d667d
 src/frontend/src/vendor-gifenc.d.ts a1eedc5ae72023ac9cd0f251d9ab8e7cc664ffdd
 src/frontend/src/viewer-core/app.ts 38a8f5e132be452fc2b9c52aefee379cc43dfe9a
-src/frontend/src/viewer-core/index.ts 91356a607f0a6ac703fb36d46985830c6dd61671
+src/frontend/src/viewer-core/index.ts ace9ac4ccc3df32a486610b7c513ee43f6a4eeea
 src/frontend/src/viewer-core/layout.ts 0912a7e866533120f2eebdf2fd254c16b28fcf83
 src/frontend/src/viewer-core/plugins.ts ba538bd6eeeee5a6a245836f202caf20c8677530
 src/frontend/src/viewer-core/scene.ts aa925c00be1ffc27d289c099cf999dc80e514eb1
