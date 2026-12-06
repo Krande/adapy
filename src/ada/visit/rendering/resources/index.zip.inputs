@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 6ef3eca0a447a06545dcf07ac1f9d32b9baca7c13cfc31da10a7915d18dae311
-bundle-sha256 f3cfa2b9bf585dd8ce7b4d1f8617ef8a52c77753f8a354dcbd67a4b14c26e3d7
+inputs-sha256 d5cebb1419ed4c4ffa16da5d333537517b2b95e145750ff1125896883ed44fd4
+bundle-sha256 98c5d1f0be7309df3f8175e643b97f45bee70a67ec91b78744583247077f6e0d
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.53.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -391,14 +391,14 @@ src/frontend/src/components/options/useLocalJobs.ts a1ac1da32cdee0bd04062794a921
 src/frontend/src/components/partition/FeedBar.tsx 1e545960b7dcd7622ed8052b096dcb7aad522819
 src/frontend/src/components/partition/IgnorePanel.tsx bbf2f0c638ec5af9fa5f2ecfab564656b712b063
 src/frontend/src/components/partition/PaneStage.tsx 252f5a6b85357381da0317e4f2ca5c7d30e15989
-src/frontend/src/components/partition/PartitionPanel.tsx b0a70241da625b9f8d02eea062620878ceca558d
+src/frontend/src/components/partition/PartitionPanel.tsx e7d54cc52a843824a7345336a07e6cc62b80cb2f
 src/frontend/src/components/partition/PartitionPanes.tsx 5277a6f97f496fb8b447ee918d572bbcd7122b4f
-src/frontend/src/components/partition/PartitionTabs.tsx eeba58c72db9607cdb5b960305a7a969632dcf9f
+src/frontend/src/components/partition/PartitionTabs.tsx f25b78279f04492683f7b5d0d07ab0f139068644
 src/frontend/src/components/partition/PartitionToolbar.tsx 948e727fd569b78fee6bd130b61613d0611e5192
 src/frontend/src/components/partition/QueryPanel.tsx 976e103cec9d9a81aaa804de18767ba43ec06819
 src/frontend/src/components/partition/SavedTopoGroups.tsx ec03dac8590d3a0ddf733f46841d21ea0914a0d3
 src/frontend/src/components/partition/qualitySeam.ts a3903a921fa4a2d575fef7e30b164b4cd793de2f
-src/frontend/src/components/partition/studioBinding.ts fb826ca8bb3e72e552b4ba2cb738490d4b00b469
+src/frontend/src/components/partition/studioBinding.ts 9beaa850cdb2537039d45e1d60ab53bb71c68750
 src/frontend/src/components/playback/PlaybackTransport.tsx 312795770489207687ad54446dcce3caa03470c7
 src/frontend/src/components/playback/ScrubBar.tsx aefb2fc551a6d47cd7f8ac63faecc4f1de495667
 src/frontend/src/components/playback/clockText.ts a4e2d1e2a3702e69b88e9f6ca65ba18efa796970
@@ -932,7 +932,7 @@ src/frontend/src/services/groupSourceDeps.ts 91822eaa1b3322c49102bb691a831697842
 src/frontend/src/services/jobTracking.ts 5c40b2e0225b008d8099783afef4dfce147317bd
 src/frontend/src/services/localViewer.ts c431b82a2a16095d5de47ad5a422419b3f217f26
 src/frontend/src/services/operationTracking.ts 5cd368216747855d40f8aa1dc33cde8460b5ac0d
-src/frontend/src/services/partitionFeed.ts b2d1b9dcad3aafeed1ba35ad401af66a59a85fae
+src/frontend/src/services/partitionFeed.ts 358b53dd4224f4be9b964c287beb654389c9f6fd
 src/frontend/src/services/providerOptions.ts b0c8f275ee3f1ca9168de846d4513f6652453b58
 src/frontend/src/services/providerRescan.ts f07cd8951bba1edfd395384c76e7998a34911830
 src/frontend/src/services/savedGroups.ts 10d2c0b61e1a1af4e8f3fe2199006d7a3f7f03e1
@@ -1095,6 +1095,7 @@ src/frontend/src/state/model_worker/modelStore.ts cc701e10624b5d3559a10b8926bf33
 src/frontend/src/state/objectInfoStore.ts f5c9f4eb3eb082e5bbdcc4ce1d3bdff018579f79
 src/frontend/src/state/optionsStore.ts f71efd7f24aaf3d65fdf045230119523c56f93ca
 src/frontend/src/state/overlayStore.ts 605a079ef3a83dc1efda165bfb1dfa22b85a0a99
+src/frontend/src/state/partition/creviceStore.ts fb9e9adde51ff6c5da58f5b4ac105122db7aad3c
 src/frontend/src/state/partition/partitionPanelStore.ts 5db3bf601b5d3079b68caa214cf185015751da6b
 src/frontend/src/state/partition/partitionStore.ts 59d1e407b0e65d662a3f9fd74a07ee0d3d97720c
 src/frontend/src/state/perfStore.ts 7d7480618bfeb8ef33daaae80c3e66b6b87d8e5b
@@ -1312,11 +1313,12 @@ src/frontend/src/utils/openedByRunLink.ts 9e7dfbbf17e691b82133abc8bba7c4c3247484
 src/frontend/src/utils/overlays/overlayController.ts c2ec0f0da0def6b007ed55181170a9123cbb8db0
 src/frontend/src/utils/overlays/overlayModel.ts 9b0e2c6b404c7ad72926a9d9a1e2d919b6750106
 src/frontend/src/utils/partition/cellColours.ts 11a0fabb335c83b5c47fa4758e0000305c3f84ea
+src/frontend/src/utils/partition/crevices.ts 80b3075951193e62dd23ca7d2a5b9672916b6f4f
 src/frontend/src/utils/partition/excludes.ts 6358a037c331b8298d30579065639c56a88e5a36
 src/frontend/src/utils/partition/feedback.ts 422528c21a751f3807bbe3d36d8fbd93d6396a5b
 src/frontend/src/utils/partition/geometry.ts a06e43dd1dd5aa01cfefcd75f36f439eed165143
 src/frontend/src/utils/partition/hideSelection.ts 12e30e09ec03663e7bdb94d8399cba1ab52e9b84
-src/frontend/src/utils/partition/journal.ts b1415d58d41e55635dc7206711cd9c7e66b48580
+src/frontend/src/utils/partition/journal.ts d13374210e411c6dcc8344d25b740adf8a038cce
 src/frontend/src/utils/partition/labelLayout.ts 7417e0c95940a2a7eebd44341ff4f4fb175cae8f
 src/frontend/src/utils/partition/load.ts bec321cc58271633912fa925cc1f44fc2795cc3c
 src/frontend/src/utils/partition/paneCamera.ts 23db18b01fddc0e22ca8349c032cd40ce36fc0f2
