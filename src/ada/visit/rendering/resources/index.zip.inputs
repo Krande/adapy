@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 c4d88742df3e280f8897fb8dd5f1a57d8142c085c0ca4baa959bb5c7cf7b75ab
-bundle-sha256 9d834e98faa5fe08010558a1930dc6293705e352aa537d1419fd1f18506aa78c
+inputs-sha256 1ecdeaf66cf45851694d04f739cbea7ed4f165380abc33fe134ca670241704cf
+bundle-sha256 e5a471305d62cdbe3e5dc8616d102c04fdc51dc4f178e7084f0552ecc2d5175d
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.53.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -388,14 +388,14 @@ src/frontend/src/components/options/ThemeOptions.tsx 8618a055be1703f11b016d67f15
 src/frontend/src/components/options/ToolbarButtonsOptions.tsx 415f7d22ca43b96f9171e400f124cf5e0af329a9
 src/frontend/src/components/options/localJobs.ts 1c42ee43514a4093f54652fe18618718e73adb0e
 src/frontend/src/components/options/useLocalJobs.ts a1ac1da32cdee0bd04062794a9214614d700f0f8
-src/frontend/src/components/partition/FeedBar.tsx b5cd47ad693a63fc90b8fbc8fb9c312918ad43ff
+src/frontend/src/components/partition/FeedBar.tsx 1e545960b7dcd7622ed8052b096dcb7aad522819
 src/frontend/src/components/partition/PartitionPanel.tsx c27bed74aa6a5a6d3f0ae8f3d33b2dfc7ad6396a
-src/frontend/src/components/partition/PartitionPanes.tsx 06fb44e514c2c6d71afded43fe183752a5bbd3c7
+src/frontend/src/components/partition/PartitionPanes.tsx b166022b7c34405553fb8a60d25d5ecdf9a9e238
 src/frontend/src/components/partition/PartitionTabs.tsx eeba58c72db9607cdb5b960305a7a969632dcf9f
 src/frontend/src/components/partition/QueryPanel.tsx 19265daa7f2cf544523737866525f7082904890c
 src/frontend/src/components/partition/SavedTopoGroups.tsx ec03dac8590d3a0ddf733f46841d21ea0914a0d3
 src/frontend/src/components/partition/qualitySeam.ts a3903a921fa4a2d575fef7e30b164b4cd793de2f
-src/frontend/src/components/partition/studioBinding.ts 80d52f1e9b08eb3938a869367ee9be934c6ee0d2
+src/frontend/src/components/partition/studioBinding.ts 65c5d1989c213661ca9aa40e425babbb5852c4bc
 src/frontend/src/components/playback/PlaybackTransport.tsx 312795770489207687ad54446dcce3caa03470c7
 src/frontend/src/components/playback/ScrubBar.tsx aefb2fc551a6d47cd7f8ac63faecc4f1de495667
 src/frontend/src/components/playback/clockText.ts a4e2d1e2a3702e69b88e9f6ca65ba18efa796970
@@ -1314,10 +1314,11 @@ src/frontend/src/utils/partition/geometry.ts a06e43dd1dd5aa01cfefcd75f36f439eed1
 src/frontend/src/utils/partition/journal.ts b1415d58d41e55635dc7206711cd9c7e66b48580
 src/frontend/src/utils/partition/labelLayout.ts 7417e0c95940a2a7eebd44341ff4f4fb175cae8f
 src/frontend/src/utils/partition/load.ts bec321cc58271633912fa925cc1f44fc2795cc3c
+src/frontend/src/utils/partition/paneCamera.ts 23db18b01fddc0e22ca8349c032cd40ce36fc0f2
 src/frontend/src/utils/partition/reference.ts 867f4a894bd897ee4cf2bc32632605cb1b16009b
 src/frontend/src/utils/partition/runDiff.ts 31868594791ff40ed58380964b264d8e63de816c
 src/frontend/src/utils/partition/seeding.ts 719f921af7f5b48f74c3b869e901fee5c5670ae9
-src/frontend/src/utils/partition/studioPanes.ts fe99b6fe7c6e0970297051dfeec84b19d5b77d71
+src/frontend/src/utils/partition/studioPanes.ts b2efd4d301d406daf874507aea8bb03600d44d95
 src/frontend/src/utils/partition/technique.ts d06476518e2ee01c134ab3cf787ac1352e7e8233
 src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
 src/frontend/src/utils/pyodide/jobWatchdog.ts 8b5bc928e99a921e83236dde65cc4ff90ee329ea
