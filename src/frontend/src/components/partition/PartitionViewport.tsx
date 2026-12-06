@@ -168,8 +168,9 @@ export default function PartitionViewport() {
     }
     c.centre = assemblyCentre(index.model.cells);
     for (const p of c.panes) {
-      if (p.id === "mesh") {
-        const glb = usePartitionStore.getState().meshGlb;
+      if (p.id === "mesh" || p.id === "input") {
+        // An element mesh (mesh pane) or the input solids (input pane), one node per cell / body.
+        const glb = p.id === "mesh" ? usePartitionStore.getState().meshGlb : usePartitionStore.getState().inputGlb;
         if (glb) {
           // An element mesh, one node per cell: drawn as is, picked as its cell.
           const group = new THREE.Group();
@@ -180,6 +181,8 @@ export default function PartitionViewport() {
             g.computeVertexNormals();
             const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: "#9aa0a6", flatShading: true, side: THREE.DoubleSide }));
             mesh.userData.cell = m.id;
+            mesh.name = m.name;
+            if (p.id === "input") mesh.userData.body = true;
             group.add(mesh);
             byCell.set(m.id, mesh);
           }
@@ -218,7 +221,7 @@ export default function PartitionViewport() {
     const scale = Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]);
     for (const p of c.panes) {
       if (p.cells) {
-        styleCells(p.cells, { index: s.index, pane: p.id, view: s.view, fallback, overrides, colourBy: s.colourBy, clipping: planes });
+        styleCells(p.cells, { index: s.index, pane: p.id, view: s.view, fallback, overrides, colourBy: s.colourBy, clipping: planes, diff: s.feed?.diff ?? null });
         setMorph(p.cells.group, s.shrink, s.explode);
       }
       for (const ch of [...p.extras.children]) disposeObject(ch);
@@ -288,7 +291,7 @@ export default function PartitionViewport() {
     const unsubs = [
       usePartitionStore.subscribe((s, prev) => {
         if (s.frame && s.frame !== prev.frame) frame(s.frame.refs);
-        if (s.view !== prev.view || s.colourBy !== prev.colourBy || s.replay !== prev.replay || s.shrink !== prev.shrink || s.explode !== prev.explode) restyle();
+        if (s.view !== prev.view || s.feed !== prev.feed || s.colourBy !== prev.colourBy || s.replay !== prev.replay || s.shrink !== prev.shrink || s.explode !== prev.explode) restyle();
         else if (s.panes !== prev.panes || s.labels !== prev.labels || s.labelsAll !== prev.labelsAll || s.linkSelection !== prev.linkSelection) rehighlight();
       }),
       useTopoSelection.subscribe((s, prev) => {

@@ -20,13 +20,31 @@ import {
 import { EMPTY_VIEW, sameView, type CellView } from "@/topo/displayGroups";
 import { clampExplode, clampShrink } from "@/topo/explode";
 import { indexTopo, type TopoIndex } from "@/topo/model";
-import type { TopoLocator, TopoRef } from "@/topo/ref";
+import { refKey, type TopoLocator, type TopoRef } from "@/topo/ref";
+import type { TopoModel } from "@/topo/model";
+import type { FeedReport } from "@/services/partitionFeed";
+import type { CellChange } from "@/utils/partition/runDiff";
 import { pushSnapshot, redoStep, undoStep, type HistoryStacks } from "@/utils/history/stack";
 import { nextFeatureId, replayJournal, retarget, type JournalFeature, type ReplayResult } from "@/utils/partition/journal";
 import { loadPartitionTopology, type Unresolved } from "@/utils/partition/load";
 import { recordViewerAction, type StateSlice } from "@/utils/scene/viewerHistory";
 
-export type ColourBy = "technique" | "source" | "layers" | "sliver";
+export type ColourBy = "technique" | "source" | "layers" | "sliver" | "diff";
+
+/** A free-text note on one entity, sent back with the feedback of a feed run. */
+export interface EntityNote {
+  readonly ref: TopoRef;
+  readonly text: string;
+}
+
+/** The feed run open now (`services/partitionFeed.ts`), its report and its diff to the run before. */
+export interface FeedRunState {
+  readonly runId: string;
+  readonly report: FeedReport | null;
+  /** Cell id -> what changed against `against`, or null before a diff is made. */
+  readonly diff: ReadonlyMap<number, CellChange> | null;
+  readonly against: string | null;
+}
 export type PaneId = "input" | "partition" | "mesh";
 
 const JOURNAL_LIMIT = 200;
@@ -59,8 +77,22 @@ export interface PartitionState {
   /** A request to frame these refs in the panes (a table row double-clicked). */
   frame: { refs: readonly TopoRef[]; at: number } | null;
   frameRefs: (refs: readonly TopoRef[]) => void;
+  /** The input solids for the first pane (one node per body), when given. */
+  inputGlb: Uint8Array | null;
+  feed: FeedRunState | null;
+  /** Notes by `refKey`. */
+  notes: ReadonlyMap<string, EntityNote>;
+  setNote: (ref: TopoRef, text: string) => void;
+  setFeedDiff: (diff: ReadonlyMap<number, CellChange> | null, against: string | null) => void;
 
-  open: (input: { key: string; partitionJson?: string | null; glb: ArrayBuffer | Uint8Array; meshGlb?: ArrayBuffer | Uint8Array | null }) => void;
+  open: (input: {
+    key: string;
+    partitionJson?: string | null;
+    glb: ArrayBuffer | Uint8Array;
+    meshGlb?: ArrayBuffer | Uint8Array | null;
+    inputGlb?: ArrayBuffer | Uint8Array | null;
+    feed?: { runId: string; report: FeedReport | null } | null;
+  }) => void;
   close: () => void;
   addFeature: (f: Omit<JournalFeature, "id" | "enabled">) => void;
   setFeatureEnabled: (id: string, enabled: boolean) => void;
@@ -102,7 +134,28 @@ const initial = {
   labels: true,
   labelsAll: false,
   frame: null,
+  inputGlb: null,
+  feed: null,
+  notes: new Map<string, EntityNote>(),
 };
+
+const bytes = (b: ArrayBuffer | Uint8Array | null | undefined): Uint8Array | null => (b ? (b instanceof Uint8Array ? b : new Uint8Array(b)) : null);
+
+/** A run report's per-cell status and reason, put on the cells (`report_status`, `report_reason`;
+ *  the reason also fills an empty `reason`). Matched by the partition@1 cell id. */
+function withReport(model: TopoModel, report: FeedReport | null): TopoModel {
+  if (!report?.cells?.length) return model;
+  const byId = new Map(report.cells.map((c) => [c.id, c]));
+  return {
+    ...model,
+    cells: model.cells.map((c) => {
+      const pid = (c.attrs.partition_id as number | undefined) ?? c.id;
+      const r = byId.get(pid);
+      if (!r) return c;
+      return { ...c, attrs: { ...c.attrs, report_status: r.status ?? "", report_reason: r.reason ?? "", reason: c.attrs.reason || r.reason || "" } };
+    }),
+  };
+}
 
 export const usePartitionStore = create<PartitionState>((set, get) => {
   const setJournal = (journal: readonly JournalFeature[], record = true) => {
@@ -118,20 +171,25 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
   };
   return {
     ...initial,
-    open: ({ key, partitionJson, glb, meshGlb }) => {
+    open: ({ key, partitionJson, glb, meshGlb, inputGlb, feed }) => {
       try {
-        const name = key.slice(key.lastIndexOf("/") + 1).replace(/\.partition\.json$/i, "");
+        const name = feed ? feed.runId : key.slice(key.lastIndexOf("/") + 1).replace(/\.partition\.json$/i, "");
         const doc = partitionJson ? parsePartitionFile(partitionJson, name) : parsePartitionFile({ schema: "ada.hexpipe/partition-doc@1", name, journal: [], options: {}, result: {} }, name);
         const result = doc.result.partition ?? null;
         const { model, unresolved } = loadPartitionTopology({ owner: key, result, glb });
-        const index = indexTopo(model);
+        const index = indexTopo(withReport(model, feed?.report ?? null));
+        const keep = get();
         set({
           ...initial,
+          // A new run of the same feed keeps how it is looked at.
+          ...(feed && keep.feed ? { panes: keep.panes, colourBy: keep.colourBy, labels: keep.labels, linkSelection: keep.linkSelection } : {}),
           key,
           doc,
           result,
           index,
-          meshGlb: meshGlb ? (meshGlb instanceof Uint8Array ? meshGlb : new Uint8Array(meshGlb)) : null,
+          meshGlb: bytes(meshGlb),
+          inputGlb: bytes(inputGlb),
+          feed: feed ? { runId: feed.runId, report: feed.report, diff: null, against: null } : null,
           unresolved,
           replay: replayJournal(index, doc.journal),
         });
@@ -186,6 +244,18 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
     }),
     set: (patch) => set(patch),
     frameRefs: (refs) => set({ frame: { refs, at: Date.now() } }),
+    setNote: (ref, text) => {
+      const k = refKey(ref);
+      if ((get().notes.get(k)?.text ?? "") === text.trim()) return;
+      const notes = new Map(get().notes);
+      if (text.trim()) notes.set(k, { ref, text: text.trim() });
+      else notes.delete(k);
+      set({ notes, dirty: true });
+    },
+    setFeedDiff: (diff, against) => {
+      const feed = get().feed;
+      if (feed) set({ feed: { ...feed, diff, against } });
+    },
     serialise: (who) => {
       const doc = get().doc;
       return doc ? serialisePartitionDoc(stampForSave(doc, who)) : null;

@@ -28,6 +28,10 @@ import { neighbourCells } from "@/topo/queries";
 import { TOPO_KINDS, type TopoKind } from "@/topo/ref";
 import { selectedIds, useTopoSelection } from "@/topo/selectionStore";
 import { currentScope } from "@/utils/systems/systems";
+import { feedRunOf, postFeedback } from "@/services/partitionFeed";
+import { feedbackBody } from "@/utils/partition/feedback";
+
+import FeedBar from "./FeedBar";
 
 import PartitionViewport from "./PartitionViewport";
 import QueryPanel, { copySelectionReference } from "./QueryPanel";
@@ -170,6 +174,7 @@ function Toolbar({ editable }: { editable: boolean }) {
           <option value="source">Plate</option>
           <option value="layers">Layers</option>
           <option value="sliver">Sliver</option>
+          <option value="diff">Diff vs previous run</option>
         </select>
       </label>
       <span className="flex items-center gap-1">
@@ -205,6 +210,15 @@ function SaveButton({ editable }: { editable: boolean }) {
     const text = st.serialise({ sub: me.sub, email: me.email });
     if (!text || !key) return;
     try {
+      const run = feedRunOf(key);
+      if (run && st.index && st.doc) {
+        // A feed run: the save goes back to the algorithm as journal/<run_id>/<seq>.json.
+        const body = feedbackBody(st.doc.name, st.index, st.doc.journal, st.notes.values(), useTopoSelection.getState().items);
+        const out = await postFeedback(run, body);
+        st.markSaved(st.doc);
+        setNote(`sent ${out.path}`);
+        return;
+      }
       if (key.includes("/")) {
         await filesApi.putBlob(currentScope() as ScopeUrl, key, new Blob([text], { type: "application/json" }));
         setNote("saved");
@@ -226,7 +240,8 @@ function SaveButton({ editable }: { editable: boolean }) {
   return (
     <>
       <button className={btn} disabled={!editable || !dirty} onClick={() => void save()} title={editable ? "Save the partition document" : "Read only"}>
-        Save{dirty ? " •" : ""}
+        {feedRunOf(key) ? "Send feedback" : "Save"}
+        {dirty ? " •" : ""}
       </button>
       {note ? <span className="text-gray-400">{note}</span> : null}
     </>
@@ -278,7 +293,9 @@ export default function PartitionPanel() {
   const isAdmin = useIsAdmin();
   const sub = useMeStore((s) => s.sub);
   const email = useMeStore((s) => s.email);
-  const editable = mayEdit(doc, { sub, email }, isAdmin);
+  const key = usePartitionStore((s) => s.key);
+  // A feed run (dev only, the local viewer) is always open for feedback.
+  const editable = mayEdit(doc, { sub, email }, isAdmin) || feedRunOf(key) !== null;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -311,6 +328,7 @@ export default function PartitionPanel() {
         {doc && !editable ? <span className="text-xs text-amber-300">read only</span> : null}
         <OpenBar />
       </div>
+      <FeedBar />
       <Toolbar editable={editable} />
       <div className="flex flex-1 min-h-0">
         <div className="w-[26rem] shrink-0 flex flex-col min-h-0 border-r border-gray-700">

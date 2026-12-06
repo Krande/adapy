@@ -11,6 +11,7 @@ import { sourcesOf } from "@/topo/queries";
 import type { Vec3 } from "@/topo/ref";
 import type { EdgeSeed } from "@/topo/model";
 import { displayTechnique, TECHNIQUE_COLORS } from "@/utils/partition/technique";
+import { DIFF_COLORS, type CellChange } from "@/utils/partition/runDiff";
 import type { CellOverride } from "@/utils/partition/journal";
 
 export type PaneKind = "input" | "partition" | "mesh";
@@ -71,7 +72,9 @@ export interface CellStyleInput {
   readonly view: CellView;
   readonly fallback: string | undefined;
   readonly overrides: ReadonlyMap<number, CellOverride>;
-  readonly colourBy: "technique" | "source" | "layers" | "sliver";
+  readonly colourBy: "technique" | "source" | "layers" | "sliver" | "diff";
+  /** A feed run's changes against the run before it (colour "diff"). */
+  readonly diff?: ReadonlyMap<number, CellChange> | null;
   readonly clipping: THREE.Plane[];
 }
 
@@ -83,11 +86,20 @@ export function cellTechnique(index: TopoIndex, overrides: ReadonlyMap<number, C
 /** Colour, visibility and ghosting of every cell mesh. */
 export function styleCells(meshes: CellMeshes, s: CellStyleInput): void {
   for (const [id, mesh] of meshes.byCell) {
-    const cell = s.index.cell(id)!;
+    const cell = s.index.cell(id);
     const mat = mesh.material as THREE.MeshStandardMaterial;
+    if (!cell || mesh.userData.body) {
+      // A body of the input solids (not a cell): a colour per body, never picked.
+      mat.color.set(SOURCE_PALETTE[Math.abs(id) % SOURCE_PALETTE.length]);
+      mat.clippingPlanes = s.clipping;
+      mesh.userData.pickable = false;
+      mat.needsUpdate = true;
+      continue;
+    }
     let colour: string;
     if (s.pane === "input") colour = sourceColour(sourcesOf(cell.attrs)[0]);
     else if (s.colourBy === "source") colour = sourceColour(sourcesOf(cell.attrs)[0]);
+    else if (s.colourBy === "diff") colour = DIFF_COLORS[s.diff?.get(id) ?? "same"];
     else if (s.colourBy === "sliver") colour = cell.attrs.sliver === true ? "#e05a6b" : "#9aa0a6";
     else if (s.colourBy === "layers") {
       const n = s.overrides.get(id)?.nLayers ?? (cell.attrs.n_layers as number | null | undefined) ?? 0;

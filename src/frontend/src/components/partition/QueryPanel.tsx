@@ -7,7 +7,7 @@ import React, { useMemo, useState } from "react";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import { coplanarFaces, diagnostics, facesBetweenCells, growByAngle, neighbourCells, sourcesOf } from "@/topo/queries";
 import { locatorOf } from "@/topo/model";
-import type { TopoKind, TopoRef } from "@/topo/ref";
+import { refKey, type TopoKind, type TopoRef } from "@/topo/ref";
 import { useTopoSelection } from "@/topo/selectionStore";
 import { adjacency, assetName, copyReference, entityId, fmtPoint } from "@/utils/partition/reference";
 import { displayTechnique, TECHNIQUE_LABELS } from "@/utils/partition/technique";
@@ -65,6 +65,7 @@ export default function QueryPanel() {
   const doc = usePartitionStore((s) => s.doc);
   const items = useTopoSelection((s) => s.items);
   const primary = useTopoSelection((s) => s.primary);
+  const notes = usePartitionStore((s) => s.notes);
   const [copied, setCopied] = useState<string | null>(null);
   const [angle, setAngle] = useState("20");
   const diag = useMemo(() => (index ? diagnostics(index.model) : null), [index]);
@@ -134,6 +135,18 @@ export default function QueryPanel() {
           {p.kind !== "edge" ? row("edges", <Chips kind="edge" ids={adj.edges} owner={owner} />) : null}
           {p.kind !== "vertex" ? row("vertices", <Chips kind="vertex" ids={adj.vertices} owner={owner} />) : null}
           {loc ? row("locator", `${fmtPoint(loc.point)}${loc.normal ? ` n ${fmtPoint(loc.normal)}` : ""}`) : null}
+          {row(
+            "note",
+            <textarea
+              key={refKey(p)}
+              className="w-full bg-gray-900 border border-gray-600 rounded px-1 py-0.5 text-xs"
+              rows={2}
+              placeholder="A note on this entity (sent with the feedback)"
+              defaultValue={notes.get(refKey(p))?.text ?? ""}
+              onBlur={(e) => usePartitionStore.getState().setNote(p, e.target.value)}
+              data-testid="entity-note"
+            />,
+          )}
           {p.kind === "face" ? (
             <div className="flex flex-wrap items-center gap-1 pt-1">
               <button className={btn} onClick={() => sel("face", growByAngle(index.model, Number(p.id), Number(angle) || 20))}>
