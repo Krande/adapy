@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { linkCameras, offsetMatrix, paneOffset } from "@/utils/partition/paneCamera";
+import { dragSplitter, equalSizes, loadPaneLayout, MIN_PANE, normaliseSizes, PANE_SIZES_KEY, savePaneLayout } from "@/utils/partition/paneSizes";
 import type { ViewportCameraPose } from "@/viewport/api/viewportApi";
 
 /** Project a model point through a pane: world = model + offset (the overlay's matrix), then a
@@ -93,4 +94,33 @@ describe("one camera across the windows", () => {
       assert.deepEqual(b.pose.eye, [0, -5, 5]);
     });
   }
+});
+
+describe("resizable pane windows", () => {
+  it("a splitter moves the two windows beside it, never below the minimum", () => {
+    const s = equalSizes(3);
+    const d = dragSplitter(s, 0, 0.2);
+    assert.ok(Math.abs(d[0] - (1 / 3 + 0.2)) < 1e-12 && Math.abs(d[1] - (1 / 3 - 0.2)) < 1e-12);
+    assert.equal(d[2], s[2]);
+    const squeezed = dragSplitter(s, 1, 5);
+    assert.ok(Math.abs(squeezed[2] - MIN_PANE) < 1e-12);
+    assert.ok(Math.abs(squeezed.reduce((a, b) => a + b, 0) - 1) < 1e-12);
+    assert.deepEqual(dragSplitter(s, 2, 0.1), s);
+  });
+
+  it("sizes are kept per user, and a bad stored value falls back to equal", () => {
+    const mem = new Map<string, string>();
+    const store = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
+    savePaneLayout({ sizes: { "input,partition,mesh": [0.5, 0.3, 0.2] }, maximised: "partition" }, store);
+    const back = loadPaneLayout(store);
+    assert.deepEqual(back.sizes["input,partition,mesh"], [0.5, 0.3, 0.2]);
+    assert.equal(back.maximised, "partition");
+    mem.set(PANE_SIZES_KEY, "not json");
+    assert.deepEqual(loadPaneLayout(store), { sizes: {}, maximised: null });
+    assert.deepEqual(normaliseSizes([1, 1], 3), equalSizes(3));
+    assert.deepEqual(normaliseSizes([2, 2], 2), [0.5, 0.5]);
+    const throwing = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } };
+    assert.deepEqual(loadPaneLayout(throwing), { sizes: {}, maximised: null });
+    savePaneLayout({ sizes: {}, maximised: null }, throwing);
+  });
 });

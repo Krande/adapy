@@ -670,7 +670,8 @@ export function corePanelSpecs(): PanelSpec[] {
         (s) => s.panelOpen,
         (open, s) => s.setPanelOpen(open),
       ),
-      capabilities: { fill: true },
+      // Kept mounted while its dock is collapsed: it holds the panes and their binding.
+      capabilities: { fill: true, keepAlive: true },
       constraints: { requiresCanvas: true },
       placement: column(150),
     },

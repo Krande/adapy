@@ -22,6 +22,7 @@ import { createNativeViewportApi } from "@/viewport/native/nativeViewportApi";
 import { NativeScene, splitObjectKey } from "@/viewport/native/nativeScene";
 
 import { linkCameras } from "@/utils/partition/paneCamera";
+import { dragSplitter, loadPaneLayout, normaliseSizes, savePaneLayout, type PaneLayoutPrefs } from "@/utils/partition/paneSizes";
 
 import { setPaneTargets, type PaneTarget, type StudioPane } from "./studioBinding";
 
@@ -97,27 +98,100 @@ export default function PartitionPanes() {
   }, [gpu]);
 
   if (!gpu || state === "failed") {
+    // The Studio view behind shows the panes: this stage lets the pointer through to it.
     return (
-      <div className="h-full flex items-center justify-center p-4 text-xs text-gray-400 text-center" data-testid="partition-panes-fallback">
-        {state === "failed" ? `WebGPU could not start here (${error}). ` : "The viewer draws with WebGL: "}
-        the input solids, the partitioned solid and the hex mesh are shown side by side in the Studio view.{meshGlb ? null : <div className="mt-1 text-amber-300" data-testid="no-mesh-glb">No mesh GLB in this run: the hex mesh pane is left out.</div>}
+      <div className="h-full pointer-events-none flex items-end justify-center p-2" data-testid="partition-panes-fallback">
+        <div className="pointer-events-auto rounded bg-gray-900/80 px-2 py-1 text-[11px] text-gray-300">
+          {state === "failed" ? `WebGPU could not start here (${error}): ` : "WebGL: "}
+          the panes are shown side by side in the Studio view.
+          {meshGlb ? null : <span className="ml-2 text-amber-300" data-testid="no-mesh-glb">No mesh GLB in this run.</span>}
+        </div>
       </div>
     );
   }
-  const shown = ORDER.filter((p) => panes[p]);
+  return <PaneWindows hosts={hosts} panes={panes} meshGlb={!!meshGlb} starting={state === "starting"} />;
+}
+
+/** The three windows with splitters between them (drag; double-click resets) and a maximise
+ *  toggle each; the layout is kept per user in this browser. */
+function PaneWindows({
+  hosts,
+  panes,
+  meshGlb,
+  starting,
+}: {
+  hosts: React.MutableRefObject<Partial<Record<StudioPane, HTMLDivElement | null>>>;
+  panes: Readonly<Record<StudioPane, boolean>>;
+  meshGlb: boolean;
+  starting: boolean;
+}) {
+  const [prefs, setPrefs] = useState<PaneLayoutPrefs>(() => loadPaneLayout());
+  const row = useRef<HTMLDivElement>(null);
+  const maximised = prefs.maximised && panes[prefs.maximised as StudioPane] ? (prefs.maximised as StudioPane) : null;
+  const shown = maximised ? [maximised] : ORDER.filter((p) => panes[p]);
+  const key = shown.join(",");
+  const sizes = normaliseSizes(prefs.sizes[key], shown.length);
+  const update = (next: PaneLayoutPrefs) => {
+    setPrefs(next);
+    savePaneLayout(next);
+  };
+  const startDrag = (i: number) => (e: React.PointerEvent) => {
+    e.preventDefault();
+    const width = row.current?.getBoundingClientRect().width ?? 1;
+    const x0 = e.clientX;
+    const base = sizes;
+    const move = (ev: PointerEvent) => setPrefs((pr) => ({ ...pr, sizes: { ...pr.sizes, [key]: dragSplitter(base, i, (ev.clientX - x0) / width) } }));
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      setPrefs((pr) => {
+        savePaneLayout(pr);
+        return pr;
+      });
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
   return (
-    <div className="flex h-full min-h-0" data-testid="partition-panes" data-backend="webgpu">
-      {ORDER.map((p) => (
-        <div key={p} className={`relative min-w-0 border-r border-gray-700 last:border-r-0 ${shown.includes(p) ? "flex-1" : "hidden"}`}>
-          <div className="absolute z-10 left-0 top-0 px-2 py-0.5 text-[11px] text-gray-200 bg-gray-900/70 pointer-events-none">
-            {TITLES[p]}
-            {p === "mesh" && !meshGlb ? <span className="ml-2 text-amber-300" data-testid="no-mesh-glb">no mesh GLB in this run</span> : null}
-            <span className="ml-2 text-gray-500">WebGPU</span>
-          </div>
-          <div ref={(el) => void (hosts.current[p] = el)} className="absolute inset-0" data-pane={p} />
-        </div>
-      ))}
-      {state === "starting" ? <div className="absolute text-xs text-gray-400 p-2">Starting WebGPU…</div> : null}
+    <div ref={row} className="relative flex h-full min-h-0 bg-gray-900 pointer-events-auto" data-testid="partition-panes" data-backend="webgpu">
+      {ORDER.map((p) => {
+        const at = shown.indexOf(p);
+        return (
+          <React.Fragment key={p}>
+            <div className={`relative min-w-0 ${at < 0 ? "hidden" : ""}`} style={at < 0 ? undefined : { flex: `${sizes[at]} 1 0` }} data-testid={`pane-${p}`}>
+              <div className="absolute z-10 left-0 top-0 flex items-center gap-2 px-2 py-0.5 text-[11px] text-gray-200 bg-gray-900/70">
+                <span>{TITLES[p]}</span>
+                {p === "mesh" && !meshGlb ? <span className="text-amber-300" data-testid="no-mesh-glb">no mesh GLB in this run</span> : null}
+                <button
+                  className="px-1 rounded hover:bg-gray-700"
+                  title={maximised === p ? "Show all windows" : "Maximise this window"}
+                  data-testid={`maximise-${p}`}
+                  onClick={() => update({ ...prefs, maximised: maximised === p ? null : p })}
+                >
+                  {maximised === p ? "▣" : "□"}
+                </button>
+              </div>
+              <div ref={(el) => void (hosts.current[p] = el)} className="absolute inset-0" data-pane={p} />
+            </div>
+            {at >= 0 && at < shown.length - 1 ? (
+              <div
+                className="w-1.5 shrink-0 cursor-col-resize bg-gray-700 hover:bg-cyan-600"
+                role="separator"
+                aria-orientation="vertical"
+                title="Drag to resize; double-click to reset"
+                data-testid={`splitter-${at}`}
+                onPointerDown={startDrag(at)}
+                onDoubleClick={() => {
+                  const { [key]: _drop, ...rest } = prefs.sizes;
+                  void _drop;
+                  update({ ...prefs, sizes: rest });
+                }}
+              />
+            ) : null}
+          </React.Fragment>
+        );
+      })}
+      {starting ? <div className="absolute text-xs text-gray-400 p-2">Starting WebGPU…</div> : null}
     </div>
   );
 }

@@ -20,26 +20,50 @@ import { planCoreJob } from "@/services/compute/coreJobs";
 import { filesApi } from "@/services/api/files";
 import type { ScopeUrl } from "@/services/api/client";
 import { useMeStore } from "@/state/meStore";
-import { mayEdit, usePartitionStore, type ColourBy, type PaneId } from "@/state/partition/partitionStore";
+import { mayEdit, usePartitionStore } from "@/state/partition/partitionStore";
 import { useIsAdmin } from "@/state/role";
-import { useSectionStore } from "@/state/sectionStore";
-import { addClipPlane, clearClips, flipActiveClip, snapClipToFace } from "@/topo/clipTool";
-import { ghostOthers, hideCells, isolateCells, EMPTY_VIEW } from "@/topo/displayGroups";
-import { neighbourCells } from "@/topo/queries";
-import { TOPO_KINDS, type TopoKind } from "@/topo/ref";
-import { selectedIds, useTopoSelection } from "@/topo/selectionStore";
+import type { TopoKind } from "@/topo/ref";
+import { useTopoSelection } from "@/topo/selectionStore";
 import { currentScope } from "@/utils/systems/systems";
-import { feedRunOf, postFeedback } from "@/services/partitionFeed";
-import { feedbackBody } from "@/utils/partition/feedback";
+import { feedRunOf } from "@/services/partitionFeed";
 
 import FeedBar from "./FeedBar";
 
 import { bindStudio, hideFromStudio } from "./studioBinding";
-import PartitionPanes from "./PartitionPanes";
+import PaneStage from "./PaneStage";
 import QueryPanel, { copySelectionReference } from "./QueryPanel";
-import { CellsTab, FacesTab, GroupsTab, JournalTab, QualityTab, TABS, TechniqueLegend, type TabId } from "./PartitionTabs";
+import { CellsTab, FacesTab, GroupsTab, JournalTab, QualityTab, TABS, type TabId } from "./PartitionTabs";
 
-const KIND_LABELS: Record<TopoKind, string> = { solid: "Cell", face: "Face", edge: "Edge", vertex: "Vertex" };
+const SIDE_KEY = "ada.partition.side.v1";
+function loadSidePrefs(): { lists: boolean; query: boolean } {
+  try {
+    const v = JSON.parse(localStorage.getItem(SIDE_KEY) ?? "{}") as { lists?: boolean; query?: boolean };
+    return { lists: v.lists !== false, query: v.query !== false };
+  } catch {
+    return { lists: true, query: true };
+  }
+}
+function saveSidePrefs(v: { lists: boolean; query: boolean }): void {
+  try {
+    localStorage.setItem(SIDE_KEY, JSON.stringify(v));
+  } catch {
+    // not kept
+  }
+}
+
+/** A collapsible section of the side panel. */
+function Section({ title, open, onToggle, grow, children }: { title: string; open: boolean; onToggle: () => void; grow?: boolean; children: React.ReactNode }) {
+  return (
+    <div className={`flex flex-col min-h-0 border-b border-gray-700 ${open && grow ? "flex-1" : open ? "max-h-[45%]" : ""}`} data-testid={`side-${title.toLowerCase()}`}>
+      <button className="flex items-center gap-1 px-2 py-0.5 text-[11px] uppercase tracking-wide text-gray-400 hover:text-white bg-gray-800/60" onClick={onToggle} aria-expanded={open}>
+        <span>{open ? "▾" : "▸"}</span>
+        {title}
+      </button>
+      {open ? children : null}
+    </div>
+  );
+}
+
 const PROMPTS: Record<TopoKind, string> = {
   solid: "Select cells (Shift / Ctrl toggle, Alt pick through, Tab: next filter)",
   face: "Select faces -- internal faces: clip, ghost, or Alt+click again and again to go through",
@@ -47,7 +71,6 @@ const PROMPTS: Record<TopoKind, string> = {
   vertex: "Select vertices",
 };
 const btn = "px-2 py-0.5 rounded border border-gray-600 hover:border-gray-400 hover:bg-gray-700 disabled:opacity-40 disabled:hover:bg-transparent";
-const on = "bg-cyan-800 border-cyan-500";
 
 function readFile(f: File): Promise<ArrayBuffer> {
   return f.arrayBuffer();
@@ -110,131 +133,6 @@ function OpenBar() {
       <input ref={files} type="file" multiple accept=".json,.glb" className="hidden" data-testid="partition-files" onChange={(e) => void openLocal(e.target.files)} />
       {note ? <span className="text-red-300">{note}</span> : null}
     </div>
-  );
-}
-
-function Toolbar({ editable }: { editable: boolean }) {
-  const filter = useTopoSelection((s) => s.filter);
-  const items = useTopoSelection((s) => s.items);
-  const index = usePartitionStore((s) => s.index);
-  const view = usePartitionStore((s) => s.view);
-  const colourBy = usePartitionStore((s) => s.colourBy);
-  const panes = usePartitionStore((s) => s.panes);
-  const labels = usePartitionStore((s) => s.labels);
-  const labelsAll = usePartitionStore((s) => s.labelsAll);
-  const planes = useSectionStore((s) => s.planes);
-  const st = usePartitionStore.getState();
-  if (!index) return null;
-  const owner = index.model.owner;
-  const all = index.model.cells.map((c) => c.id);
-  const cells = selectedIds(items, owner, "solid");
-  const faces = selectedIds(items, owner, "face");
-  const target = [...new Set([...cells, ...faces.flatMap((f) => index.face(f)?.cells ?? [])])];
-  const face = faces.length ? index.face(faces[faces.length - 1]) : undefined;
-  const b = index.bounds;
-  const centre: [number, number, number] = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2];
-  return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1 border-b border-gray-700 text-xs" data-testid="partition-toolbar">
-      <span className="flex items-center gap-1">
-        Pick:
-        {TOPO_KINDS.map((k) => (
-          <button key={k} className={`${btn} ${filter === k ? on : ""}`} onClick={() => useTopoSelection.getState().setFilter(k)}>
-            {KIND_LABELS[k]}
-          </button>
-        ))}
-      </span>
-      <span className="flex items-center gap-1">
-        Show:
-        <button className={btn} disabled={!target.length} onClick={() => st.setView(isolateCells(all, target))} title="Isolate the selected cells">Iso</button>
-        <button className={btn} disabled={!target.length} onClick={() => st.setView(hideCells(view, target))}>Hide</button>
-        <button className={btn} disabled={!target.length} onClick={() => st.setView(ghostOthers(all, view, target))} title="Ghost every other cell">Ghost</button>
-        <button className={btn} disabled={!target.length} onClick={() => st.setView(isolateCells(all, [...target, ...neighbourCells(index.model, target)]))} title="The selection and its neighbours">Nbrs</button>
-        <button className={btn} onClick={() => st.setView(EMPTY_VIEW)}>All</button>
-      </span>
-      <span className="flex items-center gap-1">
-        Clip:
-        <button className={btn} onClick={() => addClipPlane(centre, [0, 0, -1], "Z")} title="A plane through the model centre">+Plane</button>
-        <button className={btn} disabled={!face?.normal} onClick={() => face?.normal && snapClipToFace(face.point, face.normal)} title="Move the plane onto the selected planar face">Snap</button>
-        <button className={btn} disabled={!planes.length} onClick={() => flipActiveClip()}>Flip</button>
-        <button className={btn} disabled={!planes.length} onClick={() => clearClips()}>Clear</button>
-      </span>
-      <label className="flex items-center gap-1">
-        Colour:
-        <select className="bg-gray-800 border border-gray-600 rounded px-1" value={colourBy} onChange={(e) => st.setColourBy(e.target.value as ColourBy)}>
-          <option value="technique">Technique</option>
-          <option value="source">Plate</option>
-          <option value="layers">Layers</option>
-          <option value="sliver">Sliver</option>
-          <option value="diff">Diff vs previous run</option>
-        </select>
-      </label>
-      <span className="flex items-center gap-1">
-        Ids:
-        <button className={`${btn} ${labels ? on : ""}`} onClick={() => st.set({ labels: !labels })} title="Id labels for the selection">Sel</button>
-        <button className={`${btn} ${labelsAll ? on : ""}`} disabled={!labels} onClick={() => st.set({ labelsAll: !labelsAll })} title="Also every edge and vertex of the shown cells">Edges+Vtx</button>
-      </span>
-      <span className="flex items-center gap-1">
-        Panes:
-        {(["input", "partition", "mesh"] as PaneId[]).map((p) => (
-          <button key={p} className={`${btn} ${panes[p] ? on : ""}`} onClick={() => st.togglePane(p)}>
-            {p === "input" ? "Input" : p === "partition" ? "Partition" : "Mesh"}
-          </button>
-        ))}
-      </span>
-      <span className="flex items-center gap-1 ml-auto">
-        <button className={btn} disabled title="The partition engine is not in adapy yet (fem_partition)">Recompute</button>
-        <button className={btn} disabled title="Meshing is not wired yet (fem_mesh)">Mesh</button>
-        <SaveButton editable={editable} />
-      </span>
-    </div>
-  );
-}
-
-function SaveButton({ editable }: { editable: boolean }) {
-  const dirty = usePartitionStore((s) => s.dirty);
-  const key = usePartitionStore((s) => s.key);
-  const [note, setNote] = useState<string | null>(null);
-  const save = async () => {
-    const st = usePartitionStore.getState();
-    const me = useMeStore.getState();
-    const text = st.serialise({ sub: me.sub, email: me.email });
-    if (!text || !key) return;
-    try {
-      const run = feedRunOf(key);
-      if (run && st.index && st.doc) {
-        // A feed run: the save goes back to the algorithm as journal/<run_id>/<seq>.json.
-        const body = feedbackBody(st.doc.name, st.index, st.doc.journal, st.notes.values(), useTopoSelection.getState().items);
-        const out = await postFeedback(run, body);
-        st.markSaved(st.doc);
-        setNote(`sent ${out.path}`);
-        return;
-      }
-      if (key.includes("/")) {
-        await filesApi.putBlob(currentScope() as ScopeUrl, key, new Blob([text], { type: "application/json" }));
-        setNote("saved");
-      } else {
-        // Opened from disk: hand the file back.
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
-        a.download = key;
-        a.click();
-        URL.revokeObjectURL(a.href);
-        setNote("downloaded");
-      }
-      const { parsePartitionFile } = await import("@/assets/partitions");
-      st.markSaved(parsePartitionFile(text, st.doc?.name));
-    } catch (e) {
-      setNote(e instanceof Error ? e.message : String(e));
-    }
-  };
-  return (
-    <>
-      <button className={btn} disabled={!editable || !dirty} onClick={() => void save()} title={editable ? "Save the partition document" : "Read only"}>
-        {feedRunOf(key) ? "Send feedback" : "Save"}
-        {dirty ? " •" : ""}
-      </button>
-      {note ? <span className="text-gray-400">{note}</span> : null}
-    </>
   );
 }
 
@@ -321,6 +219,15 @@ export default function PartitionPanel() {
   }, []);
 
   const pickNote = usePartitionStore((s) => s.pickNote);
+  const [prefs, setPrefs] = useState<{ lists: boolean; query: boolean }>(() => loadSidePrefs());
+  const togglePref = (k: "lists" | "query") =>
+    setPrefs((p) => {
+      const next = { ...p, [k]: !p[k] };
+      saveSidePrefs(next);
+      return next;
+    });
+  const showLists = prefs.lists;
+  const showQuery = prefs.query;
 
   return (
     <div className="flex flex-col h-full min-h-0 text-white bg-gray-900" data-testid="partition-panel">
@@ -335,34 +242,29 @@ export default function PartitionPanel() {
         ) : null}
       </div>
       <FeedBar />
-      <Toolbar editable={editable} />
-      <div className="px-2 py-1 border-b border-gray-700">
-        <TechniqueLegend />
-      </div>
-      <div className="flex flex-1 min-h-0">
-        <div className="w-[26rem] shrink-0 flex flex-col min-h-0 border-r border-gray-700">
-          <div className="flex border-b border-gray-700 text-xs">
-            {TABS.map((t) => (
-              <button key={t.id} className={`px-3 py-1 ${tab === t.id ? "bg-gray-700 text-white" : "text-gray-400 hover:text-white"}`} onClick={() => setTab(t.id)}>
-                {t.label}
-              </button>
-            ))}
-          </div>
-          <div className="flex-1 min-h-0 overflow-y-auto">
-            {index ? (
-              tab === "journal" ? <JournalTab editable={editable} /> : tab === "cells" ? <CellsTab /> : tab === "faces" ? <FacesTab /> : tab === "groups" ? <GroupsTab /> : <QualityTab />
-            ) : (
-              <div className="p-2 text-xs text-gray-400">Open a partition: its .partition.json and cells (or topology) GLB.</div>
-            )}
-          </div>
+      <Section title="Lists" open={showLists} onToggle={() => togglePref("lists")} grow>
+        <div className="flex border-b border-gray-700 text-xs">
+          {TABS.map((t) => (
+            <button key={t.id} className={`px-2 py-1 ${tab === t.id ? "bg-gray-700 text-white" : "text-gray-400 hover:text-white"}`} onClick={() => setTab(t.id)}>
+              {t.label}
+            </button>
+          ))}
         </div>
-        <div className="flex-1 min-w-0 min-h-0 border-r border-gray-700">
-          <PartitionPanes />
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          {index ? (
+            tab === "journal" ? <JournalTab editable={editable} /> : tab === "cells" ? <CellsTab /> : tab === "faces" ? <FacesTab /> : tab === "groups" ? <GroupsTab /> : <QualityTab />
+          ) : (
+            <div className="p-2 text-xs text-gray-400">Open a partition: its .partition.json and cells (or topology) GLB.</div>
+          )}
         </div>
-        <div className="w-80 shrink-0 overflow-y-auto">
+      </Section>
+      <Section title="Query" open={showQuery} onToggle={() => togglePref("query")} grow={!showLists}>
+        <div className="flex-1 min-h-0 overflow-y-auto">
           <QueryPanel />
         </div>
-      </div>
+      </Section>
+      {/* The toolbar, the three windows and the legend: in the Studio view's area. */}
+      <PaneStage editable={editable} />
       <StatusLine />
     </div>
   );

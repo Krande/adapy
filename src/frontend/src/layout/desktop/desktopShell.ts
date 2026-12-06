@@ -121,29 +121,26 @@ export const DESKTOP_BUILD_GRID: GridNode = {
   ],
 };
 
+/** The Partition mode's side dock: the run feed, the lists and the query, narrow. */
+const PARTITION_SIDE = { px: 360, min: 260, max: 640 };
+
 /**
- * The Partition mode's grid: the partition panel (tabs, the three pane windows, query) takes most
- * of the window; the Studio view and the selected object are on the right. On the WebGPU backend the
- * panes are windows of the panel; on WebGL they are drawn side by side in the Studio view.
+ * The Partition mode's grid: the partition panel (run feed, lists, query; each collapsible) in a
+ * narrow dock on the left, the Studio view in the middle -- where the toolbar and the three pane
+ * windows are shown (`components/partition/PaneStage.tsx`), so the mode has no fourth view -- and
+ * the selected object on the right. Every divider drags; a dock collapses from its header.
  */
 export const DESKTOP_PARTITION_GRID: GridNode = {
   kind: "split",
   id: "s-main",
   dir: "row",
-  sizes: [0.74, 0.26],
+  sizes: [0.2, 0.64, 0.16],
   children: [
-    { kind: "group", id: DESKTOP_GROUPS.left, panels: [partition, tree, storage], active: partition },
-    {
-      kind: "split",
-      id: "s-right",
-      dir: "col",
-      sizes: [0.45, 0.55],
-      fixed: RIGHT,
-      children: [{ kind: "viewport" }, { kind: "group", id: DESKTOP_GROUPS.rightTop, panels: [objectInfo], active: objectInfo }],
-    },
+    { kind: "group", id: DESKTOP_GROUPS.left, panels: [partition, tree, storage], active: partition, fixed: PARTITION_SIDE },
+    { kind: "viewport" },
+    { kind: "group", id: DESKTOP_GROUPS.rightTop, panels: [objectInfo], active: objectInfo, fixed: RIGHT },
   ],
 };
-
 /** The Model mode's grid: results dock collapsed. */
 export const DESKTOP_GRID: GridNode = desktopGrid(true);
 /** The Results mode's grid: results dock open. */
@@ -262,7 +259,7 @@ export function desktopUiShellSpec(): UiShellSpec {
       // The ids these modes had before they were core's: an old `?mode=` link or remembered mode lands on the mode it means.
       modeSwitching: { aliases: DESKTOP_MODE_ALIASES },
       // Raise when the arrangements above change, so saved ones start over.
-      version: 7,
+      version: 8,
     },
     panels: {
       // In the Build mode the toolbar carries undo / redo, compile and commit, so the panel leaves out its footer and undo / redo.
