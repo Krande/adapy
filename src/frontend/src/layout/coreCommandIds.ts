@@ -45,6 +45,10 @@ export const CORE_COMMAND_IDS = {
   edges: "core:edges",
   orthographic: "core:view.orthographic",
   groundGrid: "core:view.ground-grid",
+  /** FEM > Partition: show / hide one of its pane windows. */
+  partitionPaneInput: "core:partition.pane-input",
+  partitionPanePartition: "core:partition.pane-partition",
+  partitionPaneMesh: "core:partition.pane-mesh",
   stats: "core:stats",
   gallery: "core:gallery",
   fullscreen: "core:fullscreen",

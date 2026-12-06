@@ -964,6 +964,19 @@ class OccBackend:
 
         return [(nodes[k]["name"], nodes[k]["faces"]) for k in order]
 
+    def cells_topology(
+        self,
+        cells: list,
+        linear_deflection: float = 0.0,
+        angular_deflection: float = 0.5,
+    ) -> dict:
+        """The shared topology of ``cells`` (solids from one boolean) for the ``ada.topo@1``
+        topology GLB: per-cell triangle soups by face, and the face / edge / vertex tables with
+        ids shared across cells. See :func:`ada.occ.topo_cells.cells_topology`."""
+        from ada.occ.topo_cells import cells_topology
+
+        return cells_topology(cells, linear_deflection=linear_deflection, angular_deflection=angular_deflection)
+
     def write_step(
         self, shapes: list, names: list, colors: list, filename: str, unit: str = "m", schema: str = "AP214"
     ) -> None:

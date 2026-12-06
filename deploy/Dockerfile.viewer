@@ -53,13 +53,14 @@
 # of a mesh's vertex order (adacpp#94), which the browser's adacpp_clash shares with the worker.
 # 0.52.0 carries the IFC writer records (adacpp#97, #98) in the Pyodide wheel, so a procedural IFC
 # export in the browser writes every element class natively; 0.53.0 adds level 3 (adacpp#99: CSG
-# primitives, mapped instances, face sets).
+# primitives, mapped instances, face sets). 0.54.1 meshes a boolean about a local origin
+# (adacpp#102), so a far-from-origin opening no longer empties its host.
 #
 # KEEP IN STEP WITH `ada-cpp` in pixi.toml, so the module running in the browser
 # and the package in the conda envs are the same adacpp release. They drifted
 # once already (this said 0.25.3 while pixi.toml had moved to 0.29), which is
 # survivable only until the browser needs a verb the older base lacks.
-ARG ADACPP_BASE_IMAGE=ghcr.io/krande/adacpp-wasm-base:0.53.0
+ARG ADACPP_BASE_IMAGE=ghcr.io/krande/adacpp-wasm-base:0.54.1
 FROM ${ADACPP_BASE_IMAGE} AS adacpp-wheel
 
 # Stage 0b: build the pure-python adapy wheel for pyodide. The browser

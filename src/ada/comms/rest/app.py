@@ -584,6 +584,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         api.include_router(dev_connections_router)
 
+    # The partition run feed (routes/partition_feed.py): dev only, mounted only when
+    # ADA_PARTITION_FEED_DIR names a folder. Fixed `/dev/partition-feed...` paths.
+    from .partition_feed import feed_root
+
+    if feed_root() is not None:
+        from .routes.partition_feed import router as partition_feed_router
+
+        api.include_router(partition_feed_router)
+
     # The connection builder on a deployed studio (routes/connections.py): the specs the live
     # workers' code registers, built on their pools. ``/scopes/{scope}/connections...`` has no
     # parameterised sibling to collide with.

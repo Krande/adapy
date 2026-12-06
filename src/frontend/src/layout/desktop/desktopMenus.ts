@@ -128,6 +128,10 @@ export function desktopMenus({ modes, workspaces, shells, themes }: DesktopMenuI
         C.toggleUiFreeze,
         C.customiseRail,
         SEP,
+        // FEM > Partition: its pane windows and its panels, where panel toggles are looked for.
+        ...(modes.some((m) => m.id === Mode.FemPartition)
+          ? [{ label: "Partition panes", items: [C.partitionPaneInput, C.partitionPanePartition, C.partitionPaneMesh, SEP, panel(P.partition), panel(P.objectInfo), panel(P.partitionQuery)] }, SEP]
+          : []),
         {
           label: "Workspaces",
           items: [C.saveWorkspace, ...(workspaces.length ? [SEP, ...workspaces.map(workspaceCommandId), SEP] : []), C.deleteWorkspace],

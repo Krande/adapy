@@ -22,6 +22,12 @@ CHAMFERED_STRIP = [(C, 0), (W - C, 0), (W, C), (W, T - C), (W - C, T), (C, T), (
 TINY = [(0, 0), (0.0008, 0), (0.0008, 0.0006), (0, 0.0006)]
 #: a 0.6 mm thick sheet, 300 mm wide: two edges under the tolerance, two over
 SHEET = [(0, 0), (0.3, 0), (0.3, 0.0006), (0, 0.0006)]
+#: a 1 x 61 mm flat bar: its short sides exactly the 1 mm default tolerance (collapsed to a line before)
+AT_TOL_BAR = [(0, 0), (0.001, 0), (0.001, 0.061), (0, 0.061)]
+#: the same bar about its centre, as a section outline is written
+AT_TOL_BAR_CENTRED = [(-0.0005, -0.0305), (0.0005, -0.0305), (0.0005, 0.0305), (-0.0005, 0.0305)]
+#: just over the tolerance (1.5 mm): still within allclose's reach at 1 mm
+NEAR_TOL_BAR = [(0, 0), (0.0015, 0), (0.0015, 0.061), (0, 0.061)]
 
 
 def _poly_area(segments) -> float:
@@ -37,8 +43,15 @@ def _assert_closed_chain(segments):
 
 @pytest.mark.parametrize(
     "points, n_edges",
-    [(CHAMFERED_STRIP, 8), (TINY, 4), (SHEET, 4)],
-    ids=["chamfered-strip", "tiny", "thin-sheet"],
+    [(CHAMFERED_STRIP, 8), (TINY, 4), (SHEET, 4), (AT_TOL_BAR, 4), (AT_TOL_BAR_CENTRED, 4), (NEAR_TOL_BAR, 4)],
+    ids=[
+        "chamfered-strip",
+        "tiny",
+        "thin-sheet",
+        "edge-at-tolerance",
+        "edge-at-tolerance-centred",
+        "edge-near-tolerance",
+    ],
 )
 def test_build_polycurve_keeps_real_short_edges(points, n_edges):
     segments = build_polycurve(points)

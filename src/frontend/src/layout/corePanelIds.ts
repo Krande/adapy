@@ -39,6 +39,10 @@ export const CORE_PANEL_IDS = {
   runConsole: "core:run-console",
   /** The scene cameras and the animation timeline editor: keys, recording, stepping into a camera. */
   timeline: "core:timeline",
+  /** FEM > Partition: the FEA partition of a joint (panes, journal, cells, faces, query). */
+  partition: "core:partition",
+  /** FEM > Partition's query: the picked entity, its adjacency and locator, notes, diagnostics. */
+  partitionQuery: "core:partition-query",
 } as const;
 
 export type CorePanelId = (typeof CORE_PANEL_IDS)[keyof typeof CORE_PANEL_IDS];
