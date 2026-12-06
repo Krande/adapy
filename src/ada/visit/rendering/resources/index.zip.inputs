@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 1ecdeaf66cf45851694d04f739cbea7ed4f165380abc33fe134ca670241704cf
-bundle-sha256 e5a471305d62cdbe3e5dc8616d102c04fdc51dc4f178e7084f0552ecc2d5175d
+inputs-sha256 7f6f872d6e2432ec0864a3256a88d7edfa5380231ff8f9df4dc0b2b81c07fa98
+bundle-sha256 36131c60c1f66dd675ed5a773e06b256307784ee8d70ee310a3859b5a76d2a47
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.53.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -389,9 +389,11 @@ src/frontend/src/components/options/ToolbarButtonsOptions.tsx 415f7d22ca43b96f91
 src/frontend/src/components/options/localJobs.ts 1c42ee43514a4093f54652fe18618718e73adb0e
 src/frontend/src/components/options/useLocalJobs.ts a1ac1da32cdee0bd04062794a9214614d700f0f8
 src/frontend/src/components/partition/FeedBar.tsx 1e545960b7dcd7622ed8052b096dcb7aad522819
-src/frontend/src/components/partition/PartitionPanel.tsx c27bed74aa6a5a6d3f0ae8f3d33b2dfc7ad6396a
-src/frontend/src/components/partition/PartitionPanes.tsx b166022b7c34405553fb8a60d25d5ecdf9a9e238
+src/frontend/src/components/partition/PaneStage.tsx 1d3ecd73491b993107ae43b81060687157fe244f
+src/frontend/src/components/partition/PartitionPanel.tsx a6e52a0be69f30a01cf72703a08ca8ffce2574e8
+src/frontend/src/components/partition/PartitionPanes.tsx c8a9927938431ea189506145926d35dd6705311c
 src/frontend/src/components/partition/PartitionTabs.tsx eeba58c72db9607cdb5b960305a7a969632dcf9f
+src/frontend/src/components/partition/PartitionToolbar.tsx fbc7382cdb3a988baf132bf470282a33a79b720b
 src/frontend/src/components/partition/QueryPanel.tsx 19265daa7f2cf544523737866525f7082904890c
 src/frontend/src/components/partition/SavedTopoGroups.tsx ec03dac8590d3a0ddf733f46841d21ea0914a0d3
 src/frontend/src/components/partition/qualitySeam.ts a3903a921fa4a2d575fef7e30b164b4cd793de2f
@@ -698,13 +700,13 @@ src/frontend/src/layout/coreCommandIds.ts 17520f1402b020dd5b60c9e6c644f838b08956
 src/frontend/src/layout/coreCommands.ts c8ef2742c7eeacc20f9b8bdde55b55aaf35d37aa
 src/frontend/src/layout/coreDialogs.ts 3309b392f2856127ba9221cb1d7d6cd502ef36a2
 src/frontend/src/layout/corePanelIds.ts f287ef532f675b56e3af2e8d28da4c8a3a5a4985
-src/frontend/src/layout/corePanels.ts 40a2ec9535cb294e97643de6ac0f31d8b35042af
+src/frontend/src/layout/corePanels.ts 8e9c6fd079d965b805ce966850cc20509b4d41f2
 src/frontend/src/layout/coreShortcutTable.ts d5c6fb097b4b12f6167098a8007bd21e03b4c76e
 src/frontend/src/layout/customisable.ts 7252d406eddf475b3a2c3e95d5cfc18eb933ab40
 src/frontend/src/layout/desktop/DesktopHeader.tsx 6b72ac9f600a37b1865bafac65643295afa7e72d
 src/frontend/src/layout/desktop/DesktopPageHeader.tsx b574ba66a222b228510cd61a67346503031e7326
 src/frontend/src/layout/desktop/desktopMenus.ts 80f425fd835f3b4b96bf94924d73ba0885c85752
-src/frontend/src/layout/desktop/desktopShell.ts 726c0c17921354b035dddc90d75601e71de89b98
+src/frontend/src/layout/desktop/desktopShell.ts 20341249613ab75ce38994d96087a6ad801ec850
 src/frontend/src/layout/dockDrag.ts 99200d430336e28c58ab55ae4a2526023288c31d
 src/frontend/src/layout/flag.ts 181edab25b2e870fca06be132ceba7961f49a05f
 src/frontend/src/layout/keyBindings.ts 8f6708172f2cd700369c86dd546b9c21ae68cc99
@@ -1315,6 +1317,7 @@ src/frontend/src/utils/partition/journal.ts b1415d58d41e55635dc7206711cd9c7e66b4
 src/frontend/src/utils/partition/labelLayout.ts 7417e0c95940a2a7eebd44341ff4f4fb175cae8f
 src/frontend/src/utils/partition/load.ts bec321cc58271633912fa925cc1f44fc2795cc3c
 src/frontend/src/utils/partition/paneCamera.ts 23db18b01fddc0e22ca8349c032cd40ce36fc0f2
+src/frontend/src/utils/partition/paneSizes.ts 643f975742e5e26979f792a7ff2b35c1e34fad67
 src/frontend/src/utils/partition/reference.ts 867f4a894bd897ee4cf2bc32632605cb1b16009b
 src/frontend/src/utils/partition/runDiff.ts 31868594791ff40ed58380964b264d8e63de816c
 src/frontend/src/utils/partition/seeding.ts 719f921af7f5b48f74c3b869e901fee5c5670ae9
