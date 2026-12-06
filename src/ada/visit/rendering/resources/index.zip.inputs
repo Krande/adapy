@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 1f9a4cc0056d6cd83b8464c9d57220d463e4fb78b575f198c77263ab393bf419
-bundle-sha256 6ec0bad97c3f599b00b01fbee8f32a8aa21b665bef8fb37cb339e53ccf72ccbf
+inputs-sha256 7310cb994629ff9c9ca768bac7983e4bcd86491003a9d623e3470ae9e655ce07
+bundle-sha256 c69002b6a528f39c68fe834a0b0cc47f425d58d86ca0066f9f89683056cfb6fd
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -398,7 +398,7 @@ src/frontend/src/components/partition/PartitionToolbar.tsx 948e727fd569b78fee6bd
 src/frontend/src/components/partition/QueryPanel.tsx 976e103cec9d9a81aaa804de18767ba43ec06819
 src/frontend/src/components/partition/SavedTopoGroups.tsx ec03dac8590d3a0ddf733f46841d21ea0914a0d3
 src/frontend/src/components/partition/qualitySeam.ts a3903a921fa4a2d575fef7e30b164b4cd793de2f
-src/frontend/src/components/partition/studioBinding.ts 5e113e3642b6509767e62c7f608842281b512d7a
+src/frontend/src/components/partition/studioBinding.ts 7f18e2b901750a342e213b7118c59d29e656f0db
 src/frontend/src/components/playback/PlaybackTransport.tsx 312795770489207687ad54446dcce3caa03470c7
 src/frontend/src/components/playback/ScrubBar.tsx aefb2fc551a6d47cd7f8ac63faecc4f1de495667
 src/frontend/src/components/playback/clockText.ts a4e2d1e2a3702e69b88e9f6ca65ba18efa796970
@@ -1326,6 +1326,7 @@ src/frontend/src/utils/partition/paneSizes.ts 643f975742e5e26979f792a7ff2b35c1e3
 src/frontend/src/utils/partition/reference.ts 867f4a894bd897ee4cf2bc32632605cb1b16009b
 src/frontend/src/utils/partition/runDiff.ts 31868594791ff40ed58380964b264d8e63de816c
 src/frontend/src/utils/partition/seeding.ts 719f921af7f5b48f74c3b869e901fee5c5670ae9
+src/frontend/src/utils/partition/selectionLink.ts bceebb9a88a58638acec12e5282c4348f32cb56a
 src/frontend/src/utils/partition/studioPanes.ts 520afafec919e5346c377026c759d87314395386
 src/frontend/src/utils/partition/technique.ts d06476518e2ee01c134ab3cf787ac1352e7e8233
 src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
