@@ -1,0 +1,212 @@
+// The partition journal: the user's edits as an ordered list of features (Abaqus's feature
+// list), each naming its targets by LOCATOR (`TopoLocator`, the `findAt` idea), replayed over the
+// current build.
+//
+// v1 operations:
+//   auto_partition   always feature 0: the pipeline's own partition (its options in params)
+//   set_technique    cells -> {technique: sweep | free | structured | unmeshed}
+//   seed_edges       edges -> {n} | {size}, constraint free | min | fixed, even (hex20 rule)
+//   seed_part        -     -> {size, even}: every edge without a user seed
+//   set_sweep_path   [cell, edge] -> the edge the cell is swept along
+//   layers           cells -> {n_layers} through the thickness
+//
+// Designed for v2 and recorded already (replay resolves its locators, then marks it PENDING: a
+// cut needs the partition engine to recompute):
+//   cut_cell_by_edge_extrusion  [cell, edge, target_face?] -> {direction?: [x, y, z]}
+//       Abaqus "partition cell: extend / sweep edge": extrude `edge` (along `direction`, else onto
+//       `target_face`, else along the cell's sweep direction) onto the cell's opposite face, so
+//       the cell splits in two across the extruded face.
+//
+// A feature whose locator matches nothing, or more than one entity, FAILS -- loudly, with the
+// candidates kept so the panel can offer them to pick from -- and changes nothing; the rest of
+// the journal still replays (Abaqus marks the feature failed and goes on).
+//
+// No stores, no three.js: node-testable.
+
+import type { EdgeSeed, TopoIndex } from "@/topo/model";
+import { locate, type TopoKind, type TopoLocator } from "@/topo/ref";
+
+import { seedCountFromSize, seedFor, type SeedRequest } from "./seeding";
+
+export const JOURNAL_OPS = ["auto_partition", "set_technique", "seed_edges", "seed_part", "set_sweep_path", "layers", "cut_cell_by_edge_extrusion"] as const;
+export type JournalOp = (typeof JOURNAL_OPS)[number];
+
+export interface JournalFeature {
+  readonly id: string;
+  readonly op: JournalOp;
+  readonly enabled: boolean;
+  readonly targets: readonly TopoLocator[];
+  readonly params: Readonly<Record<string, unknown>>;
+}
+
+export type FeatureStatus = "ok" | "failed" | "suppressed" | "pending";
+
+/** A locator of a feature that did not resolve, with what it matched. */
+export interface FeatureProblem {
+  readonly target: number;
+  readonly status: "ambiguous" | "none" | "wrong-kind";
+  readonly candidates: readonly number[];
+}
+
+export interface FeatureOutcome {
+  readonly id: string;
+  readonly status: FeatureStatus;
+  readonly message?: string;
+  readonly problems?: readonly FeatureProblem[];
+}
+
+/** What a cell ends up with after the journal. */
+export interface CellOverride {
+  readonly technique?: string;
+  readonly sweepEdge?: number;
+  readonly nLayers?: number;
+  /** The feature that set it last. */
+  readonly by?: string;
+}
+
+export interface ReplayResult {
+  readonly outcomes: readonly FeatureOutcome[];
+  readonly cells: ReadonlyMap<number, CellOverride>;
+  readonly seeds: ReadonlyMap<number, EdgeSeed>;
+}
+
+/** The kind each op's targets must be (by position; the last entry repeats). */
+const TARGET_KINDS: Readonly<Record<JournalOp, readonly TopoKind[]>> = {
+  auto_partition: [],
+  set_technique: ["solid"],
+  seed_edges: ["edge"],
+  seed_part: [],
+  set_sweep_path: ["solid", "edge"],
+  layers: ["solid"],
+  cut_cell_by_edge_extrusion: ["solid", "edge", "face"],
+};
+
+/** The labels a feature list shows. */
+export function describeFeature(f: JournalFeature): string {
+  const n = f.targets.length;
+  const p = f.params;
+  switch (f.op) {
+    case "auto_partition":
+      return "Auto partition";
+    case "set_technique":
+      return `Technique ${String(p.technique)} on ${n} cell${n === 1 ? "" : "s"}`;
+    case "seed_edges":
+      return `Seed ${n} edge${n === 1 ? "" : "s"}: ${p.n !== undefined ? `n=${p.n}` : `size ${p.size}`}${p.constraint && p.constraint !== "free" ? ` (${p.constraint})` : ""}${p.even ? ", even" : ""}`;
+    case "seed_part":
+      return `Seed part: size ${p.size}${p.even ? ", even through thickness" : ""}`;
+    case "set_sweep_path":
+      return "Sweep path";
+    case "layers":
+      return `${p.n_layers} layer${p.n_layers === 1 ? "" : "s"} on ${n} cell${n === 1 ? "" : "s"}`;
+    case "cut_cell_by_edge_extrusion":
+      return `Cut cell by extruding an edge${n > 2 ? " onto a face" : Array.isArray(p.direction) ? " along a direction" : ""}`;
+  }
+}
+
+/** Replay `journal` over `index` from its own (auto) seeds and techniques. */
+export function replayJournal(index: TopoIndex, journal: readonly JournalFeature[]): ReplayResult {
+  const cells = new Map<number, CellOverride>();
+  const seeds = new Map<number, EdgeSeed>();
+  for (const e of index.model.edges) if (e.seed) seeds.set(e.id, e.seed);
+  const outcomes: FeatureOutcome[] = [];
+
+  for (const f of journal) {
+    if (!f.enabled) {
+      outcomes.push({ id: f.id, status: "suppressed" });
+      continue;
+    }
+    if (!JOURNAL_OPS.includes(f.op)) {
+      outcomes.push({ id: f.id, status: "failed", message: `unknown operation "${f.op}"` });
+      continue;
+    }
+    // Resolve every target first: a feature either applies whole or not at all.
+    const kinds = TARGET_KINDS[f.op];
+    const ids: number[] = [];
+    const problems: FeatureProblem[] = [];
+    f.targets.forEach((loc, i) => {
+      const want = kinds.length ? kinds[Math.min(i, kinds.length - 1)] : null;
+      if (want && loc.kind !== want) {
+        problems.push({ target: i, status: "wrong-kind", candidates: [] });
+        return;
+      }
+      const r = locate(index, loc, index.tol);
+      if (r.status === "ok") ids.push(r.id);
+      else problems.push({ target: i, status: r.status, candidates: r.candidates });
+    });
+    if (problems.length) {
+      const first = problems[0];
+      const loc = f.targets[first.target];
+      const message =
+        first.status === "ambiguous"
+          ? `${loc.kind === "solid" ? "cell" : loc.kind} locator ${first.target + 1} is ambiguous: ${first.candidates.length} candidates -- pick one`
+          : first.status === "wrong-kind"
+            ? `target ${first.target + 1} is a ${loc.kind}, this feature needs a ${kinds[Math.min(first.target, kinds.length - 1)]}`
+            : `${loc.kind === "solid" ? "cell" : loc.kind} locator ${first.target + 1} matches nothing in this build`;
+      outcomes.push({ id: f.id, status: "failed", message, problems });
+      continue;
+    }
+
+    const p = f.params;
+    if (f.op === "cut_cell_by_edge_extrusion") {
+      outcomes.push({ id: f.id, status: "pending", message: "a cut: needs the partition engine to recompute (v2)" });
+      continue;
+    }
+    switch (f.op) {
+      case "auto_partition":
+        break;
+      case "set_technique":
+        for (const id of ids) cells.set(id, { ...cells.get(id), technique: String(p.technique), by: f.id });
+        break;
+      case "layers": {
+        const n = Math.max(1, Math.round(Number(p.n_layers)));
+        for (const id of ids) cells.set(id, { ...cells.get(id), nLayers: n, by: f.id });
+        break;
+      }
+      case "set_sweep_path":
+        if (ids.length >= 2) cells.set(ids[0], { ...cells.get(ids[0]), sweepEdge: ids[1], by: f.id });
+        break;
+      case "seed_edges": {
+        const req = p as SeedRequest;
+        for (const id of ids) {
+          const e = index.edge(id);
+          if (e) seeds.set(id, seedFor(e.length, seeds.get(id), req));
+        }
+        break;
+      }
+      case "seed_part": {
+        const size = Number(p.size);
+        for (const e of index.model.edges) {
+          const cur = seeds.get(e.id);
+          if (cur?.source === "user") continue;
+          if (!(e.length > 0)) continue;
+          seeds.set(e.id, {
+            n: evenIf(seedCountFromSize(e.length, size), p.even === true && cur?.role === "sweep"),
+            role: cur?.role ?? "other",
+            source: "auto",
+            constraint: cur?.constraint ?? "free",
+          });
+        }
+        break;
+      }
+    }
+    outcomes.push({ id: f.id, status: "ok" });
+  }
+  return { outcomes, cells, seeds };
+}
+
+const evenIf = (n: number, even: boolean) => (even && n % 2 ? n + 1 : n);
+
+/** A new feature id not used in `journal`. */
+export function nextFeatureId(journal: readonly JournalFeature[]): string {
+  let max = 0;
+  for (const f of journal) {
+    const m = /^f(\d+)$/.exec(f.id);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return `f${max + 1}`;
+}
+
+/** `journal` with feature `id`'s target `target` replaced by `loc` (a candidate picked). */
+export function retarget(journal: readonly JournalFeature[], id: string, target: number, loc: TopoLocator): JournalFeature[] {
+  return journal.map((f) => (f.id === id ? { ...f, targets: f.targets.map((t, i) => (i === target ? loc : t)) } : f));
+}

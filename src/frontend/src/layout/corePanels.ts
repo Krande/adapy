@@ -67,6 +67,7 @@ import { useLayersPanelStore } from "@/state/layersPanelStore";
 import { playbackClock } from "@/state/playbackClock";
 import { useRunConsoleStore } from "@/state/runConsoleStore";
 import { useTimelinePanelStore } from "@/state/animation/timelinePanelStore";
+import { usePartitionPanelStore } from "@/state/partition/partitionPanelStore";
 import { bindStoreFlag, watchStores } from "./bindings";
 import { CLASSIC_PRESET_ID, CLASSIC_ZONES } from "./layout";
 import type { PanelBinding, PanelBodyLoader, PanelPlacement, PanelProps, PanelSpec } from "./panel";
@@ -654,6 +655,24 @@ export function corePanelSpecs(): PanelSpec[] {
         float: { w: 760, h: 340 },
         floatAt: { right: 12, top: 56, maxHeight: 0.6 },
       }),
+    },
+    {
+      // FEM > Partition (components/partition): the FEA partition of a joint, with its own panes
+      // (Input | partitioned solid | hex mesh), journal, cell and face lists and query. The Desktop
+      // UI docks it in its Partition mode; elsewhere it is in the panel column.
+      id: CORE_PANEL_IDS.partition,
+      title: "Partition",
+      hint: "Toggle the FEA partition panel",
+      body: classicBody(CORE_PANEL_IDS.partition),
+      content: classicContent(CORE_PANEL_IDS.partition),
+      binding: bindStoreFlag(
+        usePartitionPanelStore,
+        (s) => s.panelOpen,
+        (open, s) => s.setPanelOpen(open),
+      ),
+      capabilities: { fill: true },
+      constraints: { requiresCanvas: true },
+      placement: column(150),
     },
   ];
 }

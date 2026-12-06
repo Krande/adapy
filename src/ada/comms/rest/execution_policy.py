@@ -94,6 +94,12 @@ CORE_JOB_FAMILIES: dict[str, str] = {
     "export_selection": "export_selection",
     "bbox_inference": "equipment_bbox",
     "utilities": "utility",
+    # FEA partitioning (ADA Studio's FEM > Partition mode): the partition (fuse, cuts, classify,
+    # topology GLB), its hex mesh and the mesh-quality metrics. The browser runs them first
+    # (adacpp wasm / Pyodide, gmsh included), the worker after it.
+    "fem_partition": "fem_partition",
+    "fem_mesh": "fem_mesh",
+    "fem_quality": "fem_quality",
 }
 
 _EXT_QUALIFIER = re.compile(r"^\.[a-z0-9][a-z0-9_+-]{0,31}$")

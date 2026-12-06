@@ -139,6 +139,7 @@ const LAZY_BODIES: Readonly<Record<PanelId, Loader>> = {
   [CORE_PANEL_IDS.simulations]: () => import("@/components/simulations/SimulationsPanel").then((m) => asBody(m.default)),
   [CORE_PANEL_IDS.layers]: () => import("@/components/layers/LayersPanel").then((m) => asBody(m.default)),
   [CORE_PANEL_IDS.timeline]: () => import("@/components/timeline/TimelinePanel").then((m) => asBody(m.default)),
+  [CORE_PANEL_IDS.partition]: () => import("@/components/partition/PartitionPanel").then((m) => asBody(m.default)),
 };
 
 const LAZY_CONTENTS: Readonly<Record<PanelId, Loader>> = {
@@ -157,6 +158,7 @@ const LAZY_CONTENTS: Readonly<Record<PanelId, Loader>> = {
     import("@/components/simulations/SimulationsPanel").then((m) => asBody(m.SimulationsBody)),
   [CORE_PANEL_IDS.layers]: () => import("@/components/layers/LayersPanel").then((m) => asBody(m.LayersBody)),
   [CORE_PANEL_IDS.timeline]: () => import("@/components/timeline/TimelinePanel").then((m) => asBody(m.TimelinePanelBody)),
+  [CORE_PANEL_IDS.partition]: () => import("@/components/partition/PartitionPanel").then((m) => asBody(m.default)),
 };
 
 /**

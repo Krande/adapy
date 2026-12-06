@@ -45,6 +45,7 @@ _CHUNK_BIN = 0x004E4942
 _COMP_FLOAT = 5126  # FLOAT
 _COMP_UINT = 5125  # UNSIGNED_INT
 _MODE_TRIANGLES = 4
+_MODE_LINES = 1
 
 
 def _pad4(n: int) -> int:
@@ -179,13 +180,24 @@ def write_glb_from_spill(
     scene_metadata: dict,
     *,
     base_frame: str = "root",
+    lines: "tuple[np.ndarray, np.ndarray] | None" = None,
+    lines_name: str = "edges",
 ) -> None:
     """Assemble a GLB from a :class:`GlbSpillStore` and write it to ``glb_path``,
     streaming each per-material temp file into the BIN chunk so peak RAM never holds the
-    merged buffers or the GLB bytes."""
+    merged buffers or the GLB bytes.
+
+    ``lines`` = ``(positions, indices)`` adds ONE ``LINES`` primitive (mode 1, no material) on a
+    node named ``lines_name`` under the root, after the material nodes: ``positions`` float32
+    ``(n, 3)`` and ``indices`` uint32 vertex pairs. The topology GLB (``ada.cadit.topo_glb``)
+    carries its B-rep edge polylines this way; it is small, so it is held in memory."""
     from trimesh.exchange.gltf import _jsonify
 
     mats = [m for m in spill.materials() if m.index_count > 0 and m.vert_count > 0]
+    line_pos = line_idx = None
+    if lines is not None and len(lines[1]) > 0:
+        line_pos = np.ascontiguousarray(np.asarray(lines[0], dtype="<f4").reshape(-1, 3))
+        line_idx = np.ascontiguousarray(np.asarray(lines[1], dtype="<u4").reshape(-1))
     spill.close_writers()  # flush the append handles before we read the files back
 
     buffer_views: list[dict] = []
@@ -260,6 +272,46 @@ def write_glb_from_spill(
             mat_json["alphaMode"] = "BLEND"
         materials_json.append(mat_json)
 
+    lines_mesh = None
+    if line_pos is not None and line_idx is not None:
+        li_bytes = line_idx.size * 4
+        bv = len(buffer_views)
+        buffer_views.append({"buffer": 0, "byteOffset": bin_offset, "byteLength": li_bytes})
+        bin_offset += li_bytes + _pad4(li_bytes)
+        acc_li = len(accessors)
+        accessors.append(
+            {
+                "bufferView": bv,
+                "componentType": _COMP_UINT,
+                "count": int(line_idx.size),
+                "type": "SCALAR",
+                "min": [int(line_idx.min())],
+                "max": [int(line_idx.max())],
+            }
+        )
+        lp_bytes = line_pos.size * 4
+        bv = len(buffer_views)
+        buffer_views.append({"buffer": 0, "byteOffset": bin_offset, "byteLength": lp_bytes})
+        bin_offset += lp_bytes + _pad4(lp_bytes)
+        acc_lp = len(accessors)
+        accessors.append(
+            {
+                "bufferView": bv,
+                "componentType": _COMP_FLOAT,
+                "count": int(line_pos.shape[0]),
+                "type": "VEC3",
+                "min": [float(x) for x in line_pos.min(axis=0)],
+                "max": [float(x) for x in line_pos.max(axis=0)],
+            }
+        )
+        lines_mesh = len(meshes)
+        meshes.append(
+            {
+                "name": lines_name,
+                "primitives": [{"attributes": {"POSITION": acc_lp}, "indices": acc_li, "mode": _MODE_LINES}],
+            }
+        )
+
     bin_len = bin_offset
 
     # Node layout matches trimesh's: root at index 0, then one node per material mesh.
@@ -268,7 +320,10 @@ def write_glb_from_spill(
         nodes[0]["children"].append(len(nodes))
         mesh_node_indices.append(len(nodes))
         nodes.append({"name": f"node{m.mat_id}", "mesh": prim_i})
-    if not mats:
+    if lines_mesh is not None:
+        nodes[0]["children"].append(len(nodes))
+        nodes.append({"name": lines_name, "mesh": lines_mesh})
+    if not nodes[0]["children"]:
         nodes[0].pop("children")
 
     tree: dict = {
@@ -304,5 +359,13 @@ def write_glb_from_spill(
                 if pad:
                     out.write(b"\x00" * pad)
                 written += nbytes + pad
+        if line_pos is not None and line_idx is not None:
+            for arr in (line_idx, line_pos):
+                raw = arr.tobytes()
+                out.write(raw)
+                pad = _pad4(len(raw))
+                if pad:
+                    out.write(b"\x00" * pad)
+                written += len(raw) + pad
         if written != bin_len:  # guard against index-offset / padding drift
             raise RuntimeError(f"glb_spill: BIN size mismatch — wrote {written}, header says {bin_len}")

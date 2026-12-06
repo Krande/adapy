@@ -160,6 +160,9 @@ def test_job_operation_mapping():
         ("export_selection", "export_selection"),
         ("bbox_inference", "equipment_bbox"),
         ("utilities", "utility"),
+        ("fem_partition", "fem_partition"),
+        ("fem_mesh", "fem_mesh"),
+        ("fem_quality", "fem_quality"),
     ):
         assert ep.job_operation(feature, source_key="x.ifc") == ("core_job", family)
     assert ep.validate_policy({"core_job": {"Clash_Detail": ["worker"]}}) == {"core_job": {"clash_detail": ["worker"]}}

@@ -46,6 +46,11 @@ export const CORE_JOB_FAMILIES = [
     "export_selection",
     "equipment_bbox",
     "utility",
+    // FEA partitioning (FEM > Partition): the partition and its topology GLB, the hex mesh
+    // (gmsh, which also runs in Pyodide through the adacpp wasm wheel) and the mesh quality.
+    "fem_partition",
+    "fem_mesh",
+    "fem_quality",
 ] as const;
 export type CoreJobFamily = (typeof CORE_JOB_FAMILIES)[number];
 
@@ -58,7 +63,7 @@ export const OPERATION_LABELS: Record<ExecOperation, string> = {
     plugin_job: "Plugin job",
     procedural_io: "Procedural Excel, relocations and IFC/Genie export",
     asset_build: "Asset node build (Sources tab load)",
-    core_job: "Clash check and detail, component build, selection export, equipment bbox, scene utility",
+    core_job: "Clash check and detail, component build, selection export, equipment bbox, scene utility, FEA partition / mesh / quality",
 };
 
 export const ENGINE_LABELS: Record<ExecEngine, string> = {

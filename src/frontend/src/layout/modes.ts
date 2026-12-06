@@ -24,6 +24,11 @@ export const Mode = {
   TopologyInput: "topology-input",
   /** The compiled CAD model: properties, selection, tree, sections, quantities. */
   TopologyOutput: "topology-output",
+  /**
+   * The FEA partition of a joint: cells coloured by mesh technique, internal faces, seeds and the
+   * partition journal (Abaqus CAE's Mesh module), before the FE model is meshed.
+   */
+  FemPartition: "fem-partition",
   /** The FE model, meshed: elements, groups, properties -- no results. */
   FemModel: "fem-model",
   /** FEA results: fields, deformation, playback, the data table. */
@@ -92,6 +97,15 @@ const simulationCell = (empty: string): ModeBehaviour => ({
 export const CORE_MODES: readonly CoreModeDef[] = [
   { id: Mode.TopologyInput, group: ModeGroup.Topology, label: "Input", order: 10, hint: "The procedural topology: cells, equipment, systems; compile it into Output" },
   { id: Mode.TopologyOutput, group: ModeGroup.Topology, label: "Output", order: 20, hint: "The compiled CAD model: properties, selection, tree, sections, quantities" },
+  {
+    id: Mode.FemPartition,
+    group: ModeGroup.Fem,
+    label: "Partition",
+    order: 25,
+    hint: "Partition a joint for hex meshing: cells by technique, internal faces, seeds, the partition journal",
+    // The partition panes draw their own scene: the builder is put away, no FEA colouring or warp.
+    behaviour: { builder: "away", sceneColor: "own", deformation: false },
+  },
   { id: Mode.FemModel, group: ModeGroup.Fem, label: "Model", order: 30, hint: "The FE model, meshed: elements, groups, properties — no results" },
   { id: Mode.FemResults, group: ModeGroup.Fem, label: "Results", order: 40, hint: "Post-process FEA results — fields, deformation, playback, data table" },
   { id: Mode.ConstructionFabrication, group: ModeGroup.Construction, label: "Fabrication-cad", order: 60, hint: "The fabrication model: the compile's detailed CAD" },
