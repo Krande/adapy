@@ -34,7 +34,8 @@ import { isHideKey } from "@/utils/partition/hideSelection";
 import PaneStage from "./PaneStage";
 import IgnorePanel, { toggleIgnoreSelected } from "./IgnorePanel";
 import { copySelectionReference } from "./QueryPanel";
-import { CellsTab, FacesTab, GroupsTab, JournalTab, QualityTab, TABS, type TabId } from "./PartitionTabs";
+import { CellsTab, CrevicesTab, FacesTab, GroupsTab, JournalTab, QualityTab, TABS, type TabId } from "./PartitionTabs";
+import { parseCrevices } from "@/utils/partition/crevices";
 
 const SIDE_KEY = "ada.partition.side.v1";
 type SidePrefs = { lists: boolean; query: boolean; ignored: boolean };
@@ -179,6 +180,8 @@ function StatusLine() {
 
 export default function PartitionPanel() {
   const [tab, setTab] = useState<TabId>("cells");
+  // The Crevices tab only when the run's report has the field.
+  const hasCrevices = usePartitionStore((s) => parseCrevices(s.feed?.report) !== null);
   const index = usePartitionStore((s) => s.index);
   const doc = usePartitionStore((s) => s.doc);
   const isAdmin = useIsAdmin();
@@ -256,7 +259,7 @@ export default function PartitionPanel() {
       <FeedBar />
       <Section title="Lists" open={showLists} onToggle={() => togglePref("lists")} grow>
         <div className="flex border-b border-gray-700 text-xs">
-          {TABS.map((t) => (
+          {TABS.filter((t) => t.id !== "crevices" || hasCrevices).map((t) => (
             <button key={t.id} className={`px-2 py-1 ${tab === t.id ? "bg-gray-700 text-white" : "text-gray-400 hover:text-white"}`} onClick={() => setTab(t.id)}>
               {t.label}
             </button>
@@ -264,7 +267,7 @@ export default function PartitionPanel() {
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto">
           {index ? (
-            tab === "journal" ? <JournalTab editable={editable} /> : tab === "cells" ? <CellsTab /> : tab === "faces" ? <FacesTab /> : tab === "groups" ? <GroupsTab /> : <QualityTab />
+            tab === "journal" ? <JournalTab editable={editable} /> : tab === "cells" ? <CellsTab /> : tab === "faces" ? <FacesTab /> : tab === "groups" ? <GroupsTab /> : tab === "crevices" && hasCrevices ? <CrevicesTab editable={editable} /> : <QualityTab />
           ) : (
             <div className="p-2 text-xs text-gray-400">Open a partition: its .partition.json and cells (or topology) GLB.</div>
           )}

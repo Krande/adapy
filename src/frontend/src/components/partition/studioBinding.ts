@@ -34,6 +34,8 @@ import { cellsByColour, cellTechnique } from "@/utils/partition/cellColours";
 import { entityId } from "@/utils/partition/reference";
 import { cellBodies, cellIdOfName, cellNodeName, cellsOfPlates, inputBodies, meshBodies, platesOfCells } from "@/utils/partition/studioPanes";
 import { pointsAlong } from "@/utils/partition/geometry";
+import { creviceBox, creviceOverride, markerSize, parseCrevices, WELD_FILL_COLOR } from "@/utils/partition/crevices";
+import { useCreviceStore } from "@/state/partition/creviceStore";
 import { cellsToHide } from "@/utils/partition/hideSelection";
 import { EMPTY_VIEW, hideCells as hideCellsView } from "@/topo/displayGroups";
 import { isIgnored } from "@/utils/partition/excludes";
@@ -450,6 +452,18 @@ export function applyOverlays(): void {
     };
     drawRefs(sel.items, SEL);
     if (sel.hover) drawRefs([sel.hover], HOVER);
+
+    // Crevices (report.json `crevices`): filled ones as solid weld-fill blocks, skipped candidates as
+    // outlines; the user's fill / skip journal op wins over the run's status; the picked one thicker.
+    const crevices = parseCrevices(s.feed?.report) ?? [];
+    const picked = useCreviceStore.getState().selected;
+    for (const cr of crevices) {
+      const status = creviceOverride(cr, s.doc?.journal ?? [], index.tol * 10 + scale * 1e-4) ?? cr.status;
+      const box = creviceBox(cr, markerSize(cr, scale * 0.01));
+      const hot = cr.index === picked;
+      if (status === "filled") layer.addMesh({ positions: box.positions, indices: box.indices, color: WELD_FILL_COLOR, opacity: hot ? 1 : 0.85, onTop: hot, matrix, fitted: false, renderOrder: 8 });
+      layer.addLines({ segments: box.segments, color: hot ? SEL : WELD_FILL_COLOR, widthPx: hot ? 3 : status === "filled" ? 1 : 2, onTop: hot, clipped: true, matrix, fitted: false, renderOrder: 9 });
+    }
   }
 
   // Pane titles over each pane (in the one Studio viewport; windows of their own have a header).
@@ -725,12 +739,13 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
         else hideFromStudio();
         return;
       }
-      if (s.view !== prev.view || s.colourBy !== prev.colourBy || s.replay !== prev.replay || s.feed !== prev.feed || s.excludes !== prev.excludes) {
+      if (s.view !== prev.view || s.colourBy !== prev.colourBy || s.replay !== prev.replay || s.feed !== prev.feed || s.excludes !== prev.excludes || s.doc !== prev.doc) {
         applyStyle();
         applyOverlays();
       } else if (s.labels !== prev.labels || s.labelsAll !== prev.labelsAll) applyOverlays();
       if (s.frame && s.frame !== prev.frame) frame(s.frame.refs);
     }),
+    useCreviceStore.subscribe(() => applyOverlays()),
     useTopoSelection.subscribe((s, prev) => {
       if (s.items !== prev.items) onTopoSelection();
       else if (s.hover !== prev.hover) applyOverlays();
@@ -743,6 +758,19 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
     offs.forEach((f) => f());
     if (useOptionsStore.getState().faceLevelPicking) useOptionsStore.getState().setFaceLevelPicking(false);
   };
+}
+
+/** Frame the partition pane's camera on crevice `index` of the open run's report. */
+export function frameCrevice(at: number): void {
+  const vp = apiOf("partition");
+  const s = usePartitionStore.getState();
+  const cr = (parseCrevices(s.feed?.report) ?? []).find((c) => c.index === at);
+  if (!vp || !shown || !s.index || !shown.offsets.partition || !cr) return;
+  const o = shown.offsets.partition;
+  const b = s.index.bounds;
+  const r = Math.max(markerSize(cr, 0) * 4, Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) * 0.05);
+  const c = cr.locator.map((v, k) => v + o[k]);
+  vp.fitBox([c[0] - r, c[1] - r, c[2] - r], [c[0] + r, c[1] + r, c[2] + r]);
 }
 
 /** Frame the camera on refs of the partition pane. */

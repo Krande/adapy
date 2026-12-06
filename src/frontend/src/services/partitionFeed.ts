@@ -26,6 +26,8 @@ export interface FeedReport {
   /** Per input body: what the run did with it ("excluded", "dropped", ...). */
   readonly bodies?: readonly { name: string; status?: string; reason?: string }[];
   readonly quality?: Record<string, unknown>;
+  /** Crevice fills: bodies, locator, width, added_volume, status filled | skipped, reason. */
+  readonly crevices?: readonly Record<string, unknown>[];
 }
 
 /** What one save sends back (the server adds schema, run id, time and user). */

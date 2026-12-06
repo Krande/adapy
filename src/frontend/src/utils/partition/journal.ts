@@ -28,7 +28,7 @@ import { locate, type TopoKind, type TopoLocator } from "@/topo/ref";
 
 import { seedCountFromSize, seedFor, type SeedRequest } from "./seeding";
 
-export const JOURNAL_OPS = ["auto_partition", "set_technique", "seed_edges", "seed_part", "set_sweep_path", "layers", "cut_cell_by_edge_extrusion"] as const;
+export const JOURNAL_OPS = ["auto_partition", "set_technique", "seed_edges", "seed_part", "set_sweep_path", "layers", "cut_cell_by_edge_extrusion", "fill_crevice", "skip_crevice"] as const;
 export type JournalOp = (typeof JOURNAL_OPS)[number];
 
 export interface JournalFeature {
@@ -79,6 +79,9 @@ const TARGET_KINDS: Readonly<Record<JournalOp, readonly TopoKind[]>> = {
   set_sweep_path: ["solid", "edge"],
   layers: ["solid"],
   cut_cell_by_edge_extrusion: ["solid", "edge", "face"],
+  // A crevice is named by its locator point (params.locator), not by a topology target.
+  fill_crevice: [],
+  skip_crevice: [],
 };
 
 /** The labels a feature list shows. */
@@ -100,6 +103,9 @@ export function describeFeature(f: JournalFeature): string {
       return `${p.n_layers} layer${p.n_layers === 1 ? "" : "s"} on ${n} cell${n === 1 ? "" : "s"}`;
     case "cut_cell_by_edge_extrusion":
       return `Cut cell by extruding an edge${n > 2 ? " onto a face" : Array.isArray(p.direction) ? " along a direction" : ""}`;
+    case "fill_crevice":
+    case "skip_crevice":
+      return `${f.op === "fill_crevice" ? "Fill" : "Skip"} crevice at ${Array.isArray(p.locator) ? `(${(p.locator as number[]).map((v) => Number(v).toPrecision(4)).join(", ")})` : "?"}`;
   }
 }
 
@@ -149,6 +155,12 @@ export function replayJournal(index: TopoIndex, journal: readonly JournalFeature
     const p = f.params;
     if (f.op === "cut_cell_by_edge_extrusion") {
       outcomes.push({ id: f.id, status: "pending", message: "a cut: needs the partition engine to recompute (v2)" });
+      continue;
+    }
+    if (f.op === "fill_crevice" || f.op === "skip_crevice") {
+      const loc = p.locator;
+      if (!Array.isArray(loc) || loc.length < 3 || !loc.slice(0, 3).every((v) => typeof v === "number")) outcomes.push({ id: f.id, status: "failed", message: "a crevice needs a locator point [x, y, z]" });
+      else outcomes.push({ id: f.id, status: "pending", message: "applied by the partition engine on its next run" });
       continue;
     }
     switch (f.op) {

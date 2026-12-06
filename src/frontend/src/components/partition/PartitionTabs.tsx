@@ -1,4 +1,4 @@
-// The partition mode's left dock: Journal | Cells | Faces | Groups | Quality.
+// The partition mode's left dock: Journal | Cells | Faces | Groups | Quality | Crevices (when the run reports them).
 
 import React, { useMemo, useState } from "react";
 
@@ -17,14 +17,17 @@ import type { SeedConstraint } from "@/topo/model";
 import { cellTechnique } from "@/utils/partition/cellColours";
 import { meshQualityInspector } from "./qualitySeam";
 import { SavedTopoGroups } from "./SavedTopoGroups";
+import { creviceFeature, creviceOverride, parseCrevices, WELD_FILL_HEX, type Crevice, type CreviceStatus } from "@/utils/partition/crevices";
+import { useCreviceStore } from "@/state/partition/creviceStore";
 
-export type TabId = "journal" | "cells" | "faces" | "groups" | "quality";
+export type TabId = "journal" | "cells" | "faces" | "groups" | "quality" | "crevices";
 export const TABS: readonly { id: TabId; label: string }[] = [
   { id: "journal", label: "Journal" },
   { id: "cells", label: "Cells" },
   { id: "faces", label: "Faces" },
   { id: "groups", label: "Groups" },
   { id: "quality", label: "Quality" },
+  { id: "crevices", label: "Crevices" },
 ];
 
 const fmt = (v: number | null | undefined, digits = 3) => (v === null || v === undefined || !Number.isFinite(v) ? "" : Number(v).toPrecision(digits));
@@ -470,6 +473,80 @@ export function TechniqueLegend() {
           <TechniqueChip t={t} /> <span className="text-gray-400">{counts[t]}</span>
         </span>
       ))}
+    </div>
+  );
+}
+
+// --- Crevices ------------------------------------------------------------------------------------
+
+/** Zoom the partition pane to a crevice (the Studio binding loads on use). */
+const zoomTo = (at: number) => void import("./studioBinding").then((m) => m.frameCrevice(at));
+
+export function CrevicesTab({ editable }: { editable: boolean }) {
+  const index = usePartitionStore((s) => s.index);
+  const report = usePartitionStore((s) => s.feed?.report);
+  const journal = usePartitionStore((s) => s.doc?.journal);
+  const picked = useCreviceStore((s) => s.selected);
+  const crevices = useMemo(() => parseCrevices(report) ?? [], [report]);
+  if (!index) return null;
+  const b = index.bounds;
+  const tol = index.tol * 10 + Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) * 1e-4;
+  const set = (cr: Crevice, status: CreviceStatus) => usePartitionStore.getState().addFeature(creviceFeature(cr, status));
+  const filled = crevices.filter((cr) => (creviceOverride(cr, journal ?? [], tol) ?? cr.status) === "filled").length;
+  return (
+    <div className="text-xs flex flex-col gap-1" data-testid="crevices-tab">
+      <div className="text-gray-400 flex items-center gap-2">
+        <span className="inline-block w-2.5 h-2.5 rounded-sm" style={{ background: WELD_FILL_HEX }} /> filled {filled}
+        <span className="inline-block w-2.5 h-2.5 rounded-sm border" style={{ borderColor: WELD_FILL_HEX }} /> skipped {crevices.length - filled}
+      </div>
+      {!crevices.length ? <div className="text-gray-500">No crevice candidates in this run.</div> : null}
+      <table className="w-full [&_td]:px-1 [&_th]:px-1 [&_td]:py-0.5">
+        <thead className="text-gray-400 text-left">
+          <tr>
+            <th>#</th>
+            <th>Status</th>
+            <th>Bodies</th>
+            <th>Width</th>
+            <th>Added vol.</th>
+            <th>Reason</th>
+            {editable ? <th /> : null}
+          </tr>
+        </thead>
+        <tbody>
+          {crevices.map((cr) => {
+            const user = creviceOverride(cr, journal ?? [], tol);
+            const status = user ?? cr.status;
+            return (
+              <tr
+                key={cr.index}
+                className={`cursor-pointer hover:bg-gray-700 ${picked === cr.index ? "bg-gray-700" : ""}`}
+                onClick={() => {
+                  useCreviceStore.getState().select(cr.index);
+                  zoomTo(cr.index);
+                }}
+                title="Zoom to this crevice"
+                data-testid={`crevice-${cr.index}`}
+              >
+                <td>{cr.index + 1}</td>
+                <td>
+                  {status}
+                  {user && user !== cr.status ? <span className="text-cyan-300"> (yours)</span> : null}
+                </td>
+                <td className="truncate max-w-[8rem]" title={cr.bodies.join(", ")}>{cr.bodies.join(", ")}</td>
+                <td>{fmt(cr.width)}</td>
+                <td>{fmt(cr.addedVolume)}</td>
+                <td className="truncate max-w-[8rem]" title={cr.reason}>{cr.reason}</td>
+                {editable ? (
+                  <td onClick={(e) => e.stopPropagation()}>
+                    <button className={btn} disabled={status === "filled"} onClick={() => set(cr, "filled")} title="Journal: fill_crevice at its locator">Fill</button>
+                    <button className={btn} disabled={status === "skipped"} onClick={() => set(cr, "skipped")} title="Journal: skip_crevice at its locator">Skip</button>
+                  </td>
+                ) : null}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
   );
 }
