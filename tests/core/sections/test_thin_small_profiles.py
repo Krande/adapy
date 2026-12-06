@@ -44,7 +44,14 @@ def _assert_closed_chain(segments):
 @pytest.mark.parametrize(
     "points, n_edges",
     [(CHAMFERED_STRIP, 8), (TINY, 4), (SHEET, 4), (AT_TOL_BAR, 4), (AT_TOL_BAR_CENTRED, 4), (NEAR_TOL_BAR, 4)],
-    ids=["chamfered-strip", "tiny", "thin-sheet", "edge-at-tolerance", "edge-at-tolerance-centred", "edge-near-tolerance"],
+    ids=[
+        "chamfered-strip",
+        "tiny",
+        "thin-sheet",
+        "edge-at-tolerance",
+        "edge-at-tolerance-centred",
+        "edge-near-tolerance",
+    ],
 )
 def test_build_polycurve_keeps_real_short_edges(points, n_edges):
     segments = build_polycurve(points)
