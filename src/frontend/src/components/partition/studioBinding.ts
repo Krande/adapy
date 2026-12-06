@@ -34,6 +34,7 @@ import { cellsByColour, cellTechnique } from "@/utils/partition/cellColours";
 import { entityId } from "@/utils/partition/reference";
 import { cellBodies, cellIdOfName, cellNodeName, cellsOfPlates, inputBodies, meshBodies, platesOfCells } from "@/utils/partition/studioPanes";
 import { pointsAlong } from "@/utils/partition/geometry";
+import { createSelectionLink } from "@/utils/partition/selectionLink";
 import { boxOf, creviceBox, creviceFrame, creviceOverride, markerSize, parseCrevices, WELD_FILL_COLOR, type Box } from "@/utils/partition/crevices";
 import { useCreviceStore } from "@/state/partition/creviceStore";
 import { cellsToHide } from "@/utils/partition/hideSelection";
@@ -171,8 +172,8 @@ function unloadPane(p: StudioPane, sourceName: string): void {
 }
 
 let shown: Shown | null = null;
-/** True while this module changes the Studio selection itself (no echo back). */
-let echo = false;
+/** The selection sync's rules: no echo of our own writes, reads after a change is whole. */
+const link = createSelectionLink();
 let cycle: { candidates: TopoRef[]; index: number } | null = null;
 
 /** Run `fn` without recording viewer undo steps: a derived view, not a user action. */
@@ -544,22 +545,14 @@ function drawLabels(vp: ViewportApi): void {
   renderLabels(layer, layoutLabels(items, (w, n, out) => vp.projectToScreen(w, n, out), MAX_LABELS));
 }
 
-/** Viewports whose selection changed, read once the change is whole. A click replaces the
- *  selection in steps (clear, then add) and the three.js viewport reports each: read at once, the
- *  empty step in between would clear the topology selection, and through it the click itself. */
-const selectionDue = new Set<ViewportApi>();
+/** A viewport's selection changed: read once the change is whole (`utils/partition/selectionLink`). */
 export function scheduleStudioSelection(vp: ViewportApi): void {
-  if (echo || selectionDue.has(vp)) return;
-  selectionDue.add(vp);
-  queueMicrotask(() => {
-    selectionDue.delete(vp);
-    onStudioSelection(vp);
-  });
+  link.changed(vp, () => onStudioSelection(vp));
 }
 
 /** Studio selection -> topology selection, and the linked objects of the other panes marked. */
 function onStudioSelection(vp: ViewportApi): void {
-  if (echo || !shown) return;
+  if (link.writing || !shown) return;
   const s = usePartitionStore.getState();
   if (!s.index || s.index !== shown.index) return;
   const cells: number[] = [];
@@ -580,15 +573,12 @@ function onStudioSelection(vp: ViewportApi): void {
     const fromPlates = cellsOfPlates(s.index, plates);
     // The Studio selection is the source here: it is not written back (`onTopoSelection`). In one
     // shared view (the WebGL fallback) writing the cells back replaced the input body just picked.
-    fromStudio = true;
-    try {
+    link.fromViewport(() =>
       useTopoSelection.setState({
         items: [...cells, ...(cells.length ? [] : fromPlates)].map((id) => ({ owner, kind: "solid" as const, id })),
         primary: cells.length ? { owner, kind: "solid", id: cells[cells.length - 1] } : null,
-      });
-    } finally {
-      fromStudio = false;
-    }
+      }),
+    );
   }
   // A click never reaches an ignored body (the fade keeps it out of the pick, see `applyStyle`);
   // a selection from elsewhere (a tree branch, select all) drops them too unless "Select ignored" is on.
@@ -598,12 +588,7 @@ function onStudioSelection(vp: ViewportApi): void {
       const { name, sourceName } = describeObject(ref.model, ref.id);
       return !(sourceName === shown!.sources.input && name && isIgnored(ignored, name));
     });
-    echo = true;
-    try {
-      quietly(() => (keep.length ? vp.setSelection(keep) : vp.clearSelection()));
-    } finally {
-      echo = false;
-    }
+    link.write(() => quietly(() => (keep.length ? vp.setSelection(keep) : vp.clearSelection())));
     for (let i = plates.length - 1; i >= 0; i--) if (isIgnored(ignored, plates[i])) plates.splice(i, 1);
   }
   usePartitionStore.setState({ inputSelection: [...plates] });
@@ -629,9 +614,8 @@ function markLinked(cells: readonly number[], plates: readonly string[]): void {
 }
 
 /** Topology selection (tables, chips, queries) -> the Studio selection of the cells. */
-let fromStudio = false;
 function onTopoSelection(): void {
-  if (fromStudio) {
+  if (link.fromViewportNow) {
     applyOverlays();
     return;
   }
@@ -641,12 +625,7 @@ function onTopoSelection(): void {
   const items = useTopoSelection.getState().items.filter((r) => r.owner === s.index!.model.owner);
   const cells = items.filter((r) => r.kind === "solid").map((r) => Number(r.id));
   const refs = cells.map((id) => shown!.cellRefs.get(id)).filter((r): r is ObjectRef => !!r);
-  echo = true;
-  try {
-    quietly(() => (refs.length ? vp.setSelection(refs) : items.length ? undefined : vp.clearSelection()));
-  } finally {
-    echo = false;
-  }
+  link.write(() => quietly(() => (refs.length ? vp.setSelection(refs) : items.length ? undefined : vp.clearSelection())));
   markLinked(cells, []);
   // One cell picked from a list: the selected-object panel describes it, as a click in the view does.
   if (refs.length === 1) notifyViewportPick({ ref: refs[0], point: null });
