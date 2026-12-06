@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { creviceBox, creviceFeature, creviceOverride, markerSize, parseCrevices } from "@/utils/partition/crevices";
+import { boxOf, creviceBox, creviceFeature, creviceFrame, creviceOverride, markerSize, parseCrevices, type Box } from "@/utils/partition/crevices";
 import { describeFeature, type JournalFeature } from "@/utils/partition/journal";
 
 const report = {
@@ -50,5 +50,21 @@ describe("crevices", () => {
     assert.equal(box.segments.length, 12 * 6);
     const xs = Array.from(box.positions).filter((_, i) => i % 3 === 0);
     assert.deepEqual([Math.min(...xs), Math.max(...xs)], [0, 2]);
+  });
+
+  it("zoom-to frames the crevice with the near part of its bodies' cells, not the whole model", () => {
+    const [filled] = parseCrevices(report)!; // at (1, 2, 3), width 0.004
+    // A long plate through the crevice, a cell of it far away, and one beside it.
+    const plate: Box = [-100, 1.9, 2.9, 100, 2.1, 3.1];
+    const far: Box = [50, 50, 50, 51, 51, 51];
+    const beside: Box = [1.05, 2, 3, 1.2, 2.3, 3.2];
+    const f = creviceFrame(filled, [plate, far, beside], 0.5);
+    // Reach is max(4 * width, floor) = 0.5: the plate is cut to it, the far cell left out.
+    assert.deepEqual(f.map((v) => Math.round(v * 1000) / 1000), [0.5, 1.75, 2.75, 1.5, 2.3, 3.25]);
+    // No cell near: the marker in a floor-sized box.
+    const alone = creviceFrame(filled, [far], 0.2);
+    assert.ok(Math.abs(alone[3] - alone[0] - 0.2) < 1e-9);
+    assert.deepEqual(boxOf([0, 0, 0, 1, 2, 3]), [0, 0, 0, 1, 2, 3]);
+    assert.equal(boxOf([]), null);
   });
 });

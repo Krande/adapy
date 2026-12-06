@@ -34,7 +34,7 @@ import { cellsByColour, cellTechnique } from "@/utils/partition/cellColours";
 import { entityId } from "@/utils/partition/reference";
 import { cellBodies, cellIdOfName, cellNodeName, cellsOfPlates, inputBodies, meshBodies, platesOfCells } from "@/utils/partition/studioPanes";
 import { pointsAlong } from "@/utils/partition/geometry";
-import { creviceBox, creviceOverride, markerSize, parseCrevices, WELD_FILL_COLOR } from "@/utils/partition/crevices";
+import { boxOf, creviceBox, creviceFrame, creviceOverride, markerSize, parseCrevices, WELD_FILL_COLOR, type Box } from "@/utils/partition/crevices";
 import { useCreviceStore } from "@/state/partition/creviceStore";
 import { cellsToHide } from "@/utils/partition/hideSelection";
 import { EMPTY_VIEW, hideCells as hideCellsView } from "@/topo/displayGroups";
@@ -334,6 +334,9 @@ export function hideFromStudio(): void {
 }
 
 /** Colours, hidden and ghosted cells, from the partition store. */
+/** Ignored input bodies while "Select ignored" is on: solid, pickable, in this grey. */
+export const IGNORED_COLOUR = "#8a8f98";
+
 export function applyStyle(): void {
   const s = usePartitionStore.getState();
   if (!shown || !s.index || s.index !== shown.index) return;
@@ -358,12 +361,22 @@ export function applyStyle(): void {
       keep.set(src, new Set(all.filter((id) => !s.view.ghost.has(id)).map((id) => refs.get(id)?.id).filter((x): x is string => !!x)));
     }
   }
-  // Ignored input bodies: see-through in the input pane (the feed's excludes.json).
+  // Ignored input bodies (the feed's excludes.json). Faded in the input pane: the renderer's fade
+  // draws them see-through with no feature edges, and out of the pick, on both backends. With
+  // "Select ignored" on they are drawn solid in IGNORED_COLOUR instead, edges and all, and pickable.
   const inputApi = apiOf("input");
   const ignored = s.excludes ?? [];
-  if (inputApi && shown.sources.input && shown.inputRefs.size && ignored.length) {
-    const keepIds = new Set([...shown.inputRefs].filter(([name]) => !isIgnored(ignored, name)).map(([, r]) => r.id));
-    if (keepIds.size < shown.inputRefs.size) (fades.get(inputApi) ?? fades.set(inputApi, new Map()).get(inputApi)!).set(shown.sources.input, keepIds);
+  if (inputApi && shown.sources.input && shown.inputRefs.size) {
+    const ignoredRefs = [...shown.inputRefs].filter(([name]) => ignored.length && isIgnored(ignored, name)).map(([, r]) => r);
+    quietly(() => {
+      inputApi.setObjectColors([...shown!.inputRefs.values()], null);
+      if (s.selectIgnored && ignoredRefs.length) inputApi.setObjectColors(ignoredRefs, IGNORED_COLOUR);
+    });
+    if (!s.selectIgnored && ignoredRefs.length) {
+      const out = new Set(ignoredRefs.map((r) => r.id));
+      const keepIds = new Set([...shown.inputRefs.values()].map((r) => r.id).filter((id) => !out.has(id)));
+      (fades.get(inputApi) ?? fades.set(inputApi, new Map()).get(inputApi)!).set(shown.sources.input, keepIds);
+    }
   }
   for (const vp of apis()) vp.setObjectFade?.(fades.has(vp) ? { keep: fades.get(vp)!, opacity: 0.15 } : null);
 }
@@ -531,6 +544,19 @@ function drawLabels(vp: ViewportApi): void {
   renderLabels(layer, layoutLabels(items, (w, n, out) => vp.projectToScreen(w, n, out), MAX_LABELS));
 }
 
+/** Viewports whose selection changed, read once the change is whole. A click replaces the
+ *  selection in steps (clear, then add) and the three.js viewport reports each: read at once, the
+ *  empty step in between would clear the topology selection, and through it the click itself. */
+const selectionDue = new Set<ViewportApi>();
+export function scheduleStudioSelection(vp: ViewportApi): void {
+  if (echo || selectionDue.has(vp)) return;
+  selectionDue.add(vp);
+  queueMicrotask(() => {
+    selectionDue.delete(vp);
+    onStudioSelection(vp);
+  });
+}
+
 /** Studio selection -> topology selection, and the linked objects of the other panes marked. */
 function onStudioSelection(vp: ViewportApi): void {
   if (echo || !shown) return;
@@ -552,12 +578,20 @@ function onStudioSelection(vp: ViewportApi): void {
   // are picked on the topology (`takePress`).
   if (filter === "solid") {
     const fromPlates = cellsOfPlates(s.index, plates);
-    useTopoSelection.setState({
-      items: [...cells, ...(cells.length ? [] : fromPlates)].map((id) => ({ owner, kind: "solid" as const, id })),
-      primary: cells.length ? { owner, kind: "solid", id: cells[cells.length - 1] } : null,
-    });
+    // The Studio selection is the source here: it is not written back (`onTopoSelection`). In one
+    // shared view (the WebGL fallback) writing the cells back replaced the input body just picked.
+    fromStudio = true;
+    try {
+      useTopoSelection.setState({
+        items: [...cells, ...(cells.length ? [] : fromPlates)].map((id) => ({ owner, kind: "solid" as const, id })),
+        primary: cells.length ? { owner, kind: "solid", id: cells[cells.length - 1] } : null,
+      });
+    } finally {
+      fromStudio = false;
+    }
   }
-  // Ignored bodies are not picked unless "Select ignored" is on: taken back out of the selection.
+  // A click never reaches an ignored body (the fade keeps it out of the pick, see `applyStyle`);
+  // a selection from elsewhere (a tree branch, select all) drops them too unless "Select ignored" is on.
   const ignored = s.excludes ?? [];
   if (!s.selectIgnored && plates.some((n) => isIgnored(ignored, n))) {
     const keep = vp.selection().filter((ref) => {
@@ -595,7 +629,12 @@ function markLinked(cells: readonly number[], plates: readonly string[]): void {
 }
 
 /** Topology selection (tables, chips, queries) -> the Studio selection of the cells. */
+let fromStudio = false;
 function onTopoSelection(): void {
+  if (fromStudio) {
+    applyOverlays();
+    return;
+  }
   const vp = apiOf("partition");
   const s = usePartitionStore.getState();
   if (!vp || !shown || !s.index || s.index !== shown.index) return;
@@ -719,7 +758,7 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
     attached.forEach((f) => f());
     attached = [];
     for (const vp of apis()) {
-      attached.push(vp.onSelectionChange(() => onStudioSelection(vp)));
+      attached.push(vp.onSelectionChange(() => scheduleStudioSelection(vp)));
       // Labels are HTML in CSS px: placed again whenever the camera moves.
       attached.push(vp.onCameraChange(() => drawLabels(vp)));
     }
@@ -739,7 +778,7 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
         else hideFromStudio();
         return;
       }
-      if (s.view !== prev.view || s.colourBy !== prev.colourBy || s.replay !== prev.replay || s.feed !== prev.feed || s.excludes !== prev.excludes || s.doc !== prev.doc) {
+      if (s.view !== prev.view || s.colourBy !== prev.colourBy || s.replay !== prev.replay || s.feed !== prev.feed || s.excludes !== prev.excludes || s.selectIgnored !== prev.selectIgnored || s.doc !== prev.doc) {
         applyStyle();
         applyOverlays();
       } else if (s.labels !== prev.labels || s.labelsAll !== prev.labelsAll) applyOverlays();
@@ -768,9 +807,12 @@ export function frameCrevice(at: number): void {
   if (!vp || !shown || !s.index || !shown.offsets.partition || !cr) return;
   const o = shown.offsets.partition;
   const b = s.index.bounds;
-  const r = Math.max(markerSize(cr, 0) * 4, Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) * 0.05);
-  const c = cr.locator.map((v, k) => v + o[k]);
-  vp.fitBox([c[0] - r, c[1] - r, c[2] - r], [c[0] + r, c[1] + r, c[2] + r]);
+  const index = s.index;
+  // The crevice with its bodies' cells near it (the bodies are input bodies: their cells by plate).
+  const near = cellsOfPlates(index, cr.bodies).map((id) => boxOf(index.cell(id)?.positions ?? [])).filter((x): x is Box => !!x);
+  const f = creviceFrame(cr, near, Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) * 0.02);
+  const pad = Math.max(f[3] - f[0], f[4] - f[1], f[5] - f[2]) * 0.15;
+  vp.fitBox([f[0] + o[0] - pad, f[1] + o[1] - pad, f[2] + o[2] - pad], [f[3] + o[0] + pad, f[4] + o[1] + pad, f[5] + o[2] + pad]);
 }
 
 /** Frame the camera on refs of the partition pane. */

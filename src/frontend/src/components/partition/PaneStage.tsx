@@ -5,7 +5,7 @@
 // The toolbar runs along its top and the legend along its bottom. It goes when the mode does, and
 // the Studio view is as it was.
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { usePerfStore } from "@/state/perfStore";
@@ -14,7 +14,7 @@ import { isIgnored } from "@/utils/partition/excludes";
 
 import { toggleIgnoreSelected } from "./IgnorePanel";
 
-import PartitionPanes from "./PartitionPanes";
+import PartitionPanes, { viewerDrawsWebGpu } from "./PartitionPanes";
 import PartitionToolbar from "./PartitionToolbar";
 import { TechniqueLegend } from "./PartitionTabs";
 
@@ -77,16 +77,39 @@ export default function PaneStage({ editable }: { editable: boolean }) {
     };
   }, [backend]);
 
+  // On the WebGL fallback the Studio view itself shows the panes: its canvas is fitted between the
+  // toolbar and the legend, so neither covers the model or the view's own corner widgets.
+  const top = useRef<HTMLDivElement>(null);
+  const bottom = useRef<HTMLDivElement>(null);
+  const fallback = !viewerDrawsWebGpu(backend);
+  useEffect(() => {
+    const canvas = document.getElementById("canvasParent");
+    if (!host || !fallback || !canvas || !top.current || !bottom.current) return;
+    const fit = () => {
+      const t = top.current?.offsetHeight ?? 0;
+      const b = bottom.current?.offsetHeight ?? 0;
+      Object.assign(canvas.style, { top: `${t}px`, height: `calc(100% - ${t + b}px)` });
+    };
+    fit();
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
+    ro?.observe(top.current);
+    ro?.observe(bottom.current);
+    return () => {
+      ro?.disconnect();
+      Object.assign(canvas.style, { top: "", height: "" });
+    };
+  }, [host, fallback]);
+
   if (!host) return null;
   return createPortal(
     <div className="relative flex flex-col h-full min-h-0 text-white">
-      <div className="pointer-events-auto shrink-0">
+      <div ref={top} className="pointer-events-auto shrink-0">
         <PartitionToolbar editable={editable} />
       </div>
       <div className="flex-1 min-h-0">
         <PartitionPanes />
       </div>
-      <div className="pointer-events-auto shrink-0 px-2 py-0.5 bg-gray-900/90 border-t border-gray-700">
+      <div ref={bottom} className="pointer-events-auto shrink-0 px-2 py-0.5 bg-gray-900/90 border-t border-gray-700" data-testid="partition-legend">
         <TechniqueLegend />
       </div>
       {menu ? (

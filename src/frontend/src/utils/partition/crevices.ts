@@ -77,5 +77,43 @@ export function creviceBox(c: Crevice, size: number): { positions: Float32Array;
   return { positions: new Float32Array(v.flat()), indices: Uint32Array.from(indices), segments: new Float32Array(edges.flatMap(([a, b]) => [...v[a], ...v[b]])) };
 }
 
+export type Box = readonly [number, number, number, number, number, number];
+
+/** The box of a point soup (x, y, z, ...). */
+export function boxOf(p: ArrayLike<number>): Box | null {
+  if (p.length < 3) return null;
+  const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (let i = 0; i + 2 < p.length; i += 3) for (let k = 0; k < 3; k++) {
+    b[k] = Math.min(b[k], p[i + k]);
+    b[k + 3] = Math.max(b[k + 3], p[i + k]);
+  }
+  return b as unknown as Box;
+}
+
+const distToBox = (p: readonly number[], b: Box) => Math.hypot(...[0, 1, 2].map((k) => Math.max(b[k] - p[k], 0, p[k] - b[k + 3])));
+
+/**
+ * What zoom-to frames for a crevice: its marker and the local neighbourhood of its bodies -- the
+ * boxes of their cells (`bodyCells`) within `reach` of the locator, `reach` being a few marker sizes
+ * or `floor` (a small part of the model), whichever is more. With no such cell, the marker in a box
+ * of `floor` round it.
+ */
+export function creviceFrame(c: Crevice, bodyCells: readonly Box[], floor: number): Box {
+  const m = markerSize(c, 0);
+  const reach = Math.max(m * 4, floor);
+  const [x, y, z] = c.locator;
+  const h = Math.max(m, floor) / 2;
+  const out = [x - h, y - h, z - h, x + h, y + h, z + h];
+  for (const b of bodyCells) {
+    if (distToBox(c.locator, b) > reach) continue;
+    // Only the part of the cell near the crevice: a long plate does not pull the camera away.
+    for (let k = 0; k < 3; k++) {
+      out[k] = Math.min(out[k], Math.max(b[k], c.locator[k] - reach));
+      out[k + 3] = Math.max(out[k + 3], Math.min(b[k + 3], c.locator[k] + reach));
+    }
+  }
+  return out as unknown as Box;
+}
+
 export const WELD_FILL_COLOR: readonly [number, number, number] = [0.93, 0.36, 0.75];
 export const WELD_FILL_HEX = "#ee5cbf";
