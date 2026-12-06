@@ -66,6 +66,19 @@ export function applySideBySideOffset(
   requestRender();
 }
 
+/** Draw the model loaded from `sourceName` moved `dx` along X from where it was placed, on either
+ *  viewport (absolute, so re-applying never drifts): the partition mode's panes side by side.
+ *  False when no such model is on screen. */
+export function shiftSourceX(sourceName: string, dx: number, viewport: Pick<ViewportApi, "shiftSource"> | null = activeViewport()): boolean {
+  const group = loadedSourceGroups.get(sourceName);
+  if (group) {
+    group.position.x = dx;
+    requestRender();
+    return true;
+  }
+  return !!viewport?.shiftSource?.(sourceName, [dx, 0, 0]);
+}
+
 /** Models asked to be placed before the viewport had them, by source name: the wait to drop. */
 const waiting = new Map<string, () => void>();
 

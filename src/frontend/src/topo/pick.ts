@@ -23,6 +23,64 @@ export interface RayHit {
   readonly point?: Vec3;
 }
 
+/**
+ * Every triangle of the shown cells a ray crosses (in the model's own coordinates), nearest first:
+ * the CPU ray the Studio viewport's single-hit picking cannot give -- what pick-through lists.
+ * `keep` filters hit points (e.g. by the section planes).
+ */
+export function rayHits(index: TopoIndex, origin: Vec3, dir: Vec3, cells?: ReadonlySet<number>, keep?: (p: Vec3) => boolean): RayHit[] {
+  const out: RayHit[] = [];
+  const [ox, oy, oz] = origin;
+  const [dx, dy, dz] = dir;
+  for (const c of index.model.cells) {
+    if (cells && !cells.has(c.id)) continue;
+    const s = c.positions;
+    for (let t = 0, i = 0; i + 8 < s.length; t++, i += 9) {
+      const e1x = s[i + 3] - s[i], e1y = s[i + 4] - s[i + 1], e1z = s[i + 5] - s[i + 2];
+      const e2x = s[i + 6] - s[i], e2y = s[i + 7] - s[i + 1], e2z = s[i + 8] - s[i + 2];
+      const hx = dy * e2z - dz * e2y, hy = dz * e2x - dx * e2z, hz = dx * e2y - dy * e2x;
+      const a = e1x * hx + e1y * hy + e1z * hz;
+      if (Math.abs(a) < 1e-18) continue;
+      const f = 1 / a;
+      const sx = ox - s[i], sy = oy - s[i + 1], sz = oz - s[i + 2];
+      const u = f * (sx * hx + sy * hy + sz * hz);
+      if (u < 0 || u > 1) continue;
+      const qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x;
+      const v = f * (dx * qx + dy * qy + dz * qz);
+      if (v < 0 || u + v > 1) continue;
+      const dist = f * (e2x * qx + e2y * qy + e2z * qz);
+      if (dist <= 0) continue;
+      const p: Vec3 = [ox + dx * dist, oy + dy * dist, oz + dz * dist];
+      if (keep && !keep(p)) continue;
+      out.push({ cell: c.id, tri: t, distance: dist, point: p });
+    }
+  }
+  return out.sort((x, y) => x.distance - y.distance);
+}
+
+/** The ray through a pixel of a perspective view (`x`, `y` CSS px from the top-left of a view
+ *  `width` x `height`), in world space. */
+export function pixelRay(
+  pose: { eye: Vec3; target: Vec3; up: Vec3; fovDeg: number },
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): { origin: Vec3; dir: Vec3 } {
+  const norm = (v: Vec3): Vec3 => {
+    const n = Math.hypot(v[0], v[1], v[2]) || 1;
+    return [v[0] / n, v[1] / n, v[2] / n];
+  };
+  const cr = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const fwd = norm([pose.target[0] - pose.eye[0], pose.target[1] - pose.eye[1], pose.target[2] - pose.eye[2]]);
+  const right = norm(cr(fwd, pose.up));
+  const up = cr(right, fwd);
+  const t = Math.tan((pose.fovDeg * Math.PI) / 360);
+  const nx = ((x / width) * 2 - 1) * t * (width / height);
+  const ny = (1 - (y / height) * 2) * t;
+  return { origin: pose.eye, dir: norm([fwd[0] + right[0] * nx + up[0] * ny, fwd[1] + right[1] * nx + up[1] * ny, fwd[2] + right[2] * nx + up[2] * ny]) };
+}
+
 /** The refs under the cursor for `filter`, nearest first, each once. */
 export function pickCandidates(index: TopoIndex, hits: readonly RayHit[], filter: TopoKind): TopoRef[] {
   const owner = index.model.owner;

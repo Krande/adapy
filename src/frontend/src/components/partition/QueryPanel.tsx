@@ -12,7 +12,7 @@ import { useTopoSelection } from "@/topo/selectionStore";
 import { adjacency, assetName, copyReference, entityId, fmtPoint } from "@/utils/partition/reference";
 import { displayTechnique, TECHNIQUE_LABELS } from "@/utils/partition/technique";
 
-import { cellTechnique } from "./partitionScene";
+import { cellTechnique } from "@/utils/partition/cellColours";
 
 const btn = "px-2 py-0.5 rounded border border-gray-600 hover:border-gray-400 hover:bg-gray-700 disabled:opacity-40";
 

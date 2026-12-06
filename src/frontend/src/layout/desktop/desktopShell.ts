@@ -122,21 +122,23 @@ export const DESKTOP_BUILD_GRID: GridNode = {
 };
 
 /**
- * The Partition mode's grid: the partition panel (its own panes, journal and query) takes most of
- * the window; the view with the source model and the selected object stay beside it.
+ * The Partition mode's grid: the partition panel (tabs, the three pane windows, query) takes most
+ * of the window; the Studio view and the selected object are on the right. On the WebGPU backend the
+ * panes are windows of the panel; on WebGL they are drawn side by side in the Studio view.
  */
 export const DESKTOP_PARTITION_GRID: GridNode = {
   kind: "split",
   id: "s-main",
   dir: "row",
-  sizes: [0.78, 0.22],
+  sizes: [0.74, 0.26],
   children: [
     { kind: "group", id: DESKTOP_GROUPS.left, panels: [partition, tree, storage], active: partition },
     {
       kind: "split",
       id: "s-right",
       dir: "col",
-      sizes: [0.5, 0.5],
+      sizes: [0.45, 0.55],
+      fixed: RIGHT,
       children: [{ kind: "viewport" }, { kind: "group", id: DESKTOP_GROUPS.rightTop, panels: [objectInfo], active: objectInfo }],
     },
   ],
@@ -260,7 +262,7 @@ export function desktopUiShellSpec(): UiShellSpec {
       // The ids these modes had before they were core's: an old `?mode=` link or remembered mode lands on the mode it means.
       modeSwitching: { aliases: DESKTOP_MODE_ALIASES },
       // Raise when the arrangements above change, so saved ones start over.
-      version: 5,
+      version: 7,
     },
     panels: {
       // In the Build mode the toolbar carries undo / redo, compile and commit, so the panel leaves out its footer and undo / redo.

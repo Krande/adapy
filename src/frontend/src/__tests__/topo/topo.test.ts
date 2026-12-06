@@ -1,5 +1,5 @@
 // The shared topology primitives (src/topo): locators, derived topology with shared internal
-// faces, the topology GLB adapter, pick-through, queries, display groups, explode and the clip
+// faces, the topology GLB adapter, pick-through, queries, display groups and the clip
 // tool -- on synthetic boxes only.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -11,7 +11,6 @@ import { isTopoGlb, topoModelFromGlb } from "@/topo/adapters/topoGlb";
 import { addClipPlane, keptByClips, planeThrough, snapClipToFace, clipEquations } from "@/topo/clipTool";
 import { deriveTopology, chainSegments } from "@/topo/derive";
 import { applyDisplayOp, decodeTopoElement, encodeTopoElement, ghostOthers, hideCells, isolateCells, topoLocatorsOf, topoMember } from "@/topo/displayGroups";
-import { assemblyCentre, explodeTargets, morphPoint } from "@/topo/explode";
 import { parseGlb } from "@/topo/glb";
 import { indexTopo, locatorOf, type TopoModel } from "@/topo/model";
 import { cycleLabel, pickCandidates, screenNearestEdge } from "@/topo/pick";
@@ -256,17 +255,6 @@ describe("display groups", () => {
     const parsed = parseMember(JSON.parse(JSON.stringify(member)));
     assert.deepEqual(parsed, member);
     assert.deepEqual(topoLocatorsOf([parsed!]), [loc]);
-  });
-});
-
-describe("explode / shrink", () => {
-  it("morph targets move vertices as the CPU mirror says", () => {
-    const pos = new Float32Array([0, 0, 0, 1, 1, 1]);
-    const t = explodeTargets(pos, [0.5, 0.5, 0.5], [0, 0, 0]);
-    assert.deepEqual([...t.shrink.slice(0, 3)], [0.5, 0.5, 0.5]);
-    assert.deepEqual([...t.explode.slice(3)], [0.5, 0.5, 0.5]);
-    assert.deepEqual(morphPoint([1, 1, 1], [0.5, 0.5, 0.5], [0, 0, 0], 0.5, 1), [1.25, 1.25, 1.25]);
-    assert.deepEqual(assemblyCentre([{ centroid: [0, 0, 0], volume: 1 }, { centroid: [2, 0, 0], volume: 3 }]), [1.5, 0, 0]);
   });
 });
 

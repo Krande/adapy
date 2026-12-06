@@ -14,7 +14,7 @@ import { locatorOf, type TopoCell, type TopoFace } from "@/topo/model";
 import { refKey, type TopoRef } from "@/topo/ref";
 import type { SeedConstraint } from "@/topo/model";
 
-import { cellTechnique } from "./partitionScene";
+import { cellTechnique } from "@/utils/partition/cellColours";
 import { meshQualityInspector } from "./qualitySeam";
 import { SavedTopoGroups } from "./SavedTopoGroups";
 

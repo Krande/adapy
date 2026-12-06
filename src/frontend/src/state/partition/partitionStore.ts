@@ -1,9 +1,9 @@
 // The FEM > Partition mode's state: the open partition document, its topology (one build), the
-// journal with its own undo / redo, and the view (panes, per-cell hide / ghost, explode / shrink,
+// journal with its own undo / redo, and the view (panes, per-cell hide / ghost,
 // colour, labels).
 //
 // TWO HISTORIES, ONE KEY. Journal edits (set technique, seed edges, ...) are undone here, on the
-// lifted pure stack (`utils/history/stack.ts`); view changes (selection, hide, ghost, explode)
+// lifted pure stack (`utils/history/stack.ts`); view changes (selection, hide, ghost)
 // are viewer actions (`recordViewerAction("topo-view")`). Ctrl+Z goes to the history the user
 // touched last (`lastDomain`), the rule the cell builder already follows.
 
@@ -18,7 +18,6 @@ import {
   type PartitionResult,
 } from "@/assets/partitions";
 import { EMPTY_VIEW, sameView, type CellView } from "@/topo/displayGroups";
-import { clampExplode, clampShrink } from "@/topo/explode";
 import { indexTopo, type TopoIndex } from "@/topo/model";
 import { refKey, type TopoLocator, type TopoRef } from "@/topo/ref";
 import type { TopoModel } from "@/topo/model";
@@ -65,8 +64,6 @@ export interface PartitionState {
   error: string | null;
 
   view: CellView;
-  shrink: number;
-  explode: number;
   colourBy: ColourBy;
   panes: Readonly<Record<PaneId, boolean>>;
   linkCamera: boolean;
@@ -79,6 +76,8 @@ export interface PartitionState {
   frameRefs: (refs: readonly TopoRef[]) => void;
   /** The input solids for the first pane (one node per body), when given. */
   inputGlb: Uint8Array | null;
+  /** What the last pick-through click picked ("2 of 5: face 214 (cells 12 | 40)"). */
+  pickNote: string | null;
   feed: FeedRunState | null;
   /** Notes by `refKey`. */
   notes: ReadonlyMap<string, EntityNote>;
@@ -102,8 +101,6 @@ export interface PartitionState {
   undoJournal: () => boolean;
   redoJournal: () => boolean;
   setView: (view: CellView) => void;
-  setShrink: (s: number) => void;
-  setExplode: (e: number) => void;
   setColourBy: (c: ColourBy) => void;
   togglePane: (p: PaneId) => void;
   set: (patch: Partial<Pick<PartitionState, "linkCamera" | "linkSelection" | "labels" | "labelsAll">>) => void;
@@ -125,8 +122,6 @@ const initial = {
   dirty: false,
   error: null,
   view: EMPTY_VIEW,
-  shrink: 0,
-  explode: 0,
   colourBy: "technique" as ColourBy,
   panes: { input: true, partition: true, mesh: true },
   linkCamera: true,
@@ -135,6 +130,7 @@ const initial = {
   labelsAll: false,
   frame: null,
   inputGlb: null,
+  pickNote: null as string | null,
   feed: null,
   notes: new Map<string, EntityNote>(),
 };
@@ -235,8 +231,6 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
       if (sameView(view, get().view)) return;
       recordViewerAction("topo-view", () => set({ view, lastDomain: "viewer" }), { slices: partitionViewSlices });
     },
-    setShrink: (s) => recordViewerAction("topo-view", () => set({ shrink: clampShrink(s), lastDomain: "viewer" }), { slices: partitionViewSlices, coalesce: "topo-shrink" }),
-    setExplode: (e) => recordViewerAction("topo-view", () => set({ explode: clampExplode(e), lastDomain: "viewer" }), { slices: partitionViewSlices, coalesce: "topo-explode" }),
     setColourBy: (colourBy) => set({ colourBy }),
     togglePane: (p) => set((s) => {
       const panes = { ...s.panes, [p]: !s.panes[p] };
@@ -267,8 +261,6 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
 /** The view state a viewer undo step puts back. */
 export const partitionViewSlices: StateSlice[] = [
   { get: () => usePartitionStore.getState().view, set: (v) => usePartitionStore.setState({ view: v as CellView }) },
-  { get: () => usePartitionStore.getState().shrink, set: (v) => usePartitionStore.setState({ shrink: v as number }) },
-  { get: () => usePartitionStore.getState().explode, set: (v) => usePartitionStore.setState({ explode: v as number }) },
 ];
 
 /** Whether the signed-in user may edit the open document. */

@@ -15,6 +15,7 @@ export interface GltfJson {
 
 export interface GltfNode {
   name?: string;
+  extras?: Record<string, unknown>;
   mesh?: number;
   children?: number[];
   matrix?: number[];

@@ -103,8 +103,9 @@ export const CORE_MODES: readonly CoreModeDef[] = [
     label: "Partition",
     order: 25,
     hint: "Partition a joint for hex meshing: cells by technique, internal faces, seeds, the partition journal",
-    // The partition panes draw their own scene: the builder is put away, no FEA colouring or warp.
-    behaviour: { builder: "away", sceneColor: "own", deformation: false },
+    // The partition panes are models of their own (`partition/...` sources) in the view: only they
+    // are drawn here; the builder is put away, no FEA colouring or warp.
+    behaviour: { builder: "away", sceneColor: "own", deformation: false, scene: { draws: (m) => m.name.startsWith("partition/") } },
   },
   { id: Mode.FemModel, group: ModeGroup.Fem, label: "Model", order: 30, hint: "The FE model, meshed: elements, groups, properties — no results" },
   { id: Mode.FemResults, group: ModeGroup.Fem, label: "Results", order: 40, hint: "Post-process FEA results — fields, deformation, playback, data table" },

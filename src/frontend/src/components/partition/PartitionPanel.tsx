@@ -1,11 +1,12 @@
 // FEM > Partition: the FEA partition of one joint, Abaqus CAE's Mesh module in Studio.
 //
 //   toolbar   pick filter (Cell | Face | Edge | Vertex, Tab), show (isolate / hide / ghost /
-//             neighbours / all), shrink + explode, clip (plane / snap to face / flip / clear),
-//             colour by, labels, panes, copy reference
-//   left      Journal | Cells | Faces | Groups | Quality
-//   centre    Input solids | partitioned solid | hex mesh (one camera, one selection) + legend
-//   right     query
+//             neighbours / all), clip (plane / snap to face / flip / clear), colour by, labels,
+//             panes, copy reference
+//   tabs      Journal | Cells | Faces | Groups | Quality, and the query below them
+//   view      THE STUDIO VIEWPORT: input solids | partitioned solid | hex mesh as three ordinary
+//             models side by side (`studioBinding.ts`): the regular renderer, camera, selection and
+//             selected-object panel
 //   bottom    the prompt (what the tool expects) and the status (build, cells, engine)
 //
 // A partition is its own asset (`<name>.partition.json`, `assets/partitions.ts`), opened from the
@@ -33,14 +34,15 @@ import { feedbackBody } from "@/utils/partition/feedback";
 
 import FeedBar from "./FeedBar";
 
-import PartitionViewport from "./PartitionViewport";
+import { bindStudio, hideFromStudio } from "./studioBinding";
+import PartitionPanes from "./PartitionPanes";
 import QueryPanel, { copySelectionReference } from "./QueryPanel";
 import { CellsTab, FacesTab, GroupsTab, JournalTab, QualityTab, TABS, TechniqueLegend, type TabId } from "./PartitionTabs";
 
 const KIND_LABELS: Record<TopoKind, string> = { solid: "Cell", face: "Face", edge: "Edge", vertex: "Vertex" };
 const PROMPTS: Record<TopoKind, string> = {
   solid: "Select cells (Shift / Ctrl toggle, Alt pick through, Tab: next filter)",
-  face: "Select faces -- internal faces: shrink, clip or Alt+click through (Alt+wheel steps)",
+  face: "Select faces -- internal faces: clip, ghost, or Alt+click again and again to go through",
   edge: "Select edges to seed (Shift / Ctrl toggle)",
   vertex: "Select vertices",
 };
@@ -116,13 +118,10 @@ function Toolbar({ editable }: { editable: boolean }) {
   const items = useTopoSelection((s) => s.items);
   const index = usePartitionStore((s) => s.index);
   const view = usePartitionStore((s) => s.view);
-  const shrink = usePartitionStore((s) => s.shrink);
-  const explode = usePartitionStore((s) => s.explode);
   const colourBy = usePartitionStore((s) => s.colourBy);
   const panes = usePartitionStore((s) => s.panes);
   const labels = usePartitionStore((s) => s.labels);
   const labelsAll = usePartitionStore((s) => s.labelsAll);
-  const linkSelection = usePartitionStore((s) => s.linkSelection);
   const planes = useSectionStore((s) => s.planes);
   const st = usePartitionStore.getState();
   if (!index) return null;
@@ -152,14 +151,6 @@ function Toolbar({ editable }: { editable: boolean }) {
         <button className={btn} disabled={!target.length} onClick={() => st.setView(isolateCells(all, [...target, ...neighbourCells(index.model, target)]))} title="The selection and its neighbours">Nbrs</button>
         <button className={btn} onClick={() => st.setView(EMPTY_VIEW)}>All</button>
       </span>
-      <label className="flex items-center gap-1" title="Shrink each cell towards its centre: interfaces open into two faces">
-        Shrink
-        <input type="range" min={0} max={0.9} step={0.01} value={shrink} onChange={(e) => st.setShrink(Number(e.target.value))} data-testid="shrink" />
-      </label>
-      <label className="flex items-center gap-1" title="Move cells away from the assembly centre">
-        Explode
-        <input type="range" min={0} max={2} step={0.01} value={explode} onChange={(e) => st.setExplode(Number(e.target.value))} data-testid="explode" />
-      </label>
       <span className="flex items-center gap-1">
         Clip:
         <button className={btn} onClick={() => addClipPlane(centre, [0, 0, -1], "Z")} title="A plane through the model centre">+Plane</button>
@@ -189,7 +180,6 @@ function Toolbar({ editable }: { editable: boolean }) {
             {p === "input" ? "Input" : p === "partition" ? "Partition" : "Mesh"}
           </button>
         ))}
-        <button className={`${btn} ${linkSelection ? on : ""}`} onClick={() => st.set({ linkSelection: !linkSelection })} title="Show the selection in every pane">Link sel.</button>
       </span>
       <span className="flex items-center gap-1 ml-auto">
         <button className={btn} disabled title="The partition engine is not in adapy yet (fem_partition)">Recompute</button>
@@ -321,15 +311,34 @@ export default function PartitionPanel() {
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   }, []);
 
+  // The panes live in the Studio viewport while this panel is on screen.
+  useEffect(() => {
+    const stop = bindStudio();
+    return () => {
+      stop();
+      hideFromStudio();
+    };
+  }, []);
+
+  const pickNote = usePartitionStore((s) => s.pickNote);
+
   return (
     <div className="flex flex-col h-full min-h-0 text-white bg-gray-900" data-testid="partition-panel">
       <div className="flex items-center gap-3 px-2 py-1 border-b border-gray-700">
         <span className="text-sm font-semibold">Partition{doc ? `: ${doc.name}` : ""}</span>
         {doc && !editable ? <span className="text-xs text-amber-300">read only</span> : null}
         <OpenBar />
+        {pickNote ? (
+          <span className="ml-auto text-xs rounded bg-gray-800 border border-cyan-600 px-2" data-testid="pick-through-chip" title="Alt+click the same spot again for the next one">
+            {pickNote}
+          </span>
+        ) : null}
       </div>
       <FeedBar />
       <Toolbar editable={editable} />
+      <div className="px-2 py-1 border-b border-gray-700">
+        <TechniqueLegend />
+      </div>
       <div className="flex flex-1 min-h-0">
         <div className="w-[26rem] shrink-0 flex flex-col min-h-0 border-r border-gray-700">
           <div className="flex border-b border-gray-700 text-xs">
@@ -347,15 +356,10 @@ export default function PartitionPanel() {
             )}
           </div>
         </div>
-        <div className="flex-1 min-w-0 flex flex-col min-h-0">
-          <div className="flex-1 min-h-0">
-            <PartitionViewport />
-          </div>
-          <div className="px-2 py-1 border-t border-gray-700">
-            <TechniqueLegend />
-          </div>
+        <div className="flex-1 min-w-0 min-h-0 border-r border-gray-700">
+          <PartitionPanes />
         </div>
-        <div className="w-80 shrink-0 border-l border-gray-700 overflow-y-auto">
+        <div className="w-80 shrink-0 overflow-y-auto">
           <QueryPanel />
         </div>
       </div>
