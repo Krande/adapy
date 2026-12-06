@@ -928,6 +928,10 @@ DEGENERATE_EDGE_REL = 1e-5
 #: its shortest edge, so every edge survives and the corners still snap where they should.
 SHORT_EDGE_TOL_FRACTION = 0.1
 
+#: An edge must be longer than this many point tolerances to be built at the given tolerance; one at or
+#: just over the tolerance is a real edge the tolerance would merge away.
+SHORT_EDGE_TOL_MARGIN = 2.0
+
 
 def _bbox_diagonal(points: list[tuple]) -> float:
     xy = np.asarray([p[:2] for p in points], dtype=float)
@@ -950,8 +954,8 @@ def _feature_tolerance(points: list[tuple], tol: float, is_closed: bool) -> floa
     12 mm plate strip, or a whole profile a millimetre across, lost its short edges, leaving a gap OCC could
     not make a face of, or a curve with no area at all. Repeated points are merged before this is asked
     (:func:`_degenerate_edge_length`), so every edge left is real: where the shortest of them is under
-    ``tol``, the tolerance becomes :data:`SHORT_EDGE_TOL_FRACTION` of it. An outline whose edges are all at
-    least ``tol`` long is built exactly as before."""
+    ``tol``, the tolerance becomes :data:`SHORT_EDGE_TOL_FRACTION` of it. An outline whose edges are all
+    longer than :data:`SHORT_EDGE_TOL_MARGIN` x ``tol`` is built exactly as before."""
     n = len(points)
     if n < 2:
         return tol
@@ -960,7 +964,10 @@ def _feature_tolerance(points: list[tuple], tol: float, is_closed: bool) -> floa
     if is_closed:
         edges = np.vstack([edges, xy[0] - xy[-1]])
     shortest = float(np.min(np.linalg.norm(edges, axis=1)))
-    if shortest >= tol:
+    # Points are "equal" within ``tol`` per coordinate plus a relative slack (``np.allclose``), so an edge
+    # exactly ``tol`` long -- the 1 mm side of a 1 x 61 mm flat bar at the default 1 mm -- merged its two
+    # ends and the outline collapsed to a line. Only an edge clear of that keeps ``tol``.
+    if shortest > SHORT_EDGE_TOL_MARGIN * tol:
         return tol
     return max(shortest * SHORT_EDGE_TOL_FRACTION, 1e-12)
 

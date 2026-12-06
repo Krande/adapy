@@ -146,4 +146,33 @@ def native_ifc_to_glb(
     )
     if on_progress is not None:
         on_progress("ready", 1.0)
-    return {"solids": n, "total": n, "skipped": 0}
+    return _accounting(n, glb_path)
+
+
+def _accounting(n: int, glb_path) -> dict:
+    """``{solids, total, skipped, dropped}`` for the conversion just run.
+
+    A product whose body tessellates to nothing (a boolean that failed, a profile that would not
+    build) used to vanish from the GLB with ``total == solids`` and ``skipped == 0``. A build that
+    accounts for its products (``last_stream_ifc_to_glb_report``) names every one: they are logged as a
+    warning and returned in ``dropped`` ([{id, guid, name, type}]), ``skipped`` counts them. Curve-only
+    bodies (alignment axes) are left out by design and not counted as skipped. An older build cannot
+    tell, and reports what it wrote."""
+    import adacpp
+
+    report_fn = getattr(adacpp.cad, "last_stream_ifc_to_glb_report", None)
+    if report_fn is None:
+        return {"solids": n, "total": n, "skipped": 0, "dropped": []}
+    rep = report_fn()
+    dropped = [dict(d) for d in rep.get("dropped", [])]
+    if dropped:
+        shown = ", ".join(f"{d.get('type', '')} {d.get('name') or d.get('guid')!r}" for d in dropped[:20])
+        logger.warning(
+            "adacpp-native IFC->GLB: %d of %d product(s) tessellated to nothing and are NOT in %s: %s%s",
+            len(dropped),
+            rep.get("total", n),
+            glb_path,
+            shown,
+            ", ..." if len(dropped) > 20 else "",
+        )
+    return {"solids": n, "total": int(rep.get("total", n)), "skipped": len(dropped), "dropped": dropped}
