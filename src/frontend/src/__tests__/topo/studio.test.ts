@@ -13,7 +13,7 @@ import { pickCandidates, pixelRay, rayHits } from "@/topo/pick";
 import { encodeStudioGlb } from "@/topo/studioGlb";
 import { cellColour, cellsByColour } from "@/utils/partition/cellColours";
 import { pointsAlong } from "@/utils/partition/geometry";
-import { cellBodies, cellIdOfName, cellsOfPlates, inputBodies, platesOfCells } from "@/utils/partition/studioPanes";
+import { cellBodies, cellIdOfName, cellsOfPlates, glbBodies, inputBodies, meshBodies, platesOfCells } from "@/utils/partition/studioPanes";
 import { TECHNIQUE_COLORS } from "@/utils/partition/technique";
 import { LABEL_FONT_PX, layoutLabels, TITLE_FONT_PX, type LabelItem } from "@/utils/partition/labelLayout";
 
@@ -164,5 +164,38 @@ describe("labels are HTML in CSS pixels (regression: world-sized sprites blew up
       const text = fs.readFileSync(path.join(dir, f), "utf8");
       assert.ok(!/\.billboards\(|textLabelImage/.test(text), `${f} draws labels as billboards`);
     }
+  });
+});
+describe("publisher GLBs in the Studio layout", () => {
+  const box = (b: readonly [number, number, number, number, number, number]) => boxSoup(b);
+
+  it("input.glb: bodies by id hierarchy and draw ranges, ADA_EXT_data object metadata wins", () => {
+    const bytes = encodeStudioGlb(
+      [
+        { name: "plate_a", positions: box([0, 0, 0, 2, 1, 1]), color: [1, 0, 0], metadata: { type: "Plate", thickness: 0.03, material: "S355" } },
+        { name: "plate_b", positions: box([2, 0, 0, 3, 1, 1]), color: [0, 1, 0] },
+      ],
+      { rootName: "input", assemblyGuid: "g" },
+    );
+    assert.deepEqual(glbBodies(bytes).map((b) => [b.name, b.positions.length / 9]), [["plate_a", 12], ["plate_b", 12]]);
+    const result = { sources: { plate_a: { kind: "plate", thickness: 0.02 } } } as never;
+    const bodies = inputBodies(bytes, index, result);
+    assert.deepEqual(bodies[0].metadata, { type: "Plate", thickness: 0.03, material: "S355", partition_cells: 2 });
+    assert.equal(bodies[1].metadata!.type, "Solid");
+  });
+
+  it("mesh.glb: one block per meshed cell, named mesh:<cell id>", () => {
+    const bytes = encodeStudioGlb(
+      [
+        { name: "mesh:0", positions: box([0, 0, 0, 1, 1, 1]), color: [0.5, 0.5, 0.5], metadata: { elements: 8 } },
+        { name: "mesh:2", positions: box([2, 0, 0, 3, 1, 1]), color: [0.5, 0.5, 0.5] },
+      ],
+      { rootName: "mesh", assemblyGuid: "m" },
+    );
+    const blocks = meshBodies(bytes);
+    assert.deepEqual(blocks.map((b) => b.name), ["mesh:0", "mesh:2"]);
+    assert.deepEqual(blocks.map((b) => cellIdOfName(b.name)), [0, 2]);
+    assert.equal(blocks[0].metadata!.elements, 8);
+    assert.equal(blocks[1].metadata!.id, "C2");
   });
 });

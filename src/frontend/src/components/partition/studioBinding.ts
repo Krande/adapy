@@ -34,6 +34,8 @@ import { cellsByColour, cellTechnique } from "@/utils/partition/cellColours";
 import { entityId } from "@/utils/partition/reference";
 import { cellBodies, cellIdOfName, cellNodeName, cellsOfPlates, inputBodies, meshBodies, platesOfCells } from "@/utils/partition/studioPanes";
 import { pointsAlong } from "@/utils/partition/geometry";
+import { offsetMatrix, paneOffset } from "@/utils/partition/paneCamera";
+import { sceneOffset } from "@/state/sceneFrameStore";
 import { shiftSourceX } from "@/utils/scene/handlers/side_by_side";
 import { describeObject, findObjectsByName } from "@/utils/tree_view/modelSource";
 import { layoutLabels, renderLabels, type LabelItem } from "@/utils/partition/labelLayout";
@@ -170,7 +172,8 @@ export async function showInStudio(): Promise<void> {
   const glbs: Partial<Record<StudioPane, Uint8Array>> = {};
   const bodies = inputBodies(s.inputGlb, index, s.result);
   if (s.panes.input) glbs.input = encodeStudioGlb(bodies, { rootName: `${TITLES.input} - ${name}`, assemblyGuid: `partition-${slug(s.key)}-input` });
-  if (s.panes.mesh && s.meshGlb) glbs.mesh = encodeStudioGlb(meshBodies(s.meshGlb), { rootName: `${TITLES.mesh} - ${name}`, assemblyGuid: `partition-${slug(s.key)}-mesh` });
+  const meshList = s.meshGlb ? meshBodies(s.meshGlb) : [];
+  if (s.panes.mesh && meshList.length) glbs.mesh = encodeStudioGlb(meshList, { rootName: `${TITLES.mesh} - ${name}`, assemblyGuid: `partition-${slug(s.key)}-mesh` });
   if (s.panes.partition) glbs.partition = encodeStudioGlb(cellBodies(index, overrides), { rootName: `${TITLES.partition} - ${name}`, assemblyGuid: `partition-${slug(s.key)}-cells` });
 
   // The cells last: the face-picking switch follows the last model loaded, and the cells carry
@@ -219,8 +222,9 @@ export async function showInStudio(): Promise<void> {
       await waitForRows(sources.input, bodies.slice(0, 1).map((x) => x.name));
       for (const f of findObjectsByName(bodies.map((x) => x.name), { sourceName: sources.input })) inputRefs.set(f.name, { model: f.model, id: f.id });
     } else {
-      await waitForRows(sources[p], cellNames.slice(0, 1));
-      for (const f of findObjectsByName(cellNames, { sourceName: sources[p] })) {
+      const names = p === "mesh" ? meshList.map((m) => m.name) : cellNames;
+      await waitForRows(sources[p], names.slice(0, 1));
+      for (const f of findObjectsByName(names, { sourceName: sources[p] })) {
         const id = cellIdOfName(f.name);
         if (id !== null) (p === "mesh" ? meshRefs : cellRefs).set(id, { model: f.model, id: f.id });
       }
@@ -245,12 +249,20 @@ export async function showInStudio(): Promise<void> {
       const body = bodies[0];
       ref = body ? inputRefs.get(body.name) : undefined;
       model = body ? centreOf(body.positions) : null;
+    } else if (p === "mesh" && meshList[0]) {
+      ref = meshRefs.get(cellIdOfName(meshList[0].name) ?? -1);
+      model = centreOf(meshList[0].positions);
     } else if (firstCell) {
-      ref = (p === "mesh" ? meshRefs : cellRefs).get(firstCell.id);
+      ref = cellRefs.get(firstCell.id);
       model = centreOf(firstCell.positions);
     }
-    const world = ref ? (apiOf(p)?.objectsCentre([ref]) ?? null) : null;
-    offsets[p] = world && model ? [world[0] - model[0], world[1] - model[1], world[2] - model[2]] : [paneTargets ? 0 : placed.indexOf(p) * step, 0, 0];
+    // World = model + offset: the pane scene's own offset in a window of its own; the scene
+    // frame's offset plus the pane's shift in the one Studio view. Read from where the viewport
+    // placed the model, never estimated from a drawn box (an object's box centre is not its own).
+    const own = paneTargets?.[p]?.scene;
+    offsets[p] = own ? paneOffset(own.sceneOffset) : paneOffset(sceneOffset(), placed.indexOf(p) * step);
+    void ref;
+    void model;
   }
 
   shown = { key: s.key, index, sources, offsets, cellRefs, meshRefs, inputRefs };
@@ -302,7 +314,7 @@ export function applyStyle(): void {
   for (const vp of apis()) vp.setObjectFade?.(fades.has(vp) ? { keep: fades.get(vp)!, opacity: 0.12 } : null);
 }
 
-const translate = (o: Vec3 | undefined): number[] | null => (o ? [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, o[0], o[1], o[2], 1] : null);
+const translate = (o: Vec3 | undefined): number[] | null => (o ? offsetMatrix(o) : null);
 
 /** Edges, seeds, sweep arrows and the topology selection drawn over the partition pane; pane
  *  titles and id labels. */

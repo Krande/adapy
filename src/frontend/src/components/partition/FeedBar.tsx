@@ -33,7 +33,7 @@ export async function openFeedRun(run: FeedRun): Promise<void> {
     feedFile(run.run_id, "topo.glb"),
     feedJson<FeedReport>(run.run_id, "report.json"),
     run.files.includes("input.glb") ? feedFile(run.run_id, "input.glb") : Promise.resolve(null),
-    Promise.resolve(null), // mesh.npz is listed but not drawn yet
+    run.files.includes("mesh.glb") ? feedFile(run.run_id, "mesh.glb") : Promise.resolve(null),
   ]);
   if (!glb) throw new Error(`run ${run.run_id} has no topo.glb`);
   usePartitionStore.getState().open({

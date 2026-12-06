@@ -10,6 +10,7 @@ whole contract, so the algorithm never touches the viewer:
     ``topo.glb``        the ``ada.topo@1`` topology GLB (:mod:`ada.cadit.topo_glb`)
     ``report.json``     stage reports, per-cell status / reason, coverage, quality (see below)
     ``mesh.npz``        optional
+    ``mesh.glb``        optional: the hex mesh for the third pane (Studio layout, ``mesh:<cell id>``)
     ``input.glb``       optional: the input solids, for the first pane
     ``DONE``            written LAST: a run without it is still being written and is ignored
 
@@ -44,6 +45,7 @@ RUN_FILES: dict[str, str] = {
     "topo.glb": "model/gltf-binary",
     "report.json": "application/json",
     "mesh.npz": "application/octet-stream",
+    "mesh.glb": "model/gltf-binary",
     "input.glb": "model/gltf-binary",
 }
 FEEDBACK_SCHEMA = "ada.hexpipe/partition-feedback@1"

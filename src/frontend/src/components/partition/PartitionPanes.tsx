@@ -17,9 +17,11 @@ import { usePartitionStore } from "@/state/partition/partitionStore";
 import { useSectionStore } from "@/state/sectionStore";
 import { linearHexText } from "@/utils/scene/sceneColor";
 import { ensureViewportInput } from "@/viewport/input";
-import { notifyViewportPick, type ViewportApi } from "@/viewport/api/viewportApi";
+import { notifyViewportPick } from "@/viewport/api/viewportApi";
 import { createNativeViewportApi } from "@/viewport/native/nativeViewportApi";
 import { NativeScene, splitObjectKey } from "@/viewport/native/nativeScene";
+
+import { linkCameras } from "@/utils/partition/paneCamera";
 
 import { setPaneTargets, type PaneTarget, type StudioPane } from "./studioBinding";
 
@@ -72,28 +74,8 @@ export default function PartitionPanes() {
           cleanups.push(useSectionStore.subscribe(cut));
           targets[p] = { api: createNativeViewportApi(scene), scene };
         }
-        // One camera: a move in any window is copied to the others.
-        let syncing = false;
-        const apis = Object.values(targets).map((t) => t!.api);
-        for (const from of apis) {
-          cleanups.push(
-            from.onCameraChange(() => {
-              if (syncing) return;
-              const pose = from.cameraPose();
-              if (!pose) return;
-              syncing = true;
-              try {
-                for (const to of apis as ViewportApi[]) {
-                  if (to === from) continue;
-                  to.setCameraPose(pose.eye, pose.target, 0);
-                  to.setCameraFov?.(pose.fovDeg);
-                }
-              } finally {
-                syncing = false;
-              }
-            }),
-          );
-        }
+        // One camera: a move in any window is copied to the others, never echoed back.
+        cleanups.push(linkCameras(Object.values(targets).map((t) => t!.api)));
         if (cancelled) return;
         setPaneTargets(targets);
         setState("active");
@@ -118,7 +100,7 @@ export default function PartitionPanes() {
     return (
       <div className="h-full flex items-center justify-center p-4 text-xs text-gray-400 text-center" data-testid="partition-panes-fallback">
         {state === "failed" ? `WebGPU could not start here (${error}). ` : "The viewer draws with WebGL: "}
-        the input solids, the partitioned solid and the hex mesh are shown side by side in the Studio view.
+        the input solids, the partitioned solid and the hex mesh are shown side by side in the Studio view.{meshGlb ? null : <div className="mt-1 text-amber-300" data-testid="no-mesh-glb">No mesh GLB in this run: the hex mesh pane is left out.</div>}
       </div>
     );
   }
@@ -129,7 +111,7 @@ export default function PartitionPanes() {
         <div key={p} className={`relative min-w-0 border-r border-gray-700 last:border-r-0 ${shown.includes(p) ? "flex-1" : "hidden"}`}>
           <div className="absolute z-10 left-0 top-0 px-2 py-0.5 text-[11px] text-gray-200 bg-gray-900/70 pointer-events-none">
             {TITLES[p]}
-            {p === "mesh" && !meshGlb ? <span className="ml-2 text-amber-300">not meshed</span> : null}
+            {p === "mesh" && !meshGlb ? <span className="ml-2 text-amber-300" data-testid="no-mesh-glb">no mesh GLB in this run</span> : null}
             <span className="ml-2 text-gray-500">WebGPU</span>
           </div>
           <div ref={(el) => void (hosts.current[p] = el)} className="absolute inset-0" data-pane={p} />
