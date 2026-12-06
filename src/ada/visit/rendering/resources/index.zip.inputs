@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 4fcc2e0cf55b201b45b9dcbef4dce565a70dcab165a35f0d2abe641038ca94db
-bundle-sha256 f577327fec027619270e7b69f3c057b73c8892789ed480ace7c1583688e8f5dc
+inputs-sha256 8dbfc5287b96573e94ca0133ea81d4259fdd76b1f3857d7431ef02ba8d80ebb6
+bundle-sha256 04a86c543186feae6079a8d76b5e1e98c5627d313f7c2aa104567b40941a6a17
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -389,19 +389,21 @@ src/frontend/src/components/options/ToolbarButtonsOptions.tsx 415f7d22ca43b96f91
 src/frontend/src/components/options/localJobs.ts 1c42ee43514a4093f54652fe18618718e73adb0e
 src/frontend/src/components/options/useLocalJobs.ts a1ac1da32cdee0bd04062794a9214614d700f0f8
 src/frontend/src/components/partition/FeedBar.tsx 1e545960b7dcd7622ed8052b096dcb7aad522819
-src/frontend/src/components/partition/IgnorePanel.tsx bbf2f0c638ec5af9fa5f2ecfab564656b712b063
+src/frontend/src/components/partition/IgnorePanel.tsx 3b9a26a7cb35a40028101940bfc17dde8e8d68de
 src/frontend/src/components/partition/MeshQualityInspector.tsx 977037370b8f73377dfbbcda2d92b3d1ca238716
-src/frontend/src/components/partition/PaneStage.tsx bca786da0b211c88372430540a0227c141270434
-src/frontend/src/components/partition/PartitionPanel.tsx f3784ed3005bef32d46f0aa83c28fd8707ca4d0f
+src/frontend/src/components/partition/PaneStage.tsx 14a5dff82651252dc04a26f77e461506ef04ae23
+src/frontend/src/components/partition/PartitionPanel.tsx 2d338e606a253ade1304bef37da241d52d91432c
 src/frontend/src/components/partition/PartitionPanes.tsx 5277a6f97f496fb8b447ee918d572bbcd7122b4f
 src/frontend/src/components/partition/PartitionTabs.tsx bb639088bcebe084b933167e21aeb1f710ad6ac5
-src/frontend/src/components/partition/PartitionToolbar.tsx 948e727fd569b78fee6bd130b61613d0611e5192
+src/frontend/src/components/partition/PartitionToolbar.tsx db057bafd22df9fdd2eb04a6ea00f16349829da5
 src/frontend/src/components/partition/QueryPanel.tsx 976e103cec9d9a81aaa804de18767ba43ec06819
 src/frontend/src/components/partition/SavedTopoGroups.tsx ec03dac8590d3a0ddf733f46841d21ea0914a0d3
+src/frontend/src/components/partition/ignoreActions.ts 3a696b084085ad41b7563d0f1ed36a90e18465fb
 src/frontend/src/components/partition/meshQuality.worker.ts 1c3c6257a38f061427f27956d2922d65475b9e3b
 src/frontend/src/components/partition/meshQualityClient.ts e369e78acfd0141e5630883dc432f400d99b9bcc
 src/frontend/src/components/partition/qualitySeam.ts ea9f6f3df550ba5b69e3dd13cf4baad651778b31
-src/frontend/src/components/partition/studioBinding.ts ce472f08949a289f94015bcb11cf8f8b829902d4
+src/frontend/src/components/partition/sidePanel.ts f4511c6d57bc3367950f4ea9df0dc98547a7ae55
+src/frontend/src/components/partition/studioBinding.ts 15243ed98bcdfbe238092de3c2cf1fa6de6f0649
 src/frontend/src/components/playback/PlaybackTransport.tsx 312795770489207687ad54446dcce3caa03470c7
 src/frontend/src/components/playback/ScrubBar.tsx aefb2fc551a6d47cd7f8ac63faecc4f1de495667
 src/frontend/src/components/playback/clockText.ts a4e2d1e2a3702e69b88e9f6ca65ba18efa796970
@@ -1317,7 +1319,7 @@ src/frontend/src/utils/overlays/overlayController.ts c2ec0f0da0def6b007ed5518117
 src/frontend/src/utils/overlays/overlayModel.ts 9b0e2c6b404c7ad72926a9d9a1e2d919b6750106
 src/frontend/src/utils/partition/cellColours.ts 11a0fabb335c83b5c47fa4758e0000305c3f84ea
 src/frontend/src/utils/partition/crevices.ts 4b27e98cb79c36264f851cfef0ef729f093bfc46
-src/frontend/src/utils/partition/excludes.ts 6358a037c331b8298d30579065639c56a88e5a36
+src/frontend/src/utils/partition/excludes.ts 3befcab0d0fb2243efb643668a92854a31de5d97
 src/frontend/src/utils/partition/feedback.ts 422528c21a751f3807bbe3d36d8fbd93d6396a5b
 src/frontend/src/utils/partition/geometry.ts a06e43dd1dd5aa01cfefcd75f36f439eed165143
 src/frontend/src/utils/partition/hideSelection.ts 12e30e09ec03663e7bdb94d8399cba1ab52e9b84
