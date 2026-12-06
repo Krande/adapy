@@ -325,6 +325,8 @@ export function hideFromStudio(): void {
     for (const [p, src] of Object.entries(shown.sources) as [StudioPane, string][]) if (src) unloadPane(p, src);
     for (const vp of apis()) {
       vp.overlays("partition").clear();
+      vp.overlays("quality").clear();
+      vp.overlays("quality-pick").clear();
       labelLayers.get(vp)?.remove();
       labelLayers.delete(vp);
       vp.setObjectMarks?.(new Map());
@@ -379,7 +381,10 @@ export function applyStyle(): void {
       (fades.get(inputApi) ?? fades.set(inputApi, new Map()).get(inputApi)!).set(shown.sources.input, keepIds);
     }
   }
-  for (const vp of apis()) vp.setObjectFade?.(fades.has(vp) ? { keep: fades.get(vp)!, opacity: 0.15 } : null);
+  // The mesh-quality inspector colours the elements itself: the pane's own objects fade away.
+  const qt = qualityFade ? qualityTarget() : null;
+  if (qt?.covers) (fades.get(qt.vp) ?? fades.set(qt.vp, new Map()).get(qt.vp)!).set(qt.covers, new Set());
+  for (const vp of apis()) vp.setObjectFade?.(fades.has(vp) ? { keep: fades.get(vp)!, opacity: qt?.covers && vp === qt.vp ? 0.08 : 0.15 } : null);
 }
 
 const translate = (o: Vec3 | undefined): number[] | null => (o ? offsetMatrix(o) : null);
@@ -818,4 +823,95 @@ function frame(refs: readonly TopoRef[]): void {
   if (!Number.isFinite(lo[0])) return;
   const pad = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 0.5 + 1e-3;
   vp.fitBox([lo[0] - pad, lo[1] - pad, lo[2] - pad], [hi[0] + pad, hi[1] + pad, hi[2] + pad]);
+}
+
+// --- the mesh-quality inspector's view (MeshQualityInspector) -----------------------------------
+
+/** One coloured set of triangles (model coordinates) the inspector draws. */
+export interface QualityMesh {
+  readonly tris: Float32Array;
+  readonly color: readonly [number, number, number];
+  readonly opacity?: number;
+  readonly onTop?: boolean;
+}
+
+/** Where the inspector draws and picks: the mesh pane (over the run's mesh.glb; or, in a window of
+ *  its own with no mesh.glb, empty -- drawn where the partition window draws its cells), else the
+ *  partition pane over the cells. With the viewport, the model -> world offset, and the source whose
+ *  objects the drawing covers (null: nothing to fade). */
+function qualityTarget(): { pane: StudioPane; vp: ViewportApi; offset: Vec3; covers: string | null } | null {
+  if (!shown) return null;
+  const mesh = apiOf("mesh");
+  if (mesh && shown.sources.mesh && shown.offsets.mesh) return { pane: "mesh", vp: mesh, offset: shown.offsets.mesh, covers: shown.sources.mesh };
+  const part = apiOf("partition");
+  if (mesh && paneTargets && mesh !== part && shown.offsets.partition) return { pane: "mesh", vp: mesh, offset: shown.offsets.partition, covers: null };
+  if (part && shown.sources.partition && shown.offsets.partition) return { pane: "partition", vp: part, offset: shown.offsets.partition, covers: shown.sources.partition };
+  return null;
+}
+
+/** The pane the inspector draws in and picks on. */
+export function qualityPane(): StudioPane | null {
+  return qualityTarget()?.pane ?? null;
+}
+
+/** Fade the quality pane's own objects while the inspector colours its elements. */
+let qualityFade = false;
+
+/** Draw `meshes` over the quality pane (null clears); `fadeBase` fades the pane's own objects. */
+export function setQualityOverlay(meshes: readonly QualityMesh[] | null, fadeBase = false): void {
+  const t = qualityTarget();
+  for (const vp of apis()) vp.overlays("quality").clear();
+  if (qualityFade !== (fadeBase && !!meshes)) {
+    qualityFade = fadeBase && !!meshes;
+    applyStyle();
+  }
+  if (!t || !meshes) return;
+  const layer = t.vp.overlays("quality");
+  const matrix = translate(t.offset);
+  meshes.forEach((m, i) => {
+    if (!m.tris.length) return;
+    layer.addMesh({ positions: m.tris, indices: Uint32Array.from({ length: m.tris.length / 3 }, (_, k) => k), color: m.color, opacity: m.opacity ?? 1, onTop: m.onTop ?? false, matrix, fitted: false, renderOrder: 20 + i });
+  });
+}
+
+/** One element highlighted over the quality pane (its own layer: the colouring is not redrawn). */
+export function setQualityHighlight(tris: Float32Array | null): void {
+  for (const vp of apis()) vp.overlays("quality-pick").clear();
+  const t = qualityTarget();
+  if (!t || !tris || !tris.length) return;
+  t.vp.overlays("quality-pick").addMesh({ positions: tris, indices: Uint32Array.from({ length: tris.length / 3 }, (_, k) => k), color: [0.1, 0.8, 1], opacity: 0.9, onTop: true, matrix: translate(t.offset), fitted: false, renderOrder: 40 });
+}
+
+/** The ray (model coordinates of the quality pane) under a client position, or null. */
+export function qualityRay(clientX: number, clientY: number): { origin: number[]; dir: number[] } | null {
+  const t = qualityTarget();
+  const vp = t?.vp;
+  const view = vp ? viewElement(vp) : null;
+  const off = t?.offset;
+  const pose = vp?.cameraPose();
+  if (!vp || !view || !off || !pose) return null;
+  const rect = view.getBoundingClientRect();
+  const size = vp.projectToScreen(new Float32Array(3), 0, new Float32Array(3));
+  const ray = pixelRay(pose, clientX - rect.left, clientY - rect.top, size.width, size.height);
+  return { origin: [ray.origin[0] - off[0], ray.origin[1] - off[1], ray.origin[2] - off[2]], dir: [...ray.dir] };
+}
+
+/** Take the quality pane's clicks while `on` returns true: `handler` gets each click's position. */
+export function hookQualityPresses(handler: (clientX: number, clientY: number) => void): () => void {
+  const vp = qualityTarget()?.vp;
+  if (!vp) return () => {};
+  return hookPresses(vp, (e) => {
+    if (e.button !== 0) return null;
+    handler(e.clientX, e.clientY);
+    return () => {};
+  });
+}
+
+/** Frame the quality pane's camera on a box in model coordinates. */
+export function frameQualityBox(lo: readonly number[], hi: readonly number[]): void {
+  const t = qualityTarget();
+  if (!t) return;
+  const { vp, offset: o } = t;
+  const pad = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 0.4 + 1e-3;
+  vp.fitBox([lo[0] + o[0] - pad, lo[1] + o[1] - pad, lo[2] + o[2] - pad], [hi[0] + o[0] + pad, hi[1] + o[1] + pad, hi[2] + o[2] + pad]);
 }

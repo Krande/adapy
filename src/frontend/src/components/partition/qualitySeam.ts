@@ -1,7 +1,8 @@
 // The seam where the mesh-quality inspector (the agreed native-wasm inspector: scaled Jacobian,
 // aspect ratio, gmsh minSJ / minSICN, threshold filter, worst-N table, element pick) plugs into the
-// partition mode's Quality tab. It is not built yet; until it registers, the tab lists the cells
-// that will not mesh and why. It runs under the `fem_quality` execution-policy family.
+// partition mode's Quality tab: MeshQualityInspector.tsx registers itself here (the panel imports
+// it). The tab also lists the cells that will not mesh and why. It runs under the `fem_quality`
+// execution-policy family, which only the browser's native module (adacpp_meshq) serves.
 
 import type React from "react";
 

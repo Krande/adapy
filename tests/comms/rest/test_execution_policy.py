@@ -47,8 +47,10 @@ def test_defaults_are_todays_routing():
         assert d[op]["*"] == ["pyodide", "worker"]
         for ext in (".ifc", ".step", ".stp"):
             assert d[op][ext] == ["native", "pyodide", "worker"]
-    for op in ("fea_bake", "procedural_compile", "plugin_job", "procedural_io", "asset_build", "core_job"):
+    for op in ("fea_bake", "procedural_compile", "plugin_job", "procedural_io", "asset_build"):
         assert d[op] == {"*": ["pyodide", "worker"]}
+    # Mesh quality runs in the browser's native wasm module only.
+    assert d["core_job"] == {"*": ["pyodide", "worker"], "fem_quality": ["native"]}
     # A result file's record index reads the whole file: the worker reads it over the store's
     # network, the browser over the user's link.
     assert d["fea_index"] == {"*": ["worker", "pyodide"]}

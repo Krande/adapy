@@ -36,6 +36,9 @@ import IgnorePanel, { toggleIgnoreSelected } from "./IgnorePanel";
 import { copySelectionReference } from "./QueryPanel";
 import { CellsTab, CrevicesTab, FacesTab, GroupsTab, JournalTab, QualityTab, TABS, type TabId } from "./PartitionTabs";
 import { parseCrevices } from "@/utils/partition/crevices";
+// The mesh-quality inspector registers itself in the Quality tab (qualitySeam.ts); its worker and
+// wasm module load only when it is shown.
+import "./MeshQualityInspector";
 
 const SIDE_KEY = "ada.partition.side.v1";
 type SidePrefs = { lists: boolean; query: boolean; ignored: boolean };

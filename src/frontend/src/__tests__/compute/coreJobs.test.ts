@@ -73,12 +73,15 @@ function fakeDeps(run: CoreJobRun | Error, calls: string[]): CoreJobDeps {
 }
 
 describe("the core_job operation", () => {
-  it("defaults every family to the browser first, the worker after it", () => {
-    assert.deepEqual(model.defaultExecutionPolicy().core_job, { "*": ["pyodide", "worker"] });
+  it("defaults every family to the browser first, the worker after it (mesh quality: the native module only)", () => {
+    assert.deepEqual(model.defaultExecutionPolicy().core_job, { "*": ["pyodide", "worker"], fem_quality: ["native"] });
     useWorkerAccessStore.setState({ policy: GLOBAL, loaded: true });
     for (const family of model.CORE_JOB_FAMILIES) {
+      if (family === "fem_quality") continue;
       assert.deepEqual(jobs.planCoreJob(family, { pyodideAvailable: true }).engines, ["pyodide", "worker"]);
     }
+    // Never Pyodide or the worker: nothing a Pyodide job plan can run (the inspector runs it natively).
+    assert.deepEqual(jobs.planCoreJob("fem_quality", { pyodideAvailable: true }).engines, []);
   });
 
   it("takes a row per family, and refuses a qualifier that names none", () => {

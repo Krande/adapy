@@ -444,7 +444,7 @@ export function QualityTab() {
       {Inspector ? (
         <Inspector owner={key ?? owner} meshKey={doc?.result.mesh_glb} onPickCell={pick} />
       ) : (
-        <div className="px-2 pt-1 text-gray-400">The mesh-quality inspector is not installed yet (it plugs in here, under the fem_quality engine). The cells that will not mesh:</div>
+        <div className="px-2 pt-1 text-gray-400">No mesh-quality inspector is installed. The cells that will not mesh:</div>
       )}
       <EntityTable
         testId="partition-unmeshed"

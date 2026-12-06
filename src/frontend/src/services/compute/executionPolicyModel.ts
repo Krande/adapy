@@ -101,7 +101,8 @@ export const DEFAULT_EXECUTION_POLICY: Readonly<Record<ExecOperation, Readonly<R
     plugin_job: {"*": BROWSER_FIRST},
     procedural_io: {"*": BROWSER_FIRST},
     asset_build: {"*": BROWSER_FIRST},
-    core_job: {"*": BROWSER_FIRST},
+    // FEM > Partition's mesh quality: the native wasm module (adacpp_meshq) only, never Pyodide.
+    core_job: {"*": BROWSER_FIRST, fem_quality: ["native"]},
 };
 
 /** A deep, mutable copy of the defaults. */

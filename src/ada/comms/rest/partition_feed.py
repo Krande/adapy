@@ -54,6 +54,9 @@ RUN_FILES: dict[str, str] = {
     "report.json": "application/json",
     "mesh.npz": "application/octet-stream",
     "mesh.glb": "model/gltf-binary",
+    # The volume mesh the quality inspector measures (ada.hexpipe/mesh-vol@1, see the frontend's
+    # utils/partition/meshVol.ts): nodes and per-cell element blocks.
+    "mesh.vol.bin": "application/octet-stream",
     "input.glb": "model/gltf-binary",
 }
 FEEDBACK_SCHEMA = "ada.hexpipe/partition-feedback@1"

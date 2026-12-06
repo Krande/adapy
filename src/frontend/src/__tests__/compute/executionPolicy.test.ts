@@ -43,9 +43,11 @@ describe("policy model", () => {
       assert.deepEqual(d[op]["*"], ["pyodide", "worker"]);
       for (const ext of [".ifc", ".step", ".stp"]) assert.deepEqual(d[op][ext], ["native", "pyodide", "worker"]);
     }
-    for (const op of ["fea_bake", "procedural_compile", "plugin_job", "procedural_io", "asset_build", "core_job"] as const) {
+    for (const op of ["fea_bake", "procedural_compile", "plugin_job", "procedural_io", "asset_build"] as const) {
       assert.deepEqual(d[op], { "*": ["pyodide", "worker"] });
     }
+    // Mesh quality runs in the browser's native wasm module only.
+    assert.deepEqual(d.core_job, { "*": ["pyodide", "worker"], fem_quality: ["native"] });
     // The record index reads the whole file: the worker first (over the store's network).
     assert.deepEqual(d.fea_index, { "*": ["worker", "pyodide"] });
     d.convert["*"].push("native");
