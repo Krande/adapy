@@ -143,10 +143,19 @@ export function cellBodies(index: TopoIndex, overrides: ReadonlyMap<number, Cell
 
 /** The input solids: from `input.glb` (names, object metadata and extras kept), else cells merged
  *  per plate. */
-export function inputBodies(inputGlb: Uint8Array | ArrayBuffer | null, index: TopoIndex, result: PartitionResult | null): StudioBody[] {
+export function inputBodies(
+  inputGlb: Uint8Array | ArrayBuffer | null,
+  index: TopoIndex,
+  result: PartitionResult | null,
+  reportBodies?: readonly { name: string; status?: string; reason?: string }[],
+): StudioBody[] {
   const sources = result?.sources ?? {};
   const cellsPer = new Map<string, number>();
   for (const c of index.model.cells) for (const s of sourcesOf(c.attrs)) cellsPer.set(s, (cellsPer.get(s) ?? 0) + 1);
+  const runState = (name: string): Record<string, unknown> => {
+    const r = reportBodies?.find((b) => b.name === name);
+    return r?.status ? { run_status: r.status, ...(r.reason ? { run_reason: r.reason } : {}) } : {};
+  };
   const meta = (name: string, own?: Record<string, unknown>): Record<string, unknown> => {
     const src = sources[name];
     return {
@@ -155,6 +164,8 @@ export function inputBodies(inputGlb: Uint8Array | ArrayBuffer | null, index: To
       // The publisher's own metadata wins over what is derived here.
       ...(own ?? {}),
       partition_cells: cellsPer.get(name) ?? 0,
+      // What this run did with the body (the run report's `bodies`): excluded, dropped, ...
+      ...runState(name),
     };
   };
   if (inputGlb) {

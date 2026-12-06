@@ -43,7 +43,7 @@ export const DESKTOP_GROUPS = {
   bottom: "bottom",
 } as const;
 
-const { tree, storage, objectInfo, scene, simulation, feaTable, cellbuilder, componentList, equipmentAdmin, systemAdmin, partition } = CORE_PANEL_IDS;
+const { tree, storage, objectInfo, scene, simulation, feaTable, cellbuilder, componentList, equipmentAdmin, systemAdmin, partition, partitionQuery } = CORE_PANEL_IDS;
 
 /** The view and the results dock under it; collapsed to a strip of icons in the Model mode. */
 function centre(bottomCollapsed: boolean): GridNode {
@@ -138,7 +138,17 @@ export const DESKTOP_PARTITION_GRID: GridNode = {
   children: [
     { kind: "group", id: DESKTOP_GROUPS.left, panels: [partition, tree, storage], active: partition, fixed: PARTITION_SIDE },
     { kind: "viewport" },
-    { kind: "group", id: DESKTOP_GROUPS.rightTop, panels: [objectInfo], active: objectInfo, fixed: RIGHT },
+    {
+      kind: "split",
+      id: "s-right",
+      dir: "col",
+      sizes: [0.4, 0.6],
+      fixed: RIGHT,
+      children: [
+        { kind: "group", id: DESKTOP_GROUPS.rightTop, panels: [objectInfo], active: objectInfo },
+        { kind: "group", id: DESKTOP_GROUPS.rightBottom, panels: [partitionQuery], active: partitionQuery },
+      ],
+    },
   ],
 };
 /** The Model mode's grid: results dock collapsed. */
@@ -235,7 +245,7 @@ export function desktopUiShellSpec(): UiShellSpec {
         {
           id: Mode.FemPartition,
           grid: DESKTOP_PARTITION_GRID,
-          open: [partition, objectInfo],
+          open: [partition, objectInfo, partitionQuery],
           toolbars: ["section", "colorBy"],
         },
         // Construction's simulation cells, under core's labels. Their behaviour is core's default
@@ -259,7 +269,7 @@ export function desktopUiShellSpec(): UiShellSpec {
       // The ids these modes had before they were core's: an old `?mode=` link or remembered mode lands on the mode it means.
       modeSwitching: { aliases: DESKTOP_MODE_ALIASES },
       // Raise when the arrangements above change, so saved ones start over.
-      version: 8,
+      version: 9,
     },
     panels: {
       // In the Build mode the toolbar carries undo / redo, compile and commit, so the panel leaves out its footer and undo / redo.

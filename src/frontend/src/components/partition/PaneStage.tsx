@@ -9,6 +9,10 @@ import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { usePerfStore } from "@/state/perfStore";
+import { usePartitionStore } from "@/state/partition/partitionStore";
+import { isIgnored } from "@/utils/partition/excludes";
+
+import { toggleIgnoreSelected } from "./IgnorePanel";
 
 import PartitionPanes from "./PartitionPanes";
 import PartitionToolbar from "./PartitionToolbar";
@@ -23,6 +27,32 @@ export function studioViewArea(doc: Document = document): HTMLElement | null {
 export default function PaneStage({ editable }: { editable: boolean }) {
   const backend = usePerfStore((s) => s.renderBackend);
   const [host, setHost] = useState<HTMLElement | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const selection = usePartitionStore((s) => s.inputSelection);
+  const excludes = usePartitionStore((s) => s.excludes);
+
+  // Right-click over the panes with input bodies selected: Ignore / Un-ignore them.
+  useEffect(() => {
+    if (!host?.parentElement) return;
+    const area = host.parentElement;
+    const open = (e: MouseEvent) => {
+      const s = usePartitionStore.getState();
+      if (!s.inputSelection.length || s.excludes === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const r = area.getBoundingClientRect();
+      setMenu({ x: e.clientX - r.left, y: e.clientY - r.top });
+    };
+    const close = (e: PointerEvent) => {
+      if (!(e.target as HTMLElement | null)?.closest?.("[data-partition-menu]")) setMenu(null);
+    };
+    area.addEventListener("contextmenu", open, { capture: true });
+    window.addEventListener("pointerdown", close, { capture: true });
+    return () => {
+      area.removeEventListener("contextmenu", open, { capture: true });
+      window.removeEventListener("pointerdown", close, { capture: true });
+    };
+  }, [host]);
 
   // The Studio view mounts on its own schedule (and remounts on a backend switch): follow it.
   useEffect(() => {
@@ -49,7 +79,7 @@ export default function PaneStage({ editable }: { editable: boolean }) {
 
   if (!host) return null;
   return createPortal(
-    <div className="flex flex-col h-full min-h-0 text-white">
+    <div className="relative flex flex-col h-full min-h-0 text-white">
       <div className="pointer-events-auto shrink-0">
         <PartitionToolbar editable={editable} />
       </div>
@@ -59,6 +89,22 @@ export default function PaneStage({ editable }: { editable: boolean }) {
       <div className="pointer-events-auto shrink-0 px-2 py-0.5 bg-gray-900/90 border-t border-gray-700">
         <TechniqueLegend />
       </div>
+      {menu ? (
+        <div
+          data-partition-menu="true"
+          className="absolute z-40 min-w-[12rem] rounded border border-gray-600 bg-gray-800 py-1 text-xs shadow-lg pointer-events-auto"
+          style={{ left: menu.x, top: menu.y }}
+          role="menu"
+        >
+          <div className="px-3 py-1 text-gray-400">{selection.length} input bod{selection.length === 1 ? "y" : "ies"}</div>
+          <button className="block w-full text-left px-3 py-1 hover:bg-gray-700" onClick={() => { setMenu(null); void toggleIgnoreSelected(); }}>
+            {excludes && selection.every((n) => isIgnored(excludes, n)) ? "Un-ignore" : "Ignore"} <span className="text-gray-500">I</span>
+          </button>
+          <button className="block w-full text-left px-3 py-1 hover:bg-gray-700" onClick={() => { setMenu(null); usePartitionStore.getState().set({ selectIgnored: !usePartitionStore.getState().selectIgnored }); }}>
+            {usePartitionStore.getState().selectIgnored ? "✓ " : ""}Select ignored
+          </button>
+        </div>
+      ) : null}
     </div>,
     host,
   );

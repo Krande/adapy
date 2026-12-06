@@ -4,6 +4,9 @@ Mounted only when ``ADA_PARTITION_FEED_DIR`` names a folder when the app is crea
 
 * ``GET  /dev/partition-feed``                          -- ``{root_set, runs: [...]}``, newest first
 * ``GET  /dev/partition-feed/runs/{run_id}/{name}``     -- one of the run's contract files
+* ``GET  /dev/partition-feed/excludes``                 -- ``excludes.json`` (``ada.hexpipe/excludes@1``)
+* ``PUT  /dev/partition-feed/excludes``                 -- ``{upsert, remove}`` merged into the latest
+  file on disk (others' entries kept), written atomically; answers the new document
 * ``POST /dev/partition-feed/runs/{run_id}/journal``    -- write one save's feedback
   (``journal/<run_id>/<seq>.json``); answers ``{seq, path}``
 
@@ -18,7 +21,15 @@ from starlette.concurrency import run_in_threadpool
 
 from .. import auth as auth_module
 from ..auth import User
-from ..partition_feed import FeedError, feed_root, list_runs, run_file, write_feedback
+from ..partition_feed import (
+    FeedError,
+    feed_root,
+    list_runs,
+    read_excludes,
+    run_file,
+    update_excludes,
+    write_feedback,
+)
 
 router = APIRouter()
 
@@ -61,6 +72,25 @@ async def api_partition_feed_journal(
         out = await run_in_threadpool(
             write_feedback, _root(), run_id, body, getattr(user, "email", None) or getattr(user, "sub", None)
         )
+    except FeedError as e:
+        raise _fail(e) from None
+    return JSONResponse(out)
+
+
+@router.get("/dev/partition-feed/excludes")
+async def api_partition_feed_excludes() -> JSONResponse:
+    return JSONResponse(await run_in_threadpool(read_excludes, _root()))
+
+
+@router.put("/dev/partition-feed/excludes")
+async def api_partition_feed_excludes_put(
+    request: Request,
+    user: User = Depends(auth_module.current_user),
+) -> JSONResponse:
+    body = await request.json()
+    who = getattr(user, "email", None) or getattr(user, "sub", None)
+    try:
+        out = await run_in_threadpool(update_excludes, _root(), body, who)
     except FeedError as e:
         raise _fail(e) from None
     return JSONResponse(out)

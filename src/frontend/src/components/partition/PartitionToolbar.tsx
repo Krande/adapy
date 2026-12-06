@@ -11,12 +11,15 @@ import { useMeStore } from "@/state/meStore";
 import { usePartitionStore, type ColourBy, type PaneId } from "@/state/partition/partitionStore";
 import { useSectionStore } from "@/state/sectionStore";
 import { addClipPlane, clearClips, flipActiveClip, snapClipToFace } from "@/topo/clipTool";
-import { ghostOthers, hideCells, isolateCells, EMPTY_VIEW } from "@/topo/displayGroups";
+import { ghostOthers, hideCells, isolateCells } from "@/topo/displayGroups";
 import { neighbourCells } from "@/topo/queries";
 import { TOPO_KINDS, type TopoKind } from "@/topo/ref";
 import { selectedIds, useTopoSelection } from "@/topo/selectionStore";
 import { feedbackBody } from "@/utils/partition/feedback";
 import { currentScope } from "@/utils/systems/systems";
+
+// The Studio binding (renderer code) is loaded on use: this toolbar stays light.
+const binding = () => import("./studioBinding");
 
 const KIND_LABELS: Record<TopoKind, string> = { solid: "Cell", face: "Face", edge: "Edge", vertex: "Vertex" };
 const btn = "px-1.5 py-0.5 rounded border border-gray-600 hover:border-gray-400 hover:bg-gray-700 disabled:opacity-40 disabled:hover:bg-transparent";
@@ -71,6 +74,19 @@ export function SaveButton({ editable }: { editable: boolean }) {
   );
 }
 
+/** The three pane windows' toggles: primary controls, always on the toolbar. */
+export function PaneToggles({ panes, onToggle }: { panes: Readonly<Record<PaneId, boolean>>; onToggle: (p: PaneId) => void }) {
+  return (
+    <span className="flex items-center gap-0.5" title="The pane windows (also in Window > Partition panes)">
+      {(["input", "partition", "mesh"] as PaneId[]).map((p) => (
+        <button key={p} className={`${btn} ${panes[p] ? on : ""}`} onClick={() => onToggle(p)} aria-pressed={panes[p]} data-testid={`pane-toggle-${p}`}>
+          {p === "input" ? "Input" : p === "partition" ? "Partition" : "Mesh"}
+        </button>
+      ))}
+    </span>
+  );
+}
+
 export default function PartitionToolbar({ editable }: { editable: boolean }) {
   const filter = useTopoSelection((s) => s.filter);
   const items = useTopoSelection((s) => s.items);
@@ -80,6 +96,9 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
   const panes = usePartitionStore((s) => s.panes);
   const labels = usePartitionStore((s) => s.labels);
   const labelsAll = usePartitionStore((s) => s.labelsAll);
+  const selectIgnored = usePartitionStore((s) => s.selectIgnored);
+  const inputSelection = usePartitionStore((s) => s.inputSelection);
+  const excludes = usePartitionStore((s) => s.excludes);
   const planes = useSectionStore((s) => s.planes);
   const [menu, setMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -114,7 +133,8 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
         <button className={btn} disabled={!target.length} onClick={() => st.setView(isolateCells(all, target))} title="Isolate the selected cells">Iso</button>
         <button className={btn} disabled={!target.length} onClick={() => st.setView(hideCells(view, target))} title="Hide the selected cells">Hide</button>
         <button className={btn} disabled={!target.length} onClick={() => st.setView(ghostOthers(all, view, target))} title="Ghost every other cell">Ghost</button>
-        <button className={btn} onClick={() => st.setView(EMPTY_VIEW)} title="Show all cells">All</button>
+        <button className={btn} onClick={() => void binding().then((m) => m.showAllInPanes())} title="Show everything hidden, in every pane">All</button>
+        <button className={btn} disabled={!target.length && !inputSelection.length} onClick={() => void binding().then((m) => m.hideSelectionInPanes())} title="Hide the selection in every pane (Shift+H)">Hide sel.</button>
       </span>
       <button className={btn} onClick={() => addClipPlane(centre, [0, 0, -1], "Z")} title="Add a clip plane through the model centre">+Clip</button>
       <select className="bg-gray-800 border border-gray-600 rounded px-1" value={colourBy} onChange={(e) => st.setColourBy(e.target.value as ColourBy)} title="Colour cells by">
@@ -124,7 +144,13 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
         <option value="sliver">Sliver</option>
         <option value="diff">Diff vs previous run</option>
       </select>
+      <PaneToggles panes={panes} onToggle={(p) => st.togglePane(p)} />
       <button className={`${btn} ${labels ? on : ""}`} onClick={() => st.set({ labels: !labels })} title="Id labels for the selection">Ids</button>
+      {excludes !== null ? (
+        <button className={`${btn} ${selectIgnored ? on : ""}`} onClick={() => st.set({ selectIgnored: !selectIgnored })} title="Let ignored input bodies be picked (to un-ignore them)" data-testid="select-ignored">
+          Select ignored
+        </button>
+      ) : null}
       <span className="ml-auto flex items-center gap-1">
         <SaveButton editable={editable} />
         <div className="relative" ref={menuRef}>
@@ -138,13 +164,6 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
               <button className={item} disabled={!planes.length} onClick={() => flipActiveClip()}>Flip clip plane</button>
               <button className={item} disabled={!planes.length} onClick={() => clearClips()}>Clear clip planes</button>
               <button className={item} disabled={!labels} onClick={() => st.set({ labelsAll: !labelsAll })}>{labelsAll ? "✓ " : ""}Ids of all edges and vertices</button>
-              <div className="border-t border-gray-700 my-1" />
-              {(["input", "partition", "mesh"] as PaneId[]).map((p) => (
-                <button key={p} className={item} onClick={() => st.togglePane(p)}>
-                  {panes[p] ? "✓ " : ""}
-                  {p === "input" ? "Input solids" : p === "partition" ? "Partitioned solid" : "Hex mesh"} window
-                </button>
-              ))}
               <div className="border-t border-gray-700 my-1" />
               <button className={item} disabled title="The partition engine is not in adapy yet (fem_partition)">Recompute</button>
               <button className={item} disabled title="Meshing is not wired yet (fem_mesh)">Mesh</button>

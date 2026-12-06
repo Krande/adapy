@@ -34,6 +34,9 @@ import { cellsByColour, cellTechnique } from "@/utils/partition/cellColours";
 import { entityId } from "@/utils/partition/reference";
 import { cellBodies, cellIdOfName, cellNodeName, cellsOfPlates, inputBodies, meshBodies, platesOfCells } from "@/utils/partition/studioPanes";
 import { pointsAlong } from "@/utils/partition/geometry";
+import { cellsToHide } from "@/utils/partition/hideSelection";
+import { EMPTY_VIEW, hideCells as hideCellsView } from "@/topo/displayGroups";
+import { isIgnored } from "@/utils/partition/excludes";
 import { offsetMatrix, paneOffset } from "@/utils/partition/paneCamera";
 import { sceneOffset } from "@/state/sceneFrameStore";
 import { shiftSourceX } from "@/utils/scene/handlers/side_by_side";
@@ -96,6 +99,48 @@ export function setPaneTargets(targets: Partial<Record<StudioPane, PaneTarget>> 
   paneTargets = targets;
   rebind?.();
   if (opts.reload !== false && usePartitionStore.getState().index) void showInStudio();
+}
+
+/**
+ * Shift+H in the partition mode: hide the selection in every pane that holds part of it. Cells
+ * (picked, or the cells of picked faces, or a picked plate's cells) through the partition view
+ * state, so the partition and mesh panes hide them together and "All" brings them back; input
+ * bodies through the input pane's own hide. Returns whether anything was hidden.
+ */
+export function hideSelectionInPanes(): boolean {
+  const s = usePartitionStore.getState();
+  if (!s.index) return false;
+  const cells = cellsToHide(s.index, useTopoSelection.getState().items);
+  let any = false;
+  if (cells.length) {
+    s.setView(hideCellsView(s.view, cells));
+    any = true;
+  }
+  const input = apiOf("input");
+  if (input && shown?.sources.input && s.inputSelection.length) {
+    const refs = s.inputSelection.map((n) => shown!.inputRefs.get(n)).filter((r): r is ObjectRef => !!r);
+    if (refs.length) {
+      input.hide(refs);
+      any = true;
+    }
+  }
+  return any;
+}
+
+/** Show what was hidden: in one pane, or in all of them (and every cell). */
+export function showAllInPanes(pane?: StudioPane): void {
+  const s = usePartitionStore.getState();
+  if (!pane || pane !== "input") s.setView(EMPTY_VIEW);
+  for (const p of pane ? [pane] : ORDER) {
+    const vp = apiOf(p);
+    const refs = p === "input" ? [...(shown?.inputRefs.values() ?? [])] : [];
+    if (vp && refs.length) vp.show(refs);
+  }
+}
+
+/** The input bodies shown in the input pane, by name. */
+export function inputBodyNames(): string[] {
+  return shown ? [...shown.inputRefs.keys()] : [];
 }
 
 export function studioArrangement(): "panes" | "main" {
@@ -170,7 +215,7 @@ export async function showInStudio(): Promise<void> {
   const name = s.doc?.name ?? "partition";
   const overrides = s.replay?.cells ?? new Map();
   const glbs: Partial<Record<StudioPane, Uint8Array>> = {};
-  const bodies = inputBodies(s.inputGlb, index, s.result);
+  const bodies = inputBodies(s.inputGlb, index, s.result, s.feed?.report?.bodies);
   if (s.panes.input) glbs.input = encodeStudioGlb(bodies, { rootName: `${TITLES.input} - ${name}`, assemblyGuid: `partition-${slug(s.key)}-input` });
   const meshList = s.meshGlb ? meshBodies(s.meshGlb) : [];
   if (s.panes.mesh && meshList.length) glbs.mesh = encodeStudioGlb(meshList, { rootName: `${TITLES.mesh} - ${name}`, assemblyGuid: `partition-${slug(s.key)}-mesh` });
@@ -311,7 +356,14 @@ export function applyStyle(): void {
       keep.set(src, new Set(all.filter((id) => !s.view.ghost.has(id)).map((id) => refs.get(id)?.id).filter((x): x is string => !!x)));
     }
   }
-  for (const vp of apis()) vp.setObjectFade?.(fades.has(vp) ? { keep: fades.get(vp)!, opacity: 0.12 } : null);
+  // Ignored input bodies: see-through in the input pane (the feed's excludes.json).
+  const inputApi = apiOf("input");
+  const ignored = s.excludes ?? [];
+  if (inputApi && shown.sources.input && shown.inputRefs.size && ignored.length) {
+    const keepIds = new Set([...shown.inputRefs].filter(([name]) => !isIgnored(ignored, name)).map(([, r]) => r.id));
+    if (keepIds.size < shown.inputRefs.size) (fades.get(inputApi) ?? fades.set(inputApi, new Map()).get(inputApi)!).set(shown.sources.input, keepIds);
+  }
+  for (const vp of apis()) vp.setObjectFade?.(fades.has(vp) ? { keep: fades.get(vp)!, opacity: 0.15 } : null);
 }
 
 const translate = (o: Vec3 | undefined): number[] | null => (o ? offsetMatrix(o) : null);
@@ -491,6 +543,22 @@ function onStudioSelection(vp: ViewportApi): void {
       primary: cells.length ? { owner, kind: "solid", id: cells[cells.length - 1] } : null,
     });
   }
+  // Ignored bodies are not picked unless "Select ignored" is on: taken back out of the selection.
+  const ignored = s.excludes ?? [];
+  if (!s.selectIgnored && plates.some((n) => isIgnored(ignored, n))) {
+    const keep = vp.selection().filter((ref) => {
+      const { name, sourceName } = describeObject(ref.model, ref.id);
+      return !(sourceName === shown!.sources.input && name && isIgnored(ignored, name));
+    });
+    echo = true;
+    try {
+      quietly(() => (keep.length ? vp.setSelection(keep) : vp.clearSelection()));
+    } finally {
+      echo = false;
+    }
+    for (let i = plates.length - 1; i >= 0; i--) if (isIgnored(ignored, plates[i])) plates.splice(i, 1);
+  }
+  usePartitionStore.setState({ inputSelection: [...plates] });
   markLinked(cells, plates);
 }
 
@@ -657,7 +725,7 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
         else hideFromStudio();
         return;
       }
-      if (s.view !== prev.view || s.colourBy !== prev.colourBy || s.replay !== prev.replay || s.feed !== prev.feed) {
+      if (s.view !== prev.view || s.colourBy !== prev.colourBy || s.replay !== prev.replay || s.feed !== prev.feed || s.excludes !== prev.excludes) {
         applyStyle();
         applyOverlays();
       } else if (s.labels !== prev.labels || s.labelsAll !== prev.labelsAll) applyOverlays();

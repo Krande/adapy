@@ -675,6 +675,23 @@ export function corePanelSpecs(): PanelSpec[] {
       constraints: { requiresCanvas: true },
       placement: column(150),
     },
+    {
+      // FEM > Partition's query (components/partition/QueryPanel): what is picked, its adjacency,
+      // locator, note and the diagnostics. A panel of its own so it docks, floats and moves like
+      // Object info; the Desktop UI stacks it under Object info in the Partition mode.
+      id: CORE_PANEL_IDS.partitionQuery,
+      title: "Query",
+      hint: "Toggle the partition query panel",
+      body: classicBody(CORE_PANEL_IDS.partitionQuery),
+      content: classicContent(CORE_PANEL_IDS.partitionQuery),
+      binding: bindStoreFlag(
+        usePartitionPanelStore,
+        (s) => s.queryOpen,
+        (open, s) => s.setQueryOpen(open),
+      ),
+      capabilities: { fill: true },
+      placement: column(151),
+    },
   ];
 }
 

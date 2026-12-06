@@ -8,12 +8,15 @@ import time
 import pytest
 
 from ada.comms.rest.partition_feed import (
+    EXCLUDES_SCHEMA,
     FEED_ENV,
     FEEDBACK_SCHEMA,
     FeedError,
     feed_root,
     list_runs,
+    read_excludes,
     run_file,
+    update_excludes,
     write_feedback,
 )
 
@@ -88,3 +91,41 @@ def test_feedback_is_written_as_numbered_journal_files(tmp_path):
     assert json.loads((tmp_path / second["path"]).read_text())["journal"] == []
     with pytest.raises(FeedError):
         write_feedback(tmp_path, "run-x", body)
+
+
+def test_excludes_merge_by_entry_and_keep_others(tmp_path):
+    assert read_excludes(tmp_path) == {"schema": EXCLUDES_SCHEMA, "entries": []}
+    doc = update_excludes(
+        tmp_path, {"upsert": [{"match": "name", "value": "plate_a", "reason": "a bracket"}]}, user="ui"
+    )
+    assert doc["entries"][0]["added_by"] == "ui" and doc["entries"][0]["reason"] == "a bracket"
+    # Someone else adds two entries meanwhile (straight into the file).
+    other = json.loads((tmp_path / "excludes.json").read_text())
+    other["entries"] += [
+        {"match": "prefix", "value": "stiff_", "reason": "theirs", "added_by": "algo", "added_at": "t"},
+        {"match": "cell_locator", "value": [0.1, 0.2, 0.3], "reason": "a sliver", "added_by": "algo", "added_at": "t"},
+    ]
+    (tmp_path / "excludes.json").write_text(json.dumps(other))
+    # The UI edits its reason, adds one and removes only its own.
+    doc = update_excludes(
+        tmp_path,
+        {
+            "upsert": [
+                {"match": "name", "value": "plate_a", "reason": "edited"},
+                {"match": "name", "value": "plate_b"},
+            ],
+            "remove": [{"match": "name", "value": "plate_b"}],
+        },
+        user="ui",
+    )
+    keys = [(e["match"], e["value"]) for e in doc["entries"]]
+    assert ("prefix", "stiff_") in keys and ("cell_locator", [0.1, 0.2, 0.3]) in keys
+    assert ("name", "plate_a") in keys and ("name", "plate_b") in keys
+    first = next(e for e in doc["entries"] if e["value"] == "plate_a")
+    assert first["reason"] == "edited" and first["added_by"] == "ui"
+    doc = update_excludes(tmp_path, {"remove": [{"match": "name", "value": "plate_a"}]})
+    assert [e["value"] for e in doc["entries"] if e["match"] == "name"] == ["plate_b"]
+    assert read_excludes(tmp_path) == doc
+    for bad in ({"upsert": [{"match": "glob", "value": "x"}]}, {"upsert": "x"}, {"remove": [{"match": "name"}]}):
+        with pytest.raises(FeedError):
+            update_excludes(tmp_path, bad)

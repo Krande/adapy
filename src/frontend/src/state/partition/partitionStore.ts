@@ -20,9 +20,11 @@ import {
 import { EMPTY_VIEW, sameView, type CellView } from "@/topo/displayGroups";
 import { indexTopo, type TopoIndex } from "@/topo/model";
 import { refKey, type TopoLocator, type TopoRef } from "@/topo/ref";
+import { usePartitionPanelStore } from "./partitionPanelStore";
 import type { TopoModel } from "@/topo/model";
 import type { FeedReport } from "@/services/partitionFeed";
 import type { CellChange } from "@/utils/partition/runDiff";
+import type { ExcludeEntry } from "@/utils/partition/excludes";
 import { pushSnapshot, redoStep, undoStep, type HistoryStacks } from "@/utils/history/stack";
 import { nextFeatureId, replayJournal, retarget, type JournalFeature, type ReplayResult } from "@/utils/partition/journal";
 import { loadPartitionTopology, type Unresolved } from "@/utils/partition/load";
@@ -78,6 +80,11 @@ export interface PartitionState {
   inputGlb: Uint8Array | null;
   /** What the last pick-through click picked ("2 of 5: face 214 (cells 12 | 40)"). */
   pickNote: string | null;
+  /** The feed's ignored bodies (`excludes.json`), and whether ignored bodies can be picked. */
+  excludes: readonly ExcludeEntry[] | null;
+  selectIgnored: boolean;
+  /** The input bodies selected in the input pane, by name. */
+  inputSelection: readonly string[];
   feed: FeedRunState | null;
   /** Notes by `refKey`. */
   notes: ReadonlyMap<string, EntityNote>;
@@ -103,7 +110,7 @@ export interface PartitionState {
   setView: (view: CellView) => void;
   setColourBy: (c: ColourBy) => void;
   togglePane: (p: PaneId) => void;
-  set: (patch: Partial<Pick<PartitionState, "linkCamera" | "linkSelection" | "labels" | "labelsAll">>) => void;
+  set: (patch: Partial<Pick<PartitionState, "linkCamera" | "linkSelection" | "labels" | "labelsAll" | "excludes" | "selectIgnored" | "inputSelection">>) => void;
   /** The stored text, stamped for `who`. */
   serialise: (who: { sub: string | null; email: string | null }) => string | null;
   markSaved: (doc: PartitionDoc) => void;
@@ -131,6 +138,9 @@ const initial = {
   frame: null,
   inputGlb: null,
   pickNote: null as string | null,
+  excludes: null as readonly ExcludeEntry[] | null,
+  selectIgnored: false,
+  inputSelection: [] as readonly string[],
   feed: null,
   notes: new Map<string, EntityNote>(),
 };
@@ -179,6 +189,9 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
           ...initial,
           // A new run of the same feed keeps how it is looked at.
           ...(feed && keep.feed ? { panes: keep.panes, colourBy: keep.colourBy, labels: keep.labels, linkSelection: keep.linkSelection } : {}),
+          panes: usePartitionPanelStore.getState().panes,
+          excludes: keep.excludes,
+          selectIgnored: keep.selectIgnored,
           key,
           doc,
           result,
@@ -232,10 +245,7 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
       recordViewerAction("topo-view", () => set({ view, lastDomain: "viewer" }), { slices: partitionViewSlices });
     },
     setColourBy: (colourBy) => set({ colourBy }),
-    togglePane: (p) => set((s) => {
-      const panes = { ...s.panes, [p]: !s.panes[p] };
-      return Object.values(panes).some(Boolean) ? { panes } : {};
-    }),
+    togglePane: (p) => usePartitionPanelStore.getState().togglePane(p),
     set: (patch) => set(patch),
     frameRefs: (refs) => set({ frame: { refs, at: Date.now() } }),
     setNote: (ref, text) => {
@@ -267,3 +277,9 @@ export const partitionViewSlices: StateSlice[] = [
 export function mayEdit(doc: PartitionDoc | null, who: { sub: string | null; email: string | null }, isAdmin: boolean): boolean {
   return canEditPartition(doc, who, isAdmin);
 }
+
+// The pane windows shown are the panel store's (the Window menu drives them): kept in step here.
+usePartitionStore.setState({ panes: usePartitionPanelStore.getState().panes });
+usePartitionPanelStore.subscribe((s, prev) => {
+  if (s.panes !== prev.panes) usePartitionStore.setState({ panes: s.panes });
+});

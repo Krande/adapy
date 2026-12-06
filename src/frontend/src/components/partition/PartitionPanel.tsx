@@ -29,21 +29,24 @@ import { feedRunOf } from "@/services/partitionFeed";
 
 import FeedBar from "./FeedBar";
 
-import { bindStudio, hideFromStudio } from "./studioBinding";
+import { bindStudio, hideFromStudio, hideSelectionInPanes } from "./studioBinding";
+import { isHideKey } from "@/utils/partition/hideSelection";
 import PaneStage from "./PaneStage";
-import QueryPanel, { copySelectionReference } from "./QueryPanel";
+import IgnorePanel, { toggleIgnoreSelected } from "./IgnorePanel";
+import { copySelectionReference } from "./QueryPanel";
 import { CellsTab, FacesTab, GroupsTab, JournalTab, QualityTab, TABS, type TabId } from "./PartitionTabs";
 
 const SIDE_KEY = "ada.partition.side.v1";
-function loadSidePrefs(): { lists: boolean; query: boolean } {
+type SidePrefs = { lists: boolean; query: boolean; ignored: boolean };
+function loadSidePrefs(): SidePrefs {
   try {
-    const v = JSON.parse(localStorage.getItem(SIDE_KEY) ?? "{}") as { lists?: boolean; query?: boolean };
-    return { lists: v.lists !== false, query: v.query !== false };
+    const v = JSON.parse(localStorage.getItem(SIDE_KEY) ?? "{}") as Partial<SidePrefs>;
+    return { lists: v.lists !== false, query: v.query !== false, ignored: v.ignored === true };
   } catch {
-    return { lists: true, query: true };
+    return { lists: true, query: true, ignored: false };
   }
 }
-function saveSidePrefs(v: { lists: boolean; query: boolean }): void {
+function saveSidePrefs(v: SidePrefs): void {
   try {
     localStorage.setItem(SIDE_KEY, JSON.stringify(v));
   } catch {
@@ -54,7 +57,7 @@ function saveSidePrefs(v: { lists: boolean; query: boolean }): void {
 /** A collapsible section of the side panel. */
 function Section({ title, open, onToggle, grow, children }: { title: string; open: boolean; onToggle: () => void; grow?: boolean; children: React.ReactNode }) {
   return (
-    <div className={`flex flex-col min-h-0 border-b border-gray-700 ${open && grow ? "flex-1" : open ? "max-h-[45%]" : ""}`} data-testid={`side-${title.toLowerCase()}`}>
+    <div className={`flex flex-col min-h-0 border-b border-gray-700 ${open && grow ? "flex-1" : open ? "max-h-[45%]" : ""}`} data-testid={`side-${title.toLowerCase().replace(/\s+/g, "-")}`}>
       <button className="flex items-center gap-1 px-2 py-0.5 text-[11px] uppercase tracking-wide text-gray-400 hover:text-white bg-gray-800/60" onClick={onToggle} aria-expanded={open}>
         <span>{open ? "▾" : "▸"}</span>
         {title}
@@ -190,7 +193,16 @@ export default function PartitionPanel() {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA")) return;
       if (!usePartitionStore.getState().index) return;
-      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") {
+      if (isHideKey(e)) {
+        // Shift+H: Studio's hide, in every pane that holds part of the selection.
+        if (hideSelectionInPanes()) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "i" && usePartitionStore.getState().inputSelection.length) {
+        e.preventDefault();
+        void toggleIgnoreSelected();
+      } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") {
         e.preventDefault();
         void copySelectionReference();
       } else if (e.key === "Tab" && !e.ctrlKey && !e.altKey) {
@@ -219,8 +231,8 @@ export default function PartitionPanel() {
   }, []);
 
   const pickNote = usePartitionStore((s) => s.pickNote);
-  const [prefs, setPrefs] = useState<{ lists: boolean; query: boolean }>(() => loadSidePrefs());
-  const togglePref = (k: "lists" | "query") =>
+  const [prefs, setPrefs] = useState<SidePrefs>(() => loadSidePrefs());
+  const togglePref = (k: keyof SidePrefs) =>
     setPrefs((p) => {
       const next = { ...p, [k]: !p[k] };
       saveSidePrefs(next);
@@ -258,11 +270,13 @@ export default function PartitionPanel() {
           )}
         </div>
       </Section>
-      <Section title="Query" open={showQuery} onToggle={() => togglePref("query")} grow={!showLists}>
-        <div className="flex-1 min-h-0 overflow-y-auto">
-          <QueryPanel />
-        </div>
-      </Section>
+      {feedRunOf(key) ? (
+        <Section title="Ignored bodies" open={prefs.ignored} onToggle={() => togglePref("ignored")}>
+          <div className="overflow-y-auto min-h-0">
+            <IgnorePanel />
+          </div>
+        </Section>
+      ) : null}
       {/* The toolbar, the three windows and the legend: in the Studio view's area. */}
       <PaneStage editable={editable} />
       <StatusLine />

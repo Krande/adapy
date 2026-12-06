@@ -19,7 +19,15 @@ whole contract, so the algorithm never touches the viewer:
     {"coverage": 0.93,                      # swept volume fraction, 0..1
      "stages": [{"stage", "ok", "message", "stats"}],
      "cells": [{"id", "status", "reason"}],  # per partition@1 cell id
+     "bodies": [{"name", "status", "reason"}],  # per input body: e.g. "excluded" / "dropped"
      "quality": {...}}
+
+``<root>/excludes.json``
+    The bodies the algorithm leaves out, read at the start of every run; schema
+    ``ada.hexpipe/excludes@1``: ``{schema, entries: [{match: "name" | "prefix" | "cell_locator",
+    value, reason, added_by, added_at}]}``. The UI changes it by entry (keyed by ``match`` +
+    ``value``): it adds or updates its own and removes only what it was told to, so entries others
+    added in between are kept.
 
 ``<root>/journal/<run_id>/<seq>.json``
     One file per save in the UI, ``seq`` = ``0001``, ``0002``...: schema
@@ -166,3 +174,59 @@ def write_feedback(root: pathlib.Path, run_id: str, body: Mapping, user: str | N
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
     return {"seq": seq, "path": path.relative_to(root).as_posix()}
+
+
+EXCLUDES_FILE = "excludes.json"
+EXCLUDES_SCHEMA = "ada.hexpipe/excludes@1"
+EXCLUDE_MATCHES = ("name", "prefix", "cell_locator")
+
+
+def _entry_key(e: Mapping) -> tuple[str, str]:
+    return (str(e.get("match")), json.dumps(e.get("value"), sort_keys=True))
+
+
+def read_excludes(root: pathlib.Path) -> dict:
+    """The excludes document; an empty one when there is none (or it cannot be read)."""
+    doc = _read_json(root / EXCLUDES_FILE) if (root / EXCLUDES_FILE).is_file() else None
+    entries = doc.get("entries") if isinstance(doc, dict) and isinstance(doc.get("entries"), list) else []
+    return {"schema": EXCLUDES_SCHEMA, "entries": [e for e in entries if isinstance(e, dict)]}
+
+
+def update_excludes(root: pathlib.Path, body: Mapping, user: str | None = None) -> dict:
+    """Apply ``{upsert: [entries], remove: [{match, value}]}`` to the LATEST document on disk and
+    write it atomically; returns it. An upserted entry keeps its ``added_by`` / ``added_at`` when it
+    exists (only its reason changes); a new one gets the caller and now."""
+    if not isinstance(body, Mapping):
+        raise FeedError("excludes change must be a JSON object")
+    upsert = body.get("upsert") or []
+    remove = body.get("remove") or []
+    if not isinstance(upsert, list) or not isinstance(remove, list):
+        raise FeedError("upsert and remove must be lists")
+    for e in [*upsert, *remove]:
+        if not isinstance(e, Mapping) or e.get("match") not in EXCLUDE_MATCHES or e.get("value") in (None, ""):
+            raise FeedError(f"not an exclude entry: {e!r}")
+    doc = read_excludes(root)
+    gone = {_entry_key(e) for e in remove}
+    entries = [e for e in doc["entries"] if _entry_key(e) not in gone]
+    by_key = {_entry_key(e): e for e in entries}
+    now = datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
+    for e in upsert:
+        k = _entry_key(e)
+        if k in by_key:
+            by_key[k]["reason"] = str(e.get("reason") or "")
+            continue
+        new = {
+            "match": e["match"],
+            "value": e["value"],
+            "reason": str(e.get("reason") or ""),
+            "added_by": user or "",
+            "added_at": now,
+        }
+        entries.append(new)
+        by_key[k] = new
+    out = {"schema": EXCLUDES_SCHEMA, "entries": entries}
+    root.mkdir(parents=True, exist_ok=True)
+    tmp = root / f".{EXCLUDES_FILE}.tmp"
+    tmp.write_text(json.dumps(out, indent=2), encoding="utf-8")
+    os.replace(tmp, root / EXCLUDES_FILE)
+    return out

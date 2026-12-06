@@ -6,6 +6,7 @@
 
 import { runtime } from "@/runtime/config";
 import { authedFetch } from "@/services/api/client";
+import { parseExcludes, type ExcludesChange, type ExcludesDoc } from "@/utils/partition/excludes";
 
 export interface FeedRun {
   readonly run_id: string;
@@ -22,6 +23,8 @@ export interface FeedReport {
   readonly coverage?: number;
   readonly stages?: readonly { stage?: string; ok?: boolean; message?: string; stats?: Record<string, unknown> }[];
   readonly cells?: readonly { id: number; status?: string; reason?: string }[];
+  /** Per input body: what the run did with it ("excluded", "dropped", ...). */
+  readonly bodies?: readonly { name: string; status?: string; reason?: string }[];
   readonly quality?: Record<string, unknown>;
 }
 
@@ -88,4 +91,19 @@ export function fmtCoverage(c: number | undefined): string {
 export function previousRun(runs: readonly FeedRun[], runId: string): FeedRun | null {
   const i = runs.findIndex((r) => r.run_id === runId);
   return i >= 0 && i + 1 < runs.length ? runs[i + 1] : null;
+}
+
+/** The feed's `excludes.json`; null when there is no feed. */
+export async function getExcludes(): Promise<ExcludesDoc | null> {
+  const r = await authedFetch(`${base()}/excludes`);
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`partition feed excludes: ${r.status}`);
+  return parseExcludes(await r.json());
+}
+
+/** Merge a change into the latest `excludes.json` on the server; answers the new document. */
+export async function putExcludes(change: ExcludesChange): Promise<ExcludesDoc> {
+  const r = await authedFetch(`${base()}/excludes`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) });
+  if (!r.ok) throw new Error(`partition feed excludes: ${r.status}`);
+  return parseExcludes(await r.json());
 }

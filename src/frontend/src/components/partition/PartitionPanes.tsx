@@ -24,7 +24,7 @@ import { NativeScene, splitObjectKey } from "@/viewport/native/nativeScene";
 import { linkCameras } from "@/utils/partition/paneCamera";
 import { dragSplitter, loadPaneLayout, normaliseSizes, savePaneLayout, type PaneLayoutPrefs } from "@/utils/partition/paneSizes";
 
-import { setPaneTargets, type PaneTarget, type StudioPane } from "./studioBinding";
+import { setPaneTargets, showAllInPanes, type PaneTarget, type StudioPane } from "./studioBinding";
 
 const ORDER: StudioPane[] = ["input", "partition", "mesh"];
 const TITLES: Record<StudioPane, string> = { input: "Input solids", partition: "Partitioned solid", mesh: "Hex mesh" };
@@ -162,6 +162,9 @@ function PaneWindows({
               <div className="absolute z-10 left-0 top-0 flex items-center gap-2 px-2 py-0.5 text-[11px] text-gray-200 bg-gray-900/70">
                 <span>{TITLES[p]}</span>
                 {p === "mesh" && !meshGlb ? <span className="text-amber-300" data-testid="no-mesh-glb">no mesh GLB in this run</span> : null}
+                <button className="px-1 rounded hover:bg-gray-700" title="Show what is hidden in this window" data-testid={`unhide-${p}`} onClick={() => showAllInPanes(p)}>
+                  show all
+                </button>
                 <button
                   className="px-1 rounded hover:bg-gray-700"
                   title={maximised === p ? "Show all windows" : "Maximise this window"}

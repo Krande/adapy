@@ -39,11 +39,16 @@ export async function copySelectionReference(): Promise<string | null> {
   return text;
 }
 
+/** Show this many chips of a long list until "+N more" is clicked. */
+export const CHIPS_SHOWN = 12;
+
 function Chips({ kind, ids, owner }: { kind: TopoKind; ids: readonly number[]; owner: string }) {
+  const [all, setAll] = useState(false);
   if (!ids.length) return <span className="text-gray-500">—</span>;
+  const shown = all ? ids : ids.slice(0, CHIPS_SHOWN);
   return (
     <span className="flex flex-wrap gap-1">
-      {ids.slice(0, 40).map((id) => (
+      {shown.map((id) => (
         <button
           key={id}
           className="px-1 rounded bg-gray-700 hover:bg-gray-600"
@@ -54,7 +59,11 @@ function Chips({ kind, ids, owner }: { kind: TopoKind; ids: readonly number[]; o
           {entityId({ kind, id })}
         </button>
       ))}
-      {ids.length > 40 ? <span className="text-gray-400">+{ids.length - 40}</span> : null}
+      {ids.length > CHIPS_SHOWN ? (
+        <button className="px-1 rounded text-cyan-300 hover:bg-gray-700" onClick={() => setAll((v) => !v)} data-testid="chips-more">
+          {all ? "less" : `+${ids.length - CHIPS_SHOWN} more`}
+        </button>
+      ) : null}
     </span>
   );
 }
