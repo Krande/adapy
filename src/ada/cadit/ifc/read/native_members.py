@@ -327,14 +327,15 @@ def _beam_from(member: dict, mat=None):
             return None  # a zero-length member is not one; it would divide by zero downstream
         return Beam(name, p1, p2, sec, mat=mat, up=_beam_up(member, axis / length), guid=guid)
 
-    from ada.api.beams.justification import section_centroid_offset_local
+    from ada.api.beams.justification import no_offset_node_line_local
     from ada.core.vector_utils import calc_yvec, unit_vector
 
     extrude_dir = unit_vector(np.asarray(member["normal"], dtype=float))
     ref_dir = unit_vector(np.asarray(member["xdir"], dtype=float))
     local_y = calc_yvec(ref_dir, extrude_dir)
     p1 = np.asarray(member["origin"], dtype=float)
-    shift = float(section_centroid_offset_local(sec, strict=False)[2])
+    # the node line of a beam that states no offset (``geom_beam_no_offset_reference``)
+    shift = float(no_offset_node_line_local(sec, strict=False)[2])
     if shift != 0.0:
         p1 = p1 + shift * np.asarray(local_y, dtype=float)
     p2 = p1 + extrude_dir * float(member["depth"])

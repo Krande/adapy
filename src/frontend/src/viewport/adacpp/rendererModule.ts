@@ -1,8 +1,35 @@
 // Starting the adacpp WebGPU renderer: a GPU device and the wasm module on it. No three.js here, so the
 // viewport that mirrors a three.js scene (adacppViewport.ts) and the one that has no three.js at all
 // (viewport/native) start the same way.
+import {create} from "zustand";
 import {resolveModuleUrl} from "@/utils/wasm/emscriptenLoader";
-import type {AdacppModule, GpuAdapterLike, GpuDeviceLike, GpuLike} from "./types";
+import type {AdacppModule, GpuAdapterInfoLike, GpuAdapterLike, GpuDeviceLike, GpuLike} from "./types";
+
+/** The GPU the WebGPU renderer actually got. The browser may not honour the "high-performance" request
+ *  (Chrome on Windows ignores it, crbug.com/369219127), so on a machine with an integrated and a discrete
+ *  GPU this is how to tell which one draws. Set by every renderer start, whichever viewport asked. */
+export interface WebGpuAdapterState {
+    label: string | null;
+    vendor: string | null;
+    architecture: string | null;
+    description: string | null;
+    fallback: boolean;
+}
+
+export const useWebGpuAdapter = create<WebGpuAdapterState>(() => ({
+    label: null, vendor: null, architecture: null, description: null, fallback: false,
+}));
+
+/** The adapter as one line, e.g. "nvidia ampere" or "intel gen-12lp (software)"; "WebGPU" when the browser
+ *  tells nothing (it may withhold the details). */
+export function describeAdapter(info: GpuAdapterInfoLike | undefined): WebGpuAdapterState {
+    const vendor = info?.vendor || null;
+    const architecture = info?.architecture || null;
+    const description = info?.description || null;
+    const fallback = info?.isFallbackAdapter === true;
+    const base = [vendor, architecture, description].filter(Boolean).join(" ") || "WebGPU";
+    return {label: fallback ? `${base} (software)` : base, vendor, architecture, description, fallback};
+}
 
 const MODULE_URL = "/wasm/adacpp_render.js";
 
@@ -79,6 +106,9 @@ export async function startRenderer(label: string): Promise<{gpu: GpuLike; adapt
     if (!gpu) throw new Error("this browser has no WebGPU (navigator.gpu is missing)");
     const adapter = await gpu.requestAdapter({powerPreference: "high-performance"});
     if (!adapter) throw new Error("no WebGPU adapter available");
+    const described = describeAdapter(adapter.info);
+    useWebGpuAdapter.setState(described);
+    console.info(`[webgpu] ${label}: adapter ${described.label}`);
     // Large merged CAD/FEM buffers exceed the 128 MiB default storage binding: take what the adapter has.
     // A 32-bit float depth + stencil target, where the adapter has one, so section caps (the pass that
     // needs a stencil) keep the renderer's float depth precision; without it they fall back to 24-bit.

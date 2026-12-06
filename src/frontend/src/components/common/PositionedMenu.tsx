@@ -11,7 +11,9 @@
 // Rect anchors re-place on resize/scroll so the menu tracks the button
 // position without re-opening; point anchors instead close on scroll —
 // there's no element to track, and a context menu drifting away from
-// the row it was opened on reads as a bug.
+// the row it was opened on reads as a bug. A scroll of the menu's own
+// list (a long menu capped at 80vh) is not the anchor moving; both
+// anchor kinds ignore it.
 
 import React, {useCallback, useLayoutEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
@@ -141,19 +143,16 @@ export const PositionedMenu: React.FC<PositionedMenuProps> = ({
             if (ignoreOutsideRef?.current?.contains(target)) return;
             onClose();
         };
-        // Point anchors close on a background scroll (there's no element left to
-        // re-anchor to), but a scroll whose target sits inside this menu's own node, OR
-        // inside an open flyout's (portaled separately -- see `isInsideMenu`), doesn't count
-        // as "background" -- that's exactly what fires when one of those own `overflow-y-auto`
-        // scrollports is scrolled to reach an item below the fold. Without this check the menu
-        // closed itself the instant anyone scrolled inside it or a flyout.
-        const onScroll =
-            anchor.kind === "rect"
-                ? place
-                : (e: Event) => {
-                      if (isInsideMenu(e.target as Node)) return;
-                      onClose();
-                  };
+        // A scroll INSIDE the menu is the menu's own max-h scrollport (a long row menu past
+        // 80vh) or an open flyout's (portaled separately -- see `isInsideMenu`): reaching a
+        // deep item that way must neither close a point menu nor re-place a rect one. Only a
+        // scroll of the page or of the list behind it means the anchor moved.
+        const onScroll = (e: Event) => {
+            const target = e.target;
+            if (target instanceof Node && isInsideMenu(target)) return;
+            if (anchor.kind === "rect") place();
+            else onClose();
+        };
         // Escape closes it, as any menu: the Scene's right-click menu over the 3D view had no
         // other way out than a click elsewhere.
         const onKey = (e: KeyboardEvent) => {

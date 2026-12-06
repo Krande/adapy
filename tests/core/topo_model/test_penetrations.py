@@ -309,5 +309,7 @@ def test_pipe_cut_stays_round():
     detail, pl = _model_crossing(pipe, "Pipe_pen")
     hole = pl.booleans[-1].primitive
     assert isinstance(hole, ada.PrimCyl)  # pipes keep the round sleeve
-    (sleeve,) = detail.get_all_physical_objects()
-    assert isinstance(sleeve, ada.PrimCyl)
+    # A hollow sleeve through the plate and, for a hole this size, a compensation collar round it.
+    shapes = {s.name: s for s in detail.get_all_physical_objects()}
+    assert set(shapes) == {"Pipe_pen_sleeve", "Pipe_pen_collar"}
+    assert all(isinstance(s, ada.PrimCyl) and len(s.booleans) == 1 for s in shapes.values())

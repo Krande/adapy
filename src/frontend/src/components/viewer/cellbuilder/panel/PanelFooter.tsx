@@ -10,6 +10,7 @@ import React from "react";
 
 import {PositionedMenu} from "@/components/common/PositionedMenu";
 import {capabilities} from "@/services/capabilities";
+import {isSequenceModel, SEQUENCE_REPLAY_REFUSAL} from "@/state/animation/sequenceModel";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import {btn, btnGray, isReadOnly} from "./chrome";
 
@@ -19,6 +20,8 @@ export const PanelFooter: React.FC<{
 }> = ({onSaved}) => {
   const s = useCellBuilderStore();
   const readOnly = isReadOnly(s);
+  // A sequence replaying: the model shown is its recording (state/animation/sequenceModel.ts).
+  const replaying = isSequenceModel(s.active);
   const compileState = s.compileJob;
   const compileBusy =
     compileState != null &&
@@ -39,7 +42,9 @@ export const PanelFooter: React.FC<{
           disabled={compileBusy || readOnly || !capabilities.procedural.supports("previewModel")}
           onClick={() => void s.compilePreviewSelected()}
           title={
-            readOnly
+            replaying
+              ? SEQUENCE_REPLAY_REFUSAL
+              : readOnly
               ? "This model is already the compiled result in the scene — recompiling needs an editable model to compile from."
               : !capabilities.procedural.supports("previewModel")
                 ? "Server-side compile is not available over this transport yet — use \"Compile in browser (WASM)\" from the ▾ menu instead."
@@ -101,7 +106,9 @@ export const PanelFooter: React.FC<{
           });
         }}
         title={
-          readOnly
+          replaying
+            ? SEQUENCE_REPLAY_REFUSAL
+            : readOnly
             ? "This model was loaded from the scene, not opened from storage — there is nowhere to commit it back to."
             : "Commit the current state as a new revision. If you've previewed this exact model, the commit promotes that build — no recompile."
         }
@@ -109,7 +116,7 @@ export const PanelFooter: React.FC<{
         {s.committing ? "Committing…" : "Commit"}
       </button>
       <span className="ml-auto text-gray-400 whitespace-nowrap">
-        {s.active ? `r${s.active.revision}` : "read-only"}
+        {replaying ? "replaying (read-only)" : s.active ? `r${s.active.revision}` : "read-only"}
       </span>
     </div>
   );

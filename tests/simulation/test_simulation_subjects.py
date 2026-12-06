@@ -96,13 +96,29 @@ def assembly(connection) -> dict:
 # ---- the kinds ------------------------------------------------------------------------------------
 
 
-def test_the_one_subject_kind_is_the_weld_assembly():
-    assert list(SUBJECT_KINDS) == ["weld-assembly"]
+def test_the_subject_kinds_are_the_weld_assembly_and_the_fem_model():
+    assert list(SUBJECT_KINDS) == ["weld-assembly", "fem-model"]
     kind = subject_kind("weld-assembly")
     assert kind.media_type == "application/json" and WELD_ASSEMBLY_SCHEMA in kind.description
     assert kind.to_dict()["id"] == "weld-assembly"
-    with pytest.raises(ValueError, match=r"unknown subject kind 'mesh' \(known: weld-assembly\)"):
+    with pytest.raises(ValueError, match=r"unknown subject kind 'mesh' \(known: weld-assembly, fem-model\)"):
         subject_kind("mesh")
+
+
+def test_a_fem_model_is_a_mesh_file_by_its_suffix():
+    from ada.simulation.subjects import FEM_MODEL_KIND, is_fem_model_key
+
+    assert subject_kind(FEM_MODEL_KIND).to_dict()["title"] == "FE model"
+    for key in ("meshes/a_T1.FEM", "deck.inp", "b/c.med", "_derived/param_models-mesh/x-gmsh.FEM"):
+        assert is_fem_model_key(key), key
+    for key in ("a.glb", "a.rmed", "a.sin", "a.fem.json"):
+        assert not is_fem_model_key(key), key
+
+
+def test_a_provider_may_accept_a_fem_model():
+    from ada.simulation import ProviderDescription
+
+    assert ProviderDescription(title="FEA", accepts=("fem-model",)).to_dict()["accepts"] == ["fem-model"]
 
 
 def test_a_subject_reference_reads_back_from_a_record_and_ignores_what_is_not_one():

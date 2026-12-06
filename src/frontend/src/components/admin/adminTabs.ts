@@ -44,6 +44,7 @@ export const PROCEDURAL_SUB_TABS: readonly SubTabSpec<ProceduralSubTab>[] = [
 export const VALID_TABS: ReadonlySet<string> = new Set([
     "audit",
     "issues",
+    "reports",
     "performance",
     "projects",
     "users",
@@ -105,6 +106,25 @@ export function parseTabId(raw: string, extra: ReadonlySet<string>): {tab: strin
     return {tab: "audit"};
 }
 
+/** Core tabs a plugin's Admin tab takes the place of (`asTab.supersedes`, plugin API 1.46.0), as
+ * core tab id -> the plugin tab's id. Only ids of core's own tabs count, and the first claim wins
+ * (the tabs arrive ordered), so a typo or a second claimant cannot hide anything else. */
+export function supersededTabs(
+    pluginTabs: readonly {panel: {id: string}; supersedes?: string}[],
+): ReadonlyMap<string, string> {
+    const out = new Map<string, string>();
+    for (const t of pluginTabs) {
+        if (t.supersedes && VALID_TABS.has(t.supersedes) && !out.has(t.supersedes)) out.set(t.supersedes, t.panel.id);
+    }
+    return out;
+}
+
+/** The tab to show for ``tab``: the plugin tab that took a core tab's place, or ``tab`` itself. A
+ * deep link to the core tab (``#robots``) therefore opens the one that is there. */
+export function shownTab(tab: string, superseded: ReadonlyMap<string, string>): string {
+    return superseded.get(tab) ?? tab;
+}
+
 /** The one audit filter the hash carries: ``#audit?user_sub=<sub>``.
  *
  * Only the user, deliberately. It is the filter other panels hand over (the
@@ -115,16 +135,30 @@ export function parseTabId(raw: string, extra: ReadonlySet<string>): {tab: strin
  * chips exist to prevent. */
 export const AUDIT_USER_PARAM = "user_sub";
 
+/** The one parameter the Reports tab's hash carries: the report a tracker issue links to. Built
+ *  server-side by ``ada.comms.rest.issue_report.report_link`` -- keep the two in step. */
+export const REPORT_ID_PARAM = "id";
+
+/** Hash for the Reports tab, optionally on one report. */
+export function reportsHash(reportId?: string | null): string {
+    return reportId ? `reports?${new URLSearchParams({[REPORT_ID_PARAM]: reportId}).toString()}` : "reports";
+}
+
 /** Split ``audit/log?user_sub=x`` into the tab path parseTabId expects and the
  * query. Parsing the query separately keeps parseTabId's rules untouched —
  * ``?`` never appears in a tab, sub-tab or plugin id. */
 export function parseAdminHash(
     raw: string,
     extra: ReadonlySet<string>,
-): {tab: string; sub?: string; userSub?: string} {
+): {tab: string; sub?: string; userSub?: string; reportId?: string} {
     const q = raw.indexOf("?");
     const path = q < 0 ? raw : raw.slice(0, q);
     const target = parseTabId(path, extra);
+    if (q >= 0 && target.tab === "reports") {
+        // The deep link a tracker issue carries: ``#reports?id=<report id>``.
+        const reportId = new URLSearchParams(raw.slice(q + 1)).get(REPORT_ID_PARAM)?.trim();
+        return reportId ? {...target, reportId} : target;
+    }
     if (q < 0 || target.tab !== "audit") return target;
     const userSub = new URLSearchParams(raw.slice(q + 1)).get(AUDIT_USER_PARAM)?.trim();
     return userSub ? {...target, userSub} : target;

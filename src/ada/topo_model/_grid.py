@@ -21,7 +21,11 @@ from ada.topology.entities import TopoSpace
 __all__ = [
     "OrientedBox",
     "augment_grid_with_ports",
+    "beam_boxes",
+    "occupy_box",
+    "occupy_envelope",
     "occupy_equipment",
+    "occupy_structure",
     "routing_grid",
 ]
 
@@ -192,3 +196,137 @@ def augment_grid_with_ports(grid: CellGrid, built_systems: list) -> None:
                 pts.append(stub)
     if pts:
         augment_grid_with_points(grid, pts)
+
+
+# --------------------------------------------------------------------------- #
+# Hard obstacles that are not equipment: door walkways, structure, the envelope
+# --------------------------------------------------------------------------- #
+def occupy_box(grid: CellGrid, lo, hi, name: str) -> int:
+    """Mark every grid node inside the axis-aligned box ``lo..hi`` occupied; returns the count."""
+    tol = 1e-9
+    lo = [float(v) for v in lo]
+    hi = [float(v) for v in hi]
+    n = 0
+    xs = [(i, x) for i, x in enumerate(grid.x_list) if lo[0] - tol <= x <= hi[0] + tol]
+    ys = [(i, y) for i, y in enumerate(grid.y_list) if lo[1] - tol <= y <= hi[1] + tol]
+    zs = [(i, z) for i, z in enumerate(grid.z_list) if lo[2] - tol <= z <= hi[2] + tol]
+    for ix, _ in xs:
+        for iy, _ in ys:
+            for iz, _ in zs:
+                grid.register((ix, iy, iz), name)
+                n += 1
+    return n
+
+
+def beam_boxes(beams: list, *, exclude: list | None = None, axis_tol: float = 1e-3) -> list[tuple]:
+    """``(lo, hi, long_axis, plate_axis, name)`` world boxes of the axis-aligned ``beams`` (a
+    stiffener, a girder, a column); ``plate_axis`` is the beam's thinner cross axis -- its flange
+    width, which lies in the plate it stiffens. A skewed beam (a brace) is left out: its box would
+    block far more than the beam. A beam wholly inside one of the ``exclude`` boxes
+    (``(lo, hi)``, e.g. equipment with its support frame) is left out too.
+
+    The box is the beam's SOLID's: a T or bulb profile is not centred on the beam's line, which
+    :meth:`ada.Beam.bbox` assumes, so a deck girder hanging under its plate would be boxed half
+    above it."""
+    from ada.cad import active_backend
+
+    backend = active_backend()
+    out = []
+    for bm in beams:
+        try:
+            d = np.asarray([float(v) for v in bm.n2.p]) - np.asarray([float(v) for v in bm.n1.p])
+            try:
+                b = backend.bbox(bm.solid_occ())
+                lo, hi = np.asarray(b[:3], dtype=float), np.asarray(b[3:], dtype=float)
+            except Exception:  # noqa: BLE001 - no solid kernel: the line-centred box is the fallback
+                bb = bm.bbox()
+                lo = np.asarray([float(v) for v in bb.p1])
+                hi = np.asarray([float(v) for v in bb.p2])
+        except Exception:  # noqa: BLE001 - a beam whose geometry cannot be read is not an obstacle
+            continue
+        length = float(np.linalg.norm(d))
+        if length < 1e-9:
+            continue
+        u = np.abs(d) / length
+        axis = int(np.argmax(u))
+        if 1.0 - float(u[axis]) > axis_tol:
+            continue
+        # Only a beam wholly inside an equipment's (grown) box is that equipment's own frame; a
+        # deck girder the equipment merely stands over is structure.
+        if any(np.all(lo >= elo) and np.all(hi <= ehi) for elo, ehi in exclude or []):
+            continue
+        cross = [a for a in range(3) if a != axis]
+        plate_axis = min(cross, key=lambda a: float(hi[a] - lo[a]))
+        out.append((lo, hi, axis, plate_axis, getattr(bm, "name", "beam")))
+    return out
+
+
+def occupy_structure(grid: CellGrid, boxes: list[tuple], reach: float, clearance: float = 0.0) -> None:
+    """Make beams hard obstacles a run keeps ``reach`` clear of -- the run's own radius plus how
+    far its penetration detail spreads, so a run through a deck or a bulkhead passes through the
+    plate field BETWEEN the stiffeners rather than through one.
+
+    A lattice edge is longer than a stiffener is thick, so occupying the nodes inside a beam's box
+    is not enough: an edge would step over it. Each beam therefore gets grid lines on its two cross
+    axes -- one through its centre, which is occupied, and one just outside its grown box on either
+    side, which stays free -- so every edge across a beam lands on an occupied node, and there is a
+    free line in every field beside it.
+
+    ``reach`` applies in the plate (the beam's ``plate_axis``, where the detail spreads);
+    elsewhere the run keeps only its ``clearance``, so a run may pass close under a girder."""
+    from ada.topology.routing import augment_grid_with_points
+
+    if not boxes:
+        return
+    base = (grid.x_list[0], grid.y_list[0], grid.z_list[0])
+    pts = []
+    grown = []
+    for lo, hi, axis, plate_axis, name in boxes:
+        grow = np.full(3, float(clearance))
+        grow[plate_axis] = max(float(reach), float(clearance))
+        grow[axis] = float(clearance)
+        glo, ghi = lo - grow, hi + grow
+        grown.append((glo, ghi, name))
+        c = (lo + hi) / 2.0
+        for cross in (a for a in range(3) if a != axis):
+            for v in (c[cross], glo[cross] - 0.01, ghi[cross] + 0.01):
+                p = list(base)
+                p[cross] = float(v)
+                pts.append(tuple(p))
+    augment_grid_with_points(grid, pts)
+    for glo, ghi, name in grown:
+        occupy_box(grid, glo, ghi, name)
+
+
+def occupy_envelope(grid: CellGrid, spaces: list[TopoSpace], tol: float = 1e-6) -> None:
+    """Make the outside of the model a no-go: every node that is not inside the union of the
+    spaces -- on an outer wall, beside the model or below its lowest floor -- is occupied. The
+    region above the roof stays open (a run may climb over the top to roof equipment). For a
+    structure with no topology cell graph (an external engine's), where the outer walls cannot be
+    read off built faces."""
+    boxes = [
+        (
+            np.array([float(s.X), float(s.Y), float(s.Z)]),
+            np.array([float(s.X + s.DX), float(s.Y + s.DY), float(s.Z + s.DZ)]),
+        )
+        for s in spaces
+    ]
+    if not boxes:
+        return
+    top = max(float(hi[2]) for _lo, hi in boxes)
+    eps = 1e-3
+
+    def inside(p) -> bool:
+        return any(np.all(p >= lo - tol) and np.all(p <= hi + tol) for lo, hi in boxes)
+
+    steps = [np.array(v) * eps for v in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))]
+    for ix, x in enumerate(grid.x_list):
+        for iy, y in enumerate(grid.y_list):
+            for iz, z in enumerate(grid.z_list):
+                if z > top + tol:
+                    continue
+                p = np.array([x, y, z], dtype=float)
+                # Interior (including a face two spaces share): every side of it is inside one.
+                if all(inside(p + s) for s in steps):
+                    continue
+                grid.register((ix, iy, iz), "envelope")

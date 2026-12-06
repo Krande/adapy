@@ -229,7 +229,7 @@ async def claim_failed_conversion_for_issue_bot(
             FOR UPDATE SKIP LOCKED
         )
         RETURNING id, ts, user_sub, scope_kind, scope_id, action,
-                  key, target_format, status, error, traceback
+                  key, target_format, status, error, traceback, log_key
         """,
     )
     if row is None:
@@ -246,6 +246,7 @@ async def claim_failed_conversion_for_issue_bot(
         "status": row["status"],
         "error": row["error"],
         "traceback": row["traceback"],
+        "log_key": row["log_key"],
     }
 
 
@@ -342,6 +343,23 @@ async def list_issue_fp_rows(pool: asyncpg.Pool, fp: str, *, limit: int = 1000) 
         limit,
     )
     return [dict(r) for r in rows]
+
+
+async def list_recent_failures(pool: asyncpg.Pool, *, days: int = 30, limit: int = 2000) -> list[dict]:
+    """Failed audit_log rows of the last ``days`` days, newest first: what the admin issue list
+    classifies to show the failures held back from the forge (environment / input)."""
+    rows = await pool.fetch(
+        """
+        SELECT id, ts, key, target_format, scope_kind, scope_id, error, traceback
+        FROM audit_log
+        WHERE status IN ('error', 'failed') AND ts > NOW() - make_interval(days => $1)
+        ORDER BY id DESC
+        LIMIT $2
+        """,
+        days,
+        limit,
+    )
+    return [{**dict(r), "ts": r["ts"].isoformat() if r["ts"] else None} for r in rows]
 
 
 async def count_issue_fp_cells(pool: asyncpg.Pool, fps: list[str]) -> dict[str, int]:

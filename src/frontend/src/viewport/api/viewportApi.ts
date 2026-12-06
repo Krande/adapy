@@ -7,6 +7,7 @@
 // module (or anything it imports at runtime) may import three.js: the three.js-free viewport's chunk
 // depends on it.
 import type {ViewportResults} from "./resultLayer";
+import type {BeginFrameCapture} from "./frameCapture";
 import {type CameraView} from "@/layout/coreCommandIds";
 import type {BillboardLayer, Point3} from "./billboards";
 import type {OverlayLayer} from "./overlayLayer";
@@ -169,6 +170,9 @@ export interface ViewportApi {
     /** Save a picture of the view as it is now (a PNG download), as `fileName` (default
      *  "screenshot.png"). */
     saveScreenshot(fileName?: string): void;
+    /** Capture a run of frames at an export's size, for an animation export (./frameCapture.ts).
+     *  Optional: a viewport without it exports nothing. */
+    beginFrameCapture?: BeginFrameCapture;
 
     // The camera.
     /** Where the camera is and what it looks at, for input that moves it directly (a 3D mouse).
@@ -176,6 +180,10 @@ export interface ViewportApi {
     cameraPose(): ViewportCameraPose | null;
     /** Put the camera at `eye` looking at `target`, rolled by `roll` radians about that direction. */
     setCameraPose(eye: Point3, target: Point3, roll: number): void;
+    /** Set the camera's vertical field of view (degrees), keeping where it is and what it looks at:
+     *  what looking through a scene camera with its own lens needs. Optional: a viewport without it
+     *  keeps its own field of view. */
+    setCameraFov?(fovDeg: number): void;
     fitAll(): void;
     fitSelection(): void;
     setView(view: CameraView): void;

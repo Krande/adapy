@@ -21,6 +21,7 @@ from . import (
     export_search,
     export_selection,
     fea,
+    fea_object,
     geometry_compare,
     parity,
     plugin,
@@ -70,6 +71,8 @@ register(clash_contacts.ClashContactsHandler())
 register(export_selection.ExportSelectionAssetHandler())
 # And several elements as one file: a group's members, read like a group clash check's.
 register(export_selection.ExportSelectionGroupHandler())
+# And a node's selection in its provider's own format, written by the provider.
+register(export_selection.AssetDownloadHandler())
 # Synthetic as well: attribute-search hits, each read through the geometry provider's concepts
 # and written as IFC into the user's target scope.
 register(export_search.ExportSearchAssetHandler())
@@ -87,6 +90,8 @@ register(fea.FeaSourceIndexHandler())
 # fetches the source itself, and only for a recipe that needs the raw records.
 register(fea.FeaCaseHandler())
 register(fea.FeaEnvelopeHandler())
+# Synthetic: an ADA Studio FEA object's decks for one solver; it reads the object and its mesh itself.
+register(fea_object.FeaObjectExportHandler())
 register(parity.ParityHandler())
 register(clash_check.ClashCheckHandler())
 register(clash_detail.ClashDetailHandler())

@@ -26,6 +26,16 @@ def _belongs_to_system(product) -> bool:
 
 
 def import_physical_ifc_elem(product, name, ifc_store: IfcStore):
+    """The adapy object of ``product``, with the booleans its openings were written from
+    (:mod:`.read_openings`)."""
+    from .read_openings import attach_openings
+
+    obj = _import_physical_ifc_elem(product, name, ifc_store)
+    attach_openings(product, obj, ifc_store)
+    return obj
+
+
+def _import_physical_ifc_elem(product, name, ifc_store: IfcStore):
     pr_type = product.is_a()
 
     # Typed imports are best-effort: a product the concept importer can't

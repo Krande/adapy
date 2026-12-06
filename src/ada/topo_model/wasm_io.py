@@ -14,6 +14,9 @@ function, so what they test is what the browser runs.
 * ``propose_relocations``: the proposals document (JSON).
 * ``export_model``: ``ifc`` (the detail model), ``gxml`` (the simulation model as a
   Genie concept XML) or ``gnx`` (that XML repacked as a Genie workspace).
+* ``bind_dexpi``: a P&ID (DEXPI bytes) bound to the document's equipment -- nozzles as
+  equipment ports, piping lines as systems (``ada.cadit.dexpi.bind``). Browser-only for
+  now: there is no server job for it.
 
 The engine is the built-in default (``None`` / ``"adapy-default"``), another built-in
 slug, or the slug of an engine that announced itself in this process
@@ -32,9 +35,18 @@ import math
 import os
 import tempfile
 
-__all__ = ["run", "export_xlsx", "import_xlsx", "propose_relocations", "export_model", "ACTIONS", "MODEL_FORMATS"]
+__all__ = [
+    "run",
+    "export_xlsx",
+    "import_xlsx",
+    "propose_relocations",
+    "export_model",
+    "bind_dexpi",
+    "ACTIONS",
+    "MODEL_FORMATS",
+]
 
-ACTIONS = ("export_xlsx", "import_xlsx", "propose_relocations", "export_model")
+ACTIONS = ("export_xlsx", "import_xlsx", "propose_relocations", "export_model", "bind_dexpi")
 MODEL_FORMATS = ("ifc", "gxml", "gnx")
 
 
@@ -162,6 +174,16 @@ def export_model(
             return fh.read()
 
 
+def bind_dexpi(dexpi_bytes: bytes, doc, mapping: dict | None = None, source_name: str | None = None) -> dict:
+    """Bind a P&ID (DEXPI bytes) to ``doc``'s equipment: ``{doc, binding}``, the bound document
+    and what became of each P&ID equipment and line (see :func:`ada.cadit.dexpi.bind.bind_dexpi`).
+    Nothing is created or moved; the caller decides whether to apply the document."""
+    from ada.cadit.dexpi.bind import bind_dexpi as _bind
+
+    result = _bind(bytes(dexpi_bytes), _doc(doc), mapping=dict(mapping or {}), source_name=source_name or None)
+    return _plain({"doc": result.doc, "binding": result.doc["dexpi"]})
+
+
 def run(action: str, payload, data: bytes | None = None):
     """One call for the Pyodide worker: ``action`` (one of :data:`ACTIONS`), ``payload``
     (a JSON string or dict: ``doc``, ``engine``, ``name``, ``format``, ``equipment``,
@@ -179,6 +201,10 @@ def run(action: str, payload, data: bytes | None = None):
         return json.dumps(import_xlsx(data, opts.get("engine")))
     if action == "propose_relocations":
         return json.dumps(propose_relocations(opts.get("doc") or {}, opts.get("equipment")))
+    if action == "bind_dexpi":
+        if data is None:
+            raise ValueError("bind_dexpi needs the DEXPI file bytes")
+        return json.dumps(bind_dexpi(data, opts.get("doc") or {}, opts.get("mapping"), opts.get("source_name")))
     if action == "export_model":
         return export_model(
             opts.get("doc") or {},

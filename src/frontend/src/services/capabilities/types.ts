@@ -234,6 +234,11 @@ export interface ProceduralModelCapability {
    * `adoptEmbeddedModel` below, and the hosted viewer opens models through its own store. */
   fetchModel(source: ProceduralModelSource): Promise<ProceduralModelResult>;
 
+  /** The scope's start-from templates (id, engine, document): on REST the server's list
+   *  (`listProceduralTemplates`); a transport without them answers none. Never throws for a scope
+   *  that has none. Optional: an older capability set has no such verb. */
+  listTemplates?(scope: string): Promise<{id: string; engine: string; doc: ProceduralDoc}[]>;
+
   /** List the models this transport can `fetchModel` by id (LIST_PROCEDURAL_MODELS -- ws/REST
    * parity plan, step 6). Gated by `supports("listModels")`: the websocket transport lists the
    * local-disk directory `save`/`load` read and write; REST has no equivalent concept (a per-scope

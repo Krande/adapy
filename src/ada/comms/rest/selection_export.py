@@ -42,8 +42,11 @@ __all__ = [
     "SelectionExportError",
     "export_options_identity",
     "parse_export_options",
+    "download_filename",
     "export_asset_selection",
     "export_filename",
+    "provider_download_derived_key",
+    "write_provider_download",
     "export_source_selection",
     "failure_log",
     "find_selection",
@@ -460,9 +463,38 @@ def write_selection(
 
 def export_filename(label: str | None, fmt: str) -> str:
     """What the download is called: the selection's name with the format's extension."""
+    return download_filename(label, SELECTION_EXPORT_FORMATS[fmt])
+
+
+def download_filename(label: str | None, extension: str) -> str:
+    """The selection's name, made safe for a file name, with ``extension`` (dot included) -- core's
+    formats and a provider's own (``ada.assets.download_formats``) alike."""
     base = _UNSAFE_FILENAME_RE.sub("_", str(label or "").strip())
     base = re.sub(r"_{2,}", "_", base).strip("._-") or "selection"
-    return f"{base[:100]}{SELECTION_EXPORT_FORMATS[fmt]}"
+    return f"{base[:100]}{extension}"
+
+
+def provider_download_derived_key(
+    content_token: str,
+    target: dict[str, Any],
+    *,
+    provider: str,
+    fmt: str,
+    element: str | None,
+    path: Sequence[str],
+    filename: str,
+) -> str:
+    """Where a download in a PROVIDER's format lands: one key per (source bytes, node addressed,
+    selection, provider format) -- :func:`selection_derived_key`'s identity, with the format named
+    by its provider so it can never meet a key of core's own formats."""
+    identity: dict[str, Any] = {
+        "target": target,
+        "provider_format": f"{provider}/{fmt}",
+        "element": element,
+        "path": list(path),
+    }
+    token = hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+    return f"_derived/export/{content_token}/{token}/{filename}"
 
 
 def selection_derived_key(
@@ -555,6 +587,36 @@ def export_asset_selection(
     asm = scope_to_selection(part, element, _parse_path(path))
     _apply_relations(asm, fmt, relations, [collection])
     return write_selection(asm, fmt, out_path, export_options)
+
+
+def write_provider_download(
+    *,
+    collection: str,
+    subject: str,
+    storage: Any,
+    fmt: str,
+    out_path: pathlib.Path,
+    revision: str | None = None,
+    node: str | None = None,
+    element: str | None = None,
+    path: Iterable[Any] | None = None,
+) -> dict | None:
+    """A published node's selection in its PROVIDER's own format ``fmt``
+    (``ada.assets.download_formats``): the manifest is resolved here, through the same storage
+    facade -- and so the same grants -- as :func:`export_asset_selection`, and the provider writes
+    the file. Returns the provider's report, if any. A writer's :class:`AssetDownloadError` comes
+    back as a :class:`SelectionExportError`: the selection's own problem, worded for the user."""
+    from ada.assets.download_formats import AssetDownloadError, write_asset_download
+    from ada.clash.from_asset import _manifest_for
+
+    manifest = _manifest_for(storage, collection, subject, revision)
+    try:
+        report = write_asset_download(
+            manifest, fmt, storage=storage, out_path=out_path, node=node, element=element, path=_parse_path(path)
+        )
+    except AssetDownloadError as exc:
+        raise SelectionExportError(str(exc)) from exc
+    return dict(report) if report is not None else None
 
 
 #: The formats written with the relations: IFC writes them, and both write runs in their order.

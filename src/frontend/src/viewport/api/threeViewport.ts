@@ -31,6 +31,7 @@ import type {OverlayLayer} from "./overlayLayer";
 import {createThreeOverlayLayer} from "./threeOverlays";
 import type {ImageLayer} from "./imageLayer";
 import {createThreeImageLayer} from "./threeImages";
+import {beginThreeFrameCapture} from "./threeFrameCapture";
 import {sceneNodeAnimation} from "@/utils/scene/animations/nodeAnimation";
 import {threeModelNodes} from "./threeModelPose";
 import {frameBox} from "@/components/viewer/sceneHelpers/cameraFit";
@@ -276,6 +277,8 @@ export function createThreeViewport(h: ThreeViewportHandles): ViewportApi {
         // module must not pull in at import.
         clearModels: () => void import("@/utils/scene/clearThreeSceneModels").then((m) => m.clearThreeSceneModels()),
         saveScreenshot: (fileName) => void import("@/utils/takeScreenshot").then((m) => m.takeScreenshot(fileName)),
+        // An export's frames, rendered with a copy of the camera at the export's size (./threeFrameCapture.ts).
+        beginFrameCapture: beginThreeFrameCapture,
         modelBounds: () => {
             const box = useModelState.getState().boundingBox;
             return box && !box.isEmpty() ? [box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z] : null;
@@ -345,6 +348,13 @@ export function createThreeViewport(h: ThreeViewportHandles): ViewportApi {
             } else {
                 void h.controls.setLookAt(eye[0], eye[1], eye[2], target[0], target[1], target[2], false);
             }
+            requestRender();
+        },
+        setCameraFov: (fovDeg) => {
+            const camera = getViewerRuntime().camera.current ?? h.camera;
+            if (!(fovDeg > 0) || Math.abs(camera.fov - fovDeg) < 1e-6) return;
+            camera.fov = fovDeg;
+            camera.updateProjectionMatrix();
             requestRender();
         },
         orbitStep: (right, up) =>

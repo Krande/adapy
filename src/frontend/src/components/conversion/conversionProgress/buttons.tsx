@@ -1,10 +1,10 @@
 // The progress toast's small buttons: dismiss, info, and cancel (with its confirmation).
 
 import React, { useState } from "react";
-import { useMeStore } from "@/state/meStore";
 import { useScopeStore, scopeUrlPart } from "@/state/scopeStore";
 import { viewerApi } from "@/services/viewerApi";
 import { cancelBrowserJob } from "@/services/compute/browserJobs";
+import { useIsAdmin } from "@/state/role";
 
 // Shared dismiss button. Hit area is 28×28 (Apple HIG min is 44 but
 // the toast is dense; 28 still beats the 24 we shipped with and stays
@@ -57,7 +57,7 @@ export const DismissButton: React.FC<{
 export const InfoButton: React.FC<{title?: string}> = ({
     title = "Open audit log for traceback",
 }) => {
-    const isAdmin = useMeStore((s) => s.isAdmin);
+    const isAdmin = useIsAdmin();
     if (!isAdmin) return null;
     return (
         <a

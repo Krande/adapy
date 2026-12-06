@@ -45,6 +45,7 @@ import {
 } from "@/utils/groups/savedGroups";
 import { hasUnrecordedSources, memberSourceLines } from "@/utils/groups/groupSourceRefs";
 import { isLocalSource } from "@/utils/groups/localSources";
+import { useIsAdmin } from "@/state/role";
 
 const BTN =
   "rounded-sm px-1.5 py-0.5 text-[11px] bg-gray-700 hover:bg-gray-600 text-gray-100 disabled:opacity-50 disabled:cursor-not-allowed";
@@ -138,7 +139,7 @@ const RequestGeometryForm: React.FC<{ scope: string; group: SavedGroup; onClose:
   // The group as it was when the form opened: a list refresh hands back new objects, and
   // resolving again for each would reset the form under the user.
   const [group] = useState(groupAtOpen);
-  const isAdmin = useMeStore((s) => s.isAdmin);
+  const isAdmin = useIsAdmin();
   const pn = useProviderName();
   const [providers, setProviders] = useState<readonly ProviderChoice[] | null>(null);
   const [plan, setPlan] = useState<GroupNodePlan | null>(null);
@@ -391,7 +392,7 @@ const GroupDetails: React.FC<{ scope: string; group: SavedGroup; shared: boolean
   const [note, setNote] = useState<{ tone: "info" | "warn"; text: string } | null>(null);
   const hasNodes = group.members.some((m) => m.target.kind === "node");
   // Asking a provider's workers is an admin's: a member loads what the sweeps keep current.
-  const canRequest = sourcesTabAccess(useMeStore((s) => s.isAdmin)).requests;
+  const canRequest = sourcesTabAccess(useIsAdmin()).requests;
 
   const select = () => {
     const out = selectSavedGroup(group);

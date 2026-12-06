@@ -90,6 +90,32 @@ export function createNativeViewportApi(scene: NativeScene): ViewportApi {
             const picture = scene.capture(SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT);
             if (picture) downloadCanvas(picture, fileName);
         },
+        // An export's frames: the WebGPU drawing buffer held at the export's size, each frame drawn
+        // by the loop first (the clock's tracks, effects and overlays at the moment), then drawn
+        // again and copied in one task.
+        beginFrameCapture: (size) => {
+            const [w, h] = size(scene.captureLimits());
+            scene.beginCapture(w, h);
+            let ended = false;
+            return {
+                width: w,
+                height: h,
+                capture: async (ctx, pose) => {
+                    if (ended) return false;
+                    if (pose) {
+                        scene.setCameraPose([...pose.eye], [...pose.target], 0);
+                        scene.setCameraFov(pose.fovDeg);
+                    }
+                    await scene.drawnFrame();
+                    return scene.captureInto(ctx, w, h);
+                },
+                end: () => {
+                    if (ended) return;
+                    ended = true;
+                    scene.endCapture();
+                },
+            };
+        },
         hideSelected: () => scene.hideSelected(),
         hideOthers: () => scene.hideOthers(),
         showAll: () => scene.showAll(),
@@ -105,6 +131,7 @@ export function createNativeViewportApi(scene: NativeScene): ViewportApi {
         resetCamera: () => scene.home(),
         cameraPose: () => scene.viewPose(),
         setCameraPose: (eye, target, roll) => scene.setCameraPose(eye, target, roll),
+        setCameraFov: (fovDeg) => scene.setCameraFov(fovDeg),
         orbitStep: (right, up) => scene.orbitBy(right * ORBIT_STEP_RAD, up * ORBIT_STEP_RAD),
         panStep: (right, up) => scene.panBy(right * PAN_STEP_FRACTION, up * PAN_STEP_FRACTION),
         objectsCentre: (refs) => scene.objectsCentre(own(refs)),

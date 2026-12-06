@@ -1606,8 +1606,11 @@ async def submit_asset_publish(
 
 @router.get("/scopes/{scope}/assets/staging")
 async def api_asset_staging(
+    request: Request,
+    classify: bool = False,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    _admin: User = Depends(auth_module.require_admin),
 ) -> JSONResponse:
     """What is staged and not yet published, grouped by staging id.
 
@@ -1615,6 +1618,14 @@ async def api_asset_staging(
     never started leave bytes in the scope with nobody's browser remembering them; without this
     the only trace is a prefix nothing lists, and the user re-uploads a file that is already
     there. The store is the memory.
+
+    AN ADMIN'S, as are its delete and the raw file listing (``/assets/files``): the Sources tab
+    shows staging and files to an admin only (``sourcesTabAccess``), and the API says the same --
+    a member reads what is published and granted, not a scope's raw bytes. 403 otherwise.
+
+    ``?classify=1`` adds each group's ``class`` (``publishable`` / ``orphaned`` / ``in_use``), the
+    ``reason``, its ``newest`` write and the export it belongs to (``staging_report``), and a
+    ``totals`` block of bytes and counts per class -- what the Sources tab's staging view shows.
     """
     prefix = f"{ASSET_PREFIX}/{STAGING_SEGMENT}/"
     entries = await ctx.storage.list_prefix(scope_obj, prefix)
@@ -1627,22 +1638,72 @@ async def api_asset_staging(
         group = staged.setdefault(staging_id, {"staging_id": staging_id, "files": [], "size": 0})
         group["files"].append({"file": filename, "key": entry.key, "size": getattr(entry, "size", None)})
         group["size"] += getattr(entry, "size", 0) or 0
-    return JSONResponse({"staged": [staged[k] for k in sorted(staged)]})
+    if not classify:
+        return JSONResponse({"staged": [staged[k] for k in sorted(staged)]})
+    from ..staging_report import staging_report
+
+    pool = getattr(request.app.state, "db_pool", None)
+    report = {r["staging_id"]: r for r in await staging_report(pool, ctx.storage, scope_obj)}
+    totals: dict[str, dict] = {}
+    rows = []
+    for sid in sorted(staged, key=lambda s: (report.get(s) or {}).get("newest") or "", reverse=True):
+        r = report.get(sid) or {}
+        row = {
+            **staged[sid],
+            **{k: r.get(k) for k in ("class", "reason", "newest", "collection", "target", "produced_at")},
+        }
+        rows.append(row)
+        t = totals.setdefault(row["class"] or "unknown", {"groups": 0, "bytes": 0})
+        t["groups"] += 1
+        t["bytes"] += row["size"]
+    return JSONResponse({"staged": rows, "totals": totals})
 
 
 @router.delete("/scopes/{scope}/assets/staging")
 async def api_asset_staging_delete(
     request: Request,
     staging_id: str | None = None,
+    only: str | None = None,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
-    user: User = Depends(auth_module.current_user),
+    user: User = Depends(auth_module.require_admin),
 ) -> JSONResponse:
-    """Delete what is staged and not yet published: everything, or one ``staging_id``. Nothing
-    references staging, so this never touches a published revision. Batched, so clearing thousands
-    of files is a few backend calls; ``failed`` lists the keys that remain."""
+    """Delete what is staged and not yet published: everything, or one ``staging_id``, or -- with
+    ``only=orphaned`` -- every group classified orphaned RIGHT NOW (``staging_report``: no export
+    names it, or a newer export exists), never a publishable or in-use one. Nothing references
+    staging, so this never touches a published revision. Batched, so clearing thousands of files is
+    a few backend calls; ``failed`` lists the keys that remain."""
     if staging_id is not None and (not staging_id or "/" in staging_id or staging_id in (".", "..")):
         raise HTTPException(status_code=400, detail=f"{staging_id!r} is not a staging id")
+    if only is not None and only != "orphaned":
+        raise HTTPException(status_code=400, detail="'only' is 'orphaned' or absent")
+    if only is not None:
+        from ..staging_report import staging_report
+
+        pool = getattr(request.app.state, "db_pool", None)
+        orphaned = {
+            r["staging_id"] for r in await staging_report(pool, ctx.storage, scope_obj) if r["class"] == "orphaned"
+        }
+        if staging_id is not None:
+            orphaned &= {staging_id}
+        prefix = f"{ASSET_PREFIX}/{STAGING_SEGMENT}/"
+        keys = [
+            e.key
+            for e in await ctx.storage.list_prefix(scope_obj, prefix)
+            if e.key[len(prefix) :].partition("/")[0] in orphaned
+        ]
+        failed = await ctx.storage.delete_many(scope_obj, keys) if keys else []
+        await ctx.audit(
+            request,
+            user,
+            scope_obj,
+            "asset_staging_delete",
+            key=f"{prefix}?only=orphaned",
+            status="error" if failed else "done",
+        )
+        return JSONResponse(
+            {"ok": not failed, "deleted": len(keys) - len(failed), "groups": len(orphaned), "failed": failed}
+        )
     prefix = staged_prefix(staging_id) if staging_id else f"{ASSET_PREFIX}/{STAGING_SEGMENT}/"
     keys = [e.key for e in await ctx.storage.list_prefix(scope_obj, prefix)]
     failed = await ctx.storage.delete_many(scope_obj, keys) if keys else []
@@ -1725,6 +1786,7 @@ def _classify_asset_file(key: str) -> dict | None:
 async def api_asset_files(
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
+    _admin: User = Depends(auth_module.require_admin),
 ) -> JSONResponse:
     """Every file in this scope's asset areas -- published, staged and cached builds -- with size
     and time, each classified (see :func:`_classify_asset_file`). What a "manage files" view lists;
@@ -1757,7 +1819,7 @@ async def api_asset_file_delete(
     request: Request,
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
-    user: User = Depends(auth_module.current_user),
+    user: User = Depends(auth_module.require_admin),
 ) -> JSONResponse:
     """Delete ONE staged file or cached-build file. A published file is refused with 409 naming the
     revision it belongs to: it goes only with that revision, through the unpublish route, which

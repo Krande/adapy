@@ -161,6 +161,27 @@ def section_centroid_offset_local(section, strict: bool = True) -> np.ndarray:
     return np.array([0.0, 0.0, dz], dtype=float)
 
 
+def beam_no_offset_reference() -> str:
+    """What a beam that states no offset (no ``e1``/``e2``, justification NA/UNSET) has on its node line:
+    ``"centroid"`` (the default, as GeniE) or ``"origin"`` (the profile origin: an angle's web top, a T's
+    mid-height). ``Config().geom_beam_no_offset_reference``; every consumer of the no-offset rule reads it
+    here, so the solid, the COG, the FEM eccentricity and the exporters agree."""
+    from ada.config import BEAM_NO_OFFSET_REFERENCES, Config, _beam_no_offset_reference
+
+    value = getattr(Config(), "geom_beam_no_offset_reference", BEAM_NO_OFFSET_REFERENCES[0])
+    return _beam_no_offset_reference(value)
+
+
+def no_offset_node_line_local(section, strict: bool = False) -> np.ndarray:
+    """Where the node line of a beam that states no offset sits against the profile origin, as local
+    ``(x, y, z)``: the centroid's place (:func:`section_centroid_offset_local`) under ``"centroid"``, zero
+    under ``"origin"`` (:func:`beam_no_offset_reference`). What a reader that gets the profile's placement
+    from a file (an IFC extrusion's position) moves it by to find the node line."""
+    if beam_no_offset_reference() == "origin":
+        return np.zeros(3)
+    return section_centroid_offset_local(section, strict=strict)
+
+
 class CurveOffsetResult(NamedTuple):
     end1: tuple[float, float, float]
     end2: tuple[float, float, float]
@@ -292,14 +313,19 @@ class OffsetHelper:
                 just = Justification.FLUSH_TOP
 
             if just in (Justification.NA, Justification.UNSET):
-                # No offset stated: the section CENTROID is on the node line -- what "neutral axis" says, what GeniE
-                # does (no GECCEN, and a beam with no curve offset drawn on its centroid) and what the Sesam writer
-                # carries. This was the profile ORIGIN on the node line, so an angle or a T with no offset was drawn,
-                # tied (Abaqus) and written back to GeniE (-0.1354 for an HP220x10) one centroid shift off it.
-                zero = (0.0, 0.0, 0.0)
-                return CurveOffsetResult(end1=zero, end2=zero, avg=zero, is_varying=False)
-
-            if just in (Justification.FLUSH_TOP, Justification.FLUSH_BOTTOM):
+                if beam_no_offset_reference() == "centroid":
+                    # No offset stated: the section CENTROID is on the node line -- what "neutral axis" says, what
+                    # GeniE does (no GECCEN, and a beam with no curve offset drawn on its centroid) and what the Sesam
+                    # writer carries. Before this, the profile ORIGIN was on the node line, so an angle or a T with no
+                    # offset was drawn, tied (Abaqus) and written back to GeniE (-0.1354 for an HP220x10) one
+                    # centroid shift off it.
+                    zero = (0.0, 0.0, 0.0)
+                    return CurveOffsetResult(end1=zero, end2=zero, avg=zero, is_varying=False)
+                # ``geom_beam_no_offset_reference = "origin"``: the profile ORIGIN is on the node line, i.e. a zero
+                # ``e``, and the centroid sits one centroid shift (``section_centroid_offset_local``) off it.
+                e1_abs = np.zeros(3)
+                e2_abs = np.zeros(3)
+            elif just in (Justification.FLUSH_TOP, Justification.FLUSH_BOTTOM):
                 flush_factor = 1.0 if just == Justification.FLUSH_TOP else -1.0
 
                 # --- section-specific rules (match Genie semantics) ---
@@ -313,7 +339,9 @@ class OffsetHelper:
                     else:
                         e_abs = -zv_abs * float(sec0.h)
 
-                elif sec0.type == sec0.TYPES.TUBULAR:
+                elif sec0.type in (sec0.TYPES.TUBULAR, sec0.TYPES.CIRCULAR):
+                    # A round bar has a radius and no h, as a tube (``resolve_justification`` agrees):
+                    # flush top / bottom on its radius, not a TypeError on ``float(None)``.
                     e_abs = flush_factor * zv_abs * float(sec0.r)
 
                 else:
@@ -355,8 +383,11 @@ class OffsetHelper:
         """Whether the beam says where it sits against its nodes: an explicit ``e1``/``e2``, or a
         flush alignment (``justification`` or the GeniE ``aligned_curve_offset`` it was read from).
 
-        A beam that says neither has its centroid on the node line, which is what GeniE does and what
-        the Sesam deck has always carried (no GECCEN).
+        A beam that says neither sits as ``Config().geom_beam_no_offset_reference`` says
+        (:func:`beam_no_offset_reference`): by default its centroid is on the node line, which is what GeniE
+        does and what the Sesam deck has always carried (no GECCEN); under ``"origin"`` its profile origin
+        is, and an angle or a T then carries its centroid shift as an eccentricity
+        (:meth:`centroid_offset_local`).
         """
         if self.beam.e1 is not None or self.beam.e2 is not None:
             return True
@@ -368,13 +399,16 @@ class OffsetHelper:
     def centroid_offset_local(self, axes=None) -> CurveOffsetResult | None:
         """The offset from each end node to the section **centroid**, in the beam's local frame --
         what a FEM eccentricity (Sesam GECCEN) holds. None when the beam states no offset
-        (:meth:`has_offset_intent`).
+        (:meth:`has_offset_intent`) and such a beam has its centroid on the node line (the default
+        ``geom_beam_no_offset_reference``). Under ``"origin"`` a beam that states no offset gets the
+        centroid's place against its profile origin: zero for an I or a box, the centroid shift for an
+        angle or a T.
 
         It is :meth:`curve_offset_local` -- ``-e`` plus the centroid's place against the profile
         origin -- taken in the beam's own, unrotated frame (``axes`` defaults to ``(xvec, yvec, up)``)
         so the caller can carry it to global coordinates with the beam's placement.
         """
-        if not self.has_offset_intent():
+        if not self.has_offset_intent() and beam_no_offset_reference() == "centroid":
             return None
         if axes is None:
             axes = (self.beam.xvec, self.beam.yvec, self.beam.up)
@@ -383,8 +417,9 @@ class OffsetHelper:
     def curve_offset_global(self) -> tuple[np.ndarray, np.ndarray]:
         """The FEM eccentricity of each end as a global vector: from the end node to the section centroid
         (:meth:`centroid_offset_local`), in the absolute system the mesh nodes are in (the placement applied).
-        Zero for a beam that states no offset (:meth:`has_offset_intent`). What the mesher puts on the beam's
-        elements (Sesam GECCEN) and the Code_Aster writer its offset nodes on."""
+        Zero for a beam that states no offset (:meth:`has_offset_intent`) while ``geom_beam_no_offset_reference``
+        is ``"centroid"``; under ``"origin"`` such an angle or T gets its centroid shift. What the mesher puts on
+        the beam's elements (Sesam GECCEN) and the Code_Aster writer its offset nodes on."""
         from ada.api.transforms import to_global_vectors
 
         data = self.centroid_offset_local()

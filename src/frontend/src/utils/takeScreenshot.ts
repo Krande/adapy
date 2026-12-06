@@ -8,43 +8,40 @@ const SCREENSHOT_HEIGHT = 1080;
 
 const DEFAULT_NAME = 'screenshot.png';
 
-/** The screenshot taken from the adacpp WebGPU image, when that renderer is on screen and captures are
- *  handed over to it. False: three.js takes it. */
-function takeAdacppScreenshot(scene: THREE.Scene, camera: THREE.Camera, fileName: string): boolean {
+/** The picture from the adacpp WebGPU image, when that renderer is on screen and captures are
+ *  handed over to it. Null: three.js takes it. */
+function adacppScreenshotCanvas(scene: THREE.Scene, camera: THREE.Camera, width: number, height: number): HTMLCanvasElement | null {
     const viewport = captureViewport();
-    if (!viewport) return false;
+    if (!viewport) return null;
     const canvas = document.createElement('canvas');
-    canvas.width = SCREENSHOT_WIDTH;
-    canvas.height = SCREENSHOT_HEIGHT;
+    canvas.width = width;
+    canvas.height = height;
     const ctx = canvas.getContext('2d');
-    if (!ctx) return false;
+    if (!ctx) return null;
     getViewerRuntime().updateLight.current?.();
-    const cam = cameraForAspect(camera, SCREENSHOT_WIDTH / SCREENSHOT_HEIGHT);
-    if (!viewport.captureInto(ctx, scene, cam, SCREENSHOT_WIDTH, SCREENSHOT_HEIGHT)) return false;
-    downloadCanvas(canvas, fileName);
-    return true;
+    const cam = cameraForAspect(camera, width / height);
+    if (!viewport.captureInto(ctx, scene, cam, width, height)) return null;
+    return canvas;
+}
+
+/** The view as a canvas of `width` x `height`, from whichever renderer is on screen; null when no
+ *  view is up (no renderer, scene or camera yet). */
+export function screenshotCanvas(width = SCREENSHOT_WIDTH, height = SCREENSHOT_HEIGHT): HTMLCanvasElement | null {
+    const renderer = getViewerRuntime().renderer.current;
+    const scene = getViewerRuntime().scene.current;
+    const camera = getViewerRuntime().camera.current;
+    if (!renderer || !scene || !camera) return null;
+    return adacppScreenshotCanvas(scene, camera, width, height) ?? renderHighResCanvas(renderer, scene, camera, false, width, height);
 }
 
 /** Save the view as a PNG, as `fileName`. */
 export async function takeScreenshot(fileName = DEFAULT_NAME) {
-    let renderer = getViewerRuntime().renderer.current;
-    if (!renderer) {
-        console.error("Renderer not found");
+    const canvas = screenshotCanvas();
+    if (!canvas) {
+        console.error("No view to take a screenshot of (renderer, scene or camera missing)");
         return;
     }
-    let scene = getViewerRuntime().scene.current;
-    if (!scene) {
-        console.error("Scene not found");
-        return;
-    }
-    let camera = getViewerRuntime().camera.current;
-    if (!camera) {
-        console.error("Camera not found");
-        return;
-    }
-
-    if (takeAdacppScreenshot(scene, camera, fileName)) return;
-    await takeHighResScreenshot(renderer, scene, camera, false, fileName);
+    downloadCanvas(canvas, fileName);
 }
 
 
@@ -55,9 +52,17 @@ export async function takeHighResScreenshot(
     transparentBackground = false, // <-- optional flag
     fileName = DEFAULT_NAME,
 ) {
-    const width = SCREENSHOT_WIDTH;
-    const height = SCREENSHOT_HEIGHT;
+    downloadCanvas(renderHighResCanvas(renderer, scene, camera, transparentBackground), fileName);
+}
 
+function renderHighResCanvas(
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    camera: THREE.Camera,
+    _transparentBackground = false,
+    width = SCREENSHOT_WIDTH,
+    height = SCREENSHOT_HEIGHT,
+): HTMLCanvasElement {
     const renderTarget = new THREE.WebGLRenderTarget(width, height, {
         type: THREE.UnsignedByteType,
         // As the screen: without it the picture is read back in linear colour, and comes out dark.
@@ -116,8 +121,6 @@ export async function takeHighResScreenshot(
 
     ctx.putImageData(imageData, 0, 0);
 
-    downloadCanvas(tempCanvas, fileName);
-
     renderer.setRenderTarget(originalRenderTarget);
     renderer.setSize(originalSize.x, originalSize.y);
 
@@ -127,4 +130,5 @@ export async function takeHighResScreenshot(
     }
 
     renderTarget.dispose();
+    return tempCanvas;
 }

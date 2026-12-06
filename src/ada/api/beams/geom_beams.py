@@ -7,9 +7,9 @@ import numpy as np
 import ada.geom.curves
 import ada.geom.solids as geo_so
 import ada.geom.surfaces as geo_su
+from ada.config import logger
 from ada.core.vector_transforms import transform_csys_to_csys
 from ada.geom import Geometry
-from ada.geom.booleans import BooleanOperation
 from ada.geom.curves import Circle, Edge
 from ada.geom.direction import Direction
 from ada.geom.placement import Axis2Placement3D
@@ -104,9 +104,16 @@ def straight_beam_frame(beam: Beam | PipeSegStraight) -> BeamFrame:
         oz1 = oz1 - cgz + float(beam.section.h) / 2.0
         oz2 = oz2 - cgz + float(beam.section.h) / 2.0
 
-    # Offset endpoints in GLOBAL space using current axes
-    p1_off = p1 + ox1 * xvec + oy1 * yvec + oz1 * up
-    p2_off = p2 + ox2 * xvec + oy2 * yvec + oz2 * up
+    # Offset endpoints in GLOBAL space along the beam's LOCAL axes. ``beam.up`` is the up the beam was
+    # given, which need not be square to an inclined member's axis (a brace with up = global Z), so the
+    # local z is rebuilt square to it: a local-z offset -- the centroid shift of an angle or a T among
+    # them -- along the raw up would also slide the member along its own axis and leave its centroid
+    # off the node line (an inclined HP200x10 at 30 degrees: 61 mm along the axis, 16 mm off the line).
+    up_local = _cross3(xvec, yvec)
+    n_up = np.linalg.norm(up_local)
+    up_local = up_local / n_up if n_up > 1e-12 else up
+    p1_off = p1 + ox1 * xvec + oy1 * yvec + oz1 * up_local
+    p2_off = p2 + ox2 * xvec + oy2 * yvec + oz2 * up_local
 
     # New axis & length derived from offset endpoints (this is what fixes Bm3/Bm4/Bm6 visuals)
     v = p2_off - p1_off
@@ -175,7 +182,7 @@ def straight_beam_to_geom(beam: Beam | PipeSegStraight, is_solid=True) -> Geomet
         else:
             raise NotImplementedError(f"Beam section type {beam.section.type} not implemented")
 
-    geom.bool_operations = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in beam.booleans]
+    geom.bool_operations = [x.operation(beam) for x in beam.booleans]
     return geom
 
 
@@ -228,7 +235,7 @@ def swept_beam_to_solid_geom(beam: BeamSweep) -> Geometry:
         fixed_reference=Direction(*dir_y[0]),
         precomputed_frames=(origins, dir_x, dir_y),
     )
-    booleans = [BooleanOperation(x.primitive.solid_geom(), x.bool_op) for x in beam.booleans]
+    booleans = [x.operation(beam) for x in beam.booleans]
     return Geometry(beam.guid, solid, beam.color, bool_operations=booleans)
 
 
@@ -254,9 +261,15 @@ def section_to_arbitrary_profile_def_with_voids(section: Section, solid=True) ->
         outer_curve = Circle(Axis2Placement3D(), r)
     else:
         sec_profile = section.get_section_profile(is_solid=solid)
-        outer_curve = sec_profile.outer_curve.curve_geom()
+        try:
+            outer_curve = sec_profile.outer_curve.curve_geom()
+        except ValueError as exc:
+            outer_curve = _hull_outline_fallback(section, sec_profile.outer_curve, exc)
         if sec_profile.inner_curve is not None:
-            inner_curves += [sec_profile.inner_curve.curve_geom()]
+            try:
+                inner_curves += [sec_profile.inner_curve.curve_geom()]
+            except ValueError as exc:
+                logger.warning(f"{_section_users(section)}: the void of section {section.name!r} is dropped: {exc}")
 
     if solid:
         profile_type = geo_su.ProfileType.AREA
@@ -264,6 +277,60 @@ def section_to_arbitrary_profile_def_with_voids(section: Section, solid=True) ->
         profile_type = geo_su.ProfileType.CURVE
 
     return geo_su.ArbitraryProfileDef(profile_type, outer_curve, inner_curves, profile_name=section.name)
+
+
+def _section_users(section: Section) -> str:
+    """The objects drawn with ``section``, by name, for a warning: who it is that is drawn differently."""
+    names = [str(getattr(r, "name", r)) for r in (getattr(section, "refs", None) or [])]
+    if not names:
+        return f"section {section.name!r}"
+    more = f" (+{len(names) - 3} more)" if len(names) > 3 else ""
+    return ", ".join(repr(n) for n in names[:3]) + more
+
+
+def _convex_hull_2d(points: np.ndarray) -> np.ndarray:
+    """The counter-clockwise convex hull of 2D ``points`` (Andrew's monotone chain), collinear points dropped."""
+    pts = sorted(set(map(tuple, np.round(points, 12))))
+    if len(pts) < 3:
+        return np.asarray(pts, dtype=float)
+
+    def turn(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower, upper = [], []
+    for p in pts:
+        while len(lower) >= 2 and turn(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    for p in reversed(pts):
+        while len(upper) >= 2 and turn(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    return np.asarray(lower[:-1] + upper[:-1], dtype=float)
+
+
+def _hull_outline_fallback(section: Section, curve, exc: Exception):
+    """The convex hull of ``curve``'s points, straight-edged, for an outline the segment builder could not make
+    a closed curve of -- so the member is drawn, a little fuller than it is, instead of dropped from the whole
+    export. Raises ``exc`` again when the points enclose no area: there is nothing to draw then."""
+    from ada.geom.curves import IndexedPolyCurve
+
+    pts = np.asarray([np.asarray(p, dtype=float)[:2] for p in curve.points2d])
+    hull = _convex_hull_2d(pts)
+    if len(hull) >= 3:
+        x, y = hull[:, 0], hull[:, 1]
+        area = 0.5 * abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+    else:
+        area = 0.0
+    diag = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0))) if len(pts) else 0.0
+    if area <= 1e-12 * diag**2:
+        raise exc
+    logger.warning(
+        f"{_section_users(section)}: the outline of section {section.name!r} could not be built ({exc}); "
+        f"drawn as its convex hull ({len(hull)} corners) instead"
+    )
+    edges = [Edge(Point(*hull[i]), Point(*hull[(i + 1) % len(hull)])) for i in range(len(hull))]
+    return IndexedPolyCurve(edges)
 
 
 def parametric_profile_to_arbitrary(area: geo_su.ProfileDef) -> geo_su.ArbitraryProfileDef:

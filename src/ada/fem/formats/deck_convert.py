@@ -130,12 +130,16 @@ def fem_deck_to_bytes(
             scratch_dir=out_dir,
             overwrite=True,
             write_input_files_only=True,
+            # A deck conversion is a MODEL conversion: one file back, the Sesam .FEM without its Sestra
+            # control file, so its analysis steps are not what is being converted. Asked for, so the Sesam
+            # writer keeps the first analysis's loads and leaves the others out rather than refusing; the
+            # ADA Studio FEA object's export (ada.fem.analysis.export_decks) writes one deck per analysis.
+            metadata={"sesam_omit_steps": True} if fmt == "sesam" else None,
         )
         deck = _find_writer_output(out_dir / name, name, target_ext) or _find_writer_output(out_dir, name, target_ext)
         if deck is None:
             raise ValueError(
-                f"FEA writer ran but no {target_ext} appeared under {out_dir} "
-                "— adapy writer layout may have changed."
+                f"FEA writer ran but no {target_ext} appeared under {out_dir} — adapy writer layout may have changed."
             )
         _progress("ready", 1.0)
         if target_ext.lower() == ".inp":

@@ -8,7 +8,7 @@ const React = (await import("react")).default;
 const { renderToStaticMarkup } = await import("react-dom/server");
 const rb = await import("@/assets/robotBundles");
 const { RobotBundlesView } = await import("@/components/admin/RobotBundlesTab");
-const { parseTabId } = await import("@/components/admin/adminTabs");
+const { parseTabId, shownTab, supersededTabs } = await import("@/components/admin/adminTabs");
 const { PLUGIN_API_VERSION } = await import("@/plugins/registry");
 const { VIEWER_CORE_API_VERSION } = await import("@/viewer-core");
 const { readFileSync } = await import("node:fs");
@@ -272,4 +272,40 @@ test("the tab has a deep link, and the API is on the plugin surface from 1.37.0"
   assert.equal(VIEWER_CORE_API_VERSION, PLUGIN_API_VERSION);
   assert.match(appSource, /export \{ robotBundlesApi, saveBundle \} from "@\/services\/api\/robotBundles"/);
   assert.match(appSource, /export \{ ROBOT_BUNDLE_SCHEMA, ROBOT_BUNDLE_SUFFIX \}/);
+});
+
+// --- one tab: a plugin's robot-asset tab takes the place of this one (1.46.0) ----------------------------
+
+test("a plugin tab that supersedes a core tab takes its place, deep link included", () => {
+  const claim = (id: string, supersedes?: string) => ({ panel: { id }, supersedes });
+  const sup = supersededTabs([
+    claim("plugin-a:robots", "robots"),
+    claim("plugin-b:robots", "robots"),
+    claim("plugin-c:x", "no-such-core-tab"),
+    claim("plugin-d:y"),
+  ]);
+  assert.deepEqual([...sup], [["robots", "plugin-a:robots"]], "core ids only, the first claim wins");
+  assert.equal(shownTab("robots", sup), "plugin-a:robots");
+  assert.equal(shownTab("storage", sup), "storage");
+  // No plugin claims it: core's own tab is there, as before.
+  assert.equal(shownTab("robots", supersededTabs([])), "robots");
+});
+
+test("the Admin panel leaves a superseded core tab out of the strip and draws the shown tab", () => {
+  const panelSource = readFileSync(new URL("../../components/admin/AdminPanel.tsx", import.meta.url), "utf8");
+  assert.match(panelSource, /CORE_TABS\.filter\(\(\{id\}\) => !superseded\.has\(id\)\)/);
+  assert.match(panelSource, /\{id: "robots", label: "Robot bundles"\}/);
+  assert.match(panelSource, /\{shown === "robots" && <RobotBundlesTab\/>\}/);
+  assert.doesNotMatch(panelSource, /\{tab === "\w+" &&/, "core tabs render by the shown tab, never the raw one");
+});
+
+test("the section form draws the same controls framed, without a scrolling body of its own", () => {
+  const embedded = view({ embedded: true });
+  assert.match(embedded, /data-testid="download-selected"/);
+  assert.match(embedded, /data-testid="import-bundle"/);
+  assert.match(embedded, /data-testid="robot-bundles"/);
+  assert.match(embedded, /^<div class="flex flex-col rounded-sm border border-gray-700">/);
+  assert.doesNotMatch(embedded, /overflow-y-auto/);
+  assert.match(view(), /^<div class="flex flex-col h-full">/, "the tab itself fills the panel");
+  assert.match(appSource, /export \{ RobotBundlesSection \} from "@\/components\/admin\/RobotBundlesTab"/);
 });

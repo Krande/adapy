@@ -89,6 +89,14 @@ def _ip_layout_from_int_positions(int_positions) -> list[dict]:
     return layout
 
 
+def _values_are(kind: str | None, results) -> str:
+    """``"index"`` for an eigen field none of whose steps carries a frequency (its step values are the mode
+    numbers -- a Sesam result read without its SESTRA.LIS), else ``"value"``."""
+    if kind == "eigen" and all(getattr(r, "eigen_freq", None) is None for r in results):
+        return "index"
+    return "value"
+
+
 def _classify_field(name: str, sample) -> FieldCategory:
     """Best-effort field-category tag from the field name + the
     sample :class:`FieldData` payload.
@@ -416,7 +424,7 @@ class FEAResultStreamAdapter:
                 # surface explicitly so the source data error is
                 # obvious.
                 raise ValueError(
-                    f"Element block of type {cell_type_str!r} references " f"unknown node id {e.args[0]}."
+                    f"Element block of type {cell_type_str!r} references unknown node id {e.args[0]}."
                 ) from None
             # ElementBlock.identifiers is the per-element label as it
             # appeared in the source FEA file. Forward verbatim so the
@@ -519,6 +527,7 @@ class FEAResultStreamAdapter:
             # step, so either works.
             step_values = [float(r.eigen_freq if r.eigen_freq is not None else r.step) for r in sorted_results]
             components = list(first.components) or [first.name]
+            kind = self._named_case_analysis_kind() or self._result_analysis_kind(sorted_results)
 
             specs.append(
                 FieldSpec(
@@ -530,8 +539,9 @@ class FEAResultStreamAdapter:
                     step_values=step_values,
                     category=_classify_field(name, first),
                     presentation=getattr(first, "presentation", None),
-                    analysis_kind=self._named_case_analysis_kind() or self._result_analysis_kind(sorted_results),
+                    analysis_kind=kind,
                     difference=bool(getattr(first, "difference", False)),
+                    step_values_are=_values_are(kind, sorted_results),
                 )
             )
 
@@ -644,7 +654,7 @@ class FEAResultStreamAdapter:
                 # IP indices are 1-based in the SIF reader; a non-positive
                 # max means the source data is malformed for this field.
                 raise ValueError(
-                    f"element field {name!r} ({elem_type_str}) has non-positive " f"IP indices; cannot determine n_ips."
+                    f"element field {name!r} ({elem_type_str}) has non-positive IP indices; cannot determine n_ips."
                 )
             if vals.shape[0] % n_ips != 0:
                 raise ValueError(
@@ -690,6 +700,7 @@ class FEAResultStreamAdapter:
                     ip_layout=ip_layout,
                     category=_classify_field(name, first),
                     analysis_kind=getattr(self._result, "analysis_kind", None),
+                    step_values_are=_values_are(getattr(self._result, "analysis_kind", None), sorted_items),
                     support={
                         FieldPosition.ELEMENT_NODAL: "element_nodal",
                         FieldPosition.ELEMENT_AVERAGE: "element_average",
@@ -713,8 +724,7 @@ class FEAResultStreamAdapter:
         sorted_items = sorted(items, key=lambda r: r.step)
         if len(sorted_items) != spec.n_steps:
             raise ValueError(
-                f"element field {spec.name!r} step-count drift: spec says "
-                f"{spec.n_steps}, found {len(sorted_items)}."
+                f"element field {spec.name!r} step-count drift: spec says {spec.n_steps}, found {len(sorted_items)}."
             )
 
         n_components = len(spec.components)

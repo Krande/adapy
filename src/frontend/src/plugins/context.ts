@@ -58,6 +58,7 @@ import { makePluginSimulations } from "./pluginSimulations";
 import { makePluginModes } from "./pluginModes";
 import { makePluginAppearance } from "./pluginAppearance";
 import { makePluginEffects } from "./pluginEffects";
+import { makePluginTimeline } from "./pluginTimeline";
 import { makePluginAccess } from "./pluginAccess";
 import { getPlugin } from "./registry";
 import { onSceneCleared } from "./sceneCleared";
@@ -326,6 +327,7 @@ export function makePluginContext(
     modes: makePluginModes((msg) => log("info", msg)),
     appearance: makePluginAppearance((msg) => log("warn", msg)),
     effects: makePluginEffects(pluginId, (msg) => log("warn", msg)),
+    timeline: makePluginTimeline(pluginId),
     access: makePluginAccess(
       () => getPlugin(pluginId)?.accessGate ?? null,
       () => scopeUrlPart(useScopeStore.getState().current),

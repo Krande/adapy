@@ -100,7 +100,13 @@ def _gate_advertised_engines(conversions: list[dict]) -> list[dict]:
     The runnable sets come from ``available_step_glb_pipelines()`` / ``available_tess_tokens()``,
     which gate the adacpp engines on find_spec presence (overlay-robust) rather than an
     import-based native probe — see the note there.
+
+    Nothing to gate, nothing probed: ``available_tess_tokens`` asks adacpp which tracks it compiled,
+    which imports it, and a pool advertising no conversions (``ADA_WORKER_BASE_CONVERSIONS=false``)
+    must not load adacpp just to filter an empty list.
     """
+    if not conversions:
+        return []
     import copy
 
     from ..converter import available_step_glb_pipelines, available_tess_tokens

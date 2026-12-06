@@ -81,8 +81,8 @@ test("the recipes' tooltips and accessible names are the classic top bar's", () 
       aria: ["Toggle procedural cellbuilder panel", "Toggle procedural cellbuilder panel"],
     },
     [CORE_PANEL_IDS.simulations]: {
-      title: ["Toggle robotic simulations panel", "Toggle robotic simulations panel"],
-      aria: ["Toggle robotic simulations panel", "Toggle robotic simulations panel"],
+      title: ["Toggle simulations panel", "Toggle simulations panel"],
+      aria: ["Toggle simulations panel", "Toggle simulations panel"],
     },
   };
   for (const [id, r] of Object.entries(CLASSIC_TOOLBAR)) {

@@ -14,7 +14,7 @@ import * as THREE from "three";
 import {create} from "zustand";
 import {useOptionsStore} from "@/state/optionsStore";
 import {adacppHandover} from "@/state/perfStore";
-import {startRenderer} from "./rendererModule";
+import {describeAdapter, startRenderer} from "./rendererModule";
 import {SceneSync, SPRITE_LAYER} from "./sceneSync";
 
 export {startRendererModule} from "./rendererModule";
@@ -115,11 +115,7 @@ export class AdacppViewport {
             // First child so overlays appended later (gizmo, stats) stay on top.
             container.insertBefore(canvas, container.firstChild);
             const renderer = new module.WebRenderer(`#${canvas.id}`, gpu.getPreferredCanvasFormat());
-            const info = adapter.info;
-            useAdacppRenderStatus.setState({
-                state: "active",
-                adapter: [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(" ") || "WebGPU",
-            });
+            useAdacppRenderStatus.setState({state: "active", adapter: describeAdapter(adapter.info).label});
             return new AdacppViewport(module, renderer, canvas, device);
         } catch (err) {
             const message = err instanceof Error ? err.message : String(err);

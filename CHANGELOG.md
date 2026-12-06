@@ -1,6 +1,33 @@
 # CHANGELOG
 
 
+## v0.196.0 (2026-12-05)
+
+### Features
+
+- E3D member cuts that cut the GENSEC (beam_boolean)
+  ([#654](https://github.com/Krande/adapy/pull/654),
+  [`47d8eb7`](https://github.com/Krande/adapy/commit/47d8eb7ab167037526cfbc6c83808d9562a6f2de))
+
+
+## v0.195.0 (2026-12-05)
+
+### Features
+
+- E3D writer conventions (plate cuts, stepped tapers); beams land where adapy draws them; catalogue
+  alternatives in a useful order ([#653](https://github.com/Krande/adapy/pull/653),
+  [`e40207b`](https://github.com/Krande/adapy/commit/e40207b2913fac3170c3c76586d2d1911f4c1b6f))
+
+
+## v0.194.0 (2026-12-04)
+
+### Features
+
+- **viewer**: Scene cameras with an animation timeline, and a P&ID (DEXPI) bound to a procedural
+  model ([#647](https://github.com/Krande/adapy/pull/647),
+  [`b50c421`](https://github.com/Krande/adapy/commit/b50c421d7019e54dec3132176d83f4dd1fffcec6))
+
+
 ## v0.193.2 (2026-12-03)
 
 ### Bug Fixes

@@ -18,12 +18,12 @@
 import {capabilities} from "@/services/capabilities";
 import {getViewerRuntime} from "@/state/viewerRuntime";
 import {useViewMetricsStore} from "@/state/viewMetricsStore";
-import {useMeStore} from "@/state/meStore";
 import {CallProfiler} from "@/utils/scene/callProfiler";
 import {getDeviceId} from "@/utils/deviceId";
 import {perfOptionsSnapshot} from "@/state/perfStore";
 import {startSpaceMouseProbe, takeSpaceMouseProbe} from "@/utils/spacemouse/spaceMouseDevice";
 import {type Span, summariseInput, summariseLongTasks} from "@/utils/scene/renderInputSummary";
+import { isAdminNow } from "@/state/role";
 
 const WINDOW_MS = 8000; // flush cadence
 const MIN_FRAMES = 30; // don't post a window with too few samples
@@ -86,7 +86,7 @@ class RenderProfiler {
             let on = false;
             try {
                 const st = useViewMetricsStore.getState();
-                on = st.collectRenderMetrics && useMeStore.getState().isAdmin;
+                on = st.collectRenderMetrics && isAdminNow();
                 // Reuse the same "Profile calls" sub-toggle as the load path.
                 this.profileCalls = on && st.profileCalls;
             } catch {

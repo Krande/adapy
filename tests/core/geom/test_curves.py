@@ -118,11 +118,17 @@ def test_a_profile_vertex_written_twice_is_one_corner():
     assert len(repeated.segments) == 5  # four sides and the fillet arc at (2, 1)
 
 
-def test_a_profile_thinner_than_the_point_tolerance_raises_instead_of_dropping_its_ends():
+def test_a_profile_thinner_than_the_point_tolerance_keeps_its_ends():
+    # Its 0.5 mm ends are real edges: the tolerance shrinks to keep them rather than dropping them.
     strip = [(0, 0), (1, 0), (1, 0.0005), (0, 0.0005)]  # 0.5 mm wide, 1 m long
-    with pytest.raises(ValueError, match="tol"):
-        _ = CurvePoly2d(strip).segments
+    assert len(CurvePoly2d(strip).segments) == 4
     assert len(CurvePoly2d(strip, tol=1e-5).segments) == 4
+
+
+def test_a_profile_with_no_area_raises_instead_of_building_nothing():
+    speck = [(0, 0), (1e-12, 0), (1e-12, 1e-12), (0, 1e-12)]
+    with pytest.raises(ValueError, match="no area"):
+        _ = CurvePoly2d(speck).segments
 
 
 def _outline_area(segments) -> float:

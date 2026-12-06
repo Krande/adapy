@@ -1,4 +1,4 @@
-// The Robotic Simulations panel's runs list folds under its heading and starts folded: the heading
+// The Simulations panel's runs list folds under its heading and starts folded: the heading
 // says how many there are, and the list is drawn once the heading is opened.
 import assert from "node:assert/strict";
 import { test } from "node:test";

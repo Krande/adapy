@@ -20,7 +20,15 @@ from ada.config import logger
 
 from .. import db as db_module
 from ..formats.registry import JobContext, resolve
-from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, JOB_STATUS_RUNNING, JobQueue
+from ..queue import (
+    JOB_STATUS_DONE,
+    JOB_STATUS_ERROR,
+    JOB_STATUS_RUNNING,
+    POISON_ERROR_PREFIX,
+    POISON_STAGE,
+    JobQueue,
+    write_progress,
+)
 from ..storage import Storage
 from . import state
 from .audit import _audit_done, _report_job_status_over_api
@@ -88,6 +96,8 @@ def _duplicate_delivery(job, lease_owner: str | None) -> tuple[str, str] | None:
     if job.status in _FINISHED:
         return "drop", f"duplicate delivery of finished job (status {job.status})"
     owner = getattr(job, "lease_owner", None)
+    # By ``lease_at`` alone, never ``updated_at``: a deferral itself stamps ``updated_at``
+    # (``_count_deferred``), so a dead runner would look alive for ever to its own redeliveries.
     if (
         job.status == JOB_STATUS_RUNNING
         and owner
@@ -179,7 +189,7 @@ async def _process_one(
     attempts = delivery_count - int(getattr(job, "deferred_deliveries", 0) or 0)
     if attempts > MAX_DELIVERIES:
         msg = (
-            f"worker exceeded {MAX_DELIVERIES} delivery attempts on this job "
+            f"{POISON_ERROR_PREFIX} {MAX_DELIVERIES} delivery attempts on this job "
             f"(prior runs likely crashed the worker process)."
         )
         # One decision for both records: the error is written only if the job had not finished
@@ -188,7 +198,7 @@ async def _process_one(
             queue,
             job_id,
             status=JOB_STATUS_ERROR,
-            stage="aborted",
+            stage=POISON_STAGE,
             progress=0.0,
             error=msg,
         ):
@@ -328,7 +338,7 @@ def _progress_callback(queue: JobQueue, job_id: str) -> Callable[[str, float], A
             return
         last_kv_write = now
         try:
-            await queue.update(job_id, stage=stage, progress=frac)
+            await write_progress(queue, job_id, stage, frac)
         except Exception:
             logger.debug("queue.update from progress callback failed", exc_info=True)
 

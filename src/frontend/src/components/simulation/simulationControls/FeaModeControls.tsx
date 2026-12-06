@@ -1,7 +1,7 @@
 // The FEA result controls: field, component and step pickers, the transport, the warp and
 // period knobs, and the options (colormap, layer, IP reduction, warp, edge fade, scale).
 
-import React, { useRef, useState, useSyncExternalStore } from "react";
+import React, { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useFeaAnimationStore } from "@/state/feaAnimationStore";
 import { edgeFadeSnapshot, subscribeEdgeFade, useFeaControlActions } from "@/utils/scene/fea/feaControls";
 import { isMirroredWindow } from "@/layout/sceneActions";
@@ -15,6 +15,7 @@ import PlayPauseIcon from "../../icons/PlayPauseIcon";
 import StopIcon from "../../icons/StopIcon";
 import FEMDataPanelIcon from "../../icons/FEMDataPanelIcon";
 import AnimationExportButton from "../AnimationExportButton";
+import FeaResultTimeline from "../FeaResultTimeline";
 import { IS_EMBED_BUILD } from "@/runtime/embedBuild";
 import { FIELD_CONTROL, TRANSPORT_BUTTON, TRANSPORT_BUTTON_ON } from "../controlStyles";
 import DeformScaleIcon from "../../icons/DeformScaleIcon";
@@ -72,6 +73,12 @@ export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultCont
     // Inline there is no room to reveal into: the options are always shown, and the
     // scale settings hang off their button in a popover.
     const optionsOpen = inline || showOptions;
+    // A time history's steps on the timeline editor.
+    const [showTimeline, setShowTimeline] = useState(false);
+    const stepValues = useMemo(
+        () => manifest?.fields.find((f) => f.name_canonical === fieldName)?.steps.map((s) => Number(s.value)) ?? [],
+        [manifest, fieldName],
+    );
     const scaleAnchorRef = useRef<HTMLButtonElement>(null);
 
     const [lo, hi] = range;
@@ -335,6 +342,11 @@ export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultCont
                 )}
             </div>
 
+            {/* A time history's steps on the timeline editor, under its slider (Timeline button). */}
+            {timeHistory && !inline && showTimeline && (
+                <FeaResultTimeline stepValues={stepValues} stepIndex={stepIndex} onStep={onStepChange}/>
+            )}
+
             {/* Row 3 — on the left the actions (play / stop / data panel / export / options),
                 one compact size, packed; on the right how playing is drawn (deformation
                 scale, period, beams as solid). The right group wraps under the buttons on a
@@ -368,6 +380,17 @@ export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultCont
                 </button>
                 {/* The embed has no MP4 encoder (vite.config.embed.ts stubs it out). */}
                 {!mirrored && !IS_EMBED_BUILD && <AnimationExportButton/>}
+                {timeHistory && !inline && (
+                    <button
+                        className={`${TRANSPORT_BUTTON} ${showTimeline ? TRANSPORT_BUTTON_ON : ""}`}
+                        onClick={() => setShowTimeline((v) => !v)}
+                        title="Show the steps on a timeline"
+                        aria-pressed={showTimeline}
+                        data-fea-timeline-toggle="true"
+                    >
+                        ◆
+                    </button>
+                )}
                 {!inline && (
                 <button
                     className={`${TRANSPORT_BUTTON} ${showOptions ? TRANSPORT_BUTTON_ON : ""}`}

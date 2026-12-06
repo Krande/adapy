@@ -177,6 +177,24 @@ test("admin tabs: labelled from asTab, ordered, and gated by activation", () => 
   );
 });
 
+test("an admin tab carries the core tab it takes the place of (1.46.0)", () => {
+  registerPlugin({
+    id: "claims",
+    panels: [
+      { id: "own", region: "admin", asTab: { label: "Own", supersedes: "robots" }, render: () => null },
+      { id: "plain", region: "admin", asTab: { label: "Plain" }, render: () => null },
+    ],
+  });
+  const tabs = getAdminTabs(fakeCtx());
+  assert.deepEqual(
+    tabs.map((t) => [t.panel.id, t.supersedes]),
+    [
+      ["claims:own", "robots"],
+      ["claims:plain", undefined],
+    ],
+  );
+});
+
 test("admin tabs are empty when no plugin contributes one", () => {
   registerPlugin({
     id: "nope",

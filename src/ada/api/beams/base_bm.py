@@ -305,6 +305,17 @@ class Beam(BackendGeom):
         """Returns outer points of beam"""
         p1 = self.n1.p + self.e1 if self.e1 is not None else self.n1.p
         p2 = self.n2.p + self.e2 if self.e2 is not None else self.n2.p
+        if not self.offset_helper.has_offset_intent():
+            # The outline is drawn from the profile ORIGIN; a beam that states no offset has on its node line what
+            # ``Config().geom_beam_no_offset_reference`` says, by default its centroid, one centroid shift off the
+            # origin for an angle or a T (as the solid, ``straight_beam_frame``, draws it).
+            from ada.api.beams.justification import no_offset_node_line_local
+
+            dz = float(no_offset_node_line_local(self.section, strict=False)[2])
+            if dz != 0.0:
+                up = np.asarray(self.up, dtype=float)
+                p1 = Point(*(np.asarray(p1, dtype=float) - dz * up))
+                p2 = Point(*(np.asarray(p2, dtype=float) - dz * up))
         nodes_p1 = self.get_outer_points_at_point(p1)
         nodes_p2 = self.get_outer_points_at_point(p2)
 

@@ -50,6 +50,7 @@ const GALLERY = "Gallery walk";
 const BUILDER = "Procedural cellbuilder";
 const TYPED = "Procedural cellbuilder: typed values";
 const PLAYBACK = "Playback";
+const ANIMATION = "Animation";
 
 /** The digit keys `from` to `to`, as a `range`. */
 const digits = (from: number, to: number): ShortcutKeys[] => Array.from({ length: to - from + 1 }, (_, i) => String(from + i));
@@ -64,6 +65,12 @@ export const CORE_SHORTCUT_GROUPS: ReadonlyArray<{ group: string; when: string }
   {
     group: TYPED,
     when: "While a value is being typed in the cell builder: an extrude (E), a loft resize (S), a placement (digits in add mode), an equipment insert or an opening (O)",
+  },
+  {
+    group: ANIMATION,
+    when:
+      "Active whenever the viewer has focus: the scene cameras and their keys on the playback clock (the Timeline panel). " +
+      "In the timeline editor: Delete removes the selected keys, Ctrl+C / Ctrl+V copy them and paste them at the playhead, Ctrl+A selects all",
   },
   {
     group: PLAYBACK,
@@ -309,6 +316,15 @@ export const CORE_SHORTCUTS: readonly CoreShortcutDef[] = [
   { id: "core:typed-backspace", keys: "Backspace", label: "Delete the last character typed", group: TYPED, local: true },
   { id: "core:typed-enter", keys: "Enter", label: "Commit (an opening: the next stage, then commit)", group: TYPED, local: true },
   { id: "core:typed-escape", keys: "Escape", label: "Cancel the entry", group: TYPED, local: true },
+  // Animation -- dispatched (state/animation/cameraActions.ts; bound in viewerShortcuts.ts, on both viewports).
+  { id: "core:anim-insert-key", keys: "K", label: "Key the camera (looked through, else selected) at the playhead; with none, add one from the view", group: ANIMATION },
+  { id: "core:anim-delete-key", keys: "Alt+K", label: "Delete the selected keys, or the camera's key at the playhead", group: ANIMATION },
+  { id: "core:anim-toggle-record", keys: "Alt+R", label: "Record a camera take: the clock plays and the view's camera is recorded into the camera; again to stop", group: ANIMATION },
+  { id: "core:anim-look-through", keys: "Alt+V", label: "Step into the selected camera (look through it), or back out to the free view", group: ANIMATION },
+  { id: "core:anim-add-camera", keys: "Alt+C", label: "Add a scene camera where the view is", group: ANIMATION },
+  { id: "core:anim-next-key", keys: "Alt+ArrowUp", label: "Go to the next key on the timeline", group: ANIMATION },
+  { id: "core:anim-prev-key", keys: "Alt+ArrowDown", label: "Go to the previous key on the timeline", group: ANIMATION },
+  { id: "core:anim-timeline", keys: "Alt+T", label: "Open / close the Timeline panel (cameras and keys)", group: ANIMATION },
   // Playback -- local (components/playback/playbackKeys.ts): taken while the transport is on screen.
   { id: "core:playback-step-back", keys: "ArrowLeft", label: "Step back by the step size (1 frame: the previous recorded sample)", group: PLAYBACK, local: true },
   { id: "core:playback-step-forward", keys: "ArrowRight", label: "Step forward by the step size (1 frame: the next recorded sample)", group: PLAYBACK, local: true },
@@ -318,4 +334,5 @@ export const CORE_SHORTCUTS: readonly CoreShortcutDef[] = [
   { id: "core:playback-step-forward-fine", keys: "Alt+ArrowRight", label: "Step forward a tenth of the step size", group: PLAYBACK, local: true },
   { id: "core:playback-prev-marker", keys: "[", label: "Go to the previous marker on the timeline", group: PLAYBACK, local: true, reserves: true },
   { id: "core:playback-next-marker", keys: "]", label: "Go to the next marker on the timeline", group: PLAYBACK, local: true, reserves: true },
+  { id: "core:playback-stop", keys: "Ctrl+.", label: "Stop and close the animated sequence on the transport (only while one is)", group: PLAYBACK, local: true },
 ];

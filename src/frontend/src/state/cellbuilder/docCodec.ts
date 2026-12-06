@@ -356,6 +356,40 @@ export function loftMembersFromDoc(doc: ProceduralDoc): LoftMemberDoc[] {
 }
 
 
+/** The keys of a system row the builder edits; everything else rides in `extras`. */
+const SYSTEM_OWN_KEYS = new Set(["NAME", "TYPE", "MEDIUM", "NOMINAL_DIAMETER", "CONNECTIONS"]);
+
+/** A system row's keys the builder does not edit (METADATA, STRUCTURE_NAME, ...),
+ * or undefined when it has none. */
+export function systemExtras(row: Record<string, unknown>): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(row)) {
+    if (!SYSTEM_OWN_KEYS.has(k) && v !== undefined && v !== null) out[k] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** A builder system as the committed doc's row (the inverse of systemsFromDoc). */
+export function systemToDoc(sys: BuilderSystem): Record<string, unknown> {
+  return {
+    ...(sys.extras ?? {}),
+    NAME: sys.name,
+    TYPE: sys.type,
+    MEDIUM: sys.medium ?? null,
+    ...(sys.nominalDiameter ? { NOMINAL_DIAMETER: sys.nominalDiameter } : {}),
+    CONNECTIONS: sys.connections.map((c) =>
+      c.site
+        ? {
+            SITE: c.site,
+            POSITION: c.position ?? [0, 0, 0],
+            DIRECTION: c.direction ?? "IN",
+            DIRECTION_VECTOR: c.directionVector ?? [0, 0, 1],
+          }
+        : { EQUIPMENT: c.equipment, PORT: c.port },
+    ),
+  };
+}
+
 export function systemsFromDoc(doc: ProceduralDoc): Record<string, BuilderSystem> {
   const out: Record<string, BuilderSystem> = {};
   for (const s of doc.systems ?? []) {
@@ -363,11 +397,15 @@ export function systemsFromDoc(doc: ProceduralDoc): Record<string, BuilderSystem
     const conns = Array.isArray(s.CONNECTIONS)
       ? (s.CONNECTIONS as Record<string, unknown>[])
       : [];
+    const extras = systemExtras(s as Record<string, unknown>);
+    const nominal = Number(s.NOMINAL_DIAMETER);
     out[id] = {
       id,
       name: String(s.NAME ?? id),
       type: (typeof s.TYPE === "string" ? s.TYPE : "piping") as SystemType,
       medium: typeof s.MEDIUM === "string" ? s.MEDIUM : undefined,
+      ...(Number.isFinite(nominal) && nominal > 0 ? { nominalDiameter: nominal } : {}),
+      ...(extras ? { extras } : {}),
       connections: conns.map((c) =>
         c.SITE
           ? {

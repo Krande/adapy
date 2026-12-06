@@ -7,6 +7,7 @@
  * references of the undoable maps, so pushing one is cheap.
  */
 
+import {isSequenceModel} from "@/state/animation/sequenceModel";
 import {pushSnapshot, redoStep, undoStep} from "@/utils/cellbuilder/history";
 import type {BuilderCell, BuilderSelection, ModelSnapshot} from "./types";
 import type {CellBuilderSet, CellBuilderSlice, CellBuilderState} from "./state";
@@ -47,6 +48,8 @@ export function makeWithHistory(set: CellBuilderSet) {
     updater: (s: CellBuilderState) => Partial<CellBuilderState>,
   ) =>
     set((s) => {
+      // A sequence's replayed model takes no edits (state/animation/sequenceModel.ts).
+      if (isSequenceModel(s.active as {modelId: string} | null)) return {};
       const partial = updater(s);
       // No-op updater (e.g. target cell gone) -> no state change, no history.
       if (!partial || Object.keys(partial).length === 0) return {};
@@ -77,8 +80,10 @@ export const createHistorySlice: CellBuilderSlice<HistorySlice> = (set) => {
     past: [],
     future: [],
     txDepth: 0,
+    // The user's own undo stack stays theirs while a sequence replays: given back with their model.
     undo: () =>
       set((s) => {
+        if (isSequenceModel(s.active as {modelId: string} | null)) return {};
         const step = undoStep(s, snapshot(s), HISTORY_LIMIT);
         if (!step) return {};
         return {
@@ -97,6 +102,7 @@ export const createHistorySlice: CellBuilderSlice<HistorySlice> = (set) => {
       }),
     redo: () =>
       set((s) => {
+        if (isSequenceModel(s.active as {modelId: string} | null)) return {};
         const step = redoStep(s, snapshot(s), HISTORY_LIMIT);
         if (!step) return {};
         return {

@@ -1,5 +1,43 @@
 import React, {useCallback, useEffect, useState} from "react";
 import {AuditIssue, AuditIssueRecheckStart, viewerApi} from "@/services/viewerApi";
+import type {HeldBackFailure} from "@/services/api/adminAudit";
+
+/** The failures the bot holds back (environment, input): in the audit log, never posted. */
+export const HeldBackSection: React.FC<{held: readonly HeldBackFailure[]}> = ({held}) => {
+    if (!held.length) return null;
+    return (
+        <div className="space-y-1" data-held-back>
+            <h3 className="text-xs font-semibold text-gray-200">Held back, not posted (last 30 days)</h3>
+            <p className="text-[11px] text-gray-500">
+                Environment failures (a locked project, a refused account, nobody signed in, a project on no
+                share, every copy blocked by access) are for an operator, input failures for the file&apos;s
+                owner: no code change fixes them, so the bot records them here instead of opening issues.
+            </p>
+            <table className="w-full text-xs text-gray-300">
+                <thead className="text-gray-500 text-left">
+                    <tr>
+                        <th className="py-1 pr-2 font-normal">Class</th>
+                        <th className="py-1 pr-2 font-normal">Failure</th>
+                        <th className="py-1 pr-2 font-normal">Seen</th>
+                        <th className="py-1 font-normal">Where</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {held.map((h) => (
+                        <tr key={h.fp} className="border-t border-gray-800 align-top">
+                            <td className="py-1 pr-2" title={h.why}>{h.class}</td>
+                            <td className="py-1 pr-2">
+                                <span className="text-gray-500">{h.conversion}</span> {h.example}
+                            </td>
+                            <td className="py-1 pr-2 tabular-nums" title={h.last_seen ?? ""}>{h.count}×</td>
+                            <td className="py-1 text-gray-400">{h.subjects.join(", ")}</td>
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </div>
+    );
+};
 
 // Open audit issues on the configured forge, each with a Recheck button.
 //
@@ -38,12 +76,14 @@ const AuditIssuesSection: React.FC = () => {
     const [busy, setBusy] = useState<string | null>(null); // fp, or "*" for recheck-all
     const [notice, setNotice] = useState<string | null>(null);
     const [skipped, setSkipped] = useState<Record<string, string[]>>({});
+    const [held, setHeld] = useState<HeldBackFailure[]>([]);
 
     const load = useCallback(async () => {
         try {
             const r = await viewerApi.adminAuditIssues();
             setConfigured(r.configured);
             setIssues(r.issues);
+            setHeld(r.held ?? []);
             setErr(null);
         } catch (e) {
             setErr((e as Error).message || "load failed");
@@ -74,7 +114,13 @@ const AuditIssuesSection: React.FC = () => {
         }
     }, [load]);
 
-    if (!configured) return null;
+    if (!configured) {
+        return held.length ? (
+            <div className="px-4 py-3 max-w-3xl space-y-3 border-t border-gray-700">
+                <HeldBackSection held={held} />
+            </div>
+        ) : null;
+    }
 
     return (
         <div className="px-4 py-3 max-w-3xl space-y-3 border-t border-gray-700">
@@ -166,6 +212,7 @@ const AuditIssuesSection: React.FC = () => {
                     </tbody>
                 </table>
             )}
+            <HeldBackSection held={held} />
         </div>
     );
 };

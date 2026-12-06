@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pathlib
 
-from ..converter import LEGACY_CONVERT_EXTS
+from ..converter import legacy_convert_exts
 from ..formats.registry import synthetic_kinds
 
 
@@ -50,7 +50,9 @@ def misroute_reason(
     if target_format in synthetic_kinds():
         return None
     ext = pathlib.PurePosixPath(source_key).suffix.lower()
-    legacy_ok = ext in LEGACY_CONVERT_EXTS and (ext_allow_set is None or ext in ext_allow_set)
+    # Read here, not at import: computing it registers the converters (see converter.py), which a
+    # synthetic-kind pool that returned above never needs.
+    legacy_ok = ext in legacy_convert_exts() and (ext_allow_set is None or ext in ext_allow_set)
     if ext in source_ext_set or legacy_ok:
         return None
     return (

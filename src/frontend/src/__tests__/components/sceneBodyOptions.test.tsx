@@ -37,15 +37,15 @@ test("without options the panel renders as with an empty options object", () => 
     assert.equal(render({}), plain);
     assert.equal(render({ arrangement: "tabs", femTab: false, loadedTitle: "Loaded models" }), plain);
     // The strip shows groups; Model is one tab, so no second strip.
-    assert.deepEqual(tabLabels(plain), ["Model", "View", "Measure", "Tools"]);
+    assert.deepEqual(tabLabels(plain), ["Model", "View", "Measure", "Tools", "Sequences"]);
     assert.match(plain, /<span>Loaded models<\/span>/);
     assert.match(plain, /No models loaded\./);
 });
 
 test("tabs picks and orders the tabs; hiddenTabs leaves some out", () => {
-    assert.deepEqual(tabLabels(render({ tabs: ["tools", "model"] })), ["Tools", "Model"]);
+    assert.deepEqual(tabLabels(render({ tabs: ["tools", "model"] })), ["Tools", "Model", "Sequences"]);
     // View loses its tabs, so the group goes too.
-    assert.deepEqual(tabLabels(render({ hiddenTabs: ["overlays", "clip", "mesh"] })), ["Model", "Measure", "Tools"]);
+    assert.deepEqual(tabLabels(render({ hiddenTabs: ["overlays", "clip", "mesh"] })), ["Model", "Measure", "Tools", "Sequences"]);
 });
 
 test("the Scene panel has no Joints group: its tabs are the Connections panel's", () => {
@@ -72,12 +72,12 @@ test("a group of several tabs shows them in a second strip, on the one the mode 
     setServerState(useSceneInfoStore, { mode: "section" });
     try {
         const html = render();
-        assert.deepEqual(tabLabels(html), ["Model", "View", "Measure", "Tools", "Overlays", "Clip", "Mesh"]);
+        assert.deepEqual(tabLabels(html), ["Model", "View", "Measure", "Tools", "Sequences", "Overlays", "Clip", "Mesh"]);
         assert.match(html, /role="tablist" aria-label="View section"/);
         assert.match(html, /aria-selected="true"[^>]*>View</);
         assert.match(html, /aria-selected="true"[^>]*>Clip</);
         // Hidden tabs leave the group's strip, and a group down to one tab draws none.
-        assert.deepEqual(tabLabels(render({ hiddenTabs: ["overlays", "mesh"] })), ["Model", "View", "Measure", "Tools"]);
+        assert.deepEqual(tabLabels(render({ hiddenTabs: ["overlays", "mesh"] })), ["Model", "View", "Measure", "Tools", "Sequences"]);
     } finally {
         setServerState(useSceneInfoStore, { mode: "info" });
     }
@@ -87,7 +87,7 @@ test("the FEM tab is offered only when asked for, and only while there is FE con
     assert.deepEqual(tabLabels(render({ femTab: true })), tabLabels(render()));
     setServerState(useFeaAnimationStore, { sessionActive: true });
     try {
-        assert.deepEqual(tabLabels(render({ femTab: true })), ["Model", "View", "FEM", "Measure", "Tools"]);
+        assert.deepEqual(tabLabels(render({ femTab: true })), ["Model", "View", "FEM", "Measure", "Tools", "Sequences"]);
         assert.doesNotMatch(render(), /FEM/);
         setServerState(useSceneInfoStore, { mode: "fem" });
         assert.match(render({ femTab: true }), /aria-selected="true"[^>]*><span[^>]*><\/span>FEM</);
@@ -111,7 +111,7 @@ test("the Measure tab is a group of its own, opened by its mode, with its tools"
         assert.match(html, /Snap to corners and edges/);
         assert.match(html, /Lengths in metres \(m\)/);
         // A shell can leave it out.
-        assert.deepEqual(tabLabels(render({ hiddenTabs: ["measure"] })), ["Model", "View", "Tools"]);
+        assert.deepEqual(tabLabels(render({ hiddenTabs: ["measure"] })), ["Model", "View", "Tools", "Sequences"]);
     } finally {
         setServerState(useSceneInfoStore, { mode: "info" });
     }
@@ -139,9 +139,9 @@ test("the loaded list takes a title and an empty state", () => {
 
 test("sceneTabs and activeSceneTab", () => {
     const ids = (t: { id: string }[]) => t.map((x) => x.id);
-    assert.deepEqual(ids(sceneTabs({}, {})), ["model", "overlays", "clip", "mesh", "measure", "tools"]);
-    assert.deepEqual(ids(sceneTabs({ femTab: true }, { fem: true })), ["model", "overlays", "clip", "mesh", "fem", "measure", "tools"]);
-    assert.deepEqual(ids(sceneTabs({ tabs: ["fem", "tools"], femTab: true }, {})), ["tools"], "a contextual tab still needs content");
+    assert.deepEqual(ids(sceneTabs({}, {})), ["model", "overlays", "clip", "mesh", "measure", "tools", "sequences"]);
+    assert.deepEqual(ids(sceneTabs({ femTab: true }, { fem: true })), ["model", "overlays", "clip", "mesh", "fem", "measure", "tools", "sequences"]);
+    assert.deepEqual(ids(sceneTabs({ tabs: ["fem", "tools"], femTab: true }, {})), ["tools", "sequences"], "a contextual tab still needs content");
     const offered = sceneTabs({ tabs: ["tools", "mesh"] }, {});
     assert.equal(activeSceneTab("info", offered), "tools", "with no Model tab the first offered one is active");
     assert.equal(activeSceneTab("mesh", offered), "mesh");
@@ -155,13 +155,30 @@ test("sceneGroups groups the offered tabs, in the order their first tab is offer
         ["view", ["overlays", "clip", "mesh"]],
         ["measure", ["measure"]],
         ["tools", ["tools"]],
+        ["sequences", ["sequences"]],
     ]);
     assert.deepEqual(shape(sceneTabs({ tabs: ["mesh", "tools", "clip"] }, {})), [
         ["view", ["mesh", "clip"]],
         ["tools", ["tools"]],
+        ["sequences", ["sequences"]],
     ]);
     assert.equal(groupOf("mesh"), "view");
     assert.equal(groupOf("tools"), "tools");
+});
+
+test("the Sequences tab is always offered: whatever a shell's tabs or hiddenTabs say, with nothing loaded", () => {
+    const ids = (t: { id: string }[]) => t.map((x) => x.id);
+    assert.ok(ids(sceneTabs({ tabs: ["model"] }, {})).includes("sequences"), "a shell's own list that leaves it out");
+    assert.ok(ids(sceneTabs({ hiddenTabs: ["sequences"] }, {})).includes("sequences"), "a shell's hiddenTabs that names it");
+    assert.ok(ids(sceneTabs({ tabs: [], femTab: true }, {})).includes("sequences"), "an empty list");
+    assert.equal(groupOf("sequences"), "sequences");
+    assert.equal(activeSceneTab("sequences", sceneTabs({}, {})), "sequences", "its mode opens it");
+    setServerState(useSceneInfoStore, { mode: "sequences" });
+    try {
+        assert.match(render(), /aria-selected="true"[^>]*>Sequences</);
+    } finally {
+        setServerState(useSceneInfoStore, { mode: "info" });
+    }
 });
 
 test("shouldStackTabs enters above its threshold and leaves only below a lower one", () => {

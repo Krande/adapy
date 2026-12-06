@@ -10,6 +10,7 @@ import type { ModeBehaviour, ModeGroupId, ModeId } from "@/layout/modes";
 import type { PluginModes } from "../pluginModes";
 import type { PluginAppearance } from "../pluginAppearance";
 import type { PluginEffects } from "../pluginEffects";
+import type { PluginTimeline } from "../pluginTimeline";
 import type { PluginAccess, PluginAccessSpec } from "../pluginAccess";
 import type { SimulationProviderInfo, SimulationRun } from "@/services/api/simulations";
 import type { SceneColorFieldResult, SceneHandle, SidecarFetcher } from "./scene";
@@ -252,6 +253,13 @@ export interface AdaPluginContext {
    * starts by itself. Absent on an older core, so a plugin asks first (`ctx.access?.enabled()`).
    */
   access?: PluginAccess;
+  /**
+   * The animation timeline (1.46.0): `addTrack` (a row of keys on the Timeline panel's editor,
+   * editable when the plugin says how), the clock's play range (`setRange` / `range`), `open()`,
+   * and the scene cameras (`cameras()`, `lookThrough(id | null)`). Absent on an older core, so a
+   * plugin asks first (`ctx.timeline?.addTrack(...)`).
+   */
+  timeline?: PluginTimeline;
   /** Browser-first Pyodide/WASM compute runner, worker-access policy check, and
    * local OPFS/memory artefact publisher. Absent on older cores; guard with
    * optional chaining (`ctx.compute?.dispatchPluginJob(...)`). */
@@ -378,6 +386,13 @@ export interface PanelSlot {
     // shows each as before. Members are ordered by `order`, and the group takes the place of
     // its first member. Only `fem-sidebar` Simulation tabs are grouped.
     group?: string;
+    // (1.46.0) `admin` tabs only: the id of one of core's own Admin tabs this tab takes the
+    // place of ("robots"). While the tab is shown, core leaves its own tab out of the strip
+    // and a deep link to it (`/admin#robots`) opens this one, so one subject has one tab. A
+    // tab that claims core's should carry what core's had: core exports the embeddable part
+    // where there is one (`RobotBundlesSection` on `@/viewer-core/app` for "robots"). An
+    // unknown id is ignored; an older core ignores the field and shows both tabs.
+    supersedes?: string;
   };
 }
 
@@ -517,6 +532,13 @@ export interface SimulationParameterFormArgs {
    * already says what it works on. Absent on a core before it was passed.
    */
   subject?: SimulationFormSubject | null;
+  /**
+   * (1.46.0) Say why the run cannot be started yet (an empty list: it can). While the list is not
+   * empty the Start button is disabled, with the reasons as its tooltip. The server still checks
+   * everything; this only keeps a run that is sure to be refused from being offered. Absent on an
+   * older core: a form then shows its reasons itself and the server refuses the run.
+   */
+  onProblemsChange?: (problems: string[]) => void;
 }
 
 /** The subject a parameter form is told about: what it is and what a person calls it. */

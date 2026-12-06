@@ -15,10 +15,10 @@
 import {useEffect, useRef} from "react";
 import {ApiError, viewerApi} from "@/services/viewerApi";
 import {useCompressionStore} from "@/state/compressionStore";
-import {useMeStore} from "@/state/meStore";
+import { useIsAdmin } from "@/state/role";
 
 export function useCompressionSweepPoll() {
-    const isAdmin = useMeStore((s) => s.isAdmin);
+    const isAdmin = useIsAdmin();
     const setSweeps = useCompressionStore((s) => s.setSweeps);
     const lastIntervalRef = useRef<number | null>(null);
 

@@ -49,6 +49,9 @@ import {
 import {useViewerStores} from "@/state/AdaViewerContext";
 import {usePluginTheme} from "@/state/themeStore";
 
+// Loaded with its first visit: the animated sequences bring the builder's store with them.
+const SequencesTab = React.lazy(() => import("@/components/asset_browser/SequencesTab"));
+
 export type SceneArrangement = "tabs" | "stacked" | "auto";
 
 /** Options of the Scene panel's content. Absent, each leaves the panel as it is. */
@@ -112,6 +115,7 @@ const SceneBody: React.FC<SceneBodyProps> = ({tabs: tabIds, hiddenTabs, femTab =
     // A pop-out window has the Model tab: the others (overlays, tools, clip, mesh, measure) read and change
     // the scene itself, which only the main window has.
     const mirrored = isMirroredWindow();
+    // Sequences too: always offered (`ALWAYS_OFFERED`), whatever a shell's `tabs` / `hiddenTabs` say.
     const tabs = sceneTabs({tabs: tabIds, hiddenTabs, femTab}, ctxAvailable).filter((t) => !mirrored || t.id === "model");
     // Derive the active tab from the store mode, falling back to Model if the
     // stored mode points at a tab that isn't currently available (e.g. Joints
@@ -356,6 +360,10 @@ const TabContent: React.FC<{tab: SceneTab; isMobile: boolean}> = ({tab, isMobile
                     <MeshDistortionSection />
                 ) : tab === "measure" ? (
                     <MeasurePanel />
+                ) : tab === "sequences" ? (
+                    <React.Suspense fallback={<div className="text-xs text-gray-400">Loading…</div>}>
+                        <SequencesTab />
+                    </React.Suspense>
                 ) : (
                     // "fem"; the Joints group's tabs are the Connections panel's (`MOVED_SCENE_TABS`).
                     <FemConceptsPanel />

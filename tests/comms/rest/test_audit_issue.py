@@ -46,13 +46,13 @@ def test_fingerprint_is_deterministic():
     fp1 = fingerprint(
         source_ext=".step",
         target_format="glb",
-        error_msg="UnsupportedFormat",
+        error_msg="ValueError: bad geometry",
         traceback="Traceback...\nFile a.py:1",
     )
     fp2 = fingerprint(
         source_ext=".step",
         target_format="glb",
-        error_msg="UnsupportedFormat",
+        error_msg="ValueError: bad geometry",
         traceback="Traceback...\nFile a.py:1",
     )
     assert fp1 == fp2
@@ -64,7 +64,7 @@ def test_fingerprint_changes_on_real_diffs():
 
     We assert pairwise distinctness so a regression that collapses
     semantically-distinct errors into one bucket shows up here."""
-    base = dict(error_msg="UnsupportedFormat", traceback="frame")
+    base = dict(error_msg="ValueError: bad geometry", traceback="frame")
     a = fingerprint(source_ext=".step", target_format="glb", **base)
     b = fingerprint(source_ext=".ifc", target_format="glb", **base)
     c = fingerprint(source_ext=".step", target_format="ifc", **base)
@@ -239,7 +239,7 @@ def test_issue_body_includes_fingerprint_and_sanitized_source():
         source_ext=".step",
         target_format="glb",
         sanitized_source="corpus:x/file-1234567890",
-        error_msg="UnsupportedFormat",
+        error_msg="ValueError: bad geometry",
         traceback="trace1\ntrace2\ntrace3",
         run_id="run-uuid",
         run_started_at="2026-05-27T00:00:00Z",
@@ -353,7 +353,7 @@ def _job(key, target, error="boom", tb=None, scope_kind="corpus", scope_id="x"):
 def test_sync_run_issues_opens_a_new_issue_per_fingerprint():
     client = _StubClient()
     jobs = [
-        _job("a.step", "glb", error="UnsupportedFormat"),
+        _job("a.step", "glb", error="ValueError: bad geometry"),
         _job("b.step", "ifc", error="OtherError"),
     ]
     summary = asyncio.run(
@@ -373,8 +373,8 @@ def test_sync_run_issues_dedups_same_fingerprint_within_one_run():
     comments (the bot doesn't comment on an issue it just opened)."""
     client = _StubClient()
     jobs = [
-        _job("a.step", "glb", error="UnsupportedFormat"),
-        _job("a2.step", "glb", error="UnsupportedFormat"),  # same fp
+        _job("a.step", "glb", error="ValueError: bad geometry"),
+        _job("a2.step", "glb", error="ValueError: bad geometry"),  # same fp
     ]
     summary = asyncio.run(
         sync_run_issues(
@@ -394,7 +394,7 @@ def test_sync_run_issues_comments_on_existing_label():
     sample_fp = fingerprint(
         source_ext=".step",
         target_format="glb",
-        error_msg="UnsupportedFormat",
+        error_msg="ValueError: bad geometry",
         traceback=None,
     )
     label = fp_label(sample_fp)
@@ -407,12 +407,14 @@ def test_sync_run_issues_comments_on_existing_label():
         sync_run_issues(
             client,
             run={"id": "r2", "started_at": "2026-05-27T00:00:00Z"},
-            failed_jobs=[_job("a.step", "glb", error="UnsupportedFormat")],
+            failed_jobs=[_job("a.step", "glb", error="ValueError: bad geometry")],
         )
     )
     assert summary["opened"] == 0
     assert summary["commented"] == 1
-    assert client.commented[0][0] == 7  # commented on issue #7
+    # The recurrence is counted in issue #7's body, not commented.
+    assert client.updated[0][0] == 7 and "Occurrences" in client.updated[0][1]
+    assert client.commented == []
 
 
 def test_sync_run_issues_per_failure_error_doesnt_abort_run():
@@ -425,7 +427,7 @@ def test_sync_run_issues_per_failure_error_doesnt_abort_run():
                 fingerprint(
                     source_ext=".step",
                     target_format="glb",
-                    error_msg="UnsupportedFormat",
+                    error_msg="ValueError: bad geometry",
                     traceback=None,
                 )
             ):
@@ -434,7 +436,7 @@ def test_sync_run_issues_per_failure_error_doesnt_abort_run():
 
     client = _BrokenLookupClient()
     jobs = [
-        _job("a.step", "glb", error="UnsupportedFormat"),
+        _job("a.step", "glb", error="ValueError: bad geometry"),
         _job("b.step", "ifc", error="OtherError"),
     ]
     summary = asyncio.run(
@@ -458,7 +460,15 @@ def test_sync_run_issues_handles_no_failures():
             failed_jobs=[],
         )
     )
-    assert summary == {"opened": 0, "commented": 0, "reopened": 0, "errors": [], "unique_failures": 0}
+    assert summary == {
+        "opened": 0,
+        "commented": 0,
+        "reopened": 0,
+        "suppressed": 0,
+        "held_back": {},
+        "errors": [],
+        "unique_failures": 0,
+    }
 
 
 # ── M5b: source_label parameterization ─────────────────────────────
@@ -510,7 +520,7 @@ def test_sync_run_issues_forwards_source_label_to_create():
     """The user-conversion path should land an issue body that says
     'user conversion', not 'audit run'."""
     client = _StubClient()
-    job = _job("a.step", "glb", error="UnsupportedFormat")
+    job = _job("a.step", "glb", error="ValueError: bad geometry")
     asyncio.run(
         sync_run_issues(
             client,
@@ -527,7 +537,7 @@ def test_sync_run_issues_forwards_source_label_to_comment():
     sample_fp = fingerprint(
         source_ext=".step",
         target_format="glb",
-        error_msg="UnsupportedFormat",
+        error_msg="ValueError: bad geometry",
         traceback=None,
     )
     label = fp_label(sample_fp)
@@ -540,13 +550,13 @@ def test_sync_run_issues_forwards_source_label_to_comment():
         sync_run_issues(
             client,
             run={"id": "audit-row-9", "started_at": None},
-            failed_jobs=[_job("b.step", "glb", error="UnsupportedFormat")],
+            failed_jobs=[_job("b.step", "glb", error="ValueError: bad geometry")],
             source_label="user conversion",
         )
     )
-    assert client.commented, "expected one comment"
-    _, comment_text = client.commented[0]
-    assert "user conversion" in comment_text
+    # A recurrence on an open issue is counted in its body; no comment is posted.
+    assert client.updated and client.updated[0][0] == 9 and "Occurrences" in client.updated[0][1]
+    assert client.commented == []
 
 
 # ── reopen + skip ──────────────────────────────────────────────────
@@ -636,7 +646,7 @@ def test_concurrent_syncs_of_one_fingerprint_open_one_issue():
     s1, s2 = asyncio.run(both())
     assert len(client.created) == 1
     assert s1["opened"] + s2["opened"] == 1 and s1["commented"] + s2["commented"] == 1
-    assert [n for n, _ in client.commented] == [1]
+    assert [n for n, _ in client.updated] == [1]
 
 
 def test_back_to_back_syncs_use_the_claim_not_the_lagging_search():
@@ -674,7 +684,7 @@ def test_a_stale_claim_falls_back_to_the_search():
     client = _StubClient(existing={label: [{"number": 4, "title": "t", "labels": [label]}]})
     claims = _DurableClaims({_fp_of(): 99})
     summary = asyncio.run(_sync(client, _job("a.step", "glb"), claims=claims))
-    assert summary["commented"] == 1 and client.commented[0][0] == 4
+    assert summary["commented"] == 1 and client.updated[0][0] == 4
     assert claims.numbers[_fp_of()] == 4
 
 
@@ -686,7 +696,7 @@ def test_existing_duplicates_fold_into_the_oldest():
     assert sorted(client.states) == [(6, "closed"), (9, "closed")]
     dup_comments = {n: body for n, body in client.commented if n != 3}
     assert set(dup_comments) == {6, 9} and all("#3" in b for b in dup_comments.values())
-    assert summary["commented"] == 1 and client.commented[-1][0] == 3
+    assert summary["commented"] == 1 and client.updated[-1][0] == 3
     assert claims.numbers[_fp_of()] == 3
 
 

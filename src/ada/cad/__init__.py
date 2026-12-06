@@ -613,11 +613,27 @@ class AdacppBackend:
                 )
             from ada.geom.sweep_frames import swept_area_is_planar_2d
 
+            placed = None
+            if not isinstance(g.directrix, gcu.GradientCurve) and not swept_area_is_planar_2d(area):
+                # A profile already placed in 3D at the path start (PrimSweep): the native
+                # PipeShell below would sweep it where it lies, but its contact mode moves any
+                # section that does not touch the spine -- a profile centred on the path came out
+                # shifted by half its width. Express it in its own plane and carry that plane
+                # along the path instead, as the NGEOM stream does, so both sweep the same solid.
+                from ada.geom.sweep_frames import placed_profile_to_planar
+
+                try:
+                    placed = placed_profile_to_planar(area, g.directrix)
+                except NotImplementedError:
+                    placed = None  # a path that is not lines and arcs: PipeShell below
             if swept_area_is_planar_2d(area) and not isinstance(g.directrix, gcu.GradientCurve):
                 # A flat section (BeamSweep / BeamCurved) must be PLACED at every station of
                 # the path; the native PipeShell below sweeps a wire where it lies (and its
                 # contact mode moves a section centred on the spine off it).
                 shape = self._loft_planar_sweep(g, area)
+            elif placed is not None:
+                flat, origins, dir_x, dir_y = placed
+                shape = self._loft_planar_sweep(g, flat, frames=(origins, dir_x, dir_y))
             else:
                 # MakePipeShell sweeps the profile *wire* (already positioned in 3D
                 # at the directrix start) along the directrix spine.
@@ -1035,11 +1051,11 @@ class AdacppBackend:
             shape = self.boolean(BoolOpEnum.UNION, shape, other)
         return shape
 
-    def _loft_planar_sweep(self, g, area) -> ShapeHandle:
+    def _loft_planar_sweep(self, g, area, frames=None) -> ShapeHandle:
         """A flat section swept along a path: the section is placed at every station of the
         shared sweep frames (``ada.geom.sweep_frames.frames_for_solid`` -- the stations the NGEOM
-        stream and OCC builders use) and lofted (ruled) through them. Each void is lofted the
-        same way and cut out, so a tube stays hollow."""
+        stream and OCC builders use -- or ``frames`` when given) and lofted (ruled) through them.
+        Each void is lofted the same way and cut out, so a tube stays hollow."""
         import numpy as np
 
         from ada.geom.booleans import BoolOpEnum
@@ -1050,7 +1066,7 @@ class AdacppBackend:
             profile_loops_2d,
         )
 
-        origins, dir_x, dir_y = frames_for_solid(g)
+        origins, dir_x, dir_y = frames_for_solid(g) if frames is None else (np.asarray(a, float) for a in frames)
         if len(origins) < 2:
             raise NotImplementedError("FixedReferenceSweptAreaSolid: directrix has < 2 stations")
         loops = profile_loops_2d(area)

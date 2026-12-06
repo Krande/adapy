@@ -33,7 +33,6 @@ import * as THREE from "three";
 import {capabilities} from "@/services/capabilities";
 import {getViewerRuntime} from "@/state/viewerRuntime";
 import {useViewMetricsStore} from "@/state/viewMetricsStore";
-import {useMeStore} from "@/state/meStore";
 import {CallProfiler, type ProfileFrame} from "@/utils/scene/callProfiler";
 import {getDeviceId} from "@/utils/deviceId";
 import {perfOptionsSnapshot} from "@/state/perfStore";
@@ -43,6 +42,7 @@ import {
     findResourceEntry,
     type LongTaskTotals,
 } from "@/utils/scene/loadTimingEntries";
+import { isAdminNow } from "@/state/role";
 
 export type LoadTransport = "presigned" | "relayed" | "blob" | "unknown";
 
@@ -397,7 +397,7 @@ export function beginLoadMetrics(meta: LoadMeta): LoadMetricsRecorder | null {
     try {
         const st = useViewMetricsStore.getState();
         if (!st.collectLoadMetrics) return null;
-        if (!useMeStore.getState().isAdmin) return null;
+        if (!isAdminNow()) return null;
         return new LoadMetricsRecorder(meta, st.profileCalls);
     } catch {
         return null;

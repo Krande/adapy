@@ -57,9 +57,11 @@ from .routes.element_links import router as element_links_router
 from .routes.equipment_types import router as equipment_types_router
 from .routes.export_selection import router as export_selection_router
 from .routes.fea import router as fea_router
+from .routes.fea_objects import router as fea_objects_router
 from .routes.job_storage import router as job_storage_router
 from .routes.local_jobs import apply_launch_limits
 from .routes.local_jobs import router as local_jobs_router
+from .routes.model_actions import router as model_actions_router
 from .routes.plugin_jobs import router as plugin_jobs_router
 from .routes.plugins import router as plugins_router
 from .routes.preferences import router as preferences_router
@@ -239,6 +241,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 db_retention_loop(app.state.db_pool),
                 name="db-retention",
             )
+        # Staging retention: once a day, the orphaned staging older than its setting -- a dry run
+        # that only records what it would delete unless an admin turned that off. Idle until set.
+        app.state.staging_retention_task = None
+        if app.state.db_pool is not None:
+            from .staging_retention import staging_retention_loop
+
+            app.state.staging_retention_task = asyncio.create_task(
+                staging_retention_loop(app.state.db_pool, storage),
+                name="staging-retention",
+            )
         # Stale-worker GC. A pod that crashes / scales down can leave its registry entry behind
         # (unregister_worker is best-effort); without pruning these accumulate and pollute the
         # capability matrix. Drop entries unseen for WORKER_PRUNE_AFTER_S (2 days), checked hourly.
@@ -311,6 +323,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "issue_bot_task",
             "profile_parser_task",
             "db_retention_task",
+            "staging_retention_task",
             "worker_prune_task",
             "worker_registry_task",
             "job_cleanup_task",
@@ -509,6 +522,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # (routes/plugin_jobs.py). No fixed/parameterised path collision with any
     # neighbour, so registration order relative to them doesn't matter.
     api.include_router(plugin_jobs_router)
+    api.include_router(model_actions_router)
 
     # External-source change tracking (routes/source_nodes.py). Same note:
     # ``/scopes/{scope}/source-nodes`` has no fixed/parameterised sibling to
@@ -580,8 +594,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Per-scope catalogs the cellbuilder places by slug, and the procedural-engine registry
     # (routes/equipment_types.py, routes/system_templates.py, routes/procedural_engines.py).
     api.include_router(equipment_types_router)
+    api.include_router(fea_objects_router)
     api.include_router(system_templates_router)
     api.include_router(procedural_engines_router)
+    # Help > Report an issue (routes/issue_reports.py): one fixed path, ``/issue-reports``.
+    from .routes.issue_reports import router as issue_reports_router
+
+    api.include_router(issue_reports_router)
 
     app.include_router(api)
 
@@ -640,6 +659,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     admin.include_router(admin_execution_policy_router)
 
     admin.include_router(admin_storage_router)
+    # The issue-report log (routes/issue_reports.py, Admin > Reports): ``/issue-reports...``.
+    from .routes.issue_reports import admin_router as admin_issue_reports_router
+
+    admin.include_router(admin_issue_reports_router)
 
     app.include_router(admin)
 

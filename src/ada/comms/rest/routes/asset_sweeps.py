@@ -113,6 +113,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import time
 from datetime import datetime, timezone
@@ -149,6 +150,7 @@ from .asset_schedules import (
     APPLY_CHANGES,
     COLLECTION_CHOICES,
     DRIVEN_KINDS,
+    FETCH_WAIT,
     GEOMETRY_COMPARE,
     PREBUILD_MESHES,
     SWEEP,
@@ -167,7 +169,7 @@ from .asset_schedules import (
     targets_setting,
     typed_choice,
 )
-from .assets import staged_by_role, submit_asset_publish
+from .assets import staged_by_role, staged_prefix, submit_asset_publish
 from .deps import (
     RestContext,
     SystemUser,
@@ -411,18 +413,50 @@ async def start_sweep(
 
 #: Upper bound on a sweep's parallel lanes, whatever a provider declares.
 MAX_SWEEP_WIDTH = 16
-#: Upper bound on an entry's own fetch timeout.
-MAX_FETCH_TIMEOUT_S = 24 * 3600
+#: Upper bound on a fetch timeout, whoever sets it. ``ADA_SWEEP_MAX_FETCH_TIMEOUT_S`` raises it for a
+#: deployment whose providers export for longer than a day (a whole project's geometry can).
+MAX_FETCH_TIMEOUT_S = float(os.environ.get("ADA_SWEEP_MAX_FETCH_TIMEOUT_S", "") or 24 * 3600)
+
+#: The run setting an admin raises one sweep's fetch wait with (seconds, or ``{target: seconds}``):
+#: core's own ``FETCH_WAIT`` choice on every sweep (``asset_schedules.FETCH_WAIT_SETTING``).
+FETCH_TIMEOUT_SETTING = FETCH_WAIT
 
 
-def fetch_timeout(entry: dict) -> float:
-    """How long one collection's fetch job may run: the entry's ``fetch_timeout_s`` when it
-    declares one (bounded), else :data:`FETCH_TIMEOUT_S`."""
+def _declared_timeout(value: Any, target: str | None) -> float:
+    """Seconds from a ``fetch_timeout_s`` value: a number, or a map by target (``{"geom": 86400,
+    "default": 28800}`` -- ``"*"`` also names the default). With no target, a map answers its
+    LONGEST value: what a wait for any of the targets must allow. 0 when it says nothing usable."""
+    if isinstance(value, dict):
+        if target is None:
+            return max((_declared_timeout(v, "default") for v in value.values()), default=0.0)
+        for key in (target, "default", "*"):
+            if key is not None and key in value:
+                return _declared_timeout(value[key], None)
+        return 0.0
+    if isinstance(value, bool):
+        return 0.0
     try:
-        declared = float(entry.get("fetch_timeout_s") or 0)
+        seconds = float(value or 0)
     except (TypeError, ValueError):
-        declared = 0
-    return min(declared, MAX_FETCH_TIMEOUT_S) if declared > 0 else FETCH_TIMEOUT_S
+        return 0.0
+    return seconds if seconds > 0 else 0.0
+
+
+def fetch_timeout(entry: dict, target: str | None = None, settings: dict | None = None) -> float:
+    """How long core waits for one collection's fetch job (one target of it): the run's own
+    ``fetch_timeout_s`` setting when an admin set one, else the entry's declared ``fetch_timeout_s``,
+    else :data:`FETCH_TIMEOUT_S`. Either may be a number or a map by target -- a project's geometry
+    can run many times longer than its tree -- and both are bounded by :data:`MAX_FETCH_TIMEOUT_S`."""
+    for source in ((settings or {}).get(FETCH_TIMEOUT_SETTING), entry.get("fetch_timeout_s")):
+        declared = _declared_timeout(source, target)
+        if declared > 0:
+            return min(declared, MAX_FETCH_TIMEOUT_S)
+    return FETCH_TIMEOUT_S
+
+
+def _target_name(target: tuple[str, Any] | None) -> str | None:
+    """The target a ``(setting, value)`` pair names, as ``fetch_timeout_s`` maps are keyed."""
+    return None if target is None else str(target[1])
 
 
 def staging_ids_of(summary: dict) -> list[str]:
@@ -648,7 +682,7 @@ async def _drive(
     # Collections another live run is working on wait here (`waiting`) and are tried again once the
     # lanes have nothing else to start; one still held after BUSY_WAIT_S ends `busy`.
     deferred: dict[int, tuple[str, float]] = {}
-    busy_wait = fetch_timeout(entry) + PUBLISH_TIMEOUT_S
+    busy_wait = fetch_timeout(entry, None, run.get("settings")) + PUBLISH_TIMEOUT_S
     # Set once an item re-queued during the run (`requeue_asset_sweep_item`) is taken up: the run's
     # outcome is then counted from the items, not from the lanes' tally of first attempts.
     requeued = False
@@ -1031,6 +1065,7 @@ async def _fetch_and_publish(
     if target is not None:
         options[target[0]] = target[1]
     options.pop(PREBUILD_MESHES, None)  # core's own: what core does after the publish
+    options.pop(FETCH_WAIT, None)  # core's own: how long core waits, read from the run's settings
     options = await with_collection_choices(pool, run, options, spec, collection, timings)
     # The collection's provider options UNDER the entry's: they add to a request and never
     # change which job it is or which collection. `requested_at` makes it a new job, not a
@@ -1169,11 +1204,19 @@ async def _fetch(
         # start -- its summary (already written, or once it finishes) names what it staged.
         derived_key, fetch_job = reattach["key"], reattach["job_id"]
         timings["reattached_fetch"] = fetch_job
+        if reattach.get("missing"):
+            # Parts its earlier publish already consumed: published then, not failed now.
+            timings["reattached_published"] = list(reattach["missing"])
         await item(fetch_job_id=fetch_job, message=REATTACHED_ITEM)
         if not reattach.get("staged"):
             async with worker_slot(ctx, pool, run, position, spec, item):
                 timings["queued_ms"], timings["fetch_ms"] = await _wait(
-                    ctx, pool, run_id, fetch_job, fetch_timeout(entry), position=position
+                    ctx,
+                    pool,
+                    run_id,
+                    fetch_job,
+                    fetch_timeout(entry, _target_name(target), run.get("settings")),
+                    position=position,
                 )
     else:
         # One of the provider's worker slots, shared by all its runs, for as long as its job runs.
@@ -1193,7 +1236,12 @@ async def _fetch(
                 fetch_job_id=fetch_job, fetch_key=derived_key, fetch_target=None if target is None else target[1]
             )
             timings["queued_ms"], timings["fetch_ms"] = await _wait(
-                ctx, pool, run_id, fetch_job, fetch_timeout(entry), position=position
+                ctx,
+                pool,
+                run_id,
+                fetch_job,
+                fetch_timeout(entry, _target_name(target), run.get("settings")),
+                position=position,
             )
     return derived_key
 
@@ -1220,6 +1268,11 @@ async def _publish_fetched(
     staging_ids = staging_ids_of(summary)
     if not staging_ids:
         raise RuntimeError("the provider's job finished without an asset_staging_id, so there is nothing to publish")
+    # A re-attached fetch whose earlier publish had already consumed some of its parts: those were
+    # published before the interruption (``_reusable_fetch``), so only the rest are published now.
+    already = set(timings.get("reattached_published") or ())
+    if already:
+        staging_ids = [s for s in staging_ids if s not in already]
 
     # Several staged parts (a provider that stages a collection in pieces) are published one
     # after another; one that fails is counted and the rest still publish.
@@ -1669,10 +1722,19 @@ async def _reusable_fetch(ctx: RestContext, item: dict) -> dict | None:
         return None
     hint = {"job_id": job_id, "key": key, "target": item.get("fetch_target")}
     try:
-        await ctx.storage.get_bytes(PROVIDER_STORE, key)
-        return {**hint, "staged": True}
+        raw = await ctx.storage.get_bytes(PROVIDER_STORE, key)
     except Exception:  # noqa: BLE001 - no summary yet: is the job still going?
-        pass
+        raw = None
+    if raw is not None:
+        # A summary is not enough: what it staged must still BE staged. A publish clears the staging
+        # it consumed (``consumed_staging``), so an item that was publishing when the driver stopped
+        # may name staging that is already published and gone -- re-attaching to it published
+        # nothing and failed with "404: nothing staged". All of it gone: fetch again. Part of it
+        # gone (a multi-part export interrupted mid-publish): those parts were published already.
+        missing = await _missing_staging(ctx, _json_of(raw))
+        if missing is None:
+            return None
+        return {**hint, "staged": True, "missing": missing}
     if item.get("status") != "fetching":
         return None  # it was publishing, so its fetch had answered -- and the answer is gone
     try:
@@ -1683,6 +1745,26 @@ async def _reusable_fetch(ctx: RestContext, item: dict) -> dict | None:
     if state in ("", "done", "error", "failed", "cancelled"):
         return None  # gone, or "done" with no summary: nothing to wait for
     return {**hint, "staged": False}
+
+
+async def _missing_staging(ctx: RestContext, summary: Any) -> list[str] | None:
+    """The staging ids ``summary`` names that are no longer staged: ``[]`` when all are there (or it
+    staged nothing -- unchanged, nothing), the gone ones when only some are, and None when every one
+    is gone (re-attaching to it would publish nothing)."""
+    if not isinstance(summary, dict) or summary.get("asset_unchanged") is True or summary.get("asset_nothing") is True:
+        return []
+    ids = staging_ids_of(summary)
+    if not ids:
+        return []
+    gone = []
+    for sid in ids:
+        try:
+            present = await ctx.storage.list_prefix(PROVIDER_STORE, staged_prefix(sid))
+        except Exception:  # noqa: BLE001 - unknown is treated as present: the publish will say
+            present = [True]
+        if not present:
+            gone.append(sid)
+    return None if len(gone) == len(ids) else gone
 
 
 #: Item states a resume finds "in flight" -- a provider job may be behind them.

@@ -417,6 +417,9 @@ export interface RobotBundlesViewProps {
     onChoices: (c: RobotImportChoices) => void;
     onImport: () => void;
     onCancelImport: () => void;
+    /** Drawn as a section of another tab (a plugin's robot-asset tab, `RobotBundlesSection`): framed,
+     * as tall as its content, the host tab scrolling it. Otherwise the whole tab, scrolling itself. */
+    embedded?: boolean;
 }
 
 export const RobotBundlesView: React.FC<RobotBundlesViewProps> = (p) => {
@@ -471,7 +474,8 @@ export const RobotBundlesView: React.FC<RobotBundlesViewProps> = (p) => {
             error={p.error}
             errorClassName="px-4 py-2 text-red-300 text-xs border-b border-gray-700 break-words"
             loading={p.loading && !p.list}
-            bodyClassName="flex-1 min-h-0 overflow-y-auto overflow-x-hidden"
+            className={p.embedded ? "flex flex-col rounded-sm border border-gray-700" : undefined}
+            bodyClassName={p.embedded ? "min-w-0" : "flex-1 min-h-0 overflow-y-auto overflow-x-hidden"}
         >
             <div className="px-4 py-3 space-y-3 max-w-4xl" data-testid="robot-bundles">
                 {p.exporting && <Progress value={null} label="Preparing the bundle…"/>}
@@ -516,7 +520,13 @@ export const RobotBundlesView: React.FC<RobotBundlesViewProps> = (p) => {
     );
 };
 
-const RobotBundlesTab: React.FC = () => {
+/** What a host tab passes to `RobotBundlesSection`. */
+export interface RobotBundlesSectionProps {
+    /** Called after an import wrote robots, so the host's own list can read the store again. */
+    onImported?: () => void;
+}
+
+const RobotBundlesPanel: React.FC<RobotBundlesSectionProps & {embedded: boolean}> = ({embedded, onImported}) => {
     const [list, setList] = useState<RobotAssetList | null>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -581,6 +591,7 @@ const RobotBundlesTab: React.FC = () => {
             const result = await robotBundlesApi.applyImport(preview.upload_id, choices);
             setImportState({phase: "done", fileName, result});
             void refresh();
+            onImported?.();
         } catch (e) {
             setError((e as Error).message);
             setImportState({phase: "preview", fileName, preview, choices});
@@ -594,6 +605,7 @@ const RobotBundlesTab: React.FC = () => {
 
     return (
         <RobotBundlesView
+            embedded={embedded}
             list={list}
             loading={loading}
             error={error}
@@ -613,5 +625,14 @@ const RobotBundlesTab: React.FC = () => {
         />
     );
 };
+
+/** Core's own Admin tab ("Robot bundles", `#robots`), shown while no plugin's tab claims it. */
+const RobotBundlesTab: React.FC = () => <RobotBundlesPanel embedded={false}/>;
+
+/** The same download and import as a section of a plugin's robot-asset Admin tab (plugin API 1.46.0):
+ * that tab carries `asTab.supersedes: "robots"`, and core leaves its own tab out while it is shown. */
+export const RobotBundlesSection: React.FC<RobotBundlesSectionProps> = ({onImported}) => (
+    <RobotBundlesPanel embedded onImported={onImported}/>
+);
 
 export default RobotBundlesTab;

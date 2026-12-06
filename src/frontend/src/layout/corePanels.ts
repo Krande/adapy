@@ -31,6 +31,7 @@ import { hasEmbeddedDoc, useCellBuilderStore } from "@/state/cellBuilderStore";
 import { useComponentControlsStore } from "@/state/componentControlsStore";
 import { useConnectionsOfferStore } from "@/state/connectionsOfferStore";
 import { useConsoleLogStore } from "@/state/consoleLogStore";
+import { useCompileLogPanelStore } from "@/state/compileLogPanelStore";
 import { useEquipmentCatalogStore } from "@/state/equipmentCatalogStore";
 import { useFeaAnimationStore } from "@/state/feaAnimationStore";
 import { useFemConceptsStore } from "@/state/femConceptsStore";
@@ -65,6 +66,7 @@ import { layerCount, subscribeLayers } from "@/state/layerRegistry";
 import { useLayersPanelStore } from "@/state/layersPanelStore";
 import { playbackClock } from "@/state/playbackClock";
 import { useRunConsoleStore } from "@/state/runConsoleStore";
+import { useTimelinePanelStore } from "@/state/animation/timelinePanelStore";
 import { bindStoreFlag, watchStores } from "./bindings";
 import { CLASSIC_PRESET_ID, CLASSIC_ZONES } from "./layout";
 import type { PanelBinding, PanelBodyLoader, PanelPlacement, PanelProps, PanelSpec } from "./panel";
@@ -304,6 +306,13 @@ export function corePanelSpecs(): PanelSpec[] {
       capabilities: { mirrored: true },
       placement: column(40),
       toolbar: { order: 70 },
+      // The animated sequences, a tab of this panel in every mode (`sceneTabs`' `ALWAYS_OFFERED`):
+      // the palette's "Sequences" opens the panel on it from anywhere.
+      tabs: [{ id: "sequences", label: "Sequences", aliases: ["animated sequences", "recordings", "record sequence"] }],
+      selectTab: (tabId) => {
+        if (tabId === "sequences") useSceneInfoStore.getState().setMode("sequences");
+        else console.warn(`[layout] Scene panel: unknown tab "${tabId}"`);
+      },
     },
     {
       id: CORE_PANEL_IDS.wsStatus,
@@ -462,10 +471,12 @@ export function corePanelSpecs(): PanelSpec[] {
       placement: column(100),
     },
     {
-      // What the page has logged. No top-bar button: found with Ctrl+K ("Console") or View > Panels.
+      // What the page has logged. Off by default, no top-bar button: found with Ctrl+K ("Console")
+      // or View > Panels. It opens in a window of its own (the log needs room), dockable from there.
       id: CORE_PANEL_IDS.console,
       title: "Console",
-      hint: "Toggle the console",
+      hint: "Toggle the browser console log",
+      aliases: ["log", "browser console", "errors"],
       body: classicBody(CORE_PANEL_IDS.console),
       content: classicContent(CORE_PANEL_IDS.console),
       binding: bindStoreFlag(
@@ -474,7 +485,40 @@ export function corePanelSpecs(): PanelSpec[] {
         (open, s) => s.setIsVisible(open),
       ),
       available: () => true,
-      placement: column(110),
+      // The log scrolls within the room the panel is given.
+      capabilities: { fill: true },
+      placement: classic({
+        zone: CLASSIC_ZONES.menuColumn,
+        order: 110,
+        startFloated: true,
+        float: { w: 640, h: 380 },
+        floatAt: { right: 12, top: 96, maxHeight: 0.6 },
+      }),
+    },
+    {
+      // The last procedural compile: its state and the engine's messages, fed by core's compile job
+      // runner (the builder's store). No top-bar button: Ctrl+K ("Compile log") or View > Panels.
+      // It starts in a window over the view, as the Console does, and docks like any panel.
+      id: CORE_PANEL_IDS.compileLog,
+      title: "Compile log",
+      hint: "Toggle the procedural compile log",
+      aliases: ["engine log", "build log", "compile errors"],
+      body: classicBody(CORE_PANEL_IDS.compileLog),
+      content: classicContent(CORE_PANEL_IDS.compileLog),
+      binding: bindStoreFlag(
+        useCompileLogPanelStore,
+        (s) => s.panelOpen,
+        (open, s) => s.setPanelOpen(open),
+      ),
+      available: () => true,
+      capabilities: { fill: true },
+      placement: classic({
+        zone: CLASSIC_ZONES.menuColumn,
+        order: 115,
+        startFloated: true,
+        float: { w: 560, h: 360 },
+        floatAt: { right: 12, top: 120, maxHeight: 0.6 },
+      }),
     },
     {
       // The in-viewer admin window (Options' "Admin panel", Shift+P).
@@ -521,9 +565,9 @@ export function corePanelSpecs(): PanelSpec[] {
       // every scope switch: AuthGate, state/simulationScopeSync) -- so runs whose provider has no
       // worker online can still be replayed, and a deployment with neither shows no button for it.
       id: CORE_PANEL_IDS.simulations,
-      title: "Robotic Simulations",
+      title: "Simulations",
       icon: SimulationRunsIcon,
-      hint: "Toggle robotic simulations panel",
+      hint: "Toggle simulations panel",
       body: classicBody(CORE_PANEL_IDS.simulations),
       content: classicContent(CORE_PANEL_IDS.simulations),
       watch: watchStores(useSimulationStore),
@@ -585,6 +629,30 @@ export function corePanelSpecs(): PanelSpec[] {
         startFloated: true,
         float: { w: 440, h: 480 },
         floatAt: { right: 12, top: 56, maxHeight: 0.62 },
+      }),
+    },
+    {
+      // The scene cameras and the animation timeline editor (components/timeline). Offered with a
+      // view: a camera is made from it. No top-bar button: the palette, the panel menus and the
+      // Animation shortcuts open it. It starts in a window over the view, wide, as a timeline is.
+      id: CORE_PANEL_IDS.timeline,
+      title: "Timeline",
+      hint: "Toggle the cameras and animation timeline",
+      body: classicBody(CORE_PANEL_IDS.timeline),
+      content: classicContent(CORE_PANEL_IDS.timeline),
+      binding: bindStoreFlag(
+        useTimelinePanelStore,
+        (s) => s.panelOpen,
+        (open, s) => s.setPanelOpen(open),
+      ),
+      capabilities: { fill: true },
+      constraints: { requiresCanvas: true },
+      placement: classic({
+        zone: CLASSIC_ZONES.menuColumn,
+        order: 140,
+        startFloated: true,
+        float: { w: 760, h: 340 },
+        floatAt: { right: 12, top: 56, maxHeight: 0.6 },
       }),
     },
   ];

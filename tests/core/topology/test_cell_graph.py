@@ -44,6 +44,41 @@ def test_cellgraph_from_faces_two_abutting_boxes():
     assert len(cg.get_internal_walls()) == 1
 
 
+def test_internal_faces_come_in_graph_order_whatever_the_guids():
+    """Callers number the internal walls / decks in the order these return them (deck1, bh1, ...),
+    so it must be the graph's own (cells, then each cell's faces), not the order of a set of faces
+    hashed by their random guids, which changed from one process to the next."""
+    from ada.core.guid import create_guid
+
+    faces = []
+    for i in range(3):
+        for j in range(2):
+            for k in range(2):
+                faces += _box_faces((i, j, k), (i + 1, j + 1, k + 1))
+    cg = CellGraph.from_faces(faces)
+
+    pos = {id(f): (ci, fi) for ci, c in enumerate(cg.cells) for fi, f in enumerate(c.faces)}
+
+    def key(face):
+        conn = face.shared_face_connection
+        return min(pos[id(conn.face1)], pos[id(conn.face2)])
+
+    def snapshot():
+        return [pos[id(f)] for f in cg.get_internal_walls()], [pos[id(f)] for f in cg.get_internal_floors()]
+
+    walls, floors = snapshot()
+    assert len(walls) == 4 * 2 + 3 * 2  # x-walls between the 3 columns, y-walls between the 2 rows
+    assert len(floors) == 3 * 2
+    for got in (cg.get_internal_walls(), cg.get_internal_floors()):
+        assert [key(f) for f in got] == sorted(key(f) for f in got)
+
+    for _ in range(5):
+        for c in cg.cells:
+            for f in c.faces:
+                f.guid = create_guid()
+        assert snapshot() == (walls, floors)
+
+
 def test_cellgraph_from_prim_boxes_carries_metadata():
     boxes = [
         ada.PrimBox("RoomA", (0, 0, 0), (1, 1, 1), metadata={"NAME": "RoomA", "PRIORITY": 1}),

@@ -16,7 +16,14 @@ import asyncpg
 from ada.config import logger
 
 from .. import db as db_module
-from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job, JobQueue
+from ..queue import (
+    JOB_STATUS_DONE,
+    JOB_STATUS_ERROR,
+    Job,
+    JobQueue,
+    write_finished,
+    write_progress,
+)
 from ..storage import Storage
 from ..worker.audit import _audit_done
 from ..worker.memory import _read_self_proc_io, _read_self_rusage, _read_self_vmhwm_kb
@@ -105,7 +112,9 @@ async def _run_plugin_job(
     sync_storage = _SyncStorageFacade(storage, scope, loop, db_pool)
 
     async def _aprog(stage: str, frac: float) -> None:
-        await queue.update(job_id, stage=stage, progress=max(0.1, min(0.95, float(frac))))
+        # Compare-and-set (`write_progress`): a plugin reports progress often, and a plain write
+        # put back the lease refreshes and deferred-delivery counts made between its read and write.
+        await write_progress(queue, job_id, stage, max(0.1, min(0.95, float(frac))))
 
     def _sync_on_progress(stage: str, frac: float) -> None:
         # The plugin calls this synchronously from the executor thread; hop it
@@ -281,7 +290,7 @@ async def _run_plugin_job(
         return metrics
 
     try:
-        await queue.update(job_id, stage="plugin", progress=0.10)
+        await write_progress(queue, job_id, "plugin", 0.10)
         summary = await loop.run_in_executor(None, _invoke)
     except Exception as exc:
         # Distinguish a user-cancel (poller tripped the event, plugin bailed
@@ -312,7 +321,7 @@ async def _run_plugin_job(
             poller.cancel()
 
     try:
-        await queue.update(job_id, stage="upload", progress=0.95)
+        await write_progress(queue, job_id, "upload", 0.95)
         payload = summary if isinstance(summary, dict) else {"result": summary}
         await storage.put_bytes(scope, job.derived_key, json.dumps(payload).encode("utf-8"), content_encoding="gzip")
     except Exception as exc:
@@ -321,7 +330,15 @@ async def _run_plugin_job(
         await _audit_done(db_pool, job_id, "error", str(exc), started_at)
         return
 
-    await queue.update(job_id, status=JOB_STATUS_DONE, stage="ready", progress=1.0, error=None)
+    # The work's own outcome, stored with its summary: it wins over the poison-pill guard's
+    # "exceeded N delivery attempts" (`write_finished`), which is a verdict on deliveries -- a long
+    # job whose lease refreshes were lost was redelivered and written off while this delivery ran on.
+    if not await write_finished(queue, job_id, status=JOB_STATUS_DONE, stage="ready", progress=1.0, error=None):
+        logger.warning(
+            "worker: plugin_job %s finished job %s, but the job had already ended; its summary is stored",
+            plugin_id,
+            job_id,
+        )
     # Success was the ONE outcome that logged nothing. Cancel, failure and a
     # failed summary upload each say so, so a job that simply worked was the
     # only case where "picked up job X" stayed the last word on it -- which

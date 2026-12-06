@@ -140,6 +140,40 @@ test("a clear of the scene takes the shown joints at once; a replace that keeps 
   assert.equal(useJointFocusStore.getState().joints.length, 0);
 });
 
+test("Highlight welds labels and colours a joint's welds as Inspect does, without its member axes, and off puts them back", async () => {
+  const { useConnectionBuilderStore } = await import("@/state/connectionBuilderStore");
+  const { areWeldsHighlighted, weldHighlightOverlays } = await import("@/state/jointFocusStore");
+  const inspect = useConnectionBuilderStore.getState().overlays;
+  const focus = useJointFocusStore.getState();
+  focus.highlightWelds(FILE, "j1", true);
+  const joint = useJointFocusStore.getState().joints[0];
+  assert.deepEqual(joint.overlays, weldHighlightOverlays(inspect));
+  assert.equal(joint.overlays.weldColour, inspect.weldColour, "Inspect's weld colour");
+  assert.ok(areWeldsHighlighted(useJointFocusStore.getState().joints, FILE, "j1"));
+  assert.equal(drawFocusedJoints(), 1, "the weld's label, no member axis");
+  assert.equal(rec.lines.length, 0);
+  assert.deepEqual(rec.labels[0].position, [10, 20, 31]);
+  assert.deepEqual([...(rec.marks.at(-1)?.get("m1")?.keys() ?? [])], ["7"], "j1's weld in the weld colour");
+  focus.highlightWelds(FILE, "j1", false);
+  assert.ok(!areWeldsHighlighted(useJointFocusStore.getState().joints, FILE, "j1"));
+  assert.equal(drawFocusedJoints(), 0);
+  assert.deepEqual([...(rec.marks.at(-1)?.get("m1")?.keys() ?? [])], [], "the weld colour is gone");
+});
+
+test("Highlight welds on a joint already shown keeps its other switches", async () => {
+  const { areWeldsHighlighted } = await import("@/state/jointFocusStore");
+  const focus = useJointFocusStore.getState();
+  focus.focus(FILE, "j1");
+  focus.setOverlay(FILE, "j1", "axes", true);
+  focus.setOverlay(FILE, "j1", "showWelds", false);
+  focus.setOverlay(FILE, "j1", "welds", false);
+  assert.ok(!areWeldsHighlighted(useJointFocusStore.getState().joints, FILE, "j1"));
+  focus.highlightWelds(FILE, "j1", true);
+  const o = useJointFocusStore.getState().joints[0].overlays;
+  assert.ok(o.axes && o.welds && o.showWelds && o.tintWelds, "its axes stay; its welds are shown, labelled and coloured");
+  assert.equal(useJointFocusStore.getState().joints.length, 1);
+});
+
 test("a joint whose model is not on screen draws nothing", () => {
   useJointFocusStore.getState().focus("elsewhere.glb", "j1");
   assert.equal(drawFocusedJoints(), 0);

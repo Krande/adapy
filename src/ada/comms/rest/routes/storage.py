@@ -407,6 +407,7 @@ async def api_scope_blob_put(
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     from ..converter import (
+        is_animated_sequence_key,
         is_derived_key,
         is_image_asset_key,
         is_published_asset_key,
@@ -421,8 +422,24 @@ async def api_scope_blob_put(
     clean = key.lstrip("/")
     if not clean:
         raise HTTPException(status_code=400, detail="empty key")
+    plugin_upload = False
     if is_derived_key(clean):
-        raise HTTPException(status_code=403, detail="cannot write to _derived/")
+        # A plugin may take files a desktop client produces under its own _derived/<plugin>/ prefix
+        # (its spec's ``client_uploads``, routes.model_actions); every other _derived/ key is the
+        # server's.
+        from .model_actions import client_upload_allowed, derived_plugin_id, plugin_spec
+
+        pid = derived_plugin_id(clean)
+        cl_size = request.headers.get("content-length")
+        refusal = client_upload_allowed(
+            await plugin_spec(ctx, pid) if pid else None,
+            pid or "",
+            clean,
+            int(cl_size) if cl_size and cl_size.isdigit() else None,
+        )
+        if refusal is not None:
+            raise HTTPException(status_code=403, detail=refusal)
+        plugin_upload = True
     if is_simulation_key(clean):
         raise HTTPException(status_code=403, detail="cannot write to _simulations/")
     _reject_preference_key(clean)
@@ -433,11 +450,13 @@ async def api_scope_blob_put(
     # image files only (is_image_asset_key). Viewer-written
     # scope state (``_groups/``) is exempt for the same reason: it is never converted.
     if (
-        not is_versions_artefact_key(clean)
+        not plugin_upload
+        and not is_versions_artefact_key(clean)
         and not is_published_asset_key(clean)
         and not is_image_asset_key(clean)
         and not is_scope_state_key(clean)
         and not is_subject_key(clean)
+        and not is_animated_sequence_key(clean)
         and not await is_accepted_source(ctx.queue, ctx.worker_registry, clean)
     ):
         raise HTTPException(status_code=415, detail=f"unsupported file type: {clean}")

@@ -7,6 +7,7 @@ import React, {Suspense} from "react";
 import {closeCoreDialog, useCoreDialog, type CoreDialogRequest} from "./coreDialogs";
 
 const AboutDialog = React.lazy(() => import("@/components/ui/AboutDialog"));
+const ReportIssueDialog = React.lazy(() => import("@/components/ui/ReportIssueDialog"));
 const ExportDialog = React.lazy(() => import("@/components/export/ExportDialog"));
 const ObjectColourDialog = React.lazy(() => import("@/components/ui/ObjectColourDialog"));
 
@@ -19,6 +20,8 @@ export const CoreDialogsHost: React.FC<{only?: readonly CoreDialogRequest["kind"
         <Suspense fallback={null}>
             {open.kind === "about" ? (
                 <AboutDialog onClose={closeCoreDialog} />
+            ) : open.kind === "report-issue" ? (
+                <ReportIssueDialog onClose={closeCoreDialog} />
             ) : open.kind === "object-colour" ? (
                 <ObjectColourDialog onClose={closeCoreDialog} />
             ) : (

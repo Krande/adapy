@@ -41,6 +41,8 @@ export interface LayoutStoreState {
   setCustomisablePanels(on: boolean, shell?: string): void;
   /** Freeze (lock) or unfreeze the layout of UI shell `shell` (core's own UI by default). */
   setUiFreeze(on: boolean, shell?: string): void;
+  /** Clean panels on or off (`LayoutPrefs.cleanPanels`). */
+  setCleanPanels(on: boolean): void;
   /** Bind shortcut `id` to `chord`, leave it with no key (`null`), or back to its default (`undefined`). */
   setKeyOverride(id: string, chord: string | null | undefined): void;
   /** Every shortcut back to its default. */
@@ -126,6 +128,7 @@ export function migrateLayoutPrefs(raw: unknown): LayoutPrefs {
     }
     if (Object.keys(global).length) prefs.globalPanels = global;
   }
+  if (r.cleanPanels === true) prefs.cleanPanels = true;
   return prefs;
 }
 
@@ -202,6 +205,11 @@ export function createLayoutStore(): StoreApi<LayoutStoreState> {
         if (typeof _legacy === "boolean" && !("core" in byShell)) byShell.core = _legacy;
         byShell[shell] = on;
         setPrefs({ ...prefs, customisablePanelsByShell: byShell });
+      },
+      setCleanPanels(on) {
+        const { cleanPanels: was, ...prefs } = get().prefs;
+        if (!!was === on) return;
+        setPrefs(on ? { ...prefs, cleanPanels: true } : prefs);
       },
       removeDoc(preset, context) {
         const key = layoutDocKey(preset, context);

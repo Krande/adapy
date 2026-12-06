@@ -95,12 +95,11 @@ def is_fea_artefact_source(src_key_or_path) -> bool:
     return suffix in FEA_ARTEFACT_SOURCE_EXTS
 
 
-# ``TARGET_FORMATS`` is computed at the bottom of this module from
-# :class:`ConverterRegistry.all_targets` once every ``@converter``
-# registration has fired. Module-level so other code can
-# ``from .converter import TARGET_FORMATS`` without paying a method
-# call on every check. The set's content is the same shape it always
-# was (no leading dots; ``{"glb", "ifc", "xml", ...}``).
+# ``TARGET_FORMATS`` is the facade's snapshot of
+# :class:`ConverterRegistry.all_targets`, taken on first access once the
+# built-in families have registered (see ``converter.target_formats``).
+# The set's content is the same shape it always was (no leading dots;
+# ``{"glb", "ifc", "xml", ...}``).
 
 
 def _ext(key: str) -> str:
@@ -171,7 +170,7 @@ _FEA_ARTEFACT_SUFFIX = ".fea/"
 # labels, ...) instead of serving its old artefacts forever. A pinned copy of
 # ``ada.fem.results.artefacts.FEA_BAKE_VERSION`` — the slim API container
 # cannot import ada.fem — kept equal by a test.
-EXPECTED_FEA_BAKE_VERSION = 6
+EXPECTED_FEA_BAKE_VERSION = 7
 
 
 #: How much of a stored manifest's DECOMPRESSED head the API reads to find its
@@ -477,6 +476,19 @@ def is_scope_state_key(key: str) -> bool:
     return key.lstrip("/").startswith(SCOPE_STATE_PREFIXES)
 
 
+# The viewer's animated sequences (a recording of a modelling session and its camera, replayed on the
+# viewer's timeline): ``animated-sequences/<name>.sequence.json``, written by the viewer, and the
+# compiled results a sequence shows copied beside it (``<name>.files/*.glb``, an accepted source
+# already). A user's file -- listed in the folder, opened from the Timeline panel -- but a ``.json``
+# no converter reads, so the upload route exempts it from the source-extension whitelist.
+ANIMATED_SEQUENCES_PREFIX = "animated-sequences/"
+
+
+def is_animated_sequence_key(key: str) -> bool:
+    clean = key.lstrip("/")
+    return clean.startswith(ANIMATED_SEQUENCES_PREFIX) and clean.lower().endswith(".sequence.json")
+
+
 def is_subject_key(key: str) -> bool:
     """A simulation subject's file (``<name>.<kind>.json``, ``ada.simulation.subjects``): a ``.json``
     no converter reads, put through the blob route by whatever offers the subject -- a studio
@@ -485,6 +497,8 @@ def is_subject_key(key: str) -> bool:
     from ada.simulation.subjects import SUBJECT_KINDS
 
     name = key.lstrip("/").rsplit("/", 1)[-1].lower()
+    if name.endswith(".adafea"):  # an ADA Studio FEA object (ada.simulation.fea_object): a fem-model subject
+        return True
     return any(name.endswith(f".{kind}.json") or name.endswith(f".{kind}.json.gz") for kind in SUBJECT_KINDS)
 
 
@@ -581,9 +595,9 @@ def is_fea_result_key(key: str) -> bool:
 def _target_formats() -> frozenset[str]:
     """The facade's ``TARGET_FORMATS`` snapshot (taken once every built-in family has registered),
     read at call time so this module carries no import-time dependency on the facade."""
-    from ..converter import TARGET_FORMATS
+    from ..converter import target_formats
 
-    return TARGET_FORMATS
+    return target_formats()
 
 
 #: Per-file siblings written BESIDE a user file (not under ``_derived/``): the export provenance

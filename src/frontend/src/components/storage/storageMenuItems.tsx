@@ -26,6 +26,9 @@ export interface FileMenuContext extends PlacementMenuContext {
     onDownload?: () => void;
     /** Offered only when the host converts files. */
     onConvert?: () => void;
+    /** A finite element mesh (`fem-model` subject): offer it to the FEA providers and open the
+     *  Simulations panel with it chosen ("Run FEA on this…"). */
+    onRunFea?: () => void;
     /** Copy the file's storage path (the key shown in the menu header). */
     onCopyPath?: () => void;
     onRename?: () => void;
@@ -187,6 +190,18 @@ export function buildFileMenuItems(
             label: "Convert…",
             title: "Convert this file to another format.",
             onClick: ctx.onConvert,
+        });
+    }
+    if (ctx.onRunFea) {
+        const feaObject = file.name.toLowerCase().endsWith(".adafea");
+        items.push({
+            key: "run-fea",
+            // An ADA Studio FEA object opens with its settings, its run history and its exports.
+            label: feaObject ? "Open FEA object" : "Run FEA on this…",
+            title: feaObject
+                ? "Open this FEA object: its mesh, its settings and every run started from it; run it on any FEA provider or export its decks."
+                : "Analyse this mesh: open the Simulations panel with it chosen for an FEA provider.",
+            onClick: ctx.onRunFea,
         });
     }
     if (ctx.onDownload) {

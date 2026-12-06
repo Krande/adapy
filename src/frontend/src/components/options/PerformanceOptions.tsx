@@ -2,10 +2,11 @@ import React from "react";
 import {usePerfStore, requestRender} from "@/state/perfStore";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useViewMetricsStore} from "@/state/viewMetricsStore";
-import {useMeStore} from "@/state/meStore";
 import {useAdacppRenderStatus} from "@/viewport/adacpp/adacppViewport";
+import {useWebGpuAdapter} from "@/viewport/adacpp/rendererModule";
 import {useNativeViewport} from "@/viewport/native/nativeModel";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
+import { useIsAdmin } from "@/state/role";
 
 // Phase A perf-toggle panel. Each row is an opt-in A/B switch for one
 // rendering-cost lever. Defaults reproduce the pre-toggle behaviour so
@@ -35,6 +36,29 @@ const Row: React.FC<{
         </span>
     </label>
 );
+
+/** The GPU the WebGPU renderer got, and why it may not be the fast one. Chrome on Windows ignores the
+ *  "high-performance" request (crbug.com/369219127): on a machine with two GPUs the browser's Windows
+ *  graphics setting decides. */
+const AdapterLine: React.FC = () => {
+    const gpu = useWebGpuAdapter();
+    if (!gpu.label) return null;
+    const windows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+    return (
+        <>
+            <div>GPU: <span className="font-mono" title={gpu.description ?? undefined}>{gpu.label}</span></div>
+            {gpu.fallback && (
+                <div className="text-amber-300">A software adapter: WebGPU is running on the CPU, so drawing is slow.</div>
+            )}
+            {windows && (
+                <div>
+                    On Windows the browser picks its default GPU. To use a discrete GPU, set the browser to
+                    "High performance" in Windows Settings › Display › Graphics and restart it.
+                </div>
+            )}
+        </>
+    );
+};
 
 const fmt = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : `${n}`;
 
@@ -84,6 +108,7 @@ const RendererBackendOptions: React.FC = () => {
                         : <div>A separate viewport with a small feature set: load, orbit, pick, select, hide and an object list.</div>}
                     {native.state === "starting" && <div>Starting WebGPU…</div>}
                     {native.loadError && <div className="text-amber-300">{native.loadError}</div>}
+                    {native.state === "active" && <AdapterLine/>}
                     {native.state === "active" && (native.model
                         ? <div className="truncate" title={native.model.sourceName}>{native.model.sourceName || "model"} · {native.objectCount} objects</div>
                         : nativeResult
@@ -102,7 +127,7 @@ const RendererBackendOptions: React.FC = () => {
                     )}
                     {status.state === "active" && (
                         <>
-                            <div>Adapter: <span className="font-mono">{status.adapter}</span></div>
+                            <AdapterLine/>
                             {st && (
                                 <div className="font-mono leading-tight">
                                     clusters {fmt(st.clustersDrawn)} / {fmt(st.clustersTotal)}<br/>
@@ -337,7 +362,7 @@ const PerformanceOptions: React.FC = () => {
 // the render loop, posting rows to the backend that the admin "Frontend
 // Loads" tab aggregates. Hidden entirely for non-admins.
 const AdminMetricsRows: React.FC = () => {
-    const isAdmin = useMeStore((s) => s.isAdmin);
+    const isAdmin = useIsAdmin();
     const {
         collectLoadMetrics, setCollectLoadMetrics,
         profileCalls, setProfileCalls,

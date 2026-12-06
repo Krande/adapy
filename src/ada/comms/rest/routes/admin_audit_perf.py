@@ -25,7 +25,7 @@ from ada.core.file_system import new_temp_path
 
 from .. import auth as auth_module
 from .. import db as db_module
-from .. import failure_capture
+from .. import failure_capture, issue_report
 from ..auth import User
 from ..scope import Scope
 from .deps import RestContext, require_pool, rest_context
@@ -44,6 +44,8 @@ _ISSUE_KIND_KEY = "audit.issue_target.kind"
 _ISSUE_REPO_KEY = "audit.issue_target.repo"
 _ISSUE_BASE_URL_KEY = "audit.issue_target.base_url"
 _ISSUE_TOKEN_ENV_KEY = "audit.issue_target.token_env_name"
+#: The instance's public URL, for the deep links issues carry (``issue_report.PUBLIC_URL_SETTING``).
+_ISSUE_PUBLIC_URL_KEY = issue_report.PUBLIC_URL_SETTING
 _ISSUE_TARGET_KINDS: frozenset[str] = frozenset({"disabled", "github", "forgejo"})
 
 
@@ -79,6 +81,56 @@ async def load_issue_target_config(pool) -> dict | None:
     }
 
 
+async def _public_base(pool) -> str | None:
+    """This instance's public URL: the setting, else ``ADA_VIEWER_PUBLIC_URL``; ``None`` when
+    neither is an http(s) URL."""
+    base = ""
+    try:
+        base = (await db_module.get_setting(pool, _ISSUE_PUBLIC_URL_KEY) or "").strip()
+    except Exception:  # noqa: BLE001 - the link is optional; the issue is not
+        base = ""
+    base = (base or issue_report.env_public_url()).rstrip("/")
+    return base if base.startswith(("http://", "https://")) else None
+
+
+async def _admin_issues_link(pool) -> str | None:
+    """This instance's Admin > Issues page, for the issue body."""
+    base = await _public_base(pool)
+    return f"{base}/admin#issues" if base else None
+
+
+def _storage_of(request: Request):
+    """The app's storage, or ``None`` (a test app without one)."""
+    rest = getattr(request.app.state, "rest", None)
+    return getattr(rest, "storage", None)
+
+
+#: How much of a job log is read for the root cause: its end, where the reason is.
+_LOG_TAIL_BYTES = 64 * 1024
+
+
+async def _attach_log_text(storage, jobs: list[dict]) -> None:
+    """Give each failed row whose message names no reason (``audit_issue.reason_missing``) its job
+    log's text, for the issue body to quote the tail of. A row without a log, or a log that cannot
+    be read, is left as it is."""
+    from .. import audit_issue
+
+    if storage is None:
+        return
+    for job in jobs:
+        key = job.get("log_key")
+        if not key or not audit_issue.reason_missing(job.get("error")):
+            continue
+        kind = job.get("scope_kind")
+        scope = Scope.shared() if kind == "shared" else Scope(kind=kind, id=job.get("scope_id"))  # type: ignore[arg-type]
+        try:
+            data = await storage.get_bytes(scope, key)
+        except Exception:  # noqa: BLE001 - the issue is still worth opening without it
+            logger.debug("issue-bot: job log %s unreadable", key, exc_info=True)
+            continue
+        job["log_text"] = data[-_LOG_TAIL_BYTES:].decode("utf-8", errors="replace")
+
+
 def _issue_claims(pool, cfg: dict):
     """The database-backed fingerprint claims for the configured forge repo, so syncs on
     every replica and worker open one issue per fingerprint. ``None`` without a pool: the
@@ -89,8 +141,9 @@ def _issue_claims(pool, cfg: dict):
     return db_module.PgIssueClaims(pool, target=f"{cfg['kind']}:{base}:{cfg['repo']}")
 
 
-async def run_issue_bot_for(pool, run: dict) -> None:
-    """Sync one finished audit run against the configured forge.
+async def run_issue_bot_for(pool, run: dict, storage=None) -> None:
+    """Sync one finished audit run against the configured forge. ``storage`` lets the bot quote a
+    job log's tail where a failure's message names no reason.
 
     Stamps the run's ``issue_bot_status`` to a terminal value
     ('done' / 'skipped' / 'failed'). Catches and records every
@@ -129,6 +182,7 @@ async def run_issue_bot_for(pool, run: dict) -> None:
             error=f"db read failed: {exc}",
         )
         return
+    await _attach_log_text(storage, failed)
 
     # No failures → nothing to publish, but we still rebuild the
     # dashboard so a clean run flips the dashboard back to "no
@@ -158,6 +212,8 @@ async def run_issue_bot_for(pool, run: dict) -> None:
                 failed_jobs=failed,
                 skip_fps={rc["fp"] for rc in rechecks},
                 claims=_issue_claims(pool, cfg),
+                admin_link=await _admin_issues_link(pool),
+                public_url=await _public_base(pool),
             )
         except Exception as exc:
             logger.exception("issue-bot: sync_run_issues failed")
@@ -209,7 +265,8 @@ async def run_issue_bot_for(pool, run: dict) -> None:
     note = (
         f"opened={summary['opened']} commented={summary['commented']} "
         f"reopened={summary.get('reopened', 0)} unique={summary['unique_failures']} "
-        f"rechecked={len(rechecks)}"
+        f"rechecked={len(rechecks)} suppressed={summary.get('suppressed', 0)} "
+        f"held_back={summary.get('held_back') or {}}"
     )
     acted = bool(failed or rechecks)
     await db_module.mark_audit_run_issue_bot(
@@ -221,7 +278,7 @@ async def run_issue_bot_for(pool, run: dict) -> None:
     logger.info("issue-bot: synced run %s — %s", run_id, note)
 
 
-async def run_issue_bot_for_conversion(pool, row: dict) -> None:
+async def run_issue_bot_for_conversion(pool, row: dict, storage=None) -> None:
     """Sync ONE user-driven failed conversion against the forge.
 
     Reuses :func:`sync_run_issues` with a 1-job list and a
@@ -230,10 +287,19 @@ async def run_issue_bot_for_conversion(pool, row: dict) -> None:
     the dashboard rebuild — that's the responsibility of the
     audit-run bot pass; rebuilding on every single user
     failure would hammer the forge needlessly.
+
+    An environment or input failure is held back: marked ``skipped`` with the class, never posted.
     """
     from .. import audit_issue, issue_client
 
     audit_id = int(row["id"])
+    cls, why = audit_issue.classify_failure(row)
+    if cls != audit_issue.DEFECT:
+        await db_module.mark_audit_log_issue_bot(
+            pool, audit_id, status="skipped", error=f"held back: {cls} ({why or 'message'})"
+        )
+        return
+    await _attach_log_text(storage, [row])
     cfg = await load_issue_target_config(pool)
     if cfg is None:
         await db_module.mark_audit_log_issue_bot(
@@ -271,6 +337,8 @@ async def run_issue_bot_for_conversion(pool, row: dict) -> None:
             failed_jobs=[row],
             source_label="user conversion",
             claims=_issue_claims(pool, cfg),
+            admin_link=await _admin_issues_link(pool),
+            public_url=await _public_base(pool),
         )
     except Exception as exc:
         logger.exception(
@@ -315,6 +383,7 @@ async def admin_issue_target_get(request: Request) -> JSONResponse:
     repo = await db_module.get_setting(pool, _ISSUE_REPO_KEY) or ""
     base_url = await db_module.get_setting(pool, _ISSUE_BASE_URL_KEY) or ""
     token_env = await db_module.get_setting(pool, _ISSUE_TOKEN_ENV_KEY) or ""
+    public_url = await db_module.get_setting(pool, _ISSUE_PUBLIC_URL_KEY) or ""
     # ``token_present`` is the truthy-state of the env var on the
     # currently-serving replica. Replicas with different env
     # would disagree here — that's fine, the UI label is "as
@@ -327,6 +396,8 @@ async def admin_issue_target_get(request: Request) -> JSONResponse:
             "base_url": base_url,
             "token_env_name": token_env,
             "token_present": token_present,
+            "public_url": public_url,
+            "public_url_env": issue_report.env_public_url(),
         }
     )
 
@@ -357,6 +428,9 @@ async def admin_issue_target_set(
     repo = (body.get("repo") or "").strip()
     base_url = (body.get("base_url") or "").strip()
     token_env = (body.get("token_env_name") or "").strip()
+    public_url = (body.get("public_url") or "").strip().rstrip("/")
+    if public_url and not public_url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="public_url must be an http(s) URL")
     if kind != "disabled":
         if not repo or "/" not in repo:
             raise HTTPException(
@@ -377,6 +451,7 @@ async def admin_issue_target_set(
     await db_module.set_setting(pool, _ISSUE_REPO_KEY, repo, updated_by=user.sub)
     await db_module.set_setting(pool, _ISSUE_BASE_URL_KEY, base_url, updated_by=user.sub)
     await db_module.set_setting(pool, _ISSUE_TOKEN_ENV_KEY, token_env, updated_by=user.sub)
+    await db_module.set_setting(pool, _ISSUE_PUBLIC_URL_KEY, public_url, updated_by=user.sub)
     token_present = bool(token_env and os.environ.get(token_env))
     return JSONResponse(
         {
@@ -385,6 +460,8 @@ async def admin_issue_target_set(
             "base_url": base_url,
             "token_env_name": token_env,
             "token_present": token_present,
+            "public_url": public_url,
+            "public_url_env": issue_report.env_public_url(),
         }
     )
 
@@ -418,7 +495,7 @@ async def admin_audit_run_sync_issues(
     async def _kick() -> None:
         claimed = await db_module.claim_audit_run_for_issue_bot(pool)
         if claimed is not None:
-            await run_issue_bot_for(pool, claimed)
+            await run_issue_bot_for(pool, claimed, _storage_of(request))
 
     background_tasks.add_task(_kick)
     return JSONResponse({"id": run_id, "status": "queued"}, status_code=202)
@@ -450,7 +527,7 @@ async def admin_audit_log_sync_issue(
     async def _kick() -> None:
         claimed = await db_module.claim_failed_conversion_for_issue_bot(pool)
         if claimed is not None:
-            await run_issue_bot_for_conversion(pool, claimed)
+            await run_issue_bot_for_conversion(pool, claimed, _storage_of(request))
 
     background_tasks.add_task(_kick)
     return JSONResponse({"id": audit_id, "status": "queued"}, status_code=202)
@@ -578,11 +655,20 @@ async def start_issue_recheck(
 @router.get("/audit/issues")
 async def admin_audit_issues(request: Request) -> JSONResponse:
     """Open audit issues on the configured forge, each with its failing-cell count and its
-    latest recheck -- the list the admin rechecks from."""
+    latest recheck -- the list the admin rechecks from. ``held`` lists the failures of the last
+    ``held_days`` days the bot holds back (environment, input), grouped by fingerprint: recorded,
+    never posted."""
+    from .. import audit_issue
+
     pool = require_pool(request)
+    try:
+        held_days = max(1, min(int(request.query_params.get("held_days", 30)), 365))
+    except ValueError:
+        held_days = 30
+    held = audit_issue.held_back_groups(await db_module.list_recent_failures(pool, days=held_days))
     cfg = await load_issue_target_config(pool)
     if cfg is None:
-        return JSONResponse({"configured": False, "issues": []})
+        return JSONResponse({"configured": False, "issues": [], "held": held})
     try:
         open_fps = await _open_issue_fps(cfg)
     except Exception as exc:
@@ -608,6 +694,7 @@ async def admin_audit_issues(request: Request) -> JSONResponse:
                 }
                 for fp, issue in open_fps
             ],
+            "held": held,
         }
     )
 

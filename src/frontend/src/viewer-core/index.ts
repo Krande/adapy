@@ -841,7 +841,18 @@
 //          a shell's Simulation panel is unchanged unless it opts in). See PLUGIN_API_VERSION's
 //          1.45.0 note. Also additive: `setFileDropHandler` (and the types `FileDropHandler`,
 //          `FileDropSetting`) for the app-wide file drop.
-//   1.46.0 Kept in step with PLUGIN_API_VERSION 1.46.0. Additive: on `/scene`,
+//   1.46.0 Kept in step with PLUGIN_API_VERSION 1.46.0. Additive: `ctx.timeline` and the types
+//          `PluginTimeline`, `PluginTimelineKey`, `PluginTimelineTrack`, `PluginTimelineTrackHandle`,
+//          `PluginSceneCameraInfo`; the core panel id `CORE_PANEL_IDS.timeline`. See
+//          PLUGIN_API_VERSION's 1.46.0 note. Also additive: `asTab.supersedes` on an `admin` panel
+//          slot and `RobotBundlesSection` (+ `RobotBundlesSectionProps`) on `/app`. Also additive:
+//          the core panel id `CORE_PANEL_IDS.compileLog` (core's Compile log panel). And clean
+//          panels: `WindowFrameProps.menuActions` / `onClose` / `panelId` (a window's actions as
+//          data: buttons, right-click menu and palette commands), `LayoutPrefs.cleanPanels`; and
+//          `dropTargetAt` sizes a grid node's edge zones in px (a fraction of the node, clamped).
+//   1.47.0 Kept in step with PLUGIN_API_VERSION 1.47.0. Additive: `useIsAdmin`, `isAdminNow` and
+//          `useViewAsUser` on `/app` -- the one role check, which follows an admin's "Show as user".
+//   1.48.0 Kept in step with PLUGIN_API_VERSION 1.48.0. Additive: on `/scene`,
 //          `currentCompiledResult()`/`subscribeCompiledResult(cb)` and the type
 //          `CurrentCompiledResult` (the compiled procedural result Topology Output is actually
 //          showing, whether or not anything compiled in this viewer session); `SceneAnnotationLine`
@@ -849,8 +860,8 @@
 //          (Topology Output's View picker), kept in step with `CORE_MODE_TOOLBARS` already
 //          exported here. On the root: `setCellIncludeRule` and the types `CellIncludeRule`,
 //          `CellInclude` (the cell analogue of `setIncludeParents`/`IncludeParentsRule`).
-//          See PLUGIN_API_VERSION's 1.46.0 note.
-//   1.47.0 Kept in step with PLUGIN_API_VERSION 1.47.0. Additive: `PluginModeSpec.toolbars` (a
+//          See PLUGIN_API_VERSION's 1.48.0 note.
+//   1.49.0 Kept in step with PLUGIN_API_VERSION 1.49.0. Additive: `PluginModeSpec.toolbars` (a
 //          plugin's mode can now ask for core's own ready-made toolbars, the same field a
 //          shell's own mode already had); an older core simply never reads it, and
 //          `CoreModeToolbars` already skips an id it does not know.
@@ -863,7 +874,7 @@
 //          (so it can still be found) but reads `kindHidden: true`. Nothing here removes an
 //          item or a tree row; an older caller that never passes `kindVisible` sees
 //          `kindHidden: false` throughout, exactly as before this feature existed.
-//   1.48.0 Kept in step with PLUGIN_API_VERSION 1.48.0. Additive: the mass-and-COG overview.
+//   1.50.0 Kept in step with PLUGIN_API_VERSION 1.50.0. Additive: the mass-and-COG overview.
 //          `CORE_COMMAND_IDS.massOverlay` (`core:view.mass-overlay`, part of the existing
 //          `CORE_COMMAND_IDS` export) is the toolbar/menu toggle for a top-right overlay (total
 //          mass + COG, broken down by contribution -- Beams/Plates/Equipment/Point masses/Design
@@ -877,15 +888,15 @@
 //          directly. The scene menu's right-click on a selection gains "Centre of gravity…",
 //          turning the overlay on pinned to that selection -- no new seam of its own (it is drawn
 //          by core's existing scene-menu components, which a shell already hosts or replaces).
-//   1.49.0 Kept in step with PLUGIN_API_VERSION 1.49.0. Additive: on `/app`, `engineLoftProfile`
+//   1.51.0 Kept in step with PLUGIN_API_VERSION 1.51.0. Additive: on `/app`, `engineLoftProfile`
 //          / `loftProfile()` / `useLoftProfile()` (`LoftProfile` = `{station_types, owns_structure,
 //          honours}`) -- what the selected (or any named) engine advertises about `loft_members`
 //          (`ProceduralEngineSummary.loft_profile`), the same lookup pair `engineFieldHelp` /
-//          `fieldHelp` / `useFieldHelp` already is. See PLUGIN_API_VERSION's 1.49.0 note for the
+//          `fieldHelp` / `useFieldHelp` already is. See PLUGIN_API_VERSION's 1.51.0 note for the
 //          rest of the loft editing work this release carries -- the loft slice's new actions and
 //          `loft.ts`'s preview-geometry fixes are store/utility internals a shell reaches through
 //          the existing builder store, not new named seams on this facade.
-//   1.50.0 Kept in step with PLUGIN_API_VERSION 1.50.0. Additive, on `/scene`'s
+//   1.52.0 Kept in step with PLUGIN_API_VERSION 1.52.0. Additive, on `/scene`'s
 //          `registerSceneAnnotations`: `SceneAnnotationLine` gains `labelPixelHeight` (a
 //          CONSTANT screen size, CSS pixels, replacing the previous round's distance-
 //          compensated world-space sizing -- `gridOverlay.ts` now asks for 12px on a grid
@@ -902,14 +913,14 @@
 //          `typeof ... === "function"`), and a plugin's `labelPixelHeight` is harmless on a core
 //          that has not yet moved its labels onto the billboard layer -- it simply has nothing
 //          there to read the field at all.
-//   1.51.0 Additive: `groupColorOverrides(modelId)` / `onGroupColorOverrideChange(cb)` -- the
+//   1.53.0 Additive: `groupColorOverrides(modelId)` / `onGroupColorOverrideChange(cb)` -- the
 //          user's own "Colour by group" per-group swatch, read-only, for a shell drawing its own
 //          copy of a structure's colour (the Docked UI's grid overlay). Also additive: the
 //          cell-type / opening-type registries (`ada.topo_model.register_procedural_cell_type` /
 //          `register_procedural_opening_type`) and the `/cell-types` / `/opening-types` REST
 //          routes take an engine, mirroring the structural-blueprint catalog; a caller that omits
 //          it keeps today's `adapy-default`-only behaviour.
-export const VIEWER_CORE_API_VERSION = "1.51.0";
+export const VIEWER_CORE_API_VERSION = "1.53.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —
@@ -959,6 +970,12 @@ export type {
   PluginPlaybackStepSize,
   PluginPlaybackTrack,
   PluginPlaybackTrackHandle,
+  PluginTimeline,
+  PluginTimelineKey,
+  PluginTimelineTrack,
+  PluginTimelineTrackHandle,
+  PluginSceneCameraInfo,
+  PluginSequenceChannel,
   PluginModeId,
   PluginModeSpec,
   PluginModes,

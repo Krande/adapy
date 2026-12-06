@@ -1,24 +1,22 @@
-// Export the active FEA animation as an MP4 or a GIF.
+// Export the active FEA animation, or the playback clock's animation (the Timeline panel: a
+// replay, timed layers, the scene cameras), as an MP4 or a GIF. Either is filmed through a scene
+// camera the view looks through, along its path (./sceneCameraShot.ts).
 //
 // Deterministic, not a screen recording: every frame of the plan is applied (a
-// step fetch for a time history, a deformation factor otherwise) and rendered
-// once by the viewer's own renderer at the EXPORT resolution -- the drawing
-// buffer is resized for the duration (the on-screen canvas keeps its CSS size,
-// and the render loop is suspended so the live view never draws into it) and a
-// camera clone takes the export's aspect. Copying off the real canvas keeps the
-// colours, lighting and antialiasing on screen; a render target would not (three
-// renders those in linear colour). The legend (field, unit, time/case, colour
-// bar) and the orientation gizmo are burned in when asked for.
+// step fetch for a time history, a deformation factor otherwise, a moment of the
+// playback clock) and drawn once at the EXPORT resolution by whichever viewport is
+// on screen, through its frame capture (viewport/api/frameCapture.ts; the loop is
+// ./frameLoop.ts): the three.js viewport renders its scene with a camera copy at
+// the export's aspect, the three.js-free one its WebGPU renderer with the drawing
+// buffer held at the export's size. The legend (field, unit, time/case, colour
+// bar) and the orientation gizmo are burned in when asked for. No three.js here.
 //
 // The encoders are imported on demand, so they cost nothing until an export.
 
-import * as THREE from "three";
-
 import {useColorStore} from "@/state/colorLegendStore";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
-import {getViewerRuntime} from "@/state/viewerRuntime";
-import {requestRender, setRenderSuspended} from "@/state/perfStore";
-import {cameraForAspect, captureViewport} from "@/viewport/capture";
+import {activeViewport} from "@/viewport/api/viewportApi";
+import {hasResultTarget, setResultInfluence} from "@/utils/scene/fea/resultInfluence";
 import {getColormap} from "@/utils/scene/fea/colormaps";
 import {selectedResultUnit} from "@/utils/scene/fea/resultUnits";
 import {formatStepTime} from "@/utils/scene/fea/timeHistory";
@@ -28,25 +26,16 @@ import {
     exportFileName,
     normaliseExportSettings,
     planExportFrames,
-    resolveExportSize,
+    planTimelineFrames,
     type ExportFormat,
     type ExportFrame,
     type ExportSettings,
 } from "./framePlan";
 import type {FrameSink} from "./frameSink";
+import {runFrameLoop, type ExportOptions, type FrameSource} from "./frameLoop";
 
+export type {ExportOptions, ExportProgress} from "./frameLoop";
 export type AnimationFormat = ExportFormat;
-
-export interface ExportProgress {
-    done: number;
-    total: number;
-}
-
-export interface ExportOptions {
-    settings: Partial<ExportSettings>;
-    onProgress?: (p: ExportProgress) => void;
-    signal?: AbortSignal;
-}
 
 async function createGifSink(canvas: HTMLCanvasElement, fps: number): Promise<FrameSink> {
     const {GIFEncoder, quantize, applyPalette} = await import("gifenc");
@@ -70,23 +59,6 @@ async function createGifSink(canvas: HTMLCanvasElement, fps: number): Promise<Fr
         },
         cancel: async () => {},
     };
-}
-
-/** CSS colour behind the canvas, used when the scene itself is transparent. */
-function backgroundFill(renderer: THREE.WebGLRenderer, scene: THREE.Scene): string {
-    if (scene.background instanceof THREE.Color) return `#${scene.background.getHexString()}`;
-    if (renderer.getClearAlpha() > 0) {
-        const c = new THREE.Color();
-        renderer.getClearColor(c);
-        return `#${c.getHexString()}`;
-    }
-    let el: HTMLElement | null = renderer.domElement.parentElement;
-    while (el) {
-        const bg = getComputedStyle(el).backgroundColor;
-        if (bg && bg !== "transparent" && !bg.startsWith("rgba(0, 0, 0, 0")) return bg;
-        el = el.parentElement;
-    }
-    return "#ffffff";
 }
 
 interface LegendInfo {
@@ -195,16 +167,40 @@ function drawGizmo(ctx: CanvasRenderingContext2D, w: number, h: number, gizmo: H
     ctx.drawImage(gizmo, w - size - pad, h - size - pad, size, size);
 }
 
-/** Render the planned frames of the active FEA session and download the result. */
+/** The orientation gizmo, when asked for and on screen, in the bottom-right corner of a frame. */
+function gizmoDecoration(settings: ExportSettings): ((ctx: CanvasRenderingContext2D, w: number, h: number) => void) | undefined {
+    const gizmo = settings.gizmo ? gizmoCanvas() : null;
+    return gizmo ? (ctx, w, h) => drawGizmo(ctx, w, h, gizmo) : undefined;
+}
+
+/** Render `source`'s frames through the viewport on screen (either one), encode and download them. */
+async function renderFrames(source: FrameSource, settings: ExportSettings, options: ExportOptions): Promise<void> {
+    // A scene camera the view looks through films the export along its path (state/animation).
+    const {lookedThroughPose} = await import("./sceneCameraShot");
+    await runFrameLoop(source, settings, options, {
+        viewport: activeViewport(),
+        canvas: (w, h) => {
+            const canvas = document.createElement("canvas");
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d", {willReadFrequently: settings.format === "gif"})!;
+            ctx.imageSmoothingQuality = "high";
+            return {canvas, ctx};
+        },
+        sink: async (canvas, fps) =>
+            settings.format === "mp4" ? (await import("./mp4Sink")).createMp4Sink(canvas, fps) : createGifSink(canvas, fps),
+        pose: lookedThroughPose,
+        decorate: gizmoDecoration(settings),
+        save: download,
+    });
+}
+/** Render the planned frames of the active FEA session and download the result. A scene camera the
+ *  view looks through moves along its path, frame i at i / fps seconds of the playback clock. */
 export async function exportFeaAnimation(options: ExportOptions): Promise<void> {
     const settings = normaliseExportSettings(options.settings);
-    const runtime = getViewerRuntime();
-    const renderer = runtime.renderer.current;
-    const scene = runtime.scene.current;
-    const camera = runtime.camera.current;
     const anim = useFeaAnimationStore.getState();
-    if (!renderer || !scene || !camera) throw new Error("viewer is not ready");
-    if (!anim.sessionActive || !anim.mesh) throw new Error("no FEA result is loaded");
+    // The three.js viewport draws the result on its mesh, the three.js-free one on its result layer.
+    if (!anim.sessionActive || !hasResultTarget(anim)) throw new Error("no FEA result is loaded");
 
     const field = anim.manifest?.fields.find((f) => f.name_canonical === anim.fieldName) ?? null;
     const plan = planExportFrames({
@@ -221,93 +217,93 @@ export async function exportFeaAnimation(options: ExportOptions): Promise<void> 
     });
     if (plan.stepsChange && !anim.applyStep) throw new Error("the result cannot change step");
 
-    const src = renderer.domElement;
-    const viewSize = new THREE.Vector2();
-    renderer.getSize(viewSize);
-    const maxEdge = Math.min(renderer.capabilities.maxTextureSize || 4096, 8192);
-    const [w, h] = resolveExportSize(settings, viewSize.x, viewSize.y, maxEdge);
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext("2d", {willReadFrequently: settings.format === "gif"})!;
-    ctx.imageSmoothingQuality = "high";
-    const bg = backgroundFill(renderer, scene);
-    const cam = cameraForAspect(camera, w / h);
-    const gizmo = settings.gizmo ? gizmoCanvas() : null;
-
     const original = {stepIndex: anim.stepIndex, factor: anim.factor, isPlaying: anim.isPlaying};
-    const originalPixelRatio = renderer.getPixelRatio();
     anim.setIsPlaying(false);
-    const sink =
-        settings.format === "mp4"
-            ? await (await import("./mp4Sink")).createMp4Sink(canvas, plan.fps)
-            : await createGifSink(canvas, plan.fps);
-
-    // Frames come from the adacpp WebGPU image when it is on screen and captures are handed over to
-    // it: what three.js would re-render is not what the user sees then.
-    const adacpp = captureViewport();
-    // Own the renderer: no loop draws, drawing buffer at export size (CSS size kept).
-    setRenderSuspended(true);
-    if (!adacpp) {
-        renderer.setPixelRatio(1);
-        renderer.setSize(w, h, false);
-    }
-    let finished = false;
+    const legend = settings.legend ? legendInfo() : null;
     try {
-        for (let i = 0; i < plan.frames.length; i++) {
-            if (options.signal?.aborted) throw new DOMException("export cancelled", "AbortError");
-            const frame = plan.frames[i];
-            const state = useFeaAnimationStore.getState();
-            if (plan.stepsChange) {
-                state.setFactor(frame.factor);
-                state.setStepIndex(frame.stepIndex);
-                await state.applyStep!(frame.stepIndex);
-            }
-            const mesh = useFeaAnimationStore.getState().mesh;
-            if (mesh?.morphTargetInfluences) {
-                mesh.morphTargetInfluences[0] = frame.factor * useFeaAnimationStore.getState().scaleFactor;
-            }
-            runtime.updateLight.current?.();
-            // A browser may cap the drawing buffer below what was asked for; read
-            // back what it actually holds, then render and copy in the same task
-            // (the buffer is only guaranteed intact until the browser composites).
-            ctx.fillStyle = bg;
-            ctx.fillRect(0, 0, w, h);
-            if (adacpp) {
-                if (!adacpp.captureInto(ctx, scene, cam, w, h)) throw new Error("the WebGPU renderer stopped during the export");
-            } else {
-                const gl = renderer.getContext();
-                const bufW = gl.drawingBufferWidth;
-                const bufH = gl.drawingBufferHeight;
-                renderer.render(scene, cam);
-                ctx.drawImage(src, 0, 0, bufW, bufH, 0, 0, w, h);
-            }
-            if (gizmo) drawGizmo(ctx, w, h, gizmo);
-            if (settings.legend) drawOverlay(ctx, w, h, legendInfo(), frame);
-            await sink.add(i);
-            options.onProgress?.({done: i + 1, total: plan.frames.length});
-        }
-        const blob = await sink.finish();
-        finished = true;
-        download(blob, exportFileName(anim.sourceName, anim.fieldName, settings.format));
+        await renderFrames(
+            {
+                count: plan.frames.length,
+                fps: plan.fps,
+                prepare: async (i) => {
+                    const frame = plan.frames[i];
+                    const state = useFeaAnimationStore.getState();
+                    if (plan.stepsChange) {
+                        state.setFactor(frame.factor);
+                        state.setStepIndex(frame.stepIndex);
+                        await state.applyStep!(frame.stepIndex);
+                    }
+                    const now = useFeaAnimationStore.getState();
+                    setResultInfluence(now, frame.factor * now.scaleFactor);
+                },
+                overlay: (ctx, w, h, i) => legend && drawOverlay(ctx, w, h, legend, plan.frames[i]),
+                clockTime: (i) => i / plan.fps,
+                fileName: exportFileName(anim.sourceName, anim.fieldName, settings.format),
+            },
+            settings,
+            options,
+        );
     } finally {
-        if (!finished) await sink.cancel().catch(() => {});
-        if (!adacpp) {
-            renderer.setPixelRatio(originalPixelRatio);
-            renderer.setSize(viewSize.x, viewSize.y, false);
-        }
-        setRenderSuspended(false);
-        requestRender(); // the next loop draw puts the on-screen size back
         const state = useFeaAnimationStore.getState();
         state.setFactor(original.factor);
         if (plan.stepsChange && state.stepIndex !== original.stepIndex) {
             state.setStepIndex(original.stepIndex);
             await state.applyStep?.(original.stepIndex);
         }
-        const mesh = useFeaAnimationStore.getState().mesh;
-        if (mesh?.morphTargetInfluences) {
-            mesh.morphTargetInfluences[0] = original.factor * useFeaAnimationStore.getState().scaleFactor;
-        }
+        const now = useFeaAnimationStore.getState();
+        setResultInfluence(now, original.factor * now.scaleFactor);
         state.setIsPlaying(original.isPlaying);
+    }
+}
+
+/** The time in the corner of a timeline export's frame. */
+function drawTimeOverlay(ctx: CanvasRenderingContext2D, w: number, h: number, t: number) {
+    const scale = Math.max(0.6, Math.min(w, h) / 720);
+    const pad = Math.round(12 * scale);
+    const font = Math.round(14 * scale);
+    const text = `t = ${t.toFixed(3)} s`;
+    ctx.font = `600 ${font}px ui-monospace, monospace`;
+    const tw = ctx.measureText(text).width;
+    ctx.fillStyle = "rgba(255, 255, 255, 0.82)";
+    ctx.fillRect(pad, h - font - 3 * pad, tw + 2 * pad, font + 2 * pad);
+    ctx.fillStyle = "#111";
+    ctx.textBaseline = "top";
+    ctx.fillText(text, 2 * pad, h - font - 2 * pad);
+}
+
+/** Render the playback clock's animation (its play range, else all of it) at the settings' frame
+ *  rate and download it: every track shows each moment (a replay, timed layers, the scene cameras),
+ *  and a scene camera the view looks through films it along its path. The clock is put back after. */
+export async function exportTimelineAnimation(options: ExportOptions): Promise<void> {
+    const settings = normaliseExportSettings(options.settings);
+    const {playbackClock} = await import("@/state/playbackClock");
+    const {settlePlayback} = await import("@/state/playbackSettle");
+    const state = playbackClock.state();
+    if (state.tracks === 0 || state.duration <= 0) throw new Error("nothing is on the timeline");
+    const range = playbackClock.range();
+    const times = planTimelineFrames(range?.start ?? 0, Math.min(range?.end ?? state.duration, state.duration), settings.fps);
+    const original = {time: state.time, playing: state.playing};
+    playbackClock.pause();
+    try {
+        await renderFrames(
+            {
+                count: times.length,
+                fps: settings.fps,
+                // The moment, then whatever takes a while to show it (an animated sequence's
+                // compiled result loading): the frame is taken once it is on screen.
+                prepare: async (i) => {
+                    playbackClock.seek(times[i]);
+                    await settlePlayback();
+                },
+                overlay: (ctx, w, h, i) => drawTimeOverlay(ctx, w, h, times[i]),
+                clockTime: (i) => times[i],
+                fileName: `timeline.${settings.format}`,
+            },
+            settings,
+            options,
+        );
+    } finally {
+        playbackClock.seek(original.time);
+        if (original.playing) playbackClock.play();
     }
 }

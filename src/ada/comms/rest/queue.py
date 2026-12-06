@@ -48,6 +48,27 @@ JOB_STATUS_RUNNING = "running"
 JOB_STATUS_DONE = "done"
 JOB_STATUS_ERROR = "error"
 
+#: The stage the worker's poison-pill guard leaves on a job it gave up on after too many
+#: deliveries (``worker.process``), and how its error message starts.
+POISON_STAGE = "aborted"
+POISON_ERROR_PREFIX = "worker exceeded"
+
+
+def is_poison_aborted(job) -> bool:
+    """Whether ``job`` (a :class:`Job`, or its ``asdict`` payload) ended only because the poison-pill
+    guard gave up on its deliveries.
+
+    That error is a VERDICT ABOUT DELIVERIES, not about the work: a long job whose lease refreshes
+    were lost is redelivered while its first delivery is still running, and the guard may write it
+    off before that delivery finishes. The work's own outcome, when it arrives, wins over it
+    (``JobQueue.finish`` and ``update_progress``; core's ``run_driver.wait_for_job``)."""
+    get = job.get if isinstance(job, dict) else lambda k, d=None: getattr(job, k, d)
+    return (
+        get("status") == JOB_STATUS_ERROR
+        and get("stage") == POISON_STAGE
+        and str(get("error") or "").startswith(POISON_ERROR_PREFIX)
+    )
+
 
 @dataclass
 class Job:
@@ -1070,6 +1091,34 @@ class JobQueue:
         compare-and-set (:meth:`update_if`). None when it had ended, or does not exist."""
         return await self.update_if(job_id, lambda j: j.status not in self._TERMINAL_STATUSES, **fields)
 
+    async def update_progress(self, job_id: str, stage: str, progress: float) -> bool:
+        """A running job's stage and progress, as a compare-and-set (:meth:`update_if`).
+
+        NOT a plain :meth:`update`: that reads the record and writes the whole of it back, so a
+        progress write racing another writer put back what it had read -- a lease the worker had
+        just refreshed (``lease_at``), a deferred delivery just counted (``deferred_deliveries``)
+        -- and a chatty job lost exactly the fields that keep its own redeliveries from being
+        counted as attempts. Never moves a finished job; on one the poison-pill guard wrote off
+        (:func:`is_poison_aborted`) it only stamps ``updated_at``, which is how a reader can see
+        that the work is in fact still going. False when nothing was written."""
+
+        def apply(j: Job) -> None:
+            if j.status not in self._TERMINAL_STATUSES:
+                j.stage, j.progress = stage, progress
+
+        job = await self.update_if(
+            job_id, lambda j: j.status not in self._TERMINAL_STATUSES or is_poison_aborted(j), apply=apply
+        )
+        return job is not None
+
+    async def finish(self, job_id: str, **fields) -> Job | None:
+        """The work's own final outcome (``done`` with its result, usually), as a compare-and-set:
+        written unless the job already ended -- except over the poison-pill guard's write-off
+        (:func:`is_poison_aborted`), which the work's real outcome replaces. None when not written."""
+        return await self.update_if(
+            job_id, lambda j: j.status not in self._TERMINAL_STATUSES or is_poison_aborted(j), **fields
+        )
+
     async def refresh_lease(self, job_id: str, owner: str) -> bool:
         """Stamp ``lease_at`` of a job ``owner`` is running (compare-and-set: never over a status
         another writer set meanwhile). False when the job is no longer running under ``owner``."""
@@ -1486,14 +1535,41 @@ class JobQueue:
         return {s[len(prefix) :]: int(n) for s, n in subjects.items() if s.startswith(prefix) and n}
 
 
+async def write_progress(queue, job_id: str, stage: str, progress: float) -> None:
+    """A running job's stage and progress: compare-and-set on a :class:`JobQueue`
+    (:meth:`JobQueue.update_progress` -- a plain read-then-write would put back a lease refresh or a
+    deferred-delivery count another writer had just made), a plain write on any other queue (a
+    queue-less server's job process, the only writer of its job)."""
+    if isinstance(queue, JobQueue):
+        await queue.update_progress(job_id, stage, progress)
+        return
+    await queue.update(job_id, stage=stage, progress=progress)
+
+
+async def write_finished(queue, job_id: str, **fields) -> bool:
+    """The work's own final outcome (``done`` with its result): compare-and-set on a
+    :class:`JobQueue` (:meth:`JobQueue.finish`: never over a job that already ended, except over the
+    poison-pill guard's write-off, which a finished run replaces), a plain write on any other queue.
+    True when written."""
+    if isinstance(queue, JobQueue):
+        return await queue.finish(job_id, **fields) is not None
+    await queue.update(job_id, **fields)
+    return True
+
+
 __all__ = [
     "Job",
     "JobQueue",
     "QueueDisabled",
     "capability_token",
+    "is_poison_aborted",
+    "write_finished",
+    "write_progress",
     "MAX_CAPABILITY_TOKEN_LEN",
     "JOB_STATUS_QUEUED",
     "JOB_STATUS_RUNNING",
     "JOB_STATUS_DONE",
     "JOB_STATUS_ERROR",
+    "POISON_ERROR_PREFIX",
+    "POISON_STAGE",
 ]

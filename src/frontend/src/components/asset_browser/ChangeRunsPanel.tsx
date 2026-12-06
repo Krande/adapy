@@ -26,8 +26,8 @@ import type { ChangeAction } from "@/assets/changes";
 import { assetProviderCollections, type AssetProviderCollections } from "@/services/assetScopeCollections";
 import type { ChangeItem, ChangeRun } from "@/services/viewerApi";
 import { ApiError, viewerApi } from "@/services/viewerApi";
-import { useMeStore } from "@/state/meStore";
 import { useProviderName } from "@/state/providerNamesStore";
+import { useIsAdmin } from "@/state/role";
 
 const POLL_MS = 5000;
 const MAX_ROWS = 500;
@@ -49,7 +49,7 @@ const ChangeRunsPanel: React.FC<{
     /** A row was clicked: select its node in the tree. */
     onSelectNode: (node: string, name: string | null) => void;
 }> = ({ scope, collection, onMarks, onSelectNode }) => {
-    const isAdmin = useMeStore((s) => s.isAdmin);
+    const isAdmin = useIsAdmin();
     const pn = useProviderName();
     const [providers, setProviders] = useState<AssetProviderCollections[]>([]);
     const [providerId, setProviderId] = useState("");

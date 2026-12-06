@@ -141,6 +141,7 @@ const IssueTargetTab: React.FC = () => {
                 repo: draft.repo.trim(),
                 base_url: draft.base_url.trim() || undefined,
                 token_env_name: draft.token_env_name.trim() || undefined,
+                public_url: (draft.public_url ?? "").trim() || undefined,
             });
             setCfg(next);
             setDraft(next);
@@ -257,6 +258,23 @@ const IssueTargetTab: React.FC = () => {
                         />
                     </label>
                 )}
+
+                <label className="block text-xs text-gray-300 space-y-1">
+                    <span className="block">
+                        Public URL of this instance{" "}
+                        <span className="text-gray-500">(for the links issues carry back to Admin)</span>
+                    </span>
+                    <input
+                        type="text"
+                        value={draft.public_url ?? ""}
+                        onChange={(e) => setDraft({...draft, public_url: e.target.value})}
+                        placeholder={cfg.public_url_env || "https://viewer.example.com"}
+                        className="bg-gray-900 border border-gray-600 rounded-sm px-2 py-1 text-sm text-gray-100 font-mono w-full max-w-md"
+                    />
+                    <div className="text-[11px] text-gray-500">
+                        Blank: ADA_VIEWER_PUBLIC_URL{cfg.public_url_env ? ` (${cfg.public_url_env})` : " (not set: issues get no link)"}.
+                    </div>
+                </label>
 
                 <label className="block text-xs text-gray-300 space-y-1">
                     <span className="block">

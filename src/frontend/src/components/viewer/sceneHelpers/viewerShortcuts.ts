@@ -8,7 +8,6 @@ import {bindCoreShortcuts, type CoreShortcutHandler} from "@/layout/shortcuts";
 import {CORE_PANEL_IDS, toggle as togglePanel} from "@/layout/panelActions";
 import {needsPreviewCompile, useCellBuilderStore} from "@/state/cellBuilderStore";
 import {useGalleryStore} from "@/state/galleryStore";
-import {useMeStore} from "@/state/meStore";
 import {requestRender} from "@/state/perfStore";
 import {useSelectedObjectStore} from "@/state/useSelectedObjectStore";
 import {useTreeViewStore} from "@/state/treeViewStore";
@@ -18,8 +17,11 @@ import {groupSelectionFromKeyboard} from "@/utils/groups/groupShortcut";
 import {openLocalFilePicker} from "@/utils/scene/handlers/localOpenPlan";
 import {selectChildLevel, selectParentLevel, selectSibling} from "@/utils/tree_view/treeNavigation";
 import {toggleTreeFocus} from "@/utils/tree_view/treeKeyboard";
+import { isAdminNow } from "@/state/role";
 
 type Run = () => void | boolean;
+
+const animation = () => import("@/state/animation/cameraActions");
 
 /** The viewer's keys while the three.js-free viewport is on screen (page-wide, no scope), as
  *  CanvasWrapper binds them. Not from that viewport's own chunk: what these act on (the tree, the
@@ -41,6 +43,10 @@ export function viewerShortcutHandlers(wrap: (run: Run, when?: When) => CoreShor
     // Inside a tree Shift+Arrow is the tree's own: grow or shrink the selection by a row.
     // Traversing levels as well would replace the range the tree just extended.
     const outsideTree: When = (e) => !(e?.target as HTMLElement | null | undefined)?.closest?.('[role="tree"]');
+    // A view is up: the scene cameras kept from an earlier session are drawn in it.
+    if (typeof window !== "undefined") void animation().then((m) => m.installIfCameras());
+    // A development build lets an automated scenario record and replay animated sequences.
+    if (typeof window !== "undefined" && import.meta.env?.DEV) void import("@/state/animation/sequenceDevHooks").then((m) => m.installSequenceDevHooks());
     return {
         "core:group-selection": wrap(() => void groupSelectionFromKeyboard()),
         // Shift+Enter: preview-compile the current (uncommitted) procedural model -- the fast
@@ -56,13 +62,13 @@ export function viewerShortcutHandlers(wrap: (run: Run, when?: When) => CoreShor
         // The admin panel, toggled -- offered to the same people as Options' "Admin panel" button;
         // for anyone else the key does nothing.
         "core:toggle-admin": wrap(() => {
-            if (!useMeStore.getState().isAdmin) return false;
+            if (!isAdminNow()) return false;
             togglePanel(CORE_PANEL_IDS.admin);
         }),
         // Start / end a render-profiling session (administrators only). A render is requested so
         // the profiler sees the switch at once, not on the next camera move.
         "core:render-profiling": wrap(() => {
-            if (!useMeStore.getState().isAdmin) return false;
+            if (!isAdminNow()) return false;
             const m = useViewMetricsStore.getState();
             m.setCollectRenderMetrics(!m.collectRenderMetrics);
             requestRender();
@@ -87,5 +93,14 @@ export function viewerShortcutHandlers(wrap: (run: Run, when?: When) => CoreShor
         "core:select-child": wrap(() => void selectChildLevel(), outsideTree),
         "core:select-prev-sibling": wrap(() => void selectSibling(-1), outsideTree),
         "core:select-next-sibling": wrap(() => void selectSibling(1), outsideTree),
+        // The scene cameras and their keys (state/animation/cameraActions.ts), loaded with the first key.
+        "core:anim-insert-key": wrap(() => void animation().then((m) => m.insertCameraKey())),
+        "core:anim-delete-key": wrap(() => void animation().then((m) => m.deleteKeys())),
+        "core:anim-toggle-record": wrap(() => void animation().then((m) => m.toggleRecord())),
+        "core:anim-look-through": wrap(() => void animation().then((m) => m.toggleLookThrough())),
+        "core:anim-add-camera": wrap(() => void animation().then((m) => m.addCameraFromView())),
+        "core:anim-next-key": wrap(() => void animation().then((m) => m.seekKey(1))),
+        "core:anim-prev-key": wrap(() => void animation().then((m) => m.seekKey(-1))),
+        "core:anim-timeline": wrap(() => void togglePanel(CORE_PANEL_IDS.timeline)),
     };
 }

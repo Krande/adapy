@@ -333,18 +333,25 @@ def _register_fea_result_to_glb() -> None:
         ConverterRegistry.register(ext, "glb", _h)
 
 
-@converter(
-    accepts=[".inp", ".fem", ".med"],
-    exports=[".inp", ".fem", ".med"],
-    exclude_identity=True,
-    # Schema-shipping with no entries: confirms the wire format
-    # round-trips an empty options list and stays additive. Real
-    # per-pair knobs (e.g. ``mesh_only``) land in a follow-up CL
-    # together with the worker plumbing that forwards
-    # conversion_options into the handler's kwargs (today they're
-    # consumed env-var-style before convert() is invoked).
-    options=[],
-)
+def _register_fea_deck_pairs() -> None:
+    """The FEA input-deck pairs. Registered by :func:`ada.comms.rest.converters.populate` (first on
+    its list, as they were when they were decorators at import time) rather than at import, so
+    importing this module registers nothing."""
+    converter(
+        accepts=[".inp", ".fem", ".med"],
+        exports=[".inp", ".fem", ".med"],
+        exclude_identity=True,
+        # Schema-shipping with no entries: confirms the wire format
+        # round-trips an empty options list and stays additive. Real
+        # per-pair knobs (e.g. ``mesh_only``) land in a follow-up CL
+        # together with the worker plumbing that forwards
+        # conversion_options into the handler's kwargs (today they're
+        # consumed env-var-style before convert() is invoked).
+        options=[],
+    )(_fea_to_fea)
+    converter(".sin", "fem")(_sin_to_fem)
+
+
 def _fea_to_fea(src, on_progress, *, source_ext, target_ext, **_):
     """Abaqus ↔ Sesam ↔ Code_Aster input-deck cross-conversion.
 
@@ -366,7 +373,6 @@ def _fea_to_fea(src, on_progress, *, source_ext, target_ext, **_):
     return _via_fea_to_fem(src, source_ext, target_ext, on_progress)
 
 
-@converter(".sin", "fem")
 def _sin_to_fem(src, on_progress, **_):
     """Extract the FEM input deck SESTRA echoed into a results file.
 
