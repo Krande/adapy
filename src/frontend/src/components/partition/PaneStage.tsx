@@ -10,9 +10,9 @@ import { createPortal } from "react-dom";
 
 import { usePerfStore } from "@/state/perfStore";
 import { usePartitionStore } from "@/state/partition/partitionStore";
-import { isIgnored } from "@/utils/partition/excludes";
+import { ignoreAction } from "@/utils/partition/excludes";
 
-import { toggleIgnoreSelected } from "./IgnorePanel";
+import { toggleIgnoreSelected, useIgnoreTargets } from "./ignoreActions";
 
 import PartitionPanes, { viewerDrawsWebGpu } from "./PartitionPanes";
 import PartitionToolbar from "./PartitionToolbar";
@@ -28,29 +28,46 @@ export default function PaneStage({ editable }: { editable: boolean }) {
   const backend = usePerfStore((s) => s.renderBackend);
   const [host, setHost] = useState<HTMLElement | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const selection = usePartitionStore((s) => s.inputSelection);
-  const excludes = usePartitionStore((s) => s.excludes);
 
-  // Right-click over the panes with input bodies selected: Ignore / Un-ignore them.
+  // Right-click in the panes: what is under the pointer is selected (unless it is already), then a
+  // menu to Ignore / Un-ignore the selected bodies -- a picked cell names its body. Never the
+  // camera's: the view does not orbit or pan on it, and the Scene's own menu does not open.
   useEffect(() => {
     if (!host?.parentElement) return;
     const area = host.parentElement;
+    // Where the right button went down: a right DRAG (a pan, on Windows followed by a contextmenu on
+    // release) opens no menu.
+    let down: { x: number; y: number } | null = null;
+    const press = (e: PointerEvent) => {
+      if (e.button === 2) down = { x: e.clientX, y: e.clientY };
+    };
     const open = (e: MouseEvent) => {
-      const s = usePartitionStore.getState();
-      if (!s.inputSelection.length || s.excludes === null) return;
+      if ((e.target as HTMLElement | null)?.closest?.("[data-partition-menu]")) return;
       e.preventDefault();
       e.stopPropagation();
+      const dragged = down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5;
+      down = null;
+      if (dragged) return;
       const r = area.getBoundingClientRect();
-      setMenu({ x: e.clientX - r.left, y: e.clientY - r.top });
+      const at = { x: e.clientX - r.left, y: e.clientY - r.top };
+      void import("./studioBinding")
+        .then((m) => m.selectUnderPointer(e.target as Element | null, e.clientX, e.clientY))
+        .catch(() => false)
+        .then(() => setMenu(at));
     };
     const close = (e: PointerEvent) => {
       if (!(e.target as HTMLElement | null)?.closest?.("[data-partition-menu]")) setMenu(null);
     };
+    const escape = (e: KeyboardEvent) => e.key === "Escape" && setMenu(null);
+    area.addEventListener("pointerdown", press, { capture: true });
     area.addEventListener("contextmenu", open, { capture: true });
     window.addEventListener("pointerdown", close, { capture: true });
+    window.addEventListener("keydown", escape);
     return () => {
+      area.removeEventListener("pointerdown", press, { capture: true });
       area.removeEventListener("contextmenu", open, { capture: true });
       window.removeEventListener("pointerdown", close, { capture: true });
+      window.removeEventListener("keydown", escape);
     };
   }, [host]);
 
@@ -112,23 +129,48 @@ export default function PaneStage({ editable }: { editable: boolean }) {
       <div ref={bottom} className="pointer-events-auto shrink-0 px-2 py-0.5 bg-gray-900/90 border-t border-gray-700" data-testid="partition-legend">
         <TechniqueLegend />
       </div>
-      {menu ? (
-        <div
-          data-partition-menu="true"
-          className="absolute z-40 min-w-[12rem] rounded border border-gray-600 bg-gray-800 py-1 text-xs shadow-lg pointer-events-auto"
-          style={{ left: menu.x, top: menu.y }}
-          role="menu"
-        >
-          <div className="px-3 py-1 text-gray-400">{selection.length} input bod{selection.length === 1 ? "y" : "ies"}</div>
-          <button className="block w-full text-left px-3 py-1 hover:bg-gray-700" onClick={() => { setMenu(null); void toggleIgnoreSelected(); }}>
-            {excludes && selection.every((n) => isIgnored(excludes, n)) ? "Un-ignore" : "Ignore"} <span className="text-gray-500">I</span>
-          </button>
-          <button className="block w-full text-left px-3 py-1 hover:bg-gray-700" onClick={() => { setMenu(null); usePartitionStore.getState().set({ selectIgnored: !usePartitionStore.getState().selectIgnored }); }}>
-            {usePartitionStore.getState().selectIgnored ? "✓ " : ""}Select ignored
-          </button>
-        </div>
-      ) : null}
+      {menu ? <IgnoreMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)} /> : null}
     </div>,
     host,
+  );
+}
+
+/** The right-click menu: Ignore / Un-ignore the selected bodies (greyed, with why, when it cannot),
+ *  and the "Select ignored" switch. */
+export function IgnoreMenu({ x, y, onClose }: { x: number; y: number; onClose: () => void }) {
+  const bodies = useIgnoreTargets();
+  const excludes = usePartitionStore((s) => s.excludes);
+  const selectIgnored = usePartitionStore((s) => s.selectIgnored);
+  const act = ignoreAction(bodies, excludes);
+  const item = "block w-full text-left px-3 py-1 hover:bg-gray-700 disabled:opacity-50 disabled:hover:bg-transparent";
+  return (
+    <div data-partition-menu="true" className="absolute z-40 min-w-[14rem] max-w-[22rem] rounded border border-gray-600 bg-gray-800 py-1 text-xs shadow-lg pointer-events-auto" style={{ left: x, top: y }} role="menu">
+      <button
+        className={item}
+        role="menuitem"
+        disabled={!!act.disabled}
+        title={act.disabled ?? undefined}
+        data-testid="menu-ignore"
+        onClick={() => {
+          onClose();
+          void toggleIgnoreSelected();
+        }}
+      >
+        {act.label} <span className="text-gray-500">I</span>
+      </button>
+      {act.disabled ? <div className="px-3 pb-1 text-gray-400" data-testid="menu-ignore-why">{act.disabled}</div> : null}
+      <button
+        className={item}
+        role="menuitemcheckbox"
+        aria-checked={selectIgnored}
+        disabled={excludes === null}
+        onClick={() => {
+          onClose();
+          usePartitionStore.getState().set({ selectIgnored: !selectIgnored });
+        }}
+      >
+        {selectIgnored ? "✓ " : ""}Select ignored
+      </button>
+    </div>
   );
 }

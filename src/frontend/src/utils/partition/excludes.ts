@@ -99,3 +99,33 @@ export function bodyRunState(
   if (ignored) return "ignored, pending next run";
   return null;
 }
+
+/** The input bodies a selection names: the input pane's own picks when there are any (picking a
+ *  body also selects its cells, and a cell may come from several bodies: those are not named);
+ *  else the bodies of the picked cells (partition or mesh pane), each once. */
+export function bodiesToIgnore(inputSelection: readonly string[], cells: readonly number[], platesOf: (cells: readonly number[]) => readonly string[]): string[] {
+  if (inputSelection.length) return [...new Set(inputSelection)];
+  return [...new Set(cells.length ? platesOf(cells) : [])];
+}
+
+export interface IgnoreAction {
+  /** "Ignore 3 bodies", "Un-ignore base_plate", ... */
+  readonly label: string;
+  readonly action: "ignore" | "unignore";
+  /** Why it cannot run now (shown greyed with this), or null. */
+  readonly disabled: string | null;
+}
+
+/** What the Ignore control offers for `bodies`: un-ignore when every one is ignored already. */
+export function ignoreAction(bodies: readonly string[], entries: readonly ExcludeEntry[] | null): IgnoreAction {
+  const what = bodies.length === 1 ? bodies[0] : `${bodies.length} bodies`;
+  const action = entries && bodies.length && bodies.every((n) => isIgnored(entries, n)) ? "unignore" : "ignore";
+  const label = `${action === "ignore" ? "Ignore" : "Un-ignore"}${bodies.length ? ` ${what}` : ""}`;
+  const disabled =
+    entries === null
+      ? "No run feed with an excludes.json is open (Ignore keeps its list in the feed's excludes.json)"
+      : !bodies.length
+        ? "Select a body first (an input body, or a cell to ignore its body)"
+        : null;
+  return { label, action, disabled };
+}

@@ -915,3 +915,21 @@ export function frameQualityBox(lo: readonly number[], hi: readonly number[]): v
   const pad = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 0.4 + 1e-3;
   vp.fitBox([lo[0] + o[0] - pad, lo[1] + o[1] - pad, lo[2] + o[2] - pad], [hi[0] + o[0] + pad, hi[1] + o[1] + pad, hi[2] + o[2] + pad]);
 }
+
+/** A right-click: select what is under the pointer (in the pane window it lands in, or the one
+ *  shared view) unless it is selected already, as the Scene's own right-click does. True when
+ *  something is there. The topology and input selections follow (`onStudioSelection`). */
+export async function selectUnderPointer(target: Element | null, clientX: number, clientY: number): Promise<boolean> {
+  const pane = (target?.closest?.("[data-pane]") as HTMLElement | null)?.dataset.pane as StudioPane | undefined;
+  const vp = pane ? apiOf(pane) : (apiOf("input") ?? apiOf("partition"));
+  const view = vp ? viewElement(vp) : null;
+  if (!vp?.surfaceAt || !view) return false;
+  const rect = view.getBoundingClientRect();
+  const ref = (await vp.surfaceAt(clientX - rect.left, clientY - rect.top))?.ref;
+  if (!ref) return false;
+  if (vp.selection().some((r) => r.model === ref.model && r.id === ref.id)) return true;
+  vp.setSelection([ref]);
+  // The selection is read once the change is whole (a microtask): let it land.
+  await new Promise((r) => setTimeout(r, 0));
+  return true;
+}

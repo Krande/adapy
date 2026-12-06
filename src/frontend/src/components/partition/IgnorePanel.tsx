@@ -1,54 +1,29 @@
 // Ignored input bodies (DEV feed only): mark the selected input bodies "Ignore" / "Un-ignore"
-// (here, the I key, or the right-click menu over the panes), see each body's run state, and edit
+// (here, the toolbar, the I key, or the right-click menu over the panes; a picked cell names its
+// body), see each body's run state, and edit
 // the feed's `excludes.json` -- entries with their reasons, those no input body matches included.
 // Ignored bodies are drawn see-through in the input pane and are not picked unless "Select
 // ignored" is on (`studioBinding.ts`).
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 
-import { getExcludes, putExcludes } from "@/services/partitionFeed";
 import { usePartitionStore } from "@/state/partition/partitionStore";
-import { useMeStore } from "@/state/meStore";
-import { applyChange, bodyRunState, entryKey, ignoreChange, isIgnored, unignoreChange, unmatchedEntries, type ExcludesChange } from "@/utils/partition/excludes";
+import { bodyRunState, entryKey, ignoreChange, isIgnored, unignoreChange, unmatchedEntries } from "@/utils/partition/excludes";
+
+import { changeExcludes, toggleIgnoreSelected, useIgnoreTargets } from "./ignoreActions";
+
+export { changeExcludes, ignoreTargets, toggleIgnoreSelected, useExcludesLoader, useIgnoreTargets } from "./ignoreActions";
 
 import { inputBodyNames } from "./studioBinding";
 
 const btn = "px-1.5 py-0.5 rounded border border-gray-600 hover:border-gray-400 hover:bg-gray-700 disabled:opacity-40";
 
-/** Send a change; the store shows it at once and then the server's merged document. */
-export async function changeExcludes(change: ExcludesChange): Promise<void> {
-  const st = usePartitionStore.getState();
-  if (!change.upsert.length && !change.remove.length) return;
-  const me = useMeStore.getState();
-  st.set({ excludes: applyChange(st.excludes ?? [], change, me.email ?? me.sub ?? "") });
-  const doc = await putExcludes(change);
-  usePartitionStore.getState().set({ excludes: doc.entries });
-}
-
-/** Ignore the selected input bodies, or un-ignore them when they all are. */
-export async function toggleIgnoreSelected(reason = ""): Promise<void> {
-  const { inputSelection, excludes } = usePartitionStore.getState();
-  if (!inputSelection.length || excludes === null) return;
-  const all = inputSelection.every((n) => isIgnored(excludes, n));
-  await changeExcludes(all ? unignoreChange(excludes, inputSelection) : ignoreChange(excludes, inputSelection, reason));
-}
-
 export default function IgnorePanel() {
   const excludes = usePartitionStore((s) => s.excludes);
-  const selection = usePartitionStore((s) => s.inputSelection);
+  const selection = useIgnoreTargets();
   const feed = usePartitionStore((s) => s.feed);
   const [reason, setReason] = useState("");
   const [note, setNote] = useState<string | null>(null);
-
-  useEffect(() => {
-    let stop = false;
-    getExcludes()
-      .then((doc) => !stop && usePartitionStore.getState().set({ excludes: doc ? doc.entries : null }))
-      .catch((e) => !stop && setNote(e instanceof Error ? e.message : String(e)));
-    return () => {
-      stop = true;
-    };
-  }, [feed?.runId]);
 
   if (excludes === null) return <div className="p-2 text-xs text-gray-500">No run feed here: ignoring bodies needs the feed's excludes.json.</div>;
   const run = (p: Promise<void>) => p.then(() => setNote(null)).catch((e) => setNote(e instanceof Error ? e.message : String(e)));
@@ -59,7 +34,7 @@ export default function IgnorePanel() {
   return (
     <div className="flex flex-col gap-2 p-2 text-xs" data-testid="ignore-panel">
       <div className="flex flex-col gap-1">
-        <div className="text-gray-400">{selection.length ? `${selection.length} input bod${selection.length === 1 ? "y" : "ies"} selected` : "Select bodies in the input pane (a tree branch selects all under it)."}</div>
+        <div className="text-gray-400">{selection.length ? `${selection.length} bod${selection.length === 1 ? "y" : "ies"} selected` : "Select bodies (input pane, tree, or cells: their body), or right-click one."}</div>
         {selection.slice(0, 12).map((n) => {
           const state = bodyRunState(n, excludes, reportBodies);
           return (

@@ -32,7 +32,8 @@ import FeedBar from "./FeedBar";
 import { bindStudio, hideFromStudio, hideSelectionInPanes } from "./studioBinding";
 import { isHideKey } from "@/utils/partition/hideSelection";
 import PaneStage from "./PaneStage";
-import IgnorePanel, { toggleIgnoreSelected } from "./IgnorePanel";
+import IgnorePanel, { ignoreTargets, toggleIgnoreSelected, useExcludesLoader } from "./IgnorePanel";
+import { isSideToggleKey, savedSideHidden, setSideHidden, toggleSide, useSideHidden } from "./sidePanel";
 import { copySelectionReference } from "./QueryPanel";
 import { CellsTab, CrevicesTab, FacesTab, GroupsTab, JournalTab, QualityTab, TABS, type TabId } from "./PartitionTabs";
 import { parseCrevices } from "@/utils/partition/crevices";
@@ -41,13 +42,14 @@ import { parseCrevices } from "@/utils/partition/crevices";
 import "./MeshQualityInspector";
 
 const SIDE_KEY = "ada.partition.side.v1";
-type SidePrefs = { lists: boolean; query: boolean; ignored: boolean };
+/** `ignored` unset: open when the feed's excludes.json has entries. */
+type SidePrefs = { lists: boolean; query: boolean; ignored?: boolean };
 function loadSidePrefs(): SidePrefs {
   try {
     const v = JSON.parse(localStorage.getItem(SIDE_KEY) ?? "{}") as Partial<SidePrefs>;
-    return { lists: v.lists !== false, query: v.query !== false, ignored: v.ignored === true };
+    return { lists: v.lists !== false, query: v.query !== false, ...(typeof v.ignored === "boolean" ? { ignored: v.ignored } : {}) };
   } catch {
-    return { lists: true, query: true, ignored: false };
+    return { lists: true, query: true };
   }
 }
 function saveSidePrefs(v: SidePrefs): void {
@@ -61,7 +63,7 @@ function saveSidePrefs(v: SidePrefs): void {
 /** A collapsible section of the side panel. */
 function Section({ title, open, onToggle, grow, children }: { title: string; open: boolean; onToggle: () => void; grow?: boolean; children: React.ReactNode }) {
   return (
-    <div className={`flex flex-col min-h-0 border-b border-gray-700 ${open && grow ? "flex-1" : open ? "max-h-[45%]" : ""}`} data-testid={`side-${title.toLowerCase().replace(/\s+/g, "-")}`}>
+    <div className={`flex flex-col min-h-0 border-b border-gray-700 ${open && grow ? "flex-1" : open ? "max-h-[45%]" : ""}`} data-testid={`side-${title.toLowerCase().replace(/\s*\(.*\)$/, "").replace(/\s+/g, "-")}`}>
       <button className="flex items-center gap-1 px-2 py-0.5 text-[11px] uppercase tracking-wide text-gray-400 hover:text-white bg-gray-800/60" onClick={onToggle} aria-expanded={open}>
         <span>{open ? "▾" : "▸"}</span>
         {title}
@@ -194,6 +196,12 @@ export default function PartitionPanel() {
   // A feed run (dev only, the local viewer) is always open for feedback.
   const editable = mayEdit(doc, { sub, email }, isAdmin) || feedRunOf(key) !== null;
 
+  // This viewer's last choice of the panel hidden or shown, applied when the mode opens.
+  useEffect(() => {
+    const saved = savedSideHidden();
+    if (saved !== null) setSideHidden(saved, false);
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
@@ -205,9 +213,12 @@ export default function PartitionPanel() {
           e.preventDefault();
           e.stopImmediatePropagation();
         }
-      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "i" && usePartitionStore.getState().inputSelection.length) {
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "i" && ignoreTargets().length) {
         e.preventDefault();
         void toggleIgnoreSelected();
+      } else if (isSideToggleKey(e)) {
+        // "\": hide / show this panel (the panes take the width).
+        if (toggleSide()) e.preventDefault();
       } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") {
         e.preventDefault();
         void copySelectionReference();
@@ -238,9 +249,15 @@ export default function PartitionPanel() {
 
   const pickNote = usePartitionStore((s) => s.pickNote);
   const [prefs, setPrefs] = useState<SidePrefs>(() => loadSidePrefs());
+  const narrow = useSideHidden();
+  const excludes = usePartitionStore((s) => s.excludes);
+  const ignoredOpen = prefs.ignored ?? (excludes?.length ?? 0) > 0;
+  // The feed's excludes.json, whether or not its section is open: the right-click menu, the toolbar
+  // and the I key ignore through it.
+  const excludesNote = useExcludesLoader(feedRunOf(key));
   const togglePref = (k: keyof SidePrefs) =>
     setPrefs((p) => {
-      const next = { ...p, [k]: !p[k] };
+      const next = { ...p, [k]: k === "ignored" ? !ignoredOpen : !p[k] };
       saveSidePrefs(next);
       return next;
     });
@@ -248,7 +265,13 @@ export default function PartitionPanel() {
   const showQuery = prefs.query;
 
   return (
-    <div className="flex flex-col h-full min-h-0 text-white bg-gray-900" data-testid="partition-panel">
+    <div className={`flex flex-col h-full min-h-0 text-white bg-gray-900 ${narrow ? "[&>*:not([data-keep])]:hidden" : ""}`} data-testid="partition-panel" data-side-hidden={narrow || undefined}>
+      {narrow ? (
+        // Hidden: the column is a strip; only this, and the panes (portalled into the view), remain.
+        <button data-keep className="m-0.5 h-6 w-6 rounded text-xs bg-gray-800 hover:bg-gray-700" title="Show the partition panel (\\)" onClick={() => setSideHidden(false)} data-testid="side-show">
+          ▸
+        </button>
+      ) : null}
       <div className="flex items-center gap-3 px-2 py-1 border-b border-gray-700">
         <span className="text-sm font-semibold">Partition{doc ? `: ${doc.name}` : ""}</span>
         {doc && !editable ? <span className="text-xs text-amber-300">read only</span> : null}
@@ -277,8 +300,9 @@ export default function PartitionPanel() {
         </div>
       </Section>
       {feedRunOf(key) ? (
-        <Section title="Ignored bodies" open={prefs.ignored} onToggle={() => togglePref("ignored")}>
+        <Section title={`Ignored bodies${excludes?.length ? ` (${excludes.length})` : ""}`} open={ignoredOpen} onToggle={() => togglePref("ignored")}>
           <div className="overflow-y-auto min-h-0">
+            {excludesNote ? <div className="px-2 text-xs text-red-300">excludes.json: {excludesNote}</div> : null}
             <IgnorePanel />
           </div>
         </Section>

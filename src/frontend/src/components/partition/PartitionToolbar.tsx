@@ -16,6 +16,9 @@ import { neighbourCells } from "@/topo/queries";
 import { TOPO_KINDS, type TopoKind } from "@/topo/ref";
 import { selectedIds, useTopoSelection } from "@/topo/selectionStore";
 import { feedbackBody } from "@/utils/partition/feedback";
+import { ignoreAction } from "@/utils/partition/excludes";
+import { toggleIgnoreSelected, useIgnoreTargets } from "./ignoreActions";
+import { toggleSide, useSideHidden } from "./sidePanel";
 import { currentScope } from "@/utils/systems/systems";
 
 // The Studio binding (renderer code) is loaded on use: this toolbar stays light.
@@ -74,6 +77,30 @@ export function SaveButton({ editable }: { editable: boolean }) {
   );
 }
 
+/** Ignore / Un-ignore the selected bodies: on the toolbar whenever something names a body (greyed,
+ *  with why, when no feed's excludes.json is open). Also the I key and the right-click menu. */
+/** Hide / show the partition panel ("\"): the panes take its width. */
+export function SideToggle() {
+  const hidden = useSideHidden();
+  return (
+    <button className={`${btn} ${hidden ? on : ""}`} onClick={() => toggleSide()} title={`${hidden ? "Show" : "Hide"} the partition panel (\\)`} aria-pressed={hidden} data-testid="side-toggle">
+      {hidden ? "▸ Panel" : "◂ Panel"}
+    </button>
+  );
+}
+
+export function IgnoreButton() {
+  const bodies = useIgnoreTargets();
+  const excludes = usePartitionStore((s) => s.excludes);
+  if (!bodies.length) return null;
+  const act = ignoreAction(bodies, excludes);
+  return (
+    <button className={`${btn} border-amber-600 text-amber-200`} disabled={!!act.disabled} title={act.disabled ?? `${act.label} (I, or right-click)`} onClick={() => void toggleIgnoreSelected()} data-testid="toolbar-ignore">
+      {act.label}
+    </button>
+  );
+}
+
 /** The three pane windows' toggles: primary controls, always on the toolbar. */
 export function PaneToggles({ panes, onToggle }: { panes: Readonly<Record<PaneId, boolean>>; onToggle: (p: PaneId) => void }) {
   return (
@@ -122,6 +149,7 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
   const centre: [number, number, number] = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2];
   return (
     <div className="flex items-center gap-x-2 px-2 py-0.5 text-[11px] text-white bg-gray-900/95 border-b border-gray-700 whitespace-nowrap overflow-x-auto" data-testid="partition-toolbar">
+      <SideToggle />
       <span className="flex items-center gap-0.5">
         {TOPO_KINDS.map((k) => (
           <button key={k} className={`${btn} ${filter === k ? on : ""}`} onClick={() => useTopoSelection.getState().setFilter(k)} title={`Pick ${KIND_LABELS[k].toLowerCase()}s (Tab cycles)`}>
@@ -146,6 +174,7 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
       </select>
       <PaneToggles panes={panes} onToggle={(p) => st.togglePane(p)} />
       <button className={`${btn} ${labels ? on : ""}`} onClick={() => st.set({ labels: !labels })} title="Id labels for the selection">Ids</button>
+      <IgnoreButton />
       {excludes !== null ? (
         <button className={`${btn} ${selectIgnored ? on : ""}`} onClick={() => st.set({ selectIgnored: !selectIgnored })} title="Let ignored input bodies be picked (to un-ignore them)" data-testid="select-ignored">
           Select ignored
