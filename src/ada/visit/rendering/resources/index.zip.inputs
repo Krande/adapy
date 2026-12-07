@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 6597b8fa2331116d1110dbedd30f2b930f307547222ef452f832d1190882dfaa
-bundle-sha256 f1dd1456be5fa8009270655cf61bde833db7acf70884ce69e2180029d2b25d15
+inputs-sha256 c4325d895662498f025e5a9f273e850154ee7ed8f2546a005b671ffe6756c2de
+bundle-sha256 1751a170c7a477132c04a921962795fb056cbd3166aeec2acc2674669445a495
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -701,7 +701,7 @@ src/frontend/src/layout/ShellModeSwitcher.tsx 961776fa175c119568b915f26b4df92977
 src/frontend/src/layout/ShortcutKeys.tsx 01bcdd71bc217b2320bfb1a6e95d369e3137d7cc
 src/frontend/src/layout/SplitButton.tsx 1302e13d96ff1459b4fa8d2270fc68c63faad599
 src/frontend/src/layout/StatusBar.tsx cab90aee270d8d7dec9c311e4545f4512c67def5
-src/frontend/src/layout/ToolRail.tsx d3a80e090984eda2346c03f0a88aec0d5e2adb8c
+src/frontend/src/layout/ToolRail.tsx 6d9e99c84230b5a25a79b5f38dc188f6f1a21a34
 src/frontend/src/layout/ViewportOverlayLayer.tsx 81e77f0c860a2168fca317b43ffb24a93804b479
 src/frontend/src/layout/bindings.ts bfb1c3d02d4973f91c64abbb1e129df7b59cfad8
 src/frontend/src/layout/bodyPalette.ts ecf7aab328f9e7e56f5a9048445094f59fde2276
@@ -709,10 +709,11 @@ src/frontend/src/layout/breakpoints.ts 417d9f694c9e606c3f50552e3686d3ca418e7860
 src/frontend/src/layout/classicBodies.ts 4b40747c446eb27270820afe433a406fc27aefe5
 src/frontend/src/layout/cleanPanels.ts 7421acb6f340e3011e130914e5bfe1c72af98474
 src/frontend/src/layout/commandIcons.tsx 40cdcd288ed0d501b36539cac8886df2a88d70fe
-src/frontend/src/layout/commands.ts 4a9ea07baaffc26187a40addf5ab0606a6fc0630
+src/frontend/src/layout/commands.ts 96bb8425020778172aea8f6333b89c6fafc6cdaa
 src/frontend/src/layout/connectionsTabActions.ts 275800809774b2f370d8bfc7d1f049830e71c2df
 src/frontend/src/layout/controller.ts 2cc17aac57a2408dfc3cf7d8398bead42f4a6951
 src/frontend/src/layout/coreCommandIds.ts 54b75fe24454211e14b642924fd81d37c4404e98
+src/frontend/src/layout/coreCommandModes.ts eb41e3812c0340dd1dab15085155c88c4e6c52db
 src/frontend/src/layout/coreCommands.ts b7d56312302a8f6bc1e93a1a00f89d1bb5399a0d
 src/frontend/src/layout/coreDialogs.ts 3309b392f2856127ba9221cb1d7d6cd502ef36a2
 src/frontend/src/layout/corePanelIds.ts 180fe7d30cb9c0ceed8c3c9e2fb34989b061b99d
@@ -766,7 +767,7 @@ src/frontend/src/layout/sceneTreeMirrorCore.ts 2a70059eedb23daa89ffb03d414ac68b6
 src/frontend/src/layout/serverPersistence.ts 5b3531f9f1b51d634b571fe8c26cf1102dfbfb7b
 src/frontend/src/layout/shellModes.ts b93a33244368fead389d4d7aed5e09dcc4b1e763
 src/frontend/src/layout/shellTheme.ts 2216fcd9484fd697c775bbc1bfca590bf032a567
-src/frontend/src/layout/shortcutDispatch.ts 12a1cfce1d186b66c0561404d12f6d3293d2bd5b
+src/frontend/src/layout/shortcutDispatch.ts 572f76273d006cab76a0702597baf1f8b8fc6318
 src/frontend/src/layout/shortcuts.ts 172a04ea1ddca177c0b93b4d52c51be2bc27c543
 src/frontend/src/layout/splitTree.ts 0715e7b98775712c277221ca43d51b48c0214c41
 src/frontend/src/layout/statusItems.ts f87c8d8818233d11677513e5cc88b2361ea3d669
