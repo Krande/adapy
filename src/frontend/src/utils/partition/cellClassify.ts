@@ -1,9 +1,13 @@
 // Which mesh techniques a cell permits, from its topology alone: a port of the partition engine's
-// `classify_cell` (the shared authority; both run the same golden cases). Rules, in short:
+// `classify_cell`, spec v2 (cell_classify_SPEC.md; the shared authority, both run the same golden
+// cases `ada.hexpipe/cell-classify-cases@2`). Rules, in short:
 //   structured  a topological box: 6 faces of one 4-edge loop each, 12 edges, 8 vertices of degree 3
-//   sweep       along d (the hint, then each planar face normal, faces with more edges first): every
-//               face a side (normal ⟂ d) or an end (normal within 60° of d), sides quads linking the
-//               caps (or a periodic band round a hole), the caps the same when carried along d
+//   sweep       a TOPOLOGICAL sweep along d (the hint, then each planar face normal, faces with more
+//               edges first), on the virtual topology (vertices closer than merge_tol are one, split
+//               and doubled edges resolved): every face a side (normal within 25° of ⟂ d, or curved
+//               along d) or an end (normal within 60° of d); every side face one loop of the runs
+//               bottom, rail, top, rail; the caps' boundaries on the sides; one cap a single face or
+//               the target's inner edges found on the source
 //   free_hex    no face with a hole, every face planar, the cell convex
 //   hex_dominated, free_tet  always
 // `reasons` say why the better techniques are out (only "not a topological box" once sweep is in).
@@ -22,6 +26,8 @@ export interface CellTopology {
   readonly edges: readonly { readonly id: number; readonly verts: readonly number[]; readonly mid: readonly number[] }[];
   readonly faces: readonly { readonly id: number; readonly edges: readonly number[]; readonly normal?: readonly number[] | null; readonly point?: readonly number[] | null }[];
   readonly sweep_dir?: readonly number[] | null;
+  /** Virtual-topology merge distance (model units), default 1e-3. */
+  readonly merge_tol?: number | null;
 }
 
 export interface CellClass {
@@ -32,8 +38,10 @@ export interface CellClass {
 }
 
 const ANGLE_TOL = (1 * Math.PI) / 180;
+const SIDE_TILT = (25 * Math.PI) / 180;
 const MAX_SHEAR = (60 * Math.PI) / 180;
 const REL_TOL = 1e-6;
+const MERGE_TOL = 1e-3;
 
 type V3 = [number, number, number];
 const sub = (a: readonly number[], b: readonly number[]): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -60,6 +68,8 @@ interface Prep {
   E: Map<number, Edge>;
   faces: Face[];
   tol: number;
+  vt: number;
+  vtopo?: VTopo;
 }
 
 const first = (e: Edge) => e.verts[0];
@@ -95,7 +105,8 @@ function prep(cell: CellTopology): Prep {
       }
     diag = norm(sub(hi, lo));
   }
-  const tol = Math.max(REL_TOL * diag, 1e-7);
+  const vt = cell.merge_tol || MERGE_TOL;
+  const tol = Math.max(REL_TOL * diag, 1e-7, 0.005 * vt); // (published coordinates are rounded)
   const faces = cell.faces.map((f): Face => {
     const n: V3 = f.normal && f.normal.length === 3 ? unit(f.normal) : [0, 0, 0];
     const p: V3 = f.point && f.point.length === 3 ? [f.point[0], f.point[1], f.point[2]] : [0, 0, 0];
@@ -105,7 +116,7 @@ function prep(cell: CellTopology): Prep {
     const planar = pts.length ? norm(n) > 0.5 && Math.max(...pts.map((q) => Math.abs(dot(sub(q, p), n)))) <= 10 * tol : true;
     return { id: f.id, n, p, edges: es, vids, planar, loops: loops(es) };
   });
-  return { V, E, faces, tol };
+  return { V, E, faces, tol, vt };
 }
 
 function straight(e: Edge, V: V3[], tol: number): boolean {
@@ -135,53 +146,270 @@ function centroid(V: V3[]): V3 {
 export function sweepCheck(cell: CellTopology, dir: readonly number[], pre: Prep = prep(cell)): { ok: boolean; reasons: string[] } {
   const { V, faces, tol } = pre;
   const d = unit(dir);
-  const sinTol = Math.sin(ANGLE_TOL);
+  const T = virtualTopology(pre);
+  const { vt, rep, ve } = T;
+  const sinTilt = Math.sin(SIDE_TILT);
   const cosShear = Math.cos(MAX_SHEAR);
   const centre = centroid(V);
   const bottom: Face[] = [];
   const top: Face[] = [];
   const sides: Face[] = [];
   const reasons: string[] = [];
+  const fail = (r: string) => ({ ok: false, reasons: [r] });
   for (const f of faces) {
+    if (!T.faces.has(f.id)) continue; // collapsed by the virtual topology
     if (f.planar) {
       const c = Math.abs(dot(f.n, d));
-      if (c <= sinTol) sides.push(f);
+      if (c <= sinTilt) sides.push(f);
       else if (c >= cosShear) (dot(sub(f.p, centre), d) < 0 ? bottom : top).push(f);
       else reasons.push("kink");
-    } else if (f.edges.every((e) => along(e, V, d, tol) || level(e, V, d, tol)) && f.edges.some((e) => along(e, V, d, tol))) {
-      sides.push(f);
-    } else reasons.push("curved end face");
+    } else {
+      // A curved face is a side when every edge runs along d or keeps one level (a hole, a rounded edge).
+      const es = f.edges.filter((e) => T.chain.get(e.id)!.length);
+      if (es.every((e) => along(e, V, d, tol) || level(e, V, d, tol)) && es.some((e) => along(e, V, d, tol))) sides.push(f);
+      else reasons.push("curved end face");
+    }
   }
   if (!bottom.length || !top.length) reasons.push("no end faces");
   if (reasons.length) return { ok: false, reasons: uniqSorted(reasons) };
+
+  const count = (fs: Face[]) => {
+    const cnt = new Map<number, number>();
+    for (const f of fs) for (const loop of T.faces.get(f.id)!) for (const [x] of loop) cnt.set(x, (cnt.get(x) ?? 0) + 1);
+    return cnt;
+  };
+  const cb = count(bottom);
+  const ct = count(top);
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const x of cb.keys()) for (const c of ve[x]) lo = Math.min(lo, dot(rep[c], d));
+  for (const x of ct.keys()) for (const c of ve[x]) hi = Math.max(hi, dot(rep[c], d));
+  if (hi - lo <= 2 * vt) return fail("too thin");
+  for (const x of cb.keys()) if (ct.has(x)) return fail("kink");
+  const covered = new Set<number>();
   for (const f of sides) {
-    const k = f.edges.filter((e) => along(e, V, d, tol)).length;
-    const closed = f.edges.filter((e) => new Set(e.verts).size === 1).length;
-    const band = k === 1 && closed === 2;
-    if (!band && (f.loops !== 1 || k !== 2)) {
-      reasons.push("non-quad side face");
-      break;
-    }
-  }
-  const vb = [...new Set(bottom.flatMap((f) => f.vids))].sort((a, b) => a - b);
-  const vt = [...new Set(top.flatMap((f) => f.vids))].sort((a, b) => a - b);
-  const carry = (vs: number[], onto: Face[]): V3[] =>
-    vs.map((v) => {
-      const x = V[v];
-      let best: { s: number; q: V3 } | null = null;
-      for (const g of onto) {
-        const s = dot(sub(g.p, x), g.n) / dot(g.n, d);
-        if (!best || Math.abs(s) < Math.abs(best.s)) best = { s, q: [x[0] + s * d[0], x[1] + s * d[1], x[2] + s * d[2]] };
+    const loops = T.faces.get(f.id)!;
+    const lab = loops[0].map(([x]) => (cb.has(x) ? "B" : ct.has(x) ? "T" : "R"));
+    const n = lab.length;
+    let i0 = -1;
+    for (let i = 0; i < n; i++)
+      if (lab[i] === "B" && lab[(i - 1 + n) % n] !== "B") {
+        i0 = i;
+        break;
       }
-      return best!.q;
-    });
-  const matched = (src: number[], dst: number[], onto: Face[]) => carry(src, onto).every((p) => Math.min(...dst.map((i) => norm(sub(V[i], p)))) <= 10 * tol);
-  const gaps = vb.map((v) => Math.min(...top.map((g) => Math.abs(dot(sub(g.p, V[v]), g.n) / dot(g.n, d)))));
-  if (gaps.length && Math.min(...gaps) <= 10 * tol) reasons.push("kink");
-  const edgeCount = (fs: Face[]) => fs.reduce((n, f) => n + f.edges.length, 0);
-  if (vb.length !== vt.length || !(matched(vb, vt, top) && matched(vt, vb, bottom))) reasons.push("caps differ");
-  else if (edgeCount(bottom) !== edgeCount(top)) reasons.push("caps differ");
-  return { ok: !reasons.length, reasons: uniqSorted(reasons) };
+    const runs: string[] = [];
+    if (i0 >= 0)
+      for (let k = 0; k < n; k++) {
+        const c = lab[(i0 + k) % n];
+        if (runs[runs.length - 1] !== c) runs.push(c);
+      }
+    if (loops.length !== 1 || runs.join() !== "B,R,T,R") return fail("non-quad side face");
+    for (const [x] of loops[0]) if (cb.has(x) || ct.has(x)) covered.add(x);
+  }
+  const uncovered = [cb, ct].some((cnt) => [...cnt].some(([x, k]) => k === 1 && !covered.has(x)));
+  if (!sides.length || uncovered) return fail("caps differ");
+  const distinct = (fs: Face[]) =>
+    new Set(
+      fs.map((f) =>
+        T.faces
+          .get(f.id)!
+          .flatMap((lp) => lp.map(([x]) => x))
+          .sort((a, b) => a - b)
+          .join(),
+      ),
+    ).size;
+  const nb = distinct(bottom);
+  const nt = distinct(top);
+  if (nb > 1 && nt > 1) {
+    // Both caps carry inner edges: the target's must exist on the source.
+    const g = top.reduce((a, f) => (f.edges.length > a.edges.length ? f : a));
+    const den = dot(g.n, d);
+    const keys = (cnt: Map<number, number>) => {
+      const out = new Set<string>();
+      for (const [x, k] of cnt) {
+        if (k < 2) continue;
+        const pts = ve[x].map((c) => {
+          const s = dot(sub(g.p, rep[c]), g.n) / den;
+          return [0, 1, 2].map((i) => roundHalfEven((rep[c][i] + d[i] * s) / (3 * vt)) + 0);
+        });
+        pts.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+        out.add(JSON.stringify(pts));
+      }
+      return out;
+    };
+    const kb = keys(cb);
+    const kt = keys(ct);
+    const subset = (a: Set<string>, b: Set<string>) => [...a].every((x) => b.has(x));
+    if (!subset(kt, kb) && !subset(kb, kt)) return fail("caps differ");
+  }
+  return { ok: true, reasons: [] };
+}
+
+/** numpy's round: halves to even. */
+function roundHalfEven(x: number): number {
+  const r = Math.round(x);
+  return Math.abs(x % 1) === 0.5 ? 2 * Math.round(x / 2) : r;
+}
+
+// --- Virtual topology (spec v2) ------------------------------------------------------------------
+
+/** A virtual edge instance: [virtual edge index, direction ±1]. */
+type VEdge = [number, number];
+interface VTopo {
+  vt: number;
+  /** Cluster positions. */
+  rep: V3[];
+  /** Virtual edges as cluster pairs. */
+  ve: [number, number][];
+  /** Per non-collapsed face id: its loops. */
+  faces: Map<number, VEdge[][]>;
+  /** Per raw edge id: its virtual edges (empty: collapsed). */
+  chain: Map<number, VEdge[]>;
+  collapsed: number[];
+}
+
+function virtualTopology(pre: Prep): VTopo {
+  if (pre.vtopo) return pre.vtopo;
+  const { V, E, faces, vt } = pre;
+  const n = V.length;
+  const par = Array.from({ length: n }, (_, i) => i);
+  const find = (a: number) => {
+    while (par[a] !== a) {
+      par[a] = par[par[a]];
+      a = par[a];
+    }
+    return a;
+  };
+  for (let i = 0; i < n; i++)
+    for (let j = i + 1; j < n; j++)
+      if (norm(sub(V[i], V[j])) < vt) {
+        const ra = find(i);
+        const rb = find(j);
+        if (ra !== rb) par[Math.max(ra, rb)] = Math.min(ra, rb);
+      }
+  const roots = [...new Set(par.map((_, i) => find(i)))].sort((a, b) => a - b);
+  const cix = new Map(roots.map((r, k) => [r, k]));
+  const cl = par.map((_, i) => cix.get(find(i))!);
+  const rep: V3[] = roots.map((_, k) => {
+    const s: V3 = [0, 0, 0];
+    let m = 0;
+    for (let i = 0; i < n; i++)
+      if (cl[i] === k) {
+        for (let q = 0; q < 3; q++) s[q] += V[i][q];
+        m++;
+      }
+    return [s[0] / m, s[1] / m, s[2] / m];
+  });
+  const ve: [number, number][] = [];
+  const skey = new Map<string, number>();
+  const ckey = new Map<string, { mid: readonly number[]; hit: number }[]>();
+  const straightVe = (p: number, q: number): VEdge => {
+    const key = `${Math.min(p, q)},${Math.max(p, q)}`;
+    let x = skey.get(key);
+    if (x === undefined) {
+      skey.set(key, (x = ve.length));
+      ve.push([Math.min(p, q), Math.max(p, q)]);
+    }
+    return [x, p < q ? 1 : -1];
+  };
+  const chain = new Map<number, VEdge[]>();
+  for (const eid of [...E.keys()].sort((a, b) => a - b)) {
+    const e = E.get(eid)!;
+    const s = cl[first(e)];
+    const t = cl[last(e)];
+    const mid = e.mid;
+    const a = V[first(e)];
+    const b = V[last(e)];
+    const line = norm(sub(mid, [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])])) < 0.25 * vt;
+    if (s === t && (line || norm(sub(mid, rep[s])) < 2 * vt)) {
+      chain.set(eid, []); // collapsed
+      continue;
+    }
+    if (line) {
+      const ps = rep[s];
+      const w0 = sub(rep[t], ps);
+      const L = norm(w0);
+      const u: V3 = [w0[0] / L, w0[1] / L, w0[2] / L];
+      const on: [number, number][] = [];
+      for (let k = 0; k < rep.length; k++) {
+        if (k === s || k === t) continue;
+        const w = sub(rep[k], ps);
+        const tt = dot(w, u);
+        if (0 < tt && tt < L && norm([w[0] - tt * u[0], w[1] - tt * u[1], w[2] - tt * u[2]]) < vt) on.push([tt, k]);
+      }
+      on.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+      const seq = [s, ...on.map(([, k]) => k), t];
+      chain.set(
+        eid,
+        seq.slice(1).map((q, i) => straightVe(seq[i], q)),
+      );
+      continue;
+    }
+    const key = `${Math.min(s, t)},${Math.max(s, t)}`;
+    const list = ckey.get(key) ?? [];
+    let hit = list.find((m) => norm(sub(m.mid, mid)) < 2 * vt)?.hit;
+    if (hit === undefined) {
+      hit = ve.length;
+      ve.push([s, t]);
+      list.push({ mid, hit });
+      ckey.set(key, list);
+    }
+    chain.set(eid, [[hit, ve[hit][0] === s || s === t ? 1 : -1]]);
+  }
+  const out = new Map<number, VEdge[][]>();
+  const collapsed: number[] = [];
+  for (const f of faces) {
+    const cnt = new Map<number, number>();
+    for (const e of f.edges) for (const [x] of chain.get(e.id) ?? []) cnt.set(x, (cnt.get(x) ?? 0) + 1);
+    const keys = [...cnt.keys()].sort((a, b) => a - b);
+    let es: number[];
+    if (f.planar) es = keys.filter((x) => cnt.get(x)! % 2);
+    else {
+      const deg = new Map<number, number>();
+      for (const x of keys) for (const c of ve[x]) deg.set(c, (deg.get(c) ?? 0) + 1);
+      const odd = (c: number) => deg.get(c)! % 2 === 1;
+      es = [...keys, ...keys.filter((x) => ve[x][0] !== ve[x][1] && odd(ve[x][0]) && odd(ve[x][1]))]; // a seam, twice
+    }
+    if (!es.length) {
+      collapsed.push(f.id);
+      continue;
+    }
+    out.set(f.id, walk(es, ve));
+  }
+  return (pre.vtopo = { vt, rep, ve, faces: out, chain, collapsed });
+}
+
+/** Edge instances ordered into closed loops; closed edges are taken first at a vertex. */
+function walk(es: number[], ve: [number, number][]): VEdge[][] {
+  const used = es.map(() => false);
+  const at = new Map<number, number[]>();
+  es.forEach((x, i) => {
+    for (const c of new Set(ve[x])) {
+      const l = at.get(c);
+      if (l) l.push(i);
+      else at.set(c, [i]);
+    }
+  });
+  const isOpen = (i: number) => (ve[es[i]][0] !== ve[es[i]][1] ? 1 : 0);
+  const loops: VEdge[][] = [];
+  for (let i0 = 0; i0 < es.length; i0++) {
+    if (used[i0]) continue;
+    used[i0] = true;
+    let cur = ve[es[i0]][1];
+    const loop: VEdge[] = [[es[i0], 1]];
+    for (;;) {
+      // (no stop at the start while edges remain there: a band's seam, a pinch)
+      const nxt = (at.get(cur) ?? []).filter((i) => !used[i]).sort((a, b) => isOpen(a) - isOpen(b) || a - b);
+      if (!nxt.length) break;
+      const i = nxt[0];
+      used[i] = true;
+      const dd = ve[es[i]][0] === cur ? 1 : -1;
+      loop.push([es[i], dd]);
+      cur = dd > 0 ? ve[es[i]][1] : ve[es[i]][0];
+    }
+    loops.push(loop);
+  }
+  return loops;
 }
 
 function isBox(pre: Prep): boolean {

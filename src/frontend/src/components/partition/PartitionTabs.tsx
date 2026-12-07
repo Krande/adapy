@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 
-import { ASSIGNABLE_TECHNIQUES, displayTechnique, TECHNIQUE_COLORS, TECHNIQUE_LABELS, TECHNIQUE_ORDER, type DisplayTechnique } from "@/utils/partition/technique";
+import { ASSIGNABLE_TECHNIQUES, techniqueCounts, TECHNIQUE_COLORS, TECHNIQUE_LABELS, TECHNIQUE_ORDER, type DisplayTechnique } from "@/utils/partition/technique";
 import { describeFeature, type JournalFeature } from "@/utils/partition/journal";
 import { SEED_CONSTRAINT_LABELS, SEED_CONSTRAINTS } from "@/utils/partition/seeding";
 import { usePartitionStore } from "@/state/partition/partitionStore";
@@ -20,6 +20,8 @@ import { meshQualityInspector } from "./qualitySeam";
 import { SavedTopoGroups } from "./SavedTopoGroups";
 import { creviceFeature, creviceOverride, parseCrevices, WELD_FILL_HEX, type Crevice, type CreviceStatus } from "@/utils/partition/crevices";
 import { useCreviceStore } from "@/state/partition/creviceStore";
+import { outcomeContextOf } from "@/state/partition/cellOutcomeContext";
+import { cellOutcome, legendSource, OUTCOME_SOURCE_LABELS, type CellOutcome } from "@/utils/partition/cellOutcome";
 
 export type TabId = "journal" | "cells" | "faces" | "groups" | "quality" | "crevices";
 export const TABS: readonly { id: TabId; label: string }[] = [
@@ -41,8 +43,11 @@ function useEffective() {
   const doc = usePartitionStore((s) => s.doc);
   const fallback = doc?.options.mesh?.fallback;
   const overrides = replay?.cells ?? new Map();
-  const tech = (id: number): DisplayTechnique => (index ? displayTechnique(cellTechnique(index, overrides, id), fallback) : "none");
-  return { index, replay, tech };
+  // The one source every pane and list colours by: the mesh's outcome, else the partition's.
+  const ctx = usePartitionStore((s) => outcomeContextOf(s));
+  const outcome = (id: number) => (index ? cellOutcome(index, overrides, fallback, ctx, id) : null);
+  const tech = (id: number): DisplayTechnique => outcome(id)?.display ?? "none";
+  return { index, replay, tech, outcome };
 }
 
 function select(refs: TopoRef[], e: React.MouseEvent) {
@@ -463,12 +468,18 @@ export function QualityTab() {
 
 /** The legend under the panes: Abaqus colours with counts. */
 export function TechniqueLegend() {
-  const { index, tech } = useEffective();
+  const { index, outcome } = useEffective();
   if (!index) return null;
-  const counts: Record<DisplayTechnique, number> = { structured: 0, sweep: 0, unmeshable: 0, free: 0, none: 0 };
-  for (const c of index.model.cells) counts[tech(c.id)]++;
+  const all = index.model.cells.map((c) => outcome(c.id)).filter((o): o is CellOutcome => !!o);
+  const counts = techniqueCounts(all.map((o) => o.display));
+  const source = legendSource(all);
+  const drafts = all.filter((o) => o.source === "draft").length;
   return (
     <div className="flex flex-wrap items-center gap-3 text-xs" data-testid="technique-legend">
+      <span className="text-gray-400" data-testid="technique-legend-source" title="Where the cell colours come from: the run's mesh, the partition's verdict, or the browser's check of cells the draft edits changed">
+        {OUTCOME_SOURCE_LABELS[source]}
+        {drafts && source !== "draft" ? ` + ${drafts} draft check` : ""}
+      </span>
       {TECHNIQUE_ORDER.map((t) => (
         <span key={t} className={counts[t] ? "" : "opacity-50"}>
           <TechniqueChip t={t} /> <span className="text-gray-400">{counts[t]}</span>

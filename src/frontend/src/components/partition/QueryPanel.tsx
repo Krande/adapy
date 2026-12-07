@@ -10,7 +10,9 @@ import { locatorOf } from "@/topo/model";
 import { refKey, type TopoKind, type TopoRef } from "@/topo/ref";
 import { useTopoSelection } from "@/topo/selectionStore";
 import { adjacency, assetName, copyReference, entityId, fmtPoint } from "@/utils/partition/reference";
-import { displayTechnique, TECHNIQUE_LABELS } from "@/utils/partition/technique";
+import { TECHNIQUE_LABELS } from "@/utils/partition/technique";
+import { OUTCOME_SOURCE_LABELS } from "@/utils/partition/cellOutcome";
+import { cellOutcomeOf } from "@/state/partition/cellOutcomeContext";
 
 import { cellTechnique } from "@/utils/partition/cellColours";
 import { inputInfoRows, inputReferenceLine, parseQueryIds } from "@/utils/partition/inputTopo";
@@ -154,8 +156,15 @@ export default function QueryPanel() {
           {p.kind === "solid" ? (
             <>
               {row("plate", sourcesOf(index.cell(Number(p.id))!.attrs).join(", ") || "—")}
-              {row("technique", TECHNIQUE_LABELS[displayTechnique(cellTechnique(index, overrides, Number(p.id)), doc?.options.mesh?.fallback)])}
-              {row("reason", String(index.cell(Number(p.id))!.attrs.reason ?? "") || "—")}
+              {(() => {
+                const o = cellOutcomeOf(usePartitionStore.getState(), Number(p.id));
+                return (
+                  <>
+                    {row("technique", o ? `${TECHNIQUE_LABELS[o.display]} (${OUTCOME_SOURCE_LABELS[o.source]})` : "—")}
+                    {row("reason", o?.reason || String(index.cell(Number(p.id))!.attrs.reason ?? "") || "—")}
+                  </>
+                );
+              })()}
               {row("volume", index.cell(Number(p.id))!.volume.toPrecision(4))}
               {row("layers", String(overrides.get(Number(p.id))?.nLayers ?? index.cell(Number(p.id))!.attrs.n_layers ?? "—"))}
               {row("sliver", index.cell(Number(p.id))!.attrs.sliver === true ? "yes" : "no")}

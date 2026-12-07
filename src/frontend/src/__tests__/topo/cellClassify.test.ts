@@ -1,5 +1,5 @@
 // The port of the partition engine's `classify_cell` against its golden cases
-// (`ada.hexpipe/cell-classify-cases@1`): the same technique, permitted list and reasons. The
+// (`ada.hexpipe/cell-classify-cases@2`, spec v2): the same technique, permitted list and reasons. The
 // synthetic cases are checked in; ADA_CELL_CLASSIFY_CASES points at a fuller cases file.
 
 import assert from "node:assert/strict";
@@ -19,7 +19,7 @@ interface Case {
 
 function load(path: string | URL): Case[] {
   const doc = JSON.parse(readFileSync(path, "utf8"));
-  assert.equal(doc.schema, "ada.hexpipe/cell-classify-cases@1");
+  assert.equal(doc.schema, "ada.hexpipe/cell-classify-cases@2");
   return doc.cases;
 }
 

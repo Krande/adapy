@@ -7,7 +7,10 @@ import React from "react";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import type { TopoRef } from "@/topo/ref";
 import { useTopoSelection } from "@/topo/selectionStore";
+import { cellOutcomeOf, outcomeContextOf } from "@/state/partition/cellOutcomeContext";
 import { CHECK_COLORS, CHECK_LABELS, checkColour, type CellClass } from "@/utils/partition/cellClassify";
+import { OUTCOME_SOURCE_LABELS } from "@/utils/partition/cellOutcome";
+import { TECHNIQUE_COLORS, TECHNIQUE_LABELS } from "@/utils/partition/technique";
 
 import { setPartitionCellProbe } from "./match";
 
@@ -28,6 +31,11 @@ setPartitionCellProbe(() => {
 function CellCheck({ id, cls }: { id: number; cls: CellClass }) {
   const colour = checkColour(cls);
   const merged = usePartitionStore((s) => s.index?.cell(id)?.attrs.merged_from) as number[] | undefined;
+  // What the panes colour the cell by (the mesh's outcome, the partition's verdict or this check).
+  // (Subscribed through its inputs: the outcome is a new object per call.)
+  usePartitionStore((s) => outcomeContextOf(s));
+  usePartitionStore((s) => s.replay);
+  const outcome = cellOutcomeOf(usePartitionStore.getState(), id);
   return (
     <div className="flex flex-col gap-0.5" data-testid="partition-cell-check">
       <div className="flex items-center gap-2">
@@ -36,6 +44,15 @@ function CellCheck({ id, cls }: { id: number; cls: CellClass }) {
         <span data-testid="partition-cell-class">{CHECK_LABELS[colour]}</span>
         <code className="text-gray-400">{cls.technique}</code>
       </div>
+      {outcome ? (
+        <div className="flex gap-2" data-testid="partition-cell-outcome">
+          <span className="w-16 shrink-0 text-gray-400">outcome</span>
+          <span className="min-w-0 break-words">
+            <span className="inline-block w-2.5 h-2.5 mr-1 rounded-sm border border-black/40" style={{ background: TECHNIQUE_COLORS[outcome.display] }} />
+            {TECHNIQUE_LABELS[outcome.display]} ({OUTCOME_SOURCE_LABELS[outcome.source]}){outcome.reason ? `: ${outcome.reason}` : ""}
+          </span>
+        </div>
+      ) : null}
       <div className="flex gap-2">
         <span className="w-16 shrink-0 text-gray-400">permitted</span>
         <span className="min-w-0 break-words">{cls.permitted.join(", ")}</span>

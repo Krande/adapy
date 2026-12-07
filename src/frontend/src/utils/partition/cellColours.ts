@@ -7,7 +7,8 @@ import { sourcesOf } from "@/topo/queries";
 import type { CellOverride } from "./journal";
 import { CHECK_COLORS, checkColour, type CellClass } from "./cellClassify";
 import { DIFF_COLORS, type CellChange } from "./runDiff";
-import { displayTechnique, TECHNIQUE_COLORS } from "./technique";
+import { cellOutcome, type OutcomeContext } from "./cellOutcome";
+import { TECHNIQUE_COLORS } from "./technique";
 
 export type ColourChoice = "technique" | "check" | "source" | "layers" | "sliver" | "diff";
 
@@ -35,6 +36,9 @@ export interface CellColourInput {
   readonly diff?: ReadonlyMap<number, CellChange> | null;
   /** Each cell's check (`cellClassify.ts`), for the "check" colouring. */
   readonly classes?: ReadonlyMap<number, CellClass> | null;
+  /** Where each cell's technique comes from (cellOutcome.ts): the mesh, the partition or the draft
+   *  check. Without it, the partition's verdict. */
+  readonly outcome?: OutcomeContext | null;
 }
 
 export function cellColour(s: CellColourInput, id: number): string {
@@ -56,7 +60,7 @@ export function cellColour(s: CellColourInput, id: number): string {
     case "diff":
       return DIFF_COLORS[s.diff?.get(id) ?? "same"];
     default:
-      return TECHNIQUE_COLORS[displayTechnique(cellTechnique(s.index, s.overrides, id), s.fallback)];
+      return TECHNIQUE_COLORS[cellOutcome(s.index, s.overrides, s.fallback, s.outcome, id).display];
   }
 }
 
