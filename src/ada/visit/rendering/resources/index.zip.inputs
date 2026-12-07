@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 8bdc548a3e470bf33583d8b42dda668da3b12e1fe5457968414465cd2419b7e8
-bundle-sha256 1b4f574dd927fd0c8501d0f321a357343d98dc96ad5addef39f5c64772d33111
+inputs-sha256 4d368926d2be6810c38da5aaae9739b3cd84524227360d617de5a12592128101
+bundle-sha256 1640e2044d8bfc0e6415e7fe72f7978f672ff0265aa0fd6f8a44179a5911faa6
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -411,7 +411,7 @@ src/frontend/src/components/partition/meshQualityClient.ts e369e78acfd0141e56308
 src/frontend/src/components/partition/partitionEditActions.ts 47c3b5c7c2ea6372d7e9040a3e051302c068f927
 src/frontend/src/components/partition/qualitySeam.ts ea9f6f3df550ba5b69e3dd13cf4baad651778b31
 src/frontend/src/components/partition/sidePanel.ts f4511c6d57bc3367950f4ea9df0dc98547a7ae55
-src/frontend/src/components/partition/studioBinding.ts b0ab3e008082ac5a0e699fd9770d56050cb07eaa
+src/frontend/src/components/partition/studioBinding.ts 8fa7bc60218a1301ae748867204f3260cdab3a17
 src/frontend/src/components/playback/PlaybackTransport.tsx 312795770489207687ad54446dcce3caa03470c7
 src/frontend/src/components/playback/ScrubBar.tsx aefb2fc551a6d47cd7f8ac63faecc4f1de495667
 src/frontend/src/components/playback/clockText.ts a4e2d1e2a3702e69b88e9f6ca65ba18efa796970
@@ -1349,6 +1349,7 @@ src/frontend/src/utils/partition/meshPane.ts cfe5c21f5bf27f6eb7a99621c7eed7e8238
 src/frontend/src/utils/partition/meshQuality.ts 041905df457e100742fdcc31c89394f8fd549730
 src/frontend/src/utils/partition/meshQualitySession.ts 95e66152715be66874ff073f8f6145aaa3f2620e
 src/frontend/src/utils/partition/meshVol.ts 36a2b10ad78cfe6bdf2d9337632c7543a2cda118
+src/frontend/src/utils/partition/paneBoxSelect.ts d3d7c8b35167c806aa085e773d4251f26bfae456
 src/frontend/src/utils/partition/paneCamera.ts da0e5300537a231aef8279dd20f805e061c290ed
 src/frontend/src/utils/partition/paneFocus.ts 9232896da75ebe8b9bc26a4a188db87293dfb035
 src/frontend/src/utils/partition/paneSizes.ts 643f975742e5e26979f792a7ff2b35c1e34fad67
