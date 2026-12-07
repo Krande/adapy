@@ -161,8 +161,40 @@ def summarise_run(run_dir: pathlib.Path) -> dict:
     scope = report.get("scope") if isinstance(report, dict) else None
     if isinstance(scope, dict):
         # A run over a subset of the input bodies (the picker's "Subset: 8 of 294 plates").
-        row["scope"] = {k: scope[k] for k in ("kind", "n_bodies", "n_input_bodies") if k in scope}
+        # The denominator is the bodies the full node partitions: the algorithm's count with the
+        # excludes applied when it gives one, else the frontend takes the run's excluded bodies off.
+        keys = ("kind", "n_bodies", "n_input_bodies", "n_eligible_bodies", "excludes_applied")
+        row["scope"] = {k: scope[k] for k in keys if k in scope}
+        excludes = report.get("excludes")
+        if isinstance(excludes, list):
+            resolved = {str(b) for e in excludes if isinstance(e, dict) for b in (e.get("resolved") or [])}
+            row["scope"]["n_excluded"] = len(resolved)
+    bodies = report.get("bodies") if isinstance(report, dict) else None
+    if isinstance(bodies, list):
+        row["bodies"] = {
+            "total": len(bodies),
+            "excluded": sum(1 for b in bodies if isinstance(b, dict) and b.get("status") == "excluded"),
+        }
     return row
+
+
+def _subset_denominators(rows: list[dict]) -> None:
+    """A subset run without the algorithm's count of eligible bodies takes its ignored bodies from
+    the newest whole run over the same input (its report lists every body, excluded ones marked):
+    the excludes rules alone resolve only part of what a whole run leaves out."""
+    for row in rows:
+        scope = row.get("scope")
+        if not isinstance(scope, dict) or scope.get("kind") != "subset" or "n_eligible_bodies" in scope:
+            continue
+        n_input = scope.get("n_input_bodies")
+        for other in rows:
+            sc = other.get("scope")
+            if isinstance(sc, dict) and sc.get("kind") == "subset":
+                continue
+            if other.get("bodies", {}).get("total") == n_input:
+                scope["n_excluded"] = other["bodies"]["excluded"]
+                scope["excluded_from"] = other["run_id"]
+                break
 
 
 def list_runs(root: pathlib.Path) -> list[dict]:
@@ -175,7 +207,9 @@ def list_runs(root: pathlib.Path) -> list[dict]:
         if d.is_dir() and _RUN_ID.match(d.name) and (d / DONE).is_file():
             found.append(((d / DONE).stat().st_mtime_ns, d.name, summarise_run(d)))
     found.sort(key=lambda t: (t[0], t[1]), reverse=True)
-    return [row for _, _, row in found]
+    rows = [row for _, _, row in found]
+    _subset_denominators(rows)
+    return rows
 
 
 def run_file(root: pathlib.Path, run_id: str, name: str) -> tuple[pathlib.Path, str]:

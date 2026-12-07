@@ -13,7 +13,7 @@ import { indexTopo } from "@/topo/model";
 import { INPUT_TOPO_FILE } from "@/utils/partition/inputTopo";
 import { loadPartitionTopology } from "@/utils/partition/load";
 import { diffCounts, diffRuns, DIFF_COLORS } from "@/utils/partition/runDiff";
-import { runScope, scopeBadge, type RunScope } from "@/utils/partition/runScope";
+import { runScope, scopeBadge, scopeHover, type RunScope } from "@/utils/partition/runScope";
 import { platesOf } from "@/topo/queries";
 
 import { cellTechnique } from "@/utils/partition/cellColours";
@@ -33,7 +33,7 @@ export function runLabel(r: FeedRun): string {
 
 /** A run as the picker's two-line row: the name, then time · coverage · cells (unmeshed), and a
  *  failed-stages badge. */
-export function runRow(r: FeedRun): { name: string; meta: string; failed: string | null; subset: string | null } {
+export function runRow(r: FeedRun): { name: string; meta: string; failed: string | null; subset: string | null; subsetHover: string } {
   const parts = [when(r.finished_at), `coverage ${fmtCoverage(r.coverage)}`];
   if (r.cells !== undefined) parts.push(`${r.cells} cells${r.unmeshed ? ` (${r.unmeshed} unmeshed)` : ""}`);
   const sc = runScope({ scope: r.scope });
@@ -42,6 +42,7 @@ export function runRow(r: FeedRun): { name: string; meta: string; failed: string
     meta: parts.join(" · "),
     failed: r.failed_stages ? `${r.failed_stages} stage${r.failed_stages === 1 ? "" : "s"} failed` : null,
     subset: sc?.subset ? `${sc.n}${sc.of !== null ? `/${sc.of}` : ""} plates` : null,
+    subsetHover: scopeHover(sc),
   };
 }
 
@@ -51,17 +52,18 @@ export function useRunScope(): RunScope | null {
   const index = usePartitionStore((s) => s.baseIndex);
   const input = usePartitionStore((s) => s.inputTopo);
   return useMemo(
-    () => runScope(report as { scope?: unknown } | null | undefined, index ? { modelBodies: platesOf(index.model).length, inputBodies: input ? new Set(input.bodyOfCell.values()).size : null } : undefined),
+    () => runScope(report as { scope?: unknown; excludes?: unknown } | null | undefined, index ? { modelBodies: platesOf(index.model).length, inputBodies: input ? new Set(input.bodyOfCell.values()).size : null } : undefined),
     [report, index, input],
   );
 }
 
-/** "Subset: 8 of 294 plates" when the open run partitioned only some of the input. */
+/** "Subset: 8 of 54 plates" when the open run partitioned only some of the input. */
 export function SubsetBadge() {
-  const text = scopeBadge(useRunScope());
+  const scope = useRunScope();
+  const text = scopeBadge(scope);
   if (!text) return null;
   return (
-    <span className="shrink-0 rounded border border-amber-500 bg-amber-900/60 px-1.5 text-[11px] text-amber-100" title="This run partitioned only some of the input bodies" data-testid="subset-badge">
+    <span className="shrink-0 rounded border border-amber-500 bg-amber-900/60 px-1.5 text-[11px] text-amber-100" title={scopeHover(scope)} data-testid="subset-badge">
       {text}
     </span>
   );
@@ -81,7 +83,7 @@ export function runOption(r: FeedRun): ListboxOption {
         </div>
         <div className="flex min-w-0 items-center gap-1 text-[11px] text-gray-400">
           <span className="min-w-0 truncate">{row.meta}</span>
-          {row.subset ? <span className="shrink-0 rounded bg-amber-900/70 px-1 text-amber-100" title="A subset of the input bodies">{row.subset}</span> : null}
+          {row.subset ? <span className="shrink-0 rounded bg-amber-900/70 px-1 text-amber-100" title={row.subsetHover}>{row.subset}</span> : null}
           {row.failed ? <span className="shrink-0 rounded bg-red-900/70 px-1 text-red-200">{row.failed}</span> : null}
         </div>
       </div>
@@ -113,7 +115,8 @@ export async function openFeedRun(run: FeedRun): Promise<void> {
     inputTopoGlb: inputTopo,
     meshGlb: mesh,
     meshVol,
-    feed: { runId: run.run_id, report },
+    // The run list's scope (its denominator may come from a whole run) over the report's own.
+    feed: { runId: run.run_id, report: run.scope && report ? { ...report, scope: { ...((report as { scope?: object }).scope ?? {}), ...run.scope } } : report },
   });
 }
 

@@ -11,6 +11,7 @@ import type { PanelId, PanelTab } from "./panel";
 import { basePanelTitle, isTopLevelPanel, listPanels } from "./registry";
 import { activeShellMode, listShellModes, setShellMode } from "./shellModes";
 import { commandInMode } from "./coreCommandModes";
+import { setShortcutModeGate } from "./shortcutDispatch";
 import { modeAvailable } from "./modeRequirements";
 import { isPanelOpen, revealPanel, toggle as togglePanel } from "./reveal";
 import { isGateOpen, noteGatedRegistration, subscribePluginAccess } from "@/plugins/pluginAccess";
@@ -78,6 +79,8 @@ export function shortcutOffInMode(shortcutId: string): boolean {
   for (const c of _commands.values()) if (c.shortcut === shortcutId && !inActiveMode(c)) return true;
   return false;
 }
+
+setShortcutModeGate(shortcutOffInMode);
 
 /** Whether a command's plugin is turned on where the user is (always, for an ungated command). */
 const gateOpen = (c: Pick<CommandSpec, "access">): boolean => !c.access || isGateOpen(c.access);

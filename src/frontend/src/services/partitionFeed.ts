@@ -17,7 +17,7 @@ export interface FeedRun {
   readonly unmeshed?: number;
   readonly failed_stages?: number;
   /** report.json `scope`: a run over a subset of the input bodies says so. */
-  readonly scope?: { readonly kind?: string; readonly n_bodies?: number; readonly n_input_bodies?: number };
+  readonly scope?: { readonly kind?: string; readonly n_bodies?: number; readonly n_input_bodies?: number; readonly n_eligible_bodies?: number; readonly excludes_applied?: boolean; readonly n_excluded?: number };
 }
 
 /** `report.json`: every field optional. */
@@ -28,6 +28,10 @@ export interface FeedReport {
   /** "unified": partition.json cells, report.json cells and mesh.vol.bin blocks all use the
    *  topology's cell ids (older runs number them by the partition, mapped by `attrs.partition_id`). */
   readonly cell_ids?: string | { readonly space?: string; readonly unified?: boolean };
+  /** A run over a subset of the input bodies (`runScope.ts`). */
+  readonly scope?: FeedRun["scope"];
+  /** The excludes rules the run applied, each with the bodies it `resolved` to. */
+  readonly excludes?: unknown;
   /** Per input body: what the run did with it ("excluded", "dropped", ...). */
   readonly bodies?: readonly { name: string; status?: string; reason?: string }[];
   readonly quality?: Record<string, unknown>;

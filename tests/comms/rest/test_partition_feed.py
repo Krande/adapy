@@ -88,11 +88,32 @@ def test_the_step_inputs_and_the_regularised_input_are_run_files(tmp_path):
 
 def test_a_subset_run_lists_its_scope(tmp_path):
     scope = {"kind": "subset", "bodies": ["plate_a", "plate_b"], "n_bodies": 2, "n_input_bodies": 40}
-    _run(tmp_path, "run-a", [], report={"scope": scope})
+    excludes = [
+        {"match": "name", "resolved": ["x1", "x2"]},
+        {"match": "cell_locator", "resolved": ["x2", "x3"]},
+        {"match": "name", "resolved": []},
+    ]
+    _run(tmp_path, "run-a", [], report={"scope": scope, "excludes": excludes})
     _run(tmp_path, "run-b", [], report={})
     rows = {r["run_id"]: r for r in list_runs(tmp_path)}
-    assert rows["run-a"]["scope"] == {"kind": "subset", "n_bodies": 2, "n_input_bodies": 40}
+    assert rows["run-a"]["scope"] == {"kind": "subset", "n_bodies": 2, "n_input_bodies": 40, "n_excluded": 3}
     assert "scope" not in rows["run-b"]
+
+
+def test_a_subset_run_takes_its_ignored_bodies_from_a_whole_run(tmp_path):
+    whole = [{"name": f"p{i}", "status": "excluded" if i < 30 else "ok"} for i in range(40)]
+    _run(tmp_path, "run-whole", [], report={"bodies": whole})
+    time.sleep(0.02)
+    scope = {"kind": "subset", "n_bodies": 2, "n_input_bodies": 40}
+    _run(tmp_path, "run-sub", [], report={"scope": scope, "excludes": [{"resolved": ["p1"]}], "bodies": whole[30:32]})
+    rows = {r["run_id"]: r for r in list_runs(tmp_path)}
+    assert rows["run-whole"]["bodies"] == {"total": 40, "excluded": 30}
+    sub = rows["run-sub"]["scope"]
+    assert sub["n_excluded"] == 30 and sub["excluded_from"] == "run-whole"
+    # The algorithm's own count wins.
+    scope2 = {**scope, "n_eligible_bodies": 10}
+    _run(tmp_path, "run-sub2", [], report={"scope": scope2})
+    assert "excluded_from" not in {r["run_id"]: r for r in list_runs(tmp_path)}["run-sub2"]["scope"]
 
 
 def test_feedback_is_written_as_numbered_journal_files(tmp_path):
