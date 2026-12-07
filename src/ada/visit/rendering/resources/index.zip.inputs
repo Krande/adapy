@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 c0648f933064f17220e88e2398c022f49abeea75a647cbec4fe0e1e14c7a9ba1
-bundle-sha256 8fcf6a0b23cd97aeec398f64101c0acdc8f5786a13cb09447cc991c3385c5ed0
+inputs-sha256 f1e59b94dc64c23592ec077da690ac021189421905d6aeb9e21c5daafb30a4ea
+bundle-sha256 100fdb129098e6a708276c88466f5da0f350586708e86205ec567d701f9d2931
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -1339,9 +1339,9 @@ src/frontend/src/utils/partition/studioPanes.ts 520afafec919e5346c377026c759d873
 src/frontend/src/utils/partition/technique.ts d06476518e2ee01c134ab3cf787ac1352e7e8233
 src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
 src/frontend/src/utils/pyodide/jobWatchdog.ts c5aecca68bc33a7fbf757e74dc3321a009e3ec1a
-src/frontend/src/utils/pyodide/pluginWheels.ts f5d731fbbfa698911a035a4e891344fc3ec57abb
-src/frontend/src/utils/pyodide/pyodide_converter.ts 30c4edab4a8321b38b3092a0d7343c511eeb684b
-src/frontend/src/utils/pyodide/pyodide_worker.js c5443a7a4e383ad11ad2a4c1d5fdc0928b8daf57
+src/frontend/src/utils/pyodide/pluginWheels.ts e7d5937e8bfbc9ef79c1837aa114f55bf5006876
+src/frontend/src/utils/pyodide/pyodide_converter.ts ef6a0b75211d2d04298fe29d49c51eac391af5e4
+src/frontend/src/utils/pyodide/pyodide_worker.js 0eea8bccbcb0caca63dd7f9035554ee8b3b36133
 src/frontend/src/utils/reports/adaReport.ts 4b92869b2728516471d1a7c5e71a9d9e202aa847
 src/frontend/src/utils/robots.ts fcfba20891e067065a9d668fe9b04ceb7cc8de2d
 src/frontend/src/utils/scene/analysis/colorize_vector_data.ts 920799c2eaf55682d540d0a402db876d11b11e5c
