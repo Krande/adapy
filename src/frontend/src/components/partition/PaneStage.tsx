@@ -10,7 +10,15 @@ import { createPortal } from "react-dom";
 
 import { usePerfStore } from "@/state/perfStore";
 import { usePartitionStore } from "@/state/partition/partitionStore";
+import { useFaceOpsStore } from "@/state/partition/faceOpsStore";
+import type { TopoRef } from "@/topo/ref";
+import { useTopoSelection } from "@/topo/selectionStore";
 import { ignoreAction } from "@/utils/partition/excludes";
+import { faceOpTargets } from "@/utils/partition/faceOps";
+
+import SpaceMouseConnectChip from "@/components/viewer/SpaceMouseConnectChip";
+
+import FaceOpsDialog from "./FaceOpsDialog";
 
 import { toggleIgnoreSelected, useIgnoreTargets } from "./ignoreActions";
 
@@ -27,7 +35,7 @@ export function studioViewArea(doc: Document = document): HTMLElement | null {
 export default function PaneStage({ editable }: { editable: boolean }) {
   const backend = usePerfStore((s) => s.renderBackend);
   const [host, setHost] = useState<HTMLElement | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; face?: TopoRef | null } | null>(null);
 
   // Right-click in the panes: what is under the pointer is selected (unless it is already), then a
   // menu to Ignore / Un-ignore the selected bodies -- a picked cell names its body. Never the
@@ -51,9 +59,14 @@ export default function PaneStage({ editable }: { editable: boolean }) {
       const r = area.getBoundingClientRect();
       const at = { x: e.clientX - r.left, y: e.clientY - r.top };
       void import("./studioBinding")
-        .then((m) => m.selectUnderPointer(e.target as Element | null, e.clientX, e.clientY))
-        .catch(() => false)
-        .then(() => setMenu(at));
+        .then(async (m) => {
+          // The face under the pointer (selected if it was not): the control of a face op.
+          const face = m.faceUnderPointer(e.target as Element | null, e.clientX, e.clientY);
+          await m.selectUnderPointer(e.target as Element | null, e.clientX, e.clientY);
+          return face;
+        })
+        .catch(() => null)
+        .then((face) => setMenu({ ...at, face }));
     };
     const close = (e: PointerEvent) => {
       if (!(e.target as HTMLElement | null)?.closest?.("[data-partition-menu]")) setMenu(null);
@@ -129,7 +142,10 @@ export default function PaneStage({ editable }: { editable: boolean }) {
       <div ref={bottom} className="pointer-events-auto shrink-0 px-2 py-0.5 bg-gray-900/90 border-t border-gray-700" data-testid="partition-legend">
         <TechniqueLegend />
       </div>
-      {menu ? <IgnoreMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)} /> : null}
+      {menu ? <IgnoreMenu x={menu.x} y={menu.y} face={menu.face ?? null} onClose={() => setMenu(null)} /> : null}
+      <FaceOpsDialog />
+      {/* The main viewer's 3D-mouse chip (same device connection): the stage covers the one under it. */}
+      <SpaceMouseConnectChip />
     </div>,
     host,
   );
@@ -137,7 +153,11 @@ export default function PaneStage({ editable }: { editable: boolean }) {
 
 /** The right-click menu: Ignore / Un-ignore the selected bodies (greyed, with why, when it cannot),
  *  and the "Select ignored" switch. */
-export function IgnoreMenu({ x, y, onClose }: { x: number; y: number; onClose: () => void }) {
+export function IgnoreMenu({ x, y, face = null, onClose }: { x: number; y: number; face?: TopoRef | null; onClose: () => void }) {
+  const items = useTopoSelection((s) => s.items);
+  const owner = usePartitionStore((s) => s.index?.model.owner);
+  const inputOwner = usePartitionStore((s) => s.inputTopo?.owner);
+  const ops = faceOpTargets(items, face, owner ?? null, inputOwner ?? null);
   const bodies = useIgnoreTargets();
   const excludes = usePartitionStore((s) => s.excludes);
   const selectIgnored = usePartitionStore((s) => s.selectIgnored);
@@ -170,6 +190,33 @@ export function IgnoreMenu({ x, y, onClose }: { x: number; y: number; onClose: (
         }}
       >
         {selectIgnored ? "✓ " : ""}Select ignored
+      </button>
+      <div className="my-1 border-t border-gray-700" />
+      <button
+        className={item}
+        role="menuitem"
+        disabled={!ops.coplanar}
+        title={ops.coplanar ? undefined : "Select two or more faces (partition or input pane)"}
+        data-testid="menu-coplanar"
+        onClick={() => {
+          onClose();
+          if (ops.coplanar) useFaceOpsStore.getState().open({ kind: "coplanar", ...ops.coplanar });
+        }}
+      >
+        Make coplanar with…
+      </button>
+      <button
+        className={item}
+        role="menuitem"
+        disabled={!ops.extend}
+        title={ops.extend ? undefined : "Select a face, then one or more cells"}
+        data-testid="menu-extend"
+        onClick={() => {
+          onClose();
+          if (ops.extend) useFaceOpsStore.getState().open({ kind: "extend", ...ops.extend });
+        }}
+      >
+        Extend face into cell(s)…
       </button>
     </div>
   );

@@ -42,7 +42,7 @@ export function SaveButton({ editable }: { editable: boolean }) {
       const run = feedRunOf(key);
       if (run && st.index && st.doc) {
         // A feed run: the save goes back to the algorithm as journal/<run_id>/<seq>.json.
-        const body = feedbackBody(st.doc.name, st.index, st.doc.journal, st.notes.values(), useTopoSelection.getState().items);
+        const body = feedbackBody(st.doc.name, st.index, st.doc.journal, st.notes.values(), useTopoSelection.getState().items, st.inputTopo);
         const out = await postFeedback(run, body);
         st.markSaved(st.doc);
         setNote(`sent ${out.path}`);
@@ -161,8 +161,8 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
         <button className={btn} disabled={!target.length} onClick={() => st.setView(isolateCells(all, target))} title="Isolate the selected cells">Iso</button>
         <button className={btn} disabled={!target.length} onClick={() => st.setView(hideCells(view, target))} title="Hide the selected cells">Hide</button>
         <button className={btn} disabled={!target.length} onClick={() => st.setView(ghostOthers(all, view, target))} title="Ghost every other cell">Ghost</button>
-        <button className={btn} onClick={() => void binding().then((m) => m.showAllInPanes())} title="Show everything hidden, in every pane">All</button>
-        <button className={btn} disabled={!target.length && !inputSelection.length} onClick={() => void binding().then((m) => m.hideSelectionInPanes())} title="Hide the selection in every pane (Shift+H)">Hide sel.</button>
+        <button className={btn} onClick={() => void binding().then((m) => m.paneVisibility.showAll())} title="Show everything hidden, in every pane (Shift+U)">All</button>
+        <button className={btn} disabled={!target.length && !inputSelection.length} onClick={() => void binding().then((m) => m.paneVisibility.hideSelection())} title="Hide the selection in every pane (Shift+H)">Hide sel.</button>
       </span>
       <button className={btn} onClick={() => addClipPlane(centre, [0, 0, -1], "Z")} title="Add a clip plane through the model centre">+Clip</button>
       <select className="bg-gray-800 border border-gray-600 rounded px-1" value={colourBy} onChange={(e) => st.setColourBy(e.target.value as ColourBy)} title="Colour cells by">

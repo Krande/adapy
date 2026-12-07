@@ -17,6 +17,17 @@
 //       `target_face`, else along the cell's sweep direction) onto the cell's opposite face, so
 //       the cell splits in two across the extruded face.
 //
+// Asked of the partition engine, named by params (no topology targets; replay marks them PENDING):
+//   make_coplanar  {control: {run, face, locator, normal}, targets: [{run, face, locator}],
+//                  mode: "fill_and_cut"}: the target faces onto the control face's plane
+//   extend_face    {face: {run, face, locator, normal}, into: [{run, cell, locator}],
+//                  mode: "partition" | "fill_and_partition", mirror?: "auto" | {plane}}
+//   `face` is a partition face id (`F<n>`, of that run's build) or a stable input id, `cell` a
+//   cell id (`C<n>`); the locators find them again in another build.
+//
+// Any op may carry `params.input_refs`: stable input ids (`<body>:F<k>` / `:E<k>` / `:V<k>`,
+// the run's `input_topo.glb`, see `inputTopo.ts`) of the input geometry it is about.
+//
 // A feature whose locator matches nothing, or more than one entity, FAILS -- loudly, with the
 // candidates kept so the panel can offer them to pick from -- and changes nothing; the rest of
 // the journal still replays (Abaqus marks the feature failed and goes on).
@@ -28,7 +39,7 @@ import { locate, type TopoKind, type TopoLocator } from "@/topo/ref";
 
 import { seedCountFromSize, seedFor, type SeedRequest } from "./seeding";
 
-export const JOURNAL_OPS = ["auto_partition", "set_technique", "seed_edges", "seed_part", "set_sweep_path", "layers", "cut_cell_by_edge_extrusion", "fill_crevice", "skip_crevice"] as const;
+export const JOURNAL_OPS = ["auto_partition", "set_technique", "seed_edges", "seed_part", "set_sweep_path", "layers", "cut_cell_by_edge_extrusion", "fill_crevice", "skip_crevice", "make_coplanar", "extend_face"] as const;
 export type JournalOp = (typeof JOURNAL_OPS)[number];
 
 export interface JournalFeature {
@@ -82,6 +93,9 @@ const TARGET_KINDS: Readonly<Record<JournalOp, readonly TopoKind[]>> = {
   // A crevice is named by its locator point (params.locator), not by a topology target.
   fill_crevice: [],
   skip_crevice: [],
+  // Named by params (faces, cells with their locators), not by topology targets.
+  make_coplanar: [],
+  extend_face: [],
 };
 
 /** The labels a feature list shows. */
@@ -106,6 +120,14 @@ export function describeFeature(f: JournalFeature): string {
     case "fill_crevice":
     case "skip_crevice":
       return `${f.op === "fill_crevice" ? "Fill" : "Skip"} crevice at ${Array.isArray(p.locator) ? `(${(p.locator as number[]).map((v) => Number(v).toPrecision(4)).join(", ")})` : "?"}`;
+    case "make_coplanar": {
+      const k = Array.isArray(p.targets) ? p.targets.length : 0;
+      return `Make ${k} face${k === 1 ? "" : "s"} coplanar with ${String((p.control as Record<string, unknown> | undefined)?.face ?? "?")} (fill + cut)`;
+    }
+    case "extend_face": {
+      const k = Array.isArray(p.into) ? p.into.length : 0;
+      return `Extend ${String((p.face as Record<string, unknown> | undefined)?.face ?? "?")} into ${k} cell${k === 1 ? "" : "s"}${p.mode === "fill_and_partition" ? ", fill gaps" : ""}${p.mirror ? ", mirrored" : ""}`;
+    }
   }
 }
 
@@ -155,6 +177,11 @@ export function replayJournal(index: TopoIndex, journal: readonly JournalFeature
     const p = f.params;
     if (f.op === "cut_cell_by_edge_extrusion") {
       outcomes.push({ id: f.id, status: "pending", message: "a cut: needs the partition engine to recompute (v2)" });
+      continue;
+    }
+    if (f.op === "make_coplanar" || f.op === "extend_face") {
+      const ok = f.op === "make_coplanar" ? !!(p.control as Record<string, unknown> | undefined)?.locator && Array.isArray(p.targets) && p.targets.length > 0 : !!(p.face as Record<string, unknown> | undefined)?.locator && Array.isArray(p.into) && p.into.length > 0;
+      outcomes.push(ok ? { id: f.id, status: "pending", message: "applied by the partition engine on its next run" } : { id: f.id, status: "failed", message: f.op === "make_coplanar" ? "needs a control face and at least one target" : "needs a face and at least one cell" });
       continue;
     }
     if (f.op === "fill_crevice" || f.op === "skip_crevice") {

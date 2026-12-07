@@ -8,6 +8,7 @@ import { parsePartitionResult } from "@/assets/partitions";
 import { FEED_POLL_MS, feedFile, feedJson, feedKey, fmtCoverage, listFeedRuns, newRuns, previousRun, type FeedReport, type FeedRun } from "@/services/partitionFeed";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import { indexTopo } from "@/topo/model";
+import { INPUT_TOPO_FILE } from "@/utils/partition/inputTopo";
 import { loadPartitionTopology } from "@/utils/partition/load";
 import { diffCounts, diffRuns, DIFF_COLORS } from "@/utils/partition/runDiff";
 
@@ -28,12 +29,14 @@ export function runLabel(r: FeedRun): string {
 
 /** Open a feed run in the partition mode. */
 export async function openFeedRun(run: FeedRun): Promise<void> {
-  const [partition, glb, report, input, mesh] = await Promise.all([
+  const [partition, glb, report, input, mesh, inputTopo] = await Promise.all([
     feedFile(run.run_id, "partition.json"),
     feedFile(run.run_id, "topo.glb"),
     feedJson<FeedReport>(run.run_id, "report.json"),
     run.files.includes("input.glb") ? feedFile(run.run_id, "input.glb") : Promise.resolve(null),
     run.files.includes("mesh.glb") ? feedFile(run.run_id, "mesh.glb") : Promise.resolve(null),
+    // The input bodies' face / edge / vertex ids, when the run has them (optional).
+    run.files.includes(INPUT_TOPO_FILE) ? feedFile(run.run_id, INPUT_TOPO_FILE).catch(() => null) : Promise.resolve(null),
   ]);
   if (!glb) throw new Error(`run ${run.run_id} has no topo.glb`);
   usePartitionStore.getState().open({
@@ -41,6 +44,7 @@ export async function openFeedRun(run: FeedRun): Promise<void> {
     partitionJson: partition ? new TextDecoder().decode(partition) : null,
     glb,
     inputGlb: input,
+    inputTopoGlb: inputTopo,
     meshGlb: mesh,
     feed: { runId: run.run_id, report },
   });

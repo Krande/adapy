@@ -33,6 +33,18 @@ whole contract, so the algorithm never touches the viewer:
     One file per save in the UI, ``seq`` = ``0001``, ``0002``...: schema
     ``ada.hexpipe/partition-feedback@1`` with the journal operations, notes on entities (id +
     locator + text) and the copy-reference text. Written atomically (temp file, then rename).
+
+    A journal op may name input geometry in ``params.input_refs``: a list of stable input ids
+    ``<body>:F<k>`` / ``<body>:E<k>`` / ``<body>:V<k>`` from the run's ``input_topo.glb`` (k is the
+    entity's index after sorting that body's faces / edges / vertices by a rounded geometric key,
+    so the id stays the same in every run while the body is unchanged). ``make_coplanar`` carries
+    ``params = {control: {run, face, locator, normal}, targets: [{run, face, locator}],
+    mode: "fill_and_cut", input_refs?}``: ``face`` is a partition face id (``F<n>``, valid in that
+    run's build) or an input id, ``locator`` a point on the face. Ops are stored as sent.
+
+``input_topo.glb`` (optional)
+    The input bodies' topology, ``ada.topo@1`` with one cell per body (``sources: [body]``) and each
+    face / edge / vertex's stable id in ``attrs.sid`` (see :func:`ada.cadit.topo_glb.assign_input_ids`).
 """
 
 from __future__ import annotations
@@ -58,6 +70,8 @@ RUN_FILES: dict[str, str] = {
     # utils/partition/meshVol.ts): nodes and per-cell element blocks.
     "mesh.vol.bin": "application/octet-stream",
     "input.glb": "model/gltf-binary",
+    # The input bodies' topology with stable face / edge / vertex ids (``attrs.sid``).
+    "input_topo.glb": "model/gltf-binary",
 }
 FEEDBACK_SCHEMA = "ada.hexpipe/partition-feedback@1"
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")

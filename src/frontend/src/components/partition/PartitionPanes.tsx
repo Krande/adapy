@@ -22,9 +22,13 @@ import { createNativeViewportApi } from "@/viewport/native/nativeViewportApi";
 import { NativeScene, splitObjectKey } from "@/viewport/native/nativeScene";
 
 import { linkCameras } from "@/utils/partition/paneCamera";
+import { createPaneFocus } from "@/utils/partition/paneFocus";
+import { partitionViewSlices } from "@/state/partition/partitionStore";
+import { recordViewerAction } from "@/utils/scene/viewerHistory";
+import { setSpaceMouseTarget } from "@/utils/spacemouse/spaceMouseTarget";
 import { dragSplitter, loadPaneLayout, normaliseSizes, savePaneLayout, type PaneLayoutPrefs } from "@/utils/partition/paneSizes";
 
-import { setPaneTargets, showAllInPanes, type PaneTarget, type StudioPane } from "./studioBinding";
+import { paneViewport, setPaneTargets, showAllInPanes, type PaneTarget, type StudioPane } from "./studioBinding";
 
 const ORDER: StudioPane[] = ["input", "partition", "mesh"];
 const TITLES: Record<StudioPane, string> = { input: "Input solids", partition: "Partitioned solid", mesh: "Hex mesh" };
@@ -77,6 +81,24 @@ export default function PartitionPanes() {
         }
         // One camera: a move in any window is copied to the others, never echoed back.
         cleanups.push(linkCameras(Object.values(targets).map((t) => t!.api)));
+        // The 3D mouse (the main viewer's one driver and device connection) moves the pane under the
+        // pointer, else the one used last; the link above copies the move to the others.
+        const focus = createPaneFocus(ORDER.filter((p) => targets[p]));
+        for (const p of ORDER) {
+          const host = hosts.current[p];
+          if (!host || !targets[p]) continue;
+          const on = (type: "pointerenter" | "pointerleave" | "pointerdown", fn: () => void) => {
+            host.addEventListener(type, fn);
+            cleanups.push(() => host.removeEventListener(type, fn));
+          };
+          on("pointerenter", () => focus.enter(p));
+          on("pointerleave", () => focus.leave(p));
+          on("pointerdown", () => focus.press(p));
+        }
+        cleanups.push(setSpaceMouseTarget(() => {
+          const p = focus.current();
+          return p ? (targets[p]?.api ?? null) : null;
+        }));
         if (cancelled) return;
         setPaneTargets(targets);
         setState("active");
@@ -162,7 +184,7 @@ function PaneWindows({
               <div className="absolute z-10 left-0 top-0 flex items-center gap-2 px-2 py-0.5 text-[11px] text-gray-200 bg-gray-900/70">
                 <span>{TITLES[p]}</span>
                 {p === "mesh" && !meshGlb ? <span className="text-amber-300" data-testid="no-mesh-glb">no mesh GLB in this run</span> : null}
-                <button className="px-1 rounded hover:bg-gray-700" title="Show what is hidden in this window" data-testid={`unhide-${p}`} onClick={() => showAllInPanes(p)}>
+                <button className="px-1 rounded hover:bg-gray-700" title="Show what is hidden in this window" data-testid={`unhide-${p}`} onClick={() => recordViewerAction("show-all", () => showAllInPanes(p), { slices: partitionViewSlices, viewports: [paneViewport(p)] })}>
                   show all
                 </button>
                 <button

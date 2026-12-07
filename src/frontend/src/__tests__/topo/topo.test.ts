@@ -21,7 +21,7 @@ import { useSectionStore } from "@/state/sectionStore";
 import { useViewerHistoryStore } from "@/state/viewerHistoryStore";
 import { parseMember } from "@/utils/groups/savedGroups";
 
-import { boxSoup, cellsGlb, glb, THREE_CELLS, TWO_CELLS } from "./synthetic";
+import { boxSoup, cellsGlb, encodeTopoGlb, THREE_CELLS, TWO_CELLS } from "./synthetic";
 
 const OWNER = "jobs/demo.partition.json";
 
@@ -278,68 +278,3 @@ describe("clip tool", () => {
 });
 
 /** The `ada.topo@1` GLB layout (as `ada.cadit.topo_glb` writes it) from a model. */
-function encodeTopoGlb(m: TopoModel): Uint8Array {
-  const pos: number[] = [];
-  const draw: Record<string, [number, number]> = {};
-  const faces: Record<string, [number, number, number, number][]> = {};
-  const hierarchy: Record<string, [string, number | null]> = { "0": ["partition", null] };
-  let seq = 0;
-  m.cells.forEach((c, i) => {
-    const nid = String(i + 1);
-    hierarchy[nid] = [`cell:${c.id}`, 0];
-    const start = pos.length / 3;
-    pos.push(...c.positions);
-    draw[nid] = [start, c.positions.length / 3];
-    faces[nid] = c.faceRanges.map((r) => [r.start * 3, r.count * 3, r.faceId, seq++]);
-  });
-  const lp: number[] = [];
-  const li: number[] = [];
-  const edgeRanges: Record<string, [number, number, number][]> = {};
-  for (const e of m.edges) {
-    const base = lp.length / 3;
-    lp.push(...e.polyline);
-    const start = li.length;
-    for (let k = 0; k + 1 < e.polyline.length / 3; k++) li.push(base + k, base + k + 1);
-    (edgeRanges["1"] ??= []).push([start, li.length - start, e.id]);
-  }
-  const f32 = (a: number[]) => new Uint8Array(new Float32Array(a).buffer);
-  const u32 = (a: number[]) => new Uint8Array(new Uint32Array(a).buffer);
-  const triIdx = u32(pos.map((_, i) => i).slice(0, pos.length / 3));
-  const parts = [triIdx, f32(pos), u32(li), f32(lp)];
-  let off = 0;
-  const views = parts.map((p) => {
-    const v = { buffer: 0, byteOffset: off, byteLength: p.length };
-    off += p.length;
-    return v;
-  });
-  const table = {
-    schema: "ada.topo@1",
-    build: "b1",
-    units: "m",
-    cells: m.cells.map((c) => ({ id: c.id, point: c.point, centroid: c.centroid, volume: c.volume, ...c.attrs })),
-    faces: m.faces.map((f) => ({ id: f.id, cells: f.cells, kind: f.kind, surface: f.surface, area: f.area, centroid: f.centroid, point: f.point, normal: f.normal, sweep_role: f.sweepRole, plates: f.plates, edges: f.edges })),
-    edges: m.edges.map((e) => ({ id: e.id, faces: e.faces, length: e.length, mid: e.mid, curve: e.curve, verts: e.verts })),
-    vertices: m.vertices.map((v) => ({ id: v.id, p: v.p })),
-  };
-  return glb(
-    {
-      asset: { version: "2.0" },
-      scene: 0,
-      scenes: [{ nodes: [0], extras: { id_hierarchy: hierarchy, draw_ranges_node0: draw, face_ranges_node0: faces, edge_ranges: edgeRanges, ADA_topology: table } }],
-      nodes: [{ name: "partition", children: [1, 2] }, { name: "node0", mesh: 0 }, { name: "edges", mesh: 1 }],
-      meshes: [
-        { name: "node0", primitives: [{ attributes: { POSITION: 1 }, indices: 0, mode: 4 }] },
-        { name: "edges", primitives: [{ attributes: { POSITION: 3 }, indices: 2, mode: 1 }] },
-      ],
-      accessors: [
-        { bufferView: 0, componentType: 5125, count: pos.length / 3, type: "SCALAR" },
-        { bufferView: 1, componentType: 5126, count: pos.length / 3, type: "VEC3" },
-        { bufferView: 2, componentType: 5125, count: li.length, type: "SCALAR" },
-        { bufferView: 3, componentType: 5126, count: lp.length / 3, type: "VEC3" },
-      ],
-      bufferViews: views,
-      buffers: [{ byteLength: off }],
-    },
-    parts,
-  );
-}

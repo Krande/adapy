@@ -92,7 +92,13 @@ def cells_to_topo_glb(
 def build_topo_table(topo: Mapping, *, partition: Mapping | None = None, units: str = "m") -> dict:
     """The ``ada.topo@1`` table from a backend's ``cells_topology`` output."""
     cells = [
-        {"id": i, "point": c["point"], "centroid": c["centroid"], "volume": c["volume"]}
+        {
+            "id": i,
+            "point": c["point"],
+            "centroid": c["centroid"],
+            "volume": c["volume"],
+            **{k: c[k] for k in _CELL_PASS_THROUGH if k in c},
+        }
         for i, c in enumerate(topo["cells"])
     ]
     faces = [
@@ -108,6 +114,7 @@ def build_topo_table(topo: Mapping, *, partition: Mapping | None = None, units: 
             "sweep_role": "other",
             "plates": [],
             "edges": list(f["edges"]),
+            **_attrs_of(f),
         }
         for f in topo["faces"]
     ]
@@ -119,10 +126,11 @@ def build_topo_table(topo: Mapping, *, partition: Mapping | None = None, units: 
             "mid": e["mid"],
             "curve": e["curve"],
             "verts": list(e["verts"]),
+            **_attrs_of(e),
         }
         for e in topo["edges"]
     ]
-    vertices = [{"id": v["id"], "p": v["p"]} for v in topo["vertices"]]
+    vertices = [{"id": v["id"], "p": v["p"], **_attrs_of(v)} for v in topo["vertices"]]
     table = {
         "schema": TOPO_SCHEMA,
         "build": "",
@@ -142,6 +150,85 @@ def build_hash(table: Mapping) -> str:
     """A short content hash of the table (without its ``build``): ids are valid within it."""
     body = {k: v for k, v in table.items() if k != "build"}
     return hashlib.sha256(json.dumps(body, sort_keys=True, default=float).encode()).hexdigest()[:12]
+
+
+#: Cell fields of a ``cells_topology`` structure copied into the table when present.
+_CELL_PASS_THROUGH = ("sources", "body")
+
+
+def _attrs_of(row: Mapping) -> dict:
+    """``{"attrs": ...}`` when a face / edge / vertex of the topology carries attributes."""
+    return {"attrs": dict(row["attrs"])} if row.get("attrs") else {}
+
+
+#: Stable input ids are sorted by keys rounded to this fraction of the body's extent.
+INPUT_ID_REL_TOL = 1e-6
+
+
+def assign_input_ids(topo: dict, bodies: Sequence[str], rel_tol: float = INPUT_ID_REL_TOL) -> dict:
+    """Give the faces, edges and vertices of an input topology (one cell per input body, from
+    ``cells_topology`` of the unfused bodies) STABLE ids, ``<body>:F<k>`` / ``:E<k>`` / ``:V<k>``.
+
+    ``bodies[i]`` names cell ``i``. ``k`` is the entity's index after sorting that body's entities
+    by a geometric key rounded to ``rel_tol`` of the body's extent: faces by (centroid, normal or
+    point, area), edges by (mid, length), vertices by position. So the same body geometry gives
+    the same ids in every run, whatever order a backend lists its entities in. Each entity gets
+    ``attrs = {"sid", "key"}`` (the rounded key, to tell a changed body); each cell
+    ``sources = [body]`` and ``body``. Returns ``topo`` (changed in place)."""
+    if len(bodies) != len(topo["cells"]):
+        raise ValueError(f"{len(bodies)} body names for {len(topo['cells'])} cells")
+    faces, edges, verts = topo["faces"], topo["edges"], topo["vertices"]
+    body_of_face = {f["id"]: bodies[f["cells"][0]] for f in faces if f["cells"]}
+    body_of_edge = {e["id"]: body_of_face[e["faces"][0]] for e in edges if e["faces"] and e["faces"][0] in body_of_face}
+    body_of_vert: dict[int, str] = {}
+    for e in edges:
+        for v in e["verts"]:
+            if e["id"] in body_of_edge:
+                body_of_vert.setdefault(v, body_of_edge[e["id"]])
+    # Each body's extent from every point it has.
+    pts: dict[str, list] = {b: [] for b in bodies}
+    for f in faces:
+        if f["id"] in body_of_face:
+            pts[body_of_face[f["id"]]].append(f["centroid"])
+    for e in edges:
+        if e["id"] in body_of_edge:
+            pts[body_of_edge[e["id"]]].append(e["mid"])
+    for v in verts:
+        if v["id"] in body_of_vert:
+            pts[body_of_vert[v["id"]]].append(v["p"])
+    quantum = {}
+    for b, p in pts.items():
+        a = np.asarray(p, dtype=float).reshape(-1, 3)
+        ext = float((a.max(0) - a.min(0)).max()) if len(a) else 0.0
+        quantum[b] = max(ext * rel_tol, 1e-12)
+
+    def rnd(values, q: float) -> list[float]:
+        # Rounded to the quantum, then back to coordinates (+ 0.0 drops a negative zero).
+        return [round(round(float(x) / q) * q, 12) + 0.0 for x in values]
+
+    def number(rows, owner: Mapping[int, str], key, tag: str) -> None:
+        by_body: dict[str, list] = {}
+        for r in rows:
+            b = owner.get(r["id"])
+            if b is not None:
+                by_body.setdefault(b, []).append((key(r, quantum[b]), r["id"], r))
+        for b, items in by_body.items():
+            items.sort(key=lambda t: (t[0], t[1]))
+            for k, (kk, _, r) in enumerate(items):
+                r["attrs"] = {**(r.get("attrs") or {}), "sid": f"{b}:{tag}{k}", "key": kk}
+
+    def face_key(f, q):
+        # A planar face's unit normal (rounded to rel_tol), else its point on the face.
+        side = rnd(f["normal"], rel_tol) if f.get("normal") else rnd(f.get("point") or (0.0, 0.0, 0.0), q)
+        return rnd(f["centroid"], q) + side + rnd([f["area"]], q * q / rel_tol)  # area: rel_tol of extent^2
+
+    number(faces, body_of_face, face_key, "F")
+    number(edges, body_of_edge, lambda e, q: rnd(e["mid"], q) + rnd([e["length"]], q), "E")
+    number(verts, body_of_vert, lambda v, q: rnd(v["p"], q), "V")
+    for c, b in zip(topo["cells"], bodies):
+        c["sources"] = [b]
+        c["body"] = b
+    return topo
 
 
 def apply_partition(table: dict, topo: Mapping, partition: Mapping) -> None:

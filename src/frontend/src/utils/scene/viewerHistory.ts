@@ -30,7 +30,7 @@ import {
     type ViewerActionKind,
     type ViewerHistoryEntry,
 } from "@/state/viewerHistoryStore";
-import {activeViewport} from "@/viewport/api/viewportApi";
+import {activeViewport, type ViewportApi} from "@/viewport/api/viewportApi";
 import type {ViewportState, ViewportStateParts} from "@/viewport/api/viewportState";
 
 type Info = {name: string | null; selectedNodeId: string | null};
@@ -72,6 +72,9 @@ export interface RecordOptions {
     readonly coalesce?: string;
     /** Store state the action changes besides visibility and selection. */
     readonly slices?: readonly StateSlice[];
+    /** The views the action changes, when not (only) the viewport on screen: a view of its own (a
+     *  partition pane window) records and is put back the same way. Default: the viewport on screen. */
+    readonly viewports?: readonly (ViewportApi | null | undefined)[];
 }
 
 /** Run `fn` as one recorded viewer action of `kind`. Returns what `fn` returns. */
@@ -82,8 +85,9 @@ export function recordViewerAction<T>(kind: ViewerActionKind, fn: () => T, opts:
     const touchesVisibility =
         kind !== "select" && kind !== "clear-selection" && !kind.startsWith("box-") && !kind.startsWith("plane-") && !kind.startsWith("color-")
         && !kind.startsWith("topo-");
-    const viewport = activeViewport();
-    const before = viewport ? viewport.captureState(touchesVisibility ? SELECTION_AND_VISIBILITY : SELECTION_ONLY) : null;
+    // Each view the action may change: its state before, what changed, and the end to put back.
+    const viewports = [...new Set((opts.viewports ?? [activeViewport()]).filter((v): v is ViewportApi => !!v))];
+    const befores = viewports.map((v) => v.captureState(touchesVisibility ? SELECTION_AND_VISIBILITY : SELECTION_ONLY));
     const slicesBefore = slices.map((s) => s.get());
     const infoBefore = captureInfo();
 
@@ -95,16 +99,19 @@ export function recordViewerAction<T>(kind: ViewerActionKind, fn: () => T, opts:
         depth--;
     }
 
-    const change = viewport && before ? viewport.stateChange(before) : null;
-    const hidden = change?.hidden ?? 0;
-    const shown = change?.shown ?? 0;
-    const selectionChanged = change?.selection ?? false;
+    const changes = viewports.map((v, i) => v.stateChange(befores[i]));
+    const hidden = changes.reduce((n, c) => n + (c?.hidden ?? 0), 0);
+    const shown = changes.reduce((n, c) => n + (c?.shown ?? 0), 0);
+    const selectionChanged = changes.some((c) => c?.selection ?? false);
     let slicesAfter = slices.map((s) => s.get());
     const slicesChanged = slicesAfter.some((v, i) => v !== slicesBefore[i]);
-    const visibilityChanged = change?.visibility ?? false;
+    const visibilityChanged = changes.some((c) => c?.visibility ?? false);
     if (!visibilityChanged && !selectionChanged && !slicesChanged) return out;
 
-    let after = change ? change.after() : null;
+    let afters = changes.map((c) => (c ? c.after() : null));
+    let after = afters[0] ?? null;
+    // The view each state is put back on: the one it was read from, or the viewport on screen now.
+    const onView = (i: number) => (opts.viewports ? viewports[i] : activeViewport());
     const history = useViewerHistoryStore.getState();
     const now = Date.now();
     if (
@@ -129,13 +136,13 @@ export function recordViewerAction<T>(kind: ViewerActionKind, fn: () => T, opts:
             // Slices first: a restored selection box re-selects what it takes, and the selection
             // put back below must be the last word.
             slices.forEach((s, i) => s.set(slicesBefore[i]));
-            if (before) activeViewport()?.restoreState(before);
+            befores.forEach((b, i) => onView(i)?.restoreState(b));
             restoreInfo(infoBefore);
             requestRender();
         },
         redo: () => {
             slices.forEach((s, i) => s.set(slicesAfter[i]));
-            if (after) activeViewport()?.restoreState(after);
+            afters.forEach((a, i) => a && onView(i)?.restoreState(a));
             if (infoAfter) restoreInfo(infoAfter);
             requestRender();
         },
@@ -148,6 +155,7 @@ export function recordViewerAction<T>(kind: ViewerActionKind, fn: () => T, opts:
               entry,
               extend: (state, sl) => {
                   after = state;
+                  afters = [state, ...afters.slice(1)];
                   slicesAfter = sl;
               },
           }

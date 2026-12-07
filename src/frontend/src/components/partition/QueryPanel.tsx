@@ -13,6 +13,7 @@ import { adjacency, assetName, copyReference, entityId, fmtPoint } from "@/utils
 import { displayTechnique, TECHNIQUE_LABELS } from "@/utils/partition/technique";
 
 import { cellTechnique } from "@/utils/partition/cellColours";
+import { inputInfoRows, inputReferenceLine, parseQueryIds } from "@/utils/partition/inputTopo";
 
 const btn = "px-2 py-0.5 rounded border border-gray-600 hover:border-gray-400 hover:bg-gray-700 disabled:opacity-40";
 
@@ -22,9 +23,12 @@ export function selectionReference(): string | null {
   const sel = useTopoSelection.getState().items;
   if (!s.index || !s.key) return null;
   const mine = sel.filter((r) => r.owner === s.index!.model.owner);
-  if (!mine.length) return null;
+  const it = s.inputTopo;
+  const input = it ? sel.filter((r) => r.owner === it.owner).map((r) => inputReferenceLine(it, r)) : [];
+  if (!mine.length && !input.length) return null;
   const overrides = s.replay?.cells ?? new Map();
-  return copyReference(s.doc?.name ?? assetName(s.key), s.index, mine, (c) => cellTechnique(s.index!, overrides, c));
+  const head = mine.length ? [copyReference(s.doc?.name ?? assetName(s.key), s.index, mine, (c) => cellTechnique(s.index!, overrides, c))] : [];
+  return [...head, ...input].join("\n");
 }
 
 /** Put the selection's reference on the clipboard; returns what was copied. */
@@ -77,9 +81,12 @@ export default function QueryPanel() {
   const notes = usePartitionStore((s) => s.notes);
   const [copied, setCopied] = useState<string | null>(null);
   const [angle, setAngle] = useState("20");
+  const [find, setFind] = useState("");
+  const inputTopo = usePartitionStore((s) => s.inputTopo);
   const diag = useMemo(() => (index ? diagnostics(index.model) : null), [index]);
   if (!index) return <div className="p-2 text-xs text-gray-400">No partition open.</div>;
   const owner = index.model.owner;
+  const ip: TopoRef | null = inputTopo && primary && primary.owner === inputTopo.owner ? primary : null;
   const p: TopoRef | null = primary && primary.owner === owner ? primary : null;
   const adj = p ? adjacency(index, p) : null;
   const loc = p ? locatorOf(index, p) : null;
@@ -96,10 +103,10 @@ export default function QueryPanel() {
     <div className="flex flex-col gap-2 p-2 text-xs" data-testid="partition-query">
       <div className="flex items-center gap-2">
         <span className="font-semibold">Query</span>
-        <span className="text-gray-400">{items.filter((r) => r.owner === owner).length} selected</span>
+        <span className="text-gray-400">{items.filter((r) => r.owner === owner || r.owner === inputTopo?.owner).length} selected</span>
         <button
           className={`${btn} ml-auto`}
-          disabled={!items.some((r) => r.owner === owner)}
+          disabled={!items.some((r) => r.owner === owner || r.owner === inputTopo?.owner)}
           onClick={() => void copySelectionReference().then(setCopied)}
           title="Copy a reference to the selection (Ctrl+Shift+C)"
           data-testid="copy-reference"
@@ -107,7 +114,40 @@ export default function QueryPanel() {
           Copy reference
         </button>
       </div>
-      {copied ? <pre className="whitespace-pre-wrap bg-gray-900 rounded p-1 text-[11px] text-gray-200 select-all">{copied}</pre> : null}
+      <form
+        className="flex items-center gap-1"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const refs = parseQueryIds(find, index, inputTopo);
+          if (refs.length) useTopoSelection.getState().select(refs);
+        }}
+      >
+        <input
+          className="flex-1 min-w-0 bg-gray-900 border border-gray-600 rounded px-1 py-0.5"
+          value={find}
+          onChange={(e) => setFind(e.target.value)}
+          placeholder={inputTopo ? "Ids: F12 C3 base_plate:F3 ..." : "Ids: F12 C3 E7 V2"}
+          title="Select by id: partition ids (C/F/E/V + number) and input ids (<body>:F<k>, :E<k>, :V<k>), separated by spaces or commas"
+          data-testid="query-find"
+        />
+        <button className={btn} type="submit" data-testid="query-find-go">Select</button>
+      </form>
+      {ip && inputTopo ? (
+        <div className="flex flex-col gap-1 rounded bg-gray-800/70 p-2" data-testid="query-input-entity">
+          {inputInfoRows(inputTopo, ip).map(([k, v], i) => (i === 0 ? <div key={k} className="text-sm font-semibold">{v}</div> : <React.Fragment key={k}>{row(k, v)}</React.Fragment>))}
+          {row(
+            "note",
+            <textarea
+              key={refKey(ip)}
+              className="w-full bg-gray-900 border border-gray-600 rounded px-1 py-0.5 text-xs"
+              rows={2}
+              placeholder="A note on this input entity (sent with the feedback)"
+              defaultValue={notes.get(refKey(ip))?.text ?? ""}
+              onBlur={(e) => usePartitionStore.getState().setNote(ip, e.target.value)}
+            />,
+          )}
+        </div>
+      ) : null}      {copied ? <pre className="whitespace-pre-wrap bg-gray-900 rounded p-1 text-[11px] text-gray-200 select-all">{copied}</pre> : null}
       {p && adj ? (
         <div className="flex flex-col gap-1 rounded bg-gray-800/70 p-2">
           <div className="text-sm font-semibold">{entityId(p)}</div>
@@ -168,7 +208,7 @@ export default function QueryPanel() {
             </div>
           ) : null}
         </div>
-      ) : (
+      ) : ip ? null : (
         <div className="text-gray-400">Pick a cell, face, edge or vertex (filter in the toolbar, Tab to cycle).</div>
       )}
       {selCells.length >= 2 ? (

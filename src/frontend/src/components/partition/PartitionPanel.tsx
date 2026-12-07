@@ -29,8 +29,7 @@ import { feedRunOf } from "@/services/partitionFeed";
 
 import FeedBar from "./FeedBar";
 
-import { bindStudio, hideFromStudio, hideSelectionInPanes } from "./studioBinding";
-import { isHideKey } from "@/utils/partition/hideSelection";
+import { bindStudio, hideFromStudio } from "./studioBinding";
 import PaneStage from "./PaneStage";
 import IgnorePanel, { ignoreTargets, toggleIgnoreSelected, useExcludesLoader } from "./IgnorePanel";
 import { isSideToggleKey, savedSideHidden, setSideHidden, toggleSide, useSideHidden } from "./sidePanel";
@@ -207,13 +206,9 @@ export default function PartitionPanel() {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA")) return;
       if (!usePartitionStore.getState().index) return;
-      if (isHideKey(e)) {
-        // Shift+H: Studio's hide, in every pane that holds part of the selection.
-        if (hideSelectionInPanes()) {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-        }
-      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "i" && ignoreTargets().length) {
+      // Shift+H / Shift+U and the other hide / show keys are the viewer's own (its keymap and undo),
+      // acting on the panes through `paneVisibility` (studioBinding).
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "i" && ignoreTargets().length) {
         e.preventDefault();
         void toggleIgnoreSelected();
       } else if (isSideToggleKey(e)) {

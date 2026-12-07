@@ -20,6 +20,13 @@ export const builderPick = (sel: SelectionSnapshot): boolean => sel.cellBuilderA
 /** A mesh pick's own element id, e.g. an FEA element's `E123`. */
 const isFeaElement = (sel: SelectionSnapshot): boolean => sel.kind === "mesh" && /^E\d+$/.test(sel.meshName ?? "");
 
+/** Whether the partition mode has an input-pane face / edge / vertex picked: set by its section's own
+ *  module (`partitionInput.tsx`, which reads the partition stores), so these rules stay pure. */
+let partitionInputPicked: () => boolean = () => false;
+export function setPartitionInputProbe(probe: () => boolean): void {
+  partitionInputPicked = probe;
+}
+
 /** Core's `match` functions, keyed by provider id (`index.ts`'s CORE_PROPERTY_PROVIDERS, in the
  *  same order). Kept as a lookup (rather than only inline on each provider) so a table-driven test
  *  can run every rule against a snapshot without rendering anything. */
@@ -27,6 +34,8 @@ export const MATCH: Readonly<Record<string, (sel: SelectionSnapshot) => boolean>
   // The name and the actions. Also with nothing selected while the scene holds anything:
   // Unhide all / Fit all must stay reachable after the last selection was hidden.
   "selection-summary": (sel) => sel.kind !== "none" || sel.hasEntities,
+  // The partition mode's input-pane entity (stable id `base_plate:F3`): over its body's sections.
+  "partition-input": (sel) => notCell(sel) && partitionInputPicked(),
   // The clash contact last pointed at in the 3D view (its marker or patch clicked): what the
   // clash result holds of it, and a link to it in Connections > Review.
   // `sceneConceptPick`, not "always": its pick store is its own and never cleared on a mode

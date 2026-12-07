@@ -8,7 +8,36 @@ import {
     onBuilderVisibilityHostChange,
 } from "@/state/cellbuilder/builderVisibility";
 import type {TreeNodeData} from "@/components/tree_view/CustomNode";
-import {activeViewport, onActiveViewportChange, type ObjectRef} from "@/viewport/api/viewportApi";
+import {inputTargetOr} from "@/viewport/api/inputTarget";
+import {activeViewport as onScreenViewport, onActiveViewportChange, type ObjectRef} from "@/viewport/api/viewportApi";
+
+/** The view the commands act on: the viewport on screen, or the view input is given to instead (a
+ *  partition pane window, `viewport/api/inputTarget`). */
+const activeViewport = () => inputTargetOr(onScreenViewport());
+
+/** Something that shows views of its own and hides / shows in them by its own rules (the partition
+ *  mode: cells in the partition and mesh panes together, bodies in the input pane), through these same
+ *  commands, keys and undo history. Each returns false when it has nothing to act on (the command
+ *  then falls through to the view). */
+export interface VisibilityHost {
+    hideSelection(): boolean;
+    hideOthers(): boolean;
+    showAll(): boolean;
+    showSelection(): boolean;
+    showComplement(): boolean;
+    hasSelection(): boolean;
+    hasHidden(): boolean;
+}
+let host: VisibilityHost | null = null;
+
+/** Let `h` take the visibility commands while set; returns the function that removes it. */
+export function setVisibilityHost(h: VisibilityHost | null): () => void {
+    host = h;
+    lastHidden = null;
+    return () => {
+        if (host === h) host = null;
+    };
+}
 import {refsUnder} from "@/utils/tree_view/treeRefs";
 
 /** What `hideSelection` just hid, so an immediate `showSelection` with nothing newly selected
@@ -25,6 +54,7 @@ onBuilderVisibilityHostChange(() => void (lastHidden = null));
 
 /** Hide what is selected. False when there is nothing to act on (the key is then not ours). */
 export function hideSelection(): boolean {
+    if (host?.hideSelection()) return true;
     const cells = builderCellSelection();
     if (cells) {
         builderWithCellsShown()!.hide(cells);
@@ -42,6 +72,7 @@ export function hideSelection(): boolean {
 /** Hide everything but what is selected. */
 export function hideOthers(): boolean {
     lastHidden = null; // a DIFFERENT set is now hidden; the narrower memory is stale.
+    if (host?.hideOthers()) return true;
     const cells = builderCellSelection();
     if (cells) {
         const b = builderWithCellsShown()!;
@@ -58,6 +89,7 @@ export function hideOthers(): boolean {
 /** Show everything again: the builder's cells too while they are drawn. */
 export function showAll(): boolean {
     lastHidden = null; // nothing is hidden any more.
+    if (host?.showAll()) return true;
     const b = builderWithCellsShown();
     b?.unhideAll();
     const v = activeViewport();
@@ -71,6 +103,7 @@ export function showAll(): boolean {
  *  surface has no complement to show (a viewport whose renderer does not implement `showComplement`). */
 export function showComplement(): boolean {
     lastHidden = null; // a DIFFERENT set is now hidden; the narrower memory is stale.
+    if (host?.showComplement()) return true;
     const b = builderWithCellsShown();
     if (b) {
         b.showComplement();
@@ -85,6 +118,7 @@ export function showComplement(): boolean {
 /** Is there anything hidden for `showComplement` to swap -- the "Nothing is hidden" disabled reason
  *  for `core:show-complement`. */
 export function hasHiddenToComplement(): boolean {
+    if (host?.hasHidden()) return true;
     const b = builderWithCellsShown();
     if (b) return b.anyHidden();
     return !!activeViewport()?.hasHidden?.();
@@ -111,6 +145,7 @@ function selectedTreeRows(): readonly TreeNodeData[] {
  * nothing left to restore). False when there is neither a selection nor a memory of a last hide.
  */
 export function showSelection(): boolean {
+    if (host?.showSelection()) return true;
     const cells = builderCellSelection();
     if (cells) {
         builderWithCellsShown()!.unhide(cells);
@@ -145,6 +180,7 @@ export function showSelection(): boolean {
 
 /** Is there anything for Hide selected / Hide others / Show selected to act on. */
 export function hasVisibilitySelection(): boolean {
+    if (host?.hasSelection()) return true;
     if (builderCellSelection()) return true;
     if (selectedTreeRows().length) return true;
     const v = activeViewport();

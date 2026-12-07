@@ -28,6 +28,7 @@ import type { ExcludeEntry } from "@/utils/partition/excludes";
 import { pushSnapshot, redoStep, undoStep, type HistoryStacks } from "@/utils/history/stack";
 import { nextFeatureId, replayJournal, retarget, type JournalFeature, type ReplayResult } from "@/utils/partition/journal";
 import { loadPartitionTopology, type Unresolved } from "@/utils/partition/load";
+import { loadInputTopo, type InputTopo } from "@/utils/partition/inputTopo";
 import { recordViewerAction, type StateSlice } from "@/utils/scene/viewerHistory";
 
 export type ColourBy = "technique" | "source" | "layers" | "sliver" | "diff";
@@ -78,6 +79,8 @@ export interface PartitionState {
   frameRefs: (refs: readonly TopoRef[]) => void;
   /** The input solids for the first pane (one node per body), when given. */
   inputGlb: Uint8Array | null;
+  /** The input bodies' topology with stable ids (`input_topo.glb`), when the run has one. */
+  inputTopo: InputTopo | null;
   /** What the last pick-through click picked ("2 of 5: face 214 (cells 12 | 40)"). */
   pickNote: string | null;
   /** The feed's ignored bodies (`excludes.json`), and whether ignored bodies can be picked. */
@@ -97,6 +100,7 @@ export interface PartitionState {
     glb: ArrayBuffer | Uint8Array;
     meshGlb?: ArrayBuffer | Uint8Array | null;
     inputGlb?: ArrayBuffer | Uint8Array | null;
+    inputTopoGlb?: ArrayBuffer | Uint8Array | null;
     feed?: { runId: string; report: FeedReport | null } | null;
   }) => void;
   close: () => void;
@@ -137,6 +141,7 @@ const initial = {
   labelsAll: false,
   frame: null,
   inputGlb: null,
+  inputTopo: null as InputTopo | null,
   pickNote: null as string | null,
   excludes: null as readonly ExcludeEntry[] | null,
   selectIgnored: false,
@@ -144,6 +149,15 @@ const initial = {
   feed: null,
   notes: new Map<string, EntityNote>(),
 };
+
+/** The input topology, or null when the file does not read (the pane then picks bodies only). */
+function safeInputTopo(glb: ArrayBuffer | Uint8Array, key: string): InputTopo | null {
+  try {
+    return loadInputTopo(glb, key);
+  } catch {
+    return null;
+  }
+}
 
 const bytes = (b: ArrayBuffer | Uint8Array | null | undefined): Uint8Array | null => (b ? (b instanceof Uint8Array ? b : new Uint8Array(b)) : null);
 
@@ -177,7 +191,7 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
   };
   return {
     ...initial,
-    open: ({ key, partitionJson, glb, meshGlb, inputGlb, feed }) => {
+    open: ({ key, partitionJson, glb, meshGlb, inputGlb, inputTopoGlb, feed }) => {
       try {
         const name = feed ? feed.runId : key.slice(key.lastIndexOf("/") + 1).replace(/\.partition\.json$/i, "");
         const doc = partitionJson ? parsePartitionFile(partitionJson, name) : parsePartitionFile({ schema: "ada.hexpipe/partition-doc@1", name, journal: [], options: {}, result: {} }, name);
@@ -198,6 +212,7 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
           index,
           meshGlb: bytes(meshGlb),
           inputGlb: bytes(inputGlb),
+          inputTopo: inputTopoGlb ? safeInputTopo(inputTopoGlb, key) : null,
           feed: feed ? { runId: feed.runId, report: feed.report, diff: null, against: null } : null,
           unresolved,
           replay: replayJournal(index, doc.journal),
