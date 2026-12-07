@@ -86,6 +86,15 @@ def test_the_step_inputs_and_the_regularised_input_are_run_files(tmp_path):
     assert {"input.step", "input_regularised.step", "input_regularised.json"} <= set(list_runs(tmp_path)[0]["files"])
 
 
+def test_a_subset_run_lists_its_scope(tmp_path):
+    scope = {"kind": "subset", "bodies": ["plate_a", "plate_b"], "n_bodies": 2, "n_input_bodies": 40}
+    _run(tmp_path, "run-a", [], report={"scope": scope})
+    _run(tmp_path, "run-b", [], report={})
+    rows = {r["run_id"]: r for r in list_runs(tmp_path)}
+    assert rows["run-a"]["scope"] == {"kind": "subset", "n_bodies": 2, "n_input_bodies": 40}
+    assert "scope" not in rows["run-b"]
+
+
 def test_feedback_is_written_as_numbered_journal_files(tmp_path):
     _run(tmp_path, "run-a", [])
     body = {

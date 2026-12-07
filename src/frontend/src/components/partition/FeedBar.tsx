@@ -2,7 +2,7 @@
 // the algorithm's finished runs, newest first, with coverage and time; a "new run" notice from
 // polling the list every 15 s; and the diff against the run before (changed / new cells).
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 
 import { parsePartitionResult } from "@/assets/partitions";
 import { ListboxSelect, type ListboxOption } from "@/components/common/ListboxSelect";
@@ -13,6 +13,8 @@ import { indexTopo } from "@/topo/model";
 import { INPUT_TOPO_FILE } from "@/utils/partition/inputTopo";
 import { loadPartitionTopology } from "@/utils/partition/load";
 import { diffCounts, diffRuns, DIFF_COLORS } from "@/utils/partition/runDiff";
+import { runScope, scopeBadge, type RunScope } from "@/utils/partition/runScope";
+import { platesOf } from "@/topo/queries";
 
 import { cellTechnique } from "@/utils/partition/cellColours";
 
@@ -31,10 +33,38 @@ export function runLabel(r: FeedRun): string {
 
 /** A run as the picker's two-line row: the name, then time · coverage · cells (unmeshed), and a
  *  failed-stages badge. */
-export function runRow(r: FeedRun): { name: string; meta: string; failed: string | null } {
+export function runRow(r: FeedRun): { name: string; meta: string; failed: string | null; subset: string | null } {
   const parts = [when(r.finished_at), `coverage ${fmtCoverage(r.coverage)}`];
   if (r.cells !== undefined) parts.push(`${r.cells} cells${r.unmeshed ? ` (${r.unmeshed} unmeshed)` : ""}`);
-  return { name: r.run_id, meta: parts.join(" · "), failed: r.failed_stages ? `${r.failed_stages} stage${r.failed_stages === 1 ? "" : "s"} failed` : null };
+  const sc = runScope({ scope: r.scope });
+  return {
+    name: r.run_id,
+    meta: parts.join(" · "),
+    failed: r.failed_stages ? `${r.failed_stages} stage${r.failed_stages === 1 ? "" : "s"} failed` : null,
+    subset: sc?.subset ? `${sc.n}${sc.of !== null ? `/${sc.of}` : ""} plates` : null,
+  };
+}
+
+/** The open run's scope: its report's, else the plates it built against the input bodies. */
+export function useRunScope(): RunScope | null {
+  const report = usePartitionStore((s) => s.feed?.report);
+  const index = usePartitionStore((s) => s.baseIndex);
+  const input = usePartitionStore((s) => s.inputTopo);
+  return useMemo(
+    () => runScope(report as { scope?: unknown } | null | undefined, index ? { modelBodies: platesOf(index.model).length, inputBodies: input ? new Set(input.bodyOfCell.values()).size : null } : undefined),
+    [report, index, input],
+  );
+}
+
+/** "Subset: 8 of 294 plates" when the open run partitioned only some of the input. */
+export function SubsetBadge() {
+  const text = scopeBadge(useRunScope());
+  if (!text) return null;
+  return (
+    <span className="shrink-0 rounded border border-amber-500 bg-amber-900/60 px-1.5 text-[11px] text-amber-100" title="This run partitioned only some of the input bodies" data-testid="subset-badge">
+      {text}
+    </span>
+  );
 }
 
 /** The picker's option for a run. */
@@ -51,6 +81,7 @@ export function runOption(r: FeedRun): ListboxOption {
         </div>
         <div className="flex min-w-0 items-center gap-1 text-[11px] text-gray-400">
           <span className="min-w-0 truncate">{row.meta}</span>
+          {row.subset ? <span className="shrink-0 rounded bg-amber-900/70 px-1 text-amber-100" title="A subset of the input bodies">{row.subset}</span> : null}
           {row.failed ? <span className="shrink-0 rounded bg-red-900/70 px-1 text-red-200">{row.failed}</span> : null}
         </div>
       </div>
@@ -165,6 +196,7 @@ export default function FeedBar() {
         }}
         testId="feed-runs"
       />
+      <SubsetBadge />
       <button className={btn} disabled={busy || !runs.length} onClick={act(() => openFeedRun(runs[0]))} title="Open the newest run">
         Newest
       </button>

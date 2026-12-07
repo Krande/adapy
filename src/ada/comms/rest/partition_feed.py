@@ -158,6 +158,10 @@ def summarise_run(run_dir: pathlib.Path) -> dict:
         row["coverage"] = float(coverage)
     if isinstance(report, dict) and isinstance(report.get("stages"), list):
         row["failed_stages"] = sum(1 for s in report["stages"] if isinstance(s, dict) and s.get("ok") is False)
+    scope = report.get("scope") if isinstance(report, dict) else None
+    if isinstance(scope, dict):
+        # A run over a subset of the input bodies (the picker's "Subset: 8 of 294 plates").
+        row["scope"] = {k: scope[k] for k in ("kind", "n_bodies", "n_input_bodies") if k in scope}
     return row
 
 

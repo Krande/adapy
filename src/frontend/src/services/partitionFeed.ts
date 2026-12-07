@@ -16,6 +16,8 @@ export interface FeedRun {
   readonly cells?: number;
   readonly unmeshed?: number;
   readonly failed_stages?: number;
+  /** report.json `scope`: a run over a subset of the input bodies says so. */
+  readonly scope?: { readonly kind?: string; readonly n_bodies?: number; readonly n_input_bodies?: number };
 }
 
 /** `report.json`: every field optional. */

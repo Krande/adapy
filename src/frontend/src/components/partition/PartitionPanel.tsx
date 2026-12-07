@@ -27,7 +27,7 @@ import { useTopoSelection } from "@/topo/selectionStore";
 import { currentScope } from "@/utils/systems/systems";
 import { feedRunOf } from "@/services/partitionFeed";
 
-import FeedBar from "./FeedBar";
+import FeedBar, { SubsetBadge } from "./FeedBar";
 
 import { bindStudio, hideFromStudio } from "./studioBinding";
 import PaneStage from "./PaneStage";
@@ -278,6 +278,7 @@ export default function PartitionPanel() {
       ) : null}
       <div className="flex items-center gap-3 px-2 py-1 border-b border-gray-700">
         <span className="text-sm font-semibold">Partition{doc ? `: ${doc.name}` : ""}</span>
+        <SubsetBadge />
         {doc && !editable ? <span className="text-xs text-amber-300">read only</span> : null}
         <OpenBar />
         {pickNote ? (
