@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 6ffcfa4b0ce0f7d260f9de890ad6bb0f64a90665413076892f576d54670d7a5d
-bundle-sha256 5db0b33a83a5a77a7b691fe0a5d9d088d6eb2d66ec3d616b8ae94f3ca1f3c78e
+inputs-sha256 c52e52ffb1d1b524c62e0d86376ed4d39e2a782d428e2a3a74f36c26a4d8d263
+bundle-sha256 98d3f09ee196a08b5b0c90ece4605d133d6e2e70a74823d10a6699f260b2ae8a
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -399,7 +399,7 @@ src/frontend/src/components/partition/PaneStage.tsx 73bdb1d9a8b4fdb6ba899cb76285
 src/frontend/src/components/partition/PartitionPanel.tsx 52c5635665dfbd79e65102817cd99c3ae69d7cc5
 src/frontend/src/components/partition/PartitionPanes.tsx 7d2ff4263da3297424e36e45014df3d335068cae
 src/frontend/src/components/partition/PartitionTabs.tsx 4f32cfbdc85dba5f122230b48e68fbfd92b3d4af
-src/frontend/src/components/partition/PartitionToolbar.tsx 146f7418543424560654ce1f0e08cc053c2ea95f
+src/frontend/src/components/partition/PartitionToolbar.tsx fef202b78a6be2f9855b436db68ccffdfcb486c0
 src/frontend/src/components/partition/QueryPanel.tsx eec1ebfe5a88497f1c527bb086194013069a8b5c
 src/frontend/src/components/partition/SavedTopoGroups.tsx ec03dac8590d3a0ddf733f46841d21ea0914a0d3
 src/frontend/src/components/partition/ignoreActions.ts 3a696b084085ad41b7563d0f1ed36a90e18465fb
@@ -408,7 +408,7 @@ src/frontend/src/components/partition/meshQualityClient.ts e369e78acfd0141e56308
 src/frontend/src/components/partition/partitionEditActions.ts 8a91b9a4381d6939bfe239151f84a03b9cbcbc82
 src/frontend/src/components/partition/qualitySeam.ts ea9f6f3df550ba5b69e3dd13cf4baad651778b31
 src/frontend/src/components/partition/sidePanel.ts f4511c6d57bc3367950f4ea9df0dc98547a7ae55
-src/frontend/src/components/partition/studioBinding.ts 5eb224898f26543f24d84e6974b44c3633a7ea06
+src/frontend/src/components/partition/studioBinding.ts b8e7692e0ac041be239cb07515ce145bfe2f65ee
 src/frontend/src/components/playback/PlaybackTransport.tsx 312795770489207687ad54446dcce3caa03470c7
 src/frontend/src/components/playback/ScrubBar.tsx aefb2fc551a6d47cd7f8ac63faecc4f1de495667
 src/frontend/src/components/playback/clockText.ts a4e2d1e2a3702e69b88e9f6ca65ba18efa796970
@@ -1112,7 +1112,7 @@ src/frontend/src/state/overlayStore.ts 605a079ef3a83dc1efda165bfb1dfa22b85a0a99
 src/frontend/src/state/partition/creviceStore.ts fb9e9adde51ff6c5da58f5b4ac105122db7aad3c
 src/frontend/src/state/partition/faceOpsStore.ts 5356ec528534632b1ff64f2339d4ac0612bc2395
 src/frontend/src/state/partition/partitionPanelStore.ts 5db3bf601b5d3079b68caa214cf185015751da6b
-src/frontend/src/state/partition/partitionStore.ts a9d1318c0adb0db916cf364f24ea969a74e66656
+src/frontend/src/state/partition/partitionStore.ts 0ca5d945eab900759451f2b32ffeb82e70a73c98
 src/frontend/src/state/perfStore.ts 7d7480618bfeb8ef33daaae80c3e66b6b87d8e5b
 src/frontend/src/state/playbackClock.ts 7bb2145610e3c347d07943e4b50e794b67723c10
 src/frontend/src/state/playbackSettle.ts bff6e1f5193e0b6a2fb168bf9501edd5035bb52e
@@ -1351,6 +1351,7 @@ src/frontend/src/utils/partition/reference.ts 867f4a894bd897ee4cf2bc32632605cb1b
 src/frontend/src/utils/partition/runDiff.ts 31868594791ff40ed58380964b264d8e63de816c
 src/frontend/src/utils/partition/seeding.ts 719f921af7f5b48f74c3b869e901fee5c5670ae9
 src/frontend/src/utils/partition/selectionLink.ts bceebb9a88a58638acec12e5282c4348f32cb56a
+src/frontend/src/utils/partition/showLayers.ts 7208c0f96802ee6dbe46e4cdfcc78f8681feb56f
 src/frontend/src/utils/partition/studioPanes.ts 520afafec919e5346c377026c759d87314395386
 src/frontend/src/utils/partition/technique.ts d06476518e2ee01c134ab3cf787ac1352e7e8233
 src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
