@@ -8,6 +8,12 @@ batch) to a viewer and its answer and state back.
 what it shows. The same three run over the REST server's ``/api/viewer/ws`` and through the
 desktop websocket server, which relays them between a local client and a viewer.
 
+The local bridge (``ada client start``, ``ada.comms.local_bridge``) reuses the envelope on the REST
+server's ``/api/local-bridge/ws``, the studio being the sender: ``VIEWER_COMMAND`` carries a request
+(``{"kind": "run", "action", "params"}`` or ``{"kind": "cancel"}``) to the user's computer, which
+answers ``VIEWER_ANSWER`` (the outcome) and reports ``VIEWER_STATE``: its hello (host, actions)
+unasked, a request's progress with that ``request_id``.
+
 LIGHT: the generated FlatBuffer code and the stdlib.
 """
 

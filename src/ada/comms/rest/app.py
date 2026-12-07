@@ -59,6 +59,8 @@ from .routes.export_selection import router as export_selection_router
 from .routes.fea import router as fea_router
 from .routes.fea_objects import router as fea_objects_router
 from .routes.job_storage import router as job_storage_router
+from .routes.local_bridge import public_router as local_bridge_public_router
+from .routes.local_bridge import router as local_bridge_router
 from .routes.local_jobs import apply_launch_limits
 from .routes.local_jobs import router as local_jobs_router
 from .routes.model_actions import router as model_actions_router
@@ -471,6 +473,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # websocket handshake carries no bearer header: a ticket from the authenticated
     # POST /api/viewer/ws-ticket is its credential.
     app.include_router(viewer_control_ws_router)
+    # The local bridge's pairing (no user yet) and websocket (a ticket is its credential):
+    # routes/local_bridge.py, on the app itself.
+    app.include_router(local_bridge_public_router)
     # GET /api/workers/bootstrap (routes/worker_bootstrap.py): public, non-secret settings a remote
     # worker joins with.
     app.include_router(worker_bootstrap_router)
@@ -564,6 +569,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(clash_contacts_router)
     # Driving the caller's own open viewer (routes/viewer_control.py): fixed ``/viewer/...`` paths.
     api.include_router(viewer_control_router)
+    # The caller's own computer through `ada client start` (routes/local_bridge.py): ``/local-bridge/...``.
+    api.include_router(local_bridge_router)
     # The scope's saved groups in brief (routes/saved_groups.py): ``/scopes/{scope}/saved-groups``.
     api.include_router(saved_groups_router)
 
