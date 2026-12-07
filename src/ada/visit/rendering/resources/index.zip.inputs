@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 0432c594bcba555ac1f2e2f058ef37d1b63e09cc42e86b0ff1109cba6d0774c3
-bundle-sha256 0d89c79e1b218e942eb03f4b0bf7a2acfb8d3e3784e7bf170b8e6dae545a2422
+inputs-sha256 8bdc548a3e470bf33583d8b42dda668da3b12e1fe5457968414465cd2419b7e8
+bundle-sha256 1b4f574dd927fd0c8501d0f321a357343d98dc96ad5addef39f5c64772d33111
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -397,7 +397,7 @@ src/frontend/src/components/partition/FeedBar.tsx 5edbcf785fc3e65940488036fce64b
 src/frontend/src/components/partition/IgnorePanel.tsx 3b9a26a7cb35a40028101940bfc17dde8e8d68de
 src/frontend/src/components/partition/MeshPaneHeader.tsx e51d19399df518a55837ebb407f849b2214a2377
 src/frontend/src/components/partition/MeshQualityInspector.tsx acc1c4dc1f6fc04b1038b12dbb6a3d816b651f15
-src/frontend/src/components/partition/PaneStage.tsx 821db12b2762c34f3a447d5d080d9060944c4ee8
+src/frontend/src/components/partition/PaneStage.tsx 6a34804e3327d3f6ea6ce6b9dd124f86b1613c60
 src/frontend/src/components/partition/PartitionPanel.tsx 52c5635665dfbd79e65102817cd99c3ae69d7cc5
 src/frontend/src/components/partition/PartitionPanes.tsx a8db8b58a78e3e52341b68e9590d9d6090749c64
 src/frontend/src/components/partition/PartitionTabs.tsx ee160ba8cc0026f1bfb9cea4c3ed6189ed6126dd
@@ -408,7 +408,7 @@ src/frontend/src/components/partition/SavedTopoGroups.tsx ec03dac8590d3a0ddf733f
 src/frontend/src/components/partition/ignoreActions.ts 3a696b084085ad41b7563d0f1ed36a90e18465fb
 src/frontend/src/components/partition/meshQuality.worker.ts 1c3c6257a38f061427f27956d2922d65475b9e3b
 src/frontend/src/components/partition/meshQualityClient.ts e369e78acfd0141e5630883dc432f400d99b9bcc
-src/frontend/src/components/partition/partitionEditActions.ts 59fe2f337691e43d6e71c97f89f6b8712b855bdf
+src/frontend/src/components/partition/partitionEditActions.ts 47c3b5c7c2ea6372d7e9040a3e051302c068f927
 src/frontend/src/components/partition/qualitySeam.ts ea9f6f3df550ba5b69e3dd13cf4baad651778b31
 src/frontend/src/components/partition/sidePanel.ts f4511c6d57bc3367950f4ea9df0dc98547a7ae55
 src/frontend/src/components/partition/studioBinding.ts b0ab3e008082ac5a0e699fd9770d56050cb07eaa
@@ -1342,7 +1342,7 @@ src/frontend/src/utils/partition/feedback.ts 1b6f213ae4a4a1a912de5fc89ee61b932fc
 src/frontend/src/utils/partition/geometry.ts a06e43dd1dd5aa01cfefcd75f36f439eed165143
 src/frontend/src/utils/partition/hideSelection.ts 12e30e09ec03663e7bdb94d8399cba1ab52e9b84
 src/frontend/src/utils/partition/inputTopo.ts 3eeb2794cc80e22ecfb3f9bd223267340d83f978
-src/frontend/src/utils/partition/journal.ts 80628142a3cb59f242381e67f8d03b7e6c2f56db
+src/frontend/src/utils/partition/journal.ts c1505f7c934ee3bb93ae84dbfcfec020ca9214f1
 src/frontend/src/utils/partition/labelLayout.ts 7417e0c95940a2a7eebd44341ff4f4fb175cae8f
 src/frontend/src/utils/partition/load.ts bec321cc58271633912fa925cc1f44fc2795cc3c
 src/frontend/src/utils/partition/meshPane.ts cfe5c21f5bf27f6eb7a99621c7eed7e8238a42bf
@@ -1352,7 +1352,7 @@ src/frontend/src/utils/partition/meshVol.ts 36a2b10ad78cfe6bdf2d9337632c7543a2cd
 src/frontend/src/utils/partition/paneCamera.ts da0e5300537a231aef8279dd20f805e061c290ed
 src/frontend/src/utils/partition/paneFocus.ts 9232896da75ebe8b9bc26a4a188db87293dfb035
 src/frontend/src/utils/partition/paneSizes.ts 643f975742e5e26979f792a7ff2b35c1e34fad67
-src/frontend/src/utils/partition/partitionEdits.ts c0677822c5b08c3eec9099fff8294e49adbb8024
+src/frontend/src/utils/partition/partitionEdits.ts 1a48fe194fa738c65dc320a39e97f90efd01dc9d
 src/frontend/src/utils/partition/pickGesture.ts 36ea238b8685054717ca1bcaf80b52e7e29ec923
 src/frontend/src/utils/partition/planeSplit.ts 34f5eacfae6f1ce8b1ea1b8e6bcd25f34c0545cf
 src/frontend/src/utils/partition/reference.ts 867f4a894bd897ee4cf2bc32632605cb1b16009b
