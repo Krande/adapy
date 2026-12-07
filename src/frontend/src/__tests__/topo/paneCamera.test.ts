@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import { linkCameras, offsetMatrix, paneOffset } from "@/utils/partition/paneCamera";
 import { dragSplitter, equalSizes, loadPaneLayout, MIN_PANE, normaliseSizes, PANE_SIZES_KEY, savePaneLayout } from "@/utils/partition/paneSizes";
 import type { ViewportCameraPose } from "@/viewport/api/viewportApi";
+import { rolledUpAxis, rollOf } from "@/utils/camera/roll";
 
 /** Project a model point through a pane: world = model + offset (the overlay's matrix), then a
  *  pinhole camera looking down -z from above the pane's own target. */
@@ -41,9 +42,11 @@ function fakeApi(async: boolean) {
   return {
     api: {
       cameraPose: () => pose,
-      setCameraPose: (eye: readonly number[], target: readonly number[]) => {
+      setCameraPose: (eye: readonly number[], target: readonly number[], roll = 0) => {
         sets++;
-        pose = { ...pose, eye: [eye[0], eye[1], eye[2]], target: [target[0], target[1], target[2]] };
+        // As the native scene: world up turned about the view by the roll (not squared to the view).
+        const up = rolledUpAxis(eye, target, [0, 0, 1], roll);
+        pose = { ...pose, eye: [eye[0], eye[1], eye[2]], target: [target[0], target[1], target[2]], up: [up[0], up[1], up[2]] };
         fire();
       },
       setCameraFov: () => {},
@@ -55,6 +58,11 @@ function fakeApi(async: boolean) {
     /** The user drags: the camera moves and the change is announced. */
     drag(eye: [number, number, number]) {
       pose = { ...pose, eye };
+      listeners.forEach((l) => l());
+    },
+    /** The user rolls the view (a 3D mouse's roll axis): only the up vector changes. */
+    roll(up: [number, number, number]) {
+      pose = { ...pose, up };
       listeners.forEach((l) => l());
     },
     flush() {
@@ -94,6 +102,36 @@ describe("one camera across the windows", () => {
       assert.deepEqual(b.pose.eye, [0, -5, 5]);
     });
   }
+});
+
+describe("roll is part of the one camera", () => {
+  for (const async of [false, true]) {
+    it(`a roll in one window gives the others the same up, with no echo (${async ? "a frame later" : "at once"})`, () => {
+      const [a, b, c] = [fakeApi(async), fakeApi(async), fakeApi(async)];
+      const unlink = linkCameras([a.api, b.api, c.api]);
+      // Looking along +y: up turned 30 degrees about the view.
+      const t = Math.PI / 6;
+      a.roll([-Math.sin(t), 0, Math.cos(t)]);
+      for (let i = 0; i < 3; i++) [a, b, c].forEach((x) => x.flush());
+      const want = rollOf(a.pose.eye, a.pose.target, a.pose.up);
+      assert.ok(Math.abs(Math.abs(want) - t) < 1e-9);
+      for (const x of [b, c]) {
+        assert.ok(Math.abs(rollOf(x.pose.eye, x.pose.target, x.pose.up) - want) < 1e-9);
+        for (let k = 0; k < 3; k++) assert.ok(Math.abs(x.pose.up[k] - a.pose.up[k]) < 1e-9, `up ${x.pose.up} vs ${a.pose.up}`);
+        assert.equal(x.sets, 1);
+      }
+      assert.equal(a.sets, 0, "the rolled window is never set back");
+      unlink();
+    });
+  }
+
+  it("rollOf inverts rolledUpAxis", () => {
+    for (const r of [0, 0.4, -1.2, 3]) {
+      const eye = [3, -7, 2];
+      const target = [0, 1, 0];
+      assert.ok(Math.abs(rollOf(eye, target, rolledUpAxis(eye, target, [0, 0, 1], r)) - r) < 1e-9);
+    }
+  });
 });
 
 describe("resizable pane windows", () => {

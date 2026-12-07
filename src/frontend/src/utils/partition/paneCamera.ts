@@ -2,6 +2,7 @@
 //  * where a pane's model coordinates are in its viewport's world (what the overlays are drawn with),
 //  * one camera for the three WebGPU windows without a feedback loop.
 
+import { rollOf } from "@/utils/camera/roll";
 import type { ViewportApi, ViewportCameraPose } from "@/viewport/api/viewportApi";
 
 export type V3 = readonly [number, number, number];
@@ -21,11 +22,16 @@ export function offsetMatrix(o: V3): number[] {
   return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, o[0], o[1], o[2], 1];
 }
 
+const angleGap = (x: number, y: number) => Math.abs(Math.atan2(Math.sin(x - y), Math.cos(x - y)));
+
+/** The same pose: eye, target, roll (compared as an angle: a viewport may keep its up square to the
+ *  view or not) and field of view. */
 const near = (a: ViewportCameraPose, b: ViewportCameraPose, tol: number) =>
-  [0, 1, 2].every((k) => Math.abs(a.eye[k] - b.eye[k]) <= tol && Math.abs(a.target[k] - b.target[k]) <= tol) && Math.abs(a.fovDeg - b.fovDeg) < 1e-6;
+  [0, 1, 2].every((k) => Math.abs(a.eye[k] - b.eye[k]) <= tol && Math.abs(a.target[k] - b.target[k]) <= tol) && angleGap(rollOf(a.eye, a.target, a.up), rollOf(b.eye, b.target, b.up)) <= 1e-6 && Math.abs(a.fovDeg - b.fovDeg) < 1e-6;
 
 /**
- * One camera across `apis`: a move in any of them is copied to the others. A copy comes back as a
+ * One camera across `apis`: a move in any of them -- orbit, pan, zoom, ROLL (the up vector) and field of
+ * view, from any input (mouse, keys, 3D mouse, named views) -- is copied to the others. A copy comes back as a
  * camera change of the window it was copied to -- at once or a frame later -- and is recognised as
  * the pose this link set there, so it is never copied on again (no loop, no fight with the drag).
  * Returns the unlink.
@@ -45,7 +51,7 @@ export function linkCameras(apis: readonly Pick<ViewportApi, "cameraPose" | "set
         const now = to.cameraPose();
         if (now && near(now, pose, tol)) continue;
         lastSet.set(to, { eye: [...pose.eye], target: [...pose.target], up: [...pose.up], fovDeg: pose.fovDeg });
-        to.setCameraPose([...pose.eye], [...pose.target], 0);
+        to.setCameraPose([...pose.eye], [...pose.target], rollOf(pose.eye, pose.target, pose.up));
         to.setCameraFov?.(pose.fovDeg);
       }
     }),
