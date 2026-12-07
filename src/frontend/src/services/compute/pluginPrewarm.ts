@@ -16,7 +16,7 @@ import { useExecutionPolicyStore, useExecutionPreferenceStore } from "@/state/ex
 import { loadPluginWheelsManifest, selectPrewarmPlugins, type PluginWheelEntry, type PluginWheelsManifest } from "@/utils/pyodide/pluginWheels";
 import { prewarmPyodide } from "@/utils/pyodide/pyodide_converter";
 
-import { engineOrder } from "./executionPolicy";
+import { engineOrder, type ExecEngine, type ExecOperation } from "./executionPolicy";
 
 /** Is a manifest plugin enabled where the user is now? */
 export function isManifestPluginEnabled(id: string, entry: PluginWheelEntry): boolean {
@@ -24,6 +24,28 @@ export function isManifestPluginEnabled(id: string, entry: PluginWheelEntry): bo
   if (registered) return !registered.disabled && isGateOpen(registered.accessGate ?? null);
   if (entry.gate) return isGateOpen(entry.gate);
   return true;
+}
+
+/** Does this engine order run in the browser's Pyodide before (or without) the worker? */
+export function pyodideFirst(order: readonly ExecEngine[]): boolean {
+  const p = order.indexOf("pyodide");
+  const w = order.indexOf("worker");
+  return p >= 0 && (w < 0 || p < w);
+}
+
+/** The worker's core stacks (pyodide_worker.js PREWARM_STACKS), each with the operation whose
+ * policy decides whether it runs in the browser first. The order is the prewarm's. */
+export const PREWARM_STACK_OPERATIONS: ReadonlyArray<readonly [string, ExecOperation]> = [
+  ["procedural", "procedural_compile"],
+  ["sat", "read"],
+  ["fem", "fea_bake"],
+];
+
+/** The core stacks to prewarm: those whose operation this user's policy and preference run in
+ * Pyodide first. The rest install on first use (an FEA stack nobody bakes in the browser is
+ * never downloaded ahead of time). `orderOf` is the engine order for an operation. */
+export function selectPrewarmStacks(orderOf: (op: ExecOperation) => readonly ExecEngine[]): string[] {
+  return PREWARM_STACK_OPERATIONS.filter(([, op]) => pyodideFirst(orderOf(op))).map(([stack]) => stack);
 }
 
 /** The manifest plugins to pre-install now. */

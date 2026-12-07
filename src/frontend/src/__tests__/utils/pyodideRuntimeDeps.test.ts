@@ -232,3 +232,69 @@ describe("the worker uses it", () => {
     }
   });
 });
+
+// The prewarm gives way to a user's job: between its stacks it waits while a job runs, so a job
+// posted mid-prewarm installs what it needs and runs before the stacks still to come.
+describe("prewarmStacks", () => {
+  type Gate = { started(): void; ended(): void; active(): number };
+  const make = () => {
+    const events: string[] = [];
+    const releases: Record<string, () => void> = {};
+    const stackDone: Record<string, Promise<void>> = {};
+    const PREWARM_STACKS: Record<string, () => Promise<void>> = {};
+    for (const name of ["procedural", "sat", "fem"]) {
+      PREWARM_STACKS[name] = () => {
+        events.push(`start ${name}`);
+        stackDone[name] ??= new Promise<void>((r) => (releases[name] = r));
+        return stackDone[name].then(() => {
+          events.push(`end ${name}`);
+        });
+      };
+    }
+    const w = new Function(
+      "log",
+      "logDone",
+      "PREWARM_STACKS",
+      [
+        declaration("function createJobGate("),
+        "const jobGate = createJobGate();",
+        "let prewarmStack = null;",
+        declaration("async function prewarmStacks("),
+        "return {prewarmStacks, jobGate, current: () => prewarmStack};",
+      ].join("\n"),
+    )(
+      (m: string) => events.push(`log ${m}`),
+      (_label: string, step: () => Promise<unknown>) => step(),
+      PREWARM_STACKS,
+    ) as { prewarmStacks: (n: string[]) => Promise<void>; jobGate: Gate; current: () => string | null };
+    return { w, events, releases, PREWARM_STACKS };
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  it("a job posted mid-prewarm runs before the stacks still to come; the prewarm resumes after it", async () => {
+    const { w, events, releases, PREWARM_STACKS } = make();
+    const prewarm = w.prewarmStacks(["procedural", "sat", "fem"]);
+    await tick();
+    assert.equal(w.current(), "procedural");
+    // A compile arrives: it needs the procedural stack (joins the install under way) and runs.
+    w.jobGate.started();
+    const job = (async () => {
+      await PREWARM_STACKS.procedural();
+      events.push("job ran");
+    })();
+    releases.procedural();
+    await job;
+    await tick();
+    assert.ok(!events.includes("start sat"), "the sat stack waits for the job");
+    assert.ok(events.some((e) => e === "log prewarm: the sat stack waits for the running job"));
+    w.jobGate.ended();
+    await tick();
+    releases.sat();
+    await tick();
+    releases.fem();
+    await prewarm;
+    const order = events.filter((e) => !e.startsWith("log"));
+    assert.deepEqual(order, ["start procedural", "start procedural", "end procedural", "end procedural", "job ran", "start sat", "end sat", "start fem", "end fem"]);
+    assert.equal(w.current(), null);
+  });
+});

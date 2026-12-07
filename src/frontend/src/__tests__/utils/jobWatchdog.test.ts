@@ -189,6 +189,31 @@ describe("Pyodide job watchdog: phases and the heartbeat", () => {
     );
   });
 
+  // A compile posted right after login waits for the prewarm's stack under way (it joins that
+  // install): the prewarm's lines, phases and beats are the job's progress, its unpack (an
+  // import-kind phase that cannot beat) gets the longer window, and the job is never killed.
+  it("a job waiting behind the prewarm's install is not killed while that install goes on", () => {
+    const c = clock();
+    const expired: string[] = [];
+    const prewarm = { kind: "install" as const, label: "Loading pydantic, Pillow" };
+    const w = startJobWatchdog((m) => expired.push(m), { label: "conversion", ...c, initialPhase: prewarm });
+    w.hear({ type: "log", message: "A job arrived during the background install of the procedural stack; the rest of the prewarm waits for it" });
+    for (let t = 10_000; t <= 90_000; t += 10_000) {
+      c.advance(10_000);
+      w.hear({ type: "heartbeat", phase: prewarm, elapsedMs: t });
+    }
+    w.hear({ type: "log", message: "Downloaded pydantic_core-2.41.5.whl (1.4 MB in 80.0 s)" });
+    w.hear({ type: "phase", phase: { kind: "import", label: "Installing pydantic, Pillow (downloads done)" } });
+    c.advance(200_000); // the unpack, silent
+    const adacpp = { kind: "install" as const, label: "Fetching adacpp wasm wheel" };
+    w.hear({ type: "phase", phase: adacpp });
+    for (let t = 10_000; t <= 120_000; t += 10_000) {
+      c.advance(10_000);
+      w.hear({ type: "heartbeat", phase: adacpp, elapsedMs: t });
+    }
+    assert.deepEqual(expired, []);
+  });
+
   it("heartbeats past their phase's budget no longer count: a download stalled for good is still caught", () => {
     const c = clock();
     const expired: string[] = [];
@@ -359,6 +384,9 @@ describe("Pyodide worker install progress", () => {
     inPhase: (k: string, l: string, s: () => Promise<unknown>) => Promise<unknown>;
     verifyImports: (l: string, code: string) => Promise<unknown>;
     createJobGate: () => { started(): void; ended(): void; wait(id?: string): Promise<void> };
+    prefetchFiles: (files: { url: string; file: string }[], opts?: { foreground?: boolean }) => void;
+    watchPackageDownloads: () => void;
+    jobGate: { started(): void; ended(): void; active(): number };
   };
 
   function load(
@@ -381,7 +409,8 @@ describe("Pyodide worker install progress", () => {
     const make = new Function(
       "self",
       "pyodide",
-      `${code}\n${gateSrc}\nreturn {loadPackages, logDone, inPhase, verifyImports, createJobGate};`,
+      `${code}\n${gateSrc}\nconst jobGate = createJobGate();\n` +
+        `return {loadPackages, logDone, inPhase, verifyImports, createJobGate, prefetchFiles, watchPackageDownloads, jobGate};`,
     );
     const runPythonAsync = async () => undefined;
     return { posted, self, ...(make(self, { loadPackage, runPythonAsync }) as Omit<Worker, "posted">) };
@@ -439,6 +468,126 @@ describe("Pyodide worker install progress", () => {
   });
 
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  // PREFETCH: a prewarm downloads its files up front, a few at a time; the install that asks for
+  // one later gets the held bytes, not a second download.
+  const sha256Integrity = async (bytes: Uint8Array) =>
+    `sha256-${Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("base64")}`;
+  function server(files: Record<string, Uint8Array>, delayMs = 5) {
+    const hits: Record<string, number> = {};
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const fetch = async (input: unknown) => {
+      const url = String(input);
+      hits[url] = (hits[url] ?? 0) + 1;
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await sleep(delayMs);
+      inFlight--;
+      const body = files[url];
+      return body ? new Response(body) : new Response("missing", { status: 404, statusText: "Not Found" });
+    };
+    return { fetch, hits, peak: () => maxInFlight };
+  }
+  const bytesOf = (n: number, fill: number) => new Uint8Array(n).fill(fill);
+
+  it("prefetches each file once, at most five at a time, and the install reuses the held bytes", async () => {
+    const files: Record<string, Uint8Array> = {};
+    for (let i = 0; i < 8; i++) files[`http://localhost/wheels/p${i}-1.0-py3-none-any.whl`] = bytesOf(1000 + i, i);
+    const srv = server(files);
+    let w!: ReturnType<typeof load>;
+    w = load(
+      async () => {
+        // What Pyodide does: fetch every file of the load, with the lock's integrity.
+        await Promise.all(
+          Object.entries(files).map(async ([url, body]) => {
+            const r = await w.self.fetch!(new URL(url), { integrity: await sha256Integrity(body) });
+            assert.deepEqual(new Uint8Array(await r.arrayBuffer()), body);
+          }),
+        );
+      },
+      { fetch: srv.fetch },
+    );
+    w.watchPackageDownloads();
+    const list = Object.keys(files).map((url) => ({ url, file: url.split("/").pop()! }));
+    w.prefetchFiles(list);
+    w.prefetchFiles(list); // asked twice (a prewarm and a job's stack): still once
+    await sleep(2); // part-way: some held, some queued
+    await w.loadPackages(["p0", "p1"]);
+    for (const url of Object.keys(files)) assert.equal(srv.hits[url], 1, url);
+    assert.ok(srv.peak() <= 5, `peak ${srv.peak()} concurrent downloads`);
+    const lines = w.posted.filter((m) => m.type === "log" && m.message!.startsWith("Downloaded")).length;
+    assert.equal(lines, 8, "each download posted once");
+    // The install's own downloads were all in: its phase is named for its install.
+    assert.ok(w.posted.some((m) => m.type === "phase" && m.phase?.label === "Installing p0, p1 (downloads done)"));
+  });
+
+  it("a file its install fetched first is not prefetched again (the prefetch plan comes after the lock is read)", async () => {
+    const url = "http://localhost/wheels/s-1.0-py3-none-any.whl";
+    const srv = server({ [url]: bytesOf(32, 1) });
+    let w!: ReturnType<typeof load>;
+    w = load(async () => void (await w.self.fetch!(url)), { fetch: srv.fetch });
+    await w.loadPackages(["s"]);
+    w.prefetchFiles([{ url, file: "s-1.0-py3-none-any.whl" }]);
+    await sleep(20);
+    assert.equal(srv.hits[url], 1);
+  });
+
+  it("a held file that fails its integrity is downloaded again; a failed prefetch leaves the asker its own download", async () => {
+    const good = bytesOf(64, 7);
+    const url = "http://localhost/wheels/q-1.0-py3-none-any.whl";
+    const missing = "http://localhost/wheels/gone-1.0-py3-none-any.whl";
+    let served = bytesOf(64, 9); // the first answer is not what the lock says
+    const hits: string[] = [];
+    let w!: ReturnType<typeof load>;
+    w = load(
+      async () => {
+        const r = await w.self.fetch!(url, { integrity: await sha256Integrity(good) });
+        assert.deepEqual(new Uint8Array(await r.arrayBuffer()), good);
+        assert.equal((await w.self.fetch!(missing)).status, 404);
+      },
+      {
+        fetch: async (input) => {
+          hits.push(String(input));
+          const body = String(input) === url ? served : null;
+          served = good;
+          return body ? new Response(body) : new Response("x", { status: 404 });
+        },
+      },
+    );
+    w.watchPackageDownloads();
+    w.prefetchFiles([{ url, file: "q-1.0-py3-none-any.whl" }, { url: missing, file: "gone-1.0-py3-none-any.whl" }]);
+    await sleep(5);
+    await w.loadPackages(["q"]);
+    assert.deepEqual(hits.filter((h) => h === url).length, 2);
+    assert.deepEqual(hits.filter((h) => h === missing).length, 2);
+    assert.ok(w.posted.some((m) => m.type === "log" && /Prefetched q-1\.0-py3-none-any\.whl does not match its integrity/.test(m.message!)));
+  });
+
+  it("the prefetch starts nothing new while a job runs, unless the job asks for it", async () => {
+    const files: Record<string, Uint8Array> = {};
+    for (let i = 0; i < 7; i++) files[`http://localhost/wheels/r${i}-1.0-py3-none-any.whl`] = bytesOf(10, i);
+    const srv = server(files, 20);
+    const w = load(async () => {}, { fetch: srv.fetch });
+    w.watchPackageDownloads();
+    w.jobGate.started(); // a job is in flight
+    w.prefetchFiles(Object.keys(files).map((url) => ({ url, file: url.split("/").pop()! })));
+    await sleep(5);
+    assert.equal(Object.keys(srv.hits).length, 0, "nothing started behind the job");
+    // The job asks for the last file: it starts at once.
+    const last = Object.keys(files)[6];
+    const r = await w.self.fetch!(last);
+    assert.equal((await r.arrayBuffer()).byteLength, 10);
+    assert.deepEqual(Object.keys(srv.hits), [last]);
+    // The job's own stack (a foreground prefetch) goes on while it runs, the rest still waits.
+    const mine = Object.keys(files).slice(0, 2);
+    w.prefetchFiles(mine.map((url) => ({ url, file: url.split("/").pop()! })), { foreground: true });
+    await sleep(60);
+    assert.deepEqual(Object.keys(srv.hits).sort(), [last, ...mine].sort());
+    w.jobGate.ended();
+    await sleep(80);
+    for (const url of Object.keys(files)) assert.equal(srv.hits[url], 1, url);
+  });
 
   it("posts Pyodide's per-package lines and errors, inside an install phase named for the packages", async () => {
     const w = load(async (names, opts) => {

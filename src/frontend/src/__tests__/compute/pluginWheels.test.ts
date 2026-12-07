@@ -398,3 +398,27 @@ describe("isManifestPluginEnabled", () => {
         assert.equal(P.isManifestPluginEnabled("surface", surface), false);
     });
 });
+
+describe("selectPrewarmStacks", () => {
+    type Order = ReturnType<Parameters<typeof P.selectPrewarmStacks>[0]>;
+    const policy = (orders: Record<string, Order>) => (op: string) => orders[op] ?? ["worker"];
+
+    it("prewarms the stacks whose operation runs in Pyodide before the worker, in the prewarm's order", () => {
+        const all = policy({procedural_compile: ["pyodide", "worker"], read: ["native", "pyodide", "worker"], fea_bake: ["pyodide"]});
+        assert.deepEqual(P.selectPrewarmStacks(all), ["procedural", "sat", "fem"]);
+    });
+
+    it("skips the FEA stack when FEA bakes go to the worker first, and everything when nothing runs in the browser", () => {
+        const noFea = policy({procedural_compile: ["pyodide", "worker"], read: ["pyodide", "worker"], fea_bake: ["worker", "pyodide"]});
+        assert.deepEqual(P.selectPrewarmStacks(noFea), ["procedural", "sat"]);
+        assert.deepEqual(P.selectPrewarmStacks(policy({})), []);
+        assert.deepEqual(P.selectPrewarmStacks(policy({read: ["native", "worker"]})), [], "native is not Pyodide");
+    });
+
+    it("names only stacks the worker can prewarm", () => {
+        const worker = readFileSync(new URL("../../utils/pyodide/pyodide_worker.js", import.meta.url), "utf8");
+        const block = /const PREWARM_STACKS = \{([\s\S]*?)\n\};/.exec(worker);
+        assert.ok(block);
+        for (const [stack] of P.PREWARM_STACK_OPERATIONS) assert.match(block[1], new RegExp(`\\n\\s+${stack}: `), stack);
+    });
+});
