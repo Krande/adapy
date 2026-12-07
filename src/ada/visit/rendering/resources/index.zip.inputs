@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 c52e52ffb1d1b524c62e0d86376ed4d39e2a782d428e2a3a74f36c26a4d8d263
-bundle-sha256 98d3f09ee196a08b5b0c90ece4605d133d6e2e70a74823d10a6699f260b2ae8a
+inputs-sha256 b315847ce86bc25e5a4f4f75a9b204d58f11609cad76ba0c4996eac7f811be72
+bundle-sha256 3e323ebeeb1f7f4476c0cac0a785df379ca79cdcfb4bb46d8f0fda77b8591a30
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -220,6 +220,7 @@ src/frontend/src/components/common/ErrorBoundary.tsx 8bb1b60c771a2507fe7a734c254
 src/frontend/src/components/common/FilePickerModal.tsx 5eb34b8ef32799325fb955b08a96799964fdf41c
 src/frontend/src/components/common/FolderPickerModal.tsx 983623b2e66579b46a4d06dcd2d90413cb8a40f8
 src/frontend/src/components/common/InlineNameInput.tsx afe59e075d8b07cca6ae0946ed3110fb8ff48235
+src/frontend/src/components/common/ListboxSelect.tsx 3446ae967f098a5f96a2002c4ba7000aa854d875
 src/frontend/src/components/common/PositionedMenu.tsx 1c0e4b923572238cebfff5a6b0d134598de3c14f
 src/frontend/src/components/common/RowKebabMenu.tsx e629cb2f93220aeffc960a6606cf7158646ac8cc
 src/frontend/src/components/common/tableLayout.ts 683d89713fc58dbc05f438411d523caaf24ebc93
@@ -392,7 +393,7 @@ src/frontend/src/components/options/ToolbarButtonsOptions.tsx 415f7d22ca43b96f91
 src/frontend/src/components/options/localJobs.ts 1c42ee43514a4093f54652fe18618718e73adb0e
 src/frontend/src/components/options/useLocalJobs.ts a1ac1da32cdee0bd04062794a9214614d700f0f8
 src/frontend/src/components/partition/FaceOpsDialog.tsx 105666216d855e967be2dcfd94e7f510e0f3f99b
-src/frontend/src/components/partition/FeedBar.tsx eb6c5dd8eaf229b93d681016a0bb136f8ebbfc56
+src/frontend/src/components/partition/FeedBar.tsx c1af6492d51ccd6c7ea904bcd4881505c1084218
 src/frontend/src/components/partition/IgnorePanel.tsx 3b9a26a7cb35a40028101940bfc17dde8e8d68de
 src/frontend/src/components/partition/MeshQualityInspector.tsx 977037370b8f73377dfbbcda2d92b3d1ca238716
 src/frontend/src/components/partition/PaneStage.tsx 73bdb1d9a8b4fdb6ba899cb76285f07e57d8a6ec
@@ -405,17 +406,17 @@ src/frontend/src/components/partition/SavedTopoGroups.tsx ec03dac8590d3a0ddf733f
 src/frontend/src/components/partition/ignoreActions.ts 3a696b084085ad41b7563d0f1ed36a90e18465fb
 src/frontend/src/components/partition/meshQuality.worker.ts 1c3c6257a38f061427f27956d2922d65475b9e3b
 src/frontend/src/components/partition/meshQualityClient.ts e369e78acfd0141e5630883dc432f400d99b9bcc
-src/frontend/src/components/partition/partitionEditActions.ts 8a91b9a4381d6939bfe239151f84a03b9cbcbc82
+src/frontend/src/components/partition/partitionEditActions.ts d9d2b54904f77e3d15867c1609b98a5af38e1377
 src/frontend/src/components/partition/qualitySeam.ts ea9f6f3df550ba5b69e3dd13cf4baad651778b31
 src/frontend/src/components/partition/sidePanel.ts f4511c6d57bc3367950f4ea9df0dc98547a7ae55
-src/frontend/src/components/partition/studioBinding.ts b8e7692e0ac041be239cb07515ce145bfe2f65ee
+src/frontend/src/components/partition/studioBinding.ts 545573acb7e981989b5cd1a4d0aebd3d136bad01
 src/frontend/src/components/playback/PlaybackTransport.tsx 312795770489207687ad54446dcce3caa03470c7
 src/frontend/src/components/playback/ScrubBar.tsx aefb2fc551a6d47cd7f8ac63faecc4f1de495667
 src/frontend/src/components/playback/clockText.ts a4e2d1e2a3702e69b88e9f6ca65ba18efa796970
 src/frontend/src/components/playback/frameCapture.ts 391838240f4079038b4f7db6bade8ac03ce5b83e
 src/frontend/src/components/playback/playbackKeys.ts c73bf2455b2b81a686b7667cabc72b0ffd1a8ffe
 src/frontend/src/components/playback/timelineView.ts d23f1ad42b9a376a0c0e64c368377cf0c21fd020
-src/frontend/src/components/rest_mode/RestModeUI.tsx d7dbf7b5eb83651cbb3d631b269082ec1c58c497
+src/frontend/src/components/rest_mode/RestModeUI.tsx 9ee45e620d02ede7633f26d5f7a1842ffa7a9873
 src/frontend/src/components/server_info/ServerInfoBox.tsx f5eb18aae4fb7811253a60e1847f2c9dd50c3a4f
 src/frontend/src/components/settings/BuildLine.tsx cc849baf8fe693fc6c8e5ea7c7a8e0b96c594a63
 src/frontend/src/components/settings/SettingsPanel.tsx 205875473ae568933cb93c015e7c41c668b1a0ed
@@ -892,7 +893,7 @@ src/frontend/src/services/compute/executionPolicy.ts 63ff4ac1a407271502a10506f3a
 src/frontend/src/services/compute/executionPolicyModel.ts e26882684b828efbe920d5dd2fca7913eedf4bfd
 src/frontend/src/services/compute/localArtefactStore.ts 09d09788709dcebdd484488077dfbc2485cb7da8
 src/frontend/src/services/compute/pluginJobRouter.ts 973ecb22b2d161c192d13d8cec1c5709e7acbf1e
-src/frontend/src/services/compute/pluginPrewarm.ts 16037e6e15bff19e5a53e22f02988ba2fd3fe98a
+src/frontend/src/services/compute/pluginPrewarm.ts 990a4b97c32a71bc6c9d36274531efde2ee9a3ea
 src/frontend/src/services/compute/proceduralBrowserEngine.ts 84eb1b9a6b3c544d4b7387d1b7b8f7240a91b5c8
 src/frontend/src/services/compute/proceduralIo.ts 9d57916f109c2d41b662829b057ef1010f53fe29
 src/frontend/src/services/compute/workerAccess.ts dac06a83c02d2e730a666207b0065630a03a9b28
@@ -1189,7 +1190,7 @@ src/frontend/src/utils/buildLabel.ts 6bb8933689264d5465f4b9b8c471fbcb444ff362
 src/frontend/src/utils/camera/cameraMapping.ts 29ed7dc52891890286f1db4d0afe141bba0db0b9
 src/frontend/src/utils/camera/controlProfiles.ts 90c38ebfc57e3b4fcaf578eb39b141b3de948994
 src/frontend/src/utils/camera/namedViewDirection.ts ba50aa63787c8744d39383c4a65404f2bb94d3b9
-src/frontend/src/utils/camera/roll.ts 6c9d24d3b0f6a6dc602f2eb093dd37c036ee8bdc
+src/frontend/src/utils/camera/roll.ts 7487cc19905fc378e91ced828e3c83ab8be16e1e
 src/frontend/src/utils/cellbuilder/blueprintColours.ts cbb52c4535bb698f3accbfd5b7c323ccdf980813
 src/frontend/src/utils/cellbuilder/blueprints.ts a6122ff0f058ff45f9cbfa950f426717c2af593e
 src/frontend/src/utils/cellbuilder/boxTarget.ts 951d067ba63ca8d7a9c6f925f3f41a85bed3b7b4
@@ -1342,11 +1343,11 @@ src/frontend/src/utils/partition/load.ts bec321cc58271633912fa925cc1f44fc2795cc3
 src/frontend/src/utils/partition/meshQuality.ts 041905df457e100742fdcc31c89394f8fd549730
 src/frontend/src/utils/partition/meshQualitySession.ts c2ed824cd55a706b482bdd3857e55df75a17b258
 src/frontend/src/utils/partition/meshVol.ts 01ba39667773a61939269a94a5577d0047091120
-src/frontend/src/utils/partition/paneCamera.ts 23db18b01fddc0e22ca8349c032cd40ce36fc0f2
+src/frontend/src/utils/partition/paneCamera.ts 75e195bede58e490d640ce11dd9971e85703e49d
 src/frontend/src/utils/partition/paneFocus.ts 9232896da75ebe8b9bc26a4a188db87293dfb035
 src/frontend/src/utils/partition/paneSizes.ts 643f975742e5e26979f792a7ff2b35c1e34fad67
 src/frontend/src/utils/partition/partitionEdits.ts a53607de6959597fc36baa55bd43c71d6cb5dbe1
-src/frontend/src/utils/partition/pickGesture.ts 375766087cb94648d0f99c72631f536f62ddadf9
+src/frontend/src/utils/partition/pickGesture.ts 36ea238b8685054717ca1bcaf80b52e7e29ec923
 src/frontend/src/utils/partition/reference.ts 867f4a894bd897ee4cf2bc32632605cb1b16009b
 src/frontend/src/utils/partition/runDiff.ts 31868594791ff40ed58380964b264d8e63de816c
 src/frontend/src/utils/partition/seeding.ts 719f921af7f5b48f74c3b869e901fee5c5670ae9
@@ -1357,8 +1358,8 @@ src/frontend/src/utils/partition/technique.ts d06476518e2ee01c134ab3cf787ac1352e
 src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
 src/frontend/src/utils/pyodide/jobWatchdog.ts c5aecca68bc33a7fbf757e74dc3321a009e3ec1a
 src/frontend/src/utils/pyodide/pluginWheels.ts e7d5937e8bfbc9ef79c1837aa114f55bf5006876
-src/frontend/src/utils/pyodide/pyodide_converter.ts ef6a0b75211d2d04298fe29d49c51eac391af5e4
-src/frontend/src/utils/pyodide/pyodide_worker.js 0eea8bccbcb0caca63dd7f9035554ee8b3b36133
+src/frontend/src/utils/pyodide/pyodide_converter.ts cadd8223aada65e8abbfe19e49c4c97d173c5d94
+src/frontend/src/utils/pyodide/pyodide_worker.js d180acc1b5ca8fc7d2df161be4cdbccd265d939f
 src/frontend/src/utils/reports/adaReport.ts 4b92869b2728516471d1a7c5e71a9d9e202aa847
 src/frontend/src/utils/robots.ts fcfba20891e067065a9d668fe9b04ceb7cc8de2d
 src/frontend/src/utils/scene/analysis/colorize_vector_data.ts 920799c2eaf55682d540d0a402db876d11b11e5c
