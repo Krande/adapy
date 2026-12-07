@@ -11,7 +11,7 @@
 
 import type { CellFaceRange, TopoCell, TopoEdge, TopoFace, TopoIndex, TopoModel } from "@/topo/model";
 import { indexTopo } from "@/topo/model";
-import { sourcesOf } from "@/topo/queries";
+import { facesBetweenCells, sourcesOf } from "@/topo/queries";
 import { locate, type Vec3 } from "@/topo/ref";
 
 import { cellTopology, classifyCell } from "./cellClassify";
@@ -131,6 +131,106 @@ export function removePartitionFace(model: TopoModel, faceId: number): RemoveFac
   return { model: out, keep, gone, removedFaces: [...removed], joined };
 }
 
+export const MERGE_OP = "merge_cells";
+
+/** Why `cells` cannot be merged into one, or null: two or more cells, connected through shared faces. */
+export function mergeRefusal(model: Pick<TopoModel, "cells" | "faces">, cells: readonly number[]): string | null {
+  const set = new Set(cells);
+  if (set.size < 2) return "Select two or more cells";
+  for (const c of set) if (!model.cells.some((x) => x.id === c)) return `C${c} is not in this build`;
+  const adj = new Map<number, number[]>();
+  for (const f of model.faces) {
+    if (f.cells.length !== 2 || !set.has(f.cells[0]) || !set.has(f.cells[1]) || f.cells[0] === f.cells[1]) continue;
+    (adj.get(f.cells[0]) ?? adj.set(f.cells[0], []).get(f.cells[0])!).push(f.cells[1]);
+    (adj.get(f.cells[1]) ?? adj.set(f.cells[1], []).get(f.cells[1])!).push(f.cells[0]);
+  }
+  const start = [...set][0];
+  const seen = new Set([start]);
+  const todo = [start];
+  while (todo.length) for (const n of adj.get(todo.pop()!) ?? []) if (!seen.has(n)) (seen.add(n), todo.push(n));
+  if (seen.size === set.size) return null;
+  const apart = [...set].filter((c) => !seen.has(c));
+  return `not connected through shared faces: ${apart.map((c) => `C${c}`).join(", ")} ${apart.length === 1 ? "is" : "are"} apart from C${start}`;
+}
+
+/** The model with `cells` merged into one (the lowest id stays): every face between two of them
+ *  removed, one after another. */
+export function mergeCells(model: TopoModel, cells: readonly number[]): { model: TopoModel; keep: number; removedFaces: number[] } | { error: string } {
+  const why = mergeRefusal(model, cells);
+  if (why) return { error: why };
+  const set = new Set(cells);
+  let m = model;
+  const removedFaces: number[] = [];
+  for (;;) {
+    const f = m.faces.find((x) => x.cells.length === 2 && x.cells[0] !== x.cells[1] && set.has(x.cells[0]) && set.has(x.cells[1]));
+    if (!f) break;
+    const out = removePartitionFace(m, f.id);
+    if ("error" in out) return { error: out.error };
+    m = out.model;
+    set.delete(out.gone);
+    removedFaces.push(...out.removedFaces);
+  }
+  return { model: m, keep: Math.min(...cells), removedFaces };
+}
+
+/** The journal feature of merging `cells` (of the model shown now): ONE entry naming every face
+ *  between them by locator. */
+export function mergeCellsFeature(run: string, index: TopoIndex, cells: readonly number[]): Omit<JournalFeature, "id" | "enabled"> {
+  const ids = [...new Set(cells)].sort((a, b) => a - b);
+  return {
+    op: MERGE_OP as JournalFeature["op"],
+    targets: [],
+    params: {
+      run,
+      cells: ids.map((c) => ({ cell: entityId({ kind: "solid", id: c }), locator: [...(index.cell(c)?.point ?? [0, 0, 0])] })),
+      faces: facesBetweenCells(index.model, ids).map((id) => {
+        const f = index.face(id)!;
+        return { face: entityId({ kind: "face", id }), locator: [...f.point], normal: f.normal ? [...f.normal] : null };
+      }),
+    },
+  };
+}
+
+/** A `merge_cells` feature on `index`: each face found by its locator and removed; one already
+ *  gone (an earlier removal took it) is skipped. */
+function applyMerge(index: TopoIndex, p: Readonly<Record<string, unknown>>): { index?: TopoIndex; outcome: Omit<FeatureOutcome, "id"> } {
+  // The cells first (a point inside each): every face between them goes, whatever ids they have now.
+  const cellRefs = Array.isArray(p.cells) ? (p.cells as { locator?: unknown }[]) : [];
+  const ids = [
+    ...new Set(
+      cellRefs.flatMap((r) => {
+        const hit = isVec3(r?.locator) ? locate(index, { kind: "solid", point: r.locator }, index.tol) : null;
+        return hit?.status === "ok" ? [hit.id] : [];
+      }),
+    ),
+  ];
+  if (ids.length >= 2 && !mergeRefusal(index.model, ids)) {
+    const out = mergeCells(index.model, ids);
+    if (!("error" in out)) return { index: indexTopo(out.model), outcome: { status: "ok", message: `${ids.length} cells merged into C${out.keep}` } };
+  }
+  // Else the faces, one by one (one already gone is skipped).
+  const faces = Array.isArray(p.faces) ? (p.faces as { face?: unknown; locator?: unknown; normal?: unknown }[]) : [];
+  let model = index.model;
+  let ix = index;
+  let done = 0;
+  const merged = new Set<number>();
+  for (const f of faces) {
+    if (!isVec3(f?.locator)) continue;
+    const r = locate(ix, { kind: "face", point: f.locator, ...(isVec3(f.normal) ? { normal: f.normal } : {}) }, index.tol);
+    if (r.status !== "ok") continue;
+    const out = removePartitionFace(model, r.id);
+    if ("error" in out) continue;
+    model = out.model;
+    ix = indexTopo(model);
+    merged.add(out.keep);
+    merged.add(out.gone);
+    done++;
+  }
+  if (!done) return { outcome: { status: "failed", message: faces.length ? "no face between the cells matches this build" : "needs the faces between the cells" } };
+  const keep = Math.min(...merged);
+  return { index: ix, outcome: { status: "ok", message: `${merged.size} cells merged into C${keep}` } };
+}
+
 export const TRIM_OP = "trim_by_plane";
 
 /** The model without `ids` (cells the trim removes): a face they shared with a kept cell becomes
@@ -247,14 +347,14 @@ export function applyTopologyEdits(base: TopoIndex, journal: readonly JournalFea
   let index = base;
   let applied = 0;
   for (const f of journal) {
-    if (f.op !== REMOVE_FACE_OP && f.op !== PLANE_CUT_OP && f.op !== TRIM_OP) continue;
+    if (f.op !== REMOVE_FACE_OP && f.op !== PLANE_CUT_OP && f.op !== TRIM_OP && f.op !== MERGE_OP) continue;
     if (!f.enabled) {
       outcomes.set(f.id, { id: f.id, status: "suppressed" });
       continue;
     }
     const p = f.params;
-    if (f.op === PLANE_CUT_OP || f.op === TRIM_OP) {
-      const out = f.op === TRIM_OP ? applyTrim(index, p) : applyPlaneCut(index, p);
+    if (f.op === PLANE_CUT_OP || f.op === TRIM_OP || f.op === MERGE_OP) {
+      const out = f.op === TRIM_OP ? applyTrim(index, p) : f.op === MERGE_OP ? applyMerge(index, p) : applyPlaneCut(index, p);
       if (out.index) {
         index = out.index;
         applied++;
@@ -312,8 +412,16 @@ function applyPlaneCut(index: TopoIndex, p: Readonly<Record<string, unknown>>): 
 export function topologyKey(journal: readonly JournalFeature[]): string {
   return JSON.stringify(
     journal
-      .filter((f) => f.op === REMOVE_FACE_OP || f.op === PLANE_CUT_OP || f.op === TRIM_OP)
-      .map((f) => (f.op === PLANE_CUT_OP ? [f.id, f.enabled, f.params.point, f.params.normal, f.params.cells] : f.op === TRIM_OP ? [f.id, f.enabled, f.params.remove_side] : [f.id, f.enabled, f.params.locator, f.params.normal])),
+      .filter((f) => f.op === REMOVE_FACE_OP || f.op === PLANE_CUT_OP || f.op === TRIM_OP || f.op === MERGE_OP)
+      .map((f) =>
+        f.op === PLANE_CUT_OP
+          ? [f.id, f.enabled, f.params.point, f.params.normal, f.params.cells]
+          : f.op === TRIM_OP
+            ? [f.id, f.enabled, f.params.remove_side]
+            : f.op === MERGE_OP
+              ? [f.id, f.enabled, f.params.faces]
+              : [f.id, f.enabled, f.params.locator, f.params.normal],
+      ),
   );
 }
 

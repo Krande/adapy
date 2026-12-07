@@ -53,7 +53,9 @@ whole contract, so the algorithm never touches the viewer:
     ``trim_by_plane`` carries ``params = {control: {run, face, locator, normal}, bodies: [...],
     remove_side: {cells: [{run, cell, locator}]}, input_refs?}``: the listed bodies are cut at the
     control face's plane and the cells on the remove side are dropped (the UI drops them as a
-    draft).
+    draft). ``merge_cells`` carries ``params = {run, cells: [{cell, locator}], faces: [{face,
+    locator, normal}]}``: every face between the cells is removed and they become one cell (one
+    journal entry); a face that no longer resolves is skipped.
     Ops are stored as sent.
 
 ``input_topo.glb`` (optional)

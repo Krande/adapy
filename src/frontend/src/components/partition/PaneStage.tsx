@@ -20,7 +20,8 @@ import SpaceMouseConnectChip from "@/components/viewer/SpaceMouseConnectChip";
 
 import FaceOpsDialog from "./FaceOpsDialog";
 import PlaneCutPanel from "./PlaneCutPanel";
-import { planeCutTargets } from "./partitionEditActions";
+import { mergePreview, mergeSelectedCells, planeCutTargets } from "./partitionEditActions";
+import { CHECK_COLORS, CHECK_LABELS } from "@/utils/partition/cellClassify";
 import { usePlaneCutStore } from "@/state/partition/planeCutStore";
 
 import { toggleIgnoreSelected, useIgnoreTargets } from "./ignoreActions";
@@ -173,6 +174,7 @@ export function IgnoreMenu({ x, y, face = null, cell = null, onClose }: { x: num
   const removable = removalTargets(items, face, owner ?? null);
   const removeWhy = removalRefusal(removable);
   const cutCells = planeCutTargets(items, cell, owner ?? null);
+  const merge = mergePreview(items, owner ?? null);
   const item ="block w-full text-left px-3 py-1 hover:bg-gray-700 disabled:opacity-50 disabled:hover:bg-transparent";
   return (
     <div data-partition-menu="true" className="absolute z-40 min-w-[14rem] max-w-[22rem] rounded border border-gray-600 bg-gray-800 py-1 text-xs shadow-lg pointer-events-auto" style={{ left: x, top: y }} role="menu">
@@ -256,6 +258,26 @@ export function IgnoreMenu({ x, y, face = null, cell = null, onClose }: { x: num
       >
         Partition cell{cutCells.length > 1 ? `s (${cutCells.length})` : ""} by plane…
       </button>
+      <button
+        className={item}
+        role="menuitem"
+        disabled={!!merge.why}
+        title={merge.why ?? "Remove every face between the selected cells: one cell (one journal entry, Ctrl+Z undoes it)"}
+        data-testid="menu-merge"
+        onClick={() => {
+          onClose();
+          mergeSelectedCells(merge.cells);
+        }}
+      >
+        {merge.cells.length >= 2 ? `Merge ${merge.cells.length} cells` : "Merge cells"}
+        {merge.technique ? (
+          <span>
+            {" → "}
+            <span className="inline-block w-2 h-2 rounded-sm align-middle" style={{ background: CHECK_COLORS[merge.technique] }} /> {CHECK_LABELS[merge.technique].toLowerCase()}
+          </span>
+        ) : null}
+      </button>
+      {merge.why && merge.cells.length >= 2 ? <div className="px-3 pb-1 text-gray-400" data-testid="menu-merge-why">{merge.why}</div> : null}
       <button
         className={item}
         role="menuitem"

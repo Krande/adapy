@@ -6,7 +6,8 @@ import { usePartitionStore } from "@/state/partition/partitionStore";
 import type { TopoRef } from "@/topo/ref";
 import { selectedIds, topoSelectionSlices, useTopoSelection } from "@/topo/selectionStore";
 import { recordViewerAction } from "@/utils/scene/viewerHistory";
-import { removeFaceRefusal } from "@/utils/partition/partitionEdits";
+import { mergeCells, mergeCellsFeature, mergeRefusal, removeFaceRefusal } from "@/utils/partition/partitionEdits";
+import { cellTopology, checkColour, classifyCell, type CheckColour } from "@/utils/partition/cellClassify";
 
 /** The partition faces a removal would act on: `face` (under the pointer) or the selected faces. */
 export function removalTargets(items: readonly TopoRef[], face: TopoRef | null, owner: string | null): number[] {
@@ -28,6 +29,36 @@ export function planeCutTargets(items: readonly TopoRef[], underPointer: number 
   const ofFaces = selectedIds(items, owner, "face").flatMap((f) => index?.face(f)?.cells ?? []);
   const all = [...new Set([...cells, ...ofFaces])];
   return all.length ? all : underPointer !== null ? [underPointer] : [];
+}
+
+/** "Merge cells" for the selected cells: why not (greyed), else what the merged cell would be
+ *  (the check's colour class). */
+export function mergePreview(items: readonly TopoRef[], owner: string | null): { cells: number[]; why: string | null; technique: CheckColour | null } {
+  const index = usePartitionStore.getState().index;
+  const cells = owner ? selectedIds(items, owner, "solid") : [];
+  if (!index) return { cells, why: "nothing is open", technique: null };
+  const why = mergeRefusal(index.model, cells);
+  if (why) return { cells, why, technique: null };
+  const out = mergeCells(index.model, cells);
+  if ("error" in out) return { cells, why: out.error, technique: null };
+  const t = cellTopology(out.model, out.keep);
+  return { cells, why: null, technique: t ? checkColour(classifyCell(t)) : null };
+}
+
+/** Merge `cells` into one: ONE journal feature (`merge_cells`), one undo step; the selection is cleared. */
+export function mergeSelectedCells(cells: readonly number[]): string | null {
+  const s = usePartitionStore.getState();
+  if (!s.index || !s.doc) return "nothing is open";
+  const why = mergeRefusal(s.index.model, cells);
+  if (why) {
+    usePartitionStore.setState({ editNote: why });
+    return why;
+  }
+  s.addFeature(mergeCellsFeature(s.feed?.runId ?? s.doc.name, s.index, cells));
+  const out = usePartitionStore.getState().replay?.outcomes.at(-1);
+  usePartitionStore.setState({ editNote: `Merge: ${out?.message ?? out?.status ?? "added"}` });
+  useTopoSelection.getState().select([], "replace");
+  return out?.status === "ok" ? null : (out?.message ?? "not applied");
 }
 
 /** Why none of `faces` can be removed (the first reason), or null when one can. */
