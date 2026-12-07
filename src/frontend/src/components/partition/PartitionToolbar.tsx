@@ -9,6 +9,7 @@ import type { ScopeUrl } from "@/services/api/client";
 import { feedRunOf, postFeedback } from "@/services/partitionFeed";
 import { useMeStore } from "@/state/meStore";
 import { usePartitionStore, type ColourBy, type PaneId } from "@/state/partition/partitionStore";
+import { usePlaneCutStore } from "@/state/partition/planeCutStore";
 import { useSectionStore } from "@/state/sectionStore";
 import { addClipPlane, clearClips, flipActiveClip, snapClipToFace } from "@/topo/clipTool";
 import { ghostOthers, hideCells, isolateCells } from "@/topo/displayGroups";
@@ -299,6 +300,15 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
       render: () => (
         <button className={btn} onClick={() => st.checkCells()} title="Check every cell's mesh technique (structured / sweep / free / no hex) and colour by it" data-testid="check-cells">
           Check cells
+        </button>
+      ),
+    },
+    {
+      id: "cut",
+      priority: 92,
+      render: () => (
+        <button className={btn} onClick={() => usePlaneCutStore.getState().start(target)} title="Partition cell: cut the selected cells with a plane (point & normal, 3 points, normal to edge)" data-testid="plane-cut">
+          Cut by plane
         </button>
       ),
     },

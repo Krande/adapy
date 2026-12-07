@@ -19,6 +19,17 @@ export function removalTargets(items: readonly TopoRef[], face: TopoRef | null, 
   return sel;
 }
 
+/** The cells "Partition cell by plane" starts with: the selected cells (and the cells of selected
+ *  faces), else the cell under the pointer, else none (the panel then asks for them). */
+export function planeCutTargets(items: readonly TopoRef[], underPointer: number | null, owner: string | null): number[] {
+  if (!owner) return [];
+  const index = usePartitionStore.getState().index;
+  const cells = selectedIds(items, owner, "solid");
+  const ofFaces = selectedIds(items, owner, "face").flatMap((f) => index?.face(f)?.cells ?? []);
+  const all = [...new Set([...cells, ...ofFaces])];
+  return all.length ? all : underPointer !== null ? [underPointer] : [];
+}
+
 /** Why none of `faces` can be removed (the first reason), or null when one can. */
 export function removalRefusal(faces: readonly number[]): string | null {
   const index = usePartitionStore.getState().index;

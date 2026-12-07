@@ -43,6 +43,13 @@ whole contract, so the algorithm never touches the viewer:
     run's build) or an input id, ``locator`` a point on the face. ``remove_partition_face`` carries
     ``params = {run, face, locator, normal, cells: ["C<a>", "C<b>"]}``: the internal face between two
     cells is dropped and the cells merge into one (the UI shows the result as a draft over the run).
+    ``partition_cells_by_plane`` (Abaqus "Partition Cell: Define Cutting Plane") carries
+    ``params = {run, method: "point_normal" | "three_points" | "normal_to_edge", point: [x, y, z],
+    normal: [x, y, z], points?: [[x, y, z] * 3], edge?: {run, edge, locator, param},
+    cells: [{run, cell, locator}]}``: each cell (found again by its locator, a point inside it) is cut
+    by the plane through ``point`` with ``normal`` -- always the resolved plane, whatever the method;
+    ``points`` / ``edge`` (``param`` = 0..1 by arc length) only record how it was picked. The UI
+    splits cells with planar faces as a draft; the engine splits every listed cell on its next run.
     Ops are stored as sent.
 
 ``input_topo.glb`` (optional)

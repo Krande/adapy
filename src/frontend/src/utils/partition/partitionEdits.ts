@@ -17,6 +17,7 @@ import { locate, type Vec3 } from "@/topo/ref";
 import { cellTopology, classifyCell } from "./cellClassify";
 import { entityId } from "./reference";
 import type { FeatureOutcome, JournalFeature } from "./journal";
+import { PLANE_CUT_OP, splitCellsByPlane } from "./planeSplit";
 
 export const REMOVE_FACE_OP = "remove_partition_face";
 
@@ -188,12 +189,21 @@ export function applyTopologyEdits(base: TopoIndex, journal: readonly JournalFea
   let index = base;
   let applied = 0;
   for (const f of journal) {
-    if (f.op !== REMOVE_FACE_OP) continue;
+    if (f.op !== REMOVE_FACE_OP && f.op !== PLANE_CUT_OP) continue;
     if (!f.enabled) {
       outcomes.set(f.id, { id: f.id, status: "suppressed" });
       continue;
     }
     const p = f.params;
+    if (f.op === PLANE_CUT_OP) {
+      const out = applyPlaneCut(index, p);
+      if (out.index) {
+        index = out.index;
+        applied++;
+      }
+      outcomes.set(f.id, { id: f.id, ...out.outcome });
+      continue;
+    }
     if (!isVec3(p.locator)) {
       outcomes.set(f.id, { id: f.id, status: "failed", message: "needs the face's locator [x, y, z]" });
       continue;
@@ -215,9 +225,34 @@ export function applyTopologyEdits(base: TopoIndex, journal: readonly JournalFea
   return { index, outcomes, applied };
 }
 
+/** A `partition_cells_by_plane` feature on `index`: its cells found by their locators and split. */
+function applyPlaneCut(index: TopoIndex, p: Readonly<Record<string, unknown>>): { index?: TopoIndex; outcome: Omit<FeatureOutcome, "id"> } {
+  if (!isVec3(p.point) || !isVec3(p.normal) || Math.hypot(...p.normal) === 0) return { outcome: { status: "failed", message: "needs the plane: point [x, y, z] and normal [x, y, z]" } };
+  const refs = Array.isArray(p.cells) ? (p.cells as { cell?: unknown; locator?: unknown }[]) : [];
+  const ids: number[] = [];
+  const lost: string[] = [];
+  for (const r of refs) {
+    const hit = isVec3(r?.locator) ? locate(index, { kind: "solid", point: r.locator }, index.tol) : null;
+    if (hit?.status === "ok") ids.push(hit.id);
+    else lost.push(String(r?.cell ?? "?"));
+  }
+  if (!ids.length) return { outcome: { status: "failed", message: refs.length ? `no cell locator matches this build (${lost.join(", ")})` : "needs at least one cell" } };
+  const out = splitCellsByPlane(index.model, ids, { point: p.point, normal: p.normal });
+  const later = (s: readonly { cell: number; status: string }[]) => s.filter((x) => x.status === "curved" || x.status === "complex").map((x) => `C${x.cell}`);
+  if ("error" in out) {
+    const engine = later(out.skipped);
+    return engine.length ? { outcome: { status: "pending", message: `${engine.join(", ")}: split by the partition engine on its next run` } } : { outcome: { status: "failed", message: out.error } };
+  }
+  const parts = [out.split.map((s) => `C${s.cell} -> C${s.cell} + C${s.minus}`).join(", ")];
+  const engine = later(out.skipped);
+  if (engine.length) parts.push(`${engine.join(", ")} on the next run`);
+  if (lost.length) parts.push(`not found: ${lost.join(", ")}`);
+  return { index: indexTopo(out.model), outcome: { status: "ok", message: parts.join("; ") } };
+}
+
 /** The topology features of a journal, as a key: the draft is rebuilt only when it changes. */
 export function topologyKey(journal: readonly JournalFeature[]): string {
-  return JSON.stringify(journal.filter((f) => f.op === REMOVE_FACE_OP).map((f) => [f.id, f.enabled, f.params.locator, f.params.normal]));
+  return JSON.stringify(journal.filter((f) => f.op === REMOVE_FACE_OP || f.op === PLANE_CUT_OP).map((f) => (f.op === PLANE_CUT_OP ? [f.id, f.enabled, f.params.point, f.params.normal, f.params.cells] : [f.id, f.enabled, f.params.locator, f.params.normal])));
 }
 
 /** How many features of `journal` are not the published journal's (added, changed or dropped). */

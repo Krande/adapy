@@ -23,11 +23,21 @@ export interface FeedReport {
   readonly coverage?: number;
   readonly stages?: readonly { stage?: string; ok?: boolean; message?: string; stats?: Record<string, unknown> }[];
   readonly cells?: readonly { id: number; status?: string; reason?: string }[];
+  /** "unified": partition.json cells, report.json cells and mesh.vol.bin blocks all use the
+   *  topology's cell ids (older runs number them by the partition, mapped by `attrs.partition_id`). */
+  readonly cell_ids?: string | { readonly space?: string; readonly unified?: boolean };
   /** Per input body: what the run did with it ("excluded", "dropped", ...). */
   readonly bodies?: readonly { name: string; status?: string; reason?: string }[];
   readonly quality?: Record<string, unknown>;
   /** Crevice fills: bodies, locator, width, added_volume, status filled | skipped, reason. */
   readonly crevices?: readonly Record<string, unknown>[];
+}
+
+/** Whether a run's cell ids are the topology's everywhere (`cell_ids: "unified"`, or
+ *  `{space: "topology", unified: true}`). */
+export function unifiedCellIds(report: Pick<FeedReport, "cell_ids"> | null | undefined): boolean {
+  const c = report?.cell_ids;
+  return c === "unified" || (typeof c === "object" && c !== null && (c.unified === true || c.space === "topology"));
 }
 
 /** What one save sends back (the server adds schema, run id, time and user). */

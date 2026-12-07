@@ -22,7 +22,7 @@ import { indexTopo, type TopoIndex } from "@/topo/model";
 import { refKey, type TopoLocator, type TopoRef } from "@/topo/ref";
 import { usePartitionPanelStore } from "./partitionPanelStore";
 import type { TopoModel } from "@/topo/model";
-import type { FeedReport } from "@/services/partitionFeed";
+import { unifiedCellIds, type FeedReport } from "@/services/partitionFeed";
 import type { CellChange } from "@/utils/partition/runDiff";
 import type { ExcludeEntry } from "@/utils/partition/excludes";
 import { pushSnapshot, redoStep, undoStep, type HistoryStacks } from "@/utils/history/stack";
@@ -208,7 +208,10 @@ const bytes = (b: ArrayBuffer | Uint8Array | null | undefined): Uint8Array | nul
 
 /** A run report's per-cell status and reason, put on the cells (`report_status`, `report_reason`;
  *  the reason also fills an empty `reason`). Matched by the partition@1 cell id. */
-function withReport(model: TopoModel, report: FeedReport | null): TopoModel {
+export function withReport(model: TopoModel, report: FeedReport | null): TopoModel {
+  // One id space (`cell_ids: "unified"`): every cell's partition id IS its topology id, so nothing
+  // keyed by cell (report cells, mesh blocks, micro-features, crevices) is remapped.
+  if (unifiedCellIds(report)) model = { ...model, cells: model.cells.map((c) => (c.attrs.partition_id === c.id ? c : { ...c, attrs: { ...c.attrs, partition_id: c.id } })) };
   if (!report?.cells?.length) return model;
   const byId = new Map(report.cells.map((c) => [c.id, c]));
   return {

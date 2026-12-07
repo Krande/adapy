@@ -19,6 +19,9 @@ import { faceOpTargets } from "@/utils/partition/faceOps";
 import SpaceMouseConnectChip from "@/components/viewer/SpaceMouseConnectChip";
 
 import FaceOpsDialog from "./FaceOpsDialog";
+import PlaneCutPanel from "./PlaneCutPanel";
+import { planeCutTargets } from "./partitionEditActions";
+import { usePlaneCutStore } from "@/state/partition/planeCutStore";
 
 import { toggleIgnoreSelected, useIgnoreTargets } from "./ignoreActions";
 import { removalRefusal, removalTargets, removeFaces } from "./partitionEditActions";
@@ -37,7 +40,7 @@ export default function PaneStage({ editable }: { editable: boolean }) {
   const backend = usePerfStore((s) => s.renderBackend);
   const colourBy = usePartitionStore((s) => s.colourBy);
   const [host, setHost] = useState<HTMLElement | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number; face?: TopoRef | null } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; face?: TopoRef | null; cell?: number | null } | null>(null);
 
   // Right-click in the panes: what is under the pointer is selected (unless it is already), then a
   // menu to Ignore / Un-ignore the selected bodies -- a picked cell names its body. Never the
@@ -63,12 +66,13 @@ export default function PaneStage({ editable }: { editable: boolean }) {
       void import("./studioBinding")
         .then(async (m) => {
           // The face under the pointer (selected if it was not): the control of a face op.
+          const cell = m.cellUnderPointer(e.target as Element | null, e.clientX, e.clientY);
           const face = m.faceUnderPointer(e.target as Element | null, e.clientX, e.clientY);
           await m.selectUnderPointer(e.target as Element | null, e.clientX, e.clientY);
-          return face;
+          return { face, cell };
         })
-        .catch(() => null)
-        .then((face) => setMenu({ ...at, face }));
+        .catch(() => ({ face: null, cell: null }))
+        .then(({ face, cell }) => setMenu({ ...at, face, cell }));
     };
     const close = (e: PointerEvent) => {
       if (!(e.target as HTMLElement | null)?.closest?.("[data-partition-menu]")) setMenu(null);
@@ -144,8 +148,9 @@ export default function PaneStage({ editable }: { editable: boolean }) {
       <div ref={bottom} className="pointer-events-auto shrink-0 px-2 py-0.5 bg-gray-900/90 border-t border-gray-700" data-testid="partition-legend">
         {colourBy === "check" ? <CheckLegend /> : <TechniqueLegend />}
       </div>
-      {menu ? <IgnoreMenu x={menu.x} y={menu.y} face={menu.face ?? null} onClose={() => setMenu(null)} /> : null}
+      {menu ? <IgnoreMenu x={menu.x} y={menu.y} face={menu.face ?? null} cell={menu.cell ?? null} onClose={() => setMenu(null)} /> : null}
       <FaceOpsDialog />
+      <PlaneCutPanel />
       {/* The main viewer's 3D-mouse chip (same device connection): the stage covers the one under it. */}
       <SpaceMouseConnectChip />
     </div>,
@@ -155,7 +160,7 @@ export default function PaneStage({ editable }: { editable: boolean }) {
 
 /** The right-click menu: Ignore / Un-ignore the selected bodies (greyed, with why, when it cannot),
  *  and the "Select ignored" switch. */
-export function IgnoreMenu({ x, y, face = null, onClose }: { x: number; y: number; face?: TopoRef | null; onClose: () => void }) {
+export function IgnoreMenu({ x, y, face = null, cell = null, onClose }: { x: number; y: number; face?: TopoRef | null; cell?: number | null; onClose: () => void }) {
   const items = useTopoSelection((s) => s.items);
   const owner = usePartitionStore((s) => s.index?.model.owner);
   const inputOwner = usePartitionStore((s) => s.inputTopo?.owner);
@@ -167,6 +172,7 @@ export function IgnoreMenu({ x, y, face = null, onClose }: { x: number; y: numbe
   usePartitionStore((s) => s.index); // (the refusal below reads the model shown now)
   const removable = removalTargets(items, face, owner ?? null);
   const removeWhy = removalRefusal(removable);
+  const cutCells = planeCutTargets(items, cell, owner ?? null);
   const item ="block w-full text-left px-3 py-1 hover:bg-gray-700 disabled:opacity-50 disabled:hover:bg-transparent";
   return (
     <div data-partition-menu="true" className="absolute z-40 min-w-[14rem] max-w-[22rem] rounded border border-gray-600 bg-gray-800 py-1 text-xs shadow-lg pointer-events-auto" style={{ left: x, top: y }} role="menu">
@@ -224,6 +230,19 @@ export function IgnoreMenu({ x, y, face = null, onClose }: { x: number; y: numbe
         Extend face into cell(s)…
       </button>
       <div className="my-1 border-t border-gray-700" />
+      <button
+        className={item}
+        role="menuitem"
+        disabled={!owner}
+        title="Cut the cells with a plane: point & normal, 3 points or normal to an edge"
+        data-testid="menu-plane-cut"
+        onClick={() => {
+          onClose();
+          usePlaneCutStore.getState().start(cutCells);
+        }}
+      >
+        Partition cell{cutCells.length > 1 ? `s (${cutCells.length})` : ""} by plane…
+      </button>
       <button
         className={item}
         role="menuitem"

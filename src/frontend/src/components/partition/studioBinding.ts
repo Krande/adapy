@@ -38,6 +38,9 @@ import { arrowCells } from "@/utils/partition/showLayers";
 import { entityId } from "@/utils/partition/reference";
 import { bodyOf, inputEntityId } from "@/utils/partition/inputTopo";
 import { clickGoesToTopology, emptyClickClears } from "@/utils/partition/pickGesture";
+import { usePlaneCutStore } from "@/state/partition/planeCutStore";
+import { facePlane } from "@/utils/partition/faceOps";
+import { nearestOnScreen, pointOnPolyline } from "@/utils/partition/planeSplit";
 import { clearPaneSelection } from "./partitionEditActions";
 import { takeSceneClicks } from "@/viewport/api/sceneClicks";
 import { cellBodies, cellIdOfName, cellNodeName, cellsOfPlates, inputBodies, meshBodies, platesOfCells } from "@/utils/partition/studioPanes";
@@ -880,6 +883,8 @@ let lastPressAdditive = false;
 export function topoClick(vp: ViewportApi, x: number, y: number, additive: boolean, alt = lastPressAlt): boolean {
   const s = usePartitionStore.getState();
   if (!shown || !s.index || s.index !== shown.index) return false;
+  // "Partition cell: plane" waiting for a pick: the click is its input, not a selection.
+  if (usePlaneCutStore.getState().picking && planeCutClick(vp, x, y)) return true;
   // Empty space (nothing of this pane under the pointer): the selection is cleared, every kind.
   if (emptyClickClears(additive, alt, !!candidatesAt(vp, x, y, "solid"))) {
     cycle = null;
@@ -914,6 +919,98 @@ export function topoClick(vp: ViewportApi, x: number, y: number, additive: boole
     if (ref) notifyViewportPick({ ref, point: null });
   }
   return true;
+}
+
+/** What is under (x, y) in the partition pane, for the plane tool: the vertex and the edge near it
+ *  on screen (8 px), and the face and cell the ray hits first. */
+function partitionGeometryAt(vp: ViewportApi, x: number, y: number) {
+  const topo = topologiesOf(vp).find((t) => t.pane === "partition");
+  if (!topo) return null;
+  const ix = topo.index;
+  const off = topo.offset;
+  const planes = useSectionStore.getState().planes.filter((p) => p.enabled).map((p) => ({ normal: p.normal, constant: p.constant }));
+  const toWorld = (p: Vec3): Vec3 => [p[0] + off[0], p[1] + off[1], p[2] + off[2]];
+  const project = (p: Vec3) => {
+    const w = toWorld(p);
+    const out = new Float32Array(3);
+    vp.projectToScreen(new Float32Array(w), 1, out);
+    return { x: out[0], y: out[1], visible: Number.isFinite(out[0]) && out[2] >= 0 && out[2] <= 1 && keptByClips(w, planes) };
+  };
+  const edges = ix.model.edges.filter((ed) => ed.faces.some((f) => (ix.face(f)?.cells ?? []).some((c) => topo.cells.has(c)))).map((ed) => ed.id);
+  const vid = screenNearestVertex(ix, project, x, y, 8, verticesOfEdges(ix, edges));
+  const eid = screenNearestEdge(ix, project, x, y, 8, edges);
+  const e = eid === null ? undefined : ix.edge(eid);
+  const onEdge = e ? nearestOnScreen(e.polyline, project, x, y) : null;
+  const along = e && onEdge ? pointOnPolyline(e.polyline, onEdge) : null;
+  let face: { id: number; point: Vec3; normal: Vec3 | null } | null = null;
+  let cell: number | null = null;
+  const pose = vp.cameraPose();
+  if (pose) {
+    const size = vp.projectToScreen(new Float32Array(3), 0, new Float32Array(3));
+    const ray = pixelRay(pose, x, y, size.width, size.height);
+    const hit = rayHits(ix, [ray.origin[0] - off[0], ray.origin[1] - off[1], ray.origin[2] - off[2]], ray.dir, topo.cells, (p) => keptByClips(toWorld(p), planes))[0];
+    if (hit?.point) {
+      cell = hit.cell;
+      const fid = ix.faceAtTriangle(hit.cell, hit.tri);
+      if (fid !== null) face = { id: fid, point: hit.point, normal: facePlane(ix, fid)?.n ?? null };
+    }
+  }
+  return {
+    vertex: vid === null ? null : (ix.model.vertices.find((v) => v.id === vid)?.p ?? null),
+    edge: e && along ? { id: e.id, point: along.point, tangent: along.tangent, param: along.param } : null,
+    face,
+    cell,
+  };
+}
+
+/** A click while "Partition cell: plane" waits for an input: fills it (and moves on). True when taken. */
+function planeCutClick(vp: ViewportApi, x: number, y: number): boolean {
+  const pc = usePlaneCutStore.getState();
+  const g = partitionGeometryAt(vp, x, y);
+  if (!pc.picking || !g) return false;
+  const label = (p: Vec3) => `(${p.map((v) => +v.toPrecision(5)).join(", ")})`;
+  const note = (t: string) => usePartitionStore.setState({ pickNote: t });
+  switch (pc.picking) {
+    case "cells": {
+      if (g.cell === null) return false;
+      const cells = pc.cells.includes(g.cell) ? pc.cells.filter((c) => c !== g.cell) : [...pc.cells, g.cell];
+      pc.put({ cells });
+      return true;
+    }
+    case "edge":
+      if (!g.edge) return note("No edge there: click on an edge"), true;
+      pc.put({ edge: { id: g.edge.id, param: g.edge.param } });
+      return note(`E${g.edge.id} at ${(g.edge.param * 100).toFixed(0)}%`), true;
+    case "normal": {
+      const n = g.edge ? g.edge.tangent : g.face?.normal;
+      if (!n) return note("No straight edge or planar face there"), true;
+      pc.put({ normal: [...n] as Vec3 });
+      return note(`Normal ${label(n)} from ${g.edge ? `E${g.edge.id}` : `F${g.face!.id}`}`), true;
+    }
+    default: {
+      const p = g.vertex ?? g.edge?.point ?? g.face?.point ?? null;
+      if (!p) return note("Nothing there: click a vertex, an edge or a face"), true;
+      if (pc.picking === "point") pc.put({ point: [...p] as Vec3 });
+      else {
+        const points = [...pc.points] as [Vec3 | null, Vec3 | null, Vec3 | null];
+        points[Number(pc.picking.slice(1)) - 1] = [...p] as Vec3;
+        pc.put({ points });
+      }
+      return note(`Point ${label(p)}${g.vertex ? " (vertex)" : g.edge ? ` (on E${g.edge.id})` : ""}`), true;
+    }
+  }
+}
+
+/** The plane tool's preview over the partition pane: the section (translucent) and the cut lines;
+ *  null clears. Model coordinates of the partition pane. */
+export function setPlaneCutPreview(p: { cap: Float32Array; lines: Float32Array } | null): void {
+  for (const vp of apis()) vp.overlays("plane-cut").clear();
+  const vp = apiOf("partition");
+  const off = shown?.offsets.partition;
+  if (!vp || !off || !p) return;
+  const layer = vp.overlays("plane-cut");
+  if (p.cap.length) layer.addMesh({ positions: p.cap, indices: Uint32Array.from({ length: p.cap.length / 3 }, (_, i) => i), color: [0.98, 0.55, 0.15], opacity: 0.4, depthWrite: false, onTop: true, matrix: translate(off), fitted: false, renderOrder: 15 });
+  if (p.lines.length) layer.addLines({ segments: p.lines, color: [1, 0.35, 0.05], widthPx: 3, onTop: true, matrix: translate(off), fitted: false, renderOrder: 16 });
 }
 
 /** A label for a ref of either pane: `F12` (partition) or `base_plate:F3` (input). */
@@ -1247,6 +1344,16 @@ export function faceUnderPointer(target: Element | null, clientX: number, client
   const sel = useTopoSelection.getState();
   if (!sel.items.some((r) => r.owner === face.owner && r.kind === "face" && r.id === face.id)) sel.select([face], "replace");
   return face;
+}
+
+/** The partition cell under a client position (either pane window), or null. */
+export function cellUnderPointer(target: Element | null, clientX: number, clientY: number): number | null {
+  const pane = (target?.closest?.("[data-pane]") as HTMLElement | null)?.dataset.pane as StudioPane | undefined;
+  const vp = pane ? apiOf(pane) : apiOf("partition");
+  const view = vp ? viewElement(vp) : null;
+  if (!vp || !view) return null;
+  const rect = view.getBoundingClientRect();
+  return partitionGeometryAt(vp, clientX - rect.left, clientY - rect.top)?.cell ?? null;
 }
 
 /** A face op's preview over the partition pane (triangles in its model coordinates; null clears). */
