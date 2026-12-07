@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 1d52969d03bd037e9ce122f4b01c3408e9b94170f890855edc6c4a624c293ab9
-bundle-sha256 cda0dcd3a820eb450b312007540f2f9095190bdf453cc865b64745c89b27c41a
+inputs-sha256 0fd441242aabfb6d33aaba53a55e7f7b5230d92cfd24868228337870f6b123f8
+bundle-sha256 4a1db3430d255bfb1d20b9f9f50cfb174e91df39b465fa688daf38a990f8112c
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -398,12 +398,12 @@ src/frontend/src/components/partition/IgnorePanel.tsx 3b9a26a7cb35a40028101940bf
 src/frontend/src/components/partition/MeshPaneHeader.tsx e51d19399df518a55837ebb407f849b2214a2377
 src/frontend/src/components/partition/MeshQualityInspector.tsx acc1c4dc1f6fc04b1038b12dbb6a3d816b651f15
 src/frontend/src/components/partition/MicroTab.tsx ee44fe6ef5ae58b970d7e48ffae3d337dcb94c17
-src/frontend/src/components/partition/PaneStage.tsx 6a34804e3327d3f6ea6ce6b9dd124f86b1613c60
+src/frontend/src/components/partition/PaneStage.tsx f3bf0358d128215dbac18f03e59972494f902542
 src/frontend/src/components/partition/PartitionPanel.tsx 3cc55a901bf7195e8e1b6d38005e8ce5d06f12bb
 src/frontend/src/components/partition/PartitionPanes.tsx a8db8b58a78e3e52341b68e9590d9d6090749c64
 src/frontend/src/components/partition/PartitionTabs.tsx 8c55e3e8a74b0e56a32bcf9ee22dd24175551ae1
 src/frontend/src/components/partition/PartitionToolbar.tsx 8d250077b96172bc283d4f7aad90de31ac197c0b
-src/frontend/src/components/partition/PlaneCutPanel.tsx 36cb6bfb1a8709809b39c9448eafb50c5f37f241
+src/frontend/src/components/partition/PlaneCutPanel.tsx 8780134326f0cff00b820c7a15a99f4f53fe0403
 src/frontend/src/components/partition/QueryPanel.tsx 646ab7a75ca43c91b260472d61ae3e0a711e50d5
 src/frontend/src/components/partition/SavedTopoGroups.tsx ec03dac8590d3a0ddf733f46841d21ea0914a0d3
 src/frontend/src/components/partition/ignoreActions.ts 3a696b084085ad41b7563d0f1ed36a90e18465fb
@@ -412,7 +412,7 @@ src/frontend/src/components/partition/meshQualityClient.ts e369e78acfd0141e56308
 src/frontend/src/components/partition/partitionEditActions.ts 47c3b5c7c2ea6372d7e9040a3e051302c068f927
 src/frontend/src/components/partition/qualitySeam.ts ea9f6f3df550ba5b69e3dd13cf4baad651778b31
 src/frontend/src/components/partition/sidePanel.ts f4511c6d57bc3367950f4ea9df0dc98547a7ae55
-src/frontend/src/components/partition/studioBinding.ts 020bfeeb0028e549e487cac7553c865dad0d641e
+src/frontend/src/components/partition/studioBinding.ts 3ca1319404fed8f05288e716eb541d8fa7c8a562
 src/frontend/src/components/playback/PlaybackTransport.tsx 312795770489207687ad54446dcce3caa03470c7
 src/frontend/src/components/playback/ScrubBar.tsx aefb2fc551a6d47cd7f8ac63faecc4f1de495667
 src/frontend/src/components/playback/clockText.ts a4e2d1e2a3702e69b88e9f6ca65ba18efa796970
@@ -1118,8 +1118,8 @@ src/frontend/src/state/partition/cellOutcomeContext.ts 01a68438503848b59f1c93780
 src/frontend/src/state/partition/creviceStore.ts fb9e9adde51ff6c5da58f5b4ac105122db7aad3c
 src/frontend/src/state/partition/faceOpsStore.ts 4be8cc4b30323f9a8b73b6b3cf247bf053b5cb9d
 src/frontend/src/state/partition/partitionPanelStore.ts 5db3bf601b5d3079b68caa214cf185015751da6b
-src/frontend/src/state/partition/partitionStore.ts bde1a8142d771cbb4a298298515ccaa7ccc0c3b2
-src/frontend/src/state/partition/planeCutStore.ts 77fb86025f83e1fa91b7cc6e1a7724c5a6b541c4
+src/frontend/src/state/partition/partitionStore.ts eb8f94d2be77d4ec30f51c5f7295bb86372be362
+src/frontend/src/state/partition/planeCutStore.ts 29a176481e92500b0694390a20e04650b1335b05
 src/frontend/src/state/perfStore.ts 7d7480618bfeb8ef33daaae80c3e66b6b87d8e5b
 src/frontend/src/state/playbackClock.ts 7bb2145610e3c347d07943e4b50e794b67723c10
 src/frontend/src/state/playbackSettle.ts bff6e1f5193e0b6a2fb168bf9501edd5035bb52e
@@ -1344,7 +1344,7 @@ src/frontend/src/utils/partition/feedback.ts 1b6f213ae4a4a1a912de5fc89ee61b932fc
 src/frontend/src/utils/partition/geometry.ts a06e43dd1dd5aa01cfefcd75f36f439eed165143
 src/frontend/src/utils/partition/hideSelection.ts 12e30e09ec03663e7bdb94d8399cba1ab52e9b84
 src/frontend/src/utils/partition/inputTopo.ts 3eeb2794cc80e22ecfb3f9bd223267340d83f978
-src/frontend/src/utils/partition/journal.ts c1505f7c934ee3bb93ae84dbfcfec020ca9214f1
+src/frontend/src/utils/partition/journal.ts a2c92ee1ebe2288066e03119aa4aacba76b35769
 src/frontend/src/utils/partition/labelLayout.ts 7417e0c95940a2a7eebd44341ff4f4fb175cae8f
 src/frontend/src/utils/partition/load.ts bec321cc58271633912fa925cc1f44fc2795cc3c
 src/frontend/src/utils/partition/meshPane.ts cfe5c21f5bf27f6eb7a99621c7eed7e8238a42bf
@@ -1356,9 +1356,9 @@ src/frontend/src/utils/partition/paneBoxSelect.ts d3d7c8b35167c806aa085e773d4251
 src/frontend/src/utils/partition/paneCamera.ts da0e5300537a231aef8279dd20f805e061c290ed
 src/frontend/src/utils/partition/paneFocus.ts 9232896da75ebe8b9bc26a4a188db87293dfb035
 src/frontend/src/utils/partition/paneSizes.ts 643f975742e5e26979f792a7ff2b35c1e34fad67
-src/frontend/src/utils/partition/partitionEdits.ts 1a48fe194fa738c65dc320a39e97f90efd01dc9d
+src/frontend/src/utils/partition/partitionEdits.ts f59d5356999be23285f4c2efb3338ab4d6263a29
 src/frontend/src/utils/partition/pickGesture.ts 36ea238b8685054717ca1bcaf80b52e7e29ec923
-src/frontend/src/utils/partition/planeSplit.ts 34f5eacfae6f1ce8b1ea1b8e6bcd25f34c0545cf
+src/frontend/src/utils/partition/planeSplit.ts 98ae7dbb5d8b7d21241f0b684747348cf6e2475f
 src/frontend/src/utils/partition/reference.ts 867f4a894bd897ee4cf2bc32632605cb1b16009b
 src/frontend/src/utils/partition/runDiff.ts 31868594791ff40ed58380964b264d8e63de816c
 src/frontend/src/utils/partition/runScope.ts 0a961af336162295391807b5562aa72d5bb1a0dd
