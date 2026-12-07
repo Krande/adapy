@@ -1138,11 +1138,9 @@ function hookBoxSelect(vp: ViewportApi): () => void {
       window.removeEventListener("pointerup", end, true);
       window.removeEventListener("pointercancel", end, true);
       if (!el) {
-        // Never moved: a click, as any other.
-        if (up.type === "pointerup") {
-          const r = view.getBoundingClientRect();
-          topoClick(vp, up.clientX - r.left, up.clientY - r.top, add);
-        }
+        // Never moved: a click, as any other -- the press was taken, so the view's own click does
+        // not follow: the topology's pick first, else the object under it (a cell), added.
+        if (up.type === "pointerup") void shiftClick(vp, view, up, add);
         return;
       }
       el.remove();
@@ -1158,6 +1156,20 @@ function hookBoxSelect(vp: ViewportApi): () => void {
       drawMarquee(el, view, start, { x: move.clientX, y: move.clientY });
     };
   });
+}
+
+/** A click whose press the box selection took (Shift held, never moved): what the view's own click
+ *  would do -- the topology's pick first (`topoClick`), else the object under the pointer, added to
+ *  the selection. Modifiers come from the event itself. */
+async function shiftClick(vp: ViewportApi, view: HTMLElement, up: PointerEvent, add: boolean): Promise<void> {
+  const r = view.getBoundingClientRect();
+  const x = up.clientX - r.left;
+  const y = up.clientY - r.top;
+  if (topoClick(vp, x, y, add, up.altKey)) return;
+  const ref = (await vp.surfaceAt?.(x, y))?.ref ?? null;
+  if (ref) vp.setSelection([ref], { add });
+  else if (!add) vp.clearSelection();
+  notifyViewportPick({ ref, point: null });
 }
 
 /** Select what a box (CSS px of `vp`'s view) takes, over every topology `vp` draws. */
