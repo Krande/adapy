@@ -29,7 +29,8 @@ import { pushSnapshot, redoStep, undoStep, type HistoryStacks } from "@/utils/hi
 import { nextFeatureId, replayJournal, retarget, type JournalFeature, type ReplayResult } from "@/utils/partition/journal";
 import { loadPartitionTopology, type Unresolved } from "@/utils/partition/load";
 import { loadInputTopo, type InputTopo } from "@/utils/partition/inputTopo";
-import { decodeMeshVol, type MeshVol } from "@/utils/partition/meshVol";
+import { decodeMeshVol, remapMeshCells, type MeshVol } from "@/utils/partition/meshVol";
+import { partitionIdMap } from "@/utils/partition/meshPane";
 import { recordViewerAction, type StateSlice } from "@/utils/scene/viewerHistory";
 import { classifyCells, type CellClass } from "@/utils/partition/cellClassify";
 import { loadShow, saveShow, type ShowLayers } from "@/utils/partition/showLayers";
@@ -192,11 +193,12 @@ function safeInputTopo(glb: ArrayBuffer | Uint8Array, key: string): InputTopo | 
   }
 }
 
-/** The decoded volume mesh, or why it does not read. */
-function safeMeshVol(b: ArrayBuffer | Uint8Array | null | undefined): { meshVol: MeshVol | null; meshVolError: string | null } {
+/** The decoded volume mesh, its blocks numbered as the topology numbers its cells, or why it does
+ *  not read. */
+function safeMeshVol(b: ArrayBuffer | Uint8Array | null | undefined, index: TopoIndex): { meshVol: MeshVol | null; meshVolError: string | null } {
   if (!b) return { meshVol: null, meshVolError: null };
   try {
-    return { meshVol: decodeMeshVol(b), meshVolError: null };
+    return { meshVol: remapMeshCells(decodeMeshVol(b), partitionIdMap(index)), meshVolError: null };
   } catch (e) {
     return { meshVol: null, meshVolError: e instanceof Error ? e.message : String(e) };
   }
@@ -282,7 +284,7 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
           publishedJournal: doc.journal,
           cellClasses: classifyCells(index.model),
           meshGlb: bytes(meshGlb),
-          ...safeMeshVol(meshVol),
+          ...safeMeshVol(meshVol, baseIndex),
           inputGlb: bytes(inputGlb),
           inputTopo: inputTopoGlb ? safeInputTopo(inputTopoGlb, key) : null,
           feed: feed ? { runId: feed.runId, report: feed.report, diff: null, against: null } : null,

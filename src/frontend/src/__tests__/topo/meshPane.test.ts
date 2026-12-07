@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { formatTypeCounts, meshedCells, meshPaneCells, meshTypeCounts, mergedEdges, midNode } from "@/utils/partition/meshPane";
-import { decodeMeshVol, encodeMeshVol, MID_EDGES, midNodeMisfit, type MeshVol } from "@/utils/partition/meshVol";
+import { decodeMeshVol, encodeMeshVol, MID_EDGES, midNodeMisfit, remapMeshCells, type MeshVol } from "@/utils/partition/meshVol";
 
 const HEX_CORNERS = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
 const HEX_EDGES = [[0, 1], [0, 3], [0, 4], [1, 2], [1, 5], [2, 3], [2, 6], [3, 7], [4, 5], [4, 7], [5, 6], [6, 7]];
@@ -105,6 +105,17 @@ describe("mesh pane", () => {
 
   it("refuses an unknown node_order", () => {
     assert.throws(() => decodeMeshVol(encodeMeshVol({ nodes: HEX_CORNERS.flat(), nodeOrder: "abq" as "gmsh", blocks: [{ type: "hex8", cell: 0, conn: [0, 1, 2, 3, 4, 5, 6, 7] }] })), /node_order/);
+  });
+
+  it("numbers the blocks as the topology numbers its cells (partition id -> topology id)", () => {
+    const v = vol([
+      { type: "hex20", cell: 5, nodes: quadratic(HEX_CORNERS, HEX_EDGES) },
+      { type: "hex20", cell: 7, nodes: quadratic(HEX_CORNERS, HEX_EDGES, [2, 0, 0]) },
+    ]);
+    const r = remapMeshCells(v, [[5, 0], [6, 7]]);
+    assert.deepEqual(r.blocks.map((b) => b.cell), [0, -8]); // 7 is not a known partition id: never cell 7
+    assert.equal(remapMeshCells(v, null), v);
+    assert.equal(remapMeshCells(v, [[5, 5], [7, 7]]), v);
   });
 
   it("counts elements per type and merges the shown cells' edges", () => {

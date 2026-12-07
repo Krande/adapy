@@ -12,6 +12,7 @@ import { usePartitionStore } from "@/state/partition/partitionStore";
 import { useTopoSelection } from "@/topo/selectionStore";
 import type { TopoIndex } from "@/topo/model";
 import { COLOUR_BINS, DEFAULT_THRESHOLD, METRIC_LABELS, parseMeshInterfaces, type Metric } from "@/utils/partition/meshQuality";
+import { partitionIdMap } from "@/utils/partition/meshPane";
 import type { ElementRow, QualityQuery, QualitySummary } from "@/utils/partition/meshQualitySession";
 
 import { createMeshQualityBackend, policyBlocks, qualityView, runFile, type MeshQualityBackend } from "./meshQualityClient";
@@ -85,6 +86,8 @@ export default function MeshQualityInspector({ owner, onPickCell }: MeshQualityI
           cells: index?.model.cells.map((c) => c.id),
           internal: index ? internalFaceSoup(index) : undefined,
           tol: index ? index.tol * 10 : 1e-6,
+          // The blocks are numbered by the partition's cell ids: as the topology numbers them.
+          cellMap: index ? partitionIdMap(index) : null,
         });
         if (live) setState({ kind: "ready", summary });
       } catch (e) {

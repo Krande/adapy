@@ -5,6 +5,7 @@
 // (two segments), and a curved quadratic face is shaded through its mid-side nodes too, so the
 // lines lie on the shading. Plus the element counts per type for the pane's header. Pure.
 
+import type { TopoIndex } from "@/topo/model";
 import type { StudioBody } from "@/topo/studioGlb";
 import { CORNERS, MID_EDGES, type ElementType, type MeshBlock, type MeshVol } from "./meshVol";
 import { meshNodeName } from "./studioPanes";
@@ -27,6 +28,20 @@ export function midNode(type: ElementType, a: number, b: number): number | null 
   if (NPE[type] === CORNERS[type]) return null;
   const k = (MID_EDGES.gmsh[type] ?? []).findIndex(([x, y]) => (x === a && y === b) || (x === b && y === a));
   return k < 0 ? null : CORNERS[type] + k;
+}
+
+/** Partition cell id -> topology cell id, from the topology cells' `attrs.partition_id` (what the
+ *  loader matched by locator); null when every cell keeps its id. */
+export function partitionIdMap(index: TopoIndex): [number, number][] | null {
+  const out: [number, number][] = [];
+  let moved = false;
+  for (const c of index.model.cells) {
+    const pid = c.attrs.partition_id;
+    if (typeof pid !== "number") continue;
+    out.push([pid, c.id]);
+    if (pid !== c.id) moved = true;
+  }
+  return moved ? out : null;
 }
 
 /** Element counts per type, in the order the types first appear. */

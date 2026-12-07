@@ -22,7 +22,7 @@ import {
   type Metric,
   type QualityResult,
 } from "./meshQuality";
-import { blockOf, decodeMeshVol, type ElementType, type MeshVol } from "./meshVol";
+import { blockOf, decodeMeshVol, remapMeshCells, type ElementType, type MeshVol } from "./meshVol";
 
 export interface ElementRow {
   readonly element: number;
@@ -66,6 +66,9 @@ export interface LoadOptions {
   readonly internal?: { soup: Float32Array; faceOf: Int32Array };
   /** How far off an internal face a free face may lie and still count as on it. */
   readonly tol?: number;
+  /** Partition cell id -> topology cell id (meshPane.partitionIdMap): the blocks' cells as the
+   *  topology numbers them. */
+  readonly cellMap?: readonly (readonly [number, number])[] | null;
 }
 
 export class MeshQualitySession {
@@ -75,7 +78,7 @@ export class MeshQualitySession {
   private readonly summaryValue: QualitySummary;
 
   constructor(bytes: ArrayBuffer | Uint8Array, engine: MeshqEngine, opts: LoadOptions = {}) {
-    this.vol = decodeMeshVol(bytes);
+    this.vol = remapMeshCells(decodeMeshVol(bytes), opts.cellMap);
     this.result = computeQuality(this.vol, engine);
     this.skin = freeFaces(this.vol);
     const cracks = opts.internal ? crackFaces(this.vol, this.skin, opts.internal, opts.tol ?? 1e-6) : new Map<number, number>();

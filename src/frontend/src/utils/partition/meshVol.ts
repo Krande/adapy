@@ -228,6 +228,17 @@ export function detectNodeOrder(type: ElementType, conn: Int32Array, nodes: Floa
   return v < g ? "vtk" : "gmsh";
 }
 
+/** The mesh with its blocks' cell ids put through `map`: the publisher numbers the blocks by the
+ *  partition's cell ids (partition.json `cells[].id`), which need not be the topology's (the viewer
+ *  matches them by locator: a topology cell's `attrs.partition_id`). A cell id `map` does not know
+ *  becomes `-1 - id`, so it never stands for another cell. */
+export function remapMeshCells(vol: MeshVol, map: ReadonlyMap<number, number> | readonly (readonly [number, number])[] | null | undefined): MeshVol {
+  if (!map) return vol;
+  const m = map instanceof Map ? map : new Map(map as readonly (readonly [number, number])[]);
+  if (!m.size || vol.blocks.every((b) => m.get(b.cell) === b.cell)) return vol;
+  return { ...vol, blocks: vol.blocks.map((b) => ({ ...b, cell: m.get(b.cell) ?? -1 - b.cell })) };
+}
+
 /** The block and local index of global element `e`. */
 export function blockOf(vol: MeshVol, e: number): { block: MeshBlock; local: number } | null {
   for (const b of vol.blocks) if (e >= b.first && e < b.first + b.count) return { block: b, local: e - b.first };

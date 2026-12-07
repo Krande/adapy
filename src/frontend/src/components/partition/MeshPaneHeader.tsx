@@ -5,7 +5,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { usePartitionStore } from "@/state/partition/partitionStore";
-import { formatTypeCounts, meshedCells, meshTypeCounts } from "@/utils/partition/meshPane";
+import { formatTypeCounts, meshedCells, meshTypeCounts, partitionIdMap } from "@/utils/partition/meshPane";
 import { COLOUR_BINS, METRIC_LABELS, type Metric } from "@/utils/partition/meshQuality";
 import { createMeshQualityBackend, policyBlocks, qualityView, runFile, type MeshQualityBackend } from "./meshQualityClient";
 import { internalFaceSoup, MESH_VOL_FILE } from "./MeshQualityInspector";
@@ -89,7 +89,7 @@ function useQualityColour(colour: Colour): { ready: boolean; note: string | null
           if (!live) return;
           if (!bytes) return setState({ ready: false, note: `no ${MESH_VOL_FILE}` });
           const b = createMeshQualityBackend();
-          await b.load(bytes, { cells: index?.model.cells.map((c) => c.id), internal: index ? internalFaceSoup(index) : undefined, tol: index ? index.tol * 10 : 1e-6 });
+          await b.load(bytes, { cells: index?.model.cells.map((c) => c.id), internal: index ? internalFaceSoup(index) : undefined, tol: index ? index.tol * 10 : 1e-6, cellMap: index ? partitionIdMap(index) : null });
           if (!live) return b.dispose();
           backend.current = { runId, b };
         }
