@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 730147326323d7d4c3118642897129fcc68106c3882d48b1af2c54fb5f41b091
-bundle-sha256 9b5c5884e073282c741bd6344c56a6cb2df8f074960ff07503715ce10925b301
+inputs-sha256 eece0241e2289789dd7a4144cbf5e190514e4722835c027db2eed73489b2faf8
+bundle-sha256 7610a1975d29025f2bdaf62e1f3553297344e8fcde97e2f4bf58a8219f67c40c
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -353,10 +353,11 @@ src/frontend/src/components/info_box_selected_object/coreSections/clashContact.t
 src/frontend/src/components/info_box_selected_object/coreSections/elementLinks.tsx 1bc6da3502b126318f24295750fd38d2a6ee6c9f
 src/frontend/src/components/info_box_selected_object/coreSections/feaElement.tsx 2b1404b33277520d622ba2fe64bff6d4fd65c26c
 src/frontend/src/components/info_box_selected_object/coreSections/femConcepts.tsx 6428d4e3b97745b7b084d043a9131281a1adb334
-src/frontend/src/components/info_box_selected_object/coreSections/index.tsx 16a37d00e9f0f2963e11c3e5d80c53b5fff17dcc
+src/frontend/src/components/info_box_selected_object/coreSections/index.tsx beed40ef60e31226c01609275f04064b8161815b
 src/frontend/src/components/info_box_selected_object/coreSections/indexedAttributes.tsx 32e78426b1cb42329e55f92f040d66294e0d5adc
-src/frontend/src/components/info_box_selected_object/coreSections/match.ts ce1f36cf634fcbd28705cb65f44577e8375b44a4
+src/frontend/src/components/info_box_selected_object/coreSections/match.ts 1f7793b9889ca07a70fa539d4867e0eb36ba3285
 src/frontend/src/components/info_box_selected_object/coreSections/objectMetadata.tsx 040178cbd29c6b3faf78f3593ae75b215871cff4
+src/frontend/src/components/info_box_selected_object/coreSections/partitionCell.tsx ed783a713732d57f71c2dced044d3e3362b9f40c
 src/frontend/src/components/info_box_selected_object/coreSections/partitionInput.tsx 9412518a5866b58f3f5e2b06886f7a7a5412438a
 src/frontend/src/components/info_box_selected_object/coreSections/related.tsx 1e1c9c7593ee7d3eb23f77a0af00fdb42f23cf72
 src/frontend/src/components/info_box_selected_object/coreSections/selectionSummary.tsx 99a83fc756062d9d4cb251a0b7c0e306d724f8cd
@@ -394,19 +395,20 @@ src/frontend/src/components/partition/FaceOpsDialog.tsx 105666216d855e967be2dcfd
 src/frontend/src/components/partition/FeedBar.tsx eb6c5dd8eaf229b93d681016a0bb136f8ebbfc56
 src/frontend/src/components/partition/IgnorePanel.tsx 3b9a26a7cb35a40028101940bfc17dde8e8d68de
 src/frontend/src/components/partition/MeshQualityInspector.tsx 977037370b8f73377dfbbcda2d92b3d1ca238716
-src/frontend/src/components/partition/PaneStage.tsx c27e805fd6e86955e027f11e79a76ea4b5871fc3
-src/frontend/src/components/partition/PartitionPanel.tsx 3d5a046edff01d2cb6f319f04a7c86504012bb7a
+src/frontend/src/components/partition/PaneStage.tsx 73bdb1d9a8b4fdb6ba899cb76285f07e57d8a6ec
+src/frontend/src/components/partition/PartitionPanel.tsx 52c5635665dfbd79e65102817cd99c3ae69d7cc5
 src/frontend/src/components/partition/PartitionPanes.tsx 7d2ff4263da3297424e36e45014df3d335068cae
-src/frontend/src/components/partition/PartitionTabs.tsx bb639088bcebe084b933167e21aeb1f710ad6ac5
-src/frontend/src/components/partition/PartitionToolbar.tsx 34f7b8321d6f4ef02974df90424ca2610e279141
+src/frontend/src/components/partition/PartitionTabs.tsx 4f32cfbdc85dba5f122230b48e68fbfd92b3d4af
+src/frontend/src/components/partition/PartitionToolbar.tsx 73ea285dcc4848dd328fd400d05a0cf4d18e1d80
 src/frontend/src/components/partition/QueryPanel.tsx eec1ebfe5a88497f1c527bb086194013069a8b5c
 src/frontend/src/components/partition/SavedTopoGroups.tsx ec03dac8590d3a0ddf733f46841d21ea0914a0d3
 src/frontend/src/components/partition/ignoreActions.ts 3a696b084085ad41b7563d0f1ed36a90e18465fb
 src/frontend/src/components/partition/meshQuality.worker.ts 1c3c6257a38f061427f27956d2922d65475b9e3b
 src/frontend/src/components/partition/meshQualityClient.ts e369e78acfd0141e5630883dc432f400d99b9bcc
+src/frontend/src/components/partition/partitionEditActions.ts 8a91b9a4381d6939bfe239151f84a03b9cbcbc82
 src/frontend/src/components/partition/qualitySeam.ts ea9f6f3df550ba5b69e3dd13cf4baad651778b31
 src/frontend/src/components/partition/sidePanel.ts f4511c6d57bc3367950f4ea9df0dc98547a7ae55
-src/frontend/src/components/partition/studioBinding.ts eae2a251f0a2e2efbee4c1cc01d235d6cafda893
+src/frontend/src/components/partition/studioBinding.ts 5eb224898f26543f24d84e6974b44c3633a7ea06
 src/frontend/src/components/playback/PlaybackTransport.tsx 312795770489207687ad54446dcce3caa03470c7
 src/frontend/src/components/playback/ScrubBar.tsx aefb2fc551a6d47cd7f8ac63faecc4f1de495667
 src/frontend/src/components/playback/clockText.ts a4e2d1e2a3702e69b88e9f6ca65ba18efa796970
@@ -1109,7 +1111,7 @@ src/frontend/src/state/overlayStore.ts 605a079ef3a83dc1efda165bfb1dfa22b85a0a99
 src/frontend/src/state/partition/creviceStore.ts fb9e9adde51ff6c5da58f5b4ac105122db7aad3c
 src/frontend/src/state/partition/faceOpsStore.ts 5356ec528534632b1ff64f2339d4ac0612bc2395
 src/frontend/src/state/partition/partitionPanelStore.ts 5db3bf601b5d3079b68caa214cf185015751da6b
-src/frontend/src/state/partition/partitionStore.ts 64c25174304c284224f85a46f50d3ed983b29e52
+src/frontend/src/state/partition/partitionStore.ts a9d1318c0adb0db916cf364f24ea969a74e66656
 src/frontend/src/state/perfStore.ts 7d7480618bfeb8ef33daaae80c3e66b6b87d8e5b
 src/frontend/src/state/playbackClock.ts 7bb2145610e3c347d07943e4b50e794b67723c10
 src/frontend/src/state/playbackSettle.ts bff6e1f5193e0b6a2fb168bf9501edd5035bb52e
@@ -1324,7 +1326,8 @@ src/frontend/src/utils/nativeConvert/shardSchedule.ts fe14ace4cc73c029d54236a324
 src/frontend/src/utils/openedByRunLink.ts 9e7dfbbf17e691b82133abc8bba7c4c324748470
 src/frontend/src/utils/overlays/overlayController.ts c2ec0f0da0def6b007ed55181170a9123cbb8db0
 src/frontend/src/utils/overlays/overlayModel.ts 9b0e2c6b404c7ad72926a9d9a1e2d919b6750106
-src/frontend/src/utils/partition/cellColours.ts 11a0fabb335c83b5c47fa4758e0000305c3f84ea
+src/frontend/src/utils/partition/cellClassify.ts f2c3a39339cd13f77b4e005ff7792ba872a6e515
+src/frontend/src/utils/partition/cellColours.ts d7da6e233a1bccea4941b0c5802873b00b82ccc6
 src/frontend/src/utils/partition/crevices.ts 4b27e98cb79c36264f851cfef0ef729f093bfc46
 src/frontend/src/utils/partition/excludes.ts 3befcab0d0fb2243efb643668a92854a31de5d97
 src/frontend/src/utils/partition/faceOps.ts f791680d9efe4fecfa52e37b1752094c7322b244
@@ -1332,7 +1335,7 @@ src/frontend/src/utils/partition/feedback.ts 99d215da1221845b720a529e6b7691af1d0
 src/frontend/src/utils/partition/geometry.ts a06e43dd1dd5aa01cfefcd75f36f439eed165143
 src/frontend/src/utils/partition/hideSelection.ts 12e30e09ec03663e7bdb94d8399cba1ab52e9b84
 src/frontend/src/utils/partition/inputTopo.ts 3eeb2794cc80e22ecfb3f9bd223267340d83f978
-src/frontend/src/utils/partition/journal.ts 5a1caf7d2d82dd7b7e30fb4ed4d4c0182b090061
+src/frontend/src/utils/partition/journal.ts 8fd1825b7e5943bf8ec83f8ecebf0eaab267ab9c
 src/frontend/src/utils/partition/labelLayout.ts 7417e0c95940a2a7eebd44341ff4f4fb175cae8f
 src/frontend/src/utils/partition/load.ts bec321cc58271633912fa925cc1f44fc2795cc3c
 src/frontend/src/utils/partition/meshQuality.ts 041905df457e100742fdcc31c89394f8fd549730
@@ -1341,6 +1344,7 @@ src/frontend/src/utils/partition/meshVol.ts 01ba39667773a61939269a94a5577d004709
 src/frontend/src/utils/partition/paneCamera.ts 23db18b01fddc0e22ca8349c032cd40ce36fc0f2
 src/frontend/src/utils/partition/paneFocus.ts 9232896da75ebe8b9bc26a4a188db87293dfb035
 src/frontend/src/utils/partition/paneSizes.ts 643f975742e5e26979f792a7ff2b35c1e34fad67
+src/frontend/src/utils/partition/partitionEdits.ts a53607de6959597fc36baa55bd43c71d6cb5dbe1
 src/frontend/src/utils/partition/pickGesture.ts 375766087cb94648d0f99c72631f536f62ddadf9
 src/frontend/src/utils/partition/reference.ts 867f4a894bd897ee4cf2bc32632605cb1b16009b
 src/frontend/src/utils/partition/runDiff.ts 31868594791ff40ed58380964b264d8e63de816c
