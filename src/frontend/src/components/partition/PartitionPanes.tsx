@@ -29,6 +29,7 @@ import { setSpaceMouseTarget } from "@/utils/spacemouse/spaceMouseTarget";
 import { dragSplitter, loadPaneLayout, normaliseSizes, savePaneLayout, type PaneLayoutPrefs } from "@/utils/partition/paneSizes";
 
 import { paneViewport, setPaneTargets, showAllInPanes, type PaneTarget, type StudioPane } from "./studioBinding";
+import MeshPaneHeader from "./MeshPaneHeader";
 
 const ORDER: StudioPane[] = ["input", "partition", "mesh"];
 const TITLES: Record<StudioPane, string> = { input: "Input solids", partition: "Partitioned solid", mesh: "Hex mesh" };
@@ -41,7 +42,7 @@ export function viewerDrawsWebGpu(backend: string): boolean {
 export default function PartitionPanes() {
   const backend = usePerfStore((s) => s.renderBackend);
   const panes = usePartitionStore((s) => s.panes);
-  const meshGlb = usePartitionStore((s) => s.meshGlb);
+  const hasMesh = usePartitionStore((s) => !!s.meshGlb || !!s.meshVol);
   const gpu = viewerDrawsWebGpu(backend);
   const [state, setState] = useState<"off" | "starting" | "active" | "failed">("off");
   const [error, setError] = useState<string | null>(null);
@@ -126,12 +127,12 @@ export default function PartitionPanes() {
         <div className="pointer-events-auto rounded bg-gray-900/80 px-2 py-1 text-[11px] text-gray-300">
           {state === "failed" ? `WebGPU could not start here (${error}): ` : "WebGL: "}
           the panes are shown side by side in the Studio view.
-          {meshGlb ? null : <span className="ml-2 text-amber-300" data-testid="no-mesh-glb">No mesh GLB in this run.</span>}
+          {hasMesh ? null : <span className="ml-2 text-amber-300" data-testid="mesh-source">No mesh in this run.</span>}
         </div>
       </div>
     );
   }
-  return <PaneWindows hosts={hosts} panes={panes} meshGlb={!!meshGlb} starting={state === "starting"} />;
+  return <PaneWindows hosts={hosts} panes={panes} starting={state === "starting"} />;
 }
 
 /** The three windows with splitters between them (drag; double-click resets) and a maximise
@@ -139,12 +140,10 @@ export default function PartitionPanes() {
 function PaneWindows({
   hosts,
   panes,
-  meshGlb,
   starting,
 }: {
   hosts: React.MutableRefObject<Partial<Record<StudioPane, HTMLDivElement | null>>>;
   panes: Readonly<Record<StudioPane, boolean>>;
-  meshGlb: boolean;
   starting: boolean;
 }) {
   const [prefs, setPrefs] = useState<PaneLayoutPrefs>(() => loadPaneLayout());
@@ -181,9 +180,9 @@ function PaneWindows({
         return (
           <React.Fragment key={p}>
             <div className={`relative min-w-0 ${at < 0 ? "hidden" : ""}`} style={at < 0 ? undefined : { flex: `${sizes[at]} 1 0` }} data-testid={`pane-${p}`}>
-              <div className="absolute z-10 left-0 top-0 flex items-center gap-2 px-2 py-0.5 text-[11px] text-gray-200 bg-gray-900/70">
+              <div className="absolute z-10 left-0 top-0 max-w-full flex flex-wrap items-center gap-x-2 px-2 py-0.5 text-[11px] text-gray-200 bg-gray-900/70">
                 <span>{TITLES[p]}</span>
-                {p === "mesh" && !meshGlb ? <span className="text-amber-300" data-testid="no-mesh-glb">no mesh GLB in this run</span> : null}
+                {p === "mesh" ? <MeshPaneHeader /> : null}
                 <button className="px-1 rounded hover:bg-gray-700" title="Show what is hidden in this window" data-testid={`unhide-${p}`} onClick={() => recordViewerAction("show-all", () => showAllInPanes(p), { slices: partitionViewSlices, viewports: [paneViewport(p)] })}>
                   show all
                 </button>

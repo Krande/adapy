@@ -26,6 +26,8 @@ import { useTreeViewStore } from "@/state/treeViewStore";
 import { useViewerHistoryStore } from "@/state/viewerHistoryStore";
 import { keptByClips } from "@/topo/clipTool";
 import type { TopoCell, TopoIndex } from "@/topo/model";
+import type { MeshVol } from "@/utils/partition/meshVol";
+import { meshedCells, meshPaneBodies, meshPaneCells, mergedEdges, type MeshPaneCell } from "@/utils/partition/meshPane";
 import { cycleLabel, pickCandidates, pixelRay, rayHits, screenNearestEdge, screenNearestVertex, verticesOfEdges } from "@/topo/pick";
 import type { TopoKind, TopoRef, Vec3 } from "@/topo/ref";
 import { selectedIds, useTopoSelection } from "@/topo/selectionStore";
@@ -226,14 +228,16 @@ export async function showInStudio(): Promise<void> {
   const sources = paneSources(s.key);
   // Drop panes of another partition, and panes switched off.
   for (const [p, old] of Object.entries(shown?.sources ?? {}) as [StudioPane, string][]) if (old && !Object.values(sources).includes(old)) unloadPane(p, old);
-  for (const p of ORDER) if (!s.panes[p] || (p === "mesh" && !s.meshGlb)) unloadPane(p, sources[p]);
+  for (const p of ORDER) if (!s.panes[p] || (p === "mesh" && !s.meshGlb && !s.meshVol)) unloadPane(p, sources[p]);
 
   const name = s.doc?.name ?? "partition";
   const overrides = s.replay?.cells ?? new Map();
   const glbs: Partial<Record<StudioPane, Uint8Array>> = {};
   const bodies = inputBodies(s.inputGlb, index, s.result, s.feed?.report?.bodies);
   if (s.panes.input) glbs.input = encodeStudioGlb(bodies, { rootName: `${TITLES.input} - ${name}`, assemblyGuid: `partition-${slug(s.key)}-input` });
-  const meshList = s.meshGlb ? meshBodies(s.meshGlb) : [];
+  // The elements of the volume mesh (mesh.vol.bin), else the surface triangles of mesh.glb.
+  const paneCells = s.meshVol ? meshCellsOf(s.meshVol) : null;
+  const meshList = paneCells ? meshPaneBodies(paneCells) : s.meshGlb ? meshBodies(s.meshGlb) : [];
   if (s.panes.mesh && meshList.length) glbs.mesh = encodeStudioGlb(meshList, { rootName: `${TITLES.mesh} - ${name}`, assemblyGuid: `partition-${slug(s.key)}-mesh` });
   if (s.panes.partition) glbs.partition = encodeStudioGlb(cellBodies(index, overrides), { rootName: `${TITLES.partition} - ${name}`, assemblyGuid: `partition-${slug(s.key)}-cells` });
 
@@ -327,6 +331,7 @@ export async function showInStudio(): Promise<void> {
   }
 
   shown = { key: s.key, index, sources, offsets, cellRefs, meshRefs, inputRefs };
+  meshPaneDrawn = null;
   applyStyle();
   applyOverlays();
   for (const api of apis()) api.fitAll();
@@ -342,6 +347,7 @@ export function hideFromStudio(): void {
       vp.overlays("face-ops").clear();
       vp.overlays("quality").clear();
       vp.overlays("quality-pick").clear();
+      vp.overlays("mesh-pane").clear();
       labelLayers.get(vp)?.remove();
       labelLayers.delete(vp);
       vp.setObjectMarks?.(new Map());
@@ -349,6 +355,7 @@ export function hideFromStudio(): void {
     }
   }
   shown = null;
+  meshPaneDrawn = null;
 }
 
 /** Colours, hidden and ghosted cells, from the partition store. */
@@ -404,11 +411,68 @@ export function applyStyle(): void {
 
 const translate = (o: Vec3 | undefined): number[] | null => (o ? offsetMatrix(o) : null);
 
+// --- the mesh pane: element edges and the unmeshed cells -----------------------------------------
+
+/** The mesh pane's cells of the last volume mesh (built once per mesh). */
+let meshCellsCache: { vol: MeshVol; cells: MeshPaneCell[] } | null = null;
+function meshCellsOf(vol: MeshVol): MeshPaneCell[] {
+  if (meshCellsCache?.vol !== vol) meshCellsCache = { vol, cells: meshPaneCells(vol) };
+  return meshCellsCache.cells;
+}
+
+/** What the mesh pane's overlay was last drawn from: redrawn only when one of these changes (not on
+ *  every hover). */
+let meshPaneDrawn: { vp: ViewportApi; vol: MeshVol | null; index: TopoIndex; hidden: ReadonlySet<number>; edges: boolean; ghost: boolean; off: Vec3 | undefined } | null = null;
+
+const MESH_EDGE_COLOUR = [0.08, 0.09, 0.11] as const;
+const GHOST_COLOUR = [0.55, 0.62, 0.75] as const;
+
+/** The element edges (one merged buffer) over the mesh pane's shaded elements, and the cells the
+ *  mesh has no elements for as a faint ghost (Show: "Mesh edges", "Unmeshed"). */
+function applyMeshPaneOverlays(): void {
+  const vp = apiOf("mesh");
+  const s = usePartitionStore.getState();
+  if (!vp || !shown || !s.index || s.index !== shown.index || !shown.offsets.mesh) {
+    if (meshPaneDrawn) meshPaneDrawn.vp.overlays("mesh-pane").clear();
+    meshPaneDrawn = null;
+    return;
+  }
+  const next = { vp, vol: s.meshVol, index: s.index, hidden: s.view.hidden, edges: s.show.meshEdges, ghost: s.show.unmeshed, off: shown.offsets.mesh };
+  const d = meshPaneDrawn;
+  if (d && d.vp === next.vp && d.vol === next.vol && d.index === next.index && d.hidden === next.hidden && d.edges === next.edges && d.ghost === next.ghost && d.off === next.off) return;
+  meshPaneDrawn = next;
+  const layer = vp.overlays("mesh-pane");
+  layer.clear();
+  if (!s.meshVol) return;
+  const matrix = translate(shown.offsets.mesh);
+  const cells = meshCellsOf(s.meshVol);
+  if (next.edges) {
+    const segments = mergedEdges(cells, (c) => !s.view.hidden.has(c));
+    if (segments.length) layer.addLines({ segments, color: MESH_EDGE_COLOUR, widthPx: 1, matrix, fitted: false, clipped: true, renderOrder: 60 }); // after the quality colours
+  }
+  if (next.ghost) {
+    const meshed = meshedCells(s.meshVol);
+    const ghost = s.index.model.cells.filter((c) => !meshed.has(c.id) && !s.view.hidden.has(c.id));
+    let n = 0;
+    for (const c of ghost) n += c.positions.length;
+    if (n) {
+      const positions = new Float32Array(n);
+      let at = 0;
+      for (const c of ghost) {
+        positions.set(c.positions, at);
+        at += c.positions.length;
+      }
+      layer.addMesh({ positions, indices: Uint32Array.from({ length: n / 3 }, (_, k) => k), color: GHOST_COLOUR, opacity: 0.12, depthWrite: false, matrix, fitted: false, clipped: true, renderOrder: 5 });
+    }
+  }
+}
+
 /** Edges, seeds, sweep arrows and the topology selection drawn over the partition pane; pane
  *  titles and id labels. */
 export function applyOverlays(): void {
   const vp = apiOf("partition");
   const s = usePartitionStore.getState();
+  applyMeshPaneOverlays();
   const inputLabels = applyInputOverlays();
   if (!vp || !shown || !s.index || s.index !== shown.index) {
     const iv = apiOf("input");
@@ -989,7 +1053,7 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
   });
   offs.push(
     usePartitionStore.subscribe((s, prev) => {
-      if (s.index !== prev.index || s.panes !== prev.panes || s.inputGlb !== prev.inputGlb || s.meshGlb !== prev.meshGlb) {
+      if (s.index !== prev.index || s.panes !== prev.panes || s.inputGlb !== prev.inputGlb || s.meshGlb !== prev.meshGlb || s.meshVol !== prev.meshVol) {
         if (s.index) void showInStudio();
         else hideFromStudio();
         return;
@@ -1065,6 +1129,9 @@ export interface QualityMesh {
   readonly color: readonly [number, number, number];
   readonly opacity?: number;
   readonly onTop?: boolean;
+  /** False: drawn over the pane's own (opaque) elements without writing depth, so the element
+   *  edges drawn after it still show. */
+  readonly depthWrite?: boolean;
 }
 
 /** Where the inspector draws and picks: the mesh pane (over the run's mesh.glb; or, in a window of
@@ -1102,7 +1169,7 @@ export function setQualityOverlay(meshes: readonly QualityMesh[] | null, fadeBas
   const matrix = translate(t.offset);
   meshes.forEach((m, i) => {
     if (!m.tris.length) return;
-    layer.addMesh({ positions: m.tris, indices: Uint32Array.from({ length: m.tris.length / 3 }, (_, k) => k), color: m.color, opacity: m.opacity ?? 1, onTop: m.onTop ?? false, matrix, fitted: false, renderOrder: 20 + i });
+    layer.addMesh({ positions: m.tris, indices: Uint32Array.from({ length: m.tris.length / 3 }, (_, k) => k), color: m.color, opacity: m.opacity ?? 1, onTop: m.onTop ?? false, matrix, fitted: false, renderOrder: 20 + i, ...(m.depthWrite === false ? { depthWrite: false } : {}) });
   });
 }
 

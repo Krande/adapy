@@ -60,14 +60,18 @@ export function runOption(r: FeedRun): ListboxOption {
 
 /** Open a feed run in the partition mode. */
 export async function openFeedRun(run: FeedRun): Promise<void> {
-  const [partition, glb, report, input, mesh, inputTopo] = await Promise.all([
+  // The mesh pane draws the elements of mesh.vol.bin; mesh.glb (surface triangles, no elements)
+  // only when the run has no volume mesh.
+  const hasVol = run.files.includes("mesh.vol.bin");
+  const [partition, glb, report, input, mesh, inputTopo, meshVol] = await Promise.all([
     feedFile(run.run_id, "partition.json"),
     feedFile(run.run_id, "topo.glb"),
     feedJson<FeedReport>(run.run_id, "report.json"),
     run.files.includes("input.glb") ? feedFile(run.run_id, "input.glb") : Promise.resolve(null),
-    run.files.includes("mesh.glb") ? feedFile(run.run_id, "mesh.glb") : Promise.resolve(null),
+    !hasVol && run.files.includes("mesh.glb") ? feedFile(run.run_id, "mesh.glb") : Promise.resolve(null),
     // The input bodies' face / edge / vertex ids, when the run has them (optional).
     run.files.includes(INPUT_TOPO_FILE) ? feedFile(run.run_id, INPUT_TOPO_FILE).catch(() => null) : Promise.resolve(null),
+    hasVol ? feedFile(run.run_id, "mesh.vol.bin").catch(() => null) : Promise.resolve(null),
   ]);
   if (!glb) throw new Error(`run ${run.run_id} has no topo.glb`);
   usePartitionStore.getState().open({
@@ -77,6 +81,7 @@ export async function openFeedRun(run: FeedRun): Promise<void> {
     inputGlb: input,
     inputTopoGlb: inputTopo,
     meshGlb: mesh,
+    meshVol,
     feed: { runId: run.run_id, report },
   });
 }

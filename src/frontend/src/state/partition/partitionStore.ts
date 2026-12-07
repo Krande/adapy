@@ -29,6 +29,7 @@ import { pushSnapshot, redoStep, undoStep, type HistoryStacks } from "@/utils/hi
 import { nextFeatureId, replayJournal, retarget, type JournalFeature, type ReplayResult } from "@/utils/partition/journal";
 import { loadPartitionTopology, type Unresolved } from "@/utils/partition/load";
 import { loadInputTopo, type InputTopo } from "@/utils/partition/inputTopo";
+import { decodeMeshVol, type MeshVol } from "@/utils/partition/meshVol";
 import { recordViewerAction, type StateSlice } from "@/utils/scene/viewerHistory";
 import { classifyCells, type CellClass } from "@/utils/partition/cellClassify";
 import { loadShow, saveShow, type ShowLayers } from "@/utils/partition/showLayers";
@@ -80,6 +81,10 @@ export interface PartitionState {
   revertEdits: () => void;
   /** Bytes of an element mesh GLB for the mesh pane (one node per cell), when there is one. */
   meshGlb: Uint8Array | null;
+  /** The run's volume mesh (`mesh.vol.bin`), what the mesh pane draws its elements from; null when
+   *  the run has none (the pane then falls back to `meshGlb`) or it does not read (`meshVolError`). */
+  meshVol: MeshVol | null;
+  meshVolError: string | null;
   unresolved: readonly Unresolved[];
   replay: ReplayResult | null;
   journalHistory: HistoryStacks<readonly JournalFeature[]>;
@@ -120,6 +125,7 @@ export interface PartitionState {
     partitionJson?: string | null;
     glb: ArrayBuffer | Uint8Array;
     meshGlb?: ArrayBuffer | Uint8Array | null;
+    meshVol?: ArrayBuffer | Uint8Array | null;
     inputGlb?: ArrayBuffer | Uint8Array | null;
     inputTopoGlb?: ArrayBuffer | Uint8Array | null;
     feed?: { runId: string; report: FeedReport | null } | null;
@@ -151,6 +157,8 @@ const initial = {
   cellClasses: null as ReadonlyMap<number, CellClass> | null,
   editNote: null as string | null,
   meshGlb: null,
+  meshVol: null as MeshVol | null,
+  meshVolError: null as string | null,
   unresolved: [],
   replay: null,
   journalHistory: { past: [], future: [] },
@@ -181,6 +189,16 @@ function safeInputTopo(glb: ArrayBuffer | Uint8Array, key: string): InputTopo | 
     return loadInputTopo(glb, key);
   } catch {
     return null;
+  }
+}
+
+/** The decoded volume mesh, or why it does not read. */
+function safeMeshVol(b: ArrayBuffer | Uint8Array | null | undefined): { meshVol: MeshVol | null; meshVolError: string | null } {
+  if (!b) return { meshVol: null, meshVolError: null };
+  try {
+    return { meshVol: decodeMeshVol(b), meshVolError: null };
+  } catch (e) {
+    return { meshVol: null, meshVolError: e instanceof Error ? e.message : String(e) };
   }
 }
 
@@ -234,7 +252,7 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
   return {
     ...initial,
     show: loadShow(),
-    open:({ key, partitionJson, glb, meshGlb, inputGlb, inputTopoGlb, feed }) => {
+    open:({ key, partitionJson, glb, meshGlb, meshVol, inputGlb, inputTopoGlb, feed }) => {
       try {
         const name = feed ? feed.runId : key.slice(key.lastIndexOf("/") + 1).replace(/\.partition\.json$/i, "");
         const doc = partitionJson ? parsePartitionFile(partitionJson, name) : parsePartitionFile({ schema: "ada.hexpipe/partition-doc@1", name, journal: [], options: {}, result: {} }, name);
@@ -264,6 +282,7 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
           publishedJournal: doc.journal,
           cellClasses: classifyCells(index.model),
           meshGlb: bytes(meshGlb),
+          ...safeMeshVol(meshVol),
           inputGlb: bytes(inputGlb),
           inputTopo: inputTopoGlb ? safeInputTopo(inputTopoGlb, key) : null,
           feed: feed ? { runId: feed.runId, report: feed.report, diff: null, against: null } : null,
