@@ -31,7 +31,7 @@ import { outcomeContextOf } from "@/state/partition/cellOutcomeContext";
 import { meshedCells, meshPaneBodies, meshPaneCells, mergedEdges, type MeshPaneCell } from "@/utils/partition/meshPane";
 import { cycleLabel, pickCandidates, pixelRay, rayHits, screenNearestEdge, screenNearestVertex, verticesOfEdges } from "@/topo/pick";
 import type { TopoKind, TopoRef, Vec3 } from "@/topo/ref";
-import { selectedIds, useTopoSelection } from "@/topo/selectionStore";
+import { selectedIds, topoSelectionSlices, useTopoSelection } from "@/topo/selectionStore";
 import { encodeStudioGlb } from "@/topo/studioGlb";
 import { cellsByColour, cellTechnique } from "@/utils/partition/cellColours";
 import { arrowCells } from "@/utils/partition/showLayers";
@@ -39,6 +39,10 @@ import { entityId } from "@/utils/partition/reference";
 import { bodyOf, inputEntityId } from "@/utils/partition/inputTopo";
 import { clickGoesToTopology, emptyClickClears } from "@/utils/partition/pickGesture";
 import { usePlaneCutStore } from "@/state/partition/planeCutStore";
+import { useCameraControlsStore } from "@/state/cameraControlsStore";
+import { drawMarquee, marqueeElement } from "@/utils/bboxSelection/marquee";
+import { mouseButtonOf, selectsByDrag } from "@/utils/camera/cameraMapping";
+import { boxModeOf, boxSelectTopo, pxRect, type BoxMode, type PxRect } from "@/utils/partition/paneBoxSelect";
 import { facePlane } from "@/utils/partition/faceOps";
 import { nearestOnScreen, pointOnPolyline } from "@/utils/partition/planeSplit";
 import { clearPaneSelection } from "./partitionEditActions";
@@ -1084,6 +1088,79 @@ function hookClicks(vp: ViewportApi, scene: NativeScene | undefined): () => void
   return () => session.end();
 }
 
+/** BOX SELECTION in a pane (the regular viewer's marquee and rule): the camera mapping's "select"
+ *  drag (Shift + left by default) draws the rectangle; rightwards a window, leftwards a crossing;
+ *  it selects by the pick mode on the pane's topology (`paneBoxSelect.ts`), only what is shown and
+ *  kept by the section planes. Shift / Ctrl add to the selection, else it is replaced. A press
+ *  that does not move stays a click. One step of the viewer's undo history. */
+function hookBoxSelect(vp: ViewportApi): () => void {
+  const view = viewElement(vp);
+  if (!view) return () => {};
+  return hookPresses(vp, (e) => {
+    const button = e.pointerType === "mouse" ? mouseButtonOf(e.button) : null;
+    if (!button || !selectsByDrag(useCameraControlsStore.getState().mapping, button, e)) return null;
+    const start = { x: e.clientX, y: e.clientY };
+    const add = e.shiftKey || e.ctrlKey || e.metaKey;
+    // Shift + drag would also select the page's text.
+    e.preventDefault();
+    window.getSelection()?.removeAllRanges();
+    let el: HTMLDivElement | null = null;
+    const end = (up: PointerEvent) => {
+      if (up.pointerId !== e.pointerId) return;
+      window.removeEventListener("pointerup", end, true);
+      window.removeEventListener("pointercancel", end, true);
+      if (!el) {
+        // Never moved: a click, as any other.
+        if (up.type === "pointerup") {
+          const r = view.getBoundingClientRect();
+          topoClick(vp, up.clientX - r.left, up.clientY - r.top, add);
+        }
+        return;
+      }
+      el.remove();
+      if (up.type !== "pointerup") return;
+      const r = view.getBoundingClientRect();
+      boxSelectIn(vp, pxRect({ x: start.x - r.left, y: start.y - r.top }, { x: up.clientX - r.left, y: up.clientY - r.top }), boxModeOf(start.x, up.clientX), add);
+    };
+    window.addEventListener("pointerup", end, true);
+    window.addEventListener("pointercancel", end, true);
+    return (move) => {
+      if (!el && Math.hypot(move.clientX - start.x, move.clientY - start.y) <= 5) return;
+      el ??= marqueeElement(view);
+      drawMarquee(el, view, start, { x: move.clientX, y: move.clientY });
+    };
+  });
+}
+
+/** Select what a box (CSS px of `vp`'s view) takes, over every topology `vp` draws. */
+export function boxSelectIn(vp: ViewportApi, rect: PxRect, mode: BoxMode, add: boolean): number {
+  const kind = useTopoSelection.getState().filter;
+  const planes = useSectionStore.getState().planes.filter((p) => p.enabled).map((p) => ({ normal: p.normal, constant: p.constant }));
+  const refs: TopoRef[] = [];
+  for (const topo of topologiesOf(vp)) {
+    const off = topo.offset;
+    const project = (pts: Float32Array): Float32Array => {
+      const n = pts.length / 3;
+      const w = new Float32Array(pts.length);
+      for (let i = 0; i < pts.length; i += 3) {
+        w[i] = pts[i] + off[0];
+        w[i + 1] = pts[i + 1] + off[1];
+        w[i + 2] = pts[i + 2] + off[2];
+      }
+      const out = new Float32Array(n * 3);
+      vp.projectToScreen(w, n, out);
+      // The third number: in front of the camera (1) or not (0).
+      for (let i = 0; i < n; i++) out[i * 3 + 2] = Number.isFinite(out[i * 3]) && out[i * 3 + 2] >= 0 && out[i * 3 + 2] <= 1 ? 1 : 0;
+      return out;
+    };
+    const keep = (p: Vec3) => keptByClips([p[0] + off[0], p[1] + off[1], p[2] + off[2]], planes);
+    for (const id of boxSelectTopo(topo.index, kind, project, rect, mode, topo.cells, keep)) refs.push({ owner: topo.index.model.owner, kind, id });
+  }
+  recordViewerAction("topo-select", () => useTopoSelection.getState().select(refs, add ? "add" : "replace"), { slices: topoSelectionSlices });
+  usePartitionStore.setState({ pickNote: `Box (${mode}): ${refs.length} ${kind === "solid" ? "cell" : kind === "vertex" ? "vertice" : kind}${refs.length === 1 ? "" : "s"}`.replace("1 vertice", "1 vertex") });
+  return refs.length;
+}
+
 /** Presses the topology takes: the viewport's own `takePresses` where it has one (WebGPU), else a
  *  capture listener on its view that keeps a taken press (and the click it ends in) from the
  *  viewport's own selection (the WebGL view). */
@@ -1132,6 +1209,7 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
       const pane = (["partition", "input"] as const).find((p) => apiOf(p) === vp)!;
       attached.push(hookClicks(vp, paneTargets?.[pane]?.scene));
       attached.push(hookHover(vp));
+      attached.push(hookBoxSelect(vp));
     }
   };
   attach();
