@@ -229,6 +229,19 @@ export function IgnoreMenu({ x, y, face = null, cell = null, onClose }: { x: num
       >
         Extend face into cell(s)…
       </button>
+      <button
+        className={item}
+        role="menuitem"
+        disabled={!ops.extend}
+        title={ops.extend ? "Cut the bodies at the face's plane and remove the selected cells" : "Select the cells to remove, then right-click the face whose plane cuts"}
+        data-testid="menu-trim"
+        onClick={() => {
+          onClose();
+          if (ops.extend) useFaceOpsStore.getState().open({ kind: "trim", ...ops.extend });
+        }}
+      >
+        Remove cells at plane of face…
+      </button>
       <div className="my-1 border-t border-gray-700" />
       <button
         className={item}

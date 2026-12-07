@@ -7,7 +7,8 @@ import type { TopoRef } from "@/topo/ref";
 
 export type FaceOpsDialog =
   | { readonly kind: "coplanar"; readonly faces: readonly TopoRef[]; readonly control: TopoRef }
-  | { readonly kind: "extend"; readonly face: TopoRef; readonly cells: readonly number[] };
+  | { readonly kind: "extend"; readonly face: TopoRef; readonly cells: readonly number[] }
+  | { readonly kind: "trim"; readonly face: TopoRef; readonly cells: readonly number[] };
 
 export const useFaceOpsStore = create<{ dialog: FaceOpsDialog | null; open: (d: FaceOpsDialog | null) => void }>((set) => ({
   dialog: null,

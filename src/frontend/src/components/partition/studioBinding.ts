@@ -1332,7 +1332,7 @@ export async function selectUnderPointer(target: Element | null, clientX: number
 }
 
 /** The face under a right-click (either pane, whatever the pick mode), or null. A face not in the
- *  selection replaces it, as the Scene's own right-click does with objects. */
+ *  selection replaces the selected faces, as the Scene's own right-click does with objects. */
 export function faceUnderPointer(target: Element | null, clientX: number, clientY: number): TopoRef | null {
   const pane = (target?.closest?.("[data-pane]") as HTMLElement | null)?.dataset.pane as StudioPane | undefined;
   const vp = pane ? apiOf(pane) : (apiOf("partition") ?? apiOf("input"));
@@ -1342,7 +1342,8 @@ export function faceUnderPointer(target: Element | null, clientX: number, client
   const face = candidatesAt(vp, clientX - rect.left, clientY - rect.top, "face")?.list[0] ?? null;
   if (!face) return null;
   const sel = useTopoSelection.getState();
-  if (!sel.items.some((r) => r.owner === face.owner && r.kind === "face" && r.id === face.id)) sel.select([face], "replace");
+  // The selected cells stay: they are what Extend face / Remove cells at plane act on.
+  if (!sel.items.some((r) => r.owner === face.owner && r.kind === "face" && r.id === face.id)) sel.select([...sel.items.filter((r) => r.kind === "solid"), face], "replace");
   return face;
 }
 
@@ -1357,11 +1358,14 @@ export function cellUnderPointer(target: Element | null, clientX: number, client
 }
 
 /** A face op's preview over the partition pane (triangles in its model coordinates; null clears). */
-export function setFaceOpsPreview(tris: Float32Array | null): void {
+export function setFaceOpsPreview(tris: Float32Array | null, removed: Float32Array | null = null): void {
   for (const vp of apis()) vp.overlays("face-ops").clear();
   const vp = apiOf("partition");
   const off = shown?.offsets.partition;
-  if (!vp || !off || !tris || !tris.length) return;
+  if (!vp || !off) return;
+  // The cells a trim removes, in red, under the plane.
+  if (removed?.length) vp.overlays("face-ops").addMesh({ positions: removed, indices: Uint32Array.from({ length: removed.length / 3 }, (_, i) => i), color: [0.9, 0.12, 0.1], opacity: 0.55, depthWrite: false, onTop: true, matrix: translate(off), fitted: false, renderOrder: 14 });
+  if (!tris || !tris.length) return;
   vp.overlays("face-ops").addMesh({ positions: tris, indices: Uint32Array.from({ length: tris.length / 3 }, (_, i) => i), color: [0.98, 0.55, 0.15], opacity: 0.45, onTop: true, matrix: translate(off), fitted: false, renderOrder: 15 });
 }
 

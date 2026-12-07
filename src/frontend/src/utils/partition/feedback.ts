@@ -9,6 +9,7 @@
 
 import type { FeedFeedback } from "@/services/partitionFeed";
 import { locatorOf, type TopoIndex } from "@/topo/model";
+import { sourcesOf } from "@/topo/queries";
 import { refKey, type TopoRef } from "@/topo/ref";
 
 import { facePlane } from "./faceOps";
@@ -97,6 +98,24 @@ export function extendFaceFeature(
       into: cells.map((c) => ({ run, cell: entityId({ kind: "solid", id: c }), locator: [...(index.cell(c)?.point ?? [0, 0, 0])] })),
       mode: opts.fillGaps ? "fill_and_partition" : "partition",
       ...(opts.mirrorAuto ? { mirror: "auto" } : {}),
+      ...(refs.length ? { input_refs: refs } : {}),
+    },
+  };
+}
+
+/** `trim_by_plane`: the bodies of `cells` cut at `control`'s plane, `cells` (of the partition
+ *  `index`, the remove side) dropped. */
+export function trimFeature(run: string, control: PaneFace, cells: readonly number[], index: TopoIndex): Omit<JournalFeature, "id" | "enabled"> {
+  const plane = facePlane(control.index, Number(control.ref.id));
+  const refs = inputIds([control]);
+  const bodies = [...new Set(cells.flatMap((c) => sourcesOf(index.cell(c)?.attrs ?? {})))].sort();
+  return {
+    op: "trim_by_plane",
+    targets: [],
+    params: {
+      control: { run, face: faceName(control), locator: pointOf(control), normal: plane ? [...plane.n] : null },
+      bodies,
+      remove_side: { cells: cells.map((c) => ({ run, cell: entityId({ kind: "solid", id: c }), locator: [...(index.cell(c)?.point ?? [0, 0, 0])] })) },
       ...(refs.length ? { input_refs: refs } : {}),
     },
   };

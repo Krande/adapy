@@ -32,6 +32,9 @@
 //                  point, normal, points?, edge?: {run, edge, locator, param}, cells: [{run, cell,
 //                  locator}]}: each cell split by the plane (always the resolved point + normal);
 //                  planar cells in the draft, curved ones by the engine (`planeSplit.ts`)
+//   trim_by_plane  {control: {run, face, locator, normal}, bodies: [...], remove_side: {cells:
+//                  [{run, cell, locator}]}}: the bodies cut at the control face's plane and the
+//                  cells on the remove side dropped (the draft drops the cells)
 //
 // Any op may carry `params.input_refs`: stable input ids (`<body>:F<k>` / `:E<k>` / `:V<k>`,
 // the run's `input_topo.glb`, see `inputTopo.ts`) of the input geometry it is about.
@@ -47,7 +50,7 @@ import { locate, type TopoKind, type TopoLocator } from "@/topo/ref";
 
 import { seedCountFromSize, seedFor, type SeedRequest } from "./seeding";
 
-export const JOURNAL_OPS = ["auto_partition", "set_technique", "seed_edges", "seed_part", "set_sweep_path", "layers", "cut_cell_by_edge_extrusion", "fill_crevice", "skip_crevice", "make_coplanar", "extend_face", "remove_partition_face", "partition_cells_by_plane"] as const;
+export const JOURNAL_OPS = ["auto_partition", "set_technique", "seed_edges", "seed_part", "set_sweep_path", "layers", "cut_cell_by_edge_extrusion", "fill_crevice", "skip_crevice", "make_coplanar", "extend_face", "remove_partition_face", "partition_cells_by_plane", "trim_by_plane"] as const;
 export type JournalOp = (typeof JOURNAL_OPS)[number];
 
 export interface JournalFeature {
@@ -107,6 +110,7 @@ const TARGET_KINDS: Readonly<Record<JournalOp, readonly TopoKind[]>> = {
   // Named by params (the face's locator); applied to the topology by `partitionEdits.ts`.
   remove_partition_face: [],
   partition_cells_by_plane: [],
+  trim_by_plane: [],
 };
 
 /** The labels a feature list shows. */
@@ -141,6 +145,11 @@ export function describeFeature(f: JournalFeature): string {
       const k = Array.isArray(p.cells) ? p.cells.length : 0;
       const how = p.method === "three_points" ? "3 points" : p.method === "normal_to_edge" ? `normal to ${String((p.edge as Record<string, unknown> | undefined)?.edge ?? "an edge")}` : "point and normal";
       return `Partition ${k} cell${k === 1 ? "" : "s"} by plane (${how})`;
+    }
+    case "trim_by_plane": {
+      const cells = (p.remove_side as { cells?: unknown[] } | undefined)?.cells;
+      const k = Array.isArray(cells) ? cells.length : 0;
+      return `Remove ${k} cell${k === 1 ? "" : "s"} at the plane of ${String((p.control as Record<string, unknown> | undefined)?.face ?? "?")}`;
     }
     case "extend_face": {
       const k = Array.isArray(p.into) ? p.into.length : 0;
@@ -202,7 +211,7 @@ export function replayJournal(index: TopoIndex, journal: readonly JournalFeature
       outcomes.push(ok ? { id: f.id, status: "pending", message: "applied by the partition engine on its next run" } : { id: f.id, status: "failed", message: f.op === "make_coplanar" ? "needs a control face and at least one target" : "needs a face and at least one cell" });
       continue;
     }
-    if (f.op === "remove_partition_face" || f.op === "partition_cells_by_plane") {
+    if (f.op === "remove_partition_face" || f.op === "partition_cells_by_plane" || f.op === "trim_by_plane") {
       // Applied to the topology before this replay (`applyTopologyEdits`), which gives its outcome.
       outcomes.push({ id: f.id, status: "ok" });
       continue;

@@ -131,6 +131,64 @@ export function removePartitionFace(model: TopoModel, faceId: number): RemoveFac
   return { model: out, keep, gone, removedFaces: [...removed], joined };
 }
 
+export const TRIM_OP = "trim_by_plane";
+
+/** The model without `ids` (cells the trim removes): a face they shared with a kept cell becomes
+ *  that cell's boundary (its normal outward from it), faces, edges and vertices nothing uses go. */
+export function removeCells(model: TopoModel, ids: Iterable<number>): TopoModel {
+  const gone = new Set(ids);
+  const faces: TopoFace[] = [];
+  for (const f of model.faces) {
+    const keep = f.cells.filter((c) => !gone.has(c));
+    if (!keep.length) continue;
+    if (keep.length === f.cells.length) {
+      faces.push(f);
+      continue;
+    }
+    const flip = f.cells[0] !== keep[0] && f.normal;
+    faces.push({ ...f, cells: keep, kind: "boundary", normal: flip ? [0 - f.normal![0] || 0, 0 - f.normal![1] || 0, 0 - f.normal![2] || 0] : f.normal });
+  }
+  const faceIds = new Set(faces.map((f) => f.id));
+  const used = new Set(faces.flatMap((f) => f.edges));
+  const edges = model.edges.filter((e) => used.has(e.id)).map((e) => (e.faces.every((f) => faceIds.has(f)) ? e : { ...e, faces: e.faces.filter((f) => faceIds.has(f)) }));
+  const usedVerts = new Set(edges.flatMap((e) => e.verts));
+  return { ...model, cells: model.cells.filter((c) => !gone.has(c.id)), faces, edges, vertices: model.vertices.filter((v) => usedVerts.has(v.id)) };
+}
+
+/** Each cell's largest distance from a plane (n unit, n.x = d), in model units, and on which side
+ *  of it the cell lies mostly ("+" along n). */
+export function cellPlaneDistances(index: TopoIndex, cells: readonly number[], n: Vec3, d: number): { cell: number; max: number; side: "+" | "-" }[] {
+  return cells.flatMap((id) => {
+    const c = index.cell(id);
+    if (!c) return [];
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let i = 0; i + 2 < c.positions.length; i += 3) {
+      const s = n[0] * c.positions[i] + n[1] * c.positions[i + 1] + n[2] * c.positions[i + 2] - d;
+      lo = Math.min(lo, s);
+      hi = Math.max(hi, s);
+    }
+    const side = hi >= -lo ? "+" : "-";
+    return [{ cell: id, max: side === "+" ? hi : -lo, side }];
+  });
+}
+
+/** A `trim_by_plane` feature on `index`: the remove side's cells found by their locators and dropped. */
+function applyTrim(index: TopoIndex, p: Readonly<Record<string, unknown>>): { index?: TopoIndex; outcome: Omit<FeatureOutcome, "id"> } {
+  const side = p.remove_side as { cells?: unknown } | undefined;
+  const refs = Array.isArray(side?.cells) ? (side!.cells as { cell?: unknown; locator?: unknown }[]) : [];
+  const ids: number[] = [];
+  const lost: string[] = [];
+  for (const r of refs) {
+    const hit = isVec3(r?.locator) ? locate(index, { kind: "solid", point: r.locator }, index.tol) : null;
+    if (hit?.status === "ok") ids.push(hit.id);
+    else lost.push(String(r?.cell ?? "?"));
+  }
+  if (!ids.length) return { outcome: { status: "failed", message: refs.length ? `no cell locator matches this build (${lost.join(", ")})` : "needs the cells to remove" } };
+  const message = `removed ${ids.map((c) => `C${c}`).join(", ")}${lost.length ? `; not found: ${lost.join(", ")}` : ""}`;
+  return { index: indexTopo(removeCells(index.model, ids)), outcome: { status: "ok", message } };
+}
+
 /** The triangles of `parts` without the `removed` faces, grouped by face (after `faceOf`). */
 function regroup(parts: readonly TopoCell[], removed: ReadonlySet<number>, faceOf: (id: number) => number): { positions: Float32Array; faceRanges: CellFaceRange[] } {
   const byFace = new Map<number, Float32Array[]>();
@@ -189,14 +247,14 @@ export function applyTopologyEdits(base: TopoIndex, journal: readonly JournalFea
   let index = base;
   let applied = 0;
   for (const f of journal) {
-    if (f.op !== REMOVE_FACE_OP && f.op !== PLANE_CUT_OP) continue;
+    if (f.op !== REMOVE_FACE_OP && f.op !== PLANE_CUT_OP && f.op !== TRIM_OP) continue;
     if (!f.enabled) {
       outcomes.set(f.id, { id: f.id, status: "suppressed" });
       continue;
     }
     const p = f.params;
-    if (f.op === PLANE_CUT_OP) {
-      const out = applyPlaneCut(index, p);
+    if (f.op === PLANE_CUT_OP || f.op === TRIM_OP) {
+      const out = f.op === TRIM_OP ? applyTrim(index, p) : applyPlaneCut(index, p);
       if (out.index) {
         index = out.index;
         applied++;
@@ -252,7 +310,11 @@ function applyPlaneCut(index: TopoIndex, p: Readonly<Record<string, unknown>>): 
 
 /** The topology features of a journal, as a key: the draft is rebuilt only when it changes. */
 export function topologyKey(journal: readonly JournalFeature[]): string {
-  return JSON.stringify(journal.filter((f) => f.op === REMOVE_FACE_OP || f.op === PLANE_CUT_OP).map((f) => (f.op === PLANE_CUT_OP ? [f.id, f.enabled, f.params.point, f.params.normal, f.params.cells] : [f.id, f.enabled, f.params.locator, f.params.normal])));
+  return JSON.stringify(
+    journal
+      .filter((f) => f.op === REMOVE_FACE_OP || f.op === PLANE_CUT_OP || f.op === TRIM_OP)
+      .map((f) => (f.op === PLANE_CUT_OP ? [f.id, f.enabled, f.params.point, f.params.normal, f.params.cells] : f.op === TRIM_OP ? [f.id, f.enabled, f.params.remove_side] : [f.id, f.enabled, f.params.locator, f.params.normal])),
+  );
 }
 
 /** How many features of `journal` are not the published journal's (added, changed or dropped). */
