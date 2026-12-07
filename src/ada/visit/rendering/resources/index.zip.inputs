@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 f42261356347798c08be2c1bc4095a9a1a056b001f8e137e0e0ab8c39e05f307
-bundle-sha256 14dbbd55c1b438a547cee99b2ac8457529020be4fb1e01adc76c7955092ff51a
+inputs-sha256 fd1aaa209b99900c6aaa39ae573fe1fba9140aae7bd2936e1af2094b3492b2d6
+bundle-sha256 01102d6a81dc14e2c70683a97d87ce80a884e012bdcc4ef669789f2ce5029c86
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -393,7 +393,7 @@ src/frontend/src/components/options/ToolbarButtonsOptions.tsx 415f7d22ca43b96f91
 src/frontend/src/components/options/localJobs.ts 1c42ee43514a4093f54652fe18618718e73adb0e
 src/frontend/src/components/options/useLocalJobs.ts a1ac1da32cdee0bd04062794a9214614d700f0f8
 src/frontend/src/components/partition/FaceOpsDialog.tsx 05eb5deedfb07d9afffa61abdbb38eb766a797a5
-src/frontend/src/components/partition/FeedBar.tsx a9b138ce3a67e038dfbea25dba9145f7b03d29c6
+src/frontend/src/components/partition/FeedBar.tsx 33b4a8dd4608bd3d8a9f5bbad7debeaefd27e44e
 src/frontend/src/components/partition/IgnorePanel.tsx 3b9a26a7cb35a40028101940bfc17dde8e8d68de
 src/frontend/src/components/partition/MeshPaneHeader.tsx e51d19399df518a55837ebb407f849b2214a2377
 src/frontend/src/components/partition/MeshQualityInspector.tsx acc1c4dc1f6fc04b1038b12dbb6a3d816b651f15
@@ -709,7 +709,7 @@ src/frontend/src/layout/breakpoints.ts 417d9f694c9e606c3f50552e3686d3ca418e7860
 src/frontend/src/layout/classicBodies.ts 4b40747c446eb27270820afe433a406fc27aefe5
 src/frontend/src/layout/cleanPanels.ts 7421acb6f340e3011e130914e5bfe1c72af98474
 src/frontend/src/layout/commandIcons.tsx 40cdcd288ed0d501b36539cac8886df2a88d70fe
-src/frontend/src/layout/commands.ts 96bb8425020778172aea8f6333b89c6fafc6cdaa
+src/frontend/src/layout/commands.ts 553d32d4fd526eb3a6569ac7fc7d0e0a5a3d4de6
 src/frontend/src/layout/connectionsTabActions.ts 275800809774b2f370d8bfc7d1f049830e71c2df
 src/frontend/src/layout/controller.ts 2cc17aac57a2408dfc3cf7d8398bead42f4a6951
 src/frontend/src/layout/coreCommandIds.ts 54b75fe24454211e14b642924fd81d37c4404e98
@@ -767,7 +767,7 @@ src/frontend/src/layout/sceneTreeMirrorCore.ts 2a70059eedb23daa89ffb03d414ac68b6
 src/frontend/src/layout/serverPersistence.ts 5b3531f9f1b51d634b571fe8c26cf1102dfbfb7b
 src/frontend/src/layout/shellModes.ts b93a33244368fead389d4d7aed5e09dcc4b1e763
 src/frontend/src/layout/shellTheme.ts 2216fcd9484fd697c775bbc1bfca590bf032a567
-src/frontend/src/layout/shortcutDispatch.ts 572f76273d006cab76a0702597baf1f8b8fc6318
+src/frontend/src/layout/shortcutDispatch.ts 436da8da34802a9785a001da9b88d454bcd31b83
 src/frontend/src/layout/shortcuts.ts 172a04ea1ddca177c0b93b4d52c51be2bc27c543
 src/frontend/src/layout/splitTree.ts 0715e7b98775712c277221ca43d51b48c0214c41
 src/frontend/src/layout/statusItems.ts f87c8d8818233d11677513e5cc88b2361ea3d669
@@ -950,7 +950,7 @@ src/frontend/src/services/jobTracking.ts 5c40b2e0225b008d8099783afef4dfce147317b
 src/frontend/src/services/localBridge/logic.ts d9bfb1dba6c477694674d7c5c6302248b06a3b3d
 src/frontend/src/services/localViewer.ts c431b82a2a16095d5de47ad5a422419b3f217f26
 src/frontend/src/services/operationTracking.ts 5cd368216747855d40f8aa1dc33cde8460b5ac0d
-src/frontend/src/services/partitionFeed.ts a7240da7e659c2cb3f030c0ec298c993a1e48d85
+src/frontend/src/services/partitionFeed.ts 392a49706f60c674b18dc24b3c937d98c2c848b2
 src/frontend/src/services/providerOptions.ts b0c8f275ee3f1ca9168de846d4513f6652453b58
 src/frontend/src/services/providerRescan.ts f07cd8951bba1edfd395384c76e7998a34911830
 src/frontend/src/services/savedGroups.ts 10d2c0b61e1a1af4e8f3fe2199006d7a3f7f03e1
@@ -1361,7 +1361,7 @@ src/frontend/src/utils/partition/pickGesture.ts 36ea238b8685054717ca1bcaf80b52e7
 src/frontend/src/utils/partition/planeSplit.ts 34f5eacfae6f1ce8b1ea1b8e6bcd25f34c0545cf
 src/frontend/src/utils/partition/reference.ts 867f4a894bd897ee4cf2bc32632605cb1b16009b
 src/frontend/src/utils/partition/runDiff.ts 31868594791ff40ed58380964b264d8e63de816c
-src/frontend/src/utils/partition/runScope.ts 47d59e7c797f4a35b28aeedf5dae0c01a66f27d4
+src/frontend/src/utils/partition/runScope.ts 0a961af336162295391807b5562aa72d5bb1a0dd
 src/frontend/src/utils/partition/seeding.ts 719f921af7f5b48f74c3b869e901fee5c5670ae9
 src/frontend/src/utils/partition/selectionLink.ts bceebb9a88a58638acec12e5282c4348f32cb56a
 src/frontend/src/utils/partition/showLayers.ts 841c59bce8b105a8e9160b8dbf8ce78a5dc2fdc9
