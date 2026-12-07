@@ -118,6 +118,8 @@ export function startJobWatchdog(onExpire: (message: string) => void, opts: JobW
     // The phase whose heartbeats ran past their budget (and so no longer count), if any.
     let overran: JobPhase | null = null;
     let lastLine = "";
+    // The last line heard since the current phase began ("" when none).
+    let lineInPhase = "";
     const windowMs = () => (current ? budgets[current.kind].inactivityMs : inactivityMs);
     const expire = (message: string) => {
         if (done) return;
@@ -132,6 +134,9 @@ export function startJobWatchdog(onExpire: (message: string) => void, opts: JobW
             where = ` in "${overran.label}" (still running after ${duration(budgets[overran.kind].heartbeatMs)})`;
         } else if (current) {
             where = ` in "${current.label}"`;
+            // What the phase said last (a finished download and what is still downloading,
+            // a failed one): the difference between a blocked link and a stuck install.
+            if (lineInPhase && lineInPhase !== current.label) where += ` (last: "${lineInPhase}")`;
         } else if (lastLine) {
             where = ` after "${lastLine}"`;
         }
@@ -154,7 +159,10 @@ export function startJobWatchdog(onExpire: (message: string) => void, opts: JobW
     const sameAs = (a: JobPhase | null, b: JobPhase | null) => !!a && !!b && a.kind === b.kind && a.label === b.label;
     const phase = (p: JobPhase | null) => {
         if (done) return;
-        if (!sameAs(p, current)) overran = null;
+        if (!sameAs(p, current)) {
+            overran = null;
+            lineInPhase = "";
+        }
         current = p;
         touch();
     };
@@ -187,7 +195,8 @@ export function startJobWatchdog(onExpire: (message: string) => void, opts: JobW
                 return;
             }
             if (m && (m.type === "log" || m.type === "progress") && typeof m.message === "string" && m.message) {
-                lastLine = m.message.length > 120 ? `${m.message.slice(0, 117)}...` : m.message;
+                lastLine = m.message.length > 160 ? `${m.message.slice(0, 157)}...` : m.message;
+                lineInPhase = lastLine;
             }
             touch();
         },

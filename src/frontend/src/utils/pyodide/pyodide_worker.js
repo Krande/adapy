@@ -154,8 +154,8 @@ function heartbeat() {
 
 /** Run `step` as a phase of `kind` ("install": awaits downloads and installs; "import": a
  *  synchronous Python import, which cannot beat) named `label`, for the page's watchdog. */
-async function inPhase(kind, label, step) {
-    const entry = {kind, label, t0: performance.now()};
+async function inPhase(kind, label, step, extra = {}) {
+    const entry = {...extra, kind, label, t0: performance.now()};
     openPhases.push(entry);
     self.postMessage({type: "phase", phase: currentPhase()});
     if (heartbeatTimer === null) heartbeatTimer = setInterval(heartbeat, HEARTBEAT_MS);
@@ -173,8 +173,76 @@ async function inPhase(kind, label, step) {
     }
 }
 
+// PACKAGE DOWNLOADS. One loadPackage is two steps that Pyodide reports as one: it downloads
+// every wheel (awaits: the heartbeat beats), then unpacks and links them (largely synchronous:
+// scipy is thousands of files and ~100 shared libraries, so the heartbeat can fall silent for
+// a long time on a slow machine). A user's pm-engine compile was killed after 120 s of silence
+// in "Loading six, python-dateutil, pytz, pandas, scipy, numpy, pydantic" although the ingress
+// log shows every wheel delivered in full 33 s into it -- the silence was the install, not the
+// network. So package fetches are watched here: each finished (or failed) download posts a line
+// with its size and what is still downloading -- progress for the watchdog, and the evidence a
+// blocked or stalled download leaves in the message -- and once the last one is in, the install
+// phase becomes an "import"-kind phase "Installing ..." (it cannot beat either), which gets the
+// longer window of silence. A real hang there is still caught, and named for what it was.
+const pendingDownloads = new Map();
+let fetchWatched = false;
+
+function packageFileOf(input) {
+    const url = input && typeof input === "object" && typeof input.url === "string" ? input.url : String(input);
+    const m = /\/([^/?#]+\.(?:whl|zip|tar|tar\.gz|tgz))(?:[?#]|$)/.exec(url);
+    return m ? m[1] : null;
+}
+
+function stillDownloading() {
+    const rest = [...pendingDownloads.values()];
+    return rest.length ? `; still downloading: ${rest.join(", ")}` : "";
+}
+
+// The innermost loadPackages phase is past its downloads: name it for its install.
+function downloadsSettled() {
+    const p = openPhases[openPhases.length - 1];
+    if (!p || !p.packages || p.kind !== "install") return;
+    p.kind = "import";
+    p.label = `Installing ${p.packages.join(", ")} (downloads done)`;
+    self.postMessage({type: "phase", phase: currentPhase()});
+}
+
+function watchPackageDownloads() {
+    if (fetchWatched || typeof self.fetch !== "function") return;
+    fetchWatched = true;
+    const inner = self.fetch.bind(self);
+    self.fetch = async (input, init) => {
+        const file = packageFileOf(input);
+        if (!file) return inner(input, init);
+        const key = {};
+        pendingDownloads.set(key, file);
+        const t0 = performance.now();
+        const secs = () => ((performance.now() - t0) / 1000).toFixed(1);
+        try {
+            const resp = await inner(input, init);
+            if (!resp.ok) {
+                pendingDownloads.delete(key);
+                log(`Download of ${file} failed: HTTP ${resp.status} ${resp.statusText || ""}`.trim() + ` after ${secs()} s${stillDownloading()}`);
+                return resp;
+            }
+            const body = await resp.arrayBuffer();
+            pendingDownloads.delete(key);
+            log(`Downloaded ${file} (${(body.byteLength / 1e6).toFixed(1)} MB in ${secs()} s)${stillDownloading()}`);
+            if (pendingDownloads.size === 0) downloadsSettled();
+            return new Response(body, {status: resp.status, statusText: resp.statusText, headers: resp.headers});
+        } catch (err) {
+            pendingDownloads.delete(key);
+            log(`Download of ${file} failed after ${secs()} s: ${(err && err.message) || err}${stillDownloading()}`);
+            throw err;
+        }
+    };
+}
+
 function loadPackages(names) {
-    return inPhase("install", `Loading ${names.join(", ")}`, () => pyodide.loadPackage(names, LOAD_PACKAGE_LOGGING));
+    watchPackageDownloads();
+    return inPhase("install", `Loading ${names.join(", ")}`, () => pyodide.loadPackage(names, LOAD_PACKAGE_LOGGING), {
+        packages: names,
+    });
 }
 
 // Posts a line when a long install step finishes, so the watchdog (and the progress bar)

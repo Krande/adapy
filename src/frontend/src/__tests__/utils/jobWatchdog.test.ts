@@ -156,6 +156,39 @@ describe("Pyodide job watchdog: phases and the heartbeat", () => {
     assert.match(expired[0], /made no progress for 120s after "Loaded pandas, pytz, scipy"/);
   });
 
+  // The user's run: downloads finished 33 s in, then the unpack/link held the worker's event
+  // loop. Named "Installing ... (downloads done)" (an import-kind phase) it gets the longer
+  // window, and a hang there is still caught, by name.
+  it("replays the user's run: an install past its downloads gets the longer window", () => {
+    const c = clock();
+    const expired: string[] = [];
+    const w = startJobWatchdog((m) => expired.push(m), { label: "conversion", ...c, maxMs: 1e9 });
+    const tail = { kind: "import" as const, label: "Installing pandas, scipy (downloads done)" };
+    w.hear({ type: "phase", phase: { kind: "install", label: "Loading pandas, scipy" } });
+    c.advance(33_000);
+    w.hear({ type: "log", message: "Downloaded scipy-1.14.1.whl (16.4 MB in 33.0 s)" });
+    w.hear({ type: "phase", phase: tail });
+    c.advance(JOB_INACTIVITY_MS + 30_000);
+    assert.deepEqual(expired, []);
+    c.advance(PHASE_BUDGETS.import.inactivityMs);
+    assert.deepEqual(expired, [
+      'wasm conversion made no progress for 300s in "Installing pandas, scipy (downloads done)"; worker terminated',
+    ]);
+  });
+
+  it("a stalled download is named by the phase's last line: what arrived and what is still coming", () => {
+    const c = clock();
+    const expired: string[] = [];
+    const w = startJobWatchdog((m) => expired.push(m), { label: "conversion", ...c });
+    w.hear({ type: "phase", phase: install });
+    w.hear({ type: "log", message: "Downloaded pandas-2.3.3.whl (4.5 MB in 1.0 s); still downloading: scipy-1.14.1.whl" });
+    c.advance(JOB_INACTIVITY_MS);
+    assert.match(
+      expired[0],
+      /in "Loading pandas, pytz, scipy" \(last: "Downloaded pandas-2\.3\.3\.whl \(4\.5 MB in 1\.0 s\); still downloading: scipy-1\.14\.1\.whl"\); worker terminated$/,
+    );
+  });
+
   it("heartbeats past their phase's budget no longer count: a download stalled for good is still caught", () => {
     const c = clock();
     const expired: string[] = [];
@@ -330,14 +363,19 @@ describe("Pyodide worker install progress", () => {
 
   function load(
     loadPackage: (names: string[], opts: Record<string, (m: string) => void>) => Promise<unknown>,
-    { heartbeatMs = 10_000, onPost }: { heartbeatMs?: number; onPost?: (m: Posted) => void } = {},
-  ): Worker {
+    {
+      heartbeatMs = 10_000,
+      onPost,
+      fetch,
+    }: { heartbeatMs?: number; onPost?: (m: Posted) => void; fetch?: (input: unknown, init?: unknown) => Promise<Response> } = {},
+  ): Worker & { self: { fetch?: (input: unknown, init?: unknown) => Promise<Response> } } {
     const posted: Posted[] = [];
     const self = {
       postMessage: (m: Posted) => {
         posted.push(m);
         onPost?.(m);
       },
+      fetch,
     };
     const code = helpers.replace("const HEARTBEAT_MS = 10_000;", `const HEARTBEAT_MS = ${heartbeatMs};`);
     const make = new Function(
@@ -346,8 +384,59 @@ describe("Pyodide worker install progress", () => {
       `${code}\n${gateSrc}\nreturn {loadPackages, logDone, inPhase, verifyImports, createJobGate};`,
     );
     const runPythonAsync = async () => undefined;
-    return { posted, ...(make(self, { loadPackage, runPythonAsync }) as Omit<Worker, "posted">) };
+    return { posted, self, ...(make(self, { loadPackage, runPythonAsync }) as Omit<Worker, "posted">) };
   }
+
+  // A user's pm-engine compile: every wheel arrived (ingress log), then loadPackage's unpack and
+  // link held the event loop, the heartbeat fell silent, and the 120 s install window killed it.
+  it("reports each package download, then names the install once the downloads are in", async () => {
+    const sizes: Record<string, number> = { "pandas-2.3.3.whl": 4_493_372, "scipy-1.14.1.whl": 16_426_457 };
+    let w!: ReturnType<typeof load>;
+    w = load(
+      async (names) => {
+        // Pyodide fetches through the worker's global fetch, with a URL object.
+        const file = (n: string) => Object.keys(sizes).find((k) => k.startsWith(`${n}-`))!;
+        await Promise.all(names.map((n) => w.self.fetch!(new URL(`https://studio/wheels/${file(n)}`))));
+      },
+      { fetch: async (input) => new Response(new Uint8Array(sizes[String(input).split("/").pop()!] ?? 1)) },
+    );
+    await w.loadPackages(["pandas", "scipy"]);
+    const lines = w.posted.filter((m) => m.type === "log").map((m) => m.message!);
+    assert.equal(lines.length, 2);
+    assert.match(lines[0], /^Downloaded (pandas|scipy)-[\d.]+\.whl \((4\.5|16\.4) MB in \d+\.\d s\); still downloading: /);
+    assert.match(lines[1], /^Downloaded (pandas|scipy)-[\d.]+\.whl \((4\.5|16\.4) MB in \d+\.\d s\)$/);
+    const phases = w.posted.filter((m) => m.type === "phase").map((m) => m.phase && `${m.phase.kind}:${m.phase.label}`);
+    assert.deepEqual(phases, [
+      "install:Loading pandas, scipy",
+      "import:Installing pandas, scipy (downloads done)",
+      null,
+    ]);
+  });
+
+  it("a failed download is posted with its HTTP status; other fetches pass through untouched", async () => {
+    const seen: string[] = [];
+    let w!: ReturnType<typeof load>;
+    w = load(
+      async () => {
+        const r = await w.self.fetch!("https://cdn/full/scipy-1.14.1-cp313.whl", { integrity: "sha256-x" });
+        assert.equal(r.status, 403);
+        await w.self.fetch!("https://studio/api/me");
+      },
+      {
+        fetch: async (input) => {
+          seen.push(String(input));
+          return String(input).endsWith(".whl") ? new Response("blocked", { status: 403, statusText: "Forbidden" }) : new Response("{}");
+        },
+      },
+    );
+    await w.loadPackages(["scipy"]);
+    const lines = w.posted.filter((m) => m.type === "log").map((m) => m.message!);
+    assert.deepEqual(seen, ["https://cdn/full/scipy-1.14.1-cp313.whl", "https://studio/api/me"]);
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /^Download of scipy-1\.14\.1-cp313\.whl failed: HTTP 403 Forbidden after \d+\.\d s$/);
+    // Nothing downloaded: the phase keeps its install name and window.
+    assert.ok(!w.posted.some((m) => m.type === "phase" && m.phase?.kind === "import"));
+  });
 
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -463,7 +552,7 @@ describe("Pyodide worker install progress", () => {
     assert.equal((src.match(/pyodide\.loadPackage\(/g) || []).length, 1);
     assert.match(
       src,
-      /return inPhase\("install", `Loading \$\{names\.join\(", "\)\}`, \(\) => pyodide\.loadPackage\(names, LOAD_PACKAGE_LOGGING\)\);/,
+      /watchPackageDownloads\(\);\s+return inPhase\("install", `Loading \$\{names\.join\(", "\)\}`, \(\) => pyodide\.loadPackage\(names, LOAD_PACKAGE_LOGGING\), \{/,
     );
     assert.match(src, /const LOAD_PACKAGE_LOGGING = \{messageCallback: log, errorCallback: log\};/);
   });
