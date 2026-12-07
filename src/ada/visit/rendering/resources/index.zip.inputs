@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 dd55050729bfc298c76e47b2e657994e18419204ae52c9c70a0f618cdb8e7f2d
-bundle-sha256 2a59bc0408b26ecc49bf0080b0462210c363445ced813d15e0657696b978cd5f
+inputs-sha256 c473529c5a1295b649712826c119fa890261123aae5847b09d5027b9c442f40d
+bundle-sha256 f653af70808746b2eda851f5f9675a80e889b81ae019b4f2b47374ee273a351f
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -1118,7 +1118,7 @@ src/frontend/src/state/partition/cellOutcomeContext.ts 01a68438503848b59f1c93780
 src/frontend/src/state/partition/creviceStore.ts fb9e9adde51ff6c5da58f5b4ac105122db7aad3c
 src/frontend/src/state/partition/faceOpsStore.ts 4be8cc4b30323f9a8b73b6b3cf247bf053b5cb9d
 src/frontend/src/state/partition/partitionPanelStore.ts 5db3bf601b5d3079b68caa214cf185015751da6b
-src/frontend/src/state/partition/partitionStore.ts eb8f94d2be77d4ec30f51c5f7295bb86372be362
+src/frontend/src/state/partition/partitionStore.ts 12c02401652e983b21334f2d2a4242ec430332ca
 src/frontend/src/state/partition/planeCutStore.ts 29a176481e92500b0694390a20e04650b1335b05
 src/frontend/src/state/perfStore.ts 7d7480618bfeb8ef33daaae80c3e66b6b87d8e5b
 src/frontend/src/state/playbackClock.ts 7bb2145610e3c347d07943e4b50e794b67723c10
@@ -1174,7 +1174,7 @@ src/frontend/src/topo/clipTool.ts 62d77c7e43b6c86df444f0ce45bd2185caf47388
 src/frontend/src/topo/derive.ts f56ec47ce4df9cd2940563ce2d22fc8ffefa41b8
 src/frontend/src/topo/displayGroups.ts 16f24107654ec9763031d4a2c63a950338ee9b3d
 src/frontend/src/topo/glb.ts dc8041e955b17aa5acfa6cbc26ad5f2e66e83649
-src/frontend/src/topo/model.ts 293819069e9936f867667650d43b909e46629f33
+src/frontend/src/topo/model.ts f060d06fe1ddd8e66f32230e6d0e14bdaa143f85
 src/frontend/src/topo/pick.ts 8234641d2f8b713a52a3764a17e347f3acbbf90f
 src/frontend/src/topo/queries.ts 37647b4a2065b1a899537a63c913ee1874a8007c
 src/frontend/src/topo/ref.ts 83961ed051d659ebd08a363f2a8521f4d11ebc73
@@ -1334,7 +1334,7 @@ src/frontend/src/utils/nativeConvert/shardSchedule.ts fe14ace4cc73c029d54236a324
 src/frontend/src/utils/openedByRunLink.ts 9e7dfbbf17e691b82133abc8bba7c4c324748470
 src/frontend/src/utils/overlays/overlayController.ts c2ec0f0da0def6b007ed55181170a9123cbb8db0
 src/frontend/src/utils/overlays/overlayModel.ts 9b0e2c6b404c7ad72926a9d9a1e2d919b6750106
-src/frontend/src/utils/partition/cellClassify.ts a91eb1345845fc94f66bee9254e16e79e764962c
+src/frontend/src/utils/partition/cellClassify.ts 9b2f49761beed40aec44bbbf70106d325171fdb5
 src/frontend/src/utils/partition/cellColours.ts bd69c7a29af373cba715104cb6d696ae86cbce56
 src/frontend/src/utils/partition/cellOutcome.ts 71f8284b0ca31834c254b4c706c00f77b5c59a76
 src/frontend/src/utils/partition/crevices.ts 4b27e98cb79c36264f851cfef0ef729f093bfc46
