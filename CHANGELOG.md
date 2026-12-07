@@ -1,6 +1,14 @@
 # CHANGELOG
 
 
+## v0.197.0 (2026-12-07)
+
+### Features
+
+- FEA partition mode in ADA Studio (v1) ([#655](https://github.com/Krande/adapy/pull/655),
+  [`50d89aa`](https://github.com/Krande/adapy/commit/50d89aaea84b4dadcf795baf04da78dd4f081e2a))
+
+
 ## v0.196.0 (2026-12-05)
 
 ### Features
