@@ -139,7 +139,7 @@ describe("parsePluginWheelsManifest", () => {
         assert.match(body, /runtimeWheels\.ifcopenshell/);
         assert.match(body, /loadPackages\(baked\.pyodide\)/);
         assert.match(body, /installRuntimeWheel\(dep\)/);
-        assert.match(body, /micropipInstallNoDeps\(await stageBakedFile\(baked\.file, baked\.sha256\)\)/);
+        assert.match(body, /installBakedOnce\(baked\.file, baked\.sha256, "Installing ifcopenshell"\)/);
         assert.match(body, /micropip\.install\("\$\{IFC_WASM_WHEEL\}"\)/);
         assert.match(src, /await ensureTrimesh\(\);\s*await installIfcopenshell\(\);/);
     });

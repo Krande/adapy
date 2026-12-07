@@ -445,8 +445,8 @@ async function bootstrap(config, sharedInterrupt) {
 async function installRuntimeWheel(name) {
     const baked = runtimeWheels[name];
     if (baked && baked.file) {
-        log(`Installing baked ${baked.file}…`);
-        await logDone(`Installing ${name}`, async () => micropipInstallNoDeps(await stageBakedFile(baked.file, baked.sha256)));
+        if (!bakedInstalls.has(baked.file)) log(`Installing baked ${baked.file}…`);
+        await installBakedOnce(baked.file, baked.sha256, `Installing ${name}`);
         return;
     }
     log(`Installing ${name}…`);
@@ -484,8 +484,8 @@ async function installIfcopenshell() {
     if (baked && baked.file) {
         if (Array.isArray(baked.pyodide) && baked.pyodide.length) await loadPackages(baked.pyodide);
         for (const dep of Array.isArray(baked.depends) ? baked.depends : []) await installRuntimeWheel(dep);
-        log(`Installing baked ${baked.file}…`);
-        await logDone("Installing ifcopenshell", async () => micropipInstallNoDeps(await stageBakedFile(baked.file, baked.sha256)));
+        if (!bakedInstalls.has(baked.file)) log(`Installing baked ${baked.file}…`);
+        await installBakedOnce(baked.file, baked.sha256, "Installing ifcopenshell");
         return;
     }
     log("Installing ifcopenshell (WASM wheel)…");
@@ -638,6 +638,23 @@ async function stageBakedFile(file, sha256) {
     return `emfs:${fsPath}`;
 }
 
+// Baked files installed (or being installed) in this worker, by file name: each is fetched and
+// installed once per page. Several plugin plans bake the same file (sibling plugins of one
+// engine each carry openpyxl and et-xmlfile, and the default engine's ensureOpenpyxl wants them too); without
+// this each plan fetched it again -- a real download, since the prefetch hands a URL over once.
+// A failed install is forgotten, so the next asker tries again.
+const bakedInstalls = new Map();
+
+function installBakedOnce(file, sha256, label = `Installing ${file}`) {
+    let p = bakedInstalls.get(file);
+    if (!p) {
+        p = logDone(label, async () => micropipInstallNoDeps(await stageBakedFile(file, sha256)));
+        bakedInstalls.set(file, p);
+        p.catch(() => bakedInstalls.delete(file));
+    }
+    return p;
+}
+
 async function micropipInstallNoDeps(emfsUrl) {
     pyodide.globals.set("_pw_wheel_emfs", emfsUrl);
     try {
@@ -774,8 +791,8 @@ function ensurePluginWheel(plan, {background = false} = {}) {
         }
         for (const pkg of plan.bakedWheels || []) {
             await turn();
-            log(`Installing baked ${pkg.file} for ${pluginId}…`);
-            await logDone(`Installing ${pkg.file}`, async () => micropipInstallNoDeps(await stageBakedFile(pkg.file, pkg.sha256)));
+            if (!bakedInstalls.has(pkg.file)) log(`Installing baked ${pkg.file} for ${pluginId}…`);
+            await installBakedOnce(pkg.file, pkg.sha256);
         }
         await turn();
         const micropipPkgs = plan.micropip || [];
@@ -792,7 +809,7 @@ function ensurePluginWheel(plan, {background = false} = {}) {
             }
         }
         log(`Fetching plugin wheel ${plan.wheel}…`);
-        await logDone(`Installing ${plan.wheel}`, async () => micropipInstallNoDeps(await stageBakedFile(plan.wheel, plan.wheelSha256)));
+        await installBakedOnce(plan.wheel, plan.wheelSha256);
         if (plan.register) {
             pyodide.globals.set("_pw_register_spec", plan.register);
             try {
@@ -2590,14 +2607,18 @@ function wheelFromManifest(manifestUrl, key) {
 const bakedFile = (file) => ({url: `/wheels/${encodeURIComponent(file)}`, file});
 
 /** The files `stacks` and the plugin `plans` install, in install order (prefetchFiles drops
- *  what is already held or installed). */
+ *  what is already held or installed). A baked file this worker has installed, or is installing,
+ *  is left out: installBakedOnce will not ask for it again. */
 async function plannedFiles(stacks, plans = []) {
     const lock = await pyodideLock();
     const out = [];
+    const baked = (file) => {
+        if (!bakedInstalls.has(file)) out.push(bakedFile(file));
+    };
     const core = async () => {
         for (const name of ["trimesh", "pyquaternion"]) {
-            const baked = runtimeWheels[name];
-            if (baked && baked.file) out.push(bakedFile(baked.file));
+            const wheel = runtimeWheels[name];
+            if (wheel && wheel.file) baked(wheel.file);
         }
         if (!adacppWheelPromise) out.push(...(await wheelFromManifest(ADACPP_MANIFEST_URL, "adacpp")));
         if (!adapyWheelPromise) out.push(...(await wheelFromManifest(ADAPY_MANIFEST_URL, "adapy")));
@@ -2610,8 +2631,8 @@ async function plannedFiles(stacks, plans = []) {
     for (const plan of plans || []) {
         if ((plan.runtime || []).length) await core();
         out.push(...lockFiles(lock, plan.pyodidePackages || []));
-        for (const pkg of plan.bakedWheels || []) out.push(bakedFile(pkg.file));
-        if (plan.wheel) out.push(bakedFile(plan.wheel));
+        for (const pkg of plan.bakedWheels || []) baked(pkg.file);
+        if (plan.wheel) baked(plan.wheel);
     }
     return out;
 }
@@ -2710,8 +2731,13 @@ async function handleMessage(e) {
         const plugins = Array.isArray(data.plugins) ? data.plugins : [];
         const run = async () => {
             // Every file the prewarm will install starts downloading now, a few at a time,
-            // while the installs go one by one.
-            prefetchFor(stacks, plugins, {background: true});
+            // while the installs go one by one: the stacks it readies, and the plugins it has
+            // not installed yet (a repeated prewarm message re-downloads nothing).
+            prefetchFor(
+                stacks.filter((s) => s in PREWARM_STACKS),
+                plugins.filter((p) => p && !pluginWheelPromises.has(p.id)),
+                {background: true},
+            );
             try {
                 await prewarmStacks(stacks);
                 if (stacks.length > 0) self.postMessage({type: "log", message: "WASM engine pre-warmed"});
