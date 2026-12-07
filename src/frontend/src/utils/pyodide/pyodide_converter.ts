@@ -9,6 +9,7 @@ import {runtime} from "@/runtime/config";
 import {
     bakedPyodidePackages,
     bakedRuntimeWheels,
+    checkStagedPyodide,
     loadPluginWheelsManifest,
     patchPyodideLock,
     planPluginInstall,
@@ -19,6 +20,7 @@ import {
     resolvePyodideSource,
     type BootRuntimeWheel,
     type PluginInstallPlan,
+    type PyodideLock,
 } from "./pluginWheels";
 import {startJobWatchdog, type JobPhase, type JobWatchdog, type JobWatchdogOptions} from "./jobWatchdog";
 import {JobCancelledError} from "@/services/compute/browserJobs";
@@ -274,16 +276,23 @@ function pageUrl(): string {
 async function resolveBootConfig(onLog?: (msg: string) => void): Promise<PyodideBootConfig> {
     const here = pageUrl();
     const manifest = await loadPluginWheelsManifest();
-    const source = resolvePyodideSource(runtime.pyodideIndexUrl(), manifest, here, (m) => onLog?.(m));
+    const readLock = async (indexURL: string): Promise<PyodideLock> => {
+        const resp = await fetch(`${indexURL}pyodide-lock.json`);
+        if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
+        return (await resp.json()) as PyodideLock;
+    };
+    const {source, lock} = await checkStagedPyodide(
+        resolvePyodideSource(runtime.pyodideIndexUrl(), manifest, here, (m) => onLog?.(m)),
+        readLock,
+        (m) => onLog?.(m),
+    );
     const config: PyodideBootConfig = {version: PYODIDE_VERSION, indexURL: source.indexURL};
     const runtimeWheels = bakedRuntimeWheels(manifest);
     if (Object.keys(runtimeWheels).length > 0) config.runtimeWheels = runtimeWheels;
     const baked = bakedPyodidePackages(manifest);
     if (baked.length === 0) return config;
     try {
-        const resp = await fetch(`${source.indexURL}pyodide-lock.json`);
-        if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
-        const patch = patchPyodideLock(await resp.json(), baked, new URL(PLUGIN_WHEELS_DIR, here).href);
+        const patch = patchPyodideLock(lock ?? (await readLock(source.indexURL)), baked, new URL(PLUGIN_WHEELS_DIR, here).href);
         for (const s of patch.skipped) onLog?.(`baked ${s.name} not used: ${s.reason}`);
         if (patch.redirected.length > 0) config.lockFileContents = patch.lock;
     } catch (err) {

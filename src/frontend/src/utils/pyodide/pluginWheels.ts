@@ -121,6 +121,29 @@ const RUNTIME_DEPS: Record<string, RuntimeDep> = {
  * and most jobs of a plugin that lists it (a procedural model's compile) never import it. */
 export const LAZY_RUNTIME_DEPS: ReadonlySet<RuntimeDep> = new Set<RuntimeDep>(["ifcopenshell"]);
 
+/** Pyodide packages too heavy to load before a plugin is known to use them, each with the
+ * packages Pyodide loads only for it. pandas (with numpy, python-dateutil, pytz, six) and scipy
+ * are ~21 MB of wheels whose unpack and link hold the worker for a long time on a slow machine,
+ * and a procedural model's compile imports neither (pm-engine reads Excel with pandas, and
+ * simulates with scipy, inside the functions that do it). A plugin that names one gets it the
+ * way it gets ifcopenshell: the job (or register hook) that fails with ModuleNotFoundError for
+ * it has it loaded and runs again (pyodide_worker.js PYODIDE_PACKAGE_OF_MODULE, which must name
+ * the same packages). A satellite stays eager when the plugin names it directly. */
+export const LAZY_PYODIDE_PACKAGES: Readonly<Record<string, readonly string[]>> = {
+    pandas: ["python-dateutil", "pytz", "six"],
+    scipy: [],
+};
+
+/** Whether Pyodide package `name` waits for first use, for a plugin whose direct deps are
+ * `direct` and whose packages (deps and baked) are `present` (normalised names): a lazy package
+ * always does, a satellite of one the plugin has does unless the plugin names it directly. */
+export function isLazyPyodidePackage(name: string, direct: ReadonlySet<string>, present: ReadonlySet<string>): boolean {
+    const n = normalizeName(name);
+    if (n in LAZY_PYODIDE_PACKAGES) return true;
+    if (direct.has(n)) return false;
+    return Object.entries(LAZY_PYODIDE_PACKAGES).some(([pkg, satellites]) => present.has(pkg) && satellites.includes(n));
+}
+
 /** The worker's stacks that are a single pure wheel, which a build may bake next
  * to the plugin wheels (manifest `runtime`: {"trimesh": {"file", "sha256"}}).
  * Baked, the worker installs that file (deps=False; numpy, their only
@@ -303,6 +326,10 @@ export interface PluginInstallPlan {
     lazyRuntime: RuntimeDep[];
     /** Loaded by name from Pyodide's index; baked ones are redirected to /wheels/ by the lock. */
     pyodidePackages: string[];
+    /** Pyodide packages the plugin may import, loaded only when it does (LAZY_PYODIDE_PACKAGES:
+     * pandas, scipy, and the packages only they need). Informational for the worker, which
+     * loads them on demand (pyodide_worker.js PYODIDE_PACKAGE_OF_MODULE). */
+    lazyPyodidePackages: string[];
     /** Baked non-Pyodide wheels, installed in order with deps=False. */
     bakedWheels: BakedPackage[];
     /** Unbaked deps for micropip (Pyodide's index, then PyPI). */
@@ -318,17 +345,24 @@ function planOne(id: string, entry: PluginWheelEntry, siblings: (dep: string) =>
     const runtime: RuntimeDep[] = [];
     const lazyRuntime: RuntimeDep[] = [];
     const pyodidePackages: string[] = [];
+    const lazyPyodidePackages: string[] = [];
     const micropip: string[] = [];
     const siblingDeps: string[] = [];
     const push = <T>(list: T[], v: T) => {
         if (!list.includes(v)) list.push(v);
     };
-    for (const pkg of baked) if (pkg.source === "pyodide") push(pyodidePackages, pkg.name);
+    const direct = new Set((entry.deps ?? []).map(normalizeName));
+    const present = new Set([...direct, ...baked.map((p) => normalizeName(p.name))]);
+    const isLazy = (name: string) => isLazyPyodidePackage(name, direct, present);
+    for (const pkg of baked) {
+        if (pkg.source === "pyodide") push(isLazy(pkg.name) ? lazyPyodidePackages : pyodidePackages, pkg.name);
+    }
     for (const dep of entry.deps ?? []) {
         const n = normalizeName(dep);
         if (RUNTIME_DEPS[n]) push(LAZY_RUNTIME_DEPS.has(RUNTIME_DEPS[n]) ? lazyRuntime : runtime, RUNTIME_DEPS[n]);
         else if (siblings(dep)) push(siblingDeps, dep);
         else if (bakedNames.has(n)) continue;
+        else if (isLazy(n)) push(lazyPyodidePackages, dep);
         else if (PYODIDE_INDEX_DEPS.has(n)) push(pyodidePackages, dep);
         else push(micropip, dep);
     }
@@ -342,6 +376,7 @@ function planOne(id: string, entry: PluginWheelEntry, siblings: (dep: string) =>
             runtime,
             lazyRuntime,
             pyodidePackages,
+            lazyPyodidePackages,
             bakedWheels: baked.filter((p) => p.source === "wheel"),
             micropip,
         },
@@ -449,6 +484,34 @@ interface LockPackage {
     file_name?: string;
     sha256?: string;
     [k: string]: unknown;
+}
+
+/** Pyodide's pyodide-lock.json, as far as the viewer reads it. */
+export interface PyodideLock {
+    packages?: Record<string, LockPackage>;
+    [k: string]: unknown;
+}
+
+/** A staged runtime (resolvePyodideSource "staged") is used only when its lock file can be read:
+ * the image build checks the files are there, but a deployment can still lack them (a proxy
+ * rule, a partial copy), and without them the worker would not boot at all. Then Pyodide loads
+ * from the CDN, as if nothing were staged. Any other source is returned as it is, unread.
+ * `lock` is the staged lock when it was read (the boot reuses it), else null. */
+export async function checkStagedPyodide(
+    source: PyodideSource,
+    readLock: (indexURL: string) => Promise<PyodideLock>,
+    warn: (msg: string) => void = () => {},
+): Promise<{source: PyodideSource; lock: PyodideLock | null}> {
+    if (source.origin !== "staged") return {source, lock: null};
+    try {
+        return {source, lock: await readLock(source.indexURL)};
+    } catch (err) {
+        warn(
+            `staged Pyodide at ${source.indexURL} not usable (${err instanceof Error ? err.message : String(err)}); ` +
+                `loading Pyodide from ${DEFAULT_PYODIDE_INDEX_URL}`,
+        );
+        return {source: {indexURL: DEFAULT_PYODIDE_INDEX_URL, origin: "default"}, lock: null};
+    }
 }
 
 export interface LockPatch<L> {

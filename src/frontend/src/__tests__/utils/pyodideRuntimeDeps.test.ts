@@ -22,6 +22,7 @@ const { missingRuntimeDep, withRuntimeDeps } = new Function(
   "log",
   [
     declaration("const RUNTIME_DEP_OF_MODULE"),
+    declaration("const PYODIDE_PACKAGE_OF_MODULE"),
     declaration("function missingRuntimeDep("),
     declaration("async function withRuntimeDeps("),
     "return {missingRuntimeDep, withRuntimeDeps};",
@@ -55,8 +56,21 @@ describe("missingRuntimeDep", () => {
     assert.equal(missingRuntimeDep(err), "ifcopenshell");
   });
 
+  // pandas and scipy are left out of every plugin plan until a job imports them (pluginWheels.ts
+  // LAZY_PYODIDE_PACKAGES): the Pyodide package to load, by the module that was missing.
+  it("names the Pyodide package for a lazy package's module", () => {
+    assert.equal(missingRuntimeDep(traceback("ModuleNotFoundError: No module named 'pandas'")), "pandas");
+    assert.equal(missingRuntimeDep(traceback("ModuleNotFoundError: No module named 'scipy.optimize'")), "scipy");
+    assert.equal(missingRuntimeDep(traceback("ModuleNotFoundError: No module named 'dateutil'")), "python-dateutil");
+  });
+
+  it("loads a lazy Pyodide package by name, so a baked one still comes from /wheels/", () => {
+    assert.match(declaration("async function ensureRuntimeDep("), /if \(LAZY_PYODIDE_PACKAGES\.has\(dep\)\) return loadPackages\(\[dep\]\);/);
+    assert.match(src, /const LAZY_PYODIDE_PACKAGES = new Set\(Object\.values\(PYODIDE_PACKAGE_OF_MODULE\)\);/);
+  });
+
   it("is null for any other failure: a module no stack provides, a plain error, nothing", () => {
-    assert.equal(missingRuntimeDep(traceback("ModuleNotFoundError: No module named 'pandas'")), null);
+    assert.equal(missingRuntimeDep(traceback("ModuleNotFoundError: No module named 'h5py'")), null);
     assert.equal(missingRuntimeDep(traceback("ModuleNotFoundError: No module named 'ifcopenshell_extra'")), null);
     assert.equal(missingRuntimeDep(traceback("ValueError: bad beam")), null);
     assert.equal(missingRuntimeDep(null), null);

@@ -512,8 +512,21 @@ async function ensureRuntimeDep(dep) {
     if (dep === "ifcopenshell") return ensureIfcStack();
     if (dep === "trimesh") return ensureTrimesh();
     if (dep === "pyquaternion") return ensurePyquaternion();
+    if (LAZY_PYODIDE_PACKAGES.has(dep)) return loadPackages([dep]);
     throw new Error(`unknown runtime dependency "${dep}"`);
 }
+
+// Pyodide packages a plan leaves for first use (pluginWheels.ts LAZY_PYODIDE_PACKAGES, the same
+// packages: pandas and scipy, and what only they need), by the top-level module that needs them.
+// Loaded by name, so a baked one still comes from /wheels/ through the boot lock file.
+const PYODIDE_PACKAGE_OF_MODULE = {
+    pandas: "pandas",
+    scipy: "scipy",
+    dateutil: "python-dateutil",
+    pytz: "pytz",
+    six: "six",
+};
+const LAZY_PYODIDE_PACKAGES = new Set(Object.values(PYODIDE_PACKAGE_OF_MODULE));
 
 // ON-DEMAND RUNTIME STACKS. A plugin's plan installs only its light stacks up front; a heavy one
 // (ifcopenshell: pluginWheels.ts LAZY_RUNTIME_DEPS) is installed the first time the plugin's
@@ -535,7 +548,7 @@ function missingRuntimeDep(err) {
     const re = /No module named ['"]([A-Za-z_][A-Za-z0-9_]*)/g;
     let m;
     while ((m = re.exec(text)) !== null) {
-        const dep = RUNTIME_DEP_OF_MODULE[m[1]];
+        const dep = RUNTIME_DEP_OF_MODULE[m[1]] || PYODIDE_PACKAGE_OF_MODULE[m[1]];
         if (dep) return dep;
     }
     return null;
