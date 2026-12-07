@@ -49,7 +49,8 @@ whole contract, so the algorithm never touches the viewer:
     cells: [{run, cell, locator}]}``: each cell (found again by its locator, a point inside it) is cut
     by the plane through ``point`` with ``normal`` -- always the resolved plane, whatever the method;
     ``points`` / ``edge`` (``param`` = 0..1 by arc length) only record how it was picked. The UI
-    splits cells with planar faces as a draft; the engine splits every listed cell on its next run.
+    splits the cells as a draft (curved faces by their tessellation); the engine splits every listed
+    cell exactly on its next run.
     ``trim_by_plane`` carries ``params = {control: {run, face, locator, normal}, bodies: [...],
     remove_side: {cells: [{run, cell, locator}]}, input_refs?}``: the listed bodies are cut at the
     control face's plane and the cells on the remove side are dropped (the UI drops them as a

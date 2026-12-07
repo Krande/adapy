@@ -8,12 +8,13 @@
 // Every method resolves to a point and a unit normal; the journal op stores both
 // (`partition_cells_by_plane`, `planeCutFeature`), so the engine never has to redo the picks.
 //
-// The split, in the viewer: a cell whose faces are all planar and that the plane crosses becomes two
-// cells sharing one new face (the section, the "cap"). Faces the plane crosses split in two (on a
-// neighbour too, so the model stays conforming); edges it crosses split at a new vertex; each split
-// face gets the cut line as a new edge. The cell on the plane's positive side keeps the id. A cell
-// with a curved face is previewed only: the partition engine splits it on its next run. A section
-// with a hole (one loop inside another) or that does not close is left to the engine as well.
+// The split, in the viewer: a cell the plane crosses becomes two cells sharing one new face (the
+// section, the "cap"). Faces the plane crosses split in two (on a neighbour too, so the model stays
+// conforming); edges it crosses split at new vertices (a curved edge may cross more than once);
+// each split face gets the cut line as new edges. Curved faces (cylinders, ...) split by their
+// triangles, so a curved cell's halves are as fine as its tessellation: a draft, the engine cuts the
+// exact B-rep on its next run. The cell on the plane's positive side keeps the id. A section with a
+// hole (one loop inside another) or that does not close is left to the engine ("complex").
 //
 // Pure: node-testable.
 
@@ -369,8 +370,7 @@ export function planeCutPreview(index: TopoIndex, cells: readonly number[], plan
     const sec = soupSection(f, c.positions);
     for (const x of sec.lines) lines.push(x);
     if (sec.cap) for (const x of sec.cap) cap.push(x);
-    const curved = c.faceRanges.some((r) => !index.face(r.faceId)?.normal);
-    out.push({ cell: id, status: curved ? "curved" : sec.cap ? "split" : "complex" });
+    out.push({ cell: id, status: sec.cap ? "split" : "complex" });
   }
   return { cap: new Float32Array(cap), lines: new Float32Array(lines), cells: out };
 }
@@ -487,10 +487,6 @@ export function splitCellsByPlane(model: TopoModel, cells: readonly number[], pl
       skipped.push({ cell: id, status: "miss" });
       continue;
     }
-    if (c.faceRanges.some((r) => !faceMap.get(r.faceId)?.normal)) {
-      skipped.push({ cell: id, status: "curved" });
-      continue;
-    }
     const sec = soupSection(fr, c.positions);
     if (!sec.cap || !sec.cap.length) {
       skipped.push({ cell: id, status: "complex" });
@@ -530,28 +526,52 @@ export function splitCellsByPlane(model: TopoModel, cells: readonly number[], pl
 
   // Edges of crossing faces that cross: split at the plane.
   const edgeMap = new Map(model.edges.map((e) => [e.id, e]));
-  const split = new Map<number, { plus: TopoEdge; minus: TopoEdge }>();
+  // An edge splits into parts, alternately on either side (a curved edge may cross the plane more
+  // than once); the first part keeps the id.
+  const split = new Map<number, { plus: TopoEdge[]; minus: TopoEdge[] }>();
   const edgeSide = (e: TopoEdge): Side => sideOfSpan(span(fr, e.polyline));
   for (const fid of X) {
     for (const eid of faceMap.get(fid)!.edges) {
       if (split.has(eid)) continue;
       const e = edgeMap.get(eid);
-      if (!e || e.verts.length < 2 || edgeSide(e) !== "x") continue;
+      if (!e || edgeSide(e) !== "x") continue;
       const pl = e.polyline;
       const n = pl.length / 3;
       const P = (i: number): Vec3 => [pl[i * 3], pl[i * 3 + 1], pl[i * 3 + 2]];
-      let k = 0;
-      let cut: Vec3 | null = null;
-      for (let i = 0; i < n - 1 && !cut; i++) {
+      // The parts: runs of points between crossings (each crossing point ends one and starts the next).
+      const parts: { pts: number[]; side: "+" | "-" }[] = [];
+      let cur: number[] = [...P(0)];
+      let side: "+" | "-" | null = sd(fr, pl, 0) > 0 ? "+" : sd(fr, pl, 0) < 0 ? "-" : null;
+      const cuts: Vec3[] = [];
+      for (let i = 0; i < n - 1; i++) {
         const a = sd(fr, pl, i * 3);
         const b = sd(fr, pl, i * 3 + 3);
-        if (a === 0 && i > 0) [k, cut] = [i, P(i)];
-        else if (a * b < 0) [k, cut] = [i, lerp(P(i), P(i + 1), a / (a - b))];
+        const next = P(i + 1);
+        if (side === null && b !== 0) side = b > 0 ? "+" : "-";
+        if (a * b < 0) {
+          const c = lerp(P(i), next, a / (a - b));
+          cur.push(...c);
+          parts.push({ pts: cur, side: side! });
+          cuts.push(c);
+          cur = [...c];
+          side = b > 0 ? "+" : "-";
+        } else if (b === 0 && i + 1 < n - 1 && side !== null) {
+          // On the plane at a polyline point: a cut there when the next point is on the other side.
+          const c2 = sd(fr, pl, i * 3 + 6);
+          if ((c2 > 0 ? "+" : c2 < 0 ? "-" : side) !== side) {
+            cur.push(...next);
+            parts.push({ pts: cur, side });
+            cuts.push(next);
+            cur = [...next];
+            side = side === "+" ? "-" : "+";
+            continue;
+          }
+        }
+        cur.push(...next);
       }
-      if (!cut) continue;
-      const v = vertexAt(cut);
-      const head = [...Array.from(pl.subarray(0, (k + 1) * 3)), ...cut];
-      const tail = [...cut, ...Array.from(pl.subarray((k + 1) * 3))];
+      parts.push({ pts: cur, side: side ?? "+" });
+      if (parts.length < 2) continue;
+      const cutVerts = cuts.map((c) => vertexAt(c));
       // A cut on a polyline point: that point is the vertex, not repeated.
       const dedupe = (xs: number[]) => {
         const out: number[] = [];
@@ -564,17 +584,28 @@ export function splitCellsByPlane(model: TopoModel, cells: readonly number[], pl
         return { ...rest, id, polyline: poly, verts, length, mid };
       };
       // An edge's vertices need not be listed in its polyline's direction: the one at its start.
-      const v0 = e.verts[0];
-      const v1 = e.verts[e.verts.length - 1];
-      const p0 = vertexPos.get(v0);
-      const p1 = vertexPos.get(v1);
-      const at0 = P(0);
-      const startFirst = !p0 || !p1 || Math.hypot(...sub(p0, at0)) <= Math.hypot(...sub(p1, at0));
-      const [vs, ve] = startFirst ? [v0, v1] : [v1, v0];
-      const a = mk(e.id, dedupe(head), [vs, v]);
-      const b = mk(nextE++, dedupe(tail), [v, ve]);
-      const startPlus = sd(fr, pl, 0) > 0;
-      split.set(eid, startPlus ? { plus: a, minus: b } : { plus: b, minus: a });
+      // A closed edge (no vertex, or one) starts and ends at its first cut's vertex.
+      let vs: number;
+      let ve: number;
+      if (e.verts.length >= 2 && e.verts[0] !== e.verts[e.verts.length - 1]) {
+        const v0 = e.verts[0];
+        const v1 = e.verts[e.verts.length - 1];
+        const p0 = vertexPos.get(v0);
+        const p1 = vertexPos.get(v1);
+        const at0 = P(0);
+        const startFirst = !p0 || !p1 || Math.hypot(...sub(p0, at0)) <= Math.hypot(...sub(p1, at0));
+        [vs, ve] = startFirst ? [v0, v1] : [v1, v0];
+      } else {
+        vs = e.verts[0] ?? vertexAt(P(0));
+        ve = vs;
+      }
+      const ends = [vs, ...cutVerts, ve];
+      const out = { plus: [] as TopoEdge[], minus: [] as TopoEdge[] };
+      parts.forEach((part, i) => {
+        const edge = mk(i === 0 ? e.id : nextE++, dedupe(part.pts), [ends[i], ends[i + 1]]);
+        (part.side === "+" ? out.plus : out.minus).push(edge);
+      });
+      split.set(eid, out);
     }
   }
 
@@ -663,7 +694,7 @@ export function splitCellsByPlane(model: TopoModel, cells: readonly number[], pl
 
   // Faces.
   const faces: TopoFace[] = [];
-  const withSplitEdges = (edges: readonly number[]) => edges.flatMap((e) => (split.has(e) ? [split.get(e)!.plus.id, split.get(e)!.minus.id] : [e]));
+  const withSplitEdges = (edges: readonly number[]) => edges.flatMap((e) => (split.has(e) ? [...split.get(e)!.plus, ...split.get(e)!.minus].map((x) => x.id) : [e]));
   for (const f of model.faces) {
     if (X.has(f.id)) {
       const plusEdges: number[] = [];
@@ -671,8 +702,8 @@ export function splitCellsByPlane(model: TopoModel, cells: readonly number[], pl
       for (const eid of f.edges) {
         const sp = split.get(eid);
         if (sp) {
-          plusEdges.push(sp.plus.id);
-          minusEdges.push(sp.minus.id);
+          plusEdges.push(...sp.plus.map((x) => x.id));
+          minusEdges.push(...sp.minus.map((x) => x.id));
           continue;
         }
         const e = edgeMap.get(eid);
@@ -727,7 +758,7 @@ export function splitCellsByPlane(model: TopoModel, cells: readonly number[], pl
   };
   for (const e of model.edges) {
     const sp = split.get(e.id);
-    if (sp) edges.push(named(sp.plus), named(sp.minus));
+    if (sp) for (const x of [...sp.plus, ...sp.minus]) edges.push(named(x));
     else edges.push(named(e));
   }
   for (const e of newEdges) edges.push(named(e));

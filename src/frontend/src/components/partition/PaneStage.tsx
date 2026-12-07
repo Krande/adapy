@@ -152,10 +152,30 @@ export default function PaneStage({ editable }: { editable: boolean }) {
       {menu ? <IgnoreMenu x={menu.x} y={menu.y} face={menu.face ?? null} cell={menu.cell ?? null} onClose={() => setMenu(null)} /> : null}
       <FaceOpsDialog />
       <PlaneCutPanel />
+      <EditNoteToast />
       {/* The main viewer's 3D-mouse chip (same device connection): the stage covers the one under it. */}
       <SpaceMouseConnectChip />
     </div>,
     host,
+  );
+}
+
+/** What the last edit or check did ("C143 cut into C143 + C152", "Checked 153 cells: ..."), over
+ *  the panes for a few seconds: the toolbar's note may be folded away in a narrow window. */
+function EditNoteToast() {
+  const note = usePartitionStore((s) => s.editNote);
+  const [shown, setShown] = useState<string | null>(null);
+  useEffect(() => {
+    if (!note) return;
+    setShown(note);
+    const t = window.setTimeout(() => setShown(null), 6000);
+    return () => window.clearTimeout(t);
+  }, [note]);
+  if (!shown) return null;
+  return (
+    <div className="absolute bottom-10 left-1/2 z-40 -translate-x-1/2 max-w-[80%] rounded border border-amber-500 bg-gray-900/95 px-3 py-1.5 text-xs text-amber-100 shadow-lg pointer-events-none" role="status" data-testid="edit-toast">
+      {shown}
+    </div>
   );
 }
 

@@ -45,7 +45,8 @@ import { drawMarquee, marqueeElement } from "@/utils/bboxSelection/marquee";
 import { mouseButtonOf, selectsByDrag } from "@/utils/camera/cameraMapping";
 import { boxModeOf, boxSelectTopo, pxRect, type BoxMode, type PxRect } from "@/utils/partition/paneBoxSelect";
 import { facePlane } from "@/utils/partition/faceOps";
-import { nearestOnScreen, pointOnPolyline } from "@/utils/partition/planeSplit";
+import { nearestOnScreen, planeCutPreview, pointOnPolyline } from "@/utils/partition/planeSplit";
+import { locate } from "@/topo/ref";
 import { clearPaneSelection } from "./partitionEditActions";
 import { takeSceneClicks } from "@/viewport/api/sceneClicks";
 import { cellBodies, cellIdOfName, cellNodeName, cellsOfPlates, inputBodies, meshBodies, platesOfCells } from "@/utils/partition/studioPanes";
@@ -570,6 +571,26 @@ export function applyOverlays(): void {
       if (mpts.length) layer.addPoints({ positions: new Float32Array(mpts), color: MICRO, sizePx: 9, onTop: true, matrix, fitted: false, renderOrder: 9 });
     }
 
+    // Cuts queued for the engine (the draft could not split them): their section stays drawn on the
+    // cells -- translucent, with its outline -- so a pending cut is seen, not only listed.
+    const outcomes = new Map((s.replay?.outcomes ?? []).map((o) => [o.id, o.status]));
+    const qcap: number[] = [];
+    const qlines: number[] = [];
+    for (const f of s.doc?.journal ?? []) {
+      if (!f.enabled || f.op !== "partition_cells_by_plane" || outcomes.get(f.id) !== "pending") continue;
+      const p = f.params as { point?: unknown; normal?: unknown; cells?: { locator?: unknown }[] };
+      if (!Array.isArray(p.point) || !Array.isArray(p.normal)) continue;
+      const ids = (p.cells ?? []).flatMap((c) => {
+        const r = Array.isArray(c?.locator) ? locate(index, { kind: "solid", point: c.locator as unknown as Vec3 }, index.tol) : null;
+        return r?.status === "ok" ? [r.id] : [];
+      });
+      const pv = planeCutPreview(index, ids, { point: p.point as unknown as Vec3, normal: p.normal as unknown as Vec3 });
+      for (const x of pv.cap) qcap.push(x);
+      for (const x of pv.lines) qlines.push(x);
+    }
+    if (qcap.length) layer.addMesh({ positions: new Float32Array(qcap), indices: Uint32Array.from({ length: qcap.length / 3 }, (_, i) => i), color: [0.98, 0.55, 0.15], opacity: 0.35, depthWrite: false, onTop: true, matrix, fitted: false, renderOrder: 13 });
+    if (qlines.length) layer.addLines({ segments: new Float32Array(qlines), color: [1, 0.35, 0.05], widthPx: 3, onTop: true, matrix, fitted: false, renderOrder: 14 });
+
     // The topology selection and hover: faces as see-through meshes (both sides of an internal
     // face), edges as thick lines, vertices as points -- drawn over the model.
     const sel = useTopoSelection.getState();
@@ -1014,10 +1035,12 @@ function planeCutClick(vp: ViewportApi, x: number, y: number): boolean {
       pc.put({ edge: { id: g.edge.id, param: g.edge.param } });
       return note(`E${g.edge.id} at ${(g.edge.param * 100).toFixed(0)}%`), true;
     case "normal": {
-      const n = g.edge ? g.edge.tangent : g.face?.normal;
+      // Edge mode: a straight edge's direction (a face's when no edge is near); face mode: the face's.
+      const fromFace = pc.normalFrom === "face";
+      const n = fromFace ? g.face?.normal : g.edge ? g.edge.tangent : g.face?.normal;
       if (!n) return note("No straight edge or planar face there"), true;
       pc.put({ normal: [...n] as Vec3 });
-      return note(`Normal ${label(n)} from ${g.edge ? `E${g.edge.id}` : `F${g.face!.id}`}`), true;
+      return note(`Normal ${label(n)} from ${!fromFace && g.edge ? `E${g.edge.id}` : `F${g.face!.id}`}`), true;
     }
     default: {
       const p = g.vertex ?? g.edge?.point ?? g.face?.point ?? null;

@@ -9,7 +9,9 @@ import { deriveTopology } from "@/topo/derive";
 import { indexTopo, type TopoModel } from "@/topo/model";
 import { applyTopologyEdits, topologyKey } from "@/utils/partition/partitionEdits";
 import { describeFeature, replayJournal, type JournalFeature } from "@/utils/partition/journal";
-import { nextSlot, usePlaneCutStore } from "@/state/partition/planeCutStore";
+import { nextSlot, promptFor, slotKind, usePlaneCutStore } from "@/state/partition/planeCutStore";
+import { checkNote } from "@/state/partition/partitionStore";
+import { useTopoSelection } from "@/topo/selectionStore";
 import {
   nearestOnScreen,
   resolvePlane,
@@ -89,6 +91,46 @@ describe("the panel's steps", () => {
     assert.equal(usePlaneCutStore.getState().picking, "p1");
     assert.equal(nextSlot({ ...usePlaneCutStore.getState(), points: [[0, 0, 0], null, null] }), "p2");
     s.close();
+  });
+
+  it("each step switches the pick mode (vertex for a point, edge or face for the normal) and the user's comes back", () => {
+    const sel = useTopoSelection.getState();
+    sel.setFilter("solid");
+    const mine = [{ owner: "o", kind: "solid" as const, id: 7 }];
+    sel.select(mine, "replace");
+    const s = usePlaneCutStore.getState();
+    s.start([0]);
+    s.put({ method: "point_normal" });
+    assert.equal(usePlaneCutStore.getState().picking, "point");
+    assert.equal(useTopoSelection.getState().filter, "vertex");
+    assert.match(promptFor("point"), /\(vertex mode\)/);
+    s.put({ point: [0, 0, 0] });
+    assert.equal(useTopoSelection.getState().filter, "edge");
+    s.setNormalFrom("face");
+    assert.equal(useTopoSelection.getState().filter, "face");
+    assert.match(promptFor("normal", "face"), /\(face mode\)/);
+    s.setNormalFrom("edge");
+    // Esc ends the step: the user's mode and selection are back.
+    s.setPicking(null);
+    assert.equal(useTopoSelection.getState().filter, "solid");
+    assert.deepEqual(useTopoSelection.getState().items.map((r) => r.id), [7]);
+    s.setPicking("p1");
+    assert.equal(useTopoSelection.getState().filter, "vertex");
+    s.close();
+    assert.equal(useTopoSelection.getState().filter, "solid");
+    assert.equal(slotKind("edge"), "edge");
+    assert.equal(slotKind("cells"), "solid");
+  });
+
+  it("Check cells says what changed from the run and which cuts are pending", () => {
+    const now = new Map([
+      [0, { technique: "sweep" }],
+      [1, { technique: "structured" }],
+    ]) as never;
+    const before = new Map([[0, { technique: "sweep" }]]) as never;
+    const journal = [{ id: "f1", op: "partition_cells_by_plane", enabled: true, targets: [], params: { cells: [{ cell: "C143" }] } }] as JournalFeature[];
+    const note = checkNote(now, 0, before, journal, { outcomes: [{ id: "f1", status: "pending" }], cells: new Map(), seeds: new Map() });
+    assert.equal(note, "Checked 2 cells: 1 changed from the run, all structured or sweep; 1 cut pending (C143)");
   });
 
   it("resolves each method's inputs to a plane, or says what is missing", () => {
@@ -183,15 +225,12 @@ describe("splitCellsByPlane", () => {
     assertConforming(out.model);
   });
 
-  it("a plane that misses, and a curved cell, are not split", () => {
+  it("a plane that misses is refused; the preview's section and cut lines", () => {
     const m = model([[0, 0, 0, 1, 1, 1]]);
     const miss = splitCellsByPlane(m, [0], plane([5, 0, 0], [1, 0, 0]));
     assert.ok("error" in miss && miss.skipped[0].status === "miss");
-    const curved: TopoModel = { ...m, faces: m.faces.map((f, i) => (i === 0 ? { ...f, normal: null } : f)) };
-    const out = splitCellsByPlane(curved, [0], plane([0.5, 0, 0], [1, 0, 0]));
-    assert.ok("error" in out && out.skipped[0].status === "curved");
-    const pv = planeCutPreview(indexTopo(curved), [0], plane([0.5, 0, 0], [1, 0, 0]));
-    assert.equal(pv.cells[0].status, "curved");
+    const pv = planeCutPreview(indexTopo(m), [0], plane([0.5, 0, 0], [1, 0, 0]));
+    assert.equal(pv.cells[0].status, "split");
     // The cut lines: the unit square's outline (4 long), the section's area 1.
     let len = 0;
     for (let i = 0; i < pv.lines.length; i += 6) len += Math.hypot(pv.lines[i + 3] - pv.lines[i], pv.lines[i + 4] - pv.lines[i + 1], pv.lines[i + 5] - pv.lines[i + 2]);
@@ -205,7 +244,37 @@ describe("splitCellsByPlane", () => {
     }
     near(area, 1);
   });
+
+  it("splits a cylinder-sided cell along its axis: the circles are crossed twice, both halves closed", () => {
+    const m = cylinder();
+    assert.ok(m.faces.some((f) => !f.normal), "a curved face");
+    const out = splitCellsByPlane(m, [0], plane([0.3, 0, 0], [1, 0, 0]));
+    assert.ok(!("error" in out), JSON.stringify("error" in out ? out : null));
+    assert.equal(out.model.cells.length, 2);
+    const vols = out.model.cells.map((c) => c.volume);
+    near(vols[0] + vols[1], m.cells[0].volume, 1e-3);
+    assert.ok(Math.min(...vols) > 0.1);
+    assertConforming(out.model);
+    // And across the axis.
+    const across = splitCellsByPlane(m, [0], plane([0, 0, 0.5], [0, 0, 1]));
+    assert.ok(!("error" in across));
+    near(across.model.cells.find((c) => c.id === 1)!.volume, m.cells[0].volume / 4, 1e-3);
+  });
 });
+
+/** A closed cylinder (radius 1, height 2, 32 segments): one cell, a curved side. */
+function cylinder(): TopoModel {
+  const n = 32;
+  const p = (i: number, z: number): number[] => [Math.cos((2 * Math.PI * i) / n), Math.sin((2 * Math.PI * i) / n), z];
+  const t: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    t.push(...p(i, 0), ...p(j, 0), ...p(j, 2), ...p(i, 0), ...p(j, 2), ...p(i, 2));
+    t.push(0, 0, 0, ...p(j, 0), ...p(i, 0));
+    t.push(0, 0, 2, ...p(i, 2), ...p(j, 2));
+  }
+  return deriveTopology([{ id: 0, name: "cell:0", positions: new Float32Array(t), attrs: {} }], { owner: "o" });
+}
 
 describe("the journal op partition_cells_by_plane", () => {
   it("records method, resolved plane and cells with locators; replays as a draft; undo by dropping it", () => {
@@ -239,12 +308,15 @@ describe("the journal op partition_cells_by_plane", () => {
     assert.equal(draft.index.model.cells.length, 2);
   });
 
-  it("a curved cell is pending (split by the engine on its next run)", () => {
-    const m = model([[0, 0, 0, 1, 1, 1]]);
-    const base = indexTopo({ ...m, faces: m.faces.map((f, i) => (i === 0 ? { ...f, normal: null } : f)) });
-    const f = planeCutFeature("run-1", base, [0], { method: "point_normal", plane: plane([0.5, 0, 0], [1, 0, 0]) });
+  it("a curved cell splits at once as a draft too; a plane that misses fails, saying so", () => {
+    const base = indexTopo(cylinder());
+    const f = planeCutFeature("run-1", base, [0], { method: "point_normal", plane: plane([0, 0, 1], [0, 0, 1]) });
     const draft = applyTopologyEdits(base, [{ ...f, id: "f1", enabled: true }]);
-    assert.equal(draft.outcomes.get("f1")!.status, "pending");
-    assert.equal(draft.index.model.cells.length, 1);
+    assert.equal(draft.outcomes.get("f1")!.status, "ok");
+    assert.equal(draft.index.model.cells.length, 2);
+    const miss = planeCutFeature("run-1", base, [0], { method: "point_normal", plane: plane([0, 0, 5], [0, 0, 1]) });
+    const out = applyTopologyEdits(base, [{ ...miss, id: "f2", enabled: true }]).outcomes.get("f2")!;
+    assert.equal(out.status, "failed");
+    assert.match(out.message!, /miss/);
   });
 });

@@ -4,7 +4,8 @@
 
 import { create } from "zustand";
 
-import type { Vec3 } from "@/topo/ref";
+import type { TopoKind, TopoRef, Vec3 } from "@/topo/ref";
+import { useTopoSelection } from "@/topo/selectionStore";
 import type { PlaneMethod } from "@/utils/partition/planeSplit";
 
 /** What a click in a pane fills in. */
@@ -35,26 +36,42 @@ export function nextSlot(s: PlaneCutInputs): PlaneCutSlot | null {
   return SLOTS[s.method].find((k) => !filled(k)) ?? null;
 }
 
-/** The step prompt for a slot. */
-export const PROMPTS: Readonly<Record<PlaneCutSlot, string>> = {
-  cells: "Select the cells to partition (click cells), or use the selection",
-  point: "Select a point on the plane (a vertex, a point on an edge or a face), or type it",
-  normal: "Select a straight edge (or a face) for the plane's normal, or type it",
-  p1: "Select the first point on the plane, or type it",
-  p2: "Select the second point, or type it",
-  p3: "Select the third point (not in line with the first two), or type it",
-  edge: "Select an edge: the plane is normal to it, through the point you click on it",
-};
+/** Where the normal is picked from: a straight edge (its direction, the default) or a face. */
+export type NormalFrom = "edge" | "face";
+
+/** The pick mode a step switches the panes to while it waits (vertex hover and ids for a point,
+ *  edge hover for a normal or the edge, face hover for a face normal, cells for the cells). */
+export function slotKind(slot: PlaneCutSlot, normalFrom: NormalFrom = "edge"): TopoKind {
+  return slot === "cells" ? "solid" : slot === "normal" ? normalFrom : slot === "edge" ? "edge" : "vertex";
+}
+
+const MODE_NAMES: Readonly<Record<TopoKind, string>> = { solid: "cell", face: "face", edge: "edge", vertex: "vertex" };
+
+/** The step prompt for a slot, with the pick mode it uses. */
+export function promptFor(slot: PlaneCutSlot, normalFrom: NormalFrom = "edge"): string {
+  const text: Record<PlaneCutSlot, string> = {
+    cells: "Pick the cells to partition, or use the selection",
+    point: "Pick a vertex on the plane (an edge or face point if no vertex is near), or type it",
+    normal: normalFrom === "face" ? "Pick a face: the normal is the face's, or type it" : "Pick a straight edge: the normal is its direction, or type it",
+    p1: "Pick the first point (a vertex), or type it",
+    p2: "Pick the second point (a vertex), or type it",
+    p3: "Pick the third point (a vertex, not in line with the first two), or type it",
+    edge: "Pick an edge where the plane crosses it: the plane is normal to the edge there",
+  };
+  return `${text[slot]} (${MODE_NAMES[slotKind(slot, normalFrom)]} mode)`;
+}
 
 interface PlaneCutState extends PlaneCutInputs {
   readonly open: boolean;
   /** What the next click in a pane gives (null: clicks select as usual). */
   readonly picking: PlaneCutSlot | null;
+  readonly normalFrom: NormalFrom;
   start: (cells: readonly number[]) => void;
   close: () => void;
   /** Set inputs; the pick moves on to the next missing input. */
   put: (p: Partial<PlaneCutInputs>) => void;
   setPicking: (slot: PlaneCutSlot | null) => void;
+  setNormalFrom: (from: NormalFrom) => void;
 }
 
 const empty: PlaneCutInputs = { method: "point_normal", cells: [], point: null, normal: null, points: [null, null, null], edge: null };
@@ -63,6 +80,7 @@ export const usePlaneCutStore = create<PlaneCutState>((set, get) => ({
   ...empty,
   open: false,
   picking: null,
+  normalFrom: "edge",
   start: (cells) => {
     // The method stays what it was last time (Abaqus keeps it too); the inputs start empty.
     const next = { ...empty, method: get().method, cells: [...cells] };
@@ -78,4 +96,22 @@ export const usePlaneCutStore = create<PlaneCutState>((set, get) => ({
     set({ ...p, picking });
   },
   setPicking: (picking) => set({ picking }),
+  setNormalFrom: (normalFrom) => set({ normalFrom, picking: "normal" }),
 }));
+
+// While a step waits for a pick, the panes pick what it needs (with that mode's hover and ids);
+// when the step ends (picked, Esc, panel closed) the user's own pick mode and selection come back.
+let saved: { filter: TopoKind; items: readonly TopoRef[] } | null = null;
+usePlaneCutStore.subscribe((s) => {
+  const want = s.open && s.picking ? slotKind(s.picking, s.normalFrom) : null;
+  const sel = useTopoSelection.getState();
+  if (want) {
+    saved ??= { filter: sel.filter, items: sel.items };
+    if (sel.filter !== want) sel.setFilter(want);
+  } else if (saved) {
+    const back = saved;
+    saved = null;
+    if (sel.filter !== back.filter) sel.setFilter(back.filter);
+    sel.select(back.items, "replace");
+  }
+});

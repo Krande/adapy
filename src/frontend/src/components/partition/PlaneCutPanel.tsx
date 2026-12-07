@@ -9,7 +9,7 @@
 import React, { useEffect, useMemo } from "react";
 
 import { usePartitionStore } from "@/state/partition/partitionStore";
-import { nextSlot, PROMPTS, usePlaneCutStore, type PlaneCutSlot } from "@/state/partition/planeCutStore";
+import { nextSlot, promptFor, usePlaneCutStore, type PlaneCutSlot } from "@/state/partition/planeCutStore";
 import type { Vec3 } from "@/topo/ref";
 import { fanTriangles, planeInBox } from "@/utils/partition/faceOps";
 import { planeCutFeature, planeCutPreview, resolvePlane, type CutPreview, type PlaneMethod } from "@/utils/partition/planeSplit";
@@ -61,6 +61,18 @@ export default function PlaneCutPanel() {
     let p: { cap: Float32Array; lines: Float32Array } | null = null;
     if (preview) p = preview;
     else if (index && plane && typeof plane !== "string") p = { cap: fanTriangles([planeInBox({ n: plane.normal, d: plane.normal[0] * plane.point[0] + plane.normal[1] * plane.point[1] + plane.normal[2] * plane.point[2] }, index.bounds)]), lines: new Float32Array(0) };
+    if (index && plane && typeof plane !== "string") {
+      // A small arrow along the normal, at the plane's point.
+      const b = index.bounds;
+      const len = Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) * 0.04;
+      const [o, n] = [plane.point, plane.normal];
+      const tip = [o[0] + n[0] * len, o[1] + n[1] * len, o[2] + n[2] * len];
+      const side = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+      const barb = (s: number) => [tip[0] - n[0] * len * 0.3 + side[0] * s * len * 0.15, tip[1] - n[1] * len * 0.3 + side[1] * s * len * 0.15, tip[2] - n[2] * len * 0.3 + side[2] * s * len * 0.15];
+      const arrow = [...o, ...tip, ...tip, ...barb(1), ...tip, ...barb(-1)];
+      const base = p ?? { cap: new Float32Array(0), lines: new Float32Array(0) };
+      p = { cap: base.cap, lines: new Float32Array([...base.lines, ...arrow]) };
+    }
     void binding().then((m) => m.setPlaneCutPreview(p)).catch(() => undefined);
   }, [st.open, preview, plane, index]);
   useEffect(() => () => void binding().then((m) => m.setPlaneCutPreview(null)).catch(() => undefined), []);
@@ -82,7 +94,7 @@ export default function PlaneCutPanel() {
 
   if (!st.open) return null;
   const step = st.picking ?? nextSlot(st);
-  const prompt = step ? PROMPTS[step] : "Ready: Apply partitions the cells";
+  const prompt = step ? promptFor(step, st.normalFrom) : "Ready: Apply partitions the cells";
   const split = preview?.cells.filter((c) => c.status === "split").length ?? 0;
   const later = preview?.cells.filter((c) => c.status === "curved" || c.status === "complex") ?? [];
   const missed = preview?.cells.filter((c) => c.status === "miss") ?? [];
@@ -148,6 +160,12 @@ export default function PlaneCutPanel() {
             <button className={btn} disabled={!st.normal} onClick={() => st.normal && st.put({ normal: [-st.normal[0] || 0, -st.normal[1] || 0, -st.normal[2] || 0] })} title="Flip the normal (which side keeps the cell's id)">
               Flip
             </button>
+            <span className="ml-auto text-gray-400">pick from</span>
+            {(["edge", "face"] as const).map((k) => (
+              <button key={k} className={`${btn} ${st.normalFrom === k ? on : ""}`} onClick={() => st.setNormalFrom(k)} title={k === "edge" ? "The normal is a straight edge's direction (edge mode)" : "The normal is a face's (face mode)"} data-testid={`plane-normal-from-${k}`}>
+                {k}
+              </button>
+            ))}
           </div>
         </>
       ) : null}
@@ -183,7 +201,7 @@ export default function PlaneCutPanel() {
             {preview ? (
               <div>
                 {split} cell{split === 1 ? "" : "s"} split now (draft)
-                {later.length ? `; ${later.map((c) => `C${c.cell}`).join(", ")} curved: split on the next run` : ""}
+                {later.length ? `; ${later.map((c) => `C${c.cell}`).join(", ")}: the section does not close, split on the next run` : ""}
                 {missed.length ? `; the plane misses ${missed.map((c) => `C${c.cell}`).join(", ")}` : ""}
               </div>
             ) : null}

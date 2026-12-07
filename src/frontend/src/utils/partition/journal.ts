@@ -31,7 +31,7 @@
 //   partition_cells_by_plane  {run, method: "point_normal" | "three_points" | "normal_to_edge",
 //                  point, normal, points?, edge?: {run, edge, locator, param}, cells: [{run, cell,
 //                  locator}]}: each cell split by the plane (always the resolved point + normal);
-//                  planar cells in the draft, curved ones by the engine (`planeSplit.ts`)
+//                  split at once as a draft, curved faces by their tessellation (`planeSplit.ts`)
 //   trim_by_plane  {control: {run, face, locator, normal}, bodies: [...], remove_side: {cells:
 //                  [{run, cell, locator}]}}: the bodies cut at the control face's plane and the
 //                  cells on the remove side dropped (the draft drops the cells)

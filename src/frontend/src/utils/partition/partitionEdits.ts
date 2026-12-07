@@ -397,11 +397,14 @@ function applyPlaneCut(index: TopoIndex, p: Readonly<Record<string, unknown>>): 
   if (!ids.length) return { outcome: { status: "failed", message: refs.length ? `no cell locator matches this build (${lost.join(", ")})` : "needs at least one cell" } };
   const out = splitCellsByPlane(index.model, ids, { point: p.point, normal: p.normal });
   const later = (s: readonly { cell: number; status: string }[]) => s.filter((x) => x.status === "curved" || x.status === "complex").map((x) => `C${x.cell}`);
+  const missed = out.skipped.filter((x) => x.status === "miss").map((x) => `C${x.cell}`);
   if ("error" in out) {
     const engine = later(out.skipped);
-    return engine.length ? { outcome: { status: "pending", message: `${engine.join(", ")}: split by the partition engine on its next run` } } : { outcome: { status: "failed", message: out.error } };
+    if (engine.length) return { outcome: { status: "pending", message: `${engine.join(", ")} cut queued (the section does not close here: split on the next run)` } };
+    return { outcome: { status: "failed", message: missed.length ? `the plane misses ${missed.join(", ")}: nothing to cut` : out.error } };
   }
-  const parts = [out.split.map((s) => `C${s.cell} -> C${s.cell} + C${s.minus}`).join(", ")];
+  const parts = [out.split.map((s) => `C${s.cell} cut into C${s.cell} + C${s.minus}`).join(", ")];
+  if (missed.length) parts.push(`the plane misses ${missed.join(", ")}`);
   const engine = later(out.skipped);
   if (engine.length) parts.push(`${engine.join(", ")} on the next run`);
   if (lost.length) parts.push(`not found: ${lost.join(", ")}`);

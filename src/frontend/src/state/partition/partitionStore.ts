@@ -229,6 +229,29 @@ export function withReport(model: TopoModel, report: FeedReport | null): TopoMod
   };
 }
 
+/** What "Check cells" did: "Checked 152 cells: 2 changed from the run, 3 neither structured nor
+ *  sweep; 1 cut pending (C143)". Changed: a cell the published run does not have, or of another
+ *  technique there. */
+export function checkNote(
+  now: ReadonlyMap<number, CellClass>,
+  bad: number,
+  before: ReadonlyMap<number, CellClass> | null,
+  journal: readonly JournalFeature[],
+  replay: ReplayResult | null,
+): string {
+  let changed = 0;
+  for (const [id, c] of now) if (!before || before.get(id)?.technique !== c.technique) changed++;
+  const parts = [`${changed} changed from the run`, bad ? `${bad} neither structured nor sweep` : "all structured or sweep"];
+  const outcome = new Map((replay?.outcomes ?? []).map((o) => [o.id, o]));
+  const pending = journal.filter((f) => f.enabled && (f.op === "partition_cells_by_plane" || f.op === "trim_by_plane") && outcome.get(f.id)?.status === "pending");
+  const cells = pending.flatMap((f) => {
+    const list = (f.op === "trim_by_plane" ? (f.params.remove_side as { cells?: unknown[] } | undefined)?.cells : f.params.cells) ?? [];
+    return (list as { cell?: unknown }[]).map((c) => String(c?.cell ?? "?"));
+  });
+  const tail = pending.length ? `; ${pending.length} cut${pending.length === 1 ? "" : "s"} pending (${cells.join(", ")})` : "";
+  return `Checked ${now.size} cells: ${parts.join(", ")}${tail}`;
+}
+
 /** The journal replayed over the draft, the topology edits' outcomes from the draft. */
 function replayOver(draft: DraftResult, journal: readonly JournalFeature[]): ReplayResult {
   const r = replayJournal(draft.index, journal);
@@ -359,11 +382,14 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
     checkCells: () => {
       const index = get().index;
       if (!index) return;
+      // Against the published run: what the draft's edits changed.
+      const base = get().baseIndex;
+      const before = base && base !== index ? classifyCells(base.model) : get().cellClasses;
       const cellClasses = classifyCells(index.model);
       let bad = 0;
       for (const c of cellClasses.values()) if (c.technique !== "structured" && c.technique !== "sweep") bad++;
       get().setColourBy("check");
-      set({ cellClasses, editNote: `Checked ${cellClasses.size} cells: ${bad ? `${bad} neither structured nor sweep` : "all structured or sweep"}` });
+      set({ cellClasses, editNote: checkNote(cellClasses, bad, before, get().doc?.journal ?? [], get().replay) });
     },
     revertEdits: () => {
       const { doc, publishedJournal } = get();
