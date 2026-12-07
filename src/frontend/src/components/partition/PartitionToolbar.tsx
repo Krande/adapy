@@ -21,6 +21,7 @@ import { ignoreAction } from "@/utils/partition/excludes";
 import { toggleIgnoreSelected, useIgnoreTargets } from "./ignoreActions";
 import { toggleSide, useSideHidden } from "./sidePanel";
 import { currentScope } from "@/utils/systems/systems";
+import { OverflowRow, type OverflowItem } from "@/layout/OverflowRow";
 
 // The Studio binding (renderer code) is loaded on use: this toolbar stays light.
 const binding = () => import("./studioBinding");
@@ -143,6 +144,76 @@ export function PaneToggles({ panes, onToggle }: { panes: Readonly<Record<PaneId
   );
 }
 
+/** One action of the Tools menu. */
+interface ToolAction {
+  readonly label: string;
+  readonly disabled?: boolean;
+  readonly title?: string;
+  readonly run?: () => void;
+  readonly separator?: boolean;
+}
+
+/** The less used tools: a menu in the row (drawn fixed, so the row's clip does not cut it), plain
+ *  buttons in the More panel. */
+export function ToolsMenu({ actions, place }: { actions: readonly ToolAction[]; place: "row" | "panel" }) {
+  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!at) return;
+    const close = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setAt(null);
+    };
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setAt(null);
+    window.addEventListener("pointerdown", close, { capture: true });
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("pointerdown", close, { capture: true });
+      window.removeEventListener("keydown", esc);
+    };
+  }, [at]);
+  const list = (onDone: () => void) =>
+    actions.map((a, i) =>
+      a.separator ? (
+        <div key={i} className="border-t border-gray-700 my-1" />
+      ) : (
+        <button
+          key={i}
+          className={item}
+          disabled={a.disabled}
+          title={a.title}
+          onClick={() => {
+            a.run?.();
+            onDone();
+          }}
+        >
+          {a.label}
+        </button>
+      ),
+    );
+  if (place === "panel") return <div className="flex flex-col min-w-[14rem]" role="group" aria-label="Tools">{list(() => undefined)}</div>;
+  return (
+    <div ref={ref}>
+      <button
+        className={btn}
+        aria-haspopup="menu"
+        aria-expanded={!!at}
+        data-testid="toolbar-tools"
+        onClick={(e) => {
+          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          setAt(at ? null : { left: Math.max(4, r.right - 224), top: r.bottom + 4 });
+        }}
+      >
+        Tools ▾
+      </button>
+      {at ? (
+        <div className="fixed z-50 w-56 rounded border border-gray-600 bg-gray-800 py-1 shadow-lg" style={at} role="menu" data-testid="toolbar-tools-menu">
+          {list(() => setAt(null))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export default function PartitionToolbar({ editable }: { editable: boolean }) {
   const filter = useTopoSelection((s) => s.filter);
   const items = useTopoSelection((s) => s.items);
@@ -156,16 +227,6 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
   const inputSelection = usePartitionStore((s) => s.inputSelection);
   const excludes = usePartitionStore((s) => s.excludes);
   const planes = useSectionStore((s) => s.planes);
-  const [menu, setMenu] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!menu) return;
-    const close = (e: PointerEvent) => {
-      if (!menuRef.current?.contains(e.target as Node)) setMenu(false);
-    };
-    window.addEventListener("pointerdown", close);
-    return () => window.removeEventListener("pointerdown", close);
-  }, [menu]);
   const st = usePartitionStore.getState();
   if (!index) return null;
   const owner = index.model.owner;
@@ -176,64 +237,95 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
   const face = faces.length ? index.face(faces[faces.length - 1]) : undefined;
   const b = index.bounds;
   const centre: [number, number, number] = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2];
-  return (
-    <div className="flex items-center gap-x-2 px-2 py-0.5 text-[11px] text-white bg-gray-900/95 border-b border-gray-700 whitespace-nowrap overflow-x-auto" data-testid="partition-toolbar">
-      <SideToggle />
-      <span className="flex items-center gap-0.5">
-        {TOPO_KINDS.map((k) => (
-          <button key={k} className={`${btn} ${filter === k ? on : ""}`} onClick={() => useTopoSelection.getState().setFilter(k)} title={`Pick ${KIND_LABELS[k].toLowerCase()}s (Tab cycles)`}>
-            {KIND_LABELS[k]}
-          </button>
-        ))}
-      </span>
-      <span className="flex items-center gap-0.5">
-        <button className={btn} disabled={!target.length} onClick={() => st.setView(isolateCells(all, target))} title="Isolate the selected cells">Iso</button>
-        <button className={btn} disabled={!target.length} onClick={() => st.setView(hideCells(view, target))} title="Hide the selected cells">Hide</button>
-        <button className={btn} disabled={!target.length} onClick={() => st.setView(ghostOthers(all, view, target))} title="Ghost every other cell">Ghost</button>
-        <button className={btn} onClick={() => void binding().then((m) => m.paneVisibility.showAll())} title="Show everything hidden, in every pane (Shift+U)">All</button>
-        <button className={btn} disabled={!target.length && !inputSelection.length} onClick={() => void binding().then((m) => m.paneVisibility.hideSelection())} title="Hide the selection in every pane (Shift+H)">Hide sel.</button>
-      </span>
-      <button className={btn} onClick={() => addClipPlane(centre, [0, 0, -1], "Z")} title="Add a clip plane through the model centre">+Clip</button>
-      <select className="bg-gray-800 border border-gray-600 rounded px-1" value={colourBy} onChange={(e) => st.setColourBy(e.target.value as ColourBy)} title="Colour cells by">
-        <option value="technique">Technique</option>
-        <option value="check">Cell check</option>
-        <option value="source">Plate</option>
-        <option value="layers">Layers</option>
-        <option value="sliver">Sliver</option>
-        <option value="diff">Diff vs previous run</option>
-      </select>
-      <button className={btn} onClick={() => st.checkCells()} title="Check every cell's mesh technique (structured / sweep / free / no hex) and colour by it" data-testid="check-cells">
-        Check cells
-      </button>
-      <PendingEdits />
-      <PaneToggles panes={panes} onToggle={(p) => st.togglePane(p)} />
-      <button className={`${btn} ${labels ? on : ""}`} onClick={() => st.set({ labels: !labels })} title="Id labels for the selection">Ids</button>
-      <IgnoreButton />
-      {excludes !== null ? (
-        <button className={`${btn} ${selectIgnored ? on : ""}`} onClick={() => st.set({ selectIgnored: !selectIgnored })} title="Let ignored input bodies be picked (to un-ignore them)" data-testid="select-ignored">
-          Select ignored
+  const tools: ToolAction[] = [
+    { label: "Isolate with neighbours", disabled: !target.length, run: () => st.setView(isolateCells(all, [...target, ...neighbourCells(index.model, target)])) },
+    { label: "Snap clip plane to face", disabled: !face?.normal, run: () => face?.normal && snapClipToFace(face.point, face.normal) },
+    { label: "Flip clip plane", disabled: !planes.length, run: () => flipActiveClip() },
+    { label: "Clear clip planes", disabled: !planes.length, run: () => clearClips() },
+    { label: `${labelsAll ? "✓ " : ""}Ids of all edges and vertices`, disabled: !labels, run: () => st.set({ labelsAll: !labelsAll }) },
+    { label: "", separator: true },
+    { label: "Recompute", disabled: true, title: "The partition engine is not in adapy yet (fem_partition)" },
+    { label: "Mesh", disabled: true, title: "Meshing is not wired yet (fem_mesh)" },
+  ];
+  // Higher priority stays in the row longer; the rest folds into "More", lowest first.
+  const row: OverflowItem[] = [
+    { id: "side", priority: 100, render: () => <SideToggle /> },
+    {
+      id: "pick",
+      priority: 95,
+      render: () => (
+        <span className="flex items-center gap-0.5">
+          {TOPO_KINDS.map((k) => (
+            <button key={k} className={`${btn} ${filter === k ? on : ""}`} onClick={() => useTopoSelection.getState().setFilter(k)} title={`Pick ${KIND_LABELS[k].toLowerCase()}s (Tab cycles)`}>
+              {KIND_LABELS[k]}
+            </button>
+          ))}
+        </span>
+      ),
+    },
+    {
+      id: "show",
+      priority: 60,
+      render: () => (
+        <span className="flex items-center gap-0.5">
+          <button className={btn} disabled={!target.length} onClick={() => st.setView(isolateCells(all, target))} title="Isolate the selected cells">Iso</button>
+          <button className={btn} disabled={!target.length} onClick={() => st.setView(hideCells(view, target))} title="Hide the selected cells">Hide</button>
+          <button className={btn} disabled={!target.length} onClick={() => st.setView(ghostOthers(all, view, target))} title="Ghost every other cell">Ghost</button>
+          <button className={btn} onClick={() => void binding().then((m) => m.paneVisibility.showAll())} title="Show everything hidden, in every pane (Shift+U)">All</button>
+          <button className={btn} disabled={!target.length && !inputSelection.length} onClick={() => void binding().then((m) => m.paneVisibility.hideSelection())} title="Hide the selection in every pane (Shift+H)">Hide sel.</button>
+        </span>
+      ),
+    },
+    { id: "clip", priority: 35, render: () => <button className={btn} onClick={() => addClipPlane(centre, [0, 0, -1], "Z")} title="Add a clip plane through the model centre">+Clip</button> },
+    {
+      id: "colour",
+      priority: 70,
+      render: () => (
+        <select className="bg-gray-800 border border-gray-600 rounded px-1" value={colourBy} onChange={(e) => st.setColourBy(e.target.value as ColourBy)} title="Colour cells by" data-testid="colour-by">
+          <option value="technique">Technique</option>
+          <option value="check">Cell check</option>
+          <option value="source">Plate</option>
+          <option value="layers">Layers</option>
+          <option value="sliver">Sliver</option>
+          <option value="diff">Diff vs previous run</option>
+        </select>
+      ),
+    },
+    {
+      id: "check",
+      priority: 90,
+      render: () => (
+        <button className={btn} onClick={() => st.checkCells()} title="Check every cell's mesh technique (structured / sweep / free / no hex) and colour by it" data-testid="check-cells">
+          Check cells
         </button>
-      ) : null}
-      <span className="ml-auto flex items-center gap-1">
-        <SaveButton editable={editable} />
-        <div className="relative" ref={menuRef}>
-          <button className={btn} onClick={() => setMenu((m) => !m)} aria-haspopup="menu" aria-expanded={menu} data-testid="toolbar-more">
-            More ▾
-          </button>
-          {menu ? (
-            <div className="absolute right-0 top-full mt-1 z-30 min-w-[14rem] rounded border border-gray-600 bg-gray-800 py-1 shadow-lg" role="menu">
-              <button className={item} disabled={!target.length} onClick={() => st.setView(isolateCells(all, [...target, ...neighbourCells(index.model, target)]))}>Isolate with neighbours</button>
-              <button className={item} disabled={!face?.normal} onClick={() => face?.normal && snapClipToFace(face.point, face.normal)}>Snap clip plane to face</button>
-              <button className={item} disabled={!planes.length} onClick={() => flipActiveClip()}>Flip clip plane</button>
-              <button className={item} disabled={!planes.length} onClick={() => clearClips()}>Clear clip planes</button>
-              <button className={item} disabled={!labels} onClick={() => st.set({ labelsAll: !labelsAll })}>{labelsAll ? "✓ " : ""}Ids of all edges and vertices</button>
-              <div className="border-t border-gray-700 my-1" />
-              <button className={item} disabled title="The partition engine is not in adapy yet (fem_partition)">Recompute</button>
-              <button className={item} disabled title="Meshing is not wired yet (fem_mesh)">Mesh</button>
-            </div>
-          ) : null}
-        </div>
-      </span>
-    </div>
+      ),
+    },
+    { id: "pending", priority: 90, render: () => <PendingEdits /> },
+    { id: "panes", priority: 50, render: () => <PaneToggles panes={panes} onToggle={(p) => st.togglePane(p)} /> },
+    { id: "ids", priority: 40, render: () => <button className={`${btn} ${labels ? on : ""}`} onClick={() => st.set({ labels: !labels })} title="Id labels for the selection" data-keep-open>Ids</button> },
+    { id: "ignore", priority: 45, render: () => <IgnoreButton /> },
+    ...(excludes !== null
+      ? [
+          {
+            id: "select-ignored",
+            priority: 30,
+            render: () => (
+              <button className={`${btn} ${selectIgnored ? on : ""}`} onClick={() => st.set({ selectIgnored: !selectIgnored })} title="Let ignored input bodies be picked (to un-ignore them)" data-testid="select-ignored" data-keep-open>
+                Select ignored
+              </button>
+            ),
+          },
+        ]
+      : []),
+    { id: "save", priority: 85, render: () => <span className="flex items-center gap-1" data-keep-open><SaveButton editable={editable} /></span> },
+    { id: "tools", priority: 20, render: (place) => <ToolsMenu actions={tools} place={place} /> },
+  ];
+  return (
+    <OverflowRow
+      items={row}
+      className="px-2 py-0.5 text-[11px] text-white bg-gray-900/95 border-b border-gray-700"
+      buttonClassName={btn}
+      testId="partition-toolbar"
+    />
   );
 }
