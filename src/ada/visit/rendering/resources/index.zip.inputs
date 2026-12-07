@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 237379780ec6330cf579459d10eb2dedb2179705cc82cbd05d065b5c730ae884
-bundle-sha256 8301adc8bd082a1738ba4769fa33f54c95b979fa475467afdbcf9748e6d8de41
+inputs-sha256 730147326323d7d4c3118642897129fcc68106c3882d48b1af2c54fb5f41b091
+bundle-sha256 9b5c5884e073282c741bd6344c56a6cb2df8f074960ff07503715ce10925b301
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -366,6 +366,7 @@ src/frontend/src/components/info_box_selected_object/objectInfoOptions.ts 45cb78
 src/frontend/src/components/info_box_selected_object/selectionSnapshot.ts 49775091e5f838464c1ddeb2589bd9e9b6c7e838
 src/frontend/src/components/info_box_selected_object/useSelectionSnapshot.ts f49e00e315863687d833cd042196b4cc510ddfe8
 src/frontend/src/components/layers/LayersPanel.tsx 96e59808d181e66eca5527b1ff59bbc9293f2a98
+src/frontend/src/components/localBridge/LocalBridge.tsx 5779b206d6ae5a23efbef317774090bcccb86f4d
 src/frontend/src/components/models/ModelActionButtons.tsx 0e882bc7e69ca442eae51a5db33e3de5dfee01e3
 src/frontend/src/components/models/ModelActionsBar.tsx 87ad4d84efdfbc136a224adb2d3bd5996a19e16b
 src/frontend/src/components/navButton.ts 4a595cdc4b7bb861b574641f645ba4c57242575a
@@ -390,7 +391,7 @@ src/frontend/src/components/options/ToolbarButtonsOptions.tsx 415f7d22ca43b96f91
 src/frontend/src/components/options/localJobs.ts 1c42ee43514a4093f54652fe18618718e73adb0e
 src/frontend/src/components/options/useLocalJobs.ts a1ac1da32cdee0bd04062794a9214614d700f0f8
 src/frontend/src/components/partition/FaceOpsDialog.tsx 105666216d855e967be2dcfd94e7f510e0f3f99b
-src/frontend/src/components/partition/FeedBar.tsx f68b7fb66ed79d87a07d94c543fd99a595f721b6
+src/frontend/src/components/partition/FeedBar.tsx eb6c5dd8eaf229b93d681016a0bb136f8ebbfc56
 src/frontend/src/components/partition/IgnorePanel.tsx 3b9a26a7cb35a40028101940bfc17dde8e8d68de
 src/frontend/src/components/partition/MeshQualityInspector.tsx 977037370b8f73377dfbbcda2d92b3d1ca238716
 src/frontend/src/components/partition/PaneStage.tsx c27e805fd6e86955e027f11e79a76ea4b5871fc3
@@ -842,6 +843,7 @@ src/frontend/src/services/api/fea.ts aaebbf81dbfb3bdad82d1726ecfe0710f7d51eac
 src/frontend/src/services/api/files.ts f9ca0545d8854958c806c1d7ffbd629e8d783c4f
 src/frontend/src/services/api/geometryCompare.ts 130336a08b2439cafc55e46b70e1c7e4fba24f84
 src/frontend/src/services/api/issueReports.ts de8af1ca5bd79e3b6d4885715baafe4fca280364
+src/frontend/src/services/api/localBridge.ts cac7428f7ae27f3e1c82ec8996fd5358367654d9
 src/frontend/src/services/api/localJobs.ts 380c7c76c7dc160ce2b7abdb9ac4d64285e7d052
 src/frontend/src/services/api/metrics.ts 21a548edc37fdeb46d89df8c05084ec1c9954cba
 src/frontend/src/services/api/modelActions.ts d14c830fd1417de9013e83f5528137ec808462d7
@@ -937,6 +939,7 @@ src/frontend/src/services/fuzzy.ts 1ec9acd7b377eddd7a2e17359f012f8acd778752
 src/frontend/src/services/galleryFolder.ts 4333d615fc2d197fa9f0f615162b92cba0d32f3f
 src/frontend/src/services/groupSourceDeps.ts 91822eaa1b3322c49102bb691a8316978427dd0f
 src/frontend/src/services/jobTracking.ts 5c40b2e0225b008d8099783afef4dfce147317bd
+src/frontend/src/services/localBridge/logic.ts d9bfb1dba6c477694674d7c5c6302248b06a3b3d
 src/frontend/src/services/localViewer.ts c431b82a2a16095d5de47ad5a422419b3f217f26
 src/frontend/src/services/operationTracking.ts 5cd368216747855d40f8aa1dc33cde8460b5ac0d
 src/frontend/src/services/partitionFeed.ts 358b53dd4224f4be9b964c287beb654389c9f6fd
@@ -1088,6 +1091,7 @@ src/frontend/src/state/layersPanelStore.ts 0cb6753e5ce2289ba846d8a5e1faac1c26a56
 src/frontend/src/state/legacyPersist.ts 5bf59c0eb6fdc2ee8d15f1370d0de6562dcc8d74
 src/frontend/src/state/lineageStore.ts 40acd82e626fb45b0641f86d114c0d6fd559c45f
 src/frontend/src/state/loadQueueStore.ts 7a00f525292c1738f989e58fecdc9e3dea5f3b1b
+src/frontend/src/state/localBridgeStore.ts 4e8955b0697feb88e477f4952e298ac3ccb827d7
 src/frontend/src/state/meStore.ts f1dfcf38520c57f1eba613c5e45fc7a11c5166ed
 src/frontend/src/state/measureStore.ts d0a13ca4d58f25085b998d531931d8cf7454ab5f
 src/frontend/src/state/meshPanelStore.ts 70cebbdb1694f99be3c7243c65f42d3bb6031dde
