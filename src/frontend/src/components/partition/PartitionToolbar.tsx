@@ -17,6 +17,7 @@ import { TOPO_KINDS, type TopoKind } from "@/topo/ref";
 import { selectedIds, useTopoSelection } from "@/topo/selectionStore";
 import { feedbackBody } from "@/utils/partition/feedback";
 import { pendingEdits } from "@/utils/partition/partitionEdits";
+import { SHOW_LABELS, type ShowLayers } from "@/utils/partition/showLayers";
 import { ignoreAction } from "@/utils/partition/excludes";
 import { toggleIgnoreSelected, useIgnoreTargets } from "./ignoreActions";
 import { toggleSide, useSideHidden } from "./sidePanel";
@@ -223,6 +224,7 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
   const panes = usePartitionStore((s) => s.panes);
   const labels = usePartitionStore((s) => s.labels);
   const labelsAll = usePartitionStore((s) => s.labelsAll);
+  const show = usePartitionStore((s) => s.show);
   const selectIgnored = usePartitionStore((s) => s.selectIgnored);
   const inputSelection = usePartitionStore((s) => s.inputSelection);
   const excludes = usePartitionStore((s) => s.excludes);
@@ -302,7 +304,24 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
     },
     { id: "pending", priority: 90, render: () => <PendingEdits /> },
     { id: "panes", priority: 50, render: () => <PaneToggles panes={panes} onToggle={(p) => st.togglePane(p)} /> },
-    { id: "ids", priority: 40, render: () => <button className={`${btn} ${labels ? on : ""}`} onClick={() => st.set({ labels: !labels })} title="Id labels for the selection" data-keep-open>Ids</button> },
+    {
+      id: "show-layers",
+      priority: 40,
+      render: () => (
+        <span className="flex items-center gap-0.5" role="group" aria-label="Show" data-testid="show-group" data-keep-open>
+          <span className="text-gray-400 mr-0.5">Show</span>
+          {(Object.keys(SHOW_LABELS) as (keyof ShowLayers)[]).map((k) => {
+            // (the check colours are the colouring itself: on while Colour by is Cell check)
+            const v = k === "checkColours" ? colourBy === "check" : show[k];
+            return (
+              <button key={k} className={`${btn} ${v ? on : ""}`} aria-pressed={v} onClick={() => st.setShow({ [k]: !v })} data-testid={`show-${k}`} title={`${SHOW_LABELS[k]}: ${v ? "shown" : "hidden"}`}>
+                {SHOW_LABELS[k]}
+              </button>
+            );
+          })}
+        </span>
+      ),
+    },
     { id: "ignore", priority: 45, render: () => <IgnoreButton /> },
     ...(excludes !== null
       ? [

@@ -31,6 +31,7 @@ import { loadPartitionTopology, type Unresolved } from "@/utils/partition/load";
 import { loadInputTopo, type InputTopo } from "@/utils/partition/inputTopo";
 import { recordViewerAction, type StateSlice } from "@/utils/scene/viewerHistory";
 import { classifyCells, type CellClass } from "@/utils/partition/cellClassify";
+import { loadShow, saveShow, type ShowLayers } from "@/utils/partition/showLayers";
 import { applyTopologyEdits, removeFaceFeature, removeFaceRefusal, topologyKey, type DraftResult } from "@/utils/partition/partitionEdits";
 
 export type ColourBy = "technique" | "check" | "source" | "layers" | "sliver" | "diff";
@@ -68,6 +69,9 @@ export interface PartitionState {
   cellClasses: ReadonlyMap<number, CellClass> | null;
   /** The last edit's or check's message (a refused removal says why). */
   editNote: string | null;
+  /** What the partition pane's overlay draws (the toolbar's Show group), remembered per viewer. */
+  show: ShowLayers;
+  setShow: (patch: Partial<ShowLayers>) => void;
   /** Remove internal face `faceId` (merging its cells): null, or why it cannot. */
   removePartitionFace: (faceId: number) => string | null;
   /** Check every cell again, and colour by the check. */
@@ -229,7 +233,8 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
   };
   return {
     ...initial,
-    open: ({ key, partitionJson, glb, meshGlb, inputGlb, inputTopoGlb, feed }) => {
+    show: loadShow(),
+    open:({ key, partitionJson, glb, meshGlb, inputGlb, inputTopoGlb, feed }) => {
       try {
         const name = feed ? feed.runId : key.slice(key.lastIndexOf("/") + 1).replace(/\.partition\.json$/i, "");
         const doc = partitionJson ? parsePartitionFile(partitionJson, name) : parsePartitionFile({ schema: "ada.hexpipe/partition-doc@1", name, journal: [], options: {}, result: {} }, name);
@@ -245,6 +250,10 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
           // A new run of the same feed keeps how it is looked at.
           ...(feed && keep.feed ? { panes: keep.panes, colourBy: keep.colourBy, labels: keep.labels, linkSelection: keep.linkSelection } : {}),
           panes: usePartitionPanelStore.getState().panes,
+          // The Show group's choices are the viewer's own, kept across runs.
+          show: keep.show,
+          labels: keep.show.labels,
+          ...(keep.show.checkColours ? { colourBy: "check" as ColourBy } : {}),
           excludes: keep.excludes,
           selectIgnored: keep.selectIgnored,
           key,
@@ -324,7 +333,8 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
       const cellClasses = classifyCells(index.model);
       let bad = 0;
       for (const c of cellClasses.values()) if (c.technique !== "structured" && c.technique !== "sweep") bad++;
-      set({ cellClasses, colourBy: "check", editNote: `Checked ${cellClasses.size} cells: ${bad ? `${bad} neither structured nor sweep` : "all structured or sweep"}` });
+      get().setColourBy("check");
+      set({ cellClasses, editNote: `Checked ${cellClasses.size} cells: ${bad ? `${bad} neither structured nor sweep` : "all structured or sweep"}` });
     },
     revertEdits: () => {
       const { doc, publishedJournal } = get();
@@ -332,7 +342,18 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
       setJournal(publishedJournal);
       set({ editNote: "Reverted to the published run" });
     },
-    setColourBy: (colourBy) => set({ colourBy }),
+    setColourBy: (colourBy) => {
+      const show = { ...get().show, checkColours: colourBy === "check" };
+      if (show.checkColours !== get().show.checkColours) saveShow(show);
+      set({ colourBy, show });
+    },
+    setShow: (patch) => {
+      const show = { ...get().show, ...patch };
+      saveShow(show);
+      const cur = get().colourBy;
+      const colourBy: ColourBy = patch.checkColours === undefined ? cur : patch.checkColours ? "check" : cur === "check" ? "technique" : cur;
+      set({ show, labels: show.labels, colourBy });
+    },
     togglePane: (p) => usePartitionPanelStore.getState().togglePane(p),
     set: (patch) => set(patch),
     frameRefs: (refs) => set({ frame: { refs, at: Date.now() } }),

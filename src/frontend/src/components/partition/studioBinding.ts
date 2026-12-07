@@ -25,12 +25,13 @@ import { useSectionStore } from "@/state/sectionStore";
 import { useTreeViewStore } from "@/state/treeViewStore";
 import { useViewerHistoryStore } from "@/state/viewerHistoryStore";
 import { keptByClips } from "@/topo/clipTool";
-import type { TopoIndex } from "@/topo/model";
+import type { TopoCell, TopoIndex } from "@/topo/model";
 import { cycleLabel, pickCandidates, pixelRay, rayHits, screenNearestEdge, screenNearestVertex, verticesOfEdges } from "@/topo/pick";
 import type { TopoKind, TopoRef, Vec3 } from "@/topo/ref";
-import { useTopoSelection } from "@/topo/selectionStore";
+import { selectedIds, useTopoSelection } from "@/topo/selectionStore";
 import { encodeStudioGlb } from "@/topo/studioGlb";
 import { cellsByColour, cellTechnique } from "@/utils/partition/cellColours";
+import { arrowCells } from "@/utils/partition/showLayers";
 import { entityId } from "@/utils/partition/reference";
 import { bodyOf, inputEntityId } from "@/utils/partition/inputTopo";
 import { clickGoesToTopology } from "@/utils/partition/pickGesture";
@@ -431,22 +432,32 @@ export function applyOverlays(): void {
       const p = index.edge(id)!.polyline;
       for (let i = 0; i + 5 < p.length; i += 3) seg.push(p[i], p[i + 1], p[i + 2], p[i + 3], p[i + 4], p[i + 5]);
     }
-    if (seg.length) layer.addLines({ segments: new Float32Array(seg), color: [0.08, 0.09, 0.1], widthPx: 1, clipped: true, matrix, fitted: false });
+    if (seg.length && s.show.edges) layer.addLines({ segments: new Float32Array(seg), color: [0.08, 0.09, 0.1], widthPx: 1, clipped: true, matrix, fitted: false });
     // Seed ticks: free seeds blue, constrained red.
     const free: number[] = [];
     const pinned: number[] = [];
-    for (const [id, seed] of s.replay?.seeds ?? []) {
+    for (const [id, seed] of s.show.seeds ? (s.replay?.seeds ?? []) : []) {
       if (!edgeIds.includes(id)) continue;
       for (const pt of pointsAlong(index.edge(id)!.polyline, seed.n)) (seed.constraint === "free" ? free : pinned).push(...pt);
     }
     if (free.length) layer.addPoints({ positions: new Float32Array(free), color: [0.08, 0.4, 0.75], sizePx: 5, clipped: true, matrix, fitted: false });
     if (pinned.length) layer.addPoints({ positions: new Float32Array(pinned), color: [0.72, 0.11, 0.11], sizePx: 8, clipped: true, matrix, fitted: false });
-    // Sweep arrows (a shaft and two barbs) on swept cells.
+    // Sweep arrows (a shaft and two barbs): on swept cells when the Show group asks for them; while
+    // the cell check colours the cells, on the selected cells (the check's own direction).
     const arrows: number[] = [];
     const scale = Math.hypot(index.bounds[3] - index.bounds[0], index.bounds[4] - index.bounds[1], index.bounds[5] - index.bounds[2]);
+    const checking = s.colourBy === "check";
+    const dirOf = (c: TopoCell): Vec3 | null | undefined => (checking ? (s.cellClasses?.get(c.id)?.sweep_dir ?? null) : (c.attrs.sweep_dir as Vec3 | null | undefined));
+    const selCells = new Set(selectedIds(useTopoSelection.getState().items, index.model.owner, "solid"));
+    const withArrow = new Set(
+      arrowCells(
+        index.model.cells.filter((c) => shownCells.has(c.id)).map((c) => ({ id: c.id, swept: checking ? !!dirOf(c) : cellTechnique(index, s.replay?.cells ?? new Map(), c.id) === "sweep" })),
+        { arrows: s.show.arrows, checking, selected: selCells },
+      ),
+    );
     for (const c of index.model.cells) {
-      if (!shownCells.has(c.id) || cellTechnique(index, s.replay?.cells ?? new Map(), c.id) !== "sweep") continue;
-      const d = c.attrs.sweep_dir as Vec3 | null | undefined;
+      if (!withArrow.has(c.id)) continue;
+      const d = dirOf(c);
       if (!d) continue;
       const len = Math.max(Number(c.attrs.thickness ?? 0), scale * 0.03);
       const a: Vec3 = [c.point[0] - (d[0] * len) / 2, c.point[1] - (d[1] * len) / 2, c.point[2] - (d[2] * len) / 2];
@@ -979,7 +990,7 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
       if (s.view !== prev.view || s.colourBy !== prev.colourBy || s.replay !== prev.replay || s.feed !== prev.feed || s.excludes !== prev.excludes || s.selectIgnored !== prev.selectIgnored || s.doc !== prev.doc || s.inputTopo !== prev.inputTopo || s.cellClasses !== prev.cellClasses) {
         applyStyle();
         applyOverlays();
-      } else if (s.labels !== prev.labels || s.labelsAll !== prev.labelsAll) applyOverlays();
+      } else if (s.labels !== prev.labels || s.labelsAll !== prev.labelsAll || s.show !== prev.show) applyOverlays();
       if (s.frame && s.frame !== prev.frame) frame(s.frame.refs);
     }),
     useCreviceStore.subscribe(() => applyOverlays()),
