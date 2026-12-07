@@ -10,6 +10,7 @@
 // (`defaultPrevented`) is left alone.
 
 import type { PanelId } from "./panel";
+import { shortcutOffInMode } from "./commands";
 import { listShortcuts, matchShortcut } from "./shortcuts";
 
 /** Inputs that take no typing: a key pressed while one has focus (a checkbox just
@@ -34,6 +35,8 @@ function onKey(e: KeyboardEvent): void {
   const toggle = toggles[toggles.length - 1];
   const hit = matchShortcut(e, listShortcuts(toggle));
   if (!hit || (e.repeat && !hit.repeat)) return;
+  // A tool the active mode leaves off the rail: its key does nothing there either.
+  if (shortcutOffInMode(hit.id)) return;
   let handled: void | boolean = true;
   try {
     handled = hit.run();
