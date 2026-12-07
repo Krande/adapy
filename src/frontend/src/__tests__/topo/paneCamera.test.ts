@@ -7,6 +7,7 @@ import { linkCameras, offsetMatrix, paneOffset } from "@/utils/partition/paneCam
 import { dragSplitter, equalSizes, loadPaneLayout, MIN_PANE, normaliseSizes, PANE_SIZES_KEY, savePaneLayout } from "@/utils/partition/paneSizes";
 import type { ViewportCameraPose } from "@/viewport/api/viewportApi";
 import { rolledUpAxis, rollOf } from "@/utils/camera/roll";
+import { nativeViewPose, WORLD_UP } from "@/viewport/native/viewPose";
 
 /** Project a model point through a pane: world = model + offset (the overlay's matrix), then a
  *  pinhole camera looking down -z from above the pane's own target. */
@@ -160,5 +161,42 @@ describe("resizable pane windows", () => {
     const throwing = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } };
     assert.deepEqual(loadPaneLayout(throwing), { sizes: {}, maximised: null });
     savePaneLayout({ sizes: {}, maximised: null }, throwing);
+  });
+});
+describe("3D-mouse roll across the native panes", () => {
+  /** A pane as the three.js-free viewport is: the renderer keeps eye, target and its camera's own up;
+   *  `cameraPose` is NativeScene.viewPose (nativeViewPose) and `setCameraPose` rolls the world's up,
+   *  as NativeScene.setCameraPose does; the change fires on every set. */
+  function nativePane() {
+    const cam = { eye: [0, -10, 2] as number[], target: [0, 0, 0] as number[], up: [0, 0, 1] as number[], fov: 40 };
+    const listeners = new Set<() => void>();
+    return {
+      cam,
+      cameraPose: () => nativeViewPose(cam),
+      setCameraPose: (eye: readonly number[], target: readonly number[], roll: number) => {
+        cam.eye = [...eye];
+        cam.target = [...target];
+        cam.up = [...rolledUpAxis(eye, target, WORLD_UP, roll)];
+        listeners.forEach((f) => f());
+      },
+      setCameraFov: () => {},
+      onCameraChange: (f: () => void) => (listeners.add(f), () => void listeners.delete(f)),
+    };
+  }
+
+  it("a roll the 3D mouse writes on one pane reaches the others' cameras", () => {
+    const panes = [nativePane(), nativePane(), nativePane()];
+    const off = linkCameras(panes);
+    // The pose driver: read the pose, write it back moved, with the roll it keeps (0.5 rad).
+    const p = panes[0].cameraPose();
+    panes[0].setCameraPose([1, -10, 3], p.target, 0.5);
+    for (const pane of panes) {
+      assert.ok(Math.abs(rollOf(pane.cam.eye, pane.cam.target, pane.cam.up) - 0.5) < 1e-9, `rolled: ${pane.cam.up}`);
+      assert.ok(Math.abs((pane.cameraPose().roll ?? 0) - 0.5) < 1e-9);
+      assert.deepEqual(pane.cam.eye, [1, -10, 3]);
+    }
+    // The pose still reports the world's up (what the 3D mouse turns about): no double roll.
+    assert.deepEqual(panes[1].cameraPose().up, [0, 0, 1]);
+    off();
   });
 });

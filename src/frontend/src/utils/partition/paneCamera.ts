@@ -26,8 +26,11 @@ const angleGap = (x: number, y: number) => Math.abs(Math.atan2(Math.sin(x - y), 
 
 /** The same pose: eye, target, roll (compared as an angle: a viewport may keep its up square to the
  *  view or not) and field of view. */
+/** A pose's roll: its own `roll` (on top of `up`), else the roll its `up` makes. */
+export const poseRoll = (p: ViewportCameraPose) => rollOf(p.eye, p.target, p.up) + (p.roll ?? 0);
+
 const near = (a: ViewportCameraPose, b: ViewportCameraPose, tol: number) =>
-  [0, 1, 2].every((k) => Math.abs(a.eye[k] - b.eye[k]) <= tol && Math.abs(a.target[k] - b.target[k]) <= tol) && angleGap(rollOf(a.eye, a.target, a.up), rollOf(b.eye, b.target, b.up)) <= 1e-6 && Math.abs(a.fovDeg - b.fovDeg) < 1e-6;
+  [0, 1, 2].every((k) => Math.abs(a.eye[k] - b.eye[k]) <= tol && Math.abs(a.target[k] - b.target[k]) <= tol) && angleGap(poseRoll(a), poseRoll(b)) <= 1e-6 && Math.abs(a.fovDeg - b.fovDeg) < 1e-6;
 
 /**
  * One camera across `apis`: a move in any of them -- orbit, pan, zoom, ROLL (the up vector) and field of
@@ -50,8 +53,9 @@ export function linkCameras(apis: readonly Pick<ViewportApi, "cameraPose" | "set
         if (to === from) continue;
         const now = to.cameraPose();
         if (now && near(now, pose, tol)) continue;
-        lastSet.set(to, { eye: [...pose.eye], target: [...pose.target], up: [...pose.up], fovDeg: pose.fovDeg });
-        to.setCameraPose([...pose.eye], [...pose.target], rollOf(pose.eye, pose.target, pose.up));
+        const roll = poseRoll(pose);
+        lastSet.set(to, { eye: [...pose.eye], target: [...pose.target], up: [...pose.up], ...(pose.roll !== undefined ? { roll: pose.roll } : {}), fovDeg: pose.fovDeg });
+        to.setCameraPose([...pose.eye], [...pose.target], roll);
         to.setCameraFov?.(pose.fovDeg);
       }
     }),

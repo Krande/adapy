@@ -12,6 +12,7 @@
 //
 // No three.js: node-testable.
 
+import { rolledUpAxis } from "@/utils/camera/roll";
 import type { TopoIndex } from "./model";
 import { refLabel, type TopoKind, type TopoRef, type Vec3 } from "./ref";
 
@@ -61,7 +62,7 @@ export function rayHits(index: TopoIndex, origin: Vec3, dir: Vec3, cells?: Reado
 /** The ray through a pixel of a perspective view (`x`, `y` CSS px from the top-left of a view
  *  `width` x `height`), in world space. */
 export function pixelRay(
-  pose: { eye: Vec3; target: Vec3; up: Vec3; fovDeg: number },
+  pose: { eye: Vec3; target: Vec3; up: Vec3; roll?: number; fovDeg: number },
   x: number,
   y: number,
   width: number,
@@ -73,7 +74,8 @@ export function pixelRay(
   };
   const cr = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   const fwd = norm([pose.target[0] - pose.eye[0], pose.target[1] - pose.eye[1], pose.target[2] - pose.eye[2]]);
-  const right = norm(cr(fwd, pose.up));
+  // The camera's own up: the world's up turned by the view's roll.
+  const right = norm(cr(fwd, rolledUpAxis(pose.eye, pose.target, pose.up, pose.roll ?? 0) as Vec3));
   const up = cr(right, fwd);
   const t = Math.tan((pose.fovDeg * Math.PI) / 360);
   const nx = ((x / width) * 2 - 1) * t * (width / height);
