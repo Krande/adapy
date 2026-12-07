@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 fd1aaa209b99900c6aaa39ae573fe1fba9140aae7bd2936e1af2094b3492b2d6
-bundle-sha256 01102d6a81dc14e2c70683a97d87ce80a884e012bdcc4ef669789f2ce5029c86
+inputs-sha256 1d52969d03bd037e9ce122f4b01c3408e9b94170f890855edc6c4a624c293ab9
+bundle-sha256 cda0dcd3a820eb450b312007540f2f9095190bdf453cc865b64745c89b27c41a
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -22,7 +22,7 @@ src/frontend/packages/plugins/ui-alt/src/styles.css 7ae9bd5cbd829ba7ed8328861ff7
 src/frontend/plugins.json b5c0629725840d97d8fcf987b907d6aba2bbf464
 src/frontend/postcss.config.js f71fa6bc376c09030d3244c227e41bf6a3597ef7
 src/frontend/public/favicon.svg e0aca78905b460a02141fe3b0cc94eb399128d75
-src/frontend/src/app.css 43b114f38a108551186b068e976f3769683584e4
+src/frontend/src/app.css 444cad5b0e4d18b758268066e550c8d285e41d7e
 src/frontend/src/app.tsx cb62f6708deefb3b739576d1e5ae957853a3bb02
 src/frontend/src/assets/assetIndex.ts bad5bbe1ea58389e1c69f9c8b5f7be536ee60e12
 src/frontend/src/assets/assetView.ts 66e05155d9bd41294c6bff3f9b62be5e194386c1
@@ -412,7 +412,7 @@ src/frontend/src/components/partition/meshQualityClient.ts e369e78acfd0141e56308
 src/frontend/src/components/partition/partitionEditActions.ts 47c3b5c7c2ea6372d7e9040a3e051302c068f927
 src/frontend/src/components/partition/qualitySeam.ts ea9f6f3df550ba5b69e3dd13cf4baad651778b31
 src/frontend/src/components/partition/sidePanel.ts f4511c6d57bc3367950f4ea9df0dc98547a7ae55
-src/frontend/src/components/partition/studioBinding.ts 5e488e18597da11b031dfc51eff7071d60aabc1a
+src/frontend/src/components/partition/studioBinding.ts 020bfeeb0028e549e487cac7553c865dad0d641e
 src/frontend/src/components/playback/PlaybackTransport.tsx 312795770489207687ad54446dcce3caa03470c7
 src/frontend/src/components/playback/ScrubBar.tsx aefb2fc551a6d47cd7f8ac63faecc4f1de495667
 src/frontend/src/components/playback/clockText.ts a4e2d1e2a3702e69b88e9f6ca65ba18efa796970
