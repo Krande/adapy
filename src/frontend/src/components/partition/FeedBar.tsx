@@ -5,6 +5,7 @@
 import React, { useEffect, useRef, useState } from "react";
 
 import { parsePartitionResult } from "@/assets/partitions";
+import { ListboxSelect, type ListboxOption } from "@/components/common/ListboxSelect";
 import { LocalBridgeIndicator, OpenInCaeButton } from "@/components/localBridge/LocalBridge";
 import { FEED_POLL_MS, feedFile, feedJson, feedKey, fmtCoverage, listFeedRuns, newRuns, previousRun, type FeedReport, type FeedRun } from "@/services/partitionFeed";
 import { usePartitionStore } from "@/state/partition/partitionStore";
@@ -26,6 +27,35 @@ export function runLabel(r: FeedRun): string {
   const cells = r.cells !== undefined ? ` · ${r.cells} cells${r.unmeshed ? ` (${r.unmeshed} unmeshed)` : ""}` : "";
   const failed = r.failed_stages ? ` · ${r.failed_stages} stage${r.failed_stages === 1 ? "" : "s"} failed` : "";
   return `${r.run_id} · ${when(r.finished_at)} · coverage ${fmtCoverage(r.coverage)}${cells}${failed}`;
+}
+
+/** A run as the picker's two-line row: the name, then time · coverage · cells (unmeshed), and a
+ *  failed-stages badge. */
+export function runRow(r: FeedRun): { name: string; meta: string; failed: string | null } {
+  const parts = [when(r.finished_at), `coverage ${fmtCoverage(r.coverage)}`];
+  if (r.cells !== undefined) parts.push(`${r.cells} cells${r.unmeshed ? ` (${r.unmeshed} unmeshed)` : ""}`);
+  return { name: r.run_id, meta: parts.join(" · "), failed: r.failed_stages ? `${r.failed_stages} stage${r.failed_stages === 1 ? "" : "s"} failed` : null };
+}
+
+/** The picker's option for a run. */
+export function runOption(r: FeedRun): ListboxOption {
+  const row = runRow(r);
+  return {
+    value: r.run_id,
+    title: runLabel(r),
+    label: row.name,
+    row: (
+      <div className="min-w-0">
+        <div className="truncate font-semibold" title={row.name}>
+          {row.name}
+        </div>
+        <div className="flex min-w-0 items-center gap-1 text-[11px] text-gray-400">
+          <span className="min-w-0 truncate">{row.meta}</span>
+          {row.failed ? <span className="shrink-0 rounded bg-red-900/70 px-1 text-red-200">{row.failed}</span> : null}
+        </div>
+      </div>
+    ),
+  };
 }
 
 /** Open a feed run in the partition mode. */
@@ -118,23 +148,18 @@ export default function FeedBar() {
   return (
     <div className="flex flex-wrap items-center gap-2 px-2 py-1 border-b border-gray-700 text-xs bg-gray-800/60" data-testid="partition-feed">
       <span className="text-gray-300">Run feed</span>
-      <select
-        className="bg-gray-800 border border-gray-600 rounded px-1 py-0.5 max-w-[34rem]"
-        value={feed?.runId ?? ""}
+      <ListboxSelect
+        className="w-full bg-gray-800 border border-gray-600 rounded px-1 py-0.5"
+        options={runs.map(runOption)}
+        value={feed?.runId ?? null}
+        placeholder={runs.length ? `${runs.length} run${runs.length === 1 ? "" : "s"} — pick one` : "no finished runs yet"}
         disabled={busy || !runs.length}
-        onChange={(e) => {
-          const r = runs.find((x) => x.run_id === e.target.value);
+        onChange={(id) => {
+          const r = runs.find((x) => x.run_id === id);
           if (r) void act(() => openFeedRun(r))();
         }}
-        data-testid="feed-runs"
-      >
-        <option value="">{runs.length ? `${runs.length} run${runs.length === 1 ? "" : "s"} — pick one` : "no finished runs yet"}</option>
-        {runs.map((r) => (
-          <option key={r.run_id} value={r.run_id}>
-            {runLabel(r)}
-          </option>
-        ))}
-      </select>
+        testId="feed-runs"
+      />
       <button className={btn} disabled={busy || !runs.length} onClick={act(() => openFeedRun(runs[0]))} title="Open the newest run">
         Newest
       </button>

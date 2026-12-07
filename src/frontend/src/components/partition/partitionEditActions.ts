@@ -4,7 +4,8 @@
 
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import type { TopoRef } from "@/topo/ref";
-import { selectedIds, useTopoSelection } from "@/topo/selectionStore";
+import { selectedIds, topoSelectionSlices, useTopoSelection } from "@/topo/selectionStore";
+import { recordViewerAction } from "@/utils/scene/viewerHistory";
 import { removeFaceRefusal } from "@/utils/partition/partitionEdits";
 
 /** The partition faces a removal would act on: `face` (under the pointer) or the selected faces. */
@@ -50,5 +51,26 @@ export function deleteSelectedFaces(): boolean {
   const faces = removalTargets(sel.items, null, owner);
   if (!faces.length) return false;
   removeFaces(faces);
+  return true;
+}
+
+/** Clear every pane's selection -- cells, faces, edges, vertices (partition and input ids) and the
+ *  picked input bodies -- as ONE step of the viewer's undo history. Whether anything was selected. */
+export function clearPaneSelection(): boolean {
+  const had = useTopoSelection.getState().items.length > 0 || usePartitionStore.getState().inputSelection.length > 0;
+  if (!had) return false;
+  recordViewerAction(
+    "topo-select",
+    () => {
+      useTopoSelection.getState().select([], "replace");
+      usePartitionStore.getState().set({ inputSelection: [] });
+    },
+    {
+      slices: [
+        ...topoSelectionSlices,
+        { get: () => usePartitionStore.getState().inputSelection, set: (v) => usePartitionStore.getState().set({ inputSelection: v as readonly string[] }) },
+      ],
+    },
+  );
   return true;
 }

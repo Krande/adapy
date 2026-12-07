@@ -12,3 +12,9 @@ import type { TopoKind } from "@/topo/ref";
 export function clickGoesToTopology(filter: TopoKind, alt: boolean): boolean {
   return alt || filter !== "solid";
 }
+
+/** A click on empty space clears the selection (cells, faces, edges, vertices, input bodies and
+ *  ids), as in the main viewer; with Shift / Ctrl (additive) or Alt (pick-through) it keeps it. */
+export function emptyClickClears(additive: boolean, alt: boolean, somethingUnder: boolean): boolean {
+  return !additive && !alt && !somethingUnder;
+}

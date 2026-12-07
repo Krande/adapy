@@ -34,7 +34,8 @@ import { cellsByColour, cellTechnique } from "@/utils/partition/cellColours";
 import { arrowCells } from "@/utils/partition/showLayers";
 import { entityId } from "@/utils/partition/reference";
 import { bodyOf, inputEntityId } from "@/utils/partition/inputTopo";
-import { clickGoesToTopology } from "@/utils/partition/pickGesture";
+import { clickGoesToTopology, emptyClickClears } from "@/utils/partition/pickGesture";
+import { clearPaneSelection } from "./partitionEditActions";
 import { takeSceneClicks } from "@/viewport/api/sceneClicks";
 import { cellBodies, cellIdOfName, cellNodeName, cellsOfPlates, inputBodies, meshBodies, platesOfCells } from "@/utils/partition/studioPanes";
 import { pointsAlong } from "@/utils/partition/geometry";
@@ -814,6 +815,12 @@ let lastPressAdditive = false;
 export function topoClick(vp: ViewportApi, x: number, y: number, additive: boolean, alt = lastPressAlt): boolean {
   const s = usePartitionStore.getState();
   if (!shown || !s.index || s.index !== shown.index) return false;
+  // Empty space (nothing of this pane under the pointer): the selection is cleared, every kind.
+  if (emptyClickClears(additive, alt, !!candidatesAt(vp, x, y, "solid"))) {
+    cycle = null;
+    clearPaneSelection();
+    return false;
+  }
   const filter = useTopoSelection.getState().filter;
   if (!clickGoesToTopology(filter, alt)) {
     cycle = null;
