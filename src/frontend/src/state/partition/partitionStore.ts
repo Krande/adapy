@@ -23,6 +23,7 @@ import { refKey, type TopoLocator, type TopoRef } from "@/topo/ref";
 import { usePartitionPanelStore } from "./partitionPanelStore";
 import type { TopoModel } from "@/topo/model";
 import { unifiedCellIds, type FeedReport } from "@/services/partitionFeed";
+import { parseMicroFeatures, type MicroFeature } from "@/utils/partition/microFeatures";
 import type { CellChange } from "@/utils/partition/runDiff";
 import type { ExcludeEntry } from "@/utils/partition/excludes";
 import { pushSnapshot, redoStep, undoStep, type HistoryStacks } from "@/utils/history/stack";
@@ -71,6 +72,8 @@ export interface PartitionState {
   cellClasses: ReadonlyMap<number, CellClass> | null;
   /** The last edit's or check's message (a refused removal says why). */
   editNote: string | null;
+  /** The run's micro-features (report.json), on the published topology; null when not reported. */
+  micro: readonly MicroFeature[] | null;
   /** What the partition pane's overlay draws (the toolbar's Show group), remembered per viewer. */
   show: ShowLayers;
   setShow: (patch: Partial<ShowLayers>) => void;
@@ -157,6 +160,7 @@ const initial = {
   publishedJournal: [] as readonly JournalFeature[],
   cellClasses: null as ReadonlyMap<number, CellClass> | null,
   editNote: null as string | null,
+  micro: null as readonly MicroFeature[] | null,
   meshGlb: null,
   meshVol: null as MeshVol | null,
   meshVolError: null as string | null,
@@ -286,6 +290,7 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
           baseIndex,
           publishedJournal: doc.journal,
           cellClasses: classifyCells(index.model),
+          micro: feed ? parseMicroFeatures(feed.report, baseIndex) : null,
           meshGlb: bytes(meshGlb),
           ...safeMeshVol(meshVol, baseIndex),
           inputGlb: bytes(inputGlb),

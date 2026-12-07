@@ -1,4 +1,4 @@
-// The partition mode's left dock: Journal | Cells | Faces | Groups | Quality | Crevices (when the run reports them).
+// The partition mode's left dock: Journal | Cells | Faces | Groups | Quality | Crevices | Micro (when the run reports them).
 
 import React, { useMemo, useState } from "react";
 
@@ -23,7 +23,7 @@ import { useCreviceStore } from "@/state/partition/creviceStore";
 import { outcomeContextOf } from "@/state/partition/cellOutcomeContext";
 import { cellOutcome, legendSource, OUTCOME_SOURCE_LABELS, type CellOutcome } from "@/utils/partition/cellOutcome";
 
-export type TabId = "journal" | "cells" | "faces" | "groups" | "quality" | "crevices";
+export type TabId = "journal" | "cells" | "faces" | "groups" | "quality" | "crevices" | "micro";
 export const TABS: readonly { id: TabId; label: string }[] = [
   { id: "journal", label: "Journal" },
   { id: "cells", label: "Cells" },
@@ -31,6 +31,7 @@ export const TABS: readonly { id: TabId; label: string }[] = [
   { id: "groups", label: "Groups" },
   { id: "quality", label: "Quality" },
   { id: "crevices", label: "Crevices" },
+  { id: "micro", label: "Micro" },
 ];
 
 const fmt = (v: number | null | undefined, digits = 3) => (v === null || v === undefined || !Number.isFinite(v) ? "" : Number(v).toPrecision(digits));

@@ -12,10 +12,12 @@ export interface ShowLayers {
   readonly meshEdges: boolean;
   /** The mesh pane: the cells without elements as a faint ghost. */
   readonly unmeshed: boolean;
+  /** The run's micro-features, bright on the partition pane. */
+  readonly micro: boolean;
 }
 
 /** Sweep arrows are off by default (noisy); the rest on. */
-export const SHOW_DEFAULTS: ShowLayers = { arrows: false, seeds: true, edges: true, labels: true, checkColours: false, meshEdges: true, unmeshed: true };
+export const SHOW_DEFAULTS: ShowLayers = { arrows: false, seeds: true, edges: true, labels: true, checkColours: false, meshEdges: true, unmeshed: true, micro: true };
 
 export const SHOW_LABELS: Readonly<Record<keyof ShowLayers, string>> = {
   arrows: "Sweep arrows",
@@ -25,6 +27,7 @@ export const SHOW_LABELS: Readonly<Record<keyof ShowLayers, string>> = {
   checkColours: "Check",
   meshEdges: "Mesh edges",
   unmeshed: "Unmeshed",
+  micro: "Micro-features",
 };
 
 const KEY = "ada.partition.show.v1";
@@ -35,7 +38,7 @@ export function loadShow(): ShowLayers {
     if (!raw) return SHOW_DEFAULTS;
     const v = JSON.parse(raw) as Partial<Record<keyof ShowLayers, unknown>>;
     const pick = (k: keyof ShowLayers) => (typeof v[k] === "boolean" ? (v[k] as boolean) : SHOW_DEFAULTS[k]);
-    return { arrows: pick("arrows"), seeds: pick("seeds"), edges: pick("edges"), labels: pick("labels"), checkColours: pick("checkColours"), meshEdges: pick("meshEdges"), unmeshed: pick("unmeshed") };
+    return { arrows: pick("arrows"), seeds: pick("seeds"), edges: pick("edges"), labels: pick("labels"), checkColours: pick("checkColours"), meshEdges: pick("meshEdges"), unmeshed: pick("unmeshed"), micro: pick("micro") };
   } catch {
     return SHOW_DEFAULTS;
   }

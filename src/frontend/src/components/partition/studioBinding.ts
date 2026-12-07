@@ -39,6 +39,7 @@ import { entityId } from "@/utils/partition/reference";
 import { bodyOf, inputEntityId } from "@/utils/partition/inputTopo";
 import { clickGoesToTopology, emptyClickClears } from "@/utils/partition/pickGesture";
 import { usePlaneCutStore } from "@/state/partition/planeCutStore";
+import { microFaces, ownFaces, type MicroFeature } from "@/utils/partition/microFeatures";
 import { useCameraControlsStore } from "@/state/cameraControlsStore";
 import { drawMarquee, marqueeElement } from "@/utils/bboxSelection/marquee";
 import { mouseButtonOf, selectsByDrag } from "@/utils/camera/cameraMapping";
@@ -74,6 +75,7 @@ const LINK = "#22d3ee";
 const SEL: readonly [number, number, number] = [0.13, 0.83, 0.93];
 const HOVER: readonly [number, number, number] = [0.99, 0.88, 0.28];
 const MAX_LABELS = 400;
+const MICRO: readonly [number, number, number] = [1, 0.15, 0.85];
 
 interface Shown {
   readonly key: string;
@@ -541,6 +543,32 @@ export function applyOverlays(): void {
       for (const sgn of [1, -1]) arrows.push(...tip, tip[0] - d[0] * len * 0.3 + side[0] * sgn * len * 0.15, tip[1] - d[1] * len * 0.3 + side[1] * sgn * len * 0.15, tip[2] - d[2] * len * 0.3 + side[2] * sgn * len * 0.15);
     }
     if (arrows.length) layer.addLines({ segments: new Float32Array(arrows), color: [0.36, 0.25, 0.22], widthPx: 2, clipped: true, matrix, fitted: false });
+
+    // Micro-features (the Show group's "Micro-features"): faces bright, edges thick, vertex pairs
+    // joined by a short line -- on top, so a face microns wide is still seen.
+    if (s.show.micro && s.micro?.length) {
+      const tri: number[] = [];
+      for (const f of microFaces(s.micro, index)) {
+        const first = index.faceRanges(f)[0];
+        if (!first) continue;
+        const p = index.cell(first.cell)!.positions;
+        for (let k = first.range.start * 9; k < (first.range.start + first.range.count) * 9; k++) tri.push(p[k]);
+      }
+      if (tri.length) layer.addMesh({ positions: new Float32Array(tri), indices: Uint32Array.from({ length: tri.length / 3 }, (_, i) => i), color: MICRO, opacity: 0.85, onTop: true, matrix, fitted: false, renderOrder: 8 });
+      const mseg: number[] = [];
+      const mpts: number[] = [];
+      for (const m of s.micro) {
+        for (const e of m.edges) {
+          const p = index.edge(e)?.polyline ?? new Float32Array(0);
+          for (let i = 0; i + 5 < p.length; i += 3) mseg.push(p[i], p[i + 1], p[i + 2], p[i + 3], p[i + 4], p[i + 5]);
+        }
+        const vs = m.vertices.map((id) => index.model.vertices.find((v) => v.id === id)?.p).filter((p): p is Vec3 => !!p);
+        if (vs.length >= 2) mseg.push(...vs[0], ...vs[1]);
+        if (!ownFaces(m).length && !m.edges.length && m.locator) mpts.push(...m.locator);
+      }
+      if (mseg.length) layer.addLines({ segments: new Float32Array(mseg), color: MICRO, widthPx: 4, onTop: true, matrix, fitted: false, renderOrder: 9 });
+      if (mpts.length) layer.addPoints({ positions: new Float32Array(mpts), color: MICRO, sizePx: 9, onTop: true, matrix, fitted: false, renderOrder: 9 });
+    }
 
     // The topology selection and hover: faces as see-through meshes (both sides of an internal
     // face), edges as thick lines, vertices as points -- drawn over the model.
@@ -1256,6 +1284,51 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
 }
 
 /** Frame the partition pane's camera on crevice `index` of the open run's report. */
+/** Frame the partition pane on a micro-feature (a box round its faces / edges / vertices and
+ *  locator, never smaller than 1 % of the model) and select it (faces, else edges, else vertices,
+ *  else its cells), as one step of the viewer's undo history. */
+export function frameMicro(m: MicroFeature): void {
+  const vp = apiOf("partition");
+  const s = usePartitionStore.getState();
+  if (!vp || !shown || !s.index || !shown.offsets.partition) return;
+  const index = s.index;
+  const pts: number[] = [];
+  const faces = ownFaces(m);
+  for (const f of faces) {
+    const first = index.faceRanges(f)[0];
+    if (!first) continue;
+    const p = index.cell(first.cell)!.positions;
+    for (let k = first.range.start * 9; k < (first.range.start + first.range.count) * 9; k++) pts.push(p[k]);
+  }
+  for (const e of m.edges) pts.push(...(index.edge(e)?.polyline ?? []));
+  for (const v of m.vertices) pts.push(...(index.model.vertices.find((x) => x.id === v)?.p ?? []));
+  if (m.locator) pts.push(...m.locator);
+  if (!pts.length) for (const c of m.cells) pts.push(...(index.cell(c)?.positions ?? []));
+  if (!pts.length) return;
+  const lo = [Infinity, Infinity, Infinity];
+  const hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i + 2 < pts.length; i += 3)
+    for (let k = 0; k < 3; k++) {
+      lo[k] = Math.min(lo[k], pts[i + k]);
+      hi[k] = Math.max(hi[k], pts[i + k]);
+    }
+  const b = index.bounds;
+  const half = Math.max(Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) * 0.01, Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 0.75);
+  const o = shown.offsets.partition;
+  const c = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2 + o[k]);
+  vp.fitBox([c[0] - half, c[1] - half, c[2] - half], [c[0] + half, c[1] + half, c[2] + half]);
+  const owner = index.model.owner;
+  const [kind, ids]: [TopoKind, readonly number[]] = faces.length ? ["face", faces] : m.edges.length ? ["edge", m.edges] : m.vertices.length ? ["vertex", m.vertices] : ["solid", m.cells];
+  recordViewerAction(
+    "topo-select",
+    () => {
+      useTopoSelection.getState().setFilter(kind);
+      useTopoSelection.getState().select(ids.map((id) => ({ owner, kind, id })), "replace");
+    },
+    { slices: topoSelectionSlices },
+  );
+}
+
 export function frameCrevice(at: number): void {
   const vp = apiOf("partition");
   const s = usePartitionStore.getState();
