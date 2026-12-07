@@ -147,7 +147,11 @@ export type ViewerActionKind =
     | "clear-isolation"
     | "context-wireframe"
     | "color-set"
-    | "color-reset";
+    | "color-reset"
+    /** A topology selection (cells, faces, edges, vertices: `topo/selectionStore.ts`). */
+    | "topo-select"
+    /** A topology view change: per-cell hide / isolate / ghost, explode / shrink. */
+    | "topo-view";
 
 /** Labels of the kinds whose label does not depend on what they changed. */
 const FIXED_LABELS: Partial<Record<ViewerActionKind, string>> = {
@@ -163,6 +167,8 @@ const FIXED_LABELS: Partial<Record<ViewerActionKind, string>> = {
     "context-wireframe": "toggle the rest as wireframe",
     "color-set": "set colour of objects",
     "color-reset": "reset colours of objects",
+    "topo-select": "select topology",
+    "topo-view": "change the cell view",
 };
 
 /** The label of a model add / remove entry. */

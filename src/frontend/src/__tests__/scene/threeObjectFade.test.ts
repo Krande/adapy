@@ -146,3 +146,25 @@ test("the WebGPU mirror draws a faded range see-through with a ghost instance, a
     assert.deepEqual([...instances.keys()], [main]);
     assert.equal(picture(main), "drawn drawn drawn");
 });
+
+test("a faded range draws no feature edges and is out of the pick (the hidden path the picker mirrors)", () => {
+    const viewport = createThreeViewport({} as never);
+    const a = load("models/a.glb", IDS);
+    a.getEdgeOverlay({capabilities: {maxTextureSize: 4096}} as never);
+    const visible = () => {
+        const index = (a as unknown as {rangeIdToIndex: Map<string, number>}).rangeIdToIndex;
+        const data = ((a as unknown as {edgeMaterial: THREE.ShaderMaterial}).edgeMaterial.uniforms.uVisibleTex.value as THREE.DataTexture).image.data as Uint8Array;
+        return IDS.map((id) => (index.has(id) ? data[index.get(id)!] : -1));
+    };
+    assert.ok(visible().some((v) => v !== -1), "the overlay has edges of these ranges");
+    assert.ok(visible().every((v) => v === 255 || v === -1));
+    const before = a.hiddenChangeCounter;
+    viewport.setObjectFade!(fade({"models/a.glb": ["e1"]}, 0.15));
+    const v = visible();
+    for (const [i, id] of IDS.entries()) if (v[i] !== -1) assert.equal(v[i], id === "e1" ? 255 : 0, `${id}'s edges`);
+    // GpuMeshPicker re-reads the hidden set when this counter moves: hidden ranges never win a pick.
+    assert.notEqual(a.hiddenChangeCounter, before);
+    assert.deepEqual(hidden(a), ["e0", "e2", "e3"]);
+    viewport.setObjectFade!(null);
+    assert.ok(visible().every((x) => x === 255 || x === -1), "edges back with the fade gone");
+});

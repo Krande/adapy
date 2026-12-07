@@ -43,7 +43,7 @@ export const DESKTOP_GROUPS = {
   bottom: "bottom",
 } as const;
 
-const { tree, storage, objectInfo, scene, simulation, feaTable, cellbuilder, componentList, equipmentAdmin, systemAdmin } = CORE_PANEL_IDS;
+const { tree, storage, objectInfo, scene, simulation, feaTable, cellbuilder, componentList, equipmentAdmin, systemAdmin, partition, partitionQuery } = CORE_PANEL_IDS;
 
 /** The view and the results dock under it; collapsed to a strip of icons in the Model mode. */
 function centre(bottomCollapsed: boolean): GridNode {
@@ -121,6 +121,36 @@ export const DESKTOP_BUILD_GRID: GridNode = {
   ],
 };
 
+/** The Partition mode's side dock: the run feed, the lists and the query, narrow. */
+const PARTITION_SIDE = { px: 360, min: 260, max: 640 };
+
+/**
+ * The Partition mode's grid: the partition panel (run feed, lists, query; each collapsible) in a
+ * narrow dock on the left, the Studio view in the middle -- where the toolbar and the three pane
+ * windows are shown (`components/partition/PaneStage.tsx`), so the mode has no fourth view -- and
+ * the selected object on the right. Every divider drags; a dock collapses from its header.
+ */
+export const DESKTOP_PARTITION_GRID: GridNode = {
+  kind: "split",
+  id: "s-main",
+  dir: "row",
+  sizes: [0.2, 0.64, 0.16],
+  children: [
+    { kind: "group", id: DESKTOP_GROUPS.left, panels: [partition, tree, storage], active: partition, fixed: PARTITION_SIDE },
+    { kind: "viewport" },
+    {
+      kind: "split",
+      id: "s-right",
+      dir: "col",
+      sizes: [0.4, 0.6],
+      fixed: RIGHT,
+      children: [
+        { kind: "group", id: DESKTOP_GROUPS.rightTop, panels: [objectInfo], active: objectInfo },
+        { kind: "group", id: DESKTOP_GROUPS.rightBottom, panels: [partitionQuery], active: partitionQuery },
+      ],
+    },
+  ],
+};
 /** The Model mode's grid: results dock collapsed. */
 export const DESKTOP_GRID: GridNode = desktopGrid(true);
 /** The Results mode's grid: results dock open. */
@@ -227,6 +257,13 @@ export function desktopUiShellSpec(): UiShellSpec {
           // The model is edited here: a pick stays in Properties whatever the builder draws after a compile.
           behaviour: { builder: "edit" },
         },
+        // FEM > Partition, under core's label and behaviour (the builder away, no FEA colouring).
+        {
+          id: Mode.FemPartition,
+          grid: DESKTOP_PARTITION_GRID,
+          open: [partition, objectInfo, partitionQuery],
+          toolbars: ["section", "colorBy"],
+        },
         // Construction's simulation cells, under core's labels. Their behaviour is core's default
         // (`CORE_MODES`): the builder put away, no FEA colouring or warp, and the Simulations panel
         // listing the providers that declare the mode. The panel is open under the view, with
@@ -248,7 +285,7 @@ export function desktopUiShellSpec(): UiShellSpec {
       // The ids these modes had before they were core's: an old `?mode=` link or remembered mode lands on the mode it means.
       modeSwitching: { aliases: DESKTOP_MODE_ALIASES },
       // Raise when the arrangements above change, so saved ones start over.
-      version: 4,
+      version: 9,
     },
     panels: {
       // In the Build mode the toolbar carries undo / redo, compile and commit, so the panel leaves out its footer and undo / redo.

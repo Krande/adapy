@@ -395,6 +395,7 @@ class CadBackend(Protocol):
         angular_deflection: float = 0.5,
         store_units: str = "m",
     ) -> "list[tuple]": ...
+    def cells_topology(self, cells: list, linear_deflection: float = 0.0, angular_deflection: float = 0.5) -> dict: ...
     def write_step(
         self, shapes: list, names: list, colors: list, filename: str, unit: str = "m", schema: str = "AP214"
     ) -> None: ...
@@ -1741,6 +1742,15 @@ class AdacppBackend:
             "directly with native_step_to_glb(step_path, glb_path) and ADA_STREAM_TESS_FACE_REGIONS=1 "
             "(adacpp.cad.stream_step_to_glb(face_regions=True)), which bakes face_ranges_node + the "
             "STEP entity id into the GLB in C++."
+        )
+
+    def cells_topology(self, cells: list, linear_deflection: float = 0.0, angular_deflection: float = 0.5) -> dict:
+        # The ada.topo@1 topology GLB is to be written natively by adacpp (a topology GLB writer
+        # from a compound plus locate()), in wasm and on the worker alike; until then this is an
+        # OCC-only verb (ada.cadit.topo_glb documents the contract the native writer must match).
+        raise NotImplementedError(
+            "cells_topology is not available on the adacpp backend yet; the ada.topo@1 topology GLB "
+            "is written by the OCC backend (ada.cadit.topo_glb.cells_to_topo_glb)"
         )
 
     def serialize_brep(self, shape: ShapeHandle) -> str:

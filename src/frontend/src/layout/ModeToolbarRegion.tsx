@@ -1,4 +1,4 @@
-﻿// The region of a header a mode's toolbars live in. Core owns it so every composed shell gets the
+// The region of a header a mode's toolbars live in. Core owns it so every composed shell gets the
 // same behaviour: the region takes the room that is left (`flex: 1`, `min-width: 0`), the toolbars
 // sit left-aligned in it, and when they do not fit they are clipped behind a "»" button that opens
 // them in a wrapping popover -- they never push what sits beside the region (the mode switcher
@@ -7,7 +7,8 @@
 
 import React from "react";
 
-const POPOVER =
+/** The "more" popover's look (also OverflowRow's panel). */
+export const MORE_POPOVER =
   "absolute right-0 top-full z-50 flex max-w-[90vw] flex-wrap items-center gap-1 rounded-sm border p-1 shadow-lg " +
   "border-[var(--ada-window-border,#374151)] bg-[var(--ada-window-header-bg,#1f2937)] text-[var(--ada-window-header-text,#f3f4f6)]";
 
@@ -57,7 +58,7 @@ export const ModeToolbarRegion: React.FC<{
         </button>
       )}
       {over && open && (
-        <div className={POPOVER} role="group" aria-label="More tools" data-mode-toolbar-popover="">
+        <div className={MORE_POPOVER} role="group" aria-label="More tools" data-mode-toolbar-popover="">
           {children}
         </div>
       )}

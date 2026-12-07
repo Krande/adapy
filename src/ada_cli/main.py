@@ -23,6 +23,7 @@ Subcommand layout:
     ada viewer sessions|state|focus-joint|select|clear-selection|camera|open-detail|load-group|find|run|schema
                |joints|groups|detail
                                       drive your open viewer and read clash results (hosted or desktop)
+    ada client start|status|stop      the local bridge: let ADA Studio run allowlisted actions here
 
 This listing is the CLI's own claim about its surface, so it is checked against
 the parser in tests/core/test_cli_surface_docs.py — as are the README table and
@@ -757,6 +758,12 @@ def _add_viewer(sub: argparse._SubParsersAction) -> None:
     add_parser(sub)
 
 
+def _add_client(sub: argparse._SubParsersAction) -> None:
+    from ada_cli.client import add_parser
+
+    add_parser(sub)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ada",
@@ -782,6 +789,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_dev(sub)
     _add_viewers(sub)
     _add_viewer(sub)
+    _add_client(sub)
 
     return parser
 

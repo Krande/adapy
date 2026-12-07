@@ -40,6 +40,9 @@ import {useOptionsStore} from "@/state/optionsStore";
 import {useProjectionStore} from "@/state/projectionStore";
 import {useGroundGridStore} from "@/state/groundGridStore";
 import {useTopologyViewStore} from "@/state/topologyViewStore";
+import {usePartitionPanelStore} from "@/state/partition/partitionPanelStore";
+import {activeShellMode as activePartitionShellMode} from "./shellModes";
+import {Mode as CoreMode} from "./modes";
 import {useIncludeViewStore} from "@/state/includeViewStore";
 import {requestRender} from "@/state/perfStore";
 import {THEME_PRESETS, useThemeStore, type ThemePresetId} from "@/state/themeStore";
@@ -524,6 +527,21 @@ export function coreCommandSpecs(): CommandSpec[] {
         requestRender();
       },
     },
+    // FEM > Partition: its three pane windows, one toggle each (also on its toolbar).
+    ...([
+      [ID.partitionPaneInput, "input", "Input solids window"],
+      [ID.partitionPanePartition, "partition", "Partitioned solid window"],
+      [ID.partitionPaneMesh, "mesh", "Hex mesh window"],
+    ] as const).map(([id, pane, label]) => ({
+      id,
+      label,
+      group: "Window",
+      keywords: ["partition", "pane"],
+      checked: () => usePartitionPanelStore.getState().panes[pane],
+      watch: (onChange: () => void) => usePartitionPanelStore.subscribe(onChange),
+      disabledReason: () => (activePartitionShellMode() === CoreMode.FemPartition ? null : "Only in the FEM > Partition mode"),
+      run: () => usePartitionPanelStore.getState().togglePane(pane),
+    })),
     {
       id: ID.edges,
       label: "Geometry edges",

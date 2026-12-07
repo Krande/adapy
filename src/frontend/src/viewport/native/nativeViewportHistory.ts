@@ -137,21 +137,26 @@ type Recorded =
 /** `api` with the state for the history, and with each call that changes the selection or what is
  *  hidden recorded as one undo step. A click in the view is one too. */
 export function withNativeHistory(scene: NativeScene, api: Omit<ViewportApi, keyof ViewportUndoState>): ViewportApi {
-    scene.pickStep = (picked, change) => recordViewerAction(picked ? "select" : "clear-selection", change);
+    // The history reads and puts back THIS view (the viewport on screen, or a view of its own such as a
+    // partition pane window): the same steps and undo for every view.
+    let self: ViewportApi | null = null;
+    const on = () => ({viewports: [self]});
+    scene.pickStep = (picked, change) => recordViewerAction(picked ? "select" : "clear-selection", change, on());
     const steps: Pick<ViewportApi, Recorded> = {
         // Selecting nothing is labelled as clearing the selection, whichever kind it is recorded as.
-        setSelection: (refs, options) => recordViewerAction("select", () => api.setSelection(refs, options), {coalesce: options?.coalesce}),
-        clearSelection: () => recordViewerAction("clear-selection", () => api.clearSelection()),
-        hide: (refs) => recordViewerAction("hide", () => api.hide(refs)),
-        show: (refs) => recordViewerAction("show", () => api.show(refs)),
-        isolate: (refs) => recordViewerAction("isolate", () => api.isolate(refs)),
-        showAll: () => recordViewerAction("show-all", () => api.showAll()),
-        showComplement: () => recordViewerAction("show-complement", () => api.showComplement?.()),
-        hideSelected: () => recordViewerAction("hide", () => api.hideSelected()),
-        hideOthers: () => recordViewerAction("hide-others", () => api.hideOthers()),
+        setSelection: (refs, options) => recordViewerAction("select", () => api.setSelection(refs, options), {coalesce: options?.coalesce, ...on()}),
+        clearSelection: () => recordViewerAction("clear-selection", () => api.clearSelection(), on()),
+        hide: (refs) => recordViewerAction("hide", () => api.hide(refs), on()),
+        show: (refs) => recordViewerAction("show", () => api.show(refs), on()),
+        isolate: (refs) => recordViewerAction("isolate", () => api.isolate(refs), on()),
+        showAll: () => recordViewerAction("show-all", () => api.showAll(), on()),
+        showComplement: () => recordViewerAction("show-complement", () => api.showComplement?.(), on()),
+        hideSelected: () => recordViewerAction("hide", () => api.hideSelected(), on()),
+        hideOthers: () => recordViewerAction("hide-others", () => api.hideOthers(), on()),
         setObjectColors: (refs, color) => recordObjectColors(color === null, () => api.setObjectColors(refs, color)),
     };
-    return {...api, ...steps, ...nativeUndoState(scene)};
+    self = {...api, ...steps, ...nativeUndoState(scene)};
+    return self;
 }
 
 /** The ids of model `model`'s objects among `keys`. */

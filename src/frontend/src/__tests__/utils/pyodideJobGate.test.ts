@@ -74,7 +74,7 @@ describe("the worker uses it", () => {
       assert.ok(declaration("const JOB_MESSAGE_TYPES").includes(`"${t}"`), t);
     }
     const onmessage = src.slice(src.indexOf("self.onmessage = (e) => {"), src.indexOf("async function handleMessage("));
-    assert.match(onmessage, /if \(isJob\) jobGate\.started\(\);/);
+    assert.match(onmessage, /if \(isJob\) \{\s*jobGate\.started\(\);/);
     assert.match(onmessage, /jobGate\.ended\(\)/);
   });
 
@@ -86,10 +86,17 @@ describe("the worker uses it", () => {
     assert.ok((install.match(/await turn\(\);/g) ?? []).length >= 4, "a turn before each step");
   });
 
-  it("a prewarm readies the FEA stack too, by default", () => {
+  it("a prewarm readies the stacks its message names (the page picks them), else the CAD and FEA stacks", () => {
     assert.match(declaration("const DEFAULT_PREWARM_STACKS"), /\["sat", "fem"\]/);
     const stacks = src.slice(src.indexOf("const PREWARM_STACKS = {"), src.indexOf("async function prewarmStacks("));
     assert.match(stacks, /fem: async \(\) => \{\s*await ensureFemStack\(\);/);
-    assert.match(src, /await prewarmStacks\(Array\.isArray\(data\.stacks\) \? data\.stacks : DEFAULT_PREWARM_STACKS\);/);
+    assert.match(stacks, /procedural: \(\) => ensureProceduralStack\(\),/);
+    assert.match(src, /const stacks = Array\.isArray\(data\.stacks\) \? data\.stacks : DEFAULT_PREWARM_STACKS;/);
+    assert.match(src, /await prewarmStacks\(stacks\);/);
+  });
+
+  it("between its stacks the prewarm waits for a running job, and prewarm messages run one after another", () => {
+    assert.match(declaration("async function prewarmStacks("), /await jobGate\.wait\(\);\s*prewarmStack = name;/);
+    assert.match(src, /prewarmChain = prewarmChain\.then\(run, run\);/);
   });
 });

@@ -3,6 +3,7 @@
 import {CAMERA_VIEWS, cameraViewCommandId} from "@/layout/coreCommandIds";
 import type {CoreShortcutHandler} from "@/layout/shortcuts";
 import {redoViewerAction, undoViewerAction} from "@/utils/scene/viewerHistory";
+import {inputTargetOr} from "./inputTarget";
 import {activeViewport} from "./viewportApi";
 
 type Run = () => void | boolean;
@@ -14,7 +15,8 @@ import {hideOthers, hideSelection, showAll, showComplement, showSelection} from 
 export function viewportShortcutHandlers(wrap: (run: Run) => CoreShortcutHandler): Record<string, CoreShortcutHandler> {
     const on = (act: (v: NonNullable<ReturnType<typeof activeViewport>>) => void | boolean): CoreShortcutHandler =>
         wrap(() => {
-            const viewport = activeViewport();
+            // The view input acts on: the viewport on screen, or the view named instead (a partition pane).
+            const viewport = inputTargetOr(activeViewport());
             return viewport ? act(viewport) : false;
         });
     return {

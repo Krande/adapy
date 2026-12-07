@@ -154,8 +154,8 @@ function heartbeat() {
 
 /** Run `step` as a phase of `kind` ("install": awaits downloads and installs; "import": a
  *  synchronous Python import, which cannot beat) named `label`, for the page's watchdog. */
-async function inPhase(kind, label, step) {
-    const entry = {kind, label, t0: performance.now()};
+async function inPhase(kind, label, step, extra = {}) {
+    const entry = {...extra, kind, label, t0: performance.now()};
     openPhases.push(entry);
     self.postMessage({type: "phase", phase: currentPhase()});
     if (heartbeatTimer === null) heartbeatTimer = setInterval(heartbeat, HEARTBEAT_MS);
@@ -173,8 +173,220 @@ async function inPhase(kind, label, step) {
     }
 }
 
+// PACKAGE DOWNLOADS. One loadPackage is two steps that Pyodide reports as one: it downloads
+// every wheel (awaits: the heartbeat beats), then unpacks and links them (largely synchronous:
+// scipy is thousands of files and ~100 shared libraries, so the heartbeat can fall silent for
+// a long time on a slow machine). A user's pm-engine compile was killed after 120 s of silence
+// in "Loading six, python-dateutil, pytz, pandas, scipy, numpy, pydantic" although the ingress
+// log shows every wheel delivered in full 33 s into it -- the silence was the install, not the
+// network. So package fetches are watched here: each finished (or failed) download posts a line
+// with its size and what is still downloading -- progress for the watchdog, and the evidence a
+// blocked or stalled download leaves in the message -- and once the last one is in, the install
+// phase becomes an "import"-kind phase "Installing ..." (it cannot beat either), which gets the
+// longer window of silence. A real hang there is still caught, and named for what it was.
+//
+// PREFETCH. The installs themselves run one after another (Pyodide's package lock, one Python),
+// but their downloads need not: a stack's (or a prewarm's) files are fetched up front, a few at a
+// time (prefetchFiles), while the installs before them unpack. The bytes are held here until the
+// install asks for that URL -- Pyodide's loadPackage, micropip and stageBakedFile all fetch
+// through self.fetch -- and handed over instead of a second download (a file the install asks
+// for before its turn in the queue is started at once). A held file is checked against the
+// integrity the asker passes (Pyodide passes the lock's sha256), and dropped for a real fetch if
+// it does not match. The queue starts nothing new while a job runs (jobGate), unless that job asks.
+const pendingDownloads = new Map();
+let fetchWatched = false;
+let innerFetch = null;
+const PREFETCH_CONCURRENCY = 5;
+const prefetched = new Map(); // absolute URL -> {file, started, start(): Promise<held>}
+const prefetchQueue = [];
+const consumedUrls = new Set();
+let prefetchActive = 0;
+let prefetchGateWaiting = false;
+// Fetches the installs themselves are waiting on (not the prefetch's own).
+let consumerFetches = 0;
+let consumerReceived = false;
+
+function urlOf(input) {
+    return input && typeof input === "object" && typeof input.url === "string" ? input.url : String(input);
+}
+
+function absoluteUrl(input) {
+    const base = (self.location && self.location.href) || "http://localhost/";
+    try {
+        return new URL(urlOf(input), base).href;
+    } catch (_) {
+        return urlOf(input);
+    }
+}
+
+function packageFileOf(input) {
+    const m = /\/([^/?#]+\.(?:whl|zip|tar|tar\.gz|tgz))(?:[?#]|$)/.exec(urlOf(input));
+    return m ? decodeURIComponent(m[1]) : null;
+}
+
+// One download, reported: {ok, status, statusText, headers, body?}. A failed one is posted with
+// its status (or error) and what is still downloading.
+async function downloadReported(input, init, file) {
+    const key = {};
+    pendingDownloads.set(key, file);
+    const t0 = performance.now();
+    const secs = () => ((performance.now() - t0) / 1000).toFixed(1);
+    try {
+        const resp = await innerFetch(input, init);
+        if (!resp.ok) {
+            pendingDownloads.delete(key);
+            log(`Download of ${file} failed: HTTP ${resp.status} ${resp.statusText || ""}`.trim() + ` after ${secs()} s${stillDownloading()}`);
+            return {ok: false, response: resp};
+        }
+        const body = await resp.arrayBuffer();
+        pendingDownloads.delete(key);
+        log(`Downloaded ${file} (${(body.byteLength / 1e6).toFixed(1)} MB in ${secs()} s)${stillDownloading()}`);
+        return {ok: true, status: resp.status, statusText: resp.statusText, headers: resp.headers, body};
+    } catch (err) {
+        pendingDownloads.delete(key);
+        log(`Download of ${file} failed after ${secs()} s: ${(err && err.message) || err}${stillDownloading()}`);
+        throw err;
+    }
+}
+
+function pumpPrefetch() {
+    for (let i = 0; prefetchActive < PREFETCH_CONCURRENCY && i < prefetchQueue.length; ) {
+        const entry = prefetchQueue[i];
+        if (entry.started) {
+            prefetchQueue.splice(i, 1);
+            continue;
+        }
+        if (!entry.foreground && typeof jobGate !== "undefined" && jobGate.active() > 0) {
+            // A job runs: the background's files wait for it; the job's own go on.
+            if (!prefetchGateWaiting) {
+                prefetchGateWaiting = true;
+                jobGate.wait().then(() => {
+                    prefetchGateWaiting = false;
+                    pumpPrefetch();
+                });
+            }
+            i++;
+            continue;
+        }
+        prefetchQueue.splice(i, 1);
+        entry.start();
+    }
+}
+
+/** Download `files` ([{url, file}]) ahead of their installs, PREFETCH_CONCURRENCY at a time, each
+ *  URL once per worker; the install that later fetches one gets the held bytes. `foreground`:
+ *  files a running job will install (they go on while it runs; the background's wait). */
+function prefetchFiles(files, {foreground = false} = {}) {
+    if (!innerFetch) return;
+    for (const {url, file} of files) {
+        const href = absoluteUrl(url);
+        if (consumedUrls.has(href)) continue;
+        const known = prefetched.get(href);
+        if (known) {
+            if (foreground) known.foreground = true;
+            continue;
+        }
+        const entry = {file, started: false, held: null, foreground};
+        entry.start = () => {
+            if (!entry.started) {
+                entry.started = true;
+                prefetchActive++;
+                entry.held = downloadReported(href, undefined, file);
+                entry.held.catch(() => {}).finally(() => {
+                    prefetchActive--;
+                    pumpPrefetch();
+                });
+            }
+            return entry.held;
+        };
+        prefetched.set(href, entry);
+        prefetchQueue.push(entry);
+    }
+    pumpPrefetch();
+}
+
+async function integrityHolds(body, integrity) {
+    const m = /sha256-([A-Za-z0-9+/=]+)/.exec(String(integrity || ""));
+    if (!m) return true;
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", body));
+    let s = "";
+    for (const b of digest) s += String.fromCharCode(b);
+    return btoa(s) === m[1];
+}
+
+// The bytes a prefetch holds for `input`, handed over once (null: none, or not usable).
+async function takePrefetched(input, init) {
+    const href = absoluteUrl(input);
+    const entry = prefetched.get(href);
+    if (!entry) return null;
+    prefetched.delete(href);
+    consumedUrls.add(href);
+    let held;
+    try {
+        held = await entry.start();
+    } catch (_) {
+        return null; // reported; the asker downloads it itself
+    }
+    if (!held.ok) return null;
+    if (init && init.integrity && !(await integrityHolds(held.body, init.integrity))) {
+        log(`Prefetched ${entry.file} does not match its integrity; downloading it again`);
+        return null;
+    }
+    return new Response(held.body, {status: held.status, statusText: held.statusText, headers: held.headers});
+}
+
+function stillDownloading() {
+    const rest = [...pendingDownloads.values()];
+    return rest.length ? `; still downloading: ${rest.join(", ")}` : "";
+}
+
+// The innermost loadPackages phase is past its downloads: name it for its install.
+function downloadsSettled() {
+    const p = openPhases[openPhases.length - 1];
+    if (!p || !p.packages || p.kind !== "install") return;
+    p.kind = "import";
+    p.label = `Installing ${p.packages.join(", ")} (downloads done)`;
+    self.postMessage({type: "phase", phase: currentPhase()});
+}
+
+function watchPackageDownloads() {
+    if (fetchWatched || typeof self.fetch !== "function") return;
+    fetchWatched = true;
+    innerFetch = self.fetch.bind(self);
+    self.fetch = async (input, init) => {
+        const file = packageFileOf(input);
+        if (!file) return innerFetch(input, init);
+        consumerFetches++;
+        let ok = false;
+        try {
+            const held = await takePrefetched(input, init);
+            if (held) {
+                ok = true;
+                return held;
+            }
+            // Downloaded here, by its asker: a prefetch planned after this (the plan reads the
+            // lock first) must not fetch it a second time.
+            consumedUrls.add(absoluteUrl(input));
+            const got = await downloadReported(input, init, file);
+            if (!got.ok) return got.response;
+            ok = true;
+            return new Response(got.body, {status: got.status, statusText: got.statusText, headers: got.headers});
+        } finally {
+            if (ok) consumerReceived = true;
+            // The install's own downloads are in (the prefetch's other files may still come).
+            if (--consumerFetches === 0 && consumerReceived) {
+                consumerReceived = false;
+                downloadsSettled();
+            }
+        }
+    };
+}
+
 function loadPackages(names) {
-    return inPhase("install", `Loading ${names.join(", ")}`, () => pyodide.loadPackage(names, LOAD_PACKAGE_LOGGING));
+    watchPackageDownloads();
+    return inPhase("install", `Loading ${names.join(", ")}`, () => pyodide.loadPackage(names, LOAD_PACKAGE_LOGGING), {
+        packages: names,
+    });
 }
 
 // Posts a line when a long install step finishes, so the watchdog (and the progress bar)
@@ -202,6 +414,7 @@ async function bootstrap(config, sharedInterrupt) {
         throw new Error("no Pyodide boot config in the first message");
     }
     if (sharedInterrupt) interruptBuffer = new Int32Array(sharedInterrupt);
+    bootConfig = config;
     runtimeWheels = config.runtimeWheels && typeof config.runtimeWheels === "object" ? config.runtimeWheels : {};
     log(`Loading Pyodide v${config.version} from ${config.indexURL}…`);
     importScripts(`${config.indexURL}pyodide.js`);
@@ -232,8 +445,8 @@ async function bootstrap(config, sharedInterrupt) {
 async function installRuntimeWheel(name) {
     const baked = runtimeWheels[name];
     if (baked && baked.file) {
-        log(`Installing baked ${baked.file}…`);
-        await logDone(`Installing ${name}`, async () => micropipInstallNoDeps(await stageBakedFile(baked.file, baked.sha256)));
+        if (!bakedInstalls.has(baked.file)) log(`Installing baked ${baked.file}…`);
+        await installBakedOnce(baked.file, baked.sha256, `Installing ${name}`);
         return;
     }
     log(`Installing ${name}…`);
@@ -271,8 +484,8 @@ async function installIfcopenshell() {
     if (baked && baked.file) {
         if (Array.isArray(baked.pyodide) && baked.pyodide.length) await loadPackages(baked.pyodide);
         for (const dep of Array.isArray(baked.depends) ? baked.depends : []) await installRuntimeWheel(dep);
-        log(`Installing baked ${baked.file}…`);
-        await logDone("Installing ifcopenshell", async () => micropipInstallNoDeps(await stageBakedFile(baked.file, baked.sha256)));
+        if (!bakedInstalls.has(baked.file)) log(`Installing baked ${baked.file}…`);
+        await installBakedOnce(baked.file, baked.sha256, "Installing ifcopenshell");
         return;
     }
     log("Installing ifcopenshell (WASM wheel)…");
@@ -425,6 +638,23 @@ async function stageBakedFile(file, sha256) {
     return `emfs:${fsPath}`;
 }
 
+// Baked files installed (or being installed) in this worker, by file name: each is fetched and
+// installed once per page. Several plugin plans bake the same file (sibling plugins of one
+// engine each carry openpyxl and et-xmlfile, and the default engine's ensureOpenpyxl wants them too); without
+// this each plan fetched it again -- a real download, since the prefetch hands a URL over once.
+// A failed install is forgotten, so the next asker tries again.
+const bakedInstalls = new Map();
+
+function installBakedOnce(file, sha256, label = `Installing ${file}`) {
+    let p = bakedInstalls.get(file);
+    if (!p) {
+        p = logDone(label, async () => micropipInstallNoDeps(await stageBakedFile(file, sha256)));
+        bakedInstalls.set(file, p);
+        p.catch(() => bakedInstalls.delete(file));
+    }
+    return p;
+}
+
 async function micropipInstallNoDeps(emfsUrl) {
     pyodide.globals.set("_pw_wheel_emfs", emfsUrl);
     try {
@@ -444,8 +674,21 @@ async function ensureRuntimeDep(dep) {
     if (dep === "ifcopenshell") return ensureIfcStack();
     if (dep === "trimesh") return ensureTrimesh();
     if (dep === "pyquaternion") return ensurePyquaternion();
+    if (LAZY_PYODIDE_PACKAGES.has(dep)) return loadPackages([dep]);
     throw new Error(`unknown runtime dependency "${dep}"`);
 }
+
+// Pyodide packages a plan leaves for first use (pluginWheels.ts LAZY_PYODIDE_PACKAGES, the same
+// packages: pandas and scipy, and what only they need), by the top-level module that needs them.
+// Loaded by name, so a baked one still comes from /wheels/ through the boot lock file.
+const PYODIDE_PACKAGE_OF_MODULE = {
+    pandas: "pandas",
+    scipy: "scipy",
+    dateutil: "python-dateutil",
+    pytz: "pytz",
+    six: "six",
+};
+const LAZY_PYODIDE_PACKAGES = new Set(Object.values(PYODIDE_PACKAGE_OF_MODULE));
 
 // ON-DEMAND RUNTIME STACKS. A plugin's plan installs only its light stacks up front; a heavy one
 // (ifcopenshell: pluginWheels.ts LAZY_RUNTIME_DEPS) is installed the first time the plugin's
@@ -467,7 +710,7 @@ function missingRuntimeDep(err) {
     const re = /No module named ['"]([A-Za-z_][A-Za-z0-9_]*)/g;
     let m;
     while ((m = re.exec(text)) !== null) {
-        const dep = RUNTIME_DEP_OF_MODULE[m[1]];
+        const dep = RUNTIME_DEP_OF_MODULE[m[1]] || PYODIDE_PACKAGE_OF_MODULE[m[1]];
         if (dep) return dep;
     }
     return null;
@@ -528,10 +771,14 @@ function ensurePluginWheel(plan, {background = false} = {}) {
     const pluginId = plan.id;
     if (!background) jobGate.claim(pluginId);
     if (pluginWheelPromises.has(pluginId)) {
+        // A job joining the prewarm's install of it: that install's files are the job's now.
+        if (!background && jobGate.active() > 0) prefetchFor([], [plan]);
         return pluginWheelPromises.get(pluginId);
     }
     const turn = () => (background ? jobGate.wait(pluginId) : undefined);
     const p = (async () => {
+        // Its files download while the steps below install them one by one.
+        prefetchFor([], [plan], {background});
         for (const dep of plan.runtime || []) {
             await turn();
             await ensureRuntimeDep(dep);
@@ -544,8 +791,8 @@ function ensurePluginWheel(plan, {background = false} = {}) {
         }
         for (const pkg of plan.bakedWheels || []) {
             await turn();
-            log(`Installing baked ${pkg.file} for ${pluginId}…`);
-            await logDone(`Installing ${pkg.file}`, async () => micropipInstallNoDeps(await stageBakedFile(pkg.file, pkg.sha256)));
+            if (!bakedInstalls.has(pkg.file)) log(`Installing baked ${pkg.file} for ${pluginId}…`);
+            await installBakedOnce(pkg.file, pkg.sha256);
         }
         await turn();
         const micropipPkgs = plan.micropip || [];
@@ -562,7 +809,7 @@ function ensurePluginWheel(plan, {background = false} = {}) {
             }
         }
         log(`Fetching plugin wheel ${plan.wheel}…`);
-        await logDone(`Installing ${plan.wheel}`, async () => micropipInstallNoDeps(await stageBakedFile(plan.wheel, plan.wheelSha256)));
+        await installBakedOnce(plan.wheel, plan.wheelSha256);
         if (plan.register) {
             pyodide.globals.set("_pw_register_spec", plan.register);
             try {
@@ -949,6 +1196,8 @@ _blob_out(_pio.run(_pio_action, _pio_payload, _pio_bytes or None), _pio_out_path
 // readers that import it), ifcopenshell only for a job that reads or writes IFC.
 let coreJobStackPromise = null;
 async function ensureCoreJobStack() {
+    // Its files download ahead of its installs (a job's too, joining an install under way).
+    if (!coreJobStackPromise || jobGate.active() > 0) prefetchFor(["core"]);
     if (!coreJobStackPromise) {
         coreJobStackPromise = (async () => {
             await loadPackages(["pydantic", "Pillow", "sqlite3"]);
@@ -1083,6 +1332,8 @@ async function ensureAdapyRuntime() {
 
 // Lazy STEP stack — adacpp kernel + adapy.cad, both from wheels.
 async function ensureStepStack() {
+    // Its files download ahead of its installs (a job's too, joining an install under way).
+    if (!stepStackPromise || jobGate.active() > 0) prefetchFor(["step"]);
     if (!stepStackPromise) {
         stepStackPromise = (async () => {
             // The adapy wheel now ships the real ada/__init__.py, so importing
@@ -1107,6 +1358,8 @@ async function ensureStepStack() {
 // ada.geom and tessellates through the adacpp backend; to_gltf needs
 // trimesh (+ Pillow for material export) and the SAT parser needs pydantic.
 async function ensureSatStack() {
+    // Its files download ahead of its installs (a job's too, joining an install under way).
+    if (!satStackPromise || jobGate.active() > 0) prefetchFor(["sat"]);
     if (!satStackPromise) {
         satStackPromise = (async () => {
             log("Installing SAT stack (pydantic + Pillow)…");
@@ -1131,6 +1384,8 @@ async function ensureSatStack() {
 // beam→solid sidecar can build; without it the bake still ships the main
 // mesh + fields (beam-solids are skipped).
 async function ensureFemStack() {
+    // Its files download ahead of its installs (a job's too, joining an install under way).
+    if (!femStackPromise || jobGate.active() > 0) prefetchFor(["fem"]);
     if (!femStackPromise) {
         femStackPromise = (async () => {
             // pydantic: ada's FEM-deck import path (ada.from_fem → concept
@@ -1162,6 +1417,8 @@ async function ensureFemStack() {
 // stack (pydantic for the topology entities; trimesh for the GLB export;
 // adacpp for the OCC-free libtess2 tessellation the compile streams through).
 async function ensureProceduralStack() {
+    // Its files download ahead of its installs (a job's too, joining an install under way).
+    if (!proceduralStackPromise || jobGate.active() > 0) prefetchFor(["procedural"]);
     if (!proceduralStackPromise) {
         proceduralStackPromise = (async () => {
             log("Installing procedural stack (pydantic + trimesh + adacpp)…");
@@ -2245,6 +2502,7 @@ _wcs_out
 const DEFAULT_PREWARM_STACKS = ["sat", "fem"];
 
 const PREWARM_STACKS = {
+    procedural: () => ensureProceduralStack(),
     sat: () => ensureSatStack(),
     fem: async () => {
         await ensureFemStack();
@@ -2257,6 +2515,11 @@ const PREWARM_STACKS = {
     mesh: () => ensureMeshStack(),
 };
 
+// A user's job comes first: between its stacks the prewarm waits while a job runs (jobGate), so a
+// job posted mid-prewarm installs only what it needs and runs before the stacks still to come. A
+// job that needs the stack the prewarm is in joins that install (every ensure* is one promise).
+let prewarmStack = null;
+
 async function prewarmStacks(names) {
     for (const name of names) {
         const ready = PREWARM_STACKS[name];
@@ -2264,15 +2527,136 @@ async function prewarmStacks(names) {
             log(`prewarm: no stack "${name}"`);
             continue;
         }
-        await logDone(`Pre-warmed the ${name} stack`, ready);
+        if (jobGate.active() > 0) log(`prewarm: the ${name} stack waits for the running job`);
+        await jobGate.wait();
+        prewarmStack = name;
+        try {
+            await logDone(`Pre-warmed the ${name} stack`, ready);
+        } finally {
+            prewarmStack = null;
+        }
     }
+}
+
+// Prewarm messages run one after another (a plugins prewarm after the stacks one), not side by
+// side on one link.
+let prewarmChain = Promise.resolve();
+
+// What each stack installs, for the prefetch (in its install order): Pyodide packages by name
+// (with their lock closure), then the worker's pure-Python wheels and the adacpp and adapy
+// wheels, which every stack here installs (ensureTrimesh ... ensureAdapyWheel).
+const STACK_PYODIDE_PACKAGES = {
+    procedural: ["pydantic", "Pillow"],
+    sat: ["pydantic", "Pillow"],
+    fem: ["h5py", "pydantic", "Pillow", "sqlite3"],
+    step: [],
+    core: ["pydantic", "Pillow", "sqlite3"],
+};
+
+let bootConfig = null;
+let lockPromise = null;
+const wheelManifestFiles = new Map();
+
+function pyodideLock() {
+    if (!lockPromise) {
+        const c = bootConfig || {};
+        lockPromise = (
+            c.lockFileContents
+                ? Promise.resolve(typeof c.lockFileContents === "string" ? JSON.parse(c.lockFileContents) : c.lockFileContents)
+                : innerFetch(`${c.indexURL}pyodide-lock.json`).then((r) => (r.ok ? r.json() : null))
+        ).catch(() => null);
+    }
+    return lockPromise;
+}
+
+const normalizePackage = (n) => String(n).toLowerCase().replace(/[-_.]+/g, "-");
+
+// The lock files of `names` and everything they depend on, minus what Pyodide has loaded.
+function lockFiles(lock, names) {
+    const packages = {};
+    for (const [k, p] of Object.entries((lock && lock.packages) || {})) packages[normalizePackage(k)] = p;
+    const loaded = new Set(Object.keys((pyodide && pyodide.loadedPackages) || {}).map(normalizePackage));
+    const seen = new Set();
+    const out = [];
+    const visit = (name) => {
+        const n = normalizePackage(name);
+        if (seen.has(n) || loaded.has(n)) return;
+        seen.add(n);
+        const p = packages[n];
+        if (!p || !p.file_name) return;
+        for (const d of p.depends || []) visit(d);
+        out.push({url: new URL(p.file_name, bootConfig.indexURL).href, file: p.file_name.split("/").pop()});
+    };
+    for (const n of names) visit(n);
+    return out;
+}
+
+function wheelFromManifest(manifestUrl, key) {
+    if (!wheelManifestFiles.has(key)) {
+        wheelManifestFiles.set(
+            key,
+            innerFetch(manifestUrl, {cache: "no-store"})
+                .then((r) => (r.ok ? r.json() : {}))
+                .then((m) => (m[key] ? [{url: `/wheels/${m[key]}`, file: m[key]}] : []))
+                .catch(() => []),
+        );
+    }
+    return wheelManifestFiles.get(key);
+}
+
+const bakedFile = (file) => ({url: `/wheels/${encodeURIComponent(file)}`, file});
+
+/** The files `stacks` and the plugin `plans` install, in install order (prefetchFiles drops
+ *  what is already held or installed). A baked file this worker has installed, or is installing,
+ *  is left out: installBakedOnce will not ask for it again. */
+async function plannedFiles(stacks, plans = []) {
+    const lock = await pyodideLock();
+    const out = [];
+    const baked = (file) => {
+        if (!bakedInstalls.has(file)) out.push(bakedFile(file));
+    };
+    const core = async () => {
+        for (const name of ["trimesh", "pyquaternion"]) {
+            const wheel = runtimeWheels[name];
+            if (wheel && wheel.file) baked(wheel.file);
+        }
+        if (!adacppWheelPromise) out.push(...(await wheelFromManifest(ADACPP_MANIFEST_URL, "adacpp")));
+        if (!adapyWheelPromise) out.push(...(await wheelFromManifest(ADAPY_MANIFEST_URL, "adapy")));
+    };
+    for (const stack of stacks) {
+        if (!(stack in STACK_PYODIDE_PACKAGES)) continue;
+        out.push(...lockFiles(lock, STACK_PYODIDE_PACKAGES[stack]));
+        await core();
+    }
+    for (const plan of plans || []) {
+        if ((plan.runtime || []).length) await core();
+        out.push(...lockFiles(lock, plan.pyodidePackages || []));
+        for (const pkg of plan.bakedWheels || []) baked(pkg.file);
+        if (plan.wheel) baked(plan.wheel);
+    }
+    return out;
+}
+
+/** Start downloading what `stacks` and `plans` will install; never fails. A stack install
+ *  started while a job runs is that job's (the prewarm starts none then): foreground. */
+function prefetchFor(stacks, plans = [], {background = false} = {}) {
+    if (!innerFetch || !bootConfig) return;
+    const foreground = !background && jobGate.active() > 0;
+    plannedFiles(stacks, plans).then(
+        (files) => prefetchFiles(files, {foreground}),
+        (err) => log(`prefetch skipped: ${String((err && err.message) || err)}`),
+    );
 }
 
 // Every message: jobs are counted while they run (jobGate), so the background installs
 // give way to them.
 self.onmessage = (e) => {
     const isJob = !!(e.data && JOB_MESSAGE_TYPES.has(e.data.type));
-    if (isJob) jobGate.started();
+    if (isJob) {
+        jobGate.started();
+        // Said, so the job's watchdog hears progress from the start: what it may wait behind.
+        if (prewarmStack) log(`A job arrived during the background install of the ${prewarmStack} stack; the rest of the prewarm waits for it`);
+    }
     const handled = handleMessage(e);
     if (isJob) {
         const end = () => {
@@ -2341,16 +2725,30 @@ async function handleMessage(e) {
         // a large wheel) adds its extras lazily on first use.
         // data.plugins: install plans of plugins to pre-install once the core
         // stacks are warm (see prewarmPlugins).
-        try {
-            await prewarmStacks(Array.isArray(data.stacks) ? data.stacks : DEFAULT_PREWARM_STACKS);
-            self.postMessage({type: "log", message: "WASM engine pre-warmed"});
-        } catch (err) {
-            self.postMessage({type: "log", message: `prewarm failed: ${String(err.message || err)}`});
-            return;
-        }
-        if (Array.isArray(data.plugins) && data.plugins.length > 0) {
-            await prewarmPlugins(data.plugins);
-        }
+        // data.stacks: the stacks this user's policy runs in the browser first (the page picks
+        // them, pluginPrewarm.ts selectPrewarmStacks); a message without it gets the defaults.
+        const stacks = Array.isArray(data.stacks) ? data.stacks : DEFAULT_PREWARM_STACKS;
+        const plugins = Array.isArray(data.plugins) ? data.plugins : [];
+        const run = async () => {
+            // Every file the prewarm will install starts downloading now, a few at a time,
+            // while the installs go one by one: the stacks it readies, and the plugins it has
+            // not installed yet (a repeated prewarm message re-downloads nothing).
+            prefetchFor(
+                stacks.filter((s) => s in PREWARM_STACKS),
+                plugins.filter((p) => p && !pluginWheelPromises.has(p.id)),
+                {background: true},
+            );
+            try {
+                await prewarmStacks(stacks);
+                if (stacks.length > 0) self.postMessage({type: "log", message: "WASM engine pre-warmed"});
+            } catch (err) {
+                self.postMessage({type: "log", message: `prewarm failed: ${String(err.message || err)}`});
+                return;
+            }
+            if (plugins.length > 0) await prewarmPlugins(plugins);
+        };
+        prewarmChain = prewarmChain.then(run, run);
+        await prewarmChain;
         return;
     }
 

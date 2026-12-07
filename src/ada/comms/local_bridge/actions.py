@@ -1,0 +1,177 @@
+"""Local actions: what an installed package lets ADA Studio do on this computer through the bridge.
+
+A package registers each action under the ``ada.local_actions`` entry-point group; the entry point
+names the action and loads a :class:`LocalAction`, a mapping with the same keys, or a zero-argument
+callable returning either. The bridge runs nothing else: a request for an action no installed
+package registered is refused, and the params are validated against the action's schema
+(:mod:`.schema`) before the user is asked to approve it.
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+import urllib.request
+from dataclasses import dataclass, field
+from importlib.metadata import entry_points
+from typing import Any, Callable, Mapping
+
+from .schema import validate
+
+__all__ = [
+    "ENTRY_POINT_GROUP",
+    "ActionCancelled",
+    "ActionContext",
+    "ActionError",
+    "LocalAction",
+    "discover_actions",
+    "prepare_params",
+    "run_action_locally",
+]
+
+ENTRY_POINT_GROUP = "ada.local_actions"
+NAME_RE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)+$")
+#: One progress event's ``data`` larger than this (as JSON) is dropped, the message kept.
+MAX_EVENT_DATA = 16 * 1024
+
+
+class ActionError(RuntimeError):
+    """An expected failure: its message is the error line, no traceback is printed."""
+
+
+class ActionCancelled(RuntimeError):
+    """Raised by :meth:`ActionContext.check_cancelled` once the request was cancelled."""
+
+
+@dataclass(frozen=True)
+class LocalAction:
+    name: str
+    title: str
+    description: str
+    params_schema: dict
+    run: Callable[[dict, "ActionContext"], dict | None]
+
+    def public(self) -> dict:
+        """What the bridge advertises to the studio (no callable)."""
+        return {
+            "name": self.name,
+            "title": self.title,
+            "description": self.description,
+            "params_schema": self.params_schema,
+        }
+
+
+def _as_action(obj: Any, ep_name: str) -> LocalAction:
+    if callable(obj) and not isinstance(obj, (LocalAction, Mapping)):
+        obj = obj()
+    if isinstance(obj, Mapping):
+        obj = LocalAction(
+            name=str(obj["name"]),
+            title=str(obj.get("title") or obj["name"]),
+            description=str(obj.get("description") or ""),
+            params_schema=dict(obj.get("params_schema") or {"type": "object"}),
+            run=obj["run"],
+        )
+    if not isinstance(obj, LocalAction):
+        raise TypeError(f"entry point {ep_name!r} did not load a LocalAction")
+    if obj.name != ep_name:
+        raise ValueError(f"entry point {ep_name!r} loads action {obj.name!r}: the names must match")
+    if not NAME_RE.match(obj.name) or len(obj.name) > 128:
+        raise ValueError(f"bad action name {obj.name!r}")
+    if not callable(obj.run):
+        raise TypeError(f"action {obj.name!r} has no callable run")
+    return obj
+
+
+def discover_actions(log: Callable[[str], None] | None = None) -> dict[str, LocalAction]:
+    """Every action the installed packages register, by name. A broken entry point is reported
+    through ``log`` and skipped."""
+    found: dict[str, LocalAction] = {}
+    for ep in entry_points(group=ENTRY_POINT_GROUP):
+        try:
+            action = _as_action(ep.load(), ep.name)
+        except Exception as exc:  # noqa: BLE001 - one broken package must not stop the bridge
+            if log:
+                log(f"skipping local action {ep.name!r}: {exc}")
+            continue
+        found[action.name] = action
+    return found
+
+
+def prepare_params(action: LocalAction, params: Any, studio_url: str) -> dict:
+    """The params as the action receives them: ``studio_url`` forced to the connected studio (when
+    the schema has it), then validated with defaults filled in. Raises ``SchemaError``."""
+    params = dict(params) if isinstance(params, Mapping) else params
+    if isinstance(params, dict) and "studio_url" in (action.params_schema.get("properties") or {}):
+        params["studio_url"] = studio_url
+    return validate(params, action.params_schema)
+
+
+@dataclass
+class ActionContext:
+    """What a running action gets besides its params (see the contract in ``__init__``)."""
+
+    request_id: str
+    studio_url: str
+    _emit: Callable[[dict], None] = field(repr=False)
+    _log: Callable[[str], None] = field(default=print, repr=False)
+    _auth_headers: Callable[[], dict] = field(default=dict, repr=False)
+    _cancel: threading.Event = field(default_factory=threading.Event, repr=False)
+
+    def progress(self, message: str, *, fraction: float | None = None, **data: Any) -> None:
+        """A status line for the viewer (and the terminal)."""
+        event: dict[str, Any] = {"status": "progress", "message": str(message)[:2000]}
+        if fraction is not None:
+            event["fraction"] = max(0.0, min(1.0, float(fraction)))
+        if data:
+            import json
+
+            try:
+                if len(json.dumps(data, default=str)) <= MAX_EVENT_DATA:
+                    event["data"] = json.loads(json.dumps(data, default=str))
+            except (TypeError, ValueError):
+                pass
+        self._emit(event)
+
+    def log(self, message: str) -> None:
+        """A line in the terminal only."""
+        self._log(str(message))
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
+
+    def check_cancelled(self) -> None:
+        if self._cancel.is_set():
+            raise ActionCancelled("cancelled")
+
+    def studio_get(self, path: str, *, timeout: float = 60) -> bytes:
+        """An authenticated GET on the connected studio; ``path`` starts with ``/api/``."""
+        if not path.startswith("/api/") or ".." in path or "://" in path:
+            raise ActionError(f"studio_get: {path!r} is not a /api/ path")
+        req = urllib.request.Request(self.studio_url + path, headers=self._auth_headers())
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - the studio's own URL
+            return resp.read()
+
+
+def run_action_locally(
+    name: str,
+    params: dict,
+    *,
+    studio_url: str,
+    actions: dict[str, LocalAction] | None = None,
+    auth_headers: Callable[[], dict] = dict,
+) -> dict | None:
+    """Run one registered action here, as the bridge would but without a studio: validation, then
+    ``run`` with a context whose progress lines are printed. For testing an action."""
+    actions = discover_actions(print) if actions is None else actions
+    if name not in actions:
+        raise ActionError(f"no local action {name!r} is installed")
+    action = actions[name]
+    ctx = ActionContext(
+        request_id="local",
+        studio_url=studio_url.rstrip("/"),
+        _emit=lambda e: print(f"[{name}] {e.get('message', '')}"),
+        _auth_headers=auth_headers,
+    )
+    return action.run(prepare_params(action, params, ctx.studio_url), ctx)

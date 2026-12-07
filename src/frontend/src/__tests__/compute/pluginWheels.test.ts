@@ -139,7 +139,7 @@ describe("parsePluginWheelsManifest", () => {
         assert.match(body, /runtimeWheels\.ifcopenshell/);
         assert.match(body, /loadPackages\(baked\.pyodide\)/);
         assert.match(body, /installRuntimeWheel\(dep\)/);
-        assert.match(body, /micropipInstallNoDeps\(await stageBakedFile\(baked\.file, baked\.sha256\)\)/);
+        assert.match(body, /installBakedOnce\(baked\.file, baked\.sha256, "Installing ifcopenshell"\)/);
         assert.match(body, /micropip\.install\("\$\{IFC_WASM_WHEEL\}"\)/);
         assert.match(src, /await ensureTrimesh\(\);\s*await installIfcopenshell\(\);/);
     });
@@ -162,23 +162,59 @@ describe("planPluginInstall", () => {
         assert.equal(plan.id, "engine");
         assert.deepEqual(plan.runtime, ["adapy", "adacpp"]);
         assert.deepEqual(plan.lazyRuntime, ["ifcopenshell"]);
-        // Baked first (in the manifest's order), then index packages nothing baked.
-        assert.deepEqual(plan.pyodidePackages, ["python-dateutil", "pandas", "scipy", "numpy", "pydantic"]);
+        // Baked first (in the manifest's order), then index packages nothing baked; pandas, scipy
+        // and what only pandas needs wait for first use.
+        assert.deepEqual(plan.pyodidePackages, ["numpy", "pydantic"]);
+        assert.deepEqual(plan.lazyPyodidePackages, ["python-dateutil", "pandas", "scipy"]);
         assert.deepEqual(plan.bakedWheels.map((p) => p.file), ["et_xmlfile-2.0.0-py3-none-any.whl", "openpyxl-3.1.5-py2.py3-none-any.whl"]);
         // openpyxl is baked, so only rich is left for micropip.
         assert.deepEqual(plan.micropip, ["rich"]);
         assert.equal(plan.register, "engine_pkg.viewer:register");
     });
 
-    it("keeps today's behaviour when nothing is baked", () => {
+    it("keeps today's behaviour when nothing is baked, pandas and scipy left for first use", () => {
         const m = W.parsePluginWheelsManifest({
             plugins: {x: {wheel: "x-1-py3-none-any.whl", deps: ["adapy", "pandas", "scipy", "Pillow"]}},
         });
         const [plan] = W.planPluginInstall(m, "x");
         assert.deepEqual(plan.runtime, ["adapy"]);
-        assert.deepEqual(plan.pyodidePackages, ["scipy", "Pillow"]);
-        assert.deepEqual(plan.micropip, ["pandas"]);
+        assert.deepEqual(plan.pyodidePackages, ["Pillow"]);
+        assert.deepEqual(plan.lazyPyodidePackages, ["pandas", "scipy"]);
+        assert.deepEqual(plan.micropip, []);
         assert.deepEqual(plan.bakedWheels, []);
+    });
+
+    // An engine plugin's plan: a compile loaded six, python-dateutil, pytz, pandas, scipy, numpy
+    // and pydantic up front, ~21 MB, and a slow machine's install of them outlasted the watchdog.
+    it("leaves pandas, scipy and their satellites out of an engine's plan; a satellite named directly stays", () => {
+        const pyodide = (name: string) => ({name, file: `${name}-1-py3-none-any.whl`, source: "pyodide" as const});
+        const m = W.parsePluginWheelsManifest({
+            plugins: {
+                pm: {
+                    wheel: "pm-1-py3-none-any.whl",
+                    deps: ["adapy", "pandas", "numpy", "scipy", "pydantic"],
+                    packages: ["six", "python-dateutil", "pytz", "pandas", "scipy"].map(pyodide),
+                },
+                tz: {wheel: "tz-1-py3-none-any.whl", deps: ["pandas", "pytz"], packages: [pyodide("pytz"), pyodide("six")]},
+            },
+        });
+        const [pm] = W.planPluginInstall(m, "pm");
+        assert.deepEqual(pm.pyodidePackages, ["numpy", "pydantic"]);
+        assert.deepEqual(pm.lazyPyodidePackages, ["six", "python-dateutil", "pytz", "pandas", "scipy"]);
+        const [tz] = W.planPluginInstall(m, "tz");
+        assert.deepEqual(tz.pyodidePackages, ["pytz"], "named directly: eager");
+        assert.deepEqual(tz.lazyPyodidePackages, ["six", "pandas"]);
+        // Without pandas, six is nobody's satellite.
+        assert.equal(W.isLazyPyodidePackage("six", new Set(), new Set(["six"])), false);
+    });
+
+    it("the worker loads on demand exactly the packages the plans leave out", () => {
+        const worker = readFileSync(new URL("../../utils/pyodide/pyodide_worker.js", import.meta.url), "utf8");
+        const decl = /const PYODIDE_PACKAGE_OF_MODULE = \{([^}]*)\}/.exec(worker);
+        assert.ok(decl);
+        const onDemand = [...decl[1].matchAll(/:\s*"([^"]+)"/g)].map((x) => x[1]).sort();
+        const lazy = Object.entries(W.LAZY_PYODIDE_PACKAGES).flatMap(([k, v]) => [k, ...v]).sort();
+        assert.deepEqual(onDemand, lazy);
     });
 
     it("never installs ifcopenshell ahead of use: it is a lazy runtime stack, whoever names it", () => {
@@ -300,6 +336,32 @@ describe("resolvePyodideSource", () => {
     });
 });
 
+describe("checkStagedPyodide", () => {
+    const staged = {indexURL: "https://studio.example/wheels/pyodide/", origin: "staged" as const};
+
+    it("uses a staged runtime whose lock file reads, and hands the lock on", async () => {
+        const lock = {packages: {numpy: {file_name: "numpy.whl", sha256: "x"}}};
+        const asked: string[] = [];
+        const r = await W.checkStagedPyodide(staged, async (u) => (asked.push(u), lock));
+        assert.deepEqual(r, {source: staged, lock});
+        assert.deepEqual(asked, [staged.indexURL]);
+    });
+
+    it("falls back to the CDN when the staged runtime is missing", async () => {
+        const warnings: string[] = [];
+        const r = await W.checkStagedPyodide(staged, async () => Promise.reject(new Error("404 Not Found")), (m) => warnings.push(m));
+        assert.deepEqual(r, {source: {indexURL: W.DEFAULT_PYODIDE_INDEX_URL, origin: "default"}, lock: null});
+        assert.match(warnings[0], /staged Pyodide at https:\/\/studio\.example\/wheels\/pyodide\/ not usable \(404 Not Found\); loading Pyodide from https:\/\/cdn\.jsdelivr\.net\//);
+    });
+
+    it("reads nothing for a runtime or default source", async () => {
+        const never = async () => assert.fail("read");
+        for (const source of [{indexURL: "https://x/", origin: "runtime" as const}, {indexURL: W.DEFAULT_PYODIDE_INDEX_URL, origin: "default" as const}]) {
+            assert.deepEqual(await W.checkStagedPyodide(source, never), {source, lock: null});
+        }
+    });
+});
+
 describe("selectPrewarmPlugins", () => {
     it("takes enabled plugins whose order runs Pyodide before the worker or without it", () => {
         const orders: Record<string, string[]> = {engine: ["pyodide", "worker"], surface: ["worker", "pyodide"], job: ["pyodide"]};
@@ -334,5 +396,29 @@ describe("isManifestPluginEnabled", () => {
         assert.equal(P.isManifestPluginEnabled("surface", surface), true);
         R.disablePlugin("surface", "threw");
         assert.equal(P.isManifestPluginEnabled("surface", surface), false);
+    });
+});
+
+describe("selectPrewarmStacks", () => {
+    type Order = ReturnType<Parameters<typeof P.selectPrewarmStacks>[0]>;
+    const policy = (orders: Record<string, Order>) => (op: string) => orders[op] ?? ["worker"];
+
+    it("prewarms the stacks whose operation runs in Pyodide before the worker, in the prewarm's order", () => {
+        const all = policy({procedural_compile: ["pyodide", "worker"], read: ["native", "pyodide", "worker"], fea_bake: ["pyodide"]});
+        assert.deepEqual(P.selectPrewarmStacks(all), ["procedural", "sat", "fem"]);
+    });
+
+    it("skips the FEA stack when FEA bakes go to the worker first, and everything when nothing runs in the browser", () => {
+        const noFea = policy({procedural_compile: ["pyodide", "worker"], read: ["pyodide", "worker"], fea_bake: ["worker", "pyodide"]});
+        assert.deepEqual(P.selectPrewarmStacks(noFea), ["procedural", "sat"]);
+        assert.deepEqual(P.selectPrewarmStacks(policy({})), []);
+        assert.deepEqual(P.selectPrewarmStacks(policy({read: ["native", "worker"]})), [], "native is not Pyodide");
+    });
+
+    it("names only stacks the worker can prewarm", () => {
+        const worker = readFileSync(new URL("../../utils/pyodide/pyodide_worker.js", import.meta.url), "utf8");
+        const block = /const PREWARM_STACKS = \{([\s\S]*?)\n\};/.exec(worker);
+        assert.ok(block);
+        for (const [stack] of P.PREWARM_STACK_OPERATIONS) assert.match(block[1], new RegExp(`\\n\\s+${stack}: `), stack);
     });
 });

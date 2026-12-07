@@ -16,9 +16,15 @@ import {Related} from "./related";
 import {ElementLinks} from "./elementLinks";
 import {TreeNode} from "./treeNode";
 import {CellbuilderItem, CellbuilderStructure} from "./cellbuilder";
+import {PartitionInputEntity} from "./partitionInput";
+import {PartitionCellCheck} from "./partitionCell";
 
 export const CORE_PROPERTY_PROVIDERS: readonly PropertyProvider[] = [
   {id: "selection-summary", order: 0, match: MATCH["selection-summary"], render: (sel) => <SelectionSummary sel={sel} />},
+  // The partition mode's input-pane face / edge / vertex (its stable id): first, over its body's sections.
+  {id: "partition-input", order: 1, match: MATCH["partition-input"], render: () => <PartitionInputEntity />},
+  // The partition cell's mesh-technique check (class, permitted, reasons).
+  {id: "partition-cell", order: 2, match: MATCH["partition-cell"], render: () => <PartitionCellCheck />},
   {id: "clash-contact", order: 5, match: MATCH["clash-contact"], render: () => <ClashContact />},
   {id: "fem-concepts", order: 10, match: MATCH["fem-concepts"], render: () => <FemConcepts />},
   {id: "source-jump", order: 20, match: MATCH["source-jump"], render: () => <SourceJump />},

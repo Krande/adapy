@@ -1,0 +1,1642 @@
+// The partition panes IN THE STUDIO VIEWPORT: the input solids, the partitioned solid and the hex
+// mesh are three ordinary models (`utils/partition/studioPanes.ts`, `topo/studioGlb.ts`) loaded
+// through the regular model loader, side by side in the one scene -- so they share the Studio
+// renderer, materials, lighting, camera controls, section planes, selection and the selected-object
+// panel with every other model. Nothing here draws by itself: everything goes through `ViewportApi`
+// (both the three.js and the three.js-free viewport).
+//
+//   pane order    input | partition | mesh, each moved along X past the one before
+//   colours       cells (and mesh blocks) by technique / plate / layers / sliver / diff
+//                 (`setObjectColors`, outside the undo history: a view of the data, not an edit)
+//   visibility    hidden cells hidden, ghosted cells faded (`setObjectFade`)
+//   selection     the Studio selection is the source of truth for clicks; picked cells become the
+//                 topology selection, and the linked objects of the other panes are marked
+//                 (a plate <-> its cells, a cell <-> its mesh block). Face filter: Studio face
+//                 picking off; faces, edges, vertices and Alt+click pick-through are resolved on the
+//                 topology from a CLICK (`topoClick`), in the partition pane on the cells' topology and in
+//                 the input pane on the input bodies' (`input_topo.glb`, stable ids). Drags are the camera's.
+//   overlays      B-rep edges, seed ticks, sweep arrows, selected faces / edges / vertices
+//                 (`overlays("partition")`); pane titles and id labels as plain HTML over the view, in CSS px (`labelLayout.ts`).
+
+import { loadModel } from "@/components/viewer/sceneHelpers/loadModel";
+import { useOptionsStore } from "@/state/optionsStore";
+import { usePartitionStore } from "@/state/partition/partitionStore";
+import { useSectionStore } from "@/state/sectionStore";
+import { useTreeViewStore } from "@/state/treeViewStore";
+import { useViewerHistoryStore } from "@/state/viewerHistoryStore";
+import { keptByClips } from "@/topo/clipTool";
+import type { TopoCell, TopoIndex } from "@/topo/model";
+import type { MeshVol } from "@/utils/partition/meshVol";
+import { outcomeContextOf } from "@/state/partition/cellOutcomeContext";
+import { meshedCells, meshPaneBodies, meshPaneCells, mergedEdges, type MeshPaneCell } from "@/utils/partition/meshPane";
+import { cycleLabel, pickCandidates, pixelRay, rayHits, screenNearestEdge, screenNearestVertex, verticesOfEdges } from "@/topo/pick";
+import type { TopoKind, TopoRef, Vec3 } from "@/topo/ref";
+import { selectedIds, topoSelectionSlices, useTopoSelection } from "@/topo/selectionStore";
+import { encodeStudioGlb } from "@/topo/studioGlb";
+import { cellsByColour, cellTechnique } from "@/utils/partition/cellColours";
+import { arrowCells } from "@/utils/partition/showLayers";
+import { entityId } from "@/utils/partition/reference";
+import { bodyOf, inputEntityId } from "@/utils/partition/inputTopo";
+import { clickGoesToTopology, emptyClickClears } from "@/utils/partition/pickGesture";
+import { usePlaneCutStore } from "@/state/partition/planeCutStore";
+import { microFaces, ownFaces, type MicroFeature } from "@/utils/partition/microFeatures";
+import { useCameraControlsStore } from "@/state/cameraControlsStore";
+import { drawMarquee, marqueeElement } from "@/utils/bboxSelection/marquee";
+import { mouseButtonOf, selectsByDrag } from "@/utils/camera/cameraMapping";
+import { boxModeOf, boxSelectTopo, pxRect, type BoxMode, type PxRect } from "@/utils/partition/paneBoxSelect";
+import { facePlane } from "@/utils/partition/faceOps";
+import { nearestOnScreen, planeCutPreview, pointOnPolyline } from "@/utils/partition/planeSplit";
+import { locate } from "@/topo/ref";
+import { clearPaneSelection } from "./partitionEditActions";
+import { takeSceneClicks } from "@/viewport/api/sceneClicks";
+import { cellBodies, cellIdOfName, cellNodeName, cellsOfPlates, inputBodies, meshBodies, platesOfCells } from "@/utils/partition/studioPanes";
+import { pointsAlong } from "@/utils/partition/geometry";
+import { createSelectionLink } from "@/utils/partition/selectionLink";
+import { boxOf, creviceBox, creviceFrame, creviceOverride, markerSize, parseCrevices, WELD_FILL_COLOR, type Box } from "@/utils/partition/crevices";
+import { useCreviceStore } from "@/state/partition/creviceStore";
+import { cellsToHide } from "@/utils/partition/hideSelection";
+import { EMPTY_VIEW, hideCells as hideCellsView, isolateCells, showCells } from "@/topo/displayGroups";
+import { partitionViewSlices } from "@/state/partition/partitionStore";
+import { recordViewerAction } from "@/utils/scene/viewerHistory";
+import { setVisibilityHost, type VisibilityHost } from "@/utils/scene/visibilityActions";
+import { isIgnored } from "@/utils/partition/excludes";
+import { offsetMatrix, paneOffset } from "@/utils/partition/paneCamera";
+import { sceneOffset } from "@/state/sceneFrameStore";
+import { shiftSourceX } from "@/utils/scene/handlers/side_by_side";
+import { describeObject, findObjectsByName } from "@/utils/tree_view/modelSource";
+import { layoutLabels, renderLabels, type LabelItem } from "@/utils/partition/labelLayout";
+import { glbBufferViews } from "@/utils/glb/glbBufferView";
+import { activeViewport, notifyModelLoaded, notifyViewportPick, type ObjectRef, type ViewportApi } from "@/viewport/api/viewportApi";
+import type { NativeScene } from "@/viewport/native/nativeScene";
+
+export type StudioPane = "input" | "partition" | "mesh";
+const ORDER: StudioPane[] = ["input", "partition", "mesh"];
+const TITLES: Record<StudioPane, string> = { input: "Input solids", partition: "Partitioned solid", mesh: "Hex mesh" };
+const LINK = "#22d3ee";
+const SEL: readonly [number, number, number] = [0.13, 0.83, 0.93];
+const HOVER: readonly [number, number, number] = [0.99, 0.88, 0.28];
+const MAX_LABELS = 400;
+const MICRO: readonly [number, number, number] = [1, 0.15, 0.85];
+
+interface Shown {
+  readonly key: string;
+  readonly index: TopoIndex;
+  /** Source name per pane loaded. */
+  readonly sources: Partial<Record<StudioPane, string>>;
+  /** World = model + offset, per pane. */
+  readonly offsets: Partial<Record<StudioPane, Vec3>>;
+  readonly cellRefs: Map<number, ObjectRef>;
+  readonly meshRefs: Map<number, ObjectRef>;
+  readonly inputRefs: Map<string, ObjectRef>;
+}
+
+/**
+ * WHERE THE PANES ARE DRAWN. Two arrangements of the same Studio renderer:
+ *  - "panes": three windows, each an instance of Studio's WebGPU viewport (`NativeScene` with its
+ *    `ViewportApi`), made by `PartitionPanes.tsx` when the viewer draws with WebGPU;
+ *  - "main": the one Studio viewport on screen (whichever backend it runs -- the three.js / WebGL
+ *    viewport, the fallback), the three models side by side in its scene.
+ */
+export interface PaneTarget {
+  readonly api: ViewportApi;
+  /** The pane's own scene (pane mode): what its model is loaded into. */
+  readonly scene?: NativeScene;
+}
+let paneTargets: Partial<Record<StudioPane, PaneTarget>> | null = null;
+let loadSeq = 0;
+let rebind: (() => void) | null = null;
+
+/** The viewport a pane is drawn by. */
+function apiOf(p: StudioPane): ViewportApi | null {
+  return paneTargets ? (paneTargets[p]?.api ?? null) : activeViewport();
+}
+
+/** The view a pane is drawn by (its window's, or the one Studio view). */
+export function paneViewport(p: StudioPane): ViewportApi | null {
+  return apiOf(p);
+}
+
+/** The viewports in use, each once. */
+function apis(): ViewportApi[] {
+  return [...new Set(ORDER.map(apiOf).filter((a): a is ViewportApi => !!a))];
+}
+
+/** Draw the panes in windows of their own (`targets`), or back in the Studio viewport (null). */
+export function setPaneTargets(targets: Partial<Record<StudioPane, PaneTarget>> | null, opts: { reload?: boolean } = {}): void {
+  if (targets === paneTargets) return;
+  if (shown) hideFromStudio();
+  paneTargets = targets;
+  rebind?.();
+  if (opts.reload !== false && usePartitionStore.getState().index) void showInStudio();
+}
+
+/**
+ * Shift+H in the partition mode: hide the selection in every pane that holds part of it. Cells
+ * (picked, or the cells of picked faces, or a picked plate's cells) through the partition view
+ * state, so the partition and mesh panes hide them together and "All" brings them back; input
+ * bodies through the input pane's own hide. Returns whether anything was hidden.
+ */
+export function hideSelectionInPanes(): boolean {
+  const s = usePartitionStore.getState();
+  if (!s.index) return false;
+  const cells = cellsToHide(s.index, useTopoSelection.getState().items);
+  let any = false;
+  if (cells.length) {
+    s.setView(hideCellsView(s.view, cells));
+    any = true;
+  }
+  const input = apiOf("input");
+  if (input && shown?.sources.input && s.inputSelection.length) {
+    const refs = s.inputSelection.map((n) => shown!.inputRefs.get(n)).filter((r): r is ObjectRef => !!r);
+    if (refs.length) {
+      input.hide(refs);
+      any = true;
+    }
+  }
+  return any;
+}
+
+/** Show what was hidden: in one pane, or in all of them (and every cell). */
+export function showAllInPanes(pane?: StudioPane): void {
+  const s = usePartitionStore.getState();
+  if (!pane || pane !== "input") s.setView(EMPTY_VIEW);
+  for (const p of pane ? [pane] : ORDER) {
+    const vp = apiOf(p);
+    const refs = p === "input" ? [...(shown?.inputRefs.values() ?? [])] : [];
+    if (vp && refs.length) vp.show(refs);
+  }
+}
+
+/** The input bodies shown in the input pane, by name. */
+export function inputBodyNames(): string[] {
+  return shown ? [...shown.inputRefs.keys()] : [];
+}
+
+export function studioArrangement(): "panes" | "main" {
+  return paneTargets ? "panes" : "main";
+}
+
+/** Take a pane's model rows off the Scene tree (a pane scene holds its model itself). */
+function dropTreeRoots(sourceName: string): void {
+  const ts = useTreeViewStore.getState();
+  const td = ts.treeData;
+  if (!td) return;
+  if (td.source_name === sourceName) return ts.clearTreeData();
+  if (!Array.isArray(td.children)) return;
+  const remaining = td.children.filter((c) => c.source_name !== sourceName);
+  if (remaining.length === td.children.length) return;
+  if (remaining.length) ts.setTreeData({ ...td, children: remaining });
+  else ts.clearTreeData();
+}
+
+function unloadPane(p: StudioPane, sourceName: string): void {
+  const t = paneTargets?.[p];
+  if (t?.scene) {
+    t.api.unloadSource(sourceName);
+    dropTreeRoots(sourceName);
+  } else activeViewport()?.unloadSource(sourceName);
+}
+
+let shown: Shown | null = null;
+/** The selection sync's rules: no echo of our own writes, reads after a change is whole. */
+const link = createSelectionLink();
+let cycle: { candidates: TopoRef[]; index: number } | null = null;
+
+/** Run `fn` without recording viewer undo steps: a derived view, not a user action. */
+function quietly<T>(fn: () => T): T {
+  const h = useViewerHistoryStore;
+  const was = h.getState().applying;
+  h.setState({ applying: true });
+  try {
+    return fn();
+  } finally {
+    h.setState({ applying: was });
+  }
+}
+
+const slug = (key: string) => key.replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80);
+
+/** The source names the panes of `key` load under. */
+export function paneSources(key: string): Record<StudioPane, string> {
+  const s = slug(key);
+  return { input: `partition/${s}/input.glb`, partition: `partition/${s}/cells.glb`, mesh: `partition/${s}/mesh.glb` };
+}
+
+async function waitForRows(sourceName: string, names: string[], tries = 40): Promise<ObjectRef[]> {
+  for (let i = 0; i < tries; i++) {
+    const found = findObjectsByName(names, { sourceName });
+    if (found.length) return found.map((f) => ({ model: f.model, id: f.id }));
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return [];
+}
+
+/** Load (or reload) the open partition's panes into the Studio viewport. */
+export async function showInStudio(): Promise<void> {
+  const s = usePartitionStore.getState();
+  if (!s.index || !s.key || !apis().length) return;
+  const index = s.index;
+  const sources = paneSources(s.key);
+  // Drop panes of another partition, and panes switched off.
+  for (const [p, old] of Object.entries(shown?.sources ?? {}) as [StudioPane, string][]) if (old && !Object.values(sources).includes(old)) unloadPane(p, old);
+  for (const p of ORDER) if (!s.panes[p] || (p === "mesh" && !s.meshGlb && !s.meshVol)) unloadPane(p, sources[p]);
+
+  const name = s.doc?.name ?? "partition";
+  const overrides = s.replay?.cells ?? new Map();
+  const glbs: Partial<Record<StudioPane, Uint8Array>> = {};
+  const bodies = inputBodies(s.inputGlb, index, s.result, s.feed?.report?.bodies);
+  if (s.panes.input) glbs.input = encodeStudioGlb(bodies, { rootName: `${TITLES.input} - ${name}`, assemblyGuid: `partition-${slug(s.key)}-input` });
+  // The elements of the volume mesh (mesh.vol.bin), else the surface triangles of mesh.glb.
+  const paneCells = s.meshVol ? meshCellsOf(s.meshVol) : null;
+  const meshList = paneCells ? meshPaneBodies(paneCells) : s.meshGlb ? meshBodies(s.meshGlb) : [];
+  if (s.panes.mesh && meshList.length) glbs.mesh = encodeStudioGlb(meshList, { rootName: `${TITLES.mesh} - ${name}`, assemblyGuid: `partition-${slug(s.key)}-mesh` });
+  if (s.panes.partition) glbs.partition = encodeStudioGlb(cellBodies(index, overrides), { rootName: `${TITLES.partition} - ${name}`, assemblyGuid: `partition-${slug(s.key)}-cells` });
+
+  // The cells last: the face-picking switch follows the last model loaded, and the cells carry
+  // the face ranges.
+  const loadOrder: StudioPane[] = ["input", "mesh", "partition"];
+  for (const p of loadOrder) {
+    const bytes = glbs[p];
+    if (!bytes) continue;
+    const displayName = `${TITLES[p]} - ${name}`;
+    const t = paneTargets?.[p];
+    if (t?.scene) {
+      // A pane of its own: the model replaces what its scene shows, and the panels (Scene tree,
+      // Properties) are told as the Studio WebGPU viewport tells them.
+      const key = `partition-${p}-${++loadSeq}`;
+      dropTreeRoots(sources[p]);
+      t.scene.load(bytes, key, { sourceName: sources[p], translate: true });
+      const extras = t.scene.parsedExtras;
+      notifyModelLoaded({
+        added: true,
+        model: key,
+        sourceName: sources[p],
+        displayName,
+        sceneExtras: extras ? "" : t.scene.sceneExtras,
+        ...(extras ? { extras } : {}),
+        adaExtData: t.scene.adaExtData,
+        bufferView: glbBufferViews(bytes),
+      });
+    } else if (!paneTargets) {
+      await loadModel({ sourceName: sources[p], displayName, bytes: { from: "bytes", bytes }, placement: "replaceSource", autoFitOverride: false });
+    }
+  }
+
+  // In the one Studio viewport: side by side along X, in pane order.
+  const b = index.bounds;
+  const step = (b[3] - b[0]) * 1.25 || 1;
+  const placed = ORDER.filter((p) => glbs[p] && apiOf(p));
+  if (!paneTargets) placed.forEach((p, i) => shiftSourceX(sources[p], i * step, activeViewport()));
+
+  const cellNames = index.model.cells.map((c) => cellNodeName(c.id));
+  const cellRefs = new Map<number, ObjectRef>();
+  const meshRefs = new Map<number, ObjectRef>();
+  const inputRefs = new Map<string, ObjectRef>();
+  const offsets: Partial<Record<StudioPane, Vec3>> = {};
+  for (const p of placed) {
+    if (p === "input") {
+      await waitForRows(sources.input, bodies.slice(0, 1).map((x) => x.name));
+      for (const f of findObjectsByName(bodies.map((x) => x.name), { sourceName: sources.input })) inputRefs.set(f.name, { model: f.model, id: f.id });
+    } else {
+      const names = p === "mesh" ? meshList.map((m) => m.name) : cellNames;
+      await waitForRows(sources[p], names.slice(0, 1));
+      for (const f of findObjectsByName(names, { sourceName: sources[p] })) {
+        const id = cellIdOfName(f.name);
+        if (id !== null) (p === "mesh" ? meshRefs : cellRefs).set(id, { model: f.model, id: f.id });
+      }
+    }
+  }
+  // Where each pane's model coordinates are in the world: a cell's (or body's) drawn centre
+  // against its own box centre.
+  const centreOf = (pos: Float32Array): Vec3 => {
+    const lo = [Infinity, Infinity, Infinity];
+    const hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < pos.length; i++) {
+      lo[i % 3] = Math.min(lo[i % 3], pos[i]);
+      hi[i % 3] = Math.max(hi[i % 3], pos[i]);
+    }
+    return [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
+  };
+  const firstCell = index.model.cells[0];
+  for (const p of placed) {
+    let ref: ObjectRef | undefined;
+    let model: Vec3 | null = null;
+    if (p === "input") {
+      const body = bodies[0];
+      ref = body ? inputRefs.get(body.name) : undefined;
+      model = body ? centreOf(body.positions) : null;
+    } else if (p === "mesh" && meshList[0]) {
+      ref = meshRefs.get(cellIdOfName(meshList[0].name) ?? -1);
+      model = centreOf(meshList[0].positions);
+    } else if (firstCell) {
+      ref = cellRefs.get(firstCell.id);
+      model = centreOf(firstCell.positions);
+    }
+    // World = model + offset: the pane scene's own offset in a window of its own; the scene
+    // frame's offset plus the pane's shift in the one Studio view. Read from where the viewport
+    // placed the model, never estimated from a drawn box (an object's box centre is not its own).
+    const own = paneTargets?.[p]?.scene;
+    offsets[p] = own ? paneOffset(own.sceneOffset) : paneOffset(sceneOffset(), placed.indexOf(p) * step);
+    void ref;
+    void model;
+  }
+
+  shown = { key: s.key, index, sources, offsets, cellRefs, meshRefs, inputRefs };
+  meshPaneDrawn = null;
+  applyStyle();
+  applyOverlays();
+  for (const api of apis()) api.fitAll();
+}
+
+/** Remove the panes from the viewport (leaving the partition mode, closing the partition). */
+export function hideFromStudio(): void {
+  if (shown) {
+    for (const [p, src] of Object.entries(shown.sources) as [StudioPane, string][]) if (src) unloadPane(p, src);
+    for (const vp of apis()) {
+      vp.overlays("partition").clear();
+      vp.overlays("input-topo").clear();
+      vp.overlays("face-ops").clear();
+      vp.overlays("quality").clear();
+      vp.overlays("quality-pick").clear();
+      vp.overlays("mesh-pane").clear();
+      labelLayers.get(vp)?.remove();
+      labelLayers.delete(vp);
+      vp.setObjectMarks?.(new Map());
+      vp.setObjectFade?.(null);
+    }
+  }
+  shown = null;
+  meshPaneDrawn = null;
+}
+
+/** Colours, hidden and ghosted cells, from the partition store. */
+/** Ignored input bodies while "Select ignored" is on: solid, pickable, in this grey. */
+export const IGNORED_COLOUR = "#8a8f98";
+
+export function applyStyle(): void {
+  const s = usePartitionStore.getState();
+  if (!shown || !s.index || s.index !== shown.index) return;
+  const input = { index: s.index, choice: s.colourBy, overrides: s.replay?.cells ?? new Map(), fallback: s.doc?.options.mesh?.fallback, diff: s.feed?.diff ?? null, classes: s.cellClasses, outcome: outcomeContextOf(s) };
+  const all = s.index.model.cells.map((c) => c.id);
+  // The partition pane's cells and the mesh pane's blocks, each on the viewport drawing it.
+  const fades = new Map<ViewportApi, Map<string, Set<string>>>();
+  for (const [pane, refs] of [["partition", shown.cellRefs], ["mesh", shown.meshRefs]] as const) {
+    const vp = apiOf(pane);
+    const src = shown.sources[pane];
+    if (!vp || !src || !refs.size) continue;
+    const refsOf = (ids: number[]) => ids.map((id) => refs.get(id)).filter((r): r is ObjectRef => !!r);
+    quietly(() => {
+      vp.setObjectColors(refsOf(all), null);
+      for (const [colour, ids] of cellsByColour(input, all)) vp.setObjectColors(refsOf(ids), colour);
+      vp.show(refsOf(all));
+      const hidden = all.filter((id) => s.view.hidden.has(id));
+      if (hidden.length) vp.hide(refsOf(hidden));
+    });
+    if (s.view.ghost.size) {
+      const keep = fades.get(vp) ?? fades.set(vp, new Map()).get(vp)!;
+      keep.set(src, new Set(all.filter((id) => !s.view.ghost.has(id)).map((id) => refs.get(id)?.id).filter((x): x is string => !!x)));
+    }
+  }
+  // Ignored input bodies (the feed's excludes.json). Faded in the input pane: the renderer's fade
+  // draws them see-through with no feature edges, and out of the pick, on both backends. With
+  // "Select ignored" on they are drawn solid in IGNORED_COLOUR instead, edges and all, and pickable.
+  const inputApi = apiOf("input");
+  const ignored = s.excludes ?? [];
+  if (inputApi && shown.sources.input && shown.inputRefs.size) {
+    const ignoredRefs = [...shown.inputRefs].filter(([name]) => ignored.length && isIgnored(ignored, name)).map(([, r]) => r);
+    quietly(() => {
+      inputApi.setObjectColors([...shown!.inputRefs.values()], null);
+      if (s.selectIgnored && ignoredRefs.length) inputApi.setObjectColors(ignoredRefs, IGNORED_COLOUR);
+    });
+    if (!s.selectIgnored && ignoredRefs.length) {
+      const out = new Set(ignoredRefs.map((r) => r.id));
+      const keepIds = new Set([...shown.inputRefs.values()].map((r) => r.id).filter((id) => !out.has(id)));
+      (fades.get(inputApi) ?? fades.set(inputApi, new Map()).get(inputApi)!).set(shown.sources.input, keepIds);
+    }
+  }
+  // The mesh-quality inspector colours the elements itself: the pane's own objects fade away.
+  const qt = qualityFade ? qualityTarget() : null;
+  if (qt?.covers) (fades.get(qt.vp) ?? fades.set(qt.vp, new Map()).get(qt.vp)!).set(qt.covers, new Set());
+  for (const vp of apis()) vp.setObjectFade?.(fades.has(vp) ? { keep: fades.get(vp)!, opacity: qt?.covers && vp === qt.vp ? 0.08 : 0.15 } : null);
+}
+
+const translate = (o: Vec3 | undefined): number[] | null => (o ? offsetMatrix(o) : null);
+
+// --- the mesh pane: element edges and the unmeshed cells -----------------------------------------
+
+/** The mesh pane's cells of the last volume mesh (built once per mesh). */
+let meshCellsCache: { vol: MeshVol; cells: MeshPaneCell[] } | null = null;
+function meshCellsOf(vol: MeshVol): MeshPaneCell[] {
+  if (meshCellsCache?.vol !== vol) meshCellsCache = { vol, cells: meshPaneCells(vol) };
+  return meshCellsCache.cells;
+}
+
+/** What the mesh pane's overlay was last drawn from: redrawn only when one of these changes (not on
+ *  every hover). */
+let meshPaneDrawn: { vp: ViewportApi; vol: MeshVol | null; index: TopoIndex; hidden: ReadonlySet<number>; edges: boolean; ghost: boolean; off: Vec3 | undefined } | null = null;
+
+const MESH_EDGE_COLOUR = [0.08, 0.09, 0.11] as const;
+const GHOST_COLOUR = [0.55, 0.62, 0.75] as const;
+
+/** The element edges (one merged buffer) over the mesh pane's shaded elements, and the cells the
+ *  mesh has no elements for as a faint ghost (Show: "Mesh edges", "Unmeshed"). */
+function applyMeshPaneOverlays(): void {
+  const vp = apiOf("mesh");
+  const s = usePartitionStore.getState();
+  if (!vp || !shown || !s.index || s.index !== shown.index || !shown.offsets.mesh) {
+    if (meshPaneDrawn) meshPaneDrawn.vp.overlays("mesh-pane").clear();
+    meshPaneDrawn = null;
+    return;
+  }
+  const next = { vp, vol: s.meshVol, index: s.index, hidden: s.view.hidden, edges: s.show.meshEdges, ghost: s.show.unmeshed, off: shown.offsets.mesh };
+  const d = meshPaneDrawn;
+  if (d && d.vp === next.vp && d.vol === next.vol && d.index === next.index && d.hidden === next.hidden && d.edges === next.edges && d.ghost === next.ghost && d.off === next.off) return;
+  meshPaneDrawn = next;
+  const layer = vp.overlays("mesh-pane");
+  layer.clear();
+  if (!s.meshVol) return;
+  const matrix = translate(shown.offsets.mesh);
+  const cells = meshCellsOf(s.meshVol);
+  if (next.edges) {
+    const segments = mergedEdges(cells, (c) => !s.view.hidden.has(c));
+    if (segments.length) layer.addLines({ segments, color: MESH_EDGE_COLOUR, widthPx: 1, matrix, fitted: false, clipped: true, renderOrder: 60 }); // after the quality colours
+  }
+  if (next.ghost) {
+    const meshed = meshedCells(s.meshVol);
+    const ghost = s.index.model.cells.filter((c) => !meshed.has(c.id) && !s.view.hidden.has(c.id));
+    let n = 0;
+    for (const c of ghost) n += c.positions.length;
+    if (n) {
+      const positions = new Float32Array(n);
+      let at = 0;
+      for (const c of ghost) {
+        positions.set(c.positions, at);
+        at += c.positions.length;
+      }
+      layer.addMesh({ positions, indices: Uint32Array.from({ length: n / 3 }, (_, k) => k), color: GHOST_COLOUR, opacity: 0.12, depthWrite: false, matrix, fitted: false, clipped: true, renderOrder: 5 });
+    }
+  }
+}
+
+/** Edges, seeds, sweep arrows and the topology selection drawn over the partition pane; pane
+ *  titles and id labels. */
+export function applyOverlays(): void {
+  const vp = apiOf("partition");
+  const s = usePartitionStore.getState();
+  applyMeshPaneOverlays();
+  const inputLabels = applyInputOverlays();
+  if (!vp || !shown || !s.index || s.index !== shown.index) {
+    const iv = apiOf("input");
+    if (iv) {
+      labelSets.set(iv, inputLabels);
+      drawLabels(iv);
+    }
+    return;
+  }
+  const index = s.index;
+  const layer = vp.overlays("partition");
+  layer.clear();
+  const off = shown.offsets.partition;
+  const matrix = translate(off);
+  const shownCells = new Set(index.model.cells.filter((c) => !s.view.hidden.has(c.id) && !s.view.ghost.has(c.id)).map((c) => c.id));
+  const edgeIds = index.model.edges.filter((e) => e.faces.some((f) => (index.face(f)?.cells ?? []).some((c) => shownCells.has(c)))).map((e) => e.id);
+
+  if (shown.sources.partition) {
+    // B-rep edges of the shown cells.
+    const seg: number[] = [];
+    for (const id of edgeIds) {
+      const p = index.edge(id)!.polyline;
+      for (let i = 0; i + 5 < p.length; i += 3) seg.push(p[i], p[i + 1], p[i + 2], p[i + 3], p[i + 4], p[i + 5]);
+    }
+    if (seg.length && s.show.edges) layer.addLines({ segments: new Float32Array(seg), color: [0.08, 0.09, 0.1], widthPx: 1, clipped: true, matrix, fitted: false });
+    // Seed ticks: free seeds blue, constrained red.
+    const free: number[] = [];
+    const pinned: number[] = [];
+    for (const [id, seed] of s.show.seeds ? (s.replay?.seeds ?? []) : []) {
+      if (!edgeIds.includes(id)) continue;
+      for (const pt of pointsAlong(index.edge(id)!.polyline, seed.n)) (seed.constraint === "free" ? free : pinned).push(...pt);
+    }
+    if (free.length) layer.addPoints({ positions: new Float32Array(free), color: [0.08, 0.4, 0.75], sizePx: 5, clipped: true, matrix, fitted: false });
+    if (pinned.length) layer.addPoints({ positions: new Float32Array(pinned), color: [0.72, 0.11, 0.11], sizePx: 8, clipped: true, matrix, fitted: false });
+    // Sweep arrows (a shaft and two barbs): on swept cells when the Show group asks for them; while
+    // the cell check colours the cells, on the selected cells (the check's own direction).
+    const arrows: number[] = [];
+    const scale = Math.hypot(index.bounds[3] - index.bounds[0], index.bounds[4] - index.bounds[1], index.bounds[5] - index.bounds[2]);
+    const checking = s.colourBy === "check";
+    const dirOf = (c: TopoCell): Vec3 | null | undefined => (checking ? (s.cellClasses?.get(c.id)?.sweep_dir ?? null) : (c.attrs.sweep_dir as Vec3 | null | undefined));
+    const selCells = new Set(selectedIds(useTopoSelection.getState().items, index.model.owner, "solid"));
+    const withArrow = new Set(
+      arrowCells(
+        index.model.cells.filter((c) => shownCells.has(c.id)).map((c) => ({ id: c.id, swept: checking ? !!dirOf(c) : cellTechnique(index, s.replay?.cells ?? new Map(), c.id) === "sweep" })),
+        { arrows: s.show.arrows, checking, selected: selCells },
+      ),
+    );
+    for (const c of index.model.cells) {
+      if (!withArrow.has(c.id)) continue;
+      const d = dirOf(c);
+      if (!d) continue;
+      const len = Math.max(Number(c.attrs.thickness ?? 0), scale * 0.03);
+      const a: Vec3 = [c.point[0] - (d[0] * len) / 2, c.point[1] - (d[1] * len) / 2, c.point[2] - (d[2] * len) / 2];
+      const tip: Vec3 = [a[0] + d[0] * len, a[1] + d[1] * len, a[2] + d[2] * len];
+      arrows.push(...a, ...tip);
+      // Barbs in a plane containing the arrow.
+      const side: Vec3 = Math.abs(d[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+      for (const sgn of [1, -1]) arrows.push(...tip, tip[0] - d[0] * len * 0.3 + side[0] * sgn * len * 0.15, tip[1] - d[1] * len * 0.3 + side[1] * sgn * len * 0.15, tip[2] - d[2] * len * 0.3 + side[2] * sgn * len * 0.15);
+    }
+    if (arrows.length) layer.addLines({ segments: new Float32Array(arrows), color: [0.36, 0.25, 0.22], widthPx: 2, clipped: true, matrix, fitted: false });
+
+    // Micro-features (the Show group's "Micro-features"): faces bright, edges thick, vertex pairs
+    // joined by a short line -- on top, so a face microns wide is still seen.
+    if (s.show.micro && s.micro?.length) {
+      const tri: number[] = [];
+      for (const f of microFaces(s.micro, index)) {
+        const first = index.faceRanges(f)[0];
+        if (!first) continue;
+        const p = index.cell(first.cell)!.positions;
+        for (let k = first.range.start * 9; k < (first.range.start + first.range.count) * 9; k++) tri.push(p[k]);
+      }
+      if (tri.length) layer.addMesh({ positions: new Float32Array(tri), indices: Uint32Array.from({ length: tri.length / 3 }, (_, i) => i), color: MICRO, opacity: 0.85, onTop: true, matrix, fitted: false, renderOrder: 8 });
+      const mseg: number[] = [];
+      const mpts: number[] = [];
+      for (const m of s.micro) {
+        for (const e of m.edges) {
+          const p = index.edge(e)?.polyline ?? new Float32Array(0);
+          for (let i = 0; i + 5 < p.length; i += 3) mseg.push(p[i], p[i + 1], p[i + 2], p[i + 3], p[i + 4], p[i + 5]);
+        }
+        const vs = m.vertices.map((id) => index.model.vertices.find((v) => v.id === id)?.p).filter((p): p is Vec3 => !!p);
+        if (vs.length >= 2) mseg.push(...vs[0], ...vs[1]);
+        if (!ownFaces(m).length && !m.edges.length && m.locator) mpts.push(...m.locator);
+      }
+      if (mseg.length) layer.addLines({ segments: new Float32Array(mseg), color: MICRO, widthPx: 4, onTop: true, matrix, fitted: false, renderOrder: 9 });
+      if (mpts.length) layer.addPoints({ positions: new Float32Array(mpts), color: MICRO, sizePx: 9, onTop: true, matrix, fitted: false, renderOrder: 9 });
+    }
+
+    // Cuts queued for the engine (the draft could not split them): their section stays drawn on the
+    // cells -- translucent, with its outline -- so a pending cut is seen, not only listed.
+    const outcomes = new Map((s.replay?.outcomes ?? []).map((o) => [o.id, o.status]));
+    const qcap: number[] = [];
+    const qlines: number[] = [];
+    for (const f of s.doc?.journal ?? []) {
+      if (!f.enabled || f.op !== "partition_cells_by_plane" || outcomes.get(f.id) !== "pending") continue;
+      const p = f.params as { point?: unknown; normal?: unknown; cells?: { locator?: unknown }[] };
+      if (!Array.isArray(p.point) || !Array.isArray(p.normal)) continue;
+      const ids = (p.cells ?? []).flatMap((c) => {
+        const r = Array.isArray(c?.locator) ? locate(index, { kind: "solid", point: c.locator as unknown as Vec3 }, index.tol) : null;
+        return r?.status === "ok" ? [r.id] : [];
+      });
+      const pv = planeCutPreview(index, ids, { point: p.point as unknown as Vec3, normal: p.normal as unknown as Vec3 });
+      for (const x of pv.cap) qcap.push(x);
+      for (const x of pv.lines) qlines.push(x);
+    }
+    if (qcap.length) layer.addMesh({ positions: new Float32Array(qcap), indices: Uint32Array.from({ length: qcap.length / 3 }, (_, i) => i), color: [0.98, 0.55, 0.15], opacity: 0.35, depthWrite: false, onTop: true, matrix, fitted: false, renderOrder: 13 });
+    if (qlines.length) layer.addLines({ segments: new Float32Array(qlines), color: [1, 0.35, 0.05], widthPx: 3, onTop: true, matrix, fitted: false, renderOrder: 14 });
+
+    // The topology selection and hover: faces as see-through meshes (both sides of an internal
+    // face), edges as thick lines, vertices as points -- drawn over the model.
+    const sel = useTopoSelection.getState();
+    const drawRefs = (refs: readonly TopoRef[], color: readonly [number, number, number]) => {
+      const mine = refs.filter((r) => r.owner === index.model.owner);
+      const tri: number[] = [];
+      for (const r of mine) {
+        if (r.kind !== "face") continue;
+        for (const { cell, range } of index.faceRanges(Number(r.id))) {
+          const p = index.cell(cell)!.positions;
+          for (let k = range.start * 9; k < (range.start + range.count) * 9; k++) tri.push(p[k]);
+        }
+      }
+      if (tri.length) {
+        const pos = new Float32Array(tri);
+        layer.addMesh({ positions: pos, indices: Uint32Array.from({ length: pos.length / 3 }, (_, i) => i), color, opacity: 0.6, onTop: true, matrix, fitted: false, renderOrder: 10 });
+      }
+      const eseg: number[] = [];
+      for (const r of mine) {
+        if (r.kind !== "edge") continue;
+        const p = index.edge(Number(r.id))?.polyline ?? new Float32Array(0);
+        for (let i = 0; i + 5 < p.length; i += 3) eseg.push(p[i], p[i + 1], p[i + 2], p[i + 3], p[i + 4], p[i + 5]);
+      }
+      if (eseg.length) layer.addLines({ segments: new Float32Array(eseg), color, widthPx: 4, onTop: true, matrix, fitted: false, renderOrder: 11 });
+      const vpts: number[] = [];
+      for (const r of mine) {
+        if (r.kind !== "vertex") continue;
+        const v = index.model.vertices.find((x) => x.id === Number(r.id));
+        if (v) vpts.push(...v.p);
+      }
+      if (vpts.length) layer.addPoints({ positions: new Float32Array(vpts), color, sizePx: 10, onTop: true, matrix, fitted: false, renderOrder: 12 });
+    };
+    drawRefs(sel.items, SEL);
+    if (sel.hover) drawRefs([sel.hover], HOVER);
+
+    // Crevices (report.json `crevices`): filled ones as solid weld-fill blocks, skipped candidates as
+    // outlines; the user's fill / skip journal op wins over the run's status; the picked one thicker.
+    const crevices = parseCrevices(s.feed?.report) ?? [];
+    const picked = useCreviceStore.getState().selected;
+    for (const cr of crevices) {
+      const status = creviceOverride(cr, s.doc?.journal ?? [], index.tol * 10 + scale * 1e-4) ?? cr.status;
+      const box = creviceBox(cr, markerSize(cr, scale * 0.01));
+      const hot = cr.index === picked;
+      if (status === "filled") layer.addMesh({ positions: box.positions, indices: box.indices, color: WELD_FILL_COLOR, opacity: hot ? 1 : 0.85, onTop: hot, matrix, fitted: false, renderOrder: 8 });
+      layer.addLines({ segments: box.segments, color: hot ? SEL : WELD_FILL_COLOR, widthPx: hot ? 3 : status === "filled" ? 1 : 2, onTop: hot, clipped: true, matrix, fitted: false, renderOrder: 9 });
+    }
+  }
+
+  // Pane titles over each pane (in the one Studio viewport; windows of their own have a header).
+  const labelItems: LabelItem[] = [];
+  for (const p of paneTargets ? [] : ORDER) {
+    const o = shown.offsets[p];
+    if (!o || !shown.sources[p]) continue;
+    const b = index.bounds;
+    labelItems.push({ text: TITLES[p], kind: "title", world: [(b[0] + b[3]) / 2 + o[0], b[4] + o[1], b[5] + o[2] + (b[5] - b[2]) * 0.1] });
+  }
+  // Id labels: the selection, and with "all" every edge and vertex of the shown cells.
+  if (s.labels && off) {
+    const items: { text: string; p: Vec3; kind: LabelItem["kind"] }[] = [];
+    const posOf = (r: Pick<TopoRef, "kind" | "id">): Vec3 | null => {
+      const id = Number(r.id);
+      if (r.kind === "solid") return index.cell(id)?.point ?? null;
+      if (r.kind === "face") return index.face(id)?.point ?? null;
+      if (r.kind === "edge") return index.edge(id)?.mid ?? null;
+      return index.model.vertices.find((v) => v.id === id)?.p ?? null;
+    };
+    for (const r of useTopoSelection.getState().items) {
+      if (r.owner !== index.model.owner) continue;
+      const p = posOf(r);
+      if (p) items.push({ text: entityId(r), p, kind: r.kind });
+    }
+    if (s.labelsAll) {
+      for (const id of edgeIds) {
+        const m = index.edge(id)?.mid;
+        if (m) items.push({ text: entityId({ kind: "edge", id }), p: m, kind: "edge" });
+      }
+      for (const v of verticesOfEdges(index, edgeIds)) {
+        const p = posOf({ kind: "vertex", id: v });
+        if (p) items.push({ text: entityId({ kind: "vertex", id: v }), p, kind: "vertex" });
+      }
+    }
+    for (const it of items.slice(0, MAX_LABELS)) labelItems.push({ text: it.text, kind: it.kind, world: [it.p[0] + off[0], it.p[1] + off[1], it.p[2] + off[2]] });
+  }
+  for (const api of apis()) labelSets.set(api, []);
+  labelSets.set(vp, labelItems);
+  const iv = apiOf("input");
+  if (iv) labelSets.set(iv, [...(labelSets.get(iv) ?? []), ...inputLabels]);
+  for (const api of apis()) drawLabels(api);
+}
+
+/** The input pane's topology selection and hover (faces see-through, edges thick, vertices as
+ *  points), over the input bodies; returns its id labels (stable ids, `base_plate:F3`). */
+function applyInputOverlays(): LabelItem[] {
+  const vp = apiOf("input");
+  const s = usePartitionStore.getState();
+  if (!vp) return [];
+  const layer = vp.overlays("input-topo");
+  layer.clear();
+  const it = s.inputTopo;
+  const off = shown?.offsets.input;
+  if (!shown || !it || !off || !shown.sources.input) return [];
+  const matrix = translate(off);
+  const index = it.index;
+  const sel = useTopoSelection.getState();
+  const draw = (refs: readonly TopoRef[], color: readonly [number, number, number]) => {
+    const mine = refs.filter((r) => r.owner === it.owner);
+    const tri: number[] = [];
+    const seg: number[] = [];
+    const pts: number[] = [];
+    for (const r of mine) {
+      const id = Number(r.id);
+      if (r.kind === "face")
+        for (const { cell, range } of index.faceRanges(id)) {
+          const p = index.cell(cell)!.positions;
+          for (let k = range.start * 9; k < (range.start + range.count) * 9; k++) tri.push(p[k]);
+        }
+      else if (r.kind === "edge") {
+        const p = index.edge(id)?.polyline ?? new Float32Array(0);
+        for (let i = 0; i + 5 < p.length; i += 3) seg.push(p[i], p[i + 1], p[i + 2], p[i + 3], p[i + 4], p[i + 5]);
+      } else if (r.kind === "vertex") {
+        const v = index.model.vertices.find((x) => x.id === id);
+        if (v) pts.push(...v.p);
+      }
+    }
+    if (tri.length) layer.addMesh({ positions: new Float32Array(tri), indices: Uint32Array.from({ length: tri.length / 3 }, (_, i) => i), color, opacity: 0.6, onTop: true, matrix, fitted: false, renderOrder: 10 });
+    if (seg.length) layer.addLines({ segments: new Float32Array(seg), color, widthPx: 4, onTop: true, matrix, fitted: false, renderOrder: 11 });
+    if (pts.length) layer.addPoints({ positions: new Float32Array(pts), color, sizePx: 10, onTop: true, matrix, fitted: false, renderOrder: 12 });
+  };
+  draw(sel.items, SEL);
+  if (sel.hover) draw([sel.hover], HOVER);
+  if (!s.labels) return [];
+  const out: LabelItem[] = [];
+  const shownRefs = [...sel.items.filter((r) => r.owner === it.owner && r.kind !== "solid"), ...(sel.hover && sel.hover.owner === it.owner ? [sel.hover] : [])];
+  for (const r of shownRefs.slice(0, MAX_LABELS)) {
+    const id = Number(r.id);
+    const p = r.kind === "face" ? index.face(id)?.point : r.kind === "edge" ? index.edge(id)?.mid : index.model.vertices.find((v) => v.id === id)?.p;
+    if (p) out.push({ text: inputEntityId(it, r), kind: r.kind, world: [p[0] + off[0], p[1] + off[1], p[2] + off[2]] });
+  }
+  return out;
+}
+
+/** HTML label layers, one per viewport, and what each shows (world anchors). */
+const labelLayers = new Map<ViewportApi, HTMLElement>();
+const labelSets = new Map<ViewportApi, LabelItem[]>();
+
+/** The element a viewport draws in: its own answer, else the Studio WebGL view's host. */
+function viewElement(vp: ViewportApi): HTMLElement | null {
+  return vp.elements?.().view ?? document.getElementById("canvasParent");
+}
+
+/** Place the labels of `vp` again (after a camera move or a change of what they show). */
+function drawLabels(vp: ViewportApi): void {
+  const items = labelSets.get(vp) ?? [];
+  let layer = labelLayers.get(vp);
+  const host = viewElement(vp);
+  if (!host) return;
+  if (!layer || layer.parentElement !== host) {
+    layer?.remove();
+    layer = document.createElement("div");
+    layer.dataset.partitionLabels = "true";
+    Object.assign(layer.style, { position: "absolute", inset: "0", pointerEvents: "none", overflow: "hidden", zIndex: "5" });
+    host.appendChild(layer);
+    labelLayers.set(vp, layer);
+  }
+  renderLabels(layer, layoutLabels(items, (w, n, out) => vp.projectToScreen(w, n, out), MAX_LABELS));
+}
+
+/** A viewport's selection changed: read once the change is whole (`utils/partition/selectionLink`). */
+export function scheduleStudioSelection(vp: ViewportApi): void {
+  link.changed(vp, () => onStudioSelection(vp));
+}
+
+/** Studio selection -> topology selection, and the linked objects of the other panes marked. */
+function onStudioSelection(vp: ViewportApi): void {
+  if (link.writing || !shown) return;
+  const s = usePartitionStore.getState();
+  if (!s.index || s.index !== shown.index) return;
+  const cells: number[] = [];
+  const plates: string[] = [];
+  for (const ref of vp.selection()) {
+    const { name, sourceName } = describeObject(ref.model, ref.id);
+    if (!name || !sourceName) continue;
+    if (sourceName === shown.sources.partition || sourceName === shown.sources.mesh) {
+      const id = cellIdOfName(name);
+      if (id !== null) cells.push(id);
+    } else if (sourceName === shown.sources.input) plates.push(name);
+  }
+  const owner = s.index.model.owner;
+  const filter = useTopoSelection.getState().filter;
+  // In Cell mode a click selects cells (a plate's cells for an input body); the other filters
+  // are picked on the topology (`topoClick`).
+  if (filter === "solid") {
+    const fromPlates = cellsOfPlates(s.index, plates);
+    // The Studio selection is the source here: it is not written back (`onTopoSelection`). In one
+    // shared view (the WebGL fallback) writing the cells back replaced the input body just picked.
+    link.fromViewport(() =>
+      useTopoSelection.setState({
+        // Shift / Ctrl + click keeps the faces, edges and vertices picked before (a face, then the
+        // cells to extend it into); a plain click replaces everything.
+        items: [
+          ...(lastPressAdditive ? useTopoSelection.getState().items.filter((r) => r.kind !== "solid") : []),
+          ...[...cells, ...(cells.length ? [] : fromPlates)].map((id) => ({ owner, kind: "solid" as const, id })),
+        ],
+        primary: cells.length ? { owner, kind: "solid", id: cells[cells.length - 1] } : null,
+      }),
+    );
+  }
+  // A click never reaches an ignored body (the fade keeps it out of the pick, see `applyStyle`);
+  // a selection from elsewhere (a tree branch, select all) drops them too unless "Select ignored" is on.
+  const ignored = s.excludes ?? [];
+  if (!s.selectIgnored && plates.some((n) => isIgnored(ignored, n))) {
+    const keep = vp.selection().filter((ref) => {
+      const { name, sourceName } = describeObject(ref.model, ref.id);
+      return !(sourceName === shown!.sources.input && name && isIgnored(ignored, name));
+    });
+    link.write(() => quietly(() => (keep.length ? vp.setSelection(keep) : vp.clearSelection())));
+    for (let i = plates.length - 1; i >= 0; i--) if (isIgnored(ignored, plates[i])) plates.splice(i, 1);
+  }
+  usePartitionStore.setState({ inputSelection: [...plates] });
+  markLinked(cells, plates);
+}
+
+/** Mark what is linked to the selection in the other panes: a plate's cells (partition, mesh), a
+ *  cell's plate (input) and its mesh block. */
+function markLinked(cells: readonly number[], plates: readonly string[]): void {
+  if (!shown) return;
+  const marks = new Map<string, Map<string, string>>();
+  const mark = (r: ObjectRef | undefined) => {
+    if (!r) return;
+    (marks.get(r.model) ?? marks.set(r.model, new Map()).get(r.model)!).set(r.id, LINK);
+  };
+  for (const id of cellsOfPlates(shown.index, plates)) {
+    mark(shown.cellRefs.get(id));
+    mark(shown.meshRefs.get(id));
+  }
+  for (const p of platesOfCells(shown.index, cells)) mark(shown.inputRefs.get(p));
+  for (const id of cells) mark(shown.meshRefs.get(id));
+  for (const vp of apis()) vp.setObjectMarks?.(marks);
+}
+
+/** Topology selection (tables, chips, queries) -> the Studio selection of the cells. */
+function onTopoSelection(): void {
+  if (link.fromViewportNow) {
+    applyOverlays();
+    return;
+  }
+  const vp = apiOf("partition");
+  const s = usePartitionStore.getState();
+  if (!vp || !shown || !s.index || s.index !== shown.index) return;
+  const items = useTopoSelection.getState().items.filter((r) => r.owner === s.index!.model.owner);
+  const cells = items.filter((r) => r.kind === "solid").map((r) => Number(r.id));
+  const refs = cells.map((id) => shown!.cellRefs.get(id)).filter((r): r is ObjectRef => !!r);
+  link.write(() => quietly(() => (refs.length ? vp.setSelection(refs) : items.length ? undefined : vp.clearSelection())));
+  markLinked(cells, []);
+  // One cell picked from a list: the selected-object panel describes it, as a click in the view does.
+  if (refs.length === 1) notifyViewportPick({ ref: refs[0], point: null });
+  applyOverlays();
+}
+
+/** Faces are picked on the topology (`topoClick`), the same on every backend: the viewport's own
+ *  face picking stays off while the partition panes are up. */
+function applyFilter(): void {
+  const o = useOptionsStore.getState();
+  if (o.faceLevelPicking) o.setFaceLevelPicking(false);
+}
+
+/** The topology a pane picks on: the cells' (partition pane) or the input bodies' (input pane,
+ *  `input_topo.glb`), with where it is drawn and which of its cells can be picked. */
+interface PaneTopo {
+  readonly pane: "partition" | "input";
+  readonly index: TopoIndex;
+  readonly offset: Vec3;
+  readonly cells: ReadonlySet<number>;
+}
+
+function paneTopo(p: "partition" | "input"): PaneTopo | null {
+  const s = usePartitionStore.getState();
+  const offset = shown?.offsets[p];
+  if (!shown || !offset || !shown.sources[p] || !s.index || s.index !== shown.index) return null;
+  if (p === "partition") {
+    const cells = new Set(s.index.model.cells.filter((c) => !s.view.hidden.has(c.id) && !s.view.ghost.has(c.id)).map((c) => c.id));
+    return { pane: p, index: s.index, offset, cells };
+  }
+  const it = s.inputTopo;
+  if (!it) return null;
+  // Ignored bodies are out of the pick (as they are of the viewport's), unless "Select ignored" is on.
+  const ignored = s.excludes ?? [];
+  const cells = new Set(it.index.model.cells.filter((c) => s.selectIgnored || !ignored.length || !isIgnored(ignored, it.bodyOfCell.get(c.id) ?? "")).map((c) => c.id));
+  return { pane: p, index: it.index, offset, cells };
+}
+
+/** The pane topologies a viewport draws (both in the one Studio view, one in a pane window). */
+function topologiesOf(vp: ViewportApi): PaneTopo[] {
+  return (["partition", "input"] as const).filter((p) => apiOf(p) === vp).map(paneTopo).filter((t): t is PaneTopo => !!t);
+}
+
+/** What is under (x, y) (CSS px in `vp`'s view) for `kind`: the candidates nearest first (faces
+ *  and cells by a CPU ray, edges and vertices on screen), over every topology `vp` draws. */
+function candidatesAt(vp: ViewportApi, x: number, y: number, kind: TopoKind): { topo: PaneTopo; list: TopoRef[] } | null {
+  const planes = useSectionStore.getState().planes.filter((p) => p.enabled).map((p) => ({ normal: p.normal, constant: p.constant }));
+  let best: { topo: PaneTopo; list: TopoRef[]; d: number } | null = null;
+  for (const topo of topologiesOf(vp)) {
+    const off = topo.offset;
+    const toWorld = (p: Vec3): Vec3 => [p[0] + off[0], p[1] + off[1], p[2] + off[2]];
+    if (kind === "face" || kind === "solid") {
+      const pose = vp.cameraPose();
+      if (!pose) return null;
+      const size = vp.projectToScreen(new Float32Array(3), 0, new Float32Array(3));
+      const ray = pixelRay(pose, x, y, size.width, size.height);
+      const origin: Vec3 = [ray.origin[0] - off[0], ray.origin[1] - off[1], ray.origin[2] - off[2]];
+      const hits = rayHits(topo.index, origin, ray.dir, topo.cells, (p) => keptByClips(toWorld(p), planes));
+      const list = pickCandidates(topo.index, hits, kind);
+      if (list.length && (!best || hits[0].distance < best.d)) best = { topo, list, d: hits[0].distance };
+      continue;
+    }
+    const project = (p: Vec3) => {
+      const w = toWorld(p);
+      const out = new Float32Array(3);
+      vp.projectToScreen(new Float32Array(w), 1, out);
+      return { x: out[0], y: out[1], visible: Number.isFinite(out[0]) && out[2] >= 0 && out[2] <= 1 && keptByClips(w, planes) };
+    };
+    const ix = topo.index;
+    const edges = ix.model.edges.filter((ed) => ed.faces.some((f) => (ix.face(f)?.cells ?? []).some((c) => topo.cells.has(c)))).map((ed) => ed.id);
+    const id = kind === "edge" ? screenNearestEdge(ix, project, x, y, 8, edges) : screenNearestVertex(ix, project, x, y, 8, verticesOfEdges(ix, edges));
+    if (id !== null && !best) best = { topo, list: [{ owner: ix.model.owner, kind, id }], d: 0 };
+  }
+  return best ? { topo: best.topo, list: best.list } : null;
+}
+
+/** The Alt key of the last press: a click (`topoClick`) does not carry it. */
+let lastPressAlt = false;
+/** Whether the last press added to the selection (Shift / Ctrl / Cmd). */
+let lastPressAdditive = false;
+
+/**
+ * THE CLICK RULE, the same in every pick mode, pane and backend: the camera has every press (a drag
+ * orbits / pans / zooms as the viewport's mapping says, and never picks); a press released within
+ * the viewport's tap slop is a click, offered here BEFORE the viewport's own selection. Faces,
+ * edges and vertices (and Alt+click pick-through: the same spot again steps to the next one behind)
+ * are resolved on the topology; a click it takes selects nothing else. A cell click (Cell mode, no
+ * Alt), or a face / edge / vertex click on nothing, is left to the viewport. True when taken.
+ */
+export function topoClick(vp: ViewportApi, x: number, y: number, additive: boolean, alt = lastPressAlt): boolean {
+  const s = usePartitionStore.getState();
+  if (!shown || !s.index || s.index !== shown.index) return false;
+  // "Partition cell: plane" waiting for a pick: the click is its input, not a selection.
+  if (usePlaneCutStore.getState().picking && planeCutClick(vp, x, y)) return true;
+  // Empty space (nothing of this pane under the pointer): the selection is cleared, every kind.
+  if (emptyClickClears(additive, alt, !!candidatesAt(vp, x, y, "solid"))) {
+    cycle = null;
+    clearPaneSelection();
+    return false;
+  }
+  const filter = useTopoSelection.getState().filter;
+  if (!clickGoesToTopology(filter, alt)) {
+    cycle = null;
+    return false;
+  }
+  const kind: TopoKind = alt && filter === "solid" ? "solid" : filter;
+  const hit = candidatesAt(vp, x, y, kind);
+  const op = additive ? "toggle" : "replace";
+  if (!hit) {
+    if (alt) return true;
+    cycle = null;
+    return false;
+  }
+  let pick = hit.list[0];
+  if (alt) {
+    const same = cycle && cycle.candidates.length === hit.list.length && cycle.candidates.every((c, i) => c.id === hit.list[i].id && c.owner === hit.list[i].owner);
+    cycle = same ? { candidates: hit.list, index: (cycle!.index + 1) % hit.list.length } : { candidates: hit.list, index: 0 };
+    pick = cycle.candidates[cycle.index];
+    usePartitionStore.setState({ pickNote: hit.topo.pane === "partition" ? cycleLabel(hit.topo.index, cycle.candidates, cycle.index) : `${cycle.index + 1} of ${cycle.candidates.length}: ${labelOf(pick)}` });
+  } else cycle = null;
+  useTopoSelection.getState().select([pick], op);
+  // An input entity: Object info describes it (its body, and the entity's own rows).
+  if (hit.topo.pane === "input") {
+    const body = s.inputTopo ? bodyOf(s.inputTopo, pick) : null;
+    const ref = body ? shown.inputRefs.get(body) : undefined;
+    if (ref) notifyViewportPick({ ref, point: null });
+  }
+  return true;
+}
+
+/** What is under (x, y) in the partition pane, for the plane tool: the vertex and the edge near it
+ *  on screen (8 px), and the face and cell the ray hits first. */
+function partitionGeometryAt(vp: ViewportApi, x: number, y: number) {
+  const topo = topologiesOf(vp).find((t) => t.pane === "partition");
+  if (!topo) return null;
+  const ix = topo.index;
+  const off = topo.offset;
+  const planes = useSectionStore.getState().planes.filter((p) => p.enabled).map((p) => ({ normal: p.normal, constant: p.constant }));
+  const toWorld = (p: Vec3): Vec3 => [p[0] + off[0], p[1] + off[1], p[2] + off[2]];
+  const project = (p: Vec3) => {
+    const w = toWorld(p);
+    const out = new Float32Array(3);
+    vp.projectToScreen(new Float32Array(w), 1, out);
+    return { x: out[0], y: out[1], visible: Number.isFinite(out[0]) && out[2] >= 0 && out[2] <= 1 && keptByClips(w, planes) };
+  };
+  const edges = ix.model.edges.filter((ed) => ed.faces.some((f) => (ix.face(f)?.cells ?? []).some((c) => topo.cells.has(c)))).map((ed) => ed.id);
+  const vid = screenNearestVertex(ix, project, x, y, 8, verticesOfEdges(ix, edges));
+  const eid = screenNearestEdge(ix, project, x, y, 8, edges);
+  const e = eid === null ? undefined : ix.edge(eid);
+  const onEdge = e ? nearestOnScreen(e.polyline, project, x, y) : null;
+  const along = e && onEdge ? pointOnPolyline(e.polyline, onEdge) : null;
+  let face: { id: number; point: Vec3; normal: Vec3 | null } | null = null;
+  let cell: number | null = null;
+  const pose = vp.cameraPose();
+  if (pose) {
+    const size = vp.projectToScreen(new Float32Array(3), 0, new Float32Array(3));
+    const ray = pixelRay(pose, x, y, size.width, size.height);
+    const hit = rayHits(ix, [ray.origin[0] - off[0], ray.origin[1] - off[1], ray.origin[2] - off[2]], ray.dir, topo.cells, (p) => keptByClips(toWorld(p), planes))[0];
+    if (hit?.point) {
+      cell = hit.cell;
+      const fid = ix.faceAtTriangle(hit.cell, hit.tri);
+      if (fid !== null) face = { id: fid, point: hit.point, normal: facePlane(ix, fid)?.n ?? null };
+    }
+  }
+  return {
+    vertex: vid === null ? null : (ix.model.vertices.find((v) => v.id === vid)?.p ?? null),
+    edge: e && along ? { id: e.id, point: along.point, tangent: along.tangent, param: along.param } : null,
+    face,
+    cell,
+  };
+}
+
+/** A click while "Partition cell: plane" waits for an input: fills it (and moves on). True when taken. */
+function planeCutClick(vp: ViewportApi, x: number, y: number): boolean {
+  const pc = usePlaneCutStore.getState();
+  const g = partitionGeometryAt(vp, x, y);
+  if (!pc.picking || !g) return false;
+  const label = (p: Vec3) => `(${p.map((v) => +v.toPrecision(5)).join(", ")})`;
+  const note = (t: string) => usePartitionStore.setState({ pickNote: t });
+  switch (pc.picking) {
+    case "cells": {
+      if (g.cell === null) return false;
+      const cells = pc.cells.includes(g.cell) ? pc.cells.filter((c) => c !== g.cell) : [...pc.cells, g.cell];
+      pc.put({ cells });
+      return true;
+    }
+    case "edge":
+      if (!g.edge) return note("No edge there: click on an edge"), true;
+      pc.put({ edge: { id: g.edge.id, param: g.edge.param } });
+      return note(`E${g.edge.id} at ${(g.edge.param * 100).toFixed(0)}%`), true;
+    case "normal": {
+      // Edge mode: a straight edge's direction (a face's when no edge is near); face mode: the face's.
+      const fromFace = pc.normalFrom === "face";
+      const n = fromFace ? g.face?.normal : g.edge ? g.edge.tangent : g.face?.normal;
+      if (!n) return note("No straight edge or planar face there"), true;
+      pc.put({ normal: [...n] as Vec3 });
+      return note(`Normal ${label(n)} from ${!fromFace && g.edge ? `E${g.edge.id}` : `F${g.face!.id}`}`), true;
+    }
+    default: {
+      const p = g.vertex ?? g.edge?.point ?? g.face?.point ?? null;
+      if (!p) return note("Nothing there: click a vertex, an edge or a face"), true;
+      if (pc.picking === "point") pc.put({ point: [...p] as Vec3 });
+      else {
+        const points = [...pc.points] as [Vec3 | null, Vec3 | null, Vec3 | null];
+        points[Number(pc.picking.slice(1)) - 1] = [...p] as Vec3;
+        pc.put({ points });
+      }
+      return note(`Point ${label(p)}${g.vertex ? " (vertex)" : g.edge ? ` (on E${g.edge.id})` : ""}`), true;
+    }
+  }
+}
+
+/** The plane tool's preview over the partition pane: the section (translucent) and the cut lines;
+ *  null clears. Model coordinates of the partition pane. */
+export function setPlaneCutPreview(p: { cap: Float32Array; lines: Float32Array } | null): void {
+  for (const vp of apis()) vp.overlays("plane-cut").clear();
+  const vp = apiOf("partition");
+  const off = shown?.offsets.partition;
+  if (!vp || !off || !p) return;
+  const layer = vp.overlays("plane-cut");
+  if (p.cap.length) layer.addMesh({ positions: p.cap, indices: Uint32Array.from({ length: p.cap.length / 3 }, (_, i) => i), color: [0.98, 0.55, 0.15], opacity: 0.4, depthWrite: false, onTop: true, matrix: translate(off), fitted: false, renderOrder: 15 });
+  if (p.lines.length) layer.addLines({ segments: p.lines, color: [1, 0.35, 0.05], widthPx: 3, onTop: true, matrix: translate(off), fitted: false, renderOrder: 16 });
+}
+
+/** A label for a ref of either pane: `F12` (partition) or `base_plate:F3` (input). */
+function labelOf(r: Pick<TopoRef, "owner" | "kind" | "id">): string {
+  const it = usePartitionStore.getState().inputTopo;
+  return it && r.owner === it.owner ? inputEntityId(it, r) : entityId(r);
+}
+
+/** Hover: what a click would pick, pre-highlighted under the pointer (face / edge / vertex modes),
+ *  at most once a frame; never while a button is held (a drag). */
+function hookHover(vp: ViewportApi): () => void {
+  const el = viewElement(vp);
+  if (!el) return () => {};
+  let raf = 0;
+  let last: PointerEvent | null = null;
+  let mine = false;
+  const run = () => {
+    raf = 0;
+    const e = last;
+    if (!e) return;
+    const sel = useTopoSelection.getState();
+    if (e.buttons !== 0 || sel.filter === "solid" || !shown) {
+      if (mine) sel.setHover(null);
+      mine = false;
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const hit = candidatesAt(vp, e.clientX - rect.left, e.clientY - rect.top, sel.filter);
+    sel.setHover(hit?.list[0] ?? null);
+    mine = !!hit;
+  };
+  const move = (e: PointerEvent) => {
+    last = e;
+    if (!raf) raf = requestAnimationFrame(run);
+  };
+  const leave = () => {
+    last = null;
+    if (mine) useTopoSelection.getState().setHover(null);
+    mine = false;
+  };
+  el.addEventListener("pointermove", move);
+  el.addEventListener("pointerleave", leave);
+  return () => {
+    if (raf) cancelAnimationFrame(raf);
+    el.removeEventListener("pointermove", move);
+    el.removeEventListener("pointerleave", leave);
+  };
+}
+
+/** Offer `vp`'s clicks to `topoClick`: a pane window's scene asks it first (`clickFirst`); the one
+ *  Studio view through the scene clicks every viewport offers (`takeSceneClicks`). Drags never
+ *  reach it: the camera keeps them. */
+function hookClicks(vp: ViewportApi, scene: NativeScene | undefined): () => void {
+  if (scene) {
+    const before = scene.clickFirst;
+    const mine = async (clientX: number, clientY: number, additive: boolean) => {
+      const el = viewElement(vp);
+      const rect = el?.getBoundingClientRect();
+      if (rect && topoClick(vp, clientX - rect.left, clientY - rect.top, additive)) return true;
+      return before ? before(clientX, clientY, additive) : false;
+    };
+    scene.clickFirst = mine;
+    return () => {
+      if (scene.clickFirst === mine) scene.clickFirst = before;
+    };
+  }
+  const session = takeSceneClicks("partition-topology", (c) => {
+    const v = activeViewport();
+    return v ? topoClick(v, c.x, c.y, c.additive) : false;
+  });
+  return () => session.end();
+}
+
+/** BOX SELECTION in a pane (the regular viewer's marquee and rule): the camera mapping's "select"
+ *  drag (Shift + left by default) draws the rectangle; rightwards a window, leftwards a crossing;
+ *  it selects by the pick mode on the pane's topology (`paneBoxSelect.ts`), only what is shown and
+ *  kept by the section planes. Shift / Ctrl add to the selection, else it is replaced. A press
+ *  that does not move stays a click. One step of the viewer's undo history. */
+function hookBoxSelect(vp: ViewportApi): () => void {
+  const view = viewElement(vp);
+  if (!view) return () => {};
+  return hookPresses(vp, (e) => {
+    const button = e.pointerType === "mouse" ? mouseButtonOf(e.button) : null;
+    if (!button || !selectsByDrag(useCameraControlsStore.getState().mapping, button, e)) return null;
+    const start = { x: e.clientX, y: e.clientY };
+    const add = e.shiftKey || e.ctrlKey || e.metaKey;
+    // Shift + drag would also select the page's text.
+    e.preventDefault();
+    window.getSelection()?.removeAllRanges();
+    let el: HTMLDivElement | null = null;
+    const end = (up: PointerEvent) => {
+      if (up.pointerId !== e.pointerId) return;
+      window.removeEventListener("pointerup", end, true);
+      window.removeEventListener("pointercancel", end, true);
+      if (!el) {
+        // Never moved: a click, as any other -- the press was taken, so the view's own click does
+        // not follow: the topology's pick first, else the object under it (a cell), added.
+        if (up.type === "pointerup") void shiftClick(vp, view, up, add);
+        return;
+      }
+      el.remove();
+      if (up.type !== "pointerup") return;
+      const r = view.getBoundingClientRect();
+      boxSelectIn(vp, pxRect({ x: start.x - r.left, y: start.y - r.top }, { x: up.clientX - r.left, y: up.clientY - r.top }), boxModeOf(start.x, up.clientX), add);
+    };
+    window.addEventListener("pointerup", end, true);
+    window.addEventListener("pointercancel", end, true);
+    return (move) => {
+      if (!el && Math.hypot(move.clientX - start.x, move.clientY - start.y) <= 5) return;
+      el ??= marqueeElement(view);
+      drawMarquee(el, view, start, { x: move.clientX, y: move.clientY });
+    };
+  });
+}
+
+/** A click whose press the box selection took (Shift held, never moved): what the view's own click
+ *  would do -- the topology's pick first (`topoClick`), else the object under the pointer, added to
+ *  the selection. Modifiers come from the event itself. */
+async function shiftClick(vp: ViewportApi, view: HTMLElement, up: PointerEvent, add: boolean): Promise<void> {
+  const r = view.getBoundingClientRect();
+  const x = up.clientX - r.left;
+  const y = up.clientY - r.top;
+  if (topoClick(vp, x, y, add, up.altKey)) return;
+  const ref = (await vp.surfaceAt?.(x, y))?.ref ?? null;
+  if (ref) vp.setSelection([ref], { add });
+  else if (!add) vp.clearSelection();
+  notifyViewportPick({ ref, point: null });
+}
+
+/** Select what a box (CSS px of `vp`'s view) takes, over every topology `vp` draws. */
+export function boxSelectIn(vp: ViewportApi, rect: PxRect, mode: BoxMode, add: boolean): number {
+  const kind = useTopoSelection.getState().filter;
+  const planes = useSectionStore.getState().planes.filter((p) => p.enabled).map((p) => ({ normal: p.normal, constant: p.constant }));
+  const refs: TopoRef[] = [];
+  for (const topo of topologiesOf(vp)) {
+    const off = topo.offset;
+    const project = (pts: Float32Array): Float32Array => {
+      const n = pts.length / 3;
+      const w = new Float32Array(pts.length);
+      for (let i = 0; i < pts.length; i += 3) {
+        w[i] = pts[i] + off[0];
+        w[i + 1] = pts[i + 1] + off[1];
+        w[i + 2] = pts[i + 2] + off[2];
+      }
+      const out = new Float32Array(n * 3);
+      vp.projectToScreen(w, n, out);
+      // The third number: in front of the camera (1) or not (0).
+      for (let i = 0; i < n; i++) out[i * 3 + 2] = Number.isFinite(out[i * 3]) && out[i * 3 + 2] >= 0 && out[i * 3 + 2] <= 1 ? 1 : 0;
+      return out;
+    };
+    const keep = (p: Vec3) => keptByClips([p[0] + off[0], p[1] + off[1], p[2] + off[2]], planes);
+    for (const id of boxSelectTopo(topo.index, kind, project, rect, mode, topo.cells, keep)) refs.push({ owner: topo.index.model.owner, kind, id });
+  }
+  recordViewerAction("topo-select", () => useTopoSelection.getState().select(refs, add ? "add" : "replace"), { slices: topoSelectionSlices });
+  usePartitionStore.setState({ pickNote: `Box (${mode}): ${refs.length} ${kind === "solid" ? "cell" : kind === "vertex" ? "vertice" : kind}${refs.length === 1 ? "" : "s"}`.replace("1 vertice", "1 vertex") });
+  return refs.length;
+}
+
+/** Presses the topology takes: the viewport's own `takePresses` where it has one (WebGPU), else a
+ *  capture listener on its view that keeps a taken press (and the click it ends in) from the
+ *  viewport's own selection (the WebGL view). */
+function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: PointerEvent) => void) | null): () => void {
+  if (vp.takePresses) return vp.takePresses(taker);
+  const el = viewElement(vp);
+  if (!el) return () => {};
+  let swallow = false;
+  const down = (e: PointerEvent) => {
+    if (taker(e) === null) return;
+    swallow = true;
+    e.stopImmediatePropagation();
+    e.preventDefault();
+  };
+  const after = (e: Event) => {
+    if (!swallow) return;
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    if (e.type === "click") swallow = false;
+  };
+  el.addEventListener("pointerdown", down, { capture: true });
+  el.addEventListener("pointerup", after, { capture: true });
+  el.addEventListener("click", after, { capture: true });
+  return () => {
+    el.removeEventListener("pointerdown", down, { capture: true });
+    el.removeEventListener("pointerup", after, { capture: true });
+    el.removeEventListener("click", after, { capture: true });
+  };
+}
+
+/** Keep the Studio viewport in step with the partition mode while `active`. Returns the stop. */export function bindStudio(): () => void {
+  const offs: (() => void)[] = [];
+  // Each viewport drawing a pane: its selection (cells, plates) and its presses (the partition pane).
+  let attached: (() => void)[] = [];
+  const attach = () => {
+    attached.forEach((f) => f());
+    attached = [];
+    for (const vp of apis()) {
+      attached.push(vp.onSelectionChange(() => scheduleStudioSelection(vp)));
+      // Labels are HTML in CSS px: placed again whenever the camera moves.
+      attached.push(vp.onCameraChange(() => drawLabels(vp)));
+    }
+    // Clicks of the partition and input panes go to the topology first (`topoClick`); the hover
+    // pre-highlights what a click would pick. Each viewport once.
+    for (const vp of new Set([apiOf("partition"), apiOf("input")].filter((a): a is ViewportApi => !!a))) {
+      const pane = (["partition", "input"] as const).find((p) => apiOf(p) === vp)!;
+      attached.push(hookClicks(vp, paneTargets?.[pane]?.scene));
+      attached.push(hookHover(vp));
+      attached.push(hookBoxSelect(vp));
+    }
+  };
+  attach();
+  rebind = attach;
+  // A click does not say whether Alt was down: the press before it does.
+  const altOf = (e: PointerEvent) => {
+    lastPressAlt = e.altKey;
+    lastPressAdditive = e.shiftKey || e.ctrlKey || e.metaKey;
+  };
+  window.addEventListener("pointerdown", altOf, { capture: true });
+  offs.push(() => window.removeEventListener("pointerdown", altOf, { capture: true }));
+  // Hide / show commands and keys act on the panes while the mode is up.
+  offs.push(setVisibilityHost(paneVisibility));
+  offs.push(() => {
+    attached.forEach((f) => f());
+    rebind = null;
+  });
+  offs.push(
+    usePartitionStore.subscribe((s, prev) => {
+      if (s.index !== prev.index || s.panes !== prev.panes || s.inputGlb !== prev.inputGlb || s.meshGlb !== prev.meshGlb || s.meshVol !== prev.meshVol) {
+        if (s.index) void showInStudio();
+        else hideFromStudio();
+        return;
+      }
+      if (s.view !== prev.view || s.colourBy !== prev.colourBy || s.replay !== prev.replay || s.feed !== prev.feed || s.excludes !== prev.excludes || s.selectIgnored !== prev.selectIgnored || s.doc !== prev.doc || s.inputTopo !== prev.inputTopo || s.cellClasses !== prev.cellClasses) {
+        applyStyle();
+        applyOverlays();
+      } else if (s.labels !== prev.labels || s.labelsAll !== prev.labelsAll || s.show !== prev.show) applyOverlays();
+      if (s.frame && s.frame !== prev.frame) frame(s.frame.refs);
+    }),
+    useCreviceStore.subscribe(() => applyOverlays()),
+    useTopoSelection.subscribe((s, prev) => {
+      if (s.items !== prev.items) onTopoSelection();
+      else if (s.hover !== prev.hover) applyOverlays();
+      if (s.filter !== prev.filter) applyFilter();
+    }),
+  );
+  applyFilter();
+  if (usePartitionStore.getState().index) void showInStudio();
+  return () => {
+    offs.forEach((f) => f());
+    if (useOptionsStore.getState().faceLevelPicking) useOptionsStore.getState().setFaceLevelPicking(false);
+  };
+}
+
+/** Frame the partition pane's camera on crevice `index` of the open run's report. */
+/** Frame the partition pane on a micro-feature (a box round its faces / edges / vertices and
+ *  locator, never smaller than 1 % of the model) and select it (faces, else edges, else vertices,
+ *  else its cells), as one step of the viewer's undo history. */
+export function frameMicro(m: MicroFeature): void {
+  const vp = apiOf("partition");
+  const s = usePartitionStore.getState();
+  if (!vp || !shown || !s.index || !shown.offsets.partition) return;
+  const index = s.index;
+  const pts: number[] = [];
+  const faces = ownFaces(m);
+  for (const f of faces) {
+    const first = index.faceRanges(f)[0];
+    if (!first) continue;
+    const p = index.cell(first.cell)!.positions;
+    for (let k = first.range.start * 9; k < (first.range.start + first.range.count) * 9; k++) pts.push(p[k]);
+  }
+  for (const e of m.edges) pts.push(...(index.edge(e)?.polyline ?? []));
+  for (const v of m.vertices) pts.push(...(index.model.vertices.find((x) => x.id === v)?.p ?? []));
+  if (m.locator) pts.push(...m.locator);
+  if (!pts.length) for (const c of m.cells) pts.push(...(index.cell(c)?.positions ?? []));
+  if (!pts.length) return;
+  const lo = [Infinity, Infinity, Infinity];
+  const hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i + 2 < pts.length; i += 3)
+    for (let k = 0; k < 3; k++) {
+      lo[k] = Math.min(lo[k], pts[i + k]);
+      hi[k] = Math.max(hi[k], pts[i + k]);
+    }
+  const b = index.bounds;
+  const half = Math.max(Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) * 0.01, Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 0.75);
+  const o = shown.offsets.partition;
+  const c = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2 + o[k]);
+  vp.fitBox([c[0] - half, c[1] - half, c[2] - half], [c[0] + half, c[1] + half, c[2] + half]);
+  const owner = index.model.owner;
+  const [kind, ids]: [TopoKind, readonly number[]] = faces.length ? ["face", faces] : m.edges.length ? ["edge", m.edges] : m.vertices.length ? ["vertex", m.vertices] : ["solid", m.cells];
+  recordViewerAction(
+    "topo-select",
+    () => {
+      useTopoSelection.getState().setFilter(kind);
+      useTopoSelection.getState().select(ids.map((id) => ({ owner, kind, id })), "replace");
+    },
+    { slices: topoSelectionSlices },
+  );
+}
+
+export function frameCrevice(at: number): void {
+  const vp = apiOf("partition");
+  const s = usePartitionStore.getState();
+  const cr = (parseCrevices(s.feed?.report) ?? []).find((c) => c.index === at);
+  if (!vp || !shown || !s.index || !shown.offsets.partition || !cr) return;
+  const o = shown.offsets.partition;
+  const b = s.index.bounds;
+  const index = s.index;
+  // The crevice with its bodies' cells near it (the bodies are input bodies: their cells by plate).
+  const near = cellsOfPlates(index, cr.bodies).map((id) => boxOf(index.cell(id)?.positions ?? [])).filter((x): x is Box => !!x);
+  const f = creviceFrame(cr, near, Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) * 0.02);
+  const pad = Math.max(f[3] - f[0], f[4] - f[1], f[5] - f[2]) * 0.15;
+  vp.fitBox([f[0] + o[0] - pad, f[1] + o[1] - pad, f[2] + o[2] - pad], [f[3] + o[0] + pad, f[4] + o[1] + pad, f[5] + o[2] + pad]);
+}
+
+/** Frame the camera on refs of the partition pane. */
+function frame(refs: readonly TopoRef[]): void {
+  const vp = apiOf("partition");
+  const s = usePartitionStore.getState();
+  if (!vp || !shown || !s.index || !shown.offsets.partition) return;
+  const o = shown.offsets.partition;
+  const lo = [Infinity, Infinity, Infinity];
+  const hi = [-Infinity, -Infinity, -Infinity];
+  const add = (p: ArrayLike<number>) => {
+    for (let i = 0; i + 2 < p.length; i += 3) for (let k = 0; k < 3; k++) {
+      lo[k] = Math.min(lo[k], p[i + k] + o[k]);
+      hi[k] = Math.max(hi[k], p[i + k] + o[k]);
+    }
+  };
+  for (const r of refs) {
+    const id = Number(r.id);
+    if (r.kind === "solid") add(s.index.cell(id)?.positions ?? []);
+    else if (r.kind === "face") for (const { cell, range } of s.index.faceRanges(id)) add(s.index.cell(cell)!.positions.subarray(range.start * 9, (range.start + range.count) * 9));
+    else if (r.kind === "edge") add(s.index.edge(id)?.polyline ?? []);
+    else add(s.index.model.vertices.find((v) => v.id === id)?.p ?? []);
+  }
+  if (!Number.isFinite(lo[0])) return;
+  const pad = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 0.5 + 1e-3;
+  vp.fitBox([lo[0] - pad, lo[1] - pad, lo[2] - pad], [hi[0] + pad, hi[1] + pad, hi[2] + pad]);
+}
+
+// --- the mesh-quality inspector's view (MeshQualityInspector) -----------------------------------
+
+/** One coloured set of triangles (model coordinates) the inspector draws. */
+export interface QualityMesh {
+  readonly tris: Float32Array;
+  readonly color: readonly [number, number, number];
+  readonly opacity?: number;
+  readonly onTop?: boolean;
+  /** False: drawn over the pane's own (opaque) elements without writing depth, so the element
+   *  edges drawn after it still show. */
+  readonly depthWrite?: boolean;
+}
+
+/** Where the inspector draws and picks: the mesh pane (over the run's mesh.glb; or, in a window of
+ *  its own with no mesh.glb, empty -- drawn where the partition window draws its cells), else the
+ *  partition pane over the cells. With the viewport, the model -> world offset, and the source whose
+ *  objects the drawing covers (null: nothing to fade). */
+function qualityTarget(): { pane: StudioPane; vp: ViewportApi; offset: Vec3; covers: string | null } | null {
+  if (!shown) return null;
+  const mesh = apiOf("mesh");
+  if (mesh && shown.sources.mesh && shown.offsets.mesh) return { pane: "mesh", vp: mesh, offset: shown.offsets.mesh, covers: shown.sources.mesh };
+  const part = apiOf("partition");
+  if (mesh && paneTargets && mesh !== part && shown.offsets.partition) return { pane: "mesh", vp: mesh, offset: shown.offsets.partition, covers: null };
+  if (part && shown.sources.partition && shown.offsets.partition) return { pane: "partition", vp: part, offset: shown.offsets.partition, covers: shown.sources.partition };
+  return null;
+}
+
+/** The pane the inspector draws in and picks on. */
+export function qualityPane(): StudioPane | null {
+  return qualityTarget()?.pane ?? null;
+}
+
+/** Fade the quality pane's own objects while the inspector colours its elements. */
+let qualityFade = false;
+
+/** Draw `meshes` over the quality pane (null clears); `fadeBase` fades the pane's own objects. */
+export function setQualityOverlay(meshes: readonly QualityMesh[] | null, fadeBase = false): void {
+  const t = qualityTarget();
+  for (const vp of apis()) vp.overlays("quality").clear();
+  if (qualityFade !== (fadeBase && !!meshes)) {
+    qualityFade = fadeBase && !!meshes;
+    applyStyle();
+  }
+  if (!t || !meshes) return;
+  const layer = t.vp.overlays("quality");
+  const matrix = translate(t.offset);
+  meshes.forEach((m, i) => {
+    if (!m.tris.length) return;
+    layer.addMesh({ positions: m.tris, indices: Uint32Array.from({ length: m.tris.length / 3 }, (_, k) => k), color: m.color, opacity: m.opacity ?? 1, onTop: m.onTop ?? false, matrix, fitted: false, renderOrder: 20 + i, ...(m.depthWrite === false ? { depthWrite: false } : {}) });
+  });
+}
+
+/** One element highlighted over the quality pane (its own layer: the colouring is not redrawn). */
+export function setQualityHighlight(tris: Float32Array | null): void {
+  for (const vp of apis()) vp.overlays("quality-pick").clear();
+  const t = qualityTarget();
+  if (!t || !tris || !tris.length) return;
+  t.vp.overlays("quality-pick").addMesh({ positions: tris, indices: Uint32Array.from({ length: tris.length / 3 }, (_, k) => k), color: [0.1, 0.8, 1], opacity: 0.9, onTop: true, matrix: translate(t.offset), fitted: false, renderOrder: 40 });
+}
+
+/** The ray (model coordinates of the quality pane) under a client position, or null. */
+export function qualityRay(clientX: number, clientY: number): { origin: number[]; dir: number[] } | null {
+  const t = qualityTarget();
+  const vp = t?.vp;
+  const view = vp ? viewElement(vp) : null;
+  const off = t?.offset;
+  const pose = vp?.cameraPose();
+  if (!vp || !view || !off || !pose) return null;
+  const rect = view.getBoundingClientRect();
+  const size = vp.projectToScreen(new Float32Array(3), 0, new Float32Array(3));
+  const ray = pixelRay(pose, clientX - rect.left, clientY - rect.top, size.width, size.height);
+  return { origin: [ray.origin[0] - off[0], ray.origin[1] - off[1], ray.origin[2] - off[2]], dir: [...ray.dir] };
+}
+
+/** Take the quality pane's clicks while `on` returns true: `handler` gets each click's position. */
+export function hookQualityPresses(handler: (clientX: number, clientY: number) => void): () => void {
+  const vp = qualityTarget()?.vp;
+  if (!vp) return () => {};
+  return hookPresses(vp, (e) => {
+    if (e.button !== 0) return null;
+    handler(e.clientX, e.clientY);
+    return () => {};
+  });
+}
+
+/** Frame the quality pane's camera on a box in model coordinates. */
+export function frameQualityBox(lo: readonly number[], hi: readonly number[]): void {
+  const t = qualityTarget();
+  if (!t) return;
+  const { vp, offset: o } = t;
+  const pad = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 0.4 + 1e-3;
+  vp.fitBox([lo[0] + o[0] - pad, lo[1] + o[1] - pad, lo[2] + o[2] - pad], [hi[0] + o[0] + pad, hi[1] + o[1] + pad, hi[2] + o[2] + pad]);
+}
+
+/** A right-click: select what is under the pointer (in the pane window it lands in, or the one
+ *  shared view) unless it is selected already, as the Scene's own right-click does. True when
+ *  something is there. The topology and input selections follow (`onStudioSelection`). */
+export async function selectUnderPointer(target: Element | null, clientX: number, clientY: number): Promise<boolean> {
+  const pane = (target?.closest?.("[data-pane]") as HTMLElement | null)?.dataset.pane as StudioPane | undefined;
+  const vp = pane ? apiOf(pane) : (apiOf("input") ?? apiOf("partition"));
+  const view = vp ? viewElement(vp) : null;
+  if (!vp?.surfaceAt || !view) return false;
+  const rect = view.getBoundingClientRect();
+  const ref = (await vp.surfaceAt(clientX - rect.left, clientY - rect.top))?.ref;
+  if (!ref) return false;
+  if (vp.selection().some((r) => r.model === ref.model && r.id === ref.id)) return true;
+  vp.setSelection([ref]);
+  // The selection is read once the change is whole (a microtask): let it land.
+  await new Promise((r) => setTimeout(r, 0));
+  return true;
+}
+
+/** The face under a right-click (either pane, whatever the pick mode), or null. A face not in the
+ *  selection replaces the selected faces, as the Scene's own right-click does with objects. */
+export function faceUnderPointer(target: Element | null, clientX: number, clientY: number): TopoRef | null {
+  const pane = (target?.closest?.("[data-pane]") as HTMLElement | null)?.dataset.pane as StudioPane | undefined;
+  const vp = pane ? apiOf(pane) : (apiOf("partition") ?? apiOf("input"));
+  const view = vp ? viewElement(vp) : null;
+  if (!vp || !view) return null;
+  const rect = view.getBoundingClientRect();
+  const face = candidatesAt(vp, clientX - rect.left, clientY - rect.top, "face")?.list[0] ?? null;
+  if (!face) return null;
+  const sel = useTopoSelection.getState();
+  // The selected cells stay: they are what Extend face / Remove cells at plane act on.
+  if (!sel.items.some((r) => r.owner === face.owner && r.kind === "face" && r.id === face.id)) sel.select([...sel.items.filter((r) => r.kind === "solid"), face], "replace");
+  return face;
+}
+
+/** The partition cell under a client position (either pane window), or null. */
+export function cellUnderPointer(target: Element | null, clientX: number, clientY: number): number | null {
+  const pane = (target?.closest?.("[data-pane]") as HTMLElement | null)?.dataset.pane as StudioPane | undefined;
+  const vp = pane ? apiOf(pane) : apiOf("partition");
+  const view = vp ? viewElement(vp) : null;
+  if (!vp || !view) return null;
+  const rect = view.getBoundingClientRect();
+  return partitionGeometryAt(vp, clientX - rect.left, clientY - rect.top)?.cell ?? null;
+}
+
+/** A face op's preview over the partition pane (triangles in its model coordinates; null clears). */
+export function setFaceOpsPreview(tris: Float32Array | null, removed: Float32Array | null = null): void {
+  for (const vp of apis()) vp.overlays("face-ops").clear();
+  const vp = apiOf("partition");
+  const off = shown?.offsets.partition;
+  if (!vp || !off) return;
+  // The cells a trim removes, in red, under the plane.
+  if (removed?.length) vp.overlays("face-ops").addMesh({ positions: removed, indices: Uint32Array.from({ length: removed.length / 3 }, (_, i) => i), color: [0.9, 0.12, 0.1], opacity: 0.55, depthWrite: false, onTop: true, matrix: translate(off), fitted: false, renderOrder: 14 });
+  if (!tris || !tris.length) return;
+  vp.overlays("face-ops").addMesh({ positions: tris, indices: Uint32Array.from({ length: tris.length / 3 }, (_, i) => i), color: [0.98, 0.55, 0.15], opacity: 0.45, onTop: true, matrix: translate(off), fitted: false, renderOrder: 15 });
+}
+
+// --- hide / show through the viewer's own commands, keys and undo history ------------------------
+
+/** What the last hide hid, for Show selected with nothing selected (the viewer's one-shot memory). */
+let lastPaneHide: { cells: number[]; inputs: ObjectRef[] } | null = null;
+
+/** The input bodies picked in the input pane, as its objects. */
+function inputSelectionRefs(): ObjectRef[] {
+  const s = usePartitionStore.getState();
+  return shown ? s.inputSelection.map((n) => shown!.inputRefs.get(n)).filter((r): r is ObjectRef => !!r) : [];
+}
+
+/** Run a pane visibility change as ONE step of the viewer's undo history: the cells' view (the
+ *  partition and mesh panes) and every pane window's own hidden set, put back together. */
+function recordPanes(kind: "hide" | "hide-others" | "show" | "show-all" | "show-complement", fn: () => boolean): boolean {
+  return recordViewerAction(kind, fn, { slices: partitionViewSlices, viewports: paneTargets ? apis() : [activeViewport()] });
+}
+
+/** The partition mode's answer to Hide selected / Hide others / Show all / Show selected / Show
+ *  complement (`utils/scene/visibilityActions`): the same commands, keys (Shift+H, Shift+I, Shift+U...)
+ *  and undo as the viewer's, acting on every pane. */
+export const paneVisibility: VisibilityHost = {
+  hideSelection: () => {
+    const s = usePartitionStore.getState();
+    if (!s.index || !shown) return false;
+    const cells = cellsToHide(s.index, useTopoSelection.getState().items);
+    const inputs = inputSelectionRefs();
+    if (!cells.length && !inputs.length) return false;
+    lastPaneHide = { cells, inputs };
+    return recordPanes("hide", () => hideSelectionInPanes());
+  },
+  hideOthers: () => {
+    const s = usePartitionStore.getState();
+    if (!s.index || !shown) return false;
+    const cells = cellsToHide(s.index, useTopoSelection.getState().items);
+    const inputs = inputSelectionRefs();
+    if (!cells.length && !inputs.length) return false;
+    lastPaneHide = null;
+    return recordPanes("hide-others", () => {
+      if (cells.length) s.setView(isolateCells(s.index!.model.cells.map((c) => c.id), cells));
+      if (inputs.length) apiOf("input")?.isolate(inputs);
+      return true;
+    });
+  },
+  showAll: () => {
+    if (!usePartitionStore.getState().index || !shown) return false;
+    lastPaneHide = null;
+    return recordPanes("show-all", () => {
+      showAllInPanes();
+      return true;
+    });
+  },
+  showSelection: () => {
+    const s = usePartitionStore.getState();
+    if (!s.index || !shown) return false;
+    const cells = cellsToHide(s.index, useTopoSelection.getState().items).filter((c) => s.view.hidden.has(c));
+    const inputs = inputSelectionRefs();
+    const restore = cells.length || inputs.length ? { cells, inputs } : lastPaneHide;
+    if (!restore) return false;
+    lastPaneHide = null;
+    return recordPanes("show", () => {
+      if (restore.cells.length) s.setView(showCells(s.view, restore.cells));
+      if (restore.inputs.length) apiOf("input")?.show(restore.inputs);
+      return true;
+    });
+  },
+  showComplement: () => {
+    const s = usePartitionStore.getState();
+    if (!s.index || !shown) return false;
+    lastPaneHide = null;
+    return recordPanes("show-complement", () => {
+      const all = s.index!.model.cells.map((c) => c.id);
+      s.setView({ hidden: new Set(all.filter((c) => !s.view.hidden.has(c))), ghost: s.view.ghost });
+      apiOf("input")?.showComplement?.();
+      return true;
+    });
+  },
+  hasSelection: () => {
+    const s = usePartitionStore.getState();
+    return !!s.index && !!shown && (cellsToHide(s.index, useTopoSelection.getState().items).length > 0 || inputSelectionRefs().length > 0);
+  },
+  hasHidden: () => {
+    const s = usePartitionStore.getState();
+    return !!s.index && !!shown && (s.view.hidden.size > 0 || !!apiOf("input")?.hasHidden?.());
+  },
+};

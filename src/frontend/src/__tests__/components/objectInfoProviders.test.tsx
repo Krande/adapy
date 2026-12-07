@@ -31,7 +31,7 @@ test("core's sections keep their order and rules", () => {
     assert.deepEqual(
         CORE_PROPERTY_PROVIDERS.map((p) => p.id),
         [
-            "selection-summary", "clash-contact", "fem-concepts", "source-jump", "object-metadata", "fea-element", "fea-sets", "indexed-attributes",
+            "selection-summary", "partition-input", "partition-cell", "clash-contact", "fem-concepts", "source-jump", "object-metadata", "fea-element", "fea-sets", "indexed-attributes",
             "related", "element-links", "tree-node", "cellbuilder-item", "cellbuilder-structure",
         ],
     );

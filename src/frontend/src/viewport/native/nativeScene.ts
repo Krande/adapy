@@ -10,13 +10,14 @@ import {makeGlbPosable, type PosableGlb} from "@/utils/glb/glbPosable";
 import type {ModelNodePoser} from "@/viewport/api/modelPose";
 import type {ApplyEffectsOptions, EffectData, EffectsClock, EffectsDescription, ViewportEffects} from "@/viewport/api/viewportEffects";
 import {placeInstance, planNodePlacement} from "./nodePlacement";
-import {notifyModelAnimationChange, type ModelAnimation} from "@/viewport/api/viewportApi";
+import {notifyModelAnimationChange, type ModelAnimation, type ViewportCameraPose} from "@/viewport/api/viewportApi";
 import {growObjectBounds, indexResultSegments, resultSegments} from "./resultObjects";
 import {useCameraControlsStore} from "@/state/cameraControlsStore";
 import {useVisibilityStore} from "@/state/visibilityStore";
 import {dragAction, mouseButtonOf, wheelZoomFactor, type CameraAction} from "@/utils/camera/cameraMapping";
 import {startRenderer} from "@/viewport/adacpp/rendererModule";
 import {rolledUpAxis} from "@/utils/camera/roll";
+import {nativeViewPose} from "./viewPose";
 import {linearColor} from "@/utils/scene/sceneColor";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useGroundGridStore} from "@/state/groundGridStore";
@@ -1339,10 +1340,10 @@ export class NativeScene {
         }
     }
 
-    /** Where the camera is and what it looks at; `up` is the world's up axis. */
-    viewPose(): {eye: [number, number, number]; target: [number, number, number]; up: [number, number, number]; fovDeg: number} {
-        const pose = this.renderer.cameraPose();
-        return {eye: [...pose.eye], target: [...pose.target], up: [0, 0, 1], fovDeg: pose.fov};
+    /** Where the camera is and what it looks at; `up` is the world's up axis, `roll` the view's roll
+     *  about its direction (read from the camera's own up: a camera link copies it). */
+    viewPose(): ViewportCameraPose {
+        return nativeViewPose(this.renderer.cameraPose());
     }
 
     /** Put the camera at `eye` looking at `target`, rolled by `roll` radians about that direction
