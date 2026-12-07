@@ -295,6 +295,13 @@ async def current_user(request: Request) -> User:
         _current_request_user.set(user)
         return user
     token = _bearer_token(request)
+    if token.startswith("adabridge_"):
+        # A local bridge's pairing credential (``ada client start``): read-only, never admin.
+        from .local_bridge import credential_user
+
+        user = credential_user(request, token)
+        _current_request_user.set(user)
+        return user
     try:
         unverified = jwt.decode(token, options={"verify_signature": False})
     except jwt.InvalidTokenError as exc:

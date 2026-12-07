@@ -18,7 +18,7 @@ import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 
 import {MenuList, type MenuItemDef} from "./CommandPalette";
 import {CommandGlyph, CustomiseIcon} from "./commandIcons";
-import {commandChord, commandsVersion, getCommand, listCommands, matchCommand, runCommand, subscribeCommands, type RegisteredCommand} from "./commands";
+import {commandChord, commandsVersion, getCommand, inActiveMode, listCommands, matchCommand, runCommand, subscribeCommands, type RegisteredCommand} from "./commands";
 import {layoutStore} from "./layoutStore";
 import {isPanelOpen, toggle} from "./reveal";
 import {shellModesVersion, subscribeShellModes} from "./shellModes";
@@ -106,7 +106,8 @@ export interface ToolRailProps {
 export function ToolRail({shell, config}: ToolRailProps) {
   const list = useRailList(shell, config.tools);
   const byId = useCommandMap();
-  const shown = useMemo(() => tidyRail(list, (id) => byId.has(id)), [list, byId]);
+  // Only the tools the active mode offers (`CommandSpec.modes`), in the user's order; the rail keeps its width.
+  const shown = useMemo(() => tidyRail(list, (id) => byId.has(id) && inActiveMode(byId.get(id)!)), [list, byId]);
   useToolStates(shown, byId);
   const [menuAt, setMenuAt] = useState<{x: number; y: number; tool: string | null} | null>(null);
   const customisable = config.customisable !== false;

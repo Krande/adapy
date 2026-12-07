@@ -65,6 +65,7 @@ ada --help
 | `ada dev` | `ada dev connections --dir DIR`: develop a connection library live. Opens the studio's connection builder on the specs in DIR's `ada_connections.toml`, with editable member sections and plate thicknesses, and rebuilds the joint on every saved change. Local. |
 | `ada viewers` | List the installed viewer bundles: adapy's viewer built with plugins, which a package installs and `--viewer` / `ADA_VIEWER_BUNDLE` picks. |
 | `ada viewer` | Drive your open viewer and read clash results: `sessions`, `state`, `focus-joint`, `select`, `clear-selection`, `camera`, `open-detail`, `load-group`, `find`, `run` (a command or a batch from JSON), `schema`, `joints`, `groups`, `detail`. A hosted viewer when a URL is configured, else the desktop viewer. |
+| `ada client` | The local bridge: `ada client start --studio URL` lets ADA Studio in your browser run allowlisted actions (registered by installed packages) on this computer, each approved in the terminal; `status`, `stop`. |
 
 The `build`, `files` and `audit` groups talk to a hosted viewer and read their base URL and token
 from the environment (a `.env` in the working directory is picked up too; real environment variables

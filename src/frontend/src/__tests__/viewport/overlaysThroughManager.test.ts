@@ -32,6 +32,10 @@ const ALLOWED: Record<string, string> = {
     "state/animation/cameraDirector.ts": "the scene cameras: the user's, kept across a clear",
     // The cell builder's own scene, drawn through the three.js-free viewport while it is open.
     "components/viewer/cellbuilder/nativeViewHost.ts": "the cell builder's scene",
+    // The FEM > Partition panes: edges, seeds, the topology selection, marks and fade, redrawn from the
+    // partition store whenever its models load, on the pane viewports the mode owns (or the Studio
+    // view in the WebGL fallback), and taken down with the panes.
+    "components/partition/studioBinding.ts": "the partition panes' own overlays, tied to their models",
 };
 
 const LAYER = /(?:viewport|Viewport\(\))\s*[!?]?\.\s*(?:overlays|billboards|images)\(/;

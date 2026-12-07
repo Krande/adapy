@@ -1,0 +1,165 @@
+// A GLB in the layout ADA Studio's model loader reads (what `ada.cadit.step.glb_spill` writes): so
+// the partition panes are ordinary models in the Studio viewport -- the same renderer, materials,
+// lighting, picking, camera, Scene tree and selected-object panel as any model.
+//
+//   nodes      root (named `rootName`) -> one node `node<m>` per material, one merged TRIANGLES
+//              primitive each (non-indexed soup, indices 0..n-1)
+//   extras     id_hierarchy {nid: [name, parent]} (root "0", parent "*"; each body a node under it),
+//              draw_ranges_node<m> {nid: [start, len]} (index units in material m's buffer),
+//              face_ranges_node<m> {nid: [[start, len, faceId, seq]]} (relative, optional) --
+//              the Studio face picking contract
+//   extension  ADA_EXT_data: assembly_guid + design_objects[{name, object_guids, object_metadata}],
+//              so the Properties panel shows each body's metadata (`registerLineageFromExtension`)
+//
+// No three.js: node-testable.
+
+export interface StudioBody {
+  /** The node name: what the Scene tree, the picks and the Properties panel call it. */
+  readonly name: string;
+  /** Triangle soup, 9 floats per triangle. */
+  readonly positions: Float32Array;
+  /** sRGB 0..1. */
+  readonly color: readonly [number, number, number];
+  /** Per-face sub-ranges, in triangles from the body's start. */
+  readonly faceRanges?: readonly { start: number; count: number; faceId: number }[];
+  /** Shown in the Properties panel (type, plate, thickness, technique...). */
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
+export interface StudioGlbOptions {
+  readonly rootName: string;
+  /** A stable id for the model (`ADA_EXT_data.assembly_guid`); object guids derive from it. */
+  readonly assemblyGuid: string;
+  /** More scene extras (e.g. `ADA_topology`). */
+  readonly extras?: Readonly<Record<string, unknown>>;
+}
+
+const pad4 = (n: number) => (4 - (n % 4)) % 4;
+
+export function encodeStudioGlb(bodies: readonly StudioBody[], opts: StudioGlbOptions): Uint8Array {
+  // Materials by colour.
+  const matOf = new Map<string, number>();
+  const colors: (readonly [number, number, number])[] = [];
+  const bodyMat = bodies.map((b) => {
+    const k = b.color.map((c) => c.toFixed(4)).join(",");
+    let m = matOf.get(k);
+    if (m === undefined) {
+      m = colors.length;
+      matOf.set(k, m);
+      colors.push(b.color);
+    }
+    return m;
+  });
+  const hierarchy: Record<string, [string, string]> = { "0": [opts.rootName, "*"] };
+  const draw: Record<string, Record<string, [number, number]>> = {};
+  const faces: Record<string, Record<string, [number, number, number, number][]>> = {};
+  const perMat: number[][] = colors.map(() => []);
+  const objectGuids: Record<string, string> = {};
+  const objectMetadata: Record<string, Record<string, unknown>> = {};
+  let seq = 0;
+  bodies.forEach((b, i) => {
+    const nid = String(i + 1);
+    const m = bodyMat[i];
+    hierarchy[nid] = [b.name, "0"];
+    const start = perMat[m].length / 3;
+    for (let k = 0; k < b.positions.length; k++) perMat[m].push(b.positions[k]);
+    const len = Math.floor(b.positions.length / 3);
+    (draw[`draw_ranges_node${m}`] ??= {})[nid] = [start, len];
+    if (b.faceRanges?.length) (faces[`face_ranges_node${m}`] ??= {})[nid] = b.faceRanges.map((r) => [r.start * 3, r.count * 3, r.faceId, seq++]);
+    objectGuids[b.name] = `${opts.assemblyGuid}-${i + 1}`;
+    if (b.metadata) objectMetadata[b.name] = { ...b.metadata };
+  });
+
+  const chunks: Uint8Array[] = [];
+  const bufferViews: object[] = [];
+  const accessors: object[] = [];
+  const meshes: object[] = [];
+  const nodes: object[] = [{ name: opts.rootName, children: [] as number[] }];
+  const materials: object[] = [];
+  let off = 0;
+  const push = (bytes: Uint8Array) => {
+    bufferViews.push({ buffer: 0, byteOffset: off, byteLength: bytes.length });
+    chunks.push(bytes, new Uint8Array(pad4(bytes.length)));
+    off += bytes.length + pad4(bytes.length);
+    return bufferViews.length - 1;
+  };
+  perMat.forEach((pos, m) => {
+    if (!pos.length) return;
+    const p = new Float32Array(pos);
+    const n = p.length / 3;
+    const idx = new Uint32Array(n);
+    for (let i = 0; i < n; i++) idx[i] = i;
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < p.length; i++) {
+      min[i % 3] = Math.min(min[i % 3], p[i]);
+      max[i % 3] = Math.max(max[i % 3], p[i]);
+    }
+    const bvI = push(new Uint8Array(idx.buffer));
+    accessors.push({ bufferView: bvI, componentType: 5125, count: n, type: "SCALAR", min: [0], max: [n - 1] });
+    const accI = accessors.length - 1;
+    const bvP = push(new Uint8Array(p.buffer));
+    accessors.push({ bufferView: bvP, componentType: 5126, count: n, type: "VEC3", min, max });
+    const accP = accessors.length - 1;
+    meshes.push({ name: `node${m}`, primitives: [{ attributes: { POSITION: accP }, indices: accI, mode: 4, material: materials.length }] });
+    const [r, g, b] = colors[m];
+    materials.push({ name: `mat${m}`, pbrMetallicRoughness: { baseColorFactor: [r, g, b, 1], metallicFactor: 0.1, roughnessFactor: 0.7 }, doubleSided: true });
+    (nodes[0] as { children: number[] }).children.push(nodes.length);
+    nodes.push({ name: `node${m}`, mesh: meshes.length - 1 });
+  });
+
+  const json = {
+    asset: { version: "2.0", generator: "ada-partition-studio" },
+    scene: 0,
+    scenes: [{ nodes: [0], extras: { id_hierarchy: hierarchy, ...draw, ...faces, ...(opts.extras ?? {}) } }],
+    nodes,
+    meshes,
+    accessors,
+    bufferViews,
+    buffers: [{ byteLength: off }],
+    materials,
+    extensionsUsed: ["ADA_EXT_data"],
+    extensions: {
+      ADA_EXT_data: {
+        version: "1.2.0",
+        assembly_guid: opts.assemblyGuid,
+        simulation_objects: [],
+        design_objects: [{ name: opts.rootName, object_guids: objectGuids, object_metadata: objectMetadata }],
+      },
+    },
+  };
+  return assembleGlb(json, chunks);
+}
+
+export function assembleGlb(json: object, binChunks: readonly Uint8Array[]): Uint8Array {
+  const enc = new TextEncoder().encode(JSON.stringify(json));
+  const jsonBytes = new Uint8Array(enc.length + pad4(enc.length)).fill(0x20);
+  jsonBytes.set(enc);
+  const binLen = binChunks.reduce((s, c) => s + c.length, 0);
+  const total = 12 + 8 + jsonBytes.length + (binLen ? 8 + binLen : 0);
+  const out = new Uint8Array(total);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, 0x46546c67, true);
+  dv.setUint32(4, 2, true);
+  dv.setUint32(8, total, true);
+  dv.setUint32(12, jsonBytes.length, true);
+  dv.setUint32(16, 0x4e4f534a, true);
+  out.set(jsonBytes, 20);
+  if (binLen) {
+    let at = 20 + jsonBytes.length;
+    dv.setUint32(at, binLen, true);
+    dv.setUint32(at + 4, 0x004e4942, true);
+    at += 8;
+    for (const c of binChunks) {
+      out.set(c, at);
+      at += c.length;
+    }
+  }
+  return out;
+}
+
+/** "#rrggbb" -> sRGB 0..1. */
+export function hexRgb(hex: string): [number, number, number] {
+  const v = parseInt(hex.replace("#", ""), 16);
+  return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
+}

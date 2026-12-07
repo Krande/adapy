@@ -7,7 +7,7 @@ import {engineOrder} from "@/services/compute/executionPolicy";
 import {useExecutionPolicyStore, useExecutionPreferenceStore} from "@/state/executionPolicyStore";
 import {loadWorkerAccess} from "@/services/compute/workerAccess";
 import {prewarmPyodide} from "@/utils/pyodide/pyodide_converter";
-import {startPluginPrewarm} from "@/services/compute/pluginPrewarm";
+import {selectPrewarmStacks, startPluginPrewarm} from "@/services/compute/pluginPrewarm";
 import {runtime} from "@/runtime/config";
 
 // Aggregator for all REST-mode-only floating UI. Lazy-loaded by
@@ -66,18 +66,17 @@ const RestModeUI: React.FC<{toastAnchor?: ToastAnchor}> = ({toastAnchor}) => {
     useEffect(() => {
         void loadWorkerAccess();
     }, []);
-    // Pre-warm the in-browser (Pyodide) engine in the background while opening a
-    // file would use it before the worker (the default execution policy), so a
-    // file converts immediately instead of cold-loading pyodide + the CAD kernel
-    // on first click.
+    // Pre-warm, in the background, the in-browser (Pyodide) stacks this user's execution policy
+    // and preference run before the worker: the procedural compile, file reads (the CAD stack),
+    // FEA bakes. A stack the policy sends to the worker first installs on first use instead.
     const policy = useExecutionPolicyStore((s) => s.policy);
-    const preferredRead = useExecutionPreferenceStore((s) => s.preferred.read);
-    const readOrder = engineOrder("read", "*", {policy, preference: preferredRead ?? null});
-    const wasmEngineOn = readOrder.indexOf("pyodide") >= 0 &&
-        (readOrder.indexOf("worker") < 0 || readOrder.indexOf("pyodide") < readOrder.indexOf("worker"));
+    const preferred = useExecutionPreferenceStore((s) => s.preferred);
+    const prewarmStacks = selectPrewarmStacks((op) =>
+        engineOrder(op, "*", {policy, preference: preferred[op] ?? null}),
+    ).join(",");
     useEffect(() => {
-        if (wasmEngineOn) prewarmPyodide();
-    }, [wasmEngineOn]);
+        if (prewarmStacks) prewarmPyodide(undefined, {stacks: prewarmStacks.split(",")});
+    }, [prewarmStacks]);
     // Then, at idle, the wheels and baked dependencies of the plugins enabled in
     // this scope whose plugin jobs run in the browser first (services/compute/pluginPrewarm).
     useEffect(() => startPluginPrewarm(), []);

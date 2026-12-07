@@ -10,6 +10,8 @@ import type React from "react";
 import type { PanelId, PanelTab } from "./panel";
 import { basePanelTitle, isTopLevelPanel, listPanels } from "./registry";
 import { activeShellMode, listShellModes, setShellMode } from "./shellModes";
+import { commandInMode } from "./coreCommandModes";
+import { setShortcutModeGate } from "./shortcutDispatch";
 import { modeAvailable } from "./modeRequirements";
 import { isPanelOpen, revealPanel, toggle as togglePanel } from "./reveal";
 import { isGateOpen, noteGatedRegistration, subscribePluginAccess } from "@/plugins/pluginAccess";
@@ -58,7 +60,27 @@ export interface CommandSpec {
    * wherever an admin has not turned that plugin on for the open scope or for the user.
    */
   access?: string;
+  /**
+   * The shell modes it applies to (a mode id, as `ShellMode.id`); none given: every mode. Not offered
+   * in another mode: left off the tool rail, and its keys do nothing there. A plugin's tool for its
+   * own mode names that mode. See `coreCommandModes.ts` for core's.
+   */
+  modes?: readonly string[];
+  /** The shell modes it does NOT apply to (the rest of `modes`). */
+  exceptModes?: readonly string[];
 }
+
+/** Whether a command applies in the active shell mode (`modes` / `exceptModes`). */
+export const inActiveMode = (c: { id: string } & Pick<CommandSpec, "modes" | "exceptModes">): boolean => commandInMode(c, activeShellMode());
+
+/** Whether core shortcut `shortcutId` belongs to a command the active mode does not offer (its key
+ *  then does nothing, as the tool is off the rail). */
+export function shortcutOffInMode(shortcutId: string): boolean {
+  for (const c of _commands.values()) if (c.shortcut === shortcutId && !inActiveMode(c)) return true;
+  return false;
+}
+
+setShortcutModeGate(shortcutOffInMode);
 
 /** Whether a command's plugin is turned on where the user is (always, for an ungated command). */
 const gateOpen = (c: Pick<CommandSpec, "access">): boolean => !c.access || isGateOpen(c.access);
@@ -87,7 +109,7 @@ export function registerCommand(spec: CommandSpec, owner: string): void {
   if (spec.access) noteGatedRegistration();
   _commands.set(spec.id, { ...spec, owner });
   if (spec.keys) {
-    const when = spec.access ? () => gateOpen(spec) && (!spec.when || spec.when()) : spec.when;
+    const when = () => gateOpen(spec) && inActiveMode(spec) && (!spec.when || spec.when());
     registerShortcut(
       { id: `cmd:${spec.id}`, keys: spec.keys, label: spec.label, group: spec.group, run: () => void runCommand(spec.id), when },
       owner,

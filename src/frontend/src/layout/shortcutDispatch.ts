@@ -12,6 +12,13 @@
 import type { PanelId } from "./panel";
 import { listShortcuts, matchShortcut } from "./shortcuts";
 
+/** Whether a shortcut belongs to a tool the active mode does not offer (`./commands` sets it; kept
+ *  a seam so this listener does not pull the command registry's imports into the viewport). */
+let offInMode: (shortcutId: string) => boolean = () => false;
+export function setShortcutModeGate(gate: (shortcutId: string) => boolean): void {
+  offInMode = gate;
+}
+
 /** Inputs that take no typing: a key pressed while one has focus (a checkbox just
  * ticked, a button just clicked) is a shortcut like anywhere else. */
 const NOT_TYPED_INTO = new Set(["checkbox", "radio", "button", "submit", "reset", "range", "color", "file", "image"]);
@@ -34,6 +41,8 @@ function onKey(e: KeyboardEvent): void {
   const toggle = toggles[toggles.length - 1];
   const hit = matchShortcut(e, listShortcuts(toggle));
   if (!hit || (e.repeat && !hit.repeat)) return;
+  // A tool the active mode leaves off the rail: its key does nothing there either.
+  if (offInMode(hit.id)) return;
   let handled: void | boolean = true;
   try {
     handled = hit.run();

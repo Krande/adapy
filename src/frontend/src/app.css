@@ -35,6 +35,20 @@
   [role="button"]:not(:disabled) {
     cursor: pointer;
   }
+
+  /*
+    The 3D views and the layout's zones take focus on a click (so their keys reach them). A key
+    pressed then -- Shift for a multi-select -- makes the browser draw its focus ring round the
+    whole view, a white frame. No ring on them: the view itself shows what has focus.
+  */
+  [data-layout-zone]:focus,
+  [data-layout-zone]:focus-visible,
+  [data-pane]:focus,
+  [data-pane]:focus-visible,
+  canvas:focus,
+  canvas:focus-visible {
+    outline: none;
+  }
 }
 
 /* Indeterminate progress bar — slides a 1/3-width fill back and forth.

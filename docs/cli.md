@@ -810,3 +810,42 @@ echo '[{"action": "open_detail_model", "detail_id": "20260101T120000000Z-0123abc
        {"action": "focus_joint", "joint_id": "0123456789ab"}]' | ada viewer run -
 ada viewer detail 20260101T120000000Z-0123abcd --joints 0123456789ab
 ```
+## `ada client`
+
+The local bridge: ADA Studio in your browser asks this computer to run an action -- for example
+"Open in Abaqus CAE" in the partition mode -- and sees its progress and result.
+
+`ada client start` opens an *outbound* websocket to the studio (`--studio URL`, else
+`ADAPY_API_BASE`), so it needs no inbound port or firewall rule. It runs in the foreground; Ctrl+C
+or `ada client stop` stops it, and it reconnects by itself when the connection drops.
+
+**Only allowlisted actions.** The bridge runs nothing but the actions installed packages register
+under the `ada.local_actions` entry-point group, with the params checked against each action's JSON
+schema. Every request is printed and waits for a `y` in the terminal, unless `--auto-approve ACTION`
+(repeatable) names its action.
+
+**Whose computer.** On a studio with login the bridge pairs first: it prints a short code to enter
+in the viewer's *Local bridge* panel while signed in, and receives a read-only credential for you.
+It is kept in the OS keyring when `keyring` is installed (`--no-keyring`: memory only; `--forget`:
+pair again), and never printed or written to a file. `--token` / `ADAPY_API_TOKEN` (a CLI token)
+skips pairing. A studio without login (local development) needs neither.
+
+`ada client start`
+:   Connect and serve requests. `--studio`, `--token`, `--auto-approve`, `--no-keyring`, `--forget`.
+
+`ada client status`
+:   Whether a bridge runs here, to which studio, connected or not. `--actions` lists the local
+    actions installed here.
+
+`ada client stop`
+:   Stop the running bridge (`--timeout`, default 10 s).
+
+```bash
+ada client start --studio https://studio.example.com
+ada client start --studio http://localhost:8000 --auto-approve mypkg.cae.open_partition
+ada client status --actions
+ada client stop
+```
+
+Writing an action: see `ada.comms.local_bridge` (a `LocalAction` with `name`, `title`,
+`description`, `params_schema` and `run(params, ctx)`; `ctx.progress(...)` streams status lines).

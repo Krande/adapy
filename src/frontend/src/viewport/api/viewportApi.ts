@@ -74,6 +74,10 @@ export interface ViewportCameraPose {
     eye: [number, number, number];
     target: [number, number, number];
     up: [number, number, number];
+    /** The view's roll about its direction, radians, as `setCameraPose` takes it: `up` turned by it
+     *  about the view direction is the camera's own up. Absent: level (or a viewport that rolls by
+     *  its `up`). */
+    roll?: number;
     fovDeg: number;
 }
 
