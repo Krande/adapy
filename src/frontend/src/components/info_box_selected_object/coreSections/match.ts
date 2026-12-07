@@ -27,6 +27,13 @@ export function setPartitionInputProbe(probe: () => boolean): void {
   partitionInputPicked = probe;
 }
 
+/** Whether the partition mode has a partition cell (or a face of cells) picked that has a cell check:
+ *  set by `partitionCell.tsx`, the same way. */
+let partitionCellPicked: () => boolean = () => false;
+export function setPartitionCellProbe(probe: () => boolean): void {
+  partitionCellPicked = probe;
+}
+
 /** Core's `match` functions, keyed by provider id (`index.ts`'s CORE_PROPERTY_PROVIDERS, in the
  *  same order). Kept as a lookup (rather than only inline on each provider) so a table-driven test
  *  can run every rule against a snapshot without rendering anything. */
@@ -36,6 +43,8 @@ export const MATCH: Readonly<Record<string, (sel: SelectionSnapshot) => boolean>
   "selection-summary": (sel) => sel.kind !== "none" || sel.hasEntities,
   // The partition mode's input-pane entity (stable id `base_plate:F3`): over its body's sections.
   "partition-input": (sel) => notCell(sel) && partitionInputPicked(),
+  // The partition cell picked (or the cells of a picked face): its cell check, class and reasons.
+  "partition-cell": (sel) => notCell(sel) && partitionCellPicked(),
   // The clash contact last pointed at in the 3D view (its marker or patch clicked): what the
   // clash result holds of it, and a link to it in Connections > Review.
   // `sceneConceptPick`, not "always": its pick store is its own and never cleared on a mode

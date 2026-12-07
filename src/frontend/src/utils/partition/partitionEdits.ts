@@ -1,0 +1,227 @@
+// Topology edits made in the viewer, as a DRAFT over the published run: the journal's
+// `remove_partition_face` features replayed on the run's own topology give the model the panes
+// show. The published topology is never changed; dropping the features (revert) gives it back.
+//
+// remove_partition_face: the internal face between two cells goes and the cells merge into one
+// (the lower id stays). Faces of the merged cell left meeting at an edge of the removed face in one
+// plane become one face (their edges: the symmetric difference); edges and vertices no face uses
+// any more go. The merged cell's technique is the check's (`cellClassify.ts`).
+//
+// Pure: node-testable.
+
+import type { CellFaceRange, TopoCell, TopoEdge, TopoFace, TopoIndex, TopoModel } from "@/topo/model";
+import { indexTopo } from "@/topo/model";
+import { sourcesOf } from "@/topo/queries";
+import { locate, type Vec3 } from "@/topo/ref";
+
+import { cellTopology, classifyCell } from "./cellClassify";
+import { entityId } from "./reference";
+import type { FeatureOutcome, JournalFeature } from "./journal";
+
+export const REMOVE_FACE_OP = "remove_partition_face";
+
+/** Why `faceId` cannot be removed, or null when it can. */
+export function removeFaceRefusal(model: Pick<TopoModel, "faces">, faceId: number): string | null {
+  const f = model.faces.find((x) => x.id === faceId);
+  if (!f) return `face ${faceId} is not in this build`;
+  if (f.kind !== "internal" || f.cells.length !== 2) return `F${faceId} is a boundary face: only a face between two cells can be removed`;
+  if (f.cells[0] === f.cells[1]) return `F${faceId} has the same cell on both sides`;
+  return null;
+}
+
+export interface RemoveFaceResult {
+  readonly model: TopoModel;
+  /** The cell that stays (the merged one) and the one merged into it. */
+  readonly keep: number;
+  readonly gone: number;
+  /** Faces dropped (the removed one, and any other between the two cells) and faces joined into another. */
+  readonly removedFaces: readonly number[];
+  readonly joined: ReadonlyMap<number, number>;
+}
+
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const sameSet = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((x) => b.includes(x));
+
+/** The model with internal face `faceId` removed and its two cells merged. */
+export function removePartitionFace(model: TopoModel, faceId: number): RemoveFaceResult | { readonly error: string } {
+  const why = removeFaceRefusal(model, faceId);
+  if (why) return { error: why };
+  const face = model.faces.find((x) => x.id === faceId)!;
+  const keep = Math.min(face.cells[0], face.cells[1]);
+  const gone = Math.max(face.cells[0], face.cells[1]);
+  const pair = [keep, gone];
+  // Every face between the two cells goes (the merged cell has no face inside it).
+  const removed = new Set(model.faces.filter((f) => f.cells.length === 2 && sameSet(f.cells, pair)).map((f) => f.id));
+  const removedEdges = new Set(model.faces.filter((f) => removed.has(f.id)).flatMap((f) => f.edges));
+  const remap = (cells: readonly number[]) => [...new Set(cells.map((c) => (c === gone ? keep : c)))];
+  let faces = new Map<number, TopoFace>();
+  for (const f of model.faces) if (!removed.has(f.id)) faces.set(f.id, f.cells.includes(gone) ? { ...f, cells: remap(f.cells) } : f);
+
+  // Join faces left meeting in one plane at an edge of the removed face.
+  const joined = new Map<number, number>();
+  for (;;) {
+    const use = new Map<number, number[]>();
+    for (const f of faces.values()) for (const e of f.edges) (use.get(e) ?? use.set(e, []).get(e)!).push(f.id);
+    let done = true;
+    for (const e of removedEdges) {
+      const fs = use.get(e);
+      if (!fs || fs.length !== 2) continue;
+      const fa = faces.get(Math.min(fs[0], fs[1]))!;
+      const fb = faces.get(Math.max(fs[0], fs[1]))!;
+      if (!fa.normal || !fb.normal || Math.abs(dot(fa.normal, fb.normal)) < 1 - 1e-6 || !sameSet(fa.cells, fb.cells) || !fa.cells.includes(keep)) continue;
+      const edges = [...fa.edges.filter((x) => !fb.edges.includes(x)), ...fb.edges.filter((x) => !fa.edges.includes(x))].sort((x, y) => x - y);
+      const area = fa.area + fb.area;
+      const w = (k: number) => (area > 0 ? (fa.centroid[k] * fa.area + fb.centroid[k] * fb.area) / area : fa.centroid[k]);
+      faces.set(fa.id, { ...fa, edges, area, centroid: [w(0), w(1), w(2)], plates: [...new Set([...fa.plates, ...fb.plates])] });
+      faces.delete(fb.id);
+      joined.set(fb.id, fa.id);
+      for (const [k, v] of joined) if (v === fb.id) joined.set(k, fa.id);
+      done = false;
+      break;
+    }
+    if (done) break;
+  }
+  faces = new Map([...faces].sort((a, b) => a[0] - b[0]));
+
+  // Edges no face uses go; the rest name their faces after the joins.
+  const faceOf = (id: number) => joined.get(id) ?? id;
+  const used = new Set<number>();
+  for (const f of faces.values()) for (const e of f.edges) used.add(e);
+  const edges: TopoEdge[] = model.edges
+    .filter((e) => used.has(e.id))
+    .map((e) => {
+      const fs = [...new Set(e.faces.filter((f) => !removed.has(f)).map(faceOf))].filter((f) => faces.has(f));
+      return fs.length === e.faces.length && fs.every((f, i) => f === e.faces[i]) ? e : { ...e, faces: fs };
+    });
+  const usedVerts = new Set(edges.flatMap((e) => e.verts));
+  const vertices = model.vertices.filter((v) => usedVerts.has(v.id));
+
+  // Cells: the merged one from both soups (less the removed faces), and any neighbour whose faces
+  // were joined, its triangles regrouped.
+  const a = model.cells.find((c) => c.id === keep)!;
+  const b = model.cells.find((c) => c.id === gone)!;
+  const cells: TopoCell[] = [];
+  for (const c of model.cells) {
+    if (c.id === gone) continue;
+    if (c.id === keep) {
+      const vol = a.volume + b.volume;
+      const w = (k: number) => (vol > 0 ? (a.centroid[k] * a.volume + b.centroid[k] * b.volume) / vol : a.centroid[k]);
+      const merged = regroup([a, b], removed, faceOf);
+      const prevMerged = (x: TopoCell) => (Array.isArray(x.attrs.merged_from) ? (x.attrs.merged_from as number[]) : [x.id]);
+      cells.push({
+        ...a,
+        ...merged,
+        volume: vol,
+        centroid: [w(0), w(1), w(2)],
+        attrs: { ...a.attrs, sources: [...new Set([...sourcesOf(a.attrs), ...sourcesOf(b.attrs)])], merged_from: [...prevMerged(a), ...prevMerged(b)], edited: true },
+      });
+    } else if (c.faceRanges.some((r) => removed.has(r.faceId) || joined.has(r.faceId))) {
+      cells.push({ ...c, ...regroup([c], removed, faceOf) });
+    } else cells.push(c);
+  }
+  let out: TopoModel = { ...model, cells, faces: [...faces.values()], edges, vertices };
+  // The merged cell's technique: what the check gives it.
+  const topo = cellTopology(out, keep);
+  if (topo) {
+    const cls = classifyCell(topo);
+    const technique = cls.technique === "structured" ? "structured" : cls.technique === "sweep" ? "sweep" : "free";
+    out = { ...out, cells: out.cells.map((c) => (c.id === keep ? { ...c, attrs: { ...c.attrs, technique, reason: cls.reasons.join(", ") } } : c)) };
+  }
+  return { model: out, keep, gone, removedFaces: [...removed], joined };
+}
+
+/** The triangles of `parts` without the `removed` faces, grouped by face (after `faceOf`). */
+function regroup(parts: readonly TopoCell[], removed: ReadonlySet<number>, faceOf: (id: number) => number): { positions: Float32Array; faceRanges: CellFaceRange[] } {
+  const byFace = new Map<number, Float32Array[]>();
+  for (const c of parts) {
+    for (const r of c.faceRanges) {
+      if (removed.has(r.faceId)) continue;
+      const id = faceOf(r.faceId);
+      (byFace.get(id) ?? byFace.set(id, []).get(id)!).push(c.positions.subarray(r.start * 9, (r.start + r.count) * 9));
+    }
+  }
+  const ids = [...byFace.keys()].sort((x, y) => x - y);
+  const total = ids.reduce((n, id) => n + byFace.get(id)!.reduce((m, s) => m + s.length, 0), 0);
+  const positions = new Float32Array(total);
+  const faceRanges: CellFaceRange[] = [];
+  let at = 0;
+  for (const id of ids) {
+    const start = at / 9;
+    for (const s of byFace.get(id)!) {
+      positions.set(s, at);
+      at += s.length;
+    }
+    faceRanges.push({ start, count: at / 9 - start, faceId: id });
+  }
+  return { positions, faceRanges };
+}
+
+/** The journal feature of removing `faceId` (of the model shown now). */
+export function removeFaceFeature(run: string, index: TopoIndex, faceId: number): Omit<JournalFeature, "id" | "enabled"> {
+  const f = index.face(faceId)!;
+  return {
+    op: REMOVE_FACE_OP as JournalFeature["op"],
+    targets: [],
+    params: {
+      run,
+      face: entityId({ kind: "face", id: faceId }),
+      locator: [...f.point],
+      normal: f.normal ? [...f.normal] : null,
+      cells: f.cells.map((c) => entityId({ kind: "solid", id: c })),
+    },
+  };
+}
+
+const isVec3 = (v: unknown): v is Vec3 => Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === "number" && Number.isFinite(x));
+
+export interface DraftResult {
+  /** The model the panes show (the published one when there is nothing to apply). */
+  readonly index: TopoIndex;
+  readonly outcomes: ReadonlyMap<string, FeatureOutcome>;
+  /** How many topology edits applied. */
+  readonly applied: number;
+}
+
+/** The journal's topology edits replayed over the published `base`. */
+export function applyTopologyEdits(base: TopoIndex, journal: readonly JournalFeature[]): DraftResult {
+  const outcomes = new Map<string, FeatureOutcome>();
+  let index = base;
+  let applied = 0;
+  for (const f of journal) {
+    if (f.op !== REMOVE_FACE_OP) continue;
+    if (!f.enabled) {
+      outcomes.set(f.id, { id: f.id, status: "suppressed" });
+      continue;
+    }
+    const p = f.params;
+    if (!isVec3(p.locator)) {
+      outcomes.set(f.id, { id: f.id, status: "failed", message: "needs the face's locator [x, y, z]" });
+      continue;
+    }
+    const r = locate(index, { kind: "face", point: p.locator, ...(isVec3(p.normal) ? { normal: p.normal } : {}) }, base.tol);
+    if (r.status !== "ok") {
+      outcomes.set(f.id, { id: f.id, status: "failed", message: r.status === "ambiguous" ? `the face locator is ambiguous: ${r.candidates.length} candidates` : "the face locator matches nothing in this build", problems: [{ target: 0, status: r.status, candidates: r.candidates }] });
+      continue;
+    }
+    const out = removePartitionFace(index.model, r.id);
+    if ("error" in out) {
+      outcomes.set(f.id, { id: f.id, status: "failed", message: out.error });
+      continue;
+    }
+    index = indexTopo(out.model);
+    applied++;
+    outcomes.set(f.id, { id: f.id, status: "ok", message: `C${out.gone} merged into C${out.keep}` });
+  }
+  return { index, outcomes, applied };
+}
+
+/** The topology features of a journal, as a key: the draft is rebuilt only when it changes. */
+export function topologyKey(journal: readonly JournalFeature[]): string {
+  return JSON.stringify(journal.filter((f) => f.op === REMOVE_FACE_OP).map((f) => [f.id, f.enabled, f.params.locator, f.params.normal]));
+}
+
+/** How many features of `journal` are not the published journal's (added, changed or dropped). */
+export function pendingEdits(journal: readonly JournalFeature[], published: readonly JournalFeature[]): number {
+  const ids = new Set(journal.map((f) => f.id));
+  return journal.filter((f) => !published.includes(f)).length + published.filter((f) => !ids.has(f.id)).length;
+}

@@ -16,6 +16,7 @@ import { neighbourCells } from "@/topo/queries";
 import { TOPO_KINDS, type TopoKind } from "@/topo/ref";
 import { selectedIds, useTopoSelection } from "@/topo/selectionStore";
 import { feedbackBody } from "@/utils/partition/feedback";
+import { pendingEdits } from "@/utils/partition/partitionEdits";
 import { ignoreAction } from "@/utils/partition/excludes";
 import { toggleIgnoreSelected, useIgnoreTargets } from "./ignoreActions";
 import { toggleSide, useSideHidden } from "./sidePanel";
@@ -86,6 +87,34 @@ export function SideToggle() {
     <button className={`${btn} ${hidden ? on : ""}`} onClick={() => toggleSide()} title={`${hidden ? "Show" : "Hide"} the partition panel (\\)`} aria-pressed={hidden} data-testid="side-toggle">
       {hidden ? "▸ Panel" : "◂ Panel"}
     </button>
+  );
+}
+
+/** The edits made over the published run (a draft until the engine runs again): "N pending edits",
+ *  Revert all, and the last edit's note (a refused removal says why). */
+export function PendingEdits() {
+  const journal = usePartitionStore((s) => s.doc?.journal);
+  const published = usePartitionStore((s) => s.publishedJournal);
+  const note = usePartitionStore((s) => s.editNote);
+  const n = pendingEdits(journal ?? [], published);
+  return (
+    <span className="flex items-center gap-1">
+      {n ? (
+        <>
+          <span className="rounded bg-amber-900/70 border border-amber-500 px-1.5 text-amber-100" data-testid="pending-edits" title="Edits over the published run: a draft until they are sent and the partition engine runs again">
+            {n} pending edit{n === 1 ? "" : "s"}
+          </span>
+          <button className={btn} onClick={() => usePartitionStore.getState().revertEdits()} title="Drop every pending edit (Ctrl+Z brings them back)" data-testid="revert-edits">
+            Revert all
+          </button>
+        </>
+      ) : null}
+      {note ? (
+        <span className="text-gray-300 truncate max-w-[18rem]" title={note} data-testid="edit-note">
+          {note}
+        </span>
+      ) : null}
+    </span>
   );
 }
 
@@ -167,11 +196,16 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
       <button className={btn} onClick={() => addClipPlane(centre, [0, 0, -1], "Z")} title="Add a clip plane through the model centre">+Clip</button>
       <select className="bg-gray-800 border border-gray-600 rounded px-1" value={colourBy} onChange={(e) => st.setColourBy(e.target.value as ColourBy)} title="Colour cells by">
         <option value="technique">Technique</option>
+        <option value="check">Cell check</option>
         <option value="source">Plate</option>
         <option value="layers">Layers</option>
         <option value="sliver">Sliver</option>
         <option value="diff">Diff vs previous run</option>
       </select>
+      <button className={btn} onClick={() => st.checkCells()} title="Check every cell's mesh technique (structured / sweep / free / no hex) and colour by it" data-testid="check-cells">
+        Check cells
+      </button>
+      <PendingEdits />
       <PaneToggles panes={panes} onToggle={(p) => st.togglePane(p)} />
       <button className={`${btn} ${labels ? on : ""}`} onClick={() => st.set({ labels: !labels })} title="Id labels for the selection">Ids</button>
       <IgnoreButton />

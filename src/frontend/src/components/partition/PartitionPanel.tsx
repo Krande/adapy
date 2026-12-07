@@ -32,6 +32,7 @@ import FeedBar from "./FeedBar";
 import { bindStudio, hideFromStudio } from "./studioBinding";
 import PaneStage from "./PaneStage";
 import IgnorePanel, { ignoreTargets, toggleIgnoreSelected, useExcludesLoader } from "./IgnorePanel";
+import { deleteSelectedFaces } from "./partitionEditActions";
 import { isSideToggleKey, savedSideHidden, setSideHidden, toggleSide, useSideHidden } from "./sidePanel";
 import { copySelectionReference } from "./QueryPanel";
 import { CellsTab, CrevicesTab, FacesTab, GroupsTab, JournalTab, QualityTab, TABS, type TabId } from "./PartitionTabs";
@@ -217,6 +218,12 @@ export default function PartitionPanel() {
       } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") {
         e.preventDefault();
         void copySelectionReference();
+      } else if (e.key === "Delete" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        // Face mode: remove the selected partition faces (merging their cells).
+        if (deleteSelectedFaces()) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
       } else if (e.key === "Tab" && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         useTopoSelection.getState().cycleFilter(e.shiftKey);

@@ -30,8 +30,10 @@ import { nextFeatureId, replayJournal, retarget, type JournalFeature, type Repla
 import { loadPartitionTopology, type Unresolved } from "@/utils/partition/load";
 import { loadInputTopo, type InputTopo } from "@/utils/partition/inputTopo";
 import { recordViewerAction, type StateSlice } from "@/utils/scene/viewerHistory";
+import { classifyCells, type CellClass } from "@/utils/partition/cellClassify";
+import { applyTopologyEdits, removeFaceFeature, removeFaceRefusal, topologyKey, type DraftResult } from "@/utils/partition/partitionEdits";
 
-export type ColourBy = "technique" | "source" | "layers" | "sliver" | "diff";
+export type ColourBy = "technique" | "check" | "source" | "layers" | "sliver" | "diff";
 
 /** A free-text note on one entity, sent back with the feedback of a feed run. */
 export interface EntityNote {
@@ -56,7 +58,22 @@ export interface PartitionState {
   key: string | null;
   doc: PartitionDoc | null;
   result: PartitionResult | null;
+  /** The model the panes show: the published run's (`baseIndex`) with the journal's topology edits
+   *  (`remove_partition_face`) applied, as a draft. */
   index: TopoIndex | null;
+  baseIndex: TopoIndex | null;
+  /** The journal as opened (published): what is newer is pending. */
+  publishedJournal: readonly JournalFeature[];
+  /** Each cell's mesh-technique check (`cellClassify.ts`), redone after every topology edit. */
+  cellClasses: ReadonlyMap<number, CellClass> | null;
+  /** The last edit's or check's message (a refused removal says why). */
+  editNote: string | null;
+  /** Remove internal face `faceId` (merging its cells): null, or why it cannot. */
+  removePartitionFace: (faceId: number) => string | null;
+  /** Check every cell again, and colour by the check. */
+  checkCells: () => void;
+  /** Drop every pending edit (undoable). */
+  revertEdits: () => void;
   /** Bytes of an element mesh GLB for the mesh pane (one node per cell), when there is one. */
   meshGlb: Uint8Array | null;
   unresolved: readonly Unresolved[];
@@ -125,6 +142,10 @@ const initial = {
   doc: null,
   result: null,
   index: null,
+  baseIndex: null,
+  publishedJournal: [] as readonly JournalFeature[],
+  cellClasses: null as ReadonlyMap<number, CellClass> | null,
+  editNote: null as string | null,
   meshGlb: null,
   unresolved: [],
   replay: null,
@@ -177,13 +198,30 @@ function withReport(model: TopoModel, report: FeedReport | null): TopoModel {
   };
 }
 
+/** The journal replayed over the draft, the topology edits' outcomes from the draft. */
+function replayOver(draft: DraftResult, journal: readonly JournalFeature[]): ReplayResult {
+  const r = replayJournal(draft.index, journal);
+  return { ...r, outcomes: r.outcomes.map((o) => draft.outcomes.get(o.id) ?? o) };
+}
+
 export const usePartitionStore = create<PartitionState>((set, get) => {
+  // The draft is rebuilt (and the cells checked) only when the journal's topology edits change.
+  let draft: { key: string; base: TopoIndex; result: DraftResult } | null = null;
+  const derive = (journal: readonly JournalFeature[]): Partial<Pick<PartitionState, "index" | "replay" | "cellClasses">> => {
+    const base = get().baseIndex;
+    if (!base) return {};
+    const key = topologyKey(journal);
+    if (draft && draft.key === key && draft.base === base) return { index: draft.result.index, replay: replayOver(draft.result, journal) };
+    const result = applyTopologyEdits(base, journal);
+    draft = { key, base, result };
+    return { index: result.index, replay: replayOver(result, journal), cellClasses: classifyCells(result.index.model) };
+  };
   const setJournal = (journal: readonly JournalFeature[], record = true) => {
-    const { doc, index, journalHistory } = get();
+    const { doc, journalHistory } = get();
     if (!doc) return;
     set({
       doc: { ...doc, journal },
-      replay: index ? replayJournal(index, journal) : null,
+      ...derive(journal),
       journalHistory: record ? pushSnapshot(journalHistory, doc.journal, JOURNAL_LIMIT) : journalHistory,
       lastDomain: "journal",
       dirty: true,
@@ -197,7 +235,10 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
         const doc = partitionJson ? parsePartitionFile(partitionJson, name) : parsePartitionFile({ schema: "ada.hexpipe/partition-doc@1", name, journal: [], options: {}, result: {} }, name);
         const result = doc.result.partition ?? null;
         const { model, unresolved } = loadPartitionTopology({ owner: key, result, glb });
-        const index = indexTopo(withReport(model, feed?.report ?? null));
+        const baseIndex = indexTopo(withReport(model, feed?.report ?? null));
+        const opened = applyTopologyEdits(baseIndex, doc.journal);
+        draft = { key: topologyKey(doc.journal), base: baseIndex, result: opened };
+        const index = opened.index;
         const keep = get();
         set({
           ...initial,
@@ -210,12 +251,15 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
           doc,
           result,
           index,
+          baseIndex,
+          publishedJournal: doc.journal,
+          cellClasses: classifyCells(index.model),
           meshGlb: bytes(meshGlb),
           inputGlb: bytes(inputGlb),
           inputTopo: inputTopoGlb ? safeInputTopo(inputTopoGlb, key) : null,
           feed: feed ? { runId: feed.runId, report: feed.report, diff: null, against: null } : null,
           unresolved,
-          replay: replayJournal(index, doc.journal),
+          replay: replayOver(opened, doc.journal),
         });
       } catch (e) {
         set({ error: e instanceof Error ? e.message : String(e) });
@@ -240,24 +284,53 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
       if (doc) setJournal(retarget(doc.journal, featureId, target, loc));
     },
     undoJournal: () => {
-      const { doc, journalHistory, index } = get();
+      const { doc, journalHistory } = get();
       if (!doc) return false;
       const step = undoStep(journalHistory, doc.journal, JOURNAL_LIMIT);
       if (!step) return false;
-      set({ doc: { ...doc, journal: step.restored }, journalHistory: step.stacks, replay: index ? replayJournal(index, step.restored) : null, dirty: true });
+      set({ doc: { ...doc, journal: step.restored }, journalHistory: step.stacks, ...derive(step.restored), dirty: true });
       return true;
     },
     redoJournal: () => {
-      const { doc, journalHistory, index } = get();
+      const { doc, journalHistory } = get();
       if (!doc) return false;
       const step = redoStep(journalHistory, doc.journal, JOURNAL_LIMIT);
       if (!step) return false;
-      set({ doc: { ...doc, journal: step.restored }, journalHistory: step.stacks, replay: index ? replayJournal(index, step.restored) : null, dirty: true });
+      set({ doc: { ...doc, journal: step.restored }, journalHistory: step.stacks, ...derive(step.restored), dirty: true });
       return true;
     },
     setView: (view) => {
       if (sameView(view, get().view)) return;
       recordViewerAction("topo-view", () => set({ view, lastDomain: "viewer" }), { slices: partitionViewSlices });
+    },
+    removePartitionFace: (faceId) => {
+      const { doc, index, feed } = get();
+      if (!doc || !index) return "nothing is open";
+      const why = removeFaceRefusal(index.model, faceId);
+      if (why) {
+        set({ editNote: why });
+        return why;
+      }
+      const f = removeFaceFeature(feed?.runId ?? doc.name, index, faceId);
+      setJournal([...doc.journal, { ...f, id: nextFeatureId(doc.journal), enabled: true }]);
+      const out = get().replay?.outcomes.at(-1);
+      const ok = out?.status === "ok";
+      set({ editNote: ok ? `Removed F${faceId}: ${out!.message ?? "cells merged"}` : (out?.message ?? "not applied") });
+      return ok ? null : (out?.message ?? "not applied");
+    },
+    checkCells: () => {
+      const index = get().index;
+      if (!index) return;
+      const cellClasses = classifyCells(index.model);
+      let bad = 0;
+      for (const c of cellClasses.values()) if (c.technique !== "structured" && c.technique !== "sweep") bad++;
+      set({ cellClasses, colourBy: "check", editNote: `Checked ${cellClasses.size} cells: ${bad ? `${bad} neither structured nor sweep` : "all structured or sweep"}` });
+    },
+    revertEdits: () => {
+      const { doc, publishedJournal } = get();
+      if (!doc || doc.journal === publishedJournal) return;
+      setJournal(publishedJournal);
+      set({ editNote: "Reverted to the published run" });
     },
     setColourBy: (colourBy) => set({ colourBy }),
     togglePane: (p) => usePartitionPanelStore.getState().togglePane(p),

@@ -5,10 +5,11 @@ import type { TopoIndex } from "@/topo/model";
 import { sourcesOf } from "@/topo/queries";
 
 import type { CellOverride } from "./journal";
+import { CHECK_COLORS, checkColour, type CellClass } from "./cellClassify";
 import { DIFF_COLORS, type CellChange } from "./runDiff";
 import { displayTechnique, TECHNIQUE_COLORS } from "./technique";
 
-export type ColourChoice = "technique" | "source" | "layers" | "sliver" | "diff";
+export type ColourChoice = "technique" | "check" | "source" | "layers" | "sliver" | "diff";
 
 const PALETTE = ["#5b8def", "#e07b39", "#4fb286", "#c05ec9", "#d6b43a", "#47b5c9", "#e05a6b", "#8c8c3e", "#7a6be0", "#5fa04e"];
 const GREY = "#9aa0a6";
@@ -32,6 +33,8 @@ export interface CellColourInput {
   readonly overrides: ReadonlyMap<number, CellOverride>;
   readonly fallback: string | undefined;
   readonly diff?: ReadonlyMap<number, CellChange> | null;
+  /** Each cell's check (`cellClassify.ts`), for the "check" colouring. */
+  readonly classes?: ReadonlyMap<number, CellClass> | null;
 }
 
 export function cellColour(s: CellColourInput, id: number): string {
@@ -45,6 +48,10 @@ export function cellColour(s: CellColourInput, id: number): string {
     case "layers": {
       const n = s.overrides.get(id)?.nLayers ?? (cell.attrs.n_layers as number | null | undefined) ?? 0;
       return n > 0 ? PALETTE[Math.min(n, PALETTE.length - 1)] : GREY;
+    }
+    case "check": {
+      const k = s.classes?.get(id);
+      return k ? CHECK_COLORS[checkColour(k)] : GREY;
     }
     case "diff":
       return DIFF_COLORS[s.diff?.get(id) ?? "same"];

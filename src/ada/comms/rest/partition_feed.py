@@ -40,7 +40,10 @@ whole contract, so the algorithm never touches the viewer:
     so the id stays the same in every run while the body is unchanged). ``make_coplanar`` carries
     ``params = {control: {run, face, locator, normal}, targets: [{run, face, locator}],
     mode: "fill_and_cut", input_refs?}``: ``face`` is a partition face id (``F<n>``, valid in that
-    run's build) or an input id, ``locator`` a point on the face. Ops are stored as sent.
+    run's build) or an input id, ``locator`` a point on the face. ``remove_partition_face`` carries
+    ``params = {run, face, locator, normal, cells: ["C<a>", "C<b>"]}``: the internal face between two
+    cells is dropped and the cells merge into one (the UI shows the result as a draft over the run).
+    Ops are stored as sent.
 
 ``input_topo.glb`` (optional)
     The input bodies' topology, ``ada.topo@1`` with one cell per body (``sources: [body]``) and each

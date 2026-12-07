@@ -356,7 +356,7 @@ export const IGNORED_COLOUR = "#8a8f98";
 export function applyStyle(): void {
   const s = usePartitionStore.getState();
   if (!shown || !s.index || s.index !== shown.index) return;
-  const input = { index: s.index, choice: s.colourBy, overrides: s.replay?.cells ?? new Map(), fallback: s.doc?.options.mesh?.fallback, diff: s.feed?.diff ?? null };
+  const input = { index: s.index, choice: s.colourBy, overrides: s.replay?.cells ?? new Map(), fallback: s.doc?.options.mesh?.fallback, diff: s.feed?.diff ?? null, classes: s.cellClasses };
   const all = s.index.model.cells.map((c) => c.id);
   // The partition pane's cells and the mesh pane's blocks, each on the viewport drawing it.
   const fades = new Map<ViewportApi, Map<string, Set<string>>>();
@@ -976,7 +976,7 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
         else hideFromStudio();
         return;
       }
-      if (s.view !== prev.view || s.colourBy !== prev.colourBy || s.replay !== prev.replay || s.feed !== prev.feed || s.excludes !== prev.excludes || s.selectIgnored !== prev.selectIgnored || s.doc !== prev.doc || s.inputTopo !== prev.inputTopo) {
+      if (s.view !== prev.view || s.colourBy !== prev.colourBy || s.replay !== prev.replay || s.feed !== prev.feed || s.excludes !== prev.excludes || s.selectIgnored !== prev.selectIgnored || s.doc !== prev.doc || s.inputTopo !== prev.inputTopo || s.cellClasses !== prev.cellClasses) {
         applyStyle();
         applyOverlays();
       } else if (s.labels !== prev.labels || s.labelsAll !== prev.labelsAll) applyOverlays();

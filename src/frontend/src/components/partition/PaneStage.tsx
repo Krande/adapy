@@ -21,10 +21,11 @@ import SpaceMouseConnectChip from "@/components/viewer/SpaceMouseConnectChip";
 import FaceOpsDialog from "./FaceOpsDialog";
 
 import { toggleIgnoreSelected, useIgnoreTargets } from "./ignoreActions";
+import { removalRefusal, removalTargets, removeFaces } from "./partitionEditActions";
 
 import PartitionPanes, { viewerDrawsWebGpu } from "./PartitionPanes";
 import PartitionToolbar from "./PartitionToolbar";
-import { TechniqueLegend } from "./PartitionTabs";
+import { CheckLegend, TechniqueLegend } from "./PartitionTabs";
 
 /** The element the Studio view fills (its canvas's container), whichever viewport is up. */
 export function studioViewArea(doc: Document = document): HTMLElement | null {
@@ -34,6 +35,7 @@ export function studioViewArea(doc: Document = document): HTMLElement | null {
 
 export default function PaneStage({ editable }: { editable: boolean }) {
   const backend = usePerfStore((s) => s.renderBackend);
+  const colourBy = usePartitionStore((s) => s.colourBy);
   const [host, setHost] = useState<HTMLElement | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; face?: TopoRef | null } | null>(null);
 
@@ -140,7 +142,7 @@ export default function PaneStage({ editable }: { editable: boolean }) {
         <PartitionPanes />
       </div>
       <div ref={bottom} className="pointer-events-auto shrink-0 px-2 py-0.5 bg-gray-900/90 border-t border-gray-700" data-testid="partition-legend">
-        <TechniqueLegend />
+        {colourBy === "check" ? <CheckLegend /> : <TechniqueLegend />}
       </div>
       {menu ? <IgnoreMenu x={menu.x} y={menu.y} face={menu.face ?? null} onClose={() => setMenu(null)} /> : null}
       <FaceOpsDialog />
@@ -162,7 +164,10 @@ export function IgnoreMenu({ x, y, face = null, onClose }: { x: number; y: numbe
   const excludes = usePartitionStore((s) => s.excludes);
   const selectIgnored = usePartitionStore((s) => s.selectIgnored);
   const act = ignoreAction(bodies, excludes);
-  const item = "block w-full text-left px-3 py-1 hover:bg-gray-700 disabled:opacity-50 disabled:hover:bg-transparent";
+  usePartitionStore((s) => s.index); // (the refusal below reads the model shown now)
+  const removable = removalTargets(items, face, owner ?? null);
+  const removeWhy = removalRefusal(removable);
+  const item ="block w-full text-left px-3 py-1 hover:bg-gray-700 disabled:opacity-50 disabled:hover:bg-transparent";
   return (
     <div data-partition-menu="true" className="absolute z-40 min-w-[14rem] max-w-[22rem] rounded border border-gray-600 bg-gray-800 py-1 text-xs shadow-lg pointer-events-auto" style={{ left: x, top: y }} role="menu">
       <button
@@ -218,6 +223,21 @@ export function IgnoreMenu({ x, y, face = null, onClose }: { x: number; y: numbe
       >
         Extend face into cell(s)…
       </button>
+      <div className="my-1 border-t border-gray-700" />
+      <button
+        className={item}
+        role="menuitem"
+        disabled={!!removeWhy}
+        title={removeWhy ?? "Remove the face and merge the two cells (Delete in face mode)"}
+        data-testid="menu-remove-partition"
+        onClick={() => {
+          onClose();
+          removeFaces(removable);
+        }}
+      >
+        Remove partition{removable.length > 1 ? ` (${removable.length} faces)` : ""} <span className="text-gray-500">Del</span>
+      </button>
+      {removeWhy && removable.length ? <div className="px-3 pb-1 text-gray-400" data-testid="menu-remove-why">{removeWhy}</div> : null}
     </div>
   );
 }

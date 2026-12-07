@@ -15,6 +15,7 @@ import { refKey, type TopoRef } from "@/topo/ref";
 import type { SeedConstraint } from "@/topo/model";
 
 import { cellTechnique } from "@/utils/partition/cellColours";
+import { CHECK_COLORS, CHECK_LABELS, CHECK_ORDER, checkColour, type CheckColour } from "@/utils/partition/cellClassify";
 import { meshQualityInspector } from "./qualitySeam";
 import { SavedTopoGroups } from "./SavedTopoGroups";
 import { creviceFeature, creviceOverride, parseCrevices, WELD_FILL_HEX, type Crevice, type CreviceStatus } from "@/utils/partition/crevices";
@@ -472,6 +473,27 @@ export function TechniqueLegend() {
         <span key={t} className={counts[t] ? "" : "opacity-50"}>
           <TechniqueChip t={t} /> <span className="text-gray-400">{counts[t]}</span>
         </span>
+      ))}
+    </div>
+  );
+}
+
+/** The legend of the cell check (Abaqus colours, with counts); clicking a class selects its cells. */
+export function CheckLegend() {
+  const index = usePartitionStore((s) => s.index);
+  const classes = usePartitionStore((s) => s.cellClasses);
+  if (!index || !classes) return null;
+  const by: Record<CheckColour, number[]> = { structured: [], sweep: [], free: [], no_hex: [] };
+  for (const [id, c] of classes) by[checkColour(c)].push(id);
+  const owner = index.model.owner;
+  return (
+    <div className="flex flex-wrap items-center gap-3 text-xs" data-testid="check-legend">
+      <span className="text-gray-400">Cell check</span>
+      {CHECK_ORDER.map((t) => (
+        <button key={t} className={`flex items-center gap-1 ${by[t].length ? "" : "opacity-50"}`} disabled={!by[t].length} title="Select these cells" onClick={() => useTopoSelection.getState().select(by[t].map((id) => ({ owner, kind: "solid" as const, id })))}>
+          <span className="inline-block w-3 h-3 rounded-sm border border-black/40" style={{ background: CHECK_COLORS[t] }} />
+          {CHECK_LABELS[t]} <span className="text-gray-400">{by[t].length}</span>
+        </button>
       ))}
     </div>
   );

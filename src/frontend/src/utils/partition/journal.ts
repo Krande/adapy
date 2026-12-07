@@ -25,6 +25,10 @@
 //   `face` is a partition face id (`F<n>`, of that run's build) or a stable input id, `cell` a
 //   cell id (`C<n>`); the locators find them again in another build.
 //
+// Applied in the viewer, as a draft over the published run (`partitionEdits.ts`):
+//   remove_partition_face  {run, face, locator, normal, cells: ["C<a>", "C<b>"]}: the internal
+//                  face goes and its two cells merge into one
+//
 // Any op may carry `params.input_refs`: stable input ids (`<body>:F<k>` / `:E<k>` / `:V<k>`,
 // the run's `input_topo.glb`, see `inputTopo.ts`) of the input geometry it is about.
 //
@@ -39,7 +43,7 @@ import { locate, type TopoKind, type TopoLocator } from "@/topo/ref";
 
 import { seedCountFromSize, seedFor, type SeedRequest } from "./seeding";
 
-export const JOURNAL_OPS = ["auto_partition", "set_technique", "seed_edges", "seed_part", "set_sweep_path", "layers", "cut_cell_by_edge_extrusion", "fill_crevice", "skip_crevice", "make_coplanar", "extend_face"] as const;
+export const JOURNAL_OPS = ["auto_partition", "set_technique", "seed_edges", "seed_part", "set_sweep_path", "layers", "cut_cell_by_edge_extrusion", "fill_crevice", "skip_crevice", "make_coplanar", "extend_face", "remove_partition_face"] as const;
 export type JournalOp = (typeof JOURNAL_OPS)[number];
 
 export interface JournalFeature {
@@ -96,6 +100,8 @@ const TARGET_KINDS: Readonly<Record<JournalOp, readonly TopoKind[]>> = {
   // Named by params (faces, cells with their locators), not by topology targets.
   make_coplanar: [],
   extend_face: [],
+  // Named by params (the face's locator); applied to the topology by `partitionEdits.ts`.
+  remove_partition_face: [],
 };
 
 /** The labels a feature list shows. */
@@ -124,6 +130,8 @@ export function describeFeature(f: JournalFeature): string {
       const k = Array.isArray(p.targets) ? p.targets.length : 0;
       return `Make ${k} face${k === 1 ? "" : "s"} coplanar with ${String((p.control as Record<string, unknown> | undefined)?.face ?? "?")} (fill + cut)`;
     }
+    case "remove_partition_face":
+      return `Remove partition ${String(p.face ?? "?")}${Array.isArray(p.cells) ? ` (merge ${(p.cells as unknown[]).join(" + ")})` : ""}`;
     case "extend_face": {
       const k = Array.isArray(p.into) ? p.into.length : 0;
       return `Extend ${String((p.face as Record<string, unknown> | undefined)?.face ?? "?")} into ${k} cell${k === 1 ? "" : "s"}${p.mode === "fill_and_partition" ? ", fill gaps" : ""}${p.mirror ? ", mirrored" : ""}`;
@@ -182,6 +190,11 @@ export function replayJournal(index: TopoIndex, journal: readonly JournalFeature
     if (f.op === "make_coplanar" || f.op === "extend_face") {
       const ok = f.op === "make_coplanar" ? !!(p.control as Record<string, unknown> | undefined)?.locator && Array.isArray(p.targets) && p.targets.length > 0 : !!(p.face as Record<string, unknown> | undefined)?.locator && Array.isArray(p.into) && p.into.length > 0;
       outcomes.push(ok ? { id: f.id, status: "pending", message: "applied by the partition engine on its next run" } : { id: f.id, status: "failed", message: f.op === "make_coplanar" ? "needs a control face and at least one target" : "needs a face and at least one cell" });
+      continue;
+    }
+    if (f.op === "remove_partition_face") {
+      // Applied to the topology before this replay (`applyTopologyEdits`), which gives its outcome.
+      outcomes.push({ id: f.id, status: "ok" });
       continue;
     }
     if (f.op === "fill_crevice" || f.op === "skip_crevice") {
