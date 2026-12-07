@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 eece0241e2289789dd7a4144cbf5e190514e4722835c027db2eed73489b2faf8
-bundle-sha256 7610a1975d29025f2bdaf62e1f3553297344e8fcde97e2f4bf58a8219f67c40c
+inputs-sha256 6ffcfa4b0ce0f7d260f9de890ad6bb0f64a90665413076892f576d54670d7a5d
+bundle-sha256 5db0b33a83a5a77a7b691fe0a5d9d088d6eb2d66ec3d616b8ae94f3ca1f3c78e
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -399,7 +399,7 @@ src/frontend/src/components/partition/PaneStage.tsx 73bdb1d9a8b4fdb6ba899cb76285
 src/frontend/src/components/partition/PartitionPanel.tsx 52c5635665dfbd79e65102817cd99c3ae69d7cc5
 src/frontend/src/components/partition/PartitionPanes.tsx 7d2ff4263da3297424e36e45014df3d335068cae
 src/frontend/src/components/partition/PartitionTabs.tsx 4f32cfbdc85dba5f122230b48e68fbfd92b3d4af
-src/frontend/src/components/partition/PartitionToolbar.tsx 73ea285dcc4848dd328fd400d05a0cf4d18e1d80
+src/frontend/src/components/partition/PartitionToolbar.tsx 146f7418543424560654ce1f0e08cc053c2ea95f
 src/frontend/src/components/partition/QueryPanel.tsx eec1ebfe5a88497f1c527bb086194013069a8b5c
 src/frontend/src/components/partition/SavedTopoGroups.tsx ec03dac8590d3a0ddf733f46841d21ea0914a0d3
 src/frontend/src/components/partition/ignoreActions.ts 3a696b084085ad41b7563d0f1ed36a90e18465fb
@@ -683,9 +683,10 @@ src/frontend/src/layout/LayoutHost.tsx 67eb1a931d197dcfe01e66fcb9cefacc3f1d980d
 src/frontend/src/layout/LayoutRoot.tsx 005c3b6e508da5d14b2a2ed801b6b31abc084fcf
 src/frontend/src/layout/MarkingMenu.tsx 8956dbf555823e0711aebdfc917871052e2dcb65
 src/frontend/src/layout/ModeSceneScope.tsx bb240880913ca9c9c024bec2c3b89419e03d3092
-src/frontend/src/layout/ModeToolbarRegion.tsx d98434ea91aad1fc672ba39f13abf3f66b5041a5
+src/frontend/src/layout/ModeToolbarRegion.tsx d4d15487ffc0dce6aa2ed4243ce222890c17be48
 src/frontend/src/layout/ModeToolbars.tsx b5d436941528c8ddc04ecad2d565b3a2f92ee51e
 src/frontend/src/layout/NumberLabels.tsx bdf2358146dc07bd3635694c5ba373963bcc5ad7
+src/frontend/src/layout/OverflowRow.tsx f4a98f8c22767d0d9850394723091dc482822303
 src/frontend/src/layout/PageHeader.tsx 600545bcb98af345e818c3655ae94832db26d611
 src/frontend/src/layout/PanelToggles.tsx 406b3deda7dc63a4e6bc7db0d6aa7025b493da0c
 src/frontend/src/layout/PluginPanelBody.tsx 803bbd6f20fc45f3fe590c2bc97a0d807c89720b
