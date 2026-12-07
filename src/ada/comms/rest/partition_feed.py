@@ -88,6 +88,11 @@ RUN_FILES: dict[str, str] = {
     "input.glb": "model/gltf-binary",
     # The input bodies' topology with stable face / edge / vertex ids (``attrs.sid``).
     "input_topo.glb": "model/gltf-binary",
+    # The input as STEP, and the regularised input (what the engine partitioned, with the record
+    # of what was changed): read by the CAE bridge.
+    "input.step": "model/step",
+    "input_regularised.step": "model/step",
+    "input_regularised.json": "application/json",
 }
 FEEDBACK_SCHEMA = "ada.hexpipe/partition-feedback@1"
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")

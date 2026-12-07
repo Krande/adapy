@@ -73,6 +73,19 @@ def test_only_contract_files_of_finished_runs_are_served(tmp_path):
         assert e.value.status == status
 
 
+def test_the_step_inputs_and_the_regularised_input_are_run_files(tmp_path):
+    run_dir = _run(tmp_path, "run-a", [])
+    for name, media in (
+        ("input.step", "model/step"),
+        ("input_regularised.step", "model/step"),
+        ("input_regularised.json", "application/json"),
+    ):
+        (run_dir / name).write_text("x")
+        path, got = run_file(tmp_path, "run-a", name)
+        assert path.name == name and got == media
+    assert {"input.step", "input_regularised.step", "input_regularised.json"} <= set(list_runs(tmp_path)[0]["files"])
+
+
 def test_feedback_is_written_as_numbered_journal_files(tmp_path):
     _run(tmp_path, "run-a", [])
     body = {
