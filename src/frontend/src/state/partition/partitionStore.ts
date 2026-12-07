@@ -33,7 +33,7 @@ import { loadInputTopo, type InputTopo } from "@/utils/partition/inputTopo";
 import { decodeMeshVol, remapMeshCells, type MeshVol } from "@/utils/partition/meshVol";
 import { partitionIdMap } from "@/utils/partition/meshPane";
 import { recordViewerAction, type StateSlice } from "@/utils/scene/viewerHistory";
-import { classifyCells, type CellClass } from "@/utils/partition/cellClassify";
+import { classifyCells, withClassifyHints, type CellClass } from "@/utils/partition/cellClassify";
 import { loadShow, saveShow, type ShowLayers } from "@/utils/partition/showLayers";
 import { applyTopologyEdits, removeFaceFeature, removeFaceRefusal, topologyKey, type DraftResult } from "@/utils/partition/partitionEdits";
 
@@ -287,10 +287,12 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
     open:({ key, partitionJson, glb, meshGlb, meshVol, inputGlb, inputTopoGlb, feed }) => {
       try {
         const name = feed ? feed.runId : key.slice(key.lastIndexOf("/") + 1).replace(/\.partition\.json$/i, "");
-        const doc = partitionJson ? parsePartitionFile(partitionJson, name) : parsePartitionFile({ schema: "ada.hexpipe/partition-doc@1", name, journal: [], options: {}, result: {} }, name);
+        const raw: unknown = partitionJson ? JSON.parse(partitionJson) : null;
+        const doc = raw ? parsePartitionFile(raw, name) : parsePartitionFile({ schema: "ada.hexpipe/partition-doc@1", name, journal: [], options: {}, result: {} }, name);
         const result = doc.result.partition ?? null;
         const { model, unresolved } = loadPartitionTopology({ owner: key, result, glb });
-        const baseIndex = indexTopo(withReport(model, feed?.report ?? null));
+        // The mesher's sizes, when the run published them: the cell check runs its repair rounds.
+        const baseIndex = indexTopo(withReport(withClassifyHints(model, raw, feed?.report ?? null), feed?.report ?? null));
         const opened = applyTopologyEdits(baseIndex, doc.journal);
         draft = { key: topologyKey(doc.journal), base: baseIndex, result: opened };
         const index = opened.index;
