@@ -60,8 +60,11 @@ def test_mass_glyph_kind_from_metadata():
     p._masses.extend([equipment, design, plain])
 
     glyphs = {g.name: g for g in build_mass_glyphs(p)}
-    assert glyphs["equipment-mass"].kind == "equipment"
-    assert glyphs["design-mass"].kind == "design"
+    # MassGlyph.kind is the generated Kind enum (fem_concepts_schema.py); .value is what actually
+    # reaches the GLB (FemConcepts.model_dump(mode="json") serialises an Enum to its value, same
+    # as a plain string would).
+    assert glyphs["equipment-mass"].kind.value == "equipment"
+    assert glyphs["design-mass"].kind.value == "design"
     assert glyphs["plain-mass"].kind is None  # no mass_kind set -> plain point mass
 
 
