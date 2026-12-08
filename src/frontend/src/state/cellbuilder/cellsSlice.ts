@@ -586,13 +586,17 @@ export const createCellsSlice: CellBuilderSlice<CellsSlice> = (set, get) => {
       if (inTransaction) get().endTransaction();
       if (childCount > 0) {
         const noun = childCount === 1 ? "item" : "items";
-        // Undo must only ever undo THIS cascade: guarded by the undo stack's own depth right
-        // now, right after the cascade's one history entry landed. Another edit before the
-        // toast is dismissed pushes (or pops) its own entry, changing that depth -- Undo then
-        // does nothing rather than reach past it and take back the WRONG step.
-        const historyDepth = get().past.length;
+        // Undo must only ever undo THIS cascade: guarded by `historyToken`, an identity stamped
+        // on the history entry THIS cascade just pushed (historySlice.ts), captured right after
+        // it landed. Another edit, or an unrelated undo/redo, before the toast is dismissed
+        // bumps the token regardless of which way `past.length` happens to move -- Undo then
+        // does nothing rather than reach past it and take back the WRONG step. `past.length`
+        // alone could not tell the two apart: HISTORY_LIMIT caps it at the same ceiling before
+        // and after a further push, and an undo followed by a new edit can land back on the
+        // exact depth it undid from.
+        const token = get().historyToken;
         showCascadeDeleteToast(`Deleted ${cell.name} and ${childCount} ${noun} inside it`, () => {
-          if (get().past.length === historyDepth) get().undo();
+          if (get().historyToken === token) get().undo();
         });
       }
     },

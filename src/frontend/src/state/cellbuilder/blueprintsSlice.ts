@@ -246,10 +246,13 @@ export const createBlueprintsSlice: CellBuilderSlice<BlueprintsSlice> = (set, ge
       if (childCount > 0) {
         const noun = childCount === 1 ? "item" : "items";
         // Undo must only ever undo THIS cascade -- see cellsSlice.ts's own `removeCell` for why
-        // this is guarded by the undo stack's depth rather than calling `undo()` unconditionally.
-        const historyDepth = get().past.length;
+        // this is guarded by `historyToken`, an identity stamped on the history entry THIS
+        // cascade just pushed, rather than calling `undo()` unconditionally or comparing
+        // `past.length` (which HISTORY_LIMIT, or an undo followed by a new edit, can both bring
+        // back to the same number for a step that is not this one).
+        const token = get().historyToken;
         showCascadeDeleteToast(`Deleted structure ${name} and ${childCount} ${noun} in it`, () => {
-          if (get().past.length === historyDepth) get().undo();
+          if (get().historyToken === token) get().undo();
         });
       }
     },

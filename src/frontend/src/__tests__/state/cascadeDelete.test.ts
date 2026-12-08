@@ -241,6 +241,18 @@ test("the cascade toast's count excludes a read-only ref removeRef cannot actual
   });
 });
 
+test("the cascade toast's Undo restores everything when nothing else happened in between", () => {
+  withDoc(() => {
+    st().removeCell(cellId("deckB"));
+    const toast = useCascadeDeleteToastStore.getState().current;
+    assert.ok(toast, "the cascade removed children, so a toast shows");
+    toast!.undo();
+    assert.ok(cellNamed("deckB"), "the toast's own Undo restored it");
+    assert.ok(cellNamed("tankB"), "and its child");
+    useCascadeDeleteToastStore.getState().dismiss();
+  });
+});
+
 test("the cascade toast's Undo only ever undoes the cascade -- a later edit disables it", () => {
   withDoc(() => {
     st().removeCell(cellId("deckB"));
@@ -254,6 +266,62 @@ test("the cascade toast's Undo only ever undoes the cascade -- a later edit disa
     assert.equal(st().past.length, depthAfterSecondEdit, "the guarded Undo did nothing");
     assert.equal(cellNamed("buoy"), undefined, "the second edit is still in effect");
     assert.equal(cellNamed("deckB"), undefined, "the cascade was not undone either");
+    useCascadeDeleteToastStore.getState().dismiss();
+  });
+});
+
+test("the cascade toast's Undo guard survives HISTORY_LIMIT: past.length alone can read the same before and after a later edit", () => {
+  withDoc(() => {
+    // Saturate the undo stack so `past.length` sits at its ceiling (HISTORY_LIMIT, 100) both
+    // right after the cascade's own push AND after one more edit -- the exact coincidence
+    // `past.length === past.length` cannot tell apart, which `historyToken` must.
+    for (let i = 0; i < 120; i++) st().setDocExtra("counter", i);
+    const lengthBeforeCascade = st().past.length;
+    assert.ok(lengthBeforeCascade > 0, "sanity: the stack actually has entries");
+
+    st().removeCell(cellId("deckB"));
+    const toast = useCascadeDeleteToastStore.getState().current;
+    assert.ok(toast, "the cascade removed children, so a toast shows");
+    const lengthAfterCascade = st().past.length;
+
+    // One more, unrelated edit -- at the ceiling, `past.length` does not move at all.
+    st().setDocExtra("counter", 999);
+    assert.equal(st().past.length, lengthAfterCascade, "still at the ceiling: length alone is now ambiguous");
+
+    toast!.undo();
+    assert.equal(cellNamed("deckB"), undefined, "the guarded Undo did nothing: the cascade's deletion is still in effect");
+    assert.equal(st().docExtras.counter, 999, "the later edit is still in effect, not rolled back");
+    useCascadeDeleteToastStore.getState().dismiss();
+  });
+});
+
+test("the cascade toast's Undo guard survives a manual Ctrl+Z followed by a new edit landing back on the same depth", () => {
+  withDoc(() => {
+    st().setDocExtra("counter", 1); // an edit before the cascade, so undoing it later leaves history non-empty.
+    const depthBeforeCascade = st().past.length;
+
+    st().removeCell(cellId("deckB"));
+    const toast = useCascadeDeleteToastStore.getState().current;
+    assert.ok(toast, "the cascade removed children, so a toast shows");
+    assert.equal(st().past.length, depthBeforeCascade + 1);
+
+    // The user presses Ctrl+Z themselves (not the toast) -- this undoes the cascade, restoring
+    // deckB and its children, and brings `past.length` back down by one.
+    st().undo();
+    assert.ok(cellNamed("deckB"), "the manual undo brought the cascade's victims back");
+    assert.equal(st().past.length, depthBeforeCascade);
+
+    // A brand new edit lands, pushing `past.length` right back up to the number it was at
+    // immediately after the cascade -- the exact coincidence a plain length comparison cannot
+    // tell from "the cascade's own entry is still there, untouched".
+    st().setDocExtra("counter", 2);
+    assert.equal(st().past.length, depthBeforeCascade + 1, "back to the SAME depth as right after the cascade");
+
+    // The toast (still showing, e.g. the auto-dismiss has not fired) must now do nothing: the
+    // cascade was already undone by hand, and clicking it must not reach past the new edit.
+    toast!.undo();
+    assert.equal(st().docExtras.counter, 2, "the new edit is still in effect, not rolled back");
+    assert.ok(cellNamed("deckB"), "deckB is still there -- the guarded Undo took nothing back a second time");
     useCascadeDeleteToastStore.getState().dismiss();
   });
 });
