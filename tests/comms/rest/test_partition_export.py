@@ -107,3 +107,83 @@ def test_the_export_endpoint_streams_a_named_file(feed, monkeypatch):
             assert r.content.startswith(b"ISO-10303-21")
     assert client.get("/api/dev/partition-feed/runs/old/export?format=ifc&ignored=include").status_code == 409
     assert client.get("/api/dev/partition-feed/runs/nope/export").status_code == 404
+    r = client.get("/api/dev/partition-feed/runs/full/export/check?ignored=include")
+    assert r.status_code == 200, r.text
+    assert r.json()["bodies"] == 3 and r.json()["faceted"] == [] and r.json()["invalid"] == []
+
+
+def _bodies(data: bytes) -> dict[str, float]:
+    from adacpp import cad
+
+    return {d.name: cad.volume(d.shape) for d in cad.read_step_shapes(data, "M") if cad.faces(d.shape)}
+
+
+def test_the_step_is_rewritten_clean_keeping_bodies_names_and_volumes(feed):
+    """A declared schema, metres, one named product per body; count, names and volumes kept."""
+    pytest.importorskip("adacpp")
+    data, _, _ = export_input(feed, "full", "step", "exclude")
+    text = data.decode()
+    assert re.search(r"FILE_SCHEMA\s*\(\s*\(\s*'AUTOMOTIVE_DESIGN", text)
+    assert "SI_UNIT($,.METRE.)" in text and ".MILLI." not in text
+    assert len(re.findall("NEXT_ASSEMBLY_USAGE_OCCURRENCE", text)) == 3
+    vols = _bodies(data)
+    assert sorted(vols) == ["PL_A", "PL_B", "PL_B_2"]
+    assert all(v == pytest.approx(1.0, rel=1e-6) for v in vols.values())
+    # Cached: the same bytes again, from <feed>/cache/export/<run>/.
+    assert export_input(feed, "full", "step", "exclude")[0] == data
+    assert list((feed / "cache" / "export" / "full").glob("exclude.*.step"))
+
+
+def test_metre_numbers_labelled_millimetres_stay_metres(tmp_path):
+    """The publisher's files label their metre coordinates mm: the numbers are kept, labelled m."""
+    pytest.importorskip("adacpp")
+    run = tmp_path / "runs" / "mm"
+    run.mkdir(parents=True)
+    src = _step(tmp_path / "src.step", 2).read_text()
+    assert "SI_UNIT($,.METRE.)" in src
+    (run / "input.step").write_text(src.replace("SI_UNIT($,.METRE.)", "SI_UNIT(.MILLI.,.METRE.)"))
+    (run / "DONE").write_text("")
+    vols = _bodies(export_input(tmp_path, "mm", "step", "exclude")[0])
+    assert len(vols) == 2 and all(v == pytest.approx(1.0, rel=1e-6) for v in vols.values())
+
+
+def _faceted_sphere(cad, n: int = 8):
+    """A closed triangulated sphere (2 * n * (n - 1) triangles) as a B-rep solid."""
+    import math
+
+    verts = [[0.0, 0.0, 1.0]]
+    for i in range(1, n):
+        th = math.pi * i / n
+        verts += [
+            [math.sin(th) * math.cos(2 * math.pi * j / n), math.sin(th) * math.sin(2 * math.pi * j / n), math.cos(th)]
+            for j in range(n)
+        ]
+    verts.append([0.0, 0.0, -1.0])
+    ring = lambda i, j: 1 + (i - 1) * n + j % n  # noqa: E731
+    faces = [[0, ring(1, j), ring(1, j + 1)] for j in range(n)]
+    for i in range(1, n - 1):
+        for j in range(n):
+            faces += [
+                [ring(i, j), ring(i + 1, j), ring(i + 1, j + 1)],
+                [ring(i, j), ring(i + 1, j + 1), ring(i, j + 1)],
+            ]
+    faces += [[ring(n - 1, j), len(verts) - 1, ring(n - 1, j + 1)] for j in range(n)]
+    return cad.solid_from_mesh(verts, faces)
+
+
+def test_the_check_flags_a_faceted_body(tmp_path):
+    cad = pytest.importorskip("adacpp.cad")
+    from ada.comms.rest.partition_export import body_check, export_check
+
+    sphere, box = _faceted_sphere(cad), cad.make_box(1, 1, 1)
+    row = body_check(cad, sphere)
+    assert row["solid"] and row["valid"] and row["faceted"] and row["planar_triangles"] == 112
+    assert not body_check(cad, box)["faceted"]
+
+    run = tmp_path / "runs" / "fac"
+    run.mkdir(parents=True)
+    cad.write_step([box, sphere], ["BOX_1", "TRI_1"], [[0.7] * 3] * 2, str(run / "input.step"), unit="m")
+    (run / "DONE").write_text("")
+    check = export_check(tmp_path, "fac", "exclude")
+    assert check["bodies"] == 2 and check["faceted"] == ["TRI_1"]
+    assert check["invalid"] == [] and check["surfaces"] == [] and check["duplicate_faces"] == []

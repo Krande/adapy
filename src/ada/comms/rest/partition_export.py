@@ -15,6 +15,13 @@ reader returns them in) and are written into the STEP products; ``input.step`` h
 its solids keep the names the file gives them. A name used by several solids (a body split by the
 regularisation) gets ``_2``, ``_3``... on the later ones.
 
+The STEP is not served as the run wrote it: :func:`rewrite_step` writes it again through OCCT's
+XCAF writer (adacpp) -- a declared schema (AP214), metres labelled metres, one named product per
+body -- lightly healing a body where that provably keeps it, and checks every body
+(:func:`body_check`: closed solid, valid, faceted, short edges, repeated faces). The clean file and
+the check are cached per run, choice and source file under ``<feed>/cache/export/``; the check is
+served on its own (``.../export/check``) for the download dialog.
+
 IFC goes through adapy's own reader and writer: the named STEP is read kernel-free into an
 :class:`ada.Assembly` and written with ``to_ifc`` (an ``IfcAdvancedBrep`` per body, its name kept).
 """
@@ -127,6 +134,29 @@ def name_solids(text: str, names: list[str]) -> str:
     return "".join(parts)
 
 
+def flatten(text: str) -> str:
+    """``text`` without its assembly structure: every ``NEXT_ASSEMBLY_USAGE_OCCURRENCE`` and what
+    refers to it (the placement and its context-dependent representation) dropped, so every product
+    is a root. A reader then hands back each body without a location, and OCAF's writer writes it
+    as one plain product (a located body comes out as a stray extra assembly). Only for files whose
+    placements are identities, as the publisher's are."""
+    stmts = {int(m.group(1)): (m.group(2), m.group(3), m.span()) for m in _STATEMENT.finditer(text)}
+    drop = {i for i, s in stmts.items() if s[0] == "NEXT_ASSEMBLY_USAGE_OCCURRENCE"}
+    refs = {i: {int(r) for r in _REF.findall(s[1])} for i, s in stmts.items()}
+    grew = bool(drop)
+    while grew:
+        more = {i for i, r in refs.items() if i not in drop and r & drop}
+        drop |= more
+        grew = bool(more)
+    spans = sorted(stmts[i][2] for i in drop)
+    parts, at = [], 0
+    for start, end in spans:
+        parts.append(text[at:start])
+        at = end
+    parts.append(text[at:])
+    return "".join(parts)
+
+
 def _names(run_dir: pathlib.Path, names_file: str | None) -> list[str] | None:
     if not names_file or not (run_dir / names_file).is_file():
         return None
@@ -140,12 +170,263 @@ def _names(run_dir: pathlib.Path, names_file: str | None) -> list[str] | None:
     return [n for _, n in rows]
 
 
+def _verbatim_unit(text: str) -> str:
+    """The unit to read ``text`` in so its numbers come through unscaled: its own length unit."""
+    m = re.search(r"LENGTH_UNIT\(\)[^;]*?SI_UNIT\(\s*(\$|\.(\w+)\.)\s*,\s*\.METRE\.\s*\)", text)
+    return _OCC_UNIT.get(m.group(2) if m and m.group(2) else None, "M")
+
+
+_OCC_UNIT = {None: "M", "MILLI": "MM", "CENTI": "CM", "KILO": "KM", "MICRO": "UM"}
+
+
+def _tolerance(text: str) -> float:
+    """The file's stated length uncertainty (its own units), 1e-7 when it states none."""
+    m = re.search(r"UNCERTAINTY_MEASURE_WITH_UNIT\s*\(\s*LENGTH_MEASURE\s*\(\s*([-+0-9.Ee]+)\s*\)", text)
+    try:
+        return float(m.group(1)) if m else 1e-7
+    except ValueError:
+        return 1e-7
+
+
+def body_check(c, shape, tol: float = 1e-7) -> dict:
+    """One body's health: ``solid`` (holds a closed solid, not just surfaces), ``valid``
+    (BRepCheck: also what gaps between edges/vertices and their faces beyond tolerance fail),
+    ``faceted`` (a triangulation turned into B-rep: many planar triangles, or a body of hundreds
+    of planar faces), ``short_edges`` (open edges whose ends are closer than ``tol``) and
+    ``duplicate_faces`` (faces repeated: same area and centre)."""
+    import math
+
+    faces = c.faces(shape)
+    kinds = [c.face_surface_type(f) for f in faces]
+    planes = [f for f, k in zip(faces, kinds) if k == "plane"]
+    tris = sum(1 for f in planes if len(c.edges(f)) == 3)
+    n = len(faces)
+    faceted = (tris >= FACETED_TRIANGLES and tris >= 0.3 * n) or (n >= FACETED_FACES and len(planes) >= 0.95 * n)
+    short = 0
+    for e in c.edges(shape):
+        pts = c.vertex_points(e)
+        if len(pts) == 2 and math.dist(pts[0], pts[1]) < tol:
+            short += 1
+    seen: dict[tuple, int] = {}
+    for f in faces:
+        key = (round(c.area(f), 12), *(round(v, 9) for v in c.center_of_mass(f)))
+        seen[key] = seen.get(key, 0) + 1
+    return {
+        "kind": c.shape_type(shape),
+        "solid": bool(c.solids(shape)),
+        "valid": bool(c.is_valid(shape)),
+        "faceted": bool(faceted),
+        "faces": n,
+        "planar_triangles": tris,
+        "short_edges": short,
+        "duplicate_faces": sum(k - 1 for k in seen.values()),
+    }
+
+
+_GMSH_LOCK = __import__("threading").Lock()
+
+
+def heal(c, shape, tol: float):
+    """``shape`` lightly healed by gmsh (``healShapes``: degenerated edges, small edges and small
+    faces fixed, no sewing), or ``None`` when gmsh is missing, fails or the heal changes the solid
+    count or the volume by more than 1e-6 (relative): then the body is exported as it is."""
+    try:
+        import gmsh
+    except ImportError:
+        return None
+    with _GMSH_LOCK, tempfile.TemporaryDirectory(prefix="ada-feed-heal-") as tmp:
+        src, dst = pathlib.Path(tmp) / "in.step", pathlib.Path(tmp) / "out.step"
+        c.write_step([shape], ["b"], [[0.7, 0.7, 0.7]], str(src), unit="m", schema="AP214")
+        started = gmsh.isInitialized()
+        if not started:
+            gmsh.initialize(readConfigFiles=False)
+        try:
+            gmsh.option.setNumber("General.Terminal", 0)
+            gmsh.option.setString("Geometry.OCCTargetUnit", "M")
+            gmsh.clear()
+            gmsh.model.occ.importShapes(str(src), highestDimOnly=False)
+            gmsh.model.occ.healShapes(
+                tolerance=tol,
+                fixDegenerated=True,
+                fixSmallEdges=True,
+                fixSmallFaces=True,
+                sewFaces=False,
+                makeSolids=True,
+            )
+            gmsh.model.occ.synchronize()
+            gmsh.write(str(dst))
+        except Exception:
+            return None
+        finally:
+            gmsh.clear()
+            if not started:
+                gmsh.finalize()
+        # gmsh writes millimetres, labelled so: read them back in metres.
+        out = [d.shape for d in _read_flat(c, dst.read_text(encoding="utf-8", errors="surrogateescape"), "M")]
+    if len(out) != 1 or len(c.solids(out[0])) != len(c.solids(shape)):
+        return None
+    v0, v1 = c.volume(shape), c.volume(out[0])
+    if abs(v1 - v0) > 1e-6 * max(abs(v0), 1e-300):
+        return None
+    return out[0]
+
+
+#: A body with this many planar triangles (and they are >= 30 % of its faces) is faceted...
+FACETED_TRIANGLES = 12
+#: ...as is one with this many faces, >= 95 % of them planar.
+FACETED_FACES = 200
+
+
+def summarise(rows: list[dict]) -> dict:
+    """``{"bodies", "faceted", "invalid", "surfaces", "short_edges", "duplicate_faces", "healed",
+    "rows"}``: the body count, then the names of the bodies with each issue (as read, before any
+    heal), the healed ones, and every body's :func:`body_check` row."""
+    return {
+        "bodies": len(rows),
+        "faceted": [r["name"] for r in rows if r["faceted"]],
+        "invalid": [r["name"] for r in rows if r["solid"] and not r["valid"]],
+        "surfaces": [r["name"] for r in rows if not r["solid"]],
+        "short_edges": [r["name"] for r in rows if r.get("short_edges")],
+        "duplicate_faces": [r["name"] for r in rows if r.get("duplicate_faces")],
+        "healed": [r["name"] for r in rows if r.get("healed")],
+        "rows": rows,
+    }
+
+
+def _read(c, text: str, unit: str | None = None) -> list:
+    """The bodies of ``text`` with faces, in ``unit`` (default: its own, the numbers as written)."""
+    data = text.encode("utf-8", errors="surrogateescape")
+    return [d for d in c.read_step_shapes(data, unit or _verbatim_unit(text)) if c.faces(d.shape)]
+
+
+def _boxes(c, shapes) -> list[tuple[float, ...]]:
+    return sorted(tuple(round(v, 6) for v in c.bbox(d.shape, False)) for d in shapes)
+
+
+def _read_flat(c, text: str, unit: str | None = None) -> list:
+    """The bodies of ``text`` (as :func:`_read`), read from its :func:`flatten` ed form so they
+    carry no location -- unless that moves any of them (a placement that is not an identity), then
+    as the file places them."""
+    flat = _read(c, flatten(text), unit)
+    if "NEXT_ASSEMBLY_USAGE_OCCURRENCE" not in text:
+        return flat
+    placed = _read(c, text, unit)
+    return flat if _boxes(c, flat) == _boxes(c, placed) else placed
+
+
+def rewrite_step(step: bytes, do_heal: bool = True) -> tuple[bytes, dict]:
+    """``step`` re-written through OCCT's STEPCAFControl writer (adacpp, no pythonocc), each body
+    lightly healed where that keeps it (:func:`heal`) and checked as it came
+    (:func:`body_check`): ``(clean STEP, summary)``.
+
+    The publisher's files declare no schema (an empty ``FILE_SCHEMA``) and label their metre
+    coordinates millimetres, so a CAD import sees bodies 1000 times too small, their tolerances
+    and gaps out of scale; Abaqus CAE's translator hangs on them. The numbers are kept as they are
+    (the feed's coordinates are metres) and labelled metres, AP214, one named product per body; a
+    product with no geometry is dropped."""
+    from adacpp import cad as c
+
+    text = step.decode("utf-8", errors="surrogateescape")
+    tol = _tolerance(text)
+    shapes = _read_flat(c, text)
+    rows, out_shapes = [], []
+    for d in shapes:
+        row = {"name": d.name, **body_check(c, d.shape, tol)}
+        issues = (not row["valid"], row["short_edges"], row["duplicate_faces"])
+        healed = heal(c, d.shape, tol) if do_heal and any(issues) else None
+        if healed is not None:
+            after = body_check(c, healed, tol)
+            # Kept only when it fixes something and breaks nothing.
+            now = (not after["valid"], after["short_edges"], after["duplicate_faces"])
+            if all(a <= b for a, b in zip(now, issues)) and now != issues:
+                row["after_heal"] = {k: after[k] for k in ("valid", "short_edges", "duplicate_faces")}
+            else:
+                healed = None
+        row["healed"] = healed is not None
+        rows.append(row)
+        out_shapes.append(healed if healed is not None else d.shape)
+    with tempfile.TemporaryDirectory(prefix="ada-feed-export-") as tmp:
+        out = pathlib.Path(tmp) / "input.step"
+        c.write_step(
+            out_shapes,
+            [d.name for d in shapes],
+            [list(d.color) if d.has_color else [0.7, 0.7, 0.7] for d in shapes],
+            str(out),
+            unit="m",
+            schema="AP214",
+        )
+        return out.read_bytes(), summarise(rows)
+
+
+#: Bump when the rewrite or the check changes: the cached exports are keyed on it.
+_CACHE_VERSION = 1
+
+
+def _source(run_dir: pathlib.Path, run_id: str, ignored: str) -> tuple[pathlib.Path, str | None]:
+    source = next(((s, n) for s, n in SOURCES[ignored] if (run_dir / s).is_file()), None)
+    if source is None:
+        if ignored == "include":
+            raise FeedError(
+                f"run {run_id!r} has no input_all.step: its folder holds exact geometry only for the "
+                "bodies it partitioned, so the ignored bodies cannot be exported",
+                status=409,
+            )
+        raise FeedError(f"run {run_id!r} has no input STEP", status=404)
+    return run_dir / source[0], source[1]
+
+
+def _cached(root: pathlib.Path, run_id: str, ignored: str) -> tuple[pathlib.Path, pathlib.Path]:
+    """The clean STEP and its check for the run (built once per run, choice and source file):
+    ``(step path, check json path)`` under ``<feed>/cache/export/<run>/``."""
+    import json
+
+    run_dir = _run_dir(root, run_id)
+    src, names_file = _source(run_dir, run_id, ignored)
+    st = src.stat()
+    key = f"{ignored}.{src.stem}.{st.st_size}.{st.st_mtime_ns}.v{_CACHE_VERSION}"
+    folder = root / "cache" / "export" / run_dir.name
+    step_out, check_out = folder / f"{key}.step", folder / f"{key}.check.json"
+    if step_out.is_file() and check_out.is_file():
+        return step_out, check_out
+    text = src.read_text(encoding="utf-8", errors="surrogateescape")
+    names = _names(run_dir, names_file)
+    if names is not None:
+        text = name_solids(text, names)
+    try:
+        clean, summary = rewrite_step(text.encode("utf-8", errors="surrogateescape"))
+    except ImportError as e:
+        raise FeedError(f"the STEP rewrite needs adacpp: {e}", status=501) from None
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob(f"{ignored}.*"):
+        old.unlink(missing_ok=True)
+    _atomic_write(step_out, clean)
+    _atomic_write(check_out, json.dumps(summary).encode())
+    return step_out, check_out
+
+
+def _atomic_write(path: pathlib.Path, data: bytes) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+
+
+def export_check(root: pathlib.Path, run_id: str, ignored: str) -> dict:
+    """The bodies' health for the export with ``ignored``: :func:`summarise`'s dict."""
+    import json
+
+    if ignored not in IGNORED:
+        raise FeedError(f"ignored must be one of {IGNORED}")
+    return json.loads(_cached(root, run_id, ignored)[1].read_text(encoding="utf-8"))
+
+
 def export_input(root: pathlib.Path, run_id: str, fmt: str, ignored: str) -> tuple[bytes, str, str]:
     """The run's input as ``fmt``: ``(content, file name, media type)``."""
     if fmt not in FORMATS:
         raise FeedError(f"format must be one of {FORMATS}")
     if ignored not in IGNORED:
         raise FeedError(f"ignored must be one of {IGNORED}")
+    if fmt == "step":
+        return _cached(root, run_id, ignored)[0].read_bytes(), export_name(run_id, fmt, ignored), MEDIA[fmt]
     run_dir = _run_dir(root, run_id)
     source = next(((s, n) for s, n in SOURCES[ignored] if (run_dir / s).is_file()), None)
     if source is None:
@@ -162,8 +443,6 @@ def export_input(root: pathlib.Path, run_id: str, fmt: str, ignored: str) -> tup
     if names is not None:
         text = name_solids(text, names)
     step = text.encode("utf-8", errors="surrogateescape")
-    if fmt == "step":
-        return step, export_name(run_id, fmt, ignored), MEDIA[fmt]
     return _to_ifc(step, run_id), export_name(run_id, fmt, ignored), MEDIA[fmt]
 
 

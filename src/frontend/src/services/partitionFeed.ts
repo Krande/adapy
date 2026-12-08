@@ -55,6 +55,41 @@ export function inputExportName(runId: string, format: InputExportFormat, includ
   return `${runId}_input${includeIgnored ? "_with_ignored" : ""}.${format}`;
 }
 
+/** The exported bodies' health (`.../export/check`): the count, then body names per issue. */
+export interface InputExportCheck {
+  readonly bodies: number;
+  readonly faceted: readonly string[];
+  readonly invalid: readonly string[];
+  readonly surfaces: readonly string[];
+  readonly short_edges?: readonly string[];
+  readonly duplicate_faces?: readonly string[];
+  readonly healed?: readonly string[];
+}
+
+/** "N bodies; K faceted (names); J invalid (names)..." -- only the issues there are. */
+export function inputCheckText(c: InputExportCheck): string {
+  const list = (n: readonly string[]) => (n.length > 6 ? `${n.slice(0, 6).join(", ")}, +${n.length - 6}` : n.join(", "));
+  const issue = (names: readonly string[] | undefined, what: string) => (names?.length ? `${names.length} ${what} (${list(names)})` : "");
+  return [
+    `${c.bodies} bod${c.bodies === 1 ? "y" : "ies"}`,
+    issue(c.faceted, "faceted"),
+    issue(c.invalid, "invalid"),
+    issue(c.surfaces, "surfaces only"),
+    issue(c.short_edges, "with edges below tolerance"),
+    issue(c.duplicate_faces, "with repeated faces"),
+    issue(c.healed, "healed"),
+  ]
+    .filter(Boolean)
+    .join("; ");
+}
+
+export async function fetchInputExportCheck(runId: string, includeIgnored: boolean): Promise<InputExportCheck> {
+  const q = new URLSearchParams({ ignored: includeIgnored ? "include" : "exclude" });
+  const r = await authedFetch(`${base()}/runs/${encodeURIComponent(runId)}/export/check?${q}`);
+  if (!r.ok) throw new Error(`check ${runId}: ${r.status}`);
+  return (await r.json()) as InputExportCheck;
+}
+
 /** Fetch the export and hand it to the browser as a download; returns the file name. */
 export async function downloadInputExport(runId: string, format: InputExportFormat, includeIgnored: boolean): Promise<string> {
   const r = await authedFetch(inputExportUrl(runId, format, includeIgnored));

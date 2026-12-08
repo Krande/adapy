@@ -7,7 +7,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { DownloadInputPrompt } from "@/components/partition/DownloadInput";
-import { includeIgnoredBlocked, inputCounts, inputCountsText, inputExportName, inputExportUrl, type FeedRun } from "@/services/partitionFeed";
+import { includeIgnoredBlocked, inputCheckText, inputCounts, inputCountsText, inputExportName, inputExportUrl, type FeedRun } from "@/services/partitionFeed";
 
 const run = (files: string[], extra: Partial<FeedRun> = {}): FeedRun => ({ run_id: "r1", finished_at: "2026-01-01T00:00:00Z", files, ...extra });
 const noop = () => undefined;
@@ -52,4 +52,19 @@ test("the prompt: format, counts, ignored bodies off by default and blocked with
   assert.doesNotMatch(box(html), /checked=""/);
   assert.match(html, /no input_all\.step/);
   assert.match(html, />r1_input\.step</);
+});
+
+test("the bodies' health: count, then the faceted / invalid ones by name", () => {
+  const check = { bodies: 57, faceted: ["PL_F"], invalid: ["PL_X", "PL_Y"], surfaces: [], short_edges: [], duplicate_faces: [] };
+  assert.equal(inputCheckText(check), "57 bodies; 1 faceted (PL_F); 2 invalid (PL_X, PL_Y)");
+  assert.equal(inputCheckText({ bodies: 1, faceted: [], invalid: [], surfaces: [] }), "1 body");
+  const many = Array.from({ length: 8 }, (_, i) => `B${i}`);
+  assert.equal(inputCheckText({ bodies: 8, faceted: many, invalid: [], surfaces: [] }), "8 bodies; 8 faceted (B0, B1, B2, B3, B4, B5, +2)");
+  const r = run(["input.step"]);
+  const html = renderToStaticMarkup(
+    <DownloadInputPrompt run={r} format="step" includeIgnored={false} check={check} onFormat={noop} onIncludeIgnored={noop} onDownload={noop} onClose={noop} />,
+  );
+  assert.match(html, /data-testid="download-input-check"[^>]*>57 bodies; 1 faceted \(PL_F\); 2 invalid \(PL_X, PL_Y\)</);
+  assert.match(html, /text-amber-300/);
+  assert.doesNotMatch(prompt(r), /download-input-check/);
 });
