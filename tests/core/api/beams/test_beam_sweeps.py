@@ -1,4 +1,4 @@
-﻿import math
+import math
 
 import numpy as np
 import pytest
@@ -265,3 +265,56 @@ def test_sweep_a_closed_ring_path():
     bm = BeamSweep("ring", ring, SEC_TUBE)
     mesh = _stream_mesh(bm)
     assert mesh.volume == pytest.approx(TUBE_AREA * 2 * math.pi * ring_r, rel=0.03)
+
+
+def _exact_brep(bm):
+    """The adacpp B-rep of a sweep: (backend, shape, Counter of face surface types)."""
+    from collections import Counter
+
+    from ada.cad import AdacppBackend, active_backend
+
+    be = active_backend()
+    if not isinstance(be, AdacppBackend):
+        pytest.skip("exact planar sweeps are built by the adacpp backend")
+    shape = be.build(bm.solid_geom())
+    return be, shape, Counter(be.face_surface_type(f) for f in be.faces(shape))
+
+
+def _assert_exact_solid(be, shape, kinds, volume):
+    assert be.is_valid(shape)
+    cad = be._cad
+    if hasattr(cad, "shell_closed"):
+        assert cad.shell_closed(shape)
+    if hasattr(cad, "max_tolerance"):
+        assert cad.max_tolerance(shape) < 1e-5
+    # Planes and cylinders only: no faceted ruled bands, no B-spline approximations.
+    assert set(kinds) <= {"plane", "cylinder"}, kinds
+    assert be.volume(shape) == pytest.approx(volume, rel=1e-6)
+
+
+def test_flat_bar_line_arc_line_sweep_is_exact():
+    """A flat bar along a straight-bend-straight path: one prism per leg, a revolve for the bend,
+    fused -- not a ruled loft through stations a few degrees apart."""
+    r, leg = 0.32, 1.0
+    s = math.sqrt(0.5)
+    path = gc.IndexedPolyCurve(
+        [
+            gc.Edge((0, 0, leg + r), (0, 0, r)),
+            gc.ArcLine((0, 0, r), (r - r * s, 0, r - r * s), (r, 0, 0)),
+            gc.Edge((r, 0, 0), (leg + r, 0, 0)),
+        ]
+    )
+    bm = BeamSweep("fb", path, "FB200x40", up=(0, 1, 0))
+    be, shape, kinds = _exact_brep(bm)
+    assert sum(kinds.values()) <= 12, kinds
+    assert kinds["cylinder"] == 2
+    _assert_exact_solid(be, shape, kinds, 0.2 * 0.04 * (2 * leg + math.pi * r / 2))
+
+
+def test_rolled_plate_arc_sweep_is_exact():
+    """A rolled plate (inner/outer radius 300/340 mm): a pure arc spine is one revolve, six faces."""
+    r = 0.32
+    bm = BeamSweep("rp", gc.ArcLine((r, 0, 0), (0, r, 0), (-r, 0, 0)), "FB200x40", up=(0, 0, 1))
+    be, shape, kinds = _exact_brep(bm)
+    assert kinds == {"plane": 4, "cylinder": 2}
+    _assert_exact_solid(be, shape, kinds, 0.2 * 0.04 * math.pi * r)

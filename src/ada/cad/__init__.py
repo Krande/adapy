@@ -280,6 +280,25 @@ class BatchMesh:
     # stream blob is one homogeneous root, so one mode covers the whole BatchMesh.
 
 
+def _exact_fixed_reference_frames(directrix, fixed_reference):
+    """``general_directrix_frames`` (profile x = ``tangent x fixed_reference``, y = the in-plane
+    up) at the stations of ``sample_directrix``, i.e. with the exact path tangents."""
+    import numpy as np
+
+    from ada.geom.sweep_frames import sample_directrix
+
+    pts, t = sample_directrix(directrix)
+    f = np.asarray(list(fixed_reference) if fixed_reference is not None else (0, 0, 1), dtype=float)
+    lateral = np.cross(t, f / (np.linalg.norm(f) or 1.0))
+    n = np.linalg.norm(lateral, axis=1, keepdims=True)
+    if float(n.min()) < 1e-6:
+        raise ValueError("path tangent parallel to the fixed reference")
+    lateral /= n
+    up = np.cross(lateral, t)
+    up /= np.linalg.norm(up, axis=1, keepdims=True)
+    return pts, lateral, up
+
+
 def check_similarity_matrix(matrix, who: str = "transform"):
     """Return ``matrix`` as a 4x4 float array if its 3x3 part is a rotation times ONE scale.
 
@@ -1052,11 +1071,161 @@ class AdacppBackend:
             shape = self.boolean(BoolOpEnum.UNION, shape, other)
         return shape
 
+    def _exact_planar_sweep(self, g, area, origins, dir_x, dir_y) -> ShapeHandle | None:
+        """A flat section swept along a path of lines and circular arcs, built EXACTLY: a prism
+        per straight leg and a revolve about the arc's axis per bend, fused into one solid (the
+        leg joints share their faces, unified away). The section frame is carried rigidly -- what
+        the station frames ``(origins, dir_x, dir_y)`` do on such a path -- and checked against
+        every station; ``None`` when the exact build does not apply (a path that is not lines and
+        arcs, a sharp mitred corner, a section not normal to the path, frames that twist), so the
+        caller lofts through the stations instead."""
+        import math
+
+        import numpy as np
+
+        import ada.geom.curves as cu
+        import ada.geom.surfaces as su
+        from ada.geom.booleans import BoolOpEnum
+        from ada.geom.sweep_frames import arc_center_normal, directrix_segments
+
+        if area.profile_type != su.ProfileType.AREA:
+            return None
+        try:
+            segs = directrix_segments(g.directrix)
+        except NotImplementedError:
+            segs = None
+        if not segs or not all(isinstance(s, (cu.Edge, cu.ArcLine)) for s in segs):
+            logger.warning(
+                "AdacppBackend: sweep path %s is not lines and arcs; lofting a faceted solid",
+                type(g.directrix).__name__,
+            )
+            return None
+        has_arc = any(isinstance(s, cu.ArcLine) for s in segs)
+
+        def v3(p) -> np.ndarray:
+            return np.asarray(self._xyz(p), dtype=float)
+
+        def unit(v):
+            n = float(np.linalg.norm(v))
+            return v / n if n > 1e-15 else None
+
+        def rotate(v, k, a):  # Rodrigues: v about the unit axis k by a radians
+            return v * math.cos(a) + np.cross(k, v) * math.sin(a) + k * float(k @ v) * (1.0 - math.cos(a))
+
+        scale = max(1.0, float(np.ptp(origins, axis=0).max()) if len(origins) else 1.0)
+        tol = 1e-9 * scale
+
+        def fallback(why: str):
+            # Straight legs only: the ruled loft between their sections is exact, nothing is lost.
+            (logger.warning if has_arc else logger.debug)("AdacppBackend: %s; lofting the sweep instead", why)
+            return None
+
+        # The legs: (kind, start, end, tangent at start, arc data), the frame carried along them.
+        legs = []
+        cur_x = unit(np.asarray(dir_x[0], dtype=float))
+        y0 = unit(np.asarray(dir_y[0], dtype=float))
+        prev_t = None
+        for s in segs:
+            p0, p1 = v3(s.start), v3(s.end)
+            if isinstance(s, cu.ArcLine):
+                try:
+                    c, k, r, ang = arc_center_normal(s.start, s.midpoint, s.end)
+                except ValueError:
+                    return fallback("a degenerate arc in the sweep path")
+                t0, t1 = unit(np.cross(k, p0 - c)), unit(np.cross(k, p1 - c))
+                legs.append(("arc", p0, p1, t0, (c, k, r, ang)))
+            else:
+                t0 = t1 = unit(p1 - p0)
+                if t0 is None:
+                    continue  # zero-length leg
+                legs.append(("line", p0, p1, t0, None))
+            if prev_t is not None and float(prev_t @ t0) < 1.0 - 1e-9:
+                return fallback("the sweep path has a sharp (mitred) corner")
+            prev_t = t1
+        if not legs or cur_x is None or y0 is None:
+            return None
+        t_start = legs[0][3]
+        # +1: dir_x x dir_y runs along the path; -1: against it (the fixed-reference framing), the
+        # section is then placed mirrored -- profile u negated against -dir_x, the same points.
+        hand = float(np.cross(cur_x, y0) @ t_start)
+        if abs(float(cur_x @ t_start)) > 1e-6 or abs(abs(hand) - 1.0) > 1e-6:
+            return fallback("the section is not normal to the sweep path")
+        hand = 1.0 if hand > 0 else -1.0
+
+        # Frame of every leg at its start, then check the stations against the rigid carry.
+        starts = []
+        for kind, p0, p1, t0, arc in legs:
+            starts.append(cur_x)
+            if kind == "arc":
+                cur_x = rotate(cur_x, arc[1], arc[3])
+        for o, dx in zip(np.asarray(origins, float), np.asarray(dir_x, float)):
+            dx = unit(dx)
+            for (kind, p0, p1, t0, arc), x_leg in zip(legs, starts):
+                if kind == "line":
+                    d = p1 - p0
+                    s_ = float((o - p0) @ d) / float(d @ d)
+                    if -1e-9 <= s_ <= 1 + 1e-9 and float(np.linalg.norm(p0 + s_ * d - o)) < tol:
+                        expect = x_leg
+                        break
+                else:
+                    c, k, r, ang = arc
+                    rel = o - c
+                    if abs(float(rel @ k)) > tol or abs(float(np.linalg.norm(rel)) - r) > tol:
+                        continue
+                    u = (p0 - c) / r
+                    phi = math.atan2(float(rel @ np.cross(k, u)), float(rel @ u))
+                    if phi < -1e-9:
+                        phi += 2.0 * math.pi
+                    if phi <= ang + 1e-9:
+                        expect = rotate(x_leg, k, phi)
+                        break
+            else:
+                return fallback("a sweep station lies off its path")
+            if dx is None or float(np.linalg.norm(dx - expect)) > 1e-6:
+                return fallback("the sweep frames twist along the path")
+
+        def encode(curve):
+            recs = self._encode_curve(curve)
+            if hand < 0:  # mirror u: the x of every point record (a circle: its centre only)
+                recs = [[-v if (i in (1, 4, 7) if r[0] < 2 else i == 1) else v for i, v in enumerate(r)] for r in recs]
+            return recs
+
+        outer = encode(area.outer_curve)
+        inners = [encode(c) for c in area.inner_curves]
+        pieces = []
+        for (kind, p0, p1, t0, arc), x_leg in zip(legs, starts):
+            loc, ax, ref = p0.tolist(), t0.tolist(), (hand * x_leg).tolist()
+            if kind == "line":
+                depth = float(np.linalg.norm(p1 - p0))
+                pieces.append(self._cad.build_extruded_area_solid(outer, inners, loc, ax, ref, depth, True))
+            else:
+                c, k, r, ang = arc
+                pieces.append(
+                    self._cad.build_revolved_area_solid(
+                        outer, inners, loc, ax, ref, c.tolist(), k.tolist(), math.degrees(ang), True
+                    )
+                )
+        shape = pieces[0]
+        fuse_unify = getattr(self._cad, "fuse_unify", None)
+        for piece in pieces[1:]:
+            fused = fuse_unify(shape, piece) if fuse_unify is not None else None
+            shape = fused if fused is not None else self.boolean(BoolOpEnum.UNION, shape, piece)
+        if len(pieces) > 1 and fuse_unify is None and hasattr(self._cad, "unify_coplanar_faces"):
+            shape = self._cad.unify_coplanar_faces(shape)
+        if hasattr(self._cad, "tighten_tolerance"):
+            tight, ok = self._cad.tighten_tolerance(shape)
+            if ok:
+                shape = tight
+        if not self.is_valid(shape):
+            return fallback("the exact sweep came out invalid")
+        return shape
+
     def _loft_planar_sweep(self, g, area, frames=None) -> ShapeHandle:
-        """A flat section swept along a path: the section is placed at every station of the
-        shared sweep frames (``ada.geom.sweep_frames.frames_for_solid`` -- the stations the NGEOM
-        stream and OCC builders use -- or ``frames`` when given) and lofted (ruled) through them.
-        Each void is lofted the same way and cut out, so a tube stays hollow."""
+        """A flat section swept along a path: built exactly from prisms and revolves when the
+        path is lines and arcs (:meth:`_exact_planar_sweep`); otherwise the section is placed at
+        every station of the shared sweep frames (``ada.geom.sweep_frames.frames_for_solid`` -- the
+        stations the NGEOM stream and OCC builders use -- or ``frames`` when given) and lofted
+        (ruled) through them. Each void is lofted the same way and cut out, so a tube stays hollow."""
         import numpy as np
 
         from ada.geom.booleans import BoolOpEnum
@@ -1068,6 +1237,18 @@ class AdacppBackend:
         )
 
         origins, dir_x, dir_y = frames_for_solid(g) if frames is None else (np.asarray(a, float) for a in frames)
+        if len(origins) >= 2:
+            check = (origins, dir_x, dir_y)
+            if frames is None and getattr(g, "precomputed_frames", None) is None:
+                # The fixed-reference framing at exact path tangents (frames_for_solid takes them
+                # from finite differences, a few degrees off at the ends of a bend).
+                try:
+                    check = _exact_fixed_reference_frames(g.directrix, g.fixed_reference)
+                except (NotImplementedError, ValueError):
+                    pass
+            exact = self._exact_planar_sweep(g, area, *check)
+            if exact is not None:
+                return exact
         if len(origins) < 2:
             raise NotImplementedError("FixedReferenceSweptAreaSolid: directrix has < 2 stations")
         loops = profile_loops_2d(area)
