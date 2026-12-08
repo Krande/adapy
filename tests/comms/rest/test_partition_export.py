@@ -112,13 +112,14 @@ def test_the_adjustments_and_a_reconstructed_run_without_raw_geometry(tmp_path):
     adjustments = [
         {"kind": "edge_snap", "max_move": 0.0257, "status": "applied"},
         {"kind": "sketch_fill", "max_move": 0.002},
+        {"kind": "journal_applied", "added_by": "user", "max_move": 0.004, "status": "applied"},
         {"kind": "virtual_vertex_merge", "max_move": 0.0, "status": "applied (mesh only; geometry unchanged)"},
         {"kind": "gap_closure", "max_move": 0.5, "status": "skipped"},
     ]
     (run / "report.json").write_text(json.dumps({"input": "reconstructed", "adjustments": adjustments}))
     (run / "DONE").write_text("")
     check = export_check(tmp_path, "rc", "exclude")
-    assert check["adjustments"] == {"count": 2, "largest_move_m": pytest.approx(0.0257)}
+    assert check["adjustments"] == {"count": 3, "algorithmic": 2, "user": 1, "largest_move_m": pytest.approx(0.0257)}
     with pytest.raises(FeedError) as e:
         export_check(tmp_path, "rc", "exclude", "raw")
     assert e.value.status == 409 and "raw" in str(e.value)

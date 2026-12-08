@@ -72,15 +72,24 @@ export interface InputExportCheck {
   /** "report": the issue lists are the publisher's own (`report.json` `input_validity`). */
   readonly source?: string;
   readonly geometry?: InputExportGeometry;
-  /** Adjusted only: the geometric adjustments in it and the largest move (m), from `report.json`. */
-  readonly adjustments?: { readonly count: number; readonly largest_move_m: number } | null;
+  /** Adjusted only: the geometric adjustments in it (algorithmic plus the user's own journal edits;
+   *  mesh-only ones left out) and the largest move (m), from `report.json`. */
+  readonly adjustments?: {
+    readonly count: number;
+    readonly algorithmic?: number;
+    readonly user?: number;
+    readonly largest_move_m: number;
+  } | null;
 }
 
-/** "89 adjustments, largest 25.7 mm", or "" when there is nothing to tell. */
+/** "197 adjustments (185 algorithmic, 12 from your edits), largest 25.7 mm", or "" when there is
+ *  nothing to tell. The split is shown only when some came from the user's edits. */
 export function adjustmentsText(c: Pick<InputExportCheck, "adjustments">): string {
   const a = c.adjustments;
   if (!a) return "";
-  return `${a.count} adjustment${a.count === 1 ? "" : "s"}${a.count ? `, largest ${(a.largest_move_m * 1000).toFixed(1)} mm` : ""}`;
+  const user = a.user ?? 0;
+  const split = user ? ` (${a.algorithmic ?? a.count - user} algorithmic, ${user} from your edit${user === 1 ? "" : "s"})` : "";
+  return `${a.count} adjustment${a.count === 1 ? "" : "s"}${split}${a.count ? `, largest ${(a.largest_move_m * 1000).toFixed(1)} mm` : ""}`;
 }
 
 /** "N bodies; K faceted (names); J invalid (names)..." -- only the issues there are. */

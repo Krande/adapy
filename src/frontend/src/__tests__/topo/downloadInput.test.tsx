@@ -94,6 +94,11 @@ test("the geometry: with adjustments by default, raw on request; the adjustments
   assert.match(html, /never adjusted: they come as given/);
   assert.equal(adjustmentsText({ adjustments: null }), "");
   assert.equal(adjustmentsText({ adjustments: { count: 0, largest_move_m: 0 } }), "0 adjustments");
+  assert.equal(
+    adjustmentsText({ adjustments: { count: 197, algorithmic: 185, user: 12, largest_move_m: 0.0257 } }),
+    "197 adjustments (185 algorithmic, 12 from your edits), largest 25.7 mm",
+  );
+  assert.equal(adjustmentsText({ adjustments: { count: 3, algorithmic: 3, user: 0, largest_move_m: 0.001 } }), "3 adjustments, largest 1.0 mm");
   html = renderToStaticMarkup(
     <DownloadInputPrompt run={withAll} format="step" geometry="raw" includeIgnored={false} check={{ error: "no raw input geometry" }} onFormat={noop} onIncludeIgnored={noop} onDownload={noop} onClose={noop} />,
   );

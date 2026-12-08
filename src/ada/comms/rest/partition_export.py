@@ -434,7 +434,20 @@ def _adjustments(report: dict) -> dict | None:
         and str(a.get("status") or "") not in ("skipped", "failed")
     ]
     moves = [float(a.get("max_move") or 0.0) for a in geo]
-    return {"count": len(geo), "largest_move_m": max(moves, default=0.0)}
+    user = sum(1 for a in geo if _is_user_edit(a))
+    return {
+        "count": len(geo),
+        "algorithmic": len(geo) - user,
+        "user": user,
+        "largest_move_m": max(moves, default=0.0),
+    }
+
+
+def _is_user_edit(row: dict) -> bool:
+    """An adjustment that came from the user's own journal edits rather than the algorithm:
+    ``added_by``/``source`` "user" (or a journal source), or a ``journal_applied`` kind/flag."""
+    tags = {str(row.get(k) or "").lower() for k in ("added_by", "source", "kind", "status")}
+    return bool(row.get("journal_applied")) or bool(tags & {"user", "journal", "journal_applied"})
 
 
 def _header(text: str, file_name: str, description: str) -> str:
