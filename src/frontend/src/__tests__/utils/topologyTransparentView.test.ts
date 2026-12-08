@@ -14,6 +14,7 @@ const {loadedSourceGroups} = await import("@/state/modelState");
 const {useLineageStore} = await import("@/state/lineageStore");
 const {useTopologyViewStore} = await import("@/state/topologyViewStore");
 const {setActiveViewport} = await import("@/viewport/api/viewportApi");
+const {setShellModes} = await import("@/layout/shellModes");
 const TV = await import("@/utils/scene/topologyTransparentView");
 
 /** A stand-in CustomBatchedMesh that records `setTransparentView` calls instead of touching a
@@ -56,6 +57,7 @@ function setup() {
     useLineageStore.getState().clear();
     loadedSourceGroups.clear();
     useTopologyViewStore.setState({mode: "default"});
+    setShellModes([]);
 }
 
 test("off: every design mesh is told null (clear), nothing computed", () => {
@@ -245,9 +247,10 @@ test("setTopologyViewMode moves the store AND applies to the scene in one call",
     }
 });
 
-test("reapplyTopologyTransparentView: a no-op in 'default', re-applies the current pick in 'transparent' -- for a freshly loaded result", () => {
+test("reapplyTopologyTransparentView: a no-op in 'default', re-applies the current pick in 'transparent' while the active mode shows the View toolbar -- for a freshly loaded result", () => {
     setup();
     try {
+        setShellModes([{id: "output", label: "Output", order: 0, toolbars: ["view"]}], "output");
         const m = stubMesh(["Plate1"], true);
         loadedSourceGroups.set("ship.glb", group(m));
         useLineageStore.getState().register({
@@ -260,6 +263,62 @@ test("reapplyTopologyTransparentView: a no-op in 'default', re-applies the curre
         useTopologyViewStore.getState().setMode("transparent");
         TV.reapplyTopologyTransparentView();
         assert.deepEqual([...m.calls[1]!], ["Plate1"]);
+    } finally {
+        setup();
+    }
+});
+
+test("reapplyTopologyTransparentView: gated by the active mode's own scope, same as notifyActiveModeTopologyView -- a (re)compile outside a mode with the View toolbar leaves the scene opaque", () => {
+    setup();
+    try {
+        setShellModes(
+            [
+                {id: "output", label: "Output", order: 0, toolbars: ["view"]},
+                {id: "build", label: "Build", order: 1}, // no "view" toolbar: out of Transparent view's scope.
+            ],
+            "output",
+        );
+        const m = stubMesh(["Plate1"], true);
+        loadedSourceGroups.set("ship.glb", group(m));
+        useLineageStore.getState().register({
+            kind: "cad", fileName: "ship.glb", assemblyGuid: "a1", root: null, objectGuids: {},
+            objectMetadata: {Plate1: {type: "Plate"}},
+        });
+        useTopologyViewStore.getState().setMode("transparent"); // chosen in Output, which shows the toolbar.
+
+        TV.notifyActiveModeTopologyView(true); // Output is active: the pick applies.
+        assert.deepEqual([...m.calls[0]!], ["Plate1"]);
+
+        // Switch to Build (no View toolbar) -- notifyActiveModeTopologyView already does this on its
+        // own; the point under test is that a result landing WHILE there is still true independently.
+        setShellModes(
+            [
+                {id: "output", label: "Output", order: 0, toolbars: ["view"]},
+                {id: "build", label: "Build", order: 1},
+            ],
+            "build",
+        );
+        TV.notifyActiveModeTopologyView(false);
+        assert.deepEqual(m.calls[1], null, "leaving the scope put it back to Default");
+
+        // A compile finishing while Build is active (`runBrowserCompile`/`viewResult` calling
+        // `reapplyTopologyTransparentView` on the freshly loaded result) must not turn it translucent
+        // again just because the STORED pick is still "transparent" -- there is no View toolbar on
+        // screen in Build to turn it back off.
+        TV.reapplyTopologyTransparentView();
+        assert.deepEqual(m.calls[2], null, "stays opaque: Build is out of scope");
+        assert.equal(useTopologyViewStore.getState().mode, "transparent", "the user's own pick is still remembered");
+
+        // Back to Output: the remembered pick re-applies, unprompted.
+        setShellModes(
+            [
+                {id: "output", label: "Output", order: 0, toolbars: ["view"]},
+                {id: "build", label: "Build", order: 1},
+            ],
+            "output",
+        );
+        TV.notifyActiveModeTopologyView(true);
+        assert.deepEqual([...m.calls[3]!], ["Plate1"]);
     } finally {
         setup();
     }

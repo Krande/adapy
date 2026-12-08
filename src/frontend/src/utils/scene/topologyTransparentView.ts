@@ -30,6 +30,7 @@
 import {loadedSourceGroups} from "@/state/modelState";
 import {useLineageStore, type LoadedCad} from "@/state/lineageStore";
 import {requestRender} from "@/state/perfStore";
+import {activeModeDef} from "@/layout/shellModes";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
 import {idHierarchyOf, resolveRangeName} from "@/utils/scene/meshLookup";
 import {useTopologyViewStore, type TopologyViewMode} from "@/state/topologyViewStore";
@@ -134,10 +135,16 @@ export function setTopologyViewMode(mode: TopologyViewMode): void {
 }
 
 /** Re-apply the CURRENT View mode -- called wherever a (re)compiled result lands in the scene
- *  (`jobsSlice.ts`'s `viewResult`), since a freshly loaded `CustomBatchedMesh` starts with
- *  nothing of its own even while Transparent view is already on. A no-op in "default". */
+ *  (`jobsSlice.ts`'s `viewResult`/`runBrowserCompile`), since a freshly loaded `CustomBatchedMesh`
+ *  starts with nothing of its own even while Transparent view is already on. A no-op in "default",
+ *  and gated by the SAME scope check `notifyActiveModeTopologyView` applies on a mode switch: a
+ *  compile landing while the active mode shows no View toolbar at all (Build, FEM Results, ...)
+ *  must not turn the scene translucent with no control on screen to turn it back off -- it leaves
+ *  the user's own pick untouched in `useTopologyViewStore`, same as leaving the scope does, ready
+ *  to re-apply itself the next time a mode with the toolbar re-enters scope or recompiles. */
 export function reapplyTopologyTransparentView(): void {
-    applyTopologyTransparentView(useTopologyViewStore.getState().mode === "transparent");
+    const inScope = !!activeModeDef()?.toolbars?.includes("view");
+    applyTopologyTransparentView(inScope && useTopologyViewStore.getState().mode === "transparent");
 }
 
 /**
