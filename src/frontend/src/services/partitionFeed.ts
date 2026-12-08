@@ -64,7 +64,6 @@ export interface InputExportCheck {
   readonly short_edges?: readonly string[];
   readonly duplicate_faces?: readonly string[];
   readonly edge_gaps?: readonly string[];
-  readonly healed?: readonly string[];
   /** The model's largest side in the download, metres: shows the scale (a node is metres across). */
   readonly extent_m?: number;
   /** "report": the issue lists are the publisher's own (`report.json` `input_validity`). */
@@ -84,7 +83,6 @@ export function inputCheckText(c: InputExportCheck): string {
     issue(c.short_edges, "with edges below tolerance"),
     issue(c.edge_gaps, "with edge gaps above tolerance"),
     issue(c.duplicate_faces, "with repeated faces"),
-    issue(c.healed, "healed"),
   ]
     .filter(Boolean)
     .join("; ");

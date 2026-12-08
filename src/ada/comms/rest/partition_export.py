@@ -17,8 +17,8 @@ regularisation) gets ``_2``, ``_3``... on the later ones.
 
 The STEP is not served as the run wrote it: the publisher's healed copy (``<file>.healed.step``)
 is taken when the run has one, and :func:`rewrite_step` writes it again through OCCT's XCAF
-writer (adacpp) -- a declared schema (AP214), metres labelled metres, one named product per body
--- lightly healing a body where that provably keeps it, and checks every body
+writer (adacpp only, no gmsh) -- a declared schema (AP214), metres labelled metres, one named
+product per body, every body as it is -- and checks every body
 (:func:`body_check`: closed solid, valid, faceted, short edges, repeated faces; replaced by
 ``report.json`` ``input_validity`` when the run has it). The IFC is made from that same clean
 STEP, so both are in metres. The clean file and
@@ -226,64 +226,6 @@ def body_check(c, shape, tol: float = 1e-7) -> dict:
     }
 
 
-_GMSH_LOCK = __import__("threading").Lock()
-
-
-def heal(c, shape, tol: float):
-    """``shape`` lightly healed by gmsh (``healShapes``: degenerated edges, small edges and small
-    faces fixed, no sewing), or ``None`` when gmsh is missing, fails or the heal changes the solid
-    count or the volume by more than 1e-6 (relative): then the body is exported as it is.
-
-    Runs in the REST worker threads: gmsh is initialised without its SIGINT handler
-    (``interruptible=False``, which only the main thread may install) and one call at a time."""
-    try:
-        return _heal(c, shape, tol)
-    except Exception:  # any heal failure: the body goes out unhealed
-        return None
-
-
-def _heal(c, shape, tol: float):
-    try:
-        import gmsh
-    except ImportError:
-        return None
-    with _GMSH_LOCK, tempfile.TemporaryDirectory(prefix="ada-feed-heal-") as tmp:
-        src, dst = pathlib.Path(tmp) / "in.step", pathlib.Path(tmp) / "out.step"
-        c.write_step([shape], ["b"], [[0.7, 0.7, 0.7]], str(src), unit="m", schema="AP214")
-        started = gmsh.isInitialized()
-        if not started:
-            gmsh.initialize(readConfigFiles=False, interruptible=False)
-        try:
-            gmsh.option.setNumber("General.Terminal", 0)
-            gmsh.option.setString("Geometry.OCCTargetUnit", "M")
-            gmsh.clear()
-            gmsh.model.occ.importShapes(str(src), highestDimOnly=False)
-            gmsh.model.occ.healShapes(
-                tolerance=tol,
-                fixDegenerated=True,
-                fixSmallEdges=True,
-                fixSmallFaces=True,
-                sewFaces=False,
-                makeSolids=True,
-            )
-            gmsh.model.occ.synchronize()
-            gmsh.write(str(dst))
-        except Exception:
-            return None
-        finally:
-            gmsh.clear()
-            if not started:
-                gmsh.finalize()
-        # gmsh writes millimetres, labelled so: read them back in metres.
-        out = [d.shape for d in _read_flat(c, dst.read_text(encoding="utf-8", errors="surrogateescape"), "M")]
-    if len(out) != 1 or len(c.solids(out[0])) != len(c.solids(shape)):
-        return None
-    v0, v1 = c.volume(shape), c.volume(out[0])
-    if abs(v1 - v0) > 1e-6 * max(abs(v0), 1e-300):
-        return None
-    return out[0]
-
-
 #: A body with this many planar triangles (and they are >= 30 % of its faces) is faceted...
 FACETED_TRIANGLES = 12
 #: ...as is one with this many faces, >= 95 % of them planar.
@@ -291,9 +233,9 @@ FACETED_FACES = 200
 
 
 def summarise(rows: list[dict]) -> dict:
-    """``{"bodies", "faceted", "invalid", "surfaces", "short_edges", "duplicate_faces", "healed",
-    "rows"}``: the body count, then the names of the bodies with each issue (as read, before any
-    heal), the healed ones, and every body's :func:`body_check` row."""
+    """``{"bodies", "faceted", "invalid", "surfaces", "short_edges", "duplicate_faces", "rows"}``:
+    the body count, the names of the bodies with each issue and every body's :func:`body_check`
+    row."""
     return {
         "bodies": len(rows),
         "faceted": [r["name"] for r in rows if r["faceted"]],
@@ -301,7 +243,6 @@ def summarise(rows: list[dict]) -> dict:
         "surfaces": [r["name"] for r in rows if not r["solid"]],
         "short_edges": [r["name"] for r in rows if r.get("short_edges")],
         "duplicate_faces": [r["name"] for r in rows if r.get("duplicate_faces")],
-        "healed": [r["name"] for r in rows if r.get("healed")],
         "rows": rows,
     }
 
@@ -353,10 +294,11 @@ def _read_bodies(c, text: str, metres: bool | None) -> tuple[list, bool]:
     return shapes, False
 
 
-def rewrite_step(step: bytes, do_heal: bool = True, metres: bool | None = None) -> tuple[bytes, dict]:
-    """``step`` re-written through OCCT's STEPCAFControl writer (adacpp, no pythonocc), each body
-    lightly healed where that keeps it (:func:`heal`) and checked as it came
-    (:func:`body_check`): ``(clean STEP, summary)``.
+def rewrite_step(step: bytes, metres: bool | None = None) -> tuple[bytes, dict]:
+    """``step`` re-written through OCCT's STEPCAFControl writer (adacpp only: no gmsh, no
+    pythonocc), every body as it is, and checked (:func:`body_check`): ``(clean STEP, summary)``.
+    Nothing is healed here: the publisher heals at the source (``<file>.healed.step``); what is
+    wrong with a body is reported, not patched.
 
     The publisher's first files declare no schema (an empty ``FILE_SCHEMA``) and label their metre
     coordinates millimetres (``metres``, :func:`_read_bodies`), so a standards reader sees the model
@@ -368,26 +310,11 @@ def rewrite_step(step: bytes, do_heal: bool = True, metres: bool | None = None) 
     text = step.decode("utf-8", errors="surrogateescape")
     shapes, as_metres = _read_bodies(c, text, metres)
     tol = _tolerance(text) * (1.0 if as_metres else _UNIT_M[_verbatim_unit(text)])
-    rows, out_shapes = [], []
-    for d in shapes:
-        row = {"name": d.name, **body_check(c, d.shape, tol)}
-        issues = (not row["valid"], row["short_edges"], row["duplicate_faces"])
-        healed = heal(c, d.shape, tol) if do_heal and any(issues) else None
-        if healed is not None:
-            after = body_check(c, healed, tol)
-            # Kept only when it fixes something and breaks nothing.
-            now = (not after["valid"], after["short_edges"], after["duplicate_faces"])
-            if all(a <= b for a, b in zip(now, issues)) and now != issues:
-                row["after_heal"] = {k: after[k] for k in ("valid", "short_edges", "duplicate_faces")}
-            else:
-                healed = None
-        row["healed"] = healed is not None
-        rows.append(row)
-        out_shapes.append(healed if healed is not None else d.shape)
+    rows = [{"name": d.name, **body_check(c, d.shape, tol)} for d in shapes]
     with tempfile.TemporaryDirectory(prefix="ada-feed-export-") as tmp:
         out = pathlib.Path(tmp) / "input.step"
         c.write_step(
-            out_shapes,
+            [d.shape for d in shapes],
             [d.name for d in shapes],
             [list(d.color) if d.has_color else [0.7, 0.7, 0.7] for d in shapes],
             str(out),
@@ -403,7 +330,7 @@ def rewrite_step(step: bytes, do_heal: bool = True, metres: bool | None = None) 
 _UNIT_M = {"M": 1.0, "MM": 1e-3, "CM": 1e-2, "KM": 1e3, "UM": 1e-6}
 
 #: Bump when the rewrite or the check changes: the cached exports are keyed on it.
-_CACHE_VERSION = 2
+_CACHE_VERSION = 3
 
 
 def _source(run_dir: pathlib.Path, run_id: str, ignored: str) -> tuple[pathlib.Path, str | None]:
@@ -494,9 +421,7 @@ def _cached(root: pathlib.Path, run_id: str, ignored: str) -> tuple[pathlib.Path
     if step_out.is_file() and check_out.is_file():
         return step_out, check_out
     try:
-        clean, summary = rewrite_step(
-            text.encode("utf-8", errors="surrogateescape"), do_heal=used is src, metres=metres
-        )
+        clean, summary = rewrite_step(text.encode("utf-8", errors="surrogateescape"), metres=metres)
     except ImportError as e:
         raise FeedError(f"the STEP rewrite needs adacpp: {e}", status=501) from None
     summary["source_file"] = used.name

@@ -239,44 +239,40 @@ def test_the_check_flags_a_faceted_body(tmp_path):
     assert check["invalid"] == [] and check["surfaces"] == [] and check["duplicate_faces"] == []
 
 
-def test_check_and_export_heal_in_a_worker_thread(tmp_path, monkeypatch):
-    """FastAPI runs the handlers off the main thread: gmsh must start there (no SIGINT handler),
-    and the check and export must still answer, every body flagged so the heal runs."""
+def test_check_and_export_off_the_main_thread(tmp_path, monkeypatch):
+    """FastAPI runs the handlers in worker threads: the check and the export answer from one, both
+    formats, through the routes (no gmsh anywhere on the export path)."""
+    import inspect
     import threading
 
-    cad = pytest.importorskip("adacpp.cad")
-    pytest.importorskip("gmsh")
+    pytest.importorskip("adacpp")
     from ada.comms.rest import partition_export as pe
 
-    errors, results = [], {}
-
-    def direct():
-        try:
-            results["heal"] = pe._heal(cad, cad.make_box(1, 1, 1), 1e-7)
-        except Exception as e:  # noqa: BLE001
-            errors.append(e)
-
-    t = threading.Thread(target=direct)
-    t.start()
-    t.join()
-    assert not errors, errors  # a box heals to nothing new: None, but gmsh started off-thread
-
-    real = pe.body_check
-    monkeypatch.setattr(pe, "body_check", lambda c, s, tol=1e-7: {**real(c, s, tol), "short_edges": 1})
+    assert "gmsh" not in inspect.getsource(pe).replace("no gmsh", "").replace("old gmsh", "")
     run = tmp_path / "runs" / "t"
     run.mkdir(parents=True)
     _step(run / "input.step", 2)
     (run / "DONE").write_text("")
+    monkeypatch.setenv(FEED_ENV, str(tmp_path))
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    errors, results = [], {}
 
-    def endpoints():
+    def calls():
         try:
-            results["check"] = export_check(tmp_path, "t", "exclude")
-            results["step"] = export_input(tmp_path, "t", "step", "exclude")[0]
+            assert threading.current_thread() is not threading.main_thread()
+            client = TestClient(app)
+            for path in ("export/check", "export?format=step", "export?format=ifc"):
+                r = client.get(f"/api/dev/partition-feed/runs/t/{path}")
+                assert r.status_code == 200, r.text
+                results[path] = r
+            results["direct"] = export_check(tmp_path, "t", "exclude")
         except Exception as e:  # noqa: BLE001
             errors.append(e)
 
-    t = threading.Thread(target=endpoints)
+    t = threading.Thread(target=calls)
     t.start()
     t.join()
     assert not errors, errors
-    assert results["check"]["bodies"] == 2 and len(_bodies(results["step"])) == 2
+    assert results["export/check"].json()["bodies"] == 2 == results["direct"]["bodies"]
+    assert len(_bodies(results["export?format=step"].content)) == 2
