@@ -58,6 +58,11 @@ test("the bodies' health: count, then the faceted / invalid ones by name", () =>
   const check = { bodies: 57, faceted: ["PL_F"], invalid: ["PL_X", "PL_Y"], surfaces: [], short_edges: [], duplicate_faces: [] };
   assert.equal(inputCheckText(check), "57 bodies; 1 faceted (PL_F); 2 invalid (PL_X, PL_Y)");
   assert.equal(inputCheckText({ bodies: 1, faceted: [], invalid: [], surfaces: [] }), "1 body");
+  assert.equal(
+    inputCheckText({ bodies: 2, faceted: [], invalid: [], surfaces: [], edge_gaps: ["PL_G"], extent_m: 5.17, source: "report" }),
+    "2 bodies, 5.2 m across; 1 with edge gaps above tolerance (PL_G) (the run's own check)",
+  );
+  assert.match(inputCheckText({ bodies: 2, faceted: [], invalid: [], surfaces: [], extent_m: 0.0052 }), /5\.2 mm across/);
   const many = Array.from({ length: 8 }, (_, i) => `B${i}`);
   assert.equal(inputCheckText({ bodies: 8, faceted: many, invalid: [], surfaces: [] }), "8 bodies; 8 faceted (B0, B1, B2, B3, B4, B5, +2)");
   const r = run(["input.step"]);

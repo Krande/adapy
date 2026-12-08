@@ -15,10 +15,13 @@ reader returns them in) and are written into the STEP products; ``input.step`` h
 its solids keep the names the file gives them. A name used by several solids (a body split by the
 regularisation) gets ``_2``, ``_3``... on the later ones.
 
-The STEP is not served as the run wrote it: :func:`rewrite_step` writes it again through OCCT's
-XCAF writer (adacpp) -- a declared schema (AP214), metres labelled metres, one named product per
-body -- lightly healing a body where that provably keeps it, and checks every body
-(:func:`body_check`: closed solid, valid, faceted, short edges, repeated faces). The clean file and
+The STEP is not served as the run wrote it: the publisher's healed copy (``<file>.healed.step``)
+is taken when the run has one, and :func:`rewrite_step` writes it again through OCCT's XCAF
+writer (adacpp) -- a declared schema (AP214), metres labelled metres, one named product per body
+-- lightly healing a body where that provably keeps it, and checks every body
+(:func:`body_check`: closed solid, valid, faceted, short edges, repeated faces; replaced by
+``report.json`` ``input_validity`` when the run has it). The IFC is made from that same clean
+STEP, so both are in metres. The clean file and
 the check are cached per run, choice and source file under ``<feed>/cache/export/``; the check is
 served on its own (``.../export/check``) for the download dialog.
 
@@ -314,21 +317,47 @@ def _read_flat(c, text: str, unit: str | None = None) -> list:
     return flat if _boxes(c, flat) == _boxes(c, placed) else placed
 
 
-def rewrite_step(step: bytes, do_heal: bool = True) -> tuple[bytes, dict]:
+def _extent(c, shapes) -> float:
+    """The largest side of the bodies' common bounding box."""
+    if not shapes:
+        return 0.0
+    boxes = [c.bbox(d.shape, False) for d in shapes]
+    return max(max(b[k + 3] for b in boxes) - min(b[k] for b in boxes) for k in range(3))
+
+
+#: Below this extent (m), a model read in the millimetres it declares holds metre numbers.
+_MISLABEL_EXTENT = 0.05
+
+
+def _read_bodies(c, text: str, metres: bool | None) -> tuple[list, bool]:
+    """The bodies of ``text`` in metres, and whether its numbers were taken as metres.
+
+    ``metres``: True, the numbers are metres whatever the file declares (the old gmsh writes
+    labelled their metres millimetres); False, the declared unit holds; None, it holds unless the
+    model, read so, is under 5 cm across while it declares a smaller unit than the metre."""
+    if metres:
+        return _read_flat(c, text), True
+    shapes = _read_flat(c, text, "M")
+    if metres is None and _verbatim_unit(text) != "M" and 0 < _extent(c, shapes) < _MISLABEL_EXTENT:
+        return _read_flat(c, text), True
+    return shapes, False
+
+
+def rewrite_step(step: bytes, do_heal: bool = True, metres: bool | None = None) -> tuple[bytes, dict]:
     """``step`` re-written through OCCT's STEPCAFControl writer (adacpp, no pythonocc), each body
     lightly healed where that keeps it (:func:`heal`) and checked as it came
     (:func:`body_check`): ``(clean STEP, summary)``.
 
-    The publisher's files declare no schema (an empty ``FILE_SCHEMA``) and label their metre
-    coordinates millimetres, so a CAD import sees bodies 1000 times too small, their tolerances
-    and gaps out of scale; Abaqus CAE's translator hangs on them. The numbers are kept as they are
-    (the feed's coordinates are metres) and labelled metres, AP214, one named product per body; a
-    product with no geometry is dropped."""
+    The publisher's first files declare no schema (an empty ``FILE_SCHEMA``) and label their metre
+    coordinates millimetres (``metres``, :func:`_read_bodies`), so a standards reader sees the model
+    1000 times too small, its tolerances and gaps out of scale. The rewrite is in metres, labelled
+    so, AP214, one named product per body; a product with no geometry is dropped. The summary
+    carries ``extent_m`` (the model's largest side) to show the scale."""
     from adacpp import cad as c
 
     text = step.decode("utf-8", errors="surrogateescape")
-    tol = _tolerance(text)
-    shapes = _read_flat(c, text)
+    shapes, as_metres = _read_bodies(c, text, metres)
+    tol = _tolerance(text) * (1.0 if as_metres else _UNIT_M[_verbatim_unit(text)])
     rows, out_shapes = [], []
     for d in shapes:
         row = {"name": d.name, **body_check(c, d.shape, tol)}
@@ -355,11 +384,16 @@ def rewrite_step(step: bytes, do_heal: bool = True) -> tuple[bytes, dict]:
             unit="m",
             schema="AP214",
         )
-        return out.read_bytes(), summarise(rows)
+        summary = summarise(rows)
+        summary["extent_m"] = _extent(c, shapes)
+        summary["numbers_taken_as_metres"] = as_metres
+        return out.read_bytes(), summary
 
+
+_UNIT_M = {"M": 1.0, "MM": 1e-3, "CM": 1e-2, "KM": 1e3, "UM": 1e-6}
 
 #: Bump when the rewrite or the check changes: the cached exports are keyed on it.
-_CACHE_VERSION = 1
+_CACHE_VERSION = 2
 
 
 def _source(run_dir: pathlib.Path, run_id: str, ignored: str) -> tuple[pathlib.Path, str | None]:
@@ -375,27 +409,89 @@ def _source(run_dir: pathlib.Path, run_id: str, ignored: str) -> tuple[pathlib.P
     return run_dir / source[0], source[1]
 
 
+def _validity(run_dir: pathlib.Path, step_file: str) -> dict | None:
+    """``report.json`` ``input_validity`` (``input_validity@1``) for ``step_file``, if any."""
+    path = run_dir / "report.json"
+    if not path.is_file():
+        return None
+    try:
+        doc = _read_json(path)
+    except FeedError:
+        return None
+    v = doc.get("input_validity") if isinstance(doc, dict) else None
+    if not isinstance(v, dict) or not str(v.get("schema", "")).startswith("input_validity@"):
+        return None
+    entry = (v.get("files") or {}).get(step_file)
+    return entry if isinstance(entry, dict) else None
+
+
+#: ``input_validity`` per-file lists -> the summary's.
+_VALIDITY_LISTS = {
+    "faceted": ("faceted",),
+    "invalid": ("invalid",),
+    "surfaces": ("not_solid", "open"),
+    "short_edges": ("short_edges",),
+    "duplicate_faces": ("faces_used_twice",),
+    "edge_gaps": ("edge_gaps",),
+}
+
+
+def _from_validity(summary: dict, entry: dict) -> dict:
+    """``summary`` with its issue lists taken from the publisher's own check."""
+    out = dict(summary, source="report")
+    for key, fields in _VALIDITY_LISTS.items():
+        names = [str(n) for f in fields for n in (entry.get(f) or []) if isinstance(entry.get(f), list)]
+        out[key] = list(dict.fromkeys(names))
+    return out
+
+
 def _cached(root: pathlib.Path, run_id: str, ignored: str) -> tuple[pathlib.Path, pathlib.Path]:
     """The clean STEP and its check for the run (built once per run, choice and source file):
-    ``(step path, check json path)`` under ``<feed>/cache/export/<run>/``."""
+    ``(step path, check json path)`` under ``<feed>/cache/export/<run>/``.
+
+    The source is the publisher's healed copy (``<file>.healed.step``, true units, AP214) when the
+    run has one, else the file itself. The check's issue lists come from ``report.json``
+    ``input_validity`` when the run has it, else from :func:`body_check`."""
     import json
 
     run_dir = _run_dir(root, run_id)
     src, names_file = _source(run_dir, run_id, ignored)
-    st = src.stat()
-    key = f"{ignored}.{src.stem}.{st.st_size}.{st.st_mtime_ns}.v{_CACHE_VERSION}"
+    entry = _validity(run_dir, src.name)
+    healed = src.with_name(f"{src.stem}.healed.step")
+    names = _names(run_dir, names_file)
+    text = None
+    if healed.is_file():
+        text = healed.read_text(encoding="utf-8", errors="surrogateescape")
+        try:
+            text = name_solids(text, names) if names is not None else text
+            used, metres = healed, False
+        except FeedError:  # the healed copy does not line up with the names: use the original
+            text = None
+    if text is None:
+        text = src.read_text(encoding="utf-8", errors="surrogateescape")
+        if names is not None:
+            text = name_solids(text, names)
+        mismatch = entry.get("unit_mismatch") if entry else None
+        used, metres = src, (bool(mismatch) if entry else None)
+    report = run_dir / "report.json"
+    stamp = [used.stat()] + ([report.stat()] if entry else [])
+    import hashlib
+
+    stamps = f"{used.name}|{'|'.join(f'{s.st_size}-{s.st_mtime_ns}' for s in stamp)}|v{_CACHE_VERSION}"
+    key = f"{ignored}.{hashlib.sha1(stamps.encode()).hexdigest()[:16]}"
     folder = root / "cache" / "export" / run_dir.name
     step_out, check_out = folder / f"{key}.step", folder / f"{key}.check.json"
     if step_out.is_file() and check_out.is_file():
         return step_out, check_out
-    text = src.read_text(encoding="utf-8", errors="surrogateescape")
-    names = _names(run_dir, names_file)
-    if names is not None:
-        text = name_solids(text, names)
     try:
-        clean, summary = rewrite_step(text.encode("utf-8", errors="surrogateescape"))
+        clean, summary = rewrite_step(
+            text.encode("utf-8", errors="surrogateescape"), do_heal=used is src, metres=metres
+        )
     except ImportError as e:
         raise FeedError(f"the STEP rewrite needs adacpp: {e}", status=501) from None
+    summary["source_file"] = used.name
+    if entry:
+        summary = _from_validity(summary, entry)
     folder.mkdir(parents=True, exist_ok=True)
     for old in folder.glob(f"{ignored}.*"):
         old.unlink(missing_ok=True)
@@ -411,7 +507,8 @@ def _atomic_write(path: pathlib.Path, data: bytes) -> None:
 
 
 def export_check(root: pathlib.Path, run_id: str, ignored: str) -> dict:
-    """The bodies' health for the export with ``ignored``: :func:`summarise`'s dict."""
+    """The bodies' health for the export with ``ignored``: :func:`summarise`'s dict (plus
+    ``extent_m``, ``source_file`` and, from ``report.json``, ``source: "report"``)."""
     import json
 
     if ignored not in IGNORED:
@@ -420,29 +517,15 @@ def export_check(root: pathlib.Path, run_id: str, ignored: str) -> dict:
 
 
 def export_input(root: pathlib.Path, run_id: str, fmt: str, ignored: str) -> tuple[bytes, str, str]:
-    """The run's input as ``fmt``: ``(content, file name, media type)``."""
+    """The run's input as ``fmt``: ``(content, file name, media type)``. Both come from the clean
+    STEP (:func:`_cached`), so the IFC has the same metres as the STEP."""
     if fmt not in FORMATS:
         raise FeedError(f"format must be one of {FORMATS}")
     if ignored not in IGNORED:
         raise FeedError(f"ignored must be one of {IGNORED}")
+    step = _cached(root, run_id, ignored)[0].read_bytes()
     if fmt == "step":
-        return _cached(root, run_id, ignored)[0].read_bytes(), export_name(run_id, fmt, ignored), MEDIA[fmt]
-    run_dir = _run_dir(root, run_id)
-    source = next(((s, n) for s, n in SOURCES[ignored] if (run_dir / s).is_file()), None)
-    if source is None:
-        if ignored == "include":
-            raise FeedError(
-                f"run {run_id!r} has no input_all.step: its folder holds exact geometry only for the "
-                "bodies it partitioned, so the ignored bodies cannot be exported",
-                status=409,
-            )
-        raise FeedError(f"run {run_id!r} has no input STEP", status=404)
-    step_file, names_file = source
-    text = (run_dir / step_file).read_text(encoding="utf-8", errors="surrogateescape")
-    names = _names(run_dir, names_file)
-    if names is not None:
-        text = name_solids(text, names)
-    step = text.encode("utf-8", errors="surrogateescape")
+        return step, export_name(run_id, fmt, ignored), MEDIA[fmt]
     return _to_ifc(step, run_id), export_name(run_id, fmt, ignored), MEDIA[fmt]
 
 

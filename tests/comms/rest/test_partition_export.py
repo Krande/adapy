@@ -10,7 +10,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import ada
-from ada.comms.rest.partition_export import export_input, export_name, solid_products
+from ada.comms.rest.partition_export import (
+    export_check,
+    export_input,
+    export_name,
+    solid_products,
+)
 from ada.comms.rest.partition_feed import FEED_ENV, FeedError, list_runs
 from ada.comms.rest.routes.partition_feed import router
 
@@ -145,6 +150,51 @@ def test_metre_numbers_labelled_millimetres_stay_metres(tmp_path):
     (run / "DONE").write_text("")
     vols = _bodies(export_input(tmp_path, "mm", "step", "exclude")[0])
     assert len(vols) == 2 and all(v == pytest.approx(1.0, rel=1e-6) for v in vols.values())
+    assert export_check(tmp_path, "mm", "exclude")["extent_m"] == pytest.approx(3.0)
+    # The IFC has the same metres.
+    ifc = export_input(tmp_path, "mm", "ifc", "exclude")[0].decode()
+    assert "IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.)" in ifc
+    pts = re.findall(r"IfcCartesianPoint\(\(([^)]*)\)\)", ifc, re.I)
+    assert max(abs(float(x)) for p in pts for x in p.split(",")) == pytest.approx(3.0)
+
+
+def test_true_millimetres_and_the_healed_copy_and_the_reports_validity(tmp_path):
+    """A file in true mm is read in mm; the publisher's ``<file>.healed.step`` is served when the run
+    has it; ``report.json`` ``input_validity`` supplies the check's issue lists."""
+    cad = pytest.importorskip("adacpp.cad")
+    run = tmp_path / "runs" / "h"
+    run.mkdir(parents=True)
+    boxes = [
+        cad.transform(cad.make_box(1000, 1000, 1000), [1, 0, 0, 2000 * i, 0, 1, 0, 0, 0, 0, 1, 0]) for i in range(2)
+    ]
+    cad.write_step(boxes, ["x", "y"], [[0.7] * 3] * 2, str(run / "input_regularised.healed.step"), unit="mm")
+    _step(run / "input_regularised.step", 2)  # never read while the healed copy is there
+    (run / "input_regularised.json").write_text(
+        json.dumps({"bodies": [{"index": 0, "name": "PL_A"}, {"index": 1, "name": "PL_B"}]})
+    )
+    validity = {
+        "schema": "input_validity@1",
+        "files": {
+            "input_regularised.step": {
+                "unit_mismatch": True,
+                "invalid": ["PL_B"],
+                "faceted": [],
+                "not_solid": [],
+                "short_edges": ["PL_A"],
+                "edge_gaps": ["PL_A", "PL_B"],
+                "faces_used_twice": [],
+            }
+        },
+    }
+    (run / "report.json").write_text(json.dumps({"input_validity": validity}))
+    (run / "DONE").write_text("")
+    data = export_input(tmp_path, "h", "step", "exclude")[0]
+    vols = _bodies(data)
+    assert sorted(vols) == ["PL_A", "PL_B"] and all(v == pytest.approx(1.0, rel=1e-6) for v in vols.values())
+    check = export_check(tmp_path, "h", "exclude")
+    assert check["source"] == "report" and check["source_file"] == "input_regularised.healed.step"
+    assert check["invalid"] == ["PL_B"] and check["short_edges"] == ["PL_A"] and check["edge_gaps"] == ["PL_A", "PL_B"]
+    assert check["bodies"] == 2 and check["extent_m"] == pytest.approx(3.0)
 
 
 def _faceted_sphere(cad, n: int = 8):

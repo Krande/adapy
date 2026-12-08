@@ -63,24 +63,32 @@ export interface InputExportCheck {
   readonly surfaces: readonly string[];
   readonly short_edges?: readonly string[];
   readonly duplicate_faces?: readonly string[];
+  readonly edge_gaps?: readonly string[];
   readonly healed?: readonly string[];
+  /** The model's largest side in the download, metres: shows the scale (a node is metres across). */
+  readonly extent_m?: number;
+  /** "report": the issue lists are the publisher's own (`report.json` `input_validity`). */
+  readonly source?: string;
 }
 
 /** "N bodies; K faceted (names); J invalid (names)..." -- only the issues there are. */
 export function inputCheckText(c: InputExportCheck): string {
   const list = (n: readonly string[]) => (n.length > 6 ? `${n.slice(0, 6).join(", ")}, +${n.length - 6}` : n.join(", "));
   const issue = (names: readonly string[] | undefined, what: string) => (names?.length ? `${names.length} ${what} (${list(names)})` : "");
-  return [
-    `${c.bodies} bod${c.bodies === 1 ? "y" : "ies"}`,
+  const size = c.extent_m ? `, ${c.extent_m < 0.1 ? `${(c.extent_m * 1000).toFixed(1)} mm` : `${c.extent_m.toFixed(1)} m`} across` : "";
+  const text = [
+    `${c.bodies} bod${c.bodies === 1 ? "y" : "ies"}${size}`,
     issue(c.faceted, "faceted"),
     issue(c.invalid, "invalid"),
     issue(c.surfaces, "surfaces only"),
     issue(c.short_edges, "with edges below tolerance"),
+    issue(c.edge_gaps, "with edge gaps above tolerance"),
     issue(c.duplicate_faces, "with repeated faces"),
     issue(c.healed, "healed"),
   ]
     .filter(Boolean)
     .join("; ");
+  return c.source === "report" ? `${text} (the run's own check)` : text;
 }
 
 export async function fetchInputExportCheck(runId: string, includeIgnored: boolean): Promise<InputExportCheck> {
