@@ -3,9 +3,9 @@
 Mounted only when ``ADA_PARTITION_FEED_DIR`` names a folder when the app is created:
 
 * ``GET  /dev/partition-feed``                          -- ``{root_set, runs: [...]}``, newest first
-* ``GET  /dev/partition-feed/runs/{run_id}/export?format=step|ifc&ignored=include|exclude``
-  -- the run's input as one named STEP / IFC file (``<run>_input[_with_ignored].<ext>``)
-* ``GET  /dev/partition-feed/runs/{run_id}/export/check?ignored=include|exclude`` -- the
+* ``GET  /dev/partition-feed/runs/{run_id}/export?format=step|ifc&ignored=include|exclude&geometry=adjusted|raw``
+  -- the run's input as one named STEP / IFC file (``<run>_input_<geometry>[_with_ignored].<ext>``)
+* ``GET  /dev/partition-feed/runs/{run_id}/export/check?ignored=...&geometry=...`` -- the
   exported bodies' health (faceted / invalid / surfaces-only ... by name)
 * ``GET  /dev/partition-feed/runs/{run_id}/{name}``     -- one of the run's contract files
 * ``GET  /dev/partition-feed/excludes``                 -- ``excludes.json`` (``ada.hexpipe/excludes@1``)
@@ -58,10 +58,12 @@ async def api_partition_feed() -> JSONResponse:
 
 
 @router.get("/dev/partition-feed/runs/{run_id}/export")
-async def api_partition_feed_export(run_id: str, format: str = "step", ignored: str = "exclude") -> Response:
+async def api_partition_feed_export(
+    run_id: str, format: str = "step", ignored: str = "exclude", geometry: str = "adjusted"
+) -> Response:
     """The run's input as one named STEP or IFC file (:mod:`..partition_export`)."""
     try:
-        data, name, media = await run_in_threadpool(export_input, _root(), run_id, format, ignored)
+        data, name, media = await run_in_threadpool(export_input, _root(), run_id, format, ignored, geometry)
     except FeedError as e:
         raise _fail(e) from None
     return Response(
@@ -72,10 +74,12 @@ async def api_partition_feed_export(run_id: str, format: str = "step", ignored: 
 
 
 @router.get("/dev/partition-feed/runs/{run_id}/export/check")
-async def api_partition_feed_export_check(run_id: str, ignored: str = "exclude") -> JSONResponse:
+async def api_partition_feed_export_check(
+    run_id: str, ignored: str = "exclude", geometry: str = "adjusted"
+) -> JSONResponse:
     """The exported bodies' health (:func:`..partition_export.export_check`)."""
     try:
-        summary = await run_in_threadpool(export_check, _root(), run_id, ignored)
+        summary = await run_in_threadpool(export_check, _root(), run_id, ignored, geometry)
     except FeedError as e:
         raise _fail(e) from None
     return JSONResponse(summary, headers={"Cache-Control": "no-store"})

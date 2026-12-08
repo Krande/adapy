@@ -70,20 +70,67 @@ def _products(data: bytes) -> list[str]:
 
 def test_step_without_and_with_the_ignored_bodies(feed):
     data, name, media = export_input(feed, "full", "step", "exclude")
-    assert name == "full_input.step" and media == "model/step"
+    assert name == "full_input_adjusted.step" and media == "model/step"
     assert _products(data) == ["PL_A", "PL_B", "PL_B_2"]
+    # The ignored bodies are never adjusted: they come as given, after the adjusted ones.
     data, name, _ = export_input(feed, "full", "step", "include")
-    assert name == "full_input_with_ignored.step"
-    assert _products(data) == ["PL_A", "PL_B", "IGN_1"]
+    assert name == "full_input_adjusted_with_ignored.step"
+    assert _products(data) == ["PL_A", "PL_B", "PL_B_2", "IGN_1"]
+
+
+def test_raw_and_adjusted_geometry(feed):
+    """Raw: input_all.step's bodies as given, without (or with) the ignored ones; the mode, run
+    and unit in the header and the file name; a check per mode."""
+    data, name, _ = export_input(feed, "full", "step", "exclude", "raw")
+    assert name == "full_input_raw.step" and _products(data) == ["PL_A", "PL_B"]
+    text = data.decode()
+    assert "FILE_NAME('full_input_raw.step'" in text
+    assert re.search(r"FILE_DESCRIPTION\(\('partition run full input, raw, as given; unit: metre'\)", text)
+    data, name, _ = export_input(feed, "full", "step", "include", "raw")
+    assert name == "full_input_raw_with_ignored.step" and _products(data) == ["PL_A", "PL_B", "IGN_1"]
+    assert "ignored bodies included" in data.decode()
+    adjusted = export_input(feed, "full", "step", "exclude", "adjusted")[0].decode()
+    assert "with the algorithmic adjustments" in adjusted and "FILE_NAME('full_input_adjusted.step'" in adjusted
+    raw, adj = export_check(feed, "full", "exclude", "raw"), export_check(feed, "full", "exclude", "adjusted")
+    assert (raw["geometry"], raw["bodies"], adj["geometry"], adj["bodies"]) == ("raw", 2, "adjusted", 3)
+    assert "adjustments" not in raw
+    assert export_check(feed, "full", "include", "raw")["bodies"] == 3
+    ifc, name, _ = export_input(feed, "full", "ifc", "exclude", "raw")
+    assert name == "full_input_raw.ifc" and "FILE_NAME('full_input_raw.ifc'" in ifc.decode()
+    with pytest.raises(FeedError) as e:
+        export_input(feed, "full", "step", "exclude", "smoothed")
+    assert e.value.status == 400
+
+
+def test_the_adjustments_and_a_reconstructed_run_without_raw_geometry(tmp_path):
+    """The adjusted check counts the geometric adjustments (not mesh-only, skipped or failed) and
+    their largest move; a reconstructed run without input_all.step has no raw geometry."""
+    pytest.importorskip("adacpp")
+    run = tmp_path / "runs" / "rc"
+    run.mkdir(parents=True)
+    _step(run / "input.step", 2)
+    adjustments = [
+        {"kind": "edge_snap", "max_move": 0.0257, "status": "applied"},
+        {"kind": "sketch_fill", "max_move": 0.002},
+        {"kind": "virtual_vertex_merge", "max_move": 0.0, "status": "applied (mesh only; geometry unchanged)"},
+        {"kind": "gap_closure", "max_move": 0.5, "status": "skipped"},
+    ]
+    (run / "report.json").write_text(json.dumps({"input": "reconstructed", "adjustments": adjustments}))
+    (run / "DONE").write_text("")
+    check = export_check(tmp_path, "rc", "exclude")
+    assert check["adjustments"] == {"count": 2, "largest_move_m": pytest.approx(0.0257)}
+    with pytest.raises(FeedError) as e:
+        export_check(tmp_path, "rc", "exclude", "raw")
+    assert e.value.status == 409 and "raw" in str(e.value)
 
 
 def test_ifc_keeps_the_body_names_and_the_exact_breps(feed):
-    for ignored, want in (("exclude", ["PL_A", "PL_B", "PL_B_2"]), ("include", ["PL_A", "PL_B", "IGN_1"])):
+    for ignored, want in (("exclude", ["PL_A", "PL_B", "PL_B_2"]), ("include", ["PL_A", "PL_B", "PL_B_2", "IGN_1"])):
         data, name, _ = export_input(feed, "full", "ifc", ignored)
         assert name == export_name("full", "ifc", ignored)
         text = data.decode()
         assert sorted(re.findall(r"IFCBUILDINGELEMENTPROXY\('[^']*',#\d+,'([^']*)'", text, re.I)) == sorted(want)
-        assert len(re.findall(r"IFCADVANCEDBREP\(", text, re.I)) == 3
+        assert len(re.findall(r"IFCADVANCEDBREP\(", text, re.I)) == len(want)
 
 
 def test_a_run_without_input_all_cannot_include_the_ignored_bodies(feed):
@@ -106,13 +153,16 @@ def test_the_export_endpoint_streams_a_named_file(feed, monkeypatch):
     client = TestClient(app)
     for fmt in ("step", "ifc"):
         for ignored in ("exclude", "include"):
-            r = client.get(f"/api/dev/partition-feed/runs/full/export?format={fmt}&ignored={ignored}")
-            assert r.status_code == 200, r.text
-            assert r.headers["content-disposition"] == f'attachment; filename="{export_name("full", fmt, ignored)}"'
-            assert r.content.startswith(b"ISO-10303-21")
+            for geometry in ("adjusted", "raw"):
+                url = f"/api/dev/partition-feed/runs/full/export?format={fmt}&ignored={ignored}&geometry={geometry}"
+                r = client.get(url)
+                assert r.status_code == 200, r.text
+                want = export_name("full", fmt, ignored, geometry)
+                assert r.headers["content-disposition"] == f'attachment; filename="{want}"'
+                assert r.content.startswith(b"ISO-10303-21")
     assert client.get("/api/dev/partition-feed/runs/old/export?format=ifc&ignored=include").status_code == 409
     assert client.get("/api/dev/partition-feed/runs/nope/export").status_code == 404
-    r = client.get("/api/dev/partition-feed/runs/full/export/check?ignored=include")
+    r = client.get("/api/dev/partition-feed/runs/full/export/check?ignored=include&geometry=raw")
     assert r.status_code == 200, r.text
     assert r.json()["bodies"] == 3 and r.json()["faceted"] == [] and r.json()["invalid"] == []
 
@@ -136,7 +186,7 @@ def test_the_step_is_rewritten_clean_keeping_bodies_names_and_volumes(feed):
     assert all(v == pytest.approx(1.0, rel=1e-6) for v in vols.values())
     # Cached: the same bytes again, from <feed>/cache/export/<run>/.
     assert export_input(feed, "full", "step", "exclude")[0] == data
-    assert list((feed / "cache" / "export" / "full").glob("exclude.*.step"))
+    assert list((feed / "cache" / "export" / "full").glob("adjusted.exclude.*.step"))
 
 
 def test_metre_numbers_labelled_millimetres_stay_metres(tmp_path):
@@ -192,7 +242,7 @@ def test_true_millimetres_and_the_healed_copy_and_the_reports_validity(tmp_path)
     vols = _bodies(data)
     assert sorted(vols) == ["PL_A", "PL_B"] and all(v == pytest.approx(1.0, rel=1e-6) for v in vols.values())
     check = export_check(tmp_path, "h", "exclude")
-    assert check["source"] == "report" and check["source_file"] == "input_regularised.healed.step"
+    assert check["source"] == "report" and check["source_files"] == ["input_regularised.healed.step"]
     assert check["invalid"] == ["PL_B"] and check["short_edges"] == ["PL_A"] and check["edge_gaps"] == ["PL_A", "PL_B"]
     assert check["bodies"] == 2 and check["extent_m"] == pytest.approx(3.0)
 

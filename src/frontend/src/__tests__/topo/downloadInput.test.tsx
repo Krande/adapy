@@ -7,7 +7,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { DownloadInputPrompt } from "@/components/partition/DownloadInput";
-import { includeIgnoredBlocked, inputCheckText, inputCounts, inputCountsText, inputExportName, inputExportUrl, type FeedRun } from "@/services/partitionFeed";
+import { adjustmentsText, includeIgnoredBlocked, inputCheckText, inputCounts, inputCountsText, inputExportName, inputExportUrl, type FeedRun } from "@/services/partitionFeed";
 
 const run = (files: string[], extra: Partial<FeedRun> = {}): FeedRun => ({ run_id: "r1", finished_at: "2026-01-01T00:00:00Z", files, ...extra });
 const noop = () => undefined;
@@ -24,10 +24,10 @@ test("the counts: the partition input and the ignored bodies", () => {
 });
 
 test("the export's URL and file name", () => {
-  assert.match(inputExportUrl("r 1", "ifc", true), /\/dev\/partition-feed\/runs\/r%201\/export\?format=ifc&ignored=include$/);
-  assert.match(inputExportUrl("r1", "step", false), /format=step&ignored=exclude$/);
-  assert.equal(inputExportName("r1", "step", false), "r1_input.step");
-  assert.equal(inputExportName("r1", "ifc", true), "r1_input_with_ignored.ifc");
+  assert.match(inputExportUrl("r 1", "ifc", true), /\/dev\/partition-feed\/runs\/r%201\/export\?format=ifc&ignored=include&geometry=adjusted$/);
+  assert.match(inputExportUrl("r1", "step", false, "raw"), /format=step&ignored=exclude&geometry=raw$/);
+  assert.equal(inputExportName("r1", "step", false), "r1_input_adjusted.step");
+  assert.equal(inputExportName("r1", "ifc", true, "raw"), "r1_input_raw_with_ignored.ifc");
 });
 
 test("the prompt: format, counts, ignored bodies off by default and blocked without input_all.step", () => {
@@ -39,11 +39,11 @@ test("the prompt: format, counts, ignored bodies off by default and blocked with
   assert.doesNotMatch(input(html, "ifc"), /checked=""/);
   const box = (h: string) => input(h, "ignored");
   assert.doesNotMatch(box(html), /checked=""|disabled=""/);
-  assert.match(html, />r1_input\.step</);
+  assert.match(html, />r1_input_adjusted\.step</);
 
   html = prompt(withAll, "ifc", true);
   assert.match(box(html), /checked=""/);
-  assert.match(html, />r1_input_with_ignored\.ifc</);
+  assert.match(html, />r1_input_adjusted_with_ignored\.ifc</);
 
   const without = run(["input.step"], { bodies: { total: 294, excluded: 242 } });
   assert.match(includeIgnoredBlocked(without)!, /no exact geometry for its ignored bodies/);
@@ -51,7 +51,7 @@ test("the prompt: format, counts, ignored bodies off by default and blocked with
   assert.match(box(html), /disabled=""/);
   assert.doesNotMatch(box(html), /checked=""/);
   assert.match(html, /no input_all\.step/);
-  assert.match(html, />r1_input\.step</);
+  assert.match(html, />r1_input_adjusted\.step</);
 });
 
 test("the bodies' health: count, then the faceted / invalid ones by name", () => {
@@ -72,4 +72,31 @@ test("the bodies' health: count, then the faceted / invalid ones by name", () =>
   assert.match(html, /data-testid="download-input-check"[^>]*>57 bodies; 1 faceted \(PL_F\); 2 invalid \(PL_X, PL_Y\)</);
   assert.match(html, /text-amber-300/);
   assert.doesNotMatch(prompt(r), /download-input-check/);
+});
+
+test("the geometry: with adjustments by default, raw on request; the adjustments told; ignored bodies as given", () => {
+  const withAll = run(["input_regularised.step", "input_all.step"]);
+  const check = { bodies: 57, faceted: [], invalid: [], surfaces: [], geometry: "adjusted" as const, adjustments: { count: 89, largest_move_m: 0.0257221 } };
+  const radio = (h: string, g: string) => h.match(new RegExp(`<input[^>]*data-testid="download-input-geometry-${g}"[^>]*>`))![0];
+  let html = renderToStaticMarkup(
+    <DownloadInputPrompt run={withAll} format="step" includeIgnored={false} check={check} onFormat={noop} onIncludeIgnored={noop} onDownload={noop} onClose={noop} />,
+  );
+  assert.match(radio(html, "adjusted"), /checked=""/);
+  assert.doesNotMatch(radio(html, "raw"), /checked=""/);
+  assert.match(html, /data-testid="download-input-adjustments"[^>]*>89 adjustments, largest 25\.7 mm</);
+  assert.doesNotMatch(html, /download-input-ignored-raw/);
+  html = renderToStaticMarkup(
+    <DownloadInputPrompt run={withAll} format="ifc" geometry="raw" includeIgnored check={check} onFormat={noop} onIncludeIgnored={noop} onDownload={noop} onClose={noop} />,
+  );
+  assert.match(radio(html, "raw"), /checked=""/);
+  assert.doesNotMatch(html, /download-input-adjustments/);
+  assert.match(html, />r1_input_raw_with_ignored\.ifc</);
+  assert.match(html, /never adjusted: they come as given/);
+  assert.equal(adjustmentsText({ adjustments: null }), "");
+  assert.equal(adjustmentsText({ adjustments: { count: 0, largest_move_m: 0 } }), "0 adjustments");
+  html = renderToStaticMarkup(
+    <DownloadInputPrompt run={withAll} format="step" geometry="raw" includeIgnored={false} check={{ error: "no raw input geometry" }} onFormat={noop} onIncludeIgnored={noop} onDownload={noop} onClose={noop} />,
+  );
+  assert.match(html, /text-red-300[^>]*>no raw input geometry</);
+  assert.match(html, /<button[^>]*disabled=""[^>]*data-testid="download-input-go"/);
 });

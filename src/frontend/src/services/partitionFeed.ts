@@ -45,14 +45,17 @@ export function includeIgnoredBlocked(run: Pick<FeedRun, "files">): string | nul
   return run.files.includes(INPUT_ALL_FILE) ? null : `This run has no exact geometry for its ignored bodies (no ${INPUT_ALL_FILE})`;
 }
 
-export function inputExportUrl(runId: string, format: InputExportFormat, includeIgnored: boolean): string {
-  const q = new URLSearchParams({ format, ignored: includeIgnored ? "include" : "exclude" });
+/** "adjusted": the bodies after the algorithmic adjustments, as partitioned; "raw": as given. */
+export type InputExportGeometry = "adjusted" | "raw";
+
+export function inputExportUrl(runId: string, format: InputExportFormat, includeIgnored: boolean, geometry: InputExportGeometry = "adjusted"): string {
+  const q = new URLSearchParams({ format, ignored: includeIgnored ? "include" : "exclude", geometry });
   return `${base()}/runs/${encodeURIComponent(runId)}/export?${q}`;
 }
 
 /** The export's file name, as the server names it. */
-export function inputExportName(runId: string, format: InputExportFormat, includeIgnored: boolean): string {
-  return `${runId}_input${includeIgnored ? "_with_ignored" : ""}.${format}`;
+export function inputExportName(runId: string, format: InputExportFormat, includeIgnored: boolean, geometry: InputExportGeometry = "adjusted"): string {
+  return `${runId}_input_${geometry}${includeIgnored ? "_with_ignored" : ""}.${format}`;
 }
 
 /** The exported bodies' health (`.../export/check`): the count, then body names per issue. */
@@ -68,6 +71,16 @@ export interface InputExportCheck {
   readonly extent_m?: number;
   /** "report": the issue lists are the publisher's own (`report.json` `input_validity`). */
   readonly source?: string;
+  readonly geometry?: InputExportGeometry;
+  /** Adjusted only: the geometric adjustments in it and the largest move (m), from `report.json`. */
+  readonly adjustments?: { readonly count: number; readonly largest_move_m: number } | null;
+}
+
+/** "89 adjustments, largest 25.7 mm", or "" when there is nothing to tell. */
+export function adjustmentsText(c: Pick<InputExportCheck, "adjustments">): string {
+  const a = c.adjustments;
+  if (!a) return "";
+  return `${a.count} adjustment${a.count === 1 ? "" : "s"}${a.count ? `, largest ${(a.largest_move_m * 1000).toFixed(1)} mm` : ""}`;
 }
 
 /** "N bodies; K faceted (names); J invalid (names)..." -- only the issues there are. */
@@ -89,16 +102,24 @@ export function inputCheckText(c: InputExportCheck): string {
   return c.source === "report" ? `${text} (the run's own check)` : text;
 }
 
-export async function fetchInputExportCheck(runId: string, includeIgnored: boolean): Promise<InputExportCheck> {
-  const q = new URLSearchParams({ ignored: includeIgnored ? "include" : "exclude" });
+export async function fetchInputExportCheck(runId: string, includeIgnored: boolean, geometry: InputExportGeometry = "adjusted"): Promise<InputExportCheck> {
+  const q = new URLSearchParams({ ignored: includeIgnored ? "include" : "exclude", geometry });
   const r = await authedFetch(`${base()}/runs/${encodeURIComponent(runId)}/export/check?${q}`);
-  if (!r.ok) throw new Error(`check ${runId}: ${r.status}`);
+  if (!r.ok) {
+    let detail = `${r.status}`;
+    try {
+      detail = ((await r.json()) as { detail?: string }).detail ?? detail;
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(detail);
+  }
   return (await r.json()) as InputExportCheck;
 }
 
 /** Fetch the export and hand it to the browser as a download; returns the file name. */
-export async function downloadInputExport(runId: string, format: InputExportFormat, includeIgnored: boolean): Promise<string> {
-  const r = await authedFetch(inputExportUrl(runId, format, includeIgnored));
+export async function downloadInputExport(runId: string, format: InputExportFormat, includeIgnored: boolean, geometry: InputExportGeometry = "adjusted"): Promise<string> {
+  const r = await authedFetch(inputExportUrl(runId, format, includeIgnored, geometry));
   if (!r.ok) {
     let detail = `${r.status}`;
     try {
@@ -108,7 +129,7 @@ export async function downloadInputExport(runId: string, format: InputExportForm
     }
     throw new Error(`export ${runId}: ${detail}`);
   }
-  const name = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") ?? "")?.[1] ?? inputExportName(runId, format, includeIgnored);
+  const name = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") ?? "")?.[1] ?? inputExportName(runId, format, includeIgnored, geometry);
   const url = URL.createObjectURL(await r.blob());
   const a = document.createElement("a");
   a.href = url;
