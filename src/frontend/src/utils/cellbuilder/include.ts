@@ -152,17 +152,32 @@ export interface CellInclude {
  *  cell analogue of `refInclude.ts`'s `IncludeParentsRule`/`setIncludeParents` (equipment and
  *  openings name conditions the same way a ref can, excluded when every one they name is
  *  unticked -- this is the seam that rule is applied through, generic over whatever "a parent"
- *  turns out to mean). `true` excludes; at most one rule registered at a time, a later
- *  `setCellIncludeRule` replacing an earlier one. */
+ *  turns out to mean). `true` excludes. Rules are KEYED BY OWNER (`setCellIncludeRule`'s second
+ *  argument): a different owner's rule does not replace this one, only the SAME owner's later
+ *  call does; every registered owner's rule is tried, and any one of them saying "excluded" is
+ *  enough. A rule that throws is caught (`itemIncludeState`) and disables only its own owner,
+ *  with one console warning -- never the Model panel's rendering for every other plugin. */
 export type CellIncludeRule = (cell: CellInclude) => boolean;
 
-let cellIncludeRule: CellIncludeRule | null = null;
+const cellIncludeRules = new Map<string, CellIncludeRule>();
 
-/** Register (or, with `null`, clear) the plugin's rule for `itemIncludeState`'s
- *  "excluded-by-parent" on a CELL. Unset by default, so no cell is ever excluded this way until
- *  a plugin calls this -- the same default `setIncludeParents` has for refs. */
-export function setCellIncludeRule(rule: CellIncludeRule | null): void {
-  cellIncludeRule = rule;
+/** A registered rule's owner, when the caller does not care to coexist with another plugin's --
+ *  what an old, owner-less call (`setCellIncludeRule(rule)`) is keyed under, so it still behaves
+ *  exactly as the single global slot once did AMONG CALLERS THAT ALSO OMIT `owner`: the next such
+ *  call still replaces it. A caller that DOES care names its own owner (the Docked UI's
+ *  `conditionScope`/`BuildSceneScopeController` pass their own plugin id) to coexist with others
+ *  instead. */
+const DEFAULT_OWNER = "default";
+
+/** Register (or, with `null`, clear) `owner`'s rule for `itemIncludeState`'s "excluded-by-parent"
+ *  on a CELL. Unset by default, so no cell is ever excluded this way until a plugin calls this --
+ *  the same default `setIncludeParents` has for refs. `owner` defaults to a shared slot so an
+ *  existing one-argument call (`setCellIncludeRule(rule)`) keeps compiling and working exactly as
+ *  before this had an owner at all; a caller that wants to coexist with another plugin's rule
+ *  names its own. */
+export function setCellIncludeRule(rule: CellIncludeRule | null, owner: string = DEFAULT_OWNER): void {
+  if (rule) cellIncludeRules.set(owner, rule);
+  else cellIncludeRules.delete(owner);
 }
 
 /** The component's effective include state -- what a view that dims or hides
@@ -180,7 +195,20 @@ export function itemIncludeState(
   // space -- `itemCell`'s own doc): its OWN flag only, never cascaded onto this item's.
   const space = itemCell(item, cells);
   if (space && !isItemIncluded(space)) return "excluded-by-space";
-  if (cellIncludeRule?.({id: item.id, name: item.name, kind: item.kind})) return "excluded-by-parent";
+  const cell: CellInclude = {id: item.id, name: item.name, kind: item.kind};
+  for (const [owner, rule] of cellIncludeRules) {
+    let excluded: boolean;
+    try {
+      excluded = rule(cell);
+    } catch (err) {
+      // A throwing rule is disabled for ITS OWN owner only -- every other plugin's rule, and
+      // core's own reading of every other cell, keeps working.
+      cellIncludeRules.delete(owner);
+      console.warn(`setCellIncludeRule: the rule registered by "${owner}" threw and has been disabled`, err);
+      continue;
+    }
+    if (excluded) return "excluded-by-parent";
+  }
   return "included";
 }
 
