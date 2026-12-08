@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 2b500c9a26004507454168c8499ed1df9829668a024ccc5fea417c9b994d91af
-bundle-sha256 31623450f96223c38101bc350525da1fceb065aa21d4ec00f912e08719d79214
+inputs-sha256 07704857804351ccd15f2366d524b94407359e485039081610cf0d154146623b
+bundle-sha256 2021e518c9d290c44a78c6b3e67cb307c8ff6d6a0877cf2a190498691736f985
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -951,7 +951,7 @@ src/frontend/src/services/jobTracking.ts 5c40b2e0225b008d8099783afef4dfce147317b
 src/frontend/src/services/localBridge/logic.ts d9bfb1dba6c477694674d7c5c6302248b06a3b3d
 src/frontend/src/services/localViewer.ts c431b82a2a16095d5de47ad5a422419b3f217f26
 src/frontend/src/services/operationTracking.ts 5cd368216747855d40f8aa1dc33cde8460b5ac0d
-src/frontend/src/services/partitionFeed.ts 8e129bebc04713359550744e964ac10ffd631ba5
+src/frontend/src/services/partitionFeed.ts 44566f88d41ec111235bfc9538c4efa5ecaf4182
 src/frontend/src/services/providerOptions.ts b0c8f275ee3f1ca9168de846d4513f6652453b58
 src/frontend/src/services/providerRescan.ts f07cd8951bba1edfd395384c76e7998a34911830
 src/frontend/src/services/savedGroups.ts 10d2c0b61e1a1af4e8f3fe2199006d7a3f7f03e1
