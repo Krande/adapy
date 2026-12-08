@@ -1248,6 +1248,14 @@ export class CustomBatchedMesh extends THREE.Mesh {
         return !!this.transparentRangeIds?.has(id);
     }
 
+    /** Whether Transparent view is on for this mesh at all (`setTransparentView`), whatever ranges it
+     *  names -- including an empty, non-null Set ("on, nothing to make translucent here"). Used by
+     *  `sceneSync.ts`'s `pushTransparentGhost` to decide whether to keep a translucent ghost instance
+     *  of this mesh on the adacpp WebGPU renderer, which reads no material slots of its own. */
+    public hasTransparentView(): boolean {
+        return this.transparentRangeIds !== null;
+    }
+
     /** Same question, from a raycast hit's `faceIndex` (absolute triangle index / 3, as
      *  `raycastBatchedMesh` reports it) rather than a range id -- the CPU raycast fallback's own
      *  hits carry no range id, only which geometry GROUP (and so which material) drew them. */
