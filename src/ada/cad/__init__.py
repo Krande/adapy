@@ -66,6 +66,24 @@ if TYPE_CHECKING:
     from ada.geom.points import Point
     from ada.occ.backend import OccBackend  # re-exported at runtime via __getattr__
 
+from ada.cad.partition import (  # noqa: E402 - partition imports nothing from ada.cad at module scope
+    PARTITION_METHODS,
+    POINT_IN,
+    POINT_ON,
+    POINT_OUT,
+    POINT_UNKNOWN,
+    EdgeInfo,
+    FaceInfo,
+    FragmentResult,
+    GenericPartitionState,
+    MassProps,
+    PartitionOpsNotImplemented,
+    PartitionState,
+    SectionResult,
+    ShapeCheck,
+    SplitResult,
+)
+
 
 def _circle_param(pt, loc, axis, ref) -> float:
     """Angular parameter (radians) of ``pt`` on a circle at ``loc`` with normal ``axis``
@@ -482,6 +500,34 @@ class CadBackend(Protocol):
         # imprint_planar_faces (planar-outline only). Used by the SAT curved-plate writer to
         # pre-split plates so Genie doesn't re-imprint + relink on import (ACIS 21013).
         ...
+
+    # --- partition / hex-mesh verbs (hexpipe stage 1; types in ada.cad.partition) ----------
+    # A backend that cannot answer one raises NotImplementedError naming itself and the
+    # missing kernel feature. tests/core/cad/test_backend_partition_contract.py lists each
+    # backend's gaps.
+    def deserialize_brep(self, text: str) -> ShapeHandle: ...
+    def fragment(self, shapes: list[ShapeHandle], tolerance: float = 0.0) -> "FragmentResult": ...
+    def split_by_plane(
+        self, solid: ShapeHandle, origin, normal, extent=None, tolerance: float = 0.0
+    ) -> list[ShapeHandle]: ...
+    def plane_section(self, solid: ShapeHandle, origin, normal) -> "SectionResult": ...
+    def extrude(self, profile: ShapeHandle, vector) -> ShapeHandle: ...
+    def face_from_loops(self, loops: list) -> ShapeHandle: ...
+    def solid_from_faces(self, faces: list[ShapeHandle], tolerance: float = 1e-6) -> ShapeHandle: ...
+    def mass_props(self, shapes: list[ShapeHandle]) -> "MassProps": ...
+    def classify_points(self, solid: ShapeHandle, points, tol: float = 1e-7) -> "np.ndarray": ...
+    def face_infos(self, shape: ShapeHandle) -> "list[FaceInfo]": ...
+    def edge_infos(self, shape: ShapeHandle) -> "list[EdgeInfo]": ...
+    def check_shape(self, shape: ShapeHandle) -> "ShapeCheck": ...
+    def shares_face(self, a: list[ShapeHandle], b: list[ShapeHandle]) -> bool: ...
+    def shell_closed(self, shape: ShapeHandle) -> bool: ...
+    def max_tolerance(self, shape: ShapeHandle) -> float: ...
+    def heal(self, shape: ShapeHandle, tolerance: float) -> ShapeHandle: ...
+    def tighten_tolerance(self, shape: ShapeHandle, target: float = 1e-7) -> "tuple[ShapeHandle, float]": ...
+    def defeature(self, shape: ShapeHandle, faces: list[ShapeHandle]) -> ShapeHandle: ...
+    def partition_state(
+        self, cells: list[ShapeHandle], tolerance: float = 0.0, rtol: float = 5e-5
+    ) -> "PartitionState": ...
 
 
 class AdacppBackend:
@@ -2464,6 +2510,200 @@ class AdacppBackend:
             )
         return fn(advanced_faces, imprint_curves, tolerance)
 
+    # --- partition / hex-mesh verbs (hexpipe stage 1; see ada.cad.partition) ----------------
+
+    #: The adacpp.cad features each partition verb needs (all in ada-cpp 0.55). On a build
+    #: without one the verb raises NotImplementedError naming it.
+    PARTITION_NATIVE: dict[str, tuple[str, ...]] = {
+        "deserialize_brep": ("shape_from_brep",),
+        "fragment": ("general_fuse",),
+        "split_by_plane": ("general_fuse", "plane_section"),
+        "plane_section": ("plane_section",),
+        "extrude": ("extrude_face_along_normal", "solid_from_polygons"),
+        "face_from_loops": ("build_planar_face",),
+        "solid_from_faces": ("make_volumes_from_faces",),
+        "classify_points": ("SolidClassifier",),
+        "check_shape": ("shell_closed", "max_tolerance"),
+        "shares_face": ("shares_face",),
+        "shell_closed": ("shell_closed",),
+        "max_tolerance": ("max_tolerance",),
+        "tighten_tolerance": ("tighten_tolerance", "max_tolerance"),
+        "partition_state": ("PlateState", "general_fuse", "plane_section", "shell_closed"),
+    }
+    #: Partition verbs adacpp has no kernel binding for yet.
+    PARTITION_UNSUPPORTED: dict[str, str] = {
+        "edge_infos": "needs an edge curve-data binding (adacpp.cad edge type, ends, length, circle data)",
+        "heal": "needs a ShapeFix_Shape binding (adacpp.cad.heal)",
+        "defeature": "needs a BRepAlgoAPI_Defeaturing binding (adacpp.cad.defeature)",
+    }
+
+    def _native(self, method: str, fn_name: str):
+        fn = getattr(self._cad, fn_name, None)
+        if fn is None:
+            raise NotImplementedError(
+                f"adacpp: {method} needs adacpp.cad.{fn_name}, which this ada-cpp build lacks (ada-cpp >= 0.55)"
+            )
+        return fn
+
+    def deserialize_brep(self, text: str) -> ShapeHandle:
+        return self._native("deserialize_brep", "shape_from_brep")(text)
+
+    def fragment(self, shapes: list[ShapeHandle], tolerance: float = 0.0) -> FragmentResult:
+        fuse = self._native("fragment", "general_fuse")
+        shapes = list(shapes)
+        if len(shapes) < 2:
+            pieces = [p for s in shapes for p in (self.solids(s) or [s])]
+            return FragmentResult(pieces=pieces, origins=[(0,)] * len(pieces))
+        pieces, per_arg = fuse(shapes, float(tolerance))
+        pieces = list(pieces)
+        origins = [[] for _ in pieces]
+        for i, idx in enumerate(per_arg):
+            for k in idx:
+                origins[int(k)].append(i)
+        return FragmentResult(pieces=pieces, origins=[tuple(o) for o in origins])
+
+    def split_by_plane(self, solid: ShapeHandle, origin, normal, extent=None, tolerance: float = 0.0) -> list:
+        from ada.cad.partition import generic_split_by_plane
+
+        return generic_split_by_plane(self, solid, origin, normal, extent, tolerance)
+
+    def plane_section(self, solid: ShapeHandle, origin, normal) -> SectionResult:
+        from ada.cad.partition import section_result
+
+        fn = self._native("plane_section", "plane_section")
+        faces = fn(solid, [float(c) for c in origin], [float(c) for c in normal])
+        return section_result(self, list(faces))
+
+    def extrude(self, profile: ShapeHandle, vector) -> ShapeHandle:
+        # Along the face normal: the native prism. Oblique: exact for a polygonal face (its
+        # bottom, top and side quads welded into a solid); anything else needs a prism binding.
+        import numpy as np
+
+        v = np.asarray([float(c) for c in vector])
+        length = float(np.linalg.norm(v))
+        if length == 0.0:
+            raise ValueError("extrude: zero vector")
+        plane = self.face_plane(profile)
+        if plane is not None:
+            n = np.asarray([float(c) for c in plane[1]])
+        elif self.is_planar_face(profile):
+            # face_plane answers polygon-bounded faces only: Newell's normal of the outer vertices.
+            pts = np.asarray(self.wire_points(self.wires(profile)[0]), dtype=float)
+            n = sum(np.cross(a, b) for a, b in zip(pts, np.roll(pts, -1, axis=0)))
+            n = n / np.linalg.norm(n)
+        else:
+            raise ValueError("extrude: the profile is not a planar face")
+        if abs(abs(float(np.dot(n, v))) / length - 1.0) < 1e-9:
+            fn = self._native("extrude", "extrude_face_along_normal")
+            c0 = np.asarray([float(c) for c in self.center_of_mass(profile)])
+            for t in (length, -length):
+                solid = fn(profile, t)
+                if self.solids(solid):
+                    c = np.asarray([float(x) for x in self.center_of_mass(solid)])
+                    if float(np.dot(c - c0, v)) > 0.0:
+                        return solid
+            raise RuntimeError("extrude: adacpp.cad.extrude_face_along_normal gave no solid")
+        if len(self.wires(profile)) == 1:
+            pts = np.asarray(self.wire_points(self.wires(profile)[0]), dtype=float)
+            newell = sum(np.cross(a, b) for a, b in zip(pts, np.roll(pts, -1, axis=0)))
+            if abs(0.5 * float(np.linalg.norm(newell)) - float(self.area(profile))) <= 1e-9 * max(
+                1.0, self.area(profile)
+            ):
+                top = pts + v
+                m = len(pts)
+                polys = [pts.tolist(), top[::-1].tolist()]
+                polys += [
+                    [pts[i].tolist(), pts[(i + 1) % m].tolist(), top[(i + 1) % m].tolist(), top[i].tolist()]
+                    for i in range(m)
+                ]
+                return self._native("extrude", "solid_from_polygons")(polys, 1e-7)
+        raise NotImplementedError(
+            "adacpp: extrude of a curved or holed face along an oblique vector needs a prism binding (adacpp.cad.extrude)"
+        )
+
+    def face_from_loops(self, loops: list) -> ShapeHandle:
+        # build_planar_face takes edge records (line [0, a, b], arc [1, start, mid, end]) in the
+        # face's own frame: the loops are mapped into the plane Newell's normal gives.
+        import numpy as np
+
+        from ada.cad.partition import loops_plane, segment_points
+
+        fn = self._native("face_from_loops", "build_planar_face")
+        origin, n, x = loops_plane(loops)
+        y = np.cross(n, x)
+
+        def _records(loop):
+            recs = []
+            for seg in loop:
+                kind, pts = segment_points(seg)
+                loc = []
+                for p in pts:
+                    d = np.asarray(p) - origin
+                    loc += [float(np.dot(d, x)), float(np.dot(d, y)), 0.0]
+                recs.append([0.0 if kind == "line" else 1.0, *loc])
+            return recs
+
+        return fn(_records(loops[0]), [_records(lp) for lp in loops[1:]], origin.tolist(), n.tolist(), x.tolist())
+
+    def solid_from_faces(self, faces: list[ShapeHandle], tolerance: float = 1e-6) -> ShapeHandle:
+        from ada.cad.partition import generic_solid_from_faces
+
+        return generic_solid_from_faces(self, faces, tolerance)
+
+    def mass_props(self, shapes: list[ShapeHandle]) -> MassProps:
+        from ada.cad.partition import generic_mass_props
+
+        return generic_mass_props(self, list(shapes))
+
+    def classify_points(self, solid: ShapeHandle, points, tol: float = 1e-7) -> "np.ndarray":
+        import numpy as np
+
+        from ada.cad.partition import TOPABS_TO_POINT
+
+        clf = self._native("classify_points", "SolidClassifier")(solid)
+        pts = np.asarray(points, dtype=float).reshape(-1, 3)
+        states = clf.states(pts.tolist(), float(tol))
+        return np.asarray([TOPABS_TO_POINT[int(s)] for s in states], dtype=np.int8)
+
+    def face_infos(self, shape: ShapeHandle) -> list[FaceInfo]:
+        from ada.cad.partition import generic_face_infos
+
+        return generic_face_infos(self, shape)
+
+    def edge_infos(self, shape: ShapeHandle) -> list[EdgeInfo]:
+        raise NotImplementedError(f"adacpp: edge_infos {self.PARTITION_UNSUPPORTED['edge_infos']}")
+
+    def check_shape(self, shape: ShapeHandle) -> ShapeCheck:
+        from ada.cad.partition import generic_check_shape
+
+        return generic_check_shape(self, shape)
+
+    def shares_face(self, a: list[ShapeHandle], b: list[ShapeHandle]) -> bool:
+        return bool(self._native("shares_face", "shares_face")(list(a), list(b)))
+
+    def shell_closed(self, shape: ShapeHandle) -> bool:
+        return bool(self._native("shell_closed", "shell_closed")(shape))
+
+    def max_tolerance(self, shape: ShapeHandle) -> float:
+        return float(self._native("max_tolerance", "max_tolerance")(shape))
+
+    def heal(self, shape: ShapeHandle, tolerance: float) -> ShapeHandle:
+        raise NotImplementedError(f"adacpp: heal {self.PARTITION_UNSUPPORTED['heal']}")
+
+    def tighten_tolerance(self, shape: ShapeHandle, target: float = 1e-7) -> "tuple[ShapeHandle, float]":
+        new, _valid = self._native("tighten_tolerance", "tighten_tolerance")(shape, float(target))
+        return new, self.max_tolerance(new)
+
+    def defeature(self, shape: ShapeHandle, faces: list[ShapeHandle]) -> ShapeHandle:
+        raise NotImplementedError(f"adacpp: defeature {self.PARTITION_UNSUPPORTED['defeature']}")
+
+    def partition_state(self, cells: list[ShapeHandle], tolerance: float = 0.0, rtol: float = 5e-5) -> PartitionState:
+        from ada.cad.partition import AdacppPartitionState
+
+        for feature in self.PARTITION_NATIVE["partition_state"]:
+            self._native("partition_state", feature)
+        return AdacppPartitionState(self, cells, tolerance, rtol)
+
 
 def select_backend(prefer: str | None = None) -> CadBackend:
     """Pick a CAD backend.
@@ -2672,6 +2912,22 @@ __all__ = [
     "reset_active_backend",
     "select_backend",
     "to_occ_shape",
+    # partition / hex-mesh verbs (ada.cad.partition)
+    "PARTITION_METHODS",
+    "POINT_IN",
+    "POINT_ON",
+    "POINT_OUT",
+    "POINT_UNKNOWN",
+    "EdgeInfo",
+    "FaceInfo",
+    "FragmentResult",
+    "GenericPartitionState",
+    "MassProps",
+    "PartitionOpsNotImplemented",
+    "PartitionState",
+    "SectionResult",
+    "ShapeCheck",
+    "SplitResult",
     # registry / config
     "CadBackendName",
     "CadConfig",

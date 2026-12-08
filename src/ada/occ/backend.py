@@ -1461,3 +1461,248 @@ class OccBackend:
         unify = ShapeUpgrade_UnifySameDomain(shape, True, True, False)
         unify.Build()
         return unify.Shape()
+
+    # --- partition / hex-mesh verbs (hexpipe stage 1; see ada.cad.partition) ----------------
+
+    def deserialize_brep(self, text: str) -> ShapeHandle:
+        return self.deserialize(text)
+
+    def fragment(self, shapes: list, tolerance: float = 0.0):
+        from OCC.Core.BOPAlgo import BOPAlgo_Builder
+        from OCC.Core.TopAbs import TopAbs_SOLID
+        from OCC.Core.TopExp import topexp
+        from OCC.Core.TopTools import TopTools_IndexedMapOfShape
+
+        from ada.cad.partition import FragmentResult
+
+        shapes = list(shapes)
+        if len(shapes) < 2:
+            pieces = [p for s in shapes for p in (self.solids(s) or [s])]
+            return FragmentResult(pieces=pieces, origins=[(0,)] * len(pieces))
+        b = BOPAlgo_Builder()
+        for s in shapes:
+            b.AddArgument(s)
+        b.SetNonDestructive(True)
+        if tolerance and tolerance > 0:
+            b.SetFuzzyValue(float(tolerance))
+        b.Perform()
+        if b.HasErrors():
+            raise _bop_error("fragment", "BOPAlgo_Builder", b)
+        pmap = TopTools_IndexedMapOfShape()
+        topexp.MapShapes(b.Shape(), TopAbs_SOLID, pmap)
+        origins: list[set] = [set() for _ in range(pmap.Size())]
+        for i, s in enumerate(shapes):
+            for solid in self._TopologyExplorer(s).solids():
+                mods = b.Modified(solid)
+                images = list(mods) if mods is not None and mods.Size() > 0 else []
+                if not images and not b.IsDeleted(solid):
+                    images = [solid]
+                for im in images:
+                    if pmap.Contains(im):
+                        origins[pmap.FindIndex(im) - 1].add(i)
+        pieces = [pmap.FindKey(k + 1) for k in range(pmap.Size())]
+        return FragmentResult(pieces=pieces, origins=[tuple(sorted(o)) for o in origins])
+
+    def split_by_plane(self, solid: ShapeHandle, origin, normal, extent=None, tolerance: float = 0.0) -> list:
+        from ada.cad.partition import generic_split_by_plane
+
+        return generic_split_by_plane(self, solid, origin, normal, extent, tolerance)
+
+    def plane_section(self, solid: ShapeHandle, origin, normal):
+        from ada.cad.partition import section_result
+
+        x0, y0, z0, x1, y1, z1 = self.bbox(solid, optimal=False)
+        size = 2.0 * ((x1 - x0) ** 2 + (y1 - y0) ** 2 + (z1 - z0) ** 2) ** 0.5 + 1.0
+        size += max(abs(float(c)) for c in origin)
+        return section_result(self, self.faces(self.section_with_plane(solid, origin, normal, size)))
+
+    def extrude(self, profile: ShapeHandle, vector) -> ShapeHandle:
+        from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakePrism
+        from OCC.Core.gp import gp_Vec
+
+        mk = BRepPrimAPI_MakePrism(profile, gp_Vec(*(float(c) for c in vector)))
+        mk.Build()
+        if not mk.IsDone():
+            raise RuntimeError("extrude: BRepPrimAPI_MakePrism failed")
+        return mk.Shape()
+
+    def face_from_loops(self, loops: list) -> ShapeHandle:
+        from OCC.Core.BRepBuilderAPI import (
+            BRepBuilderAPI_MakeEdge,
+            BRepBuilderAPI_MakeFace,
+            BRepBuilderAPI_MakeWire,
+        )
+        from OCC.Core.GC import GC_MakeArcOfCircle
+        from OCC.Core.gp import gp_Pnt
+        from OCC.Core.ShapeFix import ShapeFix_Face
+
+        from ada.cad.partition import segment_points
+
+        def _wire(loop):
+            mw = BRepBuilderAPI_MakeWire()
+            for seg in loop:
+                kind, pts = segment_points(seg)
+                p = [gp_Pnt(*c) for c in pts]
+                if kind == "line":
+                    mw.Add(BRepBuilderAPI_MakeEdge(p[0], p[1]).Edge())
+                else:
+                    mw.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(p[0], p[1], p[2]).Value()).Edge())
+            if not mw.IsDone():
+                raise ValueError("face_from_loops: a loop does not close into a wire")
+            return mw.Wire()
+
+        def _face(loop):
+            mf = BRepBuilderAPI_MakeFace(_wire(loop), True)
+            if not mf.IsDone():
+                raise ValueError("face_from_loops: a loop makes no planar face")
+            fix = ShapeFix_Face(mf.Face())
+            fix.Perform()
+            return fix.Face()
+
+        # Holes are cut out of the outer face, so their winding does not matter.
+        face = _face(loops[0])
+        for loop in loops[1:]:
+            face = self.faces(self._BRepAlgoAPI_Cut(face, _face(loop)).Shape())[0]
+        return face
+
+    def solid_from_faces(self, faces: list, tolerance: float = 1e-6) -> ShapeHandle:
+        from ada.cad.partition import generic_solid_from_faces
+
+        return generic_solid_from_faces(self, faces, tolerance)
+
+    def mass_props(self, shapes: list):
+        from ada.cad.partition import generic_mass_props
+
+        return generic_mass_props(self, list(shapes))
+
+    def classify_points(self, solid: ShapeHandle, points, tol: float = 1e-7):
+        import numpy as np
+        from OCC.Core.BRepClass3d import BRepClass3d_SolidClassifier
+        from OCC.Core.gp import gp_Pnt
+
+        from ada.cad.partition import TOPABS_TO_POINT
+
+        pts = np.asarray(points, dtype=float).reshape(-1, 3)
+        clf = BRepClass3d_SolidClassifier(solid)
+        out = np.empty(len(pts), dtype=np.int8)
+        for i, p in enumerate(pts):
+            clf.Perform(gp_Pnt(*p), float(tol))
+            out[i] = TOPABS_TO_POINT[int(clf.State())]
+        return out
+
+    def face_infos(self, shape: ShapeHandle) -> list:
+        from ada.cad.partition import generic_face_infos
+
+        infos = generic_face_infos(self, shape)
+        faces = self.faces(shape)
+        for info in infos:
+            if info.kind == "cylinder":
+                ax = self._BRepAdaptor_Surface(faces[info.index]).Cylinder()
+                loc, d = ax.Axis().Location(), ax.Axis().Direction()
+                info.axis_origin = (loc.X(), loc.Y(), loc.Z())
+                info.axis = (d.X(), d.Y(), d.Z())
+                info.radius = float(ax.Radius())
+        return infos
+
+    def edge_infos(self, shape: ShapeHandle) -> list:
+        from OCC.Core.BRepAdaptor import BRepAdaptor_Curve
+        from OCC.Core.BRepGProp import brepgprop
+        from OCC.Core.GeomAbs import GeomAbs_Circle, GeomAbs_Line
+        from OCC.Core.GProp import GProp_GProps
+
+        from ada.cad.partition import EdgeInfo
+
+        def _t(p):
+            return (p.X(), p.Y(), p.Z())
+
+        out = []
+        for i, e in enumerate(self.edges(shape)):
+            c = BRepAdaptor_Curve(e)
+            u0, u1 = c.FirstParameter(), c.LastParameter()
+            props = GProp_GProps()
+            brepgprop.LinearProperties(e, props)
+            kind = {GeomAbs_Line: "line", GeomAbs_Circle: "circle"}.get(c.GetType(), "other")
+            info = EdgeInfo(
+                i, kind, _t(c.Value(u0)), _t(c.Value(u1)), float(props.Mass()), _t(c.Value(0.5 * (u0 + u1)))
+            )
+            if kind == "circle":
+                circ = c.Circle()
+                info.centre, info.radius = _t(circ.Location()), float(circ.Radius())
+            out.append(info)
+        return out
+
+    def check_shape(self, shape: ShapeHandle):
+        from ada.cad.partition import generic_check_shape
+
+        return generic_check_shape(self, shape)
+
+    def shares_face(self, a: list, b: list) -> bool:
+        # The same face (TShape + Location, orientation ignored), not a coincident copy.
+        from OCC.Core.TopAbs import TopAbs_FACE
+        from OCC.Core.TopExp import topexp
+        from OCC.Core.TopTools import TopTools_IndexedMapOfShape
+
+        fmap = TopTools_IndexedMapOfShape()
+        for s in a:
+            topexp.MapShapes(s, TopAbs_FACE, fmap)
+        return any(fmap.Contains(f) for s in b for f in self._TopologyExplorer(s).faces())
+
+    def shell_closed(self, shape: ShapeHandle) -> bool:
+        # Every (non-degenerate) edge used an even number of times by the faces: no free edge.
+        from OCC.Core.TopAbs import TopAbs_EDGE, TopAbs_FACE
+        from OCC.Core.TopExp import TopExp_Explorer, topexp
+        from OCC.Core.TopTools import TopTools_IndexedMapOfShape
+
+        emap = TopTools_IndexedMapOfShape()
+        topexp.MapShapes(shape, TopAbs_EDGE, emap)
+        counts = [0] * emap.Size()
+        fexp = TopExp_Explorer(shape, TopAbs_FACE)
+        while fexp.More():
+            eexp = TopExp_Explorer(fexp.Current(), TopAbs_EDGE)
+            while eexp.More():
+                counts[emap.FindIndex(eexp.Current()) - 1] += 1
+                eexp.Next()
+            fexp.Next()
+        return all(n % 2 == 0 or self._BRep_Tool.Degenerated(emap.FindKey(k + 1)) for k, n in enumerate(counts))
+
+    def max_tolerance(self, shape: ShapeHandle) -> float:
+        from OCC.Core.ShapeAnalysis import ShapeAnalysis_ShapeTolerance
+
+        return float(ShapeAnalysis_ShapeTolerance().Tolerance(shape, 1))
+
+    def heal(self, shape: ShapeHandle, tolerance: float) -> ShapeHandle:
+        from OCC.Core.ShapeFix import ShapeFix_Shape
+
+        fix = ShapeFix_Shape(shape)
+        fix.SetPrecision(float(tolerance))
+        fix.SetMaxTolerance(float(tolerance))
+        fix.Perform()
+        return fix.Shape()
+
+    def tighten_tolerance(self, shape: ShapeHandle, target: float = 1e-7):
+        from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_Copy
+        from OCC.Core.BRepLib import breplib
+        from OCC.Core.ShapeFix import ShapeFix_ShapeTolerance
+
+        cp = BRepBuilderAPI_Copy(shape, True).Shape()
+        ShapeFix_ShapeTolerance().SetTolerance(cp, float(target))
+        breplib.SameParameter(cp, float(target), True)
+        breplib.UpdateTolerances(cp, False)
+        return cp, self.max_tolerance(cp)
+
+    def defeature(self, shape: ShapeHandle, faces: list) -> ShapeHandle:
+        from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Defeaturing
+
+        d = BRepAlgoAPI_Defeaturing()
+        d.SetShape(shape)
+        for f in faces:
+            d.AddFaceToRemove(f)
+        d.Build()
+        if not d.IsDone() or d.HasErrors():
+            raise _bop_error("defeature", "BRepAlgoAPI_Defeaturing", d)
+        return d.Shape()
+
+    def partition_state(self, cells: list, tolerance: float = 0.0, rtol: float = 5e-5):
+        from ada.cad.partition import GenericPartitionState
+
+        return GenericPartitionState(self, cells, tolerance, rtol)
