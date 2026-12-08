@@ -1096,7 +1096,11 @@ class AdacppBackend:
         import ada.geom.curves as cu
         import ada.geom.surfaces as su
         from ada.geom.booleans import BoolOpEnum
-        from ada.geom.sweep_frames import arc_center_normal, directrix_segments, profile_loops_2d
+        from ada.geom.sweep_frames import (
+            arc_center_normal,
+            directrix_segments,
+            profile_loops_2d,
+        )
 
         if area.profile_type != su.ProfileType.AREA:
             return None
@@ -1350,7 +1354,11 @@ class AdacppBackend:
                     check = _exact_fixed_reference_frames(g.directrix, g.fixed_reference)
                 except (NotImplementedError, ValueError):
                     pass
-            exact = self._exact_planar_sweep(g, area, *check)
+            try:
+                exact = self._exact_planar_sweep(g, area, *check)
+            except Exception as exc:  # noqa: BLE001 - a kernel refusal (an open profile, ...): loft
+                logger.warning("AdacppBackend: exact sweep failed (%s); lofting the sweep instead", exc)
+                exact = None
             if exact is not None:
                 return exact
         if len(origins) < 2:
