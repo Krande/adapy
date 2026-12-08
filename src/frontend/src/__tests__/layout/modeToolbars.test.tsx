@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-await import("../fixtures/panelRealm");
+const { setServerState } = await import("../fixtures/panelRealm");
 
 const React = (await import("react")).default;
 const { renderToStaticMarkup } = await import("react-dom/server");
@@ -26,6 +26,7 @@ const { useModelState } = await import("@/state/modelState");
 const P = await import("@/utils/scene/fea/playbackActions");
 const V = await import("@/viewer-core");
 const { readFileSync } = await import("node:fs");
+const { useTopologyViewStore } = await import("@/state/topologyViewStore");
 
 const html = (el: React.ReactElement) => renderToStaticMarkup(React.createElement(AdaViewerProvider, null, el));
 const run = (id: string) => assert.ok(C.runCommand(id), `${id} ran`);
@@ -93,6 +94,54 @@ test("playback commands are refused without a result, and drive the store with o
   run(ID.stepForward);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(useFeaAnimationStore.getState().stepIndex, 0, "the step after the last wraps to the first");
+  C.resetCommands();
+});
+
+test("the step slider's visibility follows the SESSION's result, never the live colour-by field", async () => {
+  setup();
+  // renderToStaticMarkup reads a zustand store's INITIAL snapshot, not its live one -- the
+  // other tests in this file that render a loaded toolbar (`setServerState`'s own doc comment,
+  // `../fixtures/panelRealm.ts`) mirror every patch into it the same way.
+  const set = (patch: Partial<import("@/state/feaAnimationStore").FeaAnimationState>) =>
+    setServerState(useFeaAnimationStore, patch);
+
+  // No session at all: no slider.
+  assert.doesNotMatch(html(React.createElement(T.PlaybackToolbar)), /aria-label="Result step"/, "no session yet");
+
+  // A multi-step result manifest, with one "property" field (a colour-by material/section/
+  // thickness colouring, always a single step) alongside the real multi-step one.
+  const manifest = {
+    fields: [
+      { category: "property", n_steps: 1 },
+      { category: "displacement", n_steps: 5 },
+    ],
+  } as unknown as import("@/services/viewerApi").FeaManifest;
+  set({ sessionActive: true, manifest, nSteps: 5 }); // the live field: the real, multi-step one is on screen right now
+  assert.match(html(React.createElement(T.PlaybackToolbar)), /aria-label="Result step"/, "shown: the session has a multi-step result");
+
+  // Colour by the property field: the LIVE field collapses to one step (as a property field
+  // always does), but the slider must stay visible -- the session's result still has 5 -- and
+  // disable itself instead of vanishing.
+  set({ nSteps: 1 });
+  const propertyPicked = html(React.createElement(T.PlaybackToolbar));
+  assert.match(propertyPicked, /aria-label="Result step"/, "still shown: picking a property colour-by must not hide it");
+  assert.match(propertyPicked, /disabled=""[^>]*aria-label="Result step"/, "disabled while nothing to step through right now");
+
+  // Back to the real field: enabled again.
+  set({ nSteps: 5 });
+  assert.doesNotMatch(
+    html(React.createElement(T.PlaybackToolbar)),
+    /disabled=""[^>]*aria-label="Result step"/,
+    "re-enabled once a steppable field is shown again",
+  );
+
+  // A session whose only fields are single-step (no real multi-step result at all): never shown,
+  // whatever `nSteps` a property field's own paint happens to leave behind.
+  set({ manifest: { fields: [{ category: "property", n_steps: 1 }] } as unknown as import("@/services/viewerApi").FeaManifest, nSteps: 1 });
+  assert.doesNotMatch(html(React.createElement(T.PlaybackToolbar)), /aria-label="Result step"/, "no real multi-step result in this session");
+
+  useFeaAnimationStore.getState().reset();
+  set({ sessionActive: false, manifest: null, nSteps: 0 });
   C.resetCommands();
 });
 
@@ -215,15 +264,87 @@ test("the Desktop UI's modes name core toolbars that exist", () => {
   const named = modes.flatMap((m) => m.toolbars ?? []);
   assert.ok(named.includes("playback") && named.includes("section") && named.includes("representation"));
   for (const id of named) assert.ok((M.CORE_MODE_TOOLBAR_IDS as readonly string[]).includes(id), id);
-  assert.deepEqual(modes.find((m) => m.id === Mode.FemResults)!.toolbars, ["playback", "representation", "colorBy"]);
+  assert.deepEqual(modes.find((m) => m.id === Mode.FemResults)!.toolbars, ["playback", "representation", "colorBy", "view", "mass"]);
+});
+
+test("a plugin's own mode can ask for core's ready-made toolbars too (PluginModeSpec.toolbars, 1.48.0)", async () => {
+  const { registerPlugin } = await import("@/plugins/registry");
+  const { shellModes } = await import("@/layout/ComposedLayout");
+  registerPlugin({
+    id: "toolbars-seam-test",
+    version: "1.0.0",
+    coreApiRange: ">=1.48 <2.0",
+    modes: [{ id: "toolbars-seam-test-mode", label: "T", toolbars: ["view"] }],
+  });
+  // A shell with at least one of its own modes, so `shellModes` merges the plugins' in too
+  // (`shellModes`'s own early return: no modes of its own means no plugin modes either).
+  const own = shellModes({ id: "s", label: "S", layout: { modes: [{ id: Mode.TopologyOutput }] } } as never);
+  const plugin = own.find((m) => m.id === "toolbars-seam-test-mode")!;
+  assert.deepEqual(plugin.toolbars, ["view"], "the plugin's own toolbars list reaches the merged ShellMode, same as a shell's own mode's");
 });
 
 test("the facade publishes the toolbars, and the API version moved with them", () => {
   assert.equal(V.VIEWER_CORE_API_VERSION, V.PLUGIN_API_VERSION);
-  assert.deepEqual([...V.CORE_MODE_TOOLBAR_IDS], ["playback", "section", "representation", "colorBy", "build"]);
+  assert.deepEqual([...V.CORE_MODE_TOOLBAR_IDS], ["playback", "section", "representation", "colorBy", "view", "build", "mass"]);
   // The layout entry imports every panel (and their styles), so its exports are read from the source.
   const facade = readFileSync(new URL("../../viewer-core/layout.ts", import.meta.url), "utf8");
-  for (const name of ["PlaybackToolbar", "SectionToolbar", "RepresentationToolbar", "CoreModeToolbars", "CommandButton"]) {
+  for (const name of ["PlaybackToolbar", "SectionToolbar", "RepresentationToolbar", "ViewToolbar", "MassToolbar", "CoreModeToolbars", "CommandButton"]) {
     assert.match(facade, new RegExp(`\\b${name}\\b[^;]*from "@/layout/ModeToolbars"`), `${name} is exported`);
   }
+});
+
+test("the View toolbar picks Default/Transparent through setTopologyViewMode, and Topology Output places it", async () => {
+  setup();
+  useTopologyViewStore.setState({ mode: "default" });
+  try {
+    const out = html(React.createElement(T.ViewToolbar));
+    assert.match(out, /data-mode-toolbar="view"/);
+    assert.match(out, /<option[^>]*value="default"[^>]*>Default</);
+    assert.match(out, /<option[^>]*value="transparent"[^>]*>Transparent</);
+
+    assert.ok(C.getCommand(ID.topologyTransparentView), "a palette/menu command exists too");
+    assert.equal(C.getCommand(ID.topologyTransparentView)!.checked?.(), false);
+    // The command's run() loads utils/scene/topologyTransparentView.ts by dynamic import (same
+    // code-splitting reason ID.edges does); let that microtask settle before reading the store.
+    run(ID.topologyTransparentView);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(useTopologyViewStore.getState().mode, "transparent");
+    assert.equal(C.getCommand(ID.topologyTransparentView)!.checked?.(), true);
+    run(ID.topologyTransparentView);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(useTopologyViewStore.getState().mode, "default");
+  } finally {
+    useTopologyViewStore.setState({ mode: "default" });
+    C.resetCommands();
+  }
+
+  const topologyOutput = D.desktopUiShellSpec().layout!.modes!.find((m) => m.id === Mode.TopologyOutput)!;
+  assert.ok(topologyOutput.toolbars!.includes("view"), "Topology Output places the View toolbar");
+});
+
+test("the Mass toolbar toggles the overlay through ID.massOverlay, and both Topology Output and Fem > Model/Results place it", async () => {
+  setup();
+  const { useMassOverlayStore } = await import("@/state/massStore");
+  useMassOverlayStore.setState({ enabled: false, included: {} });
+  try {
+    const out = html(React.createElement(T.MassToolbar));
+    assert.match(out, /data-mode-toolbar="mass"/);
+    assert.match(out, />Mass</, "the button shows its own label, it has no icon");
+
+    assert.ok(C.getCommand(ID.massOverlay), "a palette/menu command exists too");
+    assert.equal(C.getCommand(ID.massOverlay)!.checked?.(), false);
+    run(ID.massOverlay);
+    assert.equal(useMassOverlayStore.getState().enabled, true);
+    assert.equal(C.getCommand(ID.massOverlay)!.checked?.(), true);
+    run(ID.massOverlay);
+    assert.equal(useMassOverlayStore.getState().enabled, false);
+  } finally {
+    useMassOverlayStore.setState({ enabled: false, included: {} });
+    C.resetCommands();
+  }
+
+  const topologyOutput = D.desktopUiShellSpec().layout!.modes!.find((m) => m.id === Mode.TopologyOutput)!;
+  const femResults = D.desktopUiShellSpec().layout!.modes!.find((m) => m.id === Mode.FemResults)!;
+  assert.ok(topologyOutput.toolbars!.includes("mass"), "Topology Output places the Mass toolbar");
+  assert.ok(femResults.toolbars!.includes("mass"), "Fem > Model/Results share one mode and toolbar (simPanelTabs.ts), so this covers both tabs");
 });

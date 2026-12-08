@@ -154,6 +154,85 @@ test("rebuildRefs itself applies the current hide state to the freshly-built mes
   });
 });
 
+// Topology Input's per-kind "Show" toggles (kindVisibility.ts): independent of hide/unhide --
+// a kind toggle never touches hiddenRefIds, and Hide/Unhide all never touch the kind toggle.
+
+function withKindRef(key: string | undefined, run: (ctx: Ctx) => void): void {
+  st().open("m", "Model", 1, doc);
+  const off = registerBuilderRefs({
+    owner: "hide-test",
+    visibilityKind: key ? { key, label: "Loads" } : undefined,
+    project: (extras) =>
+      ((extras.boxes as { origin: Vec3; size: Vec3 }[] | undefined) ?? []).map((b) => ({
+        key: "r",
+        name: "r",
+        kindLabel: "Box",
+        origin: b.origin,
+        size: b.size,
+        edit: { move: true, resize: true },
+      })),
+  });
+  const ctx = makeCtx();
+  rebuildRefs(ctx);
+  ctx.refsGroup.updateMatrixWorld(true);
+  try {
+    run(ctx);
+  } finally {
+    off();
+    st().close();
+  }
+}
+
+test("a ref whose provider's own kind toggle is off is invisible and unpickable, same as a hidden one", async () => {
+  const { useKindVisibilityStore } = await import("@/state/kindVisibilityStore");
+  withKindRef("loads", (ctx) => {
+    try {
+      setPointer(ctx, ev(screenX(1.2)));
+      assert.ok(pickRefMesh(ctx), "on by default: picked");
+
+      useKindVisibilityStore.getState().setKindVisible("loads", false);
+      applyRefVisibility(ctx);
+      assert.equal(ctx.refMeshById.get(REF)?.visible, false);
+      setPointer(ctx, ev(screenX(1.2)));
+      assert.equal(pickRefMesh(ctx), null, "kind off: the click falls through, same as a hidden ref");
+    } finally {
+      useKindVisibilityStore.getState().setKindVisible("loads", true);
+    }
+  });
+});
+
+test("a kind toggle never touches hiddenRefIds, and Unhide all never touches the kind toggle", async () => {
+  const { useKindVisibilityStore, kindVisible } = await import("@/state/kindVisibilityStore");
+  withKindRef("loads", (ctx) => {
+    try {
+      useKindVisibilityStore.getState().setKindVisible("loads", false);
+      assert.deepEqual(st().hiddenRefIds, [], "the kind toggle alone never files a hide");
+
+      st().hideCells([REF]);
+      st().unhideAllCells();
+      assert.equal(kindVisible("loads"), false, "Unhide all clears the hidden set, never the kind toggle");
+      applyRefVisibility(ctx);
+      assert.equal(ctx.refMeshById.get(REF)?.visible, false, "still invisible: the kind is still off");
+    } finally {
+      useKindVisibilityStore.getState().setKindVisible("loads", true);
+    }
+  });
+});
+
+test("a ref whose provider never opted into a kind toggle is never gated by one", async () => {
+  const { useKindVisibilityStore } = await import("@/state/kindVisibilityStore");
+  withKindRef(undefined, (ctx) => {
+    try {
+      // Turning off a toggle this provider never asked for must not reach it at all.
+      useKindVisibilityStore.getState().setKindVisible("loads", false);
+      applyRefVisibility(ctx);
+      assert.equal(ctx.refMeshById.get(REF)?.visible, true);
+    } finally {
+      useKindVisibilityStore.getState().setKindVisible("loads", true);
+    }
+  });
+});
+
 // Shift+H while comparing: a lingering Input pick must not hide a builder item while the
 // shell is showing a scene pick instead (Output, Fabrication) -- the key should fall through
 // unclaimed to the global mesh-range hide.

@@ -153,6 +153,10 @@ test("the root entry point re-exports only the dependency-free leaves", () => {
     "@/utils/cellbuilder/blueprintColours",
     // The builder refs' types (type-only here; the module's own imports are types too).
     "@/state/cellbuilder/refsSlice",
+    // Topology Input's per-kind "Show" toggles: a plain persisted store (zustand + localStorage,
+    // no DOM/scene) and its pure classification rule (type-only imports of the builder's types).
+    "@/state/kindVisibilityStore",
+    "@/utils/cellbuilder/kindVisibility",
     // Builder cell-menu items: a plain module-level registry, no store or DOM (unlike builder
     // refs, which need the store to refresh their projection).
     "@/plugins/builderCellMenuItems",
@@ -164,6 +168,8 @@ test("the root entry point re-exports only the dependency-free leaves", () => {
     "@/utils/weldTypeNames",
     // Settings profile sections: the registry and its types only, no imports at all.
     "@/utils/settings/settingsProfile",
+    // The group-colour-override read seam (1.48.0): a plain zustand store, no DOM/three.js.
+    "@/state/cellbuilder/groupViewStore",
   ];
   const specs = importSpecifiers(readFileSync(join(facadeDir, "index.ts"), "utf8"));
   const offenders = specs.filter((s) => !DEP_FREE_LEAVES.includes(s));

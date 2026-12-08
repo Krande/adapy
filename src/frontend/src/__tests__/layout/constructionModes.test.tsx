@@ -41,7 +41,10 @@ test("the simulation cells' default behaviour, and a UI's declared fields over i
   const merged = Modes.withCoreBehaviour(Mode.ConstructionRobotSim, { builder: "compare" })!;
   assert.equal(merged.builder, "compare", "the UI's field wins");
   assert.equal(merged.sceneColor, "own", "core's default for the rest");
-  assert.equal(Modes.withCoreBehaviour(Mode.TopologyOutput, undefined), undefined, "a mode without a default keeps none");
+  assert.equal(Modes.withCoreBehaviour(Mode.FemResults, undefined), undefined, "a mode without a default keeps none");
+  // Topology Output/Input show no FEA mesh at all -- core's own default for them now too.
+  assert.equal(Modes.withCoreBehaviour(Mode.TopologyOutput, undefined)?.feaMesh, false);
+  assert.equal(Modes.withCoreBehaviour(Mode.TopologyInput, undefined)?.feaMesh, false);
 
   const [robot] = shellModes({ id: "t", label: "T", layout: { modes: [{ id: Mode.ConstructionRobotSim }] } } as never);
   M.setShellModes([robot], robot.id);

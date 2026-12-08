@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { CORE_MODES, MODE_GROUPS, Mode, ModeGroup, coreModeDef, isCoreMode } = await import("@/layout/modes");
+const { CORE_MODES, MODE_GROUPS, Mode, ModeGroup, coreModeDef, isCoreMode, withCoreBehaviour } = await import("@/layout/modes");
 const M = await import("@/layout/shellModes");
 const { initialShellMode } = M;
 const D = await import("@/layout/desktop/desktopShell");
@@ -86,6 +86,33 @@ test("a declared behaviour wins over a mode's older flags", () => {
   const flagsOnly = mode("b", undefined, { ownsSceneColor: true, showsDeformation: false });
   assert.equal(M.modeOwnsSceneColor(flagsOnly as never), true);
   assert.equal(M.modeShowsDeformation(flagsOnly as never), false);
+});
+
+test("Topology Input/Output show no FEA mesh at all; a mode that says nothing (Fem Model, Fem Results) does", () => {
+  assert.equal(coreModeDef(Mode.TopologyInput)?.behaviour?.feaMesh, false);
+  assert.equal(coreModeDef(Mode.TopologyOutput)?.behaviour?.feaMesh, false);
+  assert.equal(coreModeDef(Mode.FemModel)?.behaviour?.feaMesh, undefined, "says nothing: defaults true");
+  // The merge a UI runs before `setShellModes` (`ComposedLayout.tsx`'s `withCoreBehaviour`): a UI
+  // that declares nothing for `feaMesh` gets core's own default for the mode, same as `sceneColor`.
+  M.setShellModes(
+    [
+      mode(Mode.TopologyOutput, withCoreBehaviour(Mode.TopologyOutput, undefined) as Record<string, unknown> | undefined),
+      mode(Mode.FemModel, withCoreBehaviour(Mode.FemModel, undefined) as Record<string, unknown> | undefined),
+    ],
+    Mode.TopologyOutput,
+  );
+  try {
+    assert.equal(M.modeShowsFeaMesh(M.activeModeDef()), false, "Topology Output: core's own default, no UI override needed");
+    M.setShellMode(Mode.FemModel);
+    assert.equal(M.modeShowsFeaMesh(M.activeModeDef()), true);
+  } finally {
+    M.setShellModes([]);
+  }
+  assert.equal(M.modeShowsFeaMesh(null), true, "no active mode: the same default as a mode that says nothing");
+  // Independent of scene-colour ownership: a mode can own the colouring and still show the mesh.
+  const ownsAndShows = mode("a", {sceneColor: "own", feaMesh: true});
+  assert.equal(M.modeOwnsSceneColor(ownsAndShows as never), true);
+  assert.equal(M.modeShowsFeaMesh(ownsAndShows as never), true);
 });
 
 test("the state is one store: a switch is seen by its subscribers", () => {

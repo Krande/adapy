@@ -28,6 +28,11 @@ interface Entry {
      *  only those ranges. A segment state is a colour and a hidden flag, with no opacity of its own,
      *  so the instance that draws the rest cannot draw them see-through itself. */
     ghost?: number;
+    /** A batched mesh with Topology Output's Transparent view on (`CustomBatchedMesh.
+     *  setTransparentView`, material slot 3 in the three.js/WebGL path): the translucent instance of
+     *  the same geometry, in its own real colour, that draws only the ranges Transparent view names
+     *  (minus any that are ALSO hidden, which `ghost` above still owns). */
+    transparentGhost?: number;
     // Per-vertex data that changes in place, tracked by identity AND version: applyField installs a
     // fresh morph BufferAttribute on every FEA step, which starts at the version of the one it
     // replaces, so the version alone cannot tell the swap apart.
@@ -364,6 +369,8 @@ export class SceneSync {
     private drop(e: Entry): void {
         if (e.ghost !== undefined) this.r.removeInstance(e.ghost);
         e.ghost = undefined;
+        if (e.transparentGhost !== undefined) this.r.removeInstance(e.transparentGhost);
+        e.transparentGhost = undefined;
         for (const id of e.instances) {
             this.r.removeInstance(id);
             this.byInstance.delete(id);
@@ -868,7 +875,10 @@ export class SceneSync {
                 metalness, roughness, specular, lineWidth, dash, gap,
             );
         }
-        if (obj instanceof CustomBatchedMesh) this.pushGhost(obj, e, flags, influence);
+        if (obj instanceof CustomBatchedMesh) {
+            this.pushGhost(obj, e, flags, influence);
+            this.pushTransparentGhost(obj, e, color, tint, flags, influence, metalness, roughness, specular, lineWidth, dash, gap);
+        }
     }
 
     /** The ghost of a batched mesh whose hidden ranges are drawn see-through: made when they are,
@@ -893,6 +903,39 @@ export class SceneSync {
         this.r.setInstance(e.ghost, this.matrixPtr, color.r, color.g, color.b, opacity, ghostFlags, influence, 0, 1, false, 1, 0, 0);
     }
 
+    /** The ghost of a batched mesh with Topology Output's Transparent view on
+     *  (`CustomBatchedMesh.setTransparentView`): made while it is on at all, placed with the mesh,
+     *  taken away when it is turned off. Unlike `pushGhost`'s flat grey (one shared look for every
+     *  hidden range, on purpose), this one keeps the mesh's own colour and shading -- the same look
+     *  `CustomBatchedMesh.syncTransparentMaterial`'s slot 3 gives the three.js/WebGL path -- only at
+     *  `TRANSPARENT_VIEW_OPACITY` and drawn both-sided. Which ranges it actually draws (Transparent
+     *  view's, minus any also hidden) is decided per segment in `pushSegmentStates`; this only
+     *  owns whether the ghost instance exists. Never picked. */
+    private pushTransparentGhost(
+        obj: CustomBatchedMesh, e: Entry, color: THREE.Color, tint: number, flags: number, influence: number,
+        metalness: number, roughness: number, specular: boolean, lineWidth: number, dash: number, gap: number,
+    ): void {
+        if (!obj.hasTransparentView()) {
+            if (e.transparentGhost !== undefined) {
+                this.r.removeInstance(e.transparentGhost);
+                e.transparentGhost = undefined;
+            }
+            return;
+        }
+        if (e.transparentGhost === undefined) {
+            e.transparentGhost = this.r.addInstance(e.geometry);
+            e.stateVersion = -1; // its segments are written with the mesh's (pushSegmentStates)
+        }
+        const ghostFlags = InstanceFlag.Transparent | InstanceFlag.DoubleSided | InstanceFlag.NoPick |
+            (flags & (InstanceFlag.VertexColors | InstanceFlag.Clipped | InstanceFlag.MorphRelative));
+        // The matrix is still the mesh's, set for its last instance above.
+        this.r.setInstance(
+            e.transparentGhost, this.matrixPtr, color.r * tint, color.g * tint, color.b * tint,
+            CustomBatchedMesh.TRANSPARENT_VIEW_OPACITY, ghostFlags, influence, metalness, roughness, specular,
+            lineWidth, dash, gap,
+        );
+    }
+
     /** Device-pixel width of a fat line (LineMaterial.linewidth, in CSS px unless in world units) or
      *  diameter of a point (PointsMaterial.size without size attenuation); 1 for everything else. */
     private lineWidth(obj: THREE.Object3D, mat: AnyMaterial | undefined): number {
@@ -906,6 +949,7 @@ export class SceneSync {
     private pushSegmentStates(obj: THREE.Object3D, e: Entry): void {
         let packed: Uint32Array | null = null;
         let ghostStates: Uint32Array | null = null;
+        let transparentGhostStates: Uint32Array | null = null;
         if (e.segmentKind === "batched" && obj instanceof CustomBatchedMesh) {
             if (obj.renderStateVersion === e.stateVersion) return;
             e.stateVersion = obj.renderStateVersion;
@@ -914,11 +958,18 @@ export class SceneSync {
             packed = new Uint32Array(ids.length * 2);
             // The ghost draws the hidden ranges, and nothing else (`pushGhost`).
             const ghost = (ghostStates = e.ghost !== undefined ? new Uint32Array(ids.length * 2) : null);
+            // The transparent-view ghost draws Transparent view's own ranges, and nothing else
+            // (`pushTransparentGhost`) -- a range that is ALSO hidden is left to `ghost` above
+            // instead, the same priority `CustomBatchedMesh.updateGroups` gives slot 2 over slot 3.
+            const tGhost = (transparentGhostStates = e.transparentGhost !== undefined ? new Uint32Array(ids.length * 2) : null);
             for (let s = 0; s < ids.length; s++) {
                 const id = ids[s];
-                if (ghost && (!id || !obj.isRangeHidden(id))) ghost[s * 2 + 1] = SegmentFlag.Hidden;
+                const hidden = !!id && obj.isRangeHidden(id);
+                if (ghost && (!id || !hidden)) ghost[s * 2 + 1] = SegmentFlag.Hidden;
+                const transparentView = !hidden && !!id && obj.isRangeTransparentView(id);
+                if (tGhost && !transparentView) tGhost[s * 2 + 1] = SegmentFlag.Hidden;
                 if (!id) continue;
-                if (obj.isRangeHidden(id)) packed[s * 2 + 1] = SegmentFlag.Hidden;
+                if (hidden || transparentView) packed[s * 2 + 1] = SegmentFlag.Hidden;
                 else if (obj.isRangeSelected(id)) {
                     // Lit as three.js lights selectedMaterial (matte), not the model's own material: on a
                     // metallic glTF material the highlight would come out almost black.
@@ -954,6 +1005,10 @@ export class SceneSync {
             if (ghostStates && e.ghost !== undefined) {
                 this.module.HEAPU32.set(ghostStates, p >>> 2);
                 this.r.setSegmentStates(e.ghost, p, ghostStates.length / 2);
+            }
+            if (transparentGhostStates && e.transparentGhost !== undefined) {
+                this.module.HEAPU32.set(transparentGhostStates, p >>> 2);
+                this.r.setSegmentStates(e.transparentGhost, p, transparentGhostStates.length / 2);
             }
         } finally {
             this.module._free(p);

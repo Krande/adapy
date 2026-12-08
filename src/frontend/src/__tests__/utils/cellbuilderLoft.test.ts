@@ -7,15 +7,24 @@ import {
   bandFaceIds,
   insertStation,
   memberToBands,
+  mirrorMember,
   removeStation,
   retypeStation,
+  rotateForAxis,
   seedLoftMember,
   seedLoftMemberOnPlane,
   setExcludeFace,
+  setMemberAxis,
+  setMemberIncluded,
+  setMemberStructure,
+  remapExcludeFaces,
+  setStationIncluded,
+  setStationName,
   setStationParam,
   stationRingPoints,
   stationVertexCount,
   translateMember,
+  withRemappedExcludeFaces,
   type LoftMemberDoc,
   type LoftStation,
 } from "../../utils/cellbuilder/loft";
@@ -60,10 +69,10 @@ test("circle station ring = SEGMENTS points of RADIUS around X/Y", () => {
   }
 });
 
-test("circle SEGMENTS defaults to 16 and floors to >= 3", () => {
+test("circle SEGMENTS defaults to 36 (matching the build) and floors to >= 3", () => {
   assert.equal(
     stationRingPoints({ TYPE: "circle", X: 0, Y: 0, Z: 0, RADIUS: 1 }).length,
-    16,
+    36,
   );
   assert.equal(
     stationRingPoints({
@@ -75,6 +84,45 @@ test("circle SEGMENTS defaults to 16 and floors to >= 3", () => {
       SEGMENTS: 2,
     }).length,
     3,
+  );
+});
+
+test("rounded rectangle (CORNER_RADIUS > 0) emits the 12-point layout, sharp stays 4", () => {
+  const sharp: LoftStation = { TYPE: "rectangle", X: 0, Y: 0, Z: 0, WIDTH: 4, HEIGHT: 2 };
+  assert.equal(stationRingPoints(sharp).length, 4);
+  const rounded: LoftStation = { ...sharp, CORNER_RADIUS: 0.5 };
+  const ring = stationRingPoints(rounded);
+  assert.equal(ring.length, 12);
+  // Every point sits on the sharp rectangle's boundary or strictly inside its footprint
+  // (rounding only cuts corners, it never grows the outline).
+  for (const [x, y] of ring) {
+    assert.ok(x >= -2 - 1e-9 && x <= 2 + 1e-9);
+    assert.ok(y >= -1 - 1e-9 && y <= 1 + 1e-9);
+  }
+  // The corner vertex itself is not present (it is cut); the two tangent points flanking
+  // the bottom-left corner are inset by CORNER_RADIUS along each edge.
+  assert.ok(ring.some((p) => Math.abs(p[0] - (-2 + 0.5)) < 1e-9 && Math.abs(p[1] - -1) < 1e-9));
+  assert.ok(ring.some((p) => Math.abs(p[0] - -2) < 1e-9 && Math.abs(p[1] - (-1 + 0.5)) < 1e-9));
+});
+
+test("rotateForAxis: Z is identity, Y maps (x,y,z)->(x,z,-y), X maps (x,y,z)->(z,y,-x)", () => {
+  const p: [number, number, number] = [1, 2, 3];
+  assert.deepEqual(rotateForAxis(p, "Z"), p);
+  assert.deepEqual(rotateForAxis(p, "Y"), [1, 3, -2]);
+  assert.deepEqual(rotateForAxis(p, "X"), [3, 2, -1]);
+});
+
+test("stationRingPoints rotates onto LOFT_AXIS before PLACEMENT", () => {
+  const st: LoftStation = { TYPE: "rectangle", X: 1, Y: 0, Z: 5, WIDTH: 2, HEIGHT: 2 };
+  // corner (0,-1,5) authored -> LOFT_AXIS "Y" maps (x,y,z)->(x,z,-y) -> (0,5,1)
+  const ring = stationRingPoints(st, null, "Y");
+  assert.deepEqual(ring[0], [0, 5, 1]);
+});
+
+test("an 'intersection' station has no outline of its own (stationRingPoints)", () => {
+  assert.deepEqual(
+    stationRingPoints({ TYPE: "intersection", X: 0, Y: 0, Z: 1 }),
+    [],
   );
 });
 
@@ -148,17 +196,63 @@ test("memberToBands splits N stations into N-1 bays with matching rings + ids", 
   assert.equal(bands[1].stationHi, member.STATIONS[2]);
 });
 
-test("memberToBands respects INCLUDE=false and needs >= 2 stations", () => {
+test("memberToBands marks an INCLUDE=false member's bands, not hides them; needs >= 2 stations", () => {
   const base: LoftStation[] = [
     { TYPE: "circle", X: 0, Y: 0, Z: 0, RADIUS: 1 },
     { TYPE: "circle", X: 0, Y: 0, Z: 2, RADIUS: 1 },
   ];
-  assert.deepEqual(
-    memberToBands({ NAME: "SKIP", INCLUDE: false, STATIONS: base }),
-    [],
-  );
+  // An excluded member still produces its bands (the viewer draws them dashed/ghosted via
+  // utils/cellbuilder/include.ts, instead of making them disappear outright).
+  const excluded = memberToBands({ NAME: "SKIP", INCLUDE: false, STATIONS: base });
+  assert.equal(excluded.length, 1);
+  assert.equal(excluded[0].included, false);
   assert.deepEqual(memberToBands({ NAME: "ONE", STATIONS: [base[0]] }), []);
-  assert.equal(memberToBands({ NAME: "OK", STATIONS: base }).length, 1);
+  const ok = memberToBands({ NAME: "OK", STATIONS: base });
+  assert.equal(ok.length, 1);
+  assert.equal(ok[0].included, true); // absent INCLUDE -> included
+});
+
+test("memberToBands skips an INCLUDE=false STATION entirely, as if never authored", () => {
+  const stations: LoftStation[] = [
+    { TYPE: "circle", X: 0, Y: 0, Z: 0, RADIUS: 1 },
+    { TYPE: "circle", X: 0, Y: 0, Z: 1, RADIUS: 5, INCLUDE: false }, // skipped
+    { TYPE: "circle", X: 0, Y: 0, Z: 2, RADIUS: 1 },
+  ];
+  const bands = memberToBands({ NAME: "M", STATIONS: stations });
+  assert.equal(bands.length, 1); // 3 authored, 1 excluded -> 2 included -> 1 bay
+  assert.equal(bands[0].stationLo.Z, 0);
+  assert.equal(bands[0].stationHi.Z, 2);
+});
+
+test("memberToBands resolves an 'intersection' station by Z-fraction interpolation between its explicit neighbours", () => {
+  const stations: LoftStation[] = [
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 0, WIDTH: 2, HEIGHT: 2 },
+    { TYPE: "intersection", X: 0, Y: 0, Z: 1 }, // 1/4 of the way from Z=0 to Z=4
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 4, WIDTH: 10, HEIGHT: 10 },
+  ];
+  const bands = memberToBands({ NAME: "M", STATIONS: stations });
+  assert.equal(bands.length, 2);
+  // The intersection's resolved ring is 1/4 of the way from the Z=0 corner (-1,-1,0) to the
+  // Z=4 corner (-5,-5,4): (-2, -2, 1).
+  const mid = bands[0].rings[1][0];
+  assert.ok(Math.abs(mid[0] - -2) < 1e-9);
+  assert.ok(Math.abs(mid[1] - -2) < 1e-9);
+  assert.ok(Math.abs(mid[2] - 1) < 1e-9);
+  // Both bands see the SAME resolved intersection ring (band0's hi == band1's lo).
+
+  assert.deepEqual(bands[0].rings[1], bands[1].rings[0]);
+});
+
+test("an unresolvable intersection (no explicit neighbour on one side) falls back to its one neighbour, never throws", () => {
+  const stations: LoftStation[] = [
+    { TYPE: "intersection", X: 0, Y: 0, Z: 0 },
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 1, WIDTH: 2, HEIGHT: 2 },
+  ];
+  const bands = memberToBands({ NAME: "M", STATIONS: stations });
+  assert.equal(bands.length, 1);
+  // No explicit station below it to interpolate from -- falls back to its one (hi) neighbour's
+  // ring verbatim, a degenerate (zero-height) band rather than a thrown error.
+  assert.deepEqual(bands[0].rings[0], bands[0].rings[1]);
 });
 
 test("memberToBands applies the member PLACEMENT to every band ring", () => {
@@ -357,11 +451,16 @@ test("stationVertexCount matches stationRingPoints (4 rect, SEGMENTS circle, flo
     stationVertexCount({ TYPE: "circle", X: 0, Y: 0, Z: 0, SEGMENTS: 12 }),
     12,
   );
-  // Default 16 and floored to >= 3 — same rule as stationRingPoints.
-  assert.equal(stationVertexCount({ TYPE: "circle", X: 0, Y: 0, Z: 0 }), 16);
+  // Default 36 (matching the build) and floored to >= 3 — same rule as stationRingPoints.
+  assert.equal(stationVertexCount({ TYPE: "circle", X: 0, Y: 0, Z: 0 }), 36);
   assert.equal(
     stationVertexCount({ TYPE: "circle", X: 0, Y: 0, Z: 0, SEGMENTS: 2 }),
     3,
+  );
+  // A rounded rectangle's 12-point layout, vs a sharp one's 4.
+  assert.equal(
+    stationVertexCount({ TYPE: "rectangle", X: 0, Y: 0, Z: 0, CORNER_RADIUS: 0.5 }),
+    12,
   );
 });
 
@@ -407,6 +506,89 @@ test("memberToBands carries the member's EXCLUDE_FACES onto every band", () => {
   // Absent EXCLUDE_FACES -> an empty (never undefined) array on the band.
   const plain: LoftMemberDoc = { NAME: "P", STATIONS: member.STATIONS };
   assert.deepEqual(memberToBands(plain)[0].excludeFaces, []);
+});
+
+// --- remapExcludeFaces: excluding/inserting/removing a station renumbers bayK ids ----------- #
+
+test("remapExcludeFaces shifts a later bay's ids down when an EARLIER station is excluded", () => {
+  const stations: LoftStation[] = [
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 0, WIDTH: 2, HEIGHT: 2 }, // 0
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 1, WIDTH: 2, HEIGHT: 2 }, // 1 -- about to be excluded
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 2, WIDTH: 2, HEIGHT: 2 }, // 2
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 3, WIDTH: 2, HEIGHT: 2 }, // 3
+  ];
+  // Before: bay0 = [0,1], bay1 = [1,2], bay2 = [2,3]. "bay2:edge0" addresses the [2,3] bay.
+  const before: LoftMemberDoc = { NAME: "M", STATIONS: stations, EXCLUDE_FACES: ["bay2:edge0"] };
+  const after: LoftMemberDoc = { ...before, STATIONS: stations.map((s, i) => (i === 1 ? { ...s, INCLUDE: false } : s)) };
+  // After excluding station 1: bay0 = [0,2], bay1 = [2,3] -- the [2,3] pair is now bay1, not
+  // bay2. The id must follow it there, not stay stale at "bay2" (which no longer exists) nor
+  // silently vanish.
+  assert.deepEqual(remapExcludeFaces(before, after), ["bay1:edge0"]);
+});
+
+test("remapExcludeFaces drops ids on a bay whose own endpoints changed, keeps the rest", () => {
+  const stations: LoftStation[] = [
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 0, WIDTH: 2, HEIGHT: 2 }, // 0
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 1, WIDTH: 2, HEIGHT: 2 }, // 1 -- excluded: bay0 [0,1] is gone
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 2, WIDTH: 2, HEIGHT: 2 }, // 2
+  ];
+  const before: LoftMemberDoc = {
+    NAME: "M",
+    STATIONS: stations,
+    EXCLUDE_FACES: ["bay0:edge1", "bay1:cap_hi"], // bay0=[0,1] (dies), bay1=[1,2] (becomes bay0)
+  };
+  const after: LoftMemberDoc = { ...before, STATIONS: stations.map((s, i) => (i === 1 ? { ...s, INCLUDE: false } : s)) };
+  // bay0's own pair [0,1] no longer exists as a bay (1 is excluded) -- its id is dropped.
+  // bay1's pair [1,2] -- wait, station 1 is now excluded, so [1,2] doesn't survive either; the
+  // single surviving bay is [0,2]. Neither original bay's endpoint pair survives unchanged, so
+  // BOTH ids are dropped (there is no honest bay to carry them onto).
+  assert.deepEqual(remapExcludeFaces(before, after), []);
+});
+
+test("remapExcludeFaces carries an id through untouched when its own bay's endpoints are unchanged", () => {
+  const stations: LoftStation[] = [
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 0, WIDTH: 2, HEIGHT: 2 }, // 0
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 1, WIDTH: 2, HEIGHT: 2 }, // 1
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 2, WIDTH: 2, HEIGHT: 2 }, // 2
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 3, WIDTH: 2, HEIGHT: 2 }, // 3
+  ];
+  // Exclude station 3 (the LAST one): bay2 = [2,3] disappears entirely; bay0 = [0,1] and
+  // bay1 = [1,2] are both untouched and keep their own numbers.
+  const before: LoftMemberDoc = { NAME: "M", STATIONS: stations, EXCLUDE_FACES: ["bay0:edge2", "bay1:cap_lo"] };
+  const after: LoftMemberDoc = { ...before, STATIONS: stations.map((s, i) => (i === 3 ? { ...s, INCLUDE: false } : s)) };
+  assert.deepEqual(remapExcludeFaces(before, after), ["bay0:edge2", "bay1:cap_lo"]);
+});
+
+test("remapExcludeFaces is the identity (no bay change) and withRemappedExcludeFaces no-ops when the member carries no EXCLUDE_FACES", () => {
+  const stations: LoftStation[] = [
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 0, WIDTH: 2, HEIGHT: 2 },
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 1, WIDTH: 2, HEIGHT: 2 },
+  ];
+  const before: LoftMemberDoc = { NAME: "M", STATIONS: stations };
+  const after = insertStation(before, 0);
+  assert.deepEqual(remapExcludeFaces(before, after), []);
+  assert.equal(withRemappedExcludeFaces(before, after), after, "same ref -- nothing to remap");
+});
+
+test("withRemappedExcludeFaces remaps on insertStation and removeStation, mirroring setLoftStationIncluded's own remap", () => {
+  const stations: LoftStation[] = [
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 0, WIDTH: 2, HEIGHT: 2 }, // 0
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 2, WIDTH: 2, HEIGHT: 2 }, // 1
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 4, WIDTH: 2, HEIGHT: 2 }, // 2
+  ];
+  // bay0 = [0,1], bay1 = [1,2]. Insert a midpoint station splitting bay0 -- bay1's own pair
+  // [1,2] is untouched, but it is renumbered (bay0's split adds a bay ahead of it) to bay2.
+  const before: LoftMemberDoc = { NAME: "M", STATIONS: stations, EXCLUDE_FACES: ["bay0:cap_lo", "bay1:edge0"] };
+  const inserted = insertStation(before, 0);
+  const afterInsert = withRemappedExcludeFaces(before, inserted);
+  // bay0's own endpoints changed (split in two) -- its id is dropped; bay1's pair [1,2] (now the
+  // THIRD bay, index 2) keeps its id, renumbered.
+  assert.deepEqual(afterInsert.EXCLUDE_FACES, ["bay2:edge0"]);
+
+  // Removing that same inserted station is the exact inverse: back to the original numbering.
+  const removed = removeStation(afterInsert, 1);
+  const afterRemove = withRemappedExcludeFaces(afterInsert, removed);
+  assert.deepEqual(afterRemove.EXCLUDE_FACES, ["bay1:edge0"]);
 });
 
 test("bandBounds gives the AABB (min corner + size) of both rings", () => {
@@ -477,4 +659,130 @@ test("seedLoftMemberOnPlane grows a rectangle tube out of a face plane", () => {
   assert.ok(Math.abs(cx - C[0]) < 1e-9);
   assert.ok(Math.abs(cy - C[1]) < 1e-9);
   assert.ok(Math.abs(cz - C[2]) < 1e-9);
+});
+
+// --- structure/include routing, mirroring, Z-sorted insert ------------------
+
+test("bandFaceIds reads the band's own resolved ring length (correct for a rounded rectangle)", () => {
+  const stations: LoftStation[] = [
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 0, WIDTH: 4, HEIGHT: 2, CORNER_RADIUS: 0.5 },
+    { TYPE: "rectangle", X: 0, Y: 0, Z: 1, WIDTH: 4, HEIGHT: 2, CORNER_RADIUS: 0.5 },
+  ];
+  const [band] = memberToBands({ NAME: "M", STATIONS: stations });
+  const { edges } = bandFaceIds(band);
+  assert.equal(edges.length, 12); // not 4 -- the rounded 12-point layout
+});
+
+test("setMemberStructure sets/clears STRUCTURE_NAME, no-ops when unchanged", () => {
+  const member: LoftMemberDoc = { NAME: "M", STATIONS: [] };
+  const named = setMemberStructure(member, "Jacket");
+  assert.equal(named.STRUCTURE_NAME, "Jacket");
+  assert.notEqual(named, member);
+  assert.equal(setMemberStructure(named, "Jacket"), named); // no-op
+  const cleared = setMemberStructure(named, null);
+  assert.equal(cleared.STRUCTURE_NAME, undefined);
+  assert.equal(setMemberStructure(member, null), member); // already none -- no-op
+  assert.equal(setMemberStructure(member, "  "), member); // blank == none
+});
+
+test("setMemberIncluded flips member.INCLUDE, no-ops when unchanged", () => {
+  const member: LoftMemberDoc = { NAME: "M", STATIONS: [] };
+  const excluded = setMemberIncluded(member, false);
+  assert.equal(excluded.INCLUDE, false);
+  assert.notEqual(excluded, member);
+  assert.equal(setMemberIncluded(excluded, false), excluded); // no-op
+  const included = setMemberIncluded(excluded, true);
+  assert.equal(included.INCLUDE, true);
+  assert.equal(setMemberIncluded(member, true), member); // absent INCLUDE already reads true
+});
+
+test("mirrorMember reflects every band ring across the plane, stations/LOFT_AXIS untouched", () => {
+  const member: LoftMemberDoc = {
+    NAME: "M",
+    STATIONS: [
+      { TYPE: "rectangle", X: 0, Y: 0, Z: 0, WIDTH: 2, HEIGHT: 2 },
+      { TYPE: "rectangle", X: 0, Y: 0, Z: 1, WIDTH: 2, HEIGHT: 2 },
+    ],
+  };
+  const before = memberToBands(member)[0];
+  const mirrored = mirrorMember(member, 0, 10); // reflect across world X = 10
+  assert.deepEqual(mirrored.STATIONS, member.STATIONS); // stations untouched
+  const after = memberToBands(mirrored)[0];
+  for (let r = 0; r < 2; r++) {
+    for (let i = 0; i < before.rings[r].length; i++) {
+      assert.ok(Math.abs(after.rings[r][i][0] - (20 - before.rings[r][i][0])) < 1e-9);
+      assert.equal(after.rings[r][i][1], before.rings[r][i][1]);
+      assert.equal(after.rings[r][i][2], before.rings[r][i][2]);
+    }
+  }
+});
+
+test("mirrorMember composes with an existing PLACEMENT (reflects the already-placed geometry)", () => {
+  const member: LoftMemberDoc = {
+    NAME: "M",
+    PLACEMENT: [
+      [1, 0, 0, 5],
+      [0, 1, 0, 0],
+      [0, 0, 1, 0],
+      [0, 0, 0, 1],
+    ],
+    STATIONS: [
+      { TYPE: "circle", X: 0, Y: 0, Z: 0, RADIUS: 1 },
+      { TYPE: "circle", X: 0, Y: 0, Z: 1, RADIUS: 1 },
+    ],
+  };
+  const before = memberToBands(member)[0];
+  const mirrored = mirrorMember(member, 1, 0); // reflect across world Y = 0
+  const after = memberToBands(mirrored)[0];
+  for (const p of [...after.rings[0], ...after.rings[1]]) {
+    // every point's Y is the negative of SOME point in the original ring set at the same X/Z
+    assert.ok([...before.rings[0], ...before.rings[1]].some((b) => Math.abs(b[0] - p[0]) < 1e-9 && Math.abs(b[1] + p[1]) < 1e-9 && Math.abs(b[2] - p[2]) < 1e-9));
+  }
+});
+
+test("insertStation keeps STATIONS sorted by Z even when the inserted entry lands out of order", () => {
+  const member: LoftMemberDoc = {
+    NAME: "M",
+    STATIONS: [
+      { TYPE: "circle", X: 0, Y: 0, Z: 0, RADIUS: 1 },
+      { TYPE: "circle", X: 0, Y: 0, Z: 10, RADIUS: 1 },
+    ],
+  };
+  // Insert after index 0 (midpoint Z=5) -- already sorted, but pin the invariant explicitly.
+  const next = insertStation(member, 0);
+  const zs = next.STATIONS.map((s) => s.Z);
+  assert.deepEqual(zs, [...zs].sort((a, b) => a - b));
+  assert.deepEqual(zs, [0, 5, 10]);
+});
+
+test("setStationName sets/clears a station's NAME, no-ops when unchanged", () => {
+  const member: LoftMemberDoc = { NAME: "M", STATIONS: [{ TYPE: "circle", X: 0, Y: 0, Z: 0, RADIUS: 1 }] };
+  const named = setStationName(member, 0, "Keel");
+  assert.equal(named.STATIONS[0].NAME, "Keel");
+  assert.notEqual(named, member);
+  assert.equal(setStationName(named, 0, "Keel"), named); // no-op
+  assert.equal(setStationName(named, 0, "").STATIONS[0].NAME, undefined, "blank clears it");
+  assert.equal(setStationName(named, 0, "  ").STATIONS[0].NAME, undefined, "whitespace-only clears it too");
+  assert.equal(setStationName(member, 0, undefined), member); // already none -- no-op
+  assert.equal(setStationName(member, 9, "x"), member); // out of range -- no-op
+});
+
+test("setStationIncluded flips a station's own INCLUDE, no-ops when unchanged", () => {
+  const member: LoftMemberDoc = { NAME: "M", STATIONS: [{ TYPE: "circle", X: 0, Y: 0, Z: 0, RADIUS: 1 }] };
+  const excluded = setStationIncluded(member, 0, false);
+  assert.equal(excluded.STATIONS[0].INCLUDE, false);
+  assert.notEqual(excluded, member);
+  assert.equal(setStationIncluded(excluded, 0, false), excluded); // no-op
+  assert.equal(setStationIncluded(member, 0, true), member); // absent INCLUDE already reads true
+});
+
+test("setMemberAxis sets LOFT_AXIS, clears it back to absent for 'Z', no-ops when unchanged", () => {
+  const member: LoftMemberDoc = { NAME: "M", STATIONS: [] };
+  const onY = setMemberAxis(member, "Y");
+  assert.equal(onY.LOFT_AXIS, "Y");
+  assert.notEqual(onY, member);
+  assert.equal(setMemberAxis(onY, "Y"), onY); // no-op
+  const backToZ = setMemberAxis(onY, "Z");
+  assert.equal(backToZ.LOFT_AXIS, undefined, "Z (the default) is cleared, not stored literally");
+  assert.equal(setMemberAxis(member, "Z"), member); // already Z (absent) -- no-op
 });

@@ -18,8 +18,10 @@ import * as THREE from "three";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import type {BuilderRef} from "@/state/cellbuilder/refsSlice";
 import {useIncludeViewStore} from "@/state/includeViewStore";
+import {useKindVisibilityStore} from "@/state/kindVisibilityStore";
 import {requestRender} from "@/state/perfStore";
 import {includeLook} from "@/utils/cellbuilder/include";
+import {isKindVisible, refKindKey} from "@/utils/cellbuilder/kindVisibility";
 import {refIncludeState} from "@/utils/cellbuilder/refInclude";
 import {BOX_FACE_SIDES} from "@/utils/cellbuilder/snap";
 import {EXCLUDED_DASH, EXCLUDED_DIM, EXCLUDED_GAP, REF_COLOR, REF_OPACITY, REF_SELECTED_OPACITY} from "./sceneConstants";
@@ -95,11 +97,17 @@ export const rebuildRefs = (ctx: CellBuilderScene) => {
 
 // Per-ref hide (the ref analogue of meshRebuild's applyCellVisibility): a hidden ref's box
 // is invisible AND non-pickable (pickRefMesh filters on mesh.visible), so a click on it falls
-// through to whatever sits underneath -- the space it is on, or the compiled result.
+// through to whatever sits underneath -- the space it is on, or the compiled result. So is a
+// ref whose own provider opted into a kind toggle (Topology Input's "Show" toggles) that is off
+// right now -- independent of the hidden set, never changed by Hide/Unhide all.
 export const applyRefVisibility = (ctx: CellBuilderScene) => {
     const hidden = useCellBuilderStore.getState().hiddenRefIds;
+    const refs = useCellBuilderStore.getState().refs;
+    const kv = useKindVisibilityStore.getState().kindVisibility;
     for (const [refId, mesh] of ctx.refMeshById) {
-        mesh.visible = !hidden.includes(refId);
+        const ref = refs[refId];
+        const kindShown = !ref || isKindVisible(kv, refKindKey(ref));
+        mesh.visible = kindShown && !hidden.includes(refId);
     }
 };
 

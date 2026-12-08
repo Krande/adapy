@@ -85,7 +85,11 @@ test("setGroupIncluded and renameGroup keep the origin; a rename repoints the it
   assert.equal(cellNamed("P1").params.STRUCTURE_NAME, "B2", "the equipment follows its structure's new name");
   assert.deepEqual(itemOrigin(cellNamed("P1"), st().cells, st().groups), [100, 0, 5]);
   st().removeGroup("B2");
-  assert.equal("STRUCTURE_NAME" in cellNamed("P1").params, false, "a removed structure is named by none");
+  // Cascading delete (the Model panel's "no orphans" rule, utils/cellbuilder/cascadeDelete.ts):
+  // P1 is placed in B2's own space B1 (its SPACE_NAME), so it goes with the structure, not left
+  // "Unassigned" with its STRUCTURE_NAME merely cleared (the OLD behaviour this test used to pin).
+  assert.equal(Object.values(st().cells).some((c) => c.name === "P1"), false, "cascaded away with its structure, not unassigned");
+  assert.equal(Object.values(st().cells).some((c) => c.name === "B1"), false, "the space itself is gone too");
 });
 
 test("setGroupOrigin moves a structure: one undoable, dirtying edit; [0, 0, 0] is still written", () => {

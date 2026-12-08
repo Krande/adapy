@@ -209,10 +209,17 @@ export const startLoftResize = (ctx: CellBuilderScene, cell: BuilderCell): boole
     if (cell.kind !== "loft" || !cell.loft) return false;
     const member = loftMemberByName(ctx, cell.loft.member);
     if (!member) return false;
+    // `cell.loft.bay` counts only among INCLUDED stations; it is the wrong raw `STATIONS`
+    // index once any station in the member is excluded. Use `stationLoIndex` (see LoftBand),
+    // which always addresses the right station regardless of exclusions.
     const idx =
-        ctx.loftActive && ctx.loftActive.member === member.NAME ? ctx.loftActive.index : cell.loft.bay;
+        ctx.loftActive && ctx.loftActive.member === member.NAME
+            ? ctx.loftActive.index
+            : cell.loft.stationLoIndex;
     const station = member.STATIONS[idx];
-    if (!station) return false;
+    // An "intersection" station has no section dims of its own (WIDTH/HEIGHT/RADIUS) -- it is
+    // resolved from its neighbours, so there is nothing here to resize.
+    if (!station || station.TYPE === "intersection") return false;
     const section = station.TYPE;
     ctx.numEntry = {
         kind: "loftResize",

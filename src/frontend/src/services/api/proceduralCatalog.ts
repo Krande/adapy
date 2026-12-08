@@ -125,6 +125,20 @@ export interface ProceduralEngineSummary {
    */
   supports_grouping?: boolean;
   /**
+   * What the engine understands about `loft_members`, advertised the same way as
+   * `supports_grouping` but shaped as a dict: `station_types` lists the `LoftStation.TYPE`
+   * values it resolves ("rectangle"/"circle"/"intersection"); `owns_structure` says whether one
+   * member always belongs to exactly one structure (so a copy of it needs its OWN structure, see
+   * `duplicateSlice.ts`); `honours` names the additive station/member fields it actually acts on
+   * (NAME/INCLUDE/LOFT_AXIS, say), as opposed to merely round-tripping them unread. Absent means
+   * no loft capability is advertised -- `loft_members` are round-tripped only, never interpreted.
+   */
+  loft_profile?: {
+    station_types: string[];
+    owns_structure: boolean;
+    honours: string[];
+  };
+  /**
    * What the doc's columns mean, for the builder's field help: `{list: {COLUMN: text}}` (lists
    * "spaces", "equipments", "openings", ..., and "structures" / "supports"), plain text. adapy's
    * entity descriptions under the engine's own, which win per column. Absent from an older server.
@@ -293,34 +307,39 @@ export const proceduralCatalogApi = {
     return typeof body.revision === "string" && body.revision ? body.revision : null;
   },
 
-  /** Space-cell types for the cellbuilder's + Cell picker: the union of the
-   * built-in blueprints and any advertised by live workers, each tagged with its
-   * origin and default size. */
+  /** Space-cell types for the cellbuilder's + Cell picker, scoped to the
+   * compile `engine` (default "adapy-default"): that engine's own types first,
+   * then the union of the built-in types and any advertised by live workers,
+   * each tagged with its origin and default size. The first entry is the
+   * engine's default. */
   async proceduralCellTypes(
     scope: ScopeUrl,
+    engine: string = "adapy-default",
   ): Promise<ProceduralCellTypeOption[]> {
     const r = await authedFetch(
-      `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/procedural-models/cell-types`,
+      `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/procedural-models/cell-types?engine=${encodeURIComponent(engine)}`,
     );
     const body = await jsonOrThrow<{ cell_types: ProceduralCellTypeOption[] }>(
       r,
-      `proceduralCellTypes(${scope})`,
+      `proceduralCellTypes(${scope}, ${engine})`,
     );
     return body.cell_types;
   },
 
-  /** Opening types for the cellbuilder's + Opening picker: the union of the
-   * built-in door/window types and any advertised by live workers, each tagged
-   * with its origin, subtype and default size. */
+  /** Opening types for the cellbuilder's + Opening picker, scoped to the
+   * compile `engine` (default "adapy-default"): that engine's own types first,
+   * then the union of the built-in door/window types and any advertised by
+   * live workers, each tagged with its origin, subtype and default size. */
   async proceduralOpeningTypes(
     scope: ScopeUrl,
+    engine: string = "adapy-default",
   ): Promise<ProceduralOpeningTypeOption[]> {
     const r = await authedFetch(
-      `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/procedural-models/opening-types`,
+      `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/procedural-models/opening-types?engine=${encodeURIComponent(engine)}`,
     );
     const body = await jsonOrThrow<{
       opening_types: ProceduralOpeningTypeOption[];
-    }>(r, `proceduralOpeningTypes(${scope})`);
+    }>(r, `proceduralOpeningTypes(${scope}, ${engine})`);
     return body.opening_types;
   },
 

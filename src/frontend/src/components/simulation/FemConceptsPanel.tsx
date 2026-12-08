@@ -14,6 +14,7 @@ import {
     visibleEquipment,
     visibleLoads,
 } from "@/utils/fem/femTakeoff";
+import {structuralCog, structuralMass} from "@/utils/stats/modelStats";
 import {setDummyMassesVisible} from "@/utils/scene/fea/dummyMassVisibility";
 import {setBeamSolidsVisible as setBeamSolidsVisibleScene} from "@/utils/scene/handlers/load_fea_streaming";
 
@@ -75,7 +76,13 @@ const FemConceptsPanel = () => {
     const takeoff = React.useMemo(
         () =>
             femTakeoff({
-                model: takeoffModel && stats ? {mass: stats.total_mass, cog: stats.total_cog, count: stats.objects} : null,
+                // Structural disciplines only: `stats.total_mass` (schema_version >= 3) already
+                // folds in equipment/point/design masses, which this panel also draws as its own
+                // "masses"/"equipment" rows below -- counting them in "Structure" too would double
+                // them in the take-off's total.
+                model: takeoffModel && stats
+                    ? {mass: structuralMass(stats), cog: structuralCog(stats), count: stats.objects}
+                    : null,
                 masses: showMasses ? masses : [],
                 equipment: shownEquipment,
             }),

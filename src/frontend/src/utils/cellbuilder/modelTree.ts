@@ -36,6 +36,7 @@ import type {BuilderCell} from "@/state/cellbuilder/types";
 import type {BuilderRef} from "@/state/cellbuilder/refsSlice";
 import {isGroupIncluded, type CellGroup} from "./groups";
 import {isItemIncluded, itemCell, itemIncludeState, itemStructure, type IncludeState} from "./include";
+import {cellKindKey, refKindKey} from "./kindVisibility";
 
 export type ModelView = "flat" | "tree";
 
@@ -67,6 +68,12 @@ export interface ItemNode {
   /** The component's effective state (own flag and its structure's). */
   state: IncludeState;
   depth: number;
+  /** Topology Input's own kind toggle (Spaces/Equipment/Openings) is OFF for this item right now
+   *  (`ModelTreeInput.kindVisible`, 1.48.0) -- independent of `state`: a row stays listed either
+   *  way, so it can still be found and the toggle turned back on; only the 3D view and picking
+   *  drop it entirely. False when `kindVisible` is not given at all (an older caller: every item
+   *  reads as kind-visible, exactly as before this field existed). */
+  kindHidden: boolean;
   /** The plugins' refs placed under this row (a space's, in the flat view); absent when none. */
   refs?: RefNode[];
 }
@@ -88,6 +95,10 @@ export interface GroupNode {
   include: IncludeMark;
   /** For dimming: "excluded-by-structure" for everything inside a left-out structure. */
   state: IncludeState;
+  /** As `ItemNode.kindHidden` -- only a `kind: "cell"` row (a space) is ever gated this way; every
+   *  other group kind (structure, "No structure", "Unassigned", the trailing rows) is never an
+   *  item in its own right, so always false. */
+  kindHidden: boolean;
   depth: number;
   children: ModelNode[];
   /** The plugins' refs placed under this row, after its children; absent when none. */
@@ -99,6 +110,8 @@ export interface RefNode {
   type: "ref";
   key: string;
   ref: BuilderRef;
+  /** As `ItemNode.kindHidden`, read off the ref's own provider (`BuilderRef.visibilityKind`). */
+  kindHidden: boolean;
   depth: number;
 }
 
@@ -110,6 +123,12 @@ export interface ModelTreeInput {
   loftMembers?: readonly {NAME: string; STRUCTURE_NAME?: string}[];
   /** The plugins' refs, placed as `refs` on the group rows. */
   refs?: readonly BuilderRef[];
+  /** Topology Input's own kind toggles (1.48.0): is the kind `key` names on right now --
+   *  `utils/cellbuilder/kindVisibility.ts`'s `isKindVisible`, usually handed a live read of
+   *  `kindVisibilityStore.ts`. Omitted: every item reads as kind-visible (`kindHidden: false`
+   *  throughout), exactly as before this field existed -- a caller that has not wired the toggle
+   *  group in at all still gets a tree with nothing new to explain. */
+  kindVisible?: (key: string) => boolean;
 }
 
 export const NO_STRUCTURE_LABEL = "No structure";
@@ -120,7 +139,7 @@ export const OTHER_LABEL = "Other";
 const KIND_RANK: Record<BuilderCell["kind"], number> = {cell: 0, loft: 1, equipment: 2, opening: 3};
 
 /** The cascade mark over components' OWN include flags. */
-export function cascadeMark(items: readonly Pick<BuilderCell, "kind" | "params">[]): IncludeMark {
+export function cascadeMark(items: readonly Pick<BuilderCell, "kind" | "params" | "loft">[]): IncludeMark {
   let on = 0;
   for (const it of items) if (isItemIncluded(it)) on++;
   if (on === items.length) return "on";
@@ -137,11 +156,19 @@ function buildCellTree(view: ModelView, input: ModelTreeInput): ModelNode[] {
   const {cells, groups} = input;
   const loftMembers = input.loftMembers ?? [];
   const all = Object.values(cells);
+  // `null` (a loft cell -- cellKindKey's own guard) never reads as hidden, whatever `kindVisible`
+  // says: there is no toggle for it to ask.
+  const kindVisible = input.kindVisible ?? (() => true);
+  const cellKindHidden = (c: BuilderCell): boolean => {
+    const key = cellKindKey(c);
+    return key !== null && !kindVisible(key);
+  };
   const item = (c: BuilderCell, depth: number): ItemNode => ({
     type: "item",
     key: `item:${c.id}`,
     cell: c,
     state: itemIncludeState(c, cells, groups, loftMembers),
+    kindHidden: cellKindHidden(c),
     depth,
   });
   if (view === "flat") return all.map((c) => item(c, 0));
@@ -159,7 +186,12 @@ function buildCellTree(view: ModelView, input: ModelTreeInput): ModelNode[] {
   const structureChildren = (members: BuilderCell[], structure: string | undefined, depth: number, dimmed: boolean): ModelNode[] => {
     const state: IncludeState = dimmed ? "excluded-by-structure" : "included";
     const spaces = members.filter((c) => c.kind === "cell");
-    const rest = members.filter((c) => c.kind !== "cell");
+    // A loft band is never "placed in a space" (itemCell returns null for one) -- under the
+    // "one loft per structure: the structure row IS the loft" model it is a PEER of the
+    // structure's spaces, not a stray component gathered under "Unassigned" the way an
+    // unplaced equipment/opening is.
+    const loftBands = members.filter((c) => c.kind === "loft");
+    const rest = members.filter((c) => c.kind !== "cell" && c.kind !== "loft");
     const placed = new Set<string>();
     const nodes: ModelNode[] = spaces.map((space) => {
       const inside = rest.filter((c) => itemCell(c, cells)?.id === space.id);
@@ -177,10 +209,12 @@ function buildCellTree(view: ModelView, input: ModelTreeInput): ModelNode[] {
         // structure's checkbox already was.
         include: isItemIncluded(space) ? "on" : "off",
         state: dimmed ? "excluded-by-structure" : itemIncludeState(space, cells, groups, loftMembers),
+        kindHidden: cellKindHidden(space),
         depth,
         children: ordered(inside).map((c) => item(c, depth + 1)),
       } satisfies GroupNode;
     });
+    for (const band of ordered(loftBands)) nodes.push(item(band, depth));
     const loose = ordered(rest.filter((c) => !placed.has(c.id)));
     if (loose.length) {
       nodes.push({
@@ -194,6 +228,7 @@ function buildCellTree(view: ModelView, input: ModelTreeInput): ModelNode[] {
         itemIds: loose.map((c) => c.id),
         include: cascadeMark(loose),
         state,
+        kindHidden: false,
         depth,
         children: loose.map((c) => item(c, depth + 1)),
       });
@@ -219,6 +254,7 @@ function buildCellTree(view: ModelView, input: ModelTreeInput): ModelNode[] {
       itemIds: members.map((c) => c.id),
       include: included ? "on" : "off",
       state: included ? "included" : "excluded-by-structure",
+      kindHidden: false,
       depth: 0,
       children: structureChildren(members, g.name, 1, !included),
     });
@@ -236,6 +272,7 @@ function buildCellTree(view: ModelView, input: ModelTreeInput): ModelNode[] {
       itemIds: loose.map((c) => c.id),
       include: cascadeMark(loose),
       state: "included",
+      kindHidden: false,
       depth: 0,
       children: structureChildren(loose, undefined, 1, false),
     });
@@ -244,10 +281,14 @@ function buildCellTree(view: ModelView, input: ModelTreeInput): ModelNode[] {
 }
 
 /** Hang the plugins' refs off the rows of `nodes` (see the header). */
-function placeRefs(view: ModelView, nodes: ModelNode[], refs: readonly BuilderRef[]): ModelNode[] {
+function placeRefs(view: ModelView, nodes: ModelNode[], refs: readonly BuilderRef[], kindVisible: (key: string) => boolean): ModelNode[] {
   if (!refs.length) return nodes;
+  const refKindHidden = (ref: BuilderRef): boolean => {
+    const key = refKindKey(ref);
+    return key !== null && !kindVisible(key);
+  };
   const add = (row: GroupNode | ItemNode, ref: BuilderRef) => {
-    (row.refs ??= []).push({type: "ref", key: `ref:${ref.id}`, ref, depth: row.depth + 1});
+    (row.refs ??= []).push({type: "ref", key: `ref:${ref.id}`, ref, kindHidden: refKindHidden(ref), depth: row.depth + 1});
   };
   const trailing = (kind: "all" | "other", label: string, list: readonly BuilderRef[]): GroupNode => {
     const on = list.filter((r) => r.include).length;
@@ -262,6 +303,7 @@ function placeRefs(view: ModelView, nodes: ModelNode[], refs: readonly BuilderRe
       itemIds: [],
       include: on === list.length ? "on" : on === 0 ? "off" : "mixed",
       state: "included",
+      kindHidden: false,
       depth: 0,
       children: [],
     };
@@ -303,5 +345,5 @@ function placeRefs(view: ModelView, nodes: ModelNode[], refs: readonly BuilderRe
 }
 
 export function buildModelTree(view: ModelView, input: ModelTreeInput): ModelNode[] {
-  return placeRefs(view, buildCellTree(view, input), input.refs ?? []);
+  return placeRefs(view, buildCellTree(view, input), input.refs ?? [], input.kindVisible ?? (() => true));
 }

@@ -99,8 +99,10 @@ test("row commands carry ids; the main window acts on its own rows, unknown ids 
     s.remote.fitRows([row("a")]);
     s.remote.selectRows([row("a"), row("b")], "toggle");
     s.remote.selectRows([], "replace");
-    // Nothing known: no action.
+    s.remote.showMassOverlay([row("a")]);
+    // Nothing known: no action, whatever the command.
     s.remote.hideRows([row("zz")]);
+    s.remote.showMassOverlay([row("zz")]);
     const ids = (c: Call) => [c[0], (c[1] as { id: string }[]).map((r) => r.id), ...c.slice(2)];
     assert.deepEqual(s.calls.map(ids), [
       ["hideRows", ["a"]],
@@ -109,6 +111,7 @@ test("row commands carry ids; the main window acts on its own rows, unknown ids 
       ["fitRows", ["a"]],
       ["selectRowsFromElsewhere", ["a", "b"], "toggle"],
       ["selectRowsFromElsewhere", [], "replace"],
+      ["showMassOverlay", ["a"]],
     ]);
     // The rows are the main window's own objects (its tree), not copies of the ids.
     assert.equal((s.calls[0][1] as unknown[])[0], tree.children[0].children[0]);

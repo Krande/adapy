@@ -50,7 +50,7 @@ export interface ShellMode {
 }
 
 /** Core's own mode toolbars (`./ModeToolbars`), by the id a mode's `toolbars` names. */
-export const CORE_MODE_TOOLBAR_IDS = ["playback", "section", "representation", "colorBy", "build"] as const;
+export const CORE_MODE_TOOLBAR_IDS = ["playback", "section", "representation", "colorBy", "view", "build", "mass"] as const;
 export type CoreModeToolbarId = (typeof CORE_MODE_TOOLBAR_IDS)[number];
 
 /** A mode's badge in the switcher: a count, a dot, or none. */
@@ -159,6 +159,15 @@ export function modeOwnsSceneColor(mode: ShellMode | null): boolean {
 export function modeShowsDeformation(mode: ShellMode | null): boolean {
   if (!mode) return true;
   return mode.behaviour?.deformation ?? mode.showsDeformation !== false;
+}
+
+/** Does `mode`'s own content include the FEA mesh (`behaviour.feaMesh`, default true) -- independent
+ *  of whether it owns the scene colouring (`modeOwnsSceneColor`): a mode can do both at once. No
+ *  active mode (a shell with none, or none yet reported): true, the same default as a mode that
+ *  says nothing. */
+export function modeShowsFeaMesh(mode: ShellMode | null): boolean {
+  if (!mode) return true;
+  return mode.behaviour?.feaMesh ?? true;
 }
 
 /**

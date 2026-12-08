@@ -7,7 +7,10 @@
  * and side, a plugin's ref as its provider words it) and the one sprite that draws them,
  * in the numeric readout's style. The sprite sits in the builder's container, so it is
  * hidden with the builder's layer (a shell's mode that does not show the cells), and it is
- * also hidden while the cells are switched off, the flag is off or nothing is picked.
+ * also hidden while the cells are switched off, the flag is off, nothing is picked, or
+ * (kindVisibility.ts) the pick's own kind-toggle is off -- a space selected, then its "Spaces"
+ * Show toggle switched off, used to leave this label reading "Space <name>" over an otherwise
+ * empty spot: the box it names had gone, but nothing here had ever asked the toggle at all.
  */
 
 import * as THREE from "three";
@@ -16,7 +19,9 @@ import type {BuilderRef} from "@/state/cellbuilder/refsSlice";
 import type {BuilderSelection} from "@/state/cellbuilder/types";
 import {OPENING_SIDES, type OpeningSide} from "@/state/cellbuilder/docCodec";
 import {requestRender} from "@/state/perfStore";
+import {useKindVisibilityStore} from "@/state/kindVisibilityStore";
 import type {CellBox, Vec3} from "@/utils/cellbuilder/snap";
+import {cellKindKey, isKindVisible, refKindKey} from "@/utils/cellbuilder/kindVisibility";
 import {formatLength} from "./cellDimensions";
 import type {CellBuilderScene} from "./sceneContext";
 import {boxOrigin} from "./structureFrames";
@@ -95,6 +100,20 @@ export function infoLines(
     return cell ? cellLines(cell) : [];
 }
 
+/** Is the current pick's own kind-toggle (Topology Input's "Show" group, kindVisibility.ts) on
+ *  -- `true` for a selection no toggle covers at all (a cell kind this builder has no Show group
+ *  for, or a ref whose provider never opted in), the same default `isKindVisible` itself uses. */
+function selectionKindVisible(selection: BuilderSelection | null, state: {cells: Readonly<Record<string, BuilderCell>>; refs: Readonly<Record<string, BuilderRef>>}): boolean {
+    if (!selection) return true;
+    const kv = useKindVisibilityStore.getState().kindVisibility;
+    if (selection.kind === "ref") {
+        const ref = state.refs[selection.refId];
+        return !ref || isKindVisible(kv, refKindKey(ref));
+    }
+    const cell = state.cells[selection.cellId];
+    return !cell || isKindVisible(kv, cellKindKey(cell));
+}
+
 /** The box the label sits above, in the model frame. */
 function pickedBox(selection: BuilderSelection | null, state: {cells: Record<string, BuilderCell>; refs: Record<string, BuilderRef>}): CellBox | null {
     if (!selection) return null;
@@ -157,7 +176,7 @@ let shownLabel: THREE.Sprite | null = null;
 /** Show, move or hide the label for the store as it is now. */
 export function syncInfoLabel(ctx: CellBuilderScene): void {
     const st = useCellBuilderStore.getState();
-    const lines = st.active && st.infoLabel && st.cellsVisible ? infoLines(st.selection, st) : [];
+    const lines = st.active && st.infoLabel && st.cellsVisible && selectionKindVisible(st.selection, st) ? infoLines(st.selection, st) : [];
     const box = lines.length ? pickedBox(st.selection, st) : null;
     if (!box) {
         if (ctx.infoLabel?.visible) {

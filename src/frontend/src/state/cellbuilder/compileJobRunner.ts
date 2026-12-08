@@ -9,6 +9,7 @@
  */
 
 import {capabilities} from "@/services/capabilities";
+import {isJobGoneError, markJobWatchedElsewhere} from "@/services/jobTracking";
 import {useStatsStore} from "@/state/statsStore";
 import {postPreviewReady} from "@/utils/cellbuilder/proceduralChannel";
 import type {CellBuilderGet, CellBuilderSet} from "./state";
@@ -183,12 +184,22 @@ export function makeStartCompileJob(set: CellBuilderSet, get: CellBuilderGet) {
         derivedKey: res.derived_key,
       });
       const jobId = res.job_id!;
+      // Marked the moment this run learns the id -- before anything else async runs -- so
+      // `useRestoreInflightJobs`'s own `/my-jobs` scan, however it happens to interleave, sees
+      // this job as already being polled and does not start a second poll of its own against
+      // the same id (`services/jobTracking`'s `markJobWatchedElsewhere`). Released on every
+      // path out of `poll` below, including superseded.
+      const unwatch = markJobWatchedElsewhere(jobId);
       const poll = async () => {
         const cur = get().compileJob;
-        if (!cur || cur.jobId !== jobId) return; // superseded
+        if (!cur || cur.jobId !== jobId) {
+          unwatch(); // superseded
+          return;
+        }
         try {
           const st = await capabilities.procedural.jobStatus(jobId);
           if (st.status === "done") {
+            unwatch();
             set({ compileJob: { ...cur, status: "done" } });
             writeToast(label, {
               status: "done",
@@ -204,6 +215,7 @@ export function makeStartCompileJob(set: CellBuilderSet, get: CellBuilderGet) {
             return;
           }
           if (st.status === "error") {
+            unwatch();
             set({
               compileJob: { ...cur, status: "error", error: st.error ?? "compile failed" },
             });
@@ -226,6 +238,21 @@ export function makeStartCompileJob(set: CellBuilderSet, get: CellBuilderGet) {
           });
           setTimeout(poll, 1500);
         } catch (e) {
+          unwatch();
+          // A 404 (or an older server's queue-gate 503) means the job is GONE server-side, not
+          // merely a blip -- the same case `services/jobTracking`'s shared poll treats as
+          // terminal (`isJobGoneError`). Read as a generic error instead, this polled for
+          // nothing under the ceiling this loop has none of, and left the toast on a raw fetch
+          // message instead of the "no longer known" one the shared poll would show for the
+          // identical job if `useRestoreInflightJobs` had reached it first.
+          if (isJobGoneError(e)) {
+            set({
+              compileJob: { ...cur, status: "error", error: "job is no longer known to the server" },
+            });
+            writeToast(label, { status: "error", error: "job is no longer known to the server" });
+            release();
+            return;
+          }
           const error = e instanceof Error ? e.message : String(e);
           set({ compileJob: { ...cur, status: "error", error } });
           writeToast(label, { status: "error", error });

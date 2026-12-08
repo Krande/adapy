@@ -134,6 +134,70 @@ test("hidden and selected ranges reach the renderer as segment state, only when 
     assert.equal(rec.states.size, 0, "unchanged state is not re-sent");
 });
 
+test("Topology Output's Transparent view draws its ranges on a translucent ghost, in the mesh's own colour -- the adacpp WebGPU analogue of CustomBatchedMesh's material slot 3", () => {
+    const {module, renderer, rec} = fakeModule();
+    const mesh = batched();
+    const {scene, camera} = cameraAndScene(mesh);
+    const sync = new SceneSync(module, renderer);
+    sync.sync(scene, camera);
+
+    mesh.setTransparentView(new Set(["a", "b"]));
+    rec.states.clear();
+    sync.sync(scene, camera);
+    assert.equal(rec.states.size, 2, "the mesh's own instance, plus a new ghost instance for Transparent view");
+    const [s1, s2] = [...rec.states.values()];
+    const main = s1[3] === SegmentFlag.Hidden ? s1 : s2;
+    const ghost = main === s1 ? s2 : s1;
+    assert.notEqual(main, ghost);
+    // segments: gap, a, gap, b -- Transparent view suppresses both named ranges on the mesh itself...
+    assert.deepEqual([main[1], main[3], main[5], main[7]], [0, SegmentFlag.Hidden, 0, SegmentFlag.Hidden]);
+    // ...and the ghost draws exactly those two, nothing else.
+    assert.deepEqual([ghost[1], ghost[3], ghost[5], ghost[7]], [SegmentFlag.Hidden, 0, SegmentFlag.Hidden, 0]);
+    // The ghost (last `setInstance` for this geometry id, after the mesh's own) is transparent,
+    // both-sided and unpickable, but -- unlike `pushGhost`'s flat grey fade -- lit normally and in
+    // the mesh's own colour: a plain white `MeshStandardMaterial`, not overridden.
+    const [geomId] = rec.flags.keys();
+    const flags = rec.flags.get(geomId)!;
+    for (const f of [InstanceFlag.Transparent, InstanceFlag.DoubleSided, InstanceFlag.NoPick]) assert.ok(flags & f);
+    assert.equal(flags & InstanceFlag.Unlit, 0, "shaded like the real material, not flattened like the fade ghost");
+    const look = rec.looks.get(geomId)!;
+    assert.ok(look.rgb.every((c) => Math.abs(c - 1) < 1e-6), "the mesh's own (white) colour, not a tint");
+    assert.ok(look.specular, "the mesh's own MeshStandardMaterial shading carried onto the ghost");
+
+    // Turned off: the ghost instance is dropped, and the mesh's own ranges draw normally again.
+    mesh.setTransparentView(null);
+    rec.states.clear();
+    sync.sync(scene, camera);
+    assert.equal(rec.states.size, 1, "only the mesh's own state; the ghost is gone");
+    assert.deepEqual([...rec.states.values()][0], [0, 0, 0, 0, 0, 0, 0, 0]);
+});
+
+test("a range that is both hidden and in Transparent view is drawn by the flat grey fade ghost, never the Transparent-view one", () => {
+    const {module, renderer, rec} = fakeModule();
+    const mesh = batched();
+    mesh.setHiddenAppearance("ghost", 0.5);
+    const {scene, camera} = cameraAndScene(mesh);
+    const sync = new SceneSync(module, renderer);
+    sync.sync(scene, camera);
+
+    mesh.setTransparentView(new Set(["a", "b"]));
+    mesh.hideBatchDrawRange(["a"]);
+    rec.states.clear();
+    sync.sync(scene, camera);
+    assert.equal(rec.states.size, 3, "the mesh's own instance, the fade ghost, and the Transparent-view ghost");
+    const arrays = [...rec.states.values()];
+    const main = arrays.find((s) => s[3] === SegmentFlag.Hidden && s[7] === SegmentFlag.Hidden)!;
+    const fadeGhost = arrays.find((s) => s[3] === 0 && s[7] === SegmentFlag.Hidden)!;
+    const transparentGhost = arrays.find((s) => s[3] === SegmentFlag.Hidden && s[7] === 0)!;
+    assert.ok(main && fadeGhost && transparentGhost, "all three present and distinct");
+    // "a" (hidden AND named by Transparent view): drawn only by the flat grey fade ghost.
+    assert.equal(fadeGhost[3], 0);
+    assert.equal(transparentGhost[3], SegmentFlag.Hidden);
+    // "b" (named by Transparent view only): drawn only by the Transparent-view ghost.
+    assert.equal(fadeGhost[7], SegmentFlag.Hidden);
+    assert.equal(transparentGhost[7], 0);
+});
+
 test("a new position buffer version re-uploads; a colour change only updates colours", () => {
     const {module, renderer, rec} = fakeModule();
     const g = new THREE.BufferGeometry();

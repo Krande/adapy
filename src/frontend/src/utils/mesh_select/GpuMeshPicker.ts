@@ -832,8 +832,9 @@ class GpuMeshPicker {
         return changed;
     }
 
-    /** Mirror the source mesh's hidden-range set into the picker
-     *  geometry's groups so hidden triangles render against the
+    /** Mirror the source mesh's hidden-range set (`getPickHiddenRanges`: the real hidden set,
+     *  plus a Transparent-view retry's transient pick-only exclusion when one is in flight) into
+     *  the picker geometry's groups so hidden triangles render against the
      *  invisible material (slot 1) and never reach the pick framebuffer.
      *
      *  Without this, shift+H would mark elements invisible on the
@@ -842,7 +843,7 @@ class GpuMeshPicker {
      *
      *  Cheap: ``hiddenChangeCounter`` lets us early-out on every pick
      *  where nothing has changed. Group rebuilds only run on the click
-     *  immediately after a hide/unhide. */
+     *  immediately after a hide/unhide (or a Transparent-view retry's exclude/restore). */
     private syncHiddenGroups(mesh: CustomBatchedMesh, reg: RegisteredMesh): void {
         if (mesh.hiddenChangeCounter === reg.lastHiddenCounter) return;
         reg.lastHiddenCounter = mesh.hiddenChangeCounter;
@@ -851,7 +852,10 @@ class GpuMeshPicker {
         const total = reg.pickerTotalCount;
         pickerGeom.clearGroups();
 
-        const hidden = mesh.getHiddenRanges();
+        // The real hidden set, plus any transient pick-only exclusion a caller is mid-retry
+        // with (`pickMeshThroughTransparency`) -- identical to `getHiddenRanges()` whenever none
+        // is in flight, which is every pick but that one retry.
+        const hidden = mesh.getPickHiddenRanges();
         if (hidden.size === 0) {
             // Fast path: one group, one draw call, materialIndex=0.
             pickerGeom.addGroup(0, total, 0);

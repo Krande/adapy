@@ -4,6 +4,7 @@ import ColorLegend from "./ColorLegend";
 import ThreeCanvas from "./ThreeCanvas";
 import SectionPlanesController from "./SectionPlanesController";
 import FemConceptsController from "./FemConceptsController";
+import MassOverlayController from "@/layout/MassOverlayController";
 import CellBuilderController from "./CellBuilderController";
 import TypeIconController from "./TypeIconController";
 import NameLabelController from "./NameLabelController";
@@ -171,6 +172,7 @@ const CanvasWrapper: React.FC<CanvasWrapperProps> = ({legend = true}) => {
         <TypeIconController />
         <NameLabelController />
         <FemConceptsController />
+        <MassOverlayController />
         {/* The procedural cellbuilder: its scene drawn through this viewport's overlays. */}
         <CellBuilderController native />
       </div>
@@ -203,6 +205,8 @@ const CanvasWrapper: React.FC<CanvasWrapperProps> = ({legend = true}) => {
       <BBoxSelectionController />
       {/* Headless: draws the FEM-concept glyph overlay (masses / BCs / loads). */}
       <FemConceptsController />
+      {/* Headless: the mass-and-COG overview's top-right HUD + COG marker. */}
+      <MassOverlayController />
       {/* Headless: procedural cellbuilder box meshes + snapping/face-drag. */}
       <CellBuilderController />
       {/* Headless: Factorio-style type-icon overlay (equipment / media / missing inputs). */}

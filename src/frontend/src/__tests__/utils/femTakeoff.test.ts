@@ -13,6 +13,7 @@ import {
   visibleEquipment,
   visibleLoads,
 } from "@/utils/fem/femTakeoff";
+import { structuralMass, type ModelStats } from "@/utils/stats/modelStats";
 
 // The Simulation > Model take-off weighs what the panel switches on. The rule that matters most: an
 // analysis model's wind "equipment" is a heavy box placed only to generate a wind load, and must
@@ -85,6 +86,40 @@ test("the take-off sums what is switched on, with a mass-weighted centre of grav
     t.cog!.map((v) => +v.toFixed(6)),
     [+(200 / 150).toFixed(6), +(50 / 150).toFixed(6), +(1025 / 150).toFixed(6)],
   );
+});
+
+test("the Structure row must use structuralMass, not stats.total_mass -- or it double-counts the masses/equipment rows beside it", () => {
+  // A stats payload (schema_version >= 3) where total_mass already folds in a 500 t design mass
+  // that the panel ALSO draws as its own "masses" row (the FemConcepts glyph for that same point).
+  // Regression for the bug in FemConceptsPanel.tsx where `model.mass` was `stats.total_mass`.
+  const stats: ModelStats = {
+    schema_version: 3,
+    source_name: "demo",
+    units: { length: "m", mass: "tonne", area: "m2" },
+    objects: 10,
+    total_mass: 1100, // 600 structural + 500 non-discipline
+    total_cog: [0, 0, 0],
+    bbox: [1, 1, 1],
+    disciplines: [
+      { key: "structural", name: "Structural", mass: 600, cog: [0, 0, 0], count: 9 },
+      { key: "piping", name: "Piping", mass: 0, cog: [0, 0, 0], count: 0 },
+      { key: "hvac", name: "HVAC", mass: 0, cog: [0, 0, 0], count: 0 },
+      { key: "electrical", name: "Electrical", mass: 0, cog: [0, 0, 0], count: 0 },
+    ],
+    non_discipline: [{ key: "design_masses", name: "Design masses", mass: 500, cog: [0, 0, 0], count: 1 }],
+    structural: { mass: 600, beams: [], plates: [] },
+    piping: { mass: 0, segments: [], fittings: [] },
+    hvac: { mass: 0, segments: [], fittings: [] },
+    electrical: { mass: 0, trays: [], cables: [] },
+    major_items: [],
+  };
+  const designMassGlyph = { name: "design-mass-1", position: [0, 0, 0] as [number, number, number], mass: 500_000 };
+
+  const buggy = femTakeoff({ model: { mass: stats.total_mass, cog: stats.total_cog, count: stats.objects }, masses: [designMassGlyph], equipment: [] });
+  assert.equal(buggy.total, 1600, "the bug: 1100 (already including the 500t mass) + 500 again");
+
+  const fixed = femTakeoff({ model: { mass: structuralMass(stats), cog: [0, 0, 0], count: stats.objects }, masses: [designMassGlyph], equipment: [] });
+  assert.equal(fixed.total, 1100, "structural (600) + the one mass row (500) = the model's real total");
 });
 
 test("switching everything off leaves nothing to weigh", () => {

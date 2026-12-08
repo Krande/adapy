@@ -129,7 +129,10 @@ test("a picked equipment: where it is first (its space and structure), then its 
     assert.equal(idle.includes('data-builder-section="item"'), false);
     assert.match(idle, /aria-label="Name of structure Upper"/);
     assert.match(idle, /data-field="Blueprint"/);
-    assert.match(idle, /aria-label="Include structure Upper in build"/);
+    // 2026-12-03 review feedback: Include and Colour no longer repeat here -- the Model
+    // panel's own checkbox (and swatch) are enough.
+    assert.doesNotMatch(idle, /aria-label="Include structure Upper in build"/);
+    assert.doesNotMatch(idle, /aria-label="Colour of group Upper"/);
   } finally {
     st().close();
   }

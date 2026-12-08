@@ -215,6 +215,66 @@ def test_engines_carry_field_help_adapy_under_the_engines_own(app_client: TestCl
         engine_catalog._ENGINE_CAPABILITY_REGISTRY.pop("test-help-engine-2", None)
 
 
+async def _async_none():
+    return None
+
+
+async def _async_val(v):
+    return v
+
+
+# A generic worker-registered engine advertising its OWN loft_profile (distinct from the
+# built-in's), as a capability worker would carry it in its heartbeat.
+_EXT_LOFT_PROFILE = {
+    "station_types": ["rectangle", "intersection"],
+    "owns_structure": False,
+    "honours": ["NAME"],
+}
+
+_EXT_LOFT_ENGINE = {
+    "slug": "ext-loft",
+    "name": "External loft engine",
+    "description": "A worker-registered engine advertising its own loft_profile.",
+    "entrypoint": "ext_loft.adapy:compile",
+    "supports_grouping": False,
+    "loft_profile": _EXT_LOFT_PROFILE,
+}
+
+
+def _live_worker_advertising_ext_loft_engine():
+    import time as _time
+
+    return [{"last_heartbeat": _time.time(), "procedural_engine_specs": [dict(_EXT_LOFT_ENGINE)]}]
+
+
+def test_loft_profile_passes_through_for_builtin_and_a_worker_registered_engine(monkeypatch, tmp_path: pathlib.Path):
+    """``/procedural-engines`` must carry ``loft_profile`` through untouched -- the built-in's
+    static one, and a worker-advertised engine's own -- so an engine's station_types/
+    owns_structure/honours reach the viewer's loft-editing UI exactly as registered."""
+    from ada.comms.rest.queue import JobQueue
+
+    monkeypatch.setattr(JobQueue, "enabled", property(lambda self: True))
+    monkeypatch.setattr(JobQueue, "connect", lambda self, **kwargs: _async_none())
+    monkeypatch.setattr(JobQueue, "list_workers", lambda self: _async_val(_live_worker_advertising_ext_loft_engine()))
+
+    app = create_app(_settings(tmp_path))
+    with TestClient(app) as client:
+        r = client.get("/api/scopes/shared/procedural-engines")
+        assert r.status_code == 200, r.text
+        engines = {e["slug"]: e for e in r.json()["procedural_engines"]}
+
+    builtin = engines["adapy-default"]
+    assert builtin["loft_profile"] == {
+        "station_types": ["rectangle", "circle", "intersection"],
+        "owns_structure": True,
+        "honours": ["NAME", "INCLUDE", "LOFT_AXIS"],
+    }
+
+    ext = engines["ext-loft"]
+    assert ext["origin"] == "worker"
+    assert ext["loft_profile"] == _EXT_LOFT_PROFILE
+
+
 def test_field_help_keyword_is_optional_and_cleaned():
     from ada.topo_model import engine_catalog
 

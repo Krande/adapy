@@ -78,6 +78,14 @@ const MirroredSceneMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({ro
         {key: "isolate", label: "Hide all others  (Shift+I)", onClick: () => actions.isolateRows(rows), disabled: !drawn, title: noGeometry},
         {key: "show-all", label: "Unhide all  (Shift+U)", onClick: actions.showAll},
         {
+            key: "cog",
+            label: "Centre of gravity…",
+            onClick: () => actions.showMassOverlay(rows),
+            disabled: !drawn,
+            title: noGeometry ?? "Mass and centre of gravity of the selection, in the main window's top-right overlay",
+            separatorBefore: true,
+        },
+        {
             key: "bbox-select",
             label: "Select with bounding box",
             onClick: () => actions.boxAroundSelection(),

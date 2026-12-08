@@ -10,6 +10,7 @@ await import("../fixtures/panelRealm");
 
 const { useCellBuilderStore } = await import("@/state/cellBuilderStore");
 const { registerBuilderMirrorRiders, resetBuilderMirrorRiders } = await import("@/plugins/builderMirrorRiders");
+const { memberToBands } = await import("@/utils/cellbuilder/loft");
 
 afterEach(() => resetBuilderMirrorRiders());
 
@@ -270,4 +271,104 @@ test("unticking a plugin rider's kind skips its apply()", () => {
   } finally {
     off();
   }
+});
+
+// --- mirroring a loft member (previously refused entirely) -----------------
+
+function loftModel() {
+  const member = {
+    NAME: "Riser",
+    STRUCTURE_NAME: "Hull",
+    STATIONS: [
+      { TYPE: "circle" as const, X: 0, Y: 0, Z: 0, RADIUS: 1 },
+      { TYPE: "circle" as const, X: 0, Y: 0, Z: 4, RADIUS: 1 },
+    ],
+  };
+  const cells: Record<string, unknown> = {};
+  for (const band of memberToBands(member)) {
+    cells[band.cellName] = { id: band.cellName, name: band.cellName, kind: "loft", loft: band, origin: [0, 0, 0], size: [2, 2, 4], params: {} };
+  }
+  useCellBuilderStore.setState({
+    active: { modelId: "m", name: "demo/demo", revision: 1 },
+    cells,
+    groups: [{ name: "Hull", blueprint: "bp" }],
+    loftMembers: [member],
+    activeGroup: null,
+    selection: null,
+    selectedCellIds: [],
+    selectedRefIds: [],
+    placingCopyIds: null,
+    mirrorDraft: null,
+  } as never);
+}
+
+const bandId = () => Object.values(st().cells).find((c) => c.kind === "loft")!.id;
+
+test("openMirror accepts a loft-only selection (it used to refuse one entirely)", () => {
+  loftModel();
+  st().selectItems([bandId()], "only");
+  assert.equal(st().openMirror(), true);
+});
+
+test("applyMirror on a loft band mirrors the WHOLE member (PLACEMENT reflected; STATIONS/STRUCTURE_NAME untouched) under a new name", () => {
+  loftModel();
+  st().selectItems([bandId()], "only");
+  st().openMirror();
+  st().setMirrorDraft({ axis: 0, planeMode: "custom", offset: 10 }); // plane at world X = 10
+  const before = st().loftMembers[0];
+  const ids = st().applyMirror();
+  assert.ok(ids && ids.length === 1, "one new bay cell (the mirrored member's one bay)");
+
+  assert.equal(st().loftMembers.length, 2);
+  const copy = st().loftMembers.find((m) => m.NAME !== "Riser")!;
+  assert.ok(copy, "a new, distinctly-named member");
+  assert.equal(copy.NAME, "Riser_01");
+  assert.deepEqual(copy.STATIONS, before.STATIONS, "stations untouched -- the reflection lives in PLACEMENT alone");
+  assert.equal(copy.STRUCTURE_NAME, "Hull", "stays in the same structure, as a mirrored space keeps its own group");
+
+  // The copy's band is reflected across world X = 10: a station centred at X=0 reflects to X=20.
+  const copyRing = memberToBands(copy)[0].rings[0];
+  for (const [x] of copyRing) assert.ok(Math.abs(x - 20) < 1e-6 || x > 15); // on/around the mirrored circle
+
+  // Selected and armed for a move, exactly as Duplicate arms it.
+  assert.deepEqual(st().selectedCellIds, ids);
+  assert.equal(st().gizmoMode, "translate");
+});
+
+test("applyMirror on a loft selection is undoable in one step", () => {
+  loftModel();
+  st().selectItems([bandId()], "only");
+  st().openMirror();
+  st().setMirrorDraft({ axis: 0, planeMode: "custom", offset: 10 });
+  const pastBefore = st().past.length;
+  st().applyMirror();
+  assert.equal(st().loftMembers.length, 2);
+  assert.equal(st().past.length, pastBefore + 1);
+  st().undo();
+  assert.equal(st().loftMembers.length, 1);
+});
+
+test("applyMirror on a loft member whose engine owns one structure per member gets its OWN new structure, the same way duplicate does", () => {
+  loftModel();
+  useCellBuilderStore.setState({
+    groups: [{ name: "Hull", blueprint: "bp", origin: [5, 0, 0], include: false, MODEL_INPUT: "excel" }],
+    engines: [{ id: "adapy-default", slug: "adapy-default", name: "adapy-default", description: null, revision: 1, loft_profile: { station_types: ["rectangle", "circle"], owns_structure: true, honours: [] } }],
+  } as never);
+  st().selectItems([bandId()], "only");
+  st().openMirror();
+  st().setMirrorDraft({ axis: 0, planeMode: "custom", offset: 10 });
+  const groupsBefore = st().groups.length;
+  const ids = st().applyMirror();
+  assert.ok(ids && ids.length === 1);
+
+  const copy = st().loftMembers.find((m) => m.NAME !== "Riser")!;
+  assert.ok(copy);
+  assert.notEqual(copy.STRUCTURE_NAME, "Hull", "never shares the original's structure");
+  assert.equal(st().groups.length, groupsBefore + 1, "a fresh structure for the mirrored copy");
+  const newGroup = st().groups.find((g) => g.name === copy.STRUCTURE_NAME)!;
+  assert.ok(newGroup);
+  assert.equal(newGroup.blueprint, "bp", "same blueprint as the original's structure");
+  assert.deepEqual(newGroup.origin, [5, 0, 0], "copies the source group's origin");
+  assert.equal(newGroup.include, false, "copies the source group's include");
+  assert.equal(newGroup.MODEL_INPUT, "excel", "copies a non-normalised extra column too");
 });

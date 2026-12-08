@@ -65,11 +65,12 @@ def build_design_data_extension(part_or_assembly: Part | Assembly, *, face_nodes
     writer produced (the native record route) gets the same block once its node names are known.
     """
     import ada.extension.design_extension_schema as design_ext
-    from ada import Beam, Plate, PlateCurved
+    from ada import Beam, MassPoint, Plate, PlateCurved, Shape
     from ada.comms.msg_handling.object_metadata import (
         beam_metadata,
         curved_plate_metadata,
         plate_metadata,
+        shape_metadata,
     )
 
     groups = []
@@ -86,24 +87,43 @@ def build_design_data_extension(part_or_assembly: Part | Assembly, *, face_nodes
     # file's SimGroup.parent_object_guid points back at these values so
     # the cross-model link doesn't depend on name matching.
     object_guids: dict[str, str] = {}
-    # Per-object section/material metadata. On by default
-    # (``params.embed_object_metadata=True``); the Properties panel
-    # reads from here instead of going back to the server with a
-    # MESH_INFO_REQUEST that would need the source IFC to be
-    # uploaded alongside the GLB. Costs roughly the typed dict size
-    # (~120-250 B / Beam, ~80-150 B / Plate) per physical object —
-    # for a 1000-object model that's ~100-250 KB of extra JSON.
+    # Per-object section/material metadata, now also carrying ``mass``/``cog`` (kg / model-coord
+    # metres -- see ``object_metadata.py``'s ``_mass_cog_fields``) for every physical object a mass
+    # can be resolved for. On by default (``params.embed_object_metadata=True``); the Properties
+    # panel reads from here instead of going back to the server with a MESH_INFO_REQUEST that would
+    # need the source IFC to be uploaded alongside the GLB, and the viewer's mass overlay reads the
+    # same dicts to total and locate a selection's mass with no further server round-trip either.
+    # Costs roughly the typed dict size (~140-270 B / Beam, ~100-170 B / Plate) per physical object —
+    # for a 1000-object model that's ~100-270 KB of extra JSON.
     object_metadata: dict[str, dict] | None = {} if embed_metadata else None
     for obj in part_or_assembly.get_all_physical_objects():
         if obj.name and obj.guid:
             object_guids[obj.name] = obj.guid
         if object_metadata is not None and obj.name:
             if isinstance(obj, Beam):
-                object_metadata[obj.name] = beam_metadata(obj.name, obj.section, obj.material, beam=obj)
+                mass_kg, cog = _beam_mass_cog(obj)
+                object_metadata[obj.name] = beam_metadata(
+                    obj.name, obj.section, obj.material, beam=obj, mass_kg=mass_kg, cog=cog
+                )
             elif isinstance(obj, PlateCurved):
+                # No get_mass()/get_cog() on PlateCurved (its face is an arbitrary B-spline patch,
+                # not the planar polygon Plate.get_cog()/.get_mass() assume) -- left without
+                # mass/cog, same as before this feature; the mass overlay's "Other" bucket, not
+                # "Plates", picks up anything that reaches the scene with neither set.
                 object_metadata[obj.name] = curved_plate_metadata(obj.name, obj.t, obj.material)
             elif isinstance(obj, Plate):
-                object_metadata[obj.name] = plate_metadata(obj.name, obj.t, obj.material)
+                mass_kg, cog = _plate_mass_cog(obj)
+                object_metadata[obj.name] = plate_metadata(obj.name, obj.t, obj.material, mass_kg=mass_kg, cog=cog)
+            elif isinstance(obj, MassPoint):
+                # A concept point mass: already carried into the scene as its own MassGlyph
+                # (`build_mass_glyphs`, below) -- the mass overlay reads that, not
+                # object_metadata, for point masses. Writing mass/cog here too would double it.
+                pass
+            elif isinstance(obj, Shape) and obj.mass:
+                # Equipment placeholders and other mass-carrying shapes (not a Beam/Plate):
+                # mass + cog only -- see ``shape_metadata``'s own docstring for why.
+                mass_kg, cog = float(obj.mass), obj.cog_abs
+                object_metadata[obj.name] = shape_metadata(obj.name, mass_kg=mass_kg, cog=cog)
 
     # Welds are owned per-Part (`Part._welds`) rather than emitted by
     # get_all_physical_objects; iterate the part tree ourselves to
@@ -135,6 +155,25 @@ def build_design_data_extension(part_or_assembly: Part | Assembly, *, face_nodes
         connections=connections or None,
         fem_concepts=build_design_fem_concepts(part_or_assembly),
     )
+
+
+def _beam_mass_cog(beam):
+    """``(mass_kg, cog)`` for ``beam``, or ``(None, None)`` when it cannot be resolved (no
+    material/density -- the same failure :func:`ada.topo_model.takeoff.model_takeoff` swallows per
+    beam so one bad member does not blank out an otherwise-good model)."""
+    try:
+        cog, mass_kg = beam.get_cog_and_mass()
+        return float(mass_kg), cog
+    except Exception:  # noqa: BLE001 - metadata never fails a scene for what it cannot say
+        return None, None
+
+
+def _plate_mass_cog(plate):
+    """``(mass_kg, cog)`` for ``plate``, or ``(None, None)`` when it cannot be resolved."""
+    try:
+        return float(plate.get_mass()), plate.get_cog()
+    except Exception:  # noqa: BLE001 - metadata never fails a scene for what it cannot say
+        return None, None
 
 
 def _build_connection_entries(part_or_assembly):

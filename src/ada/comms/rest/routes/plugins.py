@@ -319,60 +319,104 @@ async def api_procedural_design_rulesets(
 @router.get("/scopes/{scope}/procedural-models/cell-types")
 async def api_procedural_cell_types(
     request: Request,
+    engine: str = "adapy-default",
     ctx: RestContext = Depends(rest_context),
     scope_obj: Scope = Depends(scope_from_path),
 ) -> JSONResponse:
-    """Space-cell types for the cellbuilder's ``+ Cell`` picker: the union of
-    the static built-in blueprints (``adapy-default``) and any advertised by
-    live workers (a capability engine registers its own via
-    ``register_procedural_cell_type``), each tagged ``origin`` ``code``. Each
-    carries a default box extent ``size`` ``(DX, DY, DZ)`` a freshly-placed
-    cell is seeded with, plus optional entity ``metadata``. No DB rows are
-    involved — like the design rulesets, so the dropdown is never empty for
-    want of a worker."""
+    """Space-cell types for the cellbuilder's ``+ Cell`` picker, scoped to the
+    compile ``engine`` query param (default ``adapy-default``): THAT engine's
+    own advertised types first (a capability engine registers its own via
+    ``register_procedural_cell_type``), then the ``adapy-default`` built-ins
+    (static, plus whatever a live worker re-announces for it) — so switching
+    engine never empties the picker, and a non-default engine's own type still
+    sorts first (the FIRST one registered for it is its default). Each entry is
+    tagged ``origin`` ``code``, and carries a default box extent ``size``
+    ``(DX, DY, DZ)`` a freshly-placed cell is seeded with, plus optional entity
+    ``metadata``. No DB rows are involved — like the design rulesets, so the
+    dropdown is never empty for want of a worker."""
     from ..catalog import builtin_cell_specs
 
-    by_slug = merge_catalog_specs(
+    advertised = await ctx.jobs.advertised_specs("procedural_cell_specs")
+    project = lambda slug, spec, origin: {  # noqa: E731
+        "slug": slug,
+        "name": spec.get("name") or slug,
+        "origin": origin,
+        "size": spec.get("size") or [5.0, 5.0, 3.0],
+        "metadata": spec.get("metadata") or {},
+    }
+
+    by_slug: dict[str, dict] = {}
+    if engine != "adapy-default":
+        by_slug.update(
+            merge_catalog_specs(
+                [],
+                advertised,
+                project=project,
+                live_filter=lambda spec: spec.get("engine") == engine,
+            )
+        )
+    defaults = merge_catalog_specs(
         builtin_cell_specs(),
-        await ctx.jobs.advertised_specs("procedural_cell_specs"),
-        project=lambda slug, spec, origin: {
-            "slug": slug,
-            "name": spec.get("name") or slug,
-            "origin": origin,
-            "size": spec.get("size") or [5.0, 5.0, 3.0],
-            "metadata": spec.get("metadata") or {},
-        },
+        advertised,
+        project=project,
+        live_filter=lambda spec: spec.get("engine") in (None, "adapy-default"),
     )
-    return JSONResponse({"cell_types": sort_by_name(by_slug.values())})
+    for slug, spec in defaults.items():
+        by_slug.setdefault(slug, spec)
+    # Insertion order, NOT alphabetical (unlike the equipment/system catalogs):
+    # the engine's own types come first and the first one is its default, same
+    # as the blueprint dropdown.
+    return JSONResponse({"cell_types": list(by_slug.values())})
 
 
 @router.get("/scopes/{scope}/procedural-models/opening-types")
 async def api_procedural_opening_types(
     request: Request,
+    engine: str = "adapy-default",
     ctx: RestContext = Depends(rest_context),
     scope_obj: Scope = Depends(scope_from_path),
 ) -> JSONResponse:
-    """Opening types for the cellbuilder's ``+ Opening`` picker: the union of
-    the static built-in door/window/opening types (``adapy-default``) and any
-    advertised by live workers (via ``register_procedural_opening_type``), each
-    tagged ``origin`` ``code``. Each carries its ``subtype`` (``door``/
-    ``window``/``opening`` — the reinforcement framing the compiler frames
-    around the hole) and the
-    default box extent ``size`` ``(DX, DY, DZ)``. No DB rows are involved."""
+    """Opening types for the cellbuilder's ``+ Opening`` picker, scoped to the
+    compile ``engine`` query param (default ``adapy-default``): THAT engine's
+    own advertised types first (via ``register_procedural_opening_type``), then
+    the ``adapy-default`` built-in door/window/opening types (static, plus
+    whatever a live worker re-announces for it) — same engine-first, defaults-
+    after union as ``/cell-types``. Each entry is tagged ``origin`` ``code`` and
+    carries its ``subtype`` (``door``/``window``/``opening`` — the reinforcement
+    framing the compiler frames around the hole) and the default box extent
+    ``size`` ``(DX, DY, DZ)``. No DB rows are involved."""
     from ..catalog import builtin_opening_specs
 
-    by_slug = merge_catalog_specs(
+    advertised = await ctx.jobs.advertised_specs("procedural_opening_specs")
+    project = lambda slug, spec, origin: {  # noqa: E731
+        "slug": slug,
+        "name": spec.get("name") or slug,
+        "origin": origin,
+        "subtype": spec.get("subtype") if spec.get("subtype") in ("door", "window", "opening") else "door",
+        "size": spec.get("size") or [1.0, 1.0, 2.0],
+    }
+
+    by_slug: dict[str, dict] = {}
+    if engine != "adapy-default":
+        by_slug.update(
+            merge_catalog_specs(
+                [],
+                advertised,
+                project=project,
+                live_filter=lambda spec: spec.get("engine") == engine,
+            )
+        )
+    defaults = merge_catalog_specs(
         builtin_opening_specs(),
-        await ctx.jobs.advertised_specs("procedural_opening_specs"),
-        project=lambda slug, spec, origin: {
-            "slug": slug,
-            "name": spec.get("name") or slug,
-            "origin": origin,
-            "subtype": spec.get("subtype") if spec.get("subtype") in ("door", "window", "opening") else "door",
-            "size": spec.get("size") or [1.0, 1.0, 2.0],
-        },
+        advertised,
+        project=project,
+        live_filter=lambda spec: spec.get("engine") in (None, "adapy-default"),
     )
-    return JSONResponse({"opening_types": sort_by_name(by_slug.values())})
+    for slug, spec in defaults.items():
+        by_slug.setdefault(slug, spec)
+    # Insertion order, NOT alphabetical: the engine's own types come first and
+    # the first one is its default, same as the blueprint dropdown.
+    return JSONResponse({"opening_types": list(by_slug.values())})
 
 
 @router.get("/scopes/{scope}/procedural-models/blueprints")

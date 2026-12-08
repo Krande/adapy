@@ -288,8 +288,10 @@ export interface ProceduralModelCapability {
   // process serves the same lists from the in-process registries, so the seam keys them by kind
   // rather than by endpoint.
 
-  /** List one catalog for `scope`. The result type follows `kind`. */
-  listCatalog<K extends ProceduralCatalogKind>(scope: string, kind: K): Promise<ProceduralCatalogs[K]>;
+  /** List one catalog for `scope`. The result type follows `kind`. `engine` scopes the
+   * cell/opening-type catalogs (that engine's own types first, then the built-ins); ignored
+   * for every other kind. */
+  listCatalog<K extends ProceduralCatalogKind>(scope: string, kind: K, engine?: string): Promise<ProceduralCatalogs[K]>;
 
   /** Blueprints are engine-scoped, so they take the engine the compile will dispatch to. */
   listBlueprints(scope: string, engine: string): Promise<ProceduralBlueprintOption[]>;

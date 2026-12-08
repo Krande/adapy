@@ -105,6 +105,10 @@ export function shellModes(spec: UiShellSpec): ShellMode[] {
       ownsSceneColor: mode.ownsSceneColor,
       // A plugin's mode opts in to the deformed model; the shell's own modes keep the default (shown).
       showsDeformation: mode.showsDeformation ?? false,
+      // 1.48.0: a plugin's own ready-made core toolbars (`PluginModeSpec.toolbars`) -- the same
+      // field `mine` above already read off a shell's own mode; a plugin's mode had no way to ask
+      // for one at all before this -- a plugin mode had no route to a ready-made core toolbar.
+      toolbars: mode.toolbars,
       toolbar: mode.toolbar,
       // The shell's controls for it run as the shell, apart from the mode's own (ShellModeToolbar).
       ...(extra[mode.id]?.toolbar && shellPlugin
@@ -283,6 +287,11 @@ function useModeEffects(shellId: string | null): void {
       notifyActiveModeSceneColor(mode ? {id: mode.id, ownsSceneColor: modeOwnsSceneColor(mode)} : null);
       // A mode that shows no deformation holds the FEA model undeformed while it is active.
       setFeaDeformationShown(MODE_DEFORMATION_OWNER, modeShowsDeformation(mode));
+      // T3: a mode's own `toolbars` naming "view" is the one place that control is shown; leaving
+      // it puts the scene back to Default, returning to it restores the user's own pick.
+      void import("@/utils/scene/topologyTransparentView").then(({notifyActiveModeTopologyView}) =>
+        notifyActiveModeTopologyView(!!mode?.toolbars?.includes("view")),
+      );
       if (!mode || modeSwitching().remember === false) return;
       try {
         localStorage.setItem(modeKey(shellId), mode.id);
@@ -310,6 +319,10 @@ function useModeEffects(shellId: string | null): void {
       // Leaving the shell (an in-place switch): a mode that owned the scene
       // colouring gives it back, as leaving that mode would.
       notifyActiveModeSceneColor(null);
+      // T3: the shell going away is leaving Topology Output's scope too, same as any other mode change.
+      void import("@/utils/scene/topologyTransparentView").then(({notifyActiveModeTopologyView}) =>
+        notifyActiveModeTopologyView(false),
+      );
     };
   }, [shellId]);
 }

@@ -188,6 +188,48 @@ test("duplicating a loft bay copies the WHOLE member once, under the next free n
   });
 });
 
+test("duplicating a loft member whose engine owns one structure per member gets its OWN new structure", () => {
+  withModel(() => {
+    useCellBuilderStore.setState({
+      groups: [{ name: "Jacket", blueprint: "jacket" }],
+      engines: [{ id: "adapy-default", slug: "adapy-default", name: "adapy-default", description: null, revision: 1, loft_profile: { station_types: ["rectangle", "circle"], owns_structure: true, honours: [] } }],
+    } as never);
+    st().addLoftMember();
+    // Put the seeded member in "Jacket" (addLoftMember does not assign a structure itself).
+    const bay0 = st().cells[st().selection!.cellId!]!;
+    st().setLoftMemberStructure(bay0.loft!.member, "Jacket");
+    const groupsBefore = st().groups.length;
+    const ids = st().duplicateSelection();
+    assert.ok(ids);
+    assert.equal(st().groups.length, groupsBefore + 1, "a fresh structure for the copy");
+    const newMember = st().loftMembers.find((m) => m.NAME === "LOFT_02")!;
+    assert.ok(newMember);
+    assert.notEqual(newMember.STRUCTURE_NAME, "Jacket", "never shares the original's structure");
+    assert.ok(st().groups.some((g) => g.name === newMember.STRUCTURE_NAME && g.blueprint === "jacket"), "same blueprint as the original's structure");
+  });
+});
+
+test("duplicating a loft member's structure copy carries over origin, include and other extras, not just {name, blueprint}", () => {
+  withModel(() => {
+    useCellBuilderStore.setState({
+      groups: [{ name: "Jacket", blueprint: "jacket", origin: [10, 20, 30], include: false, MODEL_INPUT: "excel", CONDITION_NAME: "C1" }],
+      engines: [{ id: "adapy-default", slug: "adapy-default", name: "adapy-default", description: null, revision: 1, loft_profile: { station_types: ["rectangle", "circle"], owns_structure: true, honours: [] } }],
+    } as never);
+    st().addLoftMember();
+    const bay0 = st().cells[st().selection!.cellId!]!;
+    st().setLoftMemberStructure(bay0.loft!.member, "Jacket");
+    st().duplicateSelection();
+    const newMember = st().loftMembers.find((m) => m.NAME === "LOFT_02")!;
+    assert.ok(newMember);
+    const newGroup = st().groups.find((g) => g.name === newMember.STRUCTURE_NAME)!;
+    assert.ok(newGroup, "the copy got its own structure");
+    assert.deepEqual(newGroup.origin, [10, 20, 30], "copies the source group's origin");
+    assert.equal(newGroup.include, false, "copies the source group's include");
+    assert.equal(newGroup.MODEL_INPUT, "excel", "copies a non-normalised extra column");
+    assert.equal(newGroup.CONDITION_NAME, "C1", "copies another non-normalised extra column");
+  });
+});
+
 test("Shift+D wired through the keyboard handler duplicates the selection", () => {
   withModel(() => {
     const s1 = cellId("Space_01");

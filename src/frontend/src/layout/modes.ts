@@ -95,8 +95,11 @@ const simulationCell = (empty: string): ModeBehaviour => ({
 });
 
 export const CORE_MODES: readonly CoreModeDef[] = [
-  { id: Mode.TopologyInput, group: ModeGroup.Topology, label: "Input", order: 10, hint: "The procedural topology: cells, equipment, systems; compile it into Output" },
-  { id: Mode.TopologyOutput, group: ModeGroup.Topology, label: "Output", order: 20, hint: "The compiled CAD model: properties, selection, tree, sections, quantities" },
+  // Neither shows the FEA mesh at all (the procedural topology, then the compiled CAD model): an
+  // FEA result's own property fields (`utils/scene/colorBy.ts`'s `feaPropertyFields`) have
+  // nothing to colour here, whatever a UI's own `sceneColor` says.
+  { id: Mode.TopologyInput, group: ModeGroup.Topology, label: "Input", order: 10, hint: "The procedural topology: cells, equipment, systems; compile it into Output", behaviour: { feaMesh: false } },
+  { id: Mode.TopologyOutput, group: ModeGroup.Topology, label: "Output", order: 20, hint: "The compiled CAD model: properties, selection, tree, sections, quantities", behaviour: { feaMesh: false } },
   {
     id: Mode.FemPartition,
     group: ModeGroup.Fem,
@@ -206,6 +209,16 @@ export interface ModeBehaviour {
   scene?: SceneScopeSpec;
   /** What the Simulations panel lists while the mode is active. Default: everything. */
   simulations?: ModeSimulations;
+  /**
+   * Whether the mode's own content includes the FEA mesh (meshed elements, with or without a
+   * result loaded) -- independent of `sceneColor`: a mode can own the scene colouring (suspend an
+   * active result field) and still show the mesh itself (the FE model mode: no result yet, but
+   * the mesh is there). An FEA result's own property fields (material, section, thickness -- the
+   * manifest's categorical ones, offered as "Colour by") only make sense where a mesh exists to
+   * colour by them; a mode whose own content is something else entirely (the procedural topology,
+   * the compiled CAD model) has none to offer, whatever the scene-colour ownership. Default true.
+   */
+  feaMesh?: boolean;
 }
 
 /**

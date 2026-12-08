@@ -13,12 +13,15 @@
  */
 
 import {mirrorBox, mirrorPlanePosition, mirrorRotation, mirrorSpaceSide, unionBounds, type MirrorPlaneMode} from "@/utils/cellbuilder/mirror";
+import {mirrorMember} from "@/utils/cellbuilder/loft";
 import {equipmentRiders, openingRiders} from "@/utils/cellbuilder/spaceRiders";
 import {nextFreeName} from "@/utils/cellbuilder/names";
 import {groupToStructureName} from "@/utils/cellbuilder/groups";
+import {engineLoftProfile} from "./loftProfile";
 import {builderMirrorRiders, type BuilderMirrorRiderContext} from "@/plugins/builderMirrorRiders";
 import type {BuilderCell} from "./types";
 import type {CellBuilderSlice} from "./state";
+import {regenLoftMemberCells} from "./loftCells";
 import {nextId} from "./shared";
 
 export interface MirrorDraft {
@@ -83,15 +86,38 @@ export interface MirrorSlice {
   applyMirror: () => string[] | null;
 }
 
-/** The cells a Mirror draft targets: the explicit selection (cells only, never a loft band --
- * mirroring a swept band is out of scope), or the lone primary pick with no multi-select. */
-function explicitSelection(s: {selectedCellIds: string[]; selection: {kind: string; cellId?: string} | null; cells: Record<string, BuilderCell>}): BuilderCell[] {
-  const ids = s.selectedCellIds.length
+/** The selected cell ids (selectedCellIds, or the lone primary pick with no multi-select) --
+ * shared by `explicitSelection` (box cells) and `selectedLoftMemberNames` (loft bands), so both
+ * read the SAME selection. */
+function selectionIds(s: {selectedCellIds: string[]; selection: {kind: string; cellId?: string} | null}): string[] {
+  return s.selectedCellIds.length
     ? s.selectedCellIds
     : s.selection?.kind === "cell" && s.selection.cellId
       ? [s.selection.cellId]
       : [];
-  return ids.map((id) => s.cells[id]).filter((c): c is BuilderCell => !!c && c.kind !== "loft");
+}
+
+/** The BOX cells (space/equipment/opening) a Mirror draft mirrors as individual copies -- never
+ * a loft band, which mirrors as a whole MEMBER instead (`selectedLoftMemberNames`,
+ * `mirrorMember`): a swept member's shape survives only a single whole-member reflection, not a
+ * per-band AABB flip the way `mirrorBox` reflects a space/equipment/opening. */
+function explicitSelection(s: {selectedCellIds: string[]; selection: {kind: string; cellId?: string} | null; cells: Record<string, BuilderCell>}): BuilderCell[] {
+  return selectionIds(s).map((id) => s.cells[id]).filter((c): c is BuilderCell => !!c && c.kind !== "loft");
+}
+
+/** The DISTINCT loft member names among the selection's bands, first-seen order -- mirrored as a
+ * whole member each (never per-bay), the same "reached once" rule `duplicateSlice` uses. */
+function selectedLoftMemberNames(s: {selectedCellIds: string[]; selection: {kind: string; cellId?: string} | null; cells: Record<string, BuilderCell>}): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const id of selectionIds(s)) {
+    const c = s.cells[id];
+    if (c?.kind === "loft" && c.loft && !seen.has(c.loft.member)) {
+      seen.add(c.loft.member);
+      names.push(c.loft.member);
+    }
+  }
+  return names;
 }
 
 /** The post-mirror name each of `selected`'s own SPACE cells would get: the same nameStem +
@@ -143,7 +169,7 @@ export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
     mirrorDraft: null,
     openMirror: () => {
       const s0 = get();
-      if (!explicitSelection(s0).length) return false;
+      if (!explicitSelection(s0).length && !selectedLoftMemberNames(s0).length) return false;
       set({mirrorDraft: {axis: 0, planeMode: "centre", offset: 0}});
       return true;
     },
@@ -232,11 +258,23 @@ export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
       const s0 = get();
       const draft = s0.mirrorDraft;
       const selected = explicitSelection(s0);
-      if (!draft || !selected.length) {
+      const loftNames = selectedLoftMemberNames(s0);
+      // An engine that owns one structure per loft member (loft_profile.owns_structure) gets a
+      // FRESH structure for a mirrored copy too -- the same rule duplicateSelection applies.
+      const ownsStructure = Boolean(engineLoftProfile(s0.engines, s0.selectedEngine)?.owns_structure);
+      if (!draft || (!selected.length && !loftNames.length)) {
         set({mirrorDraft: null});
         return null;
       }
-      const bounds = unionBounds(selected);
+      // The plane sits over EVERYTHING the draft mirrors -- the explicit box selection plus every
+      // named loft member's own band cells (each already carries its AABB, `bandBounds`) -- so a
+      // loft-only or mixed selection still gets a sensible plane, not just the box half of it.
+      const boundsCells: BuilderCell[] = [...selected];
+      if (loftNames.length) {
+        const names = new Set(loftNames);
+        for (const c of Object.values(s0.cells)) if (c.kind === "loft" && c.loft && names.has(c.loft.member)) boundsCells.push(c);
+      }
+      const bounds = unionBounds(boundsCells);
       const planePos = mirrorPlanePosition(bounds, draft.axis, draft.planeMode, draft.offset, s0.gridStep);
       const disabled = new Set(draft.disabledRiders ?? []);
       // Filled in by the mirror set() below with the REAL (committed) names, for the plugin
@@ -297,6 +335,46 @@ export const createMirrorSlice: CellBuilderSlice<MirrorSlice> = (set, get) => {
           if (!newIds.length) return {};
           return {cells, dirty: true};
         });
+
+        // Loft members: mirrored WHOLE (every bay, in one `set()`), the same whole-member rule
+        // Duplicate uses -- a reflection composed entirely into PLACEMENT (`mirrorMember`;
+        // STATIONS/LOFT_AXIS untouched), never a per-band box flip, which would not keep the
+        // swept shape.
+        if (loftNames.length) {
+          set((s) => {
+            let loftMembers = s.loftMembers;
+            let cells = s.cells;
+            let groups = s.groups;
+            for (const name of loftNames) {
+              const source = loftMembers.find((m) => m.NAME === name);
+              if (!source) continue;
+              const mirrored = mirrorMember(source, draft.axis, planePos);
+              const newName = nextFreeName(nameStem(name), loftMembers.map((m) => ({name: m.NAME})));
+              let copy = {...mirrored, NAME: newName};
+              // The new structure (when one is made) carries over the source group's origin,
+              // include and any extra per-group columns another tool wrote (MODEL_INPUT,
+              // LOFT_AXIS, CONDITION_NAME, ...), not only {name, blueprint} -- the same rule
+              // duplicateSelection's own copy applies.
+              const origGroup = source.STRUCTURE_NAME
+                ? groups.find((g) => g.name === source.STRUCTURE_NAME)
+                : undefined;
+              if (ownsStructure && origGroup) {
+                const newGroupName = nextFreeName(
+                  nameStem(source.STRUCTURE_NAME as string),
+                  groups.map((g) => ({name: g.name})),
+                );
+                groups = [...groups, {...origGroup, name: newGroupName}];
+                copy = {...copy, STRUCTURE_NAME: newGroupName};
+              }
+              loftMembers = [...loftMembers, copy];
+              cells = regenLoftMemberCells(cells, copy);
+              for (const c of Object.values(cells)) if (c.kind === "loft" && c.loft?.member === newName) newIds.push(c.id);
+            }
+            return loftMembers === s.loftMembers
+              ? {}
+              : {loftMembers, cells, ...(groups !== s.groups ? {groups} : {}), dirty: true};
+          });
+        }
 
         if (!newIds.length) {
           set({mirrorDraft: null});

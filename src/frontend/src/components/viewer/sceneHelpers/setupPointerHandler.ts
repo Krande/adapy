@@ -32,6 +32,7 @@ import {selectInScreenRect} from "@/utils/bboxSelection/applyBoxSelection";
 import {drawMarquee, marqueeElement} from "@/utils/bboxSelection/marquee";
 import {ndcRect, screenBoxMode} from "@/utils/bboxSelection/screenBox";
 import {pickMeshAt, pickPointAt} from "@/viewport/picking";
+import {pickMeshThroughTransparency} from "@/viewport/pickThroughTransparency";
 import {offerSceneClick, sceneClicksHeld} from "@/viewport/api/sceneClicks";
 import {builderLayerEditing, pressClaimed, selectCellsInScreenRect} from "@/components/viewer/cellbuilder/cellBoxSelect";
 import {useCameraControlsStore} from "@/state/cameraControlsStore";
@@ -289,7 +290,11 @@ export function setupPointerHandler(
         //     CustomBatchedMesh) meshes + empty-space clicks still work
         //     via the legacy path.
         try {
-            const meshPick = await pickMeshAt(e.clientX, e.clientY);
+            // Resolves through a Transparent-view plate/solid to whatever is behind it,
+            // keeping the plate itself only when nothing is (see pickThroughTransparency.ts).
+            // A no-op identical to plain pickMeshAt while Transparent view is off anywhere in
+            // the scene (isRangeTransparentView is false for every range then).
+            const meshPick = await pickMeshThroughTransparency(e.clientX, e.clientY);
             if (meshPick) {
                 if (meshPick.faceId !== undefined) {
                     // GPU FACE picking (gpuFacePicking): the pixel decoded straight to the source
@@ -383,14 +388,28 @@ export function setupPointerHandler(
         // Separate nearest mesh vs nearest points from raycast results
         let nearestMesh: THREE.Intersection | null = null;
         let nearestPoints: THREE.Intersection | null = null;
+        // The nearest hit that is a Transparent-view range (CustomBatchedMesh.setTransparentView),
+        // kept only as a fallback -- raycaster.intersectObjects already returns hits distance-sorted,
+        // so skipping it here and continuing the loop is exactly "look for what is behind it".
+        let nearestTransparentMesh: THREE.Intersection | null = null;
         for (const h of hits) {
             if ((h.object as any).isPoints) {
                 if (!nearestPoints) nearestPoints = h;
-            } else {
-                nearestMesh = h;
-                break; // meshes are opaque/solid; take the first
+                continue;
             }
+            if (
+                h.object instanceof CustomBatchedMesh &&
+                h.faceIndex != null &&
+                h.object.isFaceIndexTransparent(h.faceIndex)
+            ) {
+                if (!nearestTransparentMesh) nearestTransparentMesh = h;
+                continue; // keep looking for something solid behind it
+            }
+            nearestMesh = h;
+            break; // meshes are opaque/solid; take the first
         }
+        // Nothing solid was behind it: the transparent plate/solid itself stays pickable.
+        if (!nearestMesh) nearestMesh = nearestTransparentMesh;
 
         if (beamPick && (!nearestMesh || beamPick.distance <= nearestMesh.distance)) {
             const feaMesh = useFeaAnimationStore.getState().mesh;

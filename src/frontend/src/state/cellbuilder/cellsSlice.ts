@@ -13,7 +13,9 @@ import {Vector3} from "three";
 import {useModelState} from "@/state/modelState";
 import {structureNameToGroup} from "@/utils/cellbuilder/groups";
 import {isItemIncluded, itemStructure, placedCells, withInclude} from "@/utils/cellbuilder/include";
+import {cellIdsForSpace, orderRefIdsForCascadeRemoval, refIdsForSpace} from "@/utils/cellbuilder/cascadeDelete";
 import {rehomeEquipmentParams} from "@/utils/cellbuilder/equipmentHost";
+import {setMemberIncluded} from "@/utils/cellbuilder/loft";
 import {PORT_OVERRIDES_KEY, readPortOverrides, withPortOverride} from "@/utils/cellbuilder/ports";
 import {BOX_FACE_SIDES, applyFaceOffset, nearestFaceStraddled, quantize, quantizeVec, withAxisLength, type Vec3} from "@/utils/cellbuilder/snap";
 import {equipmentRiders, openingRiders, openingRidersOnSide} from "@/utils/cellbuilder/spaceRiders";
@@ -21,8 +23,10 @@ import type {BuilderCell} from "./types";
 import type {CellBuilderSlice} from "./state";
 import {makeWithHistory} from "./historySlice";
 import {holdCellBuilderFrame} from "./cellFrame";
+import {regenLoftMemberCells, replaceLoftMember} from "./loftCells";
 import {extrasForSpaceRename} from "./refsSlice";
 import {BUILDER_DOC_KEYS} from "./docCodec";
+import {showCascadeDeleteToast} from "./cascadeDeleteToast";
 
 /**
  * A GLOBAL opening's SPACE_NAME/SPACE_SIDE are metadata the tree files it by, not read for its
@@ -487,13 +491,31 @@ export const createCellsSlice: CellBuilderSlice<CellsSlice> = (set, get) => {
     setCellsIncluded: (ids, include) =>
       withHistory((s) => {
         let cells = s.cells;
+        let loftMembers = s.loftMembers;
+        const touchedMembers = new Set<string>();
         for (const id of new Set(ids)) {
           const cur = s.cells[id];
-          if (!cur || cur.kind === "loft" || isItemIncluded(cur) === include) continue;
+          if (!cur) continue;
+          // A loft band carries no INCLUDE of its own -- the flag is the whole MEMBER's
+          // (`setMemberIncluded`/`loftSlice.setLoftMemberIncluded`'s own rule). Several
+          // selected bays of the same member toggle it only once.
+          if (cur.kind === "loft") {
+            const memberName = cur.loft?.member;
+            if (!memberName || touchedMembers.has(memberName)) continue;
+            const member = loftMembers.find((m) => m.NAME === memberName);
+            if (!member) continue;
+            const next = setMemberIncluded(member, include);
+            if (next === member) continue;
+            touchedMembers.add(memberName);
+            loftMembers = replaceLoftMember(loftMembers, memberName, next);
+            cells = regenLoftMemberCells(cells, next);
+            continue;
+          }
+          if (isItemIncluded(cur) === include) continue;
           if (cells === s.cells) cells = { ...s.cells };
           cells[id] = { ...cur, params: withInclude(cur.params, include) };
         }
-        return cells === s.cells ? {} : { cells, dirty: true };
+        return cells === s.cells && loftMembers === s.loftMembers ? {} : { cells, loftMembers, dirty: true };
       }),
     applyFaceExtension: (id, faceIndex, length) => {
       const s = get();
@@ -520,19 +542,64 @@ export const createCellsSlice: CellBuilderSlice<CellsSlice> = (set, get) => {
       const faceIndex = BOX_FACE_SIDES.findIndex((side) => side.axis === axis && side.positive);
       s.resizeCellWithOpenings(id, faceIndex, { origin: next.origin, size: next.size });
     },
-    removeCell: (id) =>
+    // Cascading: deleting a Space also deletes every item placed in it (equipment, openings,
+    // and a plugin's own loads/supports/modifications that name it) -- the user's own report,
+    // "we don't want to end up having a lot of unassigned items if the level item above is
+    // deleted". Equipment and openings have no children of their own, so for those `cellIds`
+    // below is just `{id}`: this is the one `removeCell` every caller (Classic, the Docked UI,
+    // the Delete key, a row menu) already goes through, so the cascade reaches all of them.
+    removeCell: (id) => {
+      const cell = get().cells[id];
+      if (!cell) return;
+      const cellIds = cellIdsForSpace(get().cells, cell);
+      const refIds = cell.kind === "cell" ? refIdsForSpace(get().refs, cell.name, cell.group) : [];
+      // Only the ones `removeRef` will actually remove -- a read-only ref (its provider offers
+      // no `remove`, or this ref's own `edit.remove` is false) is left exactly where it is, so
+      // counting it as "deleted" in the toast would overstate what the cascade did.
+      const removableRefIds = refIds.filter((rid) => get().refs[rid]?.edit.remove);
+      const childCount = cellIds.size - 1 + removableRefIds.length;
+      const inTransaction = childCount > 0;
+      if (inTransaction) get().beginTransaction();
       withHistory((s) => {
-        if (!s.cells[id]) return {};
         const cells = { ...s.cells };
-        delete cells[id];
+        let removedAny = false;
+        for (const cid of cellIds) {
+          if (cells[cid]) {
+            delete cells[cid];
+            removedAny = true;
+          }
+        }
+        if (!removedAny) return {};
+        const selectionGone = !!s.selection?.cellId && cellIds.has(s.selection.cellId);
         return {
           cells,
           dirty: true,
-          selection: s.selection?.cellId === id ? null : s.selection,
-          selectedCellIds: s.selectedCellIds.filter((cid) => cid !== id),
-          gizmoMode: s.selection?.cellId === id ? "none" : s.gizmoMode,
+          selection: selectionGone ? null : s.selection,
+          selectedCellIds: s.selectedCellIds.filter((cid) => !cellIds.has(cid)),
+          gizmoMode: selectionGone ? "none" : s.gizmoMode,
         };
-      }),
+      });
+      // Grouped per provider, DESCENDING position: a positional-key provider re-projects its
+      // rows fresh after each removal, so going front-to-back would shift a later target under
+      // a still-pending id (see orderRefIdsForCascadeRemoval's own docstring).
+      for (const refId of orderRefIdsForCascadeRemoval(get().refs, refIds)) get().removeRef(refId);
+      if (inTransaction) get().endTransaction();
+      if (childCount > 0) {
+        const noun = childCount === 1 ? "item" : "items";
+        // Undo must only ever undo THIS cascade: guarded by `historyToken`, an identity stamped
+        // on the history entry THIS cascade just pushed (historySlice.ts), captured right after
+        // it landed. Another edit, or an unrelated undo/redo, before the toast is dismissed
+        // bumps the token regardless of which way `past.length` happens to move -- Undo then
+        // does nothing rather than reach past it and take back the WRONG step. `past.length`
+        // alone could not tell the two apart: HISTORY_LIMIT caps it at the same ceiling before
+        // and after a further push, and an undo followed by a new edit can land back on the
+        // exact depth it undid from.
+        const token = get().historyToken;
+        showCascadeDeleteToast(`Deleted ${cell.name} and ${childCount} ${noun} inside it`, () => {
+          if (get().historyToken === token) get().undo();
+        });
+      }
+    },
 
   };
 };

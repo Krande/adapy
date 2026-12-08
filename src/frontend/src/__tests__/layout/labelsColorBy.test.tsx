@@ -226,6 +226,80 @@ test("an FEA result's property fields are offered, and the others are not", () =
   fea.reset();
 });
 
+test("an FEA result's property fields are withdrawn in a mode that shows no FEA mesh at all -- e.g. Topology Output", async () => {
+  const { notifyActiveModeSceneColor, _resetSceneColorOwnerForTests } = await import("@/utils/scene/fea/modeSceneColor");
+  _resetSceneColorOwnerForTests();
+  const fea = useFeaAnimationStore.getState();
+  fea.reset();
+  fea.setSessionActive(true);
+  fea.setManifest({
+    fields: [{ name_canonical: "thickness", category: "property" }],
+  } as never);
+  assert.deepEqual(CB.feaPropertyFields(), [{ id: "fea:thickness", label: "thickness" }], "offered: no mode active yet");
+
+  try {
+    // Topology Output shows no FEA mesh at all (core's own default, `behaviour.feaMesh: false`,
+    // `@/layout/modes.ts`'s CORE_MODES) and also declares `sceneColor: "own"` (desktopShell.ts):
+    // entering it takes the scene colouring off `results` too, the same as a plugin's
+    // `ownsSceneColor` mode -- both are reported together, as `ComposedLayout.tsx`'s mode-change
+    // effect reports them.
+    M.setShellModes([{ id: Mode.TopologyOutput, label: "Model", order: 0, behaviour: { feaMesh: false } }], Mode.TopologyOutput);
+    notifyActiveModeSceneColor({ id: "topology-output", ownsSceneColor: true });
+    assert.deepEqual(CB.feaPropertyFields(), [], "withdrawn: no FEA mesh here, whatever owns the scene colouring");
+    assert.deepEqual(CB.colorBySources().map((s) => s.id), [], "and so out of the combined picker too");
+
+    // Leaving it (back to a results-owned mode, e.g. FEM Results, which shows no mesh of its own
+    // either but DOES show the FEA mesh) gives the FEA entries back.
+    M.setShellModes([{ id: Mode.FemResults, label: "Results", order: 0 }], Mode.FemResults);
+    notifyActiveModeSceneColor({ id: "fem-results" });
+    assert.deepEqual(CB.feaPropertyFields(), [{ id: "fea:thickness", label: "thickness" }], "offered again: FEM Results shows the mesh");
+  } finally {
+    M.setShellModes([]);
+  }
+
+  _resetSceneColorOwnerForTests();
+  fea.reset();
+});
+
+test("Fem > Model keeps offering an FEA result's property fields even while it owns the scene colouring: it shows the mesh too, just no result loaded yet", async () => {
+  const { notifyActiveModeSceneColor, _resetSceneColorOwnerForTests } = await import("@/utils/scene/fea/modeSceneColor");
+  _resetSceneColorOwnerForTests();
+  const fea = useFeaAnimationStore.getState();
+  fea.reset();
+  fea.setSessionActive(true);
+  fea.setManifest({
+    fields: [{ name_canonical: "material", category: "property" }],
+  } as never);
+
+  try {
+    // Fem > Model declares `ownsSceneColor: true` (it suspends a result field left on from
+    // FEM Results) but says nothing about `feaMesh`, so it keeps core's default (true): unlike
+    // Topology Output, it shows the FEA mesh itself, with or without a result loaded.
+    M.setShellModes([{ id: Mode.FemModel, label: "Model", order: 0 }], Mode.FemModel);
+    notifyActiveModeSceneColor({ id: "fem-model", ownsSceneColor: true });
+    assert.notEqual(
+      (await import("@/state/sceneColorOwnerStore")).useSceneColorOwnerStore.getState().activeOwner(),
+      (await import("@/state/sceneColorOwnerStore")).RESULTS_OWNER,
+      "sanity: the mode does own the scene colouring here",
+    );
+    assert.deepEqual(
+      CB.feaPropertyFields(),
+      [{ id: "fea:material", label: "material" }],
+      "offered: Fem > Model shows the FEA mesh, scene-colour ownership notwithstanding",
+    );
+  } finally {
+    M.setShellModes([]);
+  }
+
+  _resetSceneColorOwnerForTests();
+  fea.reset();
+});
+
+test("desktopShell: Topology Output declares sceneColor: 'own' -- its own Material/Section/Thickness colouring, not an FEA result's", () => {
+  const declared = D.desktopUiShellSpec().layout!.modes!.find((m) => m.id === Mode.TopologyOutput)!;
+  assert.equal(M.modeOwnsSceneColor({ id: declared.id, label: declared.label ?? declared.id, order: 0, behaviour: declared.behaviour }), true);
+});
+
 // ── design (CAD) object-metadata properties: a loaded design GLB with no FEA result at all ──
 
 test("design metadata properties are offered only for the ones at least one loaded model's metadata actually carries", () => {
@@ -327,6 +401,86 @@ test("colour by design material: per-object categorical colours from CAD metadat
     assert.equal(useColorByStore.getState().activeId, null);
     assert.equal(hull.resets, 1);
     assert.equal(deck.resets, 1);
+  } finally {
+    useLineageStore.getState().clear();
+    loadedSourceGroups.clear();
+  }
+});
+
+test("colour by design material resolves a compiled model's INTEGER draw-range ids through id_hierarchy before the metadata lookup", async () => {
+  useLineageStore.getState().clear();
+  loadedSourceGroups.clear();
+  // A compiled procedural GLB's own draw-range ids are a plain running integer ("5", "6", ...),
+  // nothing like the Beam/Plate display names `metadataByName` is keyed by -- `id_hierarchy`
+  // (set on the loaded group's own userData, prepareLoadedModel.ts) is what resolves one to the
+  // other; unlike the stub groups above (whose range ids already ARE the names, by construction).
+  const group = (m: unknown, idHierarchy: Record<string, [string, string | number]>) =>
+    ({ traverse: (cb: (o: unknown) => void) => cb(m), userData: { id_hierarchy: idHierarchy } }) as unknown as THREE.Group;
+  const hull = stubMesh(["5", "6", "7"]);
+  loadedSourceGroups.set("hull.glb", group(hull, {
+    "5": ["Leg_07", "4"],
+    "6": ["Floor_02_pl", "4"],
+    "7": ["Unrelated_no_metadata", "4"],
+  }));
+  useLineageStore.getState().register({
+    kind: "cad",
+    fileName: "hull.glb",
+    assemblyGuid: "a1",
+    root: null,
+    objectGuids: {},
+    // Keyed by the DISPLAY NAME, never the draw-range id.
+    objectMetadata: {
+      Leg_07: { material: { name: "S420" } },
+      Floor_02_pl: { material: { name: "S355" } },
+    },
+  });
+  try {
+    await CB.applyColorBy("design:material");
+    const st = useColorByStore.getState();
+    assert.deepEqual(st.legend!.entries.map((e) => e.label), ["S355", "S420"]);
+    assert.ok(hull.painted!.has("5"), "range 5 (Leg_07) resolved and painted");
+    assert.ok(hull.painted!.has("6"), "range 6 (Floor_02_pl) resolved and painted");
+    assert.notDeepEqual(hull.painted!.get("5"), hull.painted!.get("6"), "S420 vs S355");
+    assert.ok(!hull.painted!.has("7"), "range 7 resolves to a name with no metadata at all: left unpainted");
+    await CB.resetColorBy();
+  } finally {
+    useLineageStore.getState().clear();
+    loadedSourceGroups.clear();
+  }
+});
+
+// Topology > Input's "Compare with output" (a plugin UI's own toggle) reuses design colour-by
+// outright for the compiled output model sitting beside the cell builder's own editable cells --
+// safe only because this painter is driven by `useLineageStore`'s registered CAD entries, never by
+// walking the whole scene (or even all of `loadedSourceGroups`). The builder's own cells are drawn
+// in their own three.js group (never loaded as a CAD/GLB asset, so never registered here) -- even
+// one that happened to share a key with a loaded source, with no lineage entry of its own, is
+// never reached.
+test("colour by design material never reaches a mesh with no lineage entry, even one sitting in loadedSourceGroups (the cell builder's own layer)", async () => {
+  useLineageStore.getState().clear();
+  loadedSourceGroups.clear();
+  const group = (m: unknown) => ({ traverse: (cb: (o: unknown) => void) => cb(m) }) as unknown as THREE.Group;
+  const hull = stubMesh(["B1"]);
+  const builderCells = stubMesh(["Cell1"]);
+  loadedSourceGroups.set("hull.glb", group(hull));
+  // Stands in for the cell builder's own scene group: present, but never registered with
+  // useLineageStore (it was never loaded as a CAD/GLB asset) -- the one thing that matters here.
+  loadedSourceGroups.set("__cellbuilder__", group(builderCells));
+  useLineageStore.getState().register({
+    kind: "cad",
+    fileName: "hull.glb",
+    assemblyGuid: "a1",
+    root: null,
+    objectGuids: {},
+    objectMetadata: { B1: { material: { name: "S420" } } },
+  });
+  try {
+    await CB.applyColorBy("design:material");
+    assert.ok(hull.painted!.has("B1"), "the loaded design model IS painted");
+    assert.equal(builderCells.painted, undefined, "the builder's own layer is never painted");
+    await CB.resetColorBy();
+    assert.equal(hull.resets, 1);
+    assert.equal(builderCells.resets, 0, "nothing to undo there either");
   } finally {
     useLineageStore.getState().clear();
     loadedSourceGroups.clear();
