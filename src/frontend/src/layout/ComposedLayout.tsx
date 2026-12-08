@@ -105,7 +105,7 @@ export function shellModes(spec: UiShellSpec): ShellMode[] {
       ownsSceneColor: mode.ownsSceneColor,
       // A plugin's mode opts in to the deformed model; the shell's own modes keep the default (shown).
       showsDeformation: mode.showsDeformation ?? false,
-      // 1.46.0: a plugin's own ready-made core toolbars (`PluginModeSpec.toolbars`) -- the same
+      // 1.48.0: a plugin's own ready-made core toolbars (`PluginModeSpec.toolbars`) -- the same
       // field `mine` above already read off a shell's own mode; a plugin's mode had no way to ask
       // for one at all before this -- a plugin mode had no route to a ready-made core toolbar.
       toolbars: mode.toolbars,

@@ -795,19 +795,23 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          `applyTopologyTransparentView`. `CORE_COMMAND_IDS.topologyTransparentView`
 //          (`core:view.topology-transparent`) is the same pick as a palette/menu toggle.
 //          `itemIncludeState`'s "excluded-by-parent" is no longer a REF-only state --
-//          `setCellIncludeRule(rule)` (`rule: CellIncludeRule = (cell: CellInclude) => boolean`,
+//          `setCellIncludeRule(rule, owner?)` (`rule: CellIncludeRule = (cell: CellInclude) => boolean`,
 //          `CellInclude` = `{id?, name, kind}`) is the cell analogue of `setIncludeParents`, read
 //          on every `itemIncludeState` call for a space/equipment/opening the same way a ref's
 //          rule already is. Unset by default (no cell is ever excluded this way until a plugin
 //          calls it); a Conditions sheet naming equipment/openings is the motivating case -- the
 //          Model panel dims them and a 3D view that reads `itemIncludeState` hides them, exactly
 //          as an excluded ref already does, with no new core concept of "a condition" at all.
-//   1.49.0 Additive, all feature-detectable. `PluginModeSpec.toolbars` (`./registryTypes/slots`):
-//          a plugin's own mode can now ask for core's ready-made toolbars by id (the same field
-//          `UiShellMode.toolbars` already gives a shell's own mode), drawn before the mode's own
-//          `toolbar`. An older core simply never reads the field at all (harmless to set on any
-//          core); `CoreModeToolbars` already skips an id it does not itself know, so no feature
-//          check of its own is needed either way.
+//          Rules are keyed by `owner`: a second plugin's own call no longer silently replaces the
+//          first plugin's rule (a different owner's is ignored; the SAME owner may still replace
+//          its own), and a throwing rule is caught and disables only its own owner, with one
+//          console warning, instead of breaking the Model panel for every plugin.
+//          `PluginModeSpec.toolbars` (`./registryTypes/slots`): a plugin's own mode can now ask
+//          for core's ready-made toolbars by id (the same field `UiShellMode.toolbars` already
+//          gives a shell's own mode), drawn before the mode's own `toolbar`. An older core simply
+//          never reads the field at all (harmless to set on any core); `CoreModeToolbars` already
+//          skips an id it does not itself know, so no feature check of its own is needed either
+//          way.
 //          `BuilderRefProvider.visibilityKind` (`./registryTypes` re-export of
 //          `@/state/cellbuilder/refsSlice`): groups a provider's refs under one Topology Input
 //          "Show" toggle (`useKindVisibilityStore`/`kindToggles`/`isKindVisible` on the root).
@@ -815,24 +819,25 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          field existed. `buildModelTree`'s `ModelTreeInput.kindVisible` and the resulting
 //          `kindHidden` on `ItemNode`/`ModelGroupNode`/`ModelRefNode` are the same addition's
 //          other half, for a shell's own Model-panel tree.
-//   1.50.0 Additive, all feature-detectable. The mass-and-COG overview: `"mass"` joins
-//          `CORE_MODE_TOOLBAR_IDS` (so a plugin's own mode can ask for it through
-//          `PluginModeSpec.toolbars`, exactly as it already could for `"view"`), and
-//          `CORE_COMMAND_IDS.massOverlay` is a new key on the existing `CORE_COMMAND_IDS` export
-//          (same pattern as 1.28.0's `orthographic`/`groundGrid`). Core draws the overlay and its
-//          COG marker itself, unconditionally, so a plugin needs nothing further to get them --
-//          only a toolbar button (`MassToolbar`, or a `CommandButton` of its own) and the scene
-//          menu's new "Centre of gravity…" item (drawn by core's own scene-menu components; a
-//          plugin that replaces them decides for itself whether to carry it over). See
-//          VIEWER_CORE_API_VERSION's 1.50.0 note for the rest (`massTakeoffNow`,
-//          `MASS_CATEGORY_DEFS`, `useMassOverlayStore` on `/scene`).
-//   1.51.0 Loft member editing (adapy frontend). Additive, all feature-detectable. A per-engine
-//          capability, advertised like `supports_grouping` but shaped as a dict:
-//          `ProceduralEngineSummary.loft_profile` = `{station_types: string[], owns_structure:
-//          boolean, honours: string[]}` (absent = no loft capability -- `loft_members` round-trip
-//          only, never interpreted). `engineLoftProfile(engines, slug)` / `loftProfile()` /
-//          `useLoftProfile()` on `/app` read it the same way `engineFieldHelp`/`fieldHelp`/
-//          `useFieldHelp` already read `field_help`.
+//          The mass-and-COG overview: `"mass"` joins `CORE_MODE_TOOLBAR_IDS` (so a plugin's own
+//          mode can ask for it through `PluginModeSpec.toolbars`, exactly as it already could for
+//          `"view"`), and `CORE_COMMAND_IDS.massOverlay` is a new key on the existing
+//          `CORE_COMMAND_IDS` export (same pattern as 1.28.0's `orthographic`/`groundGrid`). Core
+//          draws the overlay and its COG marker itself, unconditionally, so a plugin needs
+//          nothing further to get them -- only a toolbar button (`MassToolbar`, or a
+//          `CommandButton` of its own) and the scene menu's new "Centre of gravity…" item (drawn
+//          by core's own scene-menu components; a plugin that replaces them decides for itself
+//          whether to carry it over). See VIEWER_CORE_API_VERSION's 1.48.0 note for the rest
+//          (`massTakeoffNow`, `MASS_CATEGORY_DEFS`, `useMassOverlayStore` on `/scene`). The
+//          take-off itself moves to SCHEMA_VERSION 3: `total_mass`/`total_cog` now include
+//          equipment and point masses, not only beams and plates.
+//          Loft member editing (adapy frontend). A per-engine capability, advertised like
+//          `supports_grouping` but shaped as a dict: `ProceduralEngineSummary.loft_profile` =
+//          `{station_types: string[], owns_structure: boolean, honours: string[]}` (absent = no
+//          loft capability -- `loft_members` round-trip only, never interpreted).
+//          `engineLoftProfile(engines, slug)` / `loftProfile()` / `useLoftProfile()` on `/app`
+//          read it the same way `engineFieldHelp`/`fieldHelp`/`useFieldHelp` already read
+//          `field_help`.
 //          "The viewer cannot repair it" fixes: the loft slice's `setLoftMemberStructure` /
 //          `setLoftMemberIncluded` (a loft band carries no STRUCTURE_NAME/INCLUDE of its own --
 //          both are the parent MEMBER's); `setCellGroup`/`setCellsIncluded` route a loft band cell
@@ -858,25 +863,25 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          `loft_profile.owns_structure` gets its OWN new structure (a fresh group, same
 //          blueprint) instead of sharing the original's -- two members can never share one
 //          structure under such an engine ("the structure row IS the loft").
-//   1.52.0 Additive, all feature-detectable. Fixes three reported problems with the preview
-//          grid overlay, all on `/scene`'s existing `registerSceneAnnotations` seam (1.44.0):
-//          a 0m spacing at a structure's own ends (the fix is entirely in `gridOverlay.ts`'s own
-//          `overlayLinesOf`, deduping coordinates within 1e-6m -- never a core change); erratic
-//          world-space label sizing, replaced by a genuinely constant screen size drawn through
-//          the viewer's own label manager (`SceneAnnotationLine.labelPixelHeight`, see
-//          VIEWER_CORE_API_VERSION's own 1.52.0 note for the full reasoning); and a grid that
-//          only ever drew on the structure's own edges, never in the view's own plane for a
-//          standard axis-aligned view (`currentViewAxis()`, same note). A plugin on an older
-//          core simply keeps today's behaviour on all three -- nothing here is required to draw
-//          the overlay at all, only to draw it better.
-//   1.53.0 Additive: `groupColorOverrides(modelId)` / `onGroupColorOverrideChange(cb)` -- the
-//          user's own "Colour by group" per-group swatch, read-only, for a shell drawing its own
-//          copy of a structure's colour (the Docked UI's grid overlay). Also additive: the
-//          cell-type / opening-type registries (`ada.topo_model.register_procedural_cell_type` /
+//          Fixes three reported problems with the preview grid overlay, all on `/scene`'s
+//          existing `registerSceneAnnotations` seam (1.44.0): a 0m spacing at a structure's own
+//          ends (the fix is entirely in `gridOverlay.ts`'s own `overlayLinesOf`, deduping
+//          coordinates within 1e-6m -- never a core change); erratic world-space label sizing,
+//          replaced by a genuinely constant screen size drawn through the viewer's own label
+//          manager (`SceneAnnotationLine.labelPixelHeight`, see VIEWER_CORE_API_VERSION's own
+//          1.48.0 note for the full reasoning); and a grid that only ever drew on the structure's
+//          own edges, never in the view's own plane for a standard axis-aligned view
+//          (`currentViewAxis()`, same note). A plugin on an older core simply keeps today's
+//          behaviour on all three -- nothing here is required to draw the overlay at all, only
+//          to draw it better.
+//          `groupColorOverrides(modelId)` / `onGroupColorOverrideChange(cb)` -- the user's own
+//          "Colour by group" per-group swatch, read-only, for a shell drawing its own copy of a
+//          structure's colour (the Docked UI's grid overlay). Also additive: the cell-type /
+//          opening-type registries (`ada.topo_model.register_procedural_cell_type` /
 //          `register_procedural_opening_type`) and the `/cell-types` / `/opening-types` REST
 //          routes take an engine, mirroring the structural-blueprint catalog; a caller that omits
 //          it keeps today's `adapy-default`-only behaviour.
-export const PLUGIN_API_VERSION = "1.53.0";
+export const PLUGIN_API_VERSION = "1.48.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(

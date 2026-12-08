@@ -61,7 +61,7 @@ export const coloursOf = (s: {colours: Record<string, Record<string, string>>}, 
 // the user's own per-group swatch ("Colour by group" -> pick a colour, core's `GroupsSection.tsx`):
 // that lives in THIS store, which nothing outside core could read or watch at all, so the grid
 // always drew the palette colour even for a group the user had explicitly repainted.
-// `groupColorOverrides`/`onGroupColorOverrideChange` are that read -- additive, viewer-core 1.53.0
+// `groupColorOverrides`/`onGroupColorOverrideChange` are that read -- additive, viewer-core 1.48.0
 // (see viewer-core/index.ts's own changelog). Feature-detect with
 // `typeof groupColorOverrides === "function"` against a core pinned before this existed;
 // `groupColor`'s own `overrides` parameter already reads exactly the shape `groupColorOverrides`

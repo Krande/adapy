@@ -1,4 +1,4 @@
-// The read-only group-colour-override seam (viewer-core 1.53.0): a shell drawing its own copy of
+// The read-only group-colour-override seam (viewer-core 1.48.0): a shell drawing its own copy of
 // a structure's colour (the Docked UI's grid overlay, say) can now read the user's own "Colour by
 // group" swatch instead of only ever seeing a palette-by-position colour -- `groupColorOverrides`
 // is exactly `coloursOf`'s own shape, and `onGroupColorOverrideChange` notifies a redraw.

@@ -69,7 +69,7 @@ export interface ItemNode {
   state: IncludeState;
   depth: number;
   /** Topology Input's own kind toggle (Spaces/Equipment/Openings) is OFF for this item right now
-   *  (`ModelTreeInput.kindVisible`, 1.46.0) -- independent of `state`: a row stays listed either
+   *  (`ModelTreeInput.kindVisible`, 1.48.0) -- independent of `state`: a row stays listed either
    *  way, so it can still be found and the toggle turned back on; only the 3D view and picking
    *  drop it entirely. False when `kindVisible` is not given at all (an older caller: every item
    *  reads as kind-visible, exactly as before this field existed). */
@@ -123,7 +123,7 @@ export interface ModelTreeInput {
   loftMembers?: readonly {NAME: string; STRUCTURE_NAME?: string}[];
   /** The plugins' refs, placed as `refs` on the group rows. */
   refs?: readonly BuilderRef[];
-  /** Topology Input's own kind toggles (1.46.0): is the kind `key` names on right now --
+  /** Topology Input's own kind toggles (1.48.0): is the kind `key` names on right now --
    *  `utils/cellbuilder/kindVisibility.ts`'s `isKindVisible`, usually handed a live read of
    *  `kindVisibilityStore.ts`. Omitted: every item reads as kind-visible (`kindHidden: false`
    *  throughout), exactly as before this field existed -- a caller that has not wired the toggle

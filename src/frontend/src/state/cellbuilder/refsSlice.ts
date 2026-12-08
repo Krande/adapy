@@ -61,7 +61,7 @@ export interface BuilderRef {
    *  size when absent). The provider words it: core knows nothing of the row. */
   info?: string[];
   /** This ref's own kind-toggle group (`utils/cellbuilder/kindVisibility.ts`'s Topology Input
-   *  "Show" toggles, 1.46.0) -- carried straight from its provider's own
+   *  "Show" toggles, 1.48.0) -- carried straight from its provider's own
    *  `BuilderRefProvider.visibilityKind`, never set per-ref. Absent for a provider that has not
    *  opted in: its refs are never gated by a kind toggle, drawn exactly as before this field
    *  existed. */
@@ -84,7 +84,7 @@ export interface BuilderRefProvider {
   /** Names the provider; a ref's id is `owner:key`. Registering an owner again replaces it. */
   owner: string;
   /** Groups every ref this provider projects under one Topology Input "Show" toggle
-   *  (`utils/cellbuilder/kindVisibility.ts`, 1.46.0): a stable key (never shown) and the label
+   *  (`utils/cellbuilder/kindVisibility.ts`, 1.48.0): a stable key (never shown) and the label
    *  its button/tooltip reads ("Loads", "Supports", "Modifications", ...). Omitted: this
    *  provider's refs are never gated by a kind toggle at all -- the safe default for a provider
    *  that predates this field, drawn exactly as before it existed. */

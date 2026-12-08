@@ -267,13 +267,13 @@ test("the Desktop UI's modes name core toolbars that exist", () => {
   assert.deepEqual(modes.find((m) => m.id === Mode.FemResults)!.toolbars, ["playback", "representation", "colorBy", "view", "mass"]);
 });
 
-test("a plugin's own mode can ask for core's ready-made toolbars too (PluginModeSpec.toolbars, 1.46.0)", async () => {
+test("a plugin's own mode can ask for core's ready-made toolbars too (PluginModeSpec.toolbars, 1.48.0)", async () => {
   const { registerPlugin } = await import("@/plugins/registry");
   const { shellModes } = await import("@/layout/ComposedLayout");
   registerPlugin({
     id: "toolbars-seam-test",
     version: "1.0.0",
-    coreApiRange: ">=1.46 <2.0",
+    coreApiRange: ">=1.48 <2.0",
     modes: [{ id: "toolbars-seam-test-mode", label: "T", toolbars: ["view"] }],
   });
   // A shell with at least one of its own modes, so `shellModes` merges the plugins' in too

@@ -46,7 +46,7 @@ export { applySideBySideOffset } from "@/utils/scene/handlers/side_by_side";
 // are the structure's own frame (before it is placed at its origin) -- a plugin reading them
 // must offset by the structure's placement itself if it needs world coordinates.
 export { getAssetExtras } from "@/state/modelState";
-// The compiled procedural result Topology Output shows right now (1.45.0): a worker compile's
+// The compiled procedural result Topology Output shows right now (1.48.0): a worker compile's
 // own storage key, the key a Storage row / an Excel-run startup model handed straight to
 // `viewResult`, or `local: true` for a browser build (never uploaded, so no key) -- the one seam
 // Mesh, Sesam FEM and the generated grid need instead of each reaching into `compileJob`, which
@@ -224,7 +224,7 @@ export { useLabelsStore } from "@/state/labelsStore";
 // A plugin's own world-space 3D annotation lines with labels (1.44.0): the Docked UI's input
 // grid lines and the spacing between them, drawn in the same look the builder's own dimension
 // lines use. `formatLength` is the cell-dimension length formatter ("6.875m"), re-exported as
-// the one a plugin's own labels would otherwise have to reimplement. (1.49.0) `currentViewAxis()`:
+// the one a plugin's own labels would otherwise have to reimplement. (1.48.0) `currentViewAxis()`:
 // which principal axis (if any) the camera is currently close enough to be looking along, with
 // hysteresis -- for a plugin's own view-plane mode (`gridOverlay.ts`'s, say), read fresh from
 // `lines()` on every redraw.
@@ -236,7 +236,7 @@ export {
 export type { SceneAnnotationLine, SceneAnnotationSpec } from "@/utils/scene/sceneAnnotations";
 export type { ViewAxis } from "@/utils/scene/labelDeclutter";
 
-// The mass-and-COG overview (1.47.0): the top-right overlay and COG marker are core's own (drawn
+// The mass-and-COG overview (1.48.0): the top-right overlay and COG marker are core's own (drawn
 // by `MassOverlayController`, mounted unconditionally); a shell's toolbar reaches the toggle
 // through `CORE_COMMAND_IDS.massOverlay` + `CommandButton`/`MassToolbar` (`/layout`). These two are
 // for a shell that wants the take-off's own numbers or ticks directly (its own HUD, a status line).
