@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 c473529c5a1295b649712826c119fa890261123aae5847b09d5027b9c442f40d
-bundle-sha256 f653af70808746b2eda851f5f9675a80e889b81ae019b4f2b47374ee273a351f
+inputs-sha256 84970164d354c95d8a2798e9f7d8ef5e7c355771ab80060441418f21308dc38f
+bundle-sha256 f0c2e6fc574cbba14f660d619516e44f79e1a6a77bba2854f52f1b579e2224fa
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -368,7 +368,7 @@ src/frontend/src/components/info_box_selected_object/objectInfoOptions.ts 45cb78
 src/frontend/src/components/info_box_selected_object/selectionSnapshot.ts 49775091e5f838464c1ddeb2589bd9e9b6c7e838
 src/frontend/src/components/info_box_selected_object/useSelectionSnapshot.ts f49e00e315863687d833cd042196b4cc510ddfe8
 src/frontend/src/components/layers/LayersPanel.tsx 96e59808d181e66eca5527b1ff59bbc9293f2a98
-src/frontend/src/components/localBridge/LocalBridge.tsx 5779b206d6ae5a23efbef317774090bcccb86f4d
+src/frontend/src/components/localBridge/LocalBridge.tsx 10b4cff20b8a486386146510c7a3da01ad304342
 src/frontend/src/components/models/ModelActionButtons.tsx 0e882bc7e69ca442eae51a5db33e3de5dfee01e3
 src/frontend/src/components/models/ModelActionsBar.tsx 87ad4d84efdfbc136a224adb2d3bd5996a19e16b
 src/frontend/src/components/navButton.ts 4a595cdc4b7bb861b574641f645ba4c57242575a
@@ -1008,6 +1008,7 @@ src/frontend/src/state/auditFilterStore.ts 1520b58553d7e0607fb7e218782428b64c910
 src/frontend/src/state/auditToastStore.ts e76a1949541a4deae58d4672618402a208a9e37a
 src/frontend/src/state/bboxSelectionStore.ts dfa1fb962addec6cb94991ff2cbccf3833dbc59b
 src/frontend/src/state/boxRequestStore.ts b9449bfd90eb82ee7f04413ceb28018b9bd711fa
+src/frontend/src/state/bridgeTaskStore.ts 4de42e818802dcef890b840a2b18ffe63ff60c37
 src/frontend/src/state/cameraControlsStore.ts c3b0df4e31e06633777045efbb88243d27353fd9
 src/frontend/src/state/cellBuilderStore.ts a6c7d2e77ef8fe4c68d573b013c5ea5226015192
 src/frontend/src/state/cellbuilder/advertisementWatch.ts c6debbdc49f1c6dfeb17fb06a692f6dc3c659fee
