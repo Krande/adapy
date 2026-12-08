@@ -9,8 +9,10 @@
  *     only an explicit `false` excludes (mirrors `isGroupIncluded`);
  *   - a structure (group) carries `include: false` when left out (the Structures
  *     sheet), see `utils/cellbuilder/groups.ts`;
- *   - a loft member's `INCLUDE: false` produces no band cells at all
- *     (`memberToBands`), so a loft band that exists is always included.
+ *   - a loft member's `INCLUDE: false` still produces its band cells
+ *     (`memberToBands`) -- each carries `loft.included = false`, read here the
+ *     same way a box's own INCLUDE is, so an excluded loft draws dashed/ghosted
+ *     instead of disappearing.
  *
  * A component is BUILT only when it is included itself AND its structure is.
  * The same structure reading (`itemStructure`) says where a component's
@@ -24,9 +26,11 @@ import {containingCell, hasStructureOrigins, isGroupIncluded, structureNameToGro
 /** The INCLUDE key as the workbook and the doc spell it. */
 export const INCLUDE_KEY = "INCLUDE";
 
-/** The component's own INCLUDE flag: only an explicit `false` excludes. */
-export function isItemIncluded(item: Pick<BuilderCell, "kind" | "params">): boolean {
-  if (item.kind === "loft") return true;
+/** The component's own INCLUDE flag: only an explicit `false` excludes. A loft band reads its
+ * PARENT MEMBER's flag (carried on the band as `loft.included`, see `memberToBands`) -- a band
+ * has no INCLUDE column of its own. */
+export function isItemIncluded(item: Pick<BuilderCell, "kind" | "params" | "loft">): boolean {
+  if (item.kind === "loft") return item.loft?.included !== false;
   return item.params?.[INCLUDE_KEY] !== false;
 }
 
@@ -127,10 +131,54 @@ export type IncludeState =
    * INCLUDE false. A space's checkbox writes only the space's own flag -- this is how what
    * is placed in it still draws left out, without its own flag ever being touched. */
   | "excluded-by-space"
-  /** A ref only (`refInclude.ts`): included by every reading core itself does (own flag,
-   * structure, space), but a plugin's `setIncludeParents` rule excludes it for a reason core does
-   * not know the shape of (e.g. a condition sheet). */
+  /** Included by every reading core itself does (own flag, structure, space), but a plugin's
+   * rule excludes it for a reason core does not know the shape of (e.g. a condition sheet): a
+   * ref's own `setIncludeParents` (`refInclude.ts`), or a cell's `setCellIncludeRule` below --
+   * equipment, an opening, or any other non-structure, non-loft `BuilderCell`. */
   | "excluded-by-parent";
+
+/** The cell fields a registered `CellIncludeRule` reads -- the cell analogue of `refInclude.ts`'s
+ *  `RefInclude`, handed to a plugin's rule by `itemIncludeState` so it can look its own per-item
+ *  data (e.g. a Conditions sheet row) up by id or name without this module knowing its shape. */
+export interface CellInclude {
+  /** The cell's own id -- not read by core itself, only handed on. */
+  id?: string;
+  /** Its NAME -- what a by-name sheet (a Conditions sheet, say) names it by. */
+  name: string;
+  kind: BuilderCell["kind"];
+}
+
+/** A plugin's rule for a CELL's exclusion by something core does not know the shape of -- the
+ *  cell analogue of `refInclude.ts`'s `IncludeParentsRule`/`setIncludeParents` (equipment and
+ *  openings name conditions the same way a ref can, excluded when every one they name is
+ *  unticked -- this is the seam that rule is applied through, generic over whatever "a parent"
+ *  turns out to mean). `true` excludes. Rules are KEYED BY OWNER (`setCellIncludeRule`'s second
+ *  argument): a different owner's rule does not replace this one, only the SAME owner's later
+ *  call does; every registered owner's rule is tried, and any one of them saying "excluded" is
+ *  enough. A rule that throws is caught (`itemIncludeState`) and disables only its own owner,
+ *  with one console warning -- never the Model panel's rendering for every other plugin. */
+export type CellIncludeRule = (cell: CellInclude) => boolean;
+
+const cellIncludeRules = new Map<string, CellIncludeRule>();
+
+/** A registered rule's owner, when the caller does not care to coexist with another plugin's --
+ *  what an old, owner-less call (`setCellIncludeRule(rule)`) is keyed under, so it still behaves
+ *  exactly as the single global slot once did AMONG CALLERS THAT ALSO OMIT `owner`: the next such
+ *  call still replaces it. A caller that DOES care names its own owner (the Docked UI's
+ *  `conditionScope`/`BuildSceneScopeController` pass their own plugin id) to coexist with others
+ *  instead. */
+const DEFAULT_OWNER = "default";
+
+/** Register (or, with `null`, clear) `owner`'s rule for `itemIncludeState`'s "excluded-by-parent"
+ *  on a CELL. Unset by default, so no cell is ever excluded this way until a plugin calls this --
+ *  the same default `setIncludeParents` has for refs. `owner` defaults to a shared slot so an
+ *  existing one-argument call (`setCellIncludeRule(rule)`) keeps compiling and working exactly as
+ *  before this had an owner at all; a caller that wants to coexist with another plugin's rule
+ *  names its own. */
+export function setCellIncludeRule(rule: CellIncludeRule | null, owner: string = DEFAULT_OWNER): void {
+  if (rule) cellIncludeRules.set(owner, rule);
+  else cellIncludeRules.delete(owner);
+}
 
 /** The component's effective include state -- what a view that dims or hides
  * excluded components should read, and what the Model panel's rows show. */
@@ -147,6 +195,20 @@ export function itemIncludeState(
   // space -- `itemCell`'s own doc): its OWN flag only, never cascaded onto this item's.
   const space = itemCell(item, cells);
   if (space && !isItemIncluded(space)) return "excluded-by-space";
+  const cell: CellInclude = {id: item.id, name: item.name, kind: item.kind};
+  for (const [owner, rule] of cellIncludeRules) {
+    let excluded: boolean;
+    try {
+      excluded = rule(cell);
+    } catch (err) {
+      // A throwing rule is disabled for ITS OWN owner only -- every other plugin's rule, and
+      // core's own reading of every other cell, keeps working.
+      cellIncludeRules.delete(owner);
+      console.warn(`setCellIncludeRule: the rule registered by "${owner}" threw and has been disabled`, err);
+      continue;
+    }
+    if (excluded) return "excluded-by-parent";
+  }
   return "included";
 }
 

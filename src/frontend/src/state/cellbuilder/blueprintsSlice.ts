@@ -12,12 +12,16 @@
 import {capabilities} from "@/services/capabilities";
 import type {ProceduralBlueprintOption} from "@/services/viewerApi";
 import {resolveSelectedBlueprint} from "@/utils/cellbuilder/blueprints";
-import {groupAfterRemoval, isGroupIncluded, type CellGroup} from "@/utils/cellbuilder/groups";
+import {isGroupIncluded, type CellGroup} from "@/utils/cellbuilder/groups";
+import {cellIdsForStructure, loftMemberNamesForStructure, orderRefIdsForCascadeRemoval, refIdsForStructure, spaceNamesInStructure} from "@/utils/cellbuilder/cascadeDelete";
+import {setMemberStructure} from "@/utils/cellbuilder/loft";
 import type {BuilderCell} from "./types";
 import type {CellBuilderSlice} from "./state";
 import {currentScopePart} from "./shared";
 import {makeWithHistory} from "./historySlice";
 import {defaultBlueprint} from "./builderDefaults";
+import {showCascadeDeleteToast} from "./cascadeDeleteToast";
+import {replaceLoftMember} from "./loftCells";
 
 export interface BlueprintsSlice {
   /** Blueprint compile options round-tripped as doc.blueprint (whitelisted
@@ -74,7 +78,11 @@ export interface BlueprintsSlice {
   removeGroup: (name: string) => void;
   /** Set a group's structural blueprint. Undoable; marks the model dirty. */
   setGroupBlueprint: (name: string, blueprint: string) => void;
-  /** Assign a cell to a group (or null to clear). Undoable; marks the model dirty. */
+  /** Assign a cell to a group (or null to clear). Undoable; marks the model dirty. A LOFT BAND
+   * routes to its member's STRUCTURE_NAME instead (`setMemberStructure` / `loftSlice`'s own
+   * `setLoftMemberStructure` applies the identical rule) -- a band's own `cell.group` is never
+   * read for a loft (`itemStructure` reads the member's STRUCTURE_NAME), so writing it directly
+   * did nothing. */
   setCellGroup: (cellId: string, groupName: string | null) => void;
   /** Build a group's structure, or leave it out of the next compile (saved on
    * the group as `include: false`). A document edit like a blueprint change:
@@ -202,19 +210,52 @@ export const createBlueprintsSlice: CellBuilderSlice<BlueprintsSlice> = (set, ge
         return { groups, cells, dirty: true, activeGroup: s.activeGroup === from ? name : s.activeGroup };
       }),
 
-    removeGroup: (name) =>
+    // Cascading: deleting a Structure deletes its Spaces and its loft members, and through
+    // them all of their own children, plus anything scoped directly to the structure --
+    // never left "Unassigned" (the user's own report on why that reads as a bug: "we don't
+    // want to end up having a lot of unassigned items if the level item above is deleted").
+    removeGroup: (name) => {
+      if (!get().groups.some((g) => g.name === name)) return;
+      const spaceNames = spaceNamesInStructure(get().cells, name);
+      const loftNames = loftMemberNamesForStructure(get().loftMembers, name);
+      const cellIds = cellIdsForStructure(get().cells, get().groups, get().loftMembers, name);
+      const refIds = refIdsForStructure(get().refs, name, spaceNames);
+      // Only the ones `removeRef` will actually remove -- see cellsSlice.ts's own `removeCell`
+      // for why a read-only ref must not inflate the toast's count.
+      const removableRefIds = refIds.filter((rid) => get().refs[rid]?.edit.remove);
+      // Loft members first, through their own action (removeLoftMember): it drops the
+      // member's doc entry AND its band cells together, which `cellIds` above already counts
+      // towards the total but cannot itself remove (a band's shape comes from its member, not
+      // the other way round).
+      const childCount = cellIds.size + loftNames.length + removableRefIds.length;
+      get().beginTransaction();
+      for (const memberName of loftNames) get().removeLoftMember(memberName);
       withHistory((s) => {
         if (!s.groups.some((g) => g.name === name)) return {};
         const groups = s.groups.filter((g) => g.name !== name);
-        const removed = new Set([name]);
-        // Unassign every cell in the deleted group (back to ungrouped).
         const cells: Record<string, BuilderCell> = {};
         for (const [id, c] of Object.entries(s.cells)) {
-          const params = repointStructureName(c.params, name, undefined);
-          cells[id] = { ...c, group: groupAfterRemoval(c.group, removed), ...(params !== c.params ? { params } : {}) };
+          if (cellIds.has(id)) continue; // cascaded away with the structure, not merely unassigned
+          cells[id] = c;
         }
         return { groups, cells, dirty: true, activeGroup: s.activeGroup === name ? null : s.activeGroup };
-      }),
+      });
+      // Grouped per provider, DESCENDING position -- see orderRefIdsForCascadeRemoval.
+      for (const refId of orderRefIdsForCascadeRemoval(get().refs, refIds)) get().removeRef(refId);
+      get().endTransaction();
+      if (childCount > 0) {
+        const noun = childCount === 1 ? "item" : "items";
+        // Undo must only ever undo THIS cascade -- see cellsSlice.ts's own `removeCell` for why
+        // this is guarded by `historyToken`, an identity stamped on the history entry THIS
+        // cascade just pushed, rather than calling `undo()` unconditionally or comparing
+        // `past.length` (which HISTORY_LIMIT, or an undo followed by a new edit, can both bring
+        // back to the same number for a step that is not this one).
+        const token = get().historyToken;
+        showCascadeDeleteToast(`Deleted structure ${name} and ${childCount} ${noun} in it`, () => {
+          if (get().historyToken === token) get().undo();
+        });
+      }
+    },
 
     setGroupBlueprint: (name, blueprint) =>
       withHistory((s) => {
@@ -233,6 +274,19 @@ export const createBlueprintsSlice: CellBuilderSlice<BlueprintsSlice> = (set, ge
         const group = groupName && groupName.trim() ? groupName : undefined;
         // Accept only an existing group (or clearing to ungrouped).
         if (group && !s.groups.some((g) => g.name === group)) return {};
+        // A loft band: NEVER written on `cell.group` (itemStructure ignores it for a loft kind)
+        // -- the member's own STRUCTURE_NAME is what actually files it ("the viewer cannot
+        // repair it" otherwise). Same pure rule `loftSlice.setLoftMemberStructure` uses.
+        if (cell.kind === "loft" && cell.loft) {
+          const member = s.loftMembers.find((m) => m.NAME === cell.loft!.member);
+          if (!member) return {};
+          const next = setMemberStructure(member, groupName);
+          if (next === member) return {};
+          return {
+            loftMembers: replaceLoftMember(s.loftMembers, member.NAME, next),
+            dirty: true,
+          };
+        }
         if (cell.group === group) return {};
         return {
           cells: { ...s.cells, [cellId]: { ...cell, group } },

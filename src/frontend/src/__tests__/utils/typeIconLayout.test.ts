@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { BuilderCell, BuilderSystem } from "../../state/cellbuilder/types";
-import { layoutTypeIcons, typeIconScale, type TypeIconInput } from "../../utils/viewer/typeIconLayout";
+import { iconCells, layoutTypeIcons, typeIconScale, type TypeIconInput } from "../../utils/viewer/typeIconLayout";
 
 const cell = (name: string, origin: [number, number, number], extra: Partial<BuilderCell> = {}): BuilderCell =>
   ({ id: name, name, kind: "equipment", origin, size: [2, 2, 2], ...extra }) as BuilderCell;
@@ -83,4 +83,35 @@ test("a medium marker sits over the routed pipe, or over the connected equipment
 
 test("each kind of icon is drawn only when asked for", () => {
   assert.deepEqual(layoutTypeIcons(input({ show: { equipment: false, media: false, missing: false } })), []);
+});
+
+// Topology Input's "Equipment" Show toggle must drop this overlay's own equipment icons
+// (and the "missing input" warning, which layoutTypeIcons derives from the SAME cells) too --
+// TypeIconController.tsx filters through `iconCells` before ever calling layoutTypeIcons.
+test("iconCells: equipment visible returns the SAME cells object (no copy); hidden drops only the equipment-kind cells", () => {
+  assert.equal(iconCells(cells, true), cells, "visible: identity, not a copy");
+  const filtered = iconCells(cells, false);
+  assert.deepEqual(Object.keys(filtered).sort(), ["room"], "every equipment cell dropped, the space kept");
+  assert.deepEqual(filtered.room, cells.room);
+});
+
+test("iconCells feeding layoutTypeIcons: Equipment off draws no equipment icon and no missing-input warning either", () => {
+  const visible = layoutTypeIcons(input({ cells: iconCells(cells, true) }));
+  assert.ok(visible.some((i) => i.kind === "equipment"));
+  assert.ok(visible.some((i) => i.kind === "missing"), "the pump's unconnected 'suction' port");
+
+  const hidden = layoutTypeIcons(input({ cells: iconCells(cells, false) }));
+  assert.ok(!hidden.some((i) => i.kind === "equipment"), "no equipment icon once its cells are filtered out");
+  assert.ok(!hidden.some((i) => i.kind === "missing"), "no missing-input warning either -- same filtered cells");
+  // A medium marker over an actual routed pipe needs no equipment cell at all (its position
+  // comes from the compiled geometry, `routeCentre`) -- a different kind, not gated by this
+  // toggle, so it survives even with every equipment cell filtered out.
+  const withRoute = layoutTypeIcons(input({ cells: iconCells(cells, false), routeCentre: () => [5, 5, 5] }));
+  assert.ok(withRoute.some((i) => i.kind === "medium"), "a routed medium marker needs no equipment cell");
+  // Before a route compiles, though, a medium marker's own FALLBACK position is the centroid of
+  // its connected equipment cells (`byName` above, built from the SAME filtered `cells`) -- with
+  // every equipment cell gone, that fallback has nothing to average, so the marker is dropped
+  // too (correct, not this fix's concern: it is simply what "no equipment cells at all" already
+  // meant before this toggle existed).
+  assert.ok(!hidden.some((i) => i.kind === "medium"), "no routed geometry yet, and no equipment cell left to fall back to");
 });

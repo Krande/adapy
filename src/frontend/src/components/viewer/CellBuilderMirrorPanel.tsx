@@ -178,21 +178,10 @@ const CellBuilderMirrorPanel: React.FC = () => {
         />
         <span className="text-gray-500">m</span>
       </label>
-      {preview && (
-        <div className="mb-2 rounded-sm border border-gray-700 bg-gray-900 p-2">
-          <div className="text-gray-400">
-            Plane at {axisLabel(draft.axis)} = {fmt(preview.planePosition)} m
-          </div>
-          <ul className="mt-1 max-h-32 overflow-y-auto">
-            {preview.items.map((it) => (
-              <li key={it.id} className="text-gray-300">
-                {it.name} <span className="text-gray-500">({it.kind === "cell" ? "space" : it.kind})</span> → (
-                {it.origin.map(fmt).join(", ")})
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      {/* "Also mirror" sits ABOVE the preview info box: that box's height varies with the
+          selection (one line per mirrored item), which used to push these checkboxes up and
+          down the panel on every selection change -- annoying on a control the user is actively
+          ticking. Fixed above the thing that resizes, it stays put. */}
       {riderKinds.length > 0 && (
         <div className="mb-2 rounded-sm border border-gray-700 bg-gray-900 p-2">
           <div className="mb-1 text-gray-400">Also mirror</div>
@@ -208,6 +197,21 @@ const CellBuilderMirrorPanel: React.FC = () => {
               </span>
             </label>
           ))}
+        </div>
+      )}
+      {preview && (
+        <div className="mb-2 rounded-sm border border-gray-700 bg-gray-900 p-2">
+          <div className="text-gray-400">
+            Plane at {axisLabel(draft.axis)} = {fmt(preview.planePosition)} m
+          </div>
+          <ul className="mt-1 max-h-32 overflow-y-auto">
+            {preview.items.map((it) => (
+              <li key={it.id} className="text-gray-300">
+                {it.name} <span className="text-gray-500">({it.kind === "cell" ? "space" : it.kind})</span> → (
+                {it.origin.map(fmt).join(", ")})
+              </li>
+            ))}
+          </ul>
         </div>
       )}
       {hasEquipment && (

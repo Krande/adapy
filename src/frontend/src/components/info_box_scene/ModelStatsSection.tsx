@@ -8,6 +8,7 @@ import {
   fmt1,
   fmtCog,
   massShare,
+  structuralMass,
   type ModelStats,
 } from "@/utils/stats/modelStats";
 import { OverlayPortal } from "@/components/ui/OverlayPortal";
@@ -30,7 +31,7 @@ function CompactCard({ stats }: { stats: ModelStats }) {
   const openDetail = useStatsStore((s) => s.openDetail);
   const share = React.useMemo(() => massShare(stats), [stats]);
   const counts = React.useMemo(() => countSummary(stats), [stats]);
-  const totalMass = React.useMemo(() => stats.disciplines.reduce((s, d) => s + (d.mass || 0), 0), [stats]);
+  const totalMass = React.useMemo(() => structuralMass(stats), [stats]);
 
   return (
     <div className="rounded-sm border border-gray-700/60 bg-gray-800/40 p-2 space-y-2">

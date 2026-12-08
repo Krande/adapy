@@ -312,4 +312,14 @@ export type { BeforeCommitContext, BeforeCommitHook } from "@/state/cellbuilder/
 // should still switch. Feature-detect with `typeof lastOpenOrigin === "function"` on an older
 // core (which never clobbers the mode on a restore to begin with, so there is nothing to skip).
 export { lastOpenOrigin } from "@/state/cellbuilder/documentSlice";
+
+// Loft capability (1.48.0): what the SELECTED engine understands about `loft_members`
+// (`ProceduralEngineSummary.loft_profile`, served by /procedural-engines, advertised the same way
+// `supports_grouping` is) -- `engineLoftProfile(engines, slug)` is the pure lookup (any engine
+// list), `loftProfile()` / `useLoftProfile()` follow the catalog and the engine picked, exactly as
+// `engineFieldHelp`/`fieldHelp`/`useFieldHelp` already do. Absent (`undefined`) means the engine
+// advertises no loft capability at all -- a loft-editing control gates on this, never a hardcoded
+// engine slug, the same rule `supports_grouping`'s own callers already follow.
+export { engineLoftProfile, loftProfile, useLoftProfile } from "@/state/cellbuilder/loftProfile";
+export type { LoftProfile } from "@/state/cellbuilder/loftProfile";
 export type { OpenOrigin } from "@/state/cellbuilder/documentSlice";

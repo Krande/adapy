@@ -47,7 +47,14 @@ def _norm_mag(v):
 
 
 def build_mass_glyphs(part_or_assembly):
-    """One MassGlyph per point mass under the part tree (self included)."""
+    """One MassGlyph per point mass under the part tree (self included).
+
+    ``kind`` ("equipment" | "design" | "point") comes from the mass point's own
+    ``metadata["mass_kind"]`` when the producer that built it set one -- e.g. a resolved
+    equipment mass, or a DESIGN_MASS tuning mass -- and is left unset (plain point mass)
+    otherwise. The viewer's mass overlay uses it to split "Equipment" and "Design masses"
+    out of the generic "Point masses" bucket.
+    """
     from ada.extension import fem_concepts_schema as fem_ext
 
     masses = []
@@ -60,11 +67,15 @@ def build_mass_glyphs(part_or_assembly):
             from ada.api.transforms import to_global_points
 
             cog = to_global_points(m, m.cog) if getattr(m, "placement", None) is not None else m.cog.copy()
+            mass_kind = (getattr(m, "metadata", None) or {}).get("mass_kind")
+            if mass_kind not in ("equipment", "design", "point"):
+                mass_kind = None
             masses.append(
                 fem_ext.MassGlyph(
                     name=m.name,
                     position=[float(cog[0]), float(cog[1]), float(cog[2])],
                     mass=float(m.mass),
+                    kind=mass_kind,
                 )
             )
     return masses

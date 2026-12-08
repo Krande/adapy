@@ -9,6 +9,14 @@ The serialization pattern mirrors ``ada.fem.formats.code_aster.write.beams_sidec
 (profile fields walked via ``getattr(..., None)`` then float-coerced) but
 broadened to also cover plates and to drop the GENBEAM filter — the viewer
 still wants to show what data exists even if the section can't be tessellated.
+
+Beam/plate/shape metadata also carries an optional ``mass`` (kg) and ``cog`` ([x, y, z] m) --
+see :func:`_mass_cog_fields` -- when the caller resolved them at compile time (a procedural
+model's own GLB export, :mod:`ada.visit.scene_handling.scene_from_part`). The viewer's mass
+overlay reads these two keys to total and locate the selection's mass without a server
+round-trip; a loaded IFC/FEM file's metadata (built here too, by :func:`populate_for_file_object`)
+leaves them unset -- the extra per-object cost is deliberately avoided for a path that already
+rebuilds the whole index from scratch on every file load.
 """
 
 from __future__ import annotations
@@ -242,16 +250,43 @@ def beam_axis(beam) -> dict | None:
         return None
 
 
+def _mass_cog_fields(mass_kg: float | None, cog) -> dict:
+    """``{"mass": <kg>, "cog": [x, y, z]}`` (rounded, small), or ``{}`` when either is unknown.
+
+    Shared by every object_metadata producer below so the viewer's mass overlay (which reads
+    these two keys off any object_metadata entry, whatever its ``type``) sees the same shape for
+    a beam, a plate or an equipment placeholder. Mass is kg (matching
+    :func:`ada.topo_model.takeoff.model_takeoff`'s own accumulators, which this must stay
+    consistent with); cog is metres in model coordinates. Values that cannot be read (no
+    material/density, a degenerate section, ...) are left out rather than written as zero, so the
+    overlay can tell "no mass" from "this object truly weighs nothing"."""
+    if mass_kg is None or cog is None:
+        return {}
+    try:
+        mass_val = float(mass_kg)
+        cog_val = [round(float(v), 4) for v in cog]
+    except (TypeError, ValueError):
+        return {}
+    if len(cog_val) != 3:
+        return {}
+    return {"mass": round(mass_val, 3), "cog": cog_val}
+
+
 def beam_metadata(
     name: str,
     section: Section | None,
     material: Material | None,
     beam=None,
+    *,
+    mass_kg: float | None = None,
+    cog=None,
 ) -> dict:
     """``beam``, when given, adds ``axis`` (:func:`beam_axis`): its end points and up direction, and
     ``booleans`` where it has any: its cuts, in the frame of its end points
     (:func:`ada.comms.msg_handling.member_dict.booleans_to_list`). With them the beam can be made again from its
-    metadata (:func:`ada.comms.msg_handling.member_dict.beam_from_metadata`)."""
+    metadata (:func:`ada.comms.msg_handling.member_dict.beam_from_metadata`). ``mass_kg``/``cog``
+    (:func:`_mass_cog_fields`), when the caller resolved them (compiled models only -- a loaded FEM/IFC
+    beam has none), feed the viewer's mass overlay without a second compile-time pass over the model."""
     meta = {
         "type": "Beam",
         "name": name,
@@ -268,6 +303,7 @@ def beam_metadata(
             meta["booleans"] = booleans_to_list(beam)
         except Exception as exc:  # noqa: BLE001 - metadata never fails a scene for what it cannot say
             logger.debug(f"object_metadata: the booleans of {name!r} are not written: {exc}")
+    meta.update(_mass_cog_fields(mass_kg, cog))
     return meta
 
 
@@ -275,30 +311,55 @@ def curved_plate_metadata(
     name: str,
     thickness: float | None,
     material: Material | None,
+    *,
+    mass_kg: float | None = None,
+    cog=None,
 ) -> dict:
     """Info-panel metadata for a ``PlateCurved``. Mirrors :func:`plate_metadata`
     (thickness + material) so a curved plate surfaces the same properties a flat
     plate does; only the ``type`` discriminator differs so the panel can label
     it ``Curved Plate``."""
-    return {
+    meta = {
         "type": "PlateCurved",
         "name": name,
         "thickness": _maybe_float(thickness),
         "material": material_to_dict(material),
     }
+    meta.update(_mass_cog_fields(mass_kg, cog))
+    return meta
 
 
 def plate_metadata(
     name: str,
     thickness: float | None,
     material: Material | None,
+    *,
+    mass_kg: float | None = None,
+    cog=None,
 ) -> dict:
-    return {
+    meta = {
         "type": "Plate",
         "name": name,
         "thickness": _maybe_float(thickness),
         "material": material_to_dict(material),
     }
+    meta.update(_mass_cog_fields(mass_kg, cog))
+    return meta
+
+
+def shape_metadata(
+    name: str,
+    *,
+    mass_kg: float | None = None,
+    cog=None,
+) -> dict:
+    """Info-panel / mass-overlay metadata for an equipment placeholder or other mass-carrying
+    :class:`ada.Shape` that is neither a Beam nor a Plate. Mass-only: a generic Shape has no
+    section/material the Properties panel shows today, so this stays a thin ``{type, name, mass,
+    cog}`` dict -- enough for the mass overlay's "Equipment" / "Other" buckets, nothing more."""
+    meta = {"type": "Shape", "name": name}
+    meta.update(_mass_cog_fields(mass_kg, cog))
+    return meta
 
 
 def _register_beam(scene: SceneBackend, file_name: str, beam) -> None:
@@ -471,7 +532,9 @@ __all__ = [
     "section_to_dict",
     "material_to_dict",
     "beam_metadata",
+    "curved_plate_metadata",
     "plate_metadata",
+    "shape_metadata",
     "build_object_meta_from_assembly",
     "populate_for_file_object",
 ]

@@ -39,10 +39,12 @@ import React from "react";
 import {PanelCard} from "@/components/ui/PanelFrame";
 import {useSceneActions} from "@/layout/sceneActions";
 import {hasEmbeddedDoc, useCellBuilderStore} from "@/state/cellBuilderStore";
+import {useKindVisibilityStore} from "@/state/kindVisibilityStore";
 import {useModelPanelViewStore} from "@/state/modelPanelViewStore";
 import {blueprintColour, blueprintsInUse, structureColour} from "@/utils/cellbuilder/blueprintColours";
 import {isGroupIncluded, type CellGroup} from "@/utils/cellbuilder/groups";
 import {isItemIncluded, type IncludeState} from "@/utils/cellbuilder/include";
+import {isKindVisible} from "@/utils/cellbuilder/kindVisibility";
 import {
   buildModelTree,
   MODEL_VIEWS,
@@ -125,6 +127,21 @@ export const BlueprintLegend: React.FC<{groups: readonly CellGroup[]; className?
 
 /** The row's look for its include state: dimmed when it is not built. */
 const stateClass = (state: IncludeState) => (state === "included" ? "" : "opacity-50");
+
+/** A row dims the same way when its own kind toggle (Spaces/Equipment/Openings, Topology
+ *  Input's "Show" toggles) is off -- it still lists here (so it can be found and the toggle
+ *  turned back on), only the 3D view and picking drop it. Independent of `stateClass`: a row
+ *  can be dimmed for either reason, or both, at once. */
+const kindHiddenClass = (kindHidden: boolean) => (kindHidden ? "opacity-50" : "");
+const KIND_HIDDEN_TITLE = "Its kind's Show toggle is off (Topology Input's toolbar) -- turn it back on to see it in 3D";
+
+/** Whether a row's CHECKBOX should grey out too, not only its name: this item's own flag
+ *  is untouched -- it reads as excluded (and so dims) only because something ELSE is, its
+ *  structure, its space, or a plugin's parent rule (e.g. a condition sheet with every name it
+ *  lists unticked). A plain `"excluded"` checkbox already says so plainly, unchecked -- it is
+ *  not dimmed here, matching that there is nothing stale about it to call out. */
+const checkboxDimmed = (state: IncludeState) =>
+  state === "excluded-by-structure" || state === "excluded-by-space" || state === "excluded-by-parent";
 const stateTitle = (state: IncludeState) =>
   state === "excluded"
     ? "Left out of the build (INCLUDE = false)"
@@ -147,8 +164,12 @@ const MarkCheckbox: React.FC<{
   label: string;
   title: string;
   disabled?: boolean;
+  /** Grey it out like `stateClass` dims the row's name -- a row excluded by something
+   *  ELSE than its own flag, see `checkboxDimmed`. Still interactive: dimming is a "this
+   *  isn't what decided it" look, not a disablement. */
+  dimmed?: boolean;
   onChange: (checked: boolean) => void;
-}> = ({mark, label, title, disabled, onChange}) => {
+}> = ({mark, label, title, disabled, dimmed, onChange}) => {
   const ref = React.useRef<HTMLInputElement | null>(null);
   React.useEffect(() => {
     if (ref.current) ref.current.indeterminate = mark === "mixed";
@@ -157,7 +178,7 @@ const MarkCheckbox: React.FC<{
     <input
       ref={ref}
       type="checkbox"
-      className="shrink-0 cursor-pointer disabled:cursor-default"
+      className={"shrink-0 cursor-pointer disabled:cursor-default" + (dimmed ? " opacity-50" : "")}
       aria-label={label}
       aria-checked={mark === "mixed" ? "mixed" : mark === "on"}
       checked={mark === "on"}
@@ -202,15 +223,20 @@ const ItemRow: React.FC<{node: ItemNode}> = ({node}) => {
         label={`Include ${c.name} in build`}
         title={c.kind === "loft" ? "A loft member is included or left out in its own row of the workbook" : includeTitle(included)}
         disabled={c.kind === "loft"}
+        dimmed={checkboxDimmed(node.state)}
         onChange={(on) => s.setCellsIncluded([c.id], on)}
       />
-      <span className={`flex min-w-0 flex-1 items-center gap-1 ${stateClass(node.state)}`} title={hint ?? undefined}>
+      <span
+        className={`flex min-w-0 flex-1 items-center gap-1 ${stateClass(node.state)} ${kindHiddenClass(node.kindHidden)}`}
+        title={hint ?? (node.kindHidden ? KIND_HIDDEN_TITLE : undefined)}
+      >
         <Swatch colour={colour} title={bp ? `Blueprint: ${nameOf(bp)}` : undefined} />
         <span className="truncate" title={`${c.origin.map((v) => v.toFixed(2))} / ${c.size.map((v) => v.toFixed(2))}`}>
           {c.name}
         </span>
         {c.kind === "equipment" && <span className="text-gray-400 truncate">{c.equipmentType ?? "generic"}</span>}
         {loc && <span className="text-gray-500 text-[10px]">{loc}</span>}
+        {node.kindHidden && <span aria-hidden="true" title={KIND_HIDDEN_TITLE}>👁️‍🗨️</span>}
       </span>
       {c.kind === "opening" && (
         <select
@@ -265,9 +291,13 @@ const RefRow: React.FC<{node: RefNode}> = ({node}) => {
         mark={r.include ? "on" : "off"}
         label={`Include ${r.name} in build`}
         title={includeTitle(r.include)}
+        dimmed={checkboxDimmed(state)}
         onChange={(on) => s.setRefIncluded(r.id, on)}
       />
-      <span className={`flex min-w-0 flex-1 items-center gap-1 ${stateClass(state)}`} title={hint ?? undefined}>
+      <span
+        className={`flex min-w-0 flex-1 items-center gap-1 ${stateClass(state)} ${kindHiddenClass(node.kindHidden)}`}
+        title={hint ?? (node.kindHidden ? KIND_HIDDEN_TITLE : undefined)}
+      >
         <Swatch colour={refColourCss(r)} title={r.kindLabel} />
         {renaming ? (
           <input
@@ -299,6 +329,7 @@ const RefRow: React.FC<{node: RefNode}> = ({node}) => {
           </span>
         )}
         <span className="text-gray-400 truncate">{r.kindLabel}</span>
+        {node.kindHidden && <span aria-hidden="true" title={KIND_HIDDEN_TITLE}>👁️‍🗨️</span>}
       </span>
       {r.edit.remove && (
         <button
@@ -384,12 +415,17 @@ const GroupRow: React.FC<{node: GroupNode; children: React.ReactNode}> = ({node,
           label={`Include ${kindWord} ${node.label} in build`}
           title={title}
           disabled={n === 0 && node.kind !== "structure"}
+          dimmed={checkboxDimmed(node.state)}
           onChange={onInclude}
         />
-        <span className={`flex min-w-0 flex-1 items-center gap-1 ${stateClass(node.state)}`} title={hint ?? undefined}>
+        <span
+          className={`flex min-w-0 flex-1 items-center gap-1 ${stateClass(node.state)} ${kindHiddenClass(node.kindHidden)}`}
+          title={hint ?? (node.kindHidden ? KIND_HIDDEN_TITLE : undefined)}
+        >
           {swatch}
           <span className={"truncate " + (node.kind === "structure" || node.kind === "none" ? "font-semibold" : "")}>{node.label}</span>
           <span className="text-gray-400">({n})</span>
+          {node.kindHidden && <span aria-hidden="true" title={KIND_HIDDEN_TITLE}>👁️‍🗨️</span>}
         </span>
         <button
           type="button"
@@ -441,9 +477,17 @@ export const ComponentList: React.FC<{maxHeightClass?: string; showViewSelector?
   const loftMembers = useCellBuilderStore((s) => s.loftMembers);
   const refMap = useCellBuilderStore((s) => s.refs);
   const view = useModelPanelViewStore((s) => s.view);
+  const kindVisibility = useKindVisibilityStore((s) => s.kindVisibility);
   const nodes = React.useMemo(
-    () => buildModelTree(view, {cells, groups, loftMembers, refs: Object.values(refMap)}),
-    [view, cells, groups, loftMembers, refMap],
+    () =>
+      buildModelTree(view, {
+        cells,
+        groups,
+        loftMembers,
+        refs: Object.values(refMap),
+        kindVisible: (key) => isKindVisible(kindVisibility, key),
+      }),
+    [view, cells, groups, loftMembers, refMap, kindVisibility],
   );
   const empty = Object.keys(cells).length === 0;
   return (

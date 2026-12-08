@@ -43,3 +43,21 @@ export function sourceSpaceRoot(group: THREE.Object3D): THREE.Object3D {
     });
     return found ?? group;
 }
+
+/** `id_hierarchy` (a loaded source's rangeId -> `[displayName, parentId]` map, read once per
+ *  group) -- the SAME map the Scene tree and the Properties panel resolve a clicked range's name
+ *  from, set on the source's own glTF-scene node (`sourceSpaceRoot`) by `prepareLoadedModel.ts`.
+ *  Null when the group carries none at all (a hand-built GLB with no adapy extras). */
+export function idHierarchyOf(group: THREE.Object3D): Record<string, [string, string | number]> | null {
+    return (sourceSpaceRoot(group).userData as {id_hierarchy?: Record<string, [string, string | number]>} | undefined)?.id_hierarchy ?? null;
+}
+
+/** `rangeId` resolved to the display name a loaded design model's per-object metadata
+ *  (`LoadedCad.metadataByName`) is actually keyed by, via `hierarchy` (`idHierarchyOf`) --
+ *  unresolved (`rangeId` itself) when `hierarchy` is null or does not name it. A non-procedural
+ *  (IFC-sourced) model's own draw-range ids already ARE those names, so this is a safe no-op
+ *  either way; a compiled PROCEDURAL model's range ids are a plain running integer ("5", "6", ...)
+ *  that `id_hierarchy` is what resolves back to the Beam/Plate name. */
+export function resolveRangeName(hierarchy: Record<string, [string, string | number]> | null, rangeId: string): string {
+    return hierarchy?.[rangeId]?.[0] ?? rangeId;
+}

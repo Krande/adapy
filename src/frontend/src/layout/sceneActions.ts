@@ -81,6 +81,12 @@ export interface SceneActions {
     boxAroundSelection(): void;
     /** Run a related action (`@/utils/systems/relatedActions`, by its key) for the model row `row`. */
     runRelated(row: TreeNodeData, key: string): void;
+    /** Select `rows` (replacing the selection, as a tree click does) and turn the mass-and-COG
+     *  overview's overlay on -- "Centre of gravity..." in the scene menu. Selecting explicitly,
+     *  rather than trusting whatever the 3D selection already is, means the overlay is pinned to
+     *  exactly the row(s) the menu was opened on in BOTH windows alike. The overlay itself lives in
+     *  the main window (its store is per-window, not shared), so a pop-out sends this. */
+    showMassOverlay(rows: readonly TreeNodeData[]): void;
 }
 
 /** A group a loaded model carries, named as the Groups list names it. */
@@ -134,6 +140,7 @@ export const SCENE_ACTION_COMMANDS = {
     clearBoxes: "core:box-clear",
     boxAroundSelection: "core:box-around-selection",
     runRelated: "core:run-related",
+    showMassOverlay: "core:mass-overlay-show",
 } as const;
 
 /** Is this page a window without the scene, whose scene panels act through the main window. */
@@ -193,6 +200,10 @@ export const localSceneActions: SceneActions & {selectRowsFromElsewhere(rows: re
     clearBoxes: () => void import("./sceneInfoActions").then((m) => m.clearBoxes()),
     boxAroundSelection: () => void import("./sceneInfoActions").then((m) => m.boxAroundSelection()),
     runRelated: (row, key) => void import("./sceneInfoActions").then((m) => m.runRelated(row, key)),
+    showMassOverlay: (rows) => {
+        void treeSelect().then((m) => m.selectRows(rows));
+        void import("@/state/massStore").then((m) => m.useMassOverlayStore.getState().setEnabled(true));
+    },
 };
 
 const ids = (rows: readonly TreeNodeData[]) => rows.map((r) => String(r.id));
@@ -233,6 +244,7 @@ export function remoteSceneActions(bus: WindowBus = windowBus()): SceneActions {
         clearBoxes: () => send(SCENE_ACTION_COMMANDS.clearBoxes),
         boxAroundSelection: () => send(SCENE_ACTION_COMMANDS.boxAroundSelection),
         runRelated: (row, key) => send(SCENE_ACTION_COMMANDS.runRelated, {ids: [String(row.id)], key}),
+        showMassOverlay: (rows) => send(SCENE_ACTION_COMMANDS.showMassOverlay, {ids: ids(rows)}),
     };
 }
 
@@ -373,6 +385,13 @@ export function registerSceneActionCommands(rowsById: (ids: readonly string[]) =
         run: (args) => {
             const row = rowsById(argIds(args, 1))[0];
             if (row && typeof args?.key === "string") a.runRelated(row, args.key);
+        },
+    });
+    registerMirrorCommand<{ids: string[]}>({
+        id: C.showMassOverlay,
+        run: (args) => {
+            const rows = rowsById(argIds(args));
+            if (rows.length) a.showMassOverlay(rows);
         },
     });
 }

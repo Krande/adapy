@@ -8,6 +8,7 @@ await import("../fixtures/panelRealm");
 
 const THREE = await import("three");
 const { useCellBuilderStore } = await import("@/state/cellBuilderStore");
+const { useKindVisibilityStore } = await import("@/state/kindVisibilityStore");
 const { infoLines, syncInfoLabel, disposeInfoLabel } = await import("@/components/viewer/cellbuilder/infoLabel");
 const { onKeyDown } = await import("@/components/viewer/cellbuilder/keyboard");
 
@@ -113,6 +114,41 @@ test("the label follows the pick, and hides with the flag, the cells or the pick
     assert.equal(ctx.infoLabel, null);
     assert.equal(ctx.container.children.length, 0);
   } finally {
+    useCellBuilderStore.setState({ active: null, cells: {}, refs: {}, selection: null, infoLabel: false } as never);
+  }
+});
+
+test("the label goes when its own pick's kind-toggle (Topology Input's Show group) is off, and comes back when it is on again", () => {
+  const ctx = { container: new THREE.Group(), infoLabel: null as InstanceType<typeof THREE.Sprite> | null };
+  const base = state();
+  useCellBuilderStore.setState({
+    active: { modelId: "m", name: "demo/demo", revision: 1 },
+    cells: base.cells,
+    refs: base.refs,
+    selection: { kind: "cell", cellId: "s1" },
+    infoLabel: true,
+    cellsVisible: true,
+  } as never);
+  try {
+    syncInfoLabel(ctx as never);
+    const sprite = ctx.infoLabel!;
+    assert.equal(sprite.visible, true, "shown before the kind is toggled off");
+
+    useKindVisibilityStore.getState().setKindVisible("cell", false);
+    syncInfoLabel(ctx as never);
+    assert.equal(sprite.visible, false, "the Spaces kind is off: the label goes with the box, not just the box");
+
+    useKindVisibilityStore.getState().setKindVisible("cell", true);
+    syncInfoLabel(ctx as never);
+    assert.equal(sprite.visible, true, "Spaces back on: the same selection's label returns");
+
+    // Toggling a DIFFERENT kind off leaves this pick's own label alone -- the gate is per-kind,
+    // not "any toggle off hides everything".
+    useKindVisibilityStore.getState().setKindVisible("equipment", false);
+    syncInfoLabel(ctx as never);
+    assert.equal(sprite.visible, true, "Equipment off does not touch the selected Space's label");
+  } finally {
+    useKindVisibilityStore.setState({ kindVisibility: {} });
     useCellBuilderStore.setState({ active: null, cells: {}, refs: {}, selection: null, infoLabel: false } as never);
   }
 });

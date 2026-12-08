@@ -8,18 +8,20 @@
 //   section         section planes: one per axis, on / off, flip, the offset slider, remove
 //   representation  edges, an FEA result's undeformed outline, element edges and colours, node / element number labels
 //   colorBy         colour the scene by a property (an FEA section / material / thickness, the models), and reset
+//   view            Default / Transparent picker, any mode that lists it (plates/solids ~30% opaque,
+//                   beams/stiffeners/girders and an FEA model's beam-solid mesh stay opaque)
 //   build           the procedural builder: model name and revision, undo / redo, compile, commit, close,
 //                   and the tools: placement (cell, loft, opening and equipment with their type pickers),
 //                   the move / rotate / resize gizmos, the view (topology / simulation / detail, result over
 //                   or beside the topology); each part is a component of its own too
 //
-// Core has no scene-wide wireframe, transparency or annotation (measure, label,
-// markup) tools to put in a toolbar; there is no group for them.
+// Core has no scene-wide wireframe or annotation (measure, label, markup) tools to put in a
+// toolbar; there is no group for them.
 
 import React from "react";
 import {useStore} from "zustand";
 
-import {useFeaAnimationStore} from "@/state/feaAnimationStore";
+import {sessionResultNSteps, useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {useModelState} from "@/state/modelState";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useSectionStore} from "@/state/sectionStore";
@@ -31,6 +33,7 @@ import {hasEmbeddedDoc, useCellBuilderStore} from "@/state/cellBuilderStore";
 import {isSequenceModel, SEQUENCE_REPLAY_REFUSAL} from "@/state/animation/sequenceModel";
 import {useColorByStore} from "@/state/colorByStore";
 import {useLabelsStore} from "@/state/labelsStore";
+import {useLineageStore} from "@/state/lineageStore";
 import {typePickerItems} from "@/utils/cellbuilder/ports";
 import {
   applyColorBy,
@@ -40,10 +43,18 @@ import {
   subscribeColorBySources,
 } from "@/utils/scene/colorBy";
 import {setResultScale, setResultStep} from "@/utils/scene/fea/playbackActions";
+import {setTopologyViewMode} from "@/utils/scene/topologyTransparentView";
+import {useTopologyViewStore, type TopologyViewMode} from "@/state/topologyViewStore";
+import {useKindVisibilityStore} from "@/state/kindVisibilityStore";
+import {isKindVisible, kindToggles} from "@/utils/cellbuilder/kindVisibility";
+// The eye glyphs (components/icons), not commandIcons.tsx's own `ViewIcon` (a camera-view cube):
+// renamed on import so the two never get confused at a call site.
+import ShowKindOnIcon from "@/components/icons/ViewIcon";
+import ShowKindOffIcon from "@/components/icons/ViewOffIcon";
 
 import {CORE_COMMAND_IDS as ID} from "./coreCommandIds";
 import {PauseIcon, PlayIcon} from "./commandIcons";
-import {CommandButton, type CommandButtonProps} from "./CommandButton";
+import {CommandButton, COMMAND_BUTTON, COMMAND_BUTTON_ON, type CommandButtonProps} from "./CommandButton";
 import {SectionPositionInput} from "./SectionPositionInput";
 import {SplitButton, type SplitButtonItem} from "./SplitButton";
 import {workingPlane} from "./coreCommands";
@@ -62,30 +73,38 @@ export function PlaybackToolbar({className = BAR}: {className?: string}) {
   const active = useFeaAnimationStore((s) => s.sessionActive);
   const stepIndex = useFeaAnimationStore((s) => s.stepIndex);
   const nSteps = useFeaAnimationStore((s) => s.nSteps);
+  const manifest = useFeaAnimationStore((s) => s.manifest);
   const timeHistory = useFeaAnimationStore((s) => s.timeHistory);
   const period = useFeaAnimationStore((s) => s.period);
   const setPeriod = useFeaAnimationStore((s) => s.setPeriod);
   const scale = useFeaAnimationStore((s) => s.scaleFactor);
+  // Shown while an active session's RESULT has more than one step, whatever "Colour by" is
+  // currently painted -- never hidden just because a property field (material/section/
+  // thickness, always a single step) happens to be the one on screen. The slider's own
+  // value/max still follow the LIVE field (`nSteps`): a property field disables it (nothing to
+  // step through right now) rather than making it vanish and reappear on every colour-by pick.
+  const resultHasSteps = active && sessionResultNSteps(manifest) > 1;
   return (
     <div className={className} role="group" aria-label="Result playback" data-mode-toolbar="playback">
       <CommandButton id={ID.stepBack} />
       <CommandButton id={ID.playPause} icon={playing ? PauseIcon : PlayIcon} label={playing ? "Pause results" : "Play results"} pressed={playing} />
       <CommandButton id={ID.stopResults} />
       <CommandButton id={ID.stepForward} />
-      {nSteps > 1 && (
+      {resultHasSteps && (
         <>
           <input
             type="range"
             className="mx-1 w-32"
             min={0}
-            max={nSteps - 1}
+            max={Math.max(0, nSteps - 1)}
             step={1}
-            value={Math.min(stepIndex, nSteps - 1)}
+            value={Math.min(stepIndex, Math.max(0, nSteps - 1))}
+            disabled={nSteps <= 1}
             aria-label="Result step"
             onChange={(e) => setResultStep(Number(e.target.value))}
           />
           <span className="min-w-12 tabular-nums" data-playback-step="">
-            {Math.min(stepIndex, nSteps - 1) + 1} / {nSteps}
+            {Math.min(stepIndex, Math.max(0, nSteps - 1)) + 1} / {nSteps}
           </span>
         </>
       )}
@@ -202,6 +221,20 @@ export function ColorByToolbar({className = BAR}: {className?: string}) {
   const active = useColorByStore((s) => s.activeId);
   // Re-read the sources when a result loads or models come and go.
   useFeaAnimationStore((s) => `${s.sessionActive}${s.manifest ? s.manifest.fields.length : 0}`);
+  // ...and when a design (CAD/procedural) model's own metadata lands or a model loads/unloads --
+  // `designPropertyFields()`/`colorBySources()` (colorBy.ts) read `useLineageStore`'s `entries`
+  // (a NEW Map identity each register/unregister -- see lineageStore.ts's own `set`) and
+  // `loadedSourceNames` (ditto, modelState.ts) directly, as plain function calls, not as a
+  // subscribed selector -- so without these two lines a model that compiles/loads while this
+  // toolbar is already mounted (the builder's own "Topology Output" case, as opposed to a fresh
+  // page load that mounts AFTER a startup model is already in the scene) never re-rendered the
+  // dropdown: the FEA-session subscription above fires on an FEA result, not on an ordinary
+  // design-only compile, and `registerLineageFromExtension`'s own registration is the ONLY place
+  // that actually populates what `designObjectMetas()` reads. "Nothing to colour by" stuck that
+  // way until some UNRELATED state change (switching mode, opening the FEA picker) happened to
+  // force a re-render.
+  useLineageStore((s) => s.entries);
+  useModelState((s) => s.loadedSourceNames);
   const sources = colorBySources();
   return (
     <div className={className} role="group" aria-label="Colour by" data-mode-toolbar="colorBy">
@@ -223,6 +256,50 @@ export function ColorByToolbar({className = BAR}: {className?: string}) {
         </select>
       </label>
       <CommandButton id={ID.colorByReset} />
+    </div>
+  );
+}
+
+/**
+ * The "View" picker -- Default (as always) or Transparent (plates, solids and an FEA model's
+ * shells/plates drawn ~30% opaque in their own colour, edges still drawn; a design model's
+ * beams/stiffeners/girders and an FEA model's beam-solid mesh stay opaque; restorable to Default
+ * with one pick). One shared setting (`useTopologyViewStore`) across every mode that offers it --
+ * Topology Output, Fem > Model/Results, and a plugin mode. `setTopologyViewMode`
+ * both moves the store and applies it to the loaded meshes, the one path this `<select>` and
+ * `ID.topologyTransparentView` (the palette/menu toggle) both go through.
+ */
+export function ViewToolbar({className = BAR}: {className?: string}) {
+  const mode = useTopologyViewStore((s) => s.mode);
+  return (
+    <div className={className} role="group" aria-label="View" data-mode-toolbar="view">
+      <label className="flex items-center gap-1" title="Default, or Transparent: plates and solids drawn see-through, beams/stiffeners/girders stay solid">
+        View
+        <select
+          className={`${FIELD} max-w-32`}
+          aria-label="View"
+          value={mode}
+          onChange={(e) => setTopologyViewMode(e.target.value as TopologyViewMode)}
+        >
+          <option value="default">Default</option>
+          <option value="transparent">Transparent</option>
+        </select>
+      </label>
+    </div>
+  );
+}
+
+/**
+ * The mass-and-COG overview's toggle (`ID.massOverlay`): the top-right overlay (total mass, COG,
+ * the per-category breakdown, each with its own include tick) and a COG marker, for whichever mode
+ * lists this toolbar -- Topology Output and Fem > Model/Results share it, same as `view` above.
+ */
+export function MassToolbar({className = BAR}: {className?: string}) {
+  return (
+    <div className={className} role="group" aria-label="Mass" data-mode-toolbar="mass">
+      <CommandButton id={ID.massOverlay}>
+        <span className="ml-0.5">Mass</span>
+      </CommandButton>
     </div>
   );
 }
@@ -339,6 +416,45 @@ export function BuilderViewTools() {
 }
 
 /**
+ * Topology Input's per-kind "Show" toggles (Spaces, Equipment, Openings; a plugin's own ref
+ * kinds too, Loads/Supports/Modifications in the Docked UI, when it has opted in --
+ * `BuilderRefProvider.visibilityKind`). One icon toggle button per kind the builder actually
+ * draws right now (`kindToggles`'s own rule: a model with none of a kind offers no button for
+ * it), each on by default. Independent of Hide/Unhide all: a kind toggle only ever changes
+ * `kindVisibilityStore`, never the per-item hidden set, and vice versa.
+ */
+export function BuilderShowTools() {
+  useBuilderKey();
+  const cells = useCellBuilderStore.getState().cells;
+  const refs = useCellBuilderStore.getState().refs;
+  const kindVisibility = useKindVisibilityStore((s) => s.kindVisibility);
+  const toggles = kindToggles(cells, Object.values(refs));
+  if (!toggles.length) return null;
+  return (
+    <div className={BAR} role="group" aria-label="Show" data-builder-tools="show">
+      {toggles.map(({key, label}) => {
+        const on = isKindVisible(kindVisibility, key);
+        return (
+          <button
+            key={key}
+            type="button"
+            className={`${COMMAND_BUTTON} ${on ? COMMAND_BUTTON_ON : ""}`}
+            aria-label={`Show ${label}`}
+            aria-pressed={on}
+            title={on ? `Hide ${label} in 3D (still listed, and still built)` : `Show ${label} in 3D again`}
+            data-show-kind={key}
+            onClick={() => useKindVisibilityStore.getState().setKindVisible(key, !on)}
+          >
+            {on ? <ShowKindOnIcon /> : <ShowKindOffIcon />}
+            <span className="ml-1">{label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
  * The procedural builder: which model is open and whether it has unsaved changes, undo / redo, compile
  * (on the server, forced, in the browser), commit, and closing the model. Each button is a core command,
  * greyed with its reason when the model is read-only, the connection cannot compile, or there is nothing to do.
@@ -384,6 +500,8 @@ export function BuilderToolbar({className = BAR}: {className?: string}) {
           <BuilderGizmoTools />
           {DIVIDER}
           <BuilderViewTools />
+          {DIVIDER}
+          <BuilderShowTools />
         </>
       )}
     </div>
@@ -397,6 +515,8 @@ export const CORE_MODE_TOOLBARS: Readonly<Record<CoreModeToolbarId, React.FC>> =
   section: () => <SectionToolbar />,
   representation: () => <RepresentationToolbar />,
   colorBy: () => <ColorByToolbar />,
+  view: () => <ViewToolbar />,
+  mass: () => <MassToolbar />,
 };
 
 /** The core toolbars named by `ids`, in that order, a divider between; an unknown id is skipped. */

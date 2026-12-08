@@ -31,7 +31,7 @@ def steel_takeoff() -> dict:
 
 def test_steel_headline_numbers(steel_takeoff):
     t = steel_takeoff
-    assert t["schema_version"] == 2
+    assert t["schema_version"] == 3
     assert t["source_name"] == "TopoModelDemo"
     assert t["units"] == {"length": "m", "mass": "tonne", "area": "m2"}
     # 72 physical objects: 68 beams (48 HP + 14 IPE + 6 HEB) + 4 deck plates.
@@ -39,12 +39,56 @@ def test_steel_headline_numbers(steel_takeoff):
     assert t["total_mass"] == pytest.approx(12.7763, abs=1e-3)
     assert t["total_cog"] == pytest.approx([5.0, 2.5185, 1.4722], abs=1e-3)
     assert t["bbox"] == pytest.approx([10.0, 5.0, 3.0], abs=1e-3)
+    # No equipment or mass points in the plain steel demo: every non-discipline category is empty,
+    # and carries no mass of its own to add to total_mass.
+    assert [(r["key"], r["mass"], r["count"]) for r in t["non_discipline"]] == [
+        ("equipment", 0.0, 0),
+        ("point_masses", 0.0, 0),
+        ("design_masses", 0.0, 0),
+    ]
 
 
 def test_structural_only_model_has_empty_joints(steel_takeoff):
     # A model compiled without a detailing engine carries no connection joints.
     j = steel_takeoff["joints"]
     assert j == {"count": 0, "by_type": [], "items": []}
+
+
+def test_equipment_and_mass_points_roll_up_separately_and_join_the_total():
+    """An equipment placeholder (a mass-carrying Shape) and two mass points -- one tagged a
+    DESIGN_MASS tuning mass, one left plain -- roll up as their own non-discipline categories,
+    and (unlike before this feature) all three now count toward total_mass/total_cog, the same
+    split the viewer's mass overlay uses (MassGlyph.kind "equipment"/"design"/unset)."""
+    p = ada.Part("P")
+    equipment = ada.PrimBox("eq1", (0, 0, 0), (1, 1, 1), mass=1000.0, cog=(0.5, 0.5, 0.5))
+    p.add_shape(equipment)
+
+    design_mass = ada.MassPoint("design1", (10.0, 0.0, 0.0), 200.0)
+    design_mass.metadata["mass_kind"] = "design"
+    plain_mass = ada.MassPoint("plain1", (0.0, 10.0, 0.0), 50.0)
+    p._masses.extend([design_mass, plain_mass])
+
+    t = model_takeoff(p, source_name="NonDiscipline")
+
+    by_key = {r["key"]: r for r in t["non_discipline"]}
+    assert by_key["equipment"]["mass"] == pytest.approx(1.0)  # 1000 kg -> 1.0 t
+    assert by_key["equipment"]["count"] == 1
+    assert by_key["equipment"]["cog"] == pytest.approx([0.5, 0.5, 0.5])
+    assert by_key["design_masses"]["mass"] == pytest.approx(0.2)
+    assert by_key["design_masses"]["cog"] == pytest.approx([10.0, 0.0, 0.0])
+    assert by_key["point_masses"]["mass"] == pytest.approx(0.05)
+    assert by_key["point_masses"]["cog"] == pytest.approx([0.0, 10.0, 0.0])
+
+    # total_mass/total_cog include all three (1000 + 200 + 50 kg = 1.25 t), not just the
+    # (here: zero) structural discipline -- the bug this feature fixes.
+    assert t["total_mass"] == pytest.approx(1.25)
+    expected_cog = [
+        (1000.0 * 0.5 + 200.0 * 10.0 + 50.0 * 0.0) / 1250.0,
+        (1000.0 * 0.5 + 200.0 * 0.0 + 50.0 * 10.0) / 1250.0,
+        (1000.0 * 0.5 + 200.0 * 0.0 + 50.0 * 0.0) / 1250.0,
+    ]
+    assert t["total_cog"] == pytest.approx(expected_cog, abs=1e-4)
+    assert t["objects"] == 3  # the equipment box + the two mass points
 
 
 def test_detailed_model_joints_takeoff():

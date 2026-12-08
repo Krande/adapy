@@ -21,9 +21,17 @@ globals.sessionStorage = storage;
 globals.localStorage = storage;
 
 const { useConversionStore } = await import("@/state/conversionStore");
-const { trackJob, rememberedJobs, resumeTrackedJobs, isJobTracked, registerJobFinisher, forgetRememberedJobs, isJobGoneError } = await import(
-  "@/services/jobTracking"
-);
+const {
+  trackJob,
+  rememberedJobs,
+  resumeTrackedJobs,
+  isJobTracked,
+  registerJobFinisher,
+  forgetRememberedJobs,
+  isJobGoneError,
+  markJobWatchedElsewhere,
+  isJobWatchedElsewhere,
+} = await import("@/services/jobTracking");
 const { viewerApi } = await import("@/services/viewerApi");
 
 // WHAT THIS IS FOR. A panel that enqueues a job and awaits its own poll loop is the
@@ -283,3 +291,32 @@ test("forgetting the remembered jobs keeps the ones this page is watching", with
   assert.deepEqual(Object.keys(rememberedJobs()), ["own:1"]);
   memory.delete(JOBS_KEY);
 }));
+
+// A driver with side effects too specific for a generic `JobFinisher` (the cell builder's
+// own compile driver) polls a job itself, outside `trackJob`/`watch`. `markJobWatchedElsewhere`
+// is how it still makes itself visible to a second restore path (`useRestoreInflightJobs`'s
+// `/my-jobs` scan) -- so that scan does not start its own, independent poll of the very same job
+// id under "my-jobs sees it before this tab's own enqueue call returns" ordering.
+
+test("markJobWatchedElsewhere marks a job id tracked by a driver of its own; the unmark releases it", () => {
+  assert.equal(isJobWatchedElsewhere("job-ext-1"), false, "nothing marked yet");
+  const unmark = markJobWatchedElsewhere("job-ext-1");
+  assert.equal(isJobWatchedElsewhere("job-ext-1"), true, "marked the moment the driver learned the id");
+  unmark();
+  assert.equal(isJobWatchedElsewhere("job-ext-1"), false, "released once the driver's own poll reached a terminal status");
+});
+
+test("markJobWatchedElsewhere is independent per job id", () => {
+  const unmarkA = markJobWatchedElsewhere("job-ext-a");
+  assert.equal(isJobWatchedElsewhere("job-ext-a"), true);
+  assert.equal(isJobWatchedElsewhere("job-ext-b"), false, "a different id is unaffected");
+  unmarkA();
+  assert.equal(isJobWatchedElsewhere("job-ext-a"), false);
+});
+
+test("unmark is a no-op once called twice (defensive: a terminal path and a superseded path can both call it)", () => {
+  const unmark = markJobWatchedElsewhere("job-ext-2");
+  unmark();
+  assert.doesNotThrow(() => unmark());
+  assert.equal(isJobWatchedElsewhere("job-ext-2"), false);
+});

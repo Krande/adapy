@@ -13,9 +13,11 @@ import {GLTFLoader} from "three/examples/jsm/loaders/GLTFLoader";
 import {ungzip} from "pako";
 import {capabilities} from "@/services/capabilities";
 import {useCellBuilderStore, type BuilderCell} from "@/state/cellBuilderStore";
+import {useKindVisibilityStore} from "@/state/kindVisibilityStore";
 import {requestRender} from "@/state/perfStore";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {cadDisplayBox, type CellBox, type Vec3} from "@/utils/cellbuilder/snap";
+import {cellKindKey, isKindVisible} from "@/utils/cellbuilder/kindVisibility";
 import {offsetVec, type CellBuilderScene} from "./sceneContext";
 import {applyCellVisibility} from "./meshRebuild";
 import {boxOrigin, boxStructure, structureFrame} from "./structureFrames";
@@ -121,10 +123,15 @@ export const rebuildCadPreviews = (ctx: CellBuilderScene) => {
     }
     ctx.cadPreviewShown.clear();
     const st = useCellBuilderStore.getState();
+    const kv = useKindVisibilityStore.getState().kindVisibility;
     if (st.active) {
         for (const cellId of st.cadPreviewCells) {
             const cell = st.cells[cellId];
             if (!cell || cell.kind !== "equipment") continue;
+            // Follows the same Topology Input "Show" toggle `applyCellVisibility` hides the
+            // placeholder box for -- without this, switching Equipment off hid the box but left
+            // the CAD preview standing in its place, visibly contradicting the toggle.
+            if (!isKindVisible(kv, cellKindKey(cell))) continue;
             const typeId = cadTypeIdForCell(ctx, cell);
             if (!typeId) continue;
             const cached = ctx.cadPreviewCache.get(typeId);

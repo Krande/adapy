@@ -101,6 +101,18 @@ export class CustomBatchedMesh extends THREE.Mesh {
     // Cached materials to avoid per-click allocations for non-vertex-colored meshes
     private _matSelected?: THREE.Material;
     private _matInvisible?: THREE.Material;
+    /** Topology Output's "Transparent" view -- a clone of ``originalMaterial`` kept
+     *  translucent (see ``syncTransparentMaterial``), slot 3. */
+    private _matTransparent?: THREE.Material;
+    /** Ranges drawn by the transparent slot while this is non-null (an empty Set is "on,
+     *  nothing to make translucent" -- an all-beam structure, say); null is "off". Set by
+     *  ``setTransparentView``, read by ``updateGroups``. */
+    private transparentRangeIds: ReadonlySet<string> | null = null;
+    /** Transparent-view picking: ranges this mesh's PICKER should treat as a gap for its next sync only --
+     *  never the real materials/groups. Set for the length of one retry pick (``setPickExcluded``)
+     *  so "click through a transparent plate" can ask "what, if anything, is behind it" without
+     *  touching anything a real hide/show would. */
+    private pickExcluded: ReadonlySet<string> | null = null;
 
     // Selection coloring helpers
     private _usesVertexColorsFlag: boolean = false;
@@ -137,6 +149,11 @@ export class CustomBatchedMesh extends THREE.Mesh {
         // Initialize cached materials to avoid per-click allocations
         this._matSelected = selectedMaterial.clone();
         this._matInvisible = new THREE.MeshBasicMaterial({ visible: false });
+        // Starts as a plain clone; `syncTransparentMaterial` (called whenever
+        // `transparentRangeIds` is set) keeps its colour/map in step with `originalMaterial`
+        // and (re)applies the translucent look every time, so a later `setOwnColor` or palette
+        // paint is never stale while Transparent view is on.
+        this._matTransparent = this.originalMaterial.clone();
 
         // Determine if this mesh uses vertex colors initially
         this._recomputeUsesVertexColorsFlag();
@@ -215,12 +232,15 @@ export class CustomBatchedMesh extends THREE.Mesh {
         if (!this._usesVertexColorsFlag) {
             this._disposeSelectionOverlay();
         }
-        // Keep three material slots: 0=original, 1=selected overlay (only for non-vertex-colored), 2=invisible
-        // Use cached instances to avoid per-selection allocations
+        // Keep four material slots: 0=original, 1=selected overlay (only for non-vertex-colored),
+        // 2=invisible, 3=the Transparent-view translucent look. Use cached instances to avoid
+        // per-selection allocations.
+        if (this.transparentRangeIds) this.syncTransparentMaterial();
         this.material = [
             this.originalMaterial,
             this._matSelected!,
-            this._matInvisible!
+            this._matInvisible!,
+            this._matTransparent!,
         ];
 
         // THREE renders one draw call PER geometry.group, regardless of
@@ -239,9 +259,11 @@ export class CustomBatchedMesh extends THREE.Mesh {
         // group, one draw call. Vertex-colour selection is visualised
         // via the selection overlay, so it doesn't need per-range
         // groups either.
+        const transparentIds = this.transparentRangeIds;
         const hasOverrides =
             this.hiddenRanges.size > 0 ||
-            (!this._usesVertexColorsFlag && this.selectedRanges.size > 0);
+            (!this._usesVertexColorsFlag && this.selectedRanges.size > 0) ||
+            (!!transparentIds && transparentIds.size > 0);
         // Whatever draws these elements over this mesh hides with them (`syncAlignedOverlays`).
         for (const child of this.children) this.syncAlignedOverlay(child);
         // And what draws them in a shape of its own (beam lines, result points) is told.
@@ -267,6 +289,7 @@ export class CustomBatchedMesh extends THREE.Mesh {
                 const id = segs.ids[i];
                 if (this.hiddenRanges.has(id)) return 2;
                 if (this.selectedRanges.has(id)) return this._usesVertexColorsFlag ? 0 : 1;
+                if (transparentIds && transparentIds.has(id)) return 3;
                 return 0;
             },
             idxCount,
@@ -757,8 +780,10 @@ export class CustomBatchedMesh extends THREE.Mesh {
         this.originalMaterial?.dispose();
         this._matSelected?.dispose();
         this._matInvisible?.dispose();
+        this._matTransparent?.dispose();
         this._matSelected = undefined;
         this._matInvisible = undefined;
+        this._matTransparent = undefined;
         // this.geometry IS originalGeometry, and this mesh owns it:
         // convert_to_custom_batch_mesh hands over the loader's geometry when this
         // is its first user and a clone() of it when another CustomBatchedMesh
@@ -1103,6 +1128,30 @@ export class CustomBatchedMesh extends THREE.Mesh {
         return this.hiddenRanges;
     }
 
+    /** Transparent-view picking: ranges the picker should skip on its NEXT sync, on top of the real hidden
+     *  set -- the real hidden set, plus a transient pick-only exclusion (`setPickExcluded`), if
+     *  one is set. `GpuMeshPicker.syncHiddenGroups` reads this instead of `getHiddenRanges`
+     *  directly; nothing else does, so a plain pick with no exclusion in flight behaves exactly
+     *  as `getHiddenRanges` always did. */
+    public getPickHiddenRanges(): ReadonlySet<string> {
+        if (!this.pickExcluded || this.pickExcluded.size === 0) return this.hiddenRanges;
+        if (this.hiddenRanges.size === 0) return this.pickExcluded;
+        const out = new Set(this.hiddenRanges);
+        for (const id of this.pickExcluded) out.add(id);
+        return out;
+    }
+
+    /** Transparent-view picking: exclude `ids` from the picker's next sync only (null clears it). Touches no
+     *  real visibility, material or group -- `updateGroups` never reads this -- so the real
+     *  render is untouched; only `GpuMeshPicker`'s own pick-only geometry sees it, for exactly
+     *  the one pick the caller makes before clearing it again. Bumps `hiddenChangeCounter`
+     *  (not `markHiddenChanged`, which would also tell the visibility store something real
+     *  changed) so the picker's cheap early-out does not skip the resync either way. */
+    public setPickExcluded(ids: ReadonlySet<string> | null): void {
+        this.pickExcluded = ids && ids.size > 0 ? ids : null;
+        this.hiddenChangeCounter++;
+    }
+
     /**
      * Hide everything EXCEPT ``keep`` -- the isolation the clash panels ask for when a joint is
      * focused ("show me this joint, not the frame around it").
@@ -1170,6 +1219,71 @@ export class CustomBatchedMesh extends THREE.Mesh {
     public hiddenGhostOpacity(): number | null {
         const mat = this._matInvisible as THREE.MeshBasicMaterial | undefined;
         return mat && mat.visible ? mat.opacity : null;
+    }
+
+    /** Topology Output's Transparent view's own opacity: GeniE-like, legible as "see-through"
+     *  without reading as ghosted/faded. */
+    public static readonly TRANSPARENT_VIEW_OPACITY = 0.3;
+
+    /**
+     * Topology Output's "Transparent" view. `ids` names the ranges to draw at
+     * `TRANSPARENT_VIEW_OPACITY`, in their OWN colour (see `syncTransparentMaterial`) -- the
+     * caller's job to decide which (a plate/solid, never a tagged Beam); `null` turns it off.
+     * An empty, non-null Set is "on, nothing to make translucent here" (an all-beam structure),
+     * kept distinct from `null` ("off") so `isRangeTransparentView` answers correctly either way.
+     *
+     * Unlike a HIDDEN range's ghost (`setHiddenAppearance`, slot 2, shared, flat `FADE_COLOR`),
+     * this is its own slot (3): a hidden range must still look hidden even while this is on
+     * (checked first in `updateGroups`), and Transparent view must show each object's real
+     * colour, not a de-emphasising grey.
+     */
+    public setTransparentView(ids: ReadonlySet<string> | null): void {
+        this.transparentRangeIds = ids;
+        this.updateGroups();
+    }
+
+    /** Whether `id` is drawn by the Transparent-view slot right now. Used by the pointer handler
+     *  to prefer picking what is behind a transparent plate (`pickMeshThroughTransparency`). */
+    public isRangeTransparentView(id: string): boolean {
+        return !!this.transparentRangeIds?.has(id);
+    }
+
+    /** Whether Transparent view is on for this mesh at all (`setTransparentView`), whatever ranges it
+     *  names -- including an empty, non-null Set ("on, nothing to make translucent here"). Used by
+     *  `sceneSync.ts`'s `pushTransparentGhost` to decide whether to keep a translucent ghost instance
+     *  of this mesh on the adacpp WebGPU renderer, which reads no material slots of its own. */
+    public hasTransparentView(): boolean {
+        return this.transparentRangeIds !== null;
+    }
+
+    /** Same question, from a raycast hit's `faceIndex` (absolute triangle index / 3, as
+     *  `raycastBatchedMesh` reports it) rather than a range id -- the CPU raycast fallback's own
+     *  hits carry no range id, only which geometry GROUP (and so which material) drew them. */
+    public isFaceIndexTransparent(faceIndex: number): boolean {
+        if (!this.transparentRangeIds) return false;
+        const pos = faceIndex * 3;
+        for (const g of this.geometry.groups) {
+            if (pos >= g.start && pos < g.start + g.count) return g.materialIndex === 3;
+        }
+        return false;
+    }
+
+    /** Keep the Transparent-view material looking like THIS mesh, not a stale snapshot: colour,
+     *  map and the rest of `originalMaterial`'s look, copied fresh, with the translucent
+     *  overrides (transparent/opacity/depthWrite/side) re-applied every time since `Material.copy`
+     *  would otherwise overwrite them back to the original's own (opaque) values. Called from
+     *  `updateGroups` whenever `transparentRangeIds` is set -- cheap enough (one small object's
+     *  worth of scalar/colour fields) to just always redo rather than track every way the
+     *  original could have changed (`setOwnColor`, a vertex-colour toggle, ...). */
+    private syncTransparentMaterial(): void {
+        const mat = this._matTransparent;
+        if (!mat) return;
+        mat.copy(this.originalMaterial);
+        mat.transparent = true;
+        mat.depthWrite = false;
+        mat.side = THREE.DoubleSide;
+        (mat as THREE.Material & {opacity?: number}).opacity = CustomBatchedMesh.TRANSPARENT_VIEW_OPACITY;
+        mat.needsUpdate = true;
     }
 
     public unhideAllDrawRanges() {

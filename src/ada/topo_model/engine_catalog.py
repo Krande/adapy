@@ -54,6 +54,7 @@ def register_procedural_engine_capabilities(
     import_entrypoint: str | None = None,
     supports_excel: bool | None = None,
     field_help: dict | None = None,
+    loft_profile: dict | None = None,
 ) -> None:
     """Register (or replace) what an engine advertises. Idempotent by ``slug``.
 
@@ -85,6 +86,18 @@ def register_procedural_engine_capabilities(
     descriptions (:func:`ada.topology.entities.entity_field_help`), the engine's text
     winning per column. Left unset, the engine has none of its own.
 
+    ``loft_profile`` advertises what the engine understands of ``loft_members``,
+    like ``supports_grouping`` but a dict rather than a bool:
+    ``{"station_types": [...], "owns_structure": bool, "honours": [...]}``.
+    ``station_types`` lists the ``LoftStation.TYPE`` values the engine resolves
+    (e.g. omitting ``"intersection"`` says it does not interpolate one); ``owns_structure``
+    says whether one loft member always belongs to exactly one structure;
+    ``honours`` names the additive station/member fields (``"NAME"``, ``"INCLUDE"``,
+    ``"LOFT_AXIS"``, ...) the engine actually ACTS on, as opposed to merely
+    round-tripping them unread. Left unset, the engine advertises no loft capability
+    (callers should assume it only round-trips ``loft_members``, same as before this
+    key existed).
+
     A worker can only honestly advertise an engine whose code it has, so the
     registration belongs in the engine package itself, run at import (see
     ``ADA_WORKER_PRELOAD``). An engine that stops being installed stops being
@@ -110,6 +123,8 @@ def register_procedural_engine_capabilities(
         spec["import_entrypoint"] = import_entrypoint
     if field_help:
         spec["field_help"] = clean_field_help(field_help)
+    if loft_profile:
+        spec["loft_profile"] = dict(loft_profile)
     # Only a spec carrying BOTH a name and an entrypoint is offerable. Older
     # workers advertise flags alone, and a half-filled descriptor would surface
     # an engine the viewer cannot dispatch to -- worse than not offering it.
@@ -153,4 +168,5 @@ for _slug, _spec in BUILTIN_ENGINES.items():
         _slug,
         supports_grouping=bool(_spec.get("supports_grouping", False)),
         supports_excel=bool(_spec.get("supports_excel", True)),
+        loft_profile=_spec.get("loft_profile"),
     )

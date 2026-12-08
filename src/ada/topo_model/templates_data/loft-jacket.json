@@ -9,6 +9,7 @@
  "loft_members": [
   {
    "NAME": "Leg",
+   "STRUCTURE_NAME": "Jacket",
    "INCLUDE": true,
    "STATIONS": [
     {
@@ -106,6 +107,12 @@
    "SURFACE_ONLY": false,
    "EXCLUDE_FACES": [],
    "REPRESENTATION": "JACKET"
+  }
+ ],
+ "groups": [
+  {
+   "name": "Jacket",
+   "blueprint": "steel_stru"
   }
  ],
  "equipment_cad": false,

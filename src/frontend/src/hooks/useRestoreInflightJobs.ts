@@ -21,7 +21,13 @@
 import {useEffect} from "react";
 import {viewerApi, ApiError} from "@/services/viewerApi";
 import {useConversionStore} from "@/state/conversionStore";
-import {forgetRememberedJobs, isJobTracked, pollJobUntilTerminal, resumeTrackedJobs} from "@/services/jobTracking";
+import {
+    forgetRememberedJobs,
+    isJobTracked,
+    isJobWatchedElsewhere,
+    pollJobUntilTerminal,
+    resumeTrackedJobs,
+} from "@/services/jobTracking";
 // Registers the rescan's finisher, so a rescan resumed after a reload finishes too.
 import "@/services/providerRescan";
 import {resumeTrackedSweeps} from "@/services/sweepTracking";
@@ -110,6 +116,12 @@ export function useRestoreInflightJobs(): void {
                 const storeKey = `${j.key ?? ""}::${target}`;
                 if (store.jobs[storeKey]) continue; // already tracked
                 if (isJobTracked(j.job_id)) continue; // under its own key (a persisted entry)
+                // A driver with side effects of its own (the cell builder's compile job) is
+                // already polling this id -- marked the moment it learned it, see
+                // `markJobWatchedElsewhere`. A second poll here would just double the load on
+                // the status endpoint and race that driver's own writes under this exact
+                // "my-jobs sees it before this tab's own enqueue call returns" ordering.
+                if (isJobWatchedElsewhere(j.job_id)) continue;
                 store.setJob(storeKey, {
                     sourceKey: j.key ?? "(unknown)",
                     jobId: j.job_id,

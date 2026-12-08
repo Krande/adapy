@@ -42,8 +42,15 @@ export interface JobsSlice {
   detailSourceName: string | null;
   /** The stored key of the simulation / detail result on screen ("" while one built in the browser
    *  is not stored yet), or null with none shown: what an animated sequence records to show the
-   *  same result again (state/animation/builderChannels.ts). */
+   *  same result again (state/animation/builderChannels.ts). Also what `currentCompiledResult`
+   *  (`./compiledResult.ts`) derives `storageKey`/`local` from -- a worker compile's own
+   *  `derivedKey`, the key a Storage row / an Excel-run startup model handed straight to
+   *  `viewResult`, or `""` for a browser build (never uploaded, so no key). Null exactly when
+   *  `resultSourceName` is -- kept alongside it instead of folded into `CompileJobState` because
+   *  it must survive a `compileJob` that moves on (a later `compile()` call, say) or goes back to
+   *  null (nothing recompiled since). */
   resultKey: string | null;
+  /** Same as `resultKey`, for the DETAIL result. */
   detailKey: string | null;
   setAutoCompile: (v: boolean) => void;
   /** Compile the active model. ``force`` recompiles even if the revision's GLB
@@ -205,12 +212,19 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       const sourceName = lod === "detail" ? `procedural-detail:${active.name}` : `procedural:${active.name}`;
       // never move the camera; only this result's own prior load is replaced
       await load_glb_from_bytes(bytes, sourceName, false, "replaceSource");
+      // Built in THIS browser: never uploaded, so there is no storage key -- see
+      // `currentCompiledResult` (K1: upload-on-demand is a later batch; for now a browser
+      // build just stays unmeshable, with a clear reason, rather than pretending to a key).
       set({
         ...(lod === "detail" ? { detailSourceName: sourceName, detailKey: "" } : { resultSourceName: sourceName, resultKey: "" }),
         compileJob: { jobId: null, derivedKey: "", status: "done" },
       });
       void import("@/utils/cellbuilder/groupView").then(({ reapplyGroupViewToResult }) =>
         reapplyGroupViewToResult(),
+      );
+      // See the matching call in viewResult() above.
+      void import("@/utils/scene/topologyTransparentView").then(({ reapplyTopologyTransparentView }) =>
+        reapplyTopologyTransparentView(),
       );
       if (get().sideBySide) {
         const { applySideBySideOffset } = await import("@/utils/scene/handlers/side_by_side");
@@ -450,6 +464,11 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
         true,
         explicitSourceName ? "replace" : "replaceSource",
       );
+      // Server-stored, whichever job wrote it: a worker compile's own `derivedKey`, or (no
+      // compile at all this session) a Storage row / an Excel-run startup model handing this
+      // key straight to `viewResult` -- the one caller today is `useProceduralModels.ts`'s
+      // `latestGlbKey`. Either way `currentCompiledResult` reads this, not `compileJob`, so it
+      // answers "what did Output just load" even when nothing compiled in this viewer at all.
       set(
         lod === "detail"
           ? { detailSourceName: sourceName, detailKey: derivedKey }
@@ -459,6 +478,11 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       // Groups section's hidden groups and colour-by-group back on it.
       void import("@/utils/cellbuilder/groupView").then(({ reapplyGroupViewToResult }) =>
         reapplyGroupViewToResult(),
+      );
+      // And the View toolbar's current Default/Transparent pick -- a freshly loaded mesh
+      // starts with nothing of its own even while Transparent view is already on.
+      void import("@/utils/scene/topologyTransparentView").then(({ reapplyTopologyTransparentView }) =>
+        reapplyTopologyTransparentView(),
       );
       // Side-by-side: nudge the freshly-loaded result beside the topology. The
       // loader replaces the group (position resets to the model translation), so

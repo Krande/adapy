@@ -852,7 +852,76 @@
 //          `dropTargetAt` sizes a grid node's edge zones in px (a fraction of the node, clamped).
 //   1.47.0 Kept in step with PLUGIN_API_VERSION 1.47.0. Additive: `useIsAdmin`, `isAdminNow` and
 //          `useViewAsUser` on `/app` -- the one role check, which follows an admin's "Show as user".
-export const VIEWER_CORE_API_VERSION = "1.47.0";
+//   1.48.0 Kept in step with PLUGIN_API_VERSION 1.48.0. Additive: on `/scene`,
+//          `currentCompiledResult()`/`subscribeCompiledResult(cb)` and the type
+//          `CurrentCompiledResult` (the compiled procedural result Topology Output is actually
+//          showing, whether or not anything compiled in this viewer session); `SceneAnnotationLine`
+//          gains `arrows` (`"both" | "start" | "end" | "none"`). On `/layout`: `ViewToolbar`
+//          (Topology Output's View picker), kept in step with `CORE_MODE_TOOLBARS` already
+//          exported here. On the root: `setCellIncludeRule` and the types `CellIncludeRule`,
+//          `CellInclude` (the cell analogue of `setIncludeParents`/`IncludeParentsRule`), now
+//          keyed by an `owner` argument (backward compatible) and guarded so a throwing rule
+//          disables only its own owner.
+//          Also additive: `PluginModeSpec.toolbars` (a plugin's mode can now ask for core's own
+//          ready-made toolbars, the same field a shell's own mode already had); an older core
+//          simply never reads it, and `CoreModeToolbars` already skips an id it does not know.
+//          Topology Input's per-kind "Show" toggles: `useKindVisibilityStore`/`kindVisible`/
+//          `isKindVisible`/`kindToggles`/`cellKindKey`/`refKindKey`/`CELL_KIND_LABELS` on the
+//          root; `BuilderRefProvider.visibilityKind` and `BuilderRef.visibilityKind` on
+//          `/state/cellbuilder/refsSlice` (a provider's own kind-toggle group, carried onto
+//          every ref it projects); `ModelTreeInput.kindVisible` and `kindHidden` on `ItemNode`/
+//          `ModelGroupNode`/`ModelRefNode` (`buildModelTree`): a toggled-off item stays listed
+//          (so it can still be found) but reads `kindHidden: true`. Nothing here removes an
+//          item or a tree row; an older caller that never passes `kindVisible` sees
+//          `kindHidden: false` throughout, exactly as before this feature existed.
+//          Also additive: the mass-and-COG overview. `CORE_COMMAND_IDS.massOverlay`
+//          (`core:view.mass-overlay`, part of the existing `CORE_COMMAND_IDS` export) is the
+//          toolbar/menu toggle for a top-right overlay (total mass + COG, broken down by
+//          contribution -- Beams/Plates/Equipment/Point masses/Design masses/Other, each with its
+//          own include tick) and a COG marker, scoped to the 3D selection when there is one; core
+//          draws both unconditionally (`MassOverlayController`), so an older core simply never
+//          offers the toggle and never draws them. On `/layout`: `"mass"` joins
+//          `CORE_MODE_TOOLBAR_IDS` and `CORE_MODE_TOOLBARS`, with `MassToolbar` the ready-made
+//          button a mode's `toolbars` can list (`CommandButton` already covers building one by
+//          hand). On `/scene`: `massTakeoffNow`, `MASS_CATEGORY_DEFS` and `useMassOverlayStore`
+//          for a shell that wants the take-off's own numbers or ticks directly. The scene menu's
+//          right-click on a selection gains "Centre of gravity…", turning the overlay on pinned to
+//          that selection -- no new seam of its own (it is drawn by core's existing scene-menu
+//          components, which a shell already hosts or replaces). The take-off itself moves to
+//          SCHEMA_VERSION 3: `total_mass`/`total_cog` now include equipment and point masses, not
+//          only beams and plates.
+//          Also additive: on `/app`, `engineLoftProfile` / `loftProfile()` / `useLoftProfile()`
+//          (`LoftProfile` = `{station_types, owns_structure, honours}`) -- what the selected (or
+//          any named) engine advertises about `loft_members` (`ProceduralEngineSummary.
+//          loft_profile`), the same lookup pair `engineFieldHelp` / `fieldHelp` / `useFieldHelp`
+//          already is. See PLUGIN_API_VERSION's 1.48.0 note for the rest of the loft editing work
+//          this release carries -- the loft slice's new actions and `loft.ts`'s preview-geometry
+//          fixes are store/utility internals a shell reaches through the existing builder store,
+//          not new named seams on this facade.
+//          Also additive, on `/scene`'s `registerSceneAnnotations`: `SceneAnnotationLine` gains
+//          `labelPixelHeight` (a CONSTANT screen size, CSS pixels, replacing the previous round's
+//          distance-compensated world-space sizing -- `gridOverlay.ts` now asks for 12px on a
+//          grid line's own name, 11 on a spacing figure); every label is now drawn through the
+//          viewer's own label manager (`viewport/api/billboards.ts`'s `BillboardLayer`, the SAME
+//          one load markers and FEA number labels already use, via the overlay manager) instead
+//          of a sprite `sceneAnnotations.ts` built and sized by hand -- a constant screen size
+//          and real section-plane clipping on either renderer, not approximated per registration.
+//          Also additive: `currentViewAxis()` -- which principal axis (if any) the camera is
+//          currently close enough to be looking along, with hysteresis (enter within 12 degrees,
+//          leave past 18) -- `gridOverlay.ts`'s own view-plane mode reads it fresh from `lines()`
+//          on every redraw; core itself redraws every registered id when the axis it reports
+//          changes. An older core simply never has `currentViewAxis` at all (feature-detected,
+//          `typeof ... === "function"`), and a plugin's `labelPixelHeight` is harmless on a core
+//          that has not yet moved its labels onto the billboard layer -- it simply has nothing
+//          there to read the field at all.
+//          Also additive: `groupColorOverrides(modelId)` / `onGroupColorOverrideChange(cb)` -- the
+//          user's own "Colour by group" per-group swatch, read-only, for a shell drawing its own
+//          copy of a structure's colour (the Docked UI's grid overlay). Also additive: the
+//          cell-type / opening-type registries (`ada.topo_model.register_procedural_cell_type` /
+//          `register_procedural_opening_type`) and the `/cell-types` / `/opening-types` REST
+//          routes take an engine, mirroring the structural-blueprint catalog; a caller that omits
+//          it keeps today's `adapy-default`-only behaviour.
+export const VIEWER_CORE_API_VERSION = "1.48.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —
@@ -1289,6 +1358,15 @@ export { DEFAULT_MODEL_VIEW, MODEL_VIEWS, buildModelTree, nodeItemIds } from "@/
 export type { GroupNode as ModelGroupNode, IncludeMark, ItemNode, ModelNode, ModelTreeInput, ModelView, RefNode as ModelRefNode } from "@/utils/cellbuilder/modelTree";
 // Builder refs (1.31.0): the shape of a plugin's ref and of its provider; `registerBuilderRefs` is on /app.
 export type { BuilderRef, BuilderRefEdit, BuilderRefProvider, BuilderRefSpec } from "@/state/cellbuilder/refsSlice";
+// Topology Input's per-kind "Show" toggles (1.48.0): one toggle per kind the builder actually
+// draws right now (`kindToggles`), Spaces/Equipment/Openings built in, a plugin's own ref kind
+// opted in through `BuilderRefProvider.visibilityKind` above. `useKindVisibilityStore` is the
+// one state (remembered per browser, never the doc) a shell's own toggle buttons read and write;
+// `kindVisible`/`isKindVisible` are the read-only rule `buildModelTree`'s own `kindVisible` input
+// and a shell's toolbar both want, live or pure.
+export { useKindVisibilityStore, kindVisible, KIND_VISIBILITY_STORAGE_KEY } from "@/state/kindVisibilityStore";
+export { CELL_KIND_LABELS, cellKindKey, isKindVisible, kindToggles, refKindKey } from "@/utils/cellbuilder/kindVisibility";
+export type { KindToggle } from "@/utils/cellbuilder/kindVisibility";
 // Builder cell-menu items (1.43.0): a plugin's rows in the
 // builder's 3D right-click menu for a picked space SIDE (e.g. a shell's per-side "Add
 // modification…"). Unlike builder refs this needs no live scene handle or store, so the
@@ -1305,8 +1383,8 @@ export type { BuilderCellMenuContext, BuilderCellMenuItem, BuilderCellMenuItemPr
 // `builderMirrorRiders()` -- not part of the public surface, so it is not re-exported here.
 export { registerBuilderMirrorRiders, releaseBuilderMirrorRiders } from "@/plugins/builderMirrorRiders";
 export type { BuilderMirrorRider, BuilderMirrorRiderContext } from "@/plugins/registryTypes/scene";
-export { isItemIncluded, itemIncludeState } from "@/utils/cellbuilder/include";
-export type { IncludeState } from "@/utils/cellbuilder/include";
+export { isItemIncluded, itemIncludeState, setCellIncludeRule } from "@/utils/cellbuilder/include";
+export type { CellInclude, CellIncludeRule, IncludeState } from "@/utils/cellbuilder/include";
 export { refIncludeState } from "@/utils/cellbuilder/refInclude";
 export type { RefInclude } from "@/utils/cellbuilder/refInclude";
 // Ref exclusion by a parent core does not know the shape of (1.43.0): `IncludeState` gained "excluded-by-space" (a ref's or an equipment/opening's
@@ -1319,6 +1397,15 @@ export type { RefInclude } from "@/utils/cellbuilder/refInclude";
 export { setIncludeParents } from "@/utils/cellbuilder/refInclude";
 export type { IncludeParentsRule } from "@/utils/cellbuilder/refInclude";
 export { blueprintColour, blueprintsInUse, structureColour } from "@/utils/cellbuilder/blueprintColours";
+// (1.48.0) The user's own "Colour by group" per-group swatch, read-only: a shell drawing its own
+// copy of a structure's colour (the Docked UI's grid overlay, say) used to see only `groupColor`'s
+// palette-by-position fallback, never a colour the user had actually picked, because nothing
+// published the override store this reads (`state/cellbuilder/groupViewStore.ts`'s own header
+// note has the full story). `groupColorOverrides(modelId)` is exactly `groupColor`'s own
+// `overrides` parameter shape, so a caller passes it straight through; `onGroupColorOverrideChange`
+// notifies when to redraw. Feature-detect: `typeof groupColorOverrides === "function"` on a core
+// before this existed.
+export { groupColorOverrides, onGroupColorOverrideChange } from "@/state/cellbuilder/groupViewStore";
 // (1.29.0) Weld types as people read them: a weld type's ISO 2553 symbol as an SVG icon (generated from
 // `ada.api.weld_symbols`, drawn in the browser, the same markup as the server's `to_svg`) and its short name.
 // Pure, no stores.

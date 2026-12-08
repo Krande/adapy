@@ -10,16 +10,22 @@ advertises the cell/opening types it can build in its registry heartbeat
 *live* workers' announcements with a static built-in set (defined in the slim
 ``ada.comms.rest.catalog`` so the dropdowns are never empty without a worker).
 
-The base adapy worker announces the ``adapy-default`` built-ins registered below.
-A capability worker registers its own by importing a module that
-calls :func:`register_procedural_cell_type` / :func:`register_procedural_opening_type`
-at worker start — see ``ADA_WORKER_PRELOAD`` — exactly like
-:func:`ada.topo_model.register_procedural_template`.
+The registry is advertised PER ENGINE, mirroring
+:func:`ada.topo_model.register_procedural_blueprint`: the base adapy worker
+announces the ``adapy-default`` built-ins registered below; a capability worker
+(e.g. a topology engine) registers its own by importing a module that calls
+:func:`register_procedural_cell_type` / :func:`register_procedural_opening_type`
+with its ``engine`` at worker start — see ``ADA_WORKER_PRELOAD`` — exactly like
+:func:`ada.topo_model.register_procedural_template`. A caller that omits
+``engine`` (every caller before this module became engine-aware) registers under
+``adapy-default``, so existing preload modules keep working unchanged.
 """
 
 from __future__ import annotations
 
 from typing import Literal
+
+from .engines import DEFAULT_ENGINE_SLUG
 
 __all__ = [
     "register_procedural_cell_type",
@@ -28,11 +34,14 @@ __all__ = [
     "procedural_opening_type_specs",
 ]
 
-# slug -> {"slug", "name", "description", "size", "metadata"} (cells) and
-# slug -> {"slug", "name", "description", "subtype", "size"} (openings).
-# Insertion-ordered so the dropdown keeps a stable, authored order.
-_CELL_REGISTRY: dict[str, dict] = {}
-_OPENING_REGISTRY: dict[str, dict] = {}
+# engine slug -> {cell/opening slug -> spec}. Nested-and-insertion-ordered, like
+# ``blueprint_catalog``'s ``_BLUEPRINT_REGISTRY``, so each engine's dropdown keeps
+# a stable, authored order and the FIRST type registered for an engine is its
+# default.
+# Cell spec: {"engine", "slug", "name", "description", "size", "metadata"}.
+# Opening spec: {"engine", "slug", "name", "description", "subtype", "size"}.
+_CELL_REGISTRY: dict[str, dict[str, dict]] = {}
+_OPENING_REGISTRY: dict[str, dict[str, dict]] = {}
 
 
 def register_procedural_cell_type(
@@ -42,13 +51,16 @@ def register_procedural_cell_type(
     *,
     description: str = "",
     metadata: dict | None = None,
+    engine: str = DEFAULT_ENGINE_SLUG,
 ) -> None:
-    """Register (or replace) a space-cell type. ``size`` is the default box extent
-    ``(DX, DY, DZ)`` a freshly-placed cell is seeded with; ``metadata`` is extra
-    ``TopoSpace`` entity fields round-tripped onto the placed cell. Idempotent by
-    ``slug`` so a worker that re-imports its preload module doesn't duplicate
-    entries."""
-    _CELL_REGISTRY[slug] = {
+    """Register (or replace) a space-cell type offered by ``engine`` (default
+    ``adapy-default``, for backward compatibility with callers that predate the
+    engine scoping). ``size`` is the default box extent ``(DX, DY, DZ)`` a
+    freshly-placed cell is seeded with; ``metadata`` is extra ``TopoSpace`` entity
+    fields round-tripped onto the placed cell. Idempotent by ``(engine, slug)``
+    so a worker that re-imports its preload module doesn't duplicate entries."""
+    _CELL_REGISTRY.setdefault(engine, {})[slug] = {
+        "engine": engine,
         "slug": slug,
         "name": name,
         "description": description,
@@ -64,14 +76,18 @@ def register_procedural_opening_type(
     size: tuple[float, float, float],
     *,
     description: str = "",
+    engine: str = DEFAULT_ENGINE_SLUG,
 ) -> None:
-    """Register (or replace) an opening type. ``subtype`` (``door``/``window``/
-    ``opening``) drives the reinforcement framing the compiler frames around the
-    hole; ``size`` is the default box extent ``(DX, DY, DZ)`` a freshly-placed
-    opening is seeded with. Idempotent by ``slug``."""
+    """Register (or replace) an opening type offered by ``engine`` (default
+    ``adapy-default``, for backward compatibility with callers that predate the
+    engine scoping). ``subtype`` (``door``/``window``/``opening``) drives the
+    reinforcement framing the compiler frames around the hole; ``size`` is the
+    default box extent ``(DX, DY, DZ)`` a freshly-placed opening is seeded with.
+    Idempotent by ``(engine, slug)``."""
     if subtype not in ("door", "window", "opening"):
         raise ValueError(f"opening subtype must be 'door', 'window' or 'opening', got {subtype!r}")
-    _OPENING_REGISTRY[slug] = {
+    _OPENING_REGISTRY.setdefault(engine, {})[slug] = {
+        "engine": engine,
         "slug": slug,
         "name": name,
         "description": description,
@@ -80,34 +96,31 @@ def register_procedural_opening_type(
     }
 
 
-def procedural_cell_type_specs() -> list[dict]:
+def procedural_cell_type_specs(engine: str | None = None) -> list[dict]:
     """The registered cell types, as the worker advertises them (a fresh copy so
-    callers can't mutate the registry)."""
-    return [
-        {
-            "slug": v["slug"],
-            "name": v["name"],
-            "description": v["description"],
-            "size": list(v["size"]),
-            "metadata": dict(v["metadata"]),
-        }
-        for v in _CELL_REGISTRY.values()
-    ]
+    callers can't mutate the registry). With ``engine`` given, only that engine's
+    types; with ``engine=None``, the union across every registered engine (each
+    spec carries its ``engine``) — the shape the worker heartbeat advertises."""
+
+    def _copy(v: dict) -> dict:
+        spec = dict(v)
+        spec["metadata"] = dict(v["metadata"])
+        return spec
+
+    if engine is not None:
+        return [_copy(v) for v in _CELL_REGISTRY.get(engine, {}).values()]
+    return [_copy(v) for types in _CELL_REGISTRY.values() for v in types.values()]
 
 
-def procedural_opening_type_specs() -> list[dict]:
+def procedural_opening_type_specs(engine: str | None = None) -> list[dict]:
     """The registered opening types, as the worker advertises them (a fresh copy
-    so callers can't mutate the registry)."""
-    return [
-        {
-            "slug": v["slug"],
-            "name": v["name"],
-            "description": v["description"],
-            "subtype": v["subtype"],
-            "size": list(v["size"]),
-        }
-        for v in _OPENING_REGISTRY.values()
-    ]
+    so callers can't mutate the registry). With ``engine`` given, only that
+    engine's types; with ``engine=None``, the union across every registered
+    engine (each spec carries its ``engine``) — the shape the worker heartbeat
+    advertises."""
+    if engine is not None:
+        return [dict(v) for v in _OPENING_REGISTRY.get(engine, {}).values()]
+    return [dict(v) for types in _OPENING_REGISTRY.values() for v in types.values()]
 
 
 # The base adapy worker's built-in cell/opening types (adapy-default engine). The

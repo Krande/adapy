@@ -13,6 +13,7 @@ import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import {useCompanionModelStore} from "@/state/companionModelStore";
 import {useGroupViewStore} from "@/state/cellbuilder/groupViewStore";
 import {useIncludeViewStore} from "@/state/includeViewStore";
+import {useKindVisibilityStore} from "@/state/kindVisibilityStore";
 import {useModelState} from "@/state/modelState";
 import {useSceneFrameStore} from "@/state/sceneFrameStore";
 import {requestRender} from "@/state/perfStore";
@@ -366,6 +367,19 @@ export function initCellBuilderScene(host: BuilderViewHost): () => void {
     const unsubGroupView = useGroupViewStore.subscribe((s, prev) => {
         if (s.colourByGroup !== prev.colourByGroup || s.colours !== prev.colours) refreshFaceStyles(ctx);
     });
+    // Topology Input's per-kind "Show" toggles (kindVisibilityStore.ts): a flip re-applies both
+    // layers' visibility (and so picking, which filters on mesh.visible) -- never a rebuild, the
+    // same ephemeral-visibility pattern hiddenCellIds/hiddenRefIds already use just above. Also
+    // the info label (infoLabel.ts): turning off the kind of whatever is SELECTED right now must
+    // drop its label too, not just the box it used to sit over.
+    const unsubKindVisibility = useKindVisibilityStore.subscribe((s, prev) => {
+        if (s.kindVisibility !== prev.kindVisibility) {
+            applyCellVisibility(ctx);
+            applyRefVisibility(ctx);
+            syncInfoLabel(ctx);
+            requestRender();
+        }
+    });
     // The cells follow the scene frame (state/sceneFrameStore), whoever moved it.
     const unsubFrame = useSceneFrameStore.subscribe((s, prev) => {
         if (s.offset !== prev.offset) syncOffset(ctx);
@@ -390,6 +404,7 @@ export function initCellBuilderScene(host: BuilderViewHost): () => void {
         unsubCompanions();
         unsubGroupView();
         unsubIncludeView();
+        unsubKindVisibility();
         unsubModel();
         unsubFrame();
         unsubFreeMove();

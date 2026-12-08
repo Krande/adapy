@@ -162,6 +162,29 @@ def test_ui_labels_non_empty_for_the_generic_label_classes():
         assert cls.UI_LABELS, f"{cls.__name__} has no UI_LABELS"
 
 
+def test_opening_condition_names_parses_like_equipments():
+    # CONDITION_NAMES mirrors TopoEquipment's own field (same description, same parsing): a
+    # comma-separated string (the workbook's column form), a list (the doc/REST form), or None --
+    # so an engine excluding equipment by unticked condition can do the same for openings.
+    base = dict(NAME="o", SPACE_NAME="Cell1", POS_X=0.0, POS_Y=0.0, SIZE_X=1.0, SIZE_Y=1.0, DEPTH=0.1)
+
+    assert TopoOpening(**base).CONDITION_NAMES is None
+    assert TopoOpening(**base, CONDITION_NAMES=None).CONDITION_NAMES is None
+    assert TopoOpening(**base, CONDITION_NAMES="a, b ,c").CONDITION_NAMES == ["a", "b", "c"]
+    assert TopoOpening(**base, CONDITION_NAMES=["a", "b,c"]).CONDITION_NAMES == ["a", "b,c"]
+    # An empty string (or a string of only commas/spaces) names nothing -- same as not given.
+    assert TopoOpening(**base, CONDITION_NAMES="").CONDITION_NAMES is None
+    assert TopoOpening(**base, CONDITION_NAMES=[]).CONDITION_NAMES is None
+
+    import pytest
+
+    with pytest.raises(TypeError, match="CONDITION_NAMES must be str, list"):
+        TopoOpening(**base, CONDITION_NAMES=5)
+
+    assert "CONDITION_NAMES" in TopoOpening.UI_LABELS
+    assert TopoOpening.UI_LABELS["CONDITION_NAMES"] == TopoEquipment.UI_LABELS["CONDITION_NAMES"]
+
+
 def test_entity_field_help_emits_a_labels_sibling_per_list():
     help_ = entity_field_help()
     # Every list that has a UI_LABELS-bearing entity gets a "<list>.labels" sibling, same shape

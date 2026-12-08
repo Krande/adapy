@@ -16,6 +16,8 @@ const SceneAnnotationsController: React.FC = () => {
                 raf = requestAnimationFrame(tryInit); // wait for ThreeCanvas to set the ref
                 return;
             }
+            // Labels read the viewport on screen directly (`activeViewport()`, renderer-neutral)
+            // rather than this canvas' own camera ref -- only the LINE group needs `scene` at all.
             cleanup = mountSceneAnnotations(scene);
         };
         tryInit();

@@ -9,6 +9,7 @@
  "loft_members": [
   {
    "NAME": "Box",
+   "STRUCTURE_NAME": "Box",
    "INCLUDE": true,
    "STATIONS": [
     {
@@ -33,6 +34,12 @@
    "THICKNESS": 0.01,
    "SURFACE_ONLY": true,
    "EXCLUDE_FACES": []
+  }
+ ],
+ "groups": [
+  {
+   "name": "Box",
+   "blueprint": "steel_stru"
   }
  ],
  "equipment_cad": false,

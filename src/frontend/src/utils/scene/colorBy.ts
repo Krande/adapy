@@ -23,9 +23,11 @@ import {useLineageStore} from "@/state/lineageStore";
 import {loadedSourceGroups} from "@/state/modelState";
 import {requestRender} from "@/state/perfStore";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
+import {idHierarchyOf, resolveRangeName} from "@/utils/scene/meshLookup";
 import {categoryColor, isPropertyField} from "@/utils/scene/fea/propertyColors";
 import {noteOwnerPainted} from "@/utils/scene/fea/modeSceneColor";
 import {selectFeaResultComponent} from "@/utils/scene/fea/resultSelection";
+import {activeModeDef, modeShowsFeaMesh} from "@/layout/shellModes";
 
 export const COLOR_BY_MODEL = "model";
 export const COLOR_BY_FEA_PREFIX = "fea:";
@@ -76,10 +78,22 @@ function cssRgb(rank: number): string {
     return `rgb(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)})`;
 }
 
-/** The FEA model-property fields of the loaded result. */
+/** The FEA model-property fields of the loaded result -- offered only while the active mode's own
+ *  content actually includes the FEA mesh (`behaviour.feaMesh`, see `@/layout/modes.ts`; default
+ *  true -- a shell with no modes, or a mode that says nothing, is unaffected). `sessionActive`
+ *  alone is not enough: it stays true across a mode switch (cleared only when the scene is
+ *  replaced or the FEA picker is closed), so a session opened in FEM Results used to keep offering
+ *  "Properties/MATERIAL" in Topology Output too -- where there is no FEA mesh to paint at all, not
+ *  the compiled model the "Material" design-property entry already colours correctly.
+ *
+ *  This is deliberately NOT the scene-colour ownership check (`activeOwner()`): a mode can own the
+ *  colouring (suspend an active result field) while still showing the mesh -- the FE model mode,
+ *  with its own material/section/thickness but no result loaded yet -- and that mode must keep
+ *  offering these fields, as the scene-colour owner on its own cannot tell the two cases apart. */
 export function feaPropertyFields(): {id: string; label: string}[] {
     const {manifest, sessionActive} = useFeaAnimationStore.getState();
     if (!sessionActive || !manifest) return [];
+    if (!modeShowsFeaMesh(activeModeDef())) return [];
     return manifest.fields
         .filter((f) => isPropertyField(f))
         .map((f) => ({id: COLOR_BY_FEA_PREFIX + f.name_canonical, label: f.group_path?.join(" / ") ?? f.name_canonical}));
@@ -207,6 +221,11 @@ function paintModels(): ColorByLegendData {
  * first. Paints through `CustomBatchedMesh.setRangeColors`, keyed by the object's own name (the
  * draw-range id), exactly like `paintModels()` -- added to the SAME `painted` set, so
  * `clearModelPaint()` already undoes this too.
+ *
+ * `metadataByName` is keyed by the object's DISPLAY name (lineageStore.ts), not its draw-range id
+ * -- the same thing for an IFC-sourced model, but a compiled PROCEDURAL model's own range ids are
+ * a plain running integer ("5", "6", ...). `idHierarchyOf`/`resolveRangeName` (`meshLookup.ts`)
+ * resolve a range id back to that name via the group's own `id_hierarchy`, read once per group.
  */
 function paintDesignProperty(key: "material" | "section" | "thickness"): ColorByLegendData {
     const prop = DESIGN_PROPERTIES.find((p) => p.key === key)!;
@@ -219,10 +238,12 @@ function paintDesignProperty(key: "material" | "section" | "thickness"): ColorBy
         if (!cad) continue;
         const group = loadedSourceGroups.get(cad.fileName);
         if (!group) continue;
+        const hierarchy = idHierarchyOf(group);
         group.traverse((o) => {
             if (!(o instanceof CustomBatchedMesh) || o === (feaMesh as unknown)) return;
             for (const rangeId of o.drawRanges.keys()) {
-                const value = prop.valueOf(cad.metadataByName.get(rangeId));
+                const name = resolveRangeName(hierarchy, rangeId);
+                const value = prop.valueOf(cad.metadataByName.get(name));
                 if (value === null || value === undefined || value === "") continue;
                 hits.push({mesh: o, rangeId, value});
             }

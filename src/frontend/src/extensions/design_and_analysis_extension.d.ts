@@ -47,6 +47,34 @@ export type Vec34 = [number, number, number];
  * @maxItems 3
  */
 export type Vec35 = [number, number, number];
+/**
+ * An [x, y, z] triple in model units.
+ *
+ * @minItems 3
+ * @maxItems 3
+ */
+export type Vec36 = [number, number, number];
+/**
+ * An [x, y, z] triple in model units.
+ *
+ * @minItems 3
+ * @maxItems 3
+ */
+export type Vec37 = [number, number, number];
+/**
+ * An [x, y, z] triple in model units.
+ *
+ * @minItems 3
+ * @maxItems 3
+ */
+export type Vec38 = [number, number, number];
+/**
+ * An [x, y, z] triple in model units.
+ *
+ * @minItems 3
+ * @maxItems 3
+ */
+export type Vec39 = [number, number, number];
 
 /**
  * GLTF extension for design and analysis objects
@@ -268,6 +296,10 @@ export interface MassGlyph {
    * Mass magnitude (drives glyph size).
    */
   mass: number;
+  /**
+   * What this point mass represents: equipment mass, a DESIGN_MASS tuning mass, or a plain point mass. Omitted when the source did not say -- the viewer then treats it as a plain point mass.
+   */
+  kind?: "equipment" | "design" | "point";
   [k: string]: unknown;
 }
 export interface BcGlyph {
@@ -375,7 +407,7 @@ export interface EquipmentGlyph {
    * Equipment mass, kg.
    */
   mass: number;
-  origin: Vec31;
+  origin: Vec36;
   /**
    * The placed frame's x, y and z directions, unit vectors in model coordinates.
    *
@@ -383,9 +415,9 @@ export interface EquipmentGlyph {
    * @maxItems 3
    */
   axes: [Vec31, Vec31, Vec31];
-  box_min: Vec31;
-  box_max: Vec31;
-  cog?: Vec31;
+  box_min: Vec37;
+  box_max: Vec38;
+  cog?: Vec39;
   /**
    * The load cases that place the equipment here.
    */

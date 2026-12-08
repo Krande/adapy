@@ -39,6 +39,7 @@ import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useProjectionStore} from "@/state/projectionStore";
 import {useGroundGridStore} from "@/state/groundGridStore";
+import {useTopologyViewStore} from "@/state/topologyViewStore";
 import {usePartitionPanelStore} from "@/state/partition/partitionPanelStore";
 import {activeShellMode as activePartitionShellMode} from "./shellModes";
 import {Mode as CoreMode} from "./modes";
@@ -52,6 +53,7 @@ import {loadedSourceGroups, useModelState} from "@/state/modelState";
 import {useColorByStore} from "@/state/colorByStore";
 import {useColorStore} from "@/state/colorLegendStore";
 import {useFemConceptsStore} from "@/state/femConceptsStore";
+import {useMassOverlayStore} from "@/state/massStore";
 import {useTableNavStore} from "@/state/tableNavStore";
 import {clearMeasurements, useMeasureStore} from "@/state/measureStore";
 import {feModelLoaded, hasFemConcepts} from "@/components/simulation/simPanelTabs";
@@ -551,6 +553,25 @@ export function coreCommandSpecs(): CommandSpec[] {
         o.setShowEdges(!o.showEdges);
         void import("@/utils/scene/refreshEdgeOverlays").then((m) => m.refreshEdgeOverlays());
       },
+    },
+    {
+      id: ID.topologyTransparentView,
+      label: "Transparent view",
+      group: "View",
+      checked: () => useTopologyViewStore.getState().mode === "transparent",
+      watch: (onChange) => useTopologyViewStore.subscribe(onChange),
+      run: () => {
+        const next = useTopologyViewStore.getState().mode === "transparent" ? "default" : "transparent";
+        void import("@/utils/scene/topologyTransparentView").then((m) => m.setTopologyViewMode(next));
+      },
+    },
+    {
+      id: ID.massOverlay,
+      label: "Mass",
+      group: "View",
+      checked: () => useMassOverlayStore.getState().enabled,
+      watch: (onChange) => useMassOverlayStore.subscribe(onChange),
+      run: () => useMassOverlayStore.getState().toggle(),
     },
     {
       id: ID.stats,

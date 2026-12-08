@@ -107,6 +107,24 @@ test("open: a dialog with a Close button and the present rider kinds, ticked, wi
   }
 });
 
+test("'Also mirror' sits ABOVE the preview info box (which resizes with the selection), not below it", async () => {
+  model();
+  st().selectItems(["room"], "only");
+  st().openMirror();
+  const root = await mount();
+  try {
+    const [dlg] = dialogs();
+    const text = dlg.textContent;
+    const alsoMirrorAt = text.indexOf("Also mirror");
+    const previewAt = text.indexOf("Plane at");
+    assert.ok(alsoMirrorAt >= 0, "the 'Also mirror' box is rendered");
+    assert.ok(previewAt >= 0, "the preview info box is rendered");
+    assert.ok(alsoMirrorAt < previewAt, "'Also mirror' comes before the preview info box, not after it");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 test("mousedown/click outside is never wired to cancel the panel (the viewer stays interactive)", async () => {
   model();
   st().selectItems(["room"], "only");

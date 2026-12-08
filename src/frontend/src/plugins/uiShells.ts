@@ -713,8 +713,11 @@ function stripUiParamInPlace(): void {
  */
 export function setActiveUiShell(id: string | null, opts: { reload?: boolean; reason?: UiShellSwitchReason } = {}): void {
   // Read BEFORE anything below changes it: the shell this switch is FROM, for the switch toast
-  // (no toast away from core — Classic's switch path is unchanged) and for nothing else, so a
-  // caller that only wants `reload: false` (persist-only, no switch) pays nothing extra.
+  // and for nothing else, so a caller that only wants `reload: false` (persist-only, no switch)
+  // pays nothing extra. The toast (and its "Switch back" button) fires for a switch away from
+  // Classic too, not only between composed shells: picking a UI from the switcher is immediate
+  // in every direction now (no confirm step anywhere), so the toast is the one place that still
+  // tells the user how to undo the pick they just made.
   const fromId = opts.reason ? activeUiShell().id : null;
   try {
     if (typeof localStorage !== "undefined") {
@@ -750,8 +753,9 @@ export function setActiveUiShell(id: string | null, opts: { reload?: boolean; re
     }
     // A toast names the switch and why, UNLESS the page is about to show it silently --
     // i.e. only an in-place switch (the page the toast would show on), only a caller that named a
-    // `reason`, and never away from core (Classic's own switch path stays as it behaves today).
-    if (opts.reason && fromId !== CORE_UI_SHELL_ID && next.id !== fromId) {
+    // `reason`, and only an actual change of shell (picking the one already active is a no-op,
+    // not a switch to announce).
+    if (opts.reason && next.id !== fromId) {
       const label = getUiShell(next.id)?.label ?? next.id;
       for (const l of [..._switchNoticeListeners]) {
         try {

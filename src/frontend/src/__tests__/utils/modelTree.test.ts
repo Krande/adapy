@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { BuilderCell } from "@/state/cellbuilder/types";
+import type { BuilderRef } from "@/state/cellbuilder/refsSlice";
 import type { CellGroup } from "@/utils/cellbuilder/groups";
-import { isItemIncluded, itemCell, itemIncludeState, itemStructure, withInclude } from "@/utils/cellbuilder/include";
+import { isItemIncluded, itemCell, itemIncludeState, itemStructure, setCellIncludeRule, withInclude } from "@/utils/cellbuilder/include";
 import {
   buildModelTree,
   cascadeMark,
@@ -57,7 +58,12 @@ const group = (nodes: ModelNode[], label: string): GroupNode => {
 test("include: own flag, structure of each component, and the space it is placed in", () => {
   assert.equal(isItemIncluded(cells.deckA), true);
   assert.equal(isItemIncluded(cells.doorA), false);
-  assert.equal(isItemIncluded({ kind: "loft", params: { INCLUDE: false } }), true, "a loft band that exists is built");
+  assert.equal(isItemIncluded({ kind: "loft", params: { INCLUDE: false } }), true, "a loft band reads its PARENT MEMBER's flag (loft.included), never its own params");
+  assert.equal(
+    isItemIncluded({ kind: "loft", params: {}, loft: { included: false } as never }),
+    false,
+    "...and that flag, when carried on the band, is what actually excludes it",
+  );
   assert.deepEqual(withInclude({ X: 1 }, false), { X: 1, INCLUDE: false });
   assert.deepEqual(withInclude({ X: 1, INCLUDE: false }, true), { X: 1 }, "included = no key, as the writer defaults it");
 
@@ -82,6 +88,27 @@ test("include: own flag, structure of each component, and the space it is placed
   assert.equal(itemIncludeState(cells.leg, cells, groups), "excluded-by-structure");
   assert.equal(itemIncludeState(cells.clamp, cells, groups), "excluded-by-structure");
   assert.equal(itemIncludeState({ ...cells.leg, params: { INCLUDE: false } }, cells, groups), "excluded", "its own flag is reported first");
+});
+
+test("a plugin's setCellIncludeRule excludes a cell (equipment, an opening, ...) the same way setIncludeParents already excludes a ref", () => {
+  try {
+    assert.equal(itemIncludeState(cells.pumpA, cells, groups), "included", "unset by default: no cell is excluded this way");
+
+    const excludedNames = new Set(["pumpA"]);
+    setCellIncludeRule((cell) => excludedNames.has(cell.name));
+    assert.equal(itemIncludeState(cells.pumpA, cells, groups), "excluded-by-parent");
+    assert.equal(itemIncludeState(cells.tankB, cells, groups), "included", "a rule excludes by name, not every cell");
+
+    // Checked LAST: a cell's own flag, its structure and its space are reported before the rule
+    // ever runs (the same order refIncludeState checks a ref in).
+    assert.equal(itemIncludeState(cells.doorA, cells, groups), "excluded", "its own flag first");
+    assert.equal(itemIncludeState(cells.leg, cells, groups), "excluded-by-structure", "its structure first");
+
+    setCellIncludeRule(null);
+    assert.equal(itemIncludeState(cells.pumpA, cells, groups), "included", "cleared: back to unset");
+  } finally {
+    setCellIncludeRule(null);
+  }
 });
 
 test("flat: every component in document order, with its effective state", () => {
@@ -141,14 +168,84 @@ test("cascade marks: on, off, mixed", () => {
   assert.equal(cascadeMark([]), "on");
 });
 
-test("a loft band belongs to its member's structure", () => {
+test("a loft band belongs to its member's structure, filed as a PEER of its spaces -- never swept into Unassigned", () => {
   const band = box("riser_bay0", "loft", [0, 0, 0], [1, 1, 5], {
-    loft: { member: "riser", bay: 0, bandCount: 1, cellName: "riser_bay0", rings: [[], []], stationLo: { TYPE: "circle" }, stationHi: { TYPE: "circle" }, excludeFaces: [] } as never,
+    loft: { member: "riser", bay: 0, bandCount: 1, cellName: "riser_bay0", rings: [[], []], stationLo: { TYPE: "circle" }, stationHi: { TYPE: "circle" }, excludeFaces: [], included: true } as never,
   });
   const members = [{ NAME: "riser", STRUCTURE_NAME: "Jacket" }];
   assert.equal(itemStructure(band, cells, groups, members), "Jacket");
   assert.equal(itemStructure(band, cells, groups, []), undefined);
   const nodes = buildModelTree("tree", { cells: { ...cells, riser_bay0: band }, groups, loftMembers: members });
   const jacket = group(nodes, "Jacket");
-  assert.deepEqual(labels(group(jacket.children, "Unassigned").children), ["riser_bay0", "clamp"]);
+  // "The structure row IS the loft": riser_bay0 sits directly under Jacket, a peer of the
+  // space "leg" -- "clamp" (an unplaced equipment) is the only one left in "Unassigned".
+  assert.deepEqual(labels(jacket.children), ["leg(1)", "riser_bay0", "Unassigned(1)"]);
+  assert.deepEqual(labels(group(jacket.children, "Unassigned").children), ["clamp"]);
+});
+
+test("a loft-ONLY structure (adapy's loft-* templates: no spaces at all) files under its own group, not Unassigned, once the member's STRUCTURE_NAME names a real group", () => {
+  // Mirrors the fix to templates_data/loft-box.json: one loft member, STRUCTURE_NAME = the
+  // member's own structure, and a matching top-level `groups` entry -- both were missing before,
+  // which left `itemStructure` with nothing to match and bucketed the whole model as Unassigned.
+  const band = box("box_bay0", "loft", [0, 0, 0], [5, 5, 5], {
+    loft: { member: "Box", bay: 0, bandCount: 1, cellName: "box_bay0", rings: [[], []], stationLo: { TYPE: "rectangle" }, stationHi: { TYPE: "rectangle" }, excludeFaces: [] } as never,
+  });
+  const boxGroup: CellGroup[] = [{ name: "Box", blueprint: "steel_stru" }];
+  const members = [{ NAME: "Box", STRUCTURE_NAME: "Box" }];
+  assert.equal(itemStructure(band, { box_bay0: band }, boxGroup, members), "Box", "resolves via its own group");
+  assert.equal(itemStructure(band, { box_bay0: band }, [], members), undefined, "and only when that group actually exists -- the bug this pins");
+  const nodes = buildModelTree("tree", { cells: { box_bay0: band }, groups: boxGroup, loftMembers: members });
+  assert.deepEqual(labels(nodes), ["Box(1)"], "a loft-only model is ONE structure, no 'Unassigned' bucket at all");
+});
+
+// Topology Input's per-kind "Show" toggles (kindVisibility.ts): a toggled-off kind stays listed
+// in the tree (kindHidden, not removed) -- only the 3D view and picking drop it.
+
+test("kindHidden: false throughout with no kindVisible given at all -- an older caller sees nothing new", () => {
+  const flat = buildModelTree("flat", { cells, groups });
+  assert.ok(flat.every((n) => n.type === "item" && n.kindHidden === false));
+});
+
+test("kindHidden: an item's own cell kind, read off kindVisible -- equipment off leaves spaces/openings alone", () => {
+  const flat = buildModelTree("flat", { cells, groups, kindVisible: (key) => key !== "equipment" });
+  const byId = Object.fromEntries(flat.filter((n) => n.type === "item").map((n) => [n.cell.id, n]));
+  assert.equal(byId.deckA.kindHidden, false, "a space ('cell' kind) is unaffected by equipment's own toggle");
+  assert.equal(byId.doorA.kindHidden, false, "an opening likewise");
+  assert.equal(byId.pumpA.kindHidden, true, "equipment IS this toggle's own kind");
+  assert.equal(byId.tankB.kindHidden, true);
+});
+
+test("kindHidden: a space's own GroupNode (kind: 'cell') is gated by the SAME toggle as its item rows", () => {
+  const nodes = buildModelTree("tree", { cells, groups, kindVisible: (key) => key !== "cell" });
+  const topside = group(nodes, "Topside");
+  const deckA = group(topside.children, "deckA");
+  assert.equal(deckA.kindHidden, true, "Spaces' own toggle gates the space's GROUP row too, not only loose items");
+  // What is PLACED in it keeps its own (different) kind's answer -- "cell" being off never
+  // cascades onto equipment/openings sitting inside the space, same independence hide/unhide has.
+  const pump = deckA.children.find((n) => n.type === "item" && n.cell.id === "pumpA");
+  assert.ok(pump && pump.kindHidden === false, "equipment placed in a kind-hidden space is not itself kind-hidden");
+});
+
+test("kindHidden: structure/No-structure/Unassigned rows are never kind-hidden themselves -- they are not an item of any kind", () => {
+  const nodes = buildModelTree("tree", { cells, groups, kindVisible: () => false });
+  const topside = group(nodes, "Topside");
+  assert.equal(topside.kindHidden, false, "a structure row is not itself a toggleable kind");
+  // Jacket's own "clamp" (equipment, no space) is the one Unassigned bucket this fixture has.
+  const jacket = group(nodes, "Jacket");
+  const unassigned = group(jacket.children, "Unassigned");
+  assert.equal(unassigned.kindHidden, false);
+});
+
+test("kindHidden: a ref reads its PROVIDER's own visibilityKind, never a per-ref override", () => {
+  const ref = (key: string, visibilityKind?: {key: string; label: string}): BuilderRef => ({
+    id: `p:${key}`, owner: "p", key, name: key, kindLabel: "Load", origin: [0, 0, 0],
+    size: [1, 1, 1], include: true, look: "box",
+    edit: {move: false, resize: false, rename: false, remove: false}, visibilityKind,
+  });
+  const refs = [ref("a", {key: "loads", label: "Loads"}), ref("b")];
+  const nodes = buildModelTree("flat", {cells: {}, groups: [], refs, kindVisible: (key) => key !== "loads"});
+  const trailing = group(nodes, "Other");
+  const byId = Object.fromEntries((trailing.refs ?? []).map((n) => [n.ref.id, n]));
+  assert.equal(byId["p:a"].kindHidden, true, "opted into 'loads', and 'loads' is off");
+  assert.equal(byId["p:b"].kindHidden, false, "no visibilityKind at all: never gated");
 });

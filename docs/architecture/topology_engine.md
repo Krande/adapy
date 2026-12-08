@@ -407,6 +407,62 @@ plain single-structure build is unchanged. The `Structures` sheet + entity
 `STRUCTURE_NAME` mirror the sibling procedural-modelling tool's workbook, so a
 model round-trips between the two.
 
+### Loft members
+
+Alongside box-shaped `spaces`, a document can carry `loft_members` — swept
+members authored as an ordered stack of
+`~ada.topology.entities.LoftStation` section profiles, the loft-tool sibling
+of `TopoSpace`. Each `LoftStation` sits at `(X, Y)` in the plane `Z` and is
+one of three `TYPE`s: `"rectangle"` (`WIDTH`/`HEIGHT`, optionally rounded with
+`CORNER_RADIUS`), `"circle"` (`RADIUS`, sampled with `SEGMENTS` points), or
+`"intersection"` — a position marker with no outline of its own, resolved by
+linear interpolation between the nearest included explicit stations above and
+below it, by `Z` (a station exactly at an explicit station's own `Z` just
+reuses that station's outline). A station's `NAME` is addressing/editing only;
+`INCLUDE` (default `True`) drops it from the build, as if never authored,
+without disturbing the rest of the stack:
+
+```python
+from ada.topology.entities import LoftStation, TopoLoftMember
+
+member = TopoLoftMember(
+    NAME="Brace1",
+    STATIONS=[
+        LoftStation(NAME="root", TYPE="rectangle", X=0, Y=0, Z=0, WIDTH=0.4, HEIGHT=0.4),
+        LoftStation(TYPE="intersection", X=0, Y=0, Z=2.5),  # interpolated, not authored
+        LoftStation(NAME="tip", TYPE="circle", X=0, Y=0, Z=5, RADIUS=0.2),
+    ],
+    LOFT_AXIS="X",  # stack runs along the member's local X instead of Z
+)
+```
+
+`LOFT_AXIS` (default `"Z"`, also `"X"`/`"Y"`) rotates the whole stack — a
+rigid rotation about the member's local origin, applied before `PLACEMENT` —
+so a horizontal pontoon or brace need not be expressed as PLACEMENT-only
+geometry; a station's own `TYPE`/`INCLUDE` and the intersection resolution
+above all happen in the stations' authored (`LOFT_AXIS="Z"`) frame first. A
+member decomposes into `len(included stations) - 1` inter-station swept BAND
+cells (`ada.topology.io.from_section_loft`) and renders as plates
+(`ada.api.loft.loft_to_part`).
+
+### Conditions: hiding equipment and openings by name
+
+`TopoEquipment` and `TopoOpening` both carry `CONDITION_NAMES` — one or more
+comma-separated names (workbook column) or a list (doc/REST form) that an
+engine can use to decide whether the item is excluded, e.g. when every
+condition sheet row it names is unticked. adapy itself never reads or acts on
+the names; it only parses and carries them (`_parse_condition_names_value`,
+shared by both entities) so the viewer's cell-include rule can hide the item
+in the Model panel and the 3D view, the same way an excluded structure already
+does:
+
+```python
+from ada.topology.entities import TopoOpening
+
+door = TopoOpening(NAME="Door1", SPACE_NAME="Cell1", POS_X=0, POS_Y=0,
+                    SIZE_X=1, SIZE_Y=2, DEPTH=0.1, CONDITION_NAMES="FireCase, Winterised")
+```
+
 ### Reading the catalog from Python
 
 When the viewer's postgres is reachable, `~ada.topo_model.catalog.ProceduralCatalog`
@@ -438,6 +494,34 @@ with ProceduralCatalog.connect(scope_kind="user", scope_id="me") as cat:
 `connect` defaults `database_url` to the `DATABASE_URL` environment
 variable and binds the reader to one scope for its lifetime; use it as a context
 manager (or call `close()`) to release the connection pool.
+
+## Quantity take-off
+
+`~ada.topo_model.takeoff.model_takeoff(part)` turns a compiled
+`ada.Part`/`ada.Assembly` into the discipline-organised statistics document
+behind the viewer's Stats panel and mass overlay — a plain JSON-able `dict`
+with a per-discipline mass/COG roll-up (`structural`/`piping`/`hvac`/
+`electrical`) plus take-off tables (beams by section, plates by thickness,
+routed segments by size), gzip-at-rest as a `.stats.json` sibling of the
+compiled GLB:
+
+```python
+from ada.topo_model.takeoff import model_takeoff
+
+stats = model_takeoff(assembly)
+stats["total_mass"], stats["total_cog"]            # whole-model totals
+stats["disciplines"]["structural"]["mass"]          # one discipline's roll-up
+stats["non_discipline"]["equipment"]["mass"]        # equipment, separately
+```
+
+`SCHEMA_VERSION` is `3`: `total_mass`/`total_cog` now include equipment and
+point masses — a `non_discipline` roll-up (`equipment`/`point_masses`/
+`design_masses`, `NON_DISCIPLINE_ORDER`) alongside the four disciplines,
+sharing the same `equipment`/`design`/`point` split
+`ada.extension.fem_concepts_builder.build_mass_glyphs` tags a mass point's
+`MassGlyph.kind` with. Schema 2 and earlier left every non-discipline mass
+out of the totals entirely; a consumer keyed to an older `SCHEMA_VERSION`
+should not compare its `total_mass` against a schema-3 document's.
 
 ## Viewer catalogs: equipment types and system templates
 
