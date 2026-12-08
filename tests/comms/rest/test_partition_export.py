@@ -237,3 +237,46 @@ def test_the_check_flags_a_faceted_body(tmp_path):
     check = export_check(tmp_path, "fac", "exclude")
     assert check["bodies"] == 2 and check["faceted"] == ["TRI_1"]
     assert check["invalid"] == [] and check["surfaces"] == [] and check["duplicate_faces"] == []
+
+
+def test_check_and_export_heal_in_a_worker_thread(tmp_path, monkeypatch):
+    """FastAPI runs the handlers off the main thread: gmsh must start there (no SIGINT handler),
+    and the check and export must still answer, every body flagged so the heal runs."""
+    import threading
+
+    cad = pytest.importorskip("adacpp.cad")
+    pytest.importorskip("gmsh")
+    from ada.comms.rest import partition_export as pe
+
+    errors, results = [], {}
+
+    def direct():
+        try:
+            results["heal"] = pe._heal(cad, cad.make_box(1, 1, 1), 1e-7)
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    t = threading.Thread(target=direct)
+    t.start()
+    t.join()
+    assert not errors, errors  # a box heals to nothing new: None, but gmsh started off-thread
+
+    real = pe.body_check
+    monkeypatch.setattr(pe, "body_check", lambda c, s, tol=1e-7: {**real(c, s, tol), "short_edges": 1})
+    run = tmp_path / "runs" / "t"
+    run.mkdir(parents=True)
+    _step(run / "input.step", 2)
+    (run / "DONE").write_text("")
+
+    def endpoints():
+        try:
+            results["check"] = export_check(tmp_path, "t", "exclude")
+            results["step"] = export_input(tmp_path, "t", "step", "exclude")[0]
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    t = threading.Thread(target=endpoints)
+    t.start()
+    t.join()
+    assert not errors, errors
+    assert results["check"]["bodies"] == 2 and len(_bodies(results["step"])) == 2

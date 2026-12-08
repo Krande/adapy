@@ -232,7 +232,17 @@ _GMSH_LOCK = __import__("threading").Lock()
 def heal(c, shape, tol: float):
     """``shape`` lightly healed by gmsh (``healShapes``: degenerated edges, small edges and small
     faces fixed, no sewing), or ``None`` when gmsh is missing, fails or the heal changes the solid
-    count or the volume by more than 1e-6 (relative): then the body is exported as it is."""
+    count or the volume by more than 1e-6 (relative): then the body is exported as it is.
+
+    Runs in the REST worker threads: gmsh is initialised without its SIGINT handler
+    (``interruptible=False``, which only the main thread may install) and one call at a time."""
+    try:
+        return _heal(c, shape, tol)
+    except Exception:  # any heal failure: the body goes out unhealed
+        return None
+
+
+def _heal(c, shape, tol: float):
     try:
         import gmsh
     except ImportError:
@@ -242,7 +252,7 @@ def heal(c, shape, tol: float):
         c.write_step([shape], ["b"], [[0.7, 0.7, 0.7]], str(src), unit="m", schema="AP214")
         started = gmsh.isInitialized()
         if not started:
-            gmsh.initialize(readConfigFiles=False)
+            gmsh.initialize(readConfigFiles=False, interruptible=False)
         try:
             gmsh.option.setNumber("General.Terminal", 0)
             gmsh.option.setString("Geometry.OCCTargetUnit", "M")
