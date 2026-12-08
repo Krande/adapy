@@ -705,7 +705,11 @@ nats-py = "*"
 aiohttp = "*"
 pydantic = "*"
 python-flatbuffers = "*"
-pyjwt = "*"
+# >=2: auth.py imports `PyJWKClient`, added in PyJWT 2.0. Unpinned, an
+# environment with an older msal/azure-identity pin can pull PyJWT 1.x and the
+# viewer server dies on import with `ImportError: cannot import name
+# 'PyJWKClient' from 'jwt'`.
+pyjwt = ">=2"
 cryptography = "*"
 httpx = "*"
 asyncpg = "*"
