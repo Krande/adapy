@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 f3ef935354f7920cef3ea8b58bbba1c97c2536c996163574d95de6704aed2590
-bundle-sha256 238fbf3f321428b7a4baba31423b921ef5e100b2833e5eb8f1768fa7c9e21bf7
+inputs-sha256 1ed4aaa28ea4e2e31e324bb5de5f7cfaa6f66110df52ffff377cf4a877ab1d3f
+bundle-sha256 45770d9632cb2d4bd4b54a7768115739d7bb7be90d8e1b9c15ef101d8a1c8630
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -392,8 +392,9 @@ src/frontend/src/components/options/ThemeOptions.tsx 8618a055be1703f11b016d67f15
 src/frontend/src/components/options/ToolbarButtonsOptions.tsx 415f7d22ca43b96f9171e400f124cf5e0af329a9
 src/frontend/src/components/options/localJobs.ts 1c42ee43514a4093f54652fe18618718e73adb0e
 src/frontend/src/components/options/useLocalJobs.ts a1ac1da32cdee0bd04062794a9214614d700f0f8
+src/frontend/src/components/partition/DownloadInput.tsx b125cea98b1be059e0b196704d23a9a329d2b6b1
 src/frontend/src/components/partition/FaceOpsDialog.tsx 05eb5deedfb07d9afffa61abdbb38eb766a797a5
-src/frontend/src/components/partition/FeedBar.tsx 33b4a8dd4608bd3d8a9f5bbad7debeaefd27e44e
+src/frontend/src/components/partition/FeedBar.tsx cf68bfed9a1851e744da4570ce986b4067bbfc95
 src/frontend/src/components/partition/IgnorePanel.tsx 3b9a26a7cb35a40028101940bfc17dde8e8d68de
 src/frontend/src/components/partition/MeshPaneHeader.tsx e51d19399df518a55837ebb407f849b2214a2377
 src/frontend/src/components/partition/MeshQualityInspector.tsx acc1c4dc1f6fc04b1038b12dbb6a3d816b651f15
@@ -950,7 +951,7 @@ src/frontend/src/services/jobTracking.ts 5c40b2e0225b008d8099783afef4dfce147317b
 src/frontend/src/services/localBridge/logic.ts d9bfb1dba6c477694674d7c5c6302248b06a3b3d
 src/frontend/src/services/localViewer.ts c431b82a2a16095d5de47ad5a422419b3f217f26
 src/frontend/src/services/operationTracking.ts 5cd368216747855d40f8aa1dc33cde8460b5ac0d
-src/frontend/src/services/partitionFeed.ts 392a49706f60c674b18dc24b3c937d98c2c848b2
+src/frontend/src/services/partitionFeed.ts 85da92550c6197a6f2bfd89e90aa996751b8ac18
 src/frontend/src/services/providerOptions.ts b0c8f275ee3f1ca9168de846d4513f6652453b58
 src/frontend/src/services/providerRescan.ts f07cd8951bba1edfd395384c76e7998a34911830
 src/frontend/src/services/savedGroups.ts 10d2c0b61e1a1af4e8f3fe2199006d7a3f7f03e1
