@@ -1,0 +1,55 @@
+// "Download input as STEP / IFC": the counts, the format, the ignored bodies off by default and
+// blocked (with why) when the run has no exact geometry for them, and the export's URL and name.
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { DownloadInputPrompt } from "@/components/partition/DownloadInput";
+import { includeIgnoredBlocked, inputCounts, inputCountsText, inputExportName, inputExportUrl, type FeedRun } from "@/services/partitionFeed";
+
+const run = (files: string[], extra: Partial<FeedRun> = {}): FeedRun => ({ run_id: "r1", finished_at: "2026-01-01T00:00:00Z", files, ...extra });
+const noop = () => undefined;
+const prompt = (r: FeedRun, format: "step" | "ifc" = "step", includeIgnored = false) =>
+  renderToStaticMarkup(
+    <DownloadInputPrompt run={r} format={format} includeIgnored={includeIgnored} onFormat={noop} onIncludeIgnored={noop} onDownload={noop} onClose={noop} />,
+  );
+
+test("the counts: the partition input and the ignored bodies", () => {
+  assert.deepEqual(inputCounts(run([], { bodies: { total: 294, excluded: 242 } })), { plates: 52, ignored: 242 });
+  assert.equal(inputCountsText(run([], { bodies: { total: 294, excluded: 242 } })), "52 plates, 242 ignored");
+  assert.equal(inputCountsText(run([], { scope: { n_eligible_bodies: 8 } })), "8 plates");
+  assert.equal(inputCountsText(run([])), "");
+});
+
+test("the export's URL and file name", () => {
+  assert.match(inputExportUrl("r 1", "ifc", true), /\/dev\/partition-feed\/runs\/r%201\/export\?format=ifc&ignored=include$/);
+  assert.match(inputExportUrl("r1", "step", false), /format=step&ignored=exclude$/);
+  assert.equal(inputExportName("r1", "step", false), "r1_input.step");
+  assert.equal(inputExportName("r1", "ifc", true), "r1_input_with_ignored.ifc");
+});
+
+test("the prompt: format, counts, ignored bodies off by default and blocked without input_all.step", () => {
+  const withAll = run(["input.step", "input_all.step"], { bodies: { total: 294, excluded: 242 } });
+  let html = prompt(withAll);
+  assert.match(html, /data-testid="download-input-counts"[^>]*>52 plates, 242 ignored</);
+  const input = (h: string, id: string) => h.match(new RegExp(`<input[^>]*data-testid="download-input-${id}"[^>]*>`))![0];
+  assert.match(input(html, "step"), /checked=""/);
+  assert.doesNotMatch(input(html, "ifc"), /checked=""/);
+  const box = (h: string) => input(h, "ignored");
+  assert.doesNotMatch(box(html), /checked=""|disabled=""/);
+  assert.match(html, />r1_input\.step</);
+
+  html = prompt(withAll, "ifc", true);
+  assert.match(box(html), /checked=""/);
+  assert.match(html, />r1_input_with_ignored\.ifc</);
+
+  const without = run(["input.step"], { bodies: { total: 294, excluded: 242 } });
+  assert.match(includeIgnoredBlocked(without)!, /no exact geometry for its ignored bodies/);
+  html = prompt(without, "step", true);
+  assert.match(box(html), /disabled=""/);
+  assert.doesNotMatch(box(html), /checked=""/);
+  assert.match(html, /no input_all\.step/);
+  assert.match(html, />r1_input\.step</);
+});

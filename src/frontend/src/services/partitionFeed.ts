@@ -18,6 +18,65 @@ export interface FeedRun {
   readonly failed_stages?: number;
   /** report.json `scope`: a run over a subset of the input bodies says so. */
   readonly scope?: { readonly kind?: string; readonly n_bodies?: number; readonly n_input_bodies?: number; readonly n_eligible_bodies?: number; readonly excludes_applied?: boolean; readonly n_excluded?: number };
+  /** report.json `bodies`, counted: every input body, and the ones the run ignored. */
+  readonly bodies?: { readonly total: number; readonly excluded: number };
+}
+
+/** "Download input as STEP / IFC": the formats, and the file the export of every body (the
+ *  ignored ones too) needs in the run. */
+export type InputExportFormat = "step" | "ifc";
+export const INPUT_ALL_FILE = "input_all.step";
+
+/** The run's partition input and ignored bodies, counted (null when the run does not say). */
+export function inputCounts(run: Pick<FeedRun, "bodies" | "scope">): { plates: number | null; ignored: number | null } {
+  if (run.bodies) return { plates: run.bodies.total - run.bodies.excluded, ignored: run.bodies.excluded };
+  return { plates: run.scope?.n_eligible_bodies ?? run.scope?.n_bodies ?? null, ignored: null };
+}
+
+/** "52 plates, 242 ignored". */
+export function inputCountsText(run: Pick<FeedRun, "bodies" | "scope">): string {
+  const { plates, ignored } = inputCounts(run);
+  const parts = [plates !== null ? `${plates} plate${plates === 1 ? "" : "s"}` : null, ignored !== null ? `${ignored} ignored` : null];
+  return parts.filter(Boolean).join(", ");
+}
+
+/** Why the ignored bodies cannot be included, or null when they can. */
+export function includeIgnoredBlocked(run: Pick<FeedRun, "files">): string | null {
+  return run.files.includes(INPUT_ALL_FILE) ? null : `This run has no exact geometry for its ignored bodies (no ${INPUT_ALL_FILE})`;
+}
+
+export function inputExportUrl(runId: string, format: InputExportFormat, includeIgnored: boolean): string {
+  const q = new URLSearchParams({ format, ignored: includeIgnored ? "include" : "exclude" });
+  return `${base()}/runs/${encodeURIComponent(runId)}/export?${q}`;
+}
+
+/** The export's file name, as the server names it. */
+export function inputExportName(runId: string, format: InputExportFormat, includeIgnored: boolean): string {
+  return `${runId}_input${includeIgnored ? "_with_ignored" : ""}.${format}`;
+}
+
+/** Fetch the export and hand it to the browser as a download; returns the file name. */
+export async function downloadInputExport(runId: string, format: InputExportFormat, includeIgnored: boolean): Promise<string> {
+  const r = await authedFetch(inputExportUrl(runId, format, includeIgnored));
+  if (!r.ok) {
+    let detail = `${r.status}`;
+    try {
+      detail = ((await r.json()) as { detail?: string }).detail ?? detail;
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(`export ${runId}: ${detail}`);
+  }
+  const name = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") ?? "")?.[1] ?? inputExportName(runId, format, includeIgnored);
+  const url = URL.createObjectURL(await r.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return name;
 }
 
 /** `report.json`: every field optional. */

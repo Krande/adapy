@@ -3,6 +3,8 @@
 Mounted only when ``ADA_PARTITION_FEED_DIR`` names a folder when the app is created:
 
 * ``GET  /dev/partition-feed``                          -- ``{root_set, runs: [...]}``, newest first
+* ``GET  /dev/partition-feed/runs/{run_id}/export?format=step|ifc&ignored=include|exclude``
+  -- the run's input as one named STEP / IFC file (``<run>_input[_with_ignored].<ext>``)
 * ``GET  /dev/partition-feed/runs/{run_id}/{name}``     -- one of the run's contract files
 * ``GET  /dev/partition-feed/excludes``                 -- ``excludes.json`` (``ada.hexpipe/excludes@1``)
 * ``PUT  /dev/partition-feed/excludes``                 -- ``{upsert, remove}`` merged into the latest
@@ -16,11 +18,12 @@ The feed folder is read on every request, so runs the algorithm adds show up wit
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from .. import auth as auth_module
 from ..auth import User
+from ..partition_export import export_input
 from ..partition_feed import (
     FeedError,
     feed_root,
@@ -50,6 +53,20 @@ async def api_partition_feed() -> JSONResponse:
     root = _root()
     runs = await run_in_threadpool(list_runs, root)
     return JSONResponse({"root_set": True, "runs": runs})
+
+
+@router.get("/dev/partition-feed/runs/{run_id}/export")
+async def api_partition_feed_export(run_id: str, format: str = "step", ignored: str = "exclude") -> Response:
+    """The run's input as one named STEP or IFC file (:mod:`..partition_export`)."""
+    try:
+        data, name, media = await run_in_threadpool(export_input, _root(), run_id, format, ignored)
+    except FeedError as e:
+        raise _fail(e) from None
+    return Response(
+        data,
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"},
+    )
 
 
 @router.get("/dev/partition-feed/runs/{run_id}/{name}")

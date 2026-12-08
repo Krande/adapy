@@ -7,6 +7,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { parsePartitionResult } from "@/assets/partitions";
 import { ListboxSelect, type ListboxOption } from "@/components/common/ListboxSelect";
 import { LocalBridgeIndicator, OpenInCaeButton } from "@/components/localBridge/LocalBridge";
+import { DownloadInputButton } from "./DownloadInput";
 import { FEED_POLL_MS, feedFile, feedJson, feedKey, fmtCoverage, listFeedRuns, newRuns, previousRun, type FeedReport, type FeedRun } from "@/services/partitionFeed";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import { indexTopo } from "@/topo/model";
@@ -206,6 +207,7 @@ export default function FeedBar() {
       <button className={btn} disabled={busy || !prev} onClick={act(() => diffAgainst(prev!))} title="Colour cells by what changed against the run before">
         Diff vs previous
       </button>
+      <DownloadInputButton run={current} />
       <OpenInCaeButton runId={feed?.runId ?? null} />
       <LocalBridgeIndicator />
       {counts && feed?.against ? (
