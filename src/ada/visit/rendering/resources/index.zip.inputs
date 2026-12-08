@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 84970164d354c95d8a2798e9f7d8ef5e7c355771ab80060441418f21308dc38f
-bundle-sha256 f0c2e6fc574cbba14f660d619516e44f79e1a6a77bba2854f52f1b579e2224fa
+inputs-sha256 f3ef935354f7920cef3ea8b58bbba1c97c2536c996163574d95de6704aed2590
+bundle-sha256 238fbf3f321428b7a4baba31423b921ef5e100b2833e5eb8f1768fa7c9e21bf7
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -1680,7 +1680,7 @@ src/frontend/src/viewport/api/viewportEffects.ts 80dfe8c11192423bf041ff94fc75a37
 src/frontend/src/viewport/api/viewportShortcuts.ts 19fe5bd8c6fd461a07fb60a1e6a2435ef9fa151a
 src/frontend/src/viewport/api/viewportState.ts 1ae1fbda94e77d1cd6519d455ad8c43d8b9279ee
 src/frontend/src/viewport/capture.ts e443e39e747878282820a85c5ea125086eca31cf
-src/frontend/src/viewport/input.ts 5ea11a34767ce2844c6ee0f23397861decf302e7
+src/frontend/src/viewport/input.ts c27d6c679eda8dc3000b245f5e713988f3005cd1
 src/frontend/src/viewport/native/NativeOrientationGizmo.tsx 920b4ef186e82b49cb24650d9806074183b36599
 src/frontend/src/viewport/native/NativeStats.tsx c75467c646ac1a8d99a33063c865b3accab7d63a
 src/frontend/src/viewport/native/NativeViewport.tsx f4d1d0fc7193f0d433d64431d26659e70bcdd5b9
