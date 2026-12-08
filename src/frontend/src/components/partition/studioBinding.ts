@@ -60,6 +60,7 @@ import { partitionViewSlices } from "@/state/partition/partitionStore";
 import { recordViewerAction } from "@/utils/scene/viewerHistory";
 import { setVisibilityHost, type VisibilityHost } from "@/utils/scene/visibilityActions";
 import { isIgnored } from "@/utils/partition/excludes";
+import { pickableCells, pickableEdges } from "@/utils/partition/pickable";
 import { offsetMatrix, paneOffset } from "@/utils/partition/paneCamera";
 import { sceneOffset } from "@/state/sceneFrameStore";
 import { shiftSourceX } from "@/utils/scene/handlers/side_by_side";
@@ -870,15 +871,27 @@ function paneTopo(p: "partition" | "input"): PaneTopo | null {
   const s = usePartitionStore.getState();
   const offset = shown?.offsets[p];
   if (!shown || !offset || !shown.sources[p] || !s.index || s.index !== shown.index) return null;
+  const sh = shown;
+  // What the pane's viewport hides itself (its Shift+H, the Scene tree's eye, Hide others...):
+  // asked only when something there is hidden, as hover asks this every frame.
+  const vp = apiOf(p);
+  const visibility = vp && vp.hasHidden?.() !== false ? vp.objectVisibility() : null;
   if (p === "partition") {
-    const cells = new Set(s.index.model.cells.filter((c) => !s.view.hidden.has(c.id) && !s.view.ghost.has(c.id)).map((c) => c.id));
+    const cells = pickableCells(s.index.model.cells.map((c) => c.id), { hidden: s.view.hidden, ghost: s.view.ghost, refOf: (c) => sh.cellRefs.get(c), visibility });
     return { pane: p, index: s.index, offset, cells };
   }
   const it = s.inputTopo;
   if (!it) return null;
   // Ignored bodies are out of the pick (as they are of the viewport's), unless "Select ignored" is on.
   const ignored = s.excludes ?? [];
-  const cells = new Set(it.index.model.cells.filter((c) => s.selectIgnored || !ignored.length || !isIgnored(ignored, it.bodyOfCell.get(c.id) ?? "")).map((c) => c.id));
+  const cells = pickableCells(
+    it.index.model.cells.map((c) => c.id),
+    {
+      refOf: (c) => sh.inputRefs.get(it.bodyOfCell.get(c) ?? ""),
+      visibility,
+      ignored: (c) => !s.selectIgnored && ignored.length > 0 && isIgnored(ignored, it.bodyOfCell.get(c) ?? ""),
+    },
+  );
   return { pane: p, index: it.index, offset, cells };
 }
 
@@ -913,7 +926,7 @@ function candidatesAt(vp: ViewportApi, x: number, y: number, kind: TopoKind): { 
       return { x: out[0], y: out[1], visible: Number.isFinite(out[0]) && out[2] >= 0 && out[2] <= 1 && keptByClips(w, planes) };
     };
     const ix = topo.index;
-    const edges = ix.model.edges.filter((ed) => ed.faces.some((f) => (ix.face(f)?.cells ?? []).some((c) => topo.cells.has(c)))).map((ed) => ed.id);
+    const edges = pickableEdges(ix, topo.cells);
     const id = kind === "edge" ? screenNearestEdge(ix, project, x, y, 8, edges) : screenNearestVertex(ix, project, x, y, 8, verticesOfEdges(ix, edges));
     if (id !== null && !best) best = { topo, list: [{ owner: ix.model.owner, kind, id }], d: 0 };
   }
@@ -989,7 +1002,7 @@ function partitionGeometryAt(vp: ViewportApi, x: number, y: number) {
     vp.projectToScreen(new Float32Array(w), 1, out);
     return { x: out[0], y: out[1], visible: Number.isFinite(out[0]) && out[2] >= 0 && out[2] <= 1 && keptByClips(w, planes) };
   };
-  const edges = ix.model.edges.filter((ed) => ed.faces.some((f) => (ix.face(f)?.cells ?? []).some((c) => topo.cells.has(c)))).map((ed) => ed.id);
+  const edges = pickableEdges(ix, topo.cells);
   const vid = screenNearestVertex(ix, project, x, y, 8, verticesOfEdges(ix, edges));
   const eid = screenNearestEdge(ix, project, x, y, 8, edges);
   const e = eid === null ? undefined : ix.edge(eid);
