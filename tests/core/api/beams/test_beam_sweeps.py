@@ -318,3 +318,52 @@ def test_rolled_plate_arc_sweep_is_exact():
     be, shape, kinds = _exact_brep(bm)
     assert kinds == {"plane": 4, "cylinder": 2}
     _assert_exact_solid(be, shape, kinds, 0.2 * 0.04 * math.pi * r)
+
+
+def _polyline_90_30():
+    c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
+    return [(0, 0, 0), (1, 0, 0), (1, 1, 0), (1 - s, 1 + c, 0)], 3.0
+
+
+@pytest.mark.parametrize("variant", ["sharp", "tiny-kink", "zero-length-leg"])
+def test_flat_bar_polyline_mitred_corners_are_exact(variant):
+    """A flat bar bent with sharp corners (90 and 30 degrees): a prism per leg, mitred at the
+    bisector planes. The section is centred on the path, so the mitre wedges gained outside the
+    corners equal those lost inside: volume = area x path length. Also with export round-off at a
+    corner -- a corner a micro-radian off straight, a near-zero-length leg -- which must not
+    turn into extra faces or a loft."""
+    pts, length = _polyline_90_30()
+    edges = [gc.Edge(a, b) for a, b in zip(pts[:-1], pts[1:])]
+    if variant == "tiny-kink":
+        # the first leg ends 1e-6 m off the straight line into the next leg
+        edges[0] = gc.Edge((0, 0, 0), (1, 1e-6, 0))
+        edges[1] = gc.Edge((1, 1e-6, 0), (1, 1, 0))
+        length = math.dist((0, 0, 0), (1, 1e-6, 0)) + (1 - 1e-6) + 1
+    elif variant == "zero-length-leg":
+        edges[1:2] = [gc.Edge((1, 0, 0), (1, 1e-9, 0)), gc.Edge((1, 1e-9, 0), (1, 1, 0))]
+    bm = BeamSweep("fb", gc.IndexedPolyCurve(edges), "FB200x40", up=(0, 0, 1))
+    be, shape, kinds = _exact_brep(bm)
+    assert kinds == {"plane": 10}, kinds
+    _assert_exact_solid(be, shape, kinds, 0.2 * 0.04 * length)
+
+
+def test_fixed_reference_frame_flip_is_normalised():
+    """A fixed-reference sweep (no precomputed frames) round a half ring in a vertical plane with
+    the fixed reference along global Z: at the vertical tangent ``tangent x Z`` changes sign, so
+    the station frames turn half round about the path there. For a section symmetric under that
+    half turn (a flat bar) it is the same placed section -- an artefact, built exact; an
+    asymmetric section (an angle) really is flipped and keeps the loft."""
+    r = 0.32
+    ring = gc.IndexedPolyCurve([gc.ArcLine((0, 0, -r), (r, 0, 0), (0, 0, r))])
+    bm = BeamSweep("fb", ring, "FB200x40", up=(0, 0, 1))
+    geo = bm.solid_geom()
+    geo.geometry.precomputed_frames = None
+    geo.geometry.fixed_reference = np.array((0.0, 0.0, 1.0))
+
+    class _Bm:
+        def solid_geom(self):
+            return geo
+
+    be, shape, kinds = _exact_brep(_Bm())
+    assert kinds == {"plane": 4, "cylinder": 2}, kinds
+    _assert_exact_solid(be, shape, kinds, 0.2 * 0.04 * math.pi * r)

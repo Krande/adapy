@@ -290,10 +290,19 @@ def _exact_fixed_reference_frames(directrix, fixed_reference):
     pts, t = sample_directrix(directrix)
     f = np.asarray(list(fixed_reference) if fixed_reference is not None else (0, 0, 1), dtype=float)
     lateral = np.cross(t, f / (np.linalg.norm(f) or 1.0))
-    n = np.linalg.norm(lateral, axis=1, keepdims=True)
-    if float(n.min()) < 1e-6:
-        raise ValueError("path tangent parallel to the fixed reference")
-    lateral /= n
+    n = np.linalg.norm(lateral, axis=1)
+    ok = n >= 1e-6
+    if not ok.any():
+        raise ValueError("path tangent parallel to the fixed reference throughout")
+    lateral[ok] /= n[ok, None]
+    # Where the tangent runs along the fixed reference there is no lateral: carry the nearest
+    # one, as general_directrix_frames does (re-projected normal to the tangent there).
+    first = int(np.argmax(ok))
+    for i in range(len(pts)):
+        if not ok[i]:
+            src = lateral[i - 1] if i > first else lateral[first]
+            v = src - float(src @ t[i]) * t[i]
+            lateral[i] = v / (np.linalg.norm(v) or 1.0)
     up = np.cross(lateral, t)
     up /= np.linalg.norm(up, axis=1, keepdims=True)
     return pts, lateral, up
@@ -1074,11 +1083,12 @@ class AdacppBackend:
     def _exact_planar_sweep(self, g, area, origins, dir_x, dir_y) -> ShapeHandle | None:
         """A flat section swept along a path of lines and circular arcs, built EXACTLY: a prism
         per straight leg and a revolve about the arc's axis per bend, fused into one solid (the
-        leg joints share their faces, unified away). The section frame is carried rigidly -- what
-        the station frames ``(origins, dir_x, dir_y)`` do on such a path -- and checked against
-        every station; ``None`` when the exact build does not apply (a path that is not lines and
-        arcs, a sharp mitred corner, a section not normal to the path, frames that twist), so the
-        caller lofts through the stations instead."""
+        leg joints share their faces, unified away); a sharp corner is a mitre, both legs cut by
+        the bisector plane. The section frame is carried rigidly -- what the station frames
+        ``(origins, dir_x, dir_y)`` do on such a path -- and checked against every station;
+        ``None`` when the exact build does not apply (a path that is not lines and arcs, a corner
+        turning back on itself, a section not normal to the path, frames that really twist), so
+        the caller lofts through the stations instead."""
         import math
 
         import numpy as np
@@ -1086,7 +1096,7 @@ class AdacppBackend:
         import ada.geom.curves as cu
         import ada.geom.surfaces as su
         from ada.geom.booleans import BoolOpEnum
-        from ada.geom.sweep_frames import arc_center_normal, directrix_segments
+        from ada.geom.sweep_frames import arc_center_normal, directrix_segments, profile_loops_2d
 
         if area.profile_type != su.ProfileType.AREA:
             return None
@@ -1120,11 +1130,8 @@ class AdacppBackend:
             (logger.warning if has_arc else logger.debug)("AdacppBackend: %s; lofting the sweep instead", why)
             return None
 
-        # The legs: (kind, start, end, tangent at start, arc data), the frame carried along them.
+        # The legs: [kind, start, end, tangent at start, tangent at end, arc data].
         legs = []
-        cur_x = unit(np.asarray(dir_x[0], dtype=float))
-        y0 = unit(np.asarray(dir_y[0], dtype=float))
-        prev_t = None
         for s in segs:
             p0, p1 = v3(s.start), v3(s.end)
             if isinstance(s, cu.ArcLine):
@@ -1132,16 +1139,40 @@ class AdacppBackend:
                     c, k, r, ang = arc_center_normal(s.start, s.midpoint, s.end)
                 except ValueError:
                     return fallback("a degenerate arc in the sweep path")
-                t0, t1 = unit(np.cross(k, p0 - c)), unit(np.cross(k, p1 - c))
-                legs.append(("arc", p0, p1, t0, (c, k, r, ang)))
+                legs.append(["arc", p0, p1, unit(np.cross(k, p0 - c)), unit(np.cross(k, p1 - c)), (c, k, r, ang)])
             else:
-                t0 = t1 = unit(p1 - p0)
-                if t0 is None:
+                t = unit(p1 - p0)
+                if t is None:
                     continue  # zero-length leg
-                legs.append(("line", p0, p1, t0, None))
-            if prev_t is not None and float(prev_t @ t0) < 1.0 - 1e-9:
-                return fallback("the sweep path has a sharp (mitred) corner")
-            prev_t = t1
+                legs.append(["line", p0, p1, t, t, None])
+        # A near-zero-length straight leg (export round-off at a joint) has no meaningful direction:
+        # merge it into a straight neighbour instead of reading it as two sharp corners.
+        short = 1e-6 * scale
+        for i in [i for i, lg in enumerate(legs) if lg[0] == "line" and np.linalg.norm(lg[2] - lg[1]) < short]:
+            prev_, next_ = (legs[i - 1] if i > 0 else None), (legs[i + 1] if i + 1 < len(legs) else None)
+            if prev_ is not None and prev_[0] == "line":
+                prev_[2] = legs[i][2]
+            elif next_ is not None and next_[0] == "line":
+                next_[1] = legs[i][1]
+            else:
+                continue
+            legs[i] = None
+        legs = [lg for lg in legs if lg is not None]
+        for lg in legs:
+            if lg[0] == "line":
+                lg[3] = lg[4] = unit(lg[2] - lg[1])
+        # Sharp corners between legs: mitred (both legs cut by the bisector plane).
+        kinks = {}  # leg index i -> (corner point, unit bisector) between legs i and i + 1
+        for i in range(len(legs) - 1):
+            t_in, t_out = legs[i][4], legs[i + 1][3]
+            cos_turn = float(t_in @ t_out)
+            if cos_turn < 1.0 - 1e-12:
+                if cos_turn < math.cos(math.radians(150.0)):
+                    return fallback("the sweep path turns back on itself at a corner")
+                kinks[i] = (legs[i][2], unit(t_in + t_out))
+
+        cur_x = unit(np.asarray(dir_x[0], dtype=float))
+        y0 = unit(np.asarray(dir_y[0], dtype=float))
         if not legs or cur_x is None or y0 is None:
             return None
         t_start = legs[0][3]
@@ -1152,20 +1183,44 @@ class AdacppBackend:
             return fallback("the section is not normal to the sweep path")
         hand = 1.0 if hand > 0 else -1.0
 
-        # Frame of every leg at its start, then check the stations against the rigid carry.
-        starts = []
-        for kind, p0, p1, t0, arc in legs:
+        # Frame of every leg at its start (an arc turns it about its axis, a corner by the minimal
+        # rotation from the incoming to the outgoing tangent -- what the station frames do).
+        starts, ends = [], []
+        for i, (kind, p0, p1, t0, t1, arc) in enumerate(legs):
             starts.append(cur_x)
             if kind == "arc":
                 cur_x = rotate(cur_x, arc[1], arc[3])
-        for o, dx in zip(np.asarray(origins, float), np.asarray(dir_x, float)):
-            dx = unit(dx)
-            for (kind, p0, p1, t0, arc), x_leg in zip(legs, starts):
+            ends.append(cur_x)
+            if i in kinks:
+                t_out = legs[i + 1][3]
+                ax = unit(np.cross(t1, t_out))
+                if ax is not None:
+                    cur_x = rotate(cur_x, ax, math.acos(max(-1.0, min(1.0, float(t1 @ t_out)))))
+
+        # Check every station against that carry. A station frame may differ from it by a half
+        # turn about the path (a fixed reference parallel to the tangent somewhere flips the
+        # frame) or by a mirror the section is symmetric under: the same placed section, so the
+        # rigid carry is kept. Anything else is a real twist, which the loft follows.
+        loops = profile_loops_2d(area)
+        loop_tol = 1e-6 * max(1e-12, float(np.ptp(np.vstack(loops), axis=0).max()))
+
+        def section_invariant(m) -> bool:
+            for lp in loops:
+                mapped = lp @ m
+                if np.abs(mapped[:, None, :] - lp[None, :, :]).max(axis=2).min(axis=1).max() > loop_tol:
+                    return False
+            return True
+
+        corner_pts = [kp for kp, _ in kinks.values()]
+        for o, dx, dy in zip(np.asarray(origins, float), np.asarray(dir_x, float), np.asarray(dir_y, float)):
+            if any(float(np.linalg.norm(o - kp)) < tol for kp in corner_pts):
+                continue  # a mitre station: its section is stretched into the bisector plane
+            for (kind, p0, p1, t0, t1, arc), x_leg in zip(legs, starts):
                 if kind == "line":
                     d = p1 - p0
                     s_ = float((o - p0) @ d) / float(d @ d)
                     if -1e-9 <= s_ <= 1 + 1e-9 and float(np.linalg.norm(p0 + s_ * d - o)) < tol:
-                        expect = x_leg
+                        ex, t_here = x_leg, t0
                         break
                 else:
                     c, k, r, ang = arc
@@ -1177,11 +1232,19 @@ class AdacppBackend:
                     if phi < -1e-9:
                         phi += 2.0 * math.pi
                     if phi <= ang + 1e-9:
-                        expect = rotate(x_leg, k, phi)
+                        ex, t_here = rotate(x_leg, k, phi), rotate(t0, k, phi)
                         break
             else:
                 return fallback("a sweep station lies off its path")
-            if dx is None or float(np.linalg.norm(dx - expect)) > 1e-6:
+            dx, dy = unit(dx), unit(dy)
+            if dx is None or dy is None:
+                return fallback("a degenerate sweep station frame")
+            ey = hand * np.cross(t_here, ex)
+            # (u, v) at this station lands at (u, v) @ m in the carried frame
+            m = np.array([[dx @ ex, dx @ ey], [dy @ ex, dy @ ey]])
+            if np.abs(m - np.eye(2)).max() <= 1e-6:
+                continue
+            if np.abs(m @ m.T - np.eye(2)).max() > 1e-6 or not section_invariant(m):
                 return fallback("the sweep frames twist along the path")
 
         def encode(curve):
@@ -1192,24 +1255,65 @@ class AdacppBackend:
 
         outer = encode(area.outer_curve)
         inners = [encode(c) for c in area.inner_curves]
+        fuse_unify = getattr(self._cad, "fuse_unify", None)
+
+        def fuse(a, b):
+            fused = fuse_unify(a, b) if fuse_unify is not None else None
+            return fused if fused is not None else self.boolean(BoolOpEnum.UNION, a, b)
+
+        def prism(p, t, x, depth):
+            return self._cad.build_extruded_area_solid(
+                outer, inners, p.tolist(), t.tolist(), (hand * x).tolist(), depth, True
+            )
+
+        extent = float(np.max(np.linalg.norm(np.vstack(loops), axis=1)))
         pieces = []
-        for (kind, p0, p1, t0, arc), x_leg in zip(legs, starts):
-            loc, ax, ref = p0.tolist(), t0.tolist(), (hand * x_leg).tolist()
+        for i, ((kind, p0, p1, t0, t1, arc), x_leg, x_end) in enumerate(zip(legs, starts, ends)):
             if kind == "line":
-                depth = float(np.linalg.norm(p1 - p0))
-                pieces.append(self._cad.build_extruded_area_solid(outer, inners, loc, ax, ref, depth, True))
+                piece = prism(p0, t0, x_leg, float(np.linalg.norm(p1 - p0)))
             else:
                 c, k, r, ang = arc
-                pieces.append(
-                    self._cad.build_revolved_area_solid(
-                        outer, inners, loc, ax, ref, c.tolist(), k.tolist(), math.degrees(ang), True
-                    )
+                piece = self._cad.build_revolved_area_solid(
+                    outer,
+                    inners,
+                    p0.tolist(),
+                    t0.tolist(),
+                    (hand * x_leg).tolist(),
+                    c.tolist(),
+                    k.tolist(),
+                    math.degrees(ang),
+                    True,
                 )
+            # Mitred ends: run the leg straight on past the corner, then cut it at the bisector.
+            for j, at_end in ((i - 1, False), (i, True)):
+                if j not in kinks:
+                    continue
+                kp, b = kinks[j]
+                turn = math.acos(max(-1.0, min(1.0, float(legs[j][4] @ legs[j + 1][3]))))
+                ext = extent * math.tan(0.5 * turn) + 0.1 * extent
+                if at_end:
+                    piece = fuse(piece, prism(p1, t1, x_end, ext))
+                else:
+                    piece = fuse(prism(p0 - ext * t0, t0, x_leg, ext), piece)
+                # A block on the far side of the bisector plane, local to the corner (a half-space
+                # would also cut a long bend that comes back round past the plane).
+                n = b if at_end else -b
+                h = 2.0 * (extent + ext)
+                sq = [
+                    [0.0, -h, -h, 0, h, -h, 0],
+                    [0.0, h, -h, 0, h, h, 0],
+                    [0.0, h, h, 0, -h, h, 0],
+                    [0.0, -h, h, 0, -h, -h, 0],
+                ]
+                ref = np.cross(n, [1.0, 0.0, 0.0] if abs(n[0]) < 0.9 else [0.0, 1.0, 0.0])
+                block = self._cad.build_extruded_area_solid(
+                    sq, [], kp.tolist(), n.tolist(), unit(ref).tolist(), h, True
+                )
+                piece = self.boolean(BoolOpEnum.DIFFERENCE, piece, block)
+            pieces.append(piece)
         shape = pieces[0]
-        fuse_unify = getattr(self._cad, "fuse_unify", None)
         for piece in pieces[1:]:
-            fused = fuse_unify(shape, piece) if fuse_unify is not None else None
-            shape = fused if fused is not None else self.boolean(BoolOpEnum.UNION, shape, piece)
+            shape = fuse(shape, piece)
         if len(pieces) > 1 and fuse_unify is None and hasattr(self._cad, "unify_coplanar_faces"):
             shape = self._cad.unify_coplanar_faces(shape)
         if hasattr(self._cad, "tighten_tolerance"):
