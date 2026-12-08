@@ -1,0 +1,70 @@
+# Hex partition and mesher (`ada.fem.hexpipe`)
+
+`ada.fem.hexpipe` partitions plate and solid assemblies into sweepable cells and sweeps
+conformal hex meshes through them. The steps are: reconstruct the input bodies, partition each
+body, make the cells conformal across bodies, mesh, then refine where the mesher refuses. All
+geometry goes through the `ada.cad` CadBackend. gmsh is used only by the mesher.
+
+The package is being ported in stages. Present so far:
+
+| module | what it holds |
+|---|---|
+| `hexpipe.models` | the typed stage data, as frozen dataclasses with a JSON round trip: `Body`, `Cell`, `PlateCells`, `Cut` (with its `CutSource`), `Adjustment`, `Veto`, `Interface`, `MeshReport`, `RefineRound`, `RunResult` |
+| `hexpipe.config` | `HexPipeConfig`: every setting, in the sections `kernel`, `reconstruct`, `partition`, `conform`, `classify`, `mesh`, `refine` and `report` |
+| `hexpipe.adjust.journal` | the user's journal (`ada.hexpipe/partition-feedback@1` documents and geometry-op lists), parsed into typed ops and sorted into a `JournalPlan` per stage |
+| `hexpipe.store` | the `FeedStore` protocol (one case's runs, excludes, journal and geometry ops) and `DirFeedStore`, the feed folder |
+
+The stage packages (`geom`, `input`, `classify`, `partition`, `conform`, `mesh`, `report`) are
+still empty.
+
+## Configuration
+
+```python
+from ada.fem.hexpipe import HexPipeConfig
+
+cfg = HexPipeConfig()                                     # the reference defaults
+cfg = cfg.replace(mesh={"element_size": 0.02}, refine={"rounds": 2})
+data = cfg.to_dict()                                      # nested plain dict (JSON-safe)
+assert HexPipeConfig.from_dict(data) == cfg
+```
+
+The pipeline never reads environment variables. `HexPipeConfig.from_env(environ=None)` is the
+only place that does. It maps the prototype's legacy switches onto the fields, so a run set up
+with the old variables can be reproduced and compared. Each field names its legacy switch in
+`metadata["env"]`, and `ada.fem.hexpipe.config.LEGACY_ENV` maps the switch to its
+`(section, field)`. Some examples:
+
+| legacy switch | field |
+|---|---|
+| `HEXPIPE_BACKEND`, `CAE_NATIVE*`, `CAE_SAFE`, `NC_*` | `kernel.*` |
+| `HEXPIPE_FUZZY`, `HEXPIPE_CONTACT`, `HEXPIPE_HEAL`, `RC_*` | `reconstruct.*` (`RC_TOL` -> `reconstruct.tol`) |
+| `CAE_PAR_SWEEP_ROUNDS`, `CAE_MIRROR*`, `CAE_SOLID_LEVEL*`, `CAE_SMALL_PLATE*` | `partition.*` |
+| `CAE_IMPRINT_*`, `CAE_FILL_*`, `CAE_FUZZY*` | `conform.*` |
+| `CAE_MESH_SIZE`, `CAE_MESH_LAYERS`, `TOPO_*` | `mesh.element_size`, `mesh.min_layers`, `mesh.*` |
+| `HEXPIPE_REFINE_ROUNDS` / `_SECONDS` / `_PATIENCE`, `CAE_REFINE_MIN*` | `refine.*` |
+| `CAE_DUMP`, `CAE_PROGRESS`, `NC_TRACE` | `report.*` |
+
+Values parse by the field's type. A boolean accepts `1/0`, `true/false`, `yes/no` and `on/off`.
+A tuple takes a comma list or a JSON list. An empty value gives `None` for an optional field.
+Where two switches feed one field, the later one wins (`TOPO_VT` over `CAE_MESH_VT`).
+
+Switches for parts that are not ported are not carried. These are the closure, cellbuild, glue,
+patch weld, contact extension and the per-plate split loop, plus dead modes, debug switches and
+run plumbing (paths, restart state, journal transport). `DROPPED_ENV` lists them by reason.
+
+## Journal
+
+```python
+from ada.fem.hexpipe.adjust.journal import apply_journal, latest_feedback
+from ada.fem.hexpipe.store import DirFeedStore
+
+store = DirFeedStore(feed_dir)
+run_id, docs = latest_feedback(store)          # [(name, document)] of the newest run
+plan = apply_journal(docs + [("geom_ops.json", store.read_geom_ops())])
+plan.geom_ops, plan.vetoes, plan.plane_cuts    # what each stage consumes
+plan.rows                                      # per op: queued for a stage, or skipped and why
+```
+
+The journal works on documents, not folders. Every op keeps its raw form, so
+`JournalDocument.to_dict()` returns the input unchanged. Entities are referenced by locator
+(a point), never by a run's ids.
