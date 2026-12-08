@@ -1175,6 +1175,11 @@ class TopoLoftMember(_TopoConfigBoundModel):
                     f"TopoLoftMember {self.NAME!r}: intersection station at Z={st.Z} needs an included "
                     f"explicit station on both sides to interpolate from"
                 )
+            if below == above:
+                # st.Z lands exactly on an explicit station's own Z (the same station bracketed it
+                # on both sides) -- its loop IS the answer, not a "same Z" interpolation failure.
+                loops[i] = loops[below]
+                continue
             loops[i] = self._interpolated_intersection_loop(
                 st, included[below], loops[below], included[above], loops[above]
             )

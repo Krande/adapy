@@ -116,6 +116,26 @@ def test_intersection_bracketed_by_z_not_authored_position():
         assert gy == ey
 
 
+def test_intersection_station_at_an_explicit_stations_own_z_reuses_its_loop():
+    # The bracket search (`<=`/`>=`) finds the SAME explicit station on both sides when the
+    # intersection's own Z exactly matches one -- that station's own loop is the right answer,
+    # not a "stations bracketing it share the same Z; cannot interpolate" failure.
+    lo = _rect(0.0, 4.0)
+    exact = _rect(5.0, 3.0)
+    hi = _rect(10.0, 2.0)
+    mid = LoftStation(TYPE="intersection", X=0, Y=0, Z=5.0)
+    m = TopoLoftMember(NAME="m", STATIONS=[lo, exact, mid, hi])
+    loops = m._station_poly_loops()
+    assert len(loops) == 4
+
+    lo_loop, exact_loop, mid_loop, hi_loop = loops
+    # Exactly the explicit station's own outline, not a (0/0) interpolation between it and itself.
+    for ep, mp in zip(exact_loop.polygon, mid_loop.polygon):
+        assert mp.x == ep.x
+        assert mp.y == ep.y
+        assert mp.z == ep.z == pytest.approx(5.0)
+
+
 def test_intersection_station_skipped_when_excluded():
     m = TopoLoftMember(
         NAME="m",
