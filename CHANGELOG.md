@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.198.0 (2026-12-08)
+
+### Features
+
+- **viewer**: Compiled-result seam, mass/COG overlay, loft editing, transparent view, cascade delete
+  and builder fixes ([#639](https://github.com/Krande/adapy/pull/639),
+  [`be3731f`](https://github.com/Krande/adapy/commit/be3731f0cb9ec47d8f84a09f1d87bc1b8375eebb))
+
+
 ## v0.197.0 (2026-12-07)
 
 ### Features
