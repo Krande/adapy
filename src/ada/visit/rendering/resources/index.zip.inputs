@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 07704857804351ccd15f2366d524b94407359e485039081610cf0d154146623b
-bundle-sha256 2021e518c9d290c44a78c6b3e67cb307c8ff6d6a0877cf2a190498691736f985
+inputs-sha256 f7131a6c582b88823712e9a02bf1a68d97fb2726a9aa1e4b4d6b821adfa549c2
+bundle-sha256 ba3926e894bd467423a1450de1917acaad6ce809127dff997d7c62d0cad1a33e
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -392,7 +392,7 @@ src/frontend/src/components/options/ThemeOptions.tsx 8618a055be1703f11b016d67f15
 src/frontend/src/components/options/ToolbarButtonsOptions.tsx 415f7d22ca43b96f9171e400f124cf5e0af329a9
 src/frontend/src/components/options/localJobs.ts 1c42ee43514a4093f54652fe18618718e73adb0e
 src/frontend/src/components/options/useLocalJobs.ts a1ac1da32cdee0bd04062794a9214614d700f0f8
-src/frontend/src/components/partition/DownloadInput.tsx 5b358140d90bfbcd458e6e44273e5f2c991e227a
+src/frontend/src/components/partition/DownloadInput.tsx 12c23bb5c5b8b01ce4ede62a60f27805f43a7fde
 src/frontend/src/components/partition/FaceOpsDialog.tsx 05eb5deedfb07d9afffa61abdbb38eb766a797a5
 src/frontend/src/components/partition/FeedBar.tsx cf68bfed9a1851e744da4570ce986b4067bbfc95
 src/frontend/src/components/partition/IgnorePanel.tsx 3b9a26a7cb35a40028101940bfc17dde8e8d68de
@@ -951,7 +951,7 @@ src/frontend/src/services/jobTracking.ts 5c40b2e0225b008d8099783afef4dfce147317b
 src/frontend/src/services/localBridge/logic.ts d9bfb1dba6c477694674d7c5c6302248b06a3b3d
 src/frontend/src/services/localViewer.ts c431b82a2a16095d5de47ad5a422419b3f217f26
 src/frontend/src/services/operationTracking.ts 5cd368216747855d40f8aa1dc33cde8460b5ac0d
-src/frontend/src/services/partitionFeed.ts 44566f88d41ec111235bfc9538c4efa5ecaf4182
+src/frontend/src/services/partitionFeed.ts ecd234aceb3c67497c4cc04ec78a542dddaf9542
 src/frontend/src/services/providerOptions.ts b0c8f275ee3f1ca9168de846d4513f6652453b58
 src/frontend/src/services/providerRescan.ts f07cd8951bba1edfd395384c76e7998a34911830
 src/frontend/src/services/savedGroups.ts 10d2c0b61e1a1af4e8f3fe2199006d7a3f7f03e1
