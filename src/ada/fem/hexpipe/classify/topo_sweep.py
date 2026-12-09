@@ -50,19 +50,21 @@ class SweepRule:
     roles: str = (
         "prism"  # "prism": prism.analyse (normal samples, inside probes); "spec": one normal per face, curved faces by their edges
     )
-    line_rel: float = (
-        0.25  # a line: the edge's mid within line_rel x vt (+ the point tolerance) of its chord's middle ...
-    )
-    line_inclusive: bool = False  # (the distance test is <= rather than <)
-    kernel_lines: bool = True  # ... or the kernel calls it a line
-    angled_planar_lines: bool = False  # ... or two planar faces of the cell meet on it at an angle
-    closed_collapse: str = (
-        "length"  # a closed virtual edge collapses when a line or: "length" < 4 vt | "mid" within 2 vt of its vertex
-    )
-    sorted_loops: bool = False  # face loops walked from the sorted edge list, else in curve order
+    # line_rel ... key_plane: the spec's reading, which the mesher adopted in hexpipe stage 6 (the gate and
+    # the subset mesh identically with either value; the mesher's old value is given as "was").
+    # a line: the edge's mid within line_rel x vt (+ the point tolerance) of its chord's middle (was 0.25) ...
+    line_rel: float = 0.5
+    line_inclusive: bool = True  # (the distance test is <= rather than <; was <)
+    kernel_lines: bool = False  # ... or the kernel calls it a line (was True)
+    angled_planar_lines: bool = True  # ... or two planar faces of the cell meet on it at an angle (was False)
+    # a closed virtual edge collapses when a line or: "length" < 4 vt | "mid" within 2 vt of its vertex (was length)
+    closed_collapse: str = "mid"
+    sorted_loops: bool = True  # face loops walked from the sorted edge list, else in curve order (was False)
     caps: str = "virtual"  # cap faces counted once per virtual face ("virtual") or per real face ("real")
-    thin: str = "extent"  # "extent": the prism's extent <= 2 vt; "caps": the span of the caps' merged vertices
-    key_plane: str = "largest"  # inner-edge keys slid onto the top face with the largest area | "most_edges"
+    # "extent": the prism's extent <= 2 vt; "caps": the span of the caps' merged vertices (was extent)
+    thin: str = "caps"
+    # inner-edge keys slid onto the top face with the largest area | "most_edges" (was largest)
+    key_plane: str = "most_edges"
     chord_lengths: bool = False  # a curved virtual edge's length: two chords through its mid, else the curve's length
     side_tilt_deg: float = SIDE_TILT_DEG
     seam_deg: float = SEAM_DEG
@@ -300,6 +302,22 @@ class VT:
         if self.rule.chord_lengths or L is None:
             return self._chords(self.ve_a[e], self.ve_b[e], mid)
         return float(L)
+
+    #: (c, n) -> (n, 3) points at equal parameter steps along real edge c, from its start to its end.
+    #: Set by the mesher (through the CAD backend); classification never samples curves.
+    sampler = None
+
+    def points(self, e, n):
+        """n+1 points along virtual edge e from a to b; a curved one through :attr:`sampler`, its ends
+        moved onto the virtual vertices."""
+        pa, pb = self.rep[self.ve_a[e]], self.rep[self.ve_b[e]]
+        t = np.linspace(0, 1, n + 1)[:, None]
+        if self.ve_curve[e] is None:
+            return pa + t * (pb - pa)
+        if self.sampler is None:
+            raise RuntimeError("a curved virtual edge needs a curve sampler (VT.sampler)")
+        X = np.asarray(self.sampler(self.ve_curve[e][0], n + 1), float).reshape(-1, 3)
+        return X + (1 - t) * (pa - X[0]) + t * (pb - X[-1])
 
     def _walk(self, es):
         """Order edge instances into closed loops [(ve, dir)]; closed edges are taken first at a vertex."""

@@ -131,12 +131,13 @@ class Kernel:
         return self.backend.deserialize_cells(text)
 
     # ---- shared topology
-    def cell_topology(self, cells: list, ids: list | None = None) -> dict:
+    def cell_topology(self, cells: list, ids: list | None = None, edge_handles: dict | None = None) -> dict:
         """The shared topology of ``cells`` as an ``ada.hexpipe/cell-topology@1`` dict. A face (edge,
         vertex) shared by two cells has one id; ids are dense and follow the cells' order. Faces carry
         their surface kind, centroid, area and normal (planar) or triangle-normal samples (curved);
         cells their mass properties and the inside probes of each face. ``ids``: the cells' ids
-        (default 0..n-1)."""
+        (default 0..n-1). ``edge_handles``: a dict filled with {edge id: its shape} (for
+        :meth:`edge_points`)."""
         bk = self.backend
         ids = list(range(len(cells))) if ids is None else list(ids)
         mp = self.mass_props(cells)
@@ -183,6 +184,8 @@ class Kernel:
                             ) < np.linalg.norm(np.subtract(vertices[vp[0]]["p"], info.start)):
                                 vp = vp[::-1]
                             ekey[ek] = len(edges)
+                            if edge_handles is not None:
+                                edge_handles[ekey[ek]] = e_
                             edges.append(
                                 {
                                     "id": ekey[ek],
@@ -229,6 +232,23 @@ class Kernel:
                 }
             )
         return {"schema": TOPOLOGY_SCHEMA, "vertices": vertices, "edges": edges, "faces": faces, "cells": out_cells}
+
+    def edge_points(self, edge, n: int, axis=None) -> np.ndarray:
+        """``n`` points (n, 3) at equal parameter steps along ``edge``, from its start to its end
+        (``CadBackend.edge_samples``). A closed circle on its own carries no plane: where the backend
+        cannot sample it, ``axis`` (its plane's normal; the sign is made canonical, so coaxial circles
+        run the same way) gives the points from its ``edge_infos``."""
+        try:
+            return np.asarray(self.backend.edge_samples(edge, int(n))[0], float).reshape(-1, 3)
+        except NotImplementedError:
+            if axis is None:
+                raise
+        from ada.cad.partition import samples_from_info
+
+        ax = np.asarray(axis, float)
+        if ax[int(np.argmax(np.abs(ax)))] < 0:
+            ax = -ax
+        return np.asarray(samples_from_info(self.backend.edge_infos(edge)[0], int(n), ax), float).reshape(-1, 3)
 
     def _normal_samples(self, face) -> np.ndarray:
         """Unit triangle normals of the face's tessellation (signs as wound), at most NORMAL_SAMPLES."""

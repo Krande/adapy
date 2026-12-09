@@ -2,8 +2,9 @@
 
 A run's ``report.json`` lists its changes -- ``adjustments`` (reconstruction, snapping, virtual
 topology, sketch fill ...), ``vcrevices.records`` (V-crevice fills), ``crevices`` (crevice fills)
-and ``geom_ops.records`` (the face operations' log); a hexpipe run adds ``cuts`` and ``conform``,
-whose records carry the rules' own ids (``partition.sweep_loop.cusp`` ...), grouped here by rule
+and ``geom_ops.records`` (the face operations' log); a hexpipe run adds ``cuts``, ``conform`` and
+``mesh``, whose records carry the rules' own ids (``partition.sweep_loop.cusp``, ``mesh.refused.quality``
+...), grouped here by rule
 family (:func:`algorithm_group`; the exact id is kept as ``algorithm_id``). The engine names each record's ``kind`` but
 not the algorithm behind it, nor whether it came from the user's journal. :func:`annotate_report`
 stamps every record with
@@ -80,6 +81,13 @@ ALGORITHMS: dict[str, tuple[str, tuple[str, ...]]] = {
         "Adjustment: coplanar snap refused or flagged",
         ("adjust.coplanar_snap.refused", "adjust.coplanar_snap.flagged"),
     ),
+    # the hexpipe mesher's ids (ada.fem.hexpipe.mesh.mesher.ALGORITHMS): an id below one
+    # (mesh.refused.<class>, mesh.refine.<source>) falls in its family's group
+    "mesh_sweep": ("Mesh: swept cells", ("mesh.sweep",)),
+    "mesh_cap": ("Mesh: cap fallbacks", ("mesh.cap",)),
+    "mesh_retry": ("Mesh: cell retries", ("mesh.retry",)),
+    "mesh_refused": ("Mesh: refused cells", ("mesh.refused",)),
+    "mesh_refine": ("Mesh: refine proposals", ("mesh.refine",)),
     "vcrevice_fill": ("V-crevice fill", ("v_crevice",)),
     "crevice_fill": ("Crevice fill", ("crevice", "crevice_fill")),
 }
@@ -169,8 +177,8 @@ def annotate_report(report: Any) -> Any:
     for i, row in enumerate(_rows(report.get("crevices"))):
         _stamp(row, "crevices", i, "crevice", applied)
         count(row)
-    # the hexpipe partition's cut records and conformity records (ids of their own, grouped)
-    for source, default in (("cuts", "cut"), ("conform", "conform")):
+    # the hexpipe partition's cut and conformity records and the mesher's (ids of their own, grouped)
+    for source, default in (("cuts", "cut"), ("conform", "conform"), ("mesh", "mesh")):
         for i, row in enumerate(_rows(report.get(source))):
             _stamp(row, source, i, default, applied)
             count(row)

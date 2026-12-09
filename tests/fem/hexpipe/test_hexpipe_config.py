@@ -271,12 +271,15 @@ KERNEL_IMPORTS = ("OCC", "gmsh", "adacpp", "ifcopenshell", "build123d", "cadquer
 def test_no_kernel_imports_and_no_env_reads_outside_from_env():
     for py in PKG.rglob("*.py"):
         text = py.read_text(encoding="utf-8")
+        # the mesher meshes with gmsh (its geometric questions still go to the CAD backend)
+        banned = [k for k in KERNEL_IMPORTS if not (k == "gmsh" and py.parent.name == "mesh")]
         for line in text.splitlines():
             s = line.strip()
             if s.startswith(("import ", "from ")):
-                assert not any(
-                    k in s.split() or any(w.startswith(k + ".") for w in s.split()) for k in KERNEL_IMPORTS
-                ), (py.name, s)
+                assert not any(k in s.split() or any(w.startswith(k + ".") for w in s.split()) for k in banned), (
+                    py.name,
+                    s,
+                )
         if py.name != "config.py":
             assert "os.environ" not in text and "getenv" not in text, py.name
     cfg_text = (PKG / "config.py").read_text(encoding="utf-8")

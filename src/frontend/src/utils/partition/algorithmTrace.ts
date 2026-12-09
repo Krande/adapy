@@ -47,6 +47,11 @@ export const ALGORITHMS: readonly AlgorithmDef[] = [
   { id: "partition_refused", label: "Partition: refused splits", kinds: ["partition.split.refused"] },
   { id: "adjust_coplanar_snap", label: "Adjustment: coplanar snap", kinds: ["adjust.coplanar_snap.applied"] },
   { id: "adjust_coplanar_refused", label: "Adjustment: coplanar snap refused or flagged", kinds: ["adjust.coplanar_snap.refused", "adjust.coplanar_snap.flagged"] },
+  { id: "mesh_sweep", label: "Mesh: swept cells", kinds: ["mesh.sweep"] },
+  { id: "mesh_cap", label: "Mesh: cap fallbacks", kinds: ["mesh.cap"] },
+  { id: "mesh_retry", label: "Mesh: cell retries", kinds: ["mesh.retry"] },
+  { id: "mesh_refused", label: "Mesh: refused cells", kinds: ["mesh.refused"] },
+  { id: "mesh_refine", label: "Mesh: refine proposals", kinds: ["mesh.refine"] },
 ];
 
 export const USER_GROUP = "user";
@@ -74,7 +79,7 @@ export function algorithmLabel(id: string): string {
   return ALGORITHMS.find((a) => a.id === id)?.label ?? id.replace(/_/g, " ");
 }
 
-export type ChangeSource = "adjustments" | "vcrevices" | "crevices" | "cuts" | "conform" | "journal";
+export type ChangeSource = "adjustments" | "vcrevices" | "crevices" | "cuts" | "conform" | "mesh" | "journal";
 
 export interface TraceChange {
   /** Stable within the run: the record's `change_id`, else `<source>:<index>`; a journal feature's id. */
@@ -169,6 +174,7 @@ export function traceChanges(report: Rec | null | undefined, journal: readonly J
   rows(report?.crevices).forEach((r, i) => out.push(change({ kind: "crevice", ...r }, "crevices", i, applied)));
   rows(report?.cuts).forEach((r, i) => out.push(change({ kind: "cut", ...r }, "cuts", i, applied)));
   rows(report?.conform).forEach((r, i) => out.push(change({ kind: "conform", ...r }, "conform", i, applied)));
+  rows(report?.mesh).forEach((r, i) => out.push(change({ kind: "mesh", ...r }, "mesh", i, applied)));
   for (const f of journal) {
     if (!f.enabled) continue;
     const p = f.params as Rec;

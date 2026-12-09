@@ -217,6 +217,19 @@ class MeshConfig:
     close_gap: bool = _f(True, "TOPO_CLOSE_GAP")
     side_stack: bool = _f(True, "TOPO_SIDE_STACK")
     refine_cuts: bool = _f(True, "TOPO_REFINE_CUTS", "turn mesher refusals into cut proposals")
+    order: int = _f(2, None, "2: second order (hex20 / wedge15, serendipity); 1: linear")
+    surface_algorithm: int = _f(6, None, "gmsh Mesh.Algorithm of the free cap meshes")
+    recombine_algorithm: int = _f(2, None, "gmsh Mesh.RecombinationAlgorithm of the free cap meshes")
+    threads: int = _f(1, None, "gmsh threads")
+    interface_check: typing.Literal["geometric", "shared_face"] = _f(
+        "geometric",
+        None,
+        "the strict node check after meshing: geometric = an unpaired element face whose outside lies in another"
+        " meshed cell; shared_face = only on the faces two cells share in the topology (the prototype's check)",
+    )
+
+    def __post_init__(self):
+        _check_literal(self, "interface_check")
 
 
 @dataclass(frozen=True)
@@ -408,6 +421,12 @@ def _parse(tp, raw: str, name: str):
             return tuple(json.loads(text))
         return tuple(s.strip() for s in text.split(",") if s.strip())
     return text
+
+
+def _check_literal(obj, name: str) -> None:
+    allowed = typing.get_args(typing.get_type_hints(type(obj))[name])
+    if getattr(obj, name) not in allowed:
+        raise ValueError(f"{type(obj).__name__}.{name}={getattr(obj, name)!r}: one of {list(allowed)}")
 
 
 def _coerce(tp, value):

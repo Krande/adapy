@@ -174,3 +174,54 @@ pairs and those with a mismatched face).
 The conformity verbs on `CadBackend` are `copy_shapes`, `fuse_unify`, `serialize_cells` and
 `deserialize_cells`; `PartitionState` adds `has`, `remove`, `replace`, `bbox`, `centroid`,
 `shared_face_area`, `face_count` and `face_area`.
+
+## Mesh
+
+`mesh.mesh_cells(bodies, kernel, cfg, dirs=..., thickness=..., vetoed=...)` meshes the cells of
+`{body: its cells as one BREP text, or shapes}` into a `HexMesh` (second order by default:
+hex20 and wedge15; `MeshConfig.order = 1` gives hex8 and wedge6; `mesh.export.write_inp` writes
+an Abaqus input). gmsh is the mesher only: it is started in `mesh.gmsh_session` and nowhere else.
+The CAD backend answers every geometric question: the shared cell topology
+(`Kernel.cell_topology`), curve samples (`CadBackend.edge_samples`; ada-cpp evaluates every curve
+type natively from 0.57) and point classification.
+
+Each cell is read with the `MESHER` sweep rule (`classify.topo_sweep`, the virtual topology of
+`MeshConfig.vt`), its edges are seeded so that every side face balances, and the side faces are
+structured before any cap is meshed. A swept cell's source cap is meshed free by gmsh
+(`surface_algorithm`, `recombine_algorithm`) and swept layer by layer to the target cap; a cap a
+neighbour has meshed already is reused node for node. A cell whose swept elements fail the quality
+gate (`min_scaled_jacobian`, `max_aspect_ratio`) is tried again from the other cap and then, with
+`cell_retry`, with the cap's bad elements repaired, another algorithm and a triangle cap
+(`cell_retry_tri`).
+
+gmsh's free cap mesh depends on how the cap is handed to it: the order in which the curves are
+made, their sense, where each loop starts and the plane's origin. These all follow the geometry,
+not the cells' order or ids: curves are made in a canonical geometric order and sense, loops run
+counter-clockwise from their first curve, and the origin is the smallest boundary node. So the mesh
+is the same for any order of the bodies and cells. Builds of the same gmsh version can still mesh
+the same cap differently (the PyPI wheel and the conda-forge build of 4.15.2 do), so compare meshes
+from one gmsh build only.
+
+A cell the mesher cannot mesh is left out and recorded as `mesh.refused.<class>`
+(`REFUSAL_CLASSES`: `no_direction`, `topology`, `seed_cycle`, `seed`, `quality`, `caps`,
+`nonconformal`, ...). With `refine_cuts` it proposes cuts for the cell (`mesh.refine.<source>`),
+which the refine rounds apply. Retries, flips and cap fallbacks have their own ids
+(`mesh.retry.*`, `mesh.sweep.flip`, `mesh.cap.recombine_fallback`). The mesh records are traced with
+the partition records (`mesh_sweep`, `mesh_cap`, `mesh_retry`, `mesh_refused`, `mesh_refine`).
+
+After meshing, a strict node check runs (`MeshConfig.interface_check`):
+
+| mode | an element face has no partner when |
+|---|---|
+| `geometric` (default) | it is used by one element only and its outside (a small step off the face) lies in another meshed cell |
+| `shared_face` | it lies on a face two meshed cells share in the topology (on both cells' boundaries and on that face) and is used by one element only; cells whose touching faces are not shared (not glued) are not checked |
+
+Of two cells whose shared face does not match node for node, the smaller one is taken out of the
+mesh (`nonconformal`), and the check is made again. `geometric` can find cracks between cells that
+touch without being glued, so it can remove more cells than `shared_face`. The report's
+`interface_mesh_check` gives the faces two meshed cells share, the pairs and the faces without a
+partner.
+
+Holes that are a single closed edge (a full circle) are kept in the cap, and the hole's
+cylindrical face is a side face with its seam. A cell with such a hole is meshed when the sweep
+gives good elements. If not, it is refused for quality and the mesher proposes cuts.
