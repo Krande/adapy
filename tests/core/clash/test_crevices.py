@@ -14,6 +14,8 @@ import pytest
 from ada.clash.crevices import CreviceOptions, find_crevices, planar_faces
 
 CASES = pathlib.Path(__file__).parents[3] / "src/frontend/src/__tests__/topo/fixtures/crevice_cases.json"
+if not CASES.exists():  # the packaged test run (conda recipe) ships tests/ but not src/frontend
+    pytest.skip("frontend fixtures not in this checkout", allow_module_level=True)
 DOC = json.loads(CASES.read_text(encoding="utf-8"))
 OPTS = CreviceOptions.from_mm(1000.0, DOC["options"]["max_gap_mm"], DOC["options"]["max_angle_deg"])
 
