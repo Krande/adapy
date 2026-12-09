@@ -18,9 +18,15 @@ import os
 import pathlib
 from typing import Any, Mapping, Protocol, runtime_checkable
 
-from ada.comms.rest import partition_feed as pf
-
 GEOM_OPS_FILE = "geom_ops.json"
+
+
+def _pf():
+    """The feed's file layout (:mod:`ada.comms.rest.partition_feed`), imported on use: model code does
+    not import ada.comms at module level."""
+    from ada.comms.rest import partition_feed
+
+    return partition_feed
 
 
 @runtime_checkable
@@ -59,8 +65,8 @@ class FeedStore(Protocol):
 
 
 def _check_run_id(run_id: str) -> None:
-    if not pf._RUN_ID.match(run_id or ""):
-        raise pf.FeedError(f"not a run id: {run_id!r}")
+    if not _pf()._RUN_ID.match(run_id or ""):
+        raise _pf().FeedError(f"not a run id: {run_id!r}")
 
 
 def _atomic_write(path: pathlib.Path, data: bytes) -> None:
@@ -80,34 +86,34 @@ class DirFeedStore:
         return f"DirFeedStore({str(self.root)!r})"
 
     def list_runs(self) -> list[dict]:
-        return pf.list_runs(self.root)
+        return _pf().list_runs(self.root)
 
     def read_run_file(self, run_id: str, name: str) -> bytes:
-        path, _ = pf.run_file(self.root, run_id, name)
+        path, _ = _pf().run_file(self.root, run_id, name)
         return path.read_bytes()
 
     def put_run_file(self, run_id: str, name: str, data: bytes) -> None:
         _check_run_id(run_id)
-        if name not in pf.RUN_FILES:
-            raise pf.FeedError(f"not a run file: {name!r}")
+        if name not in _pf().RUN_FILES:
+            raise _pf().FeedError(f"not a run file: {name!r}")
         _atomic_write(self.root / "runs" / run_id / name, bytes(data))
 
     def finish_run(self, run_id: str) -> None:
         _check_run_id(run_id)
-        _atomic_write(self.root / "runs" / run_id / pf.DONE, b"")
+        _atomic_write(self.root / "runs" / run_id / _pf().DONE, b"")
 
     def read_excludes(self) -> dict:
-        return pf.read_excludes(self.root)
+        return _pf().read_excludes(self.root)
 
     def update_excludes(self, body: Mapping, user: str | None = None) -> dict:
-        return pf.update_excludes(self.root, body, user)
+        return _pf().update_excludes(self.root, body, user)
 
     def journal_runs(self) -> list[str]:
         jroot = self.root / "journal"
         if not jroot.is_dir():
             return []
         return sorted(
-            p.name for p in jroot.iterdir() if p.is_dir() and pf._RUN_ID.match(p.name) and any(p.glob("*.json"))
+            p.name for p in jroot.iterdir() if p.is_dir() and _pf()._RUN_ID.match(p.name) and any(p.glob("*.json"))
         )
 
     def read_journal(self, run_id: str) -> list[tuple[str, dict]]:
@@ -123,7 +129,7 @@ class DirFeedStore:
         return out
 
     def write_journal(self, run_id: str, body: Mapping, user: str | None = None) -> dict:
-        return pf.write_feedback(self.root, run_id, body, user)
+        return _pf().write_feedback(self.root, run_id, body, user)
 
     def read_geom_ops(self) -> list[dict]:
         doc = _read(self.root / GEOM_OPS_FILE)
