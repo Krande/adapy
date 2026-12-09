@@ -2168,6 +2168,7 @@ class AdacppBackend:
         "tighten_tolerance": ("tighten_tolerance", "max_tolerance"),
         "partition_state": ("PlateState", "general_fuse", "plane_section", "shell_closed"),
         "edge_infos": ("analyze_edge_validity",),
+        "edge_samples": ("edge_samples",),
         "copy_shapes": ("copy_shapes",),
         "fuse_unify": ("fuse_unify",),
         "serialize_cells": ("PlateState",),
@@ -2334,11 +2335,17 @@ class AdacppBackend:
         return out
 
     def edge_samples(self, shape: ShapeHandle, n: int = 5) -> "list[np.ndarray]":
-        # n points at equal parameter steps per edge (``edges`` order), from the edge analysis: exact
-        # for lines and circles; other curves raise (no curve evaluator binding in adacpp.cad yet).
-        from ada.cad.partition import generic_edge_samples
+        # n points at equal parameter steps per edge (``edges`` order). ada-cpp >= 0.57 evaluates every
+        # curve type natively; an older build falls back to the edge analysis (exact for lines and
+        # circles, other curves raise).
+        import numpy as np
 
-        return generic_edge_samples(self, shape, n)
+        native = getattr(self._cad, "edge_samples", None)
+        if native is None:
+            from ada.cad.partition import generic_edge_samples
+
+            return generic_edge_samples(self, shape, n)
+        return [np.asarray(pts, dtype=float).reshape(-1, 3) for pts in native(shape, int(n))]
 
     def check_shape(self, shape: ShapeHandle) -> ShapeCheck:
         from ada.cad.partition import generic_check_shape

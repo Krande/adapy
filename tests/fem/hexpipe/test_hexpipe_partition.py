@@ -145,7 +145,7 @@ def test_mirror_twins_share_cuts(kernel):
 
 def test_oblique_hole_ellipse_edges(kernel):
     """A plate with an oblique round hole: the hole's rims on the caps are ellipses. Sampling them
-    needs the backend's curve evaluator; adacpp has none yet (blocked on its curve-evaluation binding)."""
+    needs the backend's curve evaluator (adacpp: native ``edge_samples``, ada-cpp >= 0.57)."""
     from ada.geom.booleans import BoolOpEnum
 
     bk = kernel.backend
@@ -155,8 +155,6 @@ def test_oblique_hole_ellipse_edges(kernel):
     m[:3, 3] = [1.0, 0.5 + 0.5 * np.sin(a), -0.5 * np.cos(a) + 0.05]
     hole = bk.transform(bk.make_cylinder(0.1, 1.0), m)
     s = bk.boolean(BoolOpEnum.DIFFERENCE, _box(bk, 2, 1, 0.1), hole)
-    if kernel.name == "adacpp":
-        pytest.xfail("blocked: adacpp has no curve evaluator for ellipse / spline edges (curve-evaluation binding)")
     r = run_plate_job(PlateJob("holed plate", kernel.to_brep([s]), (0, 0, 1)), kernel)
     assert r.volume_out == pytest.approx(r.volume_in, rel=1e-6)
 
