@@ -37,6 +37,7 @@ from typing import Any, Literal, Protocol
 
 from ada.config import logger
 
+from .file_records import UnreadableRecord, read_record
 from .scope import Scope
 from .storage import Storage
 
@@ -335,16 +336,14 @@ class FileCatalogStore:
 
     async def _load(self, scope: Scope, kind: CatalogKind, entry_id: str) -> dict | None:
         """The record, archived or not; ``None`` when absent, malformed or out of scope. The id is read
-        as postgres reads a uuid (its case does not matter); the file is the lower-case spelling."""
+        as postgres reads a uuid (its case does not matter); the file is the lower-case spelling. A
+        file that is there but cannot be read raises :class:`~.file_records.UnreadableRecord`."""
         try:
             entry_id = str(uuid.UUID(str(entry_id)))
         except ValueError:
             return None
-        try:
-            record = json.loads(await self.storage.get_bytes(scope, self._key(kind, entry_id)))
-        except Exception:
-            return None
-        if not isinstance(record, dict) or not _in_scope(record, scope) or record.get("id") != entry_id:
+        record = await read_record(self.storage, scope, self._key(kind, entry_id))
+        if record is None or not _in_scope(record, scope) or record.get("id") != entry_id:
             return None
         return record
 
@@ -355,22 +354,21 @@ class FileCatalogStore:
     async def _write(self, scope: Scope, kind: CatalogKind, record: dict) -> None:
         await self.storage.put_bytes(scope, self._key(kind, record["id"]), json.dumps(record).encode("utf-8"))
 
-    async def _all(self, scope: Scope, kind: CatalogKind, *, strict: bool = False) -> list[dict]:
-        """Every record of the catalog, archived ones included. A listing that fails reads as empty,
-        or raises with ``strict`` (the seeding must not take a failed listing for an empty catalog)."""
+    async def _all(self, scope: Scope, kind: CatalogKind) -> list[dict]:
+        """Every record of the catalog, archived ones included. A listing that fails raises: read as
+        empty, it let a create take a slug a record already had, and the seeding write the defaults
+        into a catalog that was not empty. A record that cannot be read is logged and left out."""
         prefix = self._dir(kind)
         out: list[dict] = []
-        try:
-            entries = await self.storage.list_prefix(scope, prefix)
-        except Exception:
-            if strict:
-                raise
-            return out
-        for entry in entries:
+        for entry in await self.storage.list_prefix(scope, prefix):
             name = entry.key[len(prefix) :] if entry.key.startswith(prefix) else ""
             if "/" in name or not name.endswith(".json"):
                 continue
-            record = await self._load(scope, kind, name[: -len(".json")])
+            try:
+                record = await self._load(scope, kind, name[: -len(".json")])
+            except UnreadableRecord as exc:
+                logger.warning("catalog store: skipping an unreadable %s record (%s)", kind, exc)
+                continue
             if record is not None:
                 out.append(record)
         return out
@@ -402,7 +400,7 @@ class FileCatalogStore:
         """Write the defaults into a catalog that has no entry at all (archived included)."""
         async with _LOCK:
             try:
-                if await self._all(scope, kind, strict=True):
+                if await self._all(scope, kind):
                     return
             except Exception:  # noqa: BLE001 -- a listing that failed is not an empty catalog
                 logger.exception("catalog store: could not list the %s catalog of %s; not seeding it", kind, scope)
@@ -575,7 +573,7 @@ class FileCatalogStore:
         return hashlib.sha256(f"eq:{_md5(eq)}|sy:{_md5(sy)}".encode("utf-8")).hexdigest()[:16]
 
 
-def catalog_store(pool: Any, storage: Storage, *, local: bool = True) -> CatalogStore | None:
+def catalog_store(pool: Any, storage: Storage, *, local: bool) -> CatalogStore | None:
     """Postgres when this server has a pool; the scope's storage when it has none AND
     runs its jobs in-process (``local``: no queue); else None (the routes answer 503).
     Same rule, same reason as :func:`..procedural_store.procedural_store`."""

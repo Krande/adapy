@@ -73,7 +73,11 @@ def start_serving(
     force_ws=False,
     gltf_buffer_postprocessor=None,
     gltf_tree_postprocessor=None,
+    daemon: bool = True,
 ) -> tuple[socketserver.ThreadingTCPServer, threading.Thread] | None:
+    """Serve the viewer. ``non_blocking`` serves from a thread and returns ``(server, thread)``;
+    ``daemon=False`` keeps that thread, and so the process, alive after the caller's code ends (a
+    script that shows a model keeps serving the page it opened)."""
     rr = RendererReact()
     web_dir = rr.local_html_path.parent
     if renderer_obj is None:
@@ -111,7 +115,7 @@ def start_serving(
         server.serve_forever()
 
     if non_blocking:
-        server_thread = threading.Thread(target=start_server, daemon=True)
+        server_thread = threading.Thread(target=start_server, daemon=daemon)
         server_thread.start()
         return server, server_thread
     else:

@@ -162,12 +162,17 @@ class RendererReact:
         force_ws=False,
         gltf_buffer_postprocessor=None,
         gltf_tree_postprocessor=None,
+        open_browser: bool = True,
     ):
-        """This starts a web server to serve the HTML viewer"""
+        """Serve the HTML viewer and open it in the browser; returns ``(server, thread)``.
+
+        The caller's code goes on: the page is served from a thread. That thread is not a daemon,
+        so a script that ends after showing a model keeps serving the page until it is stopped
+        (Ctrl+C), instead of closing it before the browser has loaded it. A port in use (an earlier
+        show still serving) gives way to a free one."""
         from ada.comms.web.serve import start_serving
 
-        return start_serving(
-            web_port=web_port,
+        kwargs = dict(
             ws_port=ws_port,
             unique_id=target_id,
             embed_trimesh_scene=embed_trimesh_scene,
@@ -176,7 +181,16 @@ class RendererReact:
             force_ws=force_ws,
             gltf_buffer_postprocessor=gltf_buffer_postprocessor,
             gltf_tree_postprocessor=gltf_tree_postprocessor,
+            non_blocking=True,
+            auto_open=open_browser,
+            daemon=False,
         )
+        try:
+            return start_serving(web_port=web_port, **kwargs)
+        except OSError:
+            if not web_port:
+                raise
+            return start_serving(web_port=0, **kwargs)
 
     def get_notebook_renderer_widget(
         self,

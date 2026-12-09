@@ -99,7 +99,7 @@ def _member(raw: Any, index: int) -> dict:
         # identity into two cache entries.
         path = []
     elif path and path[-1] != element:
-        # The same refusal `selection_export.find_selection` makes, made here so it is a 400 on the
+        # The same refusal `ada.core.model_selection.find_selection` makes, made here so it is a 400 on the
         # request rather than a warning two polls later.
         raise GroupError(f"{where}.path {path!r} does not end at its element {element!r}")
     return {"target": target, "element": element, "path": path}

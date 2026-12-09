@@ -82,6 +82,8 @@ COPY src/ada/core/takeoff_tables.py /app/src/ada/core/takeoff_tables.py
 # ada.core.source_formats -- imported at module level by ada.comms.rest.converters.{registry,keys}.
 # See the matching COPY in Dockerfile.viewer.
 COPY src/ada/core/source_formats.py /app/src/ada/core/source_formats.py
+# ada.core.model_selection -- re-exported at module level by ada.comms.rest.selection_export.
+COPY src/ada/core/model_selection.py /app/src/ada/core/model_selection.py
 # ada.plugins -- the backend-plugin registry (see Dockerfile.viewer).
 COPY src/ada/plugins/ /app/src/ada/plugins/
 # ada.simulation -- the simulation-provider interface and run record (see Dockerfile.viewer).

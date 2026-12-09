@@ -19,6 +19,7 @@ from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job, JobQueue
 from ..storage import Storage
 from ..subprocess_convert import IsolatedConvertResult, run_isolated_convert
 from ..worker.audit import _audit_done
+from ..worker.cancel import is_cancelled
 from .registry import JobContext, SourceFormatHandler, SyntheticFormatHandler
 
 
@@ -113,12 +114,7 @@ async def _run_parity_validation(
     suffix = pathlib.PurePosixPath(job.source_key).suffix.lower()
 
     async def _cancel_check() -> bool:
-        if db_pool is None:
-            return False
-        try:
-            return await db_module.audit_is_cancelled(db_pool, job_id)
-        except Exception:
-            return False
+        return await is_cancelled(queue, db_pool, job_id)
 
     # FEM sources take the produced-files geometry-invariant path: fetch each already-
     # produced output blob to a worker-local tempfile BEFORE forking (the child can't

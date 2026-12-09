@@ -581,7 +581,7 @@ async def _run() -> None:
         #
         # Best-effort: no pool means no audit row to consult, and a
         # failed query must not stop a worker from doing its job.
-        if await _should_skip_cancelled(db_pool, job_id):
+        if await _should_skip_cancelled(db_pool, job_id, queue):
             logger.info("worker: job %s was cancelled before it started — dropping", job_id)
             await msg.ack()
             return

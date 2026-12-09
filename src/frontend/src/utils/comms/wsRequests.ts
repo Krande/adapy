@@ -138,6 +138,20 @@ export class RequestCorrelator {
     }
   }
 
+  // Rejects the request `payload` carries the id of, if it is still pending: for a transport whose
+  // send resolves before it knows the outcome (RESTComms posts in the background), so a failed POST
+  // settles its request at once instead of at the timeout. A payload without an id, or one that
+  // cannot be read, has no request to fail.
+  failPayload(payload: Uint8Array, err: unknown): void {
+    let requestId: string | null = null;
+    try {
+      requestId = requestIdOf(Message.getRootAsMessage(new flatbuffers.ByteBuffer(payload)));
+    } catch (_) {
+      return;
+    }
+    if (requestId !== null) this.fail(requestId, err);
+  }
+
   private take(requestId: string): Pending | undefined {
     const entry = this.pending.get(requestId);
     if (!entry) return undefined;

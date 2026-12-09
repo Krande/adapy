@@ -32,9 +32,7 @@ router = APIRouter()
 def _catalog_store(request: Request, ctx: RestContext):
     """The scope catalogs to overlay (postgres, or a local viewer's files), or None when
     this server has none (a queue but no database): the listings are then code + worker."""
-    from ..catalog_store import catalog_store
-
-    return catalog_store(getattr(request.app.state, "db_pool", None), ctx.storage, local=not ctx.queue.enabled)
+    return ctx.stores.catalog()
 
 
 # Plugin jobs an admin must be to enqueue, named by plugin id. Admin-only to

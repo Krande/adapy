@@ -534,7 +534,7 @@ async def _preliminary_stale_reason(ctx: RestContext, job_id: str) -> str | None
     # A queue-less server bakes in-process (local_jobs.start_fea_job): its job is there.
     local = local_jobs.registry.get(job_id)
     if local is not None:
-        if local.status == "running":
+        if local.status in local_jobs.ACTIVE_STATUSES:
             return None
         return f"preliminary manifest of a bake that is not running ({local.status})"
     try:

@@ -34,6 +34,9 @@ from ada.comms.rest.config import (  # noqa: E402
     Settings,
 )
 
+# Providers registered and readers patched in this process: the jobs must run here to see them.
+pytestmark = pytest.mark.usefixtures("inline_local_jobs")
+
 REPO = Path(__file__).resolve().parents[3]
 STEP_FIXTURE = REPO / "files" / "step_files" / "plate_1_flat.stp"
 
@@ -111,7 +114,7 @@ def _wait_done(client, job_id, *, timeout_s=30.0) -> dict:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         status = client.get(f"/api/convert/{job_id}").json()
-        if status["status"] != "running":
+        if status["status"] not in ("queued", "running"):
             return status
         time.sleep(0.05)
     raise AssertionError(f"job {job_id} did not finish in {timeout_s}s: {status}")
@@ -150,6 +153,8 @@ def test_clash_check_finds_the_girder_gusset_joint(client_and_scope, ifc_source_
     assert len(result["joints"]) == 1
     assert result["joints"][0]["type_key"].startswith("2|BEAM:I:GIRDER")
     assert "builtin.girder_gusset" in [a["spec"] for a in result["joints"][0]["applicable"]]
+    # The worker's own handler ran it, so the document says what a worker's does.
+    assert result["provenance"]["adapy_version"]
 
 
 def test_a_repeat_request_is_a_cache_hit_with_no_job(client_and_scope, ifc_source_key):

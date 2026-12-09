@@ -21,7 +21,6 @@ is where the model came from, because ``clash_check_from_asset_node`` stamps the
 
 from __future__ import annotations
 
-import json
 import pathlib
 import shutil
 import traceback as tb_module
@@ -29,6 +28,8 @@ import traceback as tb_module
 from ada.clash import ClashOptions
 from ada.config import logger
 
+from .. import job_work
+from ..job_work import WorkContext, job_claim
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job
 from ..worker.audit import _audit_done
 from ..worker.settings import read_clash_timeout_s
@@ -48,8 +49,6 @@ class ClashCheckAssetHandler(SyntheticFormatHandler):
     kind = CLASH_CHECK_ASSET_KIND
 
     async def run(self, job: Job, ctx: JobContext) -> None:
-        from ada.clash.from_asset import clash_check_from_asset_node
-
         opts = job.conversion_options or {}
         collection = str(opts.get("collection") or "")
         subject = str(opts.get("subject") or "")
@@ -59,30 +58,12 @@ class ClashCheckAssetHandler(SyntheticFormatHandler):
             await _audit_done(ctx.db_pool, job.job_id, "error", msg, ctx.started_at)
             return
 
-        options = _options_from(opts.get("options"))
-        revision = opts.get("revision") or None
-        node = opts.get("node") or None
+        claim = job_claim(job)
 
         def _work(out_dir: pathlib.Path, storage, progress) -> None:
-            # The provider reads its own source through the storage facade, which is why the
-            # handler hands a facade over rather than any bytes: what it needs, and how much of
-            # it, is the provider's business and core does not model it. In the killable child
-            # that facade is served by the parent (``clash_isolation.ChildStorage``).
-            progress("clash", 0.4)
-            document = clash_check_from_asset_node(
-                collection=collection,
-                subject=subject,
-                storage=storage,
-                revision=revision,
-                node=node,
-                options=options,
-            )
-            (out_dir / "result.json").write_bytes(json.dumps(document).encode("utf-8"))
+            for name, data in job_work.clash_check_asset(claim, storage, progress, WorkContext()).items():
+                (out_dir / name).write_bytes(data)
 
-        # A failure names the two absences worth telling apart in the message rather than in the
-        # status: no published manifest for the subject, and no reader for its provider in THIS
-        # process -- the second means the check was routed to a pool that cannot serve the
-        # format, which is a deployment fact and not a bad model.
         out_dir = await run_clash_work(
             _work,
             job=job,
@@ -102,7 +83,7 @@ class ClashCheckAssetHandler(SyntheticFormatHandler):
             await ctx.storage.put_bytes(
                 ctx.scope,
                 job.derived_key,
-                (out_dir / "result.json").read_bytes(),
+                (out_dir / "result").read_bytes(),
                 content_encoding="gzip",
             )
         except Exception as exc:

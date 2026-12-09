@@ -96,7 +96,7 @@ def _wait(client, job_id, *, timeout_s=60.0) -> dict:
     status = None
     while time.monotonic() < deadline:
         status = client.get(f"/api/convert/{job_id}").json()
-        if status["status"] != "running":
+        if status["status"] not in ("queued", "running"):
             return status
         time.sleep(0.05)
     raise AssertionError(f"job {job_id} did not finish in {timeout_s}s: {status}")

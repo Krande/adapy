@@ -23,6 +23,7 @@ from .. import subprocess_convert
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job, JobQueue
 from ..storage import Storage
 from ..worker.audit import _audit_done
+from ..worker.cancel import is_cancelled
 from .registry import JobContext, SourceFormatHandler, SyntheticFormatHandler
 
 
@@ -310,13 +311,9 @@ async def _run_fea_artefact_bake(
                         await _on_progress("baking", heartbeat_progress["value"])
                     except Exception:
                         logger.exception("worker: heartbeat update failed")
-                    if db_pool is not None and not cancelled["flag"]:
-                        try:
-                            if await db_module.audit_is_cancelled(db_pool, job_id):
-                                logger.info("worker: job %s cancelled mid-bake; stopping", job_id)
-                                cancel()
-                        except Exception:
-                            logger.debug("worker: mid-bake cancel check failed for %s", job_id, exc_info=True)
+                    if not cancelled["flag"] and await is_cancelled(queue, db_pool, job_id):
+                        logger.info("worker: job %s cancelled mid-bake; stopping", job_id)
+                        cancel()
                 else:
                     return
 

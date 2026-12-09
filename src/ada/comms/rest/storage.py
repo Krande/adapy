@@ -572,9 +572,12 @@ class Storage:
 
         Auto-decompresses if the stored bytes start with the gzip magic
         marker, regardless of whether the backend kept Content-Encoding
-        metadata.
+        metadata. Raises FileNotFoundError when the key is missing.
         """
-        result = await self._store.get_async(self._full_key(scope, key))
+        try:
+            result = await self._store.get_async(self._full_key(scope, key))
+        except _ObstoreNotFound as exc:
+            raise FileNotFoundError(f"object not found: {key}") from exc
         raw = bytes(await result.bytes_async())
         if raw[:2] == _GZIP_MAGIC:
             return gzip.decompress(raw)

@@ -99,12 +99,21 @@ const changed = () => {
 // A gated command comes and goes with its plugin's switch: menus and the palette list again.
 subscribePluginAccess(changed);
 
-export function registerCommand(spec: CommandSpec, owner: string): void {
+/**
+ * Register a command. Its owner may register the same id again (a shell re-installed, core's own
+ * commands set up once more) and replaces it; an id a DIFFERENT owner holds is refused (false,
+ * with a warning), so a plugin cannot take over core's command or another plugin's.
+ */
+export function registerCommand(spec: CommandSpec, owner: string): boolean {
   if (!spec.id) {
     console.warn("[layout] registerCommand called without an id; ignored");
-    return;
+    return false;
   }
   const had = _commands.get(spec.id);
+  if (had && had.owner !== owner) {
+    console.warn(`[layout] command "${spec.id}" is registered by "${had.owner}"; "${owner}"'s ignored`);
+    return false;
+  }
   if (had?.keys) unregisterShortcut(`cmd:${spec.id}`);
   if (spec.access) noteGatedRegistration();
   _commands.set(spec.id, { ...spec, owner });
@@ -116,6 +125,7 @@ export function registerCommand(spec: CommandSpec, owner: string): void {
     );
   }
   changed();
+  return true;
 }
 
 export function unregisterCommand(id: string): void {

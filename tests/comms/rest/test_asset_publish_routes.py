@@ -124,7 +124,7 @@ def _poll_done(client, job_id: str, *, timeout_s: float = 10.0) -> dict:
     status = None
     while time.monotonic() < deadline:
         status = client.get(f"/api/convert/{job_id}").json()
-        if status.get("status") != local_jobs.STATUS_RUNNING:
+        if status.get("status") not in local_jobs.ACTIVE_STATUSES:
             return status
         time.sleep(0.02)
     raise AssertionError(f"job {job_id} did not finish in {timeout_s}s: {status}")

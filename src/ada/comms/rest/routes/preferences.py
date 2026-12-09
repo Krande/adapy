@@ -19,6 +19,8 @@ import re
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from ada.config import logger
+
 from .. import auth as auth_module
 from .. import db as db_module
 from ..auth import User
@@ -51,17 +53,25 @@ def preference_file_key(sub: str, key: str) -> str:
 class _Prefs:
     """The caller's preferences: postgres when there is a pool, the storage files when not."""
 
-    def __init__(self, request: Request, ctx: RestContext, user: User) -> None:
-        self.pool = getattr(request.app.state, "db_pool", None)
+    def __init__(self, ctx: RestContext, user: User) -> None:
+        self.pool = ctx.stores.pool
         self.storage = ctx.storage
         self.sub = user.sub
 
     async def get(self, key: str) -> object | None:
         if self.pool is not None:
             return await db_module.get_user_preference(self.pool, self.sub, key)
+        file_key = preference_file_key(self.sub, key)
         try:
-            return json.loads(await self.storage.get_bytes(Scope.shared(), preference_file_key(self.sub, key)))
-        except Exception:
+            raw = await self.storage.get_bytes(Scope.shared(), file_key)
+        except FileNotFoundError:
+            return None  # never set
+        try:
+            return json.loads(raw)
+        except ValueError:
+            # A damaged file reads as unset (the next save rewrites it whole); a storage that
+            # cannot be read is an error, not an empty preference that a save would then replace.
+            logger.warning("preferences: %s is not JSON; treating it as unset", file_key)
             return None
 
     async def set(self, key: str, value: object) -> None:
@@ -91,7 +101,7 @@ async def api_get_preference(
 ) -> JSONResponse:
     """``{key, value}``, ``value`` null when the caller has stored nothing under ``key``."""
     check_preference_key(key)
-    return JSONResponse({"key": key, "value": await _Prefs(request, ctx, user).get(key)})
+    return JSONResponse({"key": key, "value": await _Prefs(ctx, user).get(key)})
 
 
 @router.put("/me/preferences/{key}")
@@ -104,7 +114,7 @@ async def api_put_preference(
     """Replace the caller's value under ``key``. Body: ``{"value": <any JSON>}``; a null value
     removes it."""
     check_preference_key(key)
-    prefs = _Prefs(request, ctx, user)
+    prefs = _Prefs(ctx, user)
     try:
         body = await request.json()
     except ValueError as exc:
@@ -130,4 +140,4 @@ async def api_delete_preference(
 ) -> JSONResponse:
     """``{removed}``: whether the caller had a value under ``key``."""
     check_preference_key(key)
-    return JSONResponse({"removed": await _Prefs(request, ctx, user).delete(key)})
+    return JSONResponse({"removed": await _Prefs(ctx, user).delete(key)})

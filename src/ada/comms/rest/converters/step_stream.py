@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from ada.core.file_system import new_temp_path
 
+from . import engine_record
 from .ada_export import _via_ada
 from .mesh_step import _via_ada_to_step
 from .pipelines import _native_track_for_engine
@@ -49,14 +50,17 @@ def _via_step_stream_to_step(
         try:
             stats = native_step_to_step(src_path, out_path, on_progress=on_progress)
             logger.info("native STEP->STEP: %s", stats)
+            engine_record.ran("adacpp:native STEP writer", stats)
             return out_path
         except Exception as exc:  # noqa: BLE001 - degrade to the Python AP242 writer
             logger.warning("native STEP->STEP failed (%s); falling back to per-solid Python", exc)
+            engine_record.fell_back("adacpp:native STEP writer", "python STEP writer", exc)
 
     from ada.cadit.step.write.stream_step_to_step import stream_step_to_step
 
     stats = stream_step_to_step(src_path, out_path, on_progress=on_progress)
     logger.info("stream STEP->STEP (python): %s", stats)
+    engine_record.ran("python STEP writer", stats)
     return out_path
 
 
@@ -83,9 +87,12 @@ def _via_ifc_to_step(
             out_path = new_temp_path(suffix=".step")
             stats = native_ifc_to_step(src_path, out_path, on_progress=on_progress)
             logger.info("native IFC->STEP: %s", stats)
+            engine_record.ran("adacpp:native IFC->STEP", stats)
             return out_path
         except Exception as exc:  # noqa: BLE001 - native can't cover this IFC; use the OCC writer
             logger.info("native IFC->STEP unavailable/incomplete (%s); using OCC", exc)
+            engine_record.fell_back("adacpp:native IFC->STEP", "occ STEP writer", exc)
+    engine_record.ran("occ STEP writer")
     return _via_ada_to_step(src_path, ".ifc", on_progress)
 
 
@@ -116,14 +123,17 @@ def _via_step_stream_to_ifc(
         try:
             stats = native_step_to_ifc(src_path, out_path, on_progress=on_progress)
             logger.info("native STEP->IFC: %s", stats)
+            engine_record.ran("adacpp:native IFC writer", stats)
             return out_path
         except Exception as exc:  # noqa: BLE001 - degrade to the Python writer
             logger.warning("native STEP->IFC failed (%s); falling back to per-solid Python", exc)
+            engine_record.fell_back("adacpp:native IFC writer", "python IFC writer", exc)
 
     from ada.cadit.step.write.stream_step_to_ifc import stream_step_to_ifc
 
     stats = stream_step_to_ifc(src_path, out_path, on_progress=on_progress)
     logger.info("stream STEP->IFC (python): %s", stats)
+    engine_record.ran("python IFC writer", stats)
     return out_path
 
 
@@ -177,14 +187,17 @@ def _via_step_stream_to_mesh(
 
     if native_mesh_available():
         try:
-            native_step_to_mesh(src_path, out_path, fmt, on_progress=on_progress)
+            stats = native_step_to_mesh(src_path, out_path, fmt, on_progress=on_progress)
+            engine_record.ran(f"adacpp:native {fmt} writer", stats)
             return out_path
         except Exception as exc:  # noqa: BLE001 - degrade to the Python writer
             logger.warning("native STEP->%s failed (%s); falling back to per-solid Python", fmt, exc)
+            engine_record.fell_back(f"adacpp:native {fmt} writer", f"python {fmt} writer", exc)
 
     from ada.cadit.step.write.stream_step_to_mesh import stream_step_to_mesh
 
-    stream_step_to_mesh(src_path, out_path, fmt, on_progress=on_progress)
+    stats = stream_step_to_mesh(src_path, out_path, fmt, on_progress=on_progress)
+    engine_record.ran(f"python {fmt} writer", stats)
     return out_path
 
 
@@ -232,10 +245,15 @@ def _via_ifc_stream_to_glb(
                 # source size, and never a reason for the conversion to fail: see
                 # `converters/takeoff.record_takeoff_from_source`.
                 record_takeoff_from_source(src_path, ".ifc")
+                engine_record.ran("adacpp:native IFC->GLB", stats)
                 return out_path
             logger.info("native IFC->GLB produced 0 products; falling back to from_ifc")
+            engine_record.fell_back("adacpp:native IFC->GLB", "from_ifc", "0 products")
         except Exception as exc:  # noqa: BLE001
             logger.info("native IFC->GLB failed (%s); falling back to from_ifc", exc)
+            engine_record.fell_back("adacpp:native IFC->GLB", "from_ifc", exc)
+    if not force_python:
+        engine_record.ran("from_ifc")
     return _via_ada(src_path, ".ifc", "glb", on_progress, glb_tess_engine=glb_tess_engine, strict_tess=strict_tess)
 
 

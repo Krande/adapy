@@ -314,15 +314,14 @@ def test_the_local_transport_compiles_with_the_routes_pool(monkeypatch):
     assert seen["db_pool"] is pool and seen["model_row"] == {"id": "m"}
 
 
-def test_a_queued_server_without_a_db_keeps_procedural_models_503(app_client: TestClient, monkeypatch):
+def test_a_queued_server_without_a_db_keeps_procedural_models_503(app_client: TestClient, queued_stores):
     """The file store is for a server that also compiles what it stores. With a queue the
     workers read models from postgres, so without one the routes stay 503 as before."""
     from ada.comms.rest.procedural_store import FileProceduralStore, procedural_store
-    from ada.comms.rest.queue import JobQueue
 
     assert procedural_store(None, object(), local=False) is None
     assert isinstance(procedural_store(None, object(), local=True), FileProceduralStore)
-    monkeypatch.setattr(JobQueue, "enabled", property(lambda self: True))
+    queued_stores(app_client.app)
     base = "/api/scopes/shared/procedural-models"
     assert app_client.get(base).status_code == 503
     assert app_client.post(base, json={"name": "x"}).status_code == 503

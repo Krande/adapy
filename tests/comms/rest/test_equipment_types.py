@@ -163,12 +163,13 @@ def app_client(tmp_path: pathlib.Path):
         yield client
 
 
-def test_endpoints_503_with_a_queue_but_no_db(app_client: TestClient, monkeypatch):
+def test_endpoints_503_with_a_queue_but_no_db(app_client: TestClient, monkeypatch, queued_stores):
     """Without a database a local viewer keeps the catalogs as files
     (test_local_catalogs.py); a server with a queue but no database has neither."""
     from ada.comms.rest.queue import JobQueue
 
     monkeypatch.setattr(JobQueue, "enabled", property(lambda self: True))
+    queued_stores(app_client.app)
     assert app_client.get("/api/scopes/shared/equipment-types").status_code == 503
     assert app_client.post("/api/scopes/shared/equipment-types", json={"name": "Pump"}).status_code == 503
     assert app_client.get("/api/scopes/shared/system-templates").status_code == 503

@@ -716,9 +716,9 @@ def merged_mesh_elements(
 
 def write_ifc(model: WrappedModel, out_path: pathlib.Path) -> pathlib.Path:
     """The IFC, with the in-memory writer (the streamer only suits a freshly built model)."""
-    from .selection_export import _mark_added
+    from ada.core.model_selection import mark_added
 
-    _mark_added(model.assembly)
+    mark_added(model.assembly)
     model.assembly.to_ifc(str(out_path), streaming=False)
     return out_path
 

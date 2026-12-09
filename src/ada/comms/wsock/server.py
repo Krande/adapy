@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Optional, Set
+from typing import Callable, Optional, Sequence, Set
 from urllib.parse import parse_qs, urlparse
 
 import websockets
@@ -104,6 +105,18 @@ async def retry_message_sending(
 # server; the cap only guards against a runaway client.
 MAX_MESSAGE_BYTES = 512 * 1024**2
 
+#: Who may connect, by the handshake's ``Origin`` (which a browser sets and a page cannot change).
+#: Without a check any web page the user visits could open ``ws://localhost:8765`` and drive this
+#: server. Allowed: no Origin (a native client, such as adapy's own), ``null`` (the viewer opened
+#: from a file on disk), a page served from this machine on any port (a local Jupyter, the dev
+#: server, the viewer adapy serves) and a VS Code notebook's webview. ``origins=`` adds to these.
+DEFAULT_ORIGINS: tuple[str | re.Pattern[str] | None, ...] = (
+    None,
+    "null",
+    re.compile(r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?"),
+    re.compile(r"vscode-webview://[A-Za-z0-9.-]+"),
+)
+
 
 class WebSocketAsyncServer:
     def __init__(
@@ -117,9 +130,12 @@ class WebSocketAsyncServer:
             Callable[[WebSocketAsyncServer, bytes, ConnectedClient, MessageDC, int], None]
         ] = retry_message_sending,
         debug=False,
+        origins: Sequence[str | re.Pattern[str] | None] = (),
     ):
         self.host = host
         self.port = port
+        #: The Origins a connection may come from: :data:`DEFAULT_ORIGINS` plus ``origins``.
+        self.origins = [*DEFAULT_ORIGINS, *origins]
         self.connected_clients: Set[ConnectedClient] = set()
         self.connected_web_clients: Set[ConnectedClient] = set()
         self.server: Optional[websockets.server.SERVER] = None
@@ -270,7 +286,15 @@ class WebSocketAsyncServer:
         return f"Web clients: {len(web_clients)}, Local clients: {len(local_clients)}"
 
     async def handle_message(self, message: bytes, client: ConnectedClient, websocket: ServerConnection):
-        msg = await handle_partial_message(message)
+        try:
+            msg = await handle_partial_message(message)
+        except Exception as exc:  # noqa: BLE001 - one bad frame must not close the connection
+            # An unknown command or target value, or a truncated buffer. Raised from here it would
+            # end the read loop and close the socket: the client reconnects and loses every request
+            # it has pending. Answer this one with an ERROR instead and keep reading.
+            logger.warning(f"Unreadable message from {client.instance_id}: {type(exc).__name__}: {exc}")
+            await websocket.send(unreadable_message_reply(self.instance_id, client, message, exc))
+            return
         logger.debug(f"Received message: {msg.command_type.name} from {client.instance_id}")
 
         # If a local client sends any message, consider that activity and reset timer
@@ -343,7 +367,9 @@ class WebSocketAsyncServer:
     async def start_async(self):
         """Run the server asynchronously. Blocks until the server is stopped. Messages up to MAX_MESSAGE_BYTES."""
         self._event_loop = asyncio.get_running_loop()
-        self.server = await websockets.serve(self.handle_client, self.host, self.port, max_size=MAX_MESSAGE_BYTES)
+        self.server = await websockets.serve(
+            self.handle_client, self.host, self.port, max_size=MAX_MESSAGE_BYTES, origins=self.origins
+        )
         logger.debug(f"WebSocket server started on ws://{self.host}:{self.port}")
         # Start idle watchdog task (non-blocking loop)
         if self._watchdog_task is None or self._watchdog_task.done():
@@ -353,7 +379,9 @@ class WebSocketAsyncServer:
     async def start_async_non_blocking(self):
         """Start the server asynchronously. Does not block the event loop. Messages up to MAX_MESSAGE_BYTES."""
         self._event_loop = asyncio.get_running_loop()
-        self.server = await websockets.serve(self.handle_client, self.host, self.port, max_size=MAX_MESSAGE_BYTES)
+        self.server = await websockets.serve(
+            self.handle_client, self.host, self.port, max_size=MAX_MESSAGE_BYTES, origins=self.origins
+        )
         print(f"WebSocket server started on ws://{self.host}:{self.port}")
         # Start idle watchdog task (non-blocking loop)
         if self._watchdog_task is None or self._watchdog_task.done():
@@ -373,6 +401,34 @@ class WebSocketAsyncServer:
             except asyncio.CancelledError:
                 pass
         logger.debug("WebSocket server stopped")
+
+
+def _request_id_of(message) -> str | None:
+    """The frame's ``request_id`` if it can be read at all, so the client's pending request settles."""
+    try:
+        raw = Message.Message.GetRootAsMessage(message).RequestId()
+    except Exception:  # noqa: BLE001 - a truncated buffer: no id to echo
+        return None
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="replace")
+    return raw or None
+
+
+def unreadable_message_reply(instance_id: int, client: ConnectedClient, message, error: Exception) -> bytes:
+    """The ERROR reply to a frame the server could not parse (see ``handle_message``)."""
+    from ada.comms.fb_wrap_model_gen import ErrorDC, ServerReplyDC
+    from ada.comms.fb_wrap_serializer import serialize_root_message
+
+    return serialize_root_message(
+        MessageDC(
+            instance_id=instance_id,
+            command_type=CommandTypeDC.ERROR,
+            target_id=client.instance_id,
+            target_group=client.group_type,
+            request_id=_request_id_of(message),
+            server_reply=ServerReplyDC(error=ErrorDC(message=f"unreadable message ({type(error).__name__}: {error})")),
+        )
+    )
 
 
 async def handle_partial_message(message) -> MessageDC | None:

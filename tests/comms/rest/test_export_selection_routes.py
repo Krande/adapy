@@ -28,6 +28,9 @@ from ada.comms.rest.config import (  # noqa: E402
     Settings,
 )
 
+# Providers registered and readers patched in this process: the jobs must run here to see them.
+pytestmark = pytest.mark.usefixtures("inline_local_jobs")
+
 SCOPE = "user:me"
 SCOPE_DIR = "users/local-dev"
 
@@ -91,7 +94,7 @@ def _wait_done(client, job_id, *, timeout_s=120.0) -> dict:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         status = client.get(f"/api/convert/{job_id}").json()
-        if status["status"] != "running":
+        if status["status"] not in ("queued", "running"):
             return status
         time.sleep(0.05)
     raise AssertionError(f"job {job_id} did not finish in {timeout_s}s: {status}")

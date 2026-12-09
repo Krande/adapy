@@ -93,3 +93,28 @@ def test_a_conversion_that_fails_still_writes_what_it_found(tmp_path):
     data = _read(report)
     assert "99" in data["error"]  # the element's missing node, as the exception said it
     assert isinstance(data["findings"], list)
+
+
+def test_a_reused_run_still_writes_a_report_saying_so(tmp_path, monkeypatch):
+    """With ``overwrite=False`` and the result of a finished run in place, to_fem reads that result
+    back. The report is written on that path too, replacing whatever an earlier call left there."""
+    from ada.api.spatial.assembly import FemJob
+    from ada.fem.formats.general import FEATypes
+    from ada.fem.formats.utils import default_fem_res_path
+
+    a = ada.from_fem(_deck(tmp_path), "abaqus")
+    res_path = default_fem_res_path("m", scratch_dir=tmp_path)[FEATypes.ABAQUS]
+    res_path.parent.mkdir(parents=True, exist_ok=True)
+    res_path.write_bytes(b"a finished run's result")  # Abaqus runs are not judged before reuse
+    reused = object()
+    monkeypatch.setattr(FemJob, "read", lambda self, executed: reused)
+
+    report = tmp_path / "reused.json"
+    report.write_text('{"status": "stale"}')
+    assert a.to_fem("m", "abaqus", scratch_dir=tmp_path, overwrite=False, report_file=report) is reused
+
+    data = _read(report)
+    assert data["status"] != "stale"
+    assert data["to_format"] == "abaqus"
+    (note,) = [f for f in data["findings"] if f["keyword"] == "reused result"]
+    assert note["kind"] == "note"

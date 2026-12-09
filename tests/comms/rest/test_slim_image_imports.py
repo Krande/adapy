@@ -48,6 +48,7 @@ WORKER_SIDE_FILES = {
     # The core jobs' own work, run on a worker (formats/clash_contacts.py) and in the browser's
     # Pyodide worker (wasm_jobs.py); the API imports neither.
     "clash_contacts_work.py",
+    "job_work.py",
     "wasm_jobs.py",
     "__main__.py",
 }

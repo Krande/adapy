@@ -4,7 +4,7 @@ identification half of the Clashes surface, run as an ordinary source-backed job
 INPUT IS THE SOURCE, NEVER THE GLB (see ``ada.clash.identify``'s own module docstring for why:
 the GLB is triangles and every primitive ``ada.clash`` builds on takes a ``Beam``/``Plate``).
 Reading that source into an ``ada`` Assembly is NOT reinvented here: every other source-backed job
-already resolves a source key to a model through ``ada_load._load_with_ada`` (IFC / STEP /
+already resolves a source key to a model through ``ada.cadit.load.load_source`` (IFC / STEP /
 Genie-XML / FEM / ACIS, dispatched by extension, sharing the same content-hashed parse cache every
 audit conversion already benefits from). This handler is a :class:`.registry.SourceFormatHandler`
 for exactly that reason -- the shared pre-step in ``worker/process.py`` downloads
@@ -15,19 +15,18 @@ other IFC source) needs no special case here at all: it is simply an ``.ifc`` ke
 
 from __future__ import annotations
 
-import hashlib
 import pathlib
 import shutil
 import traceback as tb_module
 
 import asyncpg
 
-from ada.cadit.ifc.read.native_members import load_members_or_model
 from ada.clash import ClashOptions
 from ada.clash.builtin_specs import BUILTIN_SPEC_NAMES, register_builtin_specs
 from ada.config import logger
 
-from ..converters.ada_load import _load_with_ada
+from .. import job_work
+from ..job_work import WorkContext, adapy_version, job_claim
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job, JobQueue
 from ..storage import Storage
 from ..worker.audit import _audit_done
@@ -71,15 +70,6 @@ async def _capability_of_factory(queue: "JobQueue"):
     return _capability_of
 
 
-def _adapy_version() -> str:
-    try:
-        import ada
-
-        return getattr(ada, "__version__", "unknown")
-    except Exception:  # noqa: BLE001 - provenance is best-effort, never a reason to fail the check
-        return "unknown"
-
-
 async def _run_clash_check(
     *,
     job: Job,
@@ -92,17 +82,14 @@ async def _run_clash_check(
 ) -> None:
     job_id = job.job_id
     opts = job.conversion_options or {}
-    source_key = opts.get("source_key") or job.source_key
 
     try:
-        options = _options_from(opts.get("options") or {})
+        _options_from(opts.get("options") or {})  # bad options fail here, before the source is read
     except (TypeError, ValueError) as exc:
         msg = f"bad clash-check options: {exc}"
         await queue.update(job_id, status=JOB_STATUS_ERROR, stage="clash", error=msg)
         await _audit_done(db_pool, job_id, "error", msg, started_at)
         return
-
-    ext = src_path.suffix.lower()
 
     # Tolerant of an already-registered name (see its own docstring) -- called on every clash_check
     # run, not once at import time, because this is a fresh worker PROCESS as far as the spec
@@ -112,35 +99,20 @@ async def _run_clash_check(
     # Imported per run, in the parent before the fork, like the registry above: importing
     # ``ada.clash.identify`` registers the convex-contact checker, which probes adacpp. At module
     # level that probe ran in every worker that merely loaded the format handlers.
-    from ada.clash import run_clash_check
+    from ada.clash import run_clash_check  # noqa: F401 - imported for that side effect
 
-    capability_of = await _capability_of_factory(queue)
-    provenance = {"adapy_version": _adapy_version()}
+    work_ctx = WorkContext(
+        capability_of=await _capability_of_factory(queue),
+        provenance={"adapy_version": adapy_version()},
+        src_path=src_path,
+    )
+    claim = job_claim(job)
 
     def _work(out_dir: pathlib.Path, _storage, progress) -> None:
         # The source is already on local disk (the worker's shared pre-step), so the read, the
         # hash and the check all run in the killable child (``clash_isolation``).
-        progress("loading", 0.15)
-        # Members are all a check needs, and for an IFC they can be read without
-        # ifcopenshell and without building any geometry (`load_members_or_model`).
-        model = load_members_or_model(src_path, ext, _load_with_ada)
-        # Computed from the DOWNLOADED bytes, here, where the full file already sits on local
-        # disk -- the route that enqueued this job priced its derived key off a cheap key/e_tag
-        # token instead (see routes/clash_check.py) precisely so it never has to fetch the whole
-        # source just to answer a POST.
-        with open(src_path, "rb") as fh:  # chunked: a source can be GBs
-            source_sha256 = hashlib.file_digest(fh, "sha256").hexdigest()
-        progress("clash", 0.55)
-        result = run_clash_check(
-            model,
-            source_key=source_key,
-            options=options,
-            capability_of=capability_of,
-            source_sha256=source_sha256,
-            provenance=provenance,
-        )
-        doc = result.to_json()
-        (out_dir / "result.json").write_bytes(doc.encode("utf-8") if isinstance(doc, str) else doc)
+        for name, data in job_work.clash_check(claim, None, progress, work_ctx).items():
+            (out_dir / name).write_bytes(data)
 
     out_dir = await run_clash_work(
         _work,
@@ -159,7 +131,7 @@ async def _run_clash_check(
         # gzip-at-rest, same as every other derived JSON blob: the presigned GET serves raw
         # bytes, so a derived document has to arrive already compressed (reference:
         # "Viewer GLB presigned-download needs gzip-at-rest").
-        await storage.put_bytes(scope, job.derived_key, (out_dir / "result.json").read_bytes(), content_encoding="gzip")
+        await storage.put_bytes(scope, job.derived_key, (out_dir / "result").read_bytes(), content_encoding="gzip")
     except Exception as exc:
         logger.exception("worker: clash_check upload failed for job %s", job_id)
         trace = tb_module.format_exc()
