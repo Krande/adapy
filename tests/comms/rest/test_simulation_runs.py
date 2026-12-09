@@ -101,6 +101,10 @@ class _StubQueue:
     def __init__(self) -> None:
         self.meta: dict[str, str] = {}
         self.registered: list[dict] = []
+        # Enough of JobQueue's template-doc store (queue.py's put_template_doc/
+        # get_template_doc) for build_registration -- it stores each built-in template's doc
+        # there and advertises only a doc_ref; see test_worker_boot_registration.py.
+        self.template_docs: dict[str, dict] = {}
 
     async def set_meta(self, key: str, value: str) -> None:
         self.meta[key] = value
@@ -110,6 +114,13 @@ class _StubQueue:
 
     async def register_worker(self, worker_id: str, payload: dict) -> None:
         self.registered.append(payload)
+
+    async def put_template_doc(self, doc_hash: str, doc: dict) -> bool:
+        self.template_docs[doc_hash] = doc
+        return True
+
+    async def get_template_doc(self, doc_hash: str):
+        return self.template_docs.get(doc_hash)
 
 
 def test_the_heartbeat_advertises_a_provider_and_whether_this_worker_serves_it(monkeypatch):
