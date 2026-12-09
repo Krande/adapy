@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 02bbe1fee01a447aac44694d8fcd368cdf5988aa6b0e3ede5a519ddd7b82e7bd
-bundle-sha256 46ab66a302d5cca9bc5bfb1d15dbee66d3dffe8759ab6d77b1978a671d092ad3
+inputs-sha256 34846e73efa813a646fced5b4c8f9f272b350a5da8d5c25bcb5ae88fe3d2155d
+bundle-sha256 a183719ebd14d46c535521a225a6a18775a473c7c2683d02f880eb4a40fe438d
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -1352,7 +1352,7 @@ src/frontend/src/utils/nativeConvert/tessDefaults.ts 0f81de1311859332830318424a5
 src/frontend/src/utils/openedByRunLink.ts 9e7dfbbf17e691b82133abc8bba7c4c324748470
 src/frontend/src/utils/overlays/overlayController.ts c2ec0f0da0def6b007ed55181170a9123cbb8db0
 src/frontend/src/utils/overlays/overlayModel.ts 9b0e2c6b404c7ad72926a9d9a1e2d919b6750106
-src/frontend/src/utils/partition/algorithmTrace.ts 4375a008678c029c72ae85c024785d29f5722722
+src/frontend/src/utils/partition/algorithmTrace.ts 3ba8cb61eb2ccafc5f2ad70b6f08a7f1be7adbf5
 src/frontend/src/utils/partition/cellClassify.ts 9b2f49761beed40aec44bbbf70106d325171fdb5
 src/frontend/src/utils/partition/cellColours.ts 97a0147014426b7c07b5db9330ed4144c6d9a8e4
 src/frontend/src/utils/partition/cellOutcome.ts 71f8284b0ca31834c254b4c706c00f77b5c59a76
