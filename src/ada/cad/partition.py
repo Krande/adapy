@@ -40,6 +40,7 @@ PARTITION_METHODS = (
     "classify_points",
     "face_infos",
     "edge_infos",
+    "edge_samples",
     "check_shape",
     "shares_face",
     "shell_closed",
@@ -161,15 +162,18 @@ class PartitionState(Protocol):
 
     Id rule: a cell keeps its id unless it splits; the pieces of a split cell take new ids
     continuing from the highest id issued. Operations touch a cell and its face neighbours (the
-    cells sharing a face with it, the same face rather than a copy) only."""
+    cells sharing a face with it, the same face rather than a copy) only. ``min_rel`` > 0 refuses a
+    split whose smallest piece is below ``min_rel`` x the cell's volume (no sliver piece)."""
 
     def ids(self) -> list[int]: ...
     def add(self, shape: "ShapeHandle") -> int: ...
     def shape(self, id: int) -> "ShapeHandle": ...
     def volume(self, id: int) -> float: ...
     def neighbours(self, id: int) -> list[int]: ...
-    def split(self, id: int, tool: "ShapeHandle | Sequence[ShapeHandle]", trial: bool = False) -> SplitResult: ...
-    def split_plane(self, id: int, origin, normal, trial: bool = False) -> SplitResult: ...
+    def split(
+        self, id: int, tool: "ShapeHandle | Sequence[ShapeHandle]", trial: bool = False, min_rel: float = 0.0
+    ) -> SplitResult: ...
+    def split_plane(self, id: int, origin, normal, trial: bool = False, min_rel: float = 0.0) -> SplitResult: ...
     def imprint(self, ids: "Sequence[int] | None" = None, tolerance: float | None = None) -> dict[int, list[int]]: ...
     def tighten(self, id: int, target: float = 1e-7) -> float: ...
     def export(self) -> list[tuple[int, "ShapeHandle"]]: ...
@@ -350,6 +354,65 @@ def edge_info_from_points(index: int, start, end, mid, length: float, rtol: floa
     return info
 
 
+def samples_from_info(info: EdgeInfo, n: int, axis=None) -> "np.ndarray":
+    """``n`` points at equal parameter steps along a line or circle edge, start to end (through its
+    midpoint), from its :class:`EdgeInfo`. A line's and a circle's parameters are proportional to
+    arc length, so the points are those of the curve's own parameter. Other curves raise."""
+    import numpy as np
+
+    a, b, m = (np.asarray(p, float) for p in (info.start, info.end, info.mid))
+    t = np.linspace(0.0, 1.0, int(n))
+    if info.kind == "line":
+        return a[None, :] + t[:, None] * (b - a)[None, :]
+    if info.kind == "circle" and info.centre is not None:
+        c = np.asarray(info.centre, float)
+        u, v = a - c, m - c
+        r = float(np.linalg.norm(u))
+        ax = np.cross(u, v)
+        if float(np.linalg.norm(ax)) <= 1e-12 * max(r, 1e-9) ** 2:  # a closed circle: the midpoint opposite
+            if axis is None:
+                raise NotImplementedError("edge samples of a closed circle need its axis")
+            ax = np.asarray(axis, float)
+            ax = ax - (ax @ u) / (u @ u) * u
+            ax = ax / np.linalg.norm(ax)
+            w = np.cross(ax, u)
+            ang = t * 2.0 * np.pi
+        else:
+            ax = ax / np.linalg.norm(ax)
+            w = np.cross(ax, u)
+            half = float(np.arctan2(v @ w, v @ u))  # start -> midpoint, the way the edge runs
+            ang = t * 2.0 * half
+        return c[None, :] + np.cos(ang)[:, None] * u[None, :] + np.sin(ang)[:, None] * w[None, :]
+    raise NotImplementedError(f"edge samples of a {info.kind!r} curve need the backend's curve evaluator")
+
+
+def generic_edge_samples(backend, shape, n: int = 5) -> list:
+    """``CadBackend.edge_samples`` from ``edge_infos`` (lines and circles only). A closed circle takes
+    its axis from the shape's planar face that holds it (or the cylinder it bounds)."""
+    import numpy as np
+
+    infos = backend.edge_infos(shape)
+    faces = None
+    out = []
+    for info in infos:
+        axis = None
+        if info.kind == "circle" and np.linalg.norm(np.subtract(info.start, info.end)) <= 1e-9:
+            faces = backend.face_infos(shape) if faces is None else faces
+            c, a = np.asarray(info.centre, float), np.asarray(info.start, float)
+            for f in faces:
+                if f.kind == "plane" and f.normal is not None:
+                    nn = np.asarray(f.normal, float)
+                    o = np.asarray(f.origin if f.origin is not None else f.centroid, float)
+                    if abs((c - o) @ nn) <= 1e-7 and abs((a - o) @ nn) <= 1e-7:
+                        axis = nn
+                        break
+                if f.kind == "cylinder" and f.axis is not None and abs((a - c) @ np.asarray(f.axis, float)) <= 1e-7:
+                    axis = np.asarray(f.axis, float)
+                    break
+        out.append(samples_from_info(info, n, axis))
+    return out
+
+
 def generic_solid_from_faces(backend, faces: list, tolerance: float = 1e-6):
     """The one solid a closed set of faces bounds (BOPAlgo_MakerVolume on either OCCT backend)."""
     vols = backend.make_volumes_from_faces(list(faces), tolerance)
@@ -426,7 +489,7 @@ class GenericPartitionState:
         return out
 
     # operations
-    def split(self, id: int, tool, trial: bool = False) -> SplitResult:
+    def split(self, id: int, tool, trial: bool = False, min_rel: float = 0.0) -> SplitResult:
         tools = list(tool) if isinstance(tool, (list, tuple)) else [tool]
         if not tools:
             return SplitResult("nosec", why="no tool")
@@ -451,16 +514,21 @@ class GenericPartitionState:
             return SplitResult(
                 "refused", closed=True, volume_err=err, why=f"volume changed by {err:.2e}", shapes=pieces
             )
+        if min_rel > 0 and v0 > 0:
+            small = min(float(self._bk.volume(p)) for p in pieces) / v0
+            if small < min_rel:
+                why = f"smallest piece {small:.2e} of the cell"
+                return SplitResult("refused", closed=True, volume_err=err, why=why, shapes=pieces)
         if trial:
             return SplitResult("ok", closed=True, volume_err=err, shapes=pieces)
         ids_ = self._adopt([id, *nbs], [fr.images(i) for i in range(1 + len(nbs))])
         return SplitResult("ok", pieces=ids_[0], closed=True, volume_err=err, shapes=pieces)
 
-    def split_plane(self, id: int, origin, normal, trial: bool = False) -> SplitResult:
+    def split_plane(self, id: int, origin, normal, trial: bool = False, min_rel: float = 0.0) -> SplitResult:
         faces = self._bk.plane_section(self.shape(id), origin, normal).faces
         if not faces:
             return SplitResult("nosec", closed=True, why="the plane misses the cell")
-        return self.split(id, faces, trial)
+        return self.split(id, faces, trial, min_rel)
 
     def imprint(self, ids: "Sequence[int] | None" = None, tolerance: float | None = None) -> dict[int, list[int]]:
         olds = list(ids) if ids is not None else self.ids()
@@ -518,17 +586,18 @@ class AdacppPartitionState(GenericPartitionState):
             out[i] = [int(x) for x in ids_]
         return out
 
-    def split(self, id: int, tool, trial: bool = False) -> SplitResult:
+    def split(self, id: int, tool, trial: bool = False, min_rel: float = 0.0) -> SplitResult:
         if trial:
-            return super().split(id, tool, True)
+            return super().split(id, tool, True, min_rel)
         tools = list(tool) if isinstance(tool, (list, tuple)) else [tool]
-        return self._native_split(id, lambda: self._ps.split_faces(id, tools, 0.0, self.tolerance, 1, self.rtol))
+        mr = float(min_rel)
+        return self._native_split(id, lambda: self._ps.split_faces(id, tools, mr, self.tolerance, 1, self.rtol))
 
-    def split_plane(self, id: int, origin, normal, trial: bool = False) -> SplitResult:
+    def split_plane(self, id: int, origin, normal, trial: bool = False, min_rel: float = 0.0) -> SplitResult:
         if trial:
-            return super().split_plane(id, origin, normal, True)
-        o, n = [float(c) for c in origin], [float(c) for c in normal]
-        return self._native_split(id, lambda: self._ps.split_plane(id, o, n, 0.0, self.tolerance, 1, self.rtol))
+            return super().split_plane(id, origin, normal, True, min_rel)
+        o, n, mr = [float(c) for c in origin], [float(c) for c in normal], float(min_rel)
+        return self._native_split(id, lambda: self._ps.split_plane(id, o, n, mr, self.tolerance, 1, self.rtol))
 
     def _native_split(self, id: int, run) -> SplitResult:
         v0 = self.volume(id)

@@ -95,3 +95,38 @@ cases (`cell-classify-cases@3`), reads it with `SPEC_V3`. A `SweepRule` lists th
 the two readings differ: how face roles are found (inside probes and normal samples, or one normal
 per face), the line test of the virtual topology, when a closed edge collapses, and the stacked-side
 and open-gap repairs of the mesher.
+## Partition rules
+
+```python
+from ada.fem.hexpipe.config import HexPipeConfig
+from ada.fem.hexpipe.partition.plate_job import PlateJob, run_plate_job
+
+job = PlateJob("plate", brep_texts, sweep_dir=(0, 0, 1), refine_cuts=proposals, mirror_cuts=twin_cuts)
+res = run_plate_job(job, "adacpp", HexPipeConfig())    # res.cells: BREP text per cell; res.stats["cuts"]
+```
+
+One body is partitioned in one process: its cells go into the backend's `PartitionState`, the
+rules cut them, and the job hands the cells back as BREP text. Every kernel call goes through the
+`Kernel` facade and `PartitionState`, so the rules run unchanged on any `CadBackend`. A job that
+changes the body's volume by more than `PartitionConfig.phase_vol_rtol` raises; the caller keeps
+the old cells.
+
+The rules, in the order a sweep job runs them (`partition.rules`):
+
+| rule | cuts | settings |
+| --- | --- | --- |
+| `solid_levels` | a body without a sweep direction that is a layered prism: planes normal to its axis where a side face ends inside a cell | `solid_level_*` |
+| `refine` | the mesher's cut proposals for the cells it refused (whole plane, or a local rectangle with an `extent`) | `RefineConfig` |
+| `mirror` | the mirror twin's cuts, mirrored (`find_mirror_pairs`, `mirror_cut`) | `mirror_*`, `sweep_min` |
+| `sweep_loop` | per cell that is not a sweepable prism: cusp cuts, arc-block planes, cap-defect planes | `sweep_iters`, `sweep_min`, `arc_cuts`, `cusp_cuts`, `cusp_*`, `opt_budget`, `loop_seconds` |
+| `mesher_loop` | the cells the mesher's own classification refuses: side-face islands and steps, unmatched cap imprints, sharp cap corners | `side_*`, `cap_*`, `MeshConfig` sizes |
+| `journal` | the journal's `extend_face` planes and `partition_cells_by_plane` cuts (phase `"journal"`) | `extend_min` |
+
+Each cut is recorded in `stats["cuts"]` with its plane, the points of its section pieces (where a
+mirror twin finds its cells) and a stable algorithm id in the `algorithm` field
+(`partition.split.ALGORITHMS`, e.g. `partition.sweep_loop.arc_vertex`,
+`partition.mesher_loop.cap_corner`, `partition.refine.mesh_quality`).
+
+Candidates are tried in the order the cell's BREP lists its faces and edges, with an edge's ends in
+curve-parameter order. Ellipse and spline edges are sampled through the backend's curve evaluator
+(`CadBackend.edge_samples`); a backend without one raises `NotImplementedError` for such cells.

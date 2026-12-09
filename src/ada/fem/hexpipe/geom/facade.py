@@ -50,6 +50,40 @@ class Kernel:
         """Sections of ``solid`` with parallel planes through ``origins``."""
         return [self.backend.plane_section(solid, o, normal) for o in origins]
 
+    def face_point(self, face, n: int = 200) -> np.ndarray:
+        """A point on a planar ``face``: its centroid when that lies on the face, else the sample of its
+        bounding box (projected on its plane) nearest the centroid that does (even-odd test over the
+        face's edge samples)."""
+        mp = self.mass_props([face])
+        c, bb = np.asarray(mp.centroids[0], float), np.asarray(mp.bboxes[0], float)
+        segs = [np.asarray(s, float).reshape(-1, 3) for s in self.backend.edge_samples(face, 9)]
+        P = np.vstack(segs) if segs else np.zeros((0, 3))
+        if len(P) < 3:
+            return c
+        nrm = np.linalg.svd(P - P.mean(0), full_matrices=False)[2][2]
+        u = np.cross(nrm, np.eye(3)[int(np.argmin(np.abs(nrm)))])
+        u /= np.linalg.norm(u)
+        w = np.cross(nrm, u)
+        A = np.vstack([s[:-1] for s in segs])
+        B = np.vstack([s[1:] for s in segs])
+
+        def inside(p):
+            a = np.c_[(A - p) @ u, (A - p) @ w]
+            b = np.c_[(B - p) @ u, (B - p) @ w]
+            cr = (a[:, 1] > 0) != (b[:, 1] > 0)
+            x = a[cr, 0] - a[cr, 1] * (b[cr, 0] - a[cr, 0]) / (b[cr, 1] - a[cr, 1])
+            return bool(np.sum(x > 0) % 2)
+
+        c = c - ((c - P[0]) @ nrm) * nrm
+        if inside(c):
+            return c
+        pts = np.random.default_rng(0).uniform(bb[:3], bb[3:], size=(n, 3))
+        pts = pts - ((pts - P[0]) @ nrm)[:, None] * nrm
+        for p in pts[np.argsort(np.linalg.norm(pts - c, axis=1))]:
+            if inside(p):
+                return p
+        return c
+
     def classify(self, solid, points, tol: float = 1e-7) -> np.ndarray:
         """int8 states (``POINT_OUT/IN/ON/UNKNOWN``) of ``points`` against ``solid``."""
         return np.asarray(self.backend.classify_points(solid, np.asarray(points, float).reshape(-1, 3), tol))

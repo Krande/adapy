@@ -1631,6 +1631,18 @@ class OccBackend:
             out.append(info)
         return out
 
+    def edge_samples(self, shape: ShapeHandle, n: int = 5) -> list:
+        import numpy as np
+        from OCC.Core.BRepAdaptor import BRepAdaptor_Curve
+
+        out = []
+        for e in self.edges(shape):
+            c = BRepAdaptor_Curve(e)
+            u0, u1 = c.FirstParameter(), c.LastParameter()
+            pts = [c.Value(u0 + (u1 - u0) * k / max(int(n) - 1, 1)) for k in range(int(n))]
+            out.append(np.asarray([(p.X(), p.Y(), p.Z()) for p in pts], float).reshape(-1, 3))
+        return out
+
     def check_shape(self, shape: ShapeHandle):
         from ada.cad.partition import generic_check_shape
 

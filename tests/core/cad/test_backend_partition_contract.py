@@ -46,6 +46,7 @@ USES: dict[str, tuple[str, ...]] = {
     "step_round_trip": ("mass_props",),
     "extrude_face": ("face_from_loops", "extrude", "solid_from_faces", "face_infos"),
     "edge_infos": ("edge_infos",),
+    "edge_samples": ("edge_samples", "edge_infos"),
     "heal": ("heal",),
     "defeature": ("defeature", "face_infos"),
     "state_split": ("partition_state",),
@@ -305,6 +306,24 @@ def test_edge_infos_circles(bk):
     run(bk, "edge_infos", _go)
 
 
+def test_edge_samples(bk):
+    def _go():
+        box = _box(bk, 2, 1, 1)
+        samples = bk.edge_samples(box, 5)
+        infos = bk.edge_infos(box)
+        assert len(samples) == len(infos) == 12
+        for s, i in zip(samples, infos):  # equal steps from start to end
+            assert s.shape == (5, 3)
+            assert np.allclose(np.linalg.norm(np.diff(s, axis=0), axis=1), i.length / 4)
+        cyl = bk.make_cylinder(0.5, 2.0)
+        for s, i in zip(bk.edge_samples(cyl, 9), bk.edge_infos(cyl)):
+            if i.kind == "circle":  # (closed circles: every point on the circle, a full turn)
+                assert np.allclose(np.linalg.norm(s - np.asarray(i.centre), axis=1), 0.5)
+                assert np.allclose(s[0], s[-1]) and np.allclose(s[4], 2 * np.asarray(i.centre) - s[0])
+
+    run(bk, "edge_samples", _go)
+
+
 def test_heal(bk):
     def _go():
         healed = bk.heal(_box(bk, 2, 1, 1), 1e-6)
@@ -349,6 +368,10 @@ def test_partition_state_split(bk):
         assert sorted(st.volume(i) for i in res.pieces) == pytest.approx([0.05, 0.15], rel=1e-6)
         assert sorted(st.neighbours(2)) == [3, 4]
         assert st.split_plane(2, (9, 0, 0), (1, 0, 0)).status == "nosec"
+        # min_rel: no piece below that share of the cell (a sliver 1e-4 of it), trial or adopted
+        assert st.split_plane(2, (1e-4, 0, 0), (1, 0, 0), trial=True, min_rel=1e-3).status == "refused"
+        assert st.split_plane(2, (1e-4, 0, 0), (1, 0, 0), min_rel=1e-3).status == "refused"
+        assert st.ids() == [2, 3, 4]
         tol = st.tighten(2, 1e-7)
         assert tol <= 1e-6 and sorted(st.neighbours(2)) == [3, 4]
         assert [i for i, _ in st.export()] == st.ids()
