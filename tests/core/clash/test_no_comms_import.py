@@ -18,7 +18,11 @@ import sys
 
 import pytest
 
-SRC = pathlib.Path(__file__).resolve().parents[3] / "src" / "ada"
+import ada
+
+# The package being tested, wherever it is imported from: the checkout, or an installed package
+# whose tests run without the source tree beside them.
+SRC = pathlib.Path(ada.__file__).resolve().parent
 SHARED = [SRC / "core" / "source_formats.py", SRC / "core" / "model_selection.py"]
 LOADER = SRC / "cadit" / "load.py"
 

@@ -16,7 +16,11 @@ import sys
 
 import pytest
 
-SRC = pathlib.Path(__file__).resolve().parents[2] / "src"
+import ada
+
+# The directory holding the ``ada`` package being tested, wherever it is imported from: the
+# checkout, or an installed package whose tests run without the source tree beside them.
+SRC = pathlib.Path(ada.__file__).resolve().parent.parent
 MODEL_PACKAGES = ("api", "fem", "core", "base", "geom")
 
 
@@ -39,8 +43,10 @@ def _module_level_comms_imports(path: pathlib.Path) -> list[str]:
 
 @pytest.mark.parametrize("package", MODEL_PACKAGES)
 def test_no_module_level_import_of_ada_comms(package):
+    files = sorted((SRC / "ada" / package).rglob("*.py"))
+    assert files, f"no sources found for ada.{package} under {SRC}"
     offenders = []
-    for py in sorted((SRC / "ada" / package).rglob("*.py")):
+    for py in files:
         offenders += [f"{py.relative_to(SRC)}:{hit}" for hit in _module_level_comms_imports(py)]
     assert not offenders, "model code imports ada.comms at module level:\n" + "\n".join(offenders)
 
