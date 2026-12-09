@@ -26,6 +26,7 @@ from ..queue import (
 )
 from ..storage import Storage
 from ..worker.audit import _audit_done
+from ..worker.cancel import is_cancelled
 from ..worker.memory import _read_self_proc_io, _read_self_rusage, _read_self_vmhwm_kb
 from ..worker.source_nodes import _source_nodes_recorder, _SyncStorageFacade
 from .registry import JobContext, SourceFormatHandler, SyntheticFormatHandler
@@ -140,21 +141,21 @@ async def _run_plugin_job(
     async def _cancel_poller() -> None:
         while True:
             await asyncio.sleep(2.0)
+            if await is_cancelled(queue, db_pool, job_id):
+                logger.info("worker: plugin_job %s cancel requested mid-run", job_id)
+                cancel_event.set()
+                return
+            if db_pool is None:
+                continue  # an extended time limit is recorded on the audit row only
             try:
-                if await db_module.audit_is_cancelled(db_pool, job_id):
-                    logger.info("worker: plugin_job %s cancel requested mid-run", job_id)
-                    cancel_event.set()
-                    return
                 extra = await db_module.audit_extra_seconds(db_pool, job_id)
                 if extra != job_limits.extra_seconds:
                     logger.info("worker: plugin_job %s time limit extended by %ds in all", job_id, extra)
                     job_limits.extra_seconds = extra
             except Exception:
-                logger.debug("worker: plugin_job cancel poll failed for %s", job_id, exc_info=True)
+                logger.debug("worker: plugin_job time-limit poll failed for %s", job_id, exc_info=True)
 
-    poller: "asyncio.Task | None" = None
-    if db_pool is not None:
-        poller = asyncio.create_task(_cancel_poller())
+    poller: "asyncio.Task | None" = asyncio.create_task(_cancel_poller())
 
     # Only pass cancel_event to plugins that actually accept it, so an older
     # entrypoint whose signature predates the kwarg keeps working untouched.

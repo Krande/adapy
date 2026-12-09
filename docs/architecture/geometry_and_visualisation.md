@@ -61,7 +61,7 @@ flowchart TB
     click BM href "https://github.com/Krande/adapy/blob/main/src/ada/cad/__init__.py" "BatchMesh / MeshGroup"
     click CACHE href "https://github.com/Krande/adapy/blob/main/src/ada/cad/shape_cache.py" "Shape cache"
     click DOC href "https://github.com/Krande/adapy/blob/main/src/ada/cad/doc.py" "OCAF/XCAF document backends"
-    click ACPP href "https://github.com/Krande/adapy/blob/main/src/ada/cad/__init__.py" "AdacppBackend"
+    click ACPP href "https://github.com/Krande/adapy/blob/main/src/ada/cad/adacpp_backend.py" "AdacppBackend"
     click OCC href "https://github.com/Krande/adapy/tree/main/src/ada/occ" "pythonocc backend"
     click NGEOM href "https://github.com/Krande/adapy/tree/main/src/ada/cadit/ngeom" "NGEOM serialisation and native export"
 ```
@@ -128,5 +128,4 @@ Some sources never become an `Assembly`:
 |---|---|---|
 | `renderer_manager` | `visit/renderer_manager.py` | What `obj.show()` calls, from any script. In a plain script it starts the local `wsock` server and opens the viewer in a browser tab. In Jupyter it embeds the viewer in the cell output instead. |
 | `RendererReact` | `visit/rendering/renderer_react.py` | The viewer bundle (`resources/index.zip`): served to the browser, or inlined with the GLB in an `<iframe srcdoc>` in Jupyter. |
-| `WebSocketRenderer` | `visit/rendering/renderer_widget.py` | The viewer connected to a running `wsock` server. |
 | Offscreen | `visit/rendering/offscreen.py`, `adacpp_offscreen.py`, `fea_offscreen.py` | Headless PNG posters and thumbnails (for example the FEA verification report's mode shapes), drawn by adacpp's WebGPU renderer (`adacpp._render`), the renderer Ada Studio's WebGPU mode uses. `chromium_offscreen_utils.py` renders through the real embed as the visual oracle for tests. |

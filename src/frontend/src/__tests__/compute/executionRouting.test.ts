@@ -21,7 +21,7 @@ const storage = {
 (globalThis as unknown as { sessionStorage: unknown; localStorage: unknown }).sessionStorage = storage;
 (globalThis as unknown as { sessionStorage: unknown; localStorage: unknown }).localStorage = storage;
 
-const { conversionPlan, feaBakePlan, workerOptInPlan } = await import("@/services/conversion");
+const { conversionPlan, explicitBrowserEngines, feaBakePlan, workerOptInPlan } = await import("@/services/conversion");
 const { useWorkerAccessStore } = await import("@/services/compute/workerAccess");
 const { useExecutionPolicyStore, useExecutionPreferenceStore } = await import("@/state/executionPolicyStore");
 
@@ -39,8 +39,10 @@ describe("conversion and bake plans", () => {
     useWorkerAccessStore.setState({ policy: GLOBAL, loaded: true });
     assert.deepEqual(conversionPlan("read", "m/model.ifc", "glb").engines, ["native", "pyodide", "worker"]);
     assert.deepEqual(conversionPlan("read", "m/model.STEP", "glb").engines, ["native", "pyodide", "worker"]);
-    // The native module only does -> GLB; a forced streaming-STEP request skips it.
-    assert.deepEqual(conversionPlan("convert", "m/model.ifc", "step").engines, ["pyodide", "worker"]);
+    // A forced streaming-STEP request skips the native modules.
+    // The native B-rep writer does IFC<->STEP: it is part of the plan like the CAD->GLB modules.
+    assert.deepEqual(conversionPlan("convert", "m/model.ifc", "step").engines, ["native", "pyodide", "worker"]);
+    assert.deepEqual(conversionPlan("convert", "m/model.stp", "ifc").engines, ["native", "pyodide", "worker"]);
     assert.deepEqual(conversionPlan("read", "m/model.step", "glb", { nativeOff: true }).engines, ["pyodide", "worker"]);
     // Without worker access the worker is not allowed for browser-capable work.
     useWorkerAccessStore.setState({ policy: null, loaded: true });
@@ -90,6 +92,26 @@ describe("conversion and bake plans", () => {
     useExecutionPreferenceStore.getState().setPreferred("read", "worker");
     assert.deepEqual(conversionPlan("read", "m/model.obj", "glb").engines, ["worker", "pyodide"]);
     assert.deepEqual(conversionPlan("read", "m/model.ifc", "glb").engines, ["pyodide"]);
+  });
+});
+
+describe("an explicit in-browser pick", () => {
+  it("runs on the picked engine alone where it converts the pair", () => {
+    assert.deepEqual(explicitBrowserEngines("native", "m/model.ifc", "glb"), ["native"]);
+    assert.deepEqual(explicitBrowserEngines("native", "m/model.step", "ifc"), ["native"]);
+    assert.deepEqual(explicitBrowserEngines("pyodide", "m/model.ifc", "glb"), ["pyodide"]);
+  });
+
+  it("a native pick no native module converts falls back to Pyodide, only where Pyodide is allowed", () => {
+    assert.deepEqual(explicitBrowserEngines("native", "m/model.ifc", "obj"), ["native", "pyodide"]);
+    useExecutionPolicyStore.setState({ policy: { convert: { "*": ["native", "worker"] } } });
+    assert.throws(() => explicitBrowserEngines("native", "m/model.ifc", "obj", "ifc"), /No native module converts ifc → obj.*does not allow the pyodide engine/);
+    assert.deepEqual(explicitBrowserEngines("native", "m/model.ifc", "glb"), ["native"]);
+  });
+
+  it("an engine the policy does not allow is refused", () => {
+    useExecutionPolicyStore.setState({ policy: { convert: { "*": ["pyodide"] } } });
+    assert.throws(() => explicitBrowserEngines("native", "m/model.ifc", "glb"), /does not allow the native engine/);
   });
 });
 

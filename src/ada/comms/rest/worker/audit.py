@@ -244,10 +244,10 @@ async def _audit_done(
 
 
 def _convert_meta_for(job: "Job", env_overrides: dict | None) -> dict | None:
-    """Provenance for a conversion's audit row: which tessellator/engine actually
-    ran (resolved here the same way the convert subprocess resolves it — adacpp
-    availability is identical in this shared env — so a libtess2→occ-builtin
-    fallback is recorded accurately) plus the effective toggle options."""
+    """Provenance for a conversion's audit row: the tessellator/engine the requested pipeline
+    resolves to, plus the effective toggle options. A prediction: the runtime fallbacks happen in
+    the convert child, which reports what really ran (``converters.engine_record``) and
+    :func:`_attach_engine_record` corrects this with it."""
     suffix = pathlib.PurePosixPath(job.source_key).suffix.lower()
     meta: dict = {}
     # The effective non-default toggles applied to the child (settings + per-job).
@@ -273,7 +273,7 @@ def _convert_meta_for(job: "Job", env_overrides: dict | None) -> dict | None:
             else:
                 cfg = _cad_config_for_pipeline(requested)
                 if cfg is not None:
-                    meta["tessellator"] = cfg.path.value  # e.g. "adacpp:libtess2"
+                    meta["tessellator"] = str(getattr(cfg.path, "value", cfg.path))  # e.g. "adacpp:libtess2"
                 else:
                     meta["tessellator"] = f"occ-builtin (fallback from {requested})"
             meta["glb_compression"] = (env_overrides or {}).get("ADA_GLB_COMPRESSION") or "meshopt"
@@ -281,6 +281,32 @@ def _convert_meta_for(job: "Job", env_overrides: dict | None) -> dict | None:
         except Exception:
             logger.exception("worker: convert_meta tessellator resolution failed for %s", job.source_key)
     return meta or None
+
+
+def _attach_engine_record(convert_meta: dict, log_bytes: bytes) -> None:
+    """What the child says it ran on (``converters.engine_record``) over what was predicted here.
+
+    ``_convert_meta_for`` names the engine the requested pipeline resolves to; the fallbacks happen
+    in the child. Where the child names another, that is the ``tessellator`` (the prediction kept
+    as ``tessellator_requested``); every fallback is listed (``engine_fallbacks``), and solids a
+    non-strict run left out are counted (``solids_skipped``) instead of the result reading as
+    complete."""
+    from ada.comms.rest.converters import engine_record
+
+    record = engine_record.parse(log_bytes)
+    if record is None:
+        return
+    if record["fallbacks"]:
+        convert_meta["engine_fallbacks"] = record["fallbacks"]
+    engine = record.get("engine")
+    if engine:
+        convert_meta["engine"] = engine
+        predicted = convert_meta.get("tessellator")
+        if predicted is not None and predicted != engine:
+            convert_meta["tessellator_requested"] = predicted
+            convert_meta["tessellator"] = engine
+    if record.get("skipped"):
+        convert_meta["solids_skipped"] = {k: record[k] for k in ("skipped", "total", "reasons") if k in record}
 
 
 def _attach_cpp_profiles(convert_meta: dict | None, log_bytes: bytes | None) -> None:
@@ -310,6 +336,8 @@ def _attach_cpp_profiles(convert_meta: dict | None, log_bytes: bytes | None) -> 
             continue  # a torn/interleaved line must not fail the job
     if profiles:
         convert_meta["cpp_profile"] = profiles
+
+    _attach_engine_record(convert_meta, log_bytes)
 
     # Per-conversion quality flags emitted by the child (subprocess_convert). Currently the
     # NGEOM(libtess2/adacpp)->OCC fallback tally — a conversion that silently completed on OCC

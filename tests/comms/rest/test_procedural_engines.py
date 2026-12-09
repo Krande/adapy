@@ -169,7 +169,7 @@ def test_an_engine_registered_in_process_is_offered_and_compiles(app_client: Tes
     app_client.put(f"{base}/{model_id}", json={"doc": doc, "base_revision": 0})
     job_id = app_client.post(f"{base}/{model_id}/compile").json()["job_id"]
     deadline = time.monotonic() + 120
-    while (status := app_client.get(f"/api/convert/{job_id}").json())["status"] == "running":
+    while (status := app_client.get(f"/api/convert/{job_id}").json())["status"] in ("queued", "running"):
         assert time.monotonic() < deadline
         time.sleep(0.2)
     assert status["status"] == "done", status

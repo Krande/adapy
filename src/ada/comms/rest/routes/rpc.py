@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from ada.config import logger
 
-from ..handlers import dispatch
+from ..handlers import MalformedEnvelope, dispatch
 from ..scope import Scope
 from .deps import RestContext, rest_context, scope_from_header, worker_advertised_exts
 
@@ -44,9 +44,12 @@ async def api_rpc(
             scope,
             exts_provider=lambda: worker_advertised_exts(ctx.queue, ctx.worker_registry),
         )
+    except MalformedEnvelope as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
+        # The details are in the server log; the client is told only that the server failed.
         logger.exception("rpc dispatch failed")
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="rpc dispatch failed") from exc
     if reply is None:
         return Response(status_code=204)
     return Response(content=reply, media_type="application/octet-stream")

@@ -19,7 +19,7 @@ router = APIRouter()
 
 def _catalogs(request: Request, ctx: RestContext):
     # Postgres, or the scope's storage files on a local viewer (catalog_store.py).
-    return require_catalog_store(request, ctx.storage, ctx.queue)
+    return require_catalog_store(ctx)
 
 
 async def _get_system_in_scope(store, template_id: str, scope_obj: Scope) -> dict:

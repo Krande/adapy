@@ -2,7 +2,7 @@
 
 ``contacts_work(opts, storage, progress, capability_of)`` reads what it needs through a synchronous
 storage facade and returns the job's outputs by name. Nothing here touches the queue or a database,
-so the worker, a queue-less server (``local_jobs.start_clash_contacts``) and the browser
+so the worker, a queue-less server (the worker's handler, in a child process) and the browser
 (``ada.comms.rest.wasm_jobs``) run the same code and cannot drift.
 """
 

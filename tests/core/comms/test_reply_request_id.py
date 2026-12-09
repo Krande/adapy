@@ -19,8 +19,6 @@ from ada.comms.fb_wrap_model_gen import (
 )
 from ada.comms.fb_wrap_serializer import serialize_root_message
 from ada.comms.msg_handling.default_on_message import default_on_message
-from ada.comms.msg_handling.get_server_info import get_server_info_func
-from ada.comms.msg_handling.list_file_objects import list_file_objects
 from ada.comms.msg_handling.list_web_clients import list_web_clients_func
 from ada.comms.msg_handling.mesh_info_callback import mesh_info_callback
 from ada.comms.msg_handling.on_error_reply import on_error_reply
@@ -84,18 +82,21 @@ def test_reply_to_without_message_or_with_empty_id_omits_the_field():
         assert decoded.request_id is None
 
 
-@pytest.mark.parametrize(
-    "handler, command_type",
-    [
-        (list_file_objects, CommandTypeDC.LIST_FILE_OBJECTS),
-        (get_server_info_func, CommandTypeDC.GET_SERVER_INFO),
-        (list_web_clients_func, CommandTypeDC.LIST_WEB_CLIENTS),
-    ],
-)
-def test_command_handlers_echo_request_id(handler, command_type):
+def test_command_handlers_echo_request_id():
     server, client = _Server(), _Client()
-    handler(server, client, _command(command_type, "r-42"))
+    list_web_clients_func(server, client, _command(CommandTypeDC.LIST_WEB_CLIENTS, "r-42"))
     assert _last_reply(server).request_id == "r-42"
+
+
+@pytest.mark.parametrize("command_type", [CommandTypeDC.LIST_FILE_OBJECTS, CommandTypeDC.GET_SERVER_INFO])
+def test_shared_commands_echo_request_id_over_the_websocket(command_type):
+    server, client = _Server(), _Client()
+    default_on_message(server, client, serialize_root_message(_command(command_type, "r-42")))
+    reply = _last_reply(server)
+    assert reply.command_type == CommandTypeDC.SERVER_REPLY
+    assert reply.request_id == "r-42"
+    # Sent as this server, to the client that asked.
+    assert (reply.instance_id, reply.target_id) == (server.instance_id, client.instance_id)
 
 
 def test_mesh_info_reply_echoes_request_id():

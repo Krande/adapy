@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from ada.core.file_system import new_temp_path
 
+from . import engine_record
 from .ada_load import (
     _FEM_SOURCE_EXTS,
     _GXML_TARGETS,
@@ -235,6 +236,13 @@ def _should_stream_step(src_path: pathlib.Path, step_streamer: bool | None) -> b
         return False
 
 
+def _engine_label(cad_cfg) -> str:
+    """The engine a ``CadConfig`` tessellates with, as the audit names it (``adacpp:libtess2``): its
+    path is a ``TessellationPath`` member or a discovered track's name."""
+    path = cad_cfg.path
+    return str(getattr(path, "value", path))
+
+
 def _via_ada(
     src_path: pathlib.Path,
     source_ext: str,
@@ -301,12 +309,13 @@ def _via_ada(
 
                 if native_adacpp_available():
                     try:
-                        native_step_to_glb(
+                        native_stats = native_step_to_glb(
                             src_path,
                             out_path,
                             on_progress=on_progress,
                             pipeline=_native_track_for_engine(glb_tess_engine),
                         )
+                        engine_record.ran("adacpp:native", native_stats)
                         result = out_path
                         return result
                     except Exception as exc:
@@ -318,10 +327,12 @@ def _via_ada(
                             exc,
                             _STEP_GLB_PIPELINE_FALLBACK,
                         )
+                        engine_record.fell_back("adacpp:native", _STEP_GLB_PIPELINE_FALLBACK, exc)
                 else:
                     logger.warning(
                         "adacpp-native requested but unavailable; falling back to %s", _STEP_GLB_PIPELINE_FALLBACK
                     )
+                    engine_record.fell_back("adacpp:native", _STEP_GLB_PIPELINE_FALLBACK, "unavailable")
                 pipe = _STEP_GLB_PIPELINE_FALLBACK
 
             cad_cfg = _cad_config_for_pipeline(pipe)
@@ -357,6 +368,8 @@ def _via_ada(
                                 f"strict tessellation: {fb_pipe} skipped {stats['skipped']}/"
                                 f"{stats.get('total', '?')} solids ({stats.get('reasons')})"
                             )
+                        # Non-strict keeps a run with skipped solids: the audit is told how many.
+                        engine_record.ran(_engine_label(fb_cfg), stats)
                         on_progress("ready", 1.0)
                         result = out_path
                         return result
@@ -369,6 +382,7 @@ def _via_ada(
                             getattr(src_path, "name", src_path),
                             exc,
                         )
+                        engine_record.fell_back(_engine_label(fb_cfg), "next fallback", exc)
 
             if _should_stream_step(src_path, step_streamer):
                 # occ-builtin, large file: stream solid-by-solid (bounded memory, no whole-model
@@ -376,11 +390,14 @@ def _via_ada(
                 from ada.cadit.step.stream_to_glb import stream_step_to_glb
 
                 on_progress("streaming-step", 0.1)
-                stream_step_to_glb(src_path, out_path, tolerant=True, on_progress=on_progress)
+                occ_stats = stream_step_to_glb(src_path, out_path, tolerant=True, on_progress=on_progress)
+                engine_record.ran("occ-builtin", occ_stats)
                 on_progress("ready", 1.0)
                 result = out_path
                 return result
 
+        if source_ext in {".step", ".stp"} and target_format == "glb":
+            engine_record.ran("occ-builtin")  # every STEP->GLB pipeline above fell through to here
         on_progress("parsing", 0.15)
         model = _load_with_ada(src_path, source_ext)
         _apply_fem_to_objects(model, source_ext, target_format, fem_to_objects, merge_fem_objects, reconstruct_surfaces)

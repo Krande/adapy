@@ -132,7 +132,7 @@ def _start(kind: str, storage: Storage) -> local_jobs.LocalJob:
 
 
 def _wait(job: local_jobs.LocalJob, timeout: float = 120.0, until=None) -> local_jobs.LocalJob:
-    until = until or (lambda j: j.status != local_jobs.STATUS_RUNNING)
+    until = until or (lambda j: j.status not in local_jobs.ACTIVE_STATUSES)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if until(job):
@@ -277,7 +277,7 @@ def test_a_queue_less_server_converts_a_file_itself(tmp_path):
         status: dict = {}
         while time.monotonic() < deadline:
             status = client.get(f"/api/convert/{started['job_id']}").json()
-            if status["status"] != "running":
+            if status["status"] not in ("queued", "running"):
                 break
             time.sleep(0.2)
         assert status["status"] == "done", status

@@ -130,12 +130,15 @@ def iter_from_step(
     * ``"native"`` — force the adacpp C++ parser (raises if it is unavailable).
     * ``"stream"`` — the pure-Python streaming parser (bottom-up, constant memory).
     * ``"tolerant"`` — pure-Python, skipping unsupported solids instead of raising.
+
+    An unknown ``reader``, or ``"native"`` without the adacpp entry point, raises here, at the
+    call, not on the first ``next()``.
     """
     if reader == "auto":
         from ada.cadit.step.write._solid_source import read_solids
 
-        yield from read_solids(step_file)
-    elif reader == "native":
+        return read_solids(step_file)
+    if reader == "native":
         from ada.cadit.step.read.native_reader import (
             native_adacpp_step_available,
             native_stream_read_step,
@@ -143,13 +146,12 @@ def iter_from_step(
 
         if not native_adacpp_step_available():
             raise RuntimeError("reader='native' requires the adacpp stream_step_to_ngeom entry point")
-        yield from native_stream_read_step(step_file)
-    elif reader in ("stream", "tolerant"):
+        return native_stream_read_step(step_file)
+    if reader in ("stream", "tolerant"):
         from ada.cadit.step.read.stream_reader import stream_read_step
 
-        yield from stream_read_step(step_file, local_pool=(reader == "stream"), tolerant=(reader == "tolerant"))
-    else:
-        raise ValueError(f"unknown reader {reader!r}; expected auto|native|stream|tolerant")
+        return stream_read_step(step_file, local_pool=(reader == "stream"), tolerant=(reader == "tolerant"))
+    raise ValueError(f"unknown reader {reader!r}; expected auto|native|stream|tolerant")
 
 
 def from_acis(
@@ -535,6 +537,7 @@ def from_dexpi(
     definitions=None,
     inline_components: Literal["metadata", "equipment"] = "metadata",
     strict: bool = False,
+    cad_config: "CadConfig | None" = None,
 ) -> Assembly:
     """Build a 3D model from a DEXPI P&ID -- either flavour, sniffed from the root tag.
 
@@ -560,6 +563,8 @@ def from_dexpi(
     whatsoever: a pump can land at the far end of a deck from the vessel it feeds. Expect to move
     things, and note that DEXPI's own 2D coordinates are drawing millimetres, never plant
     coordinates.
+
+    ``cad_config`` is attached to the returned assembly, as for every other factory.
     """
     from ada.api.systems.model import SystemModel
 
@@ -571,7 +576,10 @@ def from_dexpi(
         inline_components=inline_components,
         strict=strict,
     )
-    return model.to_assembly(spec)
+    assembly = model.to_assembly(spec)
+    if cad_config is not None:
+        assembly.cad_config = cad_config
+    return assembly
 
 
 @contextlib.contextmanager

@@ -24,8 +24,8 @@ SYNTHETIC, like ``clash_check_asset``: what is read (the GLB, the run, the sourc
 fetched through the storage facade, not pre-downloaded by extension. And never short-circuited on an
 existing derived key: an ``annotate`` job's derived key IS the run it rewrites.
 
-The work itself is :func:`contacts_work`, a plain function the queue-less viewer calls too
-(``local_jobs.start_clash_contacts``), so the two engines cannot drift.
+The work itself is :func:`contacts_work`, a plain function the browser calls too; a queue-less
+viewer runs this handler itself (``local_jobs.start_worker_job``), so the engines cannot drift.
 """
 
 from __future__ import annotations

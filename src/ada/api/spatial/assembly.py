@@ -392,6 +392,10 @@ class Assembly(Part):
             ),
         )
 
+        from ada.fem.formats import conversion_report
+
+        report_header = dict(output=str(scratch_dir / name), name=name, to_format=_format_name(fem_format))
+
         # Gather results
         fem_res_files = default_fem_res_path(name, scratch_dir=scratch_dir)
         res_path = fem_res_files.get(fem_format, None)
@@ -414,15 +418,23 @@ class Assembly(Part):
                 overwrite = True
             else:
                 logger.info(f"FEM result file already exists: {res_path}")
+                # The report is written on this path too: a stale one from another run must not be
+                # left standing as if it described this call.
+                with conversion_report.to_file(report_file, **report_header) as report:
+                    if report_file is not None:
+                        report.note(
+                            "to_fem",
+                            "reused result",
+                            name,
+                            "the result of a finished run was reused; the model was not written again",
+                            result=str(res_path),
+                        )
                 return job.read(executed=True)
 
         from ada.fem import formulations as fem_formulations
-        from ada.fem.formats import conversion_report
 
         with (
-            conversion_report.to_file(
-                report_file, output=str(scratch_dir / name), name=name, to_format=_format_name(fem_format)
-            ),
+            conversion_report.to_file(report_file, **report_header),
             fem_formulations.use(formulations),
         ):
             write_to_fem(
@@ -528,7 +540,11 @@ class Assembly(Part):
         backend = select_ifc_backend(writer, operation=OP_WRITE, require=require)
         if backend.name == "native" and writer is None and destination == "object":
             backend = select_ifc_backend("ifcopenshell", operation=OP_WRITE)
-        if backend.name == "native" and writer is None and os.environ.get("ADAPY_IFC_BACKEND", "") == "":
+        # The native writer was picked for this model by default, not asked for by the caller.
+        native_by_default = (
+            backend.name == "native" and writer is None and os.environ.get("ADAPY_IFC_BACKEND", "") == ""
+        )
+        if native_by_default:
             # The default writer, chosen for this model: what the native records cannot state yet
             # keeps the ifcopenshell writer where it is installed.
             from ada.cadit.ifc.backend import IfcOpenShellBackend
@@ -540,14 +556,28 @@ class Assembly(Part):
                     logger.info(f"to_ifc: the ifcopenshell writer writes this model ({', '.join(gaps)})")
                     backend = select_ifc_backend("ifcopenshell", operation=OP_WRITE)
         if backend.name == "native":
+            from ada.cadit.ngeom.export import NativeExportUnsupported
+
             kwargs = (
                 {"schema": str(schema).upper()} if schema and str(schema).upper() in ("IFC4", "IFC4X3_ADD2") else {}
             )
-            backend.write(self, destination, **kwargs)
-            if validate:
-                ifcopenshell.validate.validate(str(destination), logger)
-            logger.info("IFC file creation complete (native)")
-            return None
+            try:
+                backend.write(self, destination, **kwargs)
+            except NativeExportUnsupported as exc:
+                # The native writer refuses a model it would write only in part (and writes nothing).
+                # Asked for by name, that is the answer; picked by default, the ifcopenshell writer
+                # writes the whole model where it is installed.
+                from ada.cadit.ifc.backend import IfcOpenShellBackend
+
+                if not native_by_default or not IfcOpenShellBackend().available():
+                    raise
+                logger.info(f"to_ifc: the ifcopenshell writer writes this model ({exc})")
+                backend = select_ifc_backend("ifcopenshell", operation=OP_WRITE)
+            else:
+                if validate:
+                    ifcopenshell.validate.validate(str(destination), logger)
+                logger.info("IFC file creation complete (native)")
+                return None
 
         logger.info(f'Beginning writing to IFC file "{destination}" using IfcOpenShell')
 

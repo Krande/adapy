@@ -22,8 +22,8 @@ uploads them only after a clean exit, so a cancelled or killed job never publish
 
 WHERE THERE IS NO FORK (Windows, a dev box, the test suite there) the same ``work`` function runs in
 a thread with the parent's ``_SyncStorageFacade``. It cannot be killed mid-run, but a cancellation
-that lands while it runs still stops the upload. The queue-less LOCAL transport does not come
-through here at all (``local_jobs`` runs the clash functions directly with its ``cancel_event``).
+that lands while it runs still stops the upload. A queue-less server runs the same handlers in a
+child process of its own (``local_jobs.start_worker_job``), so they come through here as well.
 """
 
 from __future__ import annotations
@@ -38,10 +38,10 @@ from typing import Any, Callable
 
 from ada.config import logger
 
-from .. import db as db_module
 from .. import subprocess_convert
 from ..queue import JOB_STATUS_ERROR, Job
 from ..worker.audit import _audit_done
+from ..worker.cancel import is_cancelled
 
 __all__ = ["ChildStorage", "run_clash_work", "storage_serve"]
 
@@ -178,12 +178,7 @@ async def run_clash_work(
     last_stage = stage
 
     async def _cancel_check() -> bool:
-        if db_pool is None:
-            return False
-        try:
-            return await db_module.audit_is_cancelled(db_pool, job_id)
-        except Exception:
-            return False
+        return await is_cancelled(queue, db_pool, job_id)
 
     async def _fail(msg: str, trace: str | None, metrics: dict | None = None) -> None:
         await queue.update(job_id, status=JOB_STATUS_ERROR, stage=last_stage, error=msg)

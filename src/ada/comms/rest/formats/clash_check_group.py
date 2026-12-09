@@ -16,7 +16,6 @@ revision resolved, which is exactly what a detail job needs to rebuild the same 
 
 from __future__ import annotations
 
-import json
 import pathlib
 import shutil
 import traceback as tb_module
@@ -24,6 +23,8 @@ import traceback as tb_module
 from ada.clash import ClashOptions
 from ada.config import logger
 
+from .. import job_work
+from ..job_work import WorkContext, adapy_version, job_claim
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job
 from ..worker.audit import _audit_done
 from ..worker.settings import read_clash_timeout_s
@@ -39,9 +40,7 @@ class ClashCheckGroupHandler(SyntheticFormatHandler):
     kind = CLASH_CHECK_GROUP_KIND
 
     async def run(self, job: Job, ctx: JobContext) -> None:
-        from ada.clash.group_model import clash_check_group
-
-        from .clash_check import _adapy_version, _capability_of_factory
+        from .clash_check import _capability_of_factory
 
         opts = job.conversion_options or {}
         group = opts.get("group")
@@ -53,7 +52,7 @@ class ClashCheckGroupHandler(SyntheticFormatHandler):
             return
 
         try:
-            options = ClashOptions.from_dict(opts.get("options") or {})
+            ClashOptions.from_dict(opts.get("options") or {})  # bad options fail before any read
         except (TypeError, ValueError) as exc:
             msg = f"bad clash-check options: {exc}"
             await ctx.queue.update(job.job_id, status=JOB_STATUS_ERROR, stage="clash", error=msg)
@@ -61,22 +60,16 @@ class ClashCheckGroupHandler(SyntheticFormatHandler):
             return
 
         # Resolved in the parent (it queries the live heartbeat union); the child gets the answers.
-        capability_of = await _capability_of_factory(ctx.queue)
-        provenance = {"adapy_version": _adapy_version()}
+        work_ctx = WorkContext(
+            capability_of=await _capability_of_factory(ctx.queue), provenance={"adapy_version": adapy_version()}
+        )
+        claim = job_claim(job)
 
         def _work(out_dir: pathlib.Path, storage, progress) -> None:
             # Every member's source is read through the storage facade (served by the parent when
             # this runs in the killable child) -- once per source, see ``build_group_model``.
-            progress("clash", 0.4)
-            document = clash_check_group(
-                group,
-                token=token,
-                options=options,
-                storage=storage,
-                capability_of=capability_of,
-                provenance=provenance,
-            )
-            (out_dir / "result.json").write_bytes(json.dumps(document).encode("utf-8"))
+            for name, data in job_work.clash_check_group(claim, storage, progress, work_ctx).items():
+                (out_dir / name).write_bytes(data)
 
         # A failure includes "no member resolved" (GroupModelError), which names what failed per member.
         out_dir = await run_clash_work(
@@ -98,7 +91,7 @@ class ClashCheckGroupHandler(SyntheticFormatHandler):
             await ctx.storage.put_bytes(
                 ctx.scope,
                 job.derived_key,
-                (out_dir / "result.json").read_bytes(),
+                (out_dir / "result").read_bytes(),
                 content_encoding="gzip",
             )
         except Exception as exc:

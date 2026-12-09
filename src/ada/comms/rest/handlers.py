@@ -5,38 +5,32 @@ returns a serialized response Message (bytes), shaped exactly like the
 WS path so the frontend's existing dispatch (handleFlatbufferMessage)
 works unchanged.
 
-v1 implements the viewer subset:
-- LIST_FILE_OBJECTS  — list keys in the configured bucket/prefix
-- VIEW_FILE_OBJECT   — fetch a key (assumed already GLB) and return it
-- GET_SERVER_INFO    — static process info
-
-Other command types (procedures, multi-client, server lifecycle) only
-make sense in desktop mode and return an ERROR Message.
+The commands themselves are the shared handlers in
+:mod:`ada.comms.msg_handling.command_registry` (LIST_FILE_OBJECTS, VIEW_FILE_OBJECT,
+GET_SERVER_INFO); this module is the REST context they run in: the request scope's
+storage is the file source. Other command types (procedures, multi-client, server
+lifecycle) only make sense in desktop mode and get an ERROR Message.
 """
 
 from __future__ import annotations
 
-import os
-import threading
 from collections.abc import Awaitable, Callable, Iterable
 from pathlib import PurePosixPath
 
-from ada.comms.fb.fb_server_gen import ServerProcessInfoDC
 from ada.comms.fb_wrap_deserializer import deserialize_root_message
 from ada.comms.fb_wrap_model_gen import (
-    CommandTypeDC,
-    ErrorDC,
     FileObjectDC,
     FilePurposeDC,
     FileTypeDC,
     MessageDC,
-    SceneDC,
     SceneOperationsDC,
-    ServerDC,
-    ServerReplyDC,
 )
 from ada.comms.fb_wrap_serializer import serialize_root_message
-from ada.comms.msg_handling.reply_to import reply_to
+from ada.comms.msg_handling.command_registry import (
+    SHARED_COMMANDS,
+    CommandError,
+    answer,
+)
 from ada.config import logger
 
 from .converter import (
@@ -123,145 +117,90 @@ def _infer_file_type(key: str, extra_source_exts: frozenset[str] | None = None) 
     return None
 
 
-def _error_reply(message: MessageDC, msg: str) -> bytes:
-    reply = reply_to(
-        message,
-        instance_id=SERVER_INSTANCE_ID,
-        command_type=CommandTypeDC.ERROR,
-        target_id=message.instance_id,
-        server_reply=ServerReplyDC(
-            reply_to=message.command_type,
-            error=ErrorDC(code=1, message=msg),
-        ),
-    )
-    return serialize_root_message(reply)
+class MalformedEnvelope(ValueError):
+    """The request body is not a message this server can read: a truncated buffer, or an enum
+    value (command, target) it does not know. The client's error, not the server's."""
 
 
-async def _handle_list_file_objects(
-    message: MessageDC,
-    storage: Storage,
-    scope: Scope,
-    extra_source_exts: frozenset[str] | None = None,
-) -> bytes:
-    # Skip the hidden namespaces in the STORAGE layer, as GET /files does: a scope can hold far more
-    # derived blobs than files, and listing them only to drop them made the storage panel's load time
-    # grow with the conversion history instead of with the files.
-    files = await storage.list(scope, skip_prefixes=HIDDEN_PREFIXES)
-    file_objects: list[FileObjectDC] = []
-    for entry in files:
-        # Hide internal blobs (derived cache + auto-disposed overlays) from the file list.
-        if is_hidden_key(entry.key):
-            continue
-        ftype = _infer_file_type(entry.key, extra_source_exts)
-        if ftype is None:
-            continue
-        file_objects.append(
-            FileObjectDC(
-                name=entry.key,
-                file_type=ftype,
-                purpose=FilePurposeDC.DESIGN,
-                filepath=entry.key,
-                last_modified=entry.last_modified or "",
+class _RestCommands:
+    """The REST transport's :class:`~ada.comms.msg_handling.command_registry.CommandContext`: the
+    request scope's storage is the file source."""
+
+    instance_id = SERVER_INSTANCE_ID
+    server_label = "REST viewer API"
+    view_operation = SceneOperationsDC.REPLACE
+
+    def __init__(
+        self,
+        storage: Storage,
+        scope: Scope,
+        exts_provider: Callable[[], Awaitable[Iterable[str]]] | None,
+    ) -> None:
+        self.storage = storage
+        self.scope = scope
+        self.exts_provider = exts_provider
+
+    def reply_target(self, message: MessageDC) -> dict:
+        return {"target_id": message.instance_id}
+
+    async def _extra_source_exts(self) -> frozenset[str]:
+        if self.exts_provider is None:
+            return frozenset()
+        try:
+            return frozenset(await self.exts_provider())
+        except Exception:
+            logger.exception("rpc: failed to read worker-advertised exts")
+            return frozenset()
+
+    async def list_file_objects(self) -> list[FileObjectDC]:
+        # Skip the hidden namespaces in the STORAGE layer, as GET /files does: a scope can hold far
+        # more derived blobs than files, and listing them only to drop them made the storage panel's
+        # load time grow with the conversion history instead of with the files.
+        files = await self.storage.list(self.scope, skip_prefixes=HIDDEN_PREFIXES)
+        extra_source_exts = await self._extra_source_exts()
+        file_objects: list[FileObjectDC] = []
+        for entry in files:
+            # Hide internal blobs (derived cache + auto-disposed overlays) from the file list.
+            if is_hidden_key(entry.key):
+                continue
+            ftype = _infer_file_type(entry.key, extra_source_exts)
+            if ftype is None:
+                continue
+            file_objects.append(
+                FileObjectDC(
+                    name=entry.key,
+                    file_type=ftype,
+                    purpose=FilePurposeDC.DESIGN,
+                    filepath=entry.key,
+                    last_modified=entry.last_modified or "",
+                )
             )
+        return file_objects
+
+    async def view_file_object(self, key: str) -> FileObjectDC:
+        # A direct GLB key is served as-is; any other supported source is served by its derived GLB
+        # once it has been converted. The frontend starts /api/convert when that is missing.
+        glb_key: str | None = None
+        if PurePosixPath(key).suffix.lower() == ".glb":
+            glb_key = key
+        elif is_supported_source(key):
+            candidate = derived_key_for(key)
+            if await self.storage.exists(self.scope, candidate):
+                glb_key = candidate
+        if glb_key is None:
+            raise CommandError(f"view_file_object: no GLB available for {key!r}; convert it first")
+        try:
+            glb_bytes = await self.storage.get_bytes(self.scope, glb_key)
+        except Exception as exc:
+            logger.warning("view_file_object: storage error for %s: %s", glb_key, exc)
+            raise CommandError("view_file_object: storage error") from exc
+        return FileObjectDC(
+            name=key,
+            file_type=FileTypeDC.GLB,
+            purpose=FilePurposeDC.DESIGN,
+            filepath=glb_key,
+            filedata=glb_bytes,
         )
-
-    reply = reply_to(
-        message,
-        instance_id=SERVER_INSTANCE_ID,
-        command_type=CommandTypeDC.SERVER_REPLY,
-        target_id=message.instance_id,
-        server=ServerDC(all_file_objects=file_objects),
-        server_reply=ServerReplyDC(reply_to=CommandTypeDC.LIST_FILE_OBJECTS),
-    )
-    return serialize_root_message(reply)
-
-
-async def _handle_view_file_object(message: MessageDC, storage: Storage, scope: Scope) -> bytes:
-    key = ""
-    if message.server is not None:
-        key = (message.server.get_file_object_by_name or "").strip()
-    if not key:
-        return _error_reply(message, "view_file_object: missing file name")
-
-    # Resolve the GLB to actually serve. A direct GLB key is served as-is;
-    # for any other supported source we serve its sibling derived GLB if
-    # it has been converted already. Frontend kicks off /api/convert when
-    # the derived blob is missing.
-    glb_key: str | None = None
-    if PurePosixPath(key).suffix.lower() == ".glb":
-        glb_key = key
-    elif is_supported_source(key):
-        candidate = derived_key_for(key)
-        if await storage.exists(scope, candidate):
-            glb_key = candidate
-
-    if glb_key is None:
-        return _error_reply(
-            message,
-            f"view_file_object: no GLB available for {key!r}; convert it first",
-        )
-
-    try:
-        glb_bytes = await storage.get_bytes(scope, glb_key)
-    except Exception as exc:  # obstore raises a generic Exception subclass on miss
-        logger.warning("view_file_object: storage error for %s: %s", glb_key, exc)
-        return _error_reply(message, f"view_file_object: storage error: {exc}")
-
-    glb_file = FileObjectDC(
-        name=key,
-        file_type=FileTypeDC.GLB,
-        purpose=FilePurposeDC.DESIGN,
-        filepath=glb_key,
-        filedata=glb_bytes,
-    )
-    reply = reply_to(
-        message,
-        instance_id=SERVER_INSTANCE_ID,
-        command_type=CommandTypeDC.SERVER_REPLY,
-        target_id=message.instance_id,
-        server_reply=ServerReplyDC(
-            reply_to=CommandTypeDC.VIEW_FILE_OBJECT,
-            file_objects=[glb_file],
-        ),
-        scene=SceneDC(operation=SceneOperationsDC.REPLACE, current_file=glb_file),
-    )
-    return serialize_root_message(reply)
-
-
-async def _handle_get_server_info(message: MessageDC, _storage: Storage, _scope: Scope) -> bytes:
-    log_path = ""
-    for handler in logger.handlers:
-        if hasattr(handler, "baseFilename"):
-            log_path = handler.baseFilename  # type: ignore[attr-defined]
-            break
-
-    # threading.get_ident() returns a 64-bit value on most platforms, but
-    # the wire schema declares thread_id as int32. Mask to fit.
-    thread_id = threading.get_ident() & 0x7FFFFFFF
-
-    reply = reply_to(
-        message,
-        instance_id=SERVER_INSTANCE_ID,
-        command_type=CommandTypeDC.SERVER_REPLY,
-        target_id=message.instance_id,
-        server_reply=ServerReplyDC(
-            reply_to=CommandTypeDC.GET_SERVER_INFO,
-            message="REST viewer API",
-            process_info=ServerProcessInfoDC(
-                pid=os.getpid(),
-                thread_id=thread_id,
-                log_file_path=log_path,
-            ),
-        ),
-    )
-    return serialize_root_message(reply)
-
-
-_HANDLERS = {
-    CommandTypeDC.LIST_FILE_OBJECTS: _handle_list_file_objects,
-    CommandTypeDC.VIEW_FILE_OBJECT: _handle_view_file_object,
-    CommandTypeDC.GET_SERVER_INFO: _handle_get_server_info,
-}
 
 
 async def dispatch(
@@ -271,28 +210,19 @@ async def dispatch(
     *,
     exts_provider: Callable[[], Awaitable[Iterable[str]]] | None = None,
 ) -> bytes | None:
-    """Deserialize, dispatch (passing the request's scope to handlers),
-    return serialized response (or None for no-reply).
+    """Deserialize, answer through the shared command handlers
+    (:mod:`ada.comms.msg_handling.command_registry`) and return the serialized reply (or None for
+    no reply). Commands this transport does not serve get an ERROR reply.
 
-    ``exts_provider`` lazily yields the set of source extensions
-    advertised by online capability workers. Only LIST_FILE_OBJECTS
-    consumes it (to surface plug-in formats like .odb in the storage
-    overview), so it is resolved *inside* that branch — every other
-    command (server info, view-file, ...) skips the worker-registry read
-    entirely, keeping worker-listing off the critical file-listing path.
+    ``exts_provider`` lazily yields the source extensions online capability workers advertise. Only
+    LIST_FILE_OBJECTS reads it (to list plug-in formats like .odb), so no other command pays for the
+    worker-registry read.
     """
-
-    message = deserialize_root_message(payload)
-    handler = _HANDLERS.get(message.command_type)
-    if handler is None:
+    try:
+        message = deserialize_root_message(payload)
+    except Exception as exc:  # noqa: BLE001 - whatever the generated accessors raise on bad bytes
+        raise MalformedEnvelope(f"unreadable message ({type(exc).__name__})") from exc
+    if message.command_type not in SHARED_COMMANDS:
         logger.info("REST: unsupported command_type %s", message.command_type)
-        return _error_reply(message, f"command_type {message.command_type} not supported in REST mode")
-    if message.command_type == CommandTypeDC.LIST_FILE_OBJECTS:
-        extra_source_exts: frozenset[str] = frozenset()
-        if exts_provider is not None:
-            try:
-                extra_source_exts = frozenset(await exts_provider())
-            except Exception:
-                logger.exception("rpc: failed to read worker-advertised exts")
-        return await handler(message, storage, scope, extra_source_exts)
-    return await handler(message, storage, scope)
+    reply = await answer(message, _RestCommands(storage, scope, exts_provider), transport="REST")
+    return serialize_root_message(reply) if reply is not None else None

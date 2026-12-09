@@ -786,8 +786,27 @@ class _BlockHeader:
     read_cap: int
 
 
+def _trim_zero_based_extra_slot(pointer_table: Any, dims: tuple) -> Any:
+    """Drop the slot read past a 0-based 1-D table.
+
+    A 1-D table is read one slot past its dimension (``read_cap``): a 1-based table keeps a zero
+    sentinel in slot 0 and its last record in slot N, which would otherwise fall off. A 0-based
+    table holds its first record in slot 0 and ends at slot N-1, so slot N is the word after it --
+    and a stale word there can pass the NFIELD check and point at another type's record (seen on a
+    GeniE results file: an RDRESREF record read as an extra RDRESCMB recipe).
+
+    Slot 0 holding a pointer marks the table 0-based. A 0-based table whose first slot is empty
+    cannot be told from a 1-based one and is read as before."""
+    if len(dims) != 1 or pointer_table.size != int(dims[0]) + 1 or pointer_table.size < 2:
+        return pointer_table
+    if int(pointer_table[0]) == 0:
+        return pointer_table  # 1-based: slot N is its last record
+    return pointer_table[:-1]
+
+
 def _finish_type_block(source: ByteSource, h: _BlockHeader, pointer_table: Any, words: "list | None") -> TypeBlock:
     pointer_table = _trim_stale_packed_tail(pointer_table, h.type_flag, list(h.dims))
+    pointer_table = _trim_zero_based_extra_slot(pointer_table, h.dims)
     total_records = int(pointer_table.size)
     records_start = h.pointer_table_offset + total_records * SLOT_STRIDE
 

@@ -8,19 +8,12 @@ import * as Comlink from "comlink";
 import DiffConverterWorker from "./diffConverter.worker.ts?worker&inline";
 import type {DiffConverterAPI, WasmDiffResult} from "./diffConverter.worker";
 import {viewerApi, type ScopeUrl} from "@/services/viewerApi";
+import {recyclableWorker} from "@/utils/wasm/recyclableWorker";
 import type {ViewerOp, ViewerOpsPayload} from "@/utils/scene/apply_viewer_ops";
 import type {WasmUtility, WasmUtilityContext} from "@/utils/wasm/wasmUtilityTypes";
 
-let worker: Worker | null = null;
-let apiRemote: Comlink.Remote<DiffConverterAPI> | null = null;
-
-function ensureApi(): Comlink.Remote<DiffConverterAPI> {
-    if (!apiRemote) {
-        worker = new DiffConverterWorker();
-        apiRemote = Comlink.wrap<DiffConverterAPI>(worker);
-    }
-    return apiRemote;
-}
+// A worker that crashes fails its pending diff and is replaced on the next one.
+const worker = recyclableWorker<DiffConverterAPI>("diff", () => new DiffConverterWorker());
 
 /** Diff two GLB buffers in the worker. Buffers are transferred (consumed) into the worker. */
 export async function runDiffWasm(
@@ -29,7 +22,7 @@ export async function runDiffWasm(
     mode: string,
     tol: number,
 ): Promise<WasmDiffResult> {
-    return ensureApi().diff(Comlink.transfer(sceneGlb, [sceneGlb]), Comlink.transfer(refGlb, [refGlb]), mode, tol);
+    return worker.call((api) => api.diff(Comlink.transfer(sceneGlb, [sceneGlb]), Comlink.transfer(refGlb, [refGlb]), mode, tol));
 }
 
 // Colours + status->colour mirror the server diff utility (ada/comms/rest/utilities/diff.py).

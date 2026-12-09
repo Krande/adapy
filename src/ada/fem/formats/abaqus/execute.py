@@ -70,6 +70,7 @@ def run_abaqus(
     aba_exe = AbaqusExecute(
         inp_path,
         cpus=cpus,
+        gpus=gpus,
         run_ext=run_ext,
         metadata=metadata,
         auto_execute=execute,

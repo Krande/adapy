@@ -22,7 +22,9 @@ same property as the existing ``blobs_to_ifc`` native writer.
 
 from __future__ import annotations
 
+import os
 import pathlib
+import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Callable, Iterator
@@ -274,6 +276,23 @@ def _unit_scale(part: Part) -> float:
     return 0.001 if part.units == Units.MM else 1.0
 
 
+@contextmanager
+def whole_or_nothing(out_path: pathlib.Path) -> Iterator[pathlib.Path]:
+    """A path to write ``out_path``'s content to; moved into place only when the block succeeds.
+
+    The emitters write first and report what they left out after, and a skipped solid fails the
+    native path (the caller falls back to the Python writer). Written in place, the partial file
+    stayed at the destination. The temporary keeps the destination's suffix (a writer may read its
+    format from it) and directory (so the move is a rename)."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_name(f".{out_path.stem}.{uuid.uuid4().hex[:8]}.partial{out_path.suffix}")
+    try:
+        yield tmp
+        os.replace(tmp, out_path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def native_to_stp(part: Part, out_path: str | pathlib.Path) -> dict:
     """Write ``part`` to AP242 STEP via adacpp's NGEOM-record emitter. Returns the audit dict."""
     if not native_ngeom_writers_available():
@@ -281,14 +300,14 @@ def native_to_stp(part: Part, out_path: str | pathlib.Path) -> dict:
     import adacpp
 
     out_path = pathlib.Path(out_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
     records, walk = collect_ngeom_records(part)
-    stats = adacpp.cad.stream_ngeom_to_step(records, str(out_path), unit_scale=_unit_scale(part))
-    stats.update(walk)
-    if stats.get("solids_skipped"):
-        raise NativeExportUnsupported(
-            f"native STEP emit skipped {stats['solids_skipped']} solid(s): {stats.get('drop_reasons')}"
-        )
+    with whole_or_nothing(out_path) as tmp:
+        stats = adacpp.cad.stream_ngeom_to_step(records, str(tmp), unit_scale=_unit_scale(part))
+        stats.update(walk)
+        if stats.get("solids_skipped"):
+            raise NativeExportUnsupported(
+                f"native STEP emit skipped {stats['solids_skipped']} solid(s): {stats.get('drop_reasons')}"
+            )
     logger.info("native NGEOM->STEP: %s", stats)
     return stats
 
@@ -330,22 +349,22 @@ def native_to_glb(
     import adacpp
 
     out_path = pathlib.Path(out_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
     records, walk = collect_ngeom_records(part, include_welds=True)
-    stats = adacpp.cad.stream_ngeom_to_glb(
-        records,
-        str(out_path),
-        meshopt=meshopt,
-        pipeline=pipeline,
-        unit_scale=_unit_scale(part),
-        **_stream_tess_params(),
-    )
-    stats.update(walk)
-    _check_mesh_emit_stats(stats, "GLB")
-    try:
-        _add_design_extension(part, out_path)
-    except Exception as exc:  # noqa: BLE001 - the geometry is written; its model data is a nicety
-        logger.warning("native NGEOM->GLB: design extension not added: %s", exc)
+    with whole_or_nothing(out_path) as tmp:
+        stats = adacpp.cad.stream_ngeom_to_glb(
+            records,
+            str(tmp),
+            meshopt=meshopt,
+            pipeline=pipeline,
+            unit_scale=_unit_scale(part),
+            **_stream_tess_params(),
+        )
+        stats.update(walk)
+        _check_mesh_emit_stats(stats, "GLB")
+        try:
+            _add_design_extension(part, tmp)
+        except Exception as exc:  # noqa: BLE001 - the geometry is written; its model data is a nicety
+            logger.warning("native NGEOM->GLB: design extension not added: %s", exc)
     logger.info("native NGEOM->GLB: %s", stats)
     return stats
 
@@ -555,13 +574,13 @@ def native_to_mesh(part: Part, out_path: str | pathlib.Path, fmt: str, *, pipeli
     import adacpp
 
     out_path = pathlib.Path(out_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
     records, walk = collect_ngeom_records(part, include_welds=True)
-    stats = adacpp.cad.stream_ngeom_to_mesh(
-        records, str(out_path), fmt, pipeline=pipeline, unit_scale=_unit_scale(part), **_stream_tess_params()
-    )
-    stats.update(walk)
-    _check_mesh_emit_stats(stats, fmt.upper())
+    with whole_or_nothing(out_path) as tmp:
+        stats = adacpp.cad.stream_ngeom_to_mesh(
+            records, str(tmp), fmt, pipeline=pipeline, unit_scale=_unit_scale(part), **_stream_tess_params()
+        )
+        stats.update(walk)
+        _check_mesh_emit_stats(stats, fmt.upper())
     logger.info("native NGEOM->%s: %s", fmt.upper(), stats)
     return stats
 
@@ -573,13 +592,13 @@ def native_to_ifc(part: Part, out_path: str | pathlib.Path, schema: str = "IFC4X
     import adacpp
 
     out_path = pathlib.Path(out_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
     records, walk = collect_ngeom_records(part)
-    stats = adacpp.cad.stream_ngeom_to_ifc(records, str(out_path), schema=schema, unit_scale=_unit_scale(part))
-    stats.update(walk)
-    if stats.get("solids_skipped"):
-        raise NativeExportUnsupported(
-            f"native IFC emit skipped {stats['solids_skipped']} solid(s): {stats.get('drop_reasons')}"
-        )
+    with whole_or_nothing(out_path) as tmp:
+        stats = adacpp.cad.stream_ngeom_to_ifc(records, str(tmp), schema=schema, unit_scale=_unit_scale(part))
+        stats.update(walk)
+        if stats.get("solids_skipped"):
+            raise NativeExportUnsupported(
+                f"native IFC emit skipped {stats['solids_skipped']} solid(s): {stats.get('drop_reasons')}"
+            )
     logger.info("native NGEOM->IFC: %s", stats)
     return stats
