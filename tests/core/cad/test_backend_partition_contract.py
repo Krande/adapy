@@ -26,7 +26,6 @@ from ada.cad import (
 #: Verbs each backend has no implementation for, with the reason.
 STATIC_GAPS: dict[str, dict[str, str]] = {
     "adacpp": {
-        "edge_infos": "no edge curve-data binding in adacpp.cad yet",
         "heal": "no ShapeFix binding in adacpp.cad yet",
         "defeature": "no BRepAlgoAPI_Defeaturing binding in adacpp.cad yet",
     },
@@ -289,6 +288,19 @@ def test_edge_infos(bk):
         assert len(infos) == 12
         assert all(i.kind == "line" for i in infos)
         assert sorted(round(i.length, 9) for i in infos) == [1.0] * 8 + [2.0] * 4
+
+    run(bk, "edge_infos", _go)
+
+
+def test_edge_infos_circles(bk):
+    def _go():
+        infos = bk.edge_infos(bk.make_cylinder(0.5, 2.0))
+        circles = [i for i in infos if i.kind == "circle"]
+        assert len(circles) == 2
+        assert all(i.radius == pytest.approx(0.5, rel=1e-6) for i in circles)
+        assert all(i.length == pytest.approx(math.pi, rel=1e-6) for i in circles)
+        assert sorted(round(i.centre[2], 6) for i in circles) == [0.0, 2.0]
+        assert [i.kind for i in infos if i.kind != "circle"] == ["line"]  # the seam
 
     run(bk, "edge_infos", _go)
 

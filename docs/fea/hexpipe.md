@@ -68,3 +68,30 @@ plan.rows                                      # per op: queued for a stage, or 
 The journal works on documents, not folders. Every op keeps its raw form, so
 `JournalDocument.to_dict()` returns the input unchanged. Entities are referenced by locator
 (a point), never by a run's ids.
+
+## Kernel facade and classifiers
+
+```python
+from ada.fem.hexpipe.geom.facade import Kernel
+from ada.fem.hexpipe.classify.topology import CellTopology
+from ada.fem.hexpipe.classify.topo_sweep import classify_rounds
+from ada.fem.hexpipe.classify.cell_classify import classify_cell
+
+kernel = Kernel("adacpp")                               # or "occ"; Kernel(kernel.name) in a worker
+topo = CellTopology.from_dict(kernel.cell_topology(cells))
+vt, sweepable, why_not, merges, records = classify_rounds(
+    topo, {i: (sweep_dir, i, None) for i in topo.cells}, None, tol=1e-3, lsize=0.05, element_size=0.05, min_layers=2)
+classify_cell(cell)   # one cell in the topology@1 shape: technique, permitted, reasons
+```
+
+`Kernel.cell_topology` returns the `ada.hexpipe/cell-topology@1` document: the `ada.topo@1`
+tables plus what the sweep tests sample from the kernel (edge kinds, ends and lengths, face
+normals, the inside probes of each face). A face between two cells has one id in both. The
+classifiers import no kernel; they work on that document only.
+
+There is one sweep engine (`classify.topo_sweep`). The mesher and the partitioner read a cell with
+the `MESHER` rule; `classify_cell`, whose TypeScript port runs in the viewer on the same golden
+cases (`cell-classify-cases@3`), reads it with `SPEC_V3`. A `SweepRule` lists the few points where
+the two readings differ: how face roles are found (inside probes and normal samples, or one normal
+per face), the line test of the virtual topology, when a closed edge collapses, and the stacked-side
+and open-gap repairs of the mesher.

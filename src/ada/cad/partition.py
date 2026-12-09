@@ -318,6 +318,38 @@ def generic_face_infos(backend, shape) -> list[FaceInfo]:
     return out
 
 
+def edge_info_from_points(index: int, start, end, mid, length: float, rtol: float = 1e-7) -> EdgeInfo:
+    """An EdgeInfo from an edge's ends, parametric midpoint and length: a ``line`` when the length is the
+    chord and the midpoint lies on it, a ``circle`` when the arc through the three points has the edge's
+    length (a closed edge: the circle with the start and the midpoint diametrically opposite), else ``other``."""
+    import numpy as np
+
+    a, b, m = (np.asarray(p, float) for p in (start, end, mid))
+    tol = rtol * max(1.0, length)
+    info = EdgeInfo(index, "other", _vec(a), _vec(b), float(length), _vec(m))
+    chord = float(np.linalg.norm(b - a))
+    if chord > tol and abs(length - chord) <= tol and np.linalg.norm(m - 0.5 * (a + b)) <= tol:
+        info.kind = "line"
+        return info
+    if chord <= tol:  # closed: a full circle has its parametric midpoint opposite its start
+        r, c = 0.5 * float(np.linalg.norm(m - a)), 0.5 * (a + m)
+        arc = 2 * np.pi * r
+    else:
+        u, v = m - a, b - a
+        w = np.cross(u, v)
+        ww = float(w @ w)
+        if ww <= tol * tol * max(1.0, chord) ** 2:
+            return info
+        c = a + (np.cross(w, u) * (v @ v) + np.cross(v, w) * (u @ u)) / (2 * ww)
+        r = float(np.linalg.norm(a - c))
+        half = np.arcsin(min(1.0, chord / (2 * r)))
+        major = float((m - c) @ (0.5 * (a + b) - c)) < 0  # the midpoint beyond the centre: the long way round
+        arc = r * (2 * np.pi - 2 * half if major else 2 * half)
+    if r > tol and abs(arc - length) <= 1e-6 * max(1.0, length):
+        info.kind, info.centre, info.radius = "circle", _vec(c), r
+    return info
+
+
 def generic_solid_from_faces(backend, faces: list, tolerance: float = 1e-6):
     """The one solid a closed set of faces bounds (BOPAlgo_MakerVolume on either OCCT backend)."""
     vols = backend.make_volumes_from_faces(list(faces), tolerance)

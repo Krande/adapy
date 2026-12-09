@@ -2529,10 +2529,10 @@ class AdacppBackend:
         "max_tolerance": ("max_tolerance",),
         "tighten_tolerance": ("tighten_tolerance", "max_tolerance"),
         "partition_state": ("PlateState", "general_fuse", "plane_section", "shell_closed"),
+        "edge_infos": ("analyze_edge_validity",),
     }
     #: Partition verbs adacpp has no kernel binding for yet.
     PARTITION_UNSUPPORTED: dict[str, str] = {
-        "edge_infos": "needs an edge curve-data binding (adacpp.cad edge type, ends, length, circle data)",
         "heal": "needs a ShapeFix_Shape binding (adacpp.cad.heal)",
         "defeature": "needs a BRepAlgoAPI_Defeaturing binding (adacpp.cad.defeature)",
     }
@@ -2671,7 +2671,22 @@ class AdacppBackend:
         return generic_face_infos(self, shape)
 
     def edge_infos(self, shape: ShapeHandle) -> list[EdgeInfo]:
-        raise NotImplementedError(f"adacpp: edge_infos {self.PARTITION_UNSUPPORTED['edge_infos']}")
+        # From the native edge analysis (length and parametric midpoint per edge, in TopExp::MapShapes
+        # order, which is also the order of `edges`) and the edge's vertices. The curve kind is read off
+        # those: a line when the length is the chord and the midpoint on it, a circle when the arc through
+        # the ends and the midpoint has the edge's length, else "other".
+        from ada.cad.partition import edge_info_from_points
+
+        analyse = self._native("edge_infos", "analyze_edge_validity")
+        edges = self.edges(shape)
+        bodies = analyse(shape)
+        rows = bodies[0]["edges"] if len(bodies) == 1 and len(bodies[0]["edges"]) == len(edges) else None
+        out = []
+        for i, e in enumerate(edges):
+            row = rows[i] if rows is not None else analyse(e)[0]["edges"][0]
+            ends = self.vertex_points(e)
+            out.append(edge_info_from_points(i, ends[0], ends[-1], row["midpoint"], float(row["length"])))
+        return out
 
     def check_shape(self, shape: ShapeHandle) -> ShapeCheck:
         from ada.cad.partition import generic_check_shape

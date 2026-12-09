@@ -89,7 +89,7 @@ plain types they return, live in
 | `solid_from_faces(faces, tolerance)` | solid | generic (`make_volumes_from_faces`) | generic |
 | `mass_props(shapes)` | `MassProps` (volumes, centroids, bboxes arrays) | generic | generic |
 | `classify_points(solid, points, tol)` | int8 array (`POINT_OUT/IN/ON/UNKNOWN`) | `SolidClassifier` | `BRepClass3d` |
-| `face_infos(shape)` / `edge_infos(shape)` | `FaceInfo` / `EdgeInfo` lists | faces only | both |
+| `face_infos(shape)` / `edge_infos(shape)` | `FaceInfo` / `EdgeInfo` lists | generic; edges from `analyze_edge_validity` (kind read off ends, midpoint and length) | both |
 | `check_shape(shape)` | `ShapeCheck` (valid, closed, max tolerance, counts) | generic | generic |
 | `shares_face(a, b)`, `shell_closed(shape)`, `max_tolerance(shape)` | bool, bool, float | native | `TopExp`, `ShapeAnalysis` |
 | `heal(shape, tolerance)`, `defeature(shape, faces)` | handle | not yet | `ShapeFix_Shape`, `BRepAlgoAPI_Defeaturing` |
