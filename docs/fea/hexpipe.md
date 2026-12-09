@@ -225,3 +225,57 @@ partner.
 Holes that are a single closed edge (a full circle) are kept in the cap, and the hole's
 cylindrical face is a side face with its seam. A cell with such a hole is meshed when the sweep
 gives good elements. If not, it is refused for quality and the mesher proposes cuts.
+
+## Input reconstruction and geometry builders
+
+```python
+from ada.fem.hexpipe.config import HexPipeConfig
+from ada.fem.hexpipe.fixtures import stiffened_panel
+from ada.fem.hexpipe.geom.facade import Kernel
+from ada.fem.hexpipe.input import reconstruct_input
+
+res = reconstruct_input(stiffened_panel(), [], Kernel("adacpp"), HexPipeConfig())
+# res.bodies, res.cell_breps, res.adjustments, res.checks, res.extend_planes
+```
+
+`geom.outline` turns corner lists `(x, y[, r])` (with fillets, short-edge merging, collinear drop,
+center arcs and near-contact cleaning) into 2D `Loop`s. `input.build` extrudes `PlateSpec`s,
+extends cutters past coplanar host faces, cuts them, optionally removes cut slivers, and validates
+`SolidSpec`s — all through `CadBackend`.
+
+`input.reconstruct_input` runs the ordered reconstruction pipeline:
+
+1. **Spec-level snaps and projections (`input.snaps`, `input.projections`):**
+   - `orientation_snaps` rotates nearly perpendicular plates (`<= perp`) about a contact-preserving
+     pivot;
+   - `journal_spec_ops` applies user `make_coplanar` / `trim_by_plane` ops at spec level first (and
+     re-asserts them last);
+   - `plane_snaps` aligns parallel mid-planes and laps within `tol`;
+   - `tee_projections` projects outline corners onto perpendicular face planes (`gap_closure`,
+     `overlap_trim`, `corner_intersection`, `edge_snap`);
+   - `edge_align` aligns outline edges onto through-thickness corner-edge lines of larger plates;
+   - `angled_projections` handles two-sided `kink_extension` and one-sided `angled_projection`
+     (journal ops first, then automatic);
+   - `vertex_snaps` slides footprint corners along contact lines onto partner key points;
+   - `cleanup_outlines` drops coincident and collinear vertices.
+2. **Build, refit, condition, and body-level journal ops:**
+   - `build_bodies` builds the adjusted specs;
+   - `input.refit` (`faceted`, `fit_exact`) rebuilds faceted circular chains on layered prisms into
+     exact circular arcs;
+   - `input.condition` (`condition_inputs`) tightens left-over tolerances, drops micro/degenerate
+     solids, self-fills bad-tolerance regions via `conform.slivers.sketch_fill`, and unites a body's
+     own overlapping solids;
+   - `adjust.geomops` (`apply_geom_ops`) applies body-level `make_coplanar`, `extend_face` (with
+     optional mirror and weld fill) and `trim_by_plane`. `adjust.weld` (`weld_grind`, `kink_split`,
+     `angled_pairs`) and `adjust.vcrevice` (`fill_vcrevices`) provide the weld/kink and V-crevice
+     body operations behind `CadBackend`.
+3. **One-part assembly and contact check (`input.overlaps`, `input.assemble`, `input.contacts`):**
+   - `single_part` trims kink overshoots (`kink_trim`), splits thicker centred parallel plates at
+     thinner partners' faces (`layer_split`), fragments all bodies into one shared-face part, cuts
+     design overlaps (`resolve_overlaps`), drops degenerate zero-volume lenses, and reports manifold
+     and volume checks;
+   - `contact_check` verifies that no unmodified input contact opened into a gap (both pair-level
+     and locally at contact sites for rigidly moved bodies).
+
+`fixtures.py` provides the four synthetic gate assemblies (`stiffened_panel`, `gusset_brace`,
+`tube_stub`, `tapered_splice`) built solely through `Kernel`.

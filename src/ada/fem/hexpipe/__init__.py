@@ -4,13 +4,35 @@ The pipeline reconstructs the input bodies, partitions every body into sweepable
 cells conformal across bodies, sweeps hex meshes through them and refines where the mesher refuses.
 All geometry goes through the :mod:`ada.cad` CadBackend; gmsh is used by the mesher only.
 
-This package is being ported in stages. Present: the typed models (:mod:`.models`), the
-configuration (:mod:`.config`), the user's journal (:mod:`.adjust.journal`), the case store
-(:mod:`.store`), the kernel facade (:mod:`.geom.facade`) and the cell classifiers (:mod:`.classify`).
-The stage packages ``input``, ``partition``, ``conform``, ``mesh`` and ``report`` are empty for now.
+Stages present: typed models (:mod:`.models`), configuration (:mod:`.config`), user journal and
+adjustments (:mod:`.adjust`), case store (:mod:`.store`), geometry builders and kernel facade
+(:mod:`.geom`), input reconstruction (:mod:`.input`), cell classifiers (:mod:`.classify`),
+partition rules and scheduler (:mod:`.partition`), conformity (:mod:`.conform`), and hex mesher
+(:mod:`.mesh`).
 """
 
 from .config import HexPipeConfig
-from .models import Adjustment, Body, Cell, Cut, CutSource, MeshReport, RunResult
+from .models import (
+    Adjustment,
+    Body,
+    Cell,
+    Cut,
+    CutSource,
+    MeshReport,
+    PlateSpec,
+    RunResult,
+    SolidSpec,
+)
 
-__all__ = ["HexPipeConfig", "Adjustment", "Body", "Cell", "Cut", "CutSource", "MeshReport", "RunResult"]
+__all__ = [
+    "HexPipeConfig",
+    "Adjustment",
+    "Body",
+    "Cell",
+    "Cut",
+    "CutSource",
+    "MeshReport",
+    "PlateSpec",
+    "RunResult",
+    "SolidSpec",
+]

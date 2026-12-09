@@ -14,8 +14,10 @@ from ada.fem.hexpipe.models import (
     Interface,
     MeshReport,
     PlateCells,
+    PlateSpec,
     RefineRound,
     RunResult,
+    SolidSpec,
     Veto,
 )
 
@@ -64,6 +66,15 @@ RUN = RunResult(
 )
 
 MODELS = [
+    PlateSpec(
+        name="deck",
+        origin=(0.0, 0.0, 0.0),
+        xdir=(1.0, 0.0, 0.0),
+        normal=(0.0, 0.0, 1.0),
+        thickness=0.02,
+        corners=((0.0, 0.0), (1.0, 0.0), (1.0, 0.5), (0.0, 0.5)),
+    ),
+    SolidSpec(name="block", brep="DBRep_DrawableShape\n", sweep_dir=(0.0, 0.0, 1.0)),
     Body(name="wall", kind=BodyKind.PLATE, sweep_dir=(0.0, 1.0, 0.0), thickness=0.02),
     Body(name="block", kind=BodyKind.SOLID, shape_brep="DBRep_DrawableShape\n"),
     CELL,

@@ -117,7 +117,9 @@ def _box(kernel: Kernel, lo, hi):
     return kernel.backend.transform(kernel.backend.make_box(float(d[0]), float(d[1]), float(d[2])), m)
 
 
-def sketch_fill(kernel: Kernel, own: list, nb: list, own_better: bool, cfg, names=("own", "nb"), vetoed=(), phase=""):
+def sketch_fill(
+    kernel: Kernel, own: list, nb: list, own_better: bool, cfg, names=("own", "nb"), vetoed=(), phase="", region=None
+):
     """(new own cells, new neighbour cells, record). A cell the block does not reach comes back as it
     is; a cell can come back as more than one solid (``rec["split_cells"]``). On a refusal the new
     cells are None and the record says why. ``cfg``: the :class:`~ada.fem.hexpipe.config.ConformConfig`."""
@@ -147,7 +149,11 @@ def sketch_fill(kernel: Kernel, own: list, nb: list, own_better: bool, cfg, name
         rec.update(status=status, reason=why, seconds=round(time.perf_counter() - t0, 2))
         return None, None, rec
 
-    reg = contact_region(kernel, own, nb)
+    reg = (
+        contact_region(kernel, own, nb)
+        if region is None
+        else (np.asarray(region[0], float), np.asarray(region[1], float))
+    )
     if reg is None:
         return fail("the bodies' cells do not meet", "skipped")
     cells = list(own) + list(nb)
@@ -282,7 +288,7 @@ def sketch_fill(kernel: Kernel, own: list, nb: list, own_better: bool, cfg, name
         if time.perf_counter() - t0 > t_max:
             return fail(f"over its {t_max:g} s budget after the block's partition")
         for i in sorted(inP, key=lambda i: (0 if better[i] else 1, i)):
-            if better[i] and not cfg.fill_both:
+            if better[i] and region is None and not cfg.fill_both:
                 continue  # (the better-ranked body's planes are the reference the other is rebuilt onto)
             v0 = float(bk.volume(cells[i]))
             out = [x for x in bk.solids(bk.boolean(BoolOpEnum.DIFFERENCE, cells[i], P)) if bk.volume(x) > 1e-14]

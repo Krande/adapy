@@ -15,7 +15,10 @@ import typing
 from dataclasses import dataclass, field, fields
 from typing import Any, Mapping
 
+import numpy as np
+
 Vec3 = tuple[float, float, float]
+Corner2D = tuple[float, ...]
 
 
 def _dump(v):
@@ -121,6 +124,53 @@ class AdjustmentStatus(str, enum.Enum):
 class BodyKind(str, enum.Enum):
     PLATE = "plate"
     SOLID = "solid"
+
+
+@dataclass(frozen=True)
+class PlateSpec(_Model):
+    """A plate: a planar outline (with holes) in its own frame, extruded ``thickness`` along
+    ``normal`` from ``z_offset`` (so the plate spans ``z_offset``..``z_offset + thickness``).
+
+    ``corners`` are ``(x, y)`` or ``(x, y, r)`` with optional fillet/arc radii; ``holes`` likewise.
+    ``cutters`` are solids (BREP text, world coordinates) subtracted from the plate."""
+
+    name: str
+    origin: Vec3
+    xdir: Vec3
+    normal: Vec3
+    thickness: float
+    corners: tuple[Corner2D, ...]
+    holes: tuple[tuple[Corner2D, ...], ...] = ()
+    z_offset: float = 0.0
+    cutters: tuple[str, ...] = ()
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def ydir(self) -> np.ndarray:
+        n = np.asarray(self.normal, float)
+        n = n / np.linalg.norm(n)
+        x = np.asarray(self.xdir, float)
+        return np.cross(n, x)
+
+    def to_world(self, x: float, y: float, z: float = 0.0) -> np.ndarray:
+        n = np.asarray(self.normal, float)
+        n = n / np.linalg.norm(n)
+        return (
+            np.asarray(self.origin, float)
+            + float(x) * np.asarray(self.xdir, float)
+            + float(y) * np.cross(n, np.asarray(self.xdir, float))
+            + (float(z) + float(self.z_offset)) * n
+        )
+
+
+@dataclass(frozen=True)
+class SolidSpec(_Model):
+    """Any other solid, as BREP text in world coordinates. ``sweep_dir`` is an optional hint."""
+
+    name: str
+    brep: str
+    sweep_dir: Vec3 | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -253,9 +303,12 @@ class RunResult(_Model):
 
 __all__ = [
     "Vec3",
+    "Corner2D",
     "CutSource",
     "AdjustmentStatus",
     "BodyKind",
+    "PlateSpec",
+    "SolidSpec",
     "Body",
     "Cell",
     "PlateCells",
