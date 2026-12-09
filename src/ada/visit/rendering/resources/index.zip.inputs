@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 68567b37d0b5be01d37f96d20c0e2cf2532d0de2d0bd4e77b03e96937eb8e423
-bundle-sha256 5cac626a7d5eaeb4a5c0c05789ac3c5b761f708a3b091323d78b4883a5738e5f
+inputs-sha256 02bbe1fee01a447aac44694d8fcd368cdf5988aa6b0e3ede5a519ddd7b82e7bd
+bundle-sha256 46ab66a302d5cca9bc5bfb1d15dbee66d3dffe8759ab6d77b1978a671d092ad3
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -369,7 +369,7 @@ src/frontend/src/components/info_box_selected_object/objectInfoOptions.ts 45cb78
 src/frontend/src/components/info_box_selected_object/selectionSnapshot.ts 49775091e5f838464c1ddeb2589bd9e9b6c7e838
 src/frontend/src/components/info_box_selected_object/useSelectionSnapshot.ts f49e00e315863687d833cd042196b4cc510ddfe8
 src/frontend/src/components/layers/LayersPanel.tsx 96e59808d181e66eca5527b1ff59bbc9293f2a98
-src/frontend/src/components/localBridge/LocalBridge.tsx 5779b206d6ae5a23efbef317774090bcccb86f4d
+src/frontend/src/components/localBridge/LocalBridge.tsx 10b4cff20b8a486386146510c7a3da01ad304342
 src/frontend/src/components/models/ModelActionButtons.tsx 0e882bc7e69ca442eae51a5db33e3de5dfee01e3
 src/frontend/src/components/models/ModelActionsBar.tsx 87ad4d84efdfbc136a224adb2d3bd5996a19e16b
 src/frontend/src/components/navButton.ts 4a595cdc4b7bb861b574641f645ba4c57242575a
@@ -393,27 +393,30 @@ src/frontend/src/components/options/ThemeOptions.tsx 8618a055be1703f11b016d67f15
 src/frontend/src/components/options/ToolbarButtonsOptions.tsx 415f7d22ca43b96f9171e400f124cf5e0af329a9
 src/frontend/src/components/options/localJobs.ts 1c42ee43514a4093f54652fe18618718e73adb0e
 src/frontend/src/components/options/useLocalJobs.ts a1ac1da32cdee0bd04062794a9214614d700f0f8
+src/frontend/src/components/partition/DownloadInput.tsx 12c23bb5c5b8b01ce4ede62a60f27805f43a7fde
 src/frontend/src/components/partition/FaceOpsDialog.tsx 05eb5deedfb07d9afffa61abdbb38eb766a797a5
-src/frontend/src/components/partition/FeedBar.tsx 33b4a8dd4608bd3d8a9f5bbad7debeaefd27e44e
+src/frontend/src/components/partition/FeedBar.tsx cf68bfed9a1851e744da4570ce986b4067bbfc95
 src/frontend/src/components/partition/IgnorePanel.tsx 3b9a26a7cb35a40028101940bfc17dde8e8d68de
 src/frontend/src/components/partition/MeshPaneHeader.tsx e51d19399df518a55837ebb407f849b2214a2377
 src/frontend/src/components/partition/MeshQualityInspector.tsx acc1c4dc1f6fc04b1038b12dbb6a3d816b651f15
 src/frontend/src/components/partition/MicroTab.tsx ee44fe6ef5ae58b970d7e48ffae3d337dcb94c17
-src/frontend/src/components/partition/PaneStage.tsx f3bf0358d128215dbac18f03e59972494f902542
-src/frontend/src/components/partition/PartitionPanel.tsx 3cc55a901bf7195e8e1b6d38005e8ce5d06f12bb
+src/frontend/src/components/partition/PaneStage.tsx 891310592213ce666ab0cd3d95340e8a5cdb741a
+src/frontend/src/components/partition/PartitionPanel.tsx 50ad2db4a835ca59219b044da962da29dd570c50
 src/frontend/src/components/partition/PartitionPanes.tsx a8db8b58a78e3e52341b68e9590d9d6090749c64
-src/frontend/src/components/partition/PartitionTabs.tsx 8c55e3e8a74b0e56a32bcf9ee22dd24175551ae1
-src/frontend/src/components/partition/PartitionToolbar.tsx 8d250077b96172bc283d4f7aad90de31ac197c0b
+src/frontend/src/components/partition/PartitionTabs.tsx 11699f23a1de5815c55fd4022eb34879f17b6bcb
+src/frontend/src/components/partition/PartitionToolbar.tsx 3b3b808f5e1c43a0d2962038f877acb0657b3f73
 src/frontend/src/components/partition/PlaneCutPanel.tsx 8780134326f0cff00b820c7a15a99f4f53fe0403
 src/frontend/src/components/partition/QueryPanel.tsx 646ab7a75ca43c91b260472d61ae3e0a711e50d5
 src/frontend/src/components/partition/SavedTopoGroups.tsx ec03dac8590d3a0ddf733f46841d21ea0914a0d3
+src/frontend/src/components/partition/TracePanel.tsx 80c43615bdaba31ea9d2ddceb705b752035588d6
 src/frontend/src/components/partition/ignoreActions.ts 3a696b084085ad41b7563d0f1ed36a90e18465fb
 src/frontend/src/components/partition/meshQuality.worker.ts 1c3c6257a38f061427f27956d2922d65475b9e3b
 src/frontend/src/components/partition/meshQualityClient.ts e369e78acfd0141e5630883dc432f400d99b9bcc
 src/frontend/src/components/partition/partitionEditActions.ts 47c3b5c7c2ea6372d7e9040a3e051302c068f927
 src/frontend/src/components/partition/qualitySeam.ts ea9f6f3df550ba5b69e3dd13cf4baad651778b31
 src/frontend/src/components/partition/sidePanel.ts f4511c6d57bc3367950f4ea9df0dc98547a7ae55
-src/frontend/src/components/partition/studioBinding.ts 3ca1319404fed8f05288e716eb541d8fa7c8a562
+src/frontend/src/components/partition/studioBinding.ts 8cf2fa7f286dd4d83cffc64d750f3ec872fdc460
+src/frontend/src/components/partition/traceContext.ts ceadc29c5df276c1efd9c87ae99585e00f5d3389
 src/frontend/src/components/playback/PlaybackTransport.tsx 312795770489207687ad54446dcce3caa03470c7
 src/frontend/src/components/playback/ScrubBar.tsx aefb2fc551a6d47cd7f8ac63faecc4f1de495667
 src/frontend/src/components/playback/clockText.ts a4e2d1e2a3702e69b88e9f6ca65ba18efa796970
@@ -954,7 +957,7 @@ src/frontend/src/services/jobTracking.ts 2b38e93cf51e5bbac4d809fbc892a2e37972a74
 src/frontend/src/services/localBridge/logic.ts d9bfb1dba6c477694674d7c5c6302248b06a3b3d
 src/frontend/src/services/localViewer.ts c431b82a2a16095d5de47ad5a422419b3f217f26
 src/frontend/src/services/operationTracking.ts 5cd368216747855d40f8aa1dc33cde8460b5ac0d
-src/frontend/src/services/partitionFeed.ts 392a49706f60c674b18dc24b3c937d98c2c848b2
+src/frontend/src/services/partitionFeed.ts e4487271afb364cdd495df9e060d5182877225c7
 src/frontend/src/services/providerOptions.ts b0c8f275ee3f1ca9168de846d4513f6652453b58
 src/frontend/src/services/providerRescan.ts 6b5422991573bdf1fb1cf8e9d0c959c9353806a8
 src/frontend/src/services/savedGroups.ts 10d2c0b61e1a1af4e8f3fe2199006d7a3f7f03e1
@@ -1012,6 +1015,7 @@ src/frontend/src/state/auditFilterStore.ts 1520b58553d7e0607fb7e218782428b64c910
 src/frontend/src/state/auditToastStore.ts e76a1949541a4deae58d4672618402a208a9e37a
 src/frontend/src/state/bboxSelectionStore.ts dfa1fb962addec6cb94991ff2cbccf3833dbc59b
 src/frontend/src/state/boxRequestStore.ts b9449bfd90eb82ee7f04413ceb28018b9bd711fa
+src/frontend/src/state/bridgeTaskStore.ts 4de42e818802dcef890b840a2b18ffe63ff60c37
 src/frontend/src/state/cameraControlsStore.ts c3b0df4e31e06633777045efbb88243d27353fd9
 src/frontend/src/state/cellBuilderStore.ts a6c7d2e77ef8fe4c68d573b013c5ea5226015192
 src/frontend/src/state/cellbuilder/advertisementWatch.ts c6debbdc49f1c6dfeb17fb06a692f6dc3c659fee
@@ -1127,8 +1131,9 @@ src/frontend/src/state/partition/cellOutcomeContext.ts 01a68438503848b59f1c93780
 src/frontend/src/state/partition/creviceStore.ts fb9e9adde51ff6c5da58f5b4ac105122db7aad3c
 src/frontend/src/state/partition/faceOpsStore.ts 4be8cc4b30323f9a8b73b6b3cf247bf053b5cb9d
 src/frontend/src/state/partition/partitionPanelStore.ts 5db3bf601b5d3079b68caa214cf185015751da6b
-src/frontend/src/state/partition/partitionStore.ts eb8f94d2be77d4ec30f51c5f7295bb86372be362
+src/frontend/src/state/partition/partitionStore.ts 7d2027dd03453b9e6f05fc6eddb338a5822d3b35
 src/frontend/src/state/partition/planeCutStore.ts 29a176481e92500b0694390a20e04650b1335b05
+src/frontend/src/state/partition/traceStore.ts ef1c089f946d1b052bb017df05c0a70d0bc0a6e3
 src/frontend/src/state/perfStore.ts 7d7480618bfeb8ef33daaae80c3e66b6b87d8e5b
 src/frontend/src/state/playbackClock.ts 7bb2145610e3c347d07943e4b50e794b67723c10
 src/frontend/src/state/playbackSettle.ts bff6e1f5193e0b6a2fb168bf9501edd5035bb52e
@@ -1184,7 +1189,7 @@ src/frontend/src/topo/clipTool.ts 62d77c7e43b6c86df444f0ce45bd2185caf47388
 src/frontend/src/topo/derive.ts f56ec47ce4df9cd2940563ce2d22fc8ffefa41b8
 src/frontend/src/topo/displayGroups.ts 16f24107654ec9763031d4a2c63a950338ee9b3d
 src/frontend/src/topo/glb.ts dc8041e955b17aa5acfa6cbc26ad5f2e66e83649
-src/frontend/src/topo/model.ts 293819069e9936f867667650d43b909e46629f33
+src/frontend/src/topo/model.ts f060d06fe1ddd8e66f32230e6d0e14bdaa143f85
 src/frontend/src/topo/pick.ts 8234641d2f8b713a52a3764a17e347f3acbbf90f
 src/frontend/src/topo/queries.ts 37647b4a2065b1a899537a63c913ee1874a8007c
 src/frontend/src/topo/ref.ts 83961ed051d659ebd08a363f2a8521f4d11ebc73
@@ -1347,9 +1352,12 @@ src/frontend/src/utils/nativeConvert/tessDefaults.ts 0f81de1311859332830318424a5
 src/frontend/src/utils/openedByRunLink.ts 9e7dfbbf17e691b82133abc8bba7c4c324748470
 src/frontend/src/utils/overlays/overlayController.ts c2ec0f0da0def6b007ed55181170a9123cbb8db0
 src/frontend/src/utils/overlays/overlayModel.ts 9b0e2c6b404c7ad72926a9d9a1e2d919b6750106
-src/frontend/src/utils/partition/cellClassify.ts a91eb1345845fc94f66bee9254e16e79e764962c
-src/frontend/src/utils/partition/cellColours.ts bd69c7a29af373cba715104cb6d696ae86cbce56
+src/frontend/src/utils/partition/algorithmTrace.ts 4375a008678c029c72ae85c024785d29f5722722
+src/frontend/src/utils/partition/cellClassify.ts 9b2f49761beed40aec44bbbf70106d325171fdb5
+src/frontend/src/utils/partition/cellColours.ts 97a0147014426b7c07b5db9330ed4144c6d9a8e4
 src/frontend/src/utils/partition/cellOutcome.ts 71f8284b0ca31834c254b4c706c00f77b5c59a76
+src/frontend/src/utils/partition/contactCheck.ts a342a099bf88a9ea56177e7af2fabdfe2a099ed1
+src/frontend/src/utils/partition/contactCheck.worker.ts 2ec5ef75df36d20af59f136235f3455109d50b53
 src/frontend/src/utils/partition/crevices.ts 4b27e98cb79c36264f851cfef0ef729f093bfc46
 src/frontend/src/utils/partition/excludes.ts 3befcab0d0fb2243efb643668a92854a31de5d97
 src/frontend/src/utils/partition/faceOps.ts f791680d9efe4fecfa52e37b1752094c7322b244
@@ -1371,6 +1379,7 @@ src/frontend/src/utils/partition/paneFocus.ts 9232896da75ebe8b9bc26a4a188db87293
 src/frontend/src/utils/partition/paneSizes.ts 643f975742e5e26979f792a7ff2b35c1e34fad67
 src/frontend/src/utils/partition/partitionEdits.ts f59d5356999be23285f4c2efb3338ab4d6263a29
 src/frontend/src/utils/partition/pickGesture.ts 36ea238b8685054717ca1bcaf80b52e7e29ec923
+src/frontend/src/utils/partition/pickable.ts 71b68113411a793f7b45e001424ae26557ac67da
 src/frontend/src/utils/partition/planeSplit.ts 98ae7dbb5d8b7d21241f0b684747348cf6e2475f
 src/frontend/src/utils/partition/reference.ts 867f4a894bd897ee4cf2bc32632605cb1b16009b
 src/frontend/src/utils/partition/runDiff.ts 31868594791ff40ed58380964b264d8e63de816c
@@ -1380,6 +1389,7 @@ src/frontend/src/utils/partition/selectionLink.ts bceebb9a88a58638acec12e5282c43
 src/frontend/src/utils/partition/showLayers.ts 841c59bce8b105a8e9160b8dbf8ce78a5dc2fdc9
 src/frontend/src/utils/partition/studioPanes.ts 520afafec919e5346c377026c759d87314395386
 src/frontend/src/utils/partition/technique.ts 71f9bc1c0169425ac4a948211485c89e24086d4d
+src/frontend/src/utils/partition/traceView.ts fe20c3cc8400f0ffc9c0b639b21cb462076549dd
 src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
 src/frontend/src/utils/pyodide/jobWatchdog.ts c5aecca68bc33a7fbf757e74dc3321a009e3ec1a
 src/frontend/src/utils/pyodide/pluginWheels.ts e7d5937e8bfbc9ef79c1837aa114f55bf5006876
@@ -1698,7 +1708,7 @@ src/frontend/src/viewport/api/viewportEffects.ts 80dfe8c11192423bf041ff94fc75a37
 src/frontend/src/viewport/api/viewportShortcuts.ts 19fe5bd8c6fd461a07fb60a1e6a2435ef9fa151a
 src/frontend/src/viewport/api/viewportState.ts 1ae1fbda94e77d1cd6519d455ad8c43d8b9279ee
 src/frontend/src/viewport/capture.ts e443e39e747878282820a85c5ea125086eca31cf
-src/frontend/src/viewport/input.ts 5ea11a34767ce2844c6ee0f23397861decf302e7
+src/frontend/src/viewport/input.ts c27d6c679eda8dc3000b245f5e713988f3005cd1
 src/frontend/src/viewport/native/NativeOrientationGizmo.tsx 920b4ef186e82b49cb24650d9806074183b36599
 src/frontend/src/viewport/native/NativeStats.tsx c75467c646ac1a8d99a33063c865b3accab7d63a
 src/frontend/src/viewport/native/NativeViewport.tsx f4d1d0fc7193f0d433d64431d26659e70bcdd5b9
