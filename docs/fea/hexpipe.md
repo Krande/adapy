@@ -165,7 +165,7 @@ or removed.
 Every conformity change is recorded with an algorithm id (`conform.ALGORITHMS`) that is a group of
 the partition trace: `conform_imprint` (kinds `imprint`, `imprint_fuzzy`, `face_imprint`,
 `imprint_failed`), `conform_overlap` (`overlap_given`), `conform_slivers` (`sliver_cell_merged`,
-`sliver_cell_removed`) and `sketch_fill`.
+`sliver_cell_removed`) and `sketch_fill`. The partition rules' own ids (`partition.sweep_loop.cusp`, `partition.refine.<source>` ...) are grouped by rule family (`partition_sweep_loop`, `partition_mesher_loop`, `partition_solid_levels`, `partition_mirror`, `partition_refine`, `partition_journal`, `partition_refused`; `partition_trace.algorithm_group`, the exact id kept as `algorithm_id`). A report's `cuts` and `conform` lists are traced with the other change records.
 
 `conform.interfaces.check_interfaces(kernel, cells, tol)` checks the result: coplanar planar faces
 of two bodies that overlap must have the same vertex set (`interface_summary` gives the touching

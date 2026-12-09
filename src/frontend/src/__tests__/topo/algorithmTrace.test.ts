@@ -50,6 +50,29 @@ describe("algorithmTrace", () => {
     assert.equal(algorithmOfKind("side_stack"), "virtual_topology");
   });
 
+  it("groups the partition's own ids by rule family", () => {
+    const ch = traceChanges({
+      cuts: [
+        { kind: "plane3", plate: "a", algorithm: "partition.refine.mesh_quality" },
+        { kind: "plane3", plate: "a", algorithm: "partition.sweep_loop.cusp" },
+      ],
+      conform: [{ kind: "imprint", bodies: ["a", "b"], algorithm: "conform_imprint" }],
+    });
+    assert.deepEqual(
+      ch.map((c) => [c.id, c.algorithm]),
+      [
+        ["cuts:0", "partition_refine"],
+        ["cuts:1", "partition_sweep_loop"],
+        ["conform:0", "conform_imprint"],
+      ],
+    );
+    assert.equal(ch[0].params.algorithm_id, "partition.refine.mesh_quality");
+    assert.deepEqual(
+      traceGroups(ch).map((x) => x.id),
+      ["conform_imprint", "partition_sweep_loop", "partition_refine"],
+    );
+  });
+
   it("groups them: one entry per algorithm in table order, unknown ones, then the user's", () => {
     const g = traceGroups(traceChanges(report, journal));
     assert.deepEqual(

@@ -38,6 +38,13 @@ export const ALGORITHMS: readonly AlgorithmDef[] = [
   { id: "conform_slivers", label: "Conformity: sliver cells", kinds: ["sliver_cell_merged"] },
   { id: "vcrevice_fill", label: "V-crevice fill", kinds: ["v_crevice"] },
   { id: "crevice_fill", label: "Crevice fill", kinds: ["crevice", "crevice_fill"] },
+  { id: "partition_sweep_loop", label: "Partition: sweep loop", kinds: ["partition.sweep_loop.cusp", "partition.sweep_loop.arc_vertex", "partition.sweep_loop.cap_defect"] },
+  { id: "partition_mesher_loop", label: "Partition: mesher loop", kinds: ["partition.mesher_loop.side_face", "partition.mesher_loop.cap_imprint", "partition.mesher_loop.cap_corner"] },
+  { id: "partition_solid_levels", label: "Partition: solid levels", kinds: ["partition.solid_levels"] },
+  { id: "partition_mirror", label: "Partition: mirror twins", kinds: ["partition.mirror"] },
+  { id: "partition_refine", label: "Partition: mesher refine proposals", kinds: ["partition.refine"] },
+  { id: "partition_journal", label: "Partition: journal cuts", kinds: ["partition.journal.extend_face", "partition.journal.plane"] },
+  { id: "partition_refused", label: "Partition: refused splits", kinds: ["partition.split.refused"] },
 ];
 
 export const USER_GROUP = "user";
@@ -49,12 +56,23 @@ export function algorithmOfKind(kind: string): string {
   return BY_KIND.get(kind) ?? (kind || "unknown");
 }
 
+/** The group of an algorithm id an engine wrote: a group id, an id the table lists, or the closest
+ * listed parent of a dotted id (`partition.refine.mesh_quality` -> `partition_refine`); else itself. */
+export function algorithmGroup(algorithm: string): string {
+  if (ALGORITHMS.some((a) => a.id === algorithm)) return algorithm;
+  for (let a = algorithm; a; a = a.includes(".") ? a.slice(0, a.lastIndexOf(".")) : "") {
+    const g = BY_KIND.get(a);
+    if (g) return g;
+  }
+  return algorithm;
+}
+
 export function algorithmLabel(id: string): string {
   if (id === USER_GROUP) return "User edits";
   return ALGORITHMS.find((a) => a.id === id)?.label ?? id.replace(/_/g, " ");
 }
 
-export type ChangeSource = "adjustments" | "vcrevices" | "crevices" | "journal";
+export type ChangeSource = "adjustments" | "vcrevices" | "crevices" | "cuts" | "conform" | "journal";
 
 export interface TraceChange {
   /** Stable within the run: the record's `change_id`, else `<source>:<index>`; a journal feature's id. */
@@ -122,9 +140,11 @@ function change(r: Rec, source: ChangeSource, i: number, applied: ReadonlySet<st
   const kind = String(r.kind ?? r.op ?? "unknown");
   const params: Rec = {};
   for (const [k, v] of Object.entries(r)) if (!OWN.has(k) && v !== null && v !== undefined) params[k] = v;
+  const own = typeof r.algorithm === "string" && r.algorithm ? r.algorithm : null;
+  if (own && algorithmGroup(own) !== own && params.algorithm_id === undefined) params.algorithm_id = own;
   return {
     id: typeof r.change_id === "string" ? r.change_id : `${source}:${i}`,
-    algorithm: typeof r.algorithm === "string" && r.algorithm ? r.algorithm : algorithmOfKind(kind),
+    algorithm: own ? algorithmGroup(own) : algorithmOfKind(kind),
     origin: isUserRecord(r, applied) ? "user" : "algorithm",
     kind,
     source,
@@ -145,6 +165,8 @@ export function traceChanges(report: Rec | null | undefined, journal: readonly J
   rows(report?.adjustments).forEach((r, i) => out.push(change(r, "adjustments", i, applied)));
   rows((report?.vcrevices as Rec | undefined)?.records).forEach((r, i) => out.push(change({ kind: "v_crevice", ...r }, "vcrevices", i, applied)));
   rows(report?.crevices).forEach((r, i) => out.push(change({ kind: "crevice", ...r }, "crevices", i, applied)));
+  rows(report?.cuts).forEach((r, i) => out.push(change({ kind: "cut", ...r }, "cuts", i, applied)));
+  rows(report?.conform).forEach((r, i) => out.push(change({ kind: "conform", ...r }, "conform", i, applied)));
   for (const f of journal) {
     if (!f.enabled) continue;
     const p = f.params as Rec;

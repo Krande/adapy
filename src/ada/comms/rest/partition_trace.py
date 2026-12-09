@@ -2,7 +2,9 @@
 
 A run's ``report.json`` lists its changes -- ``adjustments`` (reconstruction, snapping, virtual
 topology, sketch fill ...), ``vcrevices.records`` (V-crevice fills), ``crevices`` (crevice fills)
-and ``geom_ops.records`` (the face operations' log). The engine names each record's ``kind`` but
+and ``geom_ops.records`` (the face operations' log); a hexpipe run adds ``cuts`` and ``conform``,
+whose records carry the rules' own ids (``partition.sweep_loop.cusp`` ...), grouped here by rule
+family (:func:`algorithm_group`; the exact id is kept as ``algorithm_id``). The engine names each record's ``kind`` but
 not the algorithm behind it, nor whether it came from the user's journal. :func:`annotate_report`
 stamps every record with
 
@@ -56,6 +58,21 @@ ALGORITHMS: dict[str, tuple[str, tuple[str, ...]]] = {
     "conform_imprint": ("Conformity: imprint", ("imprint", "imprint_fuzzy", "face_imprint", "imprint_failed")),
     "conform_overlap": ("Conformity: overlaps", ("overlap_given",)),
     "conform_slivers": ("Conformity: sliver cells", ("sliver_cell_merged",)),
+    # the hexpipe partition rules' own ids (ada.fem.hexpipe.partition.split.ALGORITHMS): one group per
+    # rule family; an id below one (partition.refine.<source>) falls in its family's group
+    "partition_sweep_loop": (
+        "Partition: sweep loop",
+        ("partition.sweep_loop.cusp", "partition.sweep_loop.arc_vertex", "partition.sweep_loop.cap_defect"),
+    ),
+    "partition_mesher_loop": (
+        "Partition: mesher loop",
+        ("partition.mesher_loop.side_face", "partition.mesher_loop.cap_imprint", "partition.mesher_loop.cap_corner"),
+    ),
+    "partition_solid_levels": ("Partition: solid levels", ("partition.solid_levels",)),
+    "partition_mirror": ("Partition: mirror twins", ("partition.mirror",)),
+    "partition_refine": ("Partition: mesher refine proposals", ("partition.refine",)),
+    "partition_journal": ("Partition: journal cuts", ("partition.journal.extend_face", "partition.journal.plane")),
+    "partition_refused": ("Partition: refused splits", ("partition.split.refused",)),
     "vcrevice_fill": ("V-crevice fill", ("v_crevice",)),
     "crevice_fill": ("Crevice fill", ("crevice", "crevice_fill")),
 }
@@ -68,6 +85,20 @@ _BY_KIND = {kind: alg for alg, (_, kinds) in ALGORITHMS.items() for kind in kind
 def algorithm_of_kind(kind: str) -> str:
     """The algorithm id of a record kind; an unknown kind is its own algorithm."""
     return _BY_KIND.get(kind) or (kind or "unknown")
+
+
+def algorithm_group(algorithm: str) -> str:
+    """The group of an algorithm id an engine wrote: a group id itself, an id the table lists, or
+    the closest listed parent of a dotted id (``partition.refine.mesh_quality`` ->
+    ``partition_refine``); else the id is its own group."""
+    if algorithm in ALGORITHMS:
+        return algorithm
+    a = algorithm
+    while a:
+        if a in _BY_KIND:
+            return _BY_KIND[a]
+        a = a.rpartition(".")[0]
+    return algorithm
 
 
 def applied_features(report: Mapping[str, Any]) -> set[str]:
@@ -97,6 +128,12 @@ def _rows(value: Any) -> list[dict]:
 
 def _stamp(row: dict, source: str, i: int, default_kind: str, applied: set[str]) -> None:
     kind = str(row.get("kind") or row.get("op") or default_kind)
+    alg = row.get("algorithm")
+    if isinstance(alg, str) and alg:
+        group = algorithm_group(alg)
+        if group != alg:  # (an engine's own id: grouped, the id kept as algorithm_id)
+            row.setdefault("algorithm_id", alg)
+            row["algorithm"] = group
     row.setdefault("algorithm", algorithm_of_kind(kind))
     row.setdefault("origin", "user" if is_user_record(row, applied) else "algorithm")
     row.setdefault("change_id", f"{source}:{i}")
@@ -125,6 +162,11 @@ def annotate_report(report: Any) -> Any:
     for i, row in enumerate(_rows(report.get("crevices"))):
         _stamp(row, "crevices", i, "crevice", applied)
         count(row)
+    # the hexpipe partition's cut records and conformity records (ids of their own, grouped)
+    for source, default in (("cuts", "cut"), ("conform", "conform")):
+        for i, row in enumerate(_rows(report.get(source))):
+            _stamp(row, source, i, default, applied)
+            count(row)
     # The face operations' own log: stamped for tracing, not counted (its changes are the
     # adjustments' face-operation rows).
     go = report.get("geom_ops")

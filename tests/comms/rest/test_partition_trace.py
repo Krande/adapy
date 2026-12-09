@@ -75,7 +75,25 @@ def test_the_table_matches_the_viewer_mirror():
         encoding="utf-8"
     )
     rows = re.findall(r'\{ id: "([a-z_]+)", label: "[^"]+", kinds: \[([^\]]*)\] \}', ts)
-    assert {i: tuple(re.findall(r'"([a-z_]+)"', k)) for i, k in rows} == {i: k for i, (_, k) in ALGORITHMS.items()}
+    assert {i: tuple(re.findall(r'"([a-z_.]+)"', k)) for i, k in rows} == {i: k for i, (_, k) in ALGORITHMS.items()}
+
+
+def test_partition_ids_are_grouped_by_rule_family():
+    """Every hexpipe partition and conformity id falls in a group of the table, and a report's cut
+    records are stamped with it (the exact id kept as ``algorithm_id``)."""
+    from ada.comms.rest.partition_trace import algorithm_group
+    from ada.fem.hexpipe.conform import ALGORITHMS as CONFORM
+    from ada.fem.hexpipe.partition.split import ALGORITHMS as PARTITION
+
+    for a in [*PARTITION.values(), *CONFORM.values(), "partition.refine.mesh_quality"]:
+        assert algorithm_group(a) in ALGORITHMS, a
+    assert algorithm_group("partition.refine.mesh_side_face") == "partition_refine"
+    r = annotate_report(
+        {"cuts": [{"kind": "plane3", "algorithm": "partition.mirror"}], "conform": [{"kind": "imprint"}]}
+    )
+    assert r["cuts"][0]["algorithm"] == "partition_mirror" and r["cuts"][0]["algorithm_id"] == "partition.mirror"
+    assert r["conform"][0]["algorithm"] == "conform_imprint"
+    assert r["algorithm_trace"]["groups"] == {"partition_mirror": 1, "conform_imprint": 1}
 
 
 def test_the_feed_serves_report_json_annotated(tmp_path, monkeypatch):
