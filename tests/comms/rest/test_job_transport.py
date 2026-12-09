@@ -277,7 +277,7 @@ def test_a_plugin_job_runs_end_to_end_through_the_transport(tmp_path, monkeypatc
         status = None
         for _ in range(200):
             status = client.get(f"/api/convert/{job_id}").json()
-            if status["status"] != STATUS_RUNNING:
+            if status["status"] not in ("queued", STATUS_RUNNING):
                 break
             time.sleep(0.05)
         assert status["status"] == STATUS_DONE, status

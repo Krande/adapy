@@ -31,7 +31,7 @@ from ada.config import logger
 from .. import auth as auth_module
 from .. import db as db_module
 from ..auth import User
-from ..catalog_store import CatalogStore, DbCatalogStore, catalog_store
+from ..catalog_store import CatalogStore, DbCatalogStore
 from ..job_transport import JobRequest, JobTransport
 from ..procedural import (
     procedural_build_job_key,
@@ -42,7 +42,7 @@ from ..procedural import (
     procedural_preview_job_key,
     procedural_relocations_job_key,
 )
-from ..procedural_store import ProceduralStore, procedural_store
+from ..procedural_store import ProceduralStore
 from ..queue import JobQueue
 from ..scope import Scope
 from ..storage import Storage
@@ -62,7 +62,7 @@ def model_store(request: Request, ctx: RestContext) -> ProceduralStore:
     """Where this server keeps procedural models: postgres, or storage files when it
     has neither a database nor a queue (a local viewer), see :mod:`..procedural_store`.
     A queue but no database is 503, as it was: its workers could not compile a file."""
-    store = procedural_store(getattr(request.app.state, "db_pool", None), ctx.storage, local=not ctx.queue.enabled)
+    store = ctx.stores.procedural()
     if store is None:
         raise HTTPException(status_code=503, detail="procedural models disabled (no database configured)")
     return store
@@ -94,7 +94,7 @@ async def catalog_fingerprint_for(pool, scope_obj: Scope, doc: dict, store: Cata
 def catalogs_here(request: Request, ctx: RestContext) -> CatalogStore | None:
     """The catalogs this server's builds resolve: postgres, a local viewer's files
     (no database, no queue: :mod:`..catalog_store`), or None."""
-    return catalog_store(getattr(request.app.state, "db_pool", None), ctx.storage, local=not ctx.queue.enabled)
+    return ctx.stores.catalog()
 
 
 def require_catalogs(request: Request, ctx: RestContext) -> CatalogStore:

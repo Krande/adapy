@@ -123,7 +123,7 @@ def _run(client, **body):
     deadline = time.monotonic() + 120.0
     while True:
         status = client.get(f"/api/convert/{r.json()['job_id']}").json()
-        if status["status"] != "running":
+        if status["status"] not in ("queued", "running"):
             break
         assert time.monotonic() < deadline, f"the clash run did not finish: {status}"
         time.sleep(0.05)

@@ -30,6 +30,7 @@ from ..subprocess_convert import (
 )
 from ..worker.audit import _attach_cpp_profiles, _audit_done, _convert_meta_for
 from ..worker.blobs import _ensure_sif_index
+from ..worker.cancel import is_cancelled
 from ..worker.state import _touch_liveness
 from .registry import JobContext, SourceFormatHandler
 
@@ -195,12 +196,7 @@ async def _run_convert(*, job: Job, ctx: JobContext) -> None:
     # Poll the audit_log (cancel endpoint's source of truth) so a user
     # cancellation actually reaps the running conversion subprocess.
     async def _cancel_check() -> bool:
-        if db_pool is None:
-            return False
-        try:
-            return await db_module.audit_is_cancelled(db_pool, job_id)
-        except Exception:
-            return False
+        return await is_cancelled(queue, db_pool, job_id)
 
     # Run convert() in a forked child. Crash isolation + rusage on
     # exit + per-/proc heartbeat sampling all in one. See

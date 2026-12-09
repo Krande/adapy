@@ -31,7 +31,7 @@ _CATALOG_CAD_EXTS = (".step", ".stp", ".ifc", ".glb", ".gltf", ".stl", ".obj", "
 
 def _catalogs(request: Request, ctx: RestContext):
     # Postgres, or the scope's storage files on a local viewer (catalog_store.py).
-    return require_catalog_store(request, ctx.storage, ctx.queue)
+    return require_catalog_store(ctx)
 
 
 async def _get_equipment_in_scope(store, type_id: str, scope_obj: Scope) -> dict:

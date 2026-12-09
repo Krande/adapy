@@ -481,11 +481,12 @@ def test_an_engine_registered_without_an_excel_format_is_refused_by_both_routes(
     assert r.status_code == 400 and r.json()["detail"] == f"engine {engine!r} has no Excel format"
 
 
-def test_a_queued_server_without_a_db_keeps_export_and_import_503(app_client: TestClient, monkeypatch):
+def test_a_queued_server_without_a_db_keeps_export_and_import_503(app_client: TestClient, monkeypatch, queued_stores):
     """With a queue the workers read models from postgres, so without one these stay 503."""
     from ada.comms.rest.queue import JobQueue
 
     monkeypatch.setattr(JobQueue, "enabled", property(lambda self: True))
+    queued_stores(app_client.app)
     assert app_client.post(f"{BASE}/x/export-xlsx").status_code == 503
     r = app_client.post(
         f"{BASE}/import-xlsx",

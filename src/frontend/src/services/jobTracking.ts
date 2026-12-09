@@ -235,13 +235,23 @@ export interface JobFinishResult {
 
 export type JobFinisher = (ctx: JobFinishContext) => Promise<JobFinishResult>;
 
-const finishers = new Map<string, JobFinisher>();
+const finishers = new Map<string, {fn: JobFinisher; owner?: string}>();
 
 /** Run `fn` after every tracked job of `kind` is done, before its entry reads as done.
  *  Registered by a module the app loads at start, so a job resumed after a reload --
- *  before the panel that started it is open -- still finishes. */
-export function registerJobFinisher(kind: string, fn: JobFinisher): void {
-    finishers.set(kind, fn);
+ *  before the panel that started it is open -- still finishes.
+ *
+ *  The first finisher of a `kind` keeps it: only the same `owner` may replace it, and any other
+ *  registration is refused (false, with a warning) instead of silently taking over that kind's
+ *  jobs. A finisher registered without an owner belongs to nobody, so nothing replaces it. */
+export function registerJobFinisher(kind: string, fn: JobFinisher, owner?: string): boolean {
+    const had = finishers.get(kind);
+    if (had && (had.owner === undefined || had.owner !== owner)) {
+        if (had.fn !== fn) console.warn(`[jobs] a finisher for "${kind}" is already registered; ${owner ? `"${owner}"'s` : "this one"} ignored`);
+        return false;
+    }
+    finishers.set(kind, {fn, owner});
+    return true;
 }
 
 /** Keys of entries being watched by `watch` right now: a resume does not start a second loop. */
@@ -255,7 +265,7 @@ async function watch(storeKey: string, entry: Remembered, persist: boolean): Pro
         await pollJobUntilTerminal(entry.jobId, storeKey, entry.scopeUrl, {aborted: false});
         const store = useConversionStore.getState();
         const after = store.jobs[storeKey];
-        const finisher = entry.kind ? finishers.get(entry.kind) : undefined;
+        const finisher = entry.kind ? finishers.get(entry.kind)?.fn : undefined;
         if (after && after.status === "done" && finisher) {
             // Still running as far as the user is concerned: the job is only part of the work.
             store.setJob(storeKey, {...after, status: "running" as ConvertStatus, stage: "finishing"});

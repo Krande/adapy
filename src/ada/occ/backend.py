@@ -1001,13 +1001,20 @@ class OccBackend:
         # neutral); the kernel ops (Cut/Fuse/Common) are OccBackend-private.
         from ada.geom.booleans import BoolOpEnum
 
-        if op == BoolOpEnum.DIFFERENCE:
-            return self._BRepAlgoAPI_Cut(a, b).Shape()
-        elif op == BoolOpEnum.UNION:
-            return self._BRepAlgoAPI_Fuse(a, b).Shape()
-        elif op == BoolOpEnum.INTERSECTION:
-            return self._BRepAlgoAPI_Common(a, b).Shape()
-        raise NotImplementedError(f"Boolean operation {op} not implemented")
+        kernels = {
+            BoolOpEnum.DIFFERENCE: ("BRepAlgoAPI_Cut", self._BRepAlgoAPI_Cut),
+            BoolOpEnum.UNION: ("BRepAlgoAPI_Fuse", self._BRepAlgoAPI_Fuse),
+            BoolOpEnum.INTERSECTION: ("BRepAlgoAPI_Common", self._BRepAlgoAPI_Common),
+        }
+        if op not in kernels:
+            raise NotImplementedError(f"Boolean operation {op} not implemented")
+        algo_name, algo_cls = kernels[op]
+        algo = algo_cls(a, b)  # runs in the constructor
+        # A failed run either raises a bare StdFail from Shape() or hands back a degenerate result:
+        # ask the algorithm first, and name OCCT's own alerts as the other BOP verbs do.
+        if algo.HasErrors() or not algo.IsDone():
+            raise _bop_error(f"boolean {op.name.lower()}", algo_name, algo)
+        return algo.Shape()
 
     def transform(self, shape: ShapeHandle, matrix: "np.ndarray", copy: bool = True) -> ShapeHandle:
         # Apply a 4x4 affine transform (the backend-neutral currency) to an

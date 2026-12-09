@@ -47,6 +47,7 @@ JOB_STATUS_QUEUED = "queued"
 JOB_STATUS_RUNNING = "running"
 JOB_STATUS_DONE = "done"
 JOB_STATUS_ERROR = "error"
+JOB_STATUS_CANCELLED = "cancelled"
 
 #: The stage the worker's poison-pill guard leaves on a job it gave up on after too many
 #: deliveries (``worker.process``), and how its error message starts.
@@ -1035,6 +1036,10 @@ class JobQueue:
         job = await self.get(job_id)
         if job is None:
             return None
+        if job.status == JOB_STATUS_CANCELLED and fields.get("status", JOB_STATUS_CANCELLED) != JOB_STATUS_CANCELLED:
+            # A cancel stays a cancel: a worker that had not seen it yet must not report the job
+            # done (or failed) over it. Its progress still lands.
+            fields = {k: v for k, v in fields.items() if k not in ("status", "error")}
         for k, v in fields.items():
             setattr(job, k, v)
         job.updated_at = time.time()
@@ -1131,7 +1136,7 @@ class JobQueue:
     # chance to read the final state. The durable record lives in Postgres
     # (audit_log / audit runs) and S3 (derived blobs, profiles) — the KV is only
     # a transient progress cache for in-flight polling.
-    _TERMINAL_STATUSES = frozenset({JOB_STATUS_DONE, JOB_STATUS_ERROR, "cancelled"})
+    _TERMINAL_STATUSES = frozenset({JOB_STATUS_DONE, JOB_STATUS_ERROR, JOB_STATUS_CANCELLED})
 
     async def purge_job(self, job_id: str) -> bool:
         """Drop one job's KV entry outright. Returns False if there was none.

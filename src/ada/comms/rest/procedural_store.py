@@ -32,6 +32,9 @@ import json
 import uuid
 from typing import Any, Protocol
 
+from ada.config import logger
+
+from .file_records import UnreadableRecord, read_record
 from .scope import Scope
 from .storage import Storage
 
@@ -148,11 +151,9 @@ class FileProceduralStore:
             uuid.UUID(str(model_id))
         except ValueError:
             return None
-        try:
-            record = json.loads(await self.storage.get_bytes(scope, model_key(model_id)))
-        except Exception:
-            return None
-        if not isinstance(record, dict) or record.get("archived") or not _in_scope(record, scope):
+        # Absent is None; a file that cannot be read raises (UnreadableRecord), and so does storage.
+        record = await read_record(self.storage, scope, model_key(model_id))
+        if record is None or record.get("archived") or not _in_scope(record, scope):
             return None
         return record
 
@@ -165,7 +166,12 @@ class FileProceduralStore:
             key = entry.key
             if not key.endswith(f"/{MODEL_FILE}") or key.count("/") != 2:
                 continue
-            record = await self._read(scope, key.split("/")[1])
+            try:
+                record = await self._read(scope, key.split("/")[1])
+            except UnreadableRecord as exc:
+                # Listed without it, but said: the panel stays usable and the file is not lost.
+                logger.warning("procedural store: skipping an unreadable model record (%s)", exc)
+                continue
             if record is not None:
                 out.append(record)
         return out
@@ -251,7 +257,7 @@ class FileProceduralStore:
             return True
 
 
-def procedural_store(pool: Any, storage: Storage, *, local: bool = True) -> ProceduralStore | None:
+def procedural_store(pool: Any, storage: Storage, *, local: bool) -> ProceduralStore | None:
     """Postgres when this server has a pool; the scope's storage when it has none AND
     runs its jobs in-process (``local``: no queue); else None.
 

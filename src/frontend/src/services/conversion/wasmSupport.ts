@@ -112,15 +112,17 @@ export function detectWasmFormat(sourceKey: string): WasmFormat | null {
 }
 
 /**
- * True if adacpp's NATIVE (embind, no Pyodide) CAD->GLB modules can do this
- * conversion: STEP/STP/IFC -> GLB. The execution policy's "native" engine; the
- * same check as nativeCadGlbPipeline.nativeCadGlbSupported, kept here so routing
- * can ask without loading that pipeline.
+ * True if one of adacpp's NATIVE (embind, no Pyodide) modules can do this conversion:
+ * the CAD->GLB modules (STEP/STP/IFC -> GLB) or the B-rep writer (STEP/STP -> IFC,
+ * IFC -> STEP). The execution policy's "native" engine; the same checks as
+ * nativeCadGlbSupported and nativeBrepWriterSupported, kept here so routing can ask
+ * without loading those pipelines.
  */
 export function nativeSupportsConversion(sourceKey: string, targetFormat: TargetFormat): boolean {
-    if (targetFormat !== "glb") return false;
     const ext = extOf(sourceKey);
-    return ext === "ifc" || ext === "step" || ext === "stp";
+    const step = ext === "step" || ext === "stp";
+    if (targetFormat === "glb") return step || ext === "ifc";
+    return (step && targetFormat === "ifc") || (ext === "ifc" && targetFormat === "step");
 }
 
 /**

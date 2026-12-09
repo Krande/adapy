@@ -2,7 +2,9 @@
 //
 // One worker per page, created on first use. A worker that cannot start, or a
 // module that cannot load (not deployed, no SIMD, ...), makes ``probe`` say
-// so and the engine choice keeps every case on the server.
+// so and the engine choice keeps every case on the server. A worker that
+// crashes (a wasm abort, out of memory) fails its pending calls, is replaced on
+// the next one, and is probed again.
 //
 // Imported lazily (``await import("./feaEngineClient")``): the ``?worker``
 // import is a bundler construct, and the pure modules around it are run under
@@ -16,6 +18,7 @@ import type {FeaEngineProbe, FeaEngineWorkerAPI} from "../../workers/feaEngine.w
 import type {MaterialisedCase} from "./feaEngineCore";
 import type {FeaRangeFetcher} from "./feaFetcher";
 import type {FeaStoreUsage} from "./opfsFeaStore";
+import {recyclableWorker} from "../../utils/wasm/recyclableWorker";
 
 export type {FeaEngineProbe} from "../../workers/feaEngine.worker";
 
@@ -36,13 +39,12 @@ export interface FeaEngineClient {
     clear(sourceId?: string): Promise<void>;
 }
 
-let remote: Comlink.Remote<FeaEngineWorkerAPI> | null = null;
+const worker = recyclableWorker<FeaEngineWorkerAPI>("FEA engine", () => new FeaEngineWorker());
 let probePromise: Promise<FeaEngineProbe> | null = null;
-
-function api(): Comlink.Remote<FeaEngineWorkerAPI> {
-    if (!remote) remote = Comlink.wrap<FeaEngineWorkerAPI>(new FeaEngineWorker());
-    return remote;
-}
+// What the old worker answered says nothing about the next one.
+worker.onRecycle(() => {
+    probePromise = null;
+});
 
 export function feaEngineClient(): FeaEngineClient {
     return {
@@ -50,7 +52,7 @@ export function feaEngineClient(): FeaEngineClient {
             if (!probePromise) {
                 probePromise = (async () => {
                     try {
-                        return await api().probe();
+                        return await worker.call((api) => api.probe());
                     } catch (err) {
                         return {
                             ok: false,
@@ -65,11 +67,11 @@ export function feaEngineClient(): FeaEngineClient {
             return probePromise;
         },
         materialiseCase: (sourceId, sourceKey, manifest, caseN, fetch) =>
-            api().materialiseCase(sourceId, sourceKey, manifest, caseN, Comlink.proxy(fetch)),
-        envelope: (sourceId, manifest, field, fetch) => api().envelope(sourceId, manifest, field, Comlink.proxy(fetch)),
-        readFile: (sourceId, bakeVersion, rel, range) => api().readFile(sourceId, bakeVersion, rel, range),
-        usage: () => api().usage(),
-        evict: (targetBytes) => api().evict(targetBytes),
-        clear: (sourceId) => api().clear(sourceId),
+            worker.call((api) => api.materialiseCase(sourceId, sourceKey, manifest, caseN, Comlink.proxy(fetch))),
+        envelope: (sourceId, manifest, field, fetch) => worker.call((api) => api.envelope(sourceId, manifest, field, Comlink.proxy(fetch))),
+        readFile: (sourceId, bakeVersion, rel, range) => worker.call((api) => api.readFile(sourceId, bakeVersion, rel, range)),
+        usage: () => worker.call((api) => api.usage()),
+        evict: (targetBytes) => worker.call((api) => api.evict(targetBytes)),
+        clear: (sourceId) => worker.call((api) => api.clear(sourceId)),
     };
 }

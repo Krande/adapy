@@ -87,8 +87,17 @@ async function runNative(
     ctx: AttemptContext,
     store?: BackgroundStore,
 ) {
-    const {convertViaWasmNativeAndUpload} = await import("./nativeCadGlbPipeline");
-    return convertViaWasmNativeAndUpload(scope, sourceKey, targetFormat, {execution: executionAudit(ctx), ...store});
+    const execution = executionAudit(ctx);
+    const {convertViaWasmNativeAndUpload, nativeCadGlbSupported} = await import("./nativeCadGlbPipeline");
+    if (nativeCadGlbSupported(sourceKey, targetFormat)) {
+        return convertViaWasmNativeAndUpload(scope, sourceKey, targetFormat, {execution, ...store});
+    }
+    // B-rep->B-rep (step->ifc / ifc->step) via the native embind writer module.
+    const {convertViaWasmBrepAndUpload, nativeBrepWriterSupported} = await import("./nativeBrepWriterPipeline");
+    if (nativeBrepWriterSupported(sourceKey, targetFormat)) {
+        return convertViaWasmBrepAndUpload(scope, sourceKey, targetFormat, {execution, ...store});
+    }
+    throw new Error(`no native module converts ${sourceKey} → ${targetFormat}`);
 }
 
 async function runPyodide(
@@ -100,6 +109,40 @@ async function runPyodide(
 ) {
     const {convertViaPyodideAndUpload} = await import("./pyodidePipeline");
     return convertViaPyodideAndUpload(scope, sourceKey, targetFormat, {execution: executionAudit(ctx), ...store});
+}
+
+function policyRefusal(engine: ExecEngine, what: string, allowed: readonly ExecEngine[], why = ""): Error {
+    const list = allowed.join(", ") || "none";
+    return new Error(
+        `${why}The execution policy does not allow the ${engine} engine for converting ${what} (allowed: ${list}). Ask an administrator to change it in the Admin Panel (Execution).`,
+    );
+}
+
+/**
+ * The engines an explicit in-browser pick runs on, each one the policy allows. A native pick for
+ * a pair no native module converts runs on Pyodide instead -- so Pyodide must be allowed too --
+ * and is audited as a fallback from native. A native run that fails does not fall back: the
+ * user asked for it.
+ */
+export function explicitBrowserEngines(
+    engine: ExecEngine,
+    sourceKey: string,
+    targetFormat: TargetFormat,
+    ext = sourceKey,
+): ExecEngine[] {
+    const allowed = allowedEngines("convert", sourceQualifier(sourceKey));
+    if (!allowed.includes(engine)) throw policyRefusal(engine, ext, allowed);
+    const engines: ExecEngine[] = [engine];
+    if (engine === "native" && !nativeSupportsConversion(sourceKey, targetFormat)) {
+        if (!allowed.includes("pyodide")) {
+            throw policyRefusal("pyodide", ext, allowed, `No native module converts ${ext} → ${targetFormat}, so this runs on Pyodide. `);
+        }
+        engines.push("pyodide");
+    }
+    if (engines.includes("pyodide") && !wasmSupportsConversion(sourceKey, targetFormat)) {
+        throw new Error(`in-browser conversion doesn't support ${ext} → ${targetFormat}`);
+    }
+    return engines;
 }
 
 function requireServerConversion(): void {
@@ -275,30 +318,17 @@ export async function convertWithSelection(
         // The literal is a cross-language contract with adapy's wasm serializer tokens
         // (test_converter_step_routing.py pins it): keep it spelled out here.
         const engine: ExecEngine = resolved.tessellator === "wasm-native" ? "native" : "pyodide";
-        const allowed = allowedEngines("convert", sourceQualifier(sourceKey));
-        if (!allowed.includes(engine)) {
-            const list = allowed.join(", ") || "none";
-            throw new Error(
-                `The execution policy does not allow the ${engine} engine for converting ${ext || sourceKey} (allowed: ${list}). Ask an administrator to change it in the Admin Panel (Execution).`,
-            );
-        }
-        if (engine === "native") {
-            const {convertViaWasmNativeAndUpload, nativeCadGlbSupported} = await import("./nativeCadGlbPipeline");
-            if (nativeCadGlbSupported(sourceKey, targetFormat)) {
-                return convertViaWasmNativeAndUpload(scope, sourceKey, targetFormat);
-            }
-            // B-rep->B-rep (step->ifc / ifc->step) via the native embind writer module.
-            const {convertViaWasmBrepAndUpload, nativeBrepWriterSupported} = await import("./nativeBrepWriterPipeline");
-            if (nativeBrepWriterSupported(sourceKey, targetFormat)) {
-                return convertViaWasmBrepAndUpload(scope, sourceKey, targetFormat);
-            }
-            // No native module covers this (source, target) -- fall through to Pyodide.
-        }
-        if (!wasmSupportsConversion(sourceKey, targetFormat)) {
-            throw new Error(`in-browser conversion doesn't support ${ext || sourceKey} → ${targetFormat}`);
-        }
-        const {convertViaPyodideAndUpload} = await import("./pyodidePipeline");
-        return convertViaPyodideAndUpload(scope, sourceKey, targetFormat);
+        const engines = explicitBrowserEngines(engine, sourceKey, targetFormat, ext);
+        const plan = {...conversionPlan("convert", sourceKey, targetFormat), engines};
+        const {value} = await runWithFallback(
+            plan,
+            {
+                native: (ctx) => runNative(scope, sourceKey, targetFormat, ctx),
+                pyodide: (ctx) => runPyodide(scope, sourceKey, targetFormat, ctx),
+            },
+            {label: `convert ${sourceKey} -> ${targetFormat}`},
+        );
+        return value;
     }
 
     // Untouched (or a pair with no serializer to choose): the policy decides.

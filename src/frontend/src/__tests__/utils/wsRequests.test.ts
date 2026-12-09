@@ -166,3 +166,22 @@ test("a failing send rejects the request instead of leaving it pending", async (
   );
   assert.equal(correlator.pendingCount, 0);
 });
+
+test("failPayload rejects the request whose bytes failed to deliver, and nothing else", async () => {
+  const { correlator, lastRequestId } = fakeTransport();
+  let sent: Uint8Array | null = null;
+  const failing = correlator.request((id) => (sent = buildCommand(id)));
+  const other = correlator.request((id) => buildCommand(id));
+  const otherId = lastRequestId();
+
+  correlator.failPayload(sent!, new Error("REST rpc failed: HTTP 400: unreadable message"));
+  await assert.rejects(failing, /HTTP 400: unreadable message/);
+  assert.equal(correlator.pendingCount, 1, "the other request is still waiting for its reply");
+
+  // A payload without an id, or bytes that are not a message, has no request to fail.
+  correlator.failPayload(buildCommand(null), new Error("ignored"));
+  correlator.failPayload(new Uint8Array([1, 2, 3]), new Error("ignored"));
+  assert.equal(correlator.pendingCount, 1);
+  assert.equal(correlator.settle(buildReply(otherId)), true);
+  await other;
+});

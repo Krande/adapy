@@ -146,7 +146,7 @@ def test_circle_param_recovers_arc_angles():
     """_circle_param recovers a point's angular parameter on a circle (from ref about axis) —
     the math the adacpp encoder uses to turn a trim-less Circle arc into a real trimmed circle
     instead of a chord."""
-    from ada.cad import _circle_param
+    from ada.cad.adacpp_backend import _circle_param
 
     loc, axis, ref = (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)
     assert abs(_circle_param((R, 0, 0), loc, axis, ref) - 0.0) < 1e-9

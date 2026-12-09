@@ -6,7 +6,7 @@ starts one conversion per file, a capacity check and a bake start beside them, a
 itself to a halt. So every local job, of every kind, passes through ONE queue here:
 
 * **FIFO** with a cap on how many run at once (``max_parallel``). A job that cannot start yet
-  stays ``running`` with stage ``queued (n ahead)``, read by the same polling route as any job.
+  is ``queued`` with stage ``queued (n ahead)``, read by the same polling route as any job.
 * **Cancel while queued** removes the job without ever starting it.
 * **A slot is freed however the job ends** -- done, failed, crashed, cancelled: ``release`` is in
   a ``finally`` of every caller.
@@ -260,16 +260,23 @@ class LocalJobQueue:
         """Wait for ``job``'s turn. True: it may start (call :meth:`release` when it ends).
         False: it was cancelled (or ruled on) while it waited, and must not start -- its status
         is already final."""
-        from .local_jobs import STATUS_CANCELLED, STATUS_RUNNING
+        from .local_jobs import (
+            ACTIVE_STATUSES,
+            STATUS_CANCELLED,
+            STATUS_QUEUED,
+            STATUS_RUNNING,
+        )
 
         t = _Ticket(job=job, light=light)
         with self._cond:
+            if job.status == STATUS_RUNNING:
+                job.status = STATUS_QUEUED  # a job made before it was queued says it waits
             self._waiting.append(t)
             self._positions_locked()
             while True:
-                if job.cancel_event.is_set() or job.status != STATUS_RUNNING:
+                if job.cancel_event.is_set() or job.status not in ACTIVE_STATUSES:
                     self._waiting.remove(t)
-                    if job.status == STATUS_RUNNING:
+                    if job.status in ACTIVE_STATUSES:
                         job.status, job.stage = STATUS_CANCELLED, "cancelled"
                     self._positions_locked()
                     self._cond.notify_all()
@@ -277,6 +284,7 @@ class LocalJobQueue:
                 if self._admissible_locked(t):
                     self._waiting.remove(t)
                     self._running[job.job_id] = t
+                    job.status = STATUS_RUNNING  # before its share: a running job counts in the split
                     self._assign_locked(t)
                     job.threads = t.threads
                     job.cpus = t.cpus

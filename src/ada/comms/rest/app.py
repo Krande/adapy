@@ -16,6 +16,7 @@ from . import local_shutdown
 from .config import Settings, load_settings
 from .job_grants import GrantService, KvGrantBindings, MemoryGrantBindings
 from .job_transport import build_transport
+from .metadata_stores import MetadataStores
 from .plugin_registry import load_local_plugins
 from .queue import JobQueue
 from .routes.admin_audit_perf import router as admin_audit_perf_router
@@ -443,6 +444,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         jobs=jobs,
         worker_registry=_worker_registry,
         compression_state=compression_state,
+        stores=MetadataStores(storage, local=jobs.kind == "local", pool_of=lambda: getattr(app.state, "db_pool", None)),
     )
     app.state.rest = rest_ctx
     # Built here, started in the lifespan once the queue is up (it needs the bus for its bindings).

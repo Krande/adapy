@@ -26,6 +26,7 @@ from ..auth import User
 from ..config import Settings
 from ..converter import is_supported_source, merge_option_into
 from ..job_transport import JobTransport, local_advertisement
+from ..metadata_stores import MetadataStores
 from ..qualification import CAPABILITY_REQUIREMENTS_KEY
 from ..queue import JobQueue, capability_token
 from ..scope import Scope
@@ -54,6 +55,9 @@ class RestContext:
     #: NATS KV (queue.set/get_compress_sweep_state); this dict just saves a
     #: BackgroundTask from re-reading KV between its own mutations.
     compression_state: dict
+    #: Where the procedural models, catalogs, preferences and local job limits are kept
+    #: (postgres or storage files), decided once with ``jobs``: :mod:`..metadata_stores`.
+    stores: MetadataStores
 
     async def audit(
         self,
@@ -267,9 +271,9 @@ async def _finish_local_audit(pool, job_id: str) -> None:
     if job is None:
         return
     # registry.get also runs the registry's age sweep, so a job abandoned there ends here too.
-    while local_jobs.registry.get(job_id) is not None and job.status == local_jobs.STATUS_RUNNING:
+    while local_jobs.registry.get(job_id) is not None and job.status in local_jobs.ACTIVE_STATUSES:
         await asyncio.sleep(LOCAL_AUDIT_POLL_S)
-    if job.status == local_jobs.STATUS_RUNNING:
+    if job.status in local_jobs.ACTIVE_STATUSES:
         return  # evicted while running: the registry has no verdict to give
     started = job.run_started_at if job.run_started_at is not None else job.started_at
     try:
@@ -292,13 +296,11 @@ def require_catalog_pool(request: Request):
     return pool
 
 
-def require_catalog_store(request: Request, storage: Storage, queue: JobQueue):
+def require_catalog_store(ctx: RestContext):
     """Where this server keeps the equipment/system catalogs: postgres, or storage files
     when it has neither a database nor a queue (a local viewer, :mod:`..catalog_store`).
     A queue but no database is 503, as it was."""
-    from ..catalog_store import catalog_store
-
-    store = catalog_store(getattr(request.app.state, "db_pool", None), storage, local=not queue.enabled)
+    store = ctx.stores.catalog()
     if store is None:
         raise HTTPException(status_code=503, detail="catalogs disabled (no database configured)")
     return store

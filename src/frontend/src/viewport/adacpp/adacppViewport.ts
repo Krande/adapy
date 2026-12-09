@@ -14,7 +14,7 @@ import * as THREE from "three";
 import {create} from "zustand";
 import {useOptionsStore} from "@/state/optionsStore";
 import {adacppHandover} from "@/state/perfStore";
-import {describeAdapter, startRenderer} from "./rendererModule";
+import {describeAdapter, startOnCanvas, startRenderer} from "./rendererModule";
 import {SceneSync, SPRITE_LAYER} from "./sceneSync";
 
 export {startRendererModule} from "./rendererModule";
@@ -112,9 +112,9 @@ export class AdacppViewport {
                 pointerEvents: "none", // input goes to the transparent WebGL canvas above it
                 display: "block",
             });
-            // First child so overlays appended later (gizmo, stats) stay on top.
-            container.insertBefore(canvas, container.firstChild);
-            const renderer = new module.WebRenderer(`#${canvas.id}`, gpu.getPreferredCanvasFormat());
+            // First child so overlays appended later (gizmo, stats) stay on top; gone again, with the
+            // device, when the renderer does not start.
+            const renderer = startOnCanvas(container, canvas, device, () => new module.WebRenderer(`#${canvas.id}`, gpu.getPreferredCanvasFormat()));
             useAdacppRenderStatus.setState({state: "active", adapter: describeAdapter(adapter.info).label});
             return new AdacppViewport(module, renderer, canvas, device);
         } catch (err) {

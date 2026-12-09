@@ -21,6 +21,7 @@ import {
     nativeBrepWriterOpfsAvailable,
     type BrepDir,
 } from "@/utils/nativeConvert/brepWriterConverter";
+import {storeDerived, type BackgroundStore} from "./derivedCache";
 
 const WASM_IMAGE_TAG = "wasm:native-brepwriter";
 
@@ -50,7 +51,9 @@ export async function convertViaWasmBrepAndUpload(
     scope: ScopeUrl,
     sourceKey: string,
     targetFormat: TargetFormat,
-    opts?: {auditRunId?: string | null; execution?: ExecutionAuditInfo},
+    opts?: {auditRunId?: string | null; execution?: ExecutionAuditInfo} & BackgroundStore,
+    /** The embind writer (a test hands in its own). */
+    write: typeof nativeBrepWrite = nativeBrepWrite,
 ): Promise<string> {
     const dir = brepDirFor(sourceKey, targetFormat);
     if (!dir) {
@@ -100,8 +103,12 @@ export async function convertViaWasmBrepAndUpload(
         // back to buffering the whole source into the wasm heap when small, presign-less, or no OPFS.
         // A streaming run is NOT retried buffered (re-reading a huge file would OOM).
         let streamUrl: {url: string; size: number} | null = null;
+        // The source revision this run reads: the server refuses the product if the source has
+        // changed by the time it is stored (the caller's, when it looked the revision up first).
+        let sourceEtag = opts?.sourceEtag ?? null;
         try {
             const dl = await viewerApi.requestDownloadUrl(scope, sourceKey);
+            sourceEtag ??= dl.etag ?? null;
             if (dl.size >= OPFS_STREAM_THRESHOLD && (await nativeBrepWriterOpfsAvailable())) {
                 streamUrl = {url: dl.url, size: dl.size};
             }
@@ -131,7 +138,7 @@ export async function convertViaWasmBrepAndUpload(
                 stage: `writing ${label} in browser (native)`,
             });
 
-            ({output, products, ms} = await nativeBrepWrite(dir, sourceBuf, {signal}));
+            ({output, products, ms} = await write(dir, sourceBuf, {signal}));
         }
         throwIfCancelled(signal);
         const outBytes = new Uint8Array(output);
@@ -142,7 +149,10 @@ export async function convertViaWasmBrepAndUpload(
             stage: `uploading derived (${products.toLocaleString()} products, ${Math.round(ms)} ms)`,
         });
 
-        const derivedKey = await viewerApi.putDerivedBlob(scope, sourceKey, targetFormat, outBytes);
+        const derivedKey = await storeDerived(scope, sourceKey, targetFormat, outBytes, {
+            background: opts?.background,
+            sourceEtag,
+        });
 
         store.setJob(storeKey, {
             ...(store.jobs[storeKey] || job),

@@ -100,8 +100,13 @@ export function renderFeatures(adapter: Pick<GpuAdapterLike, "features">): strin
 }
 
 /** A device for the renderer and the module started on it. Throws, with the reason, when the browser has
- *  no WebGPU, gives no adapter, or the module cannot start. */
-export async function startRenderer(label: string): Promise<{gpu: GpuLike; adapter: GpuAdapterLike; device: GpuDeviceLike; module: AdacppModule}> {
+ *  no WebGPU, gives no adapter, or the module cannot start -- and a device it had already asked for is
+ *  destroyed first: a failed start leaves no live GPU device behind (toggling the backend kept adding
+ *  them). `load` is the module loader (a test hands in its own). */
+export async function startRenderer(
+    label: string,
+    load: typeof loadRendererModule = loadRendererModule,
+): Promise<{gpu: GpuLike; adapter: GpuAdapterLike; device: GpuDeviceLike; module: AdacppModule}> {
     const gpu = (navigator as Navigator & {gpu?: GpuLike}).gpu;
     if (!gpu) throw new Error("this browser has no WebGPU (navigator.gpu is missing)");
     const adapter = await gpu.requestAdapter({powerPreference: "high-performance"});
@@ -120,7 +125,34 @@ export async function startRenderer(label: string): Promise<{gpu: GpuLike; adapt
         },
         requiredFeatures: renderFeatures(adapter),
     });
-    const {factory, opts, instantiationFailed} = await loadRendererModule();
-    const module = await startRendererModule(factory, {...opts, preinitializedWebGPUDevice: device}, instantiationFailed);
-    return {gpu, adapter, device, module};
+    try {
+        const {factory, opts, instantiationFailed} = await load();
+        const module = await startRendererModule(factory, {...opts, preinitializedWebGPUDevice: device}, instantiationFailed);
+        return {gpu, adapter, device, module};
+    } catch (err) {
+        destroyQuietly(device);
+        throw err;
+    }
+}
+
+function destroyQuietly(device: GpuDeviceLike): void {
+    try {
+        device.destroy();
+    } catch (_) {
+        // already lost: nothing left to free
+    }
+}
+
+/** Mount `canvas` as `container`'s first child (overlays appended later stay on top) and start the
+ *  renderer on it with `start`. When `start` throws, the canvas is removed and `device` destroyed, so a
+ *  failed start leaves neither a dead canvas nor a live device behind. */
+export function startOnCanvas<T>(container: HTMLElement, canvas: HTMLCanvasElement, device: GpuDeviceLike, start: () => T): T {
+    container.insertBefore(canvas, container.firstChild);
+    try {
+        return start();
+    } catch (err) {
+        canvas.remove();
+        destroyQuietly(device);
+        throw err;
+    }
 }

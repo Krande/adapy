@@ -66,7 +66,7 @@ def build_design_data_extension(part_or_assembly: Part | Assembly, *, face_nodes
     """
     import ada.extension.design_extension_schema as design_ext
     from ada import Beam, MassPoint, Plate, PlateCurved, Shape
-    from ada.comms.msg_handling.object_metadata import (
+    from ada.api.object_metadata import (
         beam_metadata,
         curved_plate_metadata,
         plate_metadata,

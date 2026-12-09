@@ -33,27 +33,22 @@ from ..storage import Storage
 from . import state
 from .audit import _audit_done, _report_job_status_over_api
 from .blobs import fetch_source
+from .cancel import is_cancelled
 from .pools import LEASE_FRESH_SECONDS, MAX_DELIVERIES
 from .settings import read_conversion_settings
 from .state import _scope_of, _touch_liveness
 
 
-async def _should_skip_cancelled(db_pool: "asyncpg.Pool | None", job_id: str) -> bool:
+async def _should_skip_cancelled(db_pool: "asyncpg.Pool | None", job_id: str, queue: "JobQueue | None" = None) -> bool:
     """True when a job was already cancelled before this worker picked it up.
 
     Best-effort by design, and the two failure directions are not symmetric:
     answering False for a cancelled job costs one job run that the mid-run
     cancel checks then stop, while refusing to run on a failed query would let
     a database hiccup silently drain the queue. So anything unexpected means
-    "run it".
+    "run it" (``worker.cancel.is_cancelled``).
     """
-    if db_pool is None:
-        return False
-    try:
-        return await db_module.audit_is_cancelled(db_pool, job_id)
-    except Exception:
-        logger.debug("worker: pre-run cancel check failed for %s", job_id, exc_info=True)
-        return False
+    return await is_cancelled(queue, db_pool, job_id)
 
 
 #: Job statuses after which a job is over: a delivery that finds one of them is a duplicate.

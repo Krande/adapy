@@ -151,3 +151,47 @@ def test_a_utility_overlay_comes_back_as_an_output(monkeypatch, frame_files):
     assert res["status"] == "done", res
     assert set(res["outputs"]) == {"payload", "overlay:_overlays/m.fake.glb"}
     assert browser_jobs.output_target(claim, "overlay:_overlays/m.fake.glb") == ("_overlays/m.fake.glb", None, "blob")
+
+
+def test_a_detail_reads_its_source_the_way_its_check_did(frame_files, monkeypatch):
+    """A joint id hashes its members' names, so the detail must read the members the check read:
+    both go through ``job_work.read_members_model`` (the worker's handlers too)."""
+    from ada.comms.rest import job_work
+
+    read = []
+    real = job_work.read_members_model
+
+    def spy(path):
+        read.append(pathlib.Path(path).suffix)
+        return real(path)
+
+    monkeypatch.setattr(job_work, "read_members_model", spy)
+    store = _Store(frame_files)
+    check = wasm_jobs.run(
+        {
+            "kind": "clash_check",
+            "source_key": "models/frame.ifc",
+            "conversion_options": {"source_key": "models/frame.ifc", "options": {"include_plate_joints": False}},
+        },
+        store,
+    )
+    assert check["status"] == "done", check
+    joint = json.loads(check["outputs"]["result"])["joints"][0]["id"]
+    store.files["_derived/clash/result.json"] = check["outputs"]["result"]
+
+    detail = wasm_jobs.run(
+        {
+            "kind": "clash_detail",
+            "source_key": "models/frame.ifc",
+            "conversion_options": {
+                "result_key": "_derived/clash/result.json",
+                "joint_ids": [joint],
+                "spec": "builtin.girder_gusset",
+                "options": {},
+            },
+        },
+        store,
+    )
+    assert detail["status"] == "done", detail
+    assert json.loads(detail["outputs"]["stats"])
+    assert read == [".ifc", ".ifc"]

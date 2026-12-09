@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Callable, Iterable, Literal
 
 import numpy as np
 
-from ada.comms.fb_wrap_model_gen import FilePurposeDC
 from ada.config import logger
 from ada.core.guid import create_guid
 from ada.fem.formats.general import FEATypes
@@ -15,19 +14,20 @@ from ada.fem.results.field_data import ElementFieldData, NodalFieldData, NodalFi
 from ada.fem.shapes.definitions import LineShapes, ShellShapes, SolidShapes
 from ada.visit.gltf.graph import GraphNode, GraphStore
 from ada.visit.gltf.meshes import GroupReference, MergedMesh, MeshType
-from ada.visit.render_params import FEARenderParams, RenderParams
 
 if TYPE_CHECKING:
     import trimesh
 
     from ada import Material, Node, Section
     from ada.api.spatial.assembly import FemJob
+    from ada.comms.fb_wrap_model_gen import FilePurposeDC
     from ada.fem import Elem, FemSet
     from ada.fem.results.cases import ResultCases
     from ada.fem.results.compare import FEAResultComparison
     from ada.fem.results.concepts import EigenDataSummary
     from ada.fem.results.field_data import FieldRole
     from ada.visit.colors import Color
+    from ada.visit.render_params import RenderParams
     from ada.visit.rendering.renderer_react import RenderBackend
 
 
@@ -1001,7 +1001,7 @@ class FEAResult:
         server_args: list[str] = None,
         run_ws_in_thread=False,
         unique_id=None,
-        purpose: FilePurposeDC = FilePurposeDC.ANALYSIS,
+        purpose: FilePurposeDC | None = None,
         params_override: RenderParams = None,
         ping_timeout=1,
         force_embed_glb=False,
@@ -1063,6 +1063,8 @@ class FEAResult:
             render_backend=render_backend,
         )
 
+        from ada.visit.render_params import FEARenderParams, RenderParams
+
         fea_params = FEARenderParams(
             step=step,
             field=field,
@@ -1070,6 +1072,10 @@ class FEAResult:
             warp_step=warp_step,
             warp_scale=warp_scale,
         )
+        if purpose is None:
+            from ada.comms.fb_wrap_model_gen import FilePurposeDC
+
+            purpose = FilePurposeDC.ANALYSIS
         if params_override is None:
             params_override = RenderParams(
                 unique_id=unique_id,

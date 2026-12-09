@@ -1,6 +1,6 @@
 """Re-find named joints in a reloaded model and build them with a registered spec -- the one loop
-both ``clash_detail`` engines run (the worker's ``formats/clash_detail.py`` and the queue-less
-``local_jobs.start_clash_detail``).
+every ``clash_detail`` runs (``ada.comms.rest.job_work.clash_detail``: a worker, a queue-less
+server through the worker's handler, and the browser).
 
 It used to be written out in each of them. The two copies had to agree on every argument a builder
 receives -- the same job kind must not mean two different things depending on where it ran -- and

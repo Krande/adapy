@@ -46,10 +46,17 @@ const changed = () => {
   for (const l of listeners) l();
 };
 
-/** Add a HUD over the view (a later one with the same id replaces it). */
-export function registerViewportOverlay(spec: ViewportOverlaySpec, owner: string): void {
+/** Add a HUD over the view. Its owner may register the same id again and replaces it; an id a
+ *  DIFFERENT owner holds is refused (false, with a warning). */
+export function registerViewportOverlay(spec: ViewportOverlaySpec, owner: string): boolean {
+  const had = _overlays.get(spec.id);
+  if (had && had.owner !== owner) {
+    console.warn(`[layout] viewport overlay "${spec.id}" is registered by "${had.owner}"; "${owner}"'s ignored`);
+    return false;
+  }
   _overlays.set(spec.id, { ...spec, owner });
   changed();
+  return true;
 }
 
 export function unregisterViewportOverlay(id: string): void {

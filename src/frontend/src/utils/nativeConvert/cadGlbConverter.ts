@@ -6,6 +6,7 @@ import * as Comlink from "comlink";
 
 import CadGlbConverterWorker from "./cadGlbConverter.worker.ts?worker&inline";
 import {abortable, throwIfCancelled} from "@/services/compute/browserJobs";
+import {DEFAULT_ANGULAR_DEG, DEFAULT_DEFLECTION} from "./tessDefaults";
 import type {
     CadGlbConverterAPI,
     NativeCadGlbResult,
@@ -52,9 +53,6 @@ async function killable<T>(signal: AbortSignal | undefined, call: (api: Comlink.
     }
 }
 
-// adapy production tessellation defaults (see adacpp step_to_glb_single / stream_ifc_to_glb).
-const DEFAULT_DEFLECTION = 2.0;
-const DEFAULT_ANGULAR_DEG = 20.0;
 
 /** The tessellation options a native conversion runs with: adapy's production defaults, overridable. */
 export function tessOpts(opts?: {deflection?: number; angularDeg?: number; meshopt?: boolean}) {

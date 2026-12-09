@@ -23,7 +23,9 @@ def native_adacpp_ifc_available() -> bool:
         return False
 
 
-def _native_ifc_products(ifc_path: str | pathlib.Path, as_read: bool = True) -> Iterator[tuple]:
+def _native_ifc_products(
+    ifc_path: str | pathlib.Path, as_read: bool = True, stats: dict | None = None
+) -> Iterator[tuple]:
     """Yield ``(ngeom_blob, name, guid, color, world_matrices, instance_paths)`` per IFC product.
 
     ``name`` is the product's own ``IfcRoot.Name`` (the deepest instance-path level, as the STEP
@@ -34,7 +36,10 @@ def _native_ifc_products(ifc_path: str | pathlib.Path, as_read: bool = True) -> 
     reader uses it: a file not in metres gets its unit scale folded into each world matrix, so the
     product sits in metres as the ifcopenshell reader puts it (the blob itself is not touched), and
     the spatial path is kept for every product, placed or not, since it is the product's place in
-    the IFC spatial structure. ``as_read=False`` yields the stream as it comes."""
+    the IFC spatial structure. ``as_read=False`` yields the stream as it comes.
+
+    ``stats``, when given, receives the stream's ``products_total`` and ``products_skipped`` (the
+    products it could not turn into geometry) once the stream is exhausted."""
     import adacpp
     import numpy as np
 
@@ -58,6 +63,9 @@ def _native_ifc_products(ifc_path: str | pathlib.Path, as_read: bool = True) -> 
             paths = raw_paths
             mats = [np.eye(4)]
         yield nbytes, name, (meta.guid or ""), color, mats, paths
+    if stats is not None:
+        for key in ("products_total", "products_skipped"):
+            stats[key] = int(getattr(stream, key, 0) or 0)
 
 
 def native_stream_read_ifc_blobs(ifc_path: str | pathlib.Path) -> Iterator[tuple]:
@@ -186,7 +194,9 @@ def native_read_ifc_into(
         return parent
 
     n = 0
-    for i, (blob, pname, guid, color, mats, paths) in enumerate(_native_ifc_products(ifc_path)):
+    stream_stats: dict = {}
+    undecodable: list[str] = []
+    for i, (blob, pname, guid, color, mats, paths) in enumerate(_native_ifc_products(ifc_path, stats=stream_stats)):
         parent = _tree_parent(paths) if product_tree else assembly
         rec = by_guid.pop(guid, None) if guid else None
         if rec is not None:
@@ -217,6 +227,7 @@ def native_read_ifc_into(
 
             dec = deserialize_geometries(blob)
             if not dec:
+                undecodable.append(name)
                 continue
             shp = Shape(
                 name,
@@ -228,4 +239,37 @@ def native_read_ifc_into(
             )
         parent.add_shape(shp)
         n += 1
+    _report_left_out(assembly, ifc_path, stream_stats, undecodable)
     return n
+
+
+def _report_left_out(assembly, ifc_path, stream_stats: dict, undecodable: list[str]) -> None:
+    """Say what the read left out. The stream skips a product it cannot turn into geometry, and the
+    eager path one whose blob decodes to nothing: neither used to leave any sign, so a model read
+    natively could be short of products with nothing to tell it from a complete one. The counts are
+    kept on the assembly (``_native_ifc_read_stats``) and reported as omissions (logged, and
+    collected by ``ada convert`` or a ``report_file``)."""
+    from ada.fem.formats import conversion_report
+
+    skipped = stream_stats.get("products_skipped", 0)
+    assembly._native_ifc_read_stats = {**stream_stats, "undecodable": len(undecodable)}
+    report = conversion_report.current()
+    source = pathlib.Path(ifc_path).name
+    if skipped:
+        report.omitted(
+            "native IFC reader",
+            "IfcProduct",
+            source,
+            f"{skipped} of {stream_stats.get('products_total', '?')} product(s) not read: no geometry the native "
+            "reader can build (the ifcopenshell reader may read them)",
+            count=skipped,
+        )
+    if undecodable:
+        report.omitted(
+            "native IFC reader",
+            "IfcProduct",
+            undecodable[0],
+            f"{len(undecodable)} product(s) whose geometry decoded to nothing were not added",
+            count=len(undecodable),
+            products=undecodable[:10],
+        )
