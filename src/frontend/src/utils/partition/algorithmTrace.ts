@@ -45,6 +45,8 @@ export const ALGORITHMS: readonly AlgorithmDef[] = [
   { id: "partition_refine", label: "Partition: mesher refine proposals", kinds: ["partition.refine"] },
   { id: "partition_journal", label: "Partition: journal cuts", kinds: ["partition.journal.extend_face", "partition.journal.plane"] },
   { id: "partition_refused", label: "Partition: refused splits", kinds: ["partition.split.refused"] },
+  { id: "adjust_coplanar_snap", label: "Adjustment: coplanar snap", kinds: ["adjust.coplanar_snap.applied"] },
+  { id: "adjust_coplanar_refused", label: "Adjustment: coplanar snap refused or flagged", kinds: ["adjust.coplanar_snap.refused", "adjust.coplanar_snap.flagged"] },
 ];
 
 export const USER_GROUP = "user";

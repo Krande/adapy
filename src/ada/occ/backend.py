@@ -1763,3 +1763,56 @@ class OccBackend:
 
     def deserialize_cells(self, text: str) -> list:
         return list(self.solids(self.deserialize(text)))
+
+    def rebuild_planar_solid(self, solid: ShapeHandle, moves: list, tolerance: float = 1e-7) -> ShapeHandle:
+        from ada.cad.partition import generic_rebuild_planar_solid
+
+        return generic_rebuild_planar_solid(self, solid, moves, tolerance)
+
+    def replace_face_plane(self, shape: ShapeHandle, face_index: int, plane, tolerance: float = 1e-7) -> ShapeHandle:
+        # BRepOffsetAPI_DraftAngle turns the face about the line where its plane meets the target
+        # (Draft_Modification re-intersects every neighbour, curved ones too, and keeps the
+        # topology). The turns come from replace_face_plane_steps; the result is checked: face
+        # `face_index` must lie on the target plane, else ValueError.
+        import numpy as np
+
+        from ada.cad.partition import replace_face_plane_steps
+
+        def _turn(shp, pa, na, pb, nb):
+            from OCC.Core.BRepOffsetAPI import BRepOffsetAPI_DraftAngle
+            from OCC.Core.gp import gp_Dir, gp_Pln, gp_Pnt
+            from OCC.Core.TopoDS import topods
+
+            line = np.cross(na, nb)
+            s = float(np.linalg.norm(line))
+            line /= s
+            on_line = np.linalg.solve(np.array([na, nb, line]), np.array([na @ pa, nb @ pb, line @ pa]))
+            pull = np.cross(line, na)  # in the face's plane, across the hinge
+            angle = float(np.arcsin(min(1.0, s)))
+            for sign in (1.0, -1.0):
+                mk = BRepOffsetAPI_DraftAngle(shp)
+                face = topods.Face(self.faces(shp)[face_index])
+                mk.Add(face, gp_Dir(*pull), sign * angle, gp_Pln(gp_Pnt(*on_line), gp_Dir(*pull)))
+                if not mk.AddDone():
+                    continue
+                mk.Build()
+                if not mk.IsDone():
+                    continue
+                out = mk.Shape()
+                faces = self.faces(out)
+                if len(faces) != len(self.faces(shp)):
+                    continue
+                pl = self.face_plane(faces[face_index])
+                if pl is None:
+                    continue
+                n = np.array([float(x) for x in pl[1]], float)
+                o = np.array([float(x) for x in pl[0]], float)
+                if abs(abs(float(n @ nb)) - 1.0) <= 1e-12 and abs(float(nb @ (o - pb))) <= tolerance:
+                    return out
+            raise ValueError(f"replace_face_plane: the draft of face {face_index} failed")
+
+        out = shape
+        # (Draft_Modification leaves a turn below ~2e-4 rad undone: such moves take two larger turns)
+        for pa, na, pb, nb in replace_face_plane_steps(self, shape, face_index, plane, tolerance, min_turn=1e-3):
+            out = _turn(out, pa, na, pb, nb)
+        return out

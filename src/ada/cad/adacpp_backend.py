@@ -2172,6 +2172,7 @@ class AdacppBackend:
         "fuse_unify": ("fuse_unify",),
         "serialize_cells": ("PlateState",),
         "deserialize_cells": ("shapes_from_brep",),
+        "replace_face_plane": ("replace_face_plane",),
     }
     #: Partition verbs adacpp has no kernel binding for yet.
     PARTITION_UNSUPPORTED: dict[str, str] = {
@@ -2381,6 +2382,20 @@ class AdacppBackend:
         for s in shapes:
             ps.add(s)
         return ps.to_brep([])
+
+    def rebuild_planar_solid(self, solid: ShapeHandle, moves: list, tolerance: float = 1e-7) -> ShapeHandle:
+        # generic (faces, wires, face_from_loops, solid_from_faces); a native vertex-move rebuild
+        # (BRepTools_ReShape + sewing) is an open adacpp item
+        from ada.cad.partition import generic_rebuild_planar_solid
+
+        return generic_rebuild_planar_solid(self, solid, moves, tolerance)
+
+    def replace_face_plane(self, shape: ShapeHandle, face_index: int, plane, tolerance: float = 1e-7) -> ShapeHandle:
+        # needs a native verb (it re-intersects the neighbours, curved ones too): NotImplementedError
+        # until this ada-cpp build has adacpp.cad.replace_face_plane(shape, index, origin, normal, tol)
+        fn = self._native("replace_face_plane", "replace_face_plane")
+        origin, normal = plane
+        return fn(shape, int(face_index), [float(x) for x in origin], [float(x) for x in normal], float(tolerance))
 
     def deserialize_cells(self, text: str) -> list[ShapeHandle]:
         return list(self._native("deserialize_cells", "shapes_from_brep")(text))

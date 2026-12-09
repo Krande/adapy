@@ -245,7 +245,7 @@ def test_from_env_reads_the_process_environment(monkeypatch):
 def test_dict_and_json_round_trip():
     cfg = HexPipeConfig().replace(mesh={"element_size": 0.02, "vt": 1e-3}, partition={"procs": 8})
     d = cfg.to_dict()
-    assert set(d) == {"kernel", "reconstruct", "partition", "conform", "classify", "mesh", "refine", "report"}
+    assert set(d) == {"kernel", "reconstruct", "adjust", "partition", "conform", "classify", "mesh", "refine", "report"}
     assert HexPipeConfig.from_dict(json.loads(json.dumps(d))) == cfg
     assert HexPipeConfig.from_dict({}) == HexPipeConfig()
     assert HexPipeConfig.from_dict({"refine": {"rounds": 2}}).refine.rounds == 2

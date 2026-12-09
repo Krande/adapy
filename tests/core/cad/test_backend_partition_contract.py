@@ -54,6 +54,8 @@ USES: dict[str, tuple[str, ...]] = {
     "copy_fuse_unify": ("copy_shapes", "fuse_unify", "fragment", "shares_face"),
     "cells_text": ("serialize_cells", "deserialize_cells", "fragment", "shares_face"),
     "state_conform": ("partition_state", "fragment"),
+    "rebuild_planar": ("rebuild_planar_solid", "check_shape", "face_infos"),
+    "replace_face_plane": ("replace_face_plane", "check_shape", "face_infos"),
 }
 
 
@@ -437,6 +439,91 @@ def test_partition_state_conformity_verbs(bk):
         assert st.ids() == [2]
 
     run(bk, "state_conform", _go)
+
+
+def test_rebuild_planar_solid_tilts_a_face(bk):
+    """A box's top face tilted by moving its vertices: the sides keep their planes, the solid is valid
+    and closed, the face count holds and the volume is the prism's. A curved face raises."""
+
+    def _go():
+        box = _box(bk, 1, 1, 0.1)
+        assert bk.rebuild_planar_solid(box, []) is box
+        moves = [((1.0, y, 0.1), (1.0, y, 0.101)) for y in (0.0, 1.0)]
+        new = bk.rebuild_planar_solid(box, moves)
+        chk = bk.check_shape(new)
+        assert chk.ok and chk.solids == 1 and chk.faces == 6
+        assert bk.volume(new) == pytest.approx(0.1005, rel=1e-7)
+        tops = [f for f in bk.face_infos(new) if f.kind == "plane" and f.centroid[2] > 0.09]
+        assert len(tops) == 1 and abs(tops[0].normal[0]) == pytest.approx(1e-3, rel=1e-3)
+        assert bk.volume(box) == pytest.approx(0.1, rel=1e-7)  # the input is untouched
+        # a moved vertex on a circle (a cylinder's cap) cannot be rebuilt as a polygon
+        cyl = bk.make_cylinder(0.5, 1.0)
+        p = bk.vertex_points(cyl)[0]
+        with pytest.raises(ValueError):
+            bk.rebuild_planar_solid(cyl, [(p, (p[0], p[1], p[2] + 1e-3))])
+
+    run(bk, "rebuild_planar", _go)
+
+
+def test_rebuild_planar_solid_keeps_a_hole(bk):
+    """A drilled plate's side face moved: its caps are rebuilt with the hole's circle kept; a moved
+    vertex on the circle raises."""
+
+    def _go():
+        from ada.geom.booleans import BoolOpEnum
+
+        m = np.eye(4)
+        m[:3, 3] = [0.5, 0.5, -0.5]
+        plate = bk.boolean(BoolOpEnum.DIFFERENCE, _box(bk, 1, 1, 0.1), bk.transform(bk.make_cylinder(0.1, 1.0), m))
+        v0 = bk.volume(plate)
+        moves = [((1.0, y, z), (1.001, y, z)) for y in (0.0, 1.0) for z in (0.0, 0.1)]
+        new = bk.rebuild_planar_solid(plate, moves)
+        chk = bk.check_shape(new)
+        assert chk.ok and chk.solids == 1 and chk.faces == len(bk.faces(plate))
+        assert bk.volume(new) - v0 == pytest.approx(1e-4, rel=1e-5)
+        assert sum(i.kind == "cylinder" for i in bk.face_infos(new)) == 1
+        hole = [bk.faces(plate)[i.index] for i in bk.face_infos(plate) if i.kind == "cylinder"][0]
+        p = bk.vertex_points(hole)[0]
+        with pytest.raises(ValueError):
+            bk.rebuild_planar_solid(plate, [(p, (p[0], p[1], p[2] + 1e-3))])
+
+    run(bk, "rebuild_planar", _go)
+
+
+def test_replace_face_plane_tilts_offsets_and_keeps_a_hole(bk):
+    """A drilled plate's top face moved onto a tilted plane, then onto a parallel one: the hole's
+    cylinder is re-intersected, the faces keep their order and count, the volume is the prism's.
+    The face already on the plane is a no-op; a curved face raises ValueError."""
+
+    def _go():
+        from ada.geom.booleans import BoolOpEnum
+
+        m = np.eye(4)
+        m[:3, 3] = [0.5, 0.5, -0.5]
+        hole = bk.transform(bk.make_cylinder(0.1, 1.0), m)
+        plate = bk.boolean(BoolOpEnum.DIFFERENCE, _box(bk, 1, 1, 0.1), hole)
+        infos = bk.face_infos(plate)
+        top = [i for i in infos if i.kind == "plane" and i.centroid[2] > 0.09][0].index
+        v0, n_faces = bk.volume(plate), len(infos)
+        assert bk.replace_face_plane(plate, top, ((0, 0, 0.1), (0, 0, 1))) is plate
+        for plane, dv in (
+            (((0.5, 0.5, 0.1005), (1e-3, 0.0, 1.0)), 0.0005),  # tilted (one turn)
+            (((0.0, 0.0, 0.1002), (0.0, 0.0, -1.0)), 0.0002),  # parallel (two turns), either sense
+        ):
+            new = bk.replace_face_plane(plate, top, plane)
+            chk = bk.check_shape(new)
+            assert chk.ok and chk.solids == 1 and chk.faces == n_faces
+            assert bk.volume(new) - v0 == pytest.approx(dv * (1 - np.pi * 0.01), rel=1e-6)
+            got = bk.face_infos(new)[top]
+            n = np.asarray(plane[1], float) / np.linalg.norm(plane[1])
+            assert abs(abs(float(np.dot(got.normal, n))) - 1) < 1e-12
+            assert sum(i.kind == "cylinder" for i in bk.face_infos(new)) == 1
+        assert bk.volume(plate) == pytest.approx(v0)  # the input is untouched
+        cyl = [i.index for i in infos if i.kind == "cylinder"][0]
+        with pytest.raises(ValueError):
+            bk.replace_face_plane(plate, cyl, ((0, 0, 0), (0, 0, 1)))
+
+    run(bk, "replace_face_plane", _go)
 
 
 def test_backend_names_cover_the_gap_table():

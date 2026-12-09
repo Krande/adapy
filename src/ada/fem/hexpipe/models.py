@@ -174,7 +174,8 @@ class Cut(_Model):
 
 @dataclass(frozen=True)
 class Adjustment(_Model):
-    """One change made to the input or the partition, by a rule or by the user's journal."""
+    """One change made to the input or the partition, by a rule or by the user's journal.
+    ``algorithm``: the rule's stable id (a trace group of ``ada.comms.rest.partition_trace``)."""
 
     kind: str
     stage: str
@@ -185,6 +186,7 @@ class Adjustment(_Model):
     status: AdjustmentStatus = AdjustmentStatus.APPLIED
     reason: str = ""
     feature: str | None = None
+    algorithm: str | None = None
 
 
 @dataclass(frozen=True)

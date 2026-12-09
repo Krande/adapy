@@ -54,6 +54,9 @@ PARTITION_METHODS = (
     "fuse_unify",
     "serialize_cells",
     "deserialize_cells",
+    # hexpipe adjustments (coplanar snap)
+    "rebuild_planar_solid",
+    "replace_face_plane",
 )
 
 
@@ -449,6 +452,155 @@ def generic_solid_from_faces(backend, faces: list, tolerance: float = 1e-6):
     if len(vols) != 1:
         raise ValueError(f"solid_from_faces: the faces bound {len(vols)} volumes, expected exactly 1")
     return vols[0]
+
+
+def polygon_newell(points) -> "np.ndarray":
+    """Newell's (area-weighted) normal of a closed polygon: its length is twice the polygon's area."""
+    import numpy as np
+
+    p = np.asarray(points, dtype=float).reshape(-1, 3)
+    return np.cross(p, np.roll(p, -1, axis=0)).sum(axis=0)
+
+
+def generic_rebuild_planar_solid(backend, solid, moves, tolerance: float = 1e-7):
+    """``CadBackend.rebuild_planar_solid`` in backend verbs.
+
+    Every vertex of ``solid`` within ``tolerance`` of a move's old point goes to its new point. A face
+    with a moved vertex must be a plane; it is rebuilt from its loops (outer first, holes kept) through
+    the new positions: a straight edge follows its moved ends, a circular edge whose ends do not move
+    is kept (as arcs through its own points). The faces without a moved vertex are kept as they are,
+    and the solid is the one volume all the faces bound (``solid_from_faces``). A moved face that is
+    not a plane, or a curved edge with a moved end, raises ``ValueError``: a surface or a curve would
+    have to change shape."""
+    import numpy as np
+
+    old = np.asarray([m[0] for m in moves], dtype=float).reshape(-1, 3)
+    new = np.asarray([m[1] for m in moves], dtype=float).reshape(-1, 3)
+    if not len(old):
+        return solid
+
+    def _moved(p):
+        d = np.linalg.norm(old - p, axis=1)
+        k = int(np.argmin(d))
+        return new[k] if d[k] <= tolerance else None
+
+    def _near(a, b) -> bool:
+        return float(np.linalg.norm(np.asarray(a, float) - np.asarray(b, float))) <= tolerance
+
+    faces = []
+    for i, f in enumerate(backend.faces(solid)):
+        loops = [np.asarray(backend.wire_points(w), dtype=float).reshape(-1, 3) for w in backend.wires(f)]
+        loops = [lp[:-1] if len(lp) > 1 and _near(lp[0], lp[-1]) else lp for lp in loops]
+        hits = [[_moved(p) for p in lp] for lp in loops]
+        if not any(h is not None for hl in hits for h in hl):
+            faces.append(f)
+            continue
+        if surface_kind(backend.face_surface_type(f)) != "plane":
+            raise ValueError(f"rebuild_planar_solid: face {i} has a moved vertex and is not a plane")
+        pl = backend.face_plane(f)
+        axis = None if pl is None else np.asarray([float(x) for x in pl[1]])
+        edges = list(backend.edge_infos(f))
+        used: set[int] = set()
+        seg_loops = []
+        for lp, hl in zip(loops, hits):
+            segs = []
+            for j in range(len(lp)):
+                a, b = lp[j], lp[(j + 1) % len(lp)]
+                ha, hb = hl[j], hl[(j + 1) % len(lp)]
+                pick = None
+                for ei, e in enumerate(edges):
+                    if ei in used:
+                        continue
+                    if len(lp) == 1 and _near(e.start, a) and _near(e.end, a):
+                        pick, rev = ei, False
+                    elif _near(e.start, a) and _near(e.end, b):
+                        pick, rev = ei, False
+                    elif _near(e.start, b) and _near(e.end, a):
+                        pick, rev = ei, True
+                    if pick is not None:
+                        break
+                if pick is None:
+                    raise ValueError(f"rebuild_planar_solid: face {i} has no edge between two of its vertices")
+                used.add(pick)
+                e = edges[pick]
+                if e.kind == "line":
+                    segs.append((ha if ha is not None else a, hb if hb is not None else b))
+                    continue
+                if e.kind != "circle" or ha is not None or hb is not None:
+                    raise ValueError(f"rebuild_planar_solid: face {i} has a moved vertex on a curved edge")
+                pts = samples_from_info(e, 5, axis)  # start, quarter, middle, three quarters, end
+                if rev:
+                    pts = pts[::-1]
+                if len(lp) == 1:  # a closed circle: two half arcs
+                    segs += [(pts[0], pts[1], pts[2]), (pts[2], pts[3], pts[4])]
+                else:
+                    segs.append((pts[0], pts[2], pts[4]))
+            seg_loops.append(segs)
+        order = sorted(
+            range(len(seg_loops)),
+            key=lambda li: -float(np.linalg.norm(polygon_newell([p for s in seg_loops[li] for p in s[:-1]]))),
+        )
+        faces.append(backend.face_from_loops([seg_loops[li] for li in order]))
+    return backend.solid_from_faces(faces, tolerance)
+
+
+def replace_face_plane_steps(
+    backend, shape, face_index: int, plane, tolerance: float = 1e-7, min_turn: float = 0.0
+) -> list[tuple]:
+    """The turns that take planar face ``face_index`` of ``shape`` onto ``plane`` = (origin, normal),
+    for a kernel that turns a face about the line where its plane meets another (a draft): a list of
+    ``(origin_a, normal_a, origin_b, normal_b)``, each turn from plane a onto plane b (normals
+    sensed like the face's). Empty when the face already lies on the plane. A target that is
+    (almost) parallel to the face, whose meeting line would lie far away, takes two turns: about a
+    line at one end of the face onto an intermediate plane, then about a line at the other end.
+    ``min_turn`` (rad): a kernel that ignores smaller turns gets two turns of at least that much."""
+    import numpy as np
+
+    face = backend.faces(shape)[face_index]
+    pl = backend.face_plane(face)
+    if pl is None:
+        raise ValueError(f"replace_face_plane: face {face_index} is not a plane")
+    p0 = np.array([float(x) for x in pl[0]], float)
+    n0 = np.array([float(x) for x in pl[1]], float)
+    n0 /= np.linalg.norm(n0)
+    o1 = np.array([float(x) for x in plane[0]], float)
+    n1 = np.array([float(x) for x in plane[1]], float)
+    n1 /= np.linalg.norm(n1)
+    if n1 @ n0 < 0:
+        n1 = -n1
+    pts = np.asarray(backend.vertex_points(face), float).reshape(-1, 3)
+    if not len(pts):
+        pts = p0[None]
+    c = pts.mean(0)
+    c = c - (n0 @ (c - p0)) * n0  # on the face's plane
+    radius = max(float(np.linalg.norm(pts - c, axis=1).max()), 1e-9)
+    if float(np.max(np.abs((pts - o1) @ n1))) <= tolerance:
+        return []
+    s = float(np.linalg.norm(np.cross(n0, n1)))
+    h = float(n1 @ (c - o1))
+    if min_turn > 0.0 and s < min_turn:
+        # a turn this small is lost in the kernel's angular precision: turn by min_turn about a
+        # line through the face's centre (across the target's own turn), then onto the target
+        # (an angle of at least min_turn, about a line near the centre)
+        axis = np.cross(n0, n1) / s if s > 1e-12 else np.cross(n0, np.eye(3)[int(np.argmin(np.abs(n0)))])
+        axis = np.cross(n0, axis / np.linalg.norm(axis))
+        nm = np.cos(min_turn) * n0 + np.sin(min_turn) * np.cross(axis, n0)
+        return [(p0, n0, c, nm), (c, nm, o1, n1)]
+    if s > 1e-12 and abs(h) / s <= 100.0 * radius:
+        return [(p0, n0, o1, n1)]
+    # two turns: plane m holds a line of the face's plane at one end and a line of the target at
+    # the other end (both along `u`, across the face)
+    t = np.cross(n0, np.eye(3)[int(np.argmin(np.abs(n0)))])
+    t /= np.linalg.norm(t)
+    u = np.cross(n0, t)
+    a = c - radius * t
+    b = c + radius * t
+    b = b - (n1 @ (b - o1)) * n1
+    nm = np.cross(u, b - a)
+    nm /= np.linalg.norm(nm)
+    if nm @ n0 < 0:
+        nm = -nm
+    return [(p0, n0, a, nm), (a, nm, o1, n1)]
 
 
 # --- the reference PartitionState ---------------------------------------------------------------

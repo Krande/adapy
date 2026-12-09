@@ -73,6 +73,13 @@ ALGORITHMS: dict[str, tuple[str, tuple[str, ...]]] = {
     "partition_refine": ("Partition: mesher refine proposals", ("partition.refine",)),
     "partition_journal": ("Partition: journal cuts", ("partition.journal.extend_face", "partition.journal.plane")),
     "partition_refused": ("Partition: refused splits", ("partition.split.refused",)),
+    # the hexpipe coplanar snap (ada.fem.hexpipe.adjust.coplanar.ALGORITHMS); a refusal's id
+    # (adjust.coplanar_snap.refused.<reason>) falls in the refused group
+    "adjust_coplanar_snap": ("Adjustment: coplanar snap", ("adjust.coplanar_snap.applied",)),
+    "adjust_coplanar_refused": (
+        "Adjustment: coplanar snap refused or flagged",
+        ("adjust.coplanar_snap.refused", "adjust.coplanar_snap.flagged"),
+    ),
     "vcrevice_fill": ("V-crevice fill", ("v_crevice",)),
     "crevice_fill": ("Crevice fill", ("crevice", "crevice_fill")),
 }

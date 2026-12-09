@@ -1,6 +1,6 @@
 """One frozen configuration for the hex partition and mesher.
 
-:class:`HexPipeConfig` groups every setting in nested sections (``kernel``, ``reconstruct``,
+:class:`HexPipeConfig` groups every setting in nested sections (``kernel``, ``reconstruct``, ``adjust``,
 ``partition``, ``conform``, ``classify``, ``mesh``, ``refine``, ``report``). The defaults are the
 reference run's settings. The pipeline never reads the environment: :meth:`HexPipeConfig.from_env`
 is the one place that maps the legacy environment switches of the prototype onto the fields, so a
@@ -81,6 +81,29 @@ class ReconstructConfig:
     condition_tol_bad: float = _f(5e-5, "CAE_TOL_BAD")
     condition_tol_max: float = _f(2e-5, "CAE_TOL_MAX")
     unite_overlaps: bool = _f(True, "CAE_UNITE_OVERLAPS")
+
+
+@dataclass(frozen=True)
+class AdjustConfig:
+    """Input adjustments that are not in the prototype (no legacy switches).
+
+    Coplanar snap (the adjust package's coplanar module): planar faces whose planes differ by at
+    most ``coplanar_angle`` (rad, either orientation) and whose vertices lie within
+    ``coplanar_offset`` of each other's plane (over the whole face, not only at the centroid) are
+    snapped onto their area-weighted plane (by the backend's face move where it has one, else by
+    moving the vertices and rebuilding the planar faces). A cluster whose snap moves a vertex more than
+    ``coplanar_max_move`` is flagged and left alone; a body whose rebuilt solid fails the validity
+    gate is reverted (the volume may change by at most ``coplanar_volume_rtol``)."""
+
+    coplanar_snap: bool = _f(True, None, "snap almost coplanar planar faces onto one plane")
+    coplanar_angle: float = _f(1e-3, None, "largest angle (rad) between two faces' planes in a cluster")
+    coplanar_offset: float = _f(1e-3, None, "largest distance of a face's vertices from a cluster's plane")
+    coplanar_exact: float = _f(1e-7, None, "a face this close to its cluster's plane is not moved")
+    coplanar_max_move: float = _f(3e-3, None, "a cluster that moves a vertex further is flagged, not snapped")
+    coplanar_volume_rtol: float = _f(1e-2, None, "largest relative volume change of a snapped body")
+    coplanar_min_area: float = _f(0.0, None, "faces of a smaller area take no part")
+    coplanar_contact: float = _f(1e-4, None, "bodies this close are in contact; a snap must keep the contact")
+    coplanar_native: bool = _f(True, None, "move faces with the backend's replace_face_plane where it has one")
 
 
 @dataclass(frozen=True)
@@ -218,6 +241,7 @@ class ReportConfig:
 SECTIONS: dict[str, type] = {
     "kernel": KernelConfig,
     "reconstruct": ReconstructConfig,
+    "adjust": AdjustConfig,
     "partition": PartitionConfig,
     "conform": ConformConfig,
     "classify": ClassifyConfig,
@@ -409,6 +433,7 @@ class HexPipeConfig:
 
     kernel: KernelConfig = field(default_factory=KernelConfig)
     reconstruct: ReconstructConfig = field(default_factory=ReconstructConfig)
+    adjust: AdjustConfig = field(default_factory=AdjustConfig)
     partition: PartitionConfig = field(default_factory=PartitionConfig)
     conform: ConformConfig = field(default_factory=ConformConfig)
     classify: ClassifyConfig = field(default_factory=ClassifyConfig)

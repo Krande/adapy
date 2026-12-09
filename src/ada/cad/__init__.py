@@ -405,6 +405,20 @@ class CadBackend(Protocol):
     def fuse_unify(self, a: ShapeHandle, b: ShapeHandle) -> "ShapeHandle | None": ...
     def serialize_cells(self, shapes: list[ShapeHandle]) -> str: ...
     def deserialize_cells(self, text: str) -> list[ShapeHandle]: ...
+
+    # adjustments (hexpipe coplanar snap): the solid with some vertices moved; every face with a
+    # moved vertex is a planar polygon rebuilt through the new positions, the others are kept
+    def rebuild_planar_solid(
+        self, solid: ShapeHandle, moves: "list[tuple]", tolerance: float = 1e-7
+    ) -> ShapeHandle: ...
+
+    # the planar face ``face_index`` (``faces()`` order) moved onto ``plane`` = (origin, normal):
+    # every other face keeps its surface and the edges are re-intersected (curved neighbours too);
+    # the faces keep their order. NotImplementedError where the kernel has no such operation,
+    # ValueError where the face is not a plane or the kernel cannot move it.
+    def replace_face_plane(
+        self, shape: ShapeHandle, face_index: int, plane: "tuple", tolerance: float = 1e-7
+    ) -> ShapeHandle: ...
     def partition_state(
         self, cells: list[ShapeHandle], tolerance: float = 0.0, rtol: float = 5e-5
     ) -> "PartitionState": ...

@@ -88,6 +88,13 @@ def test_partition_ids_are_grouped_by_rule_family():
     for a in [*PARTITION.values(), *CONFORM.values(), "partition.refine.mesh_quality"]:
         assert algorithm_group(a) in ALGORITHMS, a
     assert algorithm_group("partition.refine.mesh_side_face") == "partition_refine"
+    from ada.fem.hexpipe.adjust.coplanar import ALGORITHMS as COPLANAR
+    from ada.fem.hexpipe.adjust.coplanar import REFUSALS
+
+    assert algorithm_group(COPLANAR["applied"]) == "adjust_coplanar_snap"
+    assert algorithm_group(COPLANAR["flagged"]) == "adjust_coplanar_refused"
+    for why in REFUSALS:
+        assert algorithm_group(f"{COPLANAR['refused']}.{why}") == "adjust_coplanar_refused", why
     r = annotate_report(
         {"cuts": [{"kind": "plane3", "algorithm": "partition.mirror"}], "conform": [{"kind": "imprint"}]}
     )
