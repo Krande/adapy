@@ -119,7 +119,13 @@ def test_the_adjustments_and_a_reconstructed_run_without_raw_geometry(tmp_path):
     (run / "report.json").write_text(json.dumps({"input": "reconstructed", "adjustments": adjustments}))
     (run / "DONE").write_text("")
     check = export_check(tmp_path, "rc", "exclude")
-    assert check["adjustments"] == {"count": 3, "algorithmic": 2, "user": 1, "largest_move_m": pytest.approx(0.0257)}
+    assert check["adjustments"] == {
+        "count": 3,
+        "algorithmic": 2,
+        "by_algorithm": {"snapping": 1, "sketch_fill": 1},
+        "user": 1,
+        "largest_move_m": pytest.approx(0.0257),
+    }
     with pytest.raises(FeedError) as e:
         export_check(tmp_path, "rc", "exclude", "raw")
     assert e.value.status == 409 and "raw" in str(e.value)

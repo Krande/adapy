@@ -10,7 +10,10 @@ import { DIFF_COLORS, type CellChange } from "./runDiff";
 import { cellOutcome, type OutcomeContext } from "./cellOutcome";
 import { TECHNIQUE_COLORS } from "./technique";
 
-export type ColourChoice = "technique" | "check" | "source" | "layers" | "sliver" | "diff";
+export type ColourChoice = "technique" | "check" | "source" | "layers" | "sliver" | "diff" | "contacts" | "crevices" | `algo:${string}`;
+
+/** The trace modes' colours: cells the picked row touched, cells any row touched, the rest. */
+export const TRACE_COLORS = { picked: "#22d3ee", touched: "#f59e0b", rest: "#5b6068" } as const;
 
 const PALETTE = ["#5b8def", "#e07b39", "#4fb286", "#c05ec9", "#d6b43a", "#47b5c9", "#e05a6b", "#8c8c3e", "#7a6be0", "#5fa04e"];
 const GREY = "#9aa0a6";
@@ -39,11 +42,15 @@ export interface CellColourInput {
   /** Where each cell's technique comes from (cellOutcome.ts): the mesh, the partition or the draft
    *  check. Without it, the partition's verdict. */
   readonly outcome?: OutcomeContext | null;
+  /** The trace modes (contacts, crevices, an algorithm): the cells their rows touched. */
+  readonly highlight?: { readonly cells: ReadonlySet<number>; readonly picked: ReadonlySet<number> } | null;
 }
 
 export function cellColour(s: CellColourInput, id: number): string {
   const cell = s.index.cell(id);
   if (!cell) return GREY;
+  if (s.choice === "contacts" || s.choice === "crevices" || s.choice.startsWith("algo:"))
+    return s.highlight?.picked.has(id) ? TRACE_COLORS.picked : s.highlight?.cells.has(id) ? TRACE_COLORS.touched : TRACE_COLORS.rest;
   switch (s.choice) {
     case "source":
       return sourceColour(sourcesOf(cell.attrs)[0]);

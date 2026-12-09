@@ -54,6 +54,8 @@ import { pointsAlong } from "@/utils/partition/geometry";
 import { createSelectionLink } from "@/utils/partition/selectionLink";
 import { boxOf, creviceBox, creviceFrame, creviceOverride, markerSize, parseCrevices, WELD_FILL_COLOR, type Box } from "@/utils/partition/crevices";
 import { useCreviceStore } from "@/state/partition/creviceStore";
+import { useTraceStore } from "@/state/partition/traceStore";
+import { ensureTraceRun, traceContext } from "./traceContext";
 import { cellsToHide } from "@/utils/partition/hideSelection";
 import { EMPTY_VIEW, hideCells as hideCellsView, isolateCells, showCells } from "@/topo/displayGroups";
 import { partitionViewSlices } from "@/state/partition/partitionStore";
@@ -78,6 +80,8 @@ const SEL: readonly [number, number, number] = [0.13, 0.83, 0.93];
 const HOVER: readonly [number, number, number] = [0.99, 0.88, 0.28];
 const MAX_LABELS = 400;
 const MICRO: readonly [number, number, number] = [1, 0.15, 0.85];
+/** The trace modes' rows (TRACE_COLORS.touched, as RGB). */
+const TRACE_RGB: readonly [number, number, number] = [0.96, 0.62, 0.04];
 
 interface Shown {
   readonly key: string;
@@ -377,7 +381,7 @@ export const IGNORED_COLOUR = "#8a8f98";
 export function applyStyle(): void {
   const s = usePartitionStore.getState();
   if (!shown || !s.index || s.index !== shown.index) return;
-  const input = { index: s.index, choice: s.colourBy, overrides: s.replay?.cells ?? new Map(), fallback: s.doc?.options.mesh?.fallback, diff: s.feed?.diff ?? null, classes: s.cellClasses, outcome: outcomeContextOf(s) };
+  const input = { index: s.index, choice: s.colourBy, overrides: s.replay?.cells ?? new Map(), fallback: s.doc?.options.mesh?.fallback, diff: s.feed?.diff ?? null, classes: s.cellClasses, outcome: outcomeContextOf(s), highlight: traceContext(s)?.highlight ?? null };
   const all = s.index.model.cells.map((c) => c.id);
   // The partition pane's cells and the mesh pane's blocks, each on the viewport drawing it.
   const fades = new Map<ViewportApi, Map<string, Set<string>>>();
@@ -637,6 +641,20 @@ export function applyOverlays(): void {
       const hot = cr.index === picked;
       if (status === "filled") layer.addMesh({ positions: box.positions, indices: box.indices, color: WELD_FILL_COLOR, opacity: hot ? 1 : 0.85, onTop: hot, matrix, fitted: false, renderOrder: 8 });
       layer.addLines({ segments: box.segments, color: hot ? SEL : WELD_FILL_COLOR, widthPx: hot ? 3 : status === "filled" ? 1 : 2, onTop: hot, clipped: true, matrix, fitted: false, renderOrder: 9 });
+    }
+
+    // The trace modes (contacts, crevices, an algorithm's changes): a point per row, a crevice's
+    // overlap and touching line, a contact's patch outline -- on top; the picked row's in SEL.
+    const tr = traceContext(s)?.overlay;
+    if (tr) {
+      const tris = (pos: number[], color: readonly [number, number, number], renderOrder: number) =>
+        pos.length && layer.addMesh({ positions: new Float32Array(pos), indices: Uint32Array.from({ length: pos.length / 3 }, (_, i) => i), color, opacity: 0.55, depthWrite: false, onTop: true, matrix, fitted: false, renderOrder });
+      tris(tr.triangles, TRACE_RGB, 15);
+      tris(tr.pickedTriangles, SEL, 16);
+      if (tr.segments.length) layer.addLines({ segments: new Float32Array(tr.segments), color: TRACE_RGB, widthPx: 3, onTop: true, matrix, fitted: false, renderOrder: 15 });
+      if (tr.pickedSegments.length) layer.addLines({ segments: new Float32Array(tr.pickedSegments), color: SEL, widthPx: 5, onTop: true, matrix, fitted: false, renderOrder: 16 });
+      if (tr.points.length) layer.addPoints({ positions: new Float32Array(tr.points), color: TRACE_RGB, sizePx: 7, onTop: true, matrix, fitted: false, renderOrder: 15 });
+      if (tr.pickedPoints.length) layer.addPoints({ positions: new Float32Array(tr.pickedPoints), color: SEL, sizePx: 12, onTop: true, matrix, fitted: false, renderOrder: 16 });
     }
   }
 
@@ -1308,15 +1326,24 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
       if (s.index !== prev.index || s.panes !== prev.panes || s.inputGlb !== prev.inputGlb || s.meshGlb !== prev.meshGlb || s.meshVol !== prev.meshVol) {
         if (s.index) void showInStudio();
         else hideFromStudio();
+        ensureTraceRun();
         return;
       }
       if (s.view !== prev.view || s.colourBy !== prev.colourBy || s.replay !== prev.replay || s.feed !== prev.feed || s.excludes !== prev.excludes || s.selectIgnored !== prev.selectIgnored || s.doc !== prev.doc || s.inputTopo !== prev.inputTopo || s.cellClasses !== prev.cellClasses) {
+        // (first: the check runs off this thread while the panes are restyled)
+        if (s.colourBy !== prev.colourBy || s.feed !== prev.feed || s.excludes !== prev.excludes) ensureTraceRun();
         applyStyle();
         applyOverlays();
       } else if (s.labels !== prev.labels || s.labelsAll !== prev.labelsAll || s.show !== prev.show) applyOverlays();
       if (s.frame && s.frame !== prev.frame) frame(s.frame.refs);
     }),
     useCreviceStore.subscribe(() => applyOverlays()),
+    useTraceStore.subscribe((t, prev) => {
+      if (t.contacts !== prev.contacts || t.crevices !== prev.crevices || t.selected !== prev.selected) {
+        applyStyle();
+        applyOverlays();
+      }
+    }),
     useTopoSelection.subscribe((s, prev) => {
       if (s.items !== prev.items) onTopoSelection();
       else if (s.hover !== prev.hover) applyOverlays();
@@ -1388,6 +1415,26 @@ export function frameCrevice(at: number): void {
   // The crevice with its bodies' cells near it (the bodies are input bodies: their cells by plate).
   const near = cellsOfPlates(index, cr.bodies).map((id) => boxOf(index.cell(id)?.positions ?? [])).filter((x): x is Box => !!x);
   const f = creviceFrame(cr, near, Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) * 0.02);
+  const pad = Math.max(f[3] - f[0], f[4] - f[1], f[5] - f[2]) * 0.15;
+  vp.fitBox([f[0] + o[0] - pad, f[1] + o[1] - pad, f[2] + o[2] - pad], [f[3] + o[0] + pad, f[4] + o[1] + pad, f[5] + o[2] + pad]);
+}
+
+/** Pick row `id` of the trace mode's list (a contact, a crevice or a change) and frame the partition
+ *  pane on it: its location with its cells near it, as a crevice is framed. */
+export function frameTrace(id: string): void {
+  useTraceStore.getState().select(id);
+  const vp = apiOf("partition");
+  const s = usePartitionStore.getState();
+  const row = traceContext(s)?.rows.find((r) => r.id === id);
+  if (!vp || !shown || !s.index || !shown.offsets.partition || !row) return;
+  const index = s.index;
+  const o = shown.offsets.partition;
+  const b = index.bounds;
+  const boxes = row.cells.map((c) => boxOf(index.cell(c)?.positions ?? [])).filter((x): x is Box => !!x);
+  let f: Box | null = null;
+  if (row.location) f = creviceFrame({ index: -1, bodies: row.bodies, locator: row.location, width: row.size || null, addedVolume: null, status: "skipped", reason: "" }, boxes, Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) * 0.02);
+  else if (boxes.length) f = boxes.reduce((a, x) => [0, 1, 2, 3, 4, 5].map((k) => (k < 3 ? Math.min(a[k], x[k]) : Math.max(a[k], x[k]))) as unknown as Box);
+  if (!f) return;
   const pad = Math.max(f[3] - f[0], f[4] - f[1], f[5] - f[2]) * 0.15;
   vp.fitBox([f[0] + o[0] - pad, f[1] + o[1] - pad, f[2] + o[2] - pad], [f[3] + o[0] + pad, f[4] + o[1] + pad, f[5] + o[2] + pad]);
 }

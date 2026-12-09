@@ -35,9 +35,11 @@ import { partitionIdMap } from "@/utils/partition/meshPane";
 import { recordViewerAction, type StateSlice } from "@/utils/scene/viewerHistory";
 import { classifyCells, withClassifyHints, type CellClass } from "@/utils/partition/cellClassify";
 import { loadShow, saveShow, type ShowLayers } from "@/utils/partition/showLayers";
+import type { ColourChoice } from "@/utils/partition/cellColours";
 import { applyTopologyEdits, removeFaceFeature, removeFaceRefusal, topologyKey, type DraftResult } from "@/utils/partition/partitionEdits";
 
-export type ColourBy = "technique" | "check" | "source" | "layers" | "sliver" | "diff";
+/** How the cells are coloured -- or a trace mode (contacts, crevices, `algo:<id>`, `traceView.ts`). */
+export type ColourBy = ColourChoice;
 
 /** A free-text note on one entity, sent back with the feedback of a feed run. */
 export interface EntityNote {

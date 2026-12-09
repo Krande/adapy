@@ -42,6 +42,7 @@ import tempfile
 from typing import Literal
 
 from .partition_feed import FeedError, _read_json, _run_dir
+from .partition_trace import algorithm_of_kind
 
 ExportFormat = Literal["step", "ifc"]
 Ignored = Literal["include", "exclude"]
@@ -435,9 +436,15 @@ def _adjustments(report: dict) -> dict | None:
     ]
     moves = [float(a.get("max_move") or 0.0) for a in geo]
     user = sum(1 for a in geo if _is_user_edit(a))
+    by_algorithm: dict[str, int] = {}
+    for a in geo:
+        if not _is_user_edit(a):
+            alg = str(a.get("algorithm") or algorithm_of_kind(str(a.get("kind") or "")))
+            by_algorithm[alg] = by_algorithm.get(alg, 0) + 1
     return {
         "count": len(geo),
         "algorithmic": len(geo) - user,
+        "by_algorithm": by_algorithm,
         "user": user,
         "largest_move_m": max(moves, default=0.0),
     }
