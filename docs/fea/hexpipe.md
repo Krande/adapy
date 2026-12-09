@@ -279,3 +279,41 @@ extends cutters past coplanar host faces, cuts them, optionally removes cut sliv
 
 `fixtures.py` provides the four synthetic gate assemblies (`stiffened_panel`, `gusset_brace`,
 `tube_stub`, `tapered_splice`) built solely through `Kernel`.
+
+## Pipeline, reporting and CLI
+
+`ada.fem.hexpipe.run(plates, solids=(), cfg=None, ...)` orchestrates the complete pipeline:
+
+```python
+from ada.fem.hexpipe import HexPipeConfig, run
+from ada.fem.hexpipe.fixtures import stiffened_panel
+from ada.fem.hexpipe.report import publish_run
+from ada.fem.hexpipe.store import DirFeedStore
+
+out = run(stiffened_panel(), cfg=HexPipeConfig())
+pub = publish_run(out, DirFeedStore("feed"), tag="panel", validate_step=True)
+```
+
+1. **Input & exclusions (`pipeline.py`):** resolves `ada.hexpipe/excludes@1` entries and optional
+   `subset` filters, builds raw bodies for per-body volume accounting, and runs either
+   `input.reconstruct_input` (`reconstruct.input = "reconstructed"`) or `input.build_bodies` with
+   optional `adjust.geomops`, `adjust.vcrevice`, and `adjust.coplanar.snap_coplanar` (`"asgiven"`).
+2. **Partition, mesh, and refine loop (`pipeline.py`):** detects mirror twins
+   (`partition.rules.mirror.find_mirror_pairs`), runs `partition.scheduler.partition` and
+   `mesh.mesher.mesh_cells`, then iterates up to `refine.rounds` refinement passes using the
+   mesher's refusal cut proposals (`best-of` meshed volume fraction, continuing up to
+   `refine.patience` non-improving rounds within `refine.seconds`). Runs the strict interface check
+   and per-body volume accounting on the kept round.
+3. **Feed publishing, STEP export, and validity (`report/`):**
+   - `report.publish.publish_run` writes the `ada.comms.rest.partition_feed` contract files through
+     `FeedStore` (`partition.json` with unified topology IDs and `classify_cell` annotations,
+     `topo.glb` via `ada.cadit.topo_glb`, `input.glb`, `mesh.npz`, `mesh.glb`, `mesh.vol.bin` in
+     `ada.hexpipe/mesh-vol@1` format, `report.json` trace-annotated via
+     `ada.comms.rest.partition_trace.annotate_report`, and `DONE` last).
+   - `report.step` exports named AP214 STEP files (`input.step`, `input_regularised.step`,
+     `input_all.step`) through `CadBackend.write_step` with optional single-level assembly
+     flattening and round-trip verification.
+   - `report.validity` implements `input_validity@2` checks and safe tolerance tightening through
+     `CadBackend` (no gmsh imports).
+4. **CLI (`cli.py`):** `python -m ada.fem.hexpipe.cli --fixture stiffened_panel --feed-dir <dir> --publish`
+   (or `--specs <path.json|pkl>`, `--config <cfg.json>`, `--from-env` via `HexPipeConfig.from_env()`).

@@ -7,8 +7,9 @@ All geometry goes through the :mod:`ada.cad` CadBackend; gmsh is used by the mes
 Stages present: typed models (:mod:`.models`), configuration (:mod:`.config`), user journal and
 adjustments (:mod:`.adjust`), case store (:mod:`.store`), geometry builders and kernel facade
 (:mod:`.geom`), input reconstruction (:mod:`.input`), cell classifiers (:mod:`.classify`),
-partition rules and scheduler (:mod:`.partition`), conformity (:mod:`.conform`), and hex mesher
-(:mod:`.mesh`).
+partition rules and scheduler (:mod:`.partition`), conformity (:mod:`.conform`), hex mesher
+(:mod:`.mesh`), end-to-end pipeline (:mod:`.pipeline`), feed/STEP reporting (:mod:`.report`),
+and CLI (:mod:`.cli`).
 """
 
 from .config import HexPipeConfig
@@ -23,6 +24,7 @@ from .models import (
     RunResult,
     SolidSpec,
 )
+from .pipeline import PipelineOutput, run
 
 __all__ = [
     "HexPipeConfig",
@@ -32,7 +34,9 @@ __all__ = [
     "Cut",
     "CutSource",
     "MeshReport",
+    "PipelineOutput",
     "PlateSpec",
     "RunResult",
     "SolidSpec",
+    "run",
 ]
