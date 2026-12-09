@@ -57,6 +57,7 @@ PARTITION_METHODS = (
     # hexpipe adjustments (coplanar snap)
     "rebuild_planar_solid",
     "replace_face_plane",
+    "replace_face_planes",
 )
 
 

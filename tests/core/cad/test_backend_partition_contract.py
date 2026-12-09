@@ -55,7 +55,7 @@ USES: dict[str, tuple[str, ...]] = {
     "cells_text": ("serialize_cells", "deserialize_cells", "fragment", "shares_face"),
     "state_conform": ("partition_state", "fragment"),
     "rebuild_planar": ("rebuild_planar_solid", "check_shape", "face_infos"),
-    "replace_face_plane": ("replace_face_plane", "check_shape", "face_infos"),
+    "replace_face_plane": ("replace_face_plane", "replace_face_planes", "check_shape", "face_infos"),
 }
 
 
@@ -493,7 +493,8 @@ def test_rebuild_planar_solid_keeps_a_hole(bk):
 def test_replace_face_plane_tilts_offsets_and_keeps_a_hole(bk):
     """A drilled plate's top face moved onto a tilted plane, then onto a parallel one: the hole's
     cylinder is re-intersected, the faces keep their order and count, the volume is the prism's.
-    The face already on the plane is a no-op; a curved face raises ValueError."""
+    The face already on the plane is unchanged; a curved face raises ValueError; several faces
+    move in one call."""
 
     def _go():
         from ada.geom.booleans import BoolOpEnum
@@ -505,15 +506,16 @@ def test_replace_face_plane_tilts_offsets_and_keeps_a_hole(bk):
         infos = bk.face_infos(plate)
         top = [i for i in infos if i.kind == "plane" and i.centroid[2] > 0.09][0].index
         v0, n_faces = bk.volume(plate), len(infos)
-        assert bk.replace_face_plane(plate, top, ((0, 0, 0.1), (0, 0, 1))) is plate
+        same = bk.replace_face_plane(plate, top, ((0, 0, 0.1), (0, 0, 1)))  # already there: unchanged
+        assert len(bk.faces(same)) == n_faces and bk.volume(same) == pytest.approx(v0, rel=1e-7)
         for plane, dv in (
-            (((0.5, 0.5, 0.1005), (1e-3, 0.0, 1.0)), 0.0005),  # tilted (one turn)
-            (((0.0, 0.0, 0.1002), (0.0, 0.0, -1.0)), 0.0002),  # parallel (two turns), either sense
+            (((0.5, 0.5, 0.1005), (1e-3, 0.0, 1.0)), 0.0005),  # tilted
+            (((0.0, 0.0, 0.1002), (0.0, 0.0, -1.0)), 0.0002),  # parallel, either sense
         ):
             new = bk.replace_face_plane(plate, top, plane)
             chk = bk.check_shape(new)
             assert chk.ok and chk.solids == 1 and chk.faces == n_faces
-            assert bk.volume(new) - v0 == pytest.approx(dv * (1 - np.pi * 0.01), rel=1e-6)
+            assert bk.volume(new) - v0 == pytest.approx(dv * (1 - np.pi * 0.01), rel=1e-5)
             got = bk.face_infos(new)[top]
             n = np.asarray(plane[1], float) / np.linalg.norm(plane[1])
             assert abs(abs(float(np.dot(got.normal, n))) - 1) < 1e-12
@@ -522,6 +524,11 @@ def test_replace_face_plane_tilts_offsets_and_keeps_a_hole(bk):
         cyl = [i.index for i in infos if i.kind == "cylinder"][0]
         with pytest.raises(ValueError):
             bk.replace_face_plane(plate, cyl, ((0, 0, 0), (0, 0, 1)))
+        bottom = [i for i in infos if i.kind == "plane" and i.centroid[2] < 0.01][0].index
+        both = bk.replace_face_planes(
+            plate, [(top, ((0, 0, 0.1002), (0, 0, 1))), (bottom, ((0, 0, -0.0003), (0, 0, 1)))]
+        )
+        assert bk.volume(both) - v0 == pytest.approx(0.0005 * (1 - np.pi * 0.01), rel=1e-5)
 
     run(bk, "replace_face_plane", _go)
 

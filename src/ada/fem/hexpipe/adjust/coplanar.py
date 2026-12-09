@@ -515,14 +515,11 @@ def _has_replace(be, bodies: dict[str, _Body]) -> bool:
 
 
 def _native_trial(be, body: _Body, plan: dict[int, tuple[np.ndarray, float]], cfg: AdjustConfig) -> dict:
-    """Move each planned face of ``body`` onto its plane with ``replace_face_plane`` and gate the
+    """Move each planned face of ``body`` onto its plane with ``replace_face_planes`` and gate the
     result. ``why`` is ``"native_failed"`` when the kernel cannot move a face (the caller falls back
     to the vertex path), else a refusal of :data:`REFUSALS` or None."""
-    new = body.shape
-    try:
-        for fi in sorted(plan):
-            n, d = plan[fi]
-            new = be.replace_face_plane(new, fi, (d * n, n), 1e-7)
+    try:  # (every face of the body in one kernel rebuild)
+        new = be.replace_face_planes(body.shape, [(fi, (d * n, n)) for fi, (n, d) in sorted(plan.items())], 1e-7)
     except Exception as e:  # noqa: BLE001 (NotImplementedError, ValueError or a kernel failure)
         return {"why": "native_failed", "error": f"{type(e).__name__}: {e}"[:160]}
     out = {"why": None, "shape": new, "pairs": [], "max_move": 0.0, "dv": 0.0, "path": "native"}

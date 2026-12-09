@@ -2172,7 +2172,8 @@ class AdacppBackend:
         "fuse_unify": ("fuse_unify",),
         "serialize_cells": ("PlateState",),
         "deserialize_cells": ("shapes_from_brep",),
-        "replace_face_plane": ("replace_face_plane",),
+        "replace_face_plane": ("replace_face_planes",),
+        "replace_face_planes": ("replace_face_planes",),
     }
     #: Partition verbs adacpp has no kernel binding for yet.
     PARTITION_UNSUPPORTED: dict[str, str] = {
@@ -2391,11 +2392,20 @@ class AdacppBackend:
         return generic_rebuild_planar_solid(self, solid, moves, tolerance)
 
     def replace_face_plane(self, shape: ShapeHandle, face_index: int, plane, tolerance: float = 1e-7) -> ShapeHandle:
-        # needs a native verb (it re-intersects the neighbours, curved ones too): NotImplementedError
-        # until this ada-cpp build has adacpp.cad.replace_face_plane(shape, index, origin, normal, tol)
-        fn = self._native("replace_face_plane", "replace_face_plane")
-        origin, normal = plane
-        return fn(shape, int(face_index), [float(x) for x in origin], [float(x) for x in normal], float(tolerance))
+        return self.replace_face_planes(shape, [(face_index, plane)], tolerance)
+
+    def replace_face_planes(self, shape: ShapeHandle, planes: list, tolerance: float = 1e-7) -> ShapeHandle:
+        # adacpp.cad.replace_face_planes (ada-cpp >= 0.58): every face onto its plane in one rebuild,
+        # the neighbours re-intersected (curved ones too). NotImplementedError on an older build. Its
+        # RuntimeError (the rebuild or its validation failed, tangent neighbours refused) is a ValueError
+        # here, like every backend's "the kernel cannot move it".
+        fn = self._native("replace_face_planes", "replace_face_planes")
+        rows = [(int(fi), [float(x) for x in o], [float(x) for x in n]) for fi, (o, n) in planes]
+        try:
+            solid, _report = fn(shape, rows, max(float(tolerance), 1e-6), 0.0)
+        except RuntimeError as exc:
+            raise ValueError(f"replace_face_planes: {exc}") from exc
+        return solid
 
     def deserialize_cells(self, text: str) -> list[ShapeHandle]:
         return list(self._native("deserialize_cells", "shapes_from_brep")(text))

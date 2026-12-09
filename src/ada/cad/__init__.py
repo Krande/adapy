@@ -419,6 +419,11 @@ class CadBackend(Protocol):
     def replace_face_plane(
         self, shape: ShapeHandle, face_index: int, plane: "tuple", tolerance: float = 1e-7
     ) -> ShapeHandle: ...
+
+    # replace_face_plane for several faces at once: ``planes`` = [(face_index, (origin, normal)), ...]
+    def replace_face_planes(
+        self, shape: ShapeHandle, planes: "list[tuple]", tolerance: float = 1e-7
+    ) -> ShapeHandle: ...
     def partition_state(
         self, cells: list[ShapeHandle], tolerance: float = 0.0, rtol: float = 5e-5
     ) -> "PartitionState": ...

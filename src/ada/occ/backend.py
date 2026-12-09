@@ -1816,3 +1816,10 @@ class OccBackend:
         for pa, na, pb, nb in replace_face_plane_steps(self, shape, face_index, plane, tolerance, min_turn=1e-3):
             out = _turn(out, pa, na, pb, nb)
         return out
+
+    def replace_face_planes(self, shape: ShapeHandle, planes: list, tolerance: float = 1e-7) -> ShapeHandle:
+        # one face after the other (the draft keeps the faces' order)
+        out = shape
+        for fi, plane in planes:
+            out = self.replace_face_plane(out, fi, plane, tolerance)
+        return out
