@@ -130,3 +130,47 @@ mirror twin finds its cells) and a stable algorithm id in the `algorithm` field
 Candidates are tried in the order the cell's BREP lists its faces and edges, with an edge's ends in
 curve-parameter order. Ellipse and spline edges are sampled through the backend's curve evaluator
 (`CadBackend.edge_samples`); a backend without one raises `NotImplementedError` for such cells.
+Candidates are tried in that order, except where they tie: the planes at one arc's two ends (and at
+its extreme points), and cap planes of equal score and edge length. Their order is only the
+orientation of an edge, so tied candidates are ranked by a trial split: the plane whose pieces
+sweep (prisms along the sweep direction) first, then the one with fewer pieces; the first on a
+tie. The trials are reported in `stats["tie_breaks"]`.
+
+## Conformity and the scheduler
+
+The bodies are partitioned together by `partition.scheduler.partition(bodies, kernel, cfg, ...)`.
+The state is `{body: its cells as one BREP text}` (`Kernel.cells_to_brep`, so a face two cells share
+stays one face). Each phase runs one job per body in a process pool (`PartitionConfig.procs`,
+default half the CPUs, 2 to 24; `procs=1` or a pool that cannot start runs them in the calling
+process) and takes the results in body-name order, so the run is the same with any pool size:
+
+1. `fuse` (a fresh run): each body imprinted by its neighbours (`conform.imprint`);
+2. `journal`: the journal's extend-face planes and plane cuts, then an imprint of the bodies cut;
+3. `sweep` rounds (`sweep_rounds`): the plate jobs above, then an imprint of the bodies cut and
+   their neighbours; only those sweep again (`sweep_dirty`). Mirror twins take each other's cuts;
+   small bodies (`small_plate`) get at most `small_plate_cuts` optional cuts over all rounds.
+
+A worker that fails or runs over `worker_seconds` leaves its body as it was (`stats["par_failed"]`).
+
+The imprint (`conform.imprint.run_imprint`) fuses a body's cells with its neighbours' on copies
+first (exact, the run's fuzzy value, then `fuzzy_wide` times it) and keeps the first result that
+shares a face with the neighbour; results that lose volume, open a shell or blow tolerances up
+(`tol_accept`) are refused. The fallbacks are an imprint of the neighbour's faces and the sketch fill
+(`conform.slivers.sketch_fill`). An overlap goes to the better-ranked body. The rank
+(`scheduler.rank_bodies`) is geometric: volume at 3 significant digits, then box diagonal and
+centre at 1 mm, then the name, so near-equal bodies keep their order when the inputs move by
+microns. Micro cells left by an imprint (`sliver_cell`) are fused into their largest face neighbour
+or removed.
+
+Every conformity change is recorded with an algorithm id (`conform.ALGORITHMS`) that is a group of
+the partition trace: `conform_imprint` (kinds `imprint`, `imprint_fuzzy`, `face_imprint`,
+`imprint_failed`), `conform_overlap` (`overlap_given`), `conform_slivers` (`sliver_cell_merged`,
+`sliver_cell_removed`) and `sketch_fill`.
+
+`conform.interfaces.check_interfaces(kernel, cells, tol)` checks the result: coplanar planar faces
+of two bodies that overlap must have the same vertex set (`interface_summary` gives the touching
+pairs and those with a mismatched face).
+
+The conformity verbs on `CadBackend` are `copy_shapes`, `fuse_unify`, `serialize_cells` and
+`deserialize_cells`; `PartitionState` adds `has`, `remove`, `replace`, `bbox`, `centroid`,
+`shared_face_area`, `face_count` and `face_area`.

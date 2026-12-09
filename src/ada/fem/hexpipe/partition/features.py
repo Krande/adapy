@@ -93,22 +93,27 @@ def _ends(e) -> list:
     return [e["start"], e["end"]]
 
 
-def _dedupe(cands) -> list:
-    out, seen = [], []
-    for p0, n, mid in cands:
+def _dedupe(cands, keys: list | None = None) -> list:
+    """The candidates without repeated planes; ``keys`` (aligned with ``cands``) is cut down alike."""
+    out, seen, kept = [], [], []
+    for i, (p0, n, mid) in enumerate(cands):
         nn = n if n[int(np.argmax(np.abs(n)))] > 0 else -n
         key = (nn, float(p0 @ nn))
         if any(abs(key[0] @ k[0]) > 1 - 1e-9 and abs(key[1] - k[1]) < 1e-6 for k in seen):
             continue
         seen.append(key)
+        kept.append(i)
         out.append((np.asarray(p0, float), np.asarray(n, float), np.asarray(mid, float)))
+    if keys is not None:
+        keys[:] = [keys[i] for i in kept]
     return out
 
 
-def cap_features(cg: CellGeom, pr, d, tol: float) -> list:
+def cap_features(cg: CellGeom, pr, d, tol: float, keys: list | None = None) -> list:
     """Cut planes from the cell's own sweep defects along ``d``: cap edges whose end vertices have no
     partner on the other cap (best: through most unmatched vertices), then the kink edges of the
-    faces that are neither ends nor sides."""
+    faces that are neither ends nor sides. ``keys``: filled with each plane's tie key (candidates of
+    equal score and edge length tie)."""
     d = np.asarray(d, float)
     topo = cg.topo
     faces = cg.faces()
@@ -156,24 +161,29 @@ def cap_features(cg: CellGeom, pr, d, tol: float) -> list:
                 continue
             cands.append((-1, float(np.linalg.norm(v)), ends[0], n / np.linalg.norm(n), 0.5 * (ends[0] + ends[1])))
     cands.sort(key=lambda x: (-x[0], -x[1]))
-    out, seen = [], []
-    for _sc, _ln, p0, n, mid in cands:
+    out, seen, ks = [], [], []
+    for sc, ln, p0, n, mid in cands:
         nn = n if n[np.argmax(np.abs(n))] > 0 else -n
         key = (nn, float(p0 @ nn))
         if any(abs(key[0] @ k[0]) > 1 - 1e-9 and abs(key[1] - k[1]) < 1e-6 for k in seen):
             continue
         seen.append(key)
         out.append((p0, n, mid))
+        ks.append(("cap", sc, round(ln, 9)))
+    if keys is not None:
+        keys[:] = ks
     return out
 
 
-def arc_features(cg: CellGeom, pr, d) -> list:
+def arc_features(cg: CellGeom, pr, d, keys: list | None = None) -> list:
     """Blocks around the arcs of the caps (rim arcs, cut-outs, scallops): planes containing ``d``
     through each arc's end vertices and its extreme points, normal to (or along) the straight edges
-    next to the arc. Ends first. Curves the kernel cannot sample are skipped (counted in ``skipped``)."""
+    next to the arc. Ends first. Curves the kernel cannot sample are skipped (counted in ``skipped``).
+    ``keys``: filled with each plane's tie key (the planes at one arc's ends tie, as do those at its
+    extreme points: their order is only the edge's orientation)."""
     d = np.asarray(d, float)
     faces = cg.faces()
-    ends_c, ext_c = [], []
+    ends_c, ext_c, ends_k, ext_k = [], [], [], []
     for f in pr.bottom + pr.top:
         es = sorted({e["id"]: e for e in faces[f]["edges"]}.values(), key=lambda e: e["id"])
         for e in es:
@@ -200,12 +210,18 @@ def arc_features(cg: CellGeom, pr, d) -> list:
                     dirs.append(t)
                     w = np.cross(t, d)
                     ends_c += [(v, t, v), (v, w / np.linalg.norm(w), v)]
+                    ends_k += [("arc_end", e["id"])] * 2
             for t in dirs:  # extreme points of the arc along the neighbouring directions
                 for a in (t, np.cross(t, d)):
                     for kk in (int(np.argmax(S @ a)), int(np.argmin(S @ a))):
                         if 0 < kk < len(S) - 1:
                             ext_c.append((S[kk], a / np.linalg.norm(a), S[kk]))
-    return _dedupe(ends_c + ext_c)
+                            ext_k.append(("arc_ext", e["id"]))
+    ks = ends_k + ext_k
+    out = _dedupe(ends_c + ext_c, ks)
+    if keys is not None:
+        keys[:] = ks
+    return out
 
 
 def _tangents(e):

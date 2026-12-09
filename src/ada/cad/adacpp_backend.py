@@ -2168,6 +2168,10 @@ class AdacppBackend:
         "tighten_tolerance": ("tighten_tolerance", "max_tolerance"),
         "partition_state": ("PlateState", "general_fuse", "plane_section", "shell_closed"),
         "edge_infos": ("analyze_edge_validity",),
+        "copy_shapes": ("copy_shapes",),
+        "fuse_unify": ("fuse_unify",),
+        "serialize_cells": ("PlateState",),
+        "deserialize_cells": ("shapes_from_brep",),
     }
     #: Partition verbs adacpp has no kernel binding for yet.
     PARTITION_UNSUPPORTED: dict[str, str] = {
@@ -2194,11 +2198,12 @@ class AdacppBackend:
             return FragmentResult(pieces=pieces, origins=[(0,)] * len(pieces))
         pieces, per_arg = fuse(shapes, float(tolerance))
         pieces = list(pieces)
+        per_arg = [[int(k) for k in idx] for idx in per_arg]
         origins = [[] for _ in pieces]
         for i, idx in enumerate(per_arg):
             for k in idx:
-                origins[int(k)].append(i)
-        return FragmentResult(pieces=pieces, origins=[tuple(o) for o in origins])
+                origins[k].append(i)
+        return FragmentResult(pieces=pieces, origins=[tuple(o) for o in origins], per_arg=per_arg)
 
     def split_by_plane(self, solid: ShapeHandle, origin, normal, extent=None, tolerance: float = 0.0) -> list:
         from ada.cad.partition import generic_split_by_plane
@@ -2363,3 +2368,19 @@ class AdacppBackend:
         for feature in self.PARTITION_NATIVE["partition_state"]:
             self._native("partition_state", feature)
         return AdacppPartitionState(self, cells, tolerance, rtol)
+
+    def copy_shapes(self, shapes: list[ShapeHandle]) -> list[ShapeHandle]:
+        return list(self._native("copy_shapes", "copy_shapes")(list(shapes)))
+
+    def fuse_unify(self, a: ShapeHandle, b: ShapeHandle) -> "ShapeHandle | None":
+        return self._native("fuse_unify", "fuse_unify")(a, b)
+
+    def serialize_cells(self, shapes: list[ShapeHandle]) -> str:
+        # one BREP text for all the cells: a face two cells share stays one face (PlateState's writer)
+        ps = self._native("serialize_cells", "PlateState")()
+        for s in shapes:
+            ps.add(s)
+        return ps.to_brep([])
+
+    def deserialize_cells(self, text: str) -> list[ShapeHandle]:
+        return list(self._native("deserialize_cells", "shapes_from_brep")(text))

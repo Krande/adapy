@@ -56,6 +56,7 @@ class PlateJobResult:
     volume_in: float
     volume_out: float
     seconds: float
+    brep: str = ""  # all the cells as one BREP text, their shared faces shared (for the next job)
 
 
 def _load(kernel: Kernel, texts: list) -> list:
@@ -119,11 +120,13 @@ def run_plate_job(job: PlateJob, kernel: "Kernel | str | None" = None, cfg=None)
     rt = float(cfg.partition.phase_vol_rtol)
     if any(v <= 0 for v in vs) or not (-rt <= (v_out - v_in) / max(v_in, 1e-12) <= 10 * rt):
         raise RuntimeError(f"the job left bad cells (volume {v_in:.6g} -> {v_out:.6g}); the body keeps its cells")
+    shapes = [state.shape(i) for i in ids]
     return PlateJobResult(
         job.body,
-        kernel.to_brep([state.shape(i) for i in ids]),
+        kernel.to_brep(shapes),
         st,
         v_in,
         v_out,
         round(time.perf_counter() - t0, 2),
+        kernel.cells_to_brep(shapes),
     )

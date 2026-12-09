@@ -122,6 +122,14 @@ class Kernel:
     def from_brep(self, texts: list[str]) -> list:
         return [self.backend.deserialize_brep(t) for t in texts]
 
+    def cells_to_brep(self, shapes: list) -> str:
+        """A body's cells as one BREP text: a face two cells share stays one face."""
+        return self.backend.serialize_cells(list(shapes))
+
+    def cells_from_brep(self, text: str) -> list:
+        """The cells of a :meth:`cells_to_brep` text, in order, their shared faces shared."""
+        return self.backend.deserialize_cells(text)
+
     # ---- shared topology
     def cell_topology(self, cells: list, ids: list | None = None) -> dict:
         """The shared topology of ``cells`` as an ``ada.hexpipe/cell-topology@1`` dict. A face (edge,

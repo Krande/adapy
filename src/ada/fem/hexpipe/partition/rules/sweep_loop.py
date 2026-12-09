@@ -25,6 +25,7 @@ SIDE_EPS = 1e-6  # a plane crossing a cell by less than this does not cross it
 ON_TOL = 1e-6  # a section point this close to the cell's boundary lies on it
 OFF_TOL = 1e-4  # ... this far off it: the section ends inside the cell
 MIN_RELATIVE_PIECE = 1e-3  # a plane cut refuses a piece below this x the cell's volume
+TIE_TRIAL = True  # tied cut candidates are ranked by a trial split (the pieces that sweep first)
 
 
 def _vetoed(p0, n, removed) -> bool:
@@ -64,6 +65,26 @@ def _cusp_tool(kernel, cell, cg, p0, n, mid, d):
     b_ = a_ + (1.5 * g_ + 2e-3) * m_
     v_ = (float(h_.max() - h_.min()) + 2e-3) * d
     return rect_section(kernel, cell, a_, b_, v_) or None
+
+
+def _best_by_trial(kernel, state, cell: int, planes: list, du, st: dict) -> int:
+    """The index of the tied plane whose trial split sweeps best: the largest share of pieces that are
+    prisms along ``du``, then the fewest pieces; the first on a tie (0 when no trial splits)."""
+    scores = []
+    for p0, n, mid in planes:
+        sc = (-1.0, 0)
+        try:
+            fs_ = plane_section(kernel, state.shape(cell), p0, n, mid, {})
+            tr = state.split(cell, fs_, True, MIN_RELATIVE_PIECE) if fs_ else None
+            if tr is not None and tr.ok and len(tr.shapes) >= 2:
+                sweeps = sum(1 for s in tr.shapes if CellGeom(kernel, s).prism(du).caps_match)
+                sc = (sweeps / len(tr.shapes), -len(tr.shapes))
+        except Exception:  # noqa: BLE001 - a trial the kernel cannot run ranks last
+            pass
+        scores.append(sc)
+    best = max(range(len(scores)), key=lambda i: (scores[i], -i))
+    st.setdefault("tie_breaks", []).append({"cell": cell, "candidates": len(planes), "chosen": best, "scores": scores})
+    return best
 
 
 def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, removed=(), opt_budget=None) -> None:
@@ -141,23 +162,52 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
             P = cg.samples()
             if not len(P):
                 continue
-            arcs_ = []
+            arcs_, akeys, ckeys = [], [], []
             if arc_on and (ob_ < 0 or ss.get("arc_cuts", 0) < ob_):
                 try:
-                    arcs_ = arc_features(cg, pr, du)[:8]
+                    arcs_ = arc_features(cg, pr, du, akeys)[:8]
                 except Exception:  # noqa: BLE001 - no arc blocks for this cell
                     arcs_ = []
-            cands_ = [(a_, True) for a_ in arcs_] + [(a_, False) for a_ in cap_features(cg, pr, du, tol)[:8]]
-            for (p0, n, mid), arc_ in cands_:
+            caps_ = cap_features(cg, pr, du, tol, ckeys)[:8]
+            cands_ = [(a_, True, k_) for a_, k_ in zip(arcs_, akeys)] + [
+                (a_, False, k_) for a_, k_ in zip(caps_, ckeys)
+            ]
+
+            def why_not(p0, n):
                 sd = (P - p0) @ n
                 if sd.min() > -SIDE_EPS or sd.max() < SIDE_EPS:
-                    continue
+                    return "side"
                 if _vetoed(p0, n, removed):
-                    ss["vetoed_by_removed_face"] = ss.get("vetoed_by_removed_face", 0) + 1
-                    continue
+                    return "vetoed"
                 if min(-sd.min(), sd.max()) < min_t:
+                    return "thin"
+                return None
+
+            resolved: set = set()
+            i_ = -1
+            while i_ + 1 < len(cands_):
+                i_ += 1
+                (p0, n, mid), arc_, key_ = cands_[i_]
+                why = why_not(p0, n)
+                if why == "vetoed":
+                    ss["vetoed_by_removed_face"] = ss.get("vetoed_by_removed_face", 0) + 1
+                if why == "thin":
                     ss["thin_rejects"] += 1
+                if why:
                     continue
+                if TIE_TRIAL and key_ not in resolved:
+                    # (candidates that tie - the planes at one arc's ends, caps of equal score and length - are
+                    # ranked by a trial split: the cut whose pieces sweep first, not the edge's orientation)
+                    resolved.add(key_)
+                    group = [
+                        j for j in range(i_, len(cands_)) if cands_[j][2] == key_ and not why_not(*cands_[j][0][:2])
+                    ]
+                    if len(group) > 1:
+                        best = _best_by_trial(kernel, state, cell, [cands_[j][0] for j in group], du, st)
+                        if best:
+                            cands_.insert(i_, cands_.pop(group[best]))
+                            (p0, n, mid), arc_, key_ = cands_[i_]
+                            ss["tie_trials"] = ss.get("tie_trials", 0) + 1
                 ss["tried"] += 1
                 shape = state.shape(cell)
                 fs_ = plane_section(kernel, shape, p0, n, mid, st)

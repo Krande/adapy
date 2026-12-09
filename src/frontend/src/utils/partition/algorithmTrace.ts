@@ -33,6 +33,9 @@ export const ALGORITHMS: readonly AlgorithmDef[] = [
   { id: "face_cleanup", label: "Reconstruction: face cleanup", kinds: ["collinear_removed", "sliver_face_removed"] },
   { id: "face_ops", label: "Face operations", kinds: ["make_coplanar", "extend_face", "extend_face_mirror", "extend_face_fill", "trim_by_plane", "kink_extension", "angled_projection", "project_edge", "extend_and_fuse"] },
   { id: "sketch_fill", label: "Sketch fill", kinds: ["sketch_fill"] },
+  { id: "conform_imprint", label: "Conformity: imprint", kinds: ["imprint", "imprint_fuzzy", "face_imprint", "imprint_failed"] },
+  { id: "conform_overlap", label: "Conformity: overlaps", kinds: ["overlap_given"] },
+  { id: "conform_slivers", label: "Conformity: sliver cells", kinds: ["sliver_cell_merged"] },
   { id: "vcrevice_fill", label: "V-crevice fill", kinds: ["v_crevice"] },
   { id: "crevice_fill", label: "Crevice fill", kinds: ["crevice", "crevice_fill"] },
 ];

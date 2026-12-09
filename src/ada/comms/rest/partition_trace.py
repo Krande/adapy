@@ -53,6 +53,9 @@ ALGORITHMS: dict[str, tuple[str, tuple[str, ...]]] = {
         ),
     ),
     "sketch_fill": ("Sketch fill", ("sketch_fill",)),
+    "conform_imprint": ("Conformity: imprint", ("imprint", "imprint_fuzzy", "face_imprint", "imprint_failed")),
+    "conform_overlap": ("Conformity: overlaps", ("overlap_given",)),
+    "conform_slivers": ("Conformity: sliver cells", ("sliver_cell_merged",)),
     "vcrevice_fill": ("V-crevice fill", ("v_crevice",)),
     "crevice_fill": ("Crevice fill", ("crevice", "crevice_fill")),
 }

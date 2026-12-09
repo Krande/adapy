@@ -49,6 +49,11 @@ PARTITION_METHODS = (
     "tighten_tolerance",
     "defeature",
     "partition_state",
+    # hexpipe stage 5 (conformity)
+    "copy_shapes",
+    "fuse_unify",
+    "serialize_cells",
+    "deserialize_cells",
 )
 
 
@@ -59,10 +64,19 @@ class FragmentResult:
 
     pieces: list
     origins: list[tuple[int, ...]]
+    #: per argument, its pieces' indices in the kernel's image order (None: piece order). The order
+    #: decides the ids a PartitionState issues when it adopts the images.
+    per_arg: "list[list[int]] | None" = None
 
     def images(self, arg: int) -> list:
         """The pieces argument ``arg`` became."""
-        return [p for p, o in zip(self.pieces, self.origins) if arg in o]
+        return [self.pieces[k] for k in self.image_ids(arg)]
+
+    def image_ids(self, arg: int) -> list[int]:
+        """The indices (into ``pieces``) of the pieces argument ``arg`` became."""
+        if self.per_arg is not None:
+            return list(self.per_arg[arg]) if arg < len(self.per_arg) else []
+        return [k for k, o in enumerate(self.origins) if arg in o]
 
 
 @dataclass
@@ -163,7 +177,13 @@ class PartitionState(Protocol):
     Id rule: a cell keeps its id unless it splits; the pieces of a split cell take new ids
     continuing from the highest id issued. Operations touch a cell and its face neighbours (the
     cells sharing a face with it, the same face rather than a copy) only. ``min_rel`` > 0 refuses a
-    split whose smallest piece is below ``min_rel`` x the cell's volume (no sliver piece)."""
+    split whose smallest piece is below ``min_rel`` x the cell's volume (no sliver piece).
+
+    ``replace(olds, images)`` adopts a general fuse's images under the same rule (an old cell with
+    one unshared image keeps its id; other images take new ids in order, once each); an old cell
+    with no image is removed. ``face_count``/``face_area`` count the distinct faces of the cells
+    (a shared face once; no ids: all cells); ``shared_face_area`` maps each face neighbour to the
+    area of the faces the cell shares with it."""
 
     def ids(self) -> list[int]: ...
     def add(self, shape: "ShapeHandle") -> int: ...
@@ -177,6 +197,16 @@ class PartitionState(Protocol):
     def imprint(self, ids: "Sequence[int] | None" = None, tolerance: float | None = None) -> dict[int, list[int]]: ...
     def tighten(self, id: int, target: float = 1e-7) -> float: ...
     def export(self) -> list[tuple[int, "ShapeHandle"]]: ...
+
+    # conformity (hexpipe stage 5)
+    def has(self, id: int) -> bool: ...
+    def remove(self, id: int) -> None: ...
+    def replace(self, olds: "Sequence[int]", images: "Sequence[Sequence[ShapeHandle]]") -> list[list[int]]: ...
+    def bbox(self, id: int) -> tuple[float, ...]: ...
+    def centroid(self, id: int) -> tuple[float, float, float]: ...
+    def shared_face_area(self, id: int) -> dict[int, float]: ...
+    def face_count(self, ids: "Sequence[int]" = ()) -> int: ...
+    def face_area(self, ids: "Sequence[int]" = ()) -> float: ...
 
 
 def unsupported(backend: Any, method: str, feature: str = "") -> NotImplementedError:
@@ -550,6 +580,58 @@ class GenericPartitionState:
     def export(self) -> list[tuple[int, Any]]:
         return [(i, self.shape(i)) for i in self.ids()]
 
+    # conformity
+    def has(self, id: int) -> bool:
+        return id in self._cells
+
+    def remove(self, id: int) -> None:
+        del self._cells[id]
+
+    def replace(self, olds: Sequence[int], images: Sequence[Sequence]) -> list[list[int]]:
+        olds, images = list(olds), [list(x) for x in images]
+        keep = [i for i, x in enumerate(images) if x]
+        got = self._adopt([olds[i] for i in keep], [images[i] for i in keep]) if keep else []
+        out: list[list[int]] = [[] for _ in olds]
+        for i, ids_ in zip(keep, got):
+            out[i] = ids_
+        for i, x in enumerate(images):
+            if not x:
+                self.remove(olds[i])
+        return out
+
+    def bbox(self, id: int) -> tuple[float, ...]:
+        return tuple(float(x) for x in self._bk.mass_props([self.shape(id)]).bboxes[0])
+
+    def centroid(self, id: int) -> tuple[float, float, float]:
+        c = self._bk.mass_props([self.shape(id)]).centroids[0]
+        return float(c[0]), float(c[1]), float(c[2])
+
+    def _faces(self, ids: Sequence[int]) -> dict:
+        # distinct faces by kernel identity (a shared face is the same face, not a copy) and place
+        import numpy as np
+
+        out = {}
+        for i in ids:
+            for f in self._bk.faces(self.shape(i)):
+                b = np.round(np.asarray([float(x) for x in self._bk.bbox(f)]), 9)
+                out.setdefault((self._bk.face_id(f), tuple(b)), f)
+        return out
+
+    def shared_face_area(self, id: int) -> dict[int, float]:
+        mine = self._faces([id])
+        out = {}
+        for j in self.neighbours(id):
+            a = sum(float(self._bk.area(f)) for k, f in self._faces([j]).items() if k in mine)
+            if a > 0:
+                out[j] = a
+        return out
+
+    def face_count(self, ids: Sequence[int] = ()) -> int:
+        return len(self._faces(list(ids) or self.ids()))
+
+    def face_area(self, ids: Sequence[int] = ()) -> float:
+        return float(sum(float(self._bk.area(f)) for f in self._faces(list(ids) or self.ids()).values()))
+
 
 class AdacppPartitionState(GenericPartitionState):
     """:class:`PartitionState` on adacpp's native ``PlateState`` (cells and the face -> cells table
@@ -577,6 +659,34 @@ class AdacppPartitionState(GenericPartitionState):
 
     def neighbours(self, id: int) -> list[int]:
         return sorted(int(i) for i in self._ps.face_neighbours(id))
+
+    def has(self, id: int) -> bool:
+        return bool(self._ps.has(id))
+
+    def remove(self, id: int) -> None:
+        self._ps.remove(id)
+
+    def replace(self, olds: Sequence[int], images: Sequence[Sequence]) -> list[list[int]]:
+        return [[int(x) for x in ids_] for ids_ in self._ps.replace(list(olds), [list(x) for x in images])]
+
+    def bbox(self, id: int) -> tuple[float, ...]:
+        return tuple(float(x) for x in self._ps.bbox(id))
+
+    def centroid(self, id: int) -> tuple[float, float, float]:
+        c = self._ps.centroid(id)
+        return float(c[0]), float(c[1]), float(c[2])
+
+    def shared_face_area(self, id: int) -> dict[int, float]:
+        try:
+            return {int(k): float(v) for k, v in self._ps.shared_face_area(id).items()}
+        except TypeError:  # (ada-cpp <= 0.56: the binding cannot convert its std::map result)
+            return super().shared_face_area(id)
+
+    def face_count(self, ids: Sequence[int] = ()) -> int:
+        return int(self._ps.face_count(list(ids)))
+
+    def face_area(self, ids: Sequence[int] = ()) -> float:
+        return float(self._ps.face_area(list(ids)))
 
     def _adopt(self, olds: list[int], images: list[list]) -> list[list[int]]:
         keep = [i for i, imgs in enumerate(images) if imgs]

@@ -51,6 +51,9 @@ USES: dict[str, tuple[str, ...]] = {
     "defeature": ("defeature", "face_infos"),
     "state_split": ("partition_state",),
     "state_open_shell": ("partition_state", "deserialize_brep"),
+    "copy_fuse_unify": ("copy_shapes", "fuse_unify", "fragment", "shares_face"),
+    "cells_text": ("serialize_cells", "deserialize_cells", "fragment", "shares_face"),
+    "state_conform": ("partition_state", "fragment"),
 }
 
 
@@ -388,6 +391,52 @@ def test_partition_state_refuses_an_open_shell(bk):
         assert st.ids() == [1]
 
     run(bk, "state_open_shell", _go)
+
+
+def test_copy_shapes_and_fuse_unify(bk):
+    def _go():
+        a, b = _box(bk, 1, 1, 1), _box(bk, 1, 1, 1, at=(1, 0, 0))
+        ca, cb = bk.copy_shapes([a, b])
+        assert bk.volume(ca) == pytest.approx(1.0, rel=1e-9) and not bk.shares_face([a], [ca])
+        u = bk.fuse_unify(a, b)
+        assert u is not None and bk.volume(u) == pytest.approx(2.0, rel=1e-9)
+        assert len(bk.faces(u)) == 6  # the shared wall is gone, the coplanar sides unified
+        assert bk.fuse_unify(a, _box(bk, 1, 1, 1, at=(3, 0, 0))) is None  # apart: no single solid
+        assert bk.volume(a) == pytest.approx(1.0, rel=1e-9)  # the operands stay as they were
+
+    run(bk, "copy_fuse_unify", _go)
+
+
+def test_cells_round_trip_keeps_shared_faces(bk):
+    def _go():
+        fr = bk.fragment([_box(bk, 1, 1, 1), _box(bk, 1, 1, 1, at=(1, 0, 0))])
+        cells = [fr.images(0)[0], fr.images(1)[0]]
+        back = bk.deserialize_cells(bk.serialize_cells(cells))
+        assert len(back) == 2 and bk.shares_face([back[0]], [back[1]])
+        assert [bk.volume(x) for x in back] == pytest.approx([1.0, 1.0], rel=1e-9)
+
+    run(bk, "cells_text", _go)
+
+
+def test_partition_state_conformity_verbs(bk):
+    def _go():
+        st = bk.partition_state([_box(bk, 2, 1, 0.1), _box(bk, 2, 1, 0.1, at=(0, 1, 0))])
+        st.imprint()
+        assert st.has(1) and not st.has(9)
+        assert st.shared_face_area(1) == pytest.approx({2: 0.2}, rel=1e-6)
+        assert st.face_count() == 11 and st.face_count([1]) == 6  # the shared face counts once
+        assert st.face_area() == pytest.approx(2 * 4.6 - 0.2, rel=1e-6)
+        assert st.bbox(1) == pytest.approx((0, 0, 0, 2, 1, 0.1), abs=1e-6)
+        assert st.centroid(2) == pytest.approx((1, 1.5, 0.05), abs=1e-9)
+        # replace: a cell with one unshared image keeps its id, others take new ids; no image removes it
+        fr = bk.fragment([st.shape(1), bk.polygon_face([(1, -1, -1), (1, 2, -1), (1, 2, 1), (1, -1, 1)])])
+        assert st.replace([1], [fr.images(0)]) == [[3, 4]]
+        assert st.replace([2], [[st.shape(2)]]) == [[2]]
+        assert st.replace([3], [[]]) == [[]] and st.ids() == [2, 4]
+        st.remove(4)
+        assert st.ids() == [2]
+
+    run(bk, "state_conform", _go)
 
 
 def test_backend_names_cover_the_gap_table():

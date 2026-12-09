@@ -1498,7 +1498,9 @@ class OccBackend:
         pmap = TopTools_IndexedMapOfShape()
         topexp.MapShapes(b.Shape(), TopAbs_SOLID, pmap)
         origins: list[set] = [set() for _ in range(pmap.Size())]
+        per_arg: list[list[int]] = []
         for i, s in enumerate(shapes):
+            mine: list[int] = []
             for solid in self._TopologyExplorer(s).solids():
                 mods = b.Modified(solid)
                 images = list(mods) if mods is not None and mods.Size() > 0 else []
@@ -1506,9 +1508,13 @@ class OccBackend:
                     images = [solid]
                 for im in images:
                     if pmap.Contains(im):
-                        origins[pmap.FindIndex(im) - 1].add(i)
+                        k = pmap.FindIndex(im) - 1
+                        origins[k].add(i)
+                        if k not in mine:
+                            mine.append(k)
+            per_arg.append(mine)
         pieces = [pmap.FindKey(k + 1) for k in range(pmap.Size())]
-        return FragmentResult(pieces=pieces, origins=[tuple(sorted(o)) for o in origins])
+        return FragmentResult(pieces=pieces, origins=[tuple(sorted(o)) for o in origins], per_arg=per_arg)
 
     def split_by_plane(self, solid: ShapeHandle, origin, normal, extent=None, tolerance: float = 0.0) -> list:
         from ada.cad.partition import generic_split_by_plane
@@ -1725,3 +1731,35 @@ class OccBackend:
         from ada.cad.partition import GenericPartitionState
 
         return GenericPartitionState(self, cells, tolerance, rtol)
+
+    def copy_shapes(self, shapes: list) -> list:
+        from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_Copy
+
+        return [BRepBuilderAPI_Copy(s, True).Shape() for s in shapes]
+
+    def fuse_unify(self, a: ShapeHandle, b: ShapeHandle):
+        # copies of a and b fused into one solid, same domains unified; None when they make no single solid
+        from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Fuse
+        from OCC.Core.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+
+        a, b = self.copy_shapes([a, b])
+        fu = BRepAlgoAPI_Fuse(a, b)
+        if not fu.IsDone() or fu.HasErrors():
+            return None
+        unify = ShapeUpgrade_UnifySameDomain(fu.Shape(), True, True, False)
+        unify.Build()
+        sol = self.solids(unify.Shape())
+        return sol[0] if len(sol) == 1 else None
+
+    def serialize_cells(self, shapes: list) -> str:
+        from OCC.Core.BRep import BRep_Builder
+        from OCC.Core.TopoDS import TopoDS_Compound
+
+        comp, builder = TopoDS_Compound(), BRep_Builder()
+        builder.MakeCompound(comp)
+        for s in shapes:
+            builder.Add(comp, s)
+        return self.serialize(comp)
+
+    def deserialize_cells(self, text: str) -> list:
+        return list(self.solids(self.deserialize(text)))
