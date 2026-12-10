@@ -14,7 +14,9 @@ from typing import Sequence
 
 import numpy as np
 
+from ..adjust.coplanar import snap_coplanar
 from ..adjust.journal import GEOM_OP_KINDS, PROJECTION_KINDS, JournalPlan
+from ..adjust.vcrevice import fill_vcrevices
 from ..config import HexPipeConfig
 from ..geom.facade import Kernel
 from ..models import Body, PlateSpec, SolidSpec
@@ -22,6 +24,7 @@ from .assemble import single_part
 from .build import build_bodies
 from .condition import condition_inputs
 from .contacts import contact_check
+from .overlaps import kink_trim
 from .projections import (
     angled_projections,
     edge_align,
@@ -29,6 +32,14 @@ from .projections import (
     journal_spec_ops,
 )
 from .refit import faceted, fit_exact
+from .solid_align import (
+    align_end_faces_to_neighbors,
+    flush_boundary_plane_trim,
+    project_plates_to_solids,
+    snap_plate_arcs_to_solids,
+    snap_plate_edges_to_solids,
+    trim_plates_against_solids,
+)
 from .snaps import (
     PlateFrame,
     ReconstructState,
@@ -177,23 +188,16 @@ def reconstruct_input(
 
     opts = default_defeature_options(rc)
     b0 = build_bodies(kernel, list(plates), list(solids), opts)
-    b1 = build_bodies(
-        kernel,
-        new_plates,
-        list(solids),
-        opts,
-        vetoed=state.is_vetoed,
-        keep_points=state.keep_pts or None,
-    )
-    state.adj += _cutter_fix_records(b1.adjustments)
-
     v0 = {b.name: float(bk.volume(bk.deserialize_brep(b.shape_brep))) for b in b0.bodies if b.shape_brep}
-    bodies_map = dict(b1.breps)
 
+    # Build and condition solids FIRST so plate outline arcs and angled plate ends can align
+    # directly to the exact conditioned solid geometry before plate B-reps are built.
+    b1_s = build_bodies(kernel, [], list(solids), opts, vetoed=state.is_vetoed)
+    solid_breps = dict(b1_s.breps)
     cond: list[dict] = []
     if rc.fit_solids:
         for sp in solids:
-            if sp.name not in bodies_map or not faceted(kernel, bodies_map[sp.name])["faceted"]:
+            if sp.name not in solid_breps or not faceted(kernel, solid_breps[sp.name])["faceted"]:
                 continue
             if state.is_vetoed("arc_reconstructed", sp.name):
                 cond.append(
@@ -208,16 +212,16 @@ def reconstruct_input(
                     }
                 )
                 continue
-            nb_, rec_ = fit_exact(kernel, bodies_map[sp.name], sp.name)
+            nb_, rec_ = fit_exact(kernel, solid_breps[sp.name], sp.name)
             cond.append(rec_)
             if nb_ is not None:
-                bodies_map[sp.name] = nb_
+                solid_breps[sp.name] = nb_
 
     if rc.condition_solids:
         for sp in solids:
-            if sp.name not in bodies_map:
+            if sp.name not in solid_breps:
                 continue
-            h0 = bk.deserialize_brep(bodies_map[sp.name])
+            h0 = bk.deserialize_brep(solid_breps[sp.name])
             if float(bk.max_tolerance(h0)) <= rc.condition_tol_max:
                 continue
             if state.is_vetoed("solid_conditioned", sp.name):
@@ -234,17 +238,17 @@ def reconstruct_input(
                 )
                 continue
             try:
-                nb_map, recs_ = condition_inputs(kernel, {sp.name: bodies_map[sp.name]}, cfg, vetoed=state.snap_vetoed)
+                nb_map, recs_ = condition_inputs(kernel, {sp.name: solid_breps[sp.name]}, cfg, vetoed=state.snap_vetoed)
                 h1 = bk.deserialize_brep(nb_map[sp.name])
                 dv_ = float(bk.volume(h1)) - float(bk.volume(h0))
                 ok_ = (
                     bk.is_valid(h1)
-                    and abs(dv_) <= 1e-3 * float(bk.volume(h0))
+                    and abs(dv_) <= 5e-3 * float(bk.volume(h0))
                     and float(bk.max_tolerance(h1)) < float(bk.max_tolerance(h0))
                 )
             except Exception as exc:  # noqa: BLE001
                 ok_, dv_, recs_, h1 = False, 0.0, [{"kind": "error", "why": f"{type(exc).__name__}: {exc}"[:120]}], h0
-                nb_map = {sp.name: bodies_map[sp.name]}
+                nb_map = {sp.name: solid_breps[sp.name]}
             steps_s = ", ".join(
                 sorted({str(r_.get("kind")) + ("/" + str(r_["status"]) if r_.get("status") else "") for r_ in recs_})
             )
@@ -263,10 +267,58 @@ def reconstruct_input(
                 }
             )
             if ok_:
-                bodies_map[sp.name] = nb_map[sp.name]
+                solid_breps[sp.name] = nb_map[sp.name]
+
+    solid_trim_pairs: list[tuple[str, str]] = []
+    if solid_breps and new_plates:
+        new_plates = snap_plate_edges_to_solids(kernel, new_plates, solid_breps, cfg, cond)
+        new_plates = snap_plate_arcs_to_solids(kernel, new_plates, solid_breps, cond)
+        new_plates, solid_trim_pairs = project_plates_to_solids(kernel, new_plates, solid_breps, cfg, state, cond)
+
+    b1_p = build_bodies(
+        kernel,
+        new_plates,
+        [],
+        opts,
+        vetoed=state.is_vetoed,
+        keep_points=state.keep_pts or None,
+    )
+    state.adj += _cutter_fix_records(b1_p.adjustments + b1_s.adjustments)
+    b1_bodies = list(b1_p.bodies) + list(b1_s.bodies)
+    bodies_map = {**b1_p.breps, **solid_breps}
+
+    if solid_trim_pairs:
+        trim_plates_against_solids(kernel, bodies_map, solid_trim_pairs, cond)
+
+    if state.kink_trims:
+        kt_names = sorted(bodies_map)
+        kt_shapes = [bk.deserialize_brep(bodies_map[nm]) for nm in kt_names]
+        kt_recs: list[dict] = []
+        kink_trim(kernel, kt_shapes, kt_names, state, kt_recs)
+        for nm, sh in zip(kt_names, kt_shapes):
+            bodies_map[nm] = bk.serialize(sh)
+        cond.extend(kt_recs)
+        state.kink_trims.clear()
 
     if state.journal_ops:
         journal_body_ops(state, kernel, bodies_map)
+
+    if len(bodies_map) >= 2:
+        flush_boundary_plane_trim(kernel, bodies_map, cond)
+        align_end_faces_to_neighbors(kernel, bodies_map, cond)
+
+    if cfg.conform.vcrevice_fill and len(bodies_map) >= 2:
+        fills = [tuple(float(x) for x in f) for f in plan.fills] if plan is not None else ()
+        vetoes_vc = [tuple(float(x) for x in v.locator) for v in plan.vetoes] if plan is not None else ()
+        bodies_map, vc_recs = fill_vcrevices(kernel, bodies_map, forced=fills, vetoed=vetoes_vc)
+        cond.extend(vc_recs)
+
+    if cfg.adjust.coplanar_snap and len(bodies_map) >= 2:
+        cop = snap_coplanar(bodies_map, kernel=kernel, cfg=cfg)
+        for nm in cop.changed:
+            bodies_map[nm] = bk.serialize(cop.shapes[nm])
+        for adj in cop.adjustments:
+            cond.append(adj.to_dict())
 
     v1 = {n: float(bk.volume(bk.deserialize_brep(br))) for n, br in bodies_map.items()}
     per: dict[str, dict] = {}
@@ -347,7 +399,7 @@ def reconstruct_input(
             )
         chk["contact_check_seconds"] = round(time.perf_counter() - tc_, 2)
 
-    out_bodies = [b.replace(shape_brep=bodies_map.get(b.name, b.shape_brep)) for b in b1.bodies]
+    out_bodies = [b.replace(shape_brep=bodies_map.get(b.name, b.shape_brep)) for b in b1_bodies]
     rep = {
         "tolerances": {
             "gap": rc.tol,
@@ -361,7 +413,7 @@ def reconstruct_input(
         "adjustments": all_adj,
         "per_plate": per,
         "dropped_at_build": dropped,
-        "build_items": [i for i in b1.items if "fail" in i["what"] or "drop" in i["what"]],
+        "build_items": [i for i in (b1_p.items + b1_s.items) if "fail" in i["what"] or "drop" in i["what"]],
         "checks": chk,
     }
     if state.journal_ops:

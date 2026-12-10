@@ -112,7 +112,9 @@ def skin_groups(blocks: dict, pos: np.ndarray | None = None) -> dict:
     out = {}
     for k, (F, C, X) in acc.items():
         F, C = np.concatenate(F), np.concatenate(C)
-        _, inv, cnt = np.unique(np.sort(F, axis=1), axis=0, return_inverse=True, return_counts=True)
+        sF = np.ascontiguousarray(np.sort(F, axis=1), dtype=np.int64)
+        view = sF.view(np.dtype((np.void, sF.shape[1] * sF.dtype.itemsize))).ravel()
+        _, inv, cnt = np.unique(view, return_inverse=True, return_counts=True)
         one = cnt[np.asarray(inv).ravel()] == 1
         out[k] = (F[one], C[one], np.concatenate(X)[one] if pos is not None else None)
     return out

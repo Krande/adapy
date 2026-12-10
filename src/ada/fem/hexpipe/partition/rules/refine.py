@@ -34,10 +34,13 @@ def apply_refine_cuts(kernel, state, body: str, cuts: list, st: dict, d=None, cf
     boxes: dict = {}
     rr = {"asked": len(cuts), "cuts": 0, "already": 0, "no_cell": 0, "refused": 0, "small": 0, "by_source": {}}
     groups: dict = {}  # locator -> cells it resolved to (the pieces replace a cut cell)
-    for rec in sorted(cuts, key=lambda r: r.get("priority", 0)):
+    cut_ok: dict = {}  # locator -> True once a primary cut succeeded on that cell
+    for rec in sorted(cuts, key=lambda r: (bool(r.get("fallback")), r.get("priority", 0))):
         p0, n = np.asarray(rec["point"], float), np.asarray(rec["normal"], float)
         n = n / np.linalg.norm(n)
         key = tuple(round(float(x), 5) for x in rec["locator"])
+        if rec.get("fallback") and cut_ok.get(key):
+            continue
         if key not in groups:
             groups[key] = find_cells(kernel, state, rec["locator"], boxes)
         cells = [c for c in groups[key] if c in state.ids()]
@@ -98,6 +101,8 @@ def apply_refine_cuts(kernel, state, body: str, cuts: list, st: dict, d=None, cf
                 rr["cuts"] += 1
                 rr["by_source"][src] = rr["by_source"].get(src, 0) + 1
                 groups[key] = [c for c in groups[key] if c != cell] + list(pieces)
+                if not rec.get("fallback"):
+                    cut_ok[key] = True
                 done = True
             else:
                 rr["refused"] += 1

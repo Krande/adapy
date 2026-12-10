@@ -184,6 +184,7 @@ def mesher_loop(kernel, state, body: str, d, st: dict, cfg=None, removed=(), opt
     t0 = time.perf_counter()
     ms = {"cuts": 0, "side_cuts": 0, "cap_cuts": 0, "tried": 0, "rounds": 0, "thin_rejects": 0, "refused": 0}
     tried: set = set()
+    corner_cache: dict[int, list] = {}
     why_not: dict = {}
     for it in range(int(pc.side_iters) + 1):
         vols = sorted(state.ids())
@@ -225,12 +226,16 @@ def mesher_loop(kernel, state, body: str, d, st: dict, cfg=None, removed=(), opt
                 m_ = state.volume(v)
                 if m_ < pc.cap_corner_min_vol:
                     continue
-                try:
-                    cs = corner_candidates(
-                        kernel, CellGeom(kernel, state.shape(v)), d, pc.cap_corner_deg, max(min_t, pc.cap_corner_width)
-                    )
-                except Exception:  # noqa: BLE001 - no corner verdict: no corner cut
-                    cs = []
+                if v in corner_cache:
+                    cs = corner_cache[v]
+                else:
+                    try:
+                        cs = corner_candidates(
+                            kernel, CellGeom(kernel, state.shape(v)), d, pc.cap_corner_deg, max(min_t, pc.cap_corner_width)
+                        )
+                    except Exception:  # noqa: BLE001 - no corner verdict: no corner cut
+                        cs = []
+                    corner_cache[v] = cs
                 if cs:
                     todo.append((m_, v, kernel.inside_point(state.shape(v)), cs))
         todo.sort(key=lambda x: -x[0])

@@ -542,8 +542,13 @@ def refine_cuts(vt, cells, tps_all, dir_of, why_all, fail_info, M, opts, inside_
                         props.append(pl + (None, ex))
                     elif not props and cd and cd.get("tip_area") and g.area < 3 * cd["tip_area"] + 4 * hs**2:
                         det["residual_tip"] = True
-                if not props and not det.get("residual_tip"):
-                    props += g.isolate(p)
+                if not det.get("residual_tip"):
+                    if not props:
+                        props += g.isolate(p)
+                    elif len(props) < REFINE_MAX:
+                        # Fallback isolation cuts: executed by refine only if the primary tip cut is refused.
+                        for n_, o_, sub_, ex_ in g.isolate(p, kmax=REFINE_MAX - len(props)):
+                            props.append((n_, o_, sub_, {**ex_, "fallback": True}))
             elif kind == "seed":
                 f, ch = info["face"], info["ch"]
                 m, mt, n, n2 = info["counts"]
@@ -691,6 +696,24 @@ def refine_cuts(vt, cells, tps_all, dir_of, why_all, fail_info, M, opts, inside_
                         props.append(pl + (None,))
                 if len(props) < REFINE_MAX:
                     props += g.isolate(P, axes=(t, np.cross(d, t)), kmax=REFINE_MAX - len(props))
+            elif why and "side face with a hole" in str(why):
+                # Find the side face carrying an inner hole loop and cut through its centroid along d.
+                for f_ in vt.topo.faces_of(v):
+                    vf_ = vt.vface.get(f_)
+                    if vf_ is None or f_ not in vt.loops or len(vt.loops[f_]) < 2:
+                        continue
+                    lps = sorted(vt.loops[f_], key=len)
+                    hole_pts = vt.rep[[vt.start(s) for s in lps[0]]]
+                    if not len(hole_pts):
+                        continue
+                    hc = hole_pts.mean(0)
+                    rec["point"] = r5(hc)
+                    for ax_ in (g.u, g.w):
+                        pl = g.plane(ax_, hc)
+                        if pl is not None:
+                            props.append(pl + (None,))
+                    if props:
+                        break
             if not props and not det.get("residual_tip"):
                 props += [pl + (None,) for pl in g.bisect()]
                 low = bool(props)
@@ -737,6 +760,7 @@ def refine_cuts(vt, cells, tps_all, dir_of, why_all, fail_info, M, opts, inside_
                         "id": f"{c.id}:{k}",
                         **({"hint": ex["hint"]} if ex.get("hint") else {}),
                         **({"tip_volume": ex["tip_volume"]} if ex.get("tip_volume") is not None else {}),
+                        **({"fallback": True} if ex.get("fallback") else {}),
                         **(
                             {
                                 "confidence": "low",

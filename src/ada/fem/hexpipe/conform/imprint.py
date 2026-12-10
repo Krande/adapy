@@ -83,6 +83,10 @@ def _fuse(kernel: Kernel, args: list, f: float):
     return fr.pieces, [fr.image_ids(i) for i in range(len(args))]
 
 
+class _ImprintDiverged(RuntimeError):
+    """Raised when the real imprint diverges from its validated copy trial."""
+
+
 def _hit(a, b, pad=1e-4) -> bool:
     return not (np.any(a[:3] > b[3:] + pad) or np.any(a[3:] < b[:3] - pad))
 
@@ -349,7 +353,10 @@ class _Imprint:
             fcs = [fc for x in gs for fc in bk.faces(x[0]) if _hit(bbox(self.k, fc), ob)]
             for f_ in [self.f2, 0.0] if fcs else []:
                 own_ = [ps.shape(t) for t in objs]
-                shp, ims = _fuse(self.k, bk.copy_shapes(own_) + bk.copy_shapes(fcs), f_)
+                try:
+                    shp, ims = _fuse(self.k, bk.copy_shapes(own_) + bk.copy_shapes(fcs), f_)
+                except Exception:  # noqa: BLE001 - try next fuzzy value
+                    continue
                 ks = [k for im in ims[: len(objs)] for k in im]
                 ms = [bk.volume(shp[k]) for k in ks]
                 good = len(ms) == len(objs) and min(ms) > 0 and abs(sum(ms) - vob) <= self.slack(f_, vob)
@@ -360,14 +367,14 @@ class _Imprint:
                 kept = [[shp[k] for k in im] for im in ims[: len(objs)]]
                 ms = [bk.volume(x) for v in kept for x in v]
                 if sum(len(v) for v in kept) != len(objs) or min(ms) <= 0 or abs(sum(ms) - vob) > self.slack(f_, vob):
-                    raise RuntimeError("the face imprint differs from its trial: the body keeps its cells")
+                    raise _ImprintDiverged("the face imprint differs from its trial: the body keeps its cells")
                 got = ps.replace(objs, kept)
                 oset = set(objs)
                 self.cur = [t for t in self.cur if t not in oset] + list(dict.fromkeys(t for v in got for t in v))
                 self.info["face_imprints"] = self.info.get("face_imprints", 0) + 1
                 self.record("face_imprint", nm, fuzzy=f_)
                 return True
-        except RuntimeError:
+        except _ImprintDiverged:
             raise
         except Exception:  # noqa: BLE001 - no face imprint
             pass
@@ -476,6 +483,7 @@ class _Imprint:
         ps, job = self.state, self.job
         v0 = sum(ps.volume(t) for t in self.own)
         f0 = ps.face_count([])
+        e0 = sum(len(self.bk.edges(ps.shape(t))) for t in self.own)
         self.cur = list(self.own)
         groups = self.groups()
         self.info["neighbour_cells"] = sum(len(g[2]) for g in groups)
@@ -493,6 +501,7 @@ class _Imprint:
         info = self.info
         info["cells"][1] = len(final)
         info["faces"] = [f0, ps.face_count(final)]
+        info["edges"] = [e0, sum(len(self.bk.edges(ps.shape(t))) for t in final)]
         info["open_cells"] = sum(1 for t in final if not self.bk.shell_closed(ps.shape(t)))
         info["volume"] = [round(v0, 9), round(v1, 9)]
         self.st["imprint"] = info

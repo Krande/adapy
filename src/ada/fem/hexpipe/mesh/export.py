@@ -19,10 +19,57 @@ def raise_order(node_ids: np.ndarray, nodes: np.ndarray, blocks: dict, snap=None
     """Linear blocks -> serendipity second order: one shared node in the middle of every element
     edge, appended after the corners in Abaqus order (C3D20/C3D15). ``snap(a, b, x)`` may move a
     mid-side node onto the geometry."""
+    node_ids = np.asarray(node_ids, dtype=np.int64)
+    nodes = np.asarray(nodes, dtype=np.float64)
+    if not len(node_ids) or not blocks:
+        return node_ids, nodes, dict(blocks)
+    next_id = int(node_ids.max()) + 1
+    if snap is None:
+        # Vectorized fast path (orders of magnitude faster on >100k elements)
+        max_tag = int(node_ids.max())
+        # Dense lookup table from node tag -> row index in `nodes`
+        lut = np.full(max_tag + 1, -1, dtype=np.int64)
+        lut[node_ids] = np.arange(len(node_ids), dtype=np.int64)
+        pair_chunks = []
+        counts = []
+        names = list(blocks)
+        for name in names:
+            _ids, conn, _cid = blocks[name]
+            edges = np.asarray(EDGES[name], dtype=np.int64)
+            c_arr = np.asarray(conn, dtype=np.int64)
+            ep = c_arr[:, edges].reshape(-1, 2)
+            pair_chunks.append(np.sort(ep, axis=1))
+            counts.append((len(c_arr), len(edges)))
+        all_pairs = np.vstack(pair_chunks) if pair_chunks else np.zeros((0, 2), dtype=np.int64)
+        # Pack (a, b) into single uint64 keys for O(N log N) 1D np.unique
+        stride = max_tag + 1
+        if stride < (1 << 31):
+            keys = all_pairs[:, 0] * stride + all_pairs[:, 1]
+            u_keys, inv = np.unique(keys, return_inverse=True)
+            ua = u_keys // stride
+            ub = u_keys % stride
+        else:
+            u_pairs, inv = np.unique(all_pairs, axis=0, return_inverse=True)
+            ua, ub = u_pairs[:, 0], u_pairs[:, 1]
+        n_mid = len(ua)
+        mid_ids = np.arange(next_id, next_id + n_mid, dtype=np.int64)
+        mid_xyz = 0.5 * (nodes[lut[ua]] + nodes[lut[ub]])
+        inv = np.asarray(inv, dtype=np.int64).ravel()
+        out = {}
+        off = 0
+        for name, (nel, ned) in zip(names, counts):
+            ids, conn, cid = blocks[name]
+            extra = mid_ids[inv[off : off + nel * ned]].reshape(nel, ned)
+            off += nel * ned
+            out[SECOND[name]] = (ids, np.hstack([np.asarray(conn, dtype=np.int64), extra]), cid)
+        if n_mid:
+            node_ids = np.concatenate([node_ids, mid_ids])
+            nodes = np.vstack([nodes, mid_xyz])
+        return node_ids, nodes, out
+
     index = {int(t): i for i, t in enumerate(node_ids)}
     mids: dict[tuple[int, int], int] = {}
     new_xyz = []
-    next_id = int(node_ids.max()) + 1
     out = {}
     for name, (ids, conn, cid) in blocks.items():
         e = EDGES[name]
@@ -34,8 +81,7 @@ def raise_order(node_ids: np.ndarray, nodes: np.ndarray, blocks: dict, snap=None
                 mid = mids.get(key)
                 if mid is None:
                     x = 0.5 * (nodes[index[na]] + nodes[index[nb]])
-                    if snap is not None:
-                        x = snap(na, nb, x)
+                    x = snap(na, nb, x)
                     mid = next_id
                     next_id += 1
                     mids[key] = mid
@@ -43,7 +89,7 @@ def raise_order(node_ids: np.ndarray, nodes: np.ndarray, blocks: dict, snap=None
                 extra[k, j] = mid
         out[SECOND[name]] = (ids, np.hstack([conn.astype(np.int64), extra]), cid)
     if new_xyz:
-        node_ids = np.concatenate([node_ids.astype(np.int64), np.arange(int(node_ids.max()) + 1, next_id)])
+        node_ids = np.concatenate([node_ids, np.arange(int(node_ids.max()) + 1, next_id, dtype=np.int64)])
         nodes = np.vstack([nodes, np.asarray(new_xyz)])
     return node_ids, nodes, out
 

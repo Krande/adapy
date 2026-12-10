@@ -17,7 +17,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Mapping
 
-from ada.cadit.topo_glb import PARTITION_SCHEMA, write_topo_glb
+from ada.cadit.topo_glb import PARTITION_SCHEMA, assign_input_ids, write_topo_glb
 from ada.comms.rest.partition_trace import annotate_report
 
 from ..classify.cell_classify import classify_cell, topology_cell
@@ -44,6 +44,35 @@ def make_run_id(tag: str) -> str:
     stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%d-%H%M%S")
     clean = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in (tag or "run")).strip("._-") or "run"
     return f"{stamp}_{clean}"
+
+
+def _input_topo_glb_bytes(kernel: Kernel, body_breps: Mapping[str, str | None]) -> bytes | None:
+    """Build an ``ada.topo@1`` GLB for a set of unfused bodies (one cell per body with stable ids)."""
+    bk = kernel.backend
+    shapes: list = []
+    names: list[str] = []
+    for name in sorted(body_breps):
+        brep = body_breps[name]
+        if not brep:
+            continue
+        try:
+            sh = bk.deserialize_brep(brep)
+            sols = bk.solids(sh)
+            if not sols:
+                continue
+            shapes.append(sols[0] if len(sols) == 1 else sh)
+            names.append(name)
+        except Exception:  # noqa: BLE001
+            continue
+    if not shapes:
+        return None
+    topo = cells_topology_from_kernel(kernel, shapes)
+    ordered_names = [names[int(c["partition_id"])] for c in topo["cells"]]
+    assign_input_ids(topo, ordered_names)
+    with tempfile.TemporaryDirectory(prefix="hexpipe_input_topo_") as tmpdir:
+        glb_path = Path(tmpdir) / "input_topo.glb"
+        write_topo_glb(topo, glb_path)
+        return glb_path.read_bytes()
 
 
 def _cell_shapes_and_meta(kernel: Kernel, output: PipelineOutput) -> tuple[list, list[dict[str, Any]]]:
@@ -493,9 +522,20 @@ def publish_run(
             mesh_vol_bytes(output.mesh, build=(topo_table or {}).get("build"), cell_id_map=id_map),
         )
 
-    # 3. input.glb
+    # 3. input.glb + input_topo.glb (raw input) and input_adjusted.glb + input_adjusted_topo.glb (healed input)
     if write_glb and output.raw_bodies:
         _put("input.glb", input_glb_bytes(k, output.raw_bodies, output.body_records, tag))
+        itopo = _input_topo_glb_bytes(k, output.raw_bodies)
+        if itopo is not None:
+            _put("input_topo.glb", itopo)
+    if write_glb and output.reconstruct is not None and output.reconstruct.body_breps:
+        _put(
+            "input_adjusted.glb",
+            input_glb_bytes(k, output.reconstruct.body_breps, output.body_records, f"{tag} adjusted"),
+        )
+        atopo = _input_topo_glb_bytes(k, output.reconstruct.body_breps)
+        if atopo is not None:
+            _put("input_adjusted_topo.glb", atopo)
 
     # 4. STEP exports via CadBackend
     step_files_log: dict[str, Any] = {}

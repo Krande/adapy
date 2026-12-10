@@ -25,7 +25,7 @@ from .gmsh_session import scratch_model
 from .quality import _EDGES, scaled_jacobian
 
 DENSE_MAX = 1500  # inner nodes up to which the Laplace system is solved densely
-SEED_ROUNDS = 40  # balancing rounds before the cells that keep raising counts are dropped
+SEED_ROUNDS = 80  # balancing rounds before the cells that keep raising counts are dropped
 
 
 def _info(exc, **kw):
@@ -66,15 +66,33 @@ def _rotate(loop, ekey):
 
 
 class _Nodes:
-    def __init__(self):
-        self.x = [np.zeros(3)]  # ids are 1-based
+    def __init__(self, cap: int = 4096):
+        self._buf = np.zeros((cap, 3), dtype=np.float64)
+        self._n = 1  # ids are 1-based
+
+    @property
+    def x(self):
+        return self._buf[: self._n]
 
     def add(self, p):
-        self.x.append(np.asarray(p, float))
-        return len(self.x) - 1
+        idx = self._n
+        if idx >= len(self._buf):
+            nb = np.empty((len(self._buf) * 2, 3), dtype=np.float64)
+            nb[:idx] = self._buf
+            self._buf = nb
+        self._buf[idx] = p
+        self._n = idx + 1
+        return idx
+
+    def truncate(self, n: int):
+        if 1 <= n < self._n:
+            self._n = n
 
     def pos(self, ids):
-        return np.array([self.x[int(i)] for i in ids]).reshape(-1, 3)
+        arr = np.asarray(ids, dtype=np.int64)
+        if not arr.size:
+            return np.zeros((0, 3), dtype=np.float64)
+        return self._buf[arr].reshape(-1, 3)
 
 
 def _even(n):
@@ -88,6 +106,28 @@ def _solve_laplace(n_int, edges_ii, edges_ib, deg, rhs_b):
     b = np.zeros((n_int, c))
     if len(edges_ib):
         np.add.at(b, edges_ib[:, 0], rhs_b[edges_ib[:, 1]])
+    if n_int > 48:
+        try:
+            from scipy import sparse
+            from scipy.sparse.linalg import spsolve
+
+            rows = [np.arange(n_int, dtype=np.int64)]
+            cols = [np.arange(n_int, dtype=np.int64)]
+            vals = [np.asarray(deg, dtype=np.float64)]
+            if len(edges_ii):
+                ei0, ei1 = edges_ii[:, 0], edges_ii[:, 1]
+                neg = np.full(len(edges_ii), -1.0, dtype=np.float64)
+                rows += [ei0, ei1]
+                cols += [ei1, ei0]
+                vals += [neg, neg]
+            A = sparse.coo_matrix(
+                (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
+                shape=(n_int, n_int),
+            ).tocsc()
+            sol = spsolve(A, b)
+            return np.asarray(sol, dtype=np.float64).reshape(n_int, c)
+        except Exception:  # noqa: BLE001 - fall back to dense/CG below
+            pass
     if n_int <= DENSE_MAX:
         A = np.zeros((n_int, n_int))
         A[np.arange(n_int), np.arange(n_int)] = deg
@@ -123,6 +163,50 @@ def _solve_laplace(n_int, edges_ii, edges_ib, deg, rhs_b):
     return x
 
 
+def _has_crossing(polys: list[np.ndarray]) -> bool:
+    """True when any two non-adjacent segments of the 2D boundary loop(s) cross."""
+    segs_a, segs_b, owners = [], [], []
+    for li, poly in enumerate(polys):
+        m = len(poly)
+        if m < 3:
+            return True
+        segs_a.append(poly)
+        segs_b.append(np.roll(poly, -1, axis=0))
+        owners.extend((li, j, m) for j in range(m))
+    a = np.vstack(segs_a)
+    b = np.vstack(segs_b)
+    d = b - a
+    lo = np.minimum(a, b)
+    hi = np.maximum(a, b)
+    n = len(a)
+    for i in range(n - 1):
+        ov = (
+            (lo[i + 1 :, 0] <= hi[i, 0])
+            & (hi[i + 1 :, 0] >= lo[i, 0])
+            & (lo[i + 1 :, 1] <= hi[i, 1])
+            & (hi[i + 1 :, 1] >= lo[i, 1])
+        )
+        if not ov.any():
+            continue
+        js = np.nonzero(ov)[0] + (i + 1)
+        li, ji, mi = owners[i]
+        keep = [
+            int(j)
+            for j in js
+            if not (owners[int(j)][0] == li and (owners[int(j)][1] == (ji + 1) % mi or ji == (owners[int(j)][1] + 1) % mi))
+        ]
+        if not keep:
+            continue
+        ks = np.asarray(keep, dtype=np.int64)
+        o1 = d[i, 0] * (a[ks, 1] - a[i, 1]) - d[i, 1] * (a[ks, 0] - a[i, 0])
+        o2 = d[i, 0] * (b[ks, 1] - a[i, 1]) - d[i, 1] * (b[ks, 0] - a[i, 0])
+        o3 = d[ks, 0] * (a[i, 1] - a[ks, 1]) - d[ks, 1] * (a[i, 0] - a[ks, 0])
+        o4 = d[ks, 0] * (b[i, 1] - a[ks, 1]) - d[ks, 1] * (b[i, 0] - a[ks, 0])
+        if np.any((o1 * o2 < 0.0) & (o3 * o4 < 0.0)):
+            return True
+    return False
+
+
 def _q2(P):
     """Worst corner sine of a planar polygon element (signed by its orientation): the in-plane part of the
     scaled Jacobian of the prism swept from it."""
@@ -131,6 +215,25 @@ def _q2(P):
     cr = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
     den = np.maximum(np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1), 1e-300)
     return float(((1.0 if cr.sum() >= 0 else -1.0) * cr / den).min())
+
+
+def _q2_fast(xs, ys):
+    """Worst corner sine of a planar polygon (3 or 4 vertices) from plain float tuples/lists."""
+    m = len(xs)
+    csum = 0.0
+    vals = []
+    for i in range(m):
+        ip = i - 1
+        in_ = 0 if i + 1 == m else i + 1
+        ax = xs[i] - xs[ip]
+        ay = ys[i] - ys[ip]
+        bx = xs[in_] - xs[i]
+        by = ys[in_] - ys[i]
+        cr = ax * by - ay * bx
+        csum += cr
+        den = math.hypot(ax, ay) * math.hypot(bx, by)
+        vals.append(cr / (den if den > 1e-300 else 1e-300))
+    return min(vals) if csum >= 0.0 else min(-v for v in vals)
 
 
 def _cap_repair(elems, X2, fixed, qmin):
@@ -144,9 +247,12 @@ def _cap_repair(elems, X2, fixed, qmin):
     for k, el in enumerate(elems):
         for n in el:
             inc[n].append(k)
+    px = {n: float(p[0]) for n, p in X2.items()}
+    py = {n: float(p[1]) for n, p in X2.items()}
 
     def q(k):
-        return _q2(np.array([X2[n] for n in elems[k]]))
+        el = elems[k]
+        return _q2_fast([px[n] for n in el], [py[n] for n in el])
 
     bad = [k for k in range(len(elems)) if q(k) < qmin]
     moved = set()
@@ -154,43 +260,53 @@ def _cap_repair(elems, X2, fixed, qmin):
         todo = {n for k in bad for n in elems[k]}
         todo |= {m for n in list(todo) for k in inc[n] for m in elems[k]}
         todo = sorted(todo - fixed)
-        dirs = [np.array([math.cos(a), math.sin(a)]) for a in np.linspace(0, 2 * math.pi, 8, endpoint=False)]
-        for _ in range(6):
+        dirs = [(math.cos(a), math.sin(a)) for a in (0.0, 0.7853981633974483, 1.5707963267948966, 2.356194490192345, 3.141592653589793, 3.9269908169872414, 4.71238898038469, 5.497787143782138)]
+        for _ in range(4):
             any_ = False
             for n in todo:
-                q0 = min(q(k) for k in inc[n])
-                if q0 >= 2 * qmin:
+                inc_n = inc[n]
+                q0 = min(q(k) for k in inc_n)
+                if q0 >= 2.0 * qmin:
                     continue
-                nb = {m for k in inc[n] for m in elems[k]} - {n}
-                h = float(np.mean([np.linalg.norm(X2[m] - X2[n]) for m in nb]))
-                best, xb = q0, X2[n]
-                x0 = X2[n]
-                cands = [np.mean([X2[m] for m in nb], axis=0)]
-                for step in (0.3, 0.15, 0.07, 0.03):
-                    cands += [x0 + step * h * u for u in dirs]
-                for x in cands:
-                    X2[n] = x
-                    qn = min(q(k) for k in inc[n])
+                nb = {m for k in inc_n for m in elems[k]} - {n}
+                x0, y0 = px[n], py[n]
+                inv_nb = 1.0 / len(nb)
+                h = sum(math.hypot(px[m] - x0, py[m] - y0) for m in nb) * inv_nb
+                best, bx, by = q0, x0, y0
+                cands = [(sum(px[m] for m in nb) * inv_nb, sum(py[m] for m in nb) * inv_nb)]
+                for step in (0.3, 0.14, 0.05):
+                    sh = step * h
+                    for ux, uy in dirs:
+                        cands.append((x0 + sh * ux, y0 + sh * uy))
+                for cx, cy in cands:
+                    px[n], py[n] = cx, cy
+                    qn = min(q(k) for k in inc_n)
                     if qn > best + 1e-9:
-                        best, xb = qn, x
-                X2[n] = xb
+                        best, bx, by = qn, cx, cy
+                px[n], py[n] = bx, by
                 if best > q0 + 1e-9:
                     moved.add(n)
                     any_ = True
             if not any_:
                 break
+        for n in moved:
+            X2[n] = np.array([px[n], py[n]])
     out, nsplit = [], 0
     badset = set(bad)
     for k, el in enumerate(elems):
         if len(el) == 4 and k in badset:
-            P = np.array([X2[n] for n in el])
-            q0 = _q2(P)
+            xs = [px[n] for n in el]
+            ys = [py[n] for n in el]
+            q0 = _q2_fast(xs, ys)
             if q0 < qmin:
                 opts = []
                 for s in (0, 1):
                     t1, t2 = (s, s + 1, s + 2), (s, s + 2, (s + 3) % 4)
                     opts.append(
-                        (min(_q2(P[list(t1)]), _q2(P[list(t2)])), [tuple(el[i] for i in t1), tuple(el[i] for i in t2)])
+                        (
+                            min(_q2_fast([xs[i] for i in t1], [ys[i] for i in t1]), _q2_fast([xs[i] for i in t2], [ys[i] for i in t2])),
+                            [tuple(el[i] for i in t1), tuple(el[i] for i in t2)],
+                        )
                     )
                 qt, tris = max(opts, key=lambda o: o[0])
                 if qt > q0 + 1e-9:
@@ -199,6 +315,71 @@ def _cap_repair(elems, X2, fixed, qmin):
                     continue
         out.append(el)
     return out, moved, nsplit
+
+
+def _hot_scc_culprits(links, hot_edges):
+    """Return cells participating in a feedback cycle (non-trivial SCC) of actively growing edges.
+
+    ``links`` is an iterable of ``(src_edge, dst_edge, cell_id, amp_level)`` tuples where
+    ``amp_level`` is 2 for strict amplification (``len(src) > len(dst)``), 1 for multi-edge
+    redistribution (``len(src) >= 2``), and 0 for 1:1 propagation.
+    """
+    adj = defaultdict(set)
+    radj = defaultdict(set)
+    nodes = set()
+    for es, ed, _v, _al in links:
+        adj[es].add(ed)
+        radj[ed].add(es)
+        nodes.add(es)
+        nodes.add(ed)
+    if not nodes:
+        return []
+    seen = set()
+    order = []
+    for start in nodes:
+        if start in seen:
+            continue
+        stack = [(start, iter(adj[start]))]
+        seen.add(start)
+        while stack:
+            u, it_nb = stack[-1]
+            nxt = next(it_nb, None)
+            if nxt is None:
+                order.append(u)
+                stack.pop()
+            elif nxt not in seen:
+                seen.add(nxt)
+                stack.append((nxt, iter(adj[nxt])))
+    comp_id = {}
+    hot_sccs = set()
+    cid = 0
+    for start in reversed(order):
+        if start in comp_id:
+            continue
+        comp = []
+        stack = [start]
+        comp_id[start] = cid
+        while stack:
+            u = stack.pop()
+            comp.append(u)
+            for nxt in radj[u]:
+                if nxt not in comp_id:
+                    comp_id[nxt] = cid
+                    stack.append(nxt)
+        if (len(comp) >= 2 or start in adj[start]) and (set(comp) & hot_edges):
+            hot_sccs.add(cid)
+        cid += 1
+    if not hot_sccs:
+        return []
+    by_level = {2: set(), 1: set(), 0: set()}
+    for es, ed, v, al in links:
+        cs = comp_id.get(es)
+        if cs is not None and cs == comp_id.get(ed) and cs in hot_sccs:
+            by_level[al].add(v)
+    for lvl in (2, 1, 0):
+        if by_level[lvl]:
+            return sorted(by_level[lvl])
+    return []
 
 
 class Mesher:
@@ -253,55 +434,136 @@ class Mesher:
 
         def lift(ch, target):
             ch = list(ch)
+            rem = target - total(ch)
+            if rem <= 0:
+                return True
+            if len(ch) == 1:
+                self.ndiv[ch[0]] += rem + (rem % 2)
+                return True
+            # Distribute bulk even increments proportional to edge length in O(len(ch)) so an
+            # exponential seed cycle never stalls inside a +2 increment loop.
+            if rem > 4 * len(ch):
+                lens = [max(float(vt.ve_len[e]), 1e-12) for e in ch]
+                ltot = sum(lens)
+                for e, le in zip(ch, lens):
+                    add = int(target * le / ltot) - self.ndiv[e]
+                    if add >= 2:
+                        self.ndiv[e] += add - (add % 2)
             while total(ch) < target:
                 e = max(ch, key=lambda e: vt.ve_len[e] / self.ndiv[e])
                 self.ndiv[e] += 2
             return True
 
         # balance the counts (only ever raised, so shared seeds take the finer requirement and it
-        # propagates through the sweep / structured chains). A chain that closes on itself with a
-        # different count cannot be balanced: the cells still raising after SEED_ROUNDS are dropped.
+        # propagates through the sweep / structured chains). First drop cells whose own side face
+        # carries a mathematically impossible strict-subset constraint (e.g. b < t sharing every edge
+        # of b plus extras, which forces ndiv(extras) == 0) so they never poison innocent neighbours.
         self.seed_iterations = 0
         self.seed_dropped = {}
         self.seed_info = {}
+        for v in list(self.tps):
+            tp = self.tps[v]
+            bad_f = []
+            for f_, ch in tp.sides.items():
+                sb = {e for e, _ in ch[0]}
+                st_ = {e for e, _ in ch[2]}
+                if sb and st_ and (sb < st_ or st_ < sb):
+                    bad_f.append(("side", f_))
+            if bad_f:
+                self.seed_dropped[v] = (
+                    "seed counts cannot be balanced (a sweep chain closes on itself with another count)"
+                )
+                self.seed_info[v] = {"kind": "seed_cycle", "lifting": sorted(bad_f, key=str)}
+                del self.tps[v]
+        max_cap = max(600, 10 * max(base.values(), default=2))
         while True:
             self.ndiv = dict(base)
+            hist_ndiv = []
+            hist_links = []
             for it in range(SEED_ROUNDS):
+                hist_ndiv.append(dict(self.ndiv))
                 lifting = set()
                 lift_f = defaultdict(set)  # (refine records: the side faces / rails of a cell still raising)
+                lifted_edges = defaultdict(set)
+                amplifiers = set()
+                amp_edges = defaultdict(set)
+                it_links = []
                 for v, tp in self.tps.items():
-                    tr = max(max(total(r) for r in tp.rails), nlmin[v])
+                    best_r = max(tp.rails, key=total)
+                    tr = max(total(best_r), nlmin[v])
                     for r in tp.rails:
                         if total(r) < tr:
                             lift(r, tr)
                             lifting.add(v)
                             lift_f[v].add(("rail", r))
+                            lifted_edges[v].update(r)
+                            if total(best_r) == tr:
+                                al = 2 if len(best_r) > len(r) else (1 if len(best_r) >= 2 else 0)
+                                for es in best_r:
+                                    for ed in r:
+                                        it_links.append((es, ed, v, al))
+                                if al == 2:
+                                    amplifiers.add(v)
+                                    amp_edges[v].update(r)
                     for r1, r2 in tp.rail_pairs:  # (stacked sides: a storey's two rails)
-                        m = max(total(r1), total(r2))
-                        for x in (r1, r2):
-                            if total(x) < m:
-                                lift(x, m)
-                                lifting.add(v)
+                        t1, t2 = total(r1), total(r2)
+                        if t1 != t2:
+                            src_, dst_ = (r1, r2) if t1 > t2 else (r2, r1)
+                            lift(dst_, max(t1, t2))
+                            lifting.add(v)
+                            lifted_edges[v].update(dst_)
+                            al = 2 if len(src_) > len(dst_) else (1 if len(src_) >= 2 else 0)
+                            for es in src_:
+                                for ed in dst_:
+                                    it_links.append((es, ed, v, al))
+                            if al == 2:
+                                amplifiers.add(v)
+                                amp_edges[v].update(dst_)
                     for f_, ch in tp.sides.items():
                         b, t = [e for e, _ in ch[0]], [e for e, _ in ch[2]]
-                        m = max(total(b), total(t))
-                        for x in (b, t):
-                            if total(x) < m:
-                                lift(x, m)
-                                lifting.add(v)
-                                lift_f[v].add(("side", f_))
+                        tb, tt = total(b), total(t)
+                        if tb != tt:
+                            src_, dst_ = (b, t) if tb > tt else (t, b)
+                            lift(dst_, max(tb, tt))
+                            lifting.add(v)
+                            lift_f[v].add(("side", f_))
+                            lifted_edges[v].update(dst_)
+                            al = 2 if len(src_) > len(dst_) else (1 if len(src_) >= 2 else 0)
+                            for es in src_:
+                                for ed in dst_:
+                                    it_links.append((es, ed, v, al))
+                            if al == 2:
+                                amplifiers.add(v)
+                                amp_edges[v].update(dst_)
+                hist_links.append(it_links)
                 self.seed_iterations += 1
                 if not lifting:
                     break
+                if max(self.ndiv.values(), default=0) > max_cap:
+                    break
             if not lifting:
                 break
-            # the smallest first; a quarter of the cells still raising per restart (one by one on small models)
-            for v in sorted(lifting, key=lambda v: self.cells[v].volume)[: max(1, len(lifting) // 4)]:
-                self.seed_dropped[v] = (
-                    "seed counts cannot be balanced (a sweep chain closes on itself with another count)"
-                )
-                self.seed_info[v] = {"kind": "seed_cycle", "lifting": sorted(lift_f.get(v, ()), key=str)}
-                del self.tps[v]
+            # Find the actual feedback cycle (non-trivial SCC of actively growing edges) so downstream
+            # cells that merely inherit pumped counts are never dropped before the cycle culprit.
+            mid_idx = len(hist_ndiv) // 2
+            ref_ndiv = hist_ndiv[mid_idx] if hist_ndiv else base
+            growth = {e: self.ndiv[e] - ref_ndiv.get(e, 0) for e in self.ndiv}
+            max_g = max(growth.values(), default=0)
+            hot_edges = {e for e, g in growth.items() if g >= max(2, 0.5 * max_g)}
+            tail_links = [lnk for batch in hist_links[mid_idx:] for lnk in batch]
+            culprits = _hot_scc_culprits(tail_links, hot_edges)
+            if not culprits:
+                culprits = [v for v in amplifiers if amp_edges[v] & hot_edges]
+            if not culprits:
+                culprits = list(amplifiers)
+            if not culprits:
+                culprits = [v for v in lifting if lifted_edges[v] & hot_edges] or list(lifting)
+            v = min(culprits, key=lambda v: self.cells[v].volume)
+            self.seed_dropped[v] = (
+                "seed counts cannot be balanced (a sweep chain closes on itself with another count)"
+            )
+            self.seed_info[v] = {"kind": "seed_cycle", "lifting": sorted(lift_f.get(v, ()), key=str)}
+            del self.tps[v]
         for v, tp in self.tps.items():
             self.nl[v] = total(tp.rails[0])
         # a single cap edge facing a chain of several edges across a side face takes the chain's vertices as
@@ -447,9 +709,11 @@ class Mesher:
         e2 = np.cross(nrm, e1)
         # gmsh's cap mesh depends on the order its curves are created in: the curves, the loops' first curve
         # and the plane origin follow the geometry (never the edge / node ids, i.e. the cells' order)
-        ekey = {e: _edge_key(self.N.x, self.en(e)) for loop in loops for e, _ in loop}
-        loops = [_rotate(_ccw(loop, self.N.x, self.en, e1, e2), ekey) for loop in loops]
-        bn = sorted({n for loop in loops for e, _ in loop for n in self.en(e)})
+        en_map = {e: self.en(e) for loop in loops for e, _ in loop}
+        nx = self.N.x
+        ekey = {e: _edge_key(nx, ns) for e, ns in en_map.items()}
+        loops = [_rotate(_ccw(loop, nx, en_map.__getitem__, e1, e2), ekey) for loop in loops]
+        bn = sorted({n for ns in en_map.values() for n in ns})
         org = self.N.x[min(bn, key=lambda n: _ck(self.N.x[n]))]
         uv = {n: ((self.N.x[n] - org) @ e1, (self.N.x[n] - org) @ e2) for n in bn}
         elems = []
@@ -492,6 +756,7 @@ class Mesher:
                         trans.append((lt, i1 - i0 + 1))
                         segs.append((lt, ns[i0 : i1 + 1]))
             cls = []
+            polys = []
             for loop in loops:
                 tags, poly = [], []
                 for e, d in loop:
@@ -500,21 +765,41 @@ class Mesher:
                     poly += [uv[n] for n in ns[:-1]]
                 poly = np.array(poly)
                 area = 0.5 * abs(np.sum(poly[:, 0] * np.roll(poly[:, 1], -1) - np.roll(poly[:, 0], -1) * poly[:, 1]))
+                if area < 1e-10:
+                    raise RuntimeError("free cap mesh: degenerate zero-area loop")
+                segs_len = np.linalg.norm(np.roll(poly, -1, axis=0) - poly, axis=1)
+                perim = float(np.sum(segs_len))
+                if float(np.min(segs_len)) < 1e-9 or (perim > 0.0 and 2.0 * area / perim < 1e-6):
+                    raise RuntimeError("free cap mesh: degenerate sliver loop")
+                if len(set(map(tuple, np.round(poly, 9)))) < len(poly):
+                    raise RuntimeError("free cap mesh: pinched 2D boundary loop")
+                polys.append(poly)
                 cls.append((area, geo.addCurveLoop(tags, reorient=True)))
+            if _has_crossing(polys):
+                raise RuntimeError("free cap mesh: self-intersecting 2D boundary loop")
             cls.sort(reverse=True)
+            outer_area = cls[0][0]
+            n_bseg = sum(n - 1 for _, n in trans)
+            if n_bseg > 4000:
+                raise RuntimeError(f"free cap mesh: excessive boundary node count ({n_bseg})")
+            var_ = self.cap_variant or (self.opts.surface_algorithm, self.opts.recombine_algorithm, 1.0)
+            h_max = max(size * var_[2], 1e-9)
+            if outer_area / (h_max * h_max) > 25_000:
+                # A sliver cell whose tiny extent crushed ``size`` would ask gmsh for millions of
+                # interior elements and hang recombination; clamp to a safe interior density bound.
+                h_max = math.sqrt(outer_area / 25_000.0)
             s = geo.addPlaneSurface([c for _, c in cls])
             geo.synchronize()
             for lt, n in trans:
                 gmsh.model.mesh.setTransfiniteCurve(lt, n)
-            var_ = self.cap_variant or (self.opts.surface_algorithm, self.opts.recombine_algorithm, 1.0)
             if not (
                 len(var_) > 3 and var_[3] == "tri"
             ):  # ("tri": the last resort of the cell retry, a triangle cap = a wedge cell)
                 gmsh.model.mesh.setRecombine(2, s)
-            gmsh.option.setNumber("Mesh.MeshSizeMax", size * var_[2])
+            gmsh.option.setNumber("Mesh.MeshSizeMax", h_max)
             gmsh.option.setNumber("Mesh.MeshSizeMin", 0)
             gmsh.option.setNumber("Mesh.Algorithm", var_[0])
-            gmsh.option.setNumber("Mesh.RecombinationAlgorithm", var_[1])
+            gmsh.option.setNumber("Mesh.RecombinationAlgorithm", 1 if n_bseg > 800 else var_[1])
             gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
             gmsh.option.setNumber("Mesh.MeshOnlyVisible", 0)
             gmsh.option.setNumber("Mesh.Smoothing", int(bool(self.opts.cap_smoothing)))
@@ -619,20 +904,21 @@ class Mesher:
             # a source cap element whose worst corner sine is at or below the gate cannot give a prism above it (the
             # scaled Jacobian of the swept element is at most that sine): refused before the morph is solved
             qs, kq = 2.0, -1
-            for k_, el in enumerate(elems):
-                P = N.pos(el)
-                a, b = P - np.roll(P, 1, axis=0), np.roll(P, -1, axis=0) - P
+            buf = N._buf
+            for nper in (4, 3):
+                idxs = [k_ for k_, el in enumerate(elems) if len(el) == nper]
+                if not idxs:
+                    continue
+                P = buf[np.array([elems[k_] for k_ in idxs], dtype=np.int64)]
+                a = P - np.roll(P, 1, axis=1)
+                b = np.roll(P, -1, axis=1) - P
                 cr = np.cross(a, b)
-                sg = cr @ cr.sum(0)
-                q_ = float(
-                    (
-                        np.sign(sg)
-                        * np.linalg.norm(cr, axis=1)
-                        / np.maximum(np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1), 1e-300)
-                    ).min()
-                )
-                if q_ < qs:
-                    qs, kq = q_, k_
+                sg = np.einsum("ijk,ik->ij", cr, cr.sum(axis=1))
+                den = np.maximum(np.linalg.norm(a, axis=2) * np.linalg.norm(b, axis=2), 1e-300)
+                q_all = (np.sign(sg) * np.linalg.norm(cr, axis=2) / den).min(axis=1)
+                jmin = int(np.argmin(q_all))
+                if float(q_all[jmin]) < qs:
+                    qs, kq = float(q_all[jmin]), idxs[jmin]
             if qs <= self.opts.min_scaled_jacobian:
                 at_ = N.pos(elems[kq]).mean(0)
                 # is the worst corner the cap's OWN corner (both element edges there on the cap's edges)? Then no mesh
@@ -738,7 +1024,10 @@ class Mesher:
             PI, PB = N.pos(inner), N.pos(ring)
             TI, TB = slide(PI), slide(PB)
             res = np.hstack([N.pos([col[n][k] for n in ring]) - (PB + (k / nl) * (TB - PB)) for k in range(1, nl + 1)])
-            sol = _solve_laplace(len(inner), eii, eib, np.maximum(deg, 1), res)
+            if float(np.max(np.abs(res))) <= 1e-12:
+                sol = np.zeros((len(inner), res.shape[1]))
+            else:
+                sol = _solve_laplace(len(inner), eii, eib, np.maximum(deg, 1), res)
             # target layer: adopt the nodes that are already there
             exist = set()
             for f in tgt:
@@ -788,7 +1077,7 @@ class Mesher:
         tops = {frozenset(col[n][-1] for n in el) for el in elems}
         for f in tgt:
             if f in self.fmesh and any(frozenset(el) not in tops for el in self.fmesh[f]):
-                del N.x[new_nodes:]
+                N.truncate(new_nodes)
                 raise _info(RuntimeError("target cap is meshed differently by a neighbour"), kind="capnodes")
         hexes, wedges = [], []
         for el in elems:
@@ -805,7 +1094,7 @@ class Mesher:
         pt_sj = pt_ar = short_ar = None
         for name, conn in (("hex", hexes), ("wedge", wedges)):
             if conn:
-                P = np.array([[N.x[t] for t in el] for el in conn])
+                P = N._buf[np.asarray(conn, dtype=np.int64)]
                 sj_ = scaled_jacobian(name, P)
                 if float(sj_.min()) < worst:
                     worst = float(sj_.min())
@@ -833,7 +1122,7 @@ class Mesher:
             why = f"swept elements too stretched (aspect ratio {ar_max:.3g}{where})"
         if why:
             if not any(f in self.fmesh for f in tgt):
-                del N.x[new_nodes:]
+                N.truncate(new_nodes)
             for f in fresh:  # the cap meshes made for this attempt go (a neighbour, or the retry, makes its own)
                 self.fmesh.pop(f, None)
                 self.fkind.pop(f, None)

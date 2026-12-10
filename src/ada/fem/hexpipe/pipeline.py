@@ -39,7 +39,7 @@ from .models import (
     SolidSpec,
 )
 from .partition.rules.mirror import find_mirror_pairs
-from .partition.scheduler import PartitionRun, partition
+from .partition.scheduler import PartitionRun, _Pool, default_procs, partition
 from .store import FeedStore
 
 
@@ -492,6 +492,29 @@ def run(
         timings["build"] = round(time.perf_counter() - t0, 3)
 
     dirs = {n: bodies_map[n].sweep_dir for n in start_cells if n in bodies_map}
+    # Auto-detect natural extrusion/prism sweep directions for SolidSpec bodies without an explicit
+    # sweep_dir so sweep_loop / mesher_loop can partition them cleanly along their prism axis.
+    # Prefer the un-imprinted reconstructed solid (before neighbour imprints differentiate the caps).
+    missing_dirs = [n for n, d in dirs.items() if d is None and n in start_cells]
+    if missing_dirs:
+        from .classify.prism import best_prism
+        from .classify.topology import CellTopology
+
+        for n in missing_dirs:
+            brep_src = built_breps.get(n) or start_cells[n]
+            shs = k.cells_from_brep(brep_src)
+            if not shs:
+                continue
+            main_s = max(shs, key=lambda x: float(k.backend.volume(x)))
+            try:
+                tp_s = CellTopology.from_dict(k.cell_topology([main_s], [0]))
+                pr = best_prism(tp_s, 0, face_dirs=max(int(cfg.classify.dirs), 12), topo_fallback=True)
+                if pr.caps_match and float(np.linalg.norm(pr.d)) > 0.5:
+                    u = np.asarray(pr.d, float)
+                    u /= np.linalg.norm(u)
+                    dirs[n] = (float(u[0]), float(u[1]), float(u[2]))
+            except Exception:  # noqa: BLE001 - leave None on non-prismatic solids
+                pass
     thickness = {
         n: bodies_map[n].thickness for n in start_cells if n in bodies_map and bodies_map[n].thickness is not None
     }
@@ -502,151 +525,184 @@ def run(
     # Mirror pairs
     mirror_pairs = _mirror_pairs(k, start_cells, cfg)
 
-    # Round 0: partition (+ optional mesh)
-    t0 = time.perf_counter()
-    best_part = partition(
-        start_cells,
-        kernel=k,
-        cfg=cfg,
-        dirs=dirs,
-        planes=extend_planes,
-        plane_cuts=plane_cuts,
-        removed=removed_faces,
-        mirror_pairs=mirror_pairs,
-        start=(cfg.reconstruct.input == "reconstructed"),
-        fresh=True,
-        vetoed=vetoed_locs,
-        procs=procs,
-    )
-    t_part0 = time.perf_counter() - t0
-    timings["partition"] = round(t_part0, 3)
-
-    best_mesh: HexMesh | None = None
-    rounds: list[RefineRound] = []
-    refine_history: list[dict[str, Any]] = []
-    kept_round = 0
-
-    if mesh and best_part.cells:
+    # Reuse one worker pool across round 0 and all refine rounds so Windows workers spawn once.
+    n_procs = default_procs(cfg) if procs is None else int(procs)
+    part_pool = _Pool(k, cfg, n_procs) if (mesh and int(cfg.refine.rounds) > 0 and n_procs > 1) else None
+    try:
+        # Round 0: partition (+ optional mesh)
         t0 = time.perf_counter()
-        best_mesh = mesh_cells(
-            best_part.cells,
+        best_part = partition(
+            start_cells,
             kernel=k,
             cfg=cfg,
             dirs=dirs,
-            thickness=thickness,
+            planes=extend_planes,
+            plane_cuts=plane_cuts,
+            removed=removed_faces,
+            mirror_pairs=mirror_pairs,
+            start=(cfg.reconstruct.input == "reconstructed"),
+            fresh=True,
             vetoed=vetoed_locs,
-            inp_path=inp_path,
+            procs=procs,
+            pool=part_pool,
         )
-        t_mesh0 = time.perf_counter() - t0
-        timings["mesh"] = round(t_mesh0, 3)
+        t_part0 = time.perf_counter() - t0
+        timings["partition"] = round(t_part0, 3)
 
-        f0 = best_mesh.meshed_fraction
-        n_cells0 = sum(best_part.count.values())
-        rounds.append(
-            RefineRound(
-                round=0,
-                meshed_fraction=f0,
-                cells=n_cells0,
-                adopted=True,
-                partition_seconds=round(t_part0, 2),
-                mesh_seconds=round(t_mesh0, 2),
+        best_mesh: HexMesh | None = None
+        rounds: list[RefineRound] = []
+        refine_history: list[dict[str, Any]] = []
+        kept_round = 0
+
+        if mesh and best_part.cells:
+            # Run intermediate refine rounds at linear order (order=1) and defer second-order
+            # elevation + .inp export to the kept final mesh so refine iterations stay fast.
+            defer_order2 = cfg.mesh.order == 2 and int(cfg.refine.rounds) > 0
+            mesh_cfg_iter = cfg.replace(mesh={"order": 1}) if defer_order2 else cfg
+            t0 = time.perf_counter()
+            mesh_dirs = {n: d for n, d in dirs.items() if d is not None}
+            best_mesh = mesh_cells(
+                best_part.cells,
+                kernel=k,
+                cfg=mesh_cfg_iter,
+                dirs=mesh_dirs,
+                thickness=thickness,
+                vetoed=vetoed_locs,
+                inp_path=None if defer_order2 else inp_path,
             )
-        )
-        refine_history.append(
-            {
-                "round": 0,
-                "meshed": f0,
-                "cells": n_cells0,
-                "adopted": True,
-                "partition_seconds": round(t_part0, 2),
-                "mesh_seconds": round(t_mesh0, 2),
-            }
-        )
+            t_mesh0 = time.perf_counter() - t0
+            timings["mesh"] = round(t_mesh0, 3)
 
-        # Refine loop: best-of adoption with patience and time budget
-        t_ref = time.perf_counter()
-        cur_part, cur_mesh = best_part, best_mesh
-        non_improving = 0
-        for rd in range(1, int(cfg.refine.rounds) + 1):
-            proposals = list(cur_mesh.stats.get("refine_cuts") or ())
-            if not proposals or (cfg.refine.seconds > 0 and time.perf_counter() - t_ref > cfg.refine.seconds):
-                break
-            by_body = _group_refine_cuts(proposals)
-            if not by_body:
-                break
-            tp_start = time.perf_counter()
-            try:
-                part2 = partition(
-                    cur_part.cells,
-                    kernel=k,
-                    cfg=cfg,
-                    dirs=dirs,
-                    rank=best_part.rank,
-                    removed=removed_faces,
-                    mirror_pairs=mirror_pairs,
-                    refine=by_body,
-                    start=True,
-                    fresh=False,
-                    vetoed=vetoed_locs,
-                    procs=procs,
-                )
-                tp = time.perf_counter() - tp_start
-                tm_start = time.perf_counter()
-                mesh2 = mesh_cells(
-                    part2.cells,
-                    kernel=k,
-                    cfg=cfg,
-                    dirs=dirs,
-                    thickness=thickness,
-                    vetoed=vetoed_locs,
-                )
-                tm = time.perf_counter() - tm_start
-            except Exception as exc:  # noqa: BLE001 - refine failure keeps the best round
-                refine_history.append({"round": rd, "failed": f"{type(exc).__name__}: {str(exc)[:200]}"})
-                break
-
-            f1 = mesh2.meshed_fraction
-            adopted = f1 > best_mesh.meshed_fraction
-            n_cells2 = sum(part2.count.values())
+            f0 = best_mesh.meshed_fraction
+            n_cells0 = sum(best_part.count.values())
             rounds.append(
                 RefineRound(
-                    round=rd,
-                    meshed_fraction=f1,
-                    cells=n_cells2,
-                    adopted=adopted,
-                    partition_seconds=round(tp, 2),
-                    mesh_seconds=round(tm, 2),
+                    round=0,
+                    meshed_fraction=f0,
+                    cells=n_cells0,
+                    adopted=True,
+                    partition_seconds=round(t_part0, 2),
+                    mesh_seconds=round(t_mesh0, 2),
                 )
             )
             refine_history.append(
                 {
-                    "round": rd,
-                    "asked": len(proposals),
-                    "meshed": f1,
-                    "cells": n_cells2,
-                    "adopted": adopted,
-                    "partition_seconds": round(tp, 2),
-                    "mesh_seconds": round(tm, 2),
+                    "round": 0,
+                    "meshed": f0,
+                    "cells": n_cells0,
+                    "adopted": True,
+                    "partition_seconds": round(t_part0, 2),
+                    "mesh_seconds": round(t_mesh0, 2),
                 }
             )
-            cur_part, cur_mesh = part2, mesh2
-            if adopted:
-                best_part, best_mesh = part2, mesh2
-                kept_round = rd
-                non_improving = 0
-                timings["partition"] = round(timings["partition"] + tp, 3)
-                timings["mesh"] = round(timings["mesh"] + tm, 3)
-                if inp_path is not None:
-                    from .mesh.export import write_inp
 
-                    write_inp(best_mesh, inp_path)
-            else:
-                non_improving += 1
-                if non_improving > int(cfg.refine.patience):
+            # Refine loop: best-of adoption with patience and time budget
+            t_ref = time.perf_counter()
+            cur_part, cur_mesh = best_part, best_mesh
+            non_improving = 0
+            for rd in range(1, int(cfg.refine.rounds) + 1):
+                proposals = list(cur_mesh.stats.get("refine_cuts") or ())
+                if not proposals or (cfg.refine.seconds > 0 and time.perf_counter() - t_ref > cfg.refine.seconds):
                     break
-        timings["refine"] = round(time.perf_counter() - t_ref, 3)
-        best_mesh.stats["refine_rounds"] = refine_history
-        best_mesh.stats["seconds"] = round(timings["mesh"], 2)
+                by_body = _group_refine_cuts(proposals)
+                if not by_body:
+                    break
+                tp_start = time.perf_counter()
+                try:
+                    part2 = partition(
+                        cur_part.cells,
+                        kernel=k,
+                        cfg=cfg,
+                        dirs=dirs,
+                        rank=best_part.rank,
+                        removed=removed_faces,
+                        mirror_pairs=mirror_pairs,
+                        refine=by_body,
+                        start=True,
+                        fresh=False,
+                        vetoed=vetoed_locs,
+                        procs=procs,
+                        pool=part_pool,
+                    )
+                    tp = time.perf_counter() - tp_start
+                    tm_start = time.perf_counter()
+                    mesh2 = mesh_cells(
+                        part2.cells,
+                        kernel=k,
+                        cfg=mesh_cfg_iter,
+                        dirs=mesh_dirs,
+                        thickness=thickness,
+                        vetoed=vetoed_locs,
+                    )
+                    tm = time.perf_counter() - tm_start
+                except Exception as exc:  # noqa: BLE001 - refine failure keeps the best round
+                    refine_history.append({"round": rd, "failed": f"{type(exc).__name__}: {str(exc)[:200]}"})
+                    break
+
+                f1 = mesh2.meshed_fraction
+                adopted = f1 > best_mesh.meshed_fraction
+                n_cells2 = sum(part2.count.values())
+                rounds.append(
+                    RefineRound(
+                        round=rd,
+                        meshed_fraction=f1,
+                        cells=n_cells2,
+                        adopted=adopted,
+                        partition_seconds=round(tp, 2),
+                        mesh_seconds=round(tm, 2),
+                    )
+                )
+                refine_history.append(
+                    {
+                        "round": rd,
+                        "asked": len(proposals),
+                        "meshed": f1,
+                        "cells": n_cells2,
+                        "adopted": adopted,
+                        "partition_seconds": round(tp, 2),
+                        "mesh_seconds": round(tm, 2),
+                    }
+                )
+                cur_part, cur_mesh = part2, mesh2
+                if adopted:
+                    best_part, best_mesh = part2, mesh2
+                    kept_round = rd
+                    non_improving = 0
+                    timings["partition"] = round(timings["partition"] + tp, 3)
+                    timings["mesh"] = round(timings["mesh"] + tm, 3)
+                    if inp_path is not None and not defer_order2:
+                        from .mesh.export import write_inp
+
+                        write_inp(best_mesh, inp_path)
+                else:
+                    non_improving += 1
+                    if non_improving > int(cfg.refine.patience):
+                        break
+            if defer_order2 and best_mesh is not None and best_mesh.blocks:
+                from .mesh.export import SECOND, raise_order, write_inp
+
+                t_o2 = time.perf_counter()
+                best_mesh.node_ids, best_mesh.nodes, best_mesh.blocks = raise_order(
+                    best_mesh.node_ids, best_mesh.nodes, best_mesh.blocks, None
+                )
+                best_mesh.stats["elements"] = {kk: int(len(vv[0])) for kk, vv in best_mesh.blocks.items()}
+                if isinstance(best_mesh.stats.get("by_type"), dict):
+                    best_mesh.stats["by_type"] = {
+                        SECOND.get(kk, kk): vv for kk, vv in best_mesh.stats["by_type"].items()
+                    }
+                if inp_path is not None:
+                    write_inp(best_mesh, inp_path)
+                timings["raise_order"] = round(time.perf_counter() - t_o2, 3)
+            elif defer_order2 and inp_path is not None and best_mesh is not None:
+                from .mesh.export import write_inp
+
+                write_inp(best_mesh, inp_path)
+            timings["refine"] = round(time.perf_counter() - t_ref, 3)
+            best_mesh.stats["refine_rounds"] = refine_history
+            best_mesh.stats["seconds"] = round(timings["mesh"], 2)
+    finally:
+        if part_pool is not None:
+            part_pool.close()
 
     # Strict interface check on kept partition
     t0 = time.perf_counter()

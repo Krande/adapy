@@ -512,6 +512,19 @@ def build_solid(
             except NotImplementedError:
                 healed.append(s)
         dts = healed
+    # Filter degenerate zero-volume sub-solids when a compound solid also holds real volume
+    if len(dts) > 1:
+        pos = [s for s in dts if float(bk.volume(s)) > max(opts.volume_min, 1e-12)]
+        if pos and len(pos) < len(dts):
+            items.append(
+                {
+                    "body": spec.name,
+                    "what": "degenerate sub-solid dropped",
+                    "value": len(dts) - len(pos),
+                    "why": f"removed {len(dts) - len(pos)} zero-volume sub-solid(s) from compound solid",
+                }
+            )
+            dts = pos
     vol = sum(float(bk.volume(s)) for s in dts)
     if vol < max(opts.volume_min, 1e-15):
         items.append(

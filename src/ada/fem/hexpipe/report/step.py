@@ -14,6 +14,8 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from ada.geom.booleans import BoolOpEnum
+
 from ..geom.facade import Kernel
 
 _STMT = re.compile(r"#(\d+)\s*=\s*((?:'(?:[^']|'')*'|[^;'])*);", re.S)
@@ -382,10 +384,318 @@ def bodies_step_bytes(
         return out.read_bytes(), rec
 
 
+def export_fused_manifold_step(
+    kernel: Kernel,
+    bodies: Mapping[str, str],
+    out_path: str | Path,
+    *,
+    tolerance: float = 1e-5,
+    unit: str = "m",
+    schema: str = "AP214",
+    name: str = "assembly",
+) -> dict[str, Any]:
+    """Fuse active adjusted bodies into a valid closed manifold solid (one solid per connected
+    component, internal shared faces removed) and export as AP214 STEP with round-trip verification.
+
+    Uses ``non_manifold_merge`` + ``free_faces`` + ``make_volumes_from_faces`` (falling back to
+    sequential ``UNION``) followed by ``unify_coplanar_faces``.
+    """
+    bk = kernel.backend
+    solids: list = []
+    vol_in = 0.0
+    for _bname, brep in sorted(bodies.items()):
+        if not brep:
+            continue
+        sh = bk.deserialize_brep(brep)
+        for s in bk.solids(sh) or ([sh] if bk.shape_type(sh) == "solid" else []):
+            solids.append(s)
+            vol_in += float(bk.volume(s))
+    if not solids:
+        return {"ok": False, "why": "no input solids"}
+
+    def _tighten(sh):
+        fn = getattr(bk, "tighten_tolerance", None)
+        if fn is None:
+            return sh
+        try:
+            t_sh, _ = fn(sh, 1e-7)
+            if bk.is_valid(t_sh) and bk.shell_closed(t_sh):
+                return t_sh
+        except Exception:  # noqa: BLE001
+            pass
+        return sh
+
+    def _seq_union(src_solids: list) -> list:
+        acc = src_solids[0]
+        for s in src_solids[1:]:
+            acc = bk.boolean(BoolOpEnum.UNION, acc, s)
+        try:
+            u = bk.unify_coplanar_faces(acc)
+            if bk.is_valid(u) or not bk.is_valid(acc):
+                acc = u
+        except Exception:  # noqa: BLE001
+            pass
+        out_s = bk.solids(acc) or [acc]
+        return [_tighten(s) for s in out_s]
+
+    def _keep_material(cand_solids: list, ref_solids: list) -> list:
+        """Filter ``make_volumes_from_faces`` regions to keep material solids and drop enclosed air cavities."""
+        if not cand_solids:
+            return []
+        ref_bbs = [np.asarray(bk.bbox(r), float) for r in ref_solids]
+        kept = []
+        for s in cand_solids:
+            try:
+                v = float(bk.volume(s))
+                if v <= 1e-12:
+                    continue
+                pt = np.asarray(kernel.inside_point(s), float).reshape(1, 3)
+            except Exception:  # noqa: BLE001
+                continue
+            p0 = pt[0]
+            inside_any = False
+            for r, bb in zip(ref_solids, ref_bbs):
+                if np.any(p0 < bb[:3] - 1e-6) or np.any(p0 > bb[3:] + 1e-6):
+                    continue
+                try:
+                    if bool(kernel.inside(r, pt)[0]):
+                        inside_any = True
+                        break
+                except Exception:  # noqa: BLE001
+                    continue
+            if inside_any:
+                kept.append(s)
+        return kept
+
+    def _nonmanifold_edge_count(sh) -> int:
+        """Count non-degenerate edges incident to > 2 faces on ``sh`` (zero for a strictly 2-manifold solid)."""
+        counts: dict[tuple, int] = {}
+        for f in bk.faces(sh):
+            seen_f: set[tuple] = set()
+            for e, ei in zip(bk.edges(f), bk.edge_infos(f)):
+                if ei.length < 1e-8:
+                    continue
+                ek = (bk.face_id(e), tuple(np.round(np.asarray(ei.mid, float), 6)), round(float(ei.length), 6))
+                if ek not in seen_f:
+                    seen_f.add(ek)
+                    counts[ek] = counts.get(ek, 0) + 1
+        return sum(1 for c in counts.values() if c > 2)
+
+    def _outer_skin_build(src_solids: list, tol_nm: float, *, strict: bool = True) -> list:
+        merged = bk.non_manifold_merge(src_solids, tolerance=tol_nm, glue=False)
+        m_solids = bk.solids(merged)
+        outer = bk.free_faces(m_solids)
+        built = bk.make_volumes_from_faces(outer, tolerance=tol_nm)
+        mat = _keep_material(built, src_solids)
+        if not mat:
+            return []
+        cand: list = []
+        for s in mat:
+            s_t = _tighten(s)
+            t0 = float(bk.max_tolerance(s_t))
+            try:
+                u = bk.unify_coplanar_faces(s_t)
+                us = bk.solids(u)
+                if (
+                    us
+                    and all(bk.is_valid(x) and bk.shell_closed(x) for x in us)
+                    and max(float(bk.max_tolerance(x)) for x in us) <= max(5e-6, 2.0 * t0)
+                    and all(_nonmanifold_edge_count(x) == 0 for x in us)
+                ):
+                    cand.extend(_tighten(x) for x in us)
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+            cand.append(s_t)
+        vol_cand = sum(float(bk.volume(s)) for s in cand)
+        if not (
+            cand
+            and all(bk.is_valid(s) and bk.shell_closed(s) for s in cand)
+            and (vol_in <= 0.0 or 0.95 * vol_in <= vol_cand <= 1.02 * vol_in)
+        ):
+            return []
+        if strict:
+            if max(float(bk.max_tolerance(s)) for s in cand) > max(5.5e-6, float(tolerance)):
+                return []
+            if any(_nonmanifold_edge_count(s) > 0 for s in cand):
+                return []
+        return cand
+
+    solids = [_tighten(s) for s in solids]
+
+    fused_solids: list = []
+    method = "non_manifold_outer_skin"
+    for tol_try in (min(float(tolerance), 1e-6), max(float(tolerance), 1e-5)):
+        try:
+            fused_solids = _outer_skin_build(solids, tol_try, strict=True)
+            if fused_solids:
+                break
+        except Exception:  # noqa: BLE001
+            fused_solids = []
+
+    if not fused_solids:
+        # Re-normalise input B-reps via in-memory STEP round-trip so stale boolean tolerances
+        # do not leave degenerate zero-thickness shells during outer-skin construction.
+        try:
+            step_buf, _ = bodies_step_bytes(kernel, bodies, unit="mm", schema=schema)
+            norm_items = bk.read_step_shapes(step_buf, "M")
+            norm_solids = [s for d in norm_items for s in bk.solids(d.shape)]
+            if len(norm_solids) == len(solids):
+                for tol_try in (1e-6, 1e-5):
+                    fused_solids = _outer_skin_build(norm_solids, tol_try, strict=True)
+                    if fused_solids:
+                        method = "non_manifold_outer_skin_normalized"
+                        break
+                if not fused_solids:
+                    fused_solids = _outer_skin_build(norm_solids, 1e-6, strict=False)
+                    if fused_solids:
+                        method = "non_manifold_outer_skin_normalized"
+        except Exception:  # noqa: BLE001
+            fused_solids = []
+
+    if not fused_solids:
+        method = "sequential_union"
+        fused_solids = _seq_union(solids)
+
+    pnames = [name] if len(fused_solids) == 1 else [f"{name}_{i + 1}" for i in range(len(fused_solids))]
+    step_rec = write_named_step(kernel, fused_solids, pnames, out_path, unit=unit, schema=schema)
+    # Inspect the STEP round-trip solids (reflects the true exported MANIFOLD_SOLID_BREP without any
+    # transient internal faces left over from volume reconstruction).
+    check_solids = fused_solids
+    try:
+        rt_items = bk.read_step_shapes(Path(out_path).read_bytes(), "M")
+        rt_sols = [s for d in rt_items for s in bk.solids(d.shape)]
+        if len(rt_sols) == len(fused_solids):
+            check_solids = rt_sols
+    except Exception:  # noqa: BLE001
+        pass
+    valid_all = all(bk.is_valid(s) for s in check_solids)
+    closed_all = all(bk.shell_closed(s) for s in check_solids)
+    nm_edges = sum(_nonmanifold_edge_count(s) for s in check_solids)
+    vol_out = sum(float(bk.volume(s)) for s in check_solids)
+    return {
+        "ok": bool(valid_all and closed_all and nm_edges == 0),
+        "method": method,
+        "components": len(check_solids),
+        "valid": valid_all,
+        "closed": closed_all,
+        "nonmanifold_edges": nm_edges,
+        "volume_in": vol_in,
+        "volume_out": vol_out,
+        "volume_rel": abs(vol_out - vol_in) / vol_in if vol_in else 0.0,
+        "max_tolerance": max((float(bk.max_tolerance(s)) for s in check_solids), default=0.0),
+        "faces": sum(len(bk.faces(s)) for s in check_solids),
+        "step": step_rec,
+    }
+
+
+def export_nonmanifold_partition(
+    kernel: Kernel,
+    cell_breps: Mapping[str, str],
+    *,
+    brep_path: str | Path | None = None,
+    step_path: str | Path | None = None,
+    tolerance: float = 1e-5,
+    unit: str = "m",
+    schema: str = "AP214",
+) -> dict[str, Any]:
+    """Glue all partitioned cells into a valid non-manifold composite geometry (shared internal
+    faces via ``non_manifold_merge(..., glue=True)``) and export as lossless OCCT ``.brep`` and/or
+    AP214 STEP."""
+    bk = kernel.backend
+    cells: list = []
+    vol_in = 0.0
+    for body in sorted(cell_breps):
+        for sh in kernel.cells_from_brep(cell_breps[body]):
+            cells.append(sh)
+            vol_in += float(bk.volume(sh))
+    if not cells:
+        return {"ok": False, "why": "no partition cells"}
+
+    def _eval_merge(m_sh, is_glued: bool):
+        ms = bk.solids(m_sh)
+        c_ = bk.check_shape(m_sh)
+        n_val = sum(1 for s in ms if bk.is_valid(s))
+        n_cls = sum(1 for s in ms if bk.shell_closed(s))
+        return (
+            bool(c_.valid and n_val == len(ms) and n_cls == len(ms) and len(ms) >= len(cells)),
+            n_val + n_cls,
+            m_sh,
+            ms,
+            c_,
+            is_glued,
+        )
+
+    best = None
+    for is_glued, tol_m in ((True, float(tolerance)), (False, min(float(tolerance), 1e-6))):
+        try:
+            cand = _eval_merge(bk.non_manifold_merge(cells, tolerance=tol_m, glue=is_glued), is_glued)
+            if best is None or (cand[0], cand[1]) > (best[0], best[1]):
+                best = cand
+            if best[0]:
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    if best is None:
+        return {"ok": False, "why": "non_manifold_merge failed"}
+    _, _, merged, m_solids, chk, glued = best
+    sol_valid = all(bk.is_valid(s) for s in m_solids)
+    sol_closed = all(bk.shell_closed(s) for s in m_solids)
+    vol_out = sum(float(bk.volume(s)) for s in m_solids)
+
+    # Count shared internal faces vs boundary faces by kernel TShape identity + geometric locator
+    face_use: dict[tuple, int] = {}
+    for s in m_solids:
+        for f, fi in zip(bk.faces(s), bk.face_infos(s)):
+            key = (bk.face_id(f), tuple(np.round(fi.centroid, 7)), round(float(fi.area), 7))
+            face_use[key] = face_use.get(key, 0) + 1
+    shared_faces = sum(1 for c in face_use.values() if c == 2)
+    boundary_faces = sum(1 for c in face_use.values() if c == 1)
+    multi_faces = sum(1 for c in face_use.values() if c > 2)
+
+    if brep_path is not None:
+        bp = Path(brep_path)
+        bp.parent.mkdir(parents=True, exist_ok=True)
+        bp.write_text(bk.serialize(merged), encoding="utf-8")
+
+    step_rec: dict[str, Any] | None = None
+    if step_path is not None:
+        sp = Path(step_path)
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        bk.write_step([merged], ["partition_nonmanifold"], [(0.7, 0.7, 0.7)], str(sp), unit=unit, schema=schema)
+        step_rec = {
+            "writer": kernel.name,
+            "unit": unit,
+            "schema": schema,
+            "header": step_header(sp.read_text(encoding="utf-8", errors="replace")),
+        }
+
+    return {
+        "ok": bool(chk.valid and sol_valid and sol_closed and len(m_solids) >= len(cells)),
+        "glued": glued,
+        "shape_type": bk.shape_type(merged),
+        "cells_in": len(cells),
+        "solids_out": len(m_solids),
+        "valid": bool(chk.valid and sol_valid),
+        "all_cells_closed": sol_closed,
+        "shared_internal_faces": shared_faces,
+        "boundary_faces": boundary_faces,
+        "multi_faces": multi_faces,
+        "volume_in": vol_in,
+        "volume_out": vol_out,
+        "volume_rel": abs(vol_out - vol_in) / vol_in if vol_in else 0.0,
+        "max_tolerance": float(bk.max_tolerance(merged)),
+        "brep": str(brep_path) if brep_path is not None else None,
+        "step": step_rec,
+    }
+
+
 __all__ = [
     "UNIT_M",
     "bodies_step_bytes",
     "export_bodies_step",
+    "export_fused_manifold_step",
+    "export_nonmanifold_partition",
     "flatten_step",
     "name_products",
     "product_bases",

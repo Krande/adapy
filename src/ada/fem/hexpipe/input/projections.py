@@ -653,6 +653,8 @@ def angled_projections(
                 uv0 = np.array(c[:2], float)
                 uvs.append((uv0, uv0 + m * np.array([float(d @ fx.x), float(d @ fx.y)])))
                 out.setdefault("deep" + key, []).append(min(s_o, s_i))
+                out.setdefault("deep_n" + key, []).append(min(s_o, s_i) * abs(den))
+                out.setdefault("inner" + key, []).append(max(s_i, 0.0))
             out.update({"mv" + key: mv, "pro" + key: pro, "lo" + key: lo, "uv" + key: uvs, "d" + key: ds[0]})
         e = out["loA"][1] - out["loA"][0]
         L = float(np.linalg.norm(e))
@@ -667,6 +669,7 @@ def angled_projections(
         out.update(line={"point": out["loA"][0].tolist(), "direction": e.tolist(), "length": ov}, nAo=nAo, nBo=nBo)
         out["need"] = max(out["mvA"] + out["mvB"])
         out["trim"] = max(out["proA"] + out["proB"])
+        out["inner_gap"] = max(out["innerA"] + out["innerB"], default=0.0)
         return out
 
     def apply_kink(a, i, j, b, k, l, g, source, feature=None, notes=(), force=False):
@@ -712,9 +715,19 @@ def angled_projections(
                 state.record_veto("kink_extension", [a, b], what, rec["locator"])
                 state.adj[-1].update(source=source, edges=rec["edges"], kink_line=rec["kink_line"])
                 return False
-            if g["need"] > rc.angled_tol:
-                why_not = f"the slide {g['need'] * 1e3:.2f} mm exceeds angled_tol {rc.angled_tol * 1e3:.1f} mm"
-            elif any((x, c) in done for x, cs_ in ((a, (i, j)), (b, (k, l))) for c in cs_):
+            miter_lim = (
+                max(rc.angled_tol, min(2.0 * rc.angled_tol, 1.5 * max(fa.t, fb.t)))
+                if g.get("inner_gap", g["need"]) <= rc.angled_tol
+                else rc.angled_tol
+            )
+            if g["need"] > miter_lim:
+                why_not = f"the slide {g['need'] * 1e3:.2f} mm exceeds angled_tol {miter_lim * 1e3:.1f} mm"
+            elif any(
+                (x, c) in done
+                for x, cs_, mvs in ((a, (i, j), g["mvA"]), (b, (k, l), g["mvB"]))
+                if max(mvs) > 1e-6
+                for c in cs_
+            ):
                 why_not = "a corner of an edge is already projected"
             else:
                 c_ = third(a, b, g["uvA"]) or third(b, a, g["uvB"])
@@ -732,22 +745,109 @@ def angled_projections(
                 }
             )
             return False
-        for x, cs_, uvs, pro, n_o, fy, oy, other in (
-            (a, (i, j), g["uvA"], g["proA"], g["nBo"], fb, g["oB"], b),
-            (b, (k, l), g["uvB"], g["proB"], g["nAo"], fa, g["oA"], a),
+        # Capture pre-slide outer/inner corner positions before moving so any perpendicular web plate
+        # sandwiched against a kinked plate can follow the kink extension cleanly.
+        pre_kink = []
+        for x, cs_, uvs, mvs, ox, other, oy, o_cs, o_uvs in (
+            (a, (i, j), g["uvA"], g["mvA"], g["oA"], b, g["oB"], (k, l), g["uvB"]),
+            (b, (k, l), g["uvB"], g["mvB"], g["oB"], a, g["oA"], (i, j), g["uvA"]),
         ):
-            keep, drop = end_cutters(x, *cs_)
-            if drop:
-                P[x].cutters = keep
-                what += f"; {len(drop)} end-preparation cutter(s) of {short_name(x)} at the edge dropped"
-            cs = list(P[x].corners)
-            for ci, (_uv0, uv1) in zip(cs_, uvs):
-                cs[ci] = (float(uv1[0]), float(uv1[1])) + tuple(cs[ci][2:])
-                done.add((x, ci))
-            P[x].corners = cs
+            if max(mvs) > 1e-6:
+                fx, fy = F[x], F[other]
+                pre_kink.append(
+                    (
+                        x,
+                        other,
+                        fx.w(*uvs[0][0], fx.t if ox else 0.0),
+                        fx.w(*uvs[1][0], fx.t if ox else 0.0),
+                        fx.w(*uvs[0][1], fx.t if ox else 0.0),
+                        fx.w(*uvs[1][1], fx.t if ox else 0.0),
+                        fy.planes()[1 - oy],
+                        fy.w(*o_uvs[0][1], 0.0 if oy else fy.t),
+                        fy.w(*o_uvs[1][1], 0.0 if oy else fy.t),
+                    )
+                )
+        for x, cs_, uvs, mvs, pro, n_o, fy, oy, other in (
+            (a, (i, j), g["uvA"], g["mvA"], g["proA"], g["nBo"], fb, g["oB"], b),
+            (b, (k, l), g["uvB"], g["mvB"], g["proB"], g["nAo"], fa, g["oA"], a),
+        ):
+            if max(mvs) > 1e-6:
+                keep, drop = end_cutters(x, *cs_)
+                if drop:
+                    P[x].cutters = keep
+                    what += f"; {len(drop)} end-preparation cutter(s) of {short_name(x)} at the edge dropped"
+                cs = list(P[x].corners)
+                for ci, (_uv0, uv1) in zip(cs_, uvs):
+                    cs[ci] = (float(uv1[0]), float(uv1[1])) + tuple(cs[ci][2:])
+                    done.add((x, ci))
+                P[x].corners = cs
             if max(pro) > 1e-7:
                 d_o = fy.planes()[oy][1]
                 state.kink_trims.append((x, n_o.tolist(), float(d_o if oy else -d_o), other))
+        # Carry any perpendicular web plate whose notched corner sat on the pre-slide outer corner
+        # of the kinked plate and whose adjacent corner lay on the partner plate's inner face.
+        for x, other, p0_old, p1_old, p0_new, p1_new, (ni_y, di_y), qi0_new, qi1_new in pre_kink:
+            fx, fy = F[x], F[other]
+            e_old = p1_old - p0_old
+            L_old = float(np.linalg.norm(e_old))
+            if L_old < 1e-6:
+                continue
+            e_dir = e_old / L_old
+            for w in plate_names:
+                if w in (a, b):
+                    continue
+                fw = F[w]
+                if abs(float(fw.n @ fx.n)) > rc.perp or abs(float(fw.n @ fy.n)) > rc.perp:
+                    continue
+                if abs(abs(float(fw.n @ e_dir)) - 1.0) > rc.par:
+                    continue
+                # Check that web plate w is adjacent along e_dir (within its thickness of x's edge)
+                w_lo = float(fw.n @ fw.o) + fw.z0
+                w_hi = w_lo + fw.t
+                x_s = sorted((float(fw.n @ p0_old), float(fw.n @ p1_old)))
+                if w_hi < x_s[0] - 2e-3 or w_lo > x_s[1] + 2e-3:
+                    continue
+                wcs = list(P[w].corners)
+                nw = len(wcs)
+                changed_w = False
+                for ci in range(nw):
+                    if len(wcs[ci]) > 2 and wcs[ci][2]:
+                        continue
+                    Pw = fw.w(wcs[ci][0], wcs[ci][1], fw.t / 2.0)
+                    # Distance in plane perpendicular to fw.n from Pw to pre-slide outer kink line
+                    dp_old = Pw - p0_old
+                    dp_perp = dp_old - float(dp_old @ fw.n) * fw.n
+                    if float(np.linalg.norm(dp_perp)) > 2e-3:
+                        continue
+                    # Move ci to new outer kink line (projected onto w's plane)
+                    uv_outer = fw.uv(p0_new)
+                    wcs[ci] = (float(uv_outer[0]), float(uv_outer[1])) + tuple(wcs[ci][2:])
+                    changed_w = True
+                    # If an adjacent corner sits on the partner's inner face (notched kink corner),
+                    # carry it to the partner's new inner kink corner so the web stays flush.
+                    for cj in ((ci - 1) % nw, (ci + 1) % nw):
+                        if len(wcs[cj]) > 2 and wcs[cj][2]:
+                            continue
+                        Pj = fw.w(wcs[cj][0], wcs[cj][1], fw.t / 2.0)
+                        if abs(float(ni_y @ Pj - di_y)) <= 2e-3 and float(np.linalg.norm(Pj - Pw)) <= max(fx.t, fy.t) * 2.5:
+                            uv_inner = fw.uv(qi0_new)
+                            wcs[cj] = (float(uv_inner[0]), float(uv_inner[1])) + tuple(wcs[cj][2:])
+                    break
+                if changed_w:
+                    P[w].corners = wcs
+                    state.adj.append(
+                        {
+                            "kind": "kink_extension",
+                            "bodies": [short_name(w), short_name(x), short_name(other)],
+                            "source": "auto",
+                            "max_move": float(np.linalg.norm((p0_new - p0_old) - float((p0_new - p0_old) @ fw.n) * fw.n)),
+                            "locator": p0_new.tolist(),
+                            "why": (
+                                f"web plate {short_name(w)} corner carried with kink extension of "
+                                f"{short_name(x)} onto {short_name(other)}"
+                            ),
+                        }
+                    )
         rec["why"] = what
         state.adj.append(rec)
         return True
@@ -846,9 +946,22 @@ def angled_projections(
                 continue
             nb_ = len(P[b].corners)
             for k in range(nb_):
-                g = kink(a, i, j, b, k, (k + 1) % nb_)
-                if g and g["need"] <= limit and min(g["deepA"] + g["deepB"]) >= -past and g["trim"] <= past:
-                    out.append((g["need"], b, k, (k + 1) % nb_, g))
+                l = (k + 1) % nb_
+                g = kink(a, i, j, b, k, l)
+                if not g or g["need"] > limit or g["trim"] > past:
+                    continue
+                # If partner edge (b, k, l) already slid to the kink line for a coplanar sibling
+                # (so mvB == 0), allow deepB up to -limit so the remaining sibling slides onto it too.
+                # Otherwise bound normal penetration (deep_n) by -past so acute-angle kinks are not
+                # rejected solely by the 1/sin(theta) projection factor.
+                ok_a = min(g["deep_nA"]) >= -past and min(g["deepA"]) >= -limit
+                ok_b = (
+                    min(g["deepB"]) >= -limit
+                    if ((b, k, l) in forced_edges and max(g["mvB"]) <= 1e-6)
+                    else (min(g["deep_nB"]) >= -past and min(g["deepB"]) >= -limit)
+                )
+                if ok_a and ok_b:
+                    out.append((g["need"], b, k, l, g))
         return sorted(out, key=lambda t: t[0])
 
     for op in [o for o in projections if o.get("op") == "extend_and_fuse"]:
@@ -944,14 +1057,19 @@ def angled_projections(
             if (a, i, j) in forced_edges:
                 continue
             for _need, b, k, l, g in kink_candidates(a, i, j, 2 * rc.angled_tol, rc.overlap)[:1]:
-                if plate_names.index(b) < ia or (b, k, l) in forced_edges:
+                if (plate_names.index(b) < ia and max(g["mvB"]) > 1e-6) or (
+                    (b, k, l) in forced_edges and max(g["mvB"]) > 1e-6
+                ):
                     continue
                 if carry(a, i, j, b, k, l):
                     g = kink(a, i, j, b, k, l)
                     if g is None:
                         continue
                 if apply_kink(a, i, j, b, k, l, g, "auto"):
-                    forced_edges.update({(a, i, j), (b, k, l)})
+                    if max(g["mvA"]) > 1e-6:
+                        forced_edges.add((a, i, j))
+                    if max(g["mvB"]) > 1e-6:
+                        forced_edges.add((b, k, l))
 
     for a in names:
         fa, pa = F[a], P[a]
@@ -992,11 +1110,22 @@ def angled_projections(
                 k = 0 if float(fb.n @ di) > 0 else 1
                 nb, db = fb.planes()[k]
                 ok, need = True, 0.0
-                fpb = footprint(P[b], rc.angled_tol)
-                fpb0 = footprint(P[b], 1e-6)
+                slides = []
                 for ci, d in ((i, di), (j, dj)):
                     X, s_mid, ext = slide(a, ci, d, b, k)
-                    if not all(
+                    tot = s_mid + ext
+                    lead = (s_mid - ext) * abs(float(nb @ d))
+                    if not (tot > ANG_MIN_MOVE and -fb.t - 1e-9 <= lead <= rc.tol):
+                        ok = False
+                        break
+                    slides.append((X, s_mid, ext, d, tot))
+                    need = max(need, tot)
+                if not ok:
+                    continue
+                fpb = footprint(P[b], rc.angled_tol)
+                fpb0 = footprint(P[b], 1e-6)
+                for X, s_mid, _ext, d, _tot in slides:
+                    if not fpb.contains(Point(*fb.uv(X + s_mid * d))) or not all(
                         fpb0.contains(
                             Point(
                                 *fb.uv(
@@ -1010,20 +1139,101 @@ def angled_projections(
                     ):
                         ok = False
                         break
-                    tot = s_mid + ext
-                    lead = (s_mid - ext) * abs(float(nb @ d))
-                    if not (
-                        tot > ANG_MIN_MOVE
-                        and -fb.t - 1e-9 <= lead <= rc.tol
-                        and fpb.contains(Point(*fb.uv(X + s_mid * d)))
-                    ):
-                        ok = False
-                        break
-                    need = max(need, tot)
                 if ok and (best is None or need < best[0]):
                     best = (need, b, k)
             if best:
                 apply_one(a, i, j, best[1], best[2], di, dj, "auto")
+            elif pa.cutters and kernel is not None:
+                # Even when the raw outline already reaches/penetrates a partner plate face (so no
+                # corner slide is needed), drop any weld-preparation bevel cutter sitting directly
+                # along that joint edge segment so the plates fuse cleanly over their full thickness.
+                bk = kernel.backend
+                seg_v = uj - ui
+                seg_l = float(np.linalg.norm(seg_v))
+                seg_e = seg_v / seg_l
+                keep_, drop_ = [], []
+                for c_brep in pa.cutters:
+                    try:
+                        c_pts3 = np.asarray(bk.vertex_points(bk.deserialize_brep(c_brep)), float).reshape(-1, 3)
+                        c_uv = np.array([fa.uv(p) for p in c_pts3])
+                        rel = c_uv - ui
+                        perp = np.abs(rel[:, 0] * seg_e[1] - rel[:, 1] * seg_e[0])
+                        along = rel @ seg_e
+                        on_seg = (
+                            float(perp.max()) <= END_CUT_REACH
+                            and float(along.min()) >= -END_CUT_REACH
+                            and float(along.max()) <= seg_l + END_CUT_REACH
+                            and float(along.max() - along.min()) >= 0.8 * seg_l
+                        )
+                    except Exception:  # noqa: BLE001
+                        on_seg = False
+                    (drop_ if on_seg else keep_).append(c_brep)
+                if drop_:
+                    hit_b = None
+                    for b in names:
+                        if b == a:
+                            continue
+                        fb = F[b]
+                        c = abs(float(fa.n @ fb.n))
+                        if c <= rc.perp or 1.0 - c <= rc.par:
+                            continue
+                        if (
+                            min(abs(float(fb.n @ di)), abs(float(fb.n @ dj))) < ANG_SIN_MIN
+                            or float(fb.n @ di) * float(fb.n @ dj) < 0
+                        ):
+                            continue
+                        k = 0 if float(fb.n @ di) > 0 else 1
+                        nb, db = fb.planes()[k]
+                        fpb0 = footprint(P[b], 1e-4)
+                        ok = True
+                        min_lead = 1e9
+                        for ci, d in ((i, di), (j, dj)):
+                            X, s_mid, ext = slide(a, ci, d, b, k)
+                            if not all(
+                                fpb0.contains(
+                                    Point(
+                                        *fb.uv(
+                                            X
+                                            + sg * fa.t / 2.0 * fa.n
+                                            + (s_mid - sg * fa.t / 2.0 * float(nb @ fa.n) / float(nb @ d)) * d
+                                        )
+                                    )
+                                )
+                                for sg in (-1, 1)
+                            ):
+                                ok = False
+                                break
+                            tot = s_mid + ext
+                            lead = (s_mid - ext) * abs(float(nb @ d))
+                            if not (tot <= ANG_MIN_MOVE and -fb.t - 1e-9 <= lead <= rc.tol):
+                                ok = False
+                                break
+                            min_lead = min(min_lead, lead)
+                        if ok:
+                            hit_b = (b, k, min_lead)
+                            break
+                    if hit_b is not None:
+                        b, k, min_lead = hit_b
+                        if not state.is_vetoed("end_cutter_removed", a, b):
+                            pa.cutters = keep_
+                            if min_lead < -EXACT:
+                                state.forced_overlaps.add((a, b))
+                            mid0 = (fa.w(*ui, fa.t / 2.0) + fa.w(*uj, fa.t / 2.0)) / 2.0
+                            state.adj.append(
+                                {
+                                    "kind": "end_cutter_removed",
+                                    "source": "auto",
+                                    "bodies": [short_name(a), short_name(b)],
+                                    "edge": {"corners": [i, j], "mid": mid0.tolist()},
+                                    "cutters_dropped": len(drop_),
+                                    "max_move": 0.0,
+                                    "locator": mid0.tolist(),
+                                    "why": (
+                                        f"{len(drop_)} end-preparation cutter(s) of {short_name(a)} at edge {i}-{j} "
+                                        f"meeting {short_name(b)} face {k} dropped so the plates fuse over full thickness"
+                                    ),
+                                }
+                            )
 
 
 def _spec_face(p: WorkPlate, loc, normal=None, tol: float = 2e-3):

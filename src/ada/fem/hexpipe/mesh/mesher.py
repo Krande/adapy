@@ -19,13 +19,14 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..classify.topo_sweep import MAX_MOVE_REL, SweepRule, classify_rounds
+from ..classify.prism import best_prism, candidate_dirs
+from ..classify.topo_sweep import MAX_MOVE_REL, SweepRule, classify_rounds, topo_prism
 from ..classify.topology import CellTopology
 from ..geom.facade import POINT_ON, Kernel
 from ..models import CellOutcome, Cut, CutSource, MeshReport
 from .export import SECOND, raise_order, write_inp
 from .gmsh_session import gmsh_session
-from .quality import _EDGES, conformity, quality_report, scaled_jacobian, skin_groups
+from .quality import _EDGES, conformity, scaled_jacobian, skin_groups
 from .refusals import refine_cuts
 from .sweep_mesher import Mesher, _dist
 
@@ -68,6 +69,7 @@ class MeshCell:
     volume: float
     centroid: np.ndarray
     sweep_dir: tuple | None = None
+    bbox: np.ndarray | None = None
 
 
 @dataclass
@@ -165,7 +167,16 @@ def _load(kernel: Kernel, bodies: dict):
         shapes += sh
         cells += [b] * len(sh)
     mp = kernel.mass_props(shapes) if shapes else None
-    out = [MeshCell(i, b, float(mp.volumes[i]), np.asarray(mp.centroids[i], float)) for i, b in enumerate(cells)]
+    out = [
+        MeshCell(
+            i,
+            b,
+            float(mp.volumes[i]),
+            np.asarray(mp.centroids[i], float),
+            bbox=np.asarray(mp.bboxes[i], float),
+        )
+        for i, b in enumerate(cells)
+    ]
     return shapes, out
 
 
@@ -229,6 +240,8 @@ def interface_check(
     on_of=None,
     shared_pairs=None,
     on_shared=None,
+    face_filter=None,
+    cad_boxes=None,
 ) -> tuple[dict, dict]:
     """The strict node check after meshing; returns ({(a, b): element faces without partner}, stats).
     ``meshed``: {cell id: (bbox lo, bbox hi)}.
@@ -266,13 +279,44 @@ def interface_check(
                 bad[(a, b)] = int(on.sum())
     elif len(C) and len(meshed) >= 2:
         P = C + eps * N
-        for b, (lo, hi) in sorted(meshed.items()):
-            cand = np.nonzero(np.all(P >= lo - eps, axis=1) & np.all(P <= hi + eps, axis=1) & (own != b))[0]
-            if not len(cand):
+        # Pre-group boundary face probes by owner cell and filter by pairwise cell-bbox overlap
+        # (O(K^2) vectorized in NumPy) so each cell only probes faces from spatially overlapping cells.
+        order = np.argsort(own, kind="mergesort")
+        s_own = own[order]
+        s_P = P[order]
+        u_own, starts = np.unique(s_own, return_index=True)
+        ends = np.append(starts[1:], len(s_own))
+        by_owner = {int(c): (int(st), int(en)) for c, st, en in zip(u_own.tolist(), starts.tolist(), ends.tolist())}
+        cids = sorted(meshed)
+        los = np.array([meshed[c][0] for c in cids], float)
+        his = np.array([meshed[c][1] for c in cids], float)
+        pad = 2.0 * eps
+        for idx_b, b in enumerate(cids):
+            lo, hi = los[idx_b], his[idx_b]
+            ov = np.all(los <= hi + pad, axis=1) & np.all(his >= lo - pad, axis=1)
+            ov[idx_b] = False
+            nb_slices = [by_owner[cids[j]] for j in np.nonzero(ov)[0] if cids[j] in by_owner]
+            if not nb_slices:
                 continue
-            ins = np.asarray(inside_of(b)(P[cand]), bool)
+            c_lo, c_hi = (cad_boxes[b][0] - 1e-9, cad_boxes[b][1] + 1e-9) if (cad_boxes and b in cad_boxes) else (lo - eps, hi + eps)
+            cand_parts = []
+            for st, en in nb_slices:
+                sl_P = s_P[st:en]
+                m = np.all(sl_P >= c_lo, axis=1) & np.all(sl_P <= c_hi, axis=1)
+                if m.any():
+                    cand_parts.append(np.nonzero(m)[0] + st)
+            if not cand_parts:
+                continue
+            cand = np.concatenate(cand_parts)
+            if face_filter is not None and len(cand):
+                near_b = face_filter(b, s_P[cand])
+                if not near_b.any():
+                    continue
+                cand = cand[near_b]
+            ins = np.asarray(inside_of(b)(s_P[cand]), bool)
             for i in cand[ins]:
-                key = (min(int(own[i]), b), max(int(own[i]), b))
+                a = int(s_own[i])
+                key = (min(a, b), max(a, b))
                 bad[key] = bad.get(key, 0) + 1
     stats.update({"pairs_mismatched": len(bad), "faces_without_partner": int(sum(bad.values()))})
     return bad, stats
@@ -334,8 +378,22 @@ def mesh_cells(
     tol = min(tol, MAX_MOVE_REL * ht)
     rule = rule or SweepRule.from_mesh_config(o)
     dir_of = {}
+    auto_dirs = max(int(cfg.classify.dirs), 6)
     for c in cells:
-        d = dirs.get(c.body)
+        if c.body in dirs:
+            d = dirs[c.body]
+        else:
+            d = None
+            pr = best_prism(
+                topo,
+                c.id,
+                face_dirs=auto_dirs,
+                fallback_vt=tol,
+                max_source_faces=o.max_source_faces,
+                rule=rule,
+            )
+            if np.linalg.norm(pr.d) > 0.5:
+                d = tuple(float(x) for x in pr.d)
         c.sweep_dir = None if d is None else tuple(float(x) for x in d)
         dir_of[c.id] = (
             None if d is None else np.asarray(d, float),
@@ -345,6 +403,56 @@ def mesh_cells(
     vt, tps, why_not, forced, forced_info = classify_rounds(
         topo, dir_of, None, tol, lsize, o.element_size, o.min_layers, o.ar_inplane, o.short_edge_rel, vetoed, rule=rule
     )
+    # Fallback direction search for cells refused because caps meet in a kink edge or lack end faces along d
+    # (e.g. triangular bevel wedges that sweep cleanly along their shared kink edge or another face normal).
+    for cid, why in list(why_not.items()):
+        if not (
+            "kink: the caps meet in an edge" in why
+            or "no end faces along d" in why
+            or (by_id[cid].body not in dirs)
+        ):
+            continue
+        old_d = dir_of[cid][0]
+        cands = []
+        # 1. Shared straight edge directions between non-parallel planar faces (kink / bevel axis)
+        edge_f = defaultdict(list)
+        for f in topo.faces_of(cid):
+            if topo.faces[f].planar and topo.faces[f].normal is not None:
+                for e in topo.faces[f].edges:
+                    edge_f[e].append(f)
+        for e, fs in edge_f.items():
+            if len(fs) == 2:
+                n1, n2 = topo.faces[fs[0]].normal, topo.faces[fs[1]].normal
+                if abs(float(np.dot(n1, n2))) < 0.999:
+                    eo = topo.edges[e]
+                    if eo.kind == "line" and eo.start is not None and eo.end is not None:
+                        v_e = np.asarray(eo.end, float) - np.asarray(eo.start, float)
+                        ln = float(np.linalg.norm(v_e))
+                        if ln > 1e-6:
+                            cands.append((ln, v_e / ln))
+        cands.sort(key=lambda x: -x[0])
+        try_dirs = [u for _, u in cands[:4]] + list(candidate_dirs(topo, cid, face_dirs=auto_dirs))
+        uniq_dirs = []
+        for u in try_dirs:
+            u = np.asarray(u, float)
+            ln = float(np.linalg.norm(u))
+            if ln < 0.5:
+                continue
+            u = u / ln
+            if old_d is not None and abs(float(np.dot(u, old_d / np.linalg.norm(old_d)))) > 0.999:
+                continue
+            if not any(abs(float(np.dot(u, w))) > 0.999 for w in uniq_dirs):
+                uniq_dirs.append(u)
+        for u in uniq_dirs:
+            tp_alt = topo_prism(vt, cid, u, vetoed=vetoed)
+            if tp_alt.ok:
+                by_id[cid].sweep_dir = tuple(float(x) for x in u)
+                dir_of[cid] = (u, cid, None)
+                tps[cid] = tp_alt
+                why_not.pop(cid, None)
+                if hasattr(vt, "failed"):
+                    vt.failed.pop(cid, None)
+                break
     vt.sampler = sampler
     t_vt = time.perf_counter() - t0
     tps_all = {**getattr(vt, "failed", {}), **tps}
@@ -405,6 +513,13 @@ def mesh_cells(
                 for k_, var_ in enumerate(ladder):
                     if var_ is not None and len(var_) > 3 and not M.last_fresh:
                         break  # (the source cap is a neighbour's: nothing of this cell's to mesh again)
+                    if (
+                        last_exc is not None
+                        and ("free cap mesh" in str(last_exc) or getattr(M, "last_sharp", False))
+                        and var_ is not None
+                        and not (len(var_) > 3 and var_[3] == "tri")
+                    ):
+                        continue
                     M.cap_variant = var_
                     try:
                         try:
@@ -424,7 +539,12 @@ def mesh_cells(
                         if last_exc is None or (var_ is not None and len(var_) > 3 and "swept elements" in str(exc)):
                             last_exc = exc  # (the reason reported: the first, or the retry's last = after the repair)
                         if "swept elements" not in str(exc) or ("too stretched" in str(exc) and len(ladder) > 1):
-                            break  # (stretched elements come from the seeds on the cap's edges: no cap mesh cures them)
+                            if "free cap mesh" in str(exc) and var_ is None and o.cell_retry and o.cell_retry_tri:
+                                # On a free-cap meshing failure, skip quad Blossom retries and try only
+                                # the fast triangle fallback cap.
+                                pass
+                            else:
+                                break  # (stretched elements come from the seeds on the cap's edges: no cap mesh cures them)
                     finally:
                         M.cap_variant = None
                 if last_exc is not None:
@@ -475,15 +595,46 @@ def mesh_cells(
     def on_shared(pair):
         return _on_faces(topo, shared_fids[pair], eps)
 
+    # Fast face-proximity pre-filter for geometric interface_check: a probe point stepped eps off
+    # another cell's face can only enter cell b if it lies within 4*eps of at least one face of b.
+    face_filter_cache: dict = {}
+
+    def face_filter(b_id, P):
+        fn = face_filter_cache.get(b_id)
+        if fn is None:
+            fn = _on_faces(topo, topo.faces_of(b_id), 4.0 * eps, plane_tol=4.0 * eps)
+            face_filter_cache[b_id] = fn
+        return fn(P)
+
     chk: dict = {}
     # the strict node check is ENFORCED: of two cells whose shared face does not match node for node, the
     # smaller one is taken out of the mesh (recorded), and the check is made again
     for _ in range(4):
-        meshed = {}
-        for i in meshed_ids:
-            sel = [b[1][b[2] == i] for b in blocks.values()]
-            X = pos_all[np.unique(np.concatenate([s.ravel() for s in sel]))]
-            meshed[i] = (X.min(0), X.max(0))
+        # Group cell node coordinates in O(N) instead of scanning every element per cell
+        cell_lo: dict[int, np.ndarray] = {}
+        cell_hi: dict[int, np.ndarray] = {}
+        for _ids, conn, cid in blocks.values():
+            if not len(cid):
+                continue
+            order = np.argsort(cid, kind="mergesort")
+            s_cid = cid[order]
+            s_conn = conn[order]
+            uniq_c, starts = np.unique(s_cid, return_index=True)
+            ends = np.append(starts[1:], len(s_cid))
+            for ci, st_i, en_i in zip(uniq_c.tolist(), starts.tolist(), ends.tolist()):
+                if ci not in meshed_ids:
+                    continue
+                X = pos_all[s_conn[st_i:en_i].ravel()]
+                lo, hi = X.min(0), X.max(0)
+                if ci in cell_lo:
+                    cell_lo[ci] = np.minimum(cell_lo[ci], lo)
+                    cell_hi[ci] = np.maximum(cell_hi[ci], hi)
+                else:
+                    cell_lo[ci], cell_hi[ci] = lo, hi
+        meshed = {i: (cell_lo[i], cell_hi[i]) for i in meshed_ids if i in cell_lo}
+        cad_boxes = {
+            i: (by_id[i].bbox[:3], by_id[i].bbox[3:]) for i in meshed if by_id[i].bbox is not None
+        }
         bad, chk = interface_check(
             blocks,
             pos_all,
@@ -494,6 +645,8 @@ def mesh_cells(
             on_of=on_of,
             shared_pairs=shared_pairs,
             on_shared=on_shared,
+            face_filter=face_filter,
+            cad_boxes=cad_boxes,
         )
         if not bad:
             break
@@ -513,28 +666,50 @@ def mesh_cells(
         }
         blocks = {k: b for k, b in blocks.items() if len(b[0])}
         meshed_ids -= drop
+    t_iface = time.perf_counter() - t0
     used = np.unique(np.concatenate([b[1].ravel() for b in blocks.values()])) if blocks else np.zeros(0, np.int64)
     node_ids = used.astype(np.int64)
     nodes = pos_all[node_ids].reshape(-1, 3)
     stats: dict = {}
-    stats.update(quality_report(blocks, node_ids, nodes))
-    # the outer surface: virtual faces bounding one cell
-    nface = defaultdict(int)
-    for c in cells:
-        for vf in {vt.vface[f] for f in topo.faces_of(c.id) if vt.vface.get(f) is not None}:
-            nface[vf] += 1
-    outer_area = sum(topo.face_area(vt.vf_face[k]) for k, n in nface.items() if n == 1)
-    stats["conformity"] = conformity(blocks, node_ids, nodes, outer_area)
-    stats["interface_mesh_check"] = chk
-    stats["removed_nonconformal"] = removed_nc
+    # Single pass for quality_report + overall distributions + per-cell element volumes
+    el_counts = {k: int(len(v[0])) for k, v in blocks.items()}
+    el_total = sum(el_counts.values()) or 1
+    stats["elements"] = el_counts
+    stats["hex_fraction"] = sum(n for k, n in el_counts.items() if k.startswith("hex")) / el_total
+    by_type = {}
     sj, ar, mvol = [], [], defaultdict(float)
     for name, (_ids, conn, cid) in blocks.items():
         tp_ = "hex" if name.startswith("hex") else "wedge"
         P = pos_all[conn]
-        sj.append(scaled_jacobian(tp_, P))
+        sj_b = scaled_jacobian(tp_, P)
         e = np.asarray(_EDGES[tp_])
         L = np.linalg.norm(P[:, e[:, 0]] - P[:, e[:, 1]], axis=2)
-        ar.append(L.max(1) / np.maximum(L.min(1), 1e-30))
+        ar_b = L.max(1) / np.maximum(L.min(1), 1e-30)
+        by_type[name] = {
+            "scaled_jacobian": {
+                "min": float(sj_b.min()),
+                "p1": float(np.percentile(sj_b, 1)),
+                "p5": float(np.percentile(sj_b, 5)),
+                "median": float(np.median(sj_b)),
+                "max": float(sj_b.max()),
+            }
+            if len(sj_b)
+            else {},
+            "scaled_jacobian_below_0.2": int((sj_b < 0.2).sum()),
+            "inverted": int((sj_b <= 0).sum()),
+            "aspect_ratio": {
+                "min": float(ar_b.min()),
+                "p1": float(np.percentile(ar_b, 1)),
+                "p5": float(np.percentile(ar_b, 5)),
+                "median": float(np.median(ar_b)),
+                "max": float(ar_b.max()),
+            }
+            if len(ar_b)
+            else {},
+            "aspect_ratio_above_10": int((ar_b > 10).sum()),
+        }
+        sj.append(sj_b)
+        ar.append(ar_b)
         if tp_ == "hex":  # volume by the triple product at the centre (exact for parallelepipeds)
             a = P[:, [1, 2, 5, 6]].mean(1) - P[:, [0, 3, 4, 7]].mean(1)
             b_ = P[:, [2, 3, 6, 7]].mean(1) - P[:, [0, 1, 4, 5]].mean(1)
@@ -546,8 +721,21 @@ def mesh_cells(
                     "ij,ij->i", np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]), P[:, 3:6].mean(1) - P[:, 0:3].mean(1)
                 )
             )
-        for ci, x in zip(cid.tolist(), ev.tolist()):
-            mvol[ci] += x
+        if len(cid):
+            u_c, inv_c = np.unique(cid, return_inverse=True)
+            sums = np.bincount(inv_c, weights=ev)
+            for ci, x in zip(u_c.tolist(), sums.tolist()):
+                mvol[ci] += x
+    stats["by_type"] = by_type
+    # the outer surface: virtual faces bounding one cell
+    nface = defaultdict(int)
+    for c in cells:
+        for vf in {vt.vface[f] for f in topo.faces_of(c.id) if vt.vface.get(f) is not None}:
+            nface[vf] += 1
+    outer_area = sum(topo.face_area(vt.vf_face[k]) for k, n in nface.items() if n == 1)
+    stats["conformity"] = conformity(blocks, node_ids, nodes, outer_area)
+    stats["interface_mesh_check"] = chk
+    stats["removed_nonconformal"] = removed_nc
     sj = np.concatenate(sj) if sj else np.zeros(0)
     ar = np.concatenate(ar) if ar else np.zeros(0)
     stats["distributions"] = {
@@ -583,11 +771,14 @@ def mesh_cells(
     stats["cap_retries"] = cap_retries
     stats["sweep_info"] = per_cell
     stats["mesher"] = "toposweep"
+    t_qual = time.perf_counter() - t0
     stats["timings"] = {
         "topology": round(t_topo, 2),
         "virtual_topology": round(t_vt - t_topo, 2),
         "classify_seed": round(t_seed - t_vt, 2),
         "sweep": round(t_sweep - t_seed, 2),
+        "interface_check": round(t_iface - t_sweep, 2),
+        "quality": round(t_qual - t_iface, 2),
     }
     unmeshed = [c.id for c in cells if c.id not in meshed_ids]
     for v in unmeshed:

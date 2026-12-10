@@ -156,6 +156,7 @@ def partition(
     fresh: bool = False,
     vetoed: list | None = None,
     procs: int | None = None,
+    pool: _Pool | None = None,
 ) -> PartitionRun:
     """Partition ``bodies`` (``{name: cells BREP text}``). ``dirs``: the sweep direction per body
     (None: a solid without one); ``rank``: the body rank (default :func:`rank_bodies`); ``fuzzy``: the
@@ -189,7 +190,9 @@ def partition(
     cut: set = set()
     nofill: dict = {}
     retry: dict = {}
-    pool = _Pool(kernel, cfg, default_procs(cfg) if procs is None else int(procs))
+    owns_pool = pool is None
+    if owns_pool:
+        pool = _Pool(kernel, cfg, default_procs(cfg) if procs is None else int(procs))
 
     def take(res: dict, phase: str):
         _merge_stats(st, res, phase)
@@ -257,7 +260,20 @@ def partition(
                 "seconds": round(time.perf_counter() - t, 2),
             }
         )
-        return {s: r for s, (r, _e, _sec) in res.items() if r is not None}
+        def _changed(r) -> bool:
+            ii = (r.stats or {}).get("imprint") or {}
+            cells_ = ii.get("cells")
+            faces_ = ii.get("faces")
+            edges_ = ii.get("edges")
+            if cells_ and cells_[0] != cells_[1]:
+                return True
+            if faces_ and faces_[0] != faces_[1]:
+                return True
+            if edges_ and edges_[0] != edges_[1]:
+                return True
+            return bool(ii.get("overlap_given", 0.0) or ii.get("sketch_filled"))
+
+        return {s: r for s, (r, _e, _sec) in res.items() if r is not None and _changed(r)}
 
     def dirof(s):
         return None if dirs.get(s) is None else tuple(float(x) for x in dirs[s])
@@ -405,7 +421,8 @@ def partition(
             )
             ph["sweep"] = ss["seconds"]
     finally:
-        pool.close()
+        if owns_pool:
+            pool.close()
     return PartitionRun(
         {s: v["cells"] for s, v in state.items()},
         {s: v["bbox"].tolist() for s, v in state.items()},

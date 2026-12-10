@@ -91,8 +91,12 @@ RUN_FILES: dict[str, str] = {
     # utils/partition/meshVol.ts): nodes and per-cell element blocks.
     "mesh.vol.bin": "application/octet-stream",
     "input.glb": "model/gltf-binary",
+    # The adjusted/healed input solids before partitioning, for the Adjusted solids pane.
+    "input_adjusted.glb": "model/gltf-binary",
     # The input bodies' topology with stable face / edge / vertex ids (``attrs.sid``).
     "input_topo.glb": "model/gltf-binary",
+    # The adjusted input bodies' topology with stable face / edge / vertex ids (``attrs.sid``).
+    "input_adjusted_topo.glb": "model/gltf-binary",
     # The input as STEP, and the regularised input (what the engine partitioned, with the record
     # of what was changed): read by the CAE bridge.
     "input.step": "model/step",

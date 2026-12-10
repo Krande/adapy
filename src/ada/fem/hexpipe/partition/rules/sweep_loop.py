@@ -113,14 +113,16 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
     def forget(ids):
         for t in ids:
             geoms.pop(t, None)
+            done_cells.discard(t)
 
     ss = {"cuts": 0, "iterations": 0, "tried": 0, "thin_rejects": 0}
     t0 = time.perf_counter()
     cusp_seen: set = set()
+    done_cells: set[int] = set()
     for it in range(iters):
         progress = 0
         for cell in list(state.ids()):
-            if cell not in state.ids():
+            if cell not in state.ids() or cell in done_cells:
                 continue
             if soft_ and time.perf_counter() - t0 > soft_:
                 ss["budget_stop"] = f"stopped after {time.perf_counter() - t0:.0f} s"
@@ -158,9 +160,11 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
             cg = geom(cell)
             pr = cg.prism(d)
             if pr.caps_match:
+                done_cells.add(cell)
                 continue
             P = cg.samples()
             if not len(P):
+                done_cells.add(cell)
                 continue
             arcs_, akeys, ckeys = [], [], []
             if arc_on and (ob_ < 0 or ss.get("arc_cuts", 0) < ob_):
@@ -184,6 +188,7 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
                 return None
 
             resolved: set = set()
+            did_split = False
             i_ = -1
             while i_ + 1 < len(cands_):
                 i_ += 1
@@ -239,7 +244,10 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
                         ss["arc_cuts"] = ss.get("arc_cuts", 0) + 1
                     ss["cuts"] += 1
                     progress += 1
+                    did_split = True
                     break
+            if not did_split:
+                done_cells.add(cell)
         ss["iterations"] = it + 1
         if not progress or ss.get("budget_stop"):
             break

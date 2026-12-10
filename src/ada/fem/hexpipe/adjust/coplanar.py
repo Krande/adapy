@@ -461,10 +461,17 @@ def _gate(be, body: _Body, new, affected: list[int], fmove: dict[int, float], cf
         return "face_count", 0.0
     if min(be.area(f) for f in be.faces(new)) <= 1e-12:
         return "zero_area_face", 0.0
+    try:
+        tol0 = float(be.max_tolerance(body.shape))
+        tol1 = float(be.max_tolerance(new))
+        if tol1 > max(5e-6, 2.0 * tol0):
+            return "rebuild_failed", 0.0
+    except Exception:  # noqa: BLE001
+        pass
     v0, v1 = be.volume(body.shape), be.volume(new)
     dv = v1 - v0
     swept = sum(body.infos[fi].area * fmove.get(fi, 0.0) for fi in affected)
-    if abs(dv) > cfg.coplanar_volume_rtol * abs(v0) or abs(dv) > swept + 1e-7 * abs(v0):
+    if abs(dv) > cfg.coplanar_volume_rtol * abs(v0) or abs(dv) > 2.0 * swept + 1e-5 * abs(v0):
         return "volume_change", dv
     return None, dv
 
@@ -478,22 +485,24 @@ def _moved_verts(body: _Body, t: dict | None) -> np.ndarray:
     return new
 
 
-def _drift(a: _Body, b: _Body, ta: dict | None, tb: dict | None, contacts: list, contact: float) -> bool:
-    """True when two vertices of a face contact between bodies ``a`` and ``b`` (``contacts``: the
-    face pairs in contact) that were within ``contact`` of each other end up further apart (each
-    body moved its vertex along its own faces: the interface would no longer match)."""
+def _drift(a: _Body, b: _Body, ta: dict | None, tb: dict | None, contacts: list, contact: float) -> tuple[set[int], set[int]]:
+    """Return ``(drifting_vids_in_a, drifting_vids_in_b)`` where two vertices of a face contact
+    between bodies ``a`` and ``b`` that were within ``contact`` of each other end up further apart."""
     fa = {fi for x, y in contacts for (bx, fi), (by, _) in ((x, y), (y, x)) if bx == a.name and by == b.name}
     fb = {fi for x, y in contacts for (bx, fi), (by, _) in ((x, y), (y, x)) if bx == b.name and by == a.name}
     va = sorted({v for fi in fa for v in a.face_vids[fi]})
     vb = sorted({v for fi in fb for v in b.face_vids[fi]})
     if not va or not vb:
-        return False
+        return set(), set()
     before = np.linalg.norm(a.verts[va][:, None, :] - b.verts[vb][None, :, :], axis=2)
     ia, ib = np.nonzero(before <= contact)
     if not len(ia):
-        return False
+        return set(), set()
     after = np.linalg.norm(_moved_verts(a, ta)[va][ia] - _moved_verts(b, tb)[vb][ib], axis=1)
-    return bool(np.any(after > before[ia, ib] + 1e-7))
+    bad = np.nonzero(after > before[ia, ib] + 1e-7)[0]
+    if not len(bad):
+        return set(), set()
+    return {va[int(ia[k])] for k in bad}, {vb[int(ib[k])] for k in bad}
 
 
 def _has_replace(be, bodies: dict[str, _Body]) -> bool:
@@ -518,9 +527,19 @@ def _native_trial(be, body: _Body, plan: dict[int, tuple[np.ndarray, float]], cf
     """Move each planned face of ``body`` onto its plane with ``replace_face_planes`` and gate the
     result. ``why`` is ``"native_failed"`` when the kernel cannot move a face (the caller falls back
     to the vertex path), else a refusal of :data:`REFUSALS` or None."""
+    items = [(fi, (d * n, n)) for fi, (n, d) in sorted(plan.items())]
     try:  # (every face of the body in one kernel rebuild)
-        new = be.replace_face_planes(body.shape, [(fi, (d * n, n)) for fi, (n, d) in sorted(plan.items())], 1e-7)
+        new = be.replace_face_planes(body.shape, items, 1e-7)
     except Exception as e:  # noqa: BLE001 (NotImplementedError, ValueError or a kernel failure)
+        if len(items) > 1:
+            bad_faces = []
+            for fi, pl_arg in items:
+                try:
+                    be.replace_face_planes(body.shape, [(fi, pl_arg)], 1e-7)
+                except Exception:  # noqa: BLE001
+                    bad_faces.append(fi)
+            if 0 < len(bad_faces) < len(items):
+                return {"why": "native_partial", "bad_faces": bad_faces, "error": f"{type(e).__name__}: {e}"[:160]}
         return {"why": "native_failed", "error": f"{type(e).__name__}: {e}"[:160]}
     out = {"why": None, "shape": new, "pairs": [], "max_move": 0.0, "dv": 0.0, "path": "native"}
     try:
@@ -550,8 +569,21 @@ def _native_trial(be, body: _Body, plan: dict[int, tuple[np.ndarray, float]], cf
     if out["max_move"] > cfg.coplanar_max_move:
         out["why"] = "move_limit"
         return out
-    fmove = {fi: _dev(body.face_pts[fi], n, d) for fi, (n, d) in plan.items()}
+    fmove = {fi: max(_dev(body.face_pts[fi], n, d), out["max_move"]) for fi, (n, d) in plan.items()}
     out["why"], out["dv"] = _gate(be, body, new, sorted(plan), fmove, cfg)
+    if out["why"] == "rebuild_failed" and len(items) > 1:
+        tol0 = float(be.max_tolerance(body.shape))
+        tol_lim = max(5e-6, 2.0 * tol0)
+        bad_faces = []
+        for fi, pl_arg in items:
+            try:
+                cand = be.replace_face_planes(body.shape, [(fi, pl_arg)], 1e-7)
+                if float(be.max_tolerance(cand)) > tol_lim:
+                    bad_faces.append(fi)
+            except Exception:  # noqa: BLE001
+                bad_faces.append(fi)
+        if 0 < len(bad_faces) < len(items):
+            return {"why": "native_partial", "bad_faces": bad_faces, "error": "edge tolerance exceeded 5 um"}
     return out
 
 
@@ -692,7 +724,11 @@ def snap_coplanar(
                 if key not in cache:
                     cache[key] = _native_trial(be, info[name], plan, acfg)
                 t = cache[key]
-                if t["why"] == "native_failed":
+                if t["why"] == "native_partial":
+                    for fi in t["bad_faces"]:
+                        withdraw((name, fi), "rebuild_failed")
+                    failed = True
+                elif t["why"] == "native_failed":
                     vertex_only[name] = t["error"]  # again on the vertex path
                     failed = True
                 elif t["why"] is not None:
@@ -759,14 +795,24 @@ def snap_coplanar(
                         after = k.classify(sy, np.array([q for _, q in pairs]))
                         if np.any((after == POINT_IN) & (before != POINT_IN)):
                             victim = (x, "overlap")
-                if victim is None and _drift(info[a], info[b], trial.get(a), trial.get(b), face_contacts, contact):
-                    victim = (b if b in trial else a, "interface_mismatch")
+                if victim is None:
+                    da, db_ = _drift(info[a], info[b], trial.get(a), trial.get(b), face_contacts, contact)
+                    if da or db_:
+                        vname = b if b in trial else a
+                        dvids = db_ if vname == b else da
+                        vfaces = {fi for vid in dvids for fi in info[vname].vert_faces[vid] if (vname, fi) in planned}
+                        victim = (vname, "interface_mismatch", vfaces or None)
         if victim is None:
             break
-        name, why = victim
-        reverted[name] = why
-        for fk in [fk for fk in planned if fk[0] == name]:
-            withdraw(fk, why)
+        name, why = victim[0], victim[1]
+        vfaces = victim[2] if len(victim) > 2 else None
+        if vfaces:
+            for fi in sorted(vfaces):
+                withdraw((name, fi), why)
+        else:
+            reverted[name] = why
+            for fk in [fk for fk in planned if fk[0] == name]:
+                withdraw(fk, why)
 
     # 4. records
     for cl, members in zip(clusters, members_of):

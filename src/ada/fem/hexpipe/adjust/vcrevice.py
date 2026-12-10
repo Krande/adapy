@@ -57,8 +57,8 @@ def _wedge(a: dict, b: dict, mouth: float):
     if rn < 1e-12:
         return None
     r /= rn
-    pa = [p for p in a["V"] if -1e-6 <= float((p - b["V"][0]) @ b["n"]) <= mouth]
-    pb = [p for p in b["V"] if -1e-6 <= float((p - a["V"][0]) @ a["n"]) <= mouth]
+    pa = [p for p in a["V"] if -ROOT_TOL <= float((p - b["V"][0]) @ b["n"]) <= mouth]
+    pb = [p for p in b["V"] if -ROOT_TOL <= float((p - a["V"][0]) @ a["n"]) <= mouth]
     if not pa or not pb:
         return None
     ia = float((a["V"] @ r).min()), float((a["V"] @ r).max())
