@@ -157,6 +157,27 @@ async def api_procedural_list(
     return JSONResponse({"models": out})
 
 
+async def _resolve_template_doc(ctx: RestContext, slug: str, spec: dict) -> dict | None:
+    """The full doc for one advertised template spec: inline (an OLD worker, or the local
+    transport, which always carries it) when it has one, else resolved from the registry's
+    doc store by its ``doc_ref`` (a NEW worker's heartbeat -- see ``worker/registration.py``
+    and ``JobQueue.put_template_doc``/``get_template_doc``). ``None`` when neither is usable
+    -- a ref this process cannot resolve, or a row with no doc at all -- which the caller
+    reads as "omit this template", never as a 500."""
+    doc = spec.get("doc")
+    if isinstance(doc, dict):
+        return doc
+    doc_ref = spec.get("doc_ref")
+    if not isinstance(doc_ref, str) or not doc_ref:
+        return None
+    try:
+        doc = await ctx.queue.get_template_doc(doc_ref)
+    except Exception:
+        logger.exception("procedural templates: failed reading doc_ref %r for %r", doc_ref, slug)
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
 @router.get("/scopes/{scope}/procedural-templates")
 async def api_procedural_templates(
     request: Request,
@@ -171,19 +192,34 @@ async def api_procedural_templates(
     so a template appears exactly while a worker that can build it is up, and
     vanishes when that pool goes offline. Each carries the ``doc`` committed
     verbatim on instantiate (for a non-default engine, a thin routing
-    document the engine expands at compile time). No DB rows are involved."""
+    document the engine expands at compile time). No DB rows are involved.
+
+    A worker's heartbeat row carries either the doc inline (an older worker, or the local
+    transport) or a ``doc_ref`` into the registry's doc store (a worker new enough to keep
+    its heartbeat row small -- see ``worker/registration.py``); :func:`_resolve_template_doc`
+    reads either shape. A ref this process cannot resolve drops that one template, logged,
+    rather than failing the whole listing."""
     # Union across live workers, keyed by slug (last writer wins). Scope is
     # only an access gate here — the templates themselves are worker-global.
     specs = await ctx.jobs.advertised_specs("procedural_template_specs")
-    templates = [
-        {
-            "id": slug,
-            "name": s.get("name") or slug,
-            "engine": s.get("engine") or "adapy-default",
-            "doc": s.get("doc") if isinstance(s.get("doc"), dict) else {},
-        }
-        for slug, s in specs.items()
-    ]
+    templates = []
+    for slug, s in specs.items():
+        doc = await _resolve_template_doc(ctx, slug, s)
+        if doc is None:
+            logger.warning(
+                "procedural templates: could not resolve a doc for %r (doc_ref=%r); omitting it",
+                slug,
+                s.get("doc_ref"),
+            )
+            continue
+        templates.append(
+            {
+                "id": slug,
+                "name": s.get("name") or slug,
+                "engine": s.get("engine") or "adapy-default",
+                "doc": doc,
+            }
+        )
     return JSONResponse({"templates": templates})
 
 

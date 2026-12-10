@@ -20,6 +20,7 @@ safe.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
 import uuid
@@ -27,6 +28,7 @@ from dataclasses import asdict, dataclass
 from typing import Callable
 
 import nats
+from nats.errors import MaxPayloadError
 from nats.js.api import ConsumerConfig, RetentionPolicy, StreamConfig
 from nats.js.errors import (
     BadRequestError,
@@ -156,6 +158,34 @@ class QueueDisabled(RuntimeError):
 
 class MissingTransportDependency(RuntimeError):
     """A connection option needs a package this environment does not have."""
+
+
+class TemplateDocTooLarge(RuntimeError):
+    """Raised by :meth:`JobQueue.put_template_doc` when a procedural template's ``doc`` alone
+    -- before any KV publish framing -- would not fit in one value under this connection's
+    :attr:`JobQueue.max_payload`. The caller's call to make (see
+    ``worker/registration.py``): log the template it belongs to and leave it out of the
+    heartbeat, rather than fail the whole registration over one oversized template."""
+
+    def __init__(self, size: int, limit: int):
+        self.size = size
+        self.limit = limit
+        super().__init__(f"{size} bytes exceeds the {limit} byte per-KV-value limit")
+
+
+def _canonical_json_bytes(value: object) -> bytes:
+    """A stable JSON encoding: sorted keys, no incidental whitespace, so the SAME content
+    always encodes to the SAME bytes regardless of dict insertion order."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+
+
+def template_doc_ref(doc: dict) -> str:
+    """The content hash a procedural template's ``doc`` is addressed by in the registry's
+    doc store (:meth:`JobQueue.put_template_doc` / :meth:`JobQueue.get_template_doc`): sha256
+    of the doc's canonical JSON. The SAME doc content -- from different workers, or the same
+    worker's repeated heartbeats -- hashes to the SAME ref and so shares one KV key; a changed
+    doc gets a new one."""
+    return hashlib.sha256(_canonical_json_bytes(doc)).hexdigest()
 
 
 #: Optional packages ``nats-py`` imports lazily, and what each one buys.
@@ -304,6 +334,11 @@ class JobQueue:
         self._mirrors: dict[str, KvMirror] = {}
         # id(bucket handle) -> monotonic time of this process's last write.
         self._last_write: dict[int, float] = {}
+        # doc_hash -> doc, warmed by a successful put_template_doc/get_template_doc. A busy
+        # /procedural-templates poll then resolves every ``doc_ref`` it has already seen
+        # without a KV round trip. Unbounded: the templates a fleet advertises are few and
+        # change rarely, so this never grows into something worth evicting from.
+        self._template_doc_cache: dict[str, dict] = {}
 
     # --- lifecycle ---------------------------------------------------
 
@@ -311,6 +346,19 @@ class JobQueue:
     def registry_bucket(self) -> str:
         """Bucket the worker registry lives in — the jobs bucket unless split out."""
         return self._cfg.registry_kv_bucket or self._cfg.kv_bucket
+
+    @property
+    def max_payload(self) -> int:
+        """The connected server's configured max NATS payload (mirrors
+        ``nats.aio.client.Client.max_payload``) -- nats-py's own pre-handshake default (1 MiB)
+        when this queue has not connected (or is a test double with no ``_nc``). Used to keep
+        any one KV value this process writes -- a registration row, a stored template doc --
+        clear of the limit ``nats.errors.MaxPayloadError`` enforces."""
+        if self._nc is not None:
+            return self._nc.max_payload
+        from nats.aio.client import DEFAULT_MAX_PAYLOAD_SIZE
+
+        return DEFAULT_MAX_PAYLOAD_SIZE
 
     @property
     def registry_is_separate(self) -> bool:
@@ -1325,8 +1373,26 @@ class JobQueue:
         if bucket is None:
             return
         key = f"{self._WORKER_KEY_PREFIX}{worker_id}"
+        payload = json.dumps(info).encode("utf-8")
         self._wrote(bucket)
-        await bucket.put(key, json.dumps(info).encode("utf-8"))
+        try:
+            await bucket.put(key, payload)
+        except MaxPayloadError:
+            # Name the actual number, not just "too big": this is the exact support ticket a
+            # 801 kB ``procedural_template_specs`` field once caused (the heartbeat row went
+            # over the server's default 1 MB max_payload and the worker never showed online).
+            # ``worker/registration.py`` keeps that one field small now, but the next
+            # advertised field someone adds unbounded hits this same wall, and this is the log
+            # line that says so instead of a bare "registration failed".
+            logger.error(
+                "queue: registration row for worker %s is %d bytes, over the server's "
+                "max_payload of %d bytes -- some advertised field grew too large, so this "
+                "worker will not show as online until it shrinks",
+                worker_id,
+                len(payload),
+                self.max_payload,
+            )
+            raise
 
     async def unregister_worker(self, worker_id: str) -> None:
         """Drop the worker entry. Best-effort — called from the worker's
@@ -1423,6 +1489,91 @@ class JobQueue:
                 await self.unregister_worker(wid)
                 pruned += 1
         return pruned
+
+    # --- procedural template doc store --------------------------------
+    #
+    # A worker's heartbeat advertises each procedural template as {slug, name, engine,
+    # doc_ref} (``worker/registration.py``) rather than carrying its full ``doc`` inline --
+    # a plugin registering many sizeable templates otherwise pushes the registration row
+    # past the server's max_payload (see ``register_worker`` above). The doc itself is
+    # stored once per CONTENT, under the sha256 of its canonical JSON
+    # (:func:`template_doc_ref`), in the registry bucket -- the same one ``register_worker``
+    # writes rows to -- so identical docs from several workers, or repeated heartbeats of the
+    # same worker, share one key, and a changed doc gets a new one.
+    #
+    # No TTL/max_age applies to either KV bucket this queue creates (see ``connect``'s
+    # ``create_key_value`` calls), and ``purge_completed_jobs`` only ever touches job
+    # records -- so once stored, a doc stays readable for the life of the bucket, with no
+    # expiry for a live worker's advertisement to race.
+
+    _TEMPLATE_DOC_KEY_PREFIX = "__meta_template_doc__"
+    #: Headroom below ``max_payload`` left for the KV publish's own framing (subject,
+    #: headers): a doc serialized to exactly ``max_payload`` bytes would still be refused
+    #: once wrapped in the ``$KV.<bucket>.<key>`` message that carries it.
+    _TEMPLATE_DOC_HEADROOM_BYTES = 4096
+
+    async def put_template_doc(self, doc_hash: str, doc: dict) -> bool:
+        """Store ``doc`` under its content hash ``doc_hash`` (:func:`template_doc_ref`) in the
+        registry bucket. Idempotent and safe to call repeatedly with the SAME content -- a
+        slow re-affirmation, several workers advertising the same template -- since it writes
+        the same key every time.
+
+        Returns False when there is no registry bucket to write to, or the write itself
+        failed (logged, non-fatal: the caller still advertises the ref, and a later
+        successful write of the same content -- this worker's or another's -- makes it
+        resolvable). Raises :class:`TemplateDocTooLarge` when the doc alone cannot fit one KV
+        value -- the caller's (``worker/registration.py``) to catch and act on; this method
+        does not decide what happens to a template that does not fit.
+        """
+        bucket = self._registry_bucket_handle
+        if bucket is None:
+            return False
+        payload = _canonical_json_bytes(doc)
+        limit = self.max_payload - self._TEMPLATE_DOC_HEADROOM_BYTES
+        if len(payload) > limit:
+            raise TemplateDocTooLarge(len(payload), limit)
+        self._template_doc_cache[doc_hash] = doc
+        key = f"{self._TEMPLATE_DOC_KEY_PREFIX}{doc_hash}"
+        try:
+            self._wrote(bucket)
+            await bucket.put(key, payload)
+        except Exception:
+            logger.exception("queue: could not store template doc %s", doc_hash)
+            return False
+        return True
+
+    async def get_template_doc(self, doc_hash: str) -> dict | None:
+        """The doc :meth:`put_template_doc` stored under ``doc_hash``, served from this
+        process's cache once seen (a busy ``/procedural-templates`` poll then resolves every
+        ref it has already seen without a KV round trip). ``None`` when there is no registry
+        bucket, the key does not exist (a stale or never-written ref), or the stored value is
+        not a JSON object -- the caller (``routes/procedural_models.py``) reads that as
+        "unresolvable", logs it, and leaves the template out rather than failing the request.
+        """
+        cached = self._template_doc_cache.get(doc_hash)
+        if cached is not None:
+            return cached
+        bucket = self._registry_bucket_handle
+        if bucket is None:
+            return None
+        key = f"{self._TEMPLATE_DOC_KEY_PREFIX}{doc_hash}"
+        try:
+            entry = await bucket.get(key)
+        except (KeyNotFoundError, BucketNotFoundError):
+            return None
+        except Exception:
+            logger.exception("queue: could not read template doc %s", doc_hash)
+            return None
+        if entry.value is None:
+            return None
+        try:
+            doc = json.loads(entry.value.decode("utf-8"))
+        except ValueError:
+            return None
+        if not isinstance(doc, dict):
+            return None
+        self._template_doc_cache[doc_hash] = doc
+        return doc
 
     # --- consumer side (called from worker) --------------------------
 
@@ -1566,8 +1717,10 @@ __all__ = [
     "Job",
     "JobQueue",
     "QueueDisabled",
+    "TemplateDocTooLarge",
     "capability_token",
     "is_poison_aborted",
+    "template_doc_ref",
     "write_finished",
     "write_progress",
     "MAX_CAPABILITY_TOKEN_LEN",

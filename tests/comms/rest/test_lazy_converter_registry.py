@@ -94,6 +94,7 @@ from ada.comms.rest.worker.registration import build_registration
 
 class _Queue:
     payload = {}
+    docs = {}
 
     async def set_meta(self, *a, **k):
         return None
@@ -103,6 +104,13 @@ class _Queue:
 
     async def register_worker(self, worker_id, payload):
         _Queue.payload = payload
+
+    async def put_template_doc(self, doc_hash, doc):
+        _Queue.docs[doc_hash] = doc
+        return True
+
+    async def get_template_doc(self, doc_hash):
+        return _Queue.docs.get(doc_hash)
 
 
 async def _main():

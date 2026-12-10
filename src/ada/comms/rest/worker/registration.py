@@ -10,6 +10,8 @@ import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 
+from nats.errors import MaxPayloadError
+
 from ada.config import logger
 
 from ..converter import ConverterRegistry
@@ -24,8 +26,14 @@ from .advertise import (
     _advertised_specs,
     _capture_worker_packages,
     _gate_advertised_engines,
+    _template_heartbeat_specs,
 )
-from .pools import _declared_capabilities, _worker_id, licensed_pools
+from .pools import (
+    BUS_HEARTBEAT_SECONDS,
+    _declared_capabilities,
+    _worker_id,
+    licensed_pools,
+)
 
 
 @dataclass
@@ -495,8 +503,10 @@ async def build_registration(queue: JobQueue) -> Registration:
     )
     # Structural blueprints, advertised PER ENGINE (each spec carries its ``engine``).
     procedural_blueprints = _advertised_specs("procedural blueprints", "ada.topo_model", "procedural_blueprint_specs")
-    # Start-from templates for the viewer's "New model from template" dropdown.
-    procedural_templates = _advertised_specs("procedural templates", "ada.topo_model", "procedural_template_specs")
+    # Start-from templates for the viewer's "New model from template" dropdown. The heartbeat
+    # carries each one's doc_ref, not its (possibly large) doc -- see _template_heartbeat_specs.
+    procedural_templates_full = _advertised_specs("procedural templates", "ada.topo_model", "procedural_template_specs")
+    procedural_templates = await _template_heartbeat_specs(queue, procedural_templates_full)
     # Per-engine capability flags (e.g. ``supports_grouping``) gating engine-specific UI.
     procedural_engines = _advertised_specs(
         "procedural engine capabilities", "ada.topo_model", "procedural_engine_specs"
@@ -574,6 +584,18 @@ async def build_registration(queue: JobQueue) -> Registration:
     # Clash checkers: the ENGINES a check can be routed to, each owning some of the passes above.
     clash_checkers = _clash_checkers_for_heartbeat(capabilities)
 
+    # How often `_publish_registration` re-affirms the template docs (re-runs
+    # _template_heartbeat_specs, which re-hashes and re-PUTs each one) rather than reusing the
+    # list `build_registration` already stored them under. Neither KV bucket carries a
+    # TTL/max_age (see JobQueue.connect), so a doc stored once stays readable for the
+    # bucket's life with nothing to race -- this is not what keeps it there. It only guards
+    # the rarer case of a doc going missing from UNDER a live advertisement (the registry
+    # bucket recreated, a key removed by hand): a slow cadence catches that within an hour
+    # without re-hashing a few dozen sizeable docs on every 15s tick, which is the per-heartbeat
+    # cost this whole change exists to avoid.
+    _TEMPLATE_DOC_REFRESH_EVERY_TICKS = max(1, round(3600.0 / BUS_HEARTBEAT_SECONDS))
+    _template_heartbeat_tick = 0
+
     async def _publish_registration() -> bool:
         """Publish the registration; return whether it reached the bus.
 
@@ -582,6 +604,10 @@ async def build_registration(queue: JobQueue) -> Registration:
         caller tell a blip from a connection that is never coming back; see
         BUS_HEARTBEAT_FAILURE_LIMIT.
         """
+        nonlocal procedural_templates, _template_heartbeat_tick
+        _template_heartbeat_tick += 1
+        if _template_heartbeat_tick % _TEMPLATE_DOC_REFRESH_EVERY_TICKS == 0:
+            procedural_templates = await _template_heartbeat_specs(queue, procedural_templates_full)
         try:
             await queue.register_worker(
                 worker_id,
@@ -619,6 +645,10 @@ async def build_registration(queue: JobQueue) -> Registration:
                     "last_heartbeat": time.time(),
                 },
             )
+        except MaxPayloadError:
+            # Already logged -- with the oversized row's actual byte count -- inside
+            # JobQueue.register_worker; logging it again here would just repeat the number.
+            return False
         except Exception:
             logger.exception("worker: register_worker failed (non-fatal)")
             return False
