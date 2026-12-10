@@ -314,3 +314,56 @@ def test_vcrevice_fills_with_micron_root_overlap(kernel):
     for nm in ("base", "angled"):
         sh = bk.deserialize_brep(out_breps[nm])
         assert bk.is_valid(sh) and bk.shell_closed(sh)
+
+
+def test_project_tilted_concave_arc_to_cylindrical_solid(kernel):
+    """A tilted plate with a concave circular cutout extends into a vertical cylinder and trims onto it."""
+    bk = kernel.backend
+    from ada.geom import Geometry
+    from ada.geom.placement import Axis2Placement3D
+    from ada.geom.solids import Cylinder
+
+    r_cyl = 0.306
+    geom = Geometry(
+        "pipe",
+        Cylinder(Axis2Placement3D((0.0, 0.0, 0.0), axis=Y, ref_direction=X), radius=r_cyl, height=0.5),
+    )
+    solid_breps = {"pipe": bk.serialize(bk.build(geom))}
+    # Plate tilted 3.5 deg around Z (normal = (-sin 3.5, cos 3.5, 0)), with a 38-deg concave arc
+    # wrapping around the X>0 side of the cylinder (angles -19 deg .. +19 deg in XZ).
+    tilt = math.radians(3.5)
+    n_p = (-math.sin(tilt), math.cos(tilt), 0.0)
+    x_p = (math.cos(tilt), math.sin(tilt), 0.0)
+    # y_p = n_p x x_p = (0, 0, -1), so local (u, v) maps roughly to (x, -z)
+    half = math.radians(19.0)
+    # Put outer z=t face tangent to R=r_cyl at endpoints (u = r_cyl * cos(half), v = +- r_cyl * sin(half));
+    # because the plate is tilted 3.5 deg, its z=0 face pulls ~1.5 mm away from the cylinder.
+    t_p = 0.025
+    u_end = r_cyl * math.cos(half) + t_p * math.sin(tilt)
+    v_end = r_cyl * math.sin(half)
+    u_apex = r_cyl / math.cos(half) + t_p * math.sin(tilt)
+    plate = PlateSpec(
+        name="cheek",
+        origin=(0.0, 0.15, 0.0),
+        xdir=x_p,
+        normal=n_p,
+        thickness=t_p,
+        corners=(
+            (0.80, -0.25),
+            (u_end, -v_end),
+            (u_apex, 0.0, r_cyl),
+            (u_end, v_end),
+            (0.80, 0.25),
+        ),
+    )
+    rc = reconstruct_input([plate], [SolidSpec("pipe", solid_breps["pipe"])], kernel, HexPipeConfig())
+    assert any(r["kind"] == "angled_projection" for r in rc.adjustments)
+    assert any(r["kind"] == "solid_end_trim" for r in rc.adjustments)
+    sh = bk.deserialize_brep(rc.body_breps["cheek"])
+    assert bk.is_valid(sh) and bk.shell_closed(sh)
+    cyl_faces = [f for f, fi in zip(bk.faces(sh), bk.face_infos(sh)) if fi.kind == "cylinder"]
+    assert cyl_faces
+    # Every vertex on the trimmed cylindrical cutout must now lie on the vertical cylinder R=r_cyl
+    pts = np.vstack([np.asarray(bk.vertex_points(f), float).reshape(-1, 3) for f in cyl_faces])
+    rad = np.hypot(pts[:, 0], pts[:, 2])
+    assert float(np.abs(rad - r_cyl).max()) < 1e-4

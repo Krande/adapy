@@ -599,6 +599,114 @@ def project_plates_to_solids(
                     ),
                 }
             )
+        # Tilted concave-arc projection: when a plate tilted slightly (>0.25 deg) relative to a solid's
+        # cylinder axis has a circular cutout fillet (r > 0) wrapping around that cylinder, the extruded
+        # arc pulls away on one face of the plate by ~t*sin(tilt). Extend the arc + adjacent straight
+        # legs slightly inside the cylinder and trim cleanly with the exact solid cylinder surface.
+        nc = len(cs)
+        if s_cyls and nc >= 5:
+            cos_tilt_max = math.cos(math.radians(0.25))
+            for k in range(nc):
+                r_arc = float(cs[k][2]) if len(cs[k]) > 2 else 0.0
+                if r_arc <= 1e-3:
+                    continue
+                i_prev = (k - 1) % nc
+                i_next = (k + 1) % nc
+                i_pp = (k - 2) % nc
+                i_nn = (k + 2) % nc
+                if (len(cs[i_prev]) > 2 and abs(cs[i_prev][2]) > 1e-9) or (
+                    len(cs[i_next]) > 2 and abs(cs[i_next][2]) > 1e-9
+                ):
+                    continue
+                u_prev = np.array(cs[i_prev][:2], float)
+                u_next = np.array(cs[i_next][:2], float)
+                u_apex = np.array(cs[k][:2], float)
+                u_pp = np.array(cs[i_pp][:2], float)
+                u_nn = np.array(cs[i_nn][:2], float)
+                d2_prev = u_prev - u_pp
+                d2_next = u_next - u_nn
+                lp, ln = float(np.linalg.norm(d2_prev)), float(np.linalg.norm(d2_next))
+                if lp < 1e-6 or ln < 1e-6:
+                    continue
+                d2_prev, d2_next = d2_prev / lp, d2_next / ln
+                d3_prev = d2_prev[0] * fa.x + d2_prev[1] * fa.y
+                d3_next = d2_next[0] * fa.x + d2_next[1] * fa.y
+                end_pts = [
+                    fa.w(u_prev[0], u_prev[1], 0.0),
+                    fa.w(u_prev[0], u_prev[1], fa.t),
+                    fa.w(u_next[0], u_next[1], 0.0),
+                    fa.w(u_next[0], u_next[1], fa.t),
+                ]
+                P_apex_m = fa.w(u_apex[0], u_apex[1], 0.5 * fa.t)
+                best_arc = None
+                for cy in s_cyls:
+                    R_c = float(cy["radius"])
+                    if abs(r_arc - R_c) > 0.015:
+                        continue
+                    ax = cy["axis"]
+                    cos_t = abs(float(fa.n @ ax))
+                    if not (0.85 <= cos_t <= cos_tilt_max):
+                        continue
+                    ts = [float(pt @ ax) for pt in end_pts]
+                    if max(ts) < cy["t_min"] - 0.01 or min(ts) > cy["t_max"] + 0.01:
+                        continue
+                    rs = []
+                    for pt in end_pts:
+                        rel = pt - cy["center"]
+                        rs.append(float(np.linalg.norm(rel - float(rel @ ax) * ax)))
+                    min_r, max_r = min(rs), max(rs)
+                    if not (R_c - 3e-3 <= min_r <= R_c + 2e-3 and R_c + 2e-4 <= max_r <= R_c + 1e-2):
+                        continue
+                    rel_a = P_apex_m - cy["center"]
+                    rv_a = rel_a - float(rel_a @ ax) * ax
+                    r_apex = float(np.linalg.norm(rv_a))
+                    if r_apex <= R_c + 1e-3:
+                        continue
+                    # Both outer legs must advance inward toward the cylinder axis
+                    rel_p = end_pts[0] - cy["center"]
+                    rv_p = rel_p - float(rel_p @ ax) * ax
+                    rel_n = end_pts[2] - cy["center"]
+                    rv_n = rel_n - float(rel_n @ ax) * ax
+                    if float(d3_prev @ (rv_p / max(float(np.linalg.norm(rv_p)), 1e-9))) > -0.5:
+                        continue
+                    if float(d3_next @ (rv_n / max(float(np.linalg.norm(rv_n)), 1e-9))) > -0.5:
+                        continue
+                    ext_c = min((max_r - R_c) + 4e-3, min(0.015, 0.25 * R_c))
+                    if best_arc is None or (max_r - R_c) < best_arc[0]:
+                        best_arc = (max_r - R_c, ext_c, cy, rv_a / r_apex)
+                if best_arc is not None:
+                    gap_r, ext_c, cy, r_hat_a = best_arc
+                    # Project inward radial direction into the plate 2D plane for shifting the fillet apex
+                    in_2d = np.array([-float(r_hat_a @ fa.x), -float(r_hat_a @ fa.y)], float)
+                    in_n = float(np.linalg.norm(in_2d))
+                    if in_n < 1e-6:
+                        continue
+                    in_2d /= in_n
+                    u_prev_new = u_prev + ext_c * d2_prev
+                    u_next_new = u_next + ext_c * d2_next
+                    u_apex_new = u_apex + ext_c * in_2d
+                    r_new = max(r_arc - ext_c, 0.5 * r_arc)
+                    cs[i_prev] = (float(u_prev_new[0]), float(u_prev_new[1])) + tuple(cs[i_prev][2:])
+                    cs[i_next] = (float(u_next_new[0]), float(u_next_new[1])) + tuple(cs[i_next][2:])
+                    cs[k] = (float(u_apex_new[0]), float(u_apex_new[1]), float(r_new)) + tuple(cs[k][3:])
+                    changed = True
+                    state.forced_overlaps.add((p.name, cy["body"]))
+                    pair_key = (p.name, cy["body"])
+                    if pair_key not in seen_pairs:
+                        seen_pairs.add(pair_key)
+                        trim_pairs.append((p.name, cy["body"], cy))
+                    records.append(
+                        {
+                            "kind": "angled_projection",
+                            "bodies": [short_name(p.name), short_name(cy["body"])],
+                            "max_move": float(ext_c),
+                            "locator": P_apex_m.tolist(),
+                            "why": (
+                                f"tilted concave arc corner {k} of {short_name(p.name)} extended {ext_c * 1e3:.2f} mm "
+                                f"into cylinder of solid {short_name(cy['body'])} (gap {gap_r * 1e3:.2f} mm) and trimmed flush"
+                            ),
+                        }
+                    )
         if changed:
             out.append(
                 PlateSpec(
@@ -622,17 +730,46 @@ def project_plates_to_solids(
 def trim_plates_against_solids(
     kernel: Kernel,
     bodies_map: dict[str, str],
-    trim_pairs: Sequence[tuple[str, str]],
+    trim_pairs: Sequence[tuple],
     records: list[dict],
 ) -> None:
-    """Boolean-subtract solid from each extended plate in ``trim_pairs`` in place on ``bodies_map``."""
+    """Boolean-subtract solid (or exact cylinder tool when provided as 3rd tuple element) from each
+    extended plate in ``trim_pairs`` in place on ``bodies_map``."""
     bk = kernel.backend
-    for pname, sname in trim_pairs:
+    for entry in trim_pairs:
+        pname, sname = entry[0], entry[1]
+        cyl = entry[2] if len(entry) > 2 else None
         if pname not in bodies_map or sname not in bodies_map:
             continue
         try:
             sp = bk.deserialize_brep(bodies_map[pname])
-            ss = bk.deserialize_brep(bodies_map[sname])
+            if cyl is not None:
+                from ada.geom import Geometry
+                from ada.geom.placement import Axis2Placement3D
+                from ada.geom.solids import Cylinder
+
+                ax = np.asarray(cyl["axis"], float)
+                ax = ax / float(np.linalg.norm(ax))
+                pts_p = np.asarray(bk.vertex_points(sp), float).reshape(-1, 3)
+                ts_p = pts_p @ ax
+                t_lo = float(ts_p.min()) - 0.05
+                t_hi = float(ts_p.max()) + 0.05
+                c_proj = np.asarray(cyl["center"], float)
+                c_proj = c_proj - float(c_proj @ ax) * ax
+                org_lo = c_proj + t_lo * ax
+                ref = np.cross(ax, np.array([1.0, 0.0, 0.0]) if abs(ax[0]) < 0.9 else np.array([0.0, 1.0, 0.0]))
+                ref = ref / float(np.linalg.norm(ref))
+                geom = Geometry(
+                    "trim_cyl",
+                    Cylinder(
+                        Axis2Placement3D(tuple(float(v) for v in org_lo), axis=tuple(float(v) for v in ax), ref_direction=tuple(float(v) for v in ref)),
+                        radius=float(cyl["radius"]),
+                        height=float(t_hi - t_lo),
+                    ),
+                )
+                ss = bk.build(geom)
+            else:
+                ss = bk.deserialize_brep(bodies_map[sname])
             v0 = float(bk.volume(sp))
             cut = bk.boolean(BoolOpEnum.DIFFERENCE, sp, ss)
             sols = bk.solids(cut) or ([cut] if bk.shape_type(cut) == "solid" else [])
