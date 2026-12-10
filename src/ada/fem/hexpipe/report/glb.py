@@ -19,16 +19,28 @@ from ..geom.facade import Kernel
 from ..mesh.mesher import HexMesh
 
 MESH_VOL_SCHEMA = "ada.hexpipe/mesh-vol@1"
-_NPE: dict[str, int] = {"hex8": 8, "hex20": 20, "wedge6": 6, "wedge15": 15, "tet4": 4, "tet10": 10}
-# Abaqus (C3D20/C3D15/C3D10) mid-side order -> gmsh order expected by mesh-vol@1
+_NPE: dict[str, int] = {
+    "hex8": 8,
+    "hex20": 20,
+    "wedge6": 6,
+    "wedge15": 15,
+    "pyramid5": 5,
+    "pyramid13": 13,
+    "tet4": 4,
+    "tet10": 10,
+}
+# Abaqus/VTK mid-side order -> gmsh order expected by mesh-vol@1
 _ABAQUS_TO_GMSH: dict[str, list[int]] = {
     "hex20": list(range(8)) + [8, 11, 16, 9, 17, 10, 18, 19, 12, 15, 13, 14],
     "wedge15": list(range(6)) + [6, 8, 12, 7, 13, 14, 9, 11, 10],
+    "pyramid13": [0, 1, 2, 3, 4, 5, 8, 9, 6, 10, 7, 11, 12],
     "tet10": [0, 1, 2, 3, 4, 5, 6, 7, 9, 8],
 }
 _EL_FACES: dict[str, list[tuple[int, ...]]] = {
     "hex": [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)],
     "wedge": [(0, 2, 1), (3, 4, 5), (0, 1, 4, 3), (1, 2, 5, 4), (2, 0, 3, 5)],
+    "pyramid": [(0, 3, 2, 1), (0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4)],
+    "tet": [(0, 2, 1), (0, 1, 3), (1, 2, 3), (2, 0, 3)],
 }
 
 
@@ -370,7 +382,7 @@ def mesh_glb_bytes(
     pos = {int(t): i for i, t in enumerate(mesh.node_ids)}
     per_cell: dict[int, list[tuple[str, np.ndarray]]] = {}
     for etype, (_eids, conn, cids) in sorted(mesh.blocks.items()):
-        kind = "hex" if etype.startswith("hex") else "wedge" if etype.startswith("wedge") else None
+        kind = next((k for k in _EL_FACES if etype.startswith(k)), None)
         if kind is None:
             continue
         for row, c in zip(conn, cids):

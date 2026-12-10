@@ -216,11 +216,21 @@ class MeshConfig:
     seam_deg: float = _f(45.0, "TOPO_SEAM_DEG")
     flat_corner_deg: float = _f(0.0, "TOPO_FLAT_CORNER_DEG")
     min_scaled_jacobian: float = _f(0.1, "TOPO_MIN_SJ")
+    sharp_corner_min_sj: float = _f(
+        0.01,
+        None,
+        "strict-positive scaled Jacobian floor for final retry on irreducible sharp CAD corners (0 disables)",
+    )
     max_aspect_ratio: float = _f(50.0, "TOPO_MAX_AR")
     cap_precheck: bool = _f(True, "TOPO_CAP_PRECHECK")
     cap_smoothing: bool = _f(True, "TOPO_CAP_SMOOTHING")
     cell_retry: bool = _f(True, "TOPO_CELL_RETRY")
     cell_retry_tri: bool = _f(True, "TOPO_CELL_RETRY_TRI")
+    tet_fallback: bool = _f(
+        True,
+        None,
+        "conformally fill remaining non-sweepable cells with pyramid and tet elements in the final pass",
+    )
     close_gap: bool = _f(True, "TOPO_CLOSE_GAP")
     side_stack: bool = _f(True, "TOPO_SIDE_STACK")
     refine_cuts: bool = _f(True, "TOPO_REFINE_CUTS", "turn mesher refusals into cut proposals")

@@ -29,10 +29,10 @@
 export const MESH_VOL_SCHEMA = "ada.hexpipe/mesh-vol@1";
 export const MESH_VOL_MAGIC = "ADAMVOL1";
 
-export const NODES_PER_ELEMENT = { hex8: 8, hex20: 20, wedge6: 6, wedge15: 15, tet4: 4, tet10: 10 } as const;
+export const NODES_PER_ELEMENT = { hex8: 8, hex20: 20, wedge6: 6, wedge15: 15, pyramid5: 5, pyramid13: 13, tet4: 4, tet10: 10 } as const;
 export type ElementType = keyof typeof NODES_PER_ELEMENT;
 /** The corner nodes each type's faces are drawn and keyed by (gmsh order: corners first). */
-export const CORNERS: Readonly<Record<ElementType, number>> = { hex8: 8, hex20: 8, wedge6: 6, wedge15: 6, tet4: 4, tet10: 4 };
+export const CORNERS: Readonly<Record<ElementType, number>> = { hex8: 8, hex20: 8, wedge6: 6, wedge15: 6, pyramid5: 5, pyramid13: 5, tet4: 4, tet10: 4 };
 
 export interface MeshBlock {
   readonly type: ElementType;
@@ -159,11 +159,13 @@ export const MID_EDGES: Readonly<Record<NodeOrder, Readonly<Partial<Record<Eleme
   gmsh: {
     hex20: [[0, 1], [0, 3], [0, 4], [1, 2], [1, 5], [2, 3], [2, 6], [3, 7], [4, 5], [4, 7], [5, 6], [6, 7]],
     wedge15: [[0, 1], [0, 2], [0, 3], [1, 2], [1, 4], [2, 5], [3, 4], [3, 5], [4, 5]],
+    pyramid13: [[0, 1], [0, 3], [0, 4], [1, 2], [1, 4], [2, 3], [2, 4], [3, 4]],
     tet10: [[0, 1], [1, 2], [2, 0], [3, 0], [3, 2], [3, 1]],
   },
   vtk: {
     hex20: [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]],
     wedge15: [[0, 1], [1, 2], [2, 0], [3, 4], [4, 5], [5, 3], [0, 3], [1, 4], [2, 5]],
+    pyramid13: [[0, 1], [1, 2], [2, 3], [3, 0], [0, 4], [1, 4], [2, 4], [3, 4]],
     tet10: [[0, 1], [1, 2], [2, 0], [0, 3], [1, 3], [2, 3]],
   },
 };

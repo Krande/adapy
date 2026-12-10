@@ -17,12 +17,12 @@ Curved edges are sampled through ``VT.sampler`` (the CAD backend's ``edge_sample
 from __future__ import annotations
 
 import math
-from collections import defaultdict
+from collections import defaultdict, deque
 
 import numpy as np
 
 from .gmsh_session import scratch_model
-from .quality import _EDGES, scaled_jacobian
+from .quality import _EDGES, _FACES, scaled_jacobian
 
 DENSE_MAX = 1500  # inner nodes up to which the Laplace system is solved densely
 SEED_ROUNDS = 80  # balancing rounds before the cells that keep raising counts are dropped
@@ -119,7 +119,8 @@ def _even(n):
 
 def _solve_laplace(n_int, edges_ii, edges_ib, deg, rhs_b):
     """Inner values of a harmonic field: deg_i x_i - sum_j x_j = sum_b r_b. edges_ii: (m,2) inner index
-    pairs; edges_ib: (k,2) (inner index, boundary index); rhs_b: (nb, c) boundary values."""
+    pairs; edges_ib: (k,2) (inner index, boundary index); rhs_b: (nb, c) boundary values.
+    """
     c = rhs_b.shape[1]
     b = np.zeros((n_int, c))
     if len(edges_ib):
@@ -424,7 +425,15 @@ class Mesher:
     cell retry's setting for the free caps meshed next."""
 
     def __init__(
-        self, vt, cells, tps, opts, quality_fn=None, seed_balance_fn=None, laplace_fn=None, cap_repair_fn=None
+        self,
+        vt,
+        cells,
+        tps,
+        opts,
+        quality_fn=None,
+        seed_balance_fn=None,
+        laplace_fn=None,
+        cap_repair_fn=None,
     ):
         self.vt, self.cells, self.tps, self.opts = vt, cells, tps, opts
         self._quality_fn = quality_fn
@@ -455,9 +464,15 @@ class Mesher:
         nlmin = {}
         ar = o.ar_inplane
         for v, tp in self.tps.items():
-            nl = _even(max(o.min_layers, math.ceil(tp.prism.extent / lsize - 1e-9)))
+            ext = tp.prism.extent
+            # Thin sub-slices (e.g. a narrow level of a multi-layer solid) should not demand
+            # multiple layers and crush neighbouring cap edge sizes below a sane aspect ratio.
+            min_l = 1 if ext < 0.25 * lsize else o.min_layers
+            nl = max(min_l, math.ceil(ext / lsize - 1e-9))
             nlmin[v] = nl
-            s = min(o.element_size, ar * tp.prism.extent / nl)
+            s_ar = ar * ext / nl
+            s_safe = min(o.element_size, 0.5 * o.max_aspect_ratio * ext / nl)
+            s = min(o.element_size, max(s_ar, min(s_safe, 0.5 * o.element_size)))
             self.size[v] = s
             for f in tp.bottom + tp.top:
                 for loop in vt.loops[vt.vf_face[f]]:
@@ -465,7 +480,7 @@ class Mesher:
                         esize[e] = min(esize[e], s)
         base = {}
         for e in range(len(vt.ve_a)):
-            n = max(2, _even(math.ceil(vt.ve_len[e] / esize[e] - 1e-9)))
+            n = max(1, math.ceil(vt.ve_len[e] / esize[e] - 1e-9))
             if vt.ve_curve[e] is not None:
                 n = max(n, 8 if vt.ve_a[e] == vt.ve_b[e] else 2)
             base[e] = n
@@ -479,20 +494,20 @@ class Mesher:
             if rem <= 0:
                 return True
             if len(ch) == 1:
-                self.ndiv[ch[0]] += rem + (rem % 2)
+                self.ndiv[ch[0]] += rem
                 return True
-            # Distribute bulk even increments proportional to edge length in O(len(ch)) so an
-            # exponential seed cycle never stalls inside a +2 increment loop.
+            # Distribute bulk increments proportional to edge length in O(len(ch)) so an
+            # exponential seed cycle never stalls inside a +1 increment loop.
             if rem > 4 * len(ch):
                 lens = [max(float(vt.ve_len[e]), 1e-12) for e in ch]
                 ltot = sum(lens)
                 for e, le in zip(ch, lens):
                     add = int(target * le / ltot) - self.ndiv[e]
-                    if add >= 2:
-                        self.ndiv[e] += add - (add % 2)
+                    if add >= 1:
+                        self.ndiv[e] += add
             while total(ch) < target:
                 e = max(ch, key=lambda e: vt.ve_len[e] / self.ndiv[e])
-                self.ndiv[e] += 2
+                self.ndiv[e] += 1
             return True
 
         # balance the counts (only ever raised, so shared seeds take the finer requirement and it
@@ -533,6 +548,7 @@ class Mesher:
                 cell_nlmin,
                 SEED_ROUNDS,
                 max_cap,
+                1,
             )
             if res is not None:
                 self.seed_iterations = int(res["iterations"])
@@ -545,7 +561,10 @@ class Mesher:
                     self.seed_dropped[v] = (
                         "seed counts cannot be balanced (a sweep chain closes on itself with another count)"
                     )
-                    self.seed_info[v] = {"kind": "seed_cycle", "lifting": sorted(set(lifting_items), key=str)}
+                    self.seed_info[v] = {
+                        "kind": "seed_cycle",
+                        "lifting": sorted(set(lifting_items), key=str),
+                    }
                     self.tps.pop(v, None)
                 for v, tp in self.tps.items():
                     self.nl[v] = sum(self.ndiv[e] for e in tp.rails[0])
@@ -563,7 +582,10 @@ class Mesher:
                 self.seed_dropped[v] = (
                     "seed counts cannot be balanced (a sweep chain closes on itself with another count)"
                 )
-                self.seed_info[v] = {"kind": "seed_cycle", "lifting": sorted(bad_f, key=str)}
+                self.seed_info[v] = {
+                    "kind": "seed_cycle",
+                    "lifting": sorted(bad_f, key=str),
+                }
                 del self.tps[v]
         max_cap = max(600, 10 * max(base.values(), default=2))
         while True:
@@ -595,7 +617,10 @@ class Mesher:
                                 if al == 2:
                                     amplifiers.add(v)
                                     amp_edges[v].update(r)
-                    for r1, r2 in tp.rail_pairs:  # (stacked sides: a storey's two rails)
+                    for (
+                        r1,
+                        r2,
+                    ) in tp.rail_pairs:  # (stacked sides: a storey's two rails)
                         t1, t2 = total(r1), total(r2)
                         if t1 != t2:
                             src_, dst_ = (r1, r2) if t1 > t2 else (r2, r1)
@@ -650,7 +675,10 @@ class Mesher:
                 culprits = [v for v in lifting if lifted_edges[v] & hot_edges] or list(lifting)
             v = min(culprits, key=lambda v: self.cells[v].volume)
             self.seed_dropped[v] = "seed counts cannot be balanced (a sweep chain closes on itself with another count)"
-            self.seed_info[v] = {"kind": "seed_cycle", "lifting": sorted(lift_f.get(v, ()), key=str)}
+            self.seed_info[v] = {
+                "kind": "seed_cycle",
+                "lifting": sorted(lift_f.get(v, ()), key=str),
+            }
             del self.tps[v]
         for v, tp in self.tps.items():
             self.nl[v] = total(tp.rails[0])
@@ -679,7 +707,10 @@ class Mesher:
                     pieces = []
                     for x, _ in multi:
                         t0_, t1_ = sorted(
-                            (float((vt.rep[vt.ve_a[x]] - a) @ u) / L2, float((vt.rep[vt.ve_b[x]] - a) @ u) / L2)
+                            (
+                                float((vt.rep[vt.ve_a[x]] - a) @ u) / L2,
+                                float((vt.rep[vt.ve_b[x]] - a) @ u) / L2,
+                            )
                         )
                         pieces.append((t0_, t1_, self.ndiv[x]))
                     pieces.sort()
@@ -687,7 +718,9 @@ class Mesher:
                         continue
                     ts = [
                         np.linspace(
-                            max(p[0], 0.0) if i else 0.0, min(p[1], 1.0) if i < len(pieces) - 1 else 1.0, p[2] + 1
+                            max(p[0], 0.0) if i else 0.0,
+                            min(p[1], 1.0) if i < len(pieces) - 1 else 1.0,
+                            p[2] + 1,
                         )
                         for i, p in enumerate(pieces)
                     ]
@@ -743,7 +776,10 @@ class Mesher:
                 ch=ch,
                 counts=(m, len(T) - 1, n, len(R2) - 1),
             )
-        Tr, L = T[::-1], R2[::-1]  # top nodes above the bottom ones; left column upwards
+        Tr, L = (
+            T[::-1],
+            R2[::-1],
+        )  # top nodes above the bottom ones; left column upwards
         if f in self.fgrid:
             G0 = self.fgrid[f]
             for G in (G0, G0.T):
@@ -896,7 +932,8 @@ class Mesher:
         bn = sorted({n for ns in en_map.values() for n in ns})
         org = self.N.x[min(bn, key=lambda n: _ck(self.N.x[n]))]
         uv = {n: ((self.N.x[n] - org) @ e1, (self.N.x[n] - org) @ e2) for n in bn}
-        if len(loops) == 1 and self._try_structured_cap(f, loops[0], org, e1, e2, uv):
+        tri_only = bool(self.cap_variant and len(self.cap_variant) > 3 and self.cap_variant[3] == "tri")
+        if len(loops) == 1 and not tri_only and self._try_structured_cap(f, loops[0], org, e1, e2, uv):
             return
         elems = []
         with scratch_model("fb_free") as gmsh:
@@ -921,13 +958,14 @@ class Mesher:
                     lines[e] = [lt]
                     trans.append((lt, len(ns)))
                     segs.append((lt, ns))
-                elif vt.ve_curve[e] is None:  # straight with seed breakpoints: one line per pair of intervals
+                elif vt.ve_curve[e] is None:  # straight with seed breakpoints: one line per 1..2 intervals
                     lines[e] = []
                     for i in range(0, len(ns) - 1, 2):
-                        lt = geo.addLine(P(ns[i]), P(ns[i + 2]))
+                        step = min(2, len(ns) - 1 - i)
+                        lt = geo.addLine(P(ns[i]), P(ns[i + step]))
                         lines[e].append(lt)
-                        trans.append((lt, 3))
-                        segs.append((lt, ns[i : i + 3]))
+                        trans.append((lt, step + 1))
+                        segs.append((lt, ns[i : i + step + 1]))
                 else:  # curved: a spline through the edge's own nodes (chords would cut the corner of a coarse arc)
                     lines[e] = []
                     nseg = len(ns) - 1
@@ -986,7 +1024,11 @@ class Mesher:
             n_bseg = sum(n - 1 for _, n in trans)
             if n_bseg > 4000:
                 raise RuntimeError(f"free cap mesh: excessive boundary node count ({n_bseg})")
-            var_ = self.cap_variant or (self.opts.surface_algorithm, self.opts.recombine_algorithm, 1.0)
+            var_ = self.cap_variant or (
+                self.opts.surface_algorithm,
+                self.opts.recombine_algorithm,
+                1.0,
+            )
             h_max = max(size * var_[2], 1e-9)
             if outer_area / (h_max * h_max) > 25_000:
                 # A sliver cell whose tiny extent crushed ``size`` would ask gmsh for millions of
@@ -1051,8 +1093,14 @@ class Mesher:
                 xy = np.column_stack([P_all @ e1, P_all @ e2]).astype(np.float64, copy=False)
                 bset = set(bn)
                 fmask = np.array([1 if n in bset else 0 for n in all_n], dtype=np.uint8)
-                q_in = np.array([[n2i[n] for n in el] for el in elems if len(el) == 4], dtype=np.int32).reshape(-1, 4)
-                t_in = np.array([[n2i[n] for n in el] for el in elems if len(el) == 3], dtype=np.int32).reshape(-1, 3)
+                q_in = np.array(
+                    [[n2i[n] for n in el] for el in elems if len(el) == 4],
+                    dtype=np.int32,
+                ).reshape(-1, 4)
+                t_in = np.array(
+                    [[n2i[n] for n in el] for el in elems if len(el) == 3],
+                    dtype=np.int32,
+                ).reshape(-1, 3)
                 cr = self._cap_repair_fn(q_in, t_in, xy, fmask, float(self.opts.cap_repair_q))
                 if cr is not None:
                     xy_out = np.asarray(cr["xy"], dtype=np.float64)
@@ -1110,8 +1158,9 @@ class Mesher:
         self.fkind[f] = "free"
 
     # -- one cell
-    def sweep(self, v, flip=False):
+    def sweep(self, v, flip=False, sj_gate: float | None = None):
         vt, tp, N = self.vt, self.tps[v], self.N
+        min_sj = float(self.opts.min_scaled_jacobian if sj_gate is None else sj_gate)
         nl = self.nl[v]
         if any(sum(self.ndiv[e] for e in r) != nl for r in tp.rails):
             raise RuntimeError("layer counts differ between the cell's rails")
@@ -1155,7 +1204,7 @@ class Mesher:
                 jmin = int(np.argmin(q_all))
                 if float(q_all[jmin]) < qs:
                     qs, kq = float(q_all[jmin]), idxs[jmin]
-            if qs <= self.opts.min_scaled_jacobian:
+            if qs <= min_sj:
                 at_ = N.pos(elems[kq]).mean(0)
                 # is the worst corner the cap's OWN corner (both element edges there on the cap's edges)? Then no mesh
                 # on these seeds passes: the partition has to remove the sharp corner (reported with its angle)
@@ -1173,7 +1222,10 @@ class Mesher:
                             ns_ = self.en(e)
                             eset.update(zip(ns_[:-1], ns_[1:]))
                             eset.update(zip(ns_[1:], ns_[:-1]))
-                own = (el[kc - 1], el[kc]) in eset and (el[kc], el[(kc + 1) % len(el)]) in eset
+                own = (el[kc - 1], el[kc]) in eset and (
+                    el[kc],
+                    el[(kc + 1) % len(el)],
+                ) in eset
                 ang = math.degrees(
                     math.atan2(
                         float(sn[kc]),
@@ -1322,7 +1374,10 @@ class Mesher:
         for f in tgt:
             if f in self.fmesh and any(frozenset(el) not in tops for el in self.fmesh[f]):
                 N.truncate(new_nodes)
-                raise _info(RuntimeError("target cap is meshed differently by a neighbour"), kind="capnodes")
+                raise _info(
+                    RuntimeError("target cap is meshed differently by a neighbour"),
+                    kind="capnodes",
+                )
         s_all = list(col)
         s_idx = {n: i for i, n in enumerate(s_all)}
         col_mat = np.array([col[n] for n in s_all], dtype=np.int64)
@@ -1371,7 +1426,7 @@ class Mesher:
                     Pk = N._buf[conn_arr[k_]]
                     pt_sj = Pk.mean(0)
                     where_sj = (
-                        f" at {','.join(f'{x:.3f}' for x in pt_sj)}; {int((sj_ <= self.opts.min_scaled_jacobian).sum())} of {len(sj_)} elements,"
+                        f" at {','.join(f'{x:.3f}' for x in pt_sj)}; {int((sj_ <= min_sj).sum())} of {len(sj_)} elements,"
                         f" source {'top' if src_top else 'bottom'} {len(src)} face(s), target {len(tgt)}"
                     )
                 if float(ar.max()) > ar_max:
@@ -1386,7 +1441,7 @@ class Mesher:
                         f"{x:.3f}" for x in pt_ar
                     )
         why = ""
-        if worst <= self.opts.min_scaled_jacobian:
+        if worst <= min_sj:
             why = f"swept elements distorted, inverted or collapsed (scaled Jacobian {worst:.2f}{where_sj})"
         elif ar_max > self.opts.max_aspect_ratio:
             why = f"swept elements too stretched (aspect ratio {ar_max:.3g}{where})"
@@ -1399,9 +1454,9 @@ class Mesher:
             raise _info(
                 RuntimeError(why),
                 kind="quality",
-                point=pt_sj if worst <= self.opts.min_scaled_jacobian else pt_ar,
+                point=pt_sj if worst <= min_sj else pt_ar,
                 own=False,
-                short=short_ar if worst > self.opts.min_scaled_jacobian else None,
+                short=short_ar if worst > min_sj else None,
             )
         # the target's mesh: the morphed source
         todo = [f for f in tgt if f not in self.fmesh]
@@ -1415,13 +1470,56 @@ class Mesher:
                 for f in todo:
                     self.fmesh[f] = []
                     self.fkind[f] = "morphed"
+                done_els = {frozenset(e) for f in tgt if f in self.fmesh for e in self.fmesh[f]}
+                f_bnds = {}
+                ed_owners: dict[tuple[int, int], list[int]] = defaultdict(list)
+                for f in todo:
+                    ns_f = set()
+                    ed_f = set()
+                    for lp in vt.loops[vt.vf_face[f]]:
+                        for e_, _ in lp:
+                            en_ = self.en(e_)
+                            ns_f.update(en_)
+                            for a_, b_ in zip(en_[:-1], en_[1:]):
+                                ek = (min(a_, b_), max(a_, b_))
+                                ed_f.add(ek)
+                                ed_owners[ek].append(f)
+                    f_bnds[f] = (ed_f, ns_f)
                 for el in tel:
+                    if done_els and frozenset(el) in done_els:
+                        continue
+                    el_eds = {
+                        (
+                            min(el[k], el[(k + 1) % len(el)]),
+                            max(el[k], el[(k + 1) % len(el)]),
+                        )
+                        for k in range(len(el))
+                    }
+                    # An element carrying an outer boundary edge exclusive to one target face belongs to it.
+                    excl_f = {ed_owners[ek][0] for ek in el_eds if len(ed_owners.get(ek, ())) == 1}
+                    if len(excl_f) == 1:
+                        self.fmesh[next(iter(excl_f))].append(el)
+                        continue
                     c = N.pos(el).mean(0)
+                    placed = False
                     for f, (org, e1, e2, loops) in polys.items():
                         q = np.array([(c - org) @ e1, (c - org) @ e2])
                         if sum(_inside(q, lp) for lp in loops) % 2:
                             self.fmesh[f].append(el)
+                            placed = True
                             break
+                    if not placed:
+                        # Element centroid fell outside chord polygons (e.g. concave curved arc):
+                        # assign to the target face sharing the most boundary edges/nodes with el.
+                        el_ns = set(el)
+                        best_f = max(
+                            todo,
+                            key=lambda f: (
+                                len(el_eds & f_bnds[f][0]),
+                                len(el_ns & f_bnds[f][1]),
+                            ),
+                        )
+                        self.fmesh[best_f].append(el)
         return (
             hexes,
             wedges,
@@ -1453,7 +1551,513 @@ class Mesher:
         e1 /= np.linalg.norm(e1)
         e2 = np.cross(nrm, e1)
         e2 /= np.linalg.norm(e2)
-        return org, e1, e2, [np.array([[(self.N.x[n] - org) @ e1, (self.N.x[n] - org) @ e2] for n in l]) for l in ns]
+        return (
+            org,
+            e1,
+            e2,
+            [np.array([[(self.N.x[n] - org) @ e1, (self.N.x[n] - org) @ e2] for n in l]) for l in ns],
+        )
+
+    def _tri_curved_face(self, f, size: float):
+        """Triangulate a curved virtual face conformally on its boundary nodes ``self.en(e)``.
+
+        Uses exact cylinder unrolling when the face is cylindrical, otherwise projects onto its
+        PCA best-fit plane, triangulates in 2D with gmsh (no recombination), and lifts interior
+        nodes back into 3D via harmonic (Laplace) interpolation of the out-of-plane coordinate.
+        """
+        vt = self.vt
+        rf = vt.vf_face[f]
+        loops = vt.loops[rf]
+        face = vt.topo.faces[rf]
+        en_map = {e: self.en(e) for loop in loops for e, _ in loop}
+        bn = sorted({n for ns in en_map.values() for n in ns})
+        P = self.N.pos(bn)
+        if len(bn) < 3:
+            raise RuntimeError("curved face mesh: too few boundary nodes")
+
+        # Try exact cylinder unroll for cylindrical faces
+        uv: dict[int, tuple[float, float]] | None = None
+        lift_fn = None
+        if face.surface == "cylinder":
+            nn = face.samples()
+            if len(nn) >= 2:
+                _, svals, vh = np.linalg.svd(nn, full_matrices=False)
+                if svals[-1] < 0.15:
+                    ax = vh[-1] / np.linalg.norm(vh[-1])
+                    u1 = np.cross(ax, [1.0, 0.0, 0.0] if abs(ax[0]) < 0.9 else [0.0, 1.0, 0.0])
+                    u1 /= np.linalg.norm(u1)
+                    u2 = np.cross(ax, u1)
+                    X2 = np.column_stack([P @ u1, P @ u2])
+                    A = np.column_stack([2.0 * X2[:, 0], 2.0 * X2[:, 1], np.ones(len(X2))])
+                    rhs = X2[:, 0] ** 2 + X2[:, 1] ** 2
+                    sol, _, _, _ = np.linalg.lstsq(A, rhs, rcond=None)
+                    cx, cy, d_val = float(sol[0]), float(sol[1]), float(sol[2])
+                    r2 = d_val + cx * cx + cy * cy
+                    if r2 > 1e-12:
+                        R = math.sqrt(r2)
+                        res = np.abs(np.hypot(X2[:, 0] - cx, X2[:, 1] - cy) - R)
+                        if float(res.max()) <= max(2e-3 * R, 5e-4):
+                            angs = np.arctan2(X2[:, 1] - cy, X2[:, 0] - cx)
+                            s_ang = np.sort(angs)
+                            gaps = np.diff(np.append(s_ang, s_ang[0] + 2.0 * math.pi))
+                            ig = int(np.argmax(gaps))
+                            ang0 = float(s_ang[ig] + 0.5 * gaps[ig])
+                            h_vals = P @ ax
+                            uv_c = {
+                                n: (
+                                    R * float((angs[k] - ang0) % (2.0 * math.pi)),
+                                    float(h_vals[k]),
+                                )
+                                for k, n in enumerate(bn)
+                            }
+                            # Check that no single boundary segment wraps across the branch cut
+                            max_du = 0.0
+                            for ns in en_map.values():
+                                for a, b in zip(ns[:-1], ns[1:]):
+                                    max_du = max(max_du, abs(uv_c[b][0] - uv_c[a][0]))
+                            if max_du < math.pi * R:
+                                uv = uv_c
+
+                                def _cyl_lift(
+                                    xy_in,
+                                    _cx=cx,
+                                    _cy=cy,
+                                    _R=R,
+                                    _ang0=ang0,
+                                    _u1=u1,
+                                    _u2=u2,
+                                    _ax=ax,
+                                ):
+                                    th = _ang0 + xy_in[:, 0] / _R
+                                    return (
+                                        (_cx + _R * np.cos(th))[:, None] * _u1
+                                        + (_cy + _R * np.sin(th))[:, None] * _u2
+                                        + xy_in[:, 1:2] * _ax
+                                    )
+
+                                lift_fn = _cyl_lift
+
+        pca_frame = None
+        if uv is None:
+            org = P.mean(axis=0)
+            _, _, vh = np.linalg.svd(P - org, full_matrices=False)
+            e1, e2, nrm = vh[0], vh[1], np.cross(vh[0], vh[1])
+            nrm = nrm / np.linalg.norm(nrm)
+            uv = {n: (float((self.N.x[n] - org) @ e1), float((self.N.x[n] - org) @ e2)) for n in bn}
+            zb = {n: float((self.N.x[n] - org) @ nrm) for n in bn}
+            pca_frame = (org, e1, e2, nrm, zb)
+
+        # Build 2D triangulation in gmsh matching boundary nodes node-for-node
+        nx = self.N.x
+        ekey = {e: _edge_key(nx, ns) for e, ns in en_map.items()}
+        elems: list[tuple[int, ...]] = []
+        inner_nodes: list[int] = []
+        inner_uv: list[tuple[float, float]] = []
+        with scratch_model("fb_curved") as gmsh:
+            geo = gmsh.model.geo
+            pt: dict[int, int] = {}
+
+            def _P(n):
+                if n not in pt:
+                    pt[n] = geo.addPoint(uv[n][0], uv[n][1], 0.0)
+                return pt[n]
+
+            lines: dict[int, list[int]] = {}
+            trans: list[tuple[int, int]] = []
+            segs: list[tuple[int, list[int]]] = []
+            rev: dict[int, bool] = {}
+            for e in sorted(ekey, key=ekey.get):
+                ns = self.en(e)
+                rev[e] = _reversed(nx, ns)
+                ns = ns[::-1] if rev[e] else ns
+                lines[e] = []
+                for a, b in zip(ns[:-1], ns[1:]):
+                    lt = geo.addLine(_P(a), _P(b))
+                    lines[e].append(lt)
+                    trans.append((lt, 2))
+                    segs.append((lt, [a, b]))
+            cls = []
+            polys = []
+            for loop in loops:
+                tags, poly = [], []
+                for e, d in loop:
+                    tags += lines[e] if (d > 0) != rev[e] else [-t for t in reversed(lines[e])]
+                    ns = self.en(e) if d > 0 else self.en(e)[::-1]
+                    poly += [uv[n] for n in ns[:-1]]
+                poly = np.asarray(poly, dtype=float)
+                area = 0.5 * abs(
+                    float(np.sum(poly[:, 0] * np.roll(poly[:, 1], -1) - np.roll(poly[:, 0], -1) * poly[:, 1]))
+                )
+                if area < 1e-10:
+                    raise RuntimeError("curved face mesh: degenerate zero-area loop")
+                if len(set(map(tuple, np.round(poly, 9)))) < len(poly):
+                    raise RuntimeError("curved face mesh: pinched 2D boundary loop")
+                polys.append(poly)
+                cls.append((area, geo.addCurveLoop(tags, reorient=True), poly))
+            if _has_crossing(polys):
+                raise RuntimeError("curved face mesh: self-intersecting 2D projection")
+            cls.sort(key=lambda item: -item[0])
+            n_lp = len(cls)
+            parent = [-1] * n_lp
+            for i in range(1, n_lp):
+                mids_i = 0.5 * (cls[i][2] + np.roll(cls[i][2], -1, axis=0))
+                for p in range(i - 1, -1, -1):
+                    if any(_inside(q, cls[p][2]) % 2 == 1 for q in mids_i):
+                        parent[i] = p
+                        break
+            depth = [0] * n_lp
+            for i in range(n_lp):
+                if parent[i] >= 0:
+                    depth[i] = depth[parent[i]] + 1
+            children: dict[int, list[int]] = defaultdict(list)
+            for i in range(n_lp):
+                if parent[i] >= 0:
+                    children[parent[i]].append(i)
+            outer_loops = [i for i in range(n_lp) if depth[i] % 2 == 0]
+            outer_area = sum(cls[i][0] for i in outer_loops)
+            h_max = max(size, 1e-6)
+            if outer_area / (h_max * h_max) > 10_000:
+                h_max = math.sqrt(outer_area / 10_000.0)
+            surfs = [geo.addPlaneSurface([cls[i][1]] + [cls[c][1] for c in children[i]]) for i in outer_loops]
+            geo.synchronize()
+            for lt, n in trans:
+                gmsh.model.mesh.setTransfiniteCurve(lt, n)
+            gmsh.option.setNumber("Mesh.MeshSizeMax", h_max)
+            gmsh.option.setNumber("Mesh.MeshSizeMin", 0)
+            gmsh.option.setNumber("Mesh.Algorithm", self.opts.surface_algorithm)
+            gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
+            gmsh.option.setNumber("Mesh.Smoothing", 1)
+            gmsh.model.mesh.generate(2)
+            g2n: dict[int, int] = {}
+            for n, ptag in pt.items():
+                tg, _, _ = gmsh.model.mesh.getNodes(0, ptag)
+                if len(tg):
+                    g2n[int(tg[0])] = n
+            for s in surfs:
+                itags, ixyz, _ = gmsh.model.mesh.getNodes(2, s)
+                ixyz_arr = np.asarray(ixyz, dtype=float).reshape(-1, 3)
+                if len(itags):
+                    if lift_fn is not None:
+                        pts3 = lift_fn(ixyz_arr[:, :2])
+                    else:
+                        org, e1, e2, _nrm, _zb = pca_frame
+                        pts3 = org + ixyz_arr[:, :1] * e1 + ixyz_arr[:, 1:2] * e2
+                    new_ids = self.N.add_many(pts3).tolist()
+                    for t, nid, xy in zip(itags.tolist(), new_ids, ixyz_arr[:, :2].tolist()):
+                        g2n[int(t)] = nid
+                        inner_nodes.append(nid)
+                        inner_uv.append((xy[0], xy[1]))
+                etypes, _, enodes = gmsh.model.mesh.getElements(2, s)
+                for et, conn in zip(etypes, enodes):
+                    if int(et) == 2:
+                        for row in np.asarray(conn, dtype=np.int64).reshape(-1, 3):
+                            elems.append(tuple(g2n[int(t)] for t in row))
+        if not elems:
+            raise RuntimeError("curved face mesh: no elements")
+        if pca_frame is not None and inner_nodes:
+            org, e1, e2, nrm, zb = pca_frame
+            ii = {n: k for k, n in enumerate(inner_nodes)}
+            b_list = list(bn)
+            bi = {n: k for k, n in enumerate(b_list)}
+            pairs = set()
+            for el in elems:
+                for a, b in zip(el, el[1:] + el[:1]):
+                    pairs.add((a, b) if a < b else (b, a))
+            eii, eib = [], []
+            deg = np.zeros(len(inner_nodes))
+            for a, b in pairs:
+                if a in ii and b in ii:
+                    eii.append((ii[a], ii[b]))
+                    deg[ii[a]] += 1
+                    deg[ii[b]] += 1
+                elif a in ii and b in bi:
+                    eib.append((ii[a], bi[b]))
+                    deg[ii[a]] += 1
+                elif b in ii and a in bi:
+                    eib.append((ii[b], bi[a]))
+                    deg[ii[b]] += 1
+            if eib:
+                eii_a = np.array(eii, dtype=np.int64).reshape(-1, 2)
+                eib_a = np.array(eib, dtype=np.int64).reshape(-1, 2)
+                rhs_b = np.array([[zb[n]] for n in b_list], dtype=np.float64)
+                z_in = _solve_laplace(len(inner_nodes), eii_a, eib_a, np.maximum(deg, 1.0), rhs_b).ravel()
+                for nid, (u_, v_), z_ in zip(inner_nodes, inner_uv, z_in.tolist()):
+                    self.N.x[nid] = org + u_ * e1 + v_ * e2 + z_ * nrm
+        self.fmesh[f] = elems
+        self.fkind[f] = "free"
+
+    def fill_unstructured(self, v: int):
+        """Conformally fill a non-sweepable cell ``v`` with hybrid ``pyramid5`` + ``tet4`` elements.
+
+        Reuses every boundary face already meshed by swept or previously filled neighbours verbatim
+        (node for node), triangulates remaining unmeshed faces conformally on their seeded virtual
+        edges, orients the closed manifold surface outward, and runs gmsh 3D Delaunay on the
+        discrete surface shell (which places a pyramid on every boundary quad and tets inside).
+        """
+        vt, N = self.vt, self.N
+        size = float(self.size.get(v, self.opts.element_size))
+        vfs = sorted({vt.vface[f] for f in vt.topo.faces_of(v) if vt.vface.get(f) is not None})
+        if len(vfs) < 4:
+            raise RuntimeError("unstructured fill: too few boundary faces")
+
+        n0 = len(N.x)
+        added_ndiv: list[int] = []
+        added_enodes: list[int] = []
+        added_cnode: list[int] = []
+        fresh_faces: list[int] = []
+        old_variant = self.cap_variant
+
+        def _rollback():
+            for f_ in fresh_faces:
+                self.fmesh.pop(f_, None)
+                self.fkind.pop(f_, None)
+            for e_ in added_enodes:
+                self.enodes.pop(e_, None)
+            for c_ in added_cnode:
+                self.cnode.pop(c_, None)
+            for e_ in added_ndiv:
+                self.ndiv.pop(e_, None)
+            N.truncate(n0)
+            self.cap_variant = old_variant
+
+        try:
+            # 1. Seed any unseeded virtual edges on this cell's faces and materialize their nodes
+            for vf in vfs:
+                rf = vt.vf_face[vf]
+                for loop in vt.loops[rf]:
+                    for e, _ in loop:
+                        if e not in self.ndiv:
+                            self.ndiv[e] = max(1, math.ceil(vt.ve_len[e] / max(size, 1e-6) - 1e-9))
+                            added_ndiv.append(e)
+                        for c_ in (vt.ve_a[e], vt.ve_b[e]):
+                            if c_ not in self.cnode:
+                                self.cn(c_)
+                                added_cnode.append(c_)
+                        if e not in self.enodes:
+                            self.en(e)
+                            added_enodes.append(e)
+
+            # 2. Mesh any unmeshed boundary faces conformally (triangles only)
+            self.cap_variant = (
+                self.opts.surface_algorithm,
+                self.opts.recombine_algorithm,
+                1.0,
+                "tri",
+            )
+            for vf in vfs:
+                if vf in self.fmesh:
+                    continue
+                rf = vt.vf_face[vf]
+                if vt.topo.faces[rf].planar:
+                    try:
+                        self.free(vf, size)
+                    except RuntimeError:
+                        self._tri_curved_face(vf, size)
+                else:
+                    self._tri_curved_face(vf, size)
+                fresh_faces.append(vf)
+            self.cap_variant = old_variant
+
+            # 3. Collect boundary shell elements and verify closed manifold + consistent outward orientation
+            b_elems = [tuple(int(x) for x in el) for vf in vfs for el in self.fmesh[vf]]
+            if len(b_elems) < 4:
+                raise RuntimeError("unstructured fill: incomplete boundary shell")
+            edge_adj: dict[tuple[int, int], list[tuple[int, int, int]]] = defaultdict(list)
+            for ei, el in enumerate(b_elems):
+                m = len(el)
+                for k in range(m):
+                    a, b = el[k], el[(k + 1) % m]
+                    key = (a, b) if a < b else (b, a)
+                    edge_adj[key].append((ei, a, b))
+            if any(len(lst) != 2 for lst in edge_adj.values()):
+                bad_e = sum(1 for lst in edge_adj.values() if len(lst) != 2)
+                raise RuntimeError(f"unstructured fill: non-manifold or open surface shell ({bad_e} bad edges)")
+
+            oriented: list[tuple[int, ...] | None] = [None] * len(b_elems)
+            oriented[0] = b_elems[0]
+            q_bfs: deque[int] = deque([0])
+            while q_bfs:
+                cur = q_bfs.popleft()
+                cel = oriented[cur]
+                m = len(cel)
+                for k in range(m):
+                    a, b = cel[k], cel[(k + 1) % m]
+                    key = (a, b) if a < b else (b, a)
+                    for nb, na, nb_ in edge_adj[key]:
+                        if nb == cur:
+                            continue
+                        same_dir = na == a and nb_ == b
+                        if oriented[nb] is None:
+                            oriented[nb] = b_elems[nb][::-1] if same_dir else b_elems[nb]
+                            q_bfs.append(nb)
+                        else:
+                            # Verify consistency on already-visited neighbour
+                            nel = oriented[nb]
+                            nm = len(nel)
+                            has_rev = any(nel[j] == b and nel[(j + 1) % nm] == a for j in range(nm))
+                            if not has_rev:
+                                raise RuntimeError("unstructured fill: non-orientable boundary shell")
+            if any(x is None for x in oriented):
+                raise RuntimeError("unstructured fill: disconnected boundary shell")
+            shell = [x for x in oriented if x is not None]
+
+            # Ensure outward orientation via signed enclosed volume
+            buf = N._buf
+            vol6 = 0.0
+            for el in shell:
+                p0, p1, p2 = buf[el[0]], buf[el[1]], buf[el[2]]
+                vol6 += float(np.dot(p0, np.cross(p1, p2)))
+                if len(el) == 4:
+                    p3 = buf[el[3]]
+                    vol6 += float(np.dot(p0, np.cross(p2, p3)))
+            if abs(vol6) < 1e-13:
+                raise RuntimeError("unstructured fill: zero enclosed volume")
+            if vol6 < 0.0:
+                shell = [el[::-1] for el in shell]
+
+            # 4. Generate conformal hybrid pyramid5 + tet4 volume mesh in gmsh
+            snodes = sorted({n for el in shell for n in el})
+            n2g = {n: i + 1 for i, n in enumerate(snodes)}
+            s_tris = [el for el in shell if len(el) == 3]
+            s_quads = [el for el in shell if len(el) == 4]
+
+            with scratch_model("fb_tet") as gmsh:
+                gmsh.model.addDiscreteEntity(2, 1)
+                gmsh.model.mesh.addNodes(
+                    2,
+                    1,
+                    list(range(1, len(snodes) + 1)),
+                    N.pos(snodes).ravel().tolist(),
+                )
+                et_id = 1
+                if s_tris:
+                    conn_t = [n2g[n] for el in s_tris for n in el]
+                    gmsh.model.mesh.addElementsByType(1, 2, list(range(et_id, et_id + len(s_tris))), conn_t)
+                    et_id += len(s_tris)
+                if s_quads:
+                    conn_q = [n2g[n] for el in s_quads for n in el]
+                    gmsh.model.mesh.addElementsByType(1, 3, list(range(et_id, et_id + len(s_quads))), conn_q)
+                sl = gmsh.model.geo.addSurfaceLoop([1])
+                vtag = gmsh.model.geo.addVolume([sl])
+                gmsh.model.geo.synchronize()
+                gmsh.option.setNumber("Mesh.Algorithm3D", 1)
+                gmsh.option.setNumber("Mesh.MeshSizeMax", max(size, 1e-6))
+                gmsh.option.setNumber("Mesh.MeshSizeMin", 0)
+                gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
+                gmsh.option.setNumber("Mesh.Optimize", 1)
+                gmsh.model.mesh.generate(3)
+
+                g2n = {i + 1: n for i, n in enumerate(snodes)}
+                itags, ixyz, _ = gmsh.model.mesh.getNodes(3, vtag)
+                if len(itags):
+                    ixyz_arr = np.asarray(ixyz, dtype=float).reshape(-1, 3)
+                    new_ids = N.add_many(ixyz_arr).tolist()
+                    for t, nid in zip(itags.tolist(), new_ids):
+                        g2n[int(t)] = nid
+                etypes, _, enodes = gmsh.model.mesh.getElements(3, vtag)
+                pyrs_l: list[list[int]] = []
+                tets_l: list[list[int]] = []
+                for et, conn in zip(etypes, enodes):
+                    et_i = int(et)
+                    if et_i == 4:
+                        for row in np.asarray(conn, dtype=np.int64).reshape(-1, 4).tolist():
+                            tets_l.append([g2n[t] for t in row])
+                    elif et_i == 7:
+                        for row in np.asarray(conn, dtype=np.int64).reshape(-1, 5).tolist():
+                            pyrs_l.append([g2n[t] for t in row])
+                    else:
+                        raise RuntimeError(f"unstructured fill: unexpected gmsh element type {et_i}")
+
+            pyrs = np.asarray(pyrs_l, dtype=np.int64).reshape(-1, 5)
+            tets = np.asarray(tets_l, dtype=np.int64).reshape(-1, 4)
+            if not len(pyrs) and not len(tets):
+                raise RuntimeError("unstructured fill: gmsh produced no 3D elements")
+
+            # 5. Verify exact boundary face conformity (gmsh must not split or alter any surface face)
+            face_cnt: dict[frozenset[int], int] = defaultdict(int)
+            for tp_name, conn_arr in (("pyramid", pyrs), ("tet", tets)):
+                if len(conn_arr):
+                    for fc in _FACES[tp_name]:
+                        for row in conn_arr[:, list(fc)].tolist():
+                            face_cnt[frozenset(row)] += 1
+            skin_set = {k for k, cnt in face_cnt.items() if cnt == 1}
+            want_set = {frozenset(el) for el in shell}
+            if skin_set != want_set:
+                raise RuntimeError(
+                    f"unstructured fill: boundary faces altered ({len(skin_set)} skin vs {len(want_set)} input)"
+                )
+
+            # 6. Fix element orientation if needed and enforce strictly positive Jacobian + volume match
+            buf = N._buf
+            worst_sj = 1.0
+            ar_max = 1.0
+            mvol = 0.0
+            if len(tets):
+                P_t = buf[tets]
+                sj_t = scaled_jacobian("tet", P_t)
+                neg = sj_t < 0.0
+                if neg.any():
+                    tets[neg] = tets[neg][:, [0, 2, 1, 3]]
+                    P_t = buf[tets]
+                    sj_t = scaled_jacobian("tet", P_t)
+                worst_sj = min(worst_sj, float(sj_t.min()))
+                et_e = np.asarray(_EDGES["tet"])
+                Lt = np.linalg.norm(P_t[:, et_e[:, 0]] - P_t[:, et_e[:, 1]], axis=2)
+                ar_max = max(ar_max, float((Lt.max(1) / np.maximum(Lt.min(1), 1e-30)).max()))
+                mvol += float(
+                    np.abs(
+                        np.einsum(
+                            "ij,ij->i",
+                            P_t[:, 1] - P_t[:, 0],
+                            np.cross(P_t[:, 2] - P_t[:, 0], P_t[:, 3] - P_t[:, 0]),
+                        )
+                    ).sum()
+                    / 6.0
+                )
+            if len(pyrs):
+                P_p = buf[pyrs]
+                sj_p = scaled_jacobian("pyramid", P_p)
+                neg = sj_p < 0.0
+                if neg.any():
+                    pyrs[neg] = pyrs[neg][:, [0, 3, 2, 1, 4]]
+                    P_p = buf[pyrs]
+                    sj_p = scaled_jacobian("pyramid", P_p)
+                worst_sj = min(worst_sj, float(sj_p.min()))
+                ep_e = np.asarray(_EDGES["pyramid"])
+                Lp = np.linalg.norm(P_p[:, ep_e[:, 0]] - P_p[:, ep_e[:, 1]], axis=2)
+                ar_max = max(ar_max, float((Lp.max(1) / np.maximum(Lp.min(1), 1e-30)).max()))
+                v1 = np.einsum(
+                    "ij,ij->i",
+                    P_p[:, 1] - P_p[:, 0],
+                    np.cross(P_p[:, 2] - P_p[:, 0], P_p[:, 4] - P_p[:, 0]),
+                )
+                v2 = np.einsum(
+                    "ij,ij->i",
+                    P_p[:, 2] - P_p[:, 0],
+                    np.cross(P_p[:, 3] - P_p[:, 0], P_p[:, 4] - P_p[:, 0]),
+                )
+                mvol += float((np.abs(v1) + np.abs(v2)).sum() / 6.0)
+            if worst_sj <= 1e-6:
+                raise RuntimeError(f"unstructured fill: inverted or degenerate element (SJ {worst_sj:.4g})")
+            cad_vol = float(self.cells[v].volume)
+            if cad_vol > 0.0 and abs(mvol - cad_vol) > max(0.25 * cad_vol, 1e-6):
+                raise RuntimeError(f"unstructured fill: volume mismatch ({mvol:.6g} vs {cad_vol:.6g})")
+
+            return (
+                pyrs,
+                tets,
+                {
+                    "layers": 1,
+                    "source": "unstructured",
+                    "min_sj": worst_sj,
+                    "max_ar": ar_max,
+                    "pyramids": int(len(pyrs)),
+                    "tets": int(len(tets)),
+                },
+            )
+        except Exception:
+            _rollback()
+            raise
 
 
 def _inside(q, poly):
@@ -1471,5 +2075,13 @@ def _dist(a):
         return {}
     return {
         k: float(np.percentile(a, p))
-        for k, p in (("min", 0), ("p01", 1), ("p10", 10), ("p50", 50), ("p90", 90), ("p99", 99), ("max", 100))
+        for k, p in (
+            ("min", 0),
+            ("p01", 1),
+            ("p10", 10),
+            ("p50", 50),
+            ("p90", 90),
+            ("p99", 99),
+            ("max", 100),
+        )
     }

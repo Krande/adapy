@@ -7,12 +7,22 @@ from pathlib import Path
 
 import numpy as np
 
-SECOND = {"hex8": "hex20", "wedge6": "wedge15"}
+SECOND = {"hex8": "hex20", "wedge6": "wedge15", "pyramid5": "pyramid13", "tet4": "tet10"}
 EDGES = {
     "hex8": [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)],
     "wedge6": [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3), (0, 3), (1, 4), (2, 5)],
+    "pyramid5": [(0, 1), (1, 2), (2, 3), (3, 0), (0, 4), (1, 4), (2, 4), (3, 4)],
+    "tet4": [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)],
 }
-ABAQUS = {"hex20": "C3D20R", "wedge15": "C3D15", "tet10": "C3D10", "hex8": "C3D8R", "wedge6": "C3D6", "tet4": "C3D4"}
+ABAQUS = {
+    "hex20": "C3D20R",
+    "wedge15": "C3D15",
+    "tet10": "C3D10",
+    "hex8": "C3D8R",
+    "wedge6": "C3D6",
+    "pyramid5": "C3D5",
+    "tet4": "C3D4",
+}
 
 
 def raise_order(node_ids: np.ndarray, nodes: np.ndarray, blocks: dict, snap=None):

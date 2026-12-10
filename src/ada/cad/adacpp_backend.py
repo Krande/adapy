@@ -2426,7 +2426,10 @@ class AdacppBackend:
             return None
         pts = np.ascontiguousarray(nodes, dtype=np.float64)
         c = np.ascontiguousarray(conn, dtype=np.int32)
-        return fn(pts, c, str(etype))
+        try:
+            return fn(pts, c, str(etype))
+        except ValueError:
+            return None
 
     def extract_cell_topology(
         self,
@@ -2466,7 +2469,10 @@ class AdacppBackend:
         fn = getattr(self._cad, "balance_sweep_seeds", None)
         if fn is None:
             return None
-        return fn(*args, **kwargs)
+        try:
+            return fn(*args, **kwargs)
+        except TypeError:
+            return None
 
     def vt_on_segment_batch(self, rep, segs, tol: float):
         """Native batch interior-vertex-on-segment query for virtual topology, or None if absent."""

@@ -103,6 +103,17 @@ describe("the quality the inspector shows", () => {
     const bad: MeshqEngine = { ...fakeEngine, meshQuality: () => { throw new Error("conn length is not a multiple of 8 (hex8)"); } };
     assert.throws(() => computeQuality(vol, bad), /cell 7, hex8: conn length/);
   });
+
+  it("decodes pyramid5/pyramid13 and computes pyramid quality when the WASM module omits pyramids", () => {
+    const nodes = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0.5, 0.5, 1];
+    const pVol = decodeMeshVol(encodeMeshVol({ nodes, blocks: [{ type: "pyramid5", cell: 3, conn: [0, 1, 2, 3, 4] }] }));
+    assert.equal(pVol.elementCount, 1);
+    assert.equal(freeFaces(pVol).length, 5);
+    const pq = computeQuality(pVol, fakeEngine);
+    assert.ok(pq.sj[0] > 0.6 && pq.sj[0] <= 1.0);
+    assert.ok(pq.ar[0] >= 1.0 && pq.ar[0] < 2.0);
+    assert.equal(pq.inverted[0], 0);
+  });
 });
 
 describe("the skin, picking and the crack check", () => {

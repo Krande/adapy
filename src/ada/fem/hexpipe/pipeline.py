@@ -678,7 +678,42 @@ def run(
                     non_improving += 1
                     if non_improving > int(cfg.refine.patience):
                         break
-            if defer_order2 and best_mesh is not None and best_mesh.blocks:
+            has_unmeshed = best_mesh is not None and len(best_mesh.stats.get("meshed_cell_ids", ())) < len(
+                best_mesh.cells
+            )
+            use_final_fallback = has_unmeshed and (
+                cfg.mesh.tet_fallback or 0.0 < cfg.mesh.sharp_corner_min_sj < cfg.mesh.min_scaled_jacobian
+            )
+            if use_final_fallback:
+                t_fb = time.perf_counter()
+                fb_cfg = cfg.replace(mesh={"refine_cuts": False})
+                fb_mesh = mesh_cells(
+                    best_part.cells,
+                    kernel=k,
+                    cfg=fb_cfg,
+                    dirs=mesh_dirs,
+                    thickness=thickness,
+                    vetoed=vetoed_locs,
+                    inp_path=inp_path,
+                    final_fallback=True,
+                )
+                if fb_mesh.meshed_fraction >= best_mesh.meshed_fraction:
+                    best_mesh = fb_mesh
+                elif defer_order2 and best_mesh.blocks:
+                    from .mesh.export import SECOND, raise_order, write_inp
+
+                    best_mesh.node_ids, best_mesh.nodes, best_mesh.blocks = raise_order(
+                        best_mesh.node_ids, best_mesh.nodes, best_mesh.blocks, None
+                    )
+                    best_mesh.stats["elements"] = {kk: int(len(vv[0])) for kk, vv in best_mesh.blocks.items()}
+                    if isinstance(best_mesh.stats.get("by_type"), dict):
+                        best_mesh.stats["by_type"] = {
+                            SECOND.get(kk, kk): vv for kk, vv in best_mesh.stats["by_type"].items()
+                        }
+                    if inp_path is not None:
+                        write_inp(best_mesh, inp_path)
+                timings["final_fallback"] = round(time.perf_counter() - t_fb, 3)
+            elif defer_order2 and best_mesh is not None and best_mesh.blocks:
                 from .mesh.export import SECOND, raise_order, write_inp
 
                 t_o2 = time.perf_counter()

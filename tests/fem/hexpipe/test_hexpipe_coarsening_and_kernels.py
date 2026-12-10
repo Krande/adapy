@@ -966,3 +966,84 @@ def test_seed_cycle_isolates_multi_segment_rail():
     # Isolation plane must sit ~2*hs (0.1 m) from the multi-segment rail corner (x=0.4, y=0.0),
     # distinct from a blind cell-midpoint bisection at x=0.2.
     assert any(abs(c["point"][0] - 0.3) < 0.03 for c in cuts)
+
+
+def test_thin_slice_step1_keeps_plate_layers_lean(kernel):
+    """A 40 mm plate abutting a 3-slice stack (6 mm + 25 mm + 9 mm) must keep <= 4 layers through
+    thickness (step=1 seeding and thin-slice min_layers=1) with zero interface cracks."""
+    pytest.importorskip("gmsh")
+    from ada.fem.hexpipe.conform.imprint import ImprintJob, run_imprint
+
+    bk = kernel.backend
+
+    def _box(dx, dy, dz, x0=0.0, y0=0.0, z0=0.0):
+        m = np.eye(4)
+        m[:3, 3] = [x0 + dx / 2.0, y0 + dy / 2.0, z0 + dz / 2.0]
+        return bk.transform(bk.make_box(dx, dy, dz), m)
+
+    # Imprint a 40 mm main plate against three stacked slices (6 + 25 + 9 = 40 mm)
+    main_brep = kernel.cells_to_brep([_box(0.20, 0.15, 0.040, 0.0, 0.0, 0.0)])
+    stack_brep = kernel.cells_to_brep(
+        [
+            _box(0.10, 0.15, 0.006, 0.20, 0.0, 0.000),
+            _box(0.10, 0.15, 0.025, 0.20, 0.0, 0.006),
+            _box(0.10, 0.15, 0.009, 0.20, 0.0, 0.031),
+        ]
+    )
+    imp = run_imprint(ImprintJob("main", main_brep, [(1, "stack", stack_brep)], 0, "imprint", 0.0, 1e-5), kernel)
+    bodies = {"main": imp.cells, "stack": stack_brep}
+    dirs = {"main": (0.0, 0.0, 1.0), "stack": (0.0, 0.0, 1.0)}
+    thick = {"main": 0.040, "stack": 0.040}
+    cfg = HexPipeConfig().replace(mesh={"element_size": 0.05, "min_layers": 2, "order": 1})
+    hm = mesh_cells(bodies, kernel=kernel, cfg=cfg, dirs=dirs, thickness=thick)
+    assert hm.meshed_fraction == pytest.approx(1.0)
+    assert hm.stats["interface_mesh_check"]["faces_without_partner"] == 0
+    assert hm.stats["conformity"]["crack_area"] == pytest.approx(0.0, abs=1e-6)
+    stack_layers = sorted(hm.stats["sweep_info"][c.id]["layers"] for c in hm.cells if c.body == "stack")
+    # 6 mm and 9 mm thin slices get 1 layer each; 25 mm middle slice gets 2 layers -> 1 + 2 + 1 = 4 total
+    assert stack_layers == [1, 1, 2]
+
+
+def test_unstructured_pyramid_tet_fallback_conformal(kernel):
+    """A swept hex plate glued to a non-sweepable stepped block meshes to 100% conformally with
+    pyramid + tet fallback in the final pass (zero interface cracks, zero inverted elements, and
+    valid mesh.vol.bin / mesh.glb encoding at both linear and quadratic order)."""
+    pytest.importorskip("gmsh")
+    from ada.fem.hexpipe.report.glb import mesh_glb_bytes, mesh_vol_bytes
+    from ada.geom.booleans import BoolOpEnum
+
+    bk = kernel.backend
+
+    def _box(dx, dy, dz, x0=0.0, y0=0.0, z0=0.0):
+        m = np.eye(4)
+        m[:3, 3] = [x0 + dx / 2.0, y0 + dy / 2.0, z0 + dz / 2.0]
+        return bk.transform(bk.make_box(dx, dy, dz), m)
+
+    plate = _box(0.20, 0.15, 0.04, 0.0, 0.0, 0.0)
+    stepped = bk.unify_coplanar_faces(
+        bk.boolean(BoolOpEnum.UNION, _box(0.12, 0.15, 0.04, 0.20, 0.0, 0.0), _box(0.06, 0.15, 0.08, 0.32, 0.0, 0.0))
+    )
+    bodies = {"plate": [plate], "stepped": [stepped]}
+    dirs = {"plate": (0.0, 0.0, 1.0), "stepped": (0.0, 0.0, 1.0)}
+    thick = {"plate": 0.04, "stepped": 0.04}
+
+    # Intermediate refine mode (refine_cuts=True, final_fallback=False): stepped block stays refused
+    cfg_ref = HexPipeConfig().replace(mesh={"element_size": 0.05, "order": 1, "refine_cuts": True})
+    hm_ref = mesh_cells(bodies, kernel=kernel, cfg=cfg_ref, dirs=dirs, thickness=thick)
+    assert 0.3 < hm_ref.meshed_fraction < 0.9
+
+    # Final fallback pass at second order: 100% coverage with conformal pyramid13 + tet10 transition
+    cfg_fin = HexPipeConfig().replace(mesh={"element_size": 0.05, "order": 2, "refine_cuts": False})
+    hm_fin = mesh_cells(bodies, kernel=kernel, cfg=cfg_fin, dirs=dirs, thickness=thick, final_fallback=True)
+    assert hm_fin.meshed_fraction == pytest.approx(1.0)
+    assert hm_fin.stats["interface_mesh_check"]["faces_without_partner"] == 0
+    assert hm_fin.stats["conformity"]["crack_area"] == pytest.approx(0.0, abs=1e-5)
+    assert hm_fin.stats["elements"].get("hex20", 0) > 0
+    assert hm_fin.stats["elements"].get("pyramid13", 0) > 0
+    assert hm_fin.stats["elements"].get("tet10", 0) > 0
+    for et, bq in hm_fin.stats["by_type"].items():
+        assert bq["inverted"] == 0, f"inverted elements in {et}"
+    vol_bytes = mesh_vol_bytes(hm_fin, build="test")
+    assert vol_bytes[:8] == b"ADAMVOL1"
+    glb_bytes = mesh_glb_bytes(hm_fin, "hybrid")
+    assert glb_bytes[:4] == b"glTF"

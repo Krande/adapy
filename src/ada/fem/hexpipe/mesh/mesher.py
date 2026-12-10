@@ -41,6 +41,8 @@ ALGORITHMS = {
     "retry_repair": "mesh.retry.repair",  # the cell retry: its source cap repaired in the plane
     "retry_algorithm": "mesh.retry.algorithm",  # ... another cap algorithm, then repaired
     "retry_tri": "mesh.retry.tri",  # ... a triangle cap (a wedge cell)
+    "retry_sharp": "mesh.retry.sharp_corner",  # ... irreducible sharp CAD corner accepted with strictly positive SJ
+    "unstructured": "mesh.unstructured",  # conformal pyramid + tet fallback on a non-sweepable cell
     "refused": "mesh.refused",  # mesh.refused.<class>: a cell left unmeshed (see REFUSAL_CLASSES)
     "refine": "mesh.refine",  # mesh.refine.<source>: a cut proposed for a refused cell
 }
@@ -96,20 +98,28 @@ class HexMesh:
             for c, k in zip(*np.unique(cid, return_counts=True)):
                 n_el[int(c)] += int(k)
         outcome = {}
+        tech = {}
         for r in self.records:
             if r.get("cell") is None:
                 continue
             a = r[ALGORITHM_FIELD]
             if a.startswith(ALGORITHMS["refused"] + "."):
-                outcome[r["cell"]] = ("refused:" + a.rsplit(".", 1)[1], r.get("why", ""))
+                outcome[r["cell"]] = (
+                    "refused:" + a.rsplit(".", 1)[1],
+                    r.get("why", ""),
+                )
             elif a == ALGORITHMS["sweep"]:
                 outcome.setdefault(r["cell"], ("meshed", ""))
+                tech.setdefault(r["cell"], "sweep")
+            elif a == ALGORITHMS["unstructured"]:
+                outcome.setdefault(r["cell"], ("meshed", ""))
+                tech.setdefault(r["cell"], "unstructured")
         cells = tuple(
             CellOutcome(
                 cell=str(c.id),
                 body=c.body,
                 outcome=outcome.get(c.id, ("unmeshed", ""))[0],
-                technique="sweep",
+                technique=tech.get(c.id, "sweep"),
                 elements=n_el.get(c.id, 0),
                 reason=str(outcome.get(c.id, ("", ""))[1])[:200],
             )
@@ -203,7 +213,8 @@ def _skin(blocks: dict, pos: np.ndarray, sg: dict | None = None):
 def _on_faces(topo: CellTopology, fids, eps: float, plane_tol: float = 1e-6):
     """points -> bool: on one of the topology faces ``fids`` (planar: within ``plane_tol`` of its plane;
     every face: inside its boundary's box, ``eps`` wide). The solid classifier alone also answers ON
-    for a point in the plane of a face but off it (seen on OCCT 8), so the shared faces are tested too."""
+    for a point in the plane of a face but off it (seen on OCCT 8), so the shared faces are tested too.
+    """
     boxes = []
     for f in fids:
         face = topo.faces[f]
@@ -362,11 +373,13 @@ def mesh_cells(
     vetoed=(),
     rule: SweepRule | None = None,
     inp_path=None,
+    final_fallback: bool = False,
 ) -> HexMesh:
     """Mesh the cells of ``bodies`` ({body: its cells as one BREP text, or shapes}). ``dirs``: the
     sweep direction per body (None: not swept); ``thickness``: the plate thickness per body (sets the
     through-thickness element size); ``vetoed``: locators of the virtual-topology merges the journal
-    vetoed (skip_crevice); ``rule``: the sweep reading (default the mesher's, from ``cfg.mesh``)."""
+    vetoed (skip_crevice); ``rule``: the sweep reading (default the mesher's, from ``cfg.mesh``).
+    """
     from ..config import HexPipeConfig
 
     cfg = cfg or HexPipeConfig()
@@ -403,7 +416,10 @@ def mesh_cells(
 
     lsize = o.layer_size or o.element_size
     thick = [float(t) for t in thickness.values() if t]
-    ht = min((t / max(o.min_layers, math.ceil(t / lsize - 1e-9)) for t in thick), default=o.element_size)
+    ht = min(
+        (t / max(o.min_layers, math.ceil(t / lsize - 1e-9)) for t in thick),
+        default=o.element_size,
+    )
     tol = float(o.vt) if o.vt else o.vt_rel * ht
     tol = min(tol, MAX_MOVE_REL * ht)
     rule = rule or SweepRule.from_mesh_config(o)
@@ -445,10 +461,15 @@ def mesh_cells(
         on_segment_batch_fn=kernel.vt_on_segment_batch,
     )
     # Fallback direction search for cells refused because caps meet in a kink edge, lack end faces
-    # along d, or belong to a solid body without an explicit plate normal.
+    # along d, have a degenerate bevel-wedge TR/BR corner, or belong to a solid body without an
+    # explicit plate normal.
     for cid, why in list(why_not.items()):
+        is_bevel_tri = ": TR at " in why or ": BR at " in why
         allow_alt = (
-            by_id[cid].body not in dirs or "kink: the caps meet in an edge" in why or "no end faces along d" in why
+            by_id[cid].body not in dirs
+            or "kink: the caps meet in an edge" in why
+            or "no end faces along d" in why
+            or is_bevel_tri
         )
         if not allow_alt:
             continue
@@ -488,6 +509,10 @@ def mesh_cells(
         for u in uniq_dirs:
             tp_alt = topo_prism(vt, cid, u, vetoed=vetoed)
             if tp_alt.ok:
+                if is_bevel_tri and (
+                    not all(len(r) == 1 for r in tp_alt.rails) or max(len(tp_alt.bottom), len(tp_alt.top)) > 4
+                ):
+                    continue
                 tilt = _max_side_tilt(topo, tp_alt.prism) if tp_alt.prism is not None else 0.0
                 key = (round(tilt, 4), len(tp_alt.bottom) + len(tp_alt.top))
                 if best_key is None or key < best_key:
@@ -513,7 +538,12 @@ def mesh_cells(
 
     def rec(alg, cell=None, **kw):
         records.append(
-            {ALGORITHM_FIELD: alg, "cell": cell, "body": by_id[cell].body if cell is not None else None, **kw}
+            {
+                ALGORITHM_FIELD: alg,
+                "cell": cell,
+                "body": by_id[cell].body if cell is not None else None,
+                **kw,
+            }
         )
 
     def add_block(name, conn, cid):
@@ -540,7 +570,10 @@ def mesh_cells(
         why_not.update(M.seed_dropped)
         fail_info.update(M.seed_info)
         t_seed = time.perf_counter() - t0
-        order = sorted(tps, key=lambda v: (-(len(tps[v].bottom) + len(tps[v].top)), -by_id[v].volume))
+        order = sorted(
+            tps,
+            key=lambda v: (-(len(tps[v].bottom) + len(tps[v].top)), -by_id[v].volume),
+        )
         # every side face is structured BEFORE any cap is meshed: a neighbour's cap on such a face is then
         # prescribed (its source), never free-meshed first
         for v in order:
@@ -562,9 +595,11 @@ def mesh_cells(
             2: ALGORITHMS["retry_algorithm"],
             3: ALGORITHMS["retry_tri"],
         }
+        do_fallback = bool(final_fallback or (o.tet_fallback and not o.refine_cuts))
         for v in order:
             c = by_id[v]
             fb0 = M.recombine_fallbacks
+            used_sharp = False
             try:
                 last_exc, flipped, used = None, False, None
                 for k_, var_ in enumerate(ladder):
@@ -604,6 +639,30 @@ def mesh_cells(
                                 break
                     finally:
                         M.cap_variant = None
+                if (
+                    last_exc is not None
+                    and do_fallback
+                    and 0.0 < o.sharp_corner_min_sj < o.min_scaled_jacobian
+                    and "swept elements distorted" in str(last_exc)
+                ):
+                    sharp_vars = [(sa_, ra_, 1.0, "repair"), (sa_, ra_, 1.0, "tri")] if M.last_fresh else [None]
+                    for svar in sharp_vars:
+                        M.cap_variant = svar
+                        try:
+                            try:
+                                h, w, info = M.sweep(v, sj_gate=o.sharp_corner_min_sj)
+                            except RuntimeError as exc:
+                                if tps[v].source_top is not None or "swept elements" not in str(exc):
+                                    raise
+                                h, w, info = M.sweep(v, flip=True, sj_gate=o.sharp_corner_min_sj)
+                                flipped = True
+                            last_exc = None
+                            used_sharp = True
+                            break
+                        except RuntimeError:
+                            pass
+                        finally:
+                            M.cap_variant = None
                 if last_exc is not None:
                     raise last_exc
             except Exception as exc:  # noqa: BLE001 - a refused cell, recorded
@@ -612,15 +671,53 @@ def mesh_cells(
                 continue
             finally:
                 for _ in range(M.recombine_fallbacks - fb0):
-                    rec(ALGORITHMS["recombine_fallback"], v, why="free cap: quad recombination failed")
+                    rec(
+                        ALGORITHMS["recombine_fallback"],
+                        v,
+                        why="free cap: quad recombination failed",
+                    )
             add_block("hex8", h, c.id)
             add_block("wedge6", w, c.id)
             per_cell[c.id] = info
-            rec(ALGORITHMS["sweep"], v, source=info["source"], layers=info["layers"], elements=len(h) + len(w))
+            rec(
+                ALGORITHMS["sweep"],
+                v,
+                source=info["source"],
+                layers=info["layers"],
+                elements=len(h) + len(w),
+            )
             if flipped:
-                rec(ALGORITHMS["sweep_flip"], v, why="the classified source gave distorted elements")
+                rec(
+                    ALGORITHMS["sweep_flip"],
+                    v,
+                    why="the classified source gave distorted elements",
+                )
             if used is not None:
                 rec(retry_alg[used], v, cap_variant=list(ladder[used]))
+            if used_sharp:
+                rec(ALGORITHMS["retry_sharp"], v, min_sj=round(float(info["min_sj"]), 4))
+        if do_fallback and o.tet_fallback:
+            rem_unm = sorted(
+                [c.id for c in cells if c.id not in per_cell],
+                key=lambda cid: -by_id[cid].volume,
+            )
+            for v in rem_unm:
+                try:
+                    pyrs, tets, info = M.fill_unstructured(v)
+                except Exception:  # noqa: BLE001 - keep the original sweep refusal reason
+                    continue
+                add_block("pyramid5", pyrs, v)
+                add_block("tet4", tets, v)
+                why_not.pop(v, None)
+                fail_info.pop(v, None)
+                per_cell[v] = info
+                rec(
+                    ALGORITHMS["unstructured"],
+                    v,
+                    pyramids=int(len(pyrs)),
+                    tets=int(len(tets)),
+                    elements=int(len(pyrs) + len(tets)),
+                )
         t_sweep = time.perf_counter() - t0
 
     blocks = {k: (np.concatenate(a), np.concatenate(b), np.concatenate(cc)) for k, (a, b, cc) in blocks_l.items()}
@@ -720,9 +817,17 @@ def mesh_cells(
         for i_ in drop:
             why_not[i_] = "removed: its mesh did not match a neighbour node for node on their shared face"
             per_cell.pop(i_, None)
-            records[:] = [r for r in records if not (r["cell"] == i_ and r[ALGORITHM_FIELD] == ALGORITHMS["sweep"])]
+            records[:] = [
+                r
+                for r in records
+                if not (r["cell"] == i_ and r[ALGORITHM_FIELD] in (ALGORITHMS["sweep"], ALGORITHMS["unstructured"]))
+            ]
         blocks = {
-            k: (ids[~np.isin(cid, list(drop))], conn[~np.isin(cid, list(drop))], cid[~np.isin(cid, list(drop))])
+            k: (
+                ids[~np.isin(cid, list(drop))],
+                conn[~np.isin(cid, list(drop))],
+                cid[~np.isin(cid, list(drop))],
+            )
             for k, (ids, conn, cid) in blocks.items()
         }
         blocks = {k: b for k, b in blocks.items() if len(b[0])}
@@ -740,7 +845,7 @@ def mesh_cells(
     by_type = {}
     sj, ar, mvol = [], [], defaultdict(float)
     for name, (_ids, conn, cid) in blocks.items():
-        tp_ = "hex" if name.startswith("hex") else "wedge"
+        tp_ = next((t for t in _EDGES if name.startswith(t)), "wedge")
         mq = kernel.mesh_quality(pos_all, conn, name) if len(conn) else None
         if mq is not None:
             sj_b = np.asarray(mq["sj"], dtype=np.float64)
@@ -786,11 +891,36 @@ def mesh_cells(
             b_ = P[:, [2, 3, 6, 7]].mean(1) - P[:, [0, 1, 4, 5]].mean(1)
             c_ = P[:, 4:8].mean(1) - P[:, 0:4].mean(1)
             ev = np.abs(np.einsum("ij,ij->i", a, np.cross(b_, c_)))
-        else:
+        elif tp_ == "wedge":
             ev = 0.5 * np.abs(
                 np.einsum(
-                    "ij,ij->i", np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]), P[:, 3:6].mean(1) - P[:, 0:3].mean(1)
+                    "ij,ij->i",
+                    np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]),
+                    P[:, 3:6].mean(1) - P[:, 0:3].mean(1),
                 )
+            )
+        elif tp_ == "pyramid":
+            v1 = np.einsum(
+                "ij,ij->i",
+                P[:, 1] - P[:, 0],
+                np.cross(P[:, 2] - P[:, 0], P[:, 4] - P[:, 0]),
+            )
+            v2 = np.einsum(
+                "ij,ij->i",
+                P[:, 2] - P[:, 0],
+                np.cross(P[:, 3] - P[:, 0], P[:, 4] - P[:, 0]),
+            )
+            ev = (np.abs(v1) + np.abs(v2)) / 6.0
+        else:
+            ev = (
+                np.abs(
+                    np.einsum(
+                        "ij,ij->i",
+                        P[:, 1] - P[:, 0],
+                        np.cross(P[:, 2] - P[:, 0], P[:, 3] - P[:, 0]),
+                    )
+                )
+                / 6.0
             )
         if len(cid):
             u_c, inv_c = np.unique(cid, return_inverse=True)
@@ -843,7 +973,10 @@ def mesh_cells(
         },
     }
     stats["adjustments"] = _adjustments(vt, topo, cells) + [
-        {**{k_: v_ for k_, v_ in a.items() if not k_.startswith("_")}, "bodies": [by_id[a["cell"]].body]}
+        {
+            **{k_: v_ for k_, v_ in a.items() if not k_.startswith("_")},
+            "bodies": [by_id[a["cell"]].body],
+        }
         for a in forced_info
     ]
     stats["cap_repairs"] = dict(zip(("nodes_moved", "quads_split"), M.cap_repairs))
@@ -874,7 +1007,13 @@ def mesh_cells(
             stats.update(refine_cuts(vt, by_id, tps_all, dir_of, why_all, fail_info, M, o, inside_of))
             for p in stats["refine_cuts"]:
                 p[ALGORITHM_FIELD] = f"{ALGORITHMS['refine']}.{p['source']}"
-                rec(p[ALGORITHM_FIELD], p["cell"], id=p["id"], priority=p["priority"], why=str(p.get("why", ""))[:200])
+                rec(
+                    p[ALGORITHM_FIELD],
+                    p["cell"],
+                    id=p["id"],
+                    priority=p["priority"],
+                    why=str(p.get("why", ""))[:200],
+                )
         except Exception as exc:  # noqa: BLE001 - never at the cost of the mesh
             stats["refine_error"] = f"{type(exc).__name__}: {exc}"[:1500]
         stats["timings"]["refine_cuts"] = round(time.perf_counter() - t_rc, 2)
