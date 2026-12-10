@@ -7,7 +7,7 @@ import {requestRender} from "@/state/perfStore";
 import type {BillboardLayer, Billboard} from "@/viewport/api/billboards";
 import type {OverlayLayer} from "@/viewport/api/overlayLayer";
 import {register} from "@/viewport/api/overlayManager";
-import {onModelLoaded} from "@/viewport/api/viewportApi";
+import {activeViewport, onModelLoaded, type ViewportApi} from "@/viewport/api/viewportApi";
 import {arcMiddle, arcSegments, distance, lerp, type Vec3} from "./measureMath";
 import {summarise} from "./measurements";
 import type {SnapKind, SnapResult} from "./snap";
@@ -153,6 +153,68 @@ export function drawAll(lines: OverlayLayer, labels: BillboardLayer, hoverLines:
 }
 
 let unbind: (() => void) | null = null;
+let extraVps: ViewportApi[] = [];
+let offExtraStore: (() => void) | null = null;
+
+function redrawExtra(hoverOnly = false): void {
+    const main = activeViewport();
+    const {measurements, pending, tool, hover} = useMeasureStore.getState();
+    for (const vp of extraVps) {
+        if (vp === main) continue;
+        const lines = vp.overlays(MEASURE_LAYER);
+        const labels = vp.billboards?.(MEASURE_LAYER);
+        const hoverLines = vp.overlays(MEASURE_HOVER_LAYER);
+        if (hoverOnly) {
+            hoverLines.clear();
+            drawHover(hoverLines, tool ? hover : null, tool ? (pending[pending.length - 1] ?? null) : null);
+        } else {
+            lines.clear();
+            labels?.clear();
+            for (const m of measurements) {
+                if (labels) drawMeasurement(lines, labels, m);
+                else {
+                    const dummy: BillboardLayer = {add: () => 0, update: () => {}, remove: () => {}, clear: () => {}, onClick: () => () => {}, dispose: () => {}};
+                    drawMeasurement(lines, dummy, m);
+                }
+            }
+            if (tool && pending.length) {
+                const dummy: BillboardLayer = {add: () => 0, update: () => {}, remove: () => {}, clear: () => {}, onClick: () => () => {}, dispose: () => {}};
+                drawMeasurement(lines, labels ?? dummy, {tool, points: pending}, true);
+            }
+            hoverLines.clear();
+            drawHover(hoverLines, tool ? hover : null, tool ? (pending[pending.length - 1] ?? null) : null);
+        }
+    }
+    requestRender();
+}
+
+/** Mirror measurements onto secondary viewports (e.g. multi-pane partition windows). */
+export function setExtraMeasureViewports(vps: readonly ViewportApi[]): void {
+    const main = activeViewport();
+    for (const vp of extraVps) {
+        if (vp === main || vps.includes(vp)) continue;
+        vp.overlays(MEASURE_LAYER).clear();
+        vp.billboards?.(MEASURE_LAYER).clear();
+        vp.overlays(MEASURE_HOVER_LAYER).clear();
+    }
+    extraVps = [...new Set(vps)];
+    if (!extraVps.length) {
+        offExtraStore?.();
+        offExtraStore = null;
+        return;
+    }
+    if (!offExtraStore) {
+        offExtraStore = useMeasureStore.subscribe((s, p) => {
+            if (s.measurements === p.measurements && s.pending === p.pending && s.tool === p.tool) {
+                if (s.hover === p.hover) return;
+                redrawExtra(true);
+                return;
+            }
+            redrawExtra(false);
+        });
+    }
+    redrawExtra(false);
+}
 
 /** Keep the measurements drawn on whichever viewport is on screen, from now on (idempotent): a view
  *  of the overlay manager (viewport/api/overlayManager.ts) whose clear -- any clear, a replace

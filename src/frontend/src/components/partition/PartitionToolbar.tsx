@@ -136,13 +136,14 @@ export function IgnoreButton() {
   );
 }
 
-/** The three pane windows' toggles: primary controls, always on the toolbar. */
+/** The pane windows' toggles: primary controls, always on the toolbar. */
+const PANE_LABELS: Record<PaneId, string> = { input: "Input", adjusted: "Adjusted", partition: "Partition", mesh: "Mesh" };
 export function PaneToggles({ panes, onToggle }: { panes: Readonly<Record<PaneId, boolean>>; onToggle: (p: PaneId) => void }) {
   return (
     <span className="flex items-center gap-0.5" title="The pane windows (also in Window > Partition panes)">
-      {(["input", "partition", "mesh"] as PaneId[]).map((p) => (
+      {(["input", "adjusted", "partition", "mesh"] as PaneId[]).map((p) => (
         <button key={p} className={`${btn} ${panes[p] ? on : ""}`} onClick={() => onToggle(p)} aria-pressed={panes[p]} data-testid={`pane-toggle-${p}`}>
-          {p === "input" ? "Input" : p === "partition" ? "Partition" : "Mesh"}
+          {PANE_LABELS[p]}
         </button>
       ))}
     </span>

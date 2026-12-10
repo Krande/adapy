@@ -24,6 +24,7 @@ const btn = "px-2 py-0.5 rounded border border-gray-600 hover:border-gray-400 ho
 export function paneFace(ref: TopoRef): PaneFace | null {
   const s = usePartitionStore.getState();
   if (s.inputTopo && ref.owner === s.inputTopo.owner) return { ref, index: s.inputTopo.index, input: s.inputTopo };
+  if (s.adjustedTopo && ref.owner === s.adjustedTopo.owner) return { ref, index: s.adjustedTopo.index, input: s.adjustedTopo };
   return s.index && ref.owner === s.index.model.owner ? { ref, index: s.index } : null;
 }
 

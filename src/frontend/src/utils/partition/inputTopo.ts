@@ -17,6 +17,7 @@ import type { TopoKind, TopoRef, Vec3 } from "@/topo/ref";
 import { fmtPoint } from "./reference";
 
 export const INPUT_TOPO_FILE = "input_topo.glb";
+export const ADJUSTED_TOPO_FILE = "input_adjusted_topo.glb";
 const TAG = { face: "F", edge: "E", vertex: "V" } as const;
 type EntityKind = keyof typeof TAG;
 
@@ -36,17 +37,25 @@ export function inputOwner(key: string): string {
   return `input:${key}`;
 }
 
+/** The owner of adjusted-pane refs for the partition document `key`. */
+export function adjustedOwner(key: string): string {
+  return `adjusted:${key}`;
+}
+
 export function isInputRef(ref: Pick<TopoRef, "owner"> | null | undefined): boolean {
-  return !!ref && String(ref.owner).startsWith("input:");
+  return !!ref && (String(ref.owner).startsWith("input:") || String(ref.owner).startsWith("adjusted:"));
+}
+
+export function isAdjustedRef(ref: Pick<TopoRef, "owner"> | null | undefined): boolean {
+  return !!ref && String(ref.owner).startsWith("adjusted:");
 }
 
 type Rec = Record<string, unknown>;
 
-/** Read an `input_topo.glb`; null when it is not a topology GLB. */
-export function loadInputTopo(glb: ArrayBuffer | Uint8Array, key: string): InputTopo | null {
+/** Read an `input_topo.glb` (or `input_adjusted_topo.glb`); null when it is not a topology GLB. */
+export function loadInputTopo(glb: ArrayBuffer | Uint8Array, key: string, owner: string = inputOwner(key)): InputTopo | null {
   const parsed = parseGlb(glb);
   if (!isTopoGlb(parsed)) return null;
-  const owner = inputOwner(key);
   const model = topoModelFromGlb(parsed, owner);
   const table = (parsed.json.scenes?.[parsed.json.scene ?? 0]?.extras as Rec)[TOPO_EXTRAS_KEY] as Rec;
   const bodyOfCell = new Map<number, string>();

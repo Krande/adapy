@@ -29,7 +29,7 @@ import type { ExcludeEntry } from "@/utils/partition/excludes";
 import { pushSnapshot, redoStep, undoStep, type HistoryStacks } from "@/utils/history/stack";
 import { nextFeatureId, replayJournal, retarget, type JournalFeature, type ReplayResult } from "@/utils/partition/journal";
 import { loadPartitionTopology, type Unresolved } from "@/utils/partition/load";
-import { loadInputTopo, type InputTopo } from "@/utils/partition/inputTopo";
+import { adjustedOwner, loadInputTopo, type InputTopo } from "@/utils/partition/inputTopo";
 import { decodeMeshVol, remapMeshCells, type MeshVol } from "@/utils/partition/meshVol";
 import { partitionIdMap } from "@/utils/partition/meshPane";
 import { recordViewerAction, type StateSlice } from "@/utils/scene/viewerHistory";
@@ -55,7 +55,7 @@ export interface FeedRunState {
   readonly diff: ReadonlyMap<number, CellChange> | null;
   readonly against: string | null;
 }
-export type PaneId = "input" | "partition" | "mesh";
+export type PaneId = "input" | "adjusted" | "partition" | "mesh";
 
 const JOURNAL_LIMIT = 200;
 
@@ -111,8 +111,12 @@ export interface PartitionState {
   frameRefs: (refs: readonly TopoRef[]) => void;
   /** The input solids for the first pane (one node per body), when given. */
   inputGlb: Uint8Array | null;
+  /** The adjusted/healed input solids before partitioning (`input_adjusted.glb`), when given. */
+  adjustedGlb: Uint8Array | null;
   /** The input bodies' topology with stable ids (`input_topo.glb`), when the run has one. */
   inputTopo: InputTopo | null;
+  /** The adjusted bodies' topology with stable ids (`input_adjusted_topo.glb`), when the run has one. */
+  adjustedTopo: InputTopo | null;
   /** What the last pick-through click picked ("2 of 5: face 214 (cells 12 | 40)"). */
   pickNote: string | null;
   /** The feed's ignored bodies (`excludes.json`), and whether ignored bodies can be picked. */
@@ -133,7 +137,9 @@ export interface PartitionState {
     meshGlb?: ArrayBuffer | Uint8Array | null;
     meshVol?: ArrayBuffer | Uint8Array | null;
     inputGlb?: ArrayBuffer | Uint8Array | null;
+    adjustedGlb?: ArrayBuffer | Uint8Array | null;
     inputTopoGlb?: ArrayBuffer | Uint8Array | null;
+    adjustedTopoGlb?: ArrayBuffer | Uint8Array | null;
     feed?: { runId: string; report: FeedReport | null } | null;
   }) => void;
   close: () => void;
@@ -174,14 +180,16 @@ const initial = {
   error: null,
   view: EMPTY_VIEW,
   colourBy: "technique" as ColourBy,
-  panes: { input: true, partition: true, mesh: true },
+  panes: { input: true, adjusted: true, partition: true, mesh: true },
   linkCamera: true,
   linkSelection: true,
   labels: true,
   labelsAll: false,
   frame: null,
   inputGlb: null,
+  adjustedGlb: null,
   inputTopo: null as InputTopo | null,
+  adjustedTopo: null as InputTopo | null,
   pickNote: null as string | null,
   excludes: null as readonly ExcludeEntry[] | null,
   selectIgnored: false,
@@ -190,10 +198,10 @@ const initial = {
   notes: new Map<string, EntityNote>(),
 };
 
-/** The input topology, or null when the file does not read (the pane then picks bodies only). */
-function safeInputTopo(glb: ArrayBuffer | Uint8Array, key: string): InputTopo | null {
+/** The input/adjusted topology, or null when the file does not read (the pane then picks bodies only). */
+function safeInputTopo(glb: ArrayBuffer | Uint8Array, key: string, owner?: string): InputTopo | null {
   try {
-    return loadInputTopo(glb, key);
+    return loadInputTopo(glb, key, owner);
   } catch {
     return null;
   }
@@ -286,7 +294,7 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
   return {
     ...initial,
     show: loadShow(),
-    open:({ key, partitionJson, glb, meshGlb, meshVol, inputGlb, inputTopoGlb, feed }) => {
+    open:({ key, partitionJson, glb, meshGlb, meshVol, inputGlb, adjustedGlb, inputTopoGlb, adjustedTopoGlb, feed }) => {
       try {
         const name = feed ? feed.runId : key.slice(key.lastIndexOf("/") + 1).replace(/\.partition\.json$/i, "");
         const raw: unknown = partitionJson ? JSON.parse(partitionJson) : null;
@@ -321,7 +329,9 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
           meshGlb: bytes(meshGlb),
           ...safeMeshVol(meshVol, baseIndex),
           inputGlb: bytes(inputGlb),
+          adjustedGlb: bytes(adjustedGlb),
           inputTopo: inputTopoGlb ? safeInputTopo(inputTopoGlb, key) : null,
+          adjustedTopo: adjustedTopoGlb ? safeInputTopo(adjustedTopoGlb, key, adjustedOwner(key)) : null,
           feed: feed ? { runId: feed.runId, report: feed.report, diff: null, against: null } : null,
           unresolved,
           replay: replayOver(opened, doc.journal),

@@ -146,7 +146,7 @@ export const DESKTOP_PARTITION_GRID: GridNode = {
       fixed: RIGHT,
       children: [
         { kind: "group", id: DESKTOP_GROUPS.rightTop, panels: [objectInfo], active: objectInfo },
-        { kind: "group", id: DESKTOP_GROUPS.rightBottom, panels: [partitionQuery], active: partitionQuery },
+        { kind: "group", id: DESKTOP_GROUPS.rightBottom, panels: [partitionQuery, scene], active: partitionQuery },
       ],
     },
   ],
@@ -174,6 +174,8 @@ export const DESKTOP_RAIL_TOOLS: readonly string[] = [
   CORE_COMMAND_IDS.hideSelected,
   CORE_COMMAND_IDS.hideOthers,
   CORE_COMMAND_IDS.showAll,
+  RAIL_SEPARATOR,
+  CORE_COMMAND_IDS.measure,
   RAIL_SEPARATOR,
   CORE_COMMAND_IDS.selectAll,
   CORE_COMMAND_IDS.clearSelection,
