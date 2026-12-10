@@ -60,11 +60,17 @@ class TopoFace:
 
     def samples(self) -> np.ndarray:
         """Unit normal samples (k, 3): ``normals`` when given, else ``normal``; empty when neither."""
+        cached = getattr(self, "_samples_cache", None)
+        if cached is not None:
+            return cached
         nn = self.normals if self.normals is not None and len(self.normals) else self.normal
         if nn is None:
-            return np.zeros((0, 3))
-        nn = np.asarray(nn, float).reshape(-1, 3)
-        return nn / np.maximum(np.linalg.norm(nn, axis=1, keepdims=True), 1e-30)
+            out = np.zeros((0, 3))
+        else:
+            nn = np.asarray(nn, float).reshape(-1, 3)
+            out = nn / np.maximum(np.linalg.norm(nn, axis=1, keepdims=True), 1e-30)
+        self._samples_cache = out
+        return out
 
 
 @dataclass
@@ -84,6 +90,13 @@ class CellTopology:
     faces: dict  # id -> TopoFace
     cells: dict  # id -> TopoCell
 
+    def __post_init__(self):
+        self._fv_cache: dict[int, np.ndarray] = {}
+        self._ep_cache: dict[int, np.ndarray] = {}
+        self._bb_cache: dict[int, np.ndarray] = {}
+        self._ctr_cache: dict[int, np.ndarray] = {}
+        self._fctr_cache: dict[int, np.ndarray] = {}
+
     # ---- queries (the kernel model's, on data)
     def faces_of(self, cell: int) -> list:
         return list(self.cells[cell].faces)
@@ -93,29 +106,49 @@ class CellTopology:
 
     def face_vertices(self, face: int) -> np.ndarray:
         """The face's vertex points in the kernel's order (``vverts``), else its edges' vertices."""
-        f = self.faces[face]
-        ids = f.vverts if f.vverts is not None else sorted({v for e in f.edges for v in self.edges[e].verts})
-        return np.array([self.vertices[v] for v in ids], float).reshape(-1, 3)
+        out = self._fv_cache.get(face)
+        if out is None:
+            f = self.faces[face]
+            ids = f.vverts if f.vverts is not None else sorted({v for e in f.edges for v in self.edges[e].verts})
+            out = np.array([self.vertices[v] for v in ids], float).reshape(-1, 3)
+            self._fv_cache[face] = out
+        return out
 
     def bbox(self, cell: int) -> np.ndarray:
-        c = self.cells[cell]
-        if c.bbox is not None:
-            return np.asarray(c.bbox, float)
-        P = np.vstack([self.face_vertices(f) for f in c.faces])
-        return np.concatenate([P.min(0), P.max(0)])
+        out = self._bb_cache.get(cell)
+        if out is None:
+            c = self.cells[cell]
+            if c.bbox is not None:
+                out = np.asarray(c.bbox, float)
+            else:
+                P = np.vstack([self.face_vertices(f) for f in c.faces])
+                out = np.concatenate([P.min(0), P.max(0)])
+            self._bb_cache[cell] = out
+        return out
 
     def centre(self, cell: int) -> np.ndarray:
-        c = self.cells[cell]
-        if c.centroid is not None:
-            return np.asarray(c.centroid, float)
-        return np.vstack([self.face_vertices(f) for f in c.faces]).mean(0)
+        out = self._ctr_cache.get(cell)
+        if out is None:
+            c = self.cells[cell]
+            if c.centroid is not None:
+                out = np.asarray(c.centroid, float)
+            else:
+                out = np.vstack([self.face_vertices(f) for f in c.faces]).mean(0)
+            self._ctr_cache[cell] = out
+        return out
 
     def face_centroid(self, face: int) -> np.ndarray:
-        f = self.faces[face]
-        for p in (f.centroid, f.point):
-            if p is not None:
-                return np.asarray(p, float)
-        return self.face_vertices(face).mean(0)
+        out = self._fctr_cache.get(face)
+        if out is None:
+            f = self.faces[face]
+            for p in (f.centroid, f.point):
+                if p is not None:
+                    out = np.asarray(p, float)
+                    break
+            if out is None:
+                out = self.face_vertices(face).mean(0)
+            self._fctr_cache[face] = out
+        return out
 
     def face_area(self, face: int) -> float:
         f = self.faces[face]
@@ -123,10 +156,14 @@ class CellTopology:
 
     def edge_points(self, e: int) -> np.ndarray:
         """3x3 [start, mid, end] of edge ``e`` (the vertices when the curve's ends are not given)."""
-        x = self.edges[e]
-        a = x.start if x.start is not None else self.vertices[x.verts[0]] if x.verts else x.mid
-        b = x.end if x.end is not None else self.vertices[x.verts[-1]] if x.verts else x.mid
-        return np.vstack([a, x.mid, b]).astype(float)
+        out = self._ep_cache.get(e)
+        if out is None:
+            x = self.edges[e]
+            a = x.start if x.start is not None else self.vertices[x.verts[0]] if x.verts else x.mid
+            b = x.end if x.end is not None else self.vertices[x.verts[-1]] if x.verts else x.mid
+            out = np.vstack([a, x.mid, b]).astype(float)
+            self._ep_cache[e] = out
+        return out
 
     # ---- JSON
     @classmethod

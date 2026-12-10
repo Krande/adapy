@@ -592,6 +592,14 @@ def refine_cuts(vt, cells, tps_all, dir_of, why_all, fail_info, M, opts, inside_
                 )
                 det["lifting"] = [what for what, _ in info.get("lifting", ())]
                 props += [pl + (None,) for _, pl in sorted(sp, key=lambda x: -x[0])]
+                if not props:
+                    # A rail-driven seed cycle (a multi-segment rail amplifying counts across
+                    # single-segment rails): isolate the multi-segment rail so the rest of the cell
+                    # sweeps cleanly with uniform rails.
+                    multi_rails = sorted((r for r in tp.rails if len(r) >= 2), key=lambda r: -len(r))
+                    for r in multi_rails[:2]:
+                        r_pts = vt.rep[sorted({k for e in r for k in (vt.ve_a[e], vt.ve_b[e])})]
+                        props += g.isolate(r_pts, kmax=2)
             elif cls == "mesh_caps":
                 segs, near = [], info.get("unmatched")
                 if defect:

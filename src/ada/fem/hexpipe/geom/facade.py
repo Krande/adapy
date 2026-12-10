@@ -123,6 +123,27 @@ class Kernel:
             return None
         return fn(rep, segs, tol)
 
+    def extract_mesh_skin(self, nodes: np.ndarray, hex_conn, hex_cids, wedge_conn, wedge_cids):
+        """Optional backend-accelerated mesh skin extractor, or None."""
+        fn = getattr(self.backend, "extract_mesh_skin", None)
+        if fn is None:
+            return None
+        return fn(nodes, hex_conn, hex_cids, wedge_conn, wedge_cids)
+
+    def solve_laplace(self, n_int: int, edges_ii, edges_ib, deg, rhs_b, tol: float = 1e-10, max_iter: int = 0):
+        """Optional backend-accelerated graph-Laplacian solver, or None."""
+        fn = getattr(self.backend, "solve_laplace", None)
+        if fn is None:
+            return None
+        return fn(n_int, edges_ii, edges_ib, deg, rhs_b, tol, max_iter)
+
+    def cap_repair(self, quads, tris, xy, fixed_mask, qmin: float):
+        """Optional backend-accelerated 2D cap quality repair, or None."""
+        fn = getattr(self.backend, "cap_repair", None)
+        if fn is None:
+            return None
+        return fn(quads, tris, xy, fixed_mask, qmin)
+
     def inside_point(self, solid, centroid=None, bbox=None, n: int = 400) -> np.ndarray:
         """A point inside ``solid``: its centre of mass if inside, else the inside sample of its bounding
         box nearest the centre of mass (cells are convex-ish prisms: the first try nearly always works)."""

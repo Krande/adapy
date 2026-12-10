@@ -94,20 +94,20 @@ def _many_to_one_box_topo(n_top_strips: int = 10, n_bot_strips: int = 1) -> Cell
 
     # Top cap faces (z = 1, normal +Z)
     for x0, x1 in zip(xs_top[:-1], xs_top[1:]):
-        add_quad([(float(x0), 0.0, 1.0), (float(x1), 0.0, 1.0), (float(x1), 1.0, 1.0), (float(x0), 1.0, 1.0)], (0.0, 0.0, 1.0))
+        add_quad(
+            [(float(x0), 0.0, 1.0), (float(x1), 0.0, 1.0), (float(x1), 1.0, 1.0), (float(x0), 1.0, 1.0)],
+            (0.0, 0.0, 1.0),
+        )
     # Bottom cap faces (z = 0, normal -Z)
     for x0, x1 in zip(xs_bot[:-1], xs_bot[1:]):
-        add_quad([(float(x0), 0.0, 0.0), (float(x0), 1.0, 0.0), (float(x1), 1.0, 0.0), (float(x1), 0.0, 0.0)], (0.0, 0.0, -1.0))
+        add_quad(
+            [(float(x0), 0.0, 0.0), (float(x0), 1.0, 0.0), (float(x1), 1.0, 0.0), (float(x1), 0.0, 0.0)],
+            (0.0, 0.0, -1.0),
+        )
     # Y = 0 and Y = 1 side faces (chains split along xs_top / xs_bot vertices)
-    y0_loop = (
-        [(float(x), 0.0, 0.0) for x in xs_bot]
-        + [(float(x), 0.0, 1.0) for x in reversed(xs_top)]
-    )
+    y0_loop = [(float(x), 0.0, 0.0) for x in xs_bot] + [(float(x), 0.0, 1.0) for x in reversed(xs_top)]
     add_quad(y0_loop, (0.0, -1.0, 0.0))
-    y1_loop = (
-        [(float(x), 1.0, 0.0) for x in xs_bot]
-        + [(float(x), 1.0, 1.0) for x in reversed(xs_top)]
-    )
+    y1_loop = [(float(x), 1.0, 0.0) for x in xs_bot] + [(float(x), 1.0, 1.0) for x in reversed(xs_top)]
     add_quad(y1_loop, (0.0, 1.0, 0.0))
     # X = 0 and X = 1 side faces
     add_quad([(0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 1.0, 1.0), (0.0, 0.0, 1.0)], (-1.0, 0.0, 0.0))
@@ -436,7 +436,9 @@ def test_native_seed_balance_and_vt_on_segment_batch_parity(kernel):
     bk = kernel.backend
     box = bk.make_box(0.4, 0.2, 0.04)
     cfg = HexPipeConfig().replace(mesh={"element_size": 0.05, "min_layers": 2, "order": 1})
-    hm_nat = mesh_cells({"plate": [box]}, kernel=kernel, cfg=cfg, dirs={"plate": (0.0, 0.0, 1.0)}, thickness={"plate": 0.04})
+    hm_nat = mesh_cells(
+        {"plate": [box]}, kernel=kernel, cfg=cfg, dirs={"plate": (0.0, 0.0, 1.0)}, thickness={"plate": 0.04}
+    )
     assert hm_nat.meshed_fraction == pytest.approx(1.0)
     # Also test Mesher.seed directly with vs without seed_balance_fn
     if getattr(kernel.backend, "balance_sweep_seeds", None) is not None:
@@ -458,3 +460,509 @@ def test_native_seed_balance_and_vt_on_segment_batch_parity(kernel):
         assert m_nat.seed_dropped == m_py.seed_dropped
         assert m_nat.seed_iterations == m_py.seed_iterations
 
+
+def test_defect_candidates_prefers_larger_clean_side():
+    """When a defective side face sits near one end of a cell along t, defect_candidates must put
+    the cut plane facing the larger clean side of the cell first."""
+    verts = [
+        {"id": 0, "p": [0.90, 0.0, 0.0]},
+        {"id": 1, "p": [0.92, 0.0, 0.0]},
+        {"id": 2, "p": [0.92, 0.0, 1.0]},
+        {"id": 3, "p": [0.90, 0.0, 1.0]},
+    ]
+    pairs = [(0, 1), (1, 2), (2, 3), (3, 0)]
+    edges = []
+    for i, (a, b) in enumerate(pairs):
+        pa, pb = np.asarray(verts[a]["p"], float), np.asarray(verts[b]["p"], float)
+        edges.append(
+            {
+                "id": i,
+                "verts": [a, b],
+                "start": pa.tolist(),
+                "end": pb.tolist(),
+                "mid": (0.5 * (pa + pb)).tolist(),
+                "kind": "line",
+                "length": float(np.linalg.norm(pb - pa)),
+            }
+        )
+    topo = CellTopology.from_dict(
+        {
+            "schema": "ada.hexpipe/cell-topology@1",
+            "vertices": verts,
+            "edges": edges,
+            "faces": [
+                {
+                    "id": 0,
+                    "edges": [0, 1, 2, 3],
+                    "surface": "plane",
+                    "centroid": [0.91, 0.0, 0.5],
+                    "point": [0.91, 0.0, 0.5],
+                    "area": 0.02,
+                    "normal": [0.0, -1.0, 0.0],
+                }
+            ],
+            "cells": [
+                {
+                    "id": 0,
+                    "faces": [0],
+                    "centroid": [0.5, 0.5, 0.5],
+                    "bbox": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                    "volume": 1.0,
+                    "probes": {"0": [False, True]},
+                }
+            ],
+        }
+    )
+    vt = VT(topo, 1e-3, [0])
+
+    class _FakeTP:
+        defect = ("side", vt.vface[0])
+
+    cell_pts = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 1.0]])
+    cands = defect_candidates(vt, _FakeTP(), [0.0, 0.0, 1.0], cell_pts=cell_pts)
+    assert len(cands) >= 2
+    assert round(float(cands[0][0][0]), 2) == 0.90
+
+
+def test_mesher_free_disjoint_outer_loops():
+    """A planar cap face whose boundary consists of two disjoint outer loops (e.g. a face bridged
+    across by an imprint) must mesh BOTH outer regions rather than treating the second loop as a hole."""
+    from ada.fem.hexpipe.mesh.gmsh_session import gmsh_session
+    from ada.fem.hexpipe.mesh.sweep_mesher import Mesher
+
+    # Two disjoint 0.2x0.2 squares on z=0 belonging to the same face 0: [0,0.2]x[0,0.2] and [0.4,0.6]x[0,0.2]
+    pts = [
+        (0.0, 0.0, 0.0),
+        (0.2, 0.0, 0.0),
+        (0.2, 0.2, 0.0),
+        (0.0, 0.2, 0.0),
+        (0.4, 0.0, 0.0),
+        (0.6, 0.0, 0.0),
+        (0.6, 0.2, 0.0),
+        (0.4, 0.2, 0.0),
+    ]
+    verts = [{"id": i, "p": list(p)} for i, p in enumerate(pts)]
+    pairs = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4)]
+    edges = []
+    for i, (a, b) in enumerate(pairs):
+        pa, pb = np.asarray(pts[a], float), np.asarray(pts[b], float)
+        edges.append(
+            {
+                "id": i,
+                "verts": [a, b],
+                "start": pa.tolist(),
+                "end": pb.tolist(),
+                "mid": (0.5 * (pa + pb)).tolist(),
+                "kind": "line",
+                "length": float(np.linalg.norm(pb - pa)),
+            }
+        )
+    topo = CellTopology.from_dict(
+        {
+            "schema": "ada.hexpipe/cell-topology@1",
+            "vertices": verts,
+            "edges": edges,
+            "faces": [
+                {
+                    "id": 0,
+                    "edges": list(range(len(edges))),
+                    "surface": "plane",
+                    "centroid": [0.3, 0.1, 0.0],
+                    "point": [0.3, 0.1, 0.0],
+                    "area": 0.08,
+                    "normal": [0.0, 0.0, 1.0],
+                }
+            ],
+            "cells": [
+                {
+                    "id": 0,
+                    "faces": [0],
+                    "centroid": [0.3, 0.1, 0.0],
+                    "bbox": [0.0, 0.0, 0.0, 0.6, 0.2, 0.1],
+                    "volume": 0.008,
+                    "probes": {"0": [False, True]},
+                }
+            ],
+        }
+    )
+    vt = VT(topo, 1e-4, [0])
+    vf0 = vt.vface[0]
+    cfg = HexPipeConfig().replace(mesh={"element_size": 0.1, "order": 1})
+    with gmsh_session():
+        M = Mesher(vt, {}, {}, cfg.mesh)
+        M.ndiv = {e: 2 for e in range(len(vt.ve_a))}
+        M.eparam = {}
+        M.free(vf0, 0.1)
+        xs = [float(M.N.x[n][0]) for el in M.fmesh[vf0] for n in el]
+        # Both disjoint loops ([0..0.2] and [0.4..0.6]) must have generated elements!
+        assert any(x < 0.25 for x in xs)
+        assert any(x > 0.35 for x in xs)
+
+
+def test_native_mesh_skin_laplace_and_cap_repair_parity(kernel):
+    """When the backend provides extract_mesh_skin, solve_laplace, and cap_repair, verify exact
+    parity with the pure-Python/NumPy fallbacks."""
+    from ada.fem.hexpipe.mesh.mesher import _skin
+    from ada.fem.hexpipe.mesh.quality import _fan_area
+    from ada.fem.hexpipe.mesh.sweep_mesher import _cap_repair, _solve_laplace
+
+    # 1. extract_mesh_skin parity on 2 shared hexes
+    x = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], float)
+    x2 = x + np.array([1.0, 0.0, 0.0])
+    # Merge shared x=1 nodes cleanly: 12 nodes total (1-based with dummy row 0)
+    pts = [np.zeros(3)]
+    pmap = {}
+
+    def nid(p):
+        k_ = tuple(np.round(p, 8).tolist())
+        if k_ not in pmap:
+            pmap[k_] = len(pts)
+            pts.append(p)
+        return pmap[k_]
+
+    c0 = [nid(p) for p in x]
+    c1 = [nid(p) for p in x2]
+    pos = np.asarray(pts, dtype=np.float64)
+    h_conn = np.array([c0, c1], dtype=np.int64)
+    h_cid = np.array([0, 1], dtype=np.int64)
+    w_conn = np.zeros((0, 6), dtype=np.int64)
+    w_cid = np.zeros(0, dtype=np.int64)
+    sk_nat = kernel.extract_mesh_skin(pos, h_conn, h_cid, w_conn, w_cid)
+    if sk_nat is not None:
+        C_py, N_py, O_py, sg_py = _skin({"hex8": (np.arange(2), h_conn, h_cid)}, pos)
+        area_py = sum(_fan_area(F, pos) for F, _, _ in sg_py.values())
+        assert len(sk_nat["owners"]) == len(O_py) == 10
+        assert sk_nat["skin_area"] == pytest.approx(area_py, rel=1e-12)
+        # Sort both by centre for order-independent comparison
+        o_nat = np.lexsort((sk_nat["centres"][:, 2], sk_nat["centres"][:, 1], sk_nat["centres"][:, 0]))
+        o_py = np.lexsort((C_py[:, 2], C_py[:, 1], C_py[:, 0]))
+        np.testing.assert_allclose(sk_nat["centres"][o_nat], C_py[o_py], atol=1e-12)
+        np.testing.assert_allclose(sk_nat["normals"][o_nat], N_py[o_py], atol=1e-12)
+        np.testing.assert_array_equal(sk_nat["owners"][o_nat], O_py[o_py])
+
+    # 2. solve_laplace parity (small Cholesky + larger PCG)
+    for gsize in (4, 12):
+        n_int = gsize * gsize
+        eii, eib = [], []
+        deg = np.full(n_int, 4.0, dtype=np.float64)
+        b_pts = []
+        for i in range(gsize):
+            for j in range(gsize):
+                u = i * gsize + j
+                for di, dj in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    ni, nj = i + di, j + dj
+                    if 0 <= ni < gsize and 0 <= nj < gsize:
+                        v = ni * gsize + nj
+                        if u < v:
+                            eii.append((u, v))
+                    else:
+                        bi = len(b_pts)
+                        b_pts.append([float(ni), float(nj), float(ni * nj)])
+                        eib.append((u, bi))
+        eii_a = np.asarray(eii, dtype=np.int64).reshape(-1, 2)
+        eib_a = np.asarray(eib, dtype=np.int64).reshape(-1, 2)
+        rhs_b = np.asarray(b_pts, dtype=np.float64)
+        sol_nat = kernel.solve_laplace(n_int, eii_a, eib_a, deg, rhs_b)
+        if sol_nat is not None:
+            sol_py = _solve_laplace(n_int, eii_a, eib_a, deg, rhs_b)
+            np.testing.assert_allclose(sol_nat, sol_py, atol=1e-8, rtol=1e-8)
+
+    # 3. cap_repair parity on a distorted 2x2 quad patch
+    xy = np.array(
+        [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [2.0, 0.0],
+            [0.0, 1.0],
+            [1.85, 1.85],
+            [2.0, 1.0],
+            [0.0, 2.0],
+            [1.0, 2.0],
+            [2.0, 2.0],
+        ],
+        dtype=np.float64,
+    )
+    quads = np.array([[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]], dtype=np.int32)
+    tris = np.zeros((0, 3), dtype=np.int32)
+    fixed_mask = np.array([1, 1, 1, 1, 0, 1, 1, 1, 1], dtype=np.uint8)
+    cr_nat = kernel.cap_repair(quads, tris, xy, fixed_mask, 0.5)
+    if cr_nat is not None:
+        X2_py = {i: xy[i].copy() for i in range(len(xy))}
+        el_py, mv_py, nsp_py = _cap_repair([tuple(r) for r in quads.tolist()], X2_py, {0, 1, 2, 3, 5, 6, 7, 8}, 0.5)
+        assert sorted(int(x) for x in cr_nat["moved"]) == sorted(mv_py)
+        assert int(cr_nat["nsplit"]) == nsp_py
+        assert len(cr_nat["quads"]) + len(cr_nat["tris"]) == len(el_py)
+        np.testing.assert_allclose(cr_nat["xy"][4], X2_py[4], atol=1e-12)
+
+
+def test_rail_sliver_split_collapses_zero_cap_triangle():
+    """A zero-cap-edge 3-edge rail sliver (e.g. a narrow crescent between a straight rail and a
+    neighbouring split rail) must collapse conformally via ``rail_sliver_split`` in ``classify_rounds``."""
+    from ada.fem.hexpipe.classify.topo_sweep import classify_rounds
+
+    # Box [0, 0.2] x [0, 0.2] x [0, 0.05] with a 1 mm lateral rail sliver along edge (1 -> 5)
+    verts = [
+        [0.0, 0.0, 0.0],  # 0
+        [0.2, 0.0, 0.0],  # 1
+        [0.2, 0.2, 0.0],  # 2
+        [0.0, 0.2, 0.0],  # 3
+        [0.0, 0.0, 0.05],  # 4
+        [0.2, 0.0, 0.05],  # 5
+        [0.2, 0.2, 0.05],  # 6
+        [0.0, 0.2, 0.05],  # 7
+        [0.201, 0.0, 0.02],  # 8: 1 mm off the vertical rail (1 -> 5)
+    ]
+
+    def mk_edge(eid, a, b):
+        pa, pb = np.array(verts[a]), np.array(verts[b])
+        return {
+            "id": eid,
+            "verts": [a, b],
+            "kind": "line",
+            "length": float(np.linalg.norm(pb - pa)),
+            "start": pa.tolist(),
+            "mid": (0.5 * (pa + pb)).tolist(),
+            "end": pb.tolist(),
+        }
+
+    edges = [
+        mk_edge(0, 0, 1),
+        mk_edge(1, 1, 2),
+        mk_edge(2, 2, 3),
+        mk_edge(3, 3, 0),
+        mk_edge(4, 4, 5),
+        mk_edge(5, 5, 6),
+        mk_edge(6, 6, 7),
+        mk_edge(7, 7, 4),
+        mk_edge(8, 0, 4),
+        mk_edge(9, 1, 5),  # straight chord rail
+        mk_edge(10, 2, 6),
+        mk_edge(11, 3, 7),
+        mk_edge(12, 1, 8),  # bent rail half 1
+        mk_edge(13, 8, 5),  # bent rail half 2
+    ]
+
+    def mk_face(fid, es, nrm, pt, area, surface="plane"):
+        return {
+            "id": fid,
+            "edges": es,
+            "surface": surface,
+            "centroid": pt,
+            "point": pt,
+            "area": area,
+            "normal": nrm,
+        }
+
+    faces = [
+        mk_face(0, [0, 1, 2, 3], [0.0, 0.0, -1.0], [0.1, 0.1, 0.0], 0.04),  # bottom
+        mk_face(1, [4, 5, 6, 7], [0.0, 0.0, 1.0], [0.1, 0.1, 0.05], 0.04),  # top
+        mk_face(2, [0, 9, 4, 8], [0.0, -1.0, 0.0], [0.1, 0.0, 0.025], 0.01),  # front (uses chord e9)
+        mk_face(3, [1, 10, 5, 13, 12], [1.0, 0.0, 0.0], [0.2, 0.1, 0.025], 0.01),  # right (uses e12, e13)
+        mk_face(4, [2, 11, 6, 10], [0.0, 1.0, 0.0], [0.1, 0.2, 0.025], 0.01),  # back
+        mk_face(5, [3, 8, 7, 11], [-1.0, 0.0, 0.0], [0.0, 0.1, 0.025], 0.01),  # left
+        # Zero-cap-edge rail sliver triangle between e9 and (e12, e13)
+        mk_face(6, [9, 12, 13], [0.0, -1.0, 0.0], [0.2003, 0.0, 0.023], 2.5e-5, surface="cylinder"),
+    ]
+    topo = CellTopology.from_dict(
+        {
+            "schema": "ada.hexpipe/cell-topology@1",
+            "vertices": [{"id": i, "p": p} for i, p in enumerate(verts)],
+            "edges": edges,
+            "faces": faces,
+            "cells": [
+                {
+                    "id": 0,
+                    "faces": [0, 1, 2, 3, 4, 5, 6],
+                    "centroid": [0.1, 0.1, 0.025],
+                    "bbox": [0.0, 0.0, 0.0, 0.201, 0.2, 0.05],
+                    "volume": 0.002,
+                    "probes": {str(i): [False, True] for i in range(7)},
+                }
+            ],
+        }
+    )
+    vt, tps, why_not, _forced, info = classify_rounds(
+        topo,
+        {0: (np.array([0.0, 0.0, 1.0]), 0, None)},
+        [0],
+        1e-4,
+        0.05,
+        0.05,
+        2,
+    )
+    assert 0 in tps, f"cell should sweep after rail_sliver_split, got why_not={why_not}"
+    assert vt.vface[6] is None
+    assert any(rec.get("kind") == "rail_sliver_split" for rec in info)
+
+
+def test_vt_collapses_doubled_non_closed_curved_ribbon():
+    """A curved face whose two opposing non-closed curves merge onto the same virtual curve has
+    zero width and must collapse in VT (``vface[f] is None``)."""
+    verts = [
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.05],
+        [1e-5, 0.0, 0.0],
+        [1e-5, 0.0, 0.05],
+    ]
+    topo = CellTopology.from_dict(
+        {
+            "schema": "ada.hexpipe/cell-topology@1",
+            "vertices": [{"id": i, "p": p} for i, p in enumerate(verts)],
+            "edges": [
+                {
+                    "id": 0,
+                    "verts": [0, 1],
+                    "kind": "circle",
+                    "length": 0.051,
+                    "start": verts[0],
+                    "mid": [0.002, 0.0, 0.025],
+                    "end": verts[1],
+                },
+                {
+                    "id": 1,
+                    "verts": [2, 3],
+                    "kind": "circle",
+                    "length": 0.051,
+                    "start": verts[2],
+                    "mid": [0.00201, 0.0, 0.025],
+                    "end": verts[3],
+                },
+            ],
+            "faces": [
+                {
+                    "id": 0,
+                    "edges": [0, 1],
+                    "surface": "cylinder",
+                    "centroid": [0.002, 0.0, 0.025],
+                    "point": [0.002, 0.0, 0.025],
+                    "area": 1e-6,
+                    "normal": [1.0, 0.0, 0.0],
+                }
+            ],
+            "cells": [
+                {
+                    "id": 0,
+                    "faces": [0],
+                    "centroid": [0.0, 0.0, 0.025],
+                    "bbox": [0.0, 0.0, 0.0, 0.003, 0.001, 0.05],
+                    "volume": 1e-6,
+                    "probes": {"0": [False, True]},
+                }
+            ],
+        }
+    )
+    vt = VT(topo, 1e-4, [0])
+    assert vt.vface[0] is None
+
+
+def test_seed_cycle_isolates_multi_segment_rail():
+    """When a ``seed_cycle`` refusal has no side-face lifting records (only rail lifting),
+    ``refine_cuts`` must isolate the cell's multi-segment rail rather than falling back to a blind
+    bisection."""
+    from types import SimpleNamespace
+
+    from ada.fem.hexpipe.classify.topo_sweep import topo_prism
+    from ada.fem.hexpipe.mesh.refusals import refine_cuts
+
+    # Box [0, 0.4] x [0, 0.2] x [0, 0.05] with a 2-segment rail at the corner (0.4, 0.0)
+    verts = [
+        [0.0, 0.0, 0.0],  # 0
+        [0.4, 0.0, 0.0],  # 1
+        [0.4, 0.2, 0.0],  # 2
+        [0.0, 0.2, 0.0],  # 3
+        [0.0, 0.0, 0.05],  # 4
+        [0.4, 0.0, 0.05],  # 5
+        [0.4, 0.2, 0.05],  # 6
+        [0.0, 0.2, 0.05],  # 7
+        [0.4, 0.0, 0.025],  # 8: midpoint splitting rail (1 -> 5) into 2 segments
+    ]
+
+    def mk_edge(eid, a, b):
+        pa, pb = np.array(verts[a]), np.array(verts[b])
+        return {
+            "id": eid,
+            "verts": [a, b],
+            "kind": "line",
+            "length": float(np.linalg.norm(pb - pa)),
+            "start": pa.tolist(),
+            "mid": (0.5 * (pa + pb)).tolist(),
+            "end": pb.tolist(),
+        }
+
+    edges = [
+        mk_edge(0, 0, 1),
+        mk_edge(1, 1, 2),
+        mk_edge(2, 2, 3),
+        mk_edge(3, 3, 0),
+        mk_edge(4, 4, 5),
+        mk_edge(5, 5, 6),
+        mk_edge(6, 6, 7),
+        mk_edge(7, 7, 4),
+        mk_edge(8, 0, 4),
+        mk_edge(9, 1, 8),
+        mk_edge(10, 8, 5),
+        mk_edge(11, 2, 6),
+        mk_edge(12, 3, 7),
+    ]
+
+    def mk_face(fid, es, nrm, pt, area):
+        return {
+            "id": fid,
+            "edges": es,
+            "surface": "plane",
+            "centroid": pt,
+            "point": pt,
+            "area": area,
+            "normal": nrm,
+        }
+
+    faces = [
+        mk_face(0, [0, 1, 2, 3], [0.0, 0.0, -1.0], [0.2, 0.1, 0.0], 0.08),
+        mk_face(1, [4, 5, 6, 7], [0.0, 0.0, 1.0], [0.2, 0.1, 0.05], 0.08),
+        mk_face(2, [0, 9, 10, 4, 8], [0.0, -1.0, 0.0], [0.2, 0.0, 0.025], 0.02),
+        mk_face(3, [1, 11, 5, 10, 9], [1.0, 0.0, 0.0], [0.4, 0.1, 0.025], 0.01),
+        mk_face(4, [2, 12, 6, 11], [0.0, 1.0, 0.0], [0.2, 0.2, 0.025], 0.02),
+        mk_face(5, [3, 8, 7, 12], [-1.0, 0.0, 0.0], [0.0, 0.1, 0.025], 0.01),
+    ]
+    topo = CellTopology.from_dict(
+        {
+            "schema": "ada.hexpipe/cell-topology@1",
+            "vertices": [{"id": i, "p": p} for i, p in enumerate(verts)],
+            "edges": edges,
+            "faces": faces,
+            "cells": [
+                {
+                    "id": 0,
+                    "faces": [0, 1, 2, 3, 4, 5],
+                    "centroid": [0.2, 0.1, 0.025],
+                    "bbox": [0.0, 0.0, 0.0, 0.4, 0.2, 0.05],
+                    "volume": 0.004,
+                    "probes": {str(i): [False, True] for i in range(6)},
+                }
+            ],
+        }
+    )
+    vt = VT(topo, 1e-4, [0])
+    d = np.array([0.0, 0.0, 1.0])
+    tp = topo_prism(vt, 0, d)
+    assert tp.ok and any(len(r) == 2 for r in tp.rails)
+    cell = SimpleNamespace(id=0, body="plate_a", volume=0.004, sweep_dir=(0.0, 0.0, 1.0), bbox=None)
+    opts = HexPipeConfig().mesh
+    res = refine_cuts(
+        vt,
+        {0: cell},
+        {0: tp},
+        {0: (d, 0, None)},
+        {0: "seed counts cannot be balanced (a sweep chain closes on itself with another count)"},
+        {0: {"kind": "seed_cycle", "lifting": [("rail", tp.rails[0])]}},
+        SimpleNamespace(ndiv={}, size={}),
+        opts,
+        lambda _cid: (lambda P: np.ones(len(P), dtype=bool)),
+    )
+    cuts = res["refine_cuts"]
+    assert cuts, "expected isolation cut proposals for rail-driven seed_cycle"
+    # Must NOT fall back to low-confidence bisection
+    assert all(c.get("confidence") != "low" for c in cuts)
+    # Isolation plane must sit ~2*hs (0.1 m) from the multi-segment rail corner (x=0.4, y=0.0),
+    # distinct from a blind cell-midpoint bisection at x=0.2.
+    assert any(abs(c["point"][0] - 0.3) < 0.03 for c in cuts)

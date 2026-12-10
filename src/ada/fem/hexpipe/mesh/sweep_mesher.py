@@ -211,7 +211,9 @@ def _has_crossing(polys: list[np.ndarray]) -> bool:
         keep = [
             int(j)
             for j in js
-            if not (owners[int(j)][0] == li and (owners[int(j)][1] == (ji + 1) % mi or ji == (owners[int(j)][1] + 1) % mi))
+            if not (
+                owners[int(j)][0] == li and (owners[int(j)][1] == (ji + 1) % mi or ji == (owners[int(j)][1] + 1) % mi)
+            )
         ]
         if not keep:
             continue
@@ -278,7 +280,19 @@ def _cap_repair(elems, X2, fixed, qmin):
         todo = {n for k in bad for n in elems[k]}
         todo |= {m for n in list(todo) for k in inc[n] for m in elems[k]}
         todo = sorted(todo - fixed)
-        dirs = [(math.cos(a), math.sin(a)) for a in (0.0, 0.7853981633974483, 1.5707963267948966, 2.356194490192345, 3.141592653589793, 3.9269908169872414, 4.71238898038469, 5.497787143782138)]
+        dirs = [
+            (math.cos(a), math.sin(a))
+            for a in (
+                0.0,
+                0.7853981633974483,
+                1.5707963267948966,
+                2.356194490192345,
+                3.141592653589793,
+                3.9269908169872414,
+                4.71238898038469,
+                5.497787143782138,
+            )
+        ]
         for _ in range(4):
             any_ = False
             for n in todo:
@@ -322,7 +336,10 @@ def _cap_repair(elems, X2, fixed, qmin):
                     t1, t2 = (s, s + 1, s + 2), (s, s + 2, (s + 3) % 4)
                     opts.append(
                         (
-                            min(_q2_fast([xs[i] for i in t1], [ys[i] for i in t1]), _q2_fast([xs[i] for i in t2], [ys[i] for i in t2])),
+                            min(
+                                _q2_fast([xs[i] for i in t1], [ys[i] for i in t1]),
+                                _q2_fast([xs[i] for i in t2], [ys[i] for i in t2]),
+                            ),
                             [tuple(el[i] for i in t1), tuple(el[i] for i in t2)],
                         )
                     )
@@ -406,10 +423,14 @@ class Mesher:
     ``cap_variant`` (None, or (algorithm, recombination, size factor[, "repair" | "tri"])) is the
     cell retry's setting for the free caps meshed next."""
 
-    def __init__(self, vt, cells, tps, opts, quality_fn=None, seed_balance_fn=None):
+    def __init__(
+        self, vt, cells, tps, opts, quality_fn=None, seed_balance_fn=None, laplace_fn=None, cap_repair_fn=None
+    ):
         self.vt, self.cells, self.tps, self.opts = vt, cells, tps, opts
         self._quality_fn = quality_fn
         self._seed_balance_fn = seed_balance_fn
+        self._laplace_fn = laplace_fn
+        self._cap_repair_fn = cap_repair_fn
         self.cap_variant = None
         self.last_fresh = 1
         self.cap_repairs = [0, 0]
@@ -486,11 +507,13 @@ class Mesher:
             cell_vols = [float(self.cells[v].volume) for v in cell_ids]
             cell_rails = [[[int(e) for e in r] for r in self.tps[v].rails] for v in cell_ids]
             cell_rail_pairs = [
-                [([int(e) for e in r1], [int(e) for e in r2]) for r1, r2 in self.tps[v].rail_pairs]
-                for v in cell_ids
+                [([int(e) for e in r1], [int(e) for e in r2]) for r1, r2 in self.tps[v].rail_pairs] for v in cell_ids
             ]
             cell_sides = [
-                [(int(f_), [int(e) for e, _ in ch[0]], [int(e) for e, _ in ch[2]]) for f_, ch in self.tps[v].sides.items()]
+                [
+                    (int(f_), [int(e) for e, _ in ch[0]], [int(e) for e, _ in ch[2]])
+                    for f_, ch in self.tps[v].sides.items()
+                ]
                 for v in cell_ids
             ]
             cell_nlmin = [int(nlmin[v]) for v in cell_ids]
@@ -514,9 +537,7 @@ class Mesher:
             if res is not None:
                 self.seed_iterations = int(res["iterations"])
                 self.ndiv = {e: int(v) for e, v in enumerate(res["ndiv"])}
-                for v, d_sides, d_rails in zip(
-                    res["dropped_cells"], res["dropped_sides"], res["dropped_rails"]
-                ):
+                for v, d_sides, d_rails in zip(res["dropped_cells"], res["dropped_sides"], res["dropped_rails"]):
                     v = int(v)
                     lifting_items = [("side", int(f_)) for f_ in d_sides] + [
                         ("rail", tuple(int(e) for e in r_)) for r_ in d_rails
@@ -628,9 +649,7 @@ class Mesher:
             if not culprits:
                 culprits = [v for v in lifting if lifted_edges[v] & hot_edges] or list(lifting)
             v = min(culprits, key=lambda v: self.cells[v].volume)
-            self.seed_dropped[v] = (
-                "seed counts cannot be balanced (a sweep chain closes on itself with another count)"
-            )
+            self.seed_dropped[v] = "seed counts cannot be balanced (a sweep chain closes on itself with another count)"
             self.seed_info[v] = {"kind": "seed_cycle", "lifting": sorted(lift_f.get(v, ()), key=str)}
             del self.tps[v]
         for v, tp in self.tps.items():
@@ -752,12 +771,7 @@ class Mesher:
                 + w * PT[1:-1, None, :]
                 + (1.0 - u) * PL[None, 1:-1, :]
                 + u * PR[None, 1:-1, :]
-                - (
-                    (1.0 - u) * (1.0 - w) * PB[0]
-                    + u * (1.0 - w) * PB[-1]
-                    + (1.0 - u) * w * PT[0]
-                    + u * w * PT[-1]
-                )
+                - ((1.0 - u) * (1.0 - w) * PB[0] + u * (1.0 - w) * PB[-1] + (1.0 - u) * w * PT[0] + u * w * PT[-1])
             )
             G[1:m, 1:n] = self.N.add_many(P_in.reshape(-1, 3)).reshape(m - 1, n - 1)
         self.fgrid[f] = G
@@ -796,7 +810,10 @@ class Mesher:
             if float((v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)) < cos_straight:
                 corners.append(i)
         if len(corners) != 4:
-            return False
+            if k_edges == 4:
+                corners = [0, 1, 2, 3]
+            else:
+                return False
         # Build the 4 chains of node ids in CCW order: C0 (bottom), C1 (right), C2 (top), C3 (left).
         chains = []
         for ci in range(4):
@@ -829,12 +846,7 @@ class Mesher:
                 + w * PT[1:-1, None, :]
                 + (1.0 - u) * PL[None, 1:-1, :]
                 + u * PR[None, 1:-1, :]
-                - (
-                    (1.0 - u) * (1.0 - w) * PB[0]
-                    + u * (1.0 - w) * PB[-1]
-                    + (1.0 - u) * w * PT[0]
-                    + u * w * PT[-1]
-                )
+                - ((1.0 - u) * (1.0 - w) * PB[0] + u * (1.0 - w) * PB[-1] + (1.0 - u) * w * PT[0] + u * w * PT[-1])
             )
         # Quality guard: verify every quad corner has positive 2D scaled Jacobian comfortably above gate.
         Q = np.stack([P2[:-1, :-1], P2[1:, :-1], P2[1:, 1:], P2[:-1, 1:]], axis=2).reshape(-1, 4, 2)
@@ -858,9 +870,7 @@ class Mesher:
             pts3 = org + uv_in[:, :1] * e1 + uv_in[:, 1:2] * e2
             G[1:m, 1:n] = self.N.add_many(pts3).reshape(m - 1, n - 1)
         self.fmesh[f] = [
-            (int(G[i, k]), int(G[i + 1, k]), int(G[i + 1, k + 1]), int(G[i, k + 1]))
-            for i in range(m)
-            for k in range(n)
+            (int(G[i, k]), int(G[i + 1, k]), int(G[i + 1, k + 1]), int(G[i, k + 1])) for i in range(m) for k in range(n)
         ]
         self.fkind[f] = "structured"
         return True
@@ -946,11 +956,33 @@ class Mesher:
                 if len(set(map(tuple, np.round(poly, 9)))) < len(poly):
                     raise RuntimeError("free cap mesh: pinched 2D boundary loop")
                 polys.append(poly)
-                cls.append((area, geo.addCurveLoop(tags, reorient=True)))
+                cls.append((area, geo.addCurveLoop(tags, reorient=True), poly))
             if _has_crossing(polys):
                 raise RuntimeError("free cap mesh: self-intersecting 2D boundary loop")
-            cls.sort(reverse=True)
-            outer_area = cls[0][0]
+            cls.sort(key=lambda item: -item[0])
+            # Classify multiple loops by 2D containment: a face whose boundary splits into disjoint
+            # outer loops (e.g. a cap bridged across by a neighbour imprint) needs one PlaneSurface per
+            # outer loop rather than passing disjoint loops as holes of the largest loop.
+            n_lp = len(cls)
+            parent = [-1] * n_lp
+            for i in range(1, n_lp):
+                pi = cls[i][2]
+                # Test edge midpoints so shared boundary vertices never confuse the even-odd test.
+                mids_i = 0.5 * (pi + np.roll(pi, -1, axis=0))
+                for p in range(i - 1, -1, -1):
+                    if any(_inside(q, cls[p][2]) % 2 == 1 for q in mids_i):
+                        parent[i] = p
+                        break
+            depth = [0] * n_lp
+            for i in range(n_lp):
+                if parent[i] >= 0:
+                    depth[i] = depth[parent[i]] + 1
+            children: dict[int, list[int]] = defaultdict(list)
+            for i in range(n_lp):
+                if parent[i] >= 0:
+                    children[parent[i]].append(i)
+            outer_loops = [i for i in range(n_lp) if depth[i] % 2 == 0]
+            outer_area = sum(cls[i][0] for i in outer_loops)
             n_bseg = sum(n - 1 for _, n in trans)
             if n_bseg > 4000:
                 raise RuntimeError(f"free cap mesh: excessive boundary node count ({n_bseg})")
@@ -960,14 +992,15 @@ class Mesher:
                 # A sliver cell whose tiny extent crushed ``size`` would ask gmsh for millions of
                 # interior elements and hang recombination; clamp to a safe interior density bound.
                 h_max = math.sqrt(outer_area / 25_000.0)
-            s = geo.addPlaneSurface([c for _, c in cls])
+            surfs = [geo.addPlaneSurface([cls[i][1]] + [cls[c][1] for c in children[i]]) for i in outer_loops]
             geo.synchronize()
             for lt, n in trans:
                 gmsh.model.mesh.setTransfiniteCurve(lt, n)
             if not (
                 len(var_) > 3 and var_[3] == "tri"
             ):  # ("tri": the last resort of the cell retry, a triangle cap = a wedge cell)
-                gmsh.model.mesh.setRecombine(2, s)
+                for s in surfs:
+                    gmsh.model.mesh.setRecombine(2, s)
             gmsh.option.setNumber("Mesh.MeshSizeMax", h_max)
             gmsh.option.setNumber("Mesh.MeshSizeMin", 0)
             gmsh.option.setNumber("Mesh.Algorithm", var_[0])
@@ -996,26 +1029,57 @@ class Mesher:
                     )
                 for k, i in enumerate(np.argsort(np.asarray(par))):
                     g2n[int(tg[i])] = mine[k + 1]
-            itags, ixyz, _ = gmsh.model.mesh.getNodes(2, s)
-            for t, x in zip(itags.tolist(), np.asarray(ixyz).reshape(-1, 3)):
-                g2n[int(t)] = self.N.add(org + x[0] * e1 + x[1] * e2)
-            etypes, _, enodes = gmsh.model.mesh.getElements(2, s)
-            for et, conn in zip(etypes, enodes):
-                nper = {3: 4, 2: 3}.get(int(et))
-                if nper:
-                    for row in np.asarray(conn, dtype=np.int64).reshape(-1, nper):
-                        elems.append(tuple(g2n[int(t)] for t in row))
+            for s in surfs:
+                itags, ixyz, _ = gmsh.model.mesh.getNodes(2, s)
+                for t, x in zip(itags.tolist(), np.asarray(ixyz).reshape(-1, 3)):
+                    g2n[int(t)] = self.N.add(org + x[0] * e1 + x[1] * e2)
+                etypes, _, enodes = gmsh.model.mesh.getElements(2, s)
+                for et, conn in zip(etypes, enodes):
+                    nper = {3: 4, 2: 3}.get(int(et))
+                    if nper:
+                        for row in np.asarray(conn, dtype=np.int64).reshape(-1, nper):
+                            elems.append(tuple(g2n[int(t)] for t in row))
         if not elems:
             raise RuntimeError("free cap mesh: no elements")
         if len(var_) > 3 and var_[3] == "repair" and len(elems) <= 2500:
             # retry of a cell refused at the quality gate: the cap's bad quads are repaired in the plane (inner nodes
             # only; the boundary nodes are the neighbours'), what cannot be repaired is split into two triangles
-            X2 = {n: np.array([(self.N.x[n] - org) @ e1, (self.N.x[n] - org) @ e2]) for el in elems for n in el}
-            elems, moved, nsplit = _cap_repair(elems, X2, set(bn), self.opts.cap_repair_q)
-            for n in moved:
-                self.N.x[n] = org + X2[n][0] * e1 + X2[n][1] * e2
-            self.cap_repairs[0] += len(moved)
-            self.cap_repairs[1] += nsplit
+            if self._cap_repair_fn is not None:
+                all_n = sorted({n for el in elems for n in el})
+                n2i = {n: i for i, n in enumerate(all_n)}
+                P_all = self.N.x[all_n] - org
+                xy = np.column_stack([P_all @ e1, P_all @ e2]).astype(np.float64, copy=False)
+                bset = set(bn)
+                fmask = np.array([1 if n in bset else 0 for n in all_n], dtype=np.uint8)
+                q_in = np.array([[n2i[n] for n in el] for el in elems if len(el) == 4], dtype=np.int32).reshape(-1, 4)
+                t_in = np.array([[n2i[n] for n in el] for el in elems if len(el) == 3], dtype=np.int32).reshape(-1, 3)
+                cr = self._cap_repair_fn(q_in, t_in, xy, fmask, float(self.opts.cap_repair_q))
+                if cr is not None:
+                    xy_out = np.asarray(cr["xy"], dtype=np.float64)
+                    moved_idx = np.asarray(cr["moved"], dtype=np.int64).tolist()
+                    for idx_m in moved_idx:
+                        self.N.x[all_n[idx_m]] = org + xy_out[idx_m, 0] * e1 + xy_out[idx_m, 1] * e2
+                    q_out = np.asarray(cr["quads"], dtype=np.int64).reshape(-1, 4)
+                    t_out = np.asarray(cr["tris"], dtype=np.int64).reshape(-1, 3)
+                    elems = [tuple(all_n[i] for i in row) for row in q_out.tolist()] + [
+                        tuple(all_n[i] for i in row) for row in t_out.tolist()
+                    ]
+                    self.cap_repairs[0] += len(moved_idx)
+                    self.cap_repairs[1] += int(cr["nsplit"])
+                else:
+                    X2 = {n: np.array([(self.N.x[n] - org) @ e1, (self.N.x[n] - org) @ e2]) for el in elems for n in el}
+                    elems, moved, nsplit = _cap_repair(elems, X2, bset, self.opts.cap_repair_q)
+                    for n in moved:
+                        self.N.x[n] = org + X2[n][0] * e1 + X2[n][1] * e2
+                    self.cap_repairs[0] += len(moved)
+                    self.cap_repairs[1] += nsplit
+            else:
+                X2 = {n: np.array([(self.N.x[n] - org) @ e1, (self.N.x[n] - org) @ e2]) for el in elems for n in el}
+                elems, moved, nsplit = _cap_repair(elems, X2, set(bn), self.opts.cap_repair_q)
+                for n in moved:
+                    self.N.x[n] = org + X2[n][0] * e1 + X2[n][1] * e2
+                self.cap_repairs[0] += len(moved)
+                self.cap_repairs[1] += nsplit
         # a quad with a (nearly) straight corner - two of its edges on a smooth boundary, e.g. at the tangent
         # end of an arc - has a zero Jacobian there whatever the inner nodes do. With ``flat_corner_deg`` > 0 it
         # is split along the diagonal from that corner into two triangles (two wedges per layer); off by
@@ -1199,7 +1263,10 @@ class Mesher:
             if float(np.max(np.abs(res))) <= 1e-12:
                 sol = np.zeros((len(inner), res.shape[1]))
             else:
-                sol = _solve_laplace(len(inner), eii, eib, np.maximum(deg, 1), res)
+                deg_safe = np.maximum(deg, 1)
+                sol = self._laplace_fn(len(inner), eii, eib, deg_safe, res) if self._laplace_fn is not None else None
+                if sol is None:
+                    sol = _solve_laplace(len(inner), eii, eib, deg_safe, res)
             # target layer: adopt the nodes that are already there
             exist = set()
             for f in tgt:

@@ -146,11 +146,15 @@ class VT:
         rule: SweepRule = MESHER,
         pt_tol: float = 0.0,
         on_segment_batch_fn=None,
+        forced_splits=(),
     ):
         """``forced``: pairs of vertex ids merged whatever their distance (short-edge collapses).
-        ``pt_tol``: the point tolerance added to the line test (spec v3)."""
+        ``pt_tol``: the point tolerance added to the line test (spec v3).
+        ``forced_splits``: ``(a_tag, b_tag, c_tags)`` tuples forcing straight edges between clusters
+        of ``a_tag`` and ``b_tag`` to split through the clusters of ``c_tags`` (rail-sliver collapse)."""
         self.topo, self.tol, self.rule, self.pt_tol = topo, tol, rule, pt_tol
         self.forced = list(forced)
+        self.forced_splits = list(forced_splits)
         if vols is None:
             faces = sorted(topo.faces)
         else:
@@ -191,6 +195,17 @@ class VT:
             self._seg_pts = np.zeros((0, 3), dtype=float)
         # planar faces' normals per edge (the spec's "two planar faces meet at an angle": a line)
         self._pl = defaultdict(list)
+        self._forced_split_map: dict[frozenset[int], set[int]] = defaultdict(set)
+        for ta, tb, tcs in self.forced_splits:
+            if ta in self.vcl and tb in self.vcl:
+                ca, cb_ = self.vcl[ta], self.vcl[tb]
+                if ca != cb_:
+                    bucket = self._forced_split_map[frozenset((ca, cb_))]
+                    for tc in tcs:
+                        if tc in self.vcl:
+                            cc = self.vcl[tc]
+                            if cc != ca and cc != cb_:
+                                bucket.add(cc)
         if rule.angled_planar_lines:
             for f in faces:
                 face = topo.faces[f]
@@ -252,8 +267,8 @@ class VT:
                     cnt[e] += 1
             if planar:
                 es = [e for e, n in cnt.items() if n % 2]
-            elif cnt and all(n % 2 == 0 and self.ve_curve[e] is None for e, n in cnt.items()):
-                es = []  # a curved strip whose rim edges collapsed: only doubled straight edges are left
+            elif cnt and all(n % 2 == 0 and self.ve_a[e] != self.ve_b[e] for e, n in cnt.items()):
+                es = []  # a curved strip whose opposing rims merged onto the same virtual edge(s)
             else:
                 es = list(cnt)
                 if rule.sorted_loops:
@@ -357,7 +372,14 @@ class VT:
             mid_ks = self._pre_on_seg.get(c)
             if mid_ks is None:
                 mid_ks = self._on_segment(s, e)
-            seq = [s] + mid_ks + [e]
+            extra = self._forced_split_map.get(frozenset((s, e)))
+            if extra:
+                added = [k for k in extra if k != s and k != e and k not in mid_ks]
+                if added:
+                    mid_ks = list(mid_ks) + added
+                    u_dir = self.rep[e] - self.rep[s]
+                    mid_ks.sort(key=lambda k: float((self.rep[k] - self.rep[s]) @ u_dir))
+            seq = [s] + list(mid_ks) + [e]
             return [self._straight(p, q) for p, q in zip(seq[:-1], seq[1:])]
         key = (min(s, e), max(s, e))
         for mid, ve in self._ckey[key]:
@@ -462,6 +484,7 @@ class TopoPrism:
     rails: list = field(default_factory=list)  # unique rail chains as tuples of ve
     source_top: bool | None = None  # None: either cap may be the source
     repair: tuple | None = None  # (vertex id, vertex id, length): a short cap chain to collapse
+    split_repair: tuple | None = None  # (a_id, b_id, (c_ids...), dist): a rail sliver to collapse by splitting a-b
     defect: tuple | None = None  # ("side", face) | ("caps", [(point, point)]): what makes the cell fail
     rail_pairs: list = field(default_factory=list)  # stacked sides: (rail, rail) of each storey
     partial: list = field(default_factory=list)  # side faces that are one storey of a stacked side
@@ -731,6 +754,34 @@ def topo_prism(vt: VT, vol: int, d, angle_tol_deg=1.0, max_shear_deg=60.0, vetoe
             if len(caps) == 1 and len(runs) <= 3:  # a triangular side face: collapsing its short cap chain repairs it
                 ch = [loop[i] for i in caps[0][1]]
                 tp.repair = (vt.ctag[vt.start(ch[0])], vt.ctag[vt.end(ch[-1])], float(sum(vt.ve_len[e] for e, _ in ch)))
+            elif len(caps) == 0 and len(loop) >= 3 and all(vt.ve_curve[e] is None for e, _ in loop):
+                # A zero-cap-edge rail sliver (e.g. a narrow crescent/triangle between a straight rail and a
+                # neighbouring split rail): splitting the longest chord edge at the opposite rail vertices
+                # collapses the sliver face conformally across all cells sharing that rail.
+                e_long = max((e for e, _ in loop), key=lambda e: float(vt.ve_len[e]))
+                a, b = vt.ve_a[e_long], vt.ve_b[e_long]
+                pa, pb = vt.rep[a], vt.rep[b]
+                L_long = float(np.linalg.norm(pb - pa))
+                if L_long > 1e-12 and a != b:
+                    u_long = (pb - pa) / L_long
+                    others = sorted({k for e, _ in loop for k in (vt.ve_a[e], vt.ve_b[e]) if k != a and k != b})
+                    if others:
+                        dists = []
+                        ok_proj = True
+                        for k in others:
+                            w = vt.rep[k] - pa
+                            t_proj = float(w @ u_long)
+                            if not (1e-6 * L_long < t_proj < (1.0 - 1e-6) * L_long):
+                                ok_proj = False
+                                break
+                            dists.append(float(np.linalg.norm(w - t_proj * u_long)))
+                        if ok_proj and max(dists) <= 0.25 * L_long:
+                            tp.split_repair = (
+                                vt.ctag[a],
+                                vt.ctag[b],
+                                tuple(vt.ctag[k] for k in others),
+                                max(dists),
+                            )
             return tp
         ch = [[loop[i] for i in r[1]] for r in runs]
         tp.sides[side_key(f)] = tuple(ch)
@@ -891,6 +942,8 @@ def classify_rounds(
     ``vt.failed`` holds the failing cells' TopoPrism and ``vt.evaluated`` the records applied before the
     last evaluation."""
     forced, forced_info = list(forced), []
+    forced_splits: list[tuple[int, int, tuple[int, ...]]] = []
+    done_splits: set[tuple[frozenset[int], int]] = set()
     vetoed = [np.asarray(x, float) for x in vetoed]
     for _rnd in range(REPAIR_ROUNDS):  # classify; collapse short edges / short cap chains at mesh-size scale; again
         vt = VT(
@@ -901,9 +954,10 @@ def classify_rounds(
             rule=rule,
             pt_tol=pt_tol,
             on_segment_batch_fn=on_segment_batch_fn,
+            forced_splits=forced_splits,
         )
         n_info = len(forced_info)
-        tps, why_not, new, fails = {}, {}, [], {}
+        tps, why_not, new, new_splits, fails = {}, {}, [], [], {}
         for v, (d_, cid, reason_) in dir_of.items():
             if d_ is None:
                 why_not[v] = reason_ or "no sweep direction"
@@ -951,6 +1005,10 @@ def classify_rounds(
                 fails[v] = tp
                 if tp.repair is not None and tp.repair[2] <= 2 * MAX_MOVE_REL * size:
                     new.append((tp.repair[0], tp.repair[1], tp.repair[2], "short_chain_collapse", cid))
+                elif tp.split_repair is not None and tp.split_repair[3] <= short_rel * size:
+                    new_splits.append(
+                        (tp.split_repair[0], tp.split_repair[1], tp.split_repair[2], tp.split_repair[3], cid)
+                    )
         vt.evaluated = [
             dict(kind=fi["kind"], verts=[int(x) for x in fi["_ab"]], length=round(float(fi["length"]), 9))
             for fi in forced_info[:n_info]
@@ -1025,9 +1083,47 @@ def classify_rounds(
                             max_move=0.0,
                         )
                 add = keep
-        if not add:
+        add_splits = []
+        for a, b, cs, dist, cid in new_splits:
+            edge_key = frozenset((a, b))
+            cs_new = tuple(c_ for c_ in cs if (edge_key, c_) not in done_splits)
+            if not cs_new or a == b:
+                continue
+            mid = 0.5 * (np.asarray(V[a]) + np.asarray(V[b]))
+            if any(np.linalg.norm(mid - x) < 2e-3 for x in vetoed):
+                forced_info.append(
+                    {
+                        "kind": "rail_sliver_split",
+                        "locator": [round(float(x), 6) for x in mid],
+                        "max_move": 0.0,
+                        "length": dist,
+                        "status": "skipped",
+                        "reason": "vetoed (skip_crevice)",
+                        "cell": cid,
+                        "volume_delta": 0.0,
+                    }
+                )
+                for c_ in cs_new:
+                    done_splits.add((edge_key, c_))
+                continue
+            for c_ in cs_new:
+                done_splits.add((edge_key, c_))
+            add_splits.append((a, b, cs_new))
+            forced_info.append(
+                {
+                    "kind": "rail_sliver_split",
+                    "locator": [round(float(x), 6) for x in mid],
+                    "max_move": 0.0,
+                    "length": dist,
+                    "status": "applied (mesh only; geometry and oracle unchanged)",
+                    "cell": cid,
+                    "volume_delta": 0.0,
+                }
+            )
+        if not add and not add_splits:
             break
         forced += add
+        forced_splits += add_splits
     for fi in forced_info:
         fi.pop("_pair", None)
         fi.pop("_ab", None)

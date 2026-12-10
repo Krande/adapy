@@ -244,6 +244,7 @@ def interface_check(
     face_filter=None,
     cad_boxes=None,
     inside_batch=None,
+    skin_fn=None,
 ) -> tuple[dict, dict]:
     """The strict node check after meshing; returns ({(a, b): element faces without partner}, stats).
     ``meshed``: {cell id: (bbox lo, bbox hi)}.
@@ -255,7 +256,23 @@ def interface_check(
     points -> bool) has no partner; ``shared_pairs``: {(a, b): shared faces}; ``on_shared((a, b))``
     (optional): points -> bool, on one of the faces the two share. Cells whose touching faces are not
     shared in the topology (not glued) are not checked."""
-    C, N, own, sg = _skin(blocks, pos)
+    skin_res = None
+    if skin_fn is not None and all(k.startswith(("hex", "wedge")) for k in blocks):
+        h_blk = blocks.get("hex8") or blocks.get("hex20")
+        w_blk = blocks.get("wedge6") or blocks.get("wedge15")
+        h_conn = h_blk[1][:, :8] if h_blk is not None else np.zeros((0, 8), dtype=np.int64)
+        h_cid = h_blk[2] if h_blk is not None else np.zeros(0, dtype=np.int64)
+        w_conn = w_blk[1][:, :6] if w_blk is not None else np.zeros((0, 6), dtype=np.int64)
+        w_cid = w_blk[2] if w_blk is not None else np.zeros(0, dtype=np.int64)
+        skin_res = skin_fn(pos, h_conn, h_cid, w_conn, w_cid)
+    if skin_res is not None:
+        C = np.asarray(skin_res["centres"], dtype=np.float64).reshape(-1, 3)
+        N = np.asarray(skin_res["normals"], dtype=np.float64).reshape(-1, 3)
+        own = np.asarray(skin_res["owners"], dtype=np.int64).reshape(-1)
+        skin_area_val = float(skin_res["skin_area"])
+    else:
+        C, N, own, sg = _skin(blocks, pos)
+        skin_area_val = sum(_fan_area(F, pos) for F, _, _ in sg.values())
     shared_pairs = shared_pairs or {}
     bad: dict = {}
     # (the faces two MESHED cells share in the topology, in both modes: the prototype's count)
@@ -264,7 +281,7 @@ def interface_check(
         "boundary_faces": int(len(C)),
         "shared_faces": int(sum(shared_pairs[p] for p in pairs)),
         "cell_pairs": len(pairs),
-        "_skin_area": sum(_fan_area(F, pos) for F, _, _ in sg.values()),
+        "_skin_area": skin_area_val,
     }
     if mode == "shared_face":
         for a, b in pairs:
@@ -302,7 +319,11 @@ def interface_check(
             nb_slices = [by_owner[cids[j]] for j in np.nonzero(ov)[0] if cids[j] in by_owner]
             if not nb_slices:
                 continue
-            c_lo, c_hi = (cad_boxes[b][0] - 1e-9, cad_boxes[b][1] + 1e-9) if (cad_boxes and b in cad_boxes) else (lo - eps, hi + eps)
+            c_lo, c_hi = (
+                (cad_boxes[b][0] - 1e-9, cad_boxes[b][1] + 1e-9)
+                if (cad_boxes and b in cad_boxes)
+                else (lo - eps, hi + eps)
+            )
             cand_parts = []
             for st, en in nb_slices:
                 sl_P = s_P[st:en]
@@ -427,9 +448,7 @@ def mesh_cells(
     # along d, or belong to a solid body without an explicit plate normal.
     for cid, why in list(why_not.items()):
         allow_alt = (
-            by_id[cid].body not in dirs
-            or "kink: the caps meet in an edge" in why
-            or "no end faces along d" in why
+            by_id[cid].body not in dirs or "kink: the caps meet in an edge" in why or "no end faces along d" in why
         )
         if not allow_alt:
             continue
@@ -514,6 +533,8 @@ def mesh_cells(
             o,
             quality_fn=kernel.mesh_quality,
             seed_balance_fn=kernel.balance_sweep_seeds,
+            laplace_fn=kernel.solve_laplace,
+            cap_repair_fn=kernel.cap_repair,
         )
         M.seed()
         why_not.update(M.seed_dropped)
@@ -574,13 +595,13 @@ def mesh_cells(
                     except RuntimeError as exc:
                         if last_exc is None or (var_ is not None and len(var_) > 3 and "swept elements" in str(exc)):
                             last_exc = exc  # (the reason reported: the first, or the retry's last = after the repair)
-                        if "swept elements" not in str(exc) or ("too stretched" in str(exc) and len(ladder) > 1):
+                        if "swept elements" not in str(exc):
                             if "free cap mesh" in str(exc) and var_ is None and o.cell_retry and o.cell_retry_tri:
                                 # On a free-cap meshing failure, skip quad Blossom retries and try only
                                 # the fast triangle fallback cap.
                                 pass
                             else:
-                                break  # (stretched elements come from the seeds on the cap's edges: no cap mesh cures them)
+                                break
                     finally:
                         M.cap_variant = None
                 if last_exc is not None:
@@ -668,9 +689,8 @@ def mesh_cells(
                 else:
                     cell_lo[ci], cell_hi[ci] = lo, hi
         meshed = {i: (cell_lo[i], cell_hi[i]) for i in meshed_ids if i in cell_lo}
-        cad_boxes = {
-            i: (by_id[i].bbox[:3], by_id[i].bbox[3:]) for i in meshed if by_id[i].bbox is not None
-        }
+        cad_boxes = {i: (by_id[i].bbox[:3], by_id[i].bbox[3:]) for i in meshed if by_id[i].bbox is not None}
+
         def _inside_batch(b_ids, pts_list):
             return kernel.inside_batch([shapes[b] for b in b_ids], pts_list)
 
@@ -687,6 +707,7 @@ def mesh_cells(
             face_filter=face_filter,
             cad_boxes=cad_boxes,
             inside_batch=_inside_batch,
+            skin_fn=kernel.extract_mesh_skin,
         )
         if not bad:
             break
@@ -732,26 +753,30 @@ def mesh_cells(
             L = np.linalg.norm(P[:, e[:, 0]] - P[:, e[:, 1]], axis=2)
             ar_b = L.max(1) / np.maximum(L.min(1), 1e-30)
         by_type[name] = {
-            "scaled_jacobian": {
-                "min": float(sj_b.min()),
-                "p1": float(np.percentile(sj_b, 1)),
-                "p5": float(np.percentile(sj_b, 5)),
-                "median": float(np.median(sj_b)),
-                "max": float(sj_b.max()),
-            }
-            if len(sj_b)
-            else {},
+            "scaled_jacobian": (
+                {
+                    "min": float(sj_b.min()),
+                    "p1": float(np.percentile(sj_b, 1)),
+                    "p5": float(np.percentile(sj_b, 5)),
+                    "median": float(np.median(sj_b)),
+                    "max": float(sj_b.max()),
+                }
+                if len(sj_b)
+                else {}
+            ),
             "scaled_jacobian_below_0.2": int((sj_b < 0.2).sum()),
             "inverted": int((sj_b <= 0).sum()),
-            "aspect_ratio": {
-                "min": float(ar_b.min()),
-                "p1": float(np.percentile(ar_b, 1)),
-                "p5": float(np.percentile(ar_b, 5)),
-                "median": float(np.median(ar_b)),
-                "max": float(ar_b.max()),
-            }
-            if len(ar_b)
-            else {},
+            "aspect_ratio": (
+                {
+                    "min": float(ar_b.min()),
+                    "p1": float(np.percentile(ar_b, 1)),
+                    "p5": float(np.percentile(ar_b, 5)),
+                    "median": float(np.median(ar_b)),
+                    "max": float(ar_b.max()),
+                }
+                if len(ar_b)
+                else {}
+            ),
             "aspect_ratio_above_10": int((ar_b > 10).sum()),
         }
         sj.append(sj_b)

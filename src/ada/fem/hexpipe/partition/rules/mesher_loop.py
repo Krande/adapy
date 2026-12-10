@@ -36,7 +36,7 @@ from ..split import (
 from .sweep_loop import SIDE_EPS, _vetoed
 
 
-def defect_candidates(vt, tp, d) -> list:
+def defect_candidates(vt, tp, d, cell_pts=None) -> list:
     """[(point, normal, anchor, source)] for a refused cell, best first."""
     d = np.asarray(d, float) / np.linalg.norm(d)
     out = []
@@ -77,8 +77,18 @@ def defect_candidates(vt, tp, d) -> list:
         if k != outer:
             cands += [q[int(np.argmin(q @ t))], q[int(np.argmax(q @ t))]]
     q = lp[outer]
-    cands += [q[int(np.argmin(q @ t))], q[int(np.argmax(q @ t))]]
+    p_lo = q[int(np.argmin(q @ t))]
+    p_hi = q[int(np.argmax(q @ t))]
     lo, hi = rng[outer]
+    # Order the two ends of the defective face so the cut that isolates the defect onto the smaller
+    # piece (freeing the larger clean side of the cell) is tried first.
+    if cell_pts is not None and len(cell_pts):
+        cu = np.asarray(cell_pts, float) @ t
+        free_lo = float(lo - cu.min())
+        free_hi = float(cu.max() - hi)
+        cands += [p_lo, p_hi] if free_lo >= free_hi else [p_hi, p_lo]
+    else:
+        cands += [p_lo, p_hi]
     mid = 0.5 * (lo + hi)
     cands += sorted((p for p in vert if lo + 1e-6 < p @ t < hi - 1e-6), key=lambda p: abs(p @ t - mid))  # steps
     # Interior vertices of the outer loop along t (e.g. a curved rail or RRR/BR/TR imprint junction that is
@@ -224,7 +234,8 @@ def mesher_loop(kernel, state, body: str, d, st: dict, cfg=None, removed=(), opt
             if state.volume(v) < pc.side_min_vol:
                 continue
             try:
-                cs = defect_candidates(vt, tp, d)
+                c_pts = np.vstack([topo.face_vertices(f) for f in topo.faces_of(v)] or [np.zeros((0, 3))])
+                cs = defect_candidates(vt, tp, d, cell_pts=c_pts)
             except Exception:  # noqa: BLE001 - no candidates for this defect
                 cs = []
             if not pc.cap_imprint_cuts:
@@ -244,7 +255,11 @@ def mesher_loop(kernel, state, body: str, d, st: dict, cfg=None, removed=(), opt
                 else:
                     try:
                         cs = corner_candidates(
-                            kernel, CellGeom(kernel, state.shape(v)), d, pc.cap_corner_deg, max(min_t, pc.cap_corner_width)
+                            kernel,
+                            CellGeom(kernel, state.shape(v)),
+                            d,
+                            pc.cap_corner_deg,
+                            max(min_t, pc.cap_corner_width),
                         )
                     except Exception:  # noqa: BLE001 - no corner verdict: no corner cut
                         cs = []

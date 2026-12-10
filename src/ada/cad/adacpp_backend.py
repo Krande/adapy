@@ -2480,3 +2480,53 @@ class AdacppBackend:
             np.ascontiguousarray(segs, dtype=np.int32).reshape(-1, 2),
             float(tol),
         )
+
+    def extract_mesh_skin(self, nodes, hex_conn, hex_cids, wedge_conn, wedge_cids):
+        """Native boundary-face skin extraction for hex8/wedge6 blocks, or None if absent."""
+        import numpy as np
+
+        fn = getattr(self._cad, "extract_mesh_skin", None)
+        if fn is None:
+            return None
+        return fn(
+            np.ascontiguousarray(nodes, dtype=np.float64).reshape(-1, 3),
+            np.ascontiguousarray(hex_conn, dtype=np.int64).reshape(-1, 8),
+            np.ascontiguousarray(hex_cids, dtype=np.int64).reshape(-1),
+            np.ascontiguousarray(wedge_conn, dtype=np.int64).reshape(-1, 6),
+            np.ascontiguousarray(wedge_cids, dtype=np.int64).reshape(-1),
+        )
+
+    def solve_laplace(self, n_int: int, edges_ii, edges_ib, deg, rhs_b, tol: float = 1e-10, max_iter: int = 0):
+        """Native Cholesky/PCG graph-Laplacian solver for sweep morphing, or None if absent."""
+        import numpy as np
+
+        fn = getattr(self._cad, "solve_laplace", None)
+        if fn is None:
+            return None
+        return np.asarray(
+            fn(
+                int(n_int),
+                np.ascontiguousarray(edges_ii, dtype=np.int64).reshape(-1, 2),
+                np.ascontiguousarray(edges_ib, dtype=np.int64).reshape(-1, 2),
+                np.ascontiguousarray(deg, dtype=np.float64).reshape(-1),
+                np.ascontiguousarray(rhs_b, dtype=np.float64),
+                float(tol),
+                int(max_iter),
+            ),
+            dtype=np.float64,
+        )
+
+    def cap_repair(self, quads, tris, xy, fixed_mask, qmin: float):
+        """Native 2D cap quality smoothing + bad-quad diagonal split, or None if absent."""
+        import numpy as np
+
+        fn = getattr(self._cad, "cap_repair", None)
+        if fn is None:
+            return None
+        return fn(
+            np.ascontiguousarray(quads, dtype=np.int32).reshape(-1, 4),
+            np.ascontiguousarray(tris, dtype=np.int32).reshape(-1, 3),
+            np.ascontiguousarray(xy, dtype=np.float64).reshape(-1, 2),
+            np.ascontiguousarray(fixed_mask, dtype=np.uint8).reshape(-1),
+            float(qmin),
+        )

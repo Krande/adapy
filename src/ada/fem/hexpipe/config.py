@@ -159,7 +159,7 @@ class PartitionConfig:
     solid_sweep: bool = _f(False, "CAE_SOLID_SWEEP")
     solid_refine: bool = _f(False, "CAE_SOLID_REFINE")
     many_to_one_cap: int = _f(
-        12,
+        18,
         None,
         "source-cap face limit for clean many-to-one prisms (single target face) during partitioning",
     )
