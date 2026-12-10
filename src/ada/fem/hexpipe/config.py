@@ -154,8 +154,15 @@ class PartitionConfig:
     solid_level_deg: float = _f(1.0, "CAE_SOLID_LEVEL_DEG")
     solid_level_max: int = _f(12, "CAE_SOLID_LEVEL_MAX")
     solid_level_min: float = _f(2e-3, "CAE_SOLID_LEVEL_MIN")
+    solid_radial: bool = _f(True, None, "cut prismatic solids along axial planes of cap imprints")
+    solid_radial_max: int = _f(12, None, "largest number of axial imprint planes cut on a prismatic solid")
     solid_sweep: bool = _f(False, "CAE_SOLID_SWEEP")
     solid_refine: bool = _f(False, "CAE_SOLID_REFINE")
+    many_to_one_cap: int = _f(
+        12,
+        None,
+        "source-cap face limit for clean many-to-one prisms (single target face) during partitioning",
+    )
     small_plate: float = _f(0.012, "CAE_SMALL_PLATE")
     small_plate_cuts: int = _f(6, "CAE_SMALL_PLATE_CUTS")
     mesher_test: bool = _f(True, "CAE_MESHER_TEST", "test each cell with the mesher's sweep check")

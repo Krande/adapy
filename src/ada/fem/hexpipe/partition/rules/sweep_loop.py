@@ -67,7 +67,7 @@ def _cusp_tool(kernel, cell, cg, p0, n, mid, d):
     return rect_section(kernel, cell, a_, b_, v_) or None
 
 
-def _best_by_trial(kernel, state, cell: int, planes: list, du, st: dict) -> int:
+def _best_by_trial(kernel, state, cell: int, planes: list, du, st: dict, many_to_one_cap: int = 0) -> int:
     """The index of the tied plane whose trial split sweeps best: the largest share of pieces that are
     prisms along ``du``, then the fewest pieces; the first on a tie (0 when no trial splits)."""
     scores = []
@@ -77,7 +77,7 @@ def _best_by_trial(kernel, state, cell: int, planes: list, du, st: dict) -> int:
             fs_ = plane_section(kernel, state.shape(cell), p0, n, mid, {})
             tr = state.split(cell, fs_, True, MIN_RELATIVE_PIECE) if fs_ else None
             if tr is not None and tr.ok and len(tr.shapes) >= 2:
-                sweeps = sum(1 for s in tr.shapes if CellGeom(kernel, s).prism(du).caps_match)
+                sweeps = sum(1 for s in tr.shapes if CellGeom(kernel, s).prism(du, many_to_one_cap).caps_match)
                 sc = (sweeps / len(tr.shapes), -len(tr.shapes))
         except Exception:  # noqa: BLE001 - a trial the kernel cannot run ranks last
             pass
@@ -101,6 +101,7 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
     cusp_on = bool(cfg.cusp_cuts)
     ob_ = int(cfg.opt_budget if opt_budget is None else opt_budget)
     soft_ = float(cfg.loop_seconds)
+    m2o = int(getattr(cfg, "many_to_one_cap", 0))
     d = np.asarray(d, float)
     du = d / np.linalg.norm(d)
     geoms: dict[int, CellGeom] = {}
@@ -158,7 +159,7 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
                 if cut_:
                     continue
             cg = geom(cell)
-            pr = cg.prism(d)
+            pr = cg.prism(d, m2o)
             if pr.caps_match:
                 done_cells.add(cell)
                 continue
@@ -208,7 +209,7 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
                         j for j in range(i_, len(cands_)) if cands_[j][2] == key_ and not why_not(*cands_[j][0][:2])
                     ]
                     if len(group) > 1:
-                        best = _best_by_trial(kernel, state, cell, [cands_[j][0] for j in group], du, st)
+                        best = _best_by_trial(kernel, state, cell, [cands_[j][0] for j in group], du, st, m2o)
                         if best:
                             cands_.insert(i_, cands_.pop(group[best]))
                             (p0, n, mid), arc_, key_ = cands_[i_]
@@ -253,7 +254,7 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
             break
     left = []
     for cell in state.ids():
-        pr = geom(cell).prism(d)
+        pr = geom(cell).prism(d, m2o)
         if not pr.caps_match:
             mp = kernel.mass_props([state.shape(cell)])
             left.append(

@@ -2416,3 +2416,67 @@ class AdacppBackend:
 
     def deserialize_cells(self, text: str) -> list[ShapeHandle]:
         return list(self._native("deserialize_cells", "shapes_from_brep")(text))
+
+    def mesh_quality(self, nodes, conn, etype: str):
+        """Per-element scaled Jacobian & aspect ratio via adacpp.cad.mesh_quality, or None if absent."""
+        import numpy as np
+
+        fn = getattr(self._cad, "mesh_quality", None)
+        if fn is None:
+            return None
+        pts = np.ascontiguousarray(nodes, dtype=np.float64)
+        c = np.ascontiguousarray(conn, dtype=np.int32)
+        return fn(pts, c, str(etype))
+
+    def extract_cell_topology(
+        self,
+        shapes: list[ShapeHandle],
+        ids: list[int] | None = None,
+        probe_rel: float = 1e-4,
+        normal_samples: int = 16,
+        threads: int = 0,
+    ):
+        """Native batch cell-topology extraction (ada.hexpipe/cell-topology@1), or None if absent."""
+        fn = getattr(self._cad, "extract_cell_topology", None)
+        if fn is None:
+            return None
+        return fn(list(shapes), None if ids is None else list(ids), float(probe_rel), int(normal_samples), int(threads))
+
+    def classify_points_batch(
+        self,
+        solids: list[ShapeHandle],
+        point_lists: list,
+        tol: float = 1e-7,
+        threads: int = 0,
+    ):
+        """Parallel batch point-in-solid classification, or None if absent."""
+        import numpy as np
+
+        from ada.cad.partition import TOPABS_TO_POINT
+
+        fn = getattr(self._cad, "classify_points_batch", None)
+        if fn is None:
+            return None
+        pts = [np.ascontiguousarray(p, dtype=np.float64).reshape(-1, 3) for p in point_lists]
+        lut = np.asarray(TOPABS_TO_POINT, dtype=np.int8)
+        return [lut[np.asarray(res, dtype=np.int8)] for res in fn(list(solids), pts, float(tol), int(threads))]
+
+    def balance_sweep_seeds(self, *args, **kwargs):
+        """Native fixed-point sweep seed balancer + SCC culprit finder, or None if absent."""
+        fn = getattr(self._cad, "balance_sweep_seeds", None)
+        if fn is None:
+            return None
+        return fn(*args, **kwargs)
+
+    def vt_on_segment_batch(self, rep, segs, tol: float):
+        """Native batch interior-vertex-on-segment query for virtual topology, or None if absent."""
+        import numpy as np
+
+        fn = getattr(self._cad, "vt_on_segment_batch", None)
+        if fn is None:
+            return None
+        return fn(
+            np.ascontiguousarray(rep, dtype=np.float64).reshape(-1, 3),
+            np.ascontiguousarray(segs, dtype=np.int32).reshape(-1, 2),
+            float(tol),
+        )

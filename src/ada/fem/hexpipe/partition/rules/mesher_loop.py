@@ -81,6 +81,9 @@ def defect_candidates(vt, tp, d) -> list:
     lo, hi = rng[outer]
     mid = 0.5 * (lo + hi)
     cands += sorted((p for p in vert if lo + 1e-6 < p @ t < hi - 1e-6), key=lambda p: abs(p @ t - mid))  # steps
+    # Interior vertices of the outer loop along t (e.g. a curved rail or RRR/BR/TR imprint junction that is
+    # not a straight vertical edge): cut planes containing d through those vertices resolve the non-mappable side.
+    cands += sorted((p for p in q if lo + 1e-6 < p @ t < hi - 1e-6), key=lambda p: abs(p @ t - mid))
     seen = []
     for p in cands:
         u = float(p @ t)
@@ -192,7 +195,17 @@ def mesher_loop(kernel, state, body: str, d, st: dict, cfg=None, removed=(), opt
         try:
             topo = from_shapes(kernel, [state.shape(v) for v in vols], vols)
             vt, _tps, why_not, _, _ = classify_rounds(
-                topo, dir_of, vols, vtol, lsize, esize, nl, float(mc.ar_inplane), float(mc.short_edge_rel), ()
+                topo,
+                dir_of,
+                vols,
+                vtol,
+                lsize,
+                esize,
+                nl,
+                float(mc.ar_inplane),
+                float(mc.short_edge_rel),
+                (),
+                on_segment_batch_fn=kernel.vt_on_segment_batch,
             )
         except Exception as exc:  # noqa: BLE001 - the partition stands as it is
             ms["error"] = str(exc)[:160]

@@ -38,10 +38,10 @@ class CellGeom:
             self._topo = from_shapes(self.kernel, [self.shape], [0])
         return self._topo
 
-    def prism(self, d):
-        key = tuple(np.round(np.asarray(d, float), 12))
+    def prism(self, d, many_to_one_cap: int = 0):
+        key = (tuple(np.round(np.asarray(d, float), 12)), int(many_to_one_cap))
         if key not in self._prism:
-            self._prism[key] = analyse(self.topo, 0, np.asarray(d, float))
+            self._prism[key] = analyse(self.topo, 0, np.asarray(d, float), many_to_one_cap=int(many_to_one_cap))
         return self._prism[key]
 
     # ---- faces with their edges (kernel order)

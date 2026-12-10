@@ -89,9 +89,6 @@ def solid_level_cuts(kernel, state, body: str, st: dict, cfg=None) -> None:
         axis=[round(float(x), 6) for x in n], levels=sorted(set(rec.get("levels") or []) | {round(z, 6) for z in lv})
     )
     rec["prism"] = len(lv) <= cap
-    if not lv:
-        rec["status"] = "cut" if rec["cuts"] else "no side face ends inside a cell: nothing to cut"
-        return
     if len(lv) > cap:
         rec["status"] = f"{len(lv)} levels needed, more than {cap}: left alone"
         return
@@ -136,6 +133,125 @@ def solid_level_cuts(kernel, state, body: str, st: dict, cfg=None) -> None:
                 rec["refused"] = rec.get("refused", 0) + 1
     rec["cuts"] += made
     rec["status"] = "cut" if rec["cuts"] else "no cut made"
+    radial_made = _solid_radial_cuts(kernel, state, body, n, st, pc, rec) if getattr(pc, "solid_radial", False) else 0
+    if radial_made:
+        rec["radial_cuts"] = rec.get("radial_cuts", 0) + radial_made
+        rec["status"] = "cut"
     ss = st.setdefault("sweep_loop", {"cuts": 0, "tried": 0, "thin_rejects": 0})
-    ss["cuts"] = ss.get("cuts", 0) + made
+    ss["cuts"] = ss.get("cuts", 0) + made + radial_made
     ss["solid_level_cuts"] = ss.get("solid_level_cuts", 0) + made
+    if radial_made:
+        ss["solid_radial_cuts"] = ss.get("solid_radial_cuts", 0) + radial_made
+
+
+def _solid_radial_cuts(kernel, state, body: str, axis: np.ndarray, st: dict, pc, rec: dict) -> int:
+    """Cut non-sweepable cells of a prismatic solid along axial planes (containing ``axis``) induced by
+    straight interior imprint edges on their planar end caps (e.g. radial stiffeners meeting a cylinder).
+
+    Planes are ranked by total imprinted straight-edge length so the main structural partner planes cut
+    first, bounded by ``pc.solid_radial_max`` and guarded by ``pc.solid_level_min``."""
+    from ...classify.prism import analyse
+    from ...classify.topology import from_shapes
+
+    max_planes = int(getattr(pc, "solid_radial_max", 12))
+    if max_planes <= 0 or not state.ids():
+        return 0
+    n = np.asarray(axis, float)
+    n = n / np.linalg.norm(n)
+    min_t = float(pc.solid_level_min)
+    m2o = int(getattr(pc, "many_to_one_cap", 0))
+
+    vols = sorted(state.ids())
+    topo = from_shapes(kernel, [state.shape(v) for v in vols], vols)
+    # Collect straight edges shared by >=2 planar cap faces of non-sweepable cells: these are the exact
+    # footprint lines of touching perpendicular plates on the solid's end caps.
+    plane_groups: list[list] = []  # [unit_normal, offset, point, total_len]
+    unsweepable = 0
+    for v in vols:
+        pr = analyse(topo, v, n, many_to_one_cap=m2o)
+        if pr.caps_match:
+            continue
+        unsweepable += 1
+        cap_fs = list(pr.bottom) + list(pr.top)
+        if not cap_fs:
+            continue
+        edge_cap_cnt: dict[int, int] = {}
+        for f in cap_fs:
+            for e in set(topo.faces[f].edges):
+                edge_cap_cnt[e] = edge_cap_cnt.get(e, 0) + 1
+        for e, cnt in edge_cap_cnt.items():
+            if cnt < 2:
+                continue
+            eo = topo.edges[e]
+            if eo.kind != "line" or eo.start is None or eo.end is None:
+                continue
+            a = np.asarray(eo.start, float)
+            b = np.asarray(eo.end, float)
+            v_e = b - a
+            ln = float(np.linalg.norm(v_e))
+            if ln < 2.0 * min_t:
+                continue
+            u = np.cross(v_e, n)
+            un = float(np.linalg.norm(u))
+            if un < 1e-6 * ln:
+                continue
+            u = u / un
+            if u[int(np.argmax(np.abs(u)))] < 0:
+                u = -u
+            off = float(a @ u)
+            merged = False
+            for grp in plane_groups:
+                if abs(float(grp[0] @ u)) > 1.0 - 2e-4 and abs(grp[1] - off) < 1e-3:
+                    grp[3] += ln
+                    merged = True
+                    break
+            if not merged:
+                plane_groups.append([u, off, 0.5 * (a + b), ln])
+    if not unsweepable or not plane_groups:
+        return 0
+    plane_groups.sort(key=lambda g: -g[3])
+    made = 0
+    applied_planes = 0
+    for u, _off, p0, _ln in plane_groups:
+        if applied_planes >= max_planes:
+            break
+        plane_hit = False
+        for cell in sorted(state.ids()):
+            if cell not in state.ids():
+                continue
+            shape = state.shape(cell)
+            cg = CellGeom(kernel, shape)
+            if cg.prism(n, m2o).caps_match:
+                continue
+            crosses, thin = crossing(cg.samples(), p0, u, EPS)
+            if not crosses or thin < min_t:
+                continue
+            sec = plane_section(kernel, shape, p0, u, None, st)
+            if not sec:
+                continue
+            at_ = kernel.inside_point(shape)
+            sps_ = section_points(kernel, sec)
+            pieces, _ = split(state, cell, sec, st, 1e-3)
+            if pieces and len(pieces) >= 2:
+                w = np.cross(u, n)
+                cut_record(
+                    st,
+                    "plane3",
+                    body,
+                    p0,
+                    u,
+                    at_,
+                    len(sec) > 1,
+                    ALGORITHMS["solid_radial"],
+                    pieces,
+                    points=[p0, p0 + w, p0 + n],
+                    section_points=sps_,
+                    why="axial plane of an interior straight cap imprint on a prismatic solid",
+                )
+                made += 1
+                plane_hit = True
+            else:
+                rec["radial_refused"] = rec.get("radial_refused", 0) + 1
+        if plane_hit:
+            applied_planes += 1
+    return made

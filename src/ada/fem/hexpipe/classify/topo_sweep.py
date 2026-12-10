@@ -138,7 +138,14 @@ class VT:
     """Virtual topology of the cells ``vols`` of ``topo`` (None: every face of it)."""
 
     def __init__(
-        self, topo: CellTopology, tol: float, vols=None, forced=(), rule: SweepRule = MESHER, pt_tol: float = 0.0
+        self,
+        topo: CellTopology,
+        tol: float,
+        vols=None,
+        forced=(),
+        rule: SweepRule = MESHER,
+        pt_tol: float = 0.0,
+        on_segment_batch_fn=None,
     ):
         """``forced``: pairs of vertex ids merged whatever their distance (short-edge collapses).
         ``pt_tol``: the point tolerance added to the line test (spec v3)."""
@@ -171,6 +178,17 @@ class VT:
         self.rep = np.array([P[members[k]].mean(0) for k in range(len(roots))]).reshape(-1, 3)
         self.move = np.array([np.linalg.norm(P[members[k]] - self.rep[k], axis=1).max() for k in range(len(roots))])
         self.merged = [k for k in range(len(roots)) if len(members[k]) > 1]
+        if len(self.rep):
+            spans = self.rep.max(0) - self.rep.min(0)
+            self._seg_ax = int(np.argmax(spans))
+            self._seg_ord = np.argsort(self.rep[:, self._seg_ax])
+            self._seg_val = self.rep[self._seg_ord, self._seg_ax]
+            self._seg_pts = self.rep[self._seg_ord]
+        else:
+            self._seg_ax = 0
+            self._seg_ord = np.zeros(0, dtype=np.int64)
+            self._seg_val = np.zeros(0, dtype=float)
+            self._seg_pts = np.zeros((0, 3), dtype=float)
         # planar faces' normals per edge (the spec's "two planar faces meet at an angle": a line)
         self._pl = defaultdict(list)
         if rule.angled_planar_lines:
@@ -186,6 +204,35 @@ class VT:
         self._ckey = defaultdict(list)
         self.chain = {}  # real edge -> [(ve, dir)] from its start to its end; [] when collapsed
         self.collapsed_curves = []
+        self._pre_on_seg: dict[int, list[int]] = {}
+        if on_segment_batch_fn is not None and len(curves) > 32 and len(self.rep):
+            batch_cs, batch_se = [], []
+            cos_par = np.cos(np.radians(ANGLE_TOL_DEG))
+            thr = rule.line_rel * self.tol + self.pt_tol
+            for c in curves:
+                edge = self.topo.edges[c]
+                bt = edge.verts
+                if not bt:
+                    continue
+                pts = self.topo.edge_points(c)
+                s = self.vcl[min(bt, key=lambda t: np.linalg.norm(P[vi[t]] - pts[0]))]
+                e = self.vcl[min(bt, key=lambda t: np.linalg.norm(P[vi[t]] - pts[2]))]
+                if s == e:
+                    continue
+                dev = float(np.linalg.norm(pts[1] - 0.5 * (pts[0] + pts[2])))
+                line = bool(rule.kernel_lines and edge.kind == "line") or (
+                    dev <= thr if rule.line_inclusive else dev < thr
+                )
+                if rule.angled_planar_lines and not line:
+                    ns = self._pl.get(c, [])
+                    line = any(abs(float(a @ b)) < cos_par for i, a in enumerate(ns) for b in ns[i + 1 :])
+                if line:
+                    batch_cs.append(c)
+                    batch_se.append((s, e))
+            if batch_se:
+                hits = on_segment_batch_fn(self.rep, np.asarray(batch_se, dtype=np.int32), float(self.tol))
+                if hits is not None:
+                    self._pre_on_seg = {c: [int(k) for k in ks] for c, ks in zip(batch_cs, hits)}
         for c in curves:
             self.chain[c] = self._curve_chain(c, P, vi)
             if not self.chain[c]:
@@ -248,14 +295,40 @@ class VT:
     def _on_segment(self, s, e):
         ps, pe = self.rep[s], self.rep[e]
         L = float(np.linalg.norm(pe - ps))
-        if L <= 0:
+        if L <= 0 or not len(self._seg_val):
             return []
+        ax = self._seg_ax
+        tol = self.tol
+        lo_ax = min(float(ps[ax]), float(pe[ax])) - tol
+        hi_ax = max(float(ps[ax]), float(pe[ax])) + tol
+        i0 = int(np.searchsorted(self._seg_val, lo_ax, side="left"))
+        i1 = int(np.searchsorted(self._seg_val, hi_ax, side="right"))
+        if i1 <= i0:
+            return []
+        cand_pts = self._seg_pts[i0:i1]
+        lo = np.minimum(ps, pe) - tol
+        hi = np.maximum(ps, pe) + tol
+        in_box = (
+            (cand_pts[:, 0] >= lo[0])
+            & (cand_pts[:, 0] <= hi[0])
+            & (cand_pts[:, 1] >= lo[1])
+            & (cand_pts[:, 1] <= hi[1])
+            & (cand_pts[:, 2] >= lo[2])
+            & (cand_pts[:, 2] <= hi[2])
+        )
+        if not in_box.any():
+            return []
+        sub_idx = np.nonzero(in_box)[0]
+        sub_pts = cand_pts[sub_idx]
         u = (pe - ps) / L
-        W = self.rep - ps
+        W = sub_pts - ps
         t = W @ u
         dist = np.linalg.norm(W - t[:, None] * u, axis=1)
-        hit = np.nonzero((t > 0) & (t < L) & (dist < self.tol))[0]
-        out = [(float(t[k]), int(k)) for k in hit if k != s and k != e]
+        hit = np.nonzero((t > 0) & (t < L) & (dist < tol))[0]
+        if not len(hit):
+            return []
+        orig = self._seg_ord[i0 + sub_idx[hit]]
+        out = [(float(t[j]), int(k)) for j, k in zip(hit.tolist(), orig.tolist()) if k != s and k != e]
         return [k for _, k in sorted(out)]
 
     def _curve_chain(self, c, P, vi):
@@ -281,7 +354,10 @@ class VT:
             elif (edge.length if edge.length is not None else self._chords(s, e, pts[1])) < 4 * self.tol or line:
                 return []
         if line:
-            seq = [s] + self._on_segment(s, e) + [e]
+            mid_ks = self._pre_on_seg.get(c)
+            if mid_ks is None:
+                mid_ks = self._on_segment(s, e)
+            seq = [s] + mid_ks + [e]
             return [self._straight(p, q) for p, q in zip(seq[:-1], seq[1:])]
         key = (min(s, e), max(s, e))
         for mid, ve in self._ckey[key]:
@@ -772,16 +848,19 @@ def local_check(
     vt_tol: float = VT_DEFAULT,
     max_source_faces: int = MAX_SOURCE_FACES,
     rule: SweepRule | None = None,
+    many_to_one_cap: int = 0,
 ) -> TopoPrism:
     """The topological sweep test of one cell on its own (its own vertices only)."""
     vt = VT(topo, vt_tol, [vol], rule=rule or MESHER)
     tp = topo_prism(vt, vol, d, angle_tol_deg, max_shear_deg)
     # the partitioner keeps cutting a cell whose source cap is a patchwork: such cells pass the topological
-    # test but their morphed mesh tends to fail the quality gate somewhere (one bad spot loses the whole cell)
-    if tp.ok and max(len(tp.bottom), len(tp.top)) > max_source_faces:
+    # test but their morphed mesh tends to fail the quality gate somewhere (one bad spot loses the whole cell).
+    # Clean many-to-one prisms (single clean target face) tolerate a higher source-face limit when configured.
+    cap_lim = max(max_source_faces, many_to_one_cap) if min(len(tp.bottom), len(tp.top)) == 1 else max_source_faces
+    if tp.ok and max(len(tp.bottom), len(tp.top)) > cap_lim:
         tp.ok, tp.reason = (
             False,
-            f"source cap has {max(len(tp.bottom), len(tp.top))} faces (more than {max_source_faces}): cut further",
+            f"source cap has {max(len(tp.bottom), len(tp.top))} faces (more than {cap_lim}): cut further",
         )
     return tp
 
@@ -802,6 +881,7 @@ def classify_rounds(
     max_shear_deg: float = 60.0,
     pt_tol: float = 0.0,
     forced=(),
+    on_segment_batch_fn=None,
 ):
     """The cell classification: `topo_prism` on one virtual topology of ``vols`` (None: the whole topology),
     repeated (max 4 rounds) with the short cap edges / short cap chains collapsed at mesh-size scale.
@@ -813,7 +893,15 @@ def classify_rounds(
     forced, forced_info = list(forced), []
     vetoed = [np.asarray(x, float) for x in vetoed]
     for _rnd in range(REPAIR_ROUNDS):  # classify; collapse short edges / short cap chains at mesh-size scale; again
-        vt = VT(topo, tol, vols, forced=forced, rule=rule, pt_tol=pt_tol)
+        vt = VT(
+            topo,
+            tol,
+            vols,
+            forced=forced,
+            rule=rule,
+            pt_tol=pt_tol,
+            on_segment_batch_fn=on_segment_batch_fn,
+        )
         n_info = len(forced_info)
         tps, why_not, new, fails = {}, {}, [], {}
         for v, (d_, cid, reason_) in dir_of.items():

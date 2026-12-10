@@ -93,6 +93,36 @@ class Kernel:
         s = self.classify(solid, points, tol)
         return (s == POINT_IN) | (s == POINT_ON)
 
+    def inside_batch(self, solids: list, point_lists: list, tol: float = 1e-7) -> list[np.ndarray]:
+        """Parallel batch ``inside`` over ``(solids[i], point_lists[i])`` pairs."""
+        fn = getattr(self.backend, "classify_points_batch", None)
+        if fn is not None and len(solids) > 1:
+            res = fn(list(solids), list(point_lists), float(tol))
+            if res is not None:
+                return [(s == POINT_IN) | (s == POINT_ON) for s in res]
+        return [self.inside(s, p, tol) for s, p in zip(solids, point_lists)]
+
+    def mesh_quality(self, nodes: np.ndarray, conn: np.ndarray, etype: str):
+        """Optional backend-accelerated per-element quality (``{sj, ar, inverted}``), or None."""
+        fn = getattr(self.backend, "mesh_quality", None)
+        if fn is None:
+            return None
+        return fn(nodes, conn, etype)
+
+    def balance_sweep_seeds(self, *args, **kwargs):
+        """Optional backend-accelerated sweep seed balancer, or None."""
+        fn = getattr(self.backend, "balance_sweep_seeds", None)
+        if fn is None:
+            return None
+        return fn(*args, **kwargs)
+
+    def vt_on_segment_batch(self, rep: np.ndarray, segs: np.ndarray, tol: float):
+        """Optional backend-accelerated batch segment-vertex lookup, or None."""
+        fn = getattr(self.backend, "vt_on_segment_batch", None)
+        if fn is None:
+            return None
+        return fn(rep, segs, tol)
+
     def inside_point(self, solid, centroid=None, bbox=None, n: int = 400) -> np.ndarray:
         """A point inside ``solid``: its centre of mass if inside, else the inside sample of its bounding
         box nearest the centre of mass (cells are convex-ish prisms: the first try nearly always works)."""
@@ -140,6 +170,18 @@ class Kernel:
         :meth:`edge_points`)."""
         bk = self.backend
         ids = list(range(len(cells))) if ids is None else list(ids)
+        native = getattr(bk, "extract_cell_topology", None)
+        if native is not None and cells:
+            res = native(list(cells), ids, PROBE_REL, NORMAL_SAMPLES)
+            if res is not None:
+                topo_dict, e_handles = res
+                if edge_handles is not None:
+                    if isinstance(e_handles, dict):
+                        edge_handles.update(e_handles)
+                    else:
+                        for eid, eh in enumerate(e_handles):
+                            edge_handles[eid] = eh
+                return topo_dict
         mp = self.mass_props(cells)
         vkey, vertices = {}, []
         fkey, faces = {}, []

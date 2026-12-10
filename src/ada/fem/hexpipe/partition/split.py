@@ -20,6 +20,7 @@ ALGORITHMS = {
     "cap_imprint": "partition.mesher_loop.cap_imprint",
     "cap_corner": "partition.mesher_loop.cap_corner",
     "solid_levels": "partition.solid_levels",
+    "solid_radial": "partition.solid_radial",
     "mirror": "partition.mirror",
     "refine": "partition.refine",  # + "." + the proposal's source (mesh_quality, mesh_side_face, ...)
     "extend_face": "partition.journal.extend_face",

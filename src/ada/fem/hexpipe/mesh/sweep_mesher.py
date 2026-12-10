@@ -84,6 +84,24 @@ class _Nodes:
         self._n = idx + 1
         return idx
 
+    def add_many(self, pts: np.ndarray) -> np.ndarray:
+        pts = np.asarray(pts, dtype=np.float64).reshape(-1, 3)
+        k = len(pts)
+        if not k:
+            return np.zeros(0, dtype=np.int64)
+        idx = self._n
+        need = idx + k
+        if need > len(self._buf):
+            cap = len(self._buf)
+            while cap < need:
+                cap *= 2
+            nb = np.empty((cap, 3), dtype=np.float64)
+            nb[:idx] = self._buf[:idx]
+            self._buf = nb
+        self._buf[idx:need] = pts
+        self._n = need
+        return np.arange(idx, need, dtype=np.int64)
+
     def truncate(self, n: int):
         if 1 <= n < self._n:
             self._n = n
@@ -388,8 +406,10 @@ class Mesher:
     ``cap_variant`` (None, or (algorithm, recombination, size factor[, "repair" | "tri"])) is the
     cell retry's setting for the free caps meshed next."""
 
-    def __init__(self, vt, cells, tps, opts):
+    def __init__(self, vt, cells, tps, opts, quality_fn=None, seed_balance_fn=None):
         self.vt, self.cells, self.tps, self.opts = vt, cells, tps, opts
+        self._quality_fn = quality_fn
+        self._seed_balance_fn = seed_balance_fn
         self.cap_variant = None
         self.last_fresh = 1
         self.cap_repairs = [0, 0]
@@ -461,6 +481,55 @@ class Mesher:
         self.seed_iterations = 0
         self.seed_dropped = {}
         self.seed_info = {}
+        if self._seed_balance_fn is not None and self.tps:
+            cell_ids = list(self.tps)
+            cell_vols = [float(self.cells[v].volume) for v in cell_ids]
+            cell_rails = [[[int(e) for e in r] for r in self.tps[v].rails] for v in cell_ids]
+            cell_rail_pairs = [
+                [([int(e) for e in r1], [int(e) for e in r2]) for r1, r2 in self.tps[v].rail_pairs]
+                for v in cell_ids
+            ]
+            cell_sides = [
+                [(int(f_), [int(e) for e, _ in ch[0]], [int(e) for e, _ in ch[2]]) for f_, ch in self.tps[v].sides.items()]
+                for v in cell_ids
+            ]
+            cell_nlmin = [int(nlmin[v]) for v in cell_ids]
+            n_edges = len(vt.ve_a)
+            base_arr = [int(base[e]) for e in range(n_edges)]
+            len_arr = [float(vt.ve_len[e]) for e in range(n_edges)]
+            max_cap = max(600, 10 * max(base_arr, default=2))
+            res = self._seed_balance_fn(
+                n_edges,
+                base_arr,
+                len_arr,
+                cell_ids,
+                cell_vols,
+                cell_rails,
+                cell_rail_pairs,
+                cell_sides,
+                cell_nlmin,
+                SEED_ROUNDS,
+                max_cap,
+            )
+            if res is not None:
+                self.seed_iterations = int(res["iterations"])
+                self.ndiv = {e: int(v) for e, v in enumerate(res["ndiv"])}
+                for v, d_sides, d_rails in zip(
+                    res["dropped_cells"], res["dropped_sides"], res["dropped_rails"]
+                ):
+                    v = int(v)
+                    lifting_items = [("side", int(f_)) for f_ in d_sides] + [
+                        ("rail", tuple(int(e) for e in r_)) for r_ in d_rails
+                    ]
+                    self.seed_dropped[v] = (
+                        "seed counts cannot be balanced (a sweep chain closes on itself with another count)"
+                    )
+                    self.seed_info[v] = {"kind": "seed_cycle", "lifting": sorted(set(lifting_items), key=str)}
+                    self.tps.pop(v, None)
+                for v, tp in self.tps.items():
+                    self.nl[v] = sum(self.ndiv[e] for e in tp.rails[0])
+                self._build_eparam()
+                return
         for v in list(self.tps):
             tp = self.tps[v]
             bad_f = []
@@ -566,8 +635,12 @@ class Mesher:
             del self.tps[v]
         for v, tp in self.tps.items():
             self.nl[v] = total(tp.rails[0])
+        self._build_eparam()
+
+    def _build_eparam(self):
         # a single cap edge facing a chain of several edges across a side face takes the chain's vertices as
         # seed breakpoints (slid onto it), so the side face's columns stay close to the sweep direction
+        vt = self.vt
         self.eparam = {}
         for v, tp in self.tps.items():
             for ch in tp.sides.values():
@@ -671,29 +744,126 @@ class Mesher:
         PB, PT, PL, PR = X(B), X(Tr), X(L), X(R1)
         G = np.zeros((m + 1, n + 1), dtype=np.int64)
         G[:, 0], G[:, -1], G[0, :], G[-1, :] = B, Tr, L, R1
-        u = np.linspace(0, 1, m + 1)
-        w = np.linspace(0, 1, n + 1)
-        for i in range(1, m):
-            for k in range(1, n):
-                p = (
-                    (1 - w[k]) * PB[i]
-                    + w[k] * PT[i]
-                    + (1 - u[i]) * PL[k]
-                    + u[i] * PR[k]
-                    - (
-                        (1 - u[i]) * (1 - w[k]) * PB[0]
-                        + u[i] * (1 - w[k]) * PB[-1]
-                        + (1 - u[i]) * w[k] * PT[0]
-                        + u[i] * w[k] * PT[-1]
-                    )
+        if m > 1 and n > 1:
+            u = np.linspace(0.0, 1.0, m + 1)[1:-1, None, None]
+            w = np.linspace(0.0, 1.0, n + 1)[None, 1:-1, None]
+            P_in = (
+                (1.0 - w) * PB[1:-1, None, :]
+                + w * PT[1:-1, None, :]
+                + (1.0 - u) * PL[None, 1:-1, :]
+                + u * PR[None, 1:-1, :]
+                - (
+                    (1.0 - u) * (1.0 - w) * PB[0]
+                    + u * (1.0 - w) * PB[-1]
+                    + (1.0 - u) * w * PT[0]
+                    + u * w * PT[-1]
                 )
-                G[i, k] = self.N.add(p)
+            )
+            G[1:m, 1:n] = self.N.add_many(P_in.reshape(-1, 3)).reshape(m - 1, n - 1)
         self.fgrid[f] = G
         self.fmesh[f] = [
             (int(G[i, k]), int(G[i + 1, k]), int(G[i + 1, k + 1]), int(G[i, k + 1])) for i in range(m) for k in range(n)
         ]
         self.fkind[f] = "structured"
         return G
+
+    def _try_structured_cap(self, f, loop, org, e1, e2, uv) -> bool:
+        """Fast pure-NumPy transfinite Coons quad mesh for a clean 4-sided single-loop planar cap whose
+        opposite logical sides carry equal seed counts. Returns True when meshed (skipping gmsh), False
+        to fall through to gmsh."""
+        if self.cap_variant is not None or len(loop) < 4:
+            return False
+        # Group consecutive edges along the loop into logical chains, breaking at corners > 15 deg.
+        edge_nodes = []
+        for e, d in loop:
+            ns = self.en(e)
+            edge_nodes.append(ns if d > 0 else ns[::-1])
+        k_edges = len(loop)
+        corners = []
+        cos_straight = math.cos(math.radians(15.0))
+        for i in range(k_edges):
+            prev_ns = edge_nodes[i - 1]
+            curr_ns = edge_nodes[i]
+            p_prev = np.asarray(uv[prev_ns[-2]], float)
+            p_mid = np.asarray(uv[curr_ns[0]], float)
+            p_next = np.asarray(uv[curr_ns[1]], float)
+            v1 = p_mid - p_prev
+            v2 = p_next - p_mid
+            n1 = float(np.hypot(v1[0], v1[1]))
+            n2 = float(np.hypot(v2[0], v2[1]))
+            if n1 < 1e-12 or n2 < 1e-12:
+                return False
+            if float((v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)) < cos_straight:
+                corners.append(i)
+        if len(corners) != 4:
+            return False
+        # Build the 4 chains of node ids in CCW order: C0 (bottom), C1 (right), C2 (top), C3 (left).
+        chains = []
+        for ci in range(4):
+            i0 = corners[ci]
+            i1 = corners[(ci + 1) % 4]
+            idxs = list(range(i0, i1)) if i1 > i0 else list(range(i0, k_edges)) + list(range(0, i1))
+            ns_c = []
+            for j in idxs:
+                ns = edge_nodes[j]
+                ns_c += ns if not ns_c else ns[1:]
+            chains.append(ns_c)
+        B, R1, T, R2 = chains
+        m, n = len(B) - 1, len(R1) - 1
+        if m < 1 or n < 1 or len(T) - 1 != m or len(R2) - 1 != n:
+            return False
+        Tr, L = T[::-1], R2[::-1]
+        if B[0] != L[0] or B[-1] != R1[0] or Tr[0] != L[-1] or Tr[-1] != R1[-1]:
+            return False
+        PB = np.array([uv[nid] for nid in B], dtype=np.float64)
+        PT = np.array([uv[nid] for nid in Tr], dtype=np.float64)
+        PL = np.array([uv[nid] for nid in L], dtype=np.float64)
+        PR = np.array([uv[nid] for nid in R1], dtype=np.float64)
+        P2 = np.empty((m + 1, n + 1, 2), dtype=np.float64)
+        P2[:, 0], P2[:, -1], P2[0, :], P2[-1, :] = PB, PT, PL, PR
+        if m > 1 and n > 1:
+            u = np.linspace(0.0, 1.0, m + 1)[1:-1, None, None]
+            w = np.linspace(0.0, 1.0, n + 1)[None, 1:-1, None]
+            P2[1:m, 1:n] = (
+                (1.0 - w) * PB[1:-1, None, :]
+                + w * PT[1:-1, None, :]
+                + (1.0 - u) * PL[None, 1:-1, :]
+                + u * PR[None, 1:-1, :]
+                - (
+                    (1.0 - u) * (1.0 - w) * PB[0]
+                    + u * (1.0 - w) * PB[-1]
+                    + (1.0 - u) * w * PT[0]
+                    + u * w * PT[-1]
+                )
+            )
+        # Quality guard: verify every quad corner has positive 2D scaled Jacobian comfortably above gate.
+        Q = np.stack([P2[:-1, :-1], P2[1:, :-1], P2[1:, 1:], P2[:-1, 1:]], axis=2).reshape(-1, 4, 2)
+        a = Q - np.roll(Q, 1, axis=1)
+        b = np.roll(Q, -1, axis=1) - Q
+        cr = a[:, :, 0] * b[:, :, 1] - a[:, :, 1] * b[:, :, 0]
+        den = np.maximum(np.hypot(a[:, :, 0], a[:, :, 1]) * np.hypot(b[:, :, 0], b[:, :, 1]), 1e-300)
+        q_min = float((cr / den).min())
+        if q_min <= max(float(self.opts.min_scaled_jacobian) + 0.05, 0.20):
+            return False
+        flat = float(self.opts.flat_corner_deg or 0.0)
+        if flat > 0.0:
+            cos_flat = math.cos(math.radians(flat))
+            dot_c = (-(a[:, :, 0] * b[:, :, 0] + a[:, :, 1] * b[:, :, 1])) / den
+            if float(dot_c.min()) < cos_flat:
+                return False
+        G = np.zeros((m + 1, n + 1), dtype=np.int64)
+        G[:, 0], G[:, -1], G[0, :], G[-1, :] = B, Tr, L, R1
+        if m > 1 and n > 1:
+            uv_in = P2[1:m, 1:n].reshape(-1, 2)
+            pts3 = org + uv_in[:, :1] * e1 + uv_in[:, 1:2] * e2
+            G[1:m, 1:n] = self.N.add_many(pts3).reshape(m - 1, n - 1)
+        self.fmesh[f] = [
+            (int(G[i, k]), int(G[i + 1, k]), int(G[i + 1, k + 1]), int(G[i, k + 1]))
+            for i in range(m)
+            for k in range(n)
+        ]
+        self.fkind[f] = "structured"
+        return True
 
     # -- free quad mesh of a planar virtual face on its boundary nodes
     def free(self, f, size):
@@ -716,6 +886,8 @@ class Mesher:
         bn = sorted({n for ns in en_map.values() for n in ns})
         org = self.N.x[min(bn, key=lambda n: _ck(self.N.x[n]))]
         uv = {n: ((self.N.x[n] - org) @ e1, (self.N.x[n] - org) @ e2) for n in bn}
+        if len(loops) == 1 and self._try_structured_cap(f, loops[0], org, e1, e2, uv):
+            return
         elems = []
         with scratch_model("fb_free") as gmsh:
             geo = gmsh.model.geo
@@ -835,7 +1007,7 @@ class Mesher:
                         elems.append(tuple(g2n[int(t)] for t in row))
         if not elems:
             raise RuntimeError("free cap mesh: no elements")
-        if len(var_) > 3 and var_[3] == "repair":
+        if len(var_) > 3 and var_[3] == "repair" and len(elems) <= 2500:
             # retry of a cell refused at the quality gate: the cap's bad quads are repaired in the plane (inner nodes
             # only; the boundary nodes are the neighbours'), what cannot be repaired is split into two triangles
             X2 = {n: np.array([(self.N.x[n] - org) @ e1, (self.N.x[n] - org) @ e2]) for el in elems for n in el}
@@ -1062,15 +1234,20 @@ class Mesher:
                         unmatched=N.pos(sorted(set(exist) - set(adopt.values()))),
                     )
             new_nodes = len(N.x)
+            fracs = np.arange(1, nl + 1, dtype=np.float64)[None, :, None] / nl
+            P_all = PI[:, None, :] + fracs * (TI - PI)[:, None, :] + sol.reshape(len(inner), nl, 3)
+            if not adopt:
+                ids_in = N.add_many(P_all.reshape(-1, 3)).reshape(len(inner), nl)
+            else:
+                mask_new = np.ones((len(inner), nl), dtype=bool)
+                for k in adopt:
+                    mask_new[k, nl - 1] = False
+                ids_in = np.empty((len(inner), nl), dtype=np.int64)
+                ids_in[mask_new] = N.add_many(P_all[mask_new])
+                for k, aid in adopt.items():
+                    ids_in[k, nl - 1] = aid
             for k, n in enumerate(inner):
-                c = [n]
-                for layer in range(1, nl + 1):
-                    if layer == nl and k in adopt:
-                        c.append(adopt[k])
-                    else:
-                        p = PI[k] + (layer / nl) * (TI[k] - PI[k]) + sol[k, 3 * (layer - 1) : 3 * layer]
-                        c.append(N.add(p))
-                col[n] = c
+                col[n] = [n] + ids_in[k].tolist()
         else:
             new_nodes = len(N.x)
         # target faces already meshed must be reproduced element for element
@@ -1079,41 +1256,67 @@ class Mesher:
             if f in self.fmesh and any(frozenset(el) not in tops for el in self.fmesh[f]):
                 N.truncate(new_nodes)
                 raise _info(RuntimeError("target cap is meshed differently by a neighbour"), kind="capnodes")
-        hexes, wedges = [], []
-        for el in elems:
-            P = N.pos(el)
-            w = N.pos([col[n][1] for n in el]).mean(0) - P.mean(0)
-            c0 = P.mean(0)
-            nrm = np.cross(P - c0, np.roll(P, -1, axis=0) - c0).sum(0)  # (area normal: safe for a concave quad)
-            if nrm @ w < 0:
-                el = el[::-1]
-            cs = [col[n] for n in el]
-            for k in range(nl):
-                (hexes if len(el) == 4 else wedges).append([c[k] for c in cs] + [c[k + 1] for c in cs])
+        s_all = list(col)
+        s_idx = {n: i for i, n in enumerate(s_all)}
+        col_mat = np.array([col[n] for n in s_all], dtype=np.int64)
+        buf = N._buf
+
+        def _extrude_group(group_elems, nper):
+            if not group_elems:
+                return np.zeros((0, 2 * nper), dtype=np.int64)
+            E_src = np.array([[s_idx[n] for n in el] for el in group_elems], dtype=np.int64)
+            C0 = col_mat[E_src, 0]
+            C1 = col_mat[E_src, 1]
+            P0 = buf[C0]
+            c0 = P0.mean(axis=1, keepdims=True)
+            w = buf[C1].mean(axis=1) - c0[:, 0, :]
+            nrm = np.cross(P0 - c0, np.roll(P0, -1, axis=1) - c0).sum(axis=1)
+            flip_mask = np.einsum("ij,ij->i", nrm, w) < 0
+            if flip_mask.any():
+                E_src[flip_mask] = E_src[flip_mask, ::-1]
+            cols = col_mat[E_src]
+            bot = cols[:, :, :-1].transpose(0, 2, 1)
+            top = cols[:, :, 1:].transpose(0, 2, 1)
+            return np.concatenate([bot, top], axis=2).reshape(-1, 2 * nper)
+
+        quads = [el for el in elems if len(el) == 4]
+        tris = [el for el in elems if len(el) == 3]
+        hexes = _extrude_group(quads, 4)
+        wedges = _extrude_group(tris, 3)
         worst, ar_max, where, where_sj = 1.0, 1.0, "", ""
         pt_sj = pt_ar = short_ar = None
-        for name, conn in (("hex", hexes), ("wedge", wedges)):
-            if conn:
-                P = N._buf[np.asarray(conn, dtype=np.int64)]
-                sj_ = scaled_jacobian(name, P)
+        for name, etype, conn in (("hex", "hex8", hexes), ("wedge", "wedge6", wedges)):
+            if len(conn):
+                conn_arr = conn.astype(np.int32, copy=False)
+                mq = self._quality_fn(N.x, conn_arr, etype) if self._quality_fn is not None else None
+                if mq is not None:
+                    sj_ = np.asarray(mq["sj"], dtype=np.float64)
+                    ar = np.asarray(mq["ar"], dtype=np.float64)
+                else:
+                    P = N._buf[conn_arr.astype(np.int64)]
+                    sj_ = scaled_jacobian(name, P)
+                    e = np.asarray(_EDGES[name])
+                    Ls = np.linalg.norm(P[:, e[:, 0]] - P[:, e[:, 1]], axis=2)
+                    ar = Ls.max(1) / np.maximum(Ls.min(1), 1e-30)
                 if float(sj_.min()) < worst:
                     worst = float(sj_.min())
                     k_ = int(np.argmin(sj_))
-                    pt_sj = P[k_].mean(0)
+                    Pk = N._buf[conn_arr[k_]]
+                    pt_sj = Pk.mean(0)
                     where_sj = (
-                        f" at {','.join(f'{x:.3f}' for x in P[k_].mean(0))}; {int((sj_ <= self.opts.min_scaled_jacobian).sum())} of {len(sj_)} elements,"
+                        f" at {','.join(f'{x:.3f}' for x in pt_sj)}; {int((sj_ <= self.opts.min_scaled_jacobian).sum())} of {len(sj_)} elements,"
                         f" source {'top' if src_top else 'bottom'} {len(src)} face(s), target {len(tgt)}"
                     )
-                e = np.asarray(_EDGES[name])
-                Ls = np.linalg.norm(P[:, e[:, 0]] - P[:, e[:, 1]], axis=2)
-                ar = Ls.max(1) / np.maximum(Ls.min(1), 1e-30)
-                if ar.max() > ar_max:
+                if float(ar.max()) > ar_max:
                     ar_max = float(ar.max())
                     k = int(np.argmax(ar))
-                    pt_ar = P[k].mean(0)
-                    short_ar = float(Ls[k].min())
-                    where = f"; edges {Ls[k].min() * 1e3:.2f}..{Ls[k].max() * 1e3:.1f} mm at " + ",".join(
-                        f"{x:.3f}" for x in P[k].mean(0)
+                    Pk = N._buf[conn_arr[k]]
+                    pt_ar = Pk.mean(0)
+                    e = np.asarray(_EDGES[name])
+                    Lsk = np.linalg.norm(Pk[e[:, 0]] - Pk[e[:, 1]], axis=1)
+                    short_ar = float(Lsk.min())
+                    where = f"; edges {Lsk.min() * 1e3:.2f}..{Lsk.max() * 1e3:.1f} mm at " + ",".join(
+                        f"{x:.3f}" for x in pt_ar
                     )
         why = ""
         if worst <= self.opts.min_scaled_jacobian:

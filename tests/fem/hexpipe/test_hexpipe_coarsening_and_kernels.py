@@ -1,0 +1,460 @@
+"""Synthetic unit tests for hexpipe coarsening rules, beveled-axis recovery, structured 4-sided caps,
+and kernel acceleration parity."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from ada.cad import available_backends
+from ada.fem.hexpipe.classify.prism import best_prism
+from ada.fem.hexpipe.classify.topo_sweep import VT, local_check
+from ada.fem.hexpipe.classify.topology import CellTopology
+from ada.fem.hexpipe.config import HexPipeConfig
+from ada.fem.hexpipe.geom.facade import Kernel
+from ada.fem.hexpipe.mesh.mesher import mesh_cells
+from ada.fem.hexpipe.mesh.quality import _EDGES, scaled_jacobian
+from ada.fem.hexpipe.models import PlateSpec
+from ada.fem.hexpipe.partition.rules.mesher_loop import defect_candidates
+
+
+def _box_plate(name: str, x0: float, y0: float, x1: float, y1: float, z0: float, t: float) -> PlateSpec:
+    return PlateSpec(
+        name=name,
+        origin=(x0, y0, z0),
+        xdir=(1.0, 0.0, 0.0),
+        ydir=(0.0, 1.0, 0.0),
+        normal=(0.0, 0.0, 1.0),
+        thickness=t,
+        outer=((0.0, 0.0), (x1 - x0, 0.0), (x1 - x0, y1 - y0), (0.0, y1 - y0)),
+    )
+
+
+def _many_to_one_box_topo(n_top_strips: int = 10, n_bot_strips: int = 1) -> CellTopology:
+    """Synthetic unit cube topology whose top cap is split into ``n_top_strips`` rectangular faces
+    along X and whose bottom cap is split into ``n_bot_strips`` rectangular faces along X."""
+    verts: list[dict] = []
+    vmap: dict[tuple[float, float, float], int] = {}
+
+    def vid(x: float, y: float, z: float) -> int:
+        k = (round(x, 8), round(y, 8), round(z, 8))
+        if k not in vmap:
+            vmap[k] = len(verts)
+            verts.append({"id": vmap[k], "p": list(k)})
+        return vmap[k]
+
+    edges: list[dict] = []
+    emap: dict[tuple[int, int], int] = {}
+
+    def eid(a: int, b: int) -> int:
+        k = (min(a, b), max(a, b))
+        if k not in emap:
+            pa = np.asarray(verts[k[0]]["p"], float)
+            pb = np.asarray(verts[k[1]]["p"], float)
+            emap[k] = len(edges)
+            edges.append(
+                {
+                    "id": emap[k],
+                    "verts": [k[0], k[1]],
+                    "start": pa.tolist(),
+                    "end": pb.tolist(),
+                    "mid": (0.5 * (pa + pb)).tolist(),
+                    "kind": "line",
+                    "length": float(np.linalg.norm(pb - pa)),
+                }
+            )
+        return emap[k]
+
+    faces: list[dict] = []
+    probes: dict[str, list[bool]] = {}
+
+    def add_quad(pts: list[tuple[float, float, float]], normal: tuple[float, float, float]) -> int:
+        vs = [vid(*p) for p in pts]
+        es = [eid(vs[i], vs[(i + 1) % len(vs)]) for i in range(len(vs))]
+        P = np.asarray([verts[i]["p"] for i in vs], float)
+        fid = len(faces)
+        faces.append(
+            {
+                "id": fid,
+                "edges": es,
+                "surface": "plane",
+                "centroid": P.mean(0).tolist(),
+                "point": P.mean(0).tolist(),
+                "area": 0.1,
+                "normal": list(normal),
+            }
+        )
+        # normal points outward -> +eps is outside (False), -eps is inside (True)
+        probes[str(fid)] = [False, True]
+        return fid
+
+    xs_top = np.linspace(0.0, 1.0, n_top_strips + 1)
+    xs_bot = np.linspace(0.0, 1.0, n_bot_strips + 1)
+    xs_all = sorted(set(round(float(x), 8) for x in np.concatenate([xs_top, xs_bot])))
+
+    # Top cap faces (z = 1, normal +Z)
+    for x0, x1 in zip(xs_top[:-1], xs_top[1:]):
+        add_quad([(float(x0), 0.0, 1.0), (float(x1), 0.0, 1.0), (float(x1), 1.0, 1.0), (float(x0), 1.0, 1.0)], (0.0, 0.0, 1.0))
+    # Bottom cap faces (z = 0, normal -Z)
+    for x0, x1 in zip(xs_bot[:-1], xs_bot[1:]):
+        add_quad([(float(x0), 0.0, 0.0), (float(x0), 1.0, 0.0), (float(x1), 1.0, 0.0), (float(x1), 0.0, 0.0)], (0.0, 0.0, -1.0))
+    # Y = 0 and Y = 1 side faces (chains split along xs_top / xs_bot vertices)
+    y0_loop = (
+        [(float(x), 0.0, 0.0) for x in xs_bot]
+        + [(float(x), 0.0, 1.0) for x in reversed(xs_top)]
+    )
+    add_quad(y0_loop, (0.0, -1.0, 0.0))
+    y1_loop = (
+        [(float(x), 1.0, 0.0) for x in xs_bot]
+        + [(float(x), 1.0, 1.0) for x in reversed(xs_top)]
+    )
+    add_quad(y1_loop, (0.0, 1.0, 0.0))
+    # X = 0 and X = 1 side faces
+    add_quad([(0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 1.0, 1.0), (0.0, 0.0, 1.0)], (-1.0, 0.0, 0.0))
+    add_quad([(1.0, 0.0, 0.0), (1.0, 0.0, 1.0), (1.0, 1.0, 1.0), (1.0, 1.0, 0.0)], (1.0, 0.0, 0.0))
+    _ = xs_all
+
+    return CellTopology.from_dict(
+        {
+            "schema": "ada.hexpipe/cell-topology@1",
+            "vertices": verts,
+            "edges": edges,
+            "faces": faces,
+            "cells": [
+                {
+                    "id": 0,
+                    "faces": [f["id"] for f in faces],
+                    "centroid": [0.5, 0.5, 0.5],
+                    "bbox": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                    "volume": 1.0,
+                    "probes": probes,
+                }
+            ],
+        }
+    )
+
+
+def test_many_to_one_cap_allowance():
+    topo_m2o = _many_to_one_box_topo(n_top_strips=10, n_bot_strips=1)
+    tp_strict = local_check(topo_m2o, 0, [0.0, 0.0, 1.0], max_source_faces=8, many_to_one_cap=0)
+    assert not tp_strict.ok
+    assert "more than 8" in tp_strict.reason
+
+    tp_relaxed = local_check(topo_m2o, 0, [0.0, 0.0, 1.0], max_source_faces=8, many_to_one_cap=64)
+    assert tp_relaxed.ok
+
+    # Two-sided multi-face patchwork must remain bounded by max_source_faces even with many_to_one_cap=64.
+    topo_both = _many_to_one_box_topo(n_top_strips=10, n_bot_strips=10)
+    tp_both = local_check(topo_both, 0, [0.0, 0.0, 1.0], max_source_faces=8, many_to_one_cap=64)
+    assert not tp_both.ok
+
+
+def _backends():
+    return [b.value for b in available_backends() if b.value != "solidcore"]
+
+
+@pytest.fixture(params=_backends() or [pytest.param(None, marks=pytest.mark.skip("no CAD backend"))])
+def kernel(request):
+    k = Kernel(request.param)
+    try:
+        box = k.backend.make_box(1, 1, 1)
+        k.backend.edge_infos(box)
+        k.backend.copy_shapes([box])
+    except NotImplementedError as exc:
+        pytest.skip(f"{request.param}: {str(exc)[:80]}")
+    return k
+
+
+def test_best_prism_beveled_cylinder_recovers_exact_axis(kernel):
+    """A cylindrical shell with end caps beveled by 4 deg off its axis must recover the exact
+    cylinder axis (not a beveled cap normal) as an exact sheared prism (topo=False)."""
+    from ada.geom.booleans import BoolOpEnum
+
+    k = kernel
+    bk = k.backend
+    outer = bk.make_cylinder(0.30, 0.80)
+    inner = bk.make_cylinder(0.26, 0.80)
+    tube = bk.boolean(BoolOpEnum.DIFFERENCE, outer, inner)
+    # Bevel top and bottom with half-spaces tilted 4 deg about the Y axis
+    ang = np.radians(4.0)
+    n_top = (float(np.sin(ang)), 0.0, float(np.cos(ang)))
+    n_bot = (float(np.sin(ang)), 0.0, float(-np.cos(ang)))
+    hs_top = bk.make_halfspace((0.0, 0.0, 0.65), n_top, flip=False)
+    hs_bot = bk.make_halfspace((0.0, 0.0, 0.15), n_bot, flip=False)
+    beveled = bk.boolean(BoolOpEnum.DIFFERENCE, bk.boolean(BoolOpEnum.DIFFERENCE, tube, hs_top), hs_bot)
+    sols = bk.solids(beveled)
+    assert len(sols) == 1
+    topo = CellTopology.from_dict(k.cell_topology(sols, [0]))
+    pr = best_prism(topo, 0, face_dirs=12, topo_fallback=True)
+    assert pr.caps_match
+    assert abs(float(np.asarray(pr.d) @ np.array([0.0, 0.0, 1.0]))) > 0.9999
+
+
+def test_structured_4sided_cap_and_mesh_quality_parity(kernel):
+    k = kernel
+    bk = k.backend
+    box = bk.make_box(0.4, 0.2, 0.04)
+    cfg = HexPipeConfig().replace(mesh={"element_size": 0.05, "min_layers": 2, "order": 1})
+    hm = mesh_cells({"plate": [box]}, kernel=k, cfg=cfg, dirs={"plate": (0.0, 0.0, 1.0)}, thickness={"plate": 0.04})
+    assert hm.meshed_fraction == pytest.approx(1.0)
+    assert hm.stats["elements"].get("hex8", 0) > 0
+    # Direct 4-sided structured cap should mesh without needing any free gmsh cap
+    fcounts = hm.stats["virtual_topology"]["face_meshes"]
+    assert fcounts["free"] == 0
+    assert fcounts["structured"] >= 5
+
+    # Verify backend mesh_quality (when available) matches pure-NumPy scaled_jacobian + AR identically.
+    ids, conn, _ = hm.blocks["hex8"]
+    pos = np.zeros((int(hm.node_ids.max()) + 1, 3), dtype=np.float64)
+    pos[hm.node_ids.astype(int)] = hm.nodes
+    mq = k.mesh_quality(pos, conn, "hex8")
+    if mq is not None:
+        P = pos[conn]
+        sj_ref = scaled_jacobian("hex", P)
+        e = np.asarray(_EDGES["hex"])
+        L = np.linalg.norm(P[:, e[:, 0]] - P[:, e[:, 1]], axis=2)
+        ar_ref = L.max(1) / np.maximum(L.min(1), 1e-30)
+        np.testing.assert_allclose(mq["sj"], sj_ref, atol=1e-12, rtol=1e-12)
+        np.testing.assert_allclose(mq["ar"], ar_ref, atol=1e-12, rtol=1e-12)
+
+
+def test_vt_on_segment_sorted_axis_matches_bruteforce():
+    rng = np.random.default_rng(42)
+    pts = rng.uniform(-2.0, 2.0, size=(200, 3))
+    # Inject collinear interior points along several random segments
+    verts = [{"id": i, "p": pts[i].tolist()} for i in range(len(pts))]
+    edges = []
+    for k_i in range(10):
+        a, b = 2 * k_i, 2 * k_i + 1
+        pa, pb = pts[a], pts[b]
+        for frac in (0.25, 0.5, 0.75):
+            idx = len(verts)
+            verts.append({"id": idx, "p": (pa + frac * (pb - pa)).tolist()})
+        edges.append(
+            {
+                "id": k_i,
+                "verts": [a, b],
+                "start": pa.tolist(),
+                "end": pb.tolist(),
+                "mid": (0.5 * (pa + pb)).tolist(),
+                "kind": "line",
+                "length": float(np.linalg.norm(pb - pa)),
+            }
+        )
+    topo = CellTopology.from_dict(
+        {
+            "schema": "ada.hexpipe/cell-topology@1",
+            "vertices": verts,
+            "edges": edges,
+            "faces": [
+                {
+                    "id": 0,
+                    "edges": [e["id"] for e in edges],
+                    "surface": "plane",
+                    "centroid": [0.0, 0.0, 0.0],
+                    "point": [0.0, 0.0, 0.0],
+                    "area": 1.0,
+                    "normal": [0.0, 0.0, 1.0],
+                }
+            ],
+            "cells": [
+                {
+                    "id": 0,
+                    "faces": [0],
+                    "centroid": [0.0, 0.0, 0.0],
+                    "bbox": [-2.0, -2.0, -2.0, 2.0, 2.0, 2.0],
+                    "volume": 1.0,
+                    "probes": {"0": [False, True]},
+                }
+            ],
+        }
+    )
+    vt = VT(topo, 1e-3, [0])
+    # Check every pair against brute force
+    for s in range(min(20, len(vt.rep))):
+        for e in range(s + 1, min(20, len(vt.rep))):
+            got = vt._on_segment(s, e)
+            ps, pe = vt.rep[s], vt.rep[e]
+            L = float(np.linalg.norm(pe - ps))
+            if L <= 0:
+                ref = []
+            else:
+                u = (pe - ps) / L
+                W = vt.rep - ps
+                t = W @ u
+                dist = np.linalg.norm(W - t[:, None] * u, axis=1)
+                hit = np.nonzero((t > 0) & (t < L) & (dist < vt.tol))[0]
+                ref = [k for _, k in sorted((float(t[k]), int(k)) for k in hit if k != s and k != e)]
+            assert got == ref
+
+
+def test_defect_candidates_proposes_interior_loop_vertex():
+    """A non-mappable side face with a single outer loop carrying an interior vertex (e.g. a curved
+    or RRR junction) must yield a candidate plane through that interior vertex."""
+    # Single-loop side face in the XZ plane (sweep dir = Z) with an interior junction vertex at x = 0.5
+    verts = [
+        {"id": 0, "p": [0.0, 0.0, 0.0]},
+        {"id": 1, "p": [1.0, 0.0, 0.0]},
+        {"id": 2, "p": [1.0, 0.0, 1.0]},
+        {"id": 3, "p": [0.5, 0.0, 0.5]},
+        {"id": 4, "p": [0.0, 0.0, 1.0]},
+    ]
+    pairs = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 0)]
+    edges = []
+    for i, (a, b) in enumerate(pairs):
+        pa, pb = np.asarray(verts[a]["p"], float), np.asarray(verts[b]["p"], float)
+        edges.append(
+            {
+                "id": i,
+                "verts": [a, b],
+                "start": pa.tolist(),
+                "end": pb.tolist(),
+                "mid": (0.5 * (pa + pb)).tolist(),
+                "kind": "line",
+                "length": float(np.linalg.norm(pb - pa)),
+            }
+        )
+    topo = CellTopology.from_dict(
+        {
+            "schema": "ada.hexpipe/cell-topology@1",
+            "vertices": verts,
+            "edges": edges,
+            "faces": [
+                {
+                    "id": 0,
+                    "edges": list(range(len(edges))),
+                    "surface": "plane",
+                    "centroid": [0.5, 0.0, 0.5],
+                    "point": [0.5, 0.0, 0.5],
+                    "area": 0.75,
+                    "normal": [0.0, -1.0, 0.0],
+                }
+            ],
+            "cells": [
+                {
+                    "id": 0,
+                    "faces": [0],
+                    "centroid": [0.5, 0.5, 0.5],
+                    "bbox": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                    "volume": 1.0,
+                    "probes": {"0": [False, True]},
+                }
+            ],
+        }
+    )
+    vt = VT(topo, 1e-3, [0])
+
+    class _FakeTP:
+        defect = ("side", vt.vface[0])
+
+    cands = defect_candidates(vt, _FakeTP(), [0.0, 0.0, 1.0])
+    xs = [round(float(p0[0]), 3) for p0, _n, _a, _src in cands]
+    assert 0.5 in xs
+
+
+def test_native_cell_topology_and_classify_batch_parity(kernel):
+    """When the backend provides native extract_cell_topology and classify_points_batch, they must
+    match the pure-Python Kernel.cell_topology and Kernel.inside paths."""
+    from ada.geom.booleans import BoolOpEnum
+
+    bk = kernel.backend
+    b1 = bk.make_box(0.4, 0.3, 0.1)
+    mat = np.eye(4)
+    mat[0, 3] = 0.4
+    b2 = bk.transform(bk.make_box(0.4, 0.3, 0.1), mat)
+    cyl = bk.make_cylinder(0.12, 0.25)
+    # Fuse two adjacent boxes so they share an internal face
+    fused = bk.boolean(BoolOpEnum.UNION, b1, b2)
+    solids = [b1, b2, cyl]
+    if len(bk.solids(fused)) == 1:
+        solids = [b1, b2, cyl]
+
+    # Compare native extract_cell_topology vs pure-Python path
+    if getattr(bk, "extract_cell_topology", None) is not None:
+        nat_handles = {}
+        t_nat = kernel.cell_topology(solids, [10, 20, 30], edge_handles=nat_handles)
+        # Every returned edge handle must be directly sampleable through edge_points / edge_samples
+        assert len(nat_handles) == len(t_nat["edges"])
+        for eid, eh in list(nat_handles.items())[:5]:
+            pts = bk.edge_samples(eh, 5)
+            assert len(pts) == 1 and pts[0].shape == (5, 3)
+
+        # Force Python fallback on a lightweight proxy without extract_cell_topology
+        class _PyOnly:
+            def __getattr__(self, name):
+                if name == "extract_cell_topology":
+                    return None
+                return getattr(bk, name)
+
+        py_handles = {}
+        t_py = Kernel(_PyOnly()).cell_topology(solids, [10, 20, 30], edge_handles=py_handles)
+        assert t_nat["schema"] == t_py["schema"]
+        assert len(t_nat["cells"]) == len(t_py["cells"]) == 3
+        assert len(t_nat["vertices"]) == len(t_py["vertices"])
+        assert len(t_nat["edges"]) == len(t_py["edges"]) == len(py_handles)
+        assert len(t_nat["faces"]) == len(t_py["faces"])
+        for cn, cp in zip(t_nat["cells"], t_py["cells"]):
+            assert cn["id"] == cp["id"]
+            assert cn["volume"] == pytest.approx(cp["volume"], rel=1e-6)
+            assert cn["probes"] == cp["probes"]
+
+    # Compare inside_batch vs sequential inside
+    rng = np.random.default_rng(7)
+    pts_list = [rng.uniform(-0.3, 0.7, size=(40, 3)) for _ in solids]
+    batch_res = kernel.inside_batch(solids, pts_list)
+    seq_res = [kernel.inside(s, p) for s, p in zip(solids, pts_list)]
+    for b_arr, s_arr in zip(batch_res, seq_res):
+        np.testing.assert_array_equal(b_arr, s_arr)
+
+
+def test_native_seed_balance_and_vt_on_segment_batch_parity(kernel):
+    """When the backend provides balance_sweep_seeds and vt_on_segment_batch, they must agree with
+    the pure-Python Mesher.seed() and VT._on_segment() implementations."""
+    from ada.fem.hexpipe.mesh.sweep_mesher import Mesher
+
+    # 1. vt_on_segment_batch parity
+    rng = np.random.default_rng(123)
+    rep = rng.uniform(-1.0, 1.0, size=(120, 3))
+    extra = np.array([rep[0] + f * (rep[1] - rep[0]) for f in (0.2, 0.5, 0.8)])
+    rep = np.vstack([rep, extra])
+    segs = np.array([[i, (i + 1) % 30] for i in range(30)], dtype=np.int32)
+    got = kernel.vt_on_segment_batch(rep, segs, 1e-3)
+    if got is not None:
+        assert len(got) == len(segs)
+        for idx, (s, e) in enumerate(segs.tolist()):
+            ps, pe = rep[s], rep[e]
+            L = float(np.linalg.norm(pe - ps))
+            u = (pe - ps) / L
+            W = rep - ps
+            t = W @ u
+            dist = np.linalg.norm(W - t[:, None] * u, axis=1)
+            hit = np.nonzero((t > 0) & (t < L) & (dist < 1e-3))[0]
+            ref = [k for _, k in sorted((float(t[k]), int(k)) for k in hit if k != s and k != e)]
+            assert list(got[idx]) == ref
+
+    # 2. balance_sweep_seeds parity on a 2-box meshed assembly
+    bk = kernel.backend
+    box = bk.make_box(0.4, 0.2, 0.04)
+    cfg = HexPipeConfig().replace(mesh={"element_size": 0.05, "min_layers": 2, "order": 1})
+    hm_nat = mesh_cells({"plate": [box]}, kernel=kernel, cfg=cfg, dirs={"plate": (0.0, 0.0, 1.0)}, thickness={"plate": 0.04})
+    assert hm_nat.meshed_fraction == pytest.approx(1.0)
+    # Also test Mesher.seed directly with vs without seed_balance_fn
+    if getattr(kernel.backend, "balance_sweep_seeds", None) is not None:
+        topo = CellTopology.from_dict(kernel.cell_topology([box], [0]))
+        vt = VT(topo, 1e-3, [0])
+        from ada.fem.hexpipe.classify.topo_sweep import topo_prism
+
+        tp = topo_prism(vt, 0, np.array([0.0, 0.0, 1.0]))
+
+        class _Cell:
+            id = 0
+            volume = 0.0032
+
+        m_nat = Mesher(vt, {0: _Cell()}, {0: tp}, cfg.mesh, seed_balance_fn=kernel.balance_sweep_seeds)
+        m_nat.seed()
+        m_py = Mesher(vt, {0: _Cell()}, {0: tp}, cfg.mesh, seed_balance_fn=None)
+        m_py.seed()
+        assert m_nat.ndiv == m_py.ndiv
+        assert m_nat.seed_dropped == m_py.seed_dropped
+        assert m_nat.seed_iterations == m_py.seed_iterations
+
