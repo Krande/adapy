@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 fcf87353fcbbe6bf0252c5e1e0b0887b835804b20cecdb915d41d1230f06d51f
-bundle-sha256 aa5492cd5367ec41d094ed96dd8596b8f47ff26176d5ee673e14b09e97829ec6
+inputs-sha256 5f91785407f403d191b04fb6ab9a488022c6ed0f0aa31f719d79c77713ecbb09
+bundle-sha256 8bb8fdfe3bcc7520075a07729d138d85473e21ad442cba895b9ed7b752f709af
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -1368,10 +1368,10 @@ src/frontend/src/utils/partition/inputTopo.ts 68d08d98eded6dff2c4421380ab75c2625
 src/frontend/src/utils/partition/journal.ts a2c92ee1ebe2288066e03119aa4aacba76b35769
 src/frontend/src/utils/partition/labelLayout.ts 7417e0c95940a2a7eebd44341ff4f4fb175cae8f
 src/frontend/src/utils/partition/load.ts bec321cc58271633912fa925cc1f44fc2795cc3c
-src/frontend/src/utils/partition/meshPane.ts cfe5c21f5bf27f6eb7a99621c7eed7e8238a42bf
-src/frontend/src/utils/partition/meshQuality.ts 041905df457e100742fdcc31c89394f8fd549730
+src/frontend/src/utils/partition/meshPane.ts 48bd3ff6b23148072d915c4c7732572551514542
+src/frontend/src/utils/partition/meshQuality.ts d8553482fab222e0032b76961f882306def3db4e
 src/frontend/src/utils/partition/meshQualitySession.ts 95e66152715be66874ff073f8f6145aaa3f2620e
-src/frontend/src/utils/partition/meshVol.ts 36a2b10ad78cfe6bdf2d9337632c7543a2cda118
+src/frontend/src/utils/partition/meshVol.ts 8c96410460190e4c151a9ce18401eafcaafe2d98
 src/frontend/src/utils/partition/microFeatures.ts da0816bedf45e4798f32853044f1e05b679c14b4
 src/frontend/src/utils/partition/paneBoxSelect.ts d3d7c8b35167c806aa085e773d4251f26bfae456
 src/frontend/src/utils/partition/paneCamera.ts da0e5300537a231aef8279dd20f805e061c290ed
