@@ -1394,3 +1394,35 @@ def test_solid_radial_cuts_accepts_straight_bspline_imprint(kernel, monkeypatch)
     made = _solid_radial_cuts(kernel, state, "prism", np.array([0.0, 0.0, 1.0]), st, cfg, rec)
     assert made >= 1
     assert len(state.ids()) >= 2
+
+
+def test_export_nonmanifold_partition_prefers_exact_glue(kernel, tmp_path):
+    """export_nonmanifold_partition must try exact glue (tolerance=0.0) first and produce a valid,
+    closed, glued non-manifold composite solid with shared internal faces."""
+    from ada.fem.hexpipe.conform.imprint import _fuse
+    from ada.fem.hexpipe.report.step import export_nonmanifold_partition
+
+    bk = kernel.backend
+
+    def _box(dx, dy, dz, x0=0.0, y0=0.0, z0=0.0):
+        m = np.eye(4)
+        m[:3, 3] = [x0 + dx / 2.0, y0 + dy / 2.0, z0 + dz / 2.0]
+        return bk.transform(bk.make_box(dx, dy, dz), m)
+
+    b1 = _box(0.20, 0.20, 0.04, 0.0, 0.0, 0.0)
+    b2 = _box(0.20, 0.20, 0.04, 0.20, 0.0, 0.0)
+    b3 = _box(0.04, 0.20, 0.16, 0.18, 0.0, 0.04)
+    sols, _ = _fuse(kernel, [b1, b2, b3], 0.0)
+    breps = {f"body_{i}": kernel.cells_to_brep([s]) for i, s in enumerate(sols)}
+    res = export_nonmanifold_partition(
+        kernel,
+        breps,
+        brep_path=tmp_path / "nm.brep",
+        step_path=tmp_path / "nm.step",
+    )
+    assert res["ok"] is True
+    assert res["glued"] is True
+    assert res["valid"] is True
+    assert res["all_cells_closed"] is True
+    assert res["multi_faces"] == 0
+    assert res["shared_internal_faces"] >= 3

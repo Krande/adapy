@@ -228,7 +228,7 @@ def partition(
                 (rank[o], o, state[o]["cells"])
                 for o in sorted(state)
                 if o != s
-                and (changed is None or o in changed or o in retry.get(s, ()))
+                and (changed is None or s in changed or o in changed or o in retry.get(s, ()))
                 and not (np.any(state[o]["bbox"][:3] > bb[3:] + 1e-4) or np.any(state[o]["bbox"][3:] < bb[:3] - 1e-4))
             ]
             if nbs or phase == "fuse":

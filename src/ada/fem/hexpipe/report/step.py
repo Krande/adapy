@@ -627,7 +627,7 @@ def export_nonmanifold_partition(
         )
 
     best = None
-    for is_glued, tol_m in ((True, float(tolerance)), (False, min(float(tolerance), 1e-6))):
+    for is_glued, tol_m in ((True, 0.0), (True, float(tolerance)), (False, min(float(tolerance), 1e-6))):
         try:
             cand = _eval_merge(bk.non_manifold_merge(cells, tolerance=tol_m, glue=is_glued), is_glued)
             if best is None or (cand[0], cand[1]) > (best[0], best[1]):
