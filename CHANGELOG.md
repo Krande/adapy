@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.199.0 (2026-12-11)
+
+### Features
+
+- Hexpipe partition/mesh pipeline, viewer partition UI upgrades, exact adacpp sweeps, and ada-cpp
+  0.58 alignment ([#656](https://github.com/Krande/adapy/pull/656),
+  [`d3003fc`](https://github.com/Krande/adapy/commit/d3003fcc691439736d069978c1f2e6acd348fc98))
+
+
 ## v0.198.1 (2026-12-10)
 
 ### Bug Fixes
