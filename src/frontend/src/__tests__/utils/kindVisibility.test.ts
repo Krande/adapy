@@ -47,31 +47,27 @@ test("isKindVisible: on by default (no entry at all), on for null (no toggle to 
   assert.equal(isKindVisible({equipment: false}, null), true, "null (no toggle covers this item) is always visible");
 });
 
-test("kindToggles: Spaces/Equipment/Openings only when the builder actually draws that kind, in that fixed order", () => {
-  const cells = {a: box("a", "cell"), b: box("b", "opening")};
-  assert.deepEqual(kindToggles(cells, []), [
+test("kindToggles: always includes Spaces/Equipment/Openings even when empty or loft-only", () => {
+  const expectedBuiltins = [
     {key: "cell", label: CELL_KIND_LABELS.cell},
+    {key: "equipment", label: CELL_KIND_LABELS.equipment},
     {key: "opening", label: CELL_KIND_LABELS.opening},
-  ]);
+  ];
+  assert.deepEqual(kindToggles({}, []), expectedBuiltins);
+  assert.deepEqual(kindToggles({a: box("a", "loft")}, []), expectedBuiltins);
+  assert.deepEqual(kindToggles({a: box("a", "cell"), b: box("b", "opening")}, []), expectedBuiltins);
 });
 
-test("kindToggles: no toggle at all with nothing of any built-in kind, and none for a loft-only model", () => {
-  const cells = {a: box("a", "loft")};
-  assert.deepEqual(kindToggles(cells, []), []);
-  assert.deepEqual(kindToggles({}, []), []);
-});
-
-test("kindToggles: a ref provider's own visibilityKind adds one toggle, de-duplicated across many refs of the same kind", () => {
+test("kindToggles: includes extraKinds (registered providers) and ref kinds, de-duplicated by key", () => {
   const refs = [ref("a", {key: "loads", label: "Loads"}), ref("b", {key: "loads", label: "Loads"}), ref("c")];
-  assert.deepEqual(kindToggles({}, refs), [{key: "loads", label: "Loads"}]);
-});
-
-test("kindToggles: cell kinds first, then ref kinds, in the order their refs were first seen", () => {
-  const cells = {a: box("a", "equipment")};
-  const refs = [ref("x", {key: "supports", label: "Supports"}), ref("y", {key: "loads", label: "Loads"})];
-  assert.deepEqual(kindToggles(cells, refs), [
-    {key: "equipment", label: "Equipment"},
-    {key: "supports", label: "Supports"},
-    {key: "loads", label: "Loads"},
-  ]);
+  assert.deepEqual(
+    kindToggles({}, refs, [{key: "supports", label: "Supports"}, {key: "loads", label: "Loads"}]),
+    [
+      {key: "cell", label: CELL_KIND_LABELS.cell},
+      {key: "equipment", label: CELL_KIND_LABELS.equipment},
+      {key: "opening", label: CELL_KIND_LABELS.opening},
+      {key: "supports", label: "Supports"},
+      {key: "loads", label: "Loads"},
+    ],
+  );
 });

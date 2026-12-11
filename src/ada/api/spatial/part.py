@@ -1535,7 +1535,7 @@ class Part(BackendGeom):
         adds its rules for that object; everything is then meshed at once, so an overridden object conforms to its
         neighbours. ``use_mesh_override=False`` meshes without them.
         """
-        from ada import Beam, Plate, Shape
+        from ada import Beam, Equipment, MassPoint, Plate, Shape
         from ada.fem.concept.loads_to_fem import (
             add_load_concepts_to_fem,
             concept_load_points,
@@ -1558,6 +1558,12 @@ class Part(BackendGeom):
         with GmshSession(silent=silent, options=options, debug_mode=debug_mode) as gs:
             # One synchronisation after all objects are added, not one per object (each walks the whole model).
             for obj in self.get_all_physical_objects(sub_elements_only=False):
+                if (
+                    isinstance(obj.parent, Equipment)
+                    and obj.parent.eq_repr != EquipRepr.AS_IS
+                    and not isinstance(obj, MassPoint)
+                ):
+                    continue
                 if isinstance(obj, Beam):
                     gs.add_obj(obj, geom_repr=bm_repr, build_native_lines=False, synchronize=False)
                 elif isinstance(obj, Plate):
