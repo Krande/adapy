@@ -1,6 +1,21 @@
 # CHANGELOG
 
 
+## v0.198.1 (2026-12-10)
+
+### Bug Fixes
+
+- **worker**: Keep template docs out of the registration heartbeat
+  ([#659](https://github.com/Krande/adapy/pull/659),
+  [`46a5c50`](https://github.com/Krande/adapy/commit/46a5c50d45ffdcb33e2bad80f24a71362fd021dd))
+
+### Chores
+
+- **clash**: Stop ada.clash and ada.comms.rest importing each other
+  ([#658](https://github.com/Krande/adapy/pull/658),
+  [`70ba84e`](https://github.com/Krande/adapy/commit/70ba84e9fb6ef2e4e007f0f5bdf5fbb9303d2384))
+
+
 ## v0.198.0 (2026-12-08)
 
 ### Features
