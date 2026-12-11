@@ -39,6 +39,7 @@ import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {useOptionsStore} from "@/state/optionsStore";
 import {useProjectionStore} from "@/state/projectionStore";
 import {useGroundGridStore} from "@/state/groundGridStore";
+import {useWalkModeStore} from "@/state/walkModeStore";
 import {useTopologyViewStore} from "@/state/topologyViewStore";
 import {usePartitionPanelStore} from "@/state/partition/partitionPanelStore";
 import {activeShellMode as activePartitionShellMode} from "./shellModes";
@@ -524,6 +525,19 @@ export function coreCommandSpecs(): CommandSpec[] {
       disabledReason: noViewport,
       run: () => {
         useGroundGridStore.getState().toggle();
+        requestRender();
+      },
+    },
+    {
+      id: ID.walkMode,
+      label: "Walk mode (first person)",
+      group: "View",
+      keywords: ["first person", "fps", "walk", "fly", "wasd", "navigate"],
+      checked: () => useWalkModeStore.getState().active,
+      watch: (onChange) => useWalkModeStore.subscribe(onChange),
+      disabledReason: noViewport,
+      run: () => {
+        useWalkModeStore.getState().toggle();
         requestRender();
       },
     },

@@ -32,7 +32,7 @@ import type {
 function clickDownloadAnchor(href: string, name: string): void {
   const a = document.createElement("a");
   a.href = href;
-  a.download = name;
+  a.download = name.replace(/\\/g, "/").split("/").filter(Boolean).pop()?.trim() || name;
   a.style.display = "none";
   document.body.appendChild(a);
   a.click();

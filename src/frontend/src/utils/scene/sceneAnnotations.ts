@@ -33,7 +33,8 @@ import {useModelState} from "@/state/modelState";
 import {requestRender} from "@/state/perfStore";
 import {activeViewport, followActiveViewport} from "@/viewport/api/viewportApi";
 import {sceneOverlays, type OverlayHandle} from "@/viewport/api/overlayManager";
-import type {Billboard} from "@/viewport/api/billboards";
+import type {Billboard, BillboardLayer} from "@/viewport/api/billboards";
+import {clipWithModel} from "./section_clipping";
 import {declutterLabels, detectViewAxis, DEFAULT_LABEL_PIXEL_HEIGHT, type DeclutterBox, type ViewAxis, type Vec3} from "./labelDeclutter";
 
 /** One world-space line a plugin draws, optionally labelled. Coordinates are model space -- see
@@ -128,32 +129,46 @@ const GAP_SIZE = 0.08;
 const RENDER_ORDER = 7;
 
 /** The label plate's own pixels (dark rounded plate, the line's own colour, bold monospace --
- *  the same look `cellDimensions.ts`'s own dimension labels use), as a `BillboardImage.draw`. */
-const LABEL_W = 256;
+ *  the same look `cellDimensions.ts`'s own dimension labels use), as a `BillboardImage.draw`.
+ *  Width fits the measured text so short labels ("X1", "3.2 m") stay compact and declutter uses
+ *  their real aspect rather than a wide 4:1 box. */
 const LABEL_H = 64;
+const LABEL_FONT = "bold 40px ui-monospace, monospace";
+const LABEL_PAD_X = 18;
+const LABEL_MAX_W = 512;
 const LABEL_PLATE = "rgba(17,24,39,0.86)";
-const LABEL_ASPECT = LABEL_W / LABEL_H;
+
+function estimateLabelAspect(text: string): number {
+    return Math.min(LABEL_MAX_W / LABEL_H, Math.max(1.15, text.length * 0.42 + 0.65));
+}
 
 function labelCanvas(text: string, color: number): HTMLCanvasElement {
     const canvas = document.createElement("canvas");
-    canvas.width = LABEL_W;
     canvas.height = LABEL_H;
+    const g0 = canvas.getContext("2d");
+    let w = Math.round(LABEL_H * estimateLabelAspect(text));
+    if (g0) {
+        g0.font = LABEL_FONT;
+        const measured = Math.ceil(g0.measureText(text).width);
+        if (measured > 0) w = Math.min(LABEL_MAX_W, Math.max(LABEL_H, measured + LABEL_PAD_X * 2));
+    }
+    canvas.width = w;
     const g = canvas.getContext("2d");
     if (g) {
         g.fillStyle = LABEL_PLATE;
-        const r = 12;
+        const r = 14;
         g.beginPath();
         g.moveTo(r, 2);
-        g.arcTo(LABEL_W - 2, 2, LABEL_W - 2, LABEL_H - 2, r);
-        g.arcTo(LABEL_W - 2, LABEL_H - 2, 2, LABEL_H - 2, r);
+        g.arcTo(w - 2, 2, w - 2, LABEL_H - 2, r);
+        g.arcTo(w - 2, LABEL_H - 2, 2, LABEL_H - 2, r);
         g.arcTo(2, LABEL_H - 2, 2, 2, r);
-        g.arcTo(2, 2, LABEL_W - 2, 2, r);
+        g.arcTo(2, 2, w - 2, 2, r);
         g.fill();
         g.fillStyle = `#${color.toString(16).padStart(6, "0")}`;
-        g.font = "bold 34px ui-monospace, monospace";
+        g.font = LABEL_FONT;
         g.textAlign = "center";
         g.textBaseline = "middle";
-        g.fillText(text, LABEL_W / 2, LABEL_H / 2 + 2);
+        g.fillText(text, w / 2, LABEL_H / 2 + 2);
     }
     return canvas;
 }
@@ -253,32 +268,49 @@ function billboardLayer() {
     return overlayHandle.labels(BILLBOARD_LAYER_NAME);
 }
 
-/** Every billboard this module currently has drawn, by its `LabelRequest.key`. */
+/** Every billboard this module currently has drawn, by its `LabelRequest.key`, plus the layer
+ *  instance those handles belong to (if a viewport swap hands back a new layer, stale handles are
+ *  dropped cleanly rather than leaked). */
 const billboardHandles = new Map<string, number>();
+let lastBillboardLayer: BillboardLayer | null = null;
+
+function clearBillboards(layer: BillboardLayer | null): void {
+    if (layer && layer === lastBillboardLayer) {
+        for (const handle of billboardHandles.values()) layer.remove(handle);
+    }
+    billboardHandles.clear();
+}
 
 /** Project every VISIBLE registered id's own current labels to screen, decide which of any that
  *  still overlap to show (`declutterLabels`), and bring the billboard layer's own handles in
  *  step with the result: added, updated (a redraw changed its text/position/colour) or removed
  *  (hidden by declutter, off screen, or its spec no longer visible/registered at all). A no-op
  *  with no viewport on screen, or nothing to draw -- whatever billboards this module still holds
- *  from before are dropped (nothing left to project them against). */
+ *  from before are removed from the layer so nothing lingers or duplicates on the next show. */
 function syncLabels(): void {
     const viewport = activeViewport();
     const layer = billboardLayer();
+    if (layer !== lastBillboardLayer) {
+        billboardHandles.clear();
+        lastBillboardLayer = layer;
+    }
     const requests: LabelRequest[] = [];
     for (const [id, d] of drawn) {
         if (!d.group.visible) continue;
         for (const r of labelsById.get(id) ?? []) requests.push(r);
     }
     if (!viewport || !layer || !requests.length) {
-        billboardHandles.clear();
+        clearBillboards(layer);
         return;
     }
+    const tx = root?.position.x ?? 0;
+    const ty = root?.position.y ?? 0;
+    const tz = root?.position.z ?? 0;
     const world = new Float32Array(requests.length * 3);
     requests.forEach((r, i) => {
-        world[i * 3] = r.position[0];
-        world[i * 3 + 1] = r.position[1];
-        world[i * 3 + 2] = r.position[2];
+        world[i * 3] = r.position[0] + tx;
+        world[i * 3 + 1] = r.position[1] + ty;
+        world[i * 3 + 2] = r.position[2] + tz;
     });
     const screen = new Float32Array(requests.length * 3);
     viewport.projectToScreen(world, requests.length, screen);
@@ -291,7 +323,7 @@ function syncLabels(): void {
         if (!(Number.isFinite(x) && Number.isFinite(y) && depth >= 0 && depth <= 1)) continue; // behind the camera, or past the far plane
         inView[i] = true;
         const halfH = requests[i].pixelHeight / 2;
-        const halfW = (requests[i].pixelHeight * LABEL_ASPECT) / 2;
+        const halfW = (requests[i].pixelHeight * estimateLabelAspect(requests[i].text)) / 2;
         boxes.push({id: String(i), x, y, halfW, halfH, priority: requests[i].priority});
     }
     const hidden = declutterLabels(boxes);
@@ -300,8 +332,9 @@ function syncLabels(): void {
         if (!inView[i] || hidden.has(String(i))) continue;
         const req = requests[i];
         kept.add(req.key);
+        const worldPos: [number, number, number] = [req.position[0] + tx, req.position[1] + ty, req.position[2] + tz];
         const billboard: Billboard = {
-            position: req.position,
+            position: worldPos,
             image: {key: `scene-annotation:${req.color}:${req.text}`, draw: () => labelCanvas(req.text, req.color), crisp: true},
             height: req.pixelHeight,
             sizing: "screen",
@@ -356,6 +389,8 @@ function redraw(id: string): void {
             for (const o of built.objects) d.group.add(o);
             if (built.label) labels.push(built.label);
         }
+        // Clip annotation lines and arrowheads with the active section planes, matching their labels.
+        clipWithModel(d.group);
     }
     labelsById.set(id, labels);
     d.group.visible = visible;
@@ -466,6 +501,7 @@ export function mountSceneAnnotations(scene: THREE.Scene): () => void {
     const unsubTranslation = useModelState.subscribe((s, prev) => {
         if (s.translation === prev.translation || !root) return;
         root.position.set(s.translation?.x ?? 0, s.translation?.y ?? 0, s.translation?.z ?? 0);
+        syncLabels();
         requestRender();
     });
 
@@ -494,6 +530,7 @@ export function mountSceneAnnotations(scene: THREE.Scene): () => void {
         stopFollowingCamera();
         overlayHandle?.remove();
         overlayHandle = null;
+        lastBillboardLayer = null;
         billboardHandles.clear();
         for (const id of [...drawn.keys()]) {
             const d = drawn.get(id);

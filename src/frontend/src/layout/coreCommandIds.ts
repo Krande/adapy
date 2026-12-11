@@ -51,6 +51,8 @@ export const CORE_COMMAND_IDS = {
   massOverlay: "core:view.mass-overlay",
   orthographic: "core:view.orthographic",
   groundGrid: "core:view.ground-grid",
+  /** First-person walk/fly navigation (WASD + look) over any loaded model. */
+  walkMode: "core:view.walk-mode",
   /** FEM > Partition: show / hide one of its pane windows. */
   partitionPaneInput: "core:partition.pane-input",
   partitionPanePartition: "core:partition.pane-partition",
