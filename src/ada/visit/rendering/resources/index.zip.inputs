@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 5f91785407f403d191b04fb6ab9a488022c6ed0f0aa31f719d79c77713ecbb09
-bundle-sha256 8bb8fdfe3bcc7520075a07729d138d85473e21ad442cba895b9ed7b752f709af
+inputs-sha256 a5fab1cfd26a0ad3cb492fe8d5f8581138291bc1d083846f30d057a0659c4f32
+bundle-sha256 113e7d4d92d6ed1a65ec38dea2fef6fafce4fe0f24c623adcfd0279ebe31db88
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.54.1
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -406,7 +406,7 @@ src/frontend/src/components/partition/PartitionPanes.tsx e9b272ef2392282f49c2280
 src/frontend/src/components/partition/PartitionTabs.tsx 11699f23a1de5815c55fd4022eb34879f17b6bcb
 src/frontend/src/components/partition/PartitionToolbar.tsx 3ffbfc123c4def7247a3fff7a1e170c60028559a
 src/frontend/src/components/partition/PlaneCutPanel.tsx 8780134326f0cff00b820c7a15a99f4f53fe0403
-src/frontend/src/components/partition/QueryPanel.tsx 4fde6963b79eff9b5f9dd9368b9fd42ed711bb99
+src/frontend/src/components/partition/QueryPanel.tsx bc018cf18aefc06e79af17102b70a19fa76a14a3
 src/frontend/src/components/partition/SavedTopoGroups.tsx ec03dac8590d3a0ddf733f46841d21ea0914a0d3
 src/frontend/src/components/partition/TracePanel.tsx 80c43615bdaba31ea9d2ddceb705b752035588d6
 src/frontend/src/components/partition/ignoreActions.ts 3a696b084085ad41b7563d0f1ed36a90e18465fb
@@ -1131,7 +1131,7 @@ src/frontend/src/state/partition/cellOutcomeContext.ts 01a68438503848b59f1c93780
 src/frontend/src/state/partition/creviceStore.ts fb9e9adde51ff6c5da58f5b4ac105122db7aad3c
 src/frontend/src/state/partition/faceOpsStore.ts 4be8cc4b30323f9a8b73b6b3cf247bf053b5cb9d
 src/frontend/src/state/partition/partitionPanelStore.ts 876e95cfb8ab76ac2452714447171dba9931e1c5
-src/frontend/src/state/partition/partitionStore.ts 02afff662e447093c337ef51a4eeb33887ab6ccf
+src/frontend/src/state/partition/partitionStore.ts 33d50762948984dd8a8b643665804da99e5f52a5
 src/frontend/src/state/partition/planeCutStore.ts 29a176481e92500b0694390a20e04650b1335b05
 src/frontend/src/state/partition/traceStore.ts ef1c089f946d1b052bb017df05c0a70d0bc0a6e3
 src/frontend/src/state/perfStore.ts 7d7480618bfeb8ef33daaae80c3e66b6b87d8e5b
@@ -1364,7 +1364,7 @@ src/frontend/src/utils/partition/faceOps.ts f791680d9efe4fecfa52e37b1752094c7322
 src/frontend/src/utils/partition/feedback.ts 1b6f213ae4a4a1a912de5fc89ee61b932fcf00fd
 src/frontend/src/utils/partition/geometry.ts a06e43dd1dd5aa01cfefcd75f36f439eed165143
 src/frontend/src/utils/partition/hideSelection.ts 12e30e09ec03663e7bdb94d8399cba1ab52e9b84
-src/frontend/src/utils/partition/inputTopo.ts 68d08d98eded6dff2c4421380ab75c2625fff4a5
+src/frontend/src/utils/partition/inputTopo.ts 0388dafe03ad48a2b53bc3607b1f05ab0fc03195
 src/frontend/src/utils/partition/journal.ts a2c92ee1ebe2288066e03119aa4aacba76b35769
 src/frontend/src/utils/partition/labelLayout.ts 7417e0c95940a2a7eebd44341ff4f4fb175cae8f
 src/frontend/src/utils/partition/load.ts bec321cc58271633912fa925cc1f44fc2795cc3c
@@ -1381,7 +1381,7 @@ src/frontend/src/utils/partition/partitionEdits.ts f59d5356999be23285f4c2efb3338
 src/frontend/src/utils/partition/pickGesture.ts 36ea238b8685054717ca1bcaf80b52e7e29ec923
 src/frontend/src/utils/partition/pickable.ts 71b68113411a793f7b45e001424ae26557ac67da
 src/frontend/src/utils/partition/planeSplit.ts 98ae7dbb5d8b7d21241f0b684747348cf6e2475f
-src/frontend/src/utils/partition/reference.ts 867f4a894bd897ee4cf2bc32632605cb1b16009b
+src/frontend/src/utils/partition/reference.ts 6bc1cf3ac409cfc3028cf865c3039b62d1cfb55d
 src/frontend/src/utils/partition/runDiff.ts 31868594791ff40ed58380964b264d8e63de816c
 src/frontend/src/utils/partition/runScope.ts 0a961af336162295391807b5562aa72d5bb1a0dd
 src/frontend/src/utils/partition/seeding.ts 719f921af7f5b48f74c3b869e901fee5c5670ae9
