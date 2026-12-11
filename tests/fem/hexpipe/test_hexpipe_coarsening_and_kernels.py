@@ -1351,3 +1351,46 @@ def test_plate_envelope_transition_skips_inconsistent_side_interface(kernel):
     out, changed, st = apply_plate_envelope_cuts(kernel, bodies, dirs, cfg)
     assert st["transition_cuts"] == 0
     assert "q1" not in changed
+
+
+def test_solid_radial_cuts_accepts_straight_bspline_imprint(kernel, monkeypatch):
+    """_solid_radial_cuts must recognize geometrically straight non-circular imprint edges
+    (e.g. degree-1 BSplines emitted as kind='other' by boolean imprints) and still skip curved arcs."""
+    from ada.fem.hexpipe.classify import topology as topo_mod
+    from ada.fem.hexpipe.conform.imprint import _fuse
+    from ada.fem.hexpipe.partition.rules.solid_levels import _solid_radial_cuts
+
+    bk = kernel.backend
+
+    def _box(dx, dy, dz, x0=0.0, y0=0.0, z0=0.0):
+        m = np.eye(4)
+        m[:3, 3] = [x0 + dx / 2.0, y0 + dy / 2.0, z0 + dz / 2.0]
+        return bk.transform(bk.make_box(dx, dy, dz), m)
+
+    # Prismatic block z in [0, 0.06] imprinted by orthogonal ribs on bottom (x=0.10) and top (y=0.10)
+    # so both end caps have 2 faces that do not correspond.
+    block = _box(0.20, 0.20, 0.06, 0.0, 0.0, 0.0)
+    rib_bot = _box(0.10, 0.20, 0.04, 0.0, 0.0, -0.04)
+    rib_top = _box(0.20, 0.10, 0.04, 0.0, 0.0, 0.06)
+    sols, _ = _fuse(kernel, [block, rib_bot, rib_top], 0.0)
+    mp = kernel.mass_props(sols)
+    blk_s = next(s for s, c in zip(sols, mp.centroids) if 0.01 < float(c[2]) < 0.05)
+
+    # Relabel all line edges in from_shapes as kind="other" (simulating degree-1 BSplines)
+    orig_from_shapes = topo_mod.from_shapes
+
+    def _as_bspline(*args, **kwargs):
+        tp = orig_from_shapes(*args, **kwargs)
+        for eo in tp.edges.values():
+            if eo.kind == "line":
+                eo.kind = "other"
+        return tp
+
+    monkeypatch.setattr(topo_mod, "from_shapes", _as_bspline)
+    state = bk.partition_state([blk_s], 0.0)
+    st: dict = {}
+    rec: dict = {}
+    cfg = HexPipeConfig().partition
+    made = _solid_radial_cuts(kernel, state, "prism", np.array([0.0, 0.0, 1.0]), st, cfg, rec)
+    assert made >= 1
+    assert len(state.ids()) >= 2

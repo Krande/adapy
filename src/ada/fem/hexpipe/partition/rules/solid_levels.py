@@ -204,7 +204,7 @@ def _solid_radial_cuts(kernel, state, body: str, axis: np.ndarray, st: dict, pc,
             if cnt < 2:
                 continue
             eo = topo.edges[e]
-            if eo.kind != "line" or eo.start is None or eo.end is None:
+            if eo.start is None or eo.end is None:
                 continue
             a = np.asarray(eo.start, float)
             b = np.asarray(eo.end, float)
@@ -212,6 +212,14 @@ def _solid_radial_cuts(kernel, state, body: str, axis: np.ndarray, st: dict, pc,
             ln = float(np.linalg.norm(v_e))
             if ln < 2.0 * min_t:
                 continue
+            if eo.kind != "line":
+                # Boolean imprints of planar cuts can emit degree-1 BSplines ("other"): accept
+                # geometrically straight non-circular edges whose midpoint and arc length match the chord.
+                if eo.kind == "circle" or eo.mid is None:
+                    continue
+                mid_dev = float(np.linalg.norm(np.asarray(eo.mid, float) - 0.5 * (a + b)))
+                if mid_dev > 1e-4 * ln or abs(float(eo.length) - ln) > 1e-4 * ln:
+                    continue
             u = np.cross(v_e, n)
             un = float(np.linalg.norm(u))
             if un < 1e-6 * ln:

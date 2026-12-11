@@ -490,10 +490,23 @@ def mesh_cells(
                 n1, n2 = topo.faces[fs[0]].normal, topo.faces[fs[1]].normal
                 if abs(float(np.dot(n1, n2))) < 0.999:
                     eo = topo.edges[e]
-                    if eo.kind == "line" and eo.start is not None and eo.end is not None:
+                    if eo.start is not None and eo.end is not None and eo.kind != "circle":
                         v_e = np.asarray(eo.end, float) - np.asarray(eo.start, float)
                         ln = float(np.linalg.norm(v_e))
-                        if ln > 1e-6:
+                        if ln > 1e-6 and (
+                            eo.kind == "line"
+                            or (
+                                eo.mid is not None
+                                and float(
+                                    np.linalg.norm(
+                                        np.asarray(eo.mid, float)
+                                        - 0.5 * (np.asarray(eo.start, float) + np.asarray(eo.end, float))
+                                    )
+                                )
+                                <= 1e-4 * ln
+                                and abs(float(eo.length) - ln) <= 1e-4 * ln
+                            )
+                        ):
                             cands.append((ln, v_e / ln))
         cands.sort(key=lambda x: -x[0])
         try_dirs = list(candidate_dirs(topo, cid, face_dirs=auto_dirs)) + [u for _, u in cands[:4]]
