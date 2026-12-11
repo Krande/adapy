@@ -434,12 +434,14 @@ class Mesher:
         seed_balance_fn=None,
         laplace_fn=None,
         cap_repair_fn=None,
+        fallback_cids=(),
     ):
         self.vt, self.cells, self.tps, self.opts = vt, cells, tps, opts
         self._quality_fn = quality_fn
         self._seed_balance_fn = seed_balance_fn
         self._laplace_fn = laplace_fn
         self._cap_repair_fn = cap_repair_fn
+        self.fallback_cids = set(fallback_cids)
         self.cap_variant = None
         self.last_fresh = 1
         self.cap_repairs = [0, 0]
@@ -519,10 +521,12 @@ class Mesher:
         self.seed_info = {}
         if self._seed_balance_fn is not None and self.tps:
             cell_ids = list(self.tps)
-            cell_vols = [float(self.cells[v].volume) for v in cell_ids]
+            cell_vols = [float(self.cells[v].volume) * (1e-9 if v in self.fallback_cids else 1.0) for v in cell_ids]
             cell_rails = [[[int(e) for e in r] for r in self.tps[v].rails] for v in cell_ids]
             cell_rail_pairs = [
-                [([int(e) for e in r1], [int(e) for e in r2]) for r1, r2 in self.tps[v].rail_pairs] for v in cell_ids
+                [([int(e) for e in r1], [int(e) for e in r2]) for r1, r2 in self.tps[v].rail_pairs]
+                + [([int(e) for e in r1], [int(e) for e in r2]) for r1, r2 in self.tps[v].inner_pairs]
+                for v in cell_ids
             ]
             cell_sides = [
                 [
@@ -617,10 +621,9 @@ class Mesher:
                                 if al == 2:
                                     amplifiers.add(v)
                                     amp_edges[v].update(r)
-                    for (
-                        r1,
-                        r2,
-                    ) in tp.rail_pairs:  # (stacked sides: a storey's two rails)
+                    for r1, r2 in list(tp.rail_pairs) + list(
+                        tp.inner_pairs
+                    ):  # (storey rails + matching inner cap edges)
                         t1, t2 = total(r1), total(r2)
                         if t1 != t2:
                             src_, dst_ = (r1, r2) if t1 > t2 else (r2, r1)
@@ -673,7 +676,10 @@ class Mesher:
                 culprits = list(amplifiers)
             if not culprits:
                 culprits = [v for v in lifting if lifted_edges[v] & hot_edges] or list(lifting)
-            v = min(culprits, key=lambda v: self.cells[v].volume)
+            v = min(
+                culprits,
+                key=lambda v: self.cells[v].volume * (1e-9 if v in self.fallback_cids else 1.0),
+            )
             self.seed_dropped[v] = "seed counts cannot be balanced (a sweep chain closes on itself with another count)"
             self.seed_info[v] = {
                 "kind": "seed_cycle",
@@ -1173,12 +1179,136 @@ class Mesher:
             src_top = tp.source_top
         src, tgt = (tp.top, tp.bottom) if src_top else (tp.bottom, tp.top)
         fresh = []
+        proj_nodes0 = len(N.x)
+        pinned_target: dict[int, int] = {}
+        # If any target-cap face already carries a mesh from a neighbour (e.g. a perpendicular
+        # plate's structured side grid or an adjacent cell's cap):
+        # 1) When its exact 1-to-1 opposite face on the source cap is still unmeshed, project
+        #    that existing target mesh back onto the source face before calling gmsh on the rest.
+        # 2) When BOTH opposite faces are already meshed with matching topology (or just projected),
+        #    pin every node n_s -> n_t directly so columns run straight to the exact target nodes
+        #    without Laplace drift causing false `capnodes` rejections.
+        if any(f in self.fmesh for f in tgt):
+            pr_ = tp.prism
+            sfaces_ = pr_.top if src_top else pr_.bottom
+            if pr_ is not None and sfaces_:
+                splanes_ = [pr_.planes[f] for f in sfaces_]
+                ns_, cs_ = splanes_[int(np.argmax([vt.topo.face_area(f) for f in sfaces_]))]
+                nd_s = float(ns_ @ tp.d)
+                if abs(nd_s) > 1e-9 and not any(
+                    abs(abs(n_ @ ns_) - 1) > 1e-6 or abs(abs(c_) - abs(cs_)) > max(vt.tol, 1e-9) for n_, c_ in splanes_
+                ):
+                    col_t2s = {}
+                    if not tp.partial:
+                        for G_ in grids.values():
+                            for i_ in range(G_.shape[0]):
+                                c_ = [int(x) for x in (G_[i_, ::-1] if src_top else G_[i_, :])]
+                                col_t2s[c_[-1]] = c_[0]
+                    h_min = min(
+                        vt.ve_len[e] / self.ndiv[e]
+                        for f_ in src + tgt
+                        for loop_ in vt.loops[vt.vf_face[f_]]
+                        for e, _ in loop_
+                    )
+                    ptol = max(self.opts.weld_rel * h_min, 2.0 * vt.tol)
+                    src_bnodes = {}
+                    src_bpos = {}
+                    for fs_ in src:
+                        bn = sorted({n_ for lp_ in vt.loops[vt.vf_face[fs_]] for e_, _ in lp_ for n_ in self.en(e_)})
+                        src_bnodes[fs_] = bn
+                        src_bpos[fs_] = N.pos(bn) if bn else np.zeros((0, 3))
+                    used_src = set()
+                    for ft_ in tgt:
+                        if ft_ not in self.fmesh:
+                            continue
+                        bt = sorted({n_ for lp_ in vt.loops[vt.vf_face[ft_]] for e_, _ in lp_ for n_ in self.en(e_)})
+                        if not bt:
+                            continue
+                        Pt = N.pos(bt)
+                        Pt_s = Pt + np.outer((cs_ - Pt @ ns_) / nd_s, tp.d)
+                        for fs_ in src:
+                            if fs_ in used_src or len(src_bnodes[fs_]) != len(bt):
+                                continue
+                            bs = src_bnodes[fs_]
+                            Ps = src_bpos[fs_]
+                            bmap = {}
+                            bs_set = set(bs)
+                            ok_m = True
+                            for k_, nt_id in enumerate(bt):
+                                mapped = col_t2s.get(nt_id)
+                                if mapped is not None and mapped in bs_set:
+                                    bmap[nt_id] = mapped
+                                else:
+                                    dd = np.linalg.norm(Ps - Pt_s[k_], axis=1)
+                                    j_ = int(np.argmin(dd))
+                                    if dd[j_] <= ptol:
+                                        bmap[nt_id] = bs[j_]
+                                    else:
+                                        ok_m = False
+                                        break
+                            if not (ok_m and len(set(bmap.values())) == len(bs)):
+                                continue
+                            t_els = self.fmesh[ft_]
+                            if fs_ not in self.fmesh:
+                                t_all = sorted({n_ for el_ in t_els for n_ in el_})
+                                t_int = [n_ for n_ in t_all if n_ not in bmap]
+                                nmap = dict(bmap)
+                                if t_int:
+                                    Pi = N.pos(t_int)
+                                    Pi_s = Pi + np.outer((cs_ - Pi @ ns_) / nd_s, tp.d)
+                                    new_ids = N.add_many(Pi_s)
+                                    for nt_id, ns_id in zip(t_int, new_ids.tolist()):
+                                        nmap[nt_id] = int(ns_id)
+                                self.fmesh[fs_] = [tuple(nmap[n_] for n_ in el_) for el_ in t_els]
+                                self.fkind[fs_] = "projected"
+                                fresh.append(fs_)
+                                for nt_id, ns_id in nmap.items():
+                                    pinned_target[ns_id] = nt_id
+                                used_src.add(fs_)
+                                break
+                            else:
+                                # Both faces already carry meshes: match interior nodes by slid proximity
+                                s_els = self.fmesh[fs_]
+                                if len(s_els) != len(t_els):
+                                    continue
+                                s_all = sorted({n_ for el_ in s_els for n_ in el_})
+                                t_all = sorted({n_ for el_ in t_els for n_ in el_})
+                                if len(s_all) != len(t_all):
+                                    continue
+                                s_int = [n_ for n_ in s_all if n_ not in bs_set]
+                                t_int = [n_ for n_ in t_all if n_ not in bmap]
+                                if len(s_int) != len(t_int):
+                                    continue
+                                nmap = dict(bmap)
+                                ok_i = True
+                                if t_int:
+                                    Pi = N.pos(t_int)
+                                    Pi_s = Pi + np.outer((cs_ - Pi @ ns_) / nd_s, tp.d)
+                                    Ps_i = N.pos(s_int)
+                                    # Match each slid target node to its nearest source node within half edge size
+                                    itol = max(2.0 * ptol, 0.25 * self.size[v])
+                                    for k_, nt_id in enumerate(t_int):
+                                        dd = np.linalg.norm(Ps_i - Pi_s[k_], axis=1)
+                                        j_ = int(np.argmin(dd))
+                                        if dd[j_] <= itol:
+                                            nmap[nt_id] = s_int[j_]
+                                        else:
+                                            ok_i = False
+                                            break
+                                if ok_i and len(set(nmap.values())) == len(s_all):
+                                    s_set = {frozenset(el_) for el_ in s_els}
+                                    if all(frozenset(nmap[n_] for n_ in el_) in s_set for el_ in t_els):
+                                        for nt_id, ns_id in nmap.items():
+                                            pinned_target[ns_id] = nt_id
+                                        used_src.add(fs_)
+                                        break
         self.last_fresh = sum(f not in self.fmesh for f in src)
         for f in src:
             if f not in self.fmesh:
                 try:
                     self.free(f, self.size[v])
                 except Exception:
+                    N.truncate(proj_nodes0)
                     for g in fresh:  # (the caps made for this attempt go with it)
                         self.fmesh.pop(g, None)
                         self.fkind.pop(g, None)
@@ -1273,6 +1403,22 @@ class Mesher:
                     raise RuntimeError("stacked side faces: a column does not span the layers")
                 col[n] = c
         snodes = sorted({n for el in elems for n in el})
+        # Pin matched source->target face nodes directly into `col` with straight columns so
+        # already-meshed opposite faces match node-for-node without Laplace drift.
+        pin_nodes0 = len(N.x)
+        pin_pairs = [(ns_id, pinned_target[ns_id]) for ns_id in snodes if ns_id not in col and ns_id in pinned_target]
+        if pin_pairs:
+            if nl > 1:
+                Ps_p = N.pos([a_ for a_, _ in pin_pairs])
+                Pt_p = N.pos([b_ for _, b_ in pin_pairs])
+                fracs_p = np.arange(1, nl, dtype=np.float64)[None, :, None] / nl
+                P_mid = Ps_p[:, None, :] + fracs_p * (Pt_p - Ps_p)[:, None, :]
+                mid_ids = N.add_many(P_mid.reshape(-1, 3)).reshape(len(pin_pairs), nl - 1)
+                for idx_p, (a_, b_) in enumerate(pin_pairs):
+                    col[a_] = [a_] + mid_ids[idx_p].tolist() + [b_]
+            else:
+                for a_, b_ in pin_pairs:
+                    col[a_] = [a_, b_]
         inner = [n for n in snodes if n not in col]
         # target plane, base map along d
         pr = tp.prism
@@ -1280,6 +1426,9 @@ class Mesher:
         planes = [pr.planes[f] for f in tfaces]
         nt, ct = planes[int(np.argmax([vt.topo.face_area(f) for f in tfaces]))]
         if any(abs(abs(n @ nt) - 1) > 1e-6 or abs(abs(c) - abs(ct)) > max(vt.tol, 1e-9) for n, c in planes):
+            for f in fresh:
+                self.fmesh.pop(f, None)
+                self.fkind.pop(f, None)
             raise _info(RuntimeError("target cap in several planes"), kind="planes")
         d = tp.d
 
@@ -1343,6 +1492,9 @@ class Mesher:
                     if dd[j] <= wtol:
                         adopt[k] = exist[j]
                 if len(set(adopt.values())) != len(exist) or len(adopt) != len(exist):
+                    for f in fresh:
+                        self.fmesh.pop(f, None)
+                        self.fkind.pop(f, None)
                     raise _info(
                         RuntimeError(
                             f"target cap already carries {len(exist)} nodes the morphed source does not reproduce "
@@ -1352,7 +1504,7 @@ class Mesher:
                         kind="capnodes",
                         unmatched=N.pos(sorted(set(exist) - set(adopt.values()))),
                     )
-            new_nodes = len(N.x)
+            new_nodes = pin_nodes0
             fracs = np.arange(1, nl + 1, dtype=np.float64)[None, :, None] / nl
             P_all = PI[:, None, :] + fracs * (TI - PI)[:, None, :] + sol.reshape(len(inner), nl, 3)
             if not adopt:
@@ -1374,6 +1526,9 @@ class Mesher:
         for f in tgt:
             if f in self.fmesh and any(frozenset(el) not in tops for el in self.fmesh[f]):
                 N.truncate(new_nodes)
+                for g in fresh:
+                    self.fmesh.pop(g, None)
+                    self.fkind.pop(g, None)
                 raise _info(
                     RuntimeError("target cap is meshed differently by a neighbour"),
                     kind="capnodes",

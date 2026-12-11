@@ -50,6 +50,7 @@ class Prism:
     reason: str = ""
     bad: list = field(default_factory=list)
     topo: bool = False  # accepted by the topological sweep test, not as an exact extrusion
+    partial_count: int = 0  # number of stacked partial side faces (0 = clean full-height sides)
 
     @property
     def thickness(self) -> float:
@@ -123,6 +124,7 @@ def analyse(
         if tp is not None and tp.ok:
             pr = tp.prism
             pr.topo, pr.ok, pr.reason = True, True, ""
+            pr.partial_count = len(tp.partial)
         elif tp is not None and tp.reason:
             pr.reason = (pr.reason + "; topo: " + tp.reason)[:160]
     return pr
@@ -215,9 +217,7 @@ def candidate_dirs(topo: CellTopology, vol: int, given=(), face_dirs: int = 3) -
     # side are perpendicular to the sweep axis, so the smallest singular vector of stacked curved
     # normal samples recovers the exact sweep axis even when the end caps are beveled.
     curved_ns = [
-        topo.faces[f].samples()
-        for f in fids
-        if not topo.faces[f].planar and len(topo.faces[f].samples()) >= 2
+        topo.faces[f].samples() for f in fids if not topo.faces[f].planar and len(topo.faces[f].samples()) >= 2
     ]
     inferred = []
     if curved_ns:
@@ -302,9 +302,9 @@ def best_prism(
         if pr.caps_match:
             tilt = _max_side_tilt(topo, pr)
             # Short-circuit on an exact zero-tilt non-topo prism (the common plate case).
-            if not pr.topo and tilt <= 1e-6:
+            if not pr.topo and tilt <= 1e-6 and pr.partial_count == 0:
                 return pr
-            key = (round(tilt, 4), 1 if pr.topo else 0, idx)
+            key = (round(tilt, 4), 1 if pr.partial_count else 0, 1 if pr.topo else 0, idx)
             if best_key is None or key < best_key:
                 best = pr
                 best_key = key

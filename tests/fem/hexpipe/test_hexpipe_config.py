@@ -69,7 +69,7 @@ DEFAULTS = {
     "CAE_SELFCHECK": True,
     "CAE_ANALYSE_CACHE": True,
     "CAE_RESHARE": True,
-    "CAE_ARC_CUTS": True,
+    "CAE_ARC_CUTS": False,
     "CAE_CUSP_CUTS": True,
     "CAE_CUSP_DEG": 12.0,
     "CAE_CUSP_GAP": 0.010,

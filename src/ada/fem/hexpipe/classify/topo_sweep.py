@@ -487,6 +487,7 @@ class TopoPrism:
     split_repair: tuple | None = None  # (a_id, b_id, (c_ids...), dist): a rail sliver to collapse by splitting a-b
     defect: tuple | None = None  # ("side", face) | ("caps", [(point, point)]): what makes the cell fail
     rail_pairs: list = field(default_factory=list)  # stacked sides: (rail, rail) of each storey
+    inner_pairs: list = field(default_factory=list)  # corresponding inner cap edges: ((e_bot,), (e_top,))
     partial: list = field(default_factory=list)  # side faces that are one storey of a stacked side
     stack: list = field(default_factory=list)  # records of the stacked-side readings (locator, status)
 
@@ -516,6 +517,8 @@ def _storey(vt, loop, labels, scnt, d, seam_cos):
     """The chains (lower, rail, upper, rail) in loop order of a side face that is one storey of a stacked side, or
     None. A seam ("H") is a non-cap edge across d that another side face of the cell shares; the lower chain is a
     bottom-cap or a seam chain, the upper a top-cap or a seam chain."""
+    if len({e for e, _ in loop}) != len(loop):
+        return None  # a slit/seam loop that visits an edge twice is not a mappable 4-sided storey
     lab = []
     for (e, _), l in zip(loop, labels):
         if l == "R" and scnt.get(e, 0) >= 2 and vt.ve_a[e] != vt.ve_b[e]:
@@ -843,8 +846,9 @@ def topo_prism(vt: VT, vol: int, d, angle_tol_deg=1.0, max_shear_deg=60.0, vetoe
     else:
         # both caps carry inner edges: they must correspond (the target's must exist on the source)
         plane = _key_plane(vt, tp, tf, d)
-        ib = _inner_keys(vt, cb, plane, d)
-        it = _inner_keys(vt, ct, plane, d)
+        eb_map, et_map = {}, {}
+        ib = _inner_keys(vt, cb, plane, d, edges=eb_map)
+        it = _inner_keys(vt, ct, plane, d, edges=et_map)
         if it <= ib:
             tp.source_top = False
         elif ib <= it:
@@ -856,6 +860,42 @@ def topo_prism(vt: VT, vol: int, d, angle_tol_deg=1.0, max_shear_deg=60.0, vetoe
             _inner_keys(vt, ct, plane, d, seg)
             tp.defect = ("caps", [seg[k] for k in sorted(ib ^ it) if k in seg])
             return tp
+        tp.inner_pairs = [((eb_map[k],), (et_map[k],)) for k in sorted(ib & it) if k in eb_map and k in et_map]
+    # Also pair aligned sub-chains on multi-edge side faces whose cap chains share projected
+    # intermediate imprint vertices (sliding along d). Keeping opposite imprint segments locked to
+    # equal seed counts prevents M.seed() from shifting imprint junctions sideways across a cap.
+    q_sub = max(3.0 * vt.tol, 2e-3)
+    for f_s, ch_s in tp.sides.items():
+        if f_s in tp.partial:
+            continue
+        b_ch, t_ch = ch_s[0], ch_s[2]
+        if len(b_ch) + len(t_ch) <= 2:
+            continue
+        t_rev = [(e, -sgn) for e, sgn in reversed(t_ch)]
+        bv = [vt.start(b_ch[0])] + [vt.end(s) for s in b_ch]
+        tv = [vt.start(t_rev[0])] + [vt.end(s) for s in t_rev]
+        Pb = vt.rep[bv]
+        Pt = vt.rep[tv]
+        Pb_p = Pb - np.outer(Pb @ d, d)
+        Pt_p = Pt - np.outer(Pt @ d, d)
+        if float(np.linalg.norm(Pb_p[0] - Pt_p[0])) > q_sub or float(np.linalg.norm(Pb_p[-1] - Pt_p[-1])) > q_sub:
+            continue
+        cuts = [(0, 0)]
+        last_j = 0
+        for i in range(1, len(bv) - 1):
+            dists = np.linalg.norm(Pt_p[last_j + 1 : len(tv) - 1] - Pb_p[i], axis=1)
+            if len(dists):
+                j_rel = int(np.argmin(dists))
+                if float(dists[j_rel]) <= q_sub:
+                    last_j = last_j + 1 + j_rel
+                    cuts.append((i, last_j))
+        cuts.append((len(bv) - 1, len(tv) - 1))
+        if len(cuts) >= 3:
+            for (i0, j0), (i1, j1) in zip(cuts[:-1], cuts[1:]):
+                eb_sub = tuple(e for e, _ in b_ch[i0:i1])
+                et_sub = tuple(e for e, _ in t_rev[j0:j1])
+                if len(eb_sub) == 1 and len(et_sub) == 1 and eb_sub != et_sub:
+                    tp.inner_pairs.append((eb_sub, et_sub))
     tp.ok, tp.reason, tp.codes = True, "", []
     return tp
 
@@ -871,7 +911,7 @@ def _key_plane(vt, tp, top_faces, d):
     return n, None, topo.face_centroid(g)
 
 
-def _inner_keys(vt, cnt, plane, d, seg=None):
+def _inner_keys(vt, cnt, plane, d, seg=None, edges=None):
     """Inner cap edges as point pairs slid along d onto the key plane, rounded to 3 x the merge distance."""
     n, c, g = plane
     out = set()
@@ -884,9 +924,12 @@ def _inner_keys(vt, cnt, plane, d, seg=None):
             p = vt.rep[cl]
             p = p + d * ((c - n @ p) / (n @ d)) if g is None else p + d * (float((g - p) @ n) / float(n @ d))
             pts.append(tuple(np.round(p / q).astype(np.int64)))
-        out.add(tuple(sorted(pts)))
+        key = tuple(sorted(pts))
+        out.add(key)
         if seg is not None:
-            seg[tuple(sorted(pts))] = (vt.rep[vt.ve_a[e]].copy(), vt.rep[vt.ve_b[e]].copy())
+            seg[key] = (vt.rep[vt.ve_a[e]].copy(), vt.rep[vt.ve_b[e]].copy())
+        if edges is not None:
+            edges[key] = e
     return out
 
 

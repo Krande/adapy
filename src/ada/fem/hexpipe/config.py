@@ -126,7 +126,7 @@ class PartitionConfig:
     selfcheck: bool = _f(True, "CAE_SELFCHECK")
     analyse_cache: bool = _f(True, "CAE_ANALYSE_CACHE")
     reshare: bool = _f(True, "CAE_RESHARE")
-    arc_cuts: bool = _f(True, "CAE_ARC_CUTS")
+    arc_cuts: bool = _f(False, "CAE_ARC_CUTS")
     cusp_cuts: bool = _f(True, "CAE_CUSP_CUTS")
     cusp_deg: float = _f(12.0, "CAE_CUSP_DEG")
     cusp_gap: float = _f(0.010, "CAE_CUSP_GAP")
@@ -159,7 +159,7 @@ class PartitionConfig:
     solid_sweep: bool = _f(False, "CAE_SOLID_SWEEP")
     solid_refine: bool = _f(False, "CAE_SOLID_REFINE")
     many_to_one_cap: int = _f(
-        18,
+        64,
         None,
         "source-cap face limit for clean many-to-one prisms (single target face) during partitioning",
     )
@@ -227,7 +227,7 @@ class MeshConfig:
     cell_retry: bool = _f(True, "TOPO_CELL_RETRY")
     cell_retry_tri: bool = _f(True, "TOPO_CELL_RETRY_TRI")
     tet_fallback: bool = _f(
-        True,
+        False,
         None,
         "conformally fill remaining non-sweepable cells with pyramid and tet elements in the final pass",
     )

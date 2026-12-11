@@ -435,7 +435,7 @@ def mesh_cells(
                 c.id,
                 face_dirs=auto_dirs,
                 fallback_vt=tol,
-                max_source_faces=o.max_source_faces,
+                max_source_faces=max(o.max_source_faces, int(getattr(cfg.partition, "many_to_one_cap", 0))),
                 rule=rule,
             )
             if np.linalg.norm(pr.d) > 0.5:
@@ -463,6 +463,7 @@ def mesh_cells(
     # Fallback direction search for cells refused because caps meet in a kink edge, lack end faces
     # along d, have a degenerate bevel-wedge TR/BR corner, or belong to a solid body without an
     # explicit plate normal.
+    fallback_cids: set[int] = set()
     for cid, why in list(why_not.items()):
         is_bevel_tri = ": TR at " in why or ": BR at " in why
         allow_alt = (
@@ -526,6 +527,8 @@ def mesh_cells(
             why_not.pop(cid, None)
             if hasattr(vt, "failed"):
                 vt.failed.pop(cid, None)
+            if by_id[cid].body in dirs:
+                fallback_cids.add(cid)
     vt.sampler = sampler
     t_vt = time.perf_counter() - t0
     tps_all = {**getattr(vt, "failed", {}), **tps}
@@ -565,23 +568,37 @@ def mesh_cells(
             seed_balance_fn=kernel.balance_sweep_seeds,
             laplace_fn=kernel.solve_laplace,
             cap_repair_fn=kernel.cap_repair,
+            fallback_cids=fallback_cids,
         )
         M.seed()
         why_not.update(M.seed_dropped)
         fail_info.update(M.seed_info)
         t_seed = time.perf_counter() - t0
-        order = sorted(
-            tps,
-            key=lambda v: (-(len(tps[v].bottom) + len(tps[v].top)), -by_id[v].volume),
-        )
         # every side face is structured BEFORE any cap is meshed: a neighbour's cap on such a face is then
         # prescribed (its source), never free-meshed first
-        for v in order:
+        for v in sorted(
+            tps,
+            key=lambda v: (-(len(tps[v].bottom) + len(tps[v].top)), -by_id[v].volume),
+        ):
             for f, ch in tps[v].sides.items():
                 try:
                     M.grid(f, ch)
                 except Exception:  # noqa: BLE001 - reported when the cell is swept
                     pass
+        # Build many-to-one sweep DAG: if cell u's target cap feeds cell v's source cap (both
+        # directional), sweep u before v so v adopts u's morphed cap rather than conflicting.
+        src_of_vf: dict[int, list[int]] = defaultdict(list)
+        for v, tp in tps.items():
+            if tp.source_top is not None:
+                for f in tp.top if tp.source_top else tp.bottom:
+                    src_of_vf[f].append(v)
+        prereq: dict[int, set[int]] = {v: set() for v in tps}
+        for u, tp in tps.items():
+            if tp.source_top is not None:
+                for f in tp.bottom if tp.source_top else tp.top:
+                    for v in src_of_vf.get(f, ()):
+                        if v != u:
+                            prereq[v].add(u)
         sa_, ra_ = o.surface_algorithm, o.recombine_algorithm
         ladder = [None]
         if o.cell_retry:
@@ -596,7 +613,24 @@ def mesh_cells(
             3: ALGORITHMS["retry_tri"],
         }
         do_fallback = bool(final_fallback or (o.tet_fallback and not o.refine_cuts))
-        for v in order:
+        remaining = set(tps)
+        while remaining:
+
+            def _pick_key(cid: int):
+                tp_ = tps[cid]
+                blk = 1 if (prereq[cid] & remaining) else 0
+                hb = any(f in M.fmesh for f in tp_.bottom)
+                ht = any(f in M.fmesh for f in tp_.top)
+                both = 1 if (hb and ht) else 0
+                ready = (
+                    0
+                    if (hb != ht and (tp_.source_top is None or (tp_.source_top and ht) or (not tp_.source_top and hb)))
+                    else 1
+                )
+                return (blk, both, ready, -(len(tp_.bottom) + len(tp_.top)), -by_id[cid].volume, cid)
+
+            v = min(remaining, key=_pick_key)
+            remaining.remove(v)
             c = by_id[v]
             fb0 = M.recombine_fallbacks
             used_sharp = False
@@ -617,7 +651,11 @@ def mesh_cells(
                         try:
                             h, w, info = M.sweep(v)
                         except RuntimeError as exc:
-                            if tps[v].source_top is not None or "swept elements" not in str(exc):
+                            tp_v = tps[v]
+                            has_b = any(f in M.fmesh for f in tp_v.bottom)
+                            has_t = any(f in M.fmesh for f in tp_v.top)
+                            # Do not flip onto an already-meshed opposite cap (would fail capnodes)
+                            if tp_v.source_top is not None or "swept elements" not in str(exc) or (has_b != has_t):
                                 raise
                             h, w, info = M.sweep(v, flip=True)  # either cap may be the source: the other one
                             flipped = True
@@ -645,14 +683,17 @@ def mesh_cells(
                     and 0.0 < o.sharp_corner_min_sj < o.min_scaled_jacobian
                     and "swept elements distorted" in str(last_exc)
                 ):
-                    sharp_vars = [(sa_, ra_, 1.0, "repair"), (sa_, ra_, 1.0, "tri")] if M.last_fresh else [None]
+                    sharp_vars = [None, (sa_, ra_, 1.0, "repair"), (sa_, ra_, 1.0, "tri")] if M.last_fresh else [None]
                     for svar in sharp_vars:
                         M.cap_variant = svar
                         try:
                             try:
                                 h, w, info = M.sweep(v, sj_gate=o.sharp_corner_min_sj)
                             except RuntimeError as exc:
-                                if tps[v].source_top is not None or "swept elements" not in str(exc):
+                                tp_v = tps[v]
+                                has_b = any(f in M.fmesh for f in tp_v.bottom)
+                                has_t = any(f in M.fmesh for f in tp_v.top)
+                                if tp_v.source_top is not None or "swept elements" not in str(exc) or (has_b != has_t):
                                     raise
                                 h, w, info = M.sweep(v, flip=True, sj_gate=o.sharp_corner_min_sj)
                                 flipped = True

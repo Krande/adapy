@@ -1033,7 +1033,9 @@ def test_unstructured_pyramid_tet_fallback_conformal(kernel):
     assert 0.3 < hm_ref.meshed_fraction < 0.9
 
     # Final fallback pass at second order: 100% coverage with conformal pyramid13 + tet10 transition
-    cfg_fin = HexPipeConfig().replace(mesh={"element_size": 0.05, "order": 2, "refine_cuts": False})
+    cfg_fin = HexPipeConfig().replace(
+        mesh={"element_size": 0.05, "order": 2, "refine_cuts": False, "tet_fallback": True}
+    )
     hm_fin = mesh_cells(bodies, kernel=kernel, cfg=cfg_fin, dirs=dirs, thickness=thick, final_fallback=True)
     assert hm_fin.meshed_fraction == pytest.approx(1.0)
     assert hm_fin.stats["interface_mesh_check"]["faces_without_partner"] == 0
@@ -1084,3 +1086,83 @@ def test_cap_hole_single_cut_splits_annular_plate_into_pure_hex(kernel):
     assert hm.stats["interface_mesh_check"]["faces_without_partner"] == 0
     assert hm.stats["elements"].get("hex8", 0) > 0
     assert hm.stats["elements"].get("tet4", 0) == 0
+
+
+def test_dual_sided_imprint_plate_meshes_conformally_without_cuts(kernel):
+    """A plate carrying perpendicular stiffeners on BOTH caps (with aligned imprints on both ends)
+    must mesh to 100% conformal pure hex without extra partition cuts via inner-edge seed pairing,
+    bidirectional target-cap projection, and direct column pinning."""
+    pytest.importorskip("gmsh")
+    from ada.fem.hexpipe.conform.imprint import ImprintJob, run_imprint
+
+    bk = kernel.backend
+
+    def _box(dx, dy, dz, x0=0.0, y0=0.0, z0=0.0):
+        m = np.eye(4)
+        m[:3, 3] = [x0 + dx / 2.0, y0 + dy / 2.0, z0 + dz / 2.0]
+        return bk.transform(bk.make_box(dx, dy, dz), m)
+
+    # Main plate [0..0.6] x [0..0.2] x [0..0.04] with aligned imprints at x=[0.15, 0.18] and x=[0.40, 0.43]
+    # created by one stiffener on top (z=[0.04, 0.16]) and one on bottom (z=[-0.12, 0.00]) plus thin ribs
+    # on opposite sides so both caps carry matching inner edges and pre-meshed structured faces on opposite caps.
+    plate_b = kernel.cells_to_brep([_box(0.60, 0.20, 0.04, 0.0, 0.0, 0.0)])
+    stiff_top = kernel.cells_to_brep([_box(0.03, 0.20, 0.12, 0.15, 0.0, 0.04)])
+    stiff_bot = kernel.cells_to_brep([_box(0.03, 0.20, 0.12, 0.40, 0.0, -0.12)])
+    # Add matching opposite-cap imprints by also placing aligned stiffeners at both stations so both caps match
+    stiff_bot_a = kernel.cells_to_brep([_box(0.03, 0.20, 0.12, 0.15, 0.0, -0.12)])
+    stiff_top_b = kernel.cells_to_brep([_box(0.03, 0.20, 0.12, 0.40, 0.0, 0.04)])
+    imp = run_imprint(
+        ImprintJob(
+            "plate",
+            plate_b,
+            [(1, "st_top", stiff_top), (2, "st_bot", stiff_bot), (3, "st_ba", stiff_bot_a), (4, "st_tb", stiff_top_b)],
+            0,
+            "imprint",
+            0.0,
+            1e-5,
+        ),
+        kernel,
+    )
+    bodies = {
+        "plate": imp.cells,
+        "st_top": stiff_top,
+        "st_bot": stiff_bot,
+        "st_ba": stiff_bot_a,
+        "st_tb": stiff_top_b,
+    }
+    dirs = {
+        "plate": (0.0, 0.0, 1.0),
+        "st_top": (1.0, 0.0, 0.0),
+        "st_bot": (1.0, 0.0, 0.0),
+        "st_ba": (1.0, 0.0, 0.0),
+        "st_tb": (1.0, 0.0, 0.0),
+    }
+    thick = {"plate": 0.04, "st_top": 0.03, "st_bot": 0.03, "st_ba": 0.03, "st_tb": 0.03}
+    cfg = HexPipeConfig().replace(mesh={"element_size": 0.05, "min_layers": 2, "order": 1})
+    hm = mesh_cells(bodies, kernel=kernel, cfg=cfg, dirs=dirs, thickness=thick)
+    assert hm.meshed_fraction == pytest.approx(1.0)
+    assert hm.stats["interface_mesh_check"]["faces_without_partner"] == 0
+    assert hm.stats["conformity"]["crack_area"] == pytest.approx(0.0, abs=1e-6)
+    assert hm.stats["elements"].get("hex8", 0) > 0
+    assert hm.stats["elements"].get("tet4", 0) == 0
+
+
+def test_storey_rejects_repeated_edge_slit_loop():
+    """A stacked-side candidate loop that traverses the same virtual edge twice (degenerate slit)
+    must be rejected by ``_storey``."""
+    from types import SimpleNamespace
+
+    from ada.fem.hexpipe.classify.topo_sweep import _storey
+
+    vt = SimpleNamespace(
+        ve_a=[0, 1, 2, 3],
+        ve_b=[1, 2, 3, 0],
+        rep=np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]]),
+        tol=1e-3,
+        start=lambda s: s[0],
+        end=lambda s: (s[0] + 1) % 4,
+    )
+    # Loop traverses edge 1 twice in opposite directions
+    slit_loop = [(0, 1), (1, 1), (1, -1), (2, 1), (3, 1)]
+    labels = ["B", "R", "R", "T", "R"]
+    assert _storey(vt, slit_loop, labels, {0: 2, 1: 2, 2: 2, 3: 2}, np.array([0.0, 0.0, 1.0]), 0.7) is None

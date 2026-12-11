@@ -167,16 +167,10 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
             if not len(P):
                 done_cells.add(cell)
                 continue
-            arcs_, akeys, ckeys = [], [], []
-            if arc_on and (ob_ < 0 or ss.get("arc_cuts", 0) < ob_):
-                try:
-                    arcs_ = arc_features(cg, pr, du, akeys)[:8]
-                except Exception:  # noqa: BLE001 - no arc blocks for this cell
-                    arcs_ = []
+            ckeys: list = []
             caps_ = cap_features(cg, pr, du, tol, ckeys)[:8]
-            cands_ = [(a_, True, k_) for a_, k_ in zip(arcs_, akeys)] + [
-                (a_, False, k_) for a_, k_ in zip(caps_, ckeys)
-            ]
+            cands_ = [(a_, False, k_) for a_, k_ in zip(caps_, ckeys)]
+            arcs_loaded = False
 
             def why_not(p0, n):
                 sd = (P - p0) @ n
@@ -191,7 +185,18 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
             resolved: set = set()
             did_split = False
             i_ = -1
-            while i_ + 1 < len(cands_):
+            while True:
+                if i_ + 1 >= len(cands_):
+                    if not arcs_loaded and arc_on and (ob_ < 0 or ss.get("arc_cuts", 0) < ob_):
+                        arcs_loaded = True
+                        akeys: list = []
+                        try:
+                            arcs_ = arc_features(cg, pr, du, akeys)[:8]
+                        except Exception:  # noqa: BLE001 - no arc blocks for this cell
+                            arcs_ = []
+                        cands_.extend((a_, True, k_) for a_, k_ in zip(arcs_, akeys))
+                    if i_ + 1 >= len(cands_):
+                        break
                 i_ += 1
                 (p0, n, mid), arc_, key_ = cands_[i_]
                 why = why_not(p0, n)
