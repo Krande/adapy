@@ -9,8 +9,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { BRIDGE_TASK_SLOT, BridgeTaskToast, OpenInCaeDialogView } from "@/components/localBridge/LocalBridge";
 import { listToastSlots } from "@/layout/toastSlots";
+import { ApiError } from "@/services/api/client";
 import { localBridgeApi, type BridgeEvent, type BridgeRequest } from "@/services/api/localBridge";
-import { bridgePoll, useBridgeTaskStore, type BridgeTask } from "@/state/bridgeTaskStore";
+import { bridgePoll, isRunning, useBridgeTaskStore, type BridgeTask } from "@/state/bridgeTaskStore";
 
 bridgePoll.retryMs = 1;
 
@@ -137,4 +138,90 @@ test("Cancel and failure: a cancelled request ends as failed in its toast; sever
   assert.equal(task(b).minimised, false);
   store().close(b);
   assert.deepEqual(store().tasks, {});
+});
+
+test("follow() records status errors in note and stops immediately on 404 or after maxFailures", async () => {
+  const tick = () => new Promise((r) => setTimeout(r, 10));
+
+  // 1. 404 stops immediately, records error in note, marks request gone/final, and switches toast to Dismiss
+  let polls404 = 0;
+  localBridgeApi.run = async () => request("req-404", "running", [], 0);
+  localBridgeApi.status = async () => {
+    polls404 += 1;
+    throw new ApiError("localBridge.status failed: 404 Not Found — unknown request", 404);
+  };
+  const a = store().open("run-404");
+  await store().submit(a, "vendor.cae.open_partition", "c1", "pc-1");
+  store().minimise(a);
+  await tick();
+  await tick();
+  assert.equal(polls404, 1, "404 must stop polling immediately");
+  assert.equal(isRunning(task(a)), false);
+  assert.equal(task(a).req?.status, "gone");
+  assert.equal(task(a).req?.final, true);
+  assert.match(task(a).note ?? "", /404 Not Found/);
+  const t404 = toast(task(a));
+  assert.match(t404, /404 Not Found/);
+  assert.match(t404, /cae-toast-dismiss/);
+  assert.doesNotMatch(t404, /cae-toast-cancel/);
+  store().dismiss(a);
+
+  // 2. Transient error keeps error in note, clears on recovery, and stops after maxFailures consecutive errors
+  let polls = 0;
+  localBridgeApi.run = async () => request("req-err", "running", [], 0);
+  localBridgeApi.status = async () => {
+    polls += 1;
+    if (polls === 1) throw new Error("temporary network glitch");
+    if (polls === 2) return request("req-err", "running", [{ at: 1, status: "progress", message: "Still going", fraction: 0.5 }], 1);
+    throw new Error("bridge unreachable");
+  };
+  const b = store().open("run-err");
+  await store().submit(b, "vendor.cae.open_partition", "c1", "pc-1");
+  store().minimise(b);
+  for (let i = 0; i < 10 && isRunning(task(b)); i++) await tick();
+  assert.equal(polls, 2 + bridgePoll.maxFailures, "stops after maxFailures consecutive failures post-recovery");
+  assert.equal(isRunning(task(b)), false);
+  assert.equal(task(b).req?.status, "error");
+  assert.equal(task(b).req?.final, true);
+  assert.equal(task(b).note, "bridge unreachable");
+  assert.match(toast(task(b)), /bridge unreachable/);
+  assert.match(toast(task(b)), /cae-toast-dismiss/);
+  store().dismiss(b);
+});
+
+test("closing the dialog while submit is in flight minimises instead of dismissing, then follows and allows cancelling", async () => {
+  const tick = () => new Promise((r) => setTimeout(r, 10));
+  let resolveRun!: (r: BridgeRequest) => void;
+  const cancelled: string[] = [];
+  const replies: Array<(r: BridgeRequest) => void> = [];
+  localBridgeApi.run = () => new Promise<BridgeRequest>((res) => { resolveRun = res; });
+  localBridgeApi.status = () => new Promise<BridgeRequest>((res) => { replies.push(res); });
+  localBridgeApi.cancel = async (id) => { cancelled.push(id); };
+
+  const id = store().open("run-inflight");
+  const submitting = store().submit(id, "vendor.cae.open_partition", "c1", "pc-1");
+  assert.equal(task(id).submitting, true);
+  assert.equal(isRunning(task(id)), true);
+
+  // Closing while submit is awaiting run() must minimise, NOT dismiss.
+  store().close(id);
+  assert.ok(task(id), "in-flight task survives close()");
+  assert.equal(task(id).minimised, true);
+  assert.match(toast(task(id)), /Sending/);
+
+  // Once run() resolves, the task gains its requestId, starts following, and can be cancelled.
+  resolveRun(request("req-inflight", "sent", [], 0));
+  await submitting;
+  assert.equal(task(id).submitting, false);
+  assert.equal(task(id).requestId, "req-inflight");
+  assert.equal(isRunning(task(id)), true);
+  await tick();
+  assert.ok(replies.length >= 1, "follow() started after in-flight run() resolved");
+
+  await store().cancel(id);
+  assert.deepEqual(cancelled, ["req-inflight"]);
+  replies.shift()!(request("req-inflight", "cancelled", [{ at: 1, status: "cancelled" }], 1));
+  await tick();
+  assert.equal(isRunning(task(id)), false);
+  store().dismiss(id);
 });

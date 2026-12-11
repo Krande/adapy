@@ -184,7 +184,7 @@ export interface CaeDialogProps {
 /** The CAE dialog for a task: mode and output folder, then the run's progress, log and result. */
 export function OpenInCaeDialogView({ task, offered, onEdit, onSubmit, onMinimise, onCancel, onClose }: CaeDialogProps) {
   const { req } = task;
-  const sent = !!task.requestId;
+  const sent = !!task.requestId || !!task.submitting;
   const fraction = req ? lastFraction(req.events) : null;
   const logRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -241,7 +241,7 @@ export function OpenInCaeDialogView({ task, offered, onEdit, onSubmit, onMinimis
         {task.note ? <span className="text-red-300">{task.note}</span> : null}
         <div className="flex justify-end gap-2">
           {isRunning(task) ? (
-            <button className={btn} onClick={onCancel}>
+            <button className={btn} disabled={!task.requestId} onClick={onCancel}>
               Cancel
             </button>
           ) : null}
@@ -298,7 +298,7 @@ export function BridgeTaskToast({ task, onOpen, onCancel, onDismiss }: CaeToastP
           Open
         </button>
         {running ? (
-          <button className={btn} onClick={onCancel} data-testid="cae-toast-cancel">
+          <button className={btn} disabled={!task.requestId} onClick={onCancel} data-testid="cae-toast-cancel">
             Cancel
           </button>
         ) : (
