@@ -58,6 +58,24 @@ export interface FeedRunState {
 export type PaneId = "input" | "adjusted" | "partition" | "mesh";
 
 const JOURNAL_LIMIT = 200;
+const COMPACT_REFS_KEY = "ada.partition.compactRefs";
+
+function loadCompactRefs(): boolean {
+  try {
+    const v = globalThis.localStorage?.getItem(COMPACT_REFS_KEY);
+    return v === null ? true : v === "1";
+  } catch {
+    return true;
+  }
+}
+
+function saveCompactRefs(compact: boolean): void {
+  try {
+    globalThis.localStorage?.setItem(COMPACT_REFS_KEY, compact ? "1" : "0");
+  } catch {
+    // ignore storage failures in headless/private contexts
+  }
+}
 
 export interface PartitionState {
   /** The document's storage key (or file name): the owner of every TopoRef here. */
@@ -106,6 +124,9 @@ export interface PartitionState {
   /** Id labels for the selection; `labelsAll` also labels every edge and vertex of shown cells. */
   labels: boolean;
   labelsAll: boolean;
+  /** Global toggle for shortened "Copy reference" output (persisted in localStorage). */
+  compactRefs: boolean;
+  setCompactRefs: (compact: boolean) => void;
   /** A request to frame these refs in the panes (a table row double-clicked). */
   frame: { refs: readonly TopoRef[]; at: number } | null;
   frameRefs: (refs: readonly TopoRef[]) => void;
@@ -185,6 +206,7 @@ const initial = {
   linkSelection: true,
   labels: true,
   labelsAll: false,
+  compactRefs: loadCompactRefs(),
   frame: null,
   inputGlb: null,
   adjustedGlb: null,
@@ -422,6 +444,10 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
       const cur = get().colourBy;
       const colourBy: ColourBy = patch.checkColours === undefined ? cur : patch.checkColours ? "check" : cur === "check" ? "technique" : cur;
       set({ show, labels: show.labels, colourBy });
+    },
+    setCompactRefs: (compact) => {
+      saveCompactRefs(compact);
+      set({ compactRefs: compact });
     },
     togglePane: (p) => usePartitionPanelStore.getState().togglePane(p),
     set: (patch) => set(patch),

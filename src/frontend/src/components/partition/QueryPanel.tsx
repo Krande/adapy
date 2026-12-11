@@ -27,10 +27,14 @@ export function selectionReference(): string | null {
   const mine = sel.filter((r) => r.owner === s.index!.model.owner);
   const it = s.inputTopo;
   const at = s.adjustedTopo;
-  const input = [...(it ? sel.filter((r) => r.owner === it.owner).map((r) => inputReferenceLine(it, r)) : []), ...(at ? sel.filter((r) => r.owner === at.owner).map((r) => inputReferenceLine(at, r)) : [])];
+  const compact = s.compactRefs;
+  const input = [
+    ...(it ? sel.filter((r) => r.owner === it.owner).map((r) => inputReferenceLine(it, r, compact)) : []),
+    ...(at ? sel.filter((r) => r.owner === at.owner).map((r) => inputReferenceLine(at, r, compact)) : []),
+  ];
   if (!mine.length && !input.length) return null;
   const overrides = s.replay?.cells ?? new Map();
-  const head = mine.length ? [copyReference(s.doc?.name ?? assetName(s.key), s.index, mine, (c) => cellTechnique(s.index!, overrides, c))] : [];
+  const head = mine.length ? [copyReference(s.doc?.name ?? assetName(s.key), s.index, mine, (c) => cellTechnique(s.index!, overrides, c), compact)] : [];
   return [...head, ...input].join("\n");
 }
 
@@ -82,6 +86,8 @@ export default function QueryPanel() {
   const items = useTopoSelection((s) => s.items);
   const primary = useTopoSelection((s) => s.primary);
   const notes = usePartitionStore((s) => s.notes);
+  const compactRefs = usePartitionStore((s) => s.compactRefs);
+  const setCompactRefs = usePartitionStore((s) => s.setCompactRefs);
   const [copied, setCopied] = useState<string | null>(null);
   const [angle, setAngle] = useState("20");
   const [find, setFind] = useState("");
@@ -109,8 +115,21 @@ export default function QueryPanel() {
       <div className="flex items-center gap-2">
         <span className="font-semibold">Query</span>
         <span className="text-gray-400">{items.filter((r) => r.owner === owner || r.owner === inputTopo?.owner || r.owner === adjustedTopo?.owner).length} selected</span>
+        <label
+          className="ml-auto flex items-center gap-1 text-[11px] text-gray-300 cursor-pointer select-none"
+          title="Use shortened reference identifiers (strips long prefixes, build hash, and extra metadata)"
+        >
+          <input
+            type="checkbox"
+            className="accent-cyan-400"
+            checked={compactRefs}
+            onChange={(e) => setCompactRefs(e.target.checked)}
+            data-testid="compact-reference-toggle"
+          />
+          Short
+        </label>
         <button
-          className={`${btn} ml-auto`}
+          className={btn}
           disabled={!items.some((r) => r.owner === owner || r.owner === inputTopo?.owner || r.owner === adjustedTopo?.owner)}
           onClick={() => void copySelectionReference().then(setCopied)}
           title="Copy a reference to the selection (Ctrl+Shift+C)"
