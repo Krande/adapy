@@ -174,6 +174,101 @@ def corner_candidates(kernel, cg: CellGeom, d, deg: float, width: float) -> list
     return out[:6]
 
 
+def hole_candidates(cg: CellGeom, d) -> list:
+    """Single-cut split planes through internal cap holes (e.g. circular bolt/drainage holes):
+    ``[(hole_centre, normal, hole_centre, "cap_hole")]``. Cutting an annular cell once through
+    its hole centre turns a 2-loop cap face into two clean 1-loop C-shaped sweepable halves."""
+    dn = np.asarray(d, float) / np.linalg.norm(d)
+    e1 = np.cross(dn, [1.0, 0.0, 0.0] if abs(dn[0]) < 0.9 else [0.0, 1.0, 0.0])
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(dn, e1)
+
+    for f in cg.faces():
+        if f["kind"] != "plane" or f["normal"] is None or abs(float(np.asarray(f["normal"], float) @ dn)) < 0.999:
+            continue
+        edges = f["edges"]
+        if len(edges) < 2:
+            continue
+        # Cluster edges into connected boundary loops by rounded endpoint coordinates.
+        adj: dict[int, set[int]] = {i: set() for i in range(len(edges))}
+        by_v: dict[tuple[float, float, float], list[int]] = {}
+        for i, e in enumerate(edges):
+            if np.linalg.norm(e["start"] - e["end"]) <= 1e-12:
+                continue  # a 1-edge closed circle is its own component
+            for p in (e["start"], e["end"]):
+                k = tuple(np.round(p, 5).tolist())
+                for j in by_v.get(k, ()):
+                    adj[i].add(j)
+                    adj[j].add(i)
+                by_v.setdefault(k, []).append(i)
+        seen: set[int] = set()
+        comps: list[list[dict]] = []
+        for i in range(len(edges)):
+            if i in seen:
+                continue
+            stack, comp = [i], []
+            seen.add(i)
+            while stack:
+                u_ = stack.pop()
+                comp.append(edges[u_])
+                for nb in adj[u_]:
+                    if nb not in seen:
+                        seen.add(nb)
+                        stack.append(nb)
+            comps.append(comp)
+        if len(comps) < 2:
+            continue
+
+        # Identify the outer loop (largest 2D bounding-box area) and inner hole loops.
+        comp_pts = []
+        comp_span = []
+        for comp in comps:
+            pts = []
+            for e in comp:
+                pts.extend([e["start"], e["mid"], e["end"]])
+                if e["kind"] == "circle" and e["centre"] is not None and e["radius"]:
+                    c_ = e["centre"]
+                    r_ = float(e["radius"])
+                    pts.extend([c_ + r_ * e1, c_ - r_ * e1, c_ + r_ * e2, c_ - r_ * e2])
+            P = np.asarray(pts, float)
+            u_c, v_c = P @ e1, P @ e2
+            comp_pts.append(P)
+            comp_span.append(float((u_c.max() - u_c.min()) * (v_c.max() - v_c.min())))
+        outer_i = int(np.argmax(comp_span))
+        outer_P = comp_pts[outer_i]
+
+        # Dominant in-plane axis along the longest straight outer edge (fallback e1).
+        u_ax = e1
+        best_l = 0.0
+        for e in comps[outer_i]:
+            if e["kind"] == "line" and e["length"] > best_l:
+                v_e = e["end"] - e["start"]
+                v_e = v_e - float(v_e @ dn) * dn
+                ln = float(np.linalg.norm(v_e))
+                if ln > 1e-9:
+                    u_ax = v_e / ln
+                    best_l = e["length"]
+        w_ax = np.cross(dn, u_ax)
+        w_ax /= np.linalg.norm(w_ax)
+
+        out = []
+        for ci, comp in enumerate(comps):
+            if ci == outer_i:
+                continue
+            centres = [e["centre"] for e in comp if e["kind"] == "circle" and e["centre"] is not None]
+            hc = np.mean(centres, axis=0) if centres else comp_pts[ci].mean(axis=0)
+            # Prefer the cut plane whose line across the cell (orthogonal to normal n) is shorter
+            # (cleanest neck cut through the hole), with the orthogonal plane as second choice.
+            span_u = float((outer_P @ u_ax).max() - (outer_P @ u_ax).min())
+            span_w = float((outer_P @ w_ax).max() - (outer_P @ w_ax).min())
+            normals = (u_ax, w_ax) if span_w <= span_u else (w_ax, u_ax)
+            for n_ in normals:
+                out.append((hc.copy(), n_.copy(), hc.copy(), "cap_hole"))
+        if out:
+            return out[:4]
+    return []
+
+
 def mesher_loop(kernel, state, body: str, d, st: dict, cfg=None, removed=(), opt_budget=None) -> None:
     """See the module docstring. ``cfg``: a :class:`~ada.fem.hexpipe.config.HexPipeConfig` (its
     ``partition`` side_* / cap_* fields and ``mesh`` sizes) or None. Adds its cuts to ``st["cuts"]``
@@ -198,6 +293,7 @@ def mesher_loop(kernel, state, body: str, d, st: dict, cfg=None, removed=(), opt
     ms = {"cuts": 0, "side_cuts": 0, "cap_cuts": 0, "tried": 0, "rounds": 0, "thin_rejects": 0, "refused": 0}
     tried: set = set()
     corner_cache: dict[int, list] = {}
+    hole_cache: dict[int, list] = {}
     why_not: dict = {}
     for it in range(int(pc.side_iters) + 1):
         vols = sorted(state.ids())
@@ -266,6 +362,33 @@ def mesher_loop(kernel, state, body: str, d, st: dict, cfg=None, removed=(), opt
                     corner_cache[v] = cs
                 if cs:
                     todo.append((m_, v, kernel.inside_point(state.shape(v)), cs))
+        have = {x[1] for x in todo}
+        for v in vols:
+            if v in have:
+                continue
+            m_ = state.volume(v)
+            if m_ < pc.side_min_vol:
+                continue
+            if v in hole_cache:
+                cs = hole_cache[v]
+            else:
+                has_hole = any(
+                    topo.faces[f].planar
+                    and topo.faces[f].normal is not None
+                    and abs(float(topo.faces[f].normal @ du)) > 0.999
+                    and len(vt.loops.get(f, ())) > 1
+                    for f in topo.faces_of(v)
+                )
+                if has_hole:
+                    try:
+                        cs = hole_candidates(CellGeom(kernel, state.shape(v)), d)
+                    except Exception:  # noqa: BLE001 - no hole verdict: no hole cut
+                        cs = []
+                else:
+                    cs = []
+                hole_cache[v] = cs
+            if cs:
+                todo.append((m_, v, kernel.inside_point(state.shape(v)), cs))
         todo.sort(key=lambda x: -x[0])
         progress = 0
         for _, v, at, cs in todo:
@@ -300,13 +423,16 @@ def mesher_loop(kernel, state, body: str, d, st: dict, cfg=None, removed=(), opt
                     continue
                 ms["tried"] += 1
                 shape = state.shape(cell)
-                sec = plane_section(kernel, shape, p0, n, anchor, st, anchored=True)
+                sec = plane_section(kernel, shape, p0, n, anchor, st, anchored=(src != "cap_hole"))
                 if not sec:
                     continue
                 at_ = kernel.inside_point(shape)
                 sps_ = section_points(kernel, sec)
-                pieces, _ = split(state, cell, sec, st, 1e-3)
+                pieces, touched = split(state, cell, sec, st, 1e-3)
                 if pieces and len(pieces) >= 2:
+                    for t_ in touched:
+                        corner_cache.pop(t_, None)
+                        hole_cache.pop(t_, None)
                     cut_record(
                         st,
                         "plane3",

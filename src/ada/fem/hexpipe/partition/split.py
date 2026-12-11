@@ -19,6 +19,7 @@ ALGORITHMS = {
     "side_face": "partition.mesher_loop.side_face",
     "cap_imprint": "partition.mesher_loop.cap_imprint",
     "cap_corner": "partition.mesher_loop.cap_corner",
+    "cap_hole": "partition.mesher_loop.cap_hole",
     "solid_levels": "partition.solid_levels",
     "solid_radial": "partition.solid_radial",
     "mirror": "partition.mirror",

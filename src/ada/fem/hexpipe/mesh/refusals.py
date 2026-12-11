@@ -201,6 +201,53 @@ class _CellGeo:
         return out
 
     # -- proposals
+    def hole_cuts(self):
+        """Single cut plane through any internal hole loop on a cap face (containing d): splits an
+        annular cell into two clean 1-loop C-shaped halves."""
+        vt, tp = self.vt, self.tp
+        if tp is None:
+            return []
+        for f in list(tp.bottom) + list(tp.top):
+            rf = vt.vf_face[f]
+            loops = vt.loops.get(rf, ())
+            if len(loops) < 2:
+                continue
+            l_pts = []
+            l_span = []
+            for lp in loops:
+                pts = []
+                for e, _ in lp:
+                    P = vt.points(e, 1 if vt.ve_curve[e] is None else 12)
+                    pts.append(P)
+                X = np.vstack(pts) if pts else np.zeros((0, 3))
+                if not len(X):
+                    l_pts.append(X)
+                    l_span.append(0.0)
+                    continue
+                lu, lw = X @ self.u, X @ self.w
+                l_pts.append(X)
+                l_span.append(float((lu.max() - lu.min()) * (lw.max() - lw.min())))
+            if not l_span or max(l_span) <= 0.0:
+                continue
+            outer_i = int(np.argmax(l_span))
+            outer_P = l_pts[outer_i]
+            span_u = float((outer_P @ self.u).max() - (outer_P @ self.u).min())
+            span_w = float((outer_P @ self.w).max() - (outer_P @ self.w).min())
+            normals = (self.u, self.w) if span_w <= span_u else (self.w, self.u)
+            out = []
+            for li, X in enumerate(l_pts):
+                if li == outer_i or not len(X):
+                    continue
+                hc = X.mean(axis=0)
+                for idx_n, n_ in enumerate(normals):
+                    pl = self.plane(n_, hc)
+                    if pl is not None:
+                        ex = {"hole": True, **({"fallback": True} if idx_n > 0 else {})}
+                        out.append(pl + (None, ex))
+            if out:
+                return out[:2]
+        return []
+
     def isolate(self, pts, axes=None, kmax=REFINE_MAX):
         """Planes that leave the bad spot ``pts`` in a small cell: on each in-plane axis the two planes at REFINE_MARGIN
         element sizes from it, taken in the order of the area they free. [(n, o, the region the cut has to cross or None)]
@@ -543,6 +590,8 @@ def refine_cuts(vt, cells, tps_all, dir_of, why_all, fail_info, M, opts, inside_
                     elif not props and cd and cd.get("tip_area") and g.area < 3 * cd["tip_area"] + 4 * hs**2:
                         det["residual_tip"] = True
                 if not det.get("residual_tip"):
+                    if not props:
+                        props += g.hole_cuts()
                     if not props:
                         props += g.isolate(p)
                     elif len(props) < REFINE_MAX:

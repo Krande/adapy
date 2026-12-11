@@ -1047,3 +1047,40 @@ def test_unstructured_pyramid_tet_fallback_conformal(kernel):
     assert vol_bytes[:8] == b"ADAMVOL1"
     glb_bytes = mesh_glb_bytes(hm_fin, "hybrid")
     assert glb_bytes[:4] == b"glTF"
+
+
+def test_cap_hole_single_cut_splits_annular_plate_into_pure_hex(kernel):
+    """A plate cell with an internal circular hole is split once through the hole centre by
+    ``partition.mesher_loop.cap_hole`` into two 1-loop C-shaped halves that sweep to 100% pure hex."""
+    pytest.importorskip("gmsh")
+    from ada.fem.hexpipe.partition.plate_job import PlateJob, run_plate_job
+    from ada.fem.hexpipe.partition.split import ALGORITHM_FIELD, ALGORITHMS
+    from ada.geom.booleans import BoolOpEnum
+
+    bk = kernel.backend
+    m_box = np.eye(4)
+    m_box[:3, 3] = [0.15, 0.10, 0.02]
+    plate = bk.transform(bk.make_box(0.30, 0.20, 0.04), m_box)
+    m_cyl = np.eye(4)
+    m_cyl[:3, 3] = [0.15, 0.10, -0.01]
+    hole = bk.transform(bk.make_cylinder(0.035, 0.06), m_cyl)
+    annular = bk.boolean(BoolOpEnum.DIFFERENCE, plate, hole)
+
+    res = run_plate_job(PlateJob("plate_hole", kernel.to_brep([annular]), (0.0, 0.0, 1.0)), kernel)
+    algos = [c[ALGORITHM_FIELD] for c in res.stats.get("cuts", [])]
+    assert ALGORITHMS["cap_hole"] in algos
+    assert len(res.cells) == 2
+    assert res.volume_out == pytest.approx(res.volume_in, rel=1e-5)
+
+    cfg = HexPipeConfig().replace(mesh={"element_size": 0.04, "min_layers": 2, "order": 1})
+    hm = mesh_cells(
+        {"plate_hole": res.cells},
+        kernel=kernel,
+        cfg=cfg,
+        dirs={"plate_hole": (0.0, 0.0, 1.0)},
+        thickness={"plate_hole": 0.04},
+    )
+    assert hm.meshed_fraction == pytest.approx(1.0)
+    assert hm.stats["interface_mesh_check"]["faces_without_partner"] == 0
+    assert hm.stats["elements"].get("hex8", 0) > 0
+    assert hm.stats["elements"].get("tet4", 0) == 0
