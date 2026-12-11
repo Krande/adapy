@@ -45,6 +45,8 @@ export interface TopoFace {
   readonly point: Vec3;
   /** Outward from `cells[0]`, planar faces only. */
   readonly normal: Vec3 | null;
+  /** The surface normal at `point` (curved faces too), when the run published it. */
+  readonly normalAtPoint?: Vec3 | null;
   readonly sweepRole: "end" | "side" | "other";
   readonly plates: readonly string[];
   readonly edges: readonly number[];
@@ -90,6 +92,18 @@ export interface TopoModel {
   readonly vertices: readonly TopoVertex[];
   /** Where it came from: a topology GLB, or derived from per-cell meshes (faces by angle). */
   readonly origin: "topo-glb" | "derived";
+  /** What the cell classifier should know of the run that built it (the mesher's sizes). */
+  readonly classifyHints?: ClassifyHints;
+}
+
+/** The mesher's sizes of a run (partition.json `options.mesh`, report.json
+ *  `mesh_virtual_topology.tol`): with `element_size` the cell classifier runs the mesher's repair
+ *  rounds. */
+export interface ClassifyHints {
+  readonly element_size?: number;
+  readonly layer_size?: number;
+  readonly min_layers?: number;
+  readonly merge_tol?: number;
 }
 
 /** Look-ups over a model, built once. */

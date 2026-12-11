@@ -13,9 +13,16 @@ from typing import TYPE_CHECKING, Any
 from ada.cad import (
     BatchMesh,
     Containment,
+    EdgeInfo,
+    FaceInfo,
+    FragmentResult,
+    MassProps,
     Mesh,
     MeshGroup,
+    PartitionState,
     PlanarImprint,
+    SectionResult,
+    ShapeCheck,
     ShapeHandle,
     check_similarity_matrix,
     tessellate_batch_via_loop,
@@ -131,6 +138,34 @@ def _loop_turn_on_cylinder(fb, position) -> float | None:
         prev = a
         uv.append((a, sum((p[i] - loc[i]) * axis[i] for i in range(3))))
     return sum(uv[i][0] * uv[(i + 1) % len(uv)][1] - uv[(i + 1) % len(uv)][0] * uv[i][1] for i in range(len(uv)))
+
+
+def _exact_fixed_reference_frames(directrix, fixed_reference):
+    """``general_directrix_frames`` (profile x = ``tangent x fixed_reference``, y = the in-plane
+    up) at the stations of ``sample_directrix``, i.e. with the exact path tangents."""
+    import numpy as np
+
+    from ada.geom.sweep_frames import sample_directrix
+
+    pts, t = sample_directrix(directrix)
+    f = np.asarray(list(fixed_reference) if fixed_reference is not None else (0, 0, 1), dtype=float)
+    lateral = np.cross(t, f / (np.linalg.norm(f) or 1.0))
+    n = np.linalg.norm(lateral, axis=1)
+    ok = n >= 1e-6
+    if not ok.any():
+        raise ValueError("path tangent parallel to the fixed reference throughout")
+    lateral[ok] /= n[ok, None]
+    # Where the tangent runs along the fixed reference there is no lateral: carry the nearest
+    # one, as general_directrix_frames does (re-projected normal to the tangent there).
+    first = int(np.argmax(ok))
+    for i in range(len(pts)):
+        if not ok[i]:
+            src = lateral[i - 1] if i > first else lateral[first]
+            v = src - float(src @ t[i]) * t[i]
+            lateral[i] = v / (np.linalg.norm(v) or 1.0)
+    up = np.cross(lateral, t)
+    up /= np.linalg.norm(up, axis=1, keepdims=True)
+    return pts, lateral, up
 
 
 class AdacppBackend:
@@ -729,11 +764,260 @@ class AdacppBackend:
             shape = self.boolean(BoolOpEnum.UNION, shape, other)
         return shape
 
+    def _exact_planar_sweep(self, g, area, origins, dir_x, dir_y) -> ShapeHandle | None:
+        """A flat section swept along a path of lines and circular arcs, built EXACTLY: a prism
+        per straight leg and a revolve about the arc's axis per bend, fused into one solid (the
+        leg joints share their faces, unified away); a sharp corner is a mitre, both legs cut by
+        the bisector plane. The section frame is carried rigidly -- what the station frames
+        ``(origins, dir_x, dir_y)`` do on such a path -- and checked against every station;
+        ``None`` when the exact build does not apply (a path that is not lines and arcs, a corner
+        turning back on itself, a section not normal to the path, frames that really twist), so
+        the caller lofts through the stations instead."""
+        import math
+
+        import numpy as np
+
+        import ada.geom.curves as cu
+        import ada.geom.surfaces as su
+        from ada.geom.booleans import BoolOpEnum
+        from ada.geom.sweep_frames import (
+            arc_center_normal,
+            directrix_segments,
+            profile_loops_2d,
+        )
+
+        if area.profile_type != su.ProfileType.AREA:
+            return None
+        try:
+            segs = directrix_segments(g.directrix)
+        except NotImplementedError:
+            segs = None
+        if not segs or not all(isinstance(s, (cu.Edge, cu.ArcLine)) for s in segs):
+            logger.warning(
+                "AdacppBackend: sweep path %s is not lines and arcs; lofting a faceted solid",
+                type(g.directrix).__name__,
+            )
+            return None
+        has_arc = any(isinstance(s, cu.ArcLine) for s in segs)
+
+        def v3(p) -> np.ndarray:
+            return np.asarray(self._xyz(p), dtype=float)
+
+        def unit(v):
+            n = float(np.linalg.norm(v))
+            return v / n if n > 1e-15 else None
+
+        def rotate(v, k, a):  # Rodrigues: v about the unit axis k by a radians
+            return v * math.cos(a) + np.cross(k, v) * math.sin(a) + k * float(k @ v) * (1.0 - math.cos(a))
+
+        scale = max(1.0, float(np.ptp(origins, axis=0).max()) if len(origins) else 1.0)
+        tol = 1e-9 * scale
+
+        def fallback(why: str):
+            # Straight legs only: the ruled loft between their sections is exact, nothing is lost.
+            (logger.warning if has_arc else logger.debug)("AdacppBackend: %s; lofting the sweep instead", why)
+            return None
+
+        # The legs: [kind, start, end, tangent at start, tangent at end, arc data].
+        legs = []
+        for s in segs:
+            p0, p1 = v3(s.start), v3(s.end)
+            if isinstance(s, cu.ArcLine):
+                try:
+                    c, k, r, ang = arc_center_normal(s.start, s.midpoint, s.end)
+                except ValueError:
+                    return fallback("a degenerate arc in the sweep path")
+                legs.append(["arc", p0, p1, unit(np.cross(k, p0 - c)), unit(np.cross(k, p1 - c)), (c, k, r, ang)])
+            else:
+                t = unit(p1 - p0)
+                if t is None:
+                    continue  # zero-length leg
+                legs.append(["line", p0, p1, t, t, None])
+        # A near-zero-length straight leg (export round-off at a joint) has no meaningful direction:
+        # merge it into a straight neighbour instead of reading it as two sharp corners.
+        short = 1e-6 * scale
+        for i in [i for i, lg in enumerate(legs) if lg[0] == "line" and np.linalg.norm(lg[2] - lg[1]) < short]:
+            prev_, next_ = (legs[i - 1] if i > 0 else None), (legs[i + 1] if i + 1 < len(legs) else None)
+            if prev_ is not None and prev_[0] == "line":
+                prev_[2] = legs[i][2]
+            elif next_ is not None and next_[0] == "line":
+                next_[1] = legs[i][1]
+            else:
+                continue
+            legs[i] = None
+        legs = [lg for lg in legs if lg is not None]
+        for lg in legs:
+            if lg[0] == "line":
+                lg[3] = lg[4] = unit(lg[2] - lg[1])
+        # Sharp corners between legs: mitred (both legs cut by the bisector plane).
+        kinks = {}  # leg index i -> (corner point, unit bisector) between legs i and i + 1
+        for i in range(len(legs) - 1):
+            t_in, t_out = legs[i][4], legs[i + 1][3]
+            cos_turn = float(t_in @ t_out)
+            if cos_turn < 1.0 - 1e-12:
+                if cos_turn < math.cos(math.radians(150.0)):
+                    return fallback("the sweep path turns back on itself at a corner")
+                kinks[i] = (legs[i][2], unit(t_in + t_out))
+
+        cur_x = unit(np.asarray(dir_x[0], dtype=float))
+        y0 = unit(np.asarray(dir_y[0], dtype=float))
+        if not legs or cur_x is None or y0 is None:
+            return None
+        t_start = legs[0][3]
+        # +1: dir_x x dir_y runs along the path; -1: against it (the fixed-reference framing), the
+        # section is then placed mirrored -- profile u negated against -dir_x, the same points.
+        hand = float(np.cross(cur_x, y0) @ t_start)
+        if abs(float(cur_x @ t_start)) > 1e-6 or abs(abs(hand) - 1.0) > 1e-6:
+            return fallback("the section is not normal to the sweep path")
+        hand = 1.0 if hand > 0 else -1.0
+
+        # Frame of every leg at its start (an arc turns it about its axis, a corner by the minimal
+        # rotation from the incoming to the outgoing tangent -- what the station frames do).
+        starts, ends = [], []
+        for i, (kind, p0, p1, t0, t1, arc) in enumerate(legs):
+            starts.append(cur_x)
+            if kind == "arc":
+                cur_x = rotate(cur_x, arc[1], arc[3])
+            ends.append(cur_x)
+            if i in kinks:
+                t_out = legs[i + 1][3]
+                ax = unit(np.cross(t1, t_out))
+                if ax is not None:
+                    cur_x = rotate(cur_x, ax, math.acos(max(-1.0, min(1.0, float(t1 @ t_out)))))
+
+        # Check every station against that carry. A station frame may differ from it by a half
+        # turn about the path (a fixed reference parallel to the tangent somewhere flips the
+        # frame) or by a mirror the section is symmetric under: the same placed section, so the
+        # rigid carry is kept. Anything else is a real twist, which the loft follows.
+        loops = profile_loops_2d(area)
+        loop_tol = 1e-6 * max(1e-12, float(np.ptp(np.vstack(loops), axis=0).max()))
+
+        def section_invariant(m) -> bool:
+            for lp in loops:
+                mapped = lp @ m
+                if np.abs(mapped[:, None, :] - lp[None, :, :]).max(axis=2).min(axis=1).max() > loop_tol:
+                    return False
+            return True
+
+        corner_pts = [kp for kp, _ in kinks.values()]
+        for o, dx, dy in zip(np.asarray(origins, float), np.asarray(dir_x, float), np.asarray(dir_y, float)):
+            if any(float(np.linalg.norm(o - kp)) < tol for kp in corner_pts):
+                continue  # a mitre station: its section is stretched into the bisector plane
+            for (kind, p0, p1, t0, t1, arc), x_leg in zip(legs, starts):
+                if kind == "line":
+                    d = p1 - p0
+                    s_ = float((o - p0) @ d) / float(d @ d)
+                    if -1e-9 <= s_ <= 1 + 1e-9 and float(np.linalg.norm(p0 + s_ * d - o)) < tol:
+                        ex, t_here = x_leg, t0
+                        break
+                else:
+                    c, k, r, ang = arc
+                    rel = o - c
+                    if abs(float(rel @ k)) > tol or abs(float(np.linalg.norm(rel)) - r) > tol:
+                        continue
+                    u = (p0 - c) / r
+                    phi = math.atan2(float(rel @ np.cross(k, u)), float(rel @ u))
+                    if phi < -1e-9:
+                        phi += 2.0 * math.pi
+                    if phi <= ang + 1e-9:
+                        ex, t_here = rotate(x_leg, k, phi), rotate(t0, k, phi)
+                        break
+            else:
+                return fallback("a sweep station lies off its path")
+            dx, dy = unit(dx), unit(dy)
+            if dx is None or dy is None:
+                return fallback("a degenerate sweep station frame")
+            ey = hand * np.cross(t_here, ex)
+            # (u, v) at this station lands at (u, v) @ m in the carried frame
+            m = np.array([[dx @ ex, dx @ ey], [dy @ ex, dy @ ey]])
+            if np.abs(m - np.eye(2)).max() <= 1e-6:
+                continue
+            if np.abs(m @ m.T - np.eye(2)).max() > 1e-6 or not section_invariant(m):
+                return fallback("the sweep frames twist along the path")
+
+        def encode(curve):
+            recs = self._encode_curve(curve)
+            if hand < 0:  # mirror u: the x of every point record (a circle: its centre only)
+                recs = [[-v if (i in (1, 4, 7) if r[0] < 2 else i == 1) else v for i, v in enumerate(r)] for r in recs]
+            return recs
+
+        outer = encode(area.outer_curve)
+        inners = [encode(c) for c in area.inner_curves]
+        fuse_unify = getattr(self._cad, "fuse_unify", None)
+
+        def fuse(a, b):
+            fused = fuse_unify(a, b) if fuse_unify is not None else None
+            return fused if fused is not None else self.boolean(BoolOpEnum.UNION, a, b)
+
+        def prism(p, t, x, depth):
+            return self._cad.build_extruded_area_solid(
+                outer, inners, p.tolist(), t.tolist(), (hand * x).tolist(), depth, True
+            )
+
+        extent = float(np.max(np.linalg.norm(np.vstack(loops), axis=1)))
+        pieces = []
+        for i, ((kind, p0, p1, t0, t1, arc), x_leg, x_end) in enumerate(zip(legs, starts, ends)):
+            if kind == "line":
+                piece = prism(p0, t0, x_leg, float(np.linalg.norm(p1 - p0)))
+            else:
+                c, k, r, ang = arc
+                piece = self._cad.build_revolved_area_solid(
+                    outer,
+                    inners,
+                    p0.tolist(),
+                    t0.tolist(),
+                    (hand * x_leg).tolist(),
+                    c.tolist(),
+                    k.tolist(),
+                    math.degrees(ang),
+                    True,
+                )
+            # Mitred ends: run the leg straight on past the corner, then cut it at the bisector.
+            for j, at_end in ((i - 1, False), (i, True)):
+                if j not in kinks:
+                    continue
+                kp, b = kinks[j]
+                turn = math.acos(max(-1.0, min(1.0, float(legs[j][4] @ legs[j + 1][3]))))
+                ext = extent * math.tan(0.5 * turn) + 0.1 * extent
+                if at_end:
+                    piece = fuse(piece, prism(p1, t1, x_end, ext))
+                else:
+                    piece = fuse(prism(p0 - ext * t0, t0, x_leg, ext), piece)
+                # A block on the far side of the bisector plane, local to the corner (a half-space
+                # would also cut a long bend that comes back round past the plane).
+                n = b if at_end else -b
+                h = 2.0 * (extent + ext)
+                sq = [
+                    [0.0, -h, -h, 0, h, -h, 0],
+                    [0.0, h, -h, 0, h, h, 0],
+                    [0.0, h, h, 0, -h, h, 0],
+                    [0.0, -h, h, 0, -h, -h, 0],
+                ]
+                ref = np.cross(n, [1.0, 0.0, 0.0] if abs(n[0]) < 0.9 else [0.0, 1.0, 0.0])
+                block = self._cad.build_extruded_area_solid(
+                    sq, [], kp.tolist(), n.tolist(), unit(ref).tolist(), h, True
+                )
+                piece = self.boolean(BoolOpEnum.DIFFERENCE, piece, block)
+            pieces.append(piece)
+        shape = pieces[0]
+        for piece in pieces[1:]:
+            shape = fuse(shape, piece)
+        if len(pieces) > 1 and fuse_unify is None and hasattr(self._cad, "unify_coplanar_faces"):
+            shape = self._cad.unify_coplanar_faces(shape)
+        if hasattr(self._cad, "tighten_tolerance"):
+            tight, ok = self._cad.tighten_tolerance(shape)
+            if ok:
+                shape = tight
+        if not self.is_valid(shape):
+            return fallback("the exact sweep came out invalid")
+        return shape
+
     def _loft_planar_sweep(self, g, area, frames=None) -> ShapeHandle:
-        """A flat section swept along a path: the section is placed at every station of the
-        shared sweep frames (``ada.geom.sweep_frames.frames_for_solid`` -- the stations the NGEOM
-        stream and OCC builders use -- or ``frames`` when given) and lofted (ruled) through them.
-        Each void is lofted the same way and cut out, so a tube stays hollow."""
+        """A flat section swept along a path: built exactly from prisms and revolves when the
+        path is lines and arcs (:meth:`_exact_planar_sweep`); otherwise the section is placed at
+        every station of the shared sweep frames (``ada.geom.sweep_frames.frames_for_solid`` -- the
+        stations the NGEOM stream and OCC builders use -- or ``frames`` when given) and lofted
+        (ruled) through them. Each void is lofted the same way and cut out, so a tube stays hollow."""
         import numpy as np
 
         from ada.geom.booleans import BoolOpEnum
@@ -745,6 +1029,22 @@ class AdacppBackend:
         )
 
         origins, dir_x, dir_y = frames_for_solid(g) if frames is None else (np.asarray(a, float) for a in frames)
+        if len(origins) >= 2:
+            check = (origins, dir_x, dir_y)
+            if frames is None and getattr(g, "precomputed_frames", None) is None:
+                # The fixed-reference framing at exact path tangents (frames_for_solid takes them
+                # from finite differences, a few degrees off at the ends of a bend).
+                try:
+                    check = _exact_fixed_reference_frames(g.directrix, g.fixed_reference)
+                except (NotImplementedError, ValueError):
+                    pass
+            try:
+                exact = self._exact_planar_sweep(g, area, *check)
+            except Exception as exc:  # noqa: BLE001 - a kernel refusal (an open profile, ...): loft
+                logger.warning("AdacppBackend: exact sweep failed (%s); lofting the sweep instead", exc)
+                exact = None
+            if exact is not None:
+                return exact
         if len(origins) < 2:
             raise NotImplementedError("FixedReferenceSweptAreaSolid: directrix has < 2 stations")
         loops = profile_loops_2d(area)
@@ -1847,3 +2147,392 @@ class AdacppBackend:
                 "keep pythonocc installed) for the imprinted Genie SAT curved-plate export."
             )
         return fn(advanced_faces, imprint_curves, tolerance)
+
+    # --- partition / hex-mesh verbs (hexpipe stage 1; see ada.cad.partition) ----------------
+
+    #: The adacpp.cad features each partition verb needs (all in ada-cpp 0.55). On a build
+    #: without one the verb raises NotImplementedError naming it.
+    PARTITION_NATIVE: dict[str, tuple[str, ...]] = {
+        "deserialize_brep": ("shape_from_brep",),
+        "fragment": ("general_fuse",),
+        "split_by_plane": ("general_fuse", "plane_section"),
+        "plane_section": ("plane_section",),
+        "extrude": ("extrude_face_along_normal", "solid_from_polygons"),
+        "face_from_loops": ("build_planar_face",),
+        "solid_from_faces": ("make_volumes_from_faces",),
+        "classify_points": ("SolidClassifier",),
+        "check_shape": ("shell_closed", "max_tolerance"),
+        "shares_face": ("shares_face",),
+        "shell_closed": ("shell_closed",),
+        "max_tolerance": ("max_tolerance",),
+        "tighten_tolerance": ("tighten_tolerance", "max_tolerance"),
+        "partition_state": ("PlateState", "general_fuse", "plane_section", "shell_closed"),
+        "edge_infos": ("analyze_edge_validity",),
+        "edge_samples": ("edge_samples",),
+        "copy_shapes": ("copy_shapes",),
+        "fuse_unify": ("fuse_unify",),
+        "serialize_cells": ("PlateState",),
+        "deserialize_cells": ("shapes_from_brep",),
+        "replace_face_plane": ("replace_face_planes",),
+        "replace_face_planes": ("replace_face_planes",),
+    }
+    #: Partition verbs adacpp has no kernel binding for yet.
+    PARTITION_UNSUPPORTED: dict[str, str] = {
+        "heal": "needs a ShapeFix_Shape binding (adacpp.cad.heal)",
+        "defeature": "needs a BRepAlgoAPI_Defeaturing binding (adacpp.cad.defeature)",
+    }
+
+    def _native(self, method: str, fn_name: str):
+        fn = getattr(self._cad, fn_name, None)
+        if fn is None:
+            raise NotImplementedError(
+                f"adacpp: {method} needs adacpp.cad.{fn_name}, which this ada-cpp build lacks (ada-cpp >= 0.55)"
+            )
+        return fn
+
+    def deserialize_brep(self, text: str) -> ShapeHandle:
+        return self._native("deserialize_brep", "shape_from_brep")(text)
+
+    def fragment(self, shapes: list[ShapeHandle], tolerance: float = 0.0) -> FragmentResult:
+        fuse = self._native("fragment", "general_fuse")
+        shapes = list(shapes)
+        if len(shapes) < 2:
+            pieces = [p for s in shapes for p in (self.solids(s) or [s])]
+            return FragmentResult(pieces=pieces, origins=[(0,)] * len(pieces))
+        pieces, per_arg = fuse(shapes, float(tolerance))
+        pieces = list(pieces)
+        per_arg = [[int(k) for k in idx] for idx in per_arg]
+        origins = [[] for _ in pieces]
+        for i, idx in enumerate(per_arg):
+            for k in idx:
+                origins[k].append(i)
+        return FragmentResult(pieces=pieces, origins=[tuple(o) for o in origins], per_arg=per_arg)
+
+    def split_by_plane(self, solid: ShapeHandle, origin, normal, extent=None, tolerance: float = 0.0) -> list:
+        from ada.cad.partition import generic_split_by_plane
+
+        return generic_split_by_plane(self, solid, origin, normal, extent, tolerance)
+
+    def plane_section(self, solid: ShapeHandle, origin, normal) -> SectionResult:
+        from ada.cad.partition import section_result
+
+        fn = self._native("plane_section", "plane_section")
+        faces = fn(solid, [float(c) for c in origin], [float(c) for c in normal])
+        return section_result(self, list(faces))
+
+    def extrude(self, profile: ShapeHandle, vector) -> ShapeHandle:
+        # Along the face normal: the native prism. Oblique: exact for a polygonal face (its
+        # bottom, top and side quads welded into a solid); anything else needs a prism binding.
+        import numpy as np
+
+        v = np.asarray([float(c) for c in vector])
+        length = float(np.linalg.norm(v))
+        if length == 0.0:
+            raise ValueError("extrude: zero vector")
+        plane = self.face_plane(profile)
+        if plane is not None:
+            n = np.asarray([float(c) for c in plane[1]])
+        elif self.is_planar_face(profile):
+            # face_plane answers polygon-bounded faces only: Newell's normal of the outer vertices.
+            pts = np.asarray(self.wire_points(self.wires(profile)[0]), dtype=float)
+            n = sum(np.cross(a, b) for a, b in zip(pts, np.roll(pts, -1, axis=0)))
+            n = n / np.linalg.norm(n)
+        else:
+            raise ValueError("extrude: the profile is not a planar face")
+        if abs(abs(float(np.dot(n, v))) / length - 1.0) < 1e-9:
+            fn = self._native("extrude", "extrude_face_along_normal")
+            c0 = np.asarray([float(c) for c in self.center_of_mass(profile)])
+            for t in (length, -length):
+                solid = fn(profile, t)
+                if self.solids(solid):
+                    c = np.asarray([float(x) for x in self.center_of_mass(solid)])
+                    if float(np.dot(c - c0, v)) > 0.0:
+                        return solid
+            raise RuntimeError("extrude: adacpp.cad.extrude_face_along_normal gave no solid")
+        if len(self.wires(profile)) == 1:
+            pts = np.asarray(self.wire_points(self.wires(profile)[0]), dtype=float)
+            newell = sum(np.cross(a, b) for a, b in zip(pts, np.roll(pts, -1, axis=0)))
+            if abs(0.5 * float(np.linalg.norm(newell)) - float(self.area(profile))) <= 1e-9 * max(
+                1.0, self.area(profile)
+            ):
+                top = pts + v
+                m = len(pts)
+                polys = [pts.tolist(), top[::-1].tolist()]
+                polys += [
+                    [pts[i].tolist(), pts[(i + 1) % m].tolist(), top[(i + 1) % m].tolist(), top[i].tolist()]
+                    for i in range(m)
+                ]
+                return self._native("extrude", "solid_from_polygons")(polys, 1e-7)
+        raise NotImplementedError(
+            "adacpp: extrude of a curved or holed face along an oblique vector needs a prism binding (adacpp.cad.extrude)"
+        )
+
+    def face_from_loops(self, loops: list) -> ShapeHandle:
+        # build_planar_face takes edge records (line [0, a, b], arc [1, start, mid, end]) in the
+        # face's own frame: the loops are mapped into the plane Newell's normal gives.
+        import numpy as np
+
+        from ada.cad.partition import loops_plane, segment_points
+
+        fn = self._native("face_from_loops", "build_planar_face")
+        origin, n, x = loops_plane(loops)
+        y = np.cross(n, x)
+
+        def _records(loop):
+            recs = []
+            for seg in loop:
+                kind, pts = segment_points(seg)
+                loc = []
+                for p in pts:
+                    d = np.asarray(p) - origin
+                    loc += [float(np.dot(d, x)), float(np.dot(d, y)), 0.0]
+                recs.append([0.0 if kind == "line" else 1.0, *loc])
+            return recs
+
+        return fn(_records(loops[0]), [_records(lp) for lp in loops[1:]], origin.tolist(), n.tolist(), x.tolist())
+
+    def solid_from_faces(self, faces: list[ShapeHandle], tolerance: float = 1e-6) -> ShapeHandle:
+        from ada.cad.partition import generic_solid_from_faces
+
+        return generic_solid_from_faces(self, faces, tolerance)
+
+    def mass_props(self, shapes: list[ShapeHandle]) -> MassProps:
+        from ada.cad.partition import generic_mass_props
+
+        return generic_mass_props(self, list(shapes))
+
+    def classify_points(self, solid: ShapeHandle, points, tol: float = 1e-7) -> "np.ndarray":
+        import numpy as np
+
+        from ada.cad.partition import TOPABS_TO_POINT
+
+        clf = self._native("classify_points", "SolidClassifier")(solid)
+        pts = np.asarray(points, dtype=float).reshape(-1, 3)
+        states = clf.states(pts.tolist(), float(tol))
+        return np.asarray([TOPABS_TO_POINT[int(s)] for s in states], dtype=np.int8)
+
+    def face_infos(self, shape: ShapeHandle) -> list[FaceInfo]:
+        from ada.cad.partition import generic_face_infos
+
+        return generic_face_infos(self, shape)
+
+    def edge_infos(self, shape: ShapeHandle) -> list[EdgeInfo]:
+        # From the native edge analysis (length and parametric midpoint per edge, in TopExp::MapShapes
+        # order, which is also the order of `edges`) and the edge's vertices. The curve kind is read off
+        # those: a line when the length is the chord and the midpoint on it, a circle when the arc through
+        # the ends and the midpoint has the edge's length, else "other".
+        from ada.cad.partition import edge_info_from_points
+
+        analyse = self._native("edge_infos", "analyze_edge_validity")
+        edges = self.edges(shape)
+        bodies = analyse(shape)
+        rows = bodies[0]["edges"] if len(bodies) == 1 and len(bodies[0]["edges"]) == len(edges) else None
+        out = []
+        for i, e in enumerate(edges):
+            row = rows[i] if rows is not None else analyse(e)[0]["edges"][0]
+            ends = self.vertex_points(e)
+            out.append(edge_info_from_points(i, ends[0], ends[-1], row["midpoint"], float(row["length"])))
+        return out
+
+    def edge_samples(self, shape: ShapeHandle, n: int = 5) -> "list[np.ndarray]":
+        # n points at equal parameter steps per edge (``edges`` order). ada-cpp >= 0.57 evaluates every
+        # curve type natively; an older build falls back to the edge analysis (exact for lines and
+        # circles, other curves raise).
+        import numpy as np
+
+        native = getattr(self._cad, "edge_samples", None)
+        if native is None:
+            from ada.cad.partition import generic_edge_samples
+
+            return generic_edge_samples(self, shape, n)
+        return [np.asarray(pts, dtype=float).reshape(-1, 3) for pts in native(shape, int(n))]
+
+    def check_shape(self, shape: ShapeHandle) -> ShapeCheck:
+        from ada.cad.partition import generic_check_shape
+
+        return generic_check_shape(self, shape)
+
+    def shares_face(self, a: list[ShapeHandle], b: list[ShapeHandle]) -> bool:
+        return bool(self._native("shares_face", "shares_face")(list(a), list(b)))
+
+    def shell_closed(self, shape: ShapeHandle) -> bool:
+        return bool(self._native("shell_closed", "shell_closed")(shape))
+
+    def max_tolerance(self, shape: ShapeHandle) -> float:
+        return float(self._native("max_tolerance", "max_tolerance")(shape))
+
+    def heal(self, shape: ShapeHandle, tolerance: float) -> ShapeHandle:
+        raise NotImplementedError(f"adacpp: heal {self.PARTITION_UNSUPPORTED['heal']}")
+
+    def tighten_tolerance(self, shape: ShapeHandle, target: float = 1e-7) -> "tuple[ShapeHandle, float]":
+        new, _valid = self._native("tighten_tolerance", "tighten_tolerance")(shape, float(target))
+        return new, self.max_tolerance(new)
+
+    def defeature(self, shape: ShapeHandle, faces: list[ShapeHandle]) -> ShapeHandle:
+        raise NotImplementedError(f"adacpp: defeature {self.PARTITION_UNSUPPORTED['defeature']}")
+
+    def partition_state(self, cells: list[ShapeHandle], tolerance: float = 0.0, rtol: float = 5e-5) -> PartitionState:
+        from ada.cad.partition import AdacppPartitionState
+
+        for feature in self.PARTITION_NATIVE["partition_state"]:
+            self._native("partition_state", feature)
+        return AdacppPartitionState(self, cells, tolerance, rtol)
+
+    def copy_shapes(self, shapes: list[ShapeHandle]) -> list[ShapeHandle]:
+        return list(self._native("copy_shapes", "copy_shapes")(list(shapes)))
+
+    def fuse_unify(self, a: ShapeHandle, b: ShapeHandle) -> "ShapeHandle | None":
+        return self._native("fuse_unify", "fuse_unify")(a, b)
+
+    def serialize_cells(self, shapes: list[ShapeHandle]) -> str:
+        # one BREP text for all the cells: a face two cells share stays one face (PlateState's writer)
+        ps = self._native("serialize_cells", "PlateState")()
+        for s in shapes:
+            ps.add(s)
+        return ps.to_brep([])
+
+    def rebuild_planar_solid(self, solid: ShapeHandle, moves: list, tolerance: float = 1e-7) -> ShapeHandle:
+        # generic (faces, wires, face_from_loops, solid_from_faces); a native vertex-move rebuild
+        # (BRepTools_ReShape + sewing) is an open adacpp item
+        from ada.cad.partition import generic_rebuild_planar_solid
+
+        return generic_rebuild_planar_solid(self, solid, moves, tolerance)
+
+    def replace_face_plane(self, shape: ShapeHandle, face_index: int, plane, tolerance: float = 1e-7) -> ShapeHandle:
+        return self.replace_face_planes(shape, [(face_index, plane)], tolerance)
+
+    def replace_face_planes(self, shape: ShapeHandle, planes: list, tolerance: float = 1e-7) -> ShapeHandle:
+        # adacpp.cad.replace_face_planes (ada-cpp >= 0.58): every face onto its plane in one rebuild,
+        # the neighbours re-intersected (curved ones too). NotImplementedError on an older build. Its
+        # RuntimeError (the rebuild or its validation failed, tangent neighbours refused) is a ValueError
+        # here, like every backend's "the kernel cannot move it".
+        fn = self._native("replace_face_planes", "replace_face_planes")
+        rows = [(int(fi), [float(x) for x in o], [float(x) for x in n]) for fi, (o, n) in planes]
+        try:
+            solid, _report = fn(shape, rows, max(float(tolerance), 1e-6), 0.0)
+        except RuntimeError as exc:
+            raise ValueError(f"replace_face_planes: {exc}") from exc
+        return solid
+
+    def deserialize_cells(self, text: str) -> list[ShapeHandle]:
+        return list(self._native("deserialize_cells", "shapes_from_brep")(text))
+
+    def mesh_quality(self, nodes, conn, etype: str):
+        """Per-element scaled Jacobian & aspect ratio via adacpp.cad.mesh_quality, or None if absent."""
+        import numpy as np
+
+        fn = getattr(self._cad, "mesh_quality", None)
+        if fn is None:
+            return None
+        pts = np.ascontiguousarray(nodes, dtype=np.float64)
+        c = np.ascontiguousarray(conn, dtype=np.int32)
+        try:
+            return fn(pts, c, str(etype))
+        except ValueError:
+            return None
+
+    def extract_cell_topology(
+        self,
+        shapes: list[ShapeHandle],
+        ids: list[int] | None = None,
+        probe_rel: float = 1e-4,
+        normal_samples: int = 16,
+        threads: int = 0,
+    ):
+        """Native batch cell-topology extraction (ada.hexpipe/cell-topology@1), or None if absent."""
+        fn = getattr(self._cad, "extract_cell_topology", None)
+        if fn is None:
+            return None
+        return fn(list(shapes), None if ids is None else list(ids), float(probe_rel), int(normal_samples), int(threads))
+
+    def classify_points_batch(
+        self,
+        solids: list[ShapeHandle],
+        point_lists: list,
+        tol: float = 1e-7,
+        threads: int = 0,
+    ):
+        """Parallel batch point-in-solid classification, or None if absent."""
+        import numpy as np
+
+        from ada.cad.partition import TOPABS_TO_POINT
+
+        fn = getattr(self._cad, "classify_points_batch", None)
+        if fn is None:
+            return None
+        pts = [np.ascontiguousarray(p, dtype=np.float64).reshape(-1, 3) for p in point_lists]
+        lut = np.asarray(TOPABS_TO_POINT, dtype=np.int8)
+        return [lut[np.asarray(res, dtype=np.int8)] for res in fn(list(solids), pts, float(tol), int(threads))]
+
+    def balance_sweep_seeds(self, *args, **kwargs):
+        """Native fixed-point sweep seed balancer + SCC culprit finder, or None if absent."""
+        fn = getattr(self._cad, "balance_sweep_seeds", None)
+        if fn is None:
+            return None
+        try:
+            return fn(*args, **kwargs)
+        except TypeError:
+            return None
+
+    def vt_on_segment_batch(self, rep, segs, tol: float):
+        """Native batch interior-vertex-on-segment query for virtual topology, or None if absent."""
+        import numpy as np
+
+        fn = getattr(self._cad, "vt_on_segment_batch", None)
+        if fn is None:
+            return None
+        return fn(
+            np.ascontiguousarray(rep, dtype=np.float64).reshape(-1, 3),
+            np.ascontiguousarray(segs, dtype=np.int32).reshape(-1, 2),
+            float(tol),
+        )
+
+    def extract_mesh_skin(self, nodes, hex_conn, hex_cids, wedge_conn, wedge_cids):
+        """Native boundary-face skin extraction for hex8/wedge6 blocks, or None if absent."""
+        import numpy as np
+
+        fn = getattr(self._cad, "extract_mesh_skin", None)
+        if fn is None:
+            return None
+        return fn(
+            np.ascontiguousarray(nodes, dtype=np.float64).reshape(-1, 3),
+            np.ascontiguousarray(hex_conn, dtype=np.int64).reshape(-1, 8),
+            np.ascontiguousarray(hex_cids, dtype=np.int64).reshape(-1),
+            np.ascontiguousarray(wedge_conn, dtype=np.int64).reshape(-1, 6),
+            np.ascontiguousarray(wedge_cids, dtype=np.int64).reshape(-1),
+        )
+
+    def solve_laplace(self, n_int: int, edges_ii, edges_ib, deg, rhs_b, tol: float = 1e-10, max_iter: int = 0):
+        """Native Cholesky/PCG graph-Laplacian solver for sweep morphing, or None if absent."""
+        import numpy as np
+
+        fn = getattr(self._cad, "solve_laplace", None)
+        if fn is None:
+            return None
+        return np.asarray(
+            fn(
+                int(n_int),
+                np.ascontiguousarray(edges_ii, dtype=np.int64).reshape(-1, 2),
+                np.ascontiguousarray(edges_ib, dtype=np.int64).reshape(-1, 2),
+                np.ascontiguousarray(deg, dtype=np.float64).reshape(-1),
+                np.ascontiguousarray(rhs_b, dtype=np.float64),
+                float(tol),
+                int(max_iter),
+            ),
+            dtype=np.float64,
+        )
+
+    def cap_repair(self, quads, tris, xy, fixed_mask, qmin: float):
+        """Native 2D cap quality smoothing + bad-quad diagonal split, or None if absent."""
+        import numpy as np
+
+        fn = getattr(self._cad, "cap_repair", None)
+        if fn is None:
+            return None
+        return fn(
+            np.ascontiguousarray(quads, dtype=np.int32).reshape(-1, 4),
+            np.ascontiguousarray(tris, dtype=np.int32).reshape(-1, 3),
+            np.ascontiguousarray(xy, dtype=np.float64).reshape(-1, 2),
+            np.ascontiguousarray(fixed_mask, dtype=np.uint8).reshape(-1),
+            float(qmin),
+        )

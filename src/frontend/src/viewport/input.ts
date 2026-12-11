@@ -13,7 +13,10 @@ export function ensureViewportInput(container: HTMLElement): HTMLDivElement {
         el = document.createElement("div");
         el.setAttribute(VIEWPORT_INPUT_ATTR, "true");
         // Above the renderer canvases; overlays added later (gizmo, stats, labels) stay above it.
-        Object.assign(el.style, {position: "absolute", inset: "0", touchAction: "none"});
+        // Never selectable: a double-click (the orbit pivot gesture) would otherwise leave a text range
+        // over the view, and the next press inside it starts the browser's own drag of that range (the
+        // overlays' text, such as the gizmo's axis labels, under the pointer) and cancels the camera drag.
+        Object.assign(el.style, {position: "absolute", inset: "0", touchAction: "none", userSelect: "none", webkitUserSelect: "none"});
         container.appendChild(el);
     }
     return el;

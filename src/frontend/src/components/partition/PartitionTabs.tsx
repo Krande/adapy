@@ -23,8 +23,10 @@ import { useCreviceStore } from "@/state/partition/creviceStore";
 import { outcomeContextOf } from "@/state/partition/cellOutcomeContext";
 import { cellOutcome, legendSource, OUTCOME_SOURCE_LABELS, type CellOutcome } from "@/utils/partition/cellOutcome";
 
-export type TabId = "journal" | "cells" | "faces" | "groups" | "quality" | "crevices" | "micro";
+export type TabId = "journal" | "cells" | "faces" | "groups" | "quality" | "crevices" | "micro" | "trace";
 export const TABS: readonly { id: TabId; label: string }[] = [
+  // The list of the display mode's contacts / crevices / algorithm changes (TracePanel), while one is picked.
+  { id: "trace", label: "Trace" },
   { id: "journal", label: "Journal" },
   { id: "cells", label: "Cells" },
   { id: "faces", label: "Faces" },

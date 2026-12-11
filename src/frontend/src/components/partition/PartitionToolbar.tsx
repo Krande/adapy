@@ -9,6 +9,9 @@ import type { ScopeUrl } from "@/services/api/client";
 import { feedRunOf, postFeedback } from "@/services/partitionFeed";
 import { useMeStore } from "@/state/meStore";
 import { usePartitionStore, type ColourBy, type PaneId } from "@/state/partition/partitionStore";
+import { traceGroups } from "@/utils/partition/algorithmTrace";
+import { ALGO_PREFIX } from "@/utils/partition/traceView";
+import { openChanges } from "./traceContext";
 import { usePlaneCutStore } from "@/state/partition/planeCutStore";
 import { useSectionStore } from "@/state/sectionStore";
 import { addClipPlane, clearClips, flipActiveClip, snapClipToFace } from "@/topo/clipTool";
@@ -133,13 +136,14 @@ export function IgnoreButton() {
   );
 }
 
-/** The three pane windows' toggles: primary controls, always on the toolbar. */
+/** The pane windows' toggles: primary controls, always on the toolbar. */
+const PANE_LABELS: Record<PaneId, string> = { input: "Input", adjusted: "Adjusted", partition: "Partition", mesh: "Mesh" };
 export function PaneToggles({ panes, onToggle }: { panes: Readonly<Record<PaneId, boolean>>; onToggle: (p: PaneId) => void }) {
   return (
     <span className="flex items-center gap-0.5" title="The pane windows (also in Window > Partition panes)">
-      {(["input", "partition", "mesh"] as PaneId[]).map((p) => (
+      {(["input", "adjusted", "partition", "mesh"] as PaneId[]).map((p) => (
         <button key={p} className={`${btn} ${panes[p] ? on : ""}`} onClick={() => onToggle(p)} aria-pressed={panes[p]} data-testid={`pane-toggle-${p}`}>
-          {p === "input" ? "Input" : p === "partition" ? "Partition" : "Mesh"}
+          {PANE_LABELS[p]}
         </button>
       ))}
     </span>
@@ -230,6 +234,10 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
   const inputSelection = usePartitionStore((s) => s.inputSelection);
   const excludes = usePartitionStore((s) => s.excludes);
   const planes = useSectionStore((s) => s.planes);
+  // The display modes of the run's modelling changes: one per algorithm, then the user's edits.
+  usePartitionStore((s) => s.feed?.report);
+  usePartitionStore((s) => s.doc?.journal);
+  const groups = traceGroups(openChanges());
   const st = usePartitionStore.getState();
   if (!index) return null;
   const owner = index.model.owner;
@@ -284,13 +292,26 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
       id: "colour",
       priority: 70,
       render: () => (
-        <select className="bg-gray-800 border border-gray-600 rounded px-1" value={colourBy} onChange={(e) => st.setColourBy(e.target.value as ColourBy)} title="Colour cells by" data-testid="colour-by">
+        <select className="bg-gray-800 border border-gray-600 rounded px-1" value={colourBy} onChange={(e) => st.setColourBy(e.target.value as ColourBy)} title="Display mode: colour cells by, or list and highlight contacts, crevices or one algorithm's changes" data-testid="colour-by">
           <option value="technique">Technique</option>
           <option value="check">Cell check</option>
           <option value="source">Plate</option>
           <option value="layers">Layers</option>
           <option value="sliver">Sliver</option>
           <option value="diff">Diff vs previous run</option>
+          <optgroup label="Checks">
+            <option value="contacts">Contacts</option>
+            <option value="crevices">Crevices</option>
+          </optgroup>
+          {groups.length ? (
+            <optgroup label="Changes by algorithm">
+              {groups.map((g) => (
+                <option key={g.id} value={`${ALGO_PREFIX}${g.id}`} data-testid={`algo-${g.id}`}>
+                  {g.label} ({g.count})
+                </option>
+              ))}
+            </optgroup>
+          ) : null}
         </select>
       ),
     },

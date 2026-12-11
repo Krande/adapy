@@ -66,6 +66,24 @@ if TYPE_CHECKING:
     from ada.geom.points import Point
     from ada.occ.backend import OccBackend  # re-exported at runtime via __getattr__
 
+from ada.cad.partition import (  # noqa: E402 - partition imports nothing from ada.cad at module scope
+    PARTITION_METHODS,
+    POINT_IN,
+    POINT_ON,
+    POINT_OUT,
+    POINT_UNKNOWN,
+    EdgeInfo,
+    FaceInfo,
+    FragmentResult,
+    GenericPartitionState,
+    MassProps,
+    PartitionOpsNotImplemented,
+    PartitionState,
+    SectionResult,
+    ShapeCheck,
+    SplitResult,
+)
+
 
 class Containment(Enum):
     """Backend-neutral result of a point-in-solid classification.
@@ -354,6 +372,62 @@ class CadBackend(Protocol):
         # pre-split plates so Genie doesn't re-imprint + relink on import (ACIS 21013).
         ...
 
+    # --- partition / hex-mesh verbs (hexpipe stage 1; types in ada.cad.partition) ----------
+    # A backend that cannot answer one raises NotImplementedError naming itself and the
+    # missing kernel feature. tests/core/cad/test_backend_partition_contract.py lists each
+    # backend's gaps.
+    def deserialize_brep(self, text: str) -> ShapeHandle: ...
+    def fragment(self, shapes: list[ShapeHandle], tolerance: float = 0.0) -> "FragmentResult": ...
+    def split_by_plane(
+        self, solid: ShapeHandle, origin, normal, extent=None, tolerance: float = 0.0
+    ) -> list[ShapeHandle]: ...
+    def plane_section(self, solid: ShapeHandle, origin, normal) -> "SectionResult": ...
+    def extrude(self, profile: ShapeHandle, vector) -> ShapeHandle: ...
+    def face_from_loops(self, loops: list) -> ShapeHandle: ...
+    def solid_from_faces(self, faces: list[ShapeHandle], tolerance: float = 1e-6) -> ShapeHandle: ...
+    def mass_props(self, shapes: list[ShapeHandle]) -> "MassProps": ...
+    def classify_points(self, solid: ShapeHandle, points, tol: float = 1e-7) -> "np.ndarray": ...
+    def face_infos(self, shape: ShapeHandle) -> "list[FaceInfo]": ...
+    def edge_infos(self, shape: ShapeHandle) -> "list[EdgeInfo]": ...
+    def edge_samples(self, shape: ShapeHandle, n: int = 5) -> "list[np.ndarray]": ...
+    def check_shape(self, shape: ShapeHandle) -> "ShapeCheck": ...
+    def shares_face(self, a: list[ShapeHandle], b: list[ShapeHandle]) -> bool: ...
+    def shell_closed(self, shape: ShapeHandle) -> bool: ...
+    def max_tolerance(self, shape: ShapeHandle) -> float: ...
+    def heal(self, shape: ShapeHandle, tolerance: float) -> ShapeHandle: ...
+    def tighten_tolerance(self, shape: ShapeHandle, target: float = 1e-7) -> "tuple[ShapeHandle, float]": ...
+    def defeature(self, shape: ShapeHandle, faces: list[ShapeHandle]) -> ShapeHandle: ...
+
+    # conformity (hexpipe stage 5): copies a general fuse may not touch, the fuse of two cells
+    # into one (same domains unified; None when they do not make one solid), and cells moved
+    # between processes as one BREP text (a face two cells share stays one face)
+    def copy_shapes(self, shapes: list[ShapeHandle]) -> list[ShapeHandle]: ...
+    def fuse_unify(self, a: ShapeHandle, b: ShapeHandle) -> "ShapeHandle | None": ...
+    def serialize_cells(self, shapes: list[ShapeHandle]) -> str: ...
+    def deserialize_cells(self, text: str) -> list[ShapeHandle]: ...
+
+    # adjustments (hexpipe coplanar snap): the solid with some vertices moved; every face with a
+    # moved vertex is a planar polygon rebuilt through the new positions, the others are kept
+    def rebuild_planar_solid(
+        self, solid: ShapeHandle, moves: "list[tuple]", tolerance: float = 1e-7
+    ) -> ShapeHandle: ...
+
+    # the planar face ``face_index`` (``faces()`` order) moved onto ``plane`` = (origin, normal):
+    # every other face keeps its surface and the edges are re-intersected (curved neighbours too);
+    # the faces keep their order. NotImplementedError where the kernel has no such operation,
+    # ValueError where the face is not a plane or the kernel cannot move it.
+    def replace_face_plane(
+        self, shape: ShapeHandle, face_index: int, plane: "tuple", tolerance: float = 1e-7
+    ) -> ShapeHandle: ...
+
+    # replace_face_plane for several faces at once: ``planes`` = [(face_index, (origin, normal)), ...]
+    def replace_face_planes(
+        self, shape: ShapeHandle, planes: "list[tuple]", tolerance: float = 1e-7
+    ) -> ShapeHandle: ...
+    def partition_state(
+        self, cells: list[ShapeHandle], tolerance: float = 0.0, rtol: float = 5e-5
+    ) -> "PartitionState": ...
+
 
 def select_backend(prefer: str | None = None) -> CadBackend:
     """Pick a CAD backend.
@@ -569,6 +643,22 @@ __all__ = [
     "reset_active_backend",
     "select_backend",
     "to_occ_shape",
+    # partition / hex-mesh verbs (ada.cad.partition)
+    "PARTITION_METHODS",
+    "POINT_IN",
+    "POINT_ON",
+    "POINT_OUT",
+    "POINT_UNKNOWN",
+    "EdgeInfo",
+    "FaceInfo",
+    "FragmentResult",
+    "GenericPartitionState",
+    "MassProps",
+    "PartitionOpsNotImplemented",
+    "PartitionState",
+    "SectionResult",
+    "ShapeCheck",
+    "SplitResult",
     # registry / config
     "CadBackendName",
     "CadConfig",

@@ -19,7 +19,7 @@ import {useSceneFrameStore} from "@/state/sceneFrameStore";
 import {takeSceneClicks, type SceneClick, type SceneClickSession} from "@/viewport/api/sceneClicks";
 import {VIEWPORT_INPUT_ATTR} from "@/viewport/input";
 import {activeViewport, onActiveViewportChange, type ObjectRef, type ViewportApi} from "@/viewport/api/viewportApi";
-import {bindMeasureDrawing} from "./measureDrawing";
+import {bindMeasureDrawing, setExtraMeasureViewports} from "./measureDrawing";
 import {featureGraph, snapPoint, type FeatureGraph, type Projector, type SnapResult} from "./snap";
 import type {Vec3} from "./measureMath";
 
@@ -96,14 +96,22 @@ const HOVER_MS = 40;
 
 let session: SceneClickSession | null = null;
 let releaseInput: (() => void) | null = null;
+let extraViewports: {all: () => ViewportApi[]; forElement: (el: Element | null) => ViewportApi | null} | null = null;
 
-/** A click the tool took: snapped, then added. Async work after the click is taken: the viewport has
- *  already been told the click is the tool's. */
-function onClick(click: SceneClick): boolean {
-    const viewport = activeViewport();
-    if (!viewport?.surfaceAt) return false;
+/** Register secondary viewports (e.g. multi-pane partition windows) so Measure snaps, clicks and
+ *  draws across all of them in addition to the main viewport. */
+export function registerMeasureViewports(
+    provider: {all: () => ViewportApi[]; forElement: (el: Element | null) => ViewportApi | null} | null,
+): void {
+    extraViewports = provider;
+    setExtraMeasureViewports(provider ? provider.all() : []);
+}
+
+/** Handle a click on a specific viewport while a Measure tool is armed. Returns true when taken. */
+export function measureClick(viewport: ViewportApi, x: number, y: number): boolean {
+    if (!useMeasureStore.getState().tool || !viewport.surfaceAt) return false;
     void (async () => {
-        const snapped = await snapAt(viewport, click.x, click.y, useMeasureStore.getState().snap);
+        const snapped = await snapAt(viewport, x, y, useMeasureStore.getState().snap);
         if (!snapped || !useMeasureStore.getState().tool) return;
         addMeasurePoint(measurePoint(snapped));
         setMeasureHover(snapped);
@@ -111,33 +119,40 @@ function onClick(click: SceneClick): boolean {
     return true;
 }
 
+/** A click the tool took: snapped, then added. Async work after the click is taken: the viewport has
+ *  already been told the click is the tool's. */
+function onClick(click: SceneClick): boolean {
+    const viewport = activeViewport();
+    if (!viewport?.surfaceAt) return false;
+    return measureClick(viewport, click.x, click.y);
+}
+
 /** The pointer over the view: what it would snap to, asked one at a time (the latest position waits
  *  for the answer before). Not while a button is held: that is a drag of the camera. */
 function bindHover(): () => void {
     let busy = false;
-    let next: {x: number; y: number} | null = null;
+    let next: {vp: ViewportApi; x: number; y: number} | null = null;
     let lastAsked = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const ask = (x: number, y: number) => {
-        const viewport = activeViewport();
-        if (!viewport?.surfaceAt) return;
+    const ask = (vp: ViewportApi, x: number, y: number) => {
+        if (!vp.surfaceAt) return;
         // A pick is a pass over the scene on the GPU: at most one per HOVER_MS, however fast the
         // pointer reports.
         const wait = lastAsked + HOVER_MS - performance.now();
         if (wait > 0) {
-            next = {x, y};
+            next = {vp, x, y};
             timer ??= setTimeout(() => {
                 timer = null;
                 if (!next || busy) return;
-                const {x: nx, y: ny} = next;
+                const {vp: nvp, x: nx, y: ny} = next;
                 next = null;
-                ask(nx, ny);
+                ask(nvp, nx, ny);
             }, wait);
             return;
         }
         lastAsked = performance.now();
         busy = true;
-        void snapAt(viewport, x, y, useMeasureStore.getState().snap)
+        void snapAt(vp, x, y, useMeasureStore.getState().snap)
             .then((s) => {
                 if (useMeasureStore.getState().tool) setMeasureHover(s);
             })
@@ -145,20 +160,22 @@ function bindHover(): () => void {
             .finally(() => {
                 busy = false;
                 if (next) {
-                    const {x: nx, y: ny} = next;
+                    const {vp: nvp, x: nx, y: ny} = next;
                     next = null;
-                    ask(nx, ny);
+                    ask(nvp, nx, ny);
                 }
             });
     };
     const onMove = (e: PointerEvent) => {
         const view = (e.target as Element | null)?.closest?.(`[${VIEWPORT_INPUT_ATTR}]`);
         if (!view) return;
+        const vp = extraViewports?.forElement(view) ?? activeViewport();
+        if (!vp?.surfaceAt) return;
         if (e.buttons !== 0) return void (next = null);
         const rect = view.getBoundingClientRect();
         const x = e.clientX - rect.left, y = e.clientY - rect.top;
-        if (busy) next = {x, y};
-        else ask(x, y);
+        if (busy) next = {vp, x, y};
+        else ask(vp, x, y);
     };
     const onLeave = (e: PointerEvent) => {
         if ((e.target as Element | null)?.closest?.(`[${VIEWPORT_INPUT_ATTR}]`)) setMeasureHover(null);

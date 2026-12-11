@@ -71,6 +71,40 @@ documented way out to a raw pythonocc shape for code that really needs one. adap
 does not depend on adacpp. When it is installed, the IFC/STEP readers and writers, NGEOM
 export, mesh optimisation, joint detection and the FEA beam-solid tessellation use it.
 
+### Partition and hex-mesh verbs
+
+Cell partitioning and hex meshing ask every geometric question through `CadBackend`; they never
+import gmsh's OCC API, pythonocc or `adacpp.cad` (gmsh is the mesher only). The verbs, and the
+plain types they return, live in
+[`ada/cad/partition.py`](https://github.com/Krande/adapy/blob/main/src/ada/cad/partition.py):
+
+| verb | returns | adacpp | OCC |
+|---|---|---|---|
+| `deserialize_brep(text)` | handle | `shape_from_brep` | `BRepTools` |
+| `fragment(shapes, tolerance)` | `FragmentResult` (pieces, origins per piece) | `general_fuse` | `BOPAlgo_Builder` |
+| `split_by_plane(solid, origin, normal, extent, tolerance)` | pieces (a miss: `[solid]`) | generic | generic |
+| `plane_section(solid, origin, normal)` | `SectionResult` (faces, loops, area; slivers kept) | `plane_section` | `section_with_plane` |
+| `extrude(profile, vector)` | solid | normal prism, or polygonal | `BRepPrimAPI_MakePrism` |
+| `face_from_loops(loops)` | planar face (line and arc segments, holes) | `build_planar_face` | wires, holes cut |
+| `solid_from_faces(faces, tolerance)` | solid | generic (`make_volumes_from_faces`) | generic |
+| `mass_props(shapes)` | `MassProps` (volumes, centroids, bboxes arrays) | generic | generic |
+| `classify_points(solid, points, tol)` | int8 array (`POINT_OUT/IN/ON/UNKNOWN`) | `SolidClassifier` | `BRepClass3d` |
+| `face_infos(shape)` / `edge_infos(shape)` | `FaceInfo` / `EdgeInfo` lists | generic; edges from `analyze_edge_validity` (kind read off ends, midpoint and length) | both |
+| `check_shape(shape)` | `ShapeCheck` (valid, closed, max tolerance, counts) | generic | generic |
+| `shares_face(a, b)`, `shell_closed(shape)`, `max_tolerance(shape)` | bool, bool, float | native | `TopExp`, `ShapeAnalysis` |
+| `heal(shape, tolerance)`, `defeature(shape, faces)` | handle | not yet | `ShapeFix_Shape`, `BRepAlgoAPI_Defeaturing` |
+| `tighten_tolerance(shape, target)` | (copy, its max tolerance) | native | `ShapeFix_ShapeTolerance` |
+| `partition_state(cells, tolerance, rtol)` | `PartitionState` | `PlateState` | `GenericPartitionState` |
+
+"Generic" means written in other backend verbs, shared by both backends. A `PartitionState` holds
+cells under stable ids (a cell keeps its id unless it splits; pieces continue from the highest id)
+and splits a cell with its face neighbours, refusing open-shell pieces or a volume change, or as a
+non-destructive trial. A verb a backend cannot answer raises `NotImplementedError` naming the
+missing kernel feature (an ada-cpp build older than 0.55 lacks most of the native ones);
+`PartitionOpsNotImplemented` gives a new backend (solidcore) that behaviour for all of them.
+`tests/core/cad/test_backend_partition_contract.py` runs every verb on every available backend
+and lists each backend's gaps.
+
 ## From model to GLB
 
 ```mermaid

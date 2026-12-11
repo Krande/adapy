@@ -20,6 +20,62 @@ export interface QualityResult {
   readonly inverted: Uint8Array;
 }
 
+/** Pure-TS quality fallback for pyramid5/pyramid13 when the WASM module only exposes hex/wedge/tet. */
+function pyramidQuality(nodes: Float64Array, conn: Int32Array, npe: number, count: number) {
+  const sj = new Float64Array(count);
+  const ar = new Float64Array(count);
+  const inverted = new Uint8Array(count);
+  const corners = [
+    [0, 1, 3, 4],
+    [1, 2, 0, 4],
+    [2, 3, 1, 4],
+    [3, 0, 2, 4],
+  ];
+  const edges = [
+    [0, 1],
+    [1, 2],
+    [2, 3],
+    [3, 0],
+    [0, 4],
+    [1, 4],
+    [2, 4],
+    [3, 4],
+  ];
+  for (let i = 0; i < count; i++) {
+    const base = i * npe;
+    let minSj = Infinity;
+    for (const [c, a, b, d] of corners) {
+      const nc = conn[base + c] * 3;
+      const na = conn[base + a] * 3;
+      const nb = conn[base + b] * 3;
+      const nd = conn[base + d] * 3;
+      const e1x = nodes[na] - nodes[nc], e1y = nodes[na + 1] - nodes[nc + 1], e1z = nodes[na + 2] - nodes[nc + 2];
+      const e2x = nodes[nb] - nodes[nc], e2y = nodes[nb + 1] - nodes[nc + 1], e2z = nodes[nb + 2] - nodes[nc + 2];
+      const e3x = nodes[nd] - nodes[nc], e3y = nodes[nd + 1] - nodes[nc + 1], e3z = nodes[nd + 2] - nodes[nc + 2];
+      const cx = e2y * e3z - e2z * e3y;
+      const cy = e2z * e3x - e2x * e3z;
+      const cz = e2x * e3y - e2y * e3x;
+      const det = e1x * cx + e1y * cy + e1z * cz;
+      const nrm = Math.hypot(e1x, e1y, e1z) * Math.hypot(e2x, e2y, e2z) * Math.hypot(e3x, e3y, e3z);
+      const val = det / Math.max(nrm, 1e-300);
+      if (val < minSj) minSj = val;
+    }
+    let minL = Infinity;
+    let maxL = 0;
+    for (const [u, v] of edges) {
+      const nu = conn[base + u] * 3;
+      const nv = conn[base + v] * 3;
+      const len = Math.hypot(nodes[nv] - nodes[nu], nodes[nv + 1] - nodes[nu + 1], nodes[nv + 2] - nodes[nu + 2]);
+      if (len < minL) minL = len;
+      if (len > maxL) maxL = len;
+    }
+    sj[i] = minSj;
+    ar[i] = maxL / Math.max(minL, 1e-30);
+    inverted[i] = minSj <= 0 ? 1 : 0;
+  }
+  return { sj, ar, inverted };
+}
+
 /** Run every block of `vol` through the module. A block the module rejects throws, naming it. */
 export function computeQuality(vol: MeshVol, engine: MeshqEngine): QualityResult {
   const n = vol.elementCount;
@@ -27,12 +83,19 @@ export function computeQuality(vol: MeshVol, engine: MeshqEngine): QualityResult
   const known = new Set(engine.elementTypes());
   for (const b of vol.blocks) {
     if (!b.count) continue;
-    if (!known.has(b.type)) throw new Error(`the mesh-quality module has no ${b.type} elements (cell ${b.cell})`);
     let q;
-    try {
-      q = engine.meshQuality(vol.nodes, b.conn, b.type);
-    } catch (e) {
-      throw new Error(`cell ${b.cell}, ${b.type}: ${e instanceof Error ? e.message : String(e)}`);
+    if (!known.has(b.type)) {
+      if (b.type === "pyramid5" || b.type === "pyramid13") {
+        q = pyramidQuality(vol.nodes, b.conn, npeOf[b.type], b.count);
+      } else {
+        throw new Error(`the mesh-quality module has no ${b.type} elements (cell ${b.cell})`);
+      }
+    } else {
+      try {
+        q = engine.meshQuality(vol.nodes, b.conn, b.type);
+      } catch (e) {
+        throw new Error(`cell ${b.cell}, ${b.type}: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
     out.sj.set(q.sj, b.first);
     out.ar.set(q.ar, b.first);
@@ -139,13 +202,15 @@ export function binOf(m: Metric, v: number): number {
 // --- element faces -------------------------------------------------------------------------------
 
 /** Each type's faces by corner (gmsh order), outward for a valid element. */
-const FACES: Readonly<Record<"hex" | "wedge" | "tet", readonly (readonly number[])[]>> = {
+const FACES: Readonly<Record<"hex" | "wedge" | "pyramid" | "tet", readonly (readonly number[])[]>> = {
   hex: [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]],
   wedge: [[0, 2, 1], [3, 4, 5], [0, 1, 4, 3], [1, 2, 5, 4], [2, 0, 3, 5]],
+  pyramid: [[0, 3, 2, 1], [0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]],
   tet: [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
 };
-const familyOf = (t: ElementType) => (t.startsWith("hex") ? "hex" : t.startsWith("wedge") ? "wedge" : "tet");
-const npeOf: Readonly<Record<ElementType, number>> = { hex8: 8, hex20: 20, wedge6: 6, wedge15: 15, tet4: 4, tet10: 10 };
+const familyOf = (t: ElementType) =>
+  t.startsWith("hex") ? "hex" : t.startsWith("wedge") ? "wedge" : t.startsWith("pyramid") ? "pyramid" : "tet";
+const npeOf: Readonly<Record<ElementType, number>> = { hex8: 8, hex20: 20, wedge6: 6, wedge15: 15, pyramid5: 5, pyramid13: 13, tet4: 4, tet10: 10 };
 
 /** The corner node indices of each face of global element `e` (`block`, local `i`). */
 function facesOf(b: { type: ElementType; conn: Int32Array }, i: number): number[][] {

@@ -31,8 +31,8 @@ import { dragSplitter, loadPaneLayout, normaliseSizes, savePaneLayout, type Pane
 import { paneViewport, setPaneTargets, showAllInPanes, type PaneTarget, type StudioPane } from "./studioBinding";
 import MeshPaneHeader from "./MeshPaneHeader";
 
-const ORDER: StudioPane[] = ["input", "partition", "mesh"];
-const TITLES: Record<StudioPane, string> = { input: "Input solids", partition: "Partitioned solid", mesh: "Hex mesh" };
+const ORDER: StudioPane[] = ["input", "adjusted", "partition", "mesh"];
+const TITLES: Record<StudioPane, string> = { input: "Input solids", adjusted: "Adjusted solids", partition: "Partitioned solid", mesh: "Hex mesh" };
 
 /** Whether the main viewer draws with WebGPU (and this browser has it). */
 export function viewerDrawsWebGpu(backend: string): boolean {
@@ -42,6 +42,7 @@ export function viewerDrawsWebGpu(backend: string): boolean {
 export default function PartitionPanes() {
   const backend = usePerfStore((s) => s.renderBackend);
   const panes = usePartitionStore((s) => s.panes);
+  const hasAdjusted = usePartitionStore((s) => !!s.adjustedGlb);
   const hasMesh = usePartitionStore((s) => !!s.meshGlb || !!s.meshVol);
   const gpu = viewerDrawsWebGpu(backend);
   const [state, setState] = useState<"off" | "starting" | "active" | "failed">("off");
@@ -132,18 +133,20 @@ export default function PartitionPanes() {
       </div>
     );
   }
-  return <PaneWindows hosts={hosts} panes={panes} starting={state === "starting"} />;
+  return <PaneWindows hosts={hosts} panes={panes} hasAdjusted={hasAdjusted} starting={state === "starting"} />;
 }
 
-/** The three windows with splitters between them (drag; double-click resets) and a maximise
+/** The pane windows with splitters between them (drag; double-click resets) and a maximise
  *  toggle each; the layout is kept per user in this browser. */
 function PaneWindows({
   hosts,
   panes,
+  hasAdjusted,
   starting,
 }: {
   hosts: React.MutableRefObject<Partial<Record<StudioPane, HTMLDivElement | null>>>;
   panes: Readonly<Record<StudioPane, boolean>>;
+  hasAdjusted: boolean;
   starting: boolean;
 }) {
   const [prefs, setPrefs] = useState<PaneLayoutPrefs>(() => loadPaneLayout());
@@ -182,6 +185,7 @@ function PaneWindows({
             <div className={`relative min-w-0 ${at < 0 ? "hidden" : ""}`} style={at < 0 ? undefined : { flex: `${sizes[at]} 1 0` }} data-testid={`pane-${p}`}>
               <div className="absolute z-10 left-0 top-0 max-w-full flex flex-wrap items-center gap-x-2 px-2 py-0.5 text-[11px] text-gray-200 bg-gray-900/70">
                 <span>{TITLES[p]}</span>
+                {p === "adjusted" && !hasAdjusted ? <span className="text-amber-300">(not in this run)</span> : null}
                 {p === "mesh" ? <MeshPaneHeader /> : null}
                 <button className="px-1 rounded hover:bg-gray-700" title="Show what is hidden in this window" data-testid={`unhide-${p}`} onClick={() => recordViewerAction("show-all", () => showAllInPanes(p), { slices: partitionViewSlices, viewports: [paneViewport(p)] })}>
                   show all

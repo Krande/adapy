@@ -37,6 +37,8 @@ import { isSideToggleKey, savedSideHidden, setSideHidden, toggleSide, useSideHid
 import { copySelectionReference } from "./QueryPanel";
 import { CellsTab, CrevicesTab, FacesTab, GroupsTab, JournalTab, QualityTab, TABS, type TabId } from "./PartitionTabs";
 import MicroTab from "./MicroTab";
+import TracePanel from "./TracePanel";
+import { traceModeOf } from "@/utils/partition/traceView";
 import { parseCrevices } from "@/utils/partition/crevices";
 // The mesh-quality inspector registers itself in the Quality tab (qualitySeam.ts); its worker and
 // wasm module load only when it is shown.
@@ -189,6 +191,14 @@ export default function PartitionPanel() {
   // The Crevices tab only when the run's report has the field.
   const hasCrevices = usePartitionStore((s) => parseCrevices(s.feed?.report) !== null);
   const micro = usePartitionStore((s) => s.micro);
+  // The Trace tab while the display mode is a trace mode (contacts, crevices, an algorithm); picking
+  // one opens it.
+  const colourBy = usePartitionStore((s) => s.colourBy);
+  const tracing = traceModeOf(colourBy) !== null;
+  useEffect(() => {
+    if (tracing) setTab("trace");
+    else setTab((t) => (t === "trace" ? "cells" : t));
+  }, [colourBy, tracing]);
   const index = usePartitionStore((s) => s.index);
   const doc = usePartitionStore((s) => s.doc);
   const isAdmin = useIsAdmin();
@@ -290,7 +300,7 @@ export default function PartitionPanel() {
       <FeedBar />
       <Section title="Lists" open={showLists} onToggle={() => togglePref("lists")} grow>
         <div className="flex border-b border-gray-700 text-xs">
-          {TABS.filter((t) => (t.id !== "crevices" || hasCrevices) && (t.id !== "micro" || micro !== null)).map((t) => (
+          {TABS.filter((t) => (t.id !== "crevices" || hasCrevices) && (t.id !== "micro" || micro !== null) && (t.id !== "trace" || tracing)).map((t) => (
             <button key={t.id} className={`px-2 py-1 ${tab === t.id ? "bg-gray-700 text-white" : "text-gray-400 hover:text-white"}`} onClick={() => setTab(t.id)} data-testid={`tab-${t.id}`}>
               {t.id === "micro" && micro ? `Micro-features (${micro.length})` : t.label}
             </button>
@@ -298,7 +308,7 @@ export default function PartitionPanel() {
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto">
           {index ? (
-            tab === "journal" ? <JournalTab editable={editable} /> : tab === "cells" ? <CellsTab /> : tab === "faces" ? <FacesTab /> : tab === "groups" ? <GroupsTab /> : tab === "crevices" && hasCrevices ? <CrevicesTab editable={editable} /> : tab === "micro" && micro !== null ? <MicroTab editable={editable} /> : <QualityTab />
+            tab === "trace" && tracing ? <TracePanel /> : tab === "journal" ? <JournalTab editable={editable} /> : tab === "cells" ? <CellsTab /> : tab === "faces" ? <FacesTab /> : tab === "groups" ? <GroupsTab /> : tab === "crevices" && hasCrevices ? <CrevicesTab editable={editable} /> : tab === "micro" && micro !== null ? <MicroTab editable={editable} /> : <QualityTab />
           ) : (
             <div className="p-2 text-xs text-gray-400">Open a partition: its .partition.json and cells (or topology) GLB.</div>
           )}

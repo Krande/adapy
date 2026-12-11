@@ -3,7 +3,7 @@
 // partition code. The partition store keeps its own copy in step (`partitionStore.ts`).
 import { create } from "zustand";
 
-export type PartitionPaneId = "input" | "partition" | "mesh";
+export type PartitionPaneId = "input" | "adjusted" | "partition" | "mesh";
 
 export interface PartitionPanelState {
   panelOpen: boolean;
@@ -22,7 +22,7 @@ export const usePartitionPanelStore = create<PartitionPanelState>((set) => ({
   setPanelOpen: (panelOpen) => set({ panelOpen }),
   queryOpen: false,
   setQueryOpen: (queryOpen) => set({ queryOpen }),
-  panes: { input: true, partition: true, mesh: true },
+  panes: { input: true, adjusted: true, partition: true, mesh: true },
   togglePane: (p) =>
     set((s) => {
       const panes = { ...s.panes, [p]: !s.panes[p] };

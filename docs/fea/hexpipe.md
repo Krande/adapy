@@ -1,0 +1,319 @@
+# Hex partition and mesher (`ada.fem.hexpipe`)
+
+`ada.fem.hexpipe` partitions plate and solid assemblies into sweepable cells and sweeps
+conformal hex meshes through them. The steps are: reconstruct the input bodies, partition each
+body, make the cells conformal across bodies, mesh, then refine where the mesher refuses. All
+geometry goes through the `ada.cad` CadBackend. gmsh is used only by the mesher.
+
+The package is being ported in stages. Present so far:
+
+| module | what it holds |
+|---|---|
+| `hexpipe.models` | the typed stage data, as frozen dataclasses with a JSON round trip: `Body`, `Cell`, `PlateCells`, `Cut` (with its `CutSource`), `Adjustment`, `Veto`, `Interface`, `MeshReport`, `RefineRound`, `RunResult` |
+| `hexpipe.config` | `HexPipeConfig`: every setting, in the sections `kernel`, `reconstruct`, `partition`, `conform`, `classify`, `mesh`, `refine` and `report` |
+| `hexpipe.adjust.journal` | the user's journal (`ada.hexpipe/partition-feedback@1` documents and geometry-op lists), parsed into typed ops and sorted into a `JournalPlan` per stage |
+| `hexpipe.store` | the `FeedStore` protocol (one case's runs, excludes, journal and geometry ops) and `DirFeedStore`, the feed folder |
+
+The stage packages (`geom`, `input`, `classify`, `partition`, `conform`, `mesh`, `report`) are
+still empty.
+
+## Configuration
+
+```python
+from ada.fem.hexpipe import HexPipeConfig
+
+cfg = HexPipeConfig()                                     # the reference defaults
+cfg = cfg.replace(mesh={"element_size": 0.02}, refine={"rounds": 2})
+data = cfg.to_dict()                                      # nested plain dict (JSON-safe)
+assert HexPipeConfig.from_dict(data) == cfg
+```
+
+The pipeline never reads environment variables. `HexPipeConfig.from_env(environ=None)` is the
+only place that does. It maps the prototype's legacy switches onto the fields, so a run set up
+with the old variables can be reproduced and compared. Each field names its legacy switch in
+`metadata["env"]`, and `ada.fem.hexpipe.config.LEGACY_ENV` maps the switch to its
+`(section, field)`. Some examples:
+
+| legacy switch | field |
+|---|---|
+| `HEXPIPE_BACKEND`, `CAE_NATIVE*`, `CAE_SAFE`, `NC_*` | `kernel.*` |
+| `HEXPIPE_FUZZY`, `HEXPIPE_CONTACT`, `HEXPIPE_HEAL`, `RC_*` | `reconstruct.*` (`RC_TOL` -> `reconstruct.tol`) |
+| `CAE_PAR_SWEEP_ROUNDS`, `CAE_MIRROR*`, `CAE_SOLID_LEVEL*`, `CAE_SMALL_PLATE*` | `partition.*` |
+| `CAE_IMPRINT_*`, `CAE_FILL_*`, `CAE_FUZZY*` | `conform.*` |
+| `CAE_MESH_SIZE`, `CAE_MESH_LAYERS`, `TOPO_*` | `mesh.element_size`, `mesh.min_layers`, `mesh.*` |
+| `HEXPIPE_REFINE_ROUNDS` / `_SECONDS` / `_PATIENCE`, `CAE_REFINE_MIN*` | `refine.*` |
+| `CAE_DUMP`, `CAE_PROGRESS`, `NC_TRACE` | `report.*` |
+
+Values parse by the field's type. A boolean accepts `1/0`, `true/false`, `yes/no` and `on/off`.
+A tuple takes a comma list or a JSON list. An empty value gives `None` for an optional field.
+Where two switches feed one field, the later one wins (`TOPO_VT` over `CAE_MESH_VT`).
+
+Switches for parts that are not ported are not carried. These are the closure, cellbuild, glue,
+patch weld, contact extension and the per-plate split loop, plus dead modes, debug switches and
+run plumbing (paths, restart state, journal transport). `DROPPED_ENV` lists them by reason.
+
+## Journal
+
+```python
+from ada.fem.hexpipe.adjust.journal import apply_journal, latest_feedback
+from ada.fem.hexpipe.store import DirFeedStore
+
+store = DirFeedStore(feed_dir)
+run_id, docs = latest_feedback(store)          # [(name, document)] of the newest run
+plan = apply_journal(docs + [("geom_ops.json", store.read_geom_ops())])
+plan.geom_ops, plan.vetoes, plan.plane_cuts    # what each stage consumes
+plan.rows                                      # per op: queued for a stage, or skipped and why
+```
+
+The journal works on documents, not folders. Every op keeps its raw form, so
+`JournalDocument.to_dict()` returns the input unchanged. Entities are referenced by locator
+(a point), never by a run's ids.
+
+## Kernel facade and classifiers
+
+```python
+from ada.fem.hexpipe.geom.facade import Kernel
+from ada.fem.hexpipe.classify.topology import CellTopology
+from ada.fem.hexpipe.classify.topo_sweep import classify_rounds
+from ada.fem.hexpipe.classify.cell_classify import classify_cell
+
+kernel = Kernel("adacpp")                               # or "occ"; Kernel(kernel.name) in a worker
+topo = CellTopology.from_dict(kernel.cell_topology(cells))
+vt, sweepable, why_not, merges, records = classify_rounds(
+    topo, {i: (sweep_dir, i, None) for i in topo.cells}, None, tol=1e-3, lsize=0.05, element_size=0.05, min_layers=2)
+classify_cell(cell)   # one cell in the topology@1 shape: technique, permitted, reasons
+```
+
+`Kernel.cell_topology` returns the `ada.hexpipe/cell-topology@1` document: the `ada.topo@1`
+tables plus what the sweep tests sample from the kernel (edge kinds, ends and lengths, face
+normals, the inside probes of each face). A face between two cells has one id in both. The
+classifiers import no kernel; they work on that document only.
+
+There is one sweep engine (`classify.topo_sweep`). The mesher and the partitioner read a cell with
+the `MESHER` rule; `classify_cell`, whose TypeScript port runs in the viewer on the same golden
+cases (`cell-classify-cases@3`), reads it with `SPEC_V3`. A `SweepRule` lists the few points where
+the two readings differ: how face roles are found (inside probes and normal samples, or one normal
+per face), the line test of the virtual topology, when a closed edge collapses, and the stacked-side
+and open-gap repairs of the mesher.
+## Partition rules
+
+```python
+from ada.fem.hexpipe.config import HexPipeConfig
+from ada.fem.hexpipe.partition.plate_job import PlateJob, run_plate_job
+
+job = PlateJob("plate", brep_texts, sweep_dir=(0, 0, 1), refine_cuts=proposals, mirror_cuts=twin_cuts)
+res = run_plate_job(job, "adacpp", HexPipeConfig())    # res.cells: BREP text per cell; res.stats["cuts"]
+```
+
+One body is partitioned in one process: its cells go into the backend's `PartitionState`, the
+rules cut them, and the job hands the cells back as BREP text. Every kernel call goes through the
+`Kernel` facade and `PartitionState`, so the rules run unchanged on any `CadBackend`. A job that
+changes the body's volume by more than `PartitionConfig.phase_vol_rtol` raises; the caller keeps
+the old cells.
+
+The rules, in the order a sweep job runs them (`partition.rules`):
+
+| rule | cuts | settings |
+| --- | --- | --- |
+| `solid_levels` | a body without a sweep direction that is a layered prism: planes normal to its axis where a side face ends inside a cell | `solid_level_*` |
+| `refine` | the mesher's cut proposals for the cells it refused (whole plane, or a local rectangle with an `extent`) | `RefineConfig` |
+| `mirror` | the mirror twin's cuts, mirrored (`find_mirror_pairs`, `mirror_cut`) | `mirror_*`, `sweep_min` |
+| `sweep_loop` | per cell that is not a sweepable prism: cusp cuts, arc-block planes, cap-defect planes | `sweep_iters`, `sweep_min`, `arc_cuts`, `cusp_cuts`, `cusp_*`, `opt_budget`, `loop_seconds` |
+| `mesher_loop` | the cells the mesher's own classification refuses: side-face islands and steps, unmatched cap imprints, sharp cap corners | `side_*`, `cap_*`, `MeshConfig` sizes |
+| `journal` | the journal's `extend_face` planes and `partition_cells_by_plane` cuts (phase `"journal"`) | `extend_min` |
+
+Each cut is recorded in `stats["cuts"]` with its plane, the points of its section pieces (where a
+mirror twin finds its cells) and a stable algorithm id in the `algorithm` field
+(`partition.split.ALGORITHMS`, e.g. `partition.sweep_loop.arc_vertex`,
+`partition.mesher_loop.cap_corner`, `partition.refine.mesh_quality`).
+
+Candidates are tried in the order the cell's BREP lists its faces and edges, with an edge's ends in
+curve-parameter order. Ellipse and spline edges are sampled through the backend's curve evaluator
+(`CadBackend.edge_samples`); a backend without one raises `NotImplementedError` for such cells.
+Candidates are tried in that order, except where they tie: the planes at one arc's two ends (and at
+its extreme points), and cap planes of equal score and edge length. Their order is only the
+orientation of an edge, so tied candidates are ranked by a trial split: the plane whose pieces
+sweep (prisms along the sweep direction) first, then the one with fewer pieces; the first on a
+tie. The trials are reported in `stats["tie_breaks"]`.
+
+## Conformity and the scheduler
+
+The bodies are partitioned together by `partition.scheduler.partition(bodies, kernel, cfg, ...)`.
+The state is `{body: its cells as one BREP text}` (`Kernel.cells_to_brep`, so a face two cells share
+stays one face). Each phase runs one job per body in a process pool (`PartitionConfig.procs`,
+default half the CPUs, 2 to 24; `procs=1` or a pool that cannot start runs them in the calling
+process) and takes the results in body-name order, so the run is the same with any pool size:
+
+1. `fuse` (a fresh run): each body imprinted by its neighbours (`conform.imprint`);
+2. `journal`: the journal's extend-face planes and plane cuts, then an imprint of the bodies cut;
+3. `sweep` rounds (`sweep_rounds`): the plate jobs above, then an imprint of the bodies cut and
+   their neighbours; only those sweep again (`sweep_dirty`). Mirror twins take each other's cuts;
+   small bodies (`small_plate`) get at most `small_plate_cuts` optional cuts over all rounds.
+
+A worker that fails or runs over `worker_seconds` leaves its body as it was (`stats["par_failed"]`).
+
+The imprint (`conform.imprint.run_imprint`) fuses a body's cells with its neighbours' on copies
+first (exact, the run's fuzzy value, then `fuzzy_wide` times it) and keeps the first result that
+shares a face with the neighbour; results that lose volume, open a shell or blow tolerances up
+(`tol_accept`) are refused. The fallbacks are an imprint of the neighbour's faces and the sketch fill
+(`conform.slivers.sketch_fill`). An overlap goes to the better-ranked body. The rank
+(`scheduler.rank_bodies`) is geometric: volume at 3 significant digits, then box diagonal and
+centre at 1 mm, then the name, so near-equal bodies keep their order when the inputs move by
+microns. Micro cells left by an imprint (`sliver_cell`) are fused into their largest face neighbour
+or removed.
+
+Every conformity change is recorded with an algorithm id (`conform.ALGORITHMS`) that is a group of
+the partition trace: `conform_imprint` (kinds `imprint`, `imprint_fuzzy`, `face_imprint`,
+`imprint_failed`), `conform_overlap` (`overlap_given`), `conform_slivers` (`sliver_cell_merged`,
+`sliver_cell_removed`) and `sketch_fill`. The partition rules' own ids (`partition.sweep_loop.cusp`, `partition.refine.<source>` ...) are grouped by rule family (`partition_sweep_loop`, `partition_mesher_loop`, `partition_solid_levels`, `partition_mirror`, `partition_refine`, `partition_journal`, `partition_refused`; `partition_trace.algorithm_group`, the exact id kept as `algorithm_id`). A report's `cuts` and `conform` lists are traced with the other change records.
+
+`conform.interfaces.check_interfaces(kernel, cells, tol)` checks the result: coplanar planar faces
+of two bodies that overlap must have the same vertex set (`interface_summary` gives the touching
+pairs and those with a mismatched face).
+
+The conformity verbs on `CadBackend` are `copy_shapes`, `fuse_unify`, `serialize_cells` and
+`deserialize_cells`; `PartitionState` adds `has`, `remove`, `replace`, `bbox`, `centroid`,
+`shared_face_area`, `face_count` and `face_area`.
+
+## Mesh
+
+`mesh.mesh_cells(bodies, kernel, cfg, dirs=..., thickness=..., vetoed=...)` meshes the cells of
+`{body: its cells as one BREP text, or shapes}` into a `HexMesh` (second order by default:
+hex20 and wedge15; `MeshConfig.order = 1` gives hex8 and wedge6; `mesh.export.write_inp` writes
+an Abaqus input). gmsh is the mesher only: it is started in `mesh.gmsh_session` and nowhere else.
+The CAD backend answers every geometric question: the shared cell topology
+(`Kernel.cell_topology`), curve samples (`CadBackend.edge_samples`; ada-cpp evaluates every curve
+type natively from 0.57) and point classification.
+
+Each cell is read with the `MESHER` sweep rule (`classify.topo_sweep`, the virtual topology of
+`MeshConfig.vt`), its edges are seeded so that every side face balances, and the side faces are
+structured before any cap is meshed. A swept cell's source cap is meshed free by gmsh
+(`surface_algorithm`, `recombine_algorithm`) and swept layer by layer to the target cap; a cap a
+neighbour has meshed already is reused node for node. A cell whose swept elements fail the quality
+gate (`min_scaled_jacobian`, `max_aspect_ratio`) is tried again from the other cap and then, with
+`cell_retry`, with the cap's bad elements repaired, another algorithm and a triangle cap
+(`cell_retry_tri`).
+
+gmsh's free cap mesh depends on how the cap is handed to it: the order in which the curves are
+made, their sense, where each loop starts and the plane's origin. These all follow the geometry,
+not the cells' order or ids: curves are made in a canonical geometric order and sense, loops run
+counter-clockwise from their first curve, and the origin is the smallest boundary node. So the mesh
+is the same for any order of the bodies and cells. Builds of the same gmsh version can still mesh
+the same cap differently (the PyPI wheel and the conda-forge build of 4.15.2 do), so compare meshes
+from one gmsh build only.
+
+A cell the mesher cannot mesh is left out and recorded as `mesh.refused.<class>`
+(`REFUSAL_CLASSES`: `no_direction`, `topology`, `seed_cycle`, `seed`, `quality`, `caps`,
+`nonconformal`, ...). With `refine_cuts` it proposes cuts for the cell (`mesh.refine.<source>`),
+which the refine rounds apply. Retries, flips and cap fallbacks have their own ids
+(`mesh.retry.*`, `mesh.sweep.flip`, `mesh.cap.recombine_fallback`). The mesh records are traced with
+the partition records (`mesh_sweep`, `mesh_cap`, `mesh_retry`, `mesh_refused`, `mesh_refine`).
+
+After meshing, a strict node check runs (`MeshConfig.interface_check`):
+
+| mode | an element face has no partner when |
+|---|---|
+| `geometric` (default) | it is used by one element only and its outside (a small step off the face) lies in another meshed cell |
+| `shared_face` | it lies on a face two meshed cells share in the topology (on both cells' boundaries and on that face) and is used by one element only; cells whose touching faces are not shared (not glued) are not checked |
+
+Of two cells whose shared face does not match node for node, the smaller one is taken out of the
+mesh (`nonconformal`), and the check is made again. `geometric` can find cracks between cells that
+touch without being glued, so it can remove more cells than `shared_face`. The report's
+`interface_mesh_check` gives the faces two meshed cells share, the pairs and the faces without a
+partner.
+
+Holes that are a single closed edge (a full circle) are kept in the cap, and the hole's
+cylindrical face is a side face with its seam. A cell with such a hole is meshed when the sweep
+gives good elements. If not, it is refused for quality and the mesher proposes cuts.
+
+## Input reconstruction and geometry builders
+
+```python
+from ada.fem.hexpipe.config import HexPipeConfig
+from ada.fem.hexpipe.fixtures import stiffened_panel
+from ada.fem.hexpipe.geom.facade import Kernel
+from ada.fem.hexpipe.input import reconstruct_input
+
+res = reconstruct_input(stiffened_panel(), [], Kernel("adacpp"), HexPipeConfig())
+# res.bodies, res.cell_breps, res.adjustments, res.checks, res.extend_planes
+```
+
+`geom.outline` turns corner lists `(x, y[, r])` (with fillets, short-edge merging, collinear drop,
+center arcs and near-contact cleaning) into 2D `Loop`s. `input.build` extrudes `PlateSpec`s,
+extends cutters past coplanar host faces, cuts them, optionally removes cut slivers, and validates
+`SolidSpec`s — all through `CadBackend`.
+
+`input.reconstruct_input` runs the ordered reconstruction pipeline:
+
+1. **Spec-level snaps and projections (`input.snaps`, `input.projections`):**
+   - `orientation_snaps` rotates nearly perpendicular plates (`<= perp`) about a contact-preserving
+     pivot;
+   - `journal_spec_ops` applies user `make_coplanar` / `trim_by_plane` ops at spec level first (and
+     re-asserts them last);
+   - `plane_snaps` aligns parallel mid-planes and laps within `tol`;
+   - `tee_projections` projects outline corners onto perpendicular face planes (`gap_closure`,
+     `overlap_trim`, `corner_intersection`, `edge_snap`);
+   - `edge_align` aligns outline edges onto through-thickness corner-edge lines of larger plates;
+   - `angled_projections` handles two-sided `kink_extension` and one-sided `angled_projection`
+     (journal ops first, then automatic);
+   - `vertex_snaps` slides footprint corners along contact lines onto partner key points;
+   - `cleanup_outlines` drops coincident and collinear vertices.
+2. **Build, refit, condition, and body-level journal ops:**
+   - `build_bodies` builds the adjusted specs;
+   - `input.refit` (`faceted`, `fit_exact`) rebuilds faceted circular chains on layered prisms into
+     exact circular arcs;
+   - `input.condition` (`condition_inputs`) tightens left-over tolerances, drops micro/degenerate
+     solids, self-fills bad-tolerance regions via `conform.slivers.sketch_fill`, and unites a body's
+     own overlapping solids;
+   - `adjust.geomops` (`apply_geom_ops`) applies body-level `make_coplanar`, `extend_face` (with
+     optional mirror and weld fill) and `trim_by_plane`. `adjust.weld` (`weld_grind`, `kink_split`,
+     `angled_pairs`) and `adjust.vcrevice` (`fill_vcrevices`) provide the weld/kink and V-crevice
+     body operations behind `CadBackend`.
+3. **One-part assembly and contact check (`input.overlaps`, `input.assemble`, `input.contacts`):**
+   - `single_part` trims kink overshoots (`kink_trim`), splits thicker centred parallel plates at
+     thinner partners' faces (`layer_split`), fragments all bodies into one shared-face part, cuts
+     design overlaps (`resolve_overlaps`), drops degenerate zero-volume lenses, and reports manifold
+     and volume checks;
+   - `contact_check` verifies that no unmodified input contact opened into a gap (both pair-level
+     and locally at contact sites for rigidly moved bodies).
+
+`fixtures.py` provides the four synthetic gate assemblies (`stiffened_panel`, `gusset_brace`,
+`tube_stub`, `tapered_splice`) built solely through `Kernel`.
+
+## Pipeline, reporting and CLI
+
+`ada.fem.hexpipe.run(plates, solids=(), cfg=None, ...)` orchestrates the complete pipeline:
+
+```python
+from ada.fem.hexpipe import HexPipeConfig, run
+from ada.fem.hexpipe.fixtures import stiffened_panel
+from ada.fem.hexpipe.report import publish_run
+from ada.fem.hexpipe.store import DirFeedStore
+
+out = run(stiffened_panel(), cfg=HexPipeConfig())
+pub = publish_run(out, DirFeedStore("feed"), tag="panel", validate_step=True)
+```
+
+1. **Input & exclusions (`pipeline.py`):** resolves `ada.hexpipe/excludes@1` entries and optional
+   `subset` filters, builds raw bodies for per-body volume accounting, and runs either
+   `input.reconstruct_input` (`reconstruct.input = "reconstructed"`) or `input.build_bodies` with
+   optional `adjust.geomops`, `adjust.vcrevice`, and `adjust.coplanar.snap_coplanar` (`"asgiven"`).
+2. **Partition, mesh, and refine loop (`pipeline.py`):** detects mirror twins
+   (`partition.rules.mirror.find_mirror_pairs`), runs `partition.scheduler.partition` and
+   `mesh.mesher.mesh_cells`, then iterates up to `refine.rounds` refinement passes using the
+   mesher's refusal cut proposals (`best-of` meshed volume fraction, continuing up to
+   `refine.patience` non-improving rounds within `refine.seconds`). Runs the strict interface check
+   and per-body volume accounting on the kept round.
+3. **Feed publishing, STEP export, and validity (`report/`):**
+   - `report.publish.publish_run` writes the `ada.comms.rest.partition_feed` contract files through
+     `FeedStore` (`partition.json` with unified topology IDs and `classify_cell` annotations,
+     `topo.glb` via `ada.cadit.topo_glb`, `input.glb`, `mesh.npz`, `mesh.glb`, `mesh.vol.bin` in
+     `ada.hexpipe/mesh-vol@1` format, `report.json` trace-annotated via
+     `ada.comms.rest.partition_trace.annotate_report`, and `DONE` last).
+   - `report.step` exports named AP214 STEP files (`input.step`, `input_regularised.step`,
+     `input_all.step`) through `CadBackend.write_step` with optional single-level assembly
+     flattening and round-trip verification.
+   - `report.validity` implements `input_validity@2` checks and safe tolerance tightening through
+     `CadBackend` (no gmsh imports).
+4. **CLI (`cli.py`):** `python -m ada.fem.hexpipe.cli --fixture stiffened_panel --feed-dir <dir> --publish`
+   (or `--specs <path.json|pkl>`, `--config <cfg.json>`, `--from-env` via `HexPipeConfig.from_env()`).
