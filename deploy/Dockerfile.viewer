@@ -55,13 +55,14 @@
 # export in the browser writes every element class natively; 0.53.0 adds level 3 (adacpp#99: CSG
 # primitives, mapped instances, face sets). 0.54.1 meshes a boolean about a local origin
 # (adacpp#102), so a far-from-origin opening no longer empties its host. 0.57.0 adds the partition
-# state, face/edge sampling, and BREP utilities used by hexpipe (adacpp#103-#105).
+# state, face/edge sampling, and BREP utilities used by hexpipe (adacpp#103-#105). 0.58.0 adds
+# batch `replace_face_planes`, `balance_sweep_seeds`, and `unify_coplanar_faces` (adacpp#106).
 #
 # KEEP IN STEP WITH `ada-cpp` in pixi.toml, so the module running in the browser
 # and the package in the conda envs are the same adacpp release. They drifted
 # once already (this said 0.25.3 while pixi.toml had moved to 0.29), which is
 # survivable only until the browser needs a verb the older base lacks.
-ARG ADACPP_BASE_IMAGE=ghcr.io/krande/adacpp-wasm-base:0.57.0
+ARG ADACPP_BASE_IMAGE=ghcr.io/krande/adacpp-wasm-base:0.58.0
 FROM ${ADACPP_BASE_IMAGE} AS adacpp-wheel
 
 # Stage 0b: build the pure-python adapy wheel for pyodide. The browser

@@ -431,7 +431,8 @@ test-compat = { cmd = "pytest tests -m pyocc --ignore=tests/profiling --ignore=t
 # same release's wasm build of this same code. 0.54.1 (adacpp#102): a boolean is meshed about a
 # local origin, so an opening hundreds of metres from the origin no longer empties its host.
 # 0.57: native `edge_samples` (curve evaluation for splines/ellipses in the hexpipe mesher).
-ada-cpp = ">=0.57,<0.58"
+# 0.58 (adacpp#106): batch `replace_face_planes`, `balance_sweep_seeds`, `unify_coplanar_faces`.
+ada-cpp = ">=0.58,<0.59"
 
 # ada-cpp CAD backend (AdacppBackend) with ADAPY_CAD_BACKEND=adacpp set explicitly --
 # native CPython build of the wasm-capable kernel. Brings its own occt (8.0.1 since the
@@ -533,7 +534,8 @@ ada-cpp = ">=0.57,<0.58"
 # 0.52 (adacpp#97, #98): IFC writer records, level 2. REQUIRED for the same reason as 0.48: the
 # native writer, the default-writer gate and the two-writer parity test all read
 # `ifc_writer_records_version()`. 0.53 (adacpp#99): level 3, the native writer's default level.
-ada-cpp = ">=0.57,<0.58"
+# 0.58 (adacpp#106): batch `replace_face_planes`, `balance_sweep_seeds`, `unify_coplanar_faces`.
+ada-cpp = ">=0.58,<0.59"
 
 [feature.adacpp.activation.env]
 ADAPY_CAD_BACKEND = "adacpp"
