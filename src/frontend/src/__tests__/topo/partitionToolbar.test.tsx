@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { PaneToggles } from "@/components/partition/PartitionToolbar";
+import { OpacityControl, PaneToggles } from "@/components/partition/PartitionToolbar";
 import { CORE_COMMAND_IDS } from "@/layout/coreCommandIds";
 import { CORE_PANEL_IDS } from "@/layout/corePanelIds";
 import { desktopMenus, menuCommandIds } from "@/layout/desktop/desktopMenus";
@@ -43,5 +43,25 @@ describe("the pane toggles", () => {
     }
     const without = menuCommandIds(desktopMenus({ modes: [{ id: Mode.TopologyOutput }], workspaces: [], shells: [], themes: [] }));
     assert.ok(!without.includes(CORE_COMMAND_IDS.partitionPaneInput));
+  });
+});
+
+describe("the 3D geometry opacity control", () => {
+  it("renders toggle + slider reflecting store opacity state and keeps opacity across feed runs", () => {
+    const offHtml = renderToStaticMarkup(React.createElement(OpacityControl, { translucent: false, opacity: 0.3, onToggle: () => {}, onOpacity: () => {} }));
+    assert.match(offHtml, /aria-pressed="false"[^>]*data-testid="opacity-toggle"/);
+    assert.match(offHtml, /data-testid="opacity-slider"/);
+    assert.match(offHtml, /data-testid="opacity-value">100%</);
+
+    const onHtml = renderToStaticMarkup(React.createElement(OpacityControl, { translucent: true, opacity: 0.35, onToggle: () => {}, onOpacity: () => {} }));
+    assert.match(onHtml, /aria-pressed="true"[^>]*data-testid="opacity-toggle"/);
+    assert.match(onHtml, /data-testid="opacity-value">35%</);
+
+    usePartitionStore.getState().set({ translucent: true, opacity: 0.25 });
+    assert.equal(usePartitionStore.getState().translucent, true);
+    assert.equal(usePartitionStore.getState().opacity, 0.25);
+    usePartitionStore.getState().open({ key: "feed:r2", glb: cellsGlb(TWO_CELLS.map((b, i) => ({ name: `j/${i}/sweep`, positions: boxSoup(b) }))), feed: { runId: "r2", report: null } });
+    assert.equal(usePartitionStore.getState().translucent, true);
+    assert.equal(usePartitionStore.getState().opacity, 0.25);
   });
 });

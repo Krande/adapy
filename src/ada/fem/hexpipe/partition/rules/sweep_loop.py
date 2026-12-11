@@ -11,6 +11,8 @@ import time
 
 import numpy as np
 
+from ...classify.prism import analyse as _analyse_prism
+from ...classify.topo_sweep import SIDE_TILT_DEG
 from ..features import CellGeom, arc_features, cap_features, cusp_features
 from ..split import (
     ALGORITHMS,
@@ -224,6 +226,31 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
                 fs_ = plane_section(kernel, shape, p0, n, mid, st)
                 if not fs_:
                     continue
+                # Guard: never slice off a capless mild-bevel wedge along du when the parent cell
+                # has both bottom and top caps (such wedges cannot sweep along du and imprint slivers).
+                if abs(float(n @ du)) < 1e-3:
+                    pr_parent = _analyse_prism(
+                        cg.topo, 0, du, side_tilt_deg=SIDE_TILT_DEG, match=False, topo_fallback=False
+                    )
+                    if pr_parent.bottom and pr_parent.top:
+                        tr_w = state.split(cell, fs_, True, MIN_RELATIVE_PIECE)
+                        if tr_w.ok and len(tr_w.shapes) >= 2:
+                            makes_bevel_sliver = False
+                            for s_p in tr_w.shapes:
+                                pr_s = _analyse_prism(
+                                    CellGeom(kernel, s_p).topo,
+                                    0,
+                                    du,
+                                    side_tilt_deg=SIDE_TILT_DEG,
+                                    match=False,
+                                    topo_fallback=False,
+                                )
+                                if (not pr_s.bottom or not pr_s.top) and not pr_s.bad:
+                                    makes_bevel_sliver = True
+                                    break
+                            if makes_bevel_sliver:
+                                ss["thin_rejects"] += 1
+                                continue
                 at_ = kernel.inside_point(shape)
                 sps_ = section_points(kernel, fs_)
                 pieces, touched = split(state, cell, fs_, st, MIN_RELATIVE_PIECE)

@@ -1951,7 +1951,18 @@ export class NativeScene {
                 else if (tKeep && !keptByFade && !tKeep.has(model.table.ids[object])) {
                     states[i * 2 + 1] = SegmentFlag.Hidden;
                     if (tGhost) {
-                        tGhost[i * 2 + 1] = 0;
+                        if (anyMarked && this.marks.has(id)) {
+                            tGhost[i * 2] = this.marks.get(id)!;
+                            tGhost[i * 2 + 1] = SegmentFlag.Matte;
+                        } else if (anySelected && this.selected.has(id)) {
+                            tGhost[i * 2] = SELECTED;
+                            tGhost[i * 2 + 1] = SegmentFlag.Matte;
+                        } else if (colors && colors[object]) {
+                            tGhost[i * 2] = colors[object];
+                            tGhost[i * 2 + 1] = 0;
+                        } else {
+                            tGhost[i * 2 + 1] = 0;
+                        }
                         tGhosted++;
                     }
                 } else if (outline) continue;

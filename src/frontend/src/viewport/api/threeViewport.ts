@@ -21,7 +21,7 @@ import {createThreeResultMesh} from "@/utils/scene/fea/threeResultLayer";
 import {recordViewerAction} from "@/utils/scene/viewerHistory";
 import {captureThreeState, restoreThreeState, threeStateChange} from "@/utils/scene/threeViewportState";
 import {captureThreeObjectColors, restoreThreeObjectColors, setThreeObjectColors, setThreeObjectMarks, threeObjectColorCount} from "@/utils/scene/threeObjectColors";
-import {setThreeObjectFade} from "@/utils/scene/threeObjectFade";
+import {setThreeObjectFade, setThreeTransparentView} from "@/utils/scene/threeObjectFade";
 import {recordObjectColors} from "./objectColors";
 import {RangeSet, rangesInCameraRect, rangesInWorldBox, threeSelectionBounds} from "@/utils/bboxSelection/threeBoxSelection";
 import {rangesCentroidWorld} from "@/utils/viewer/pipeTrace";
@@ -258,6 +258,8 @@ export function createThreeViewport(h: ThreeViewportHandles): ViewportApi {
         setObjectMarks: setThreeObjectMarks,
         // Fading: the meshes' hidden slot drawn as a ghost (utils/scene/threeObjectFade.ts).
         setObjectFade: setThreeObjectFade,
+        // Transparent view: each object in its own colour at custom opacity (utils/scene/threeObjectFade.ts).
+        setTransparentView: setThreeTransparentView,
         // Undo: the hidden ranges per mesh and the selection store, as the history noted them itself
         // before it asked the viewport (utils/scene/threeViewportState.ts).
         captureState: captureThreeState,

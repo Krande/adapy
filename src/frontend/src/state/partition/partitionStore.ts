@@ -124,6 +124,9 @@ export interface PartitionState {
   /** Id labels for the selection; `labelsAll` also labels every edge and vertex of shown cells. */
   labels: boolean;
   labelsAll: boolean;
+  /** Translucent 3D geometry mode (0.05..1) so internal cell-partition edges stay readable. */
+  translucent: boolean;
+  opacity: number;
   /** Global toggle for shortened "Copy reference" output (persisted in localStorage). */
   compactRefs: boolean;
   setCompactRefs: (compact: boolean) => void;
@@ -174,7 +177,7 @@ export interface PartitionState {
   setView: (view: CellView) => void;
   setColourBy: (c: ColourBy) => void;
   togglePane: (p: PaneId) => void;
-  set: (patch: Partial<Pick<PartitionState, "linkCamera" | "linkSelection" | "labels" | "labelsAll" | "excludes" | "selectIgnored" | "inputSelection">>) => void;
+  set: (patch: Partial<Pick<PartitionState, "linkCamera" | "linkSelection" | "labels" | "labelsAll" | "translucent" | "opacity" | "excludes" | "selectIgnored" | "inputSelection">>) => void;
   /** The stored text, stamped for `who`. */
   serialise: (who: { sub: string | null; email: string | null }) => string | null;
   markSaved: (doc: PartitionDoc) => void;
@@ -206,6 +209,8 @@ const initial = {
   linkSelection: true,
   labels: true,
   labelsAll: false,
+  translucent: false,
+  opacity: 0.3,
   compactRefs: loadCompactRefs(),
   frame: null,
   inputGlb: null,
@@ -334,9 +339,11 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
           // A new run of the same feed keeps how it is looked at.
           ...(feed && keep.feed ? { panes: keep.panes, colourBy: keep.colourBy, labels: keep.labels, linkSelection: keep.linkSelection } : {}),
           panes: usePartitionPanelStore.getState().panes,
-          // The Show group's choices are the viewer's own, kept across runs.
+          // The Show group's choices and opacity view are the viewer's own, kept across runs.
           show: keep.show,
           labels: keep.show.labels,
+          translucent: keep.translucent,
+          opacity: keep.opacity,
           ...(keep.show.checkColours ? { colourBy: "check" as ColourBy } : {}),
           excludes: keep.excludes,
           selectIgnored: keep.selectIgnored,

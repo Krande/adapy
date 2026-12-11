@@ -108,6 +108,7 @@ export class CustomBatchedMesh extends THREE.Mesh {
      *  nothing to make translucent" -- an all-beam structure, say); null is "off". Set by
      *  ``setTransparentView``, read by ``updateGroups``. */
     private transparentRangeIds: ReadonlySet<string> | null = null;
+    private transparentViewOpacity: number = 0.3;
     /** Transparent-view picking: ranges this mesh's PICKER should treat as a gap for its next sync only --
      *  never the real materials/groups. Set for the length of one retry pick (``setPickExcluded``)
      *  so "click through a transparent plate" can ask "what, if anything, is behind it" without
@@ -1237,9 +1238,18 @@ export class CustomBatchedMesh extends THREE.Mesh {
      * (checked first in `updateGroups`), and Transparent view must show each object's real
      * colour, not a de-emphasising grey.
      */
-    public setTransparentView(ids: ReadonlySet<string> | null): void {
+    public setTransparentView(ids: ReadonlySet<string> | null, opacity?: number): void {
         this.transparentRangeIds = ids;
+        this.transparentViewOpacity = opacity !== undefined && Number.isFinite(opacity)
+            ? Math.max(0, Math.min(1, opacity))
+            : CustomBatchedMesh.TRANSPARENT_VIEW_OPACITY;
+        this.renderStateVersion++;
         this.updateGroups();
+    }
+
+    /** Opacity used by the Transparent-view slot (0..1; defaults to TRANSPARENT_VIEW_OPACITY). */
+    public getTransparentViewOpacity(): number {
+        return this.transparentViewOpacity;
     }
 
     /** Whether `id` is drawn by the Transparent-view slot right now. Used by the pointer handler
@@ -1282,7 +1292,7 @@ export class CustomBatchedMesh extends THREE.Mesh {
         mat.transparent = true;
         mat.depthWrite = false;
         mat.side = THREE.DoubleSide;
-        (mat as THREE.Material & {opacity?: number}).opacity = CustomBatchedMesh.TRANSPARENT_VIEW_OPACITY;
+        (mat as THREE.Material & {opacity?: number}).opacity = this.transparentViewOpacity;
         mat.needsUpdate = true;
     }
 

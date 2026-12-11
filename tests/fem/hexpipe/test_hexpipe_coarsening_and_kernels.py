@@ -1426,3 +1426,86 @@ def test_export_nonmanifold_partition_prefers_exact_glue(kernel, tmp_path):
     assert res["all_cells_closed"] is True
     assert res["multi_faces"] == 0
     assert res["shared_internal_faces"] >= 3
+
+
+def test_solid_levels_clusters_thin_skin_steps(kernel):
+    """When two side-face levels lie within 2.5 mm of each other on a taller prismatic solid,
+    solid_level_cuts clusters them and keeps the heavier level instead of slicing a thin skin."""
+    from ada.fem.hexpipe.conform.imprint import _fuse
+    from ada.fem.hexpipe.partition.rules.solid_levels import solid_level_cuts
+
+    bk = kernel.backend
+
+    def _box(dx, dy, dz, x0=0.0, y0=0.0, z0=0.0):
+        m = np.eye(4)
+        m[:3, 3] = [x0 + dx / 2.0, y0 + dy / 2.0, z0 + dz / 2.0]
+        return bk.transform(bk.make_box(dx, dy, dz), m)
+
+    # Cylinder along Z (z in [0, 0.40]) so Z is the unique prism axis:
+    # wide 25 mm plate at z in [0.1875, 0.2125], narrow 20 mm tab at z in [0.19, 0.21].
+    from ada.geom.booleans import BoolOpEnum
+
+    cyl = bk.make_cylinder(0.15, 0.40)
+    wide = bk.boolean(BoolOpEnum.DIFFERENCE, _box(0.20, 0.28, 0.025, 0.10, -0.14, 0.1875), cyl)
+    narrow = bk.boolean(BoolOpEnum.DIFFERENCE, _box(0.20, 0.06, 0.020, -0.30, -0.03, 0.1900), cyl)
+    sols, _ = _fuse(kernel, [cyl, wide, narrow], 0.0)
+    mp = kernel.mass_props(sols)
+    cyl_s = next(s for s, c in zip(sols, mp.centroids) if abs(float(c[0])) < 0.05)
+
+    state = bk.partition_state([cyl_s], 0.0)
+    st: dict = {}
+    solid_level_cuts(kernel, state, "cyl", st, HexPipeConfig().partition)
+    # Must cut only at 0.1875 and 0.2125 (3 layers), NOT 0.19/0.21 (no 2.5 mm skins)
+    assert len(state.ids()) == 3
+    for cid in state.ids():
+        bb = state.bbox(cid)
+        assert (bb[5] - bb[2]) > 0.020
+
+
+def test_merge_wafer_cells_fuses_razor_thin_grazing_wafer(kernel):
+    """merge_wafer_cells merges a < 1 mm razor-thin grazing wafer back into its face-adjacent
+    same-body neighbour when the unified cell is valid and sweepable."""
+    from ada.fem.hexpipe.conform.slivers import merge_wafer_cells
+
+    bk = kernel.backend
+
+    def _box(dx, dy, dz, x0=0.0, y0=0.0, z0=0.0):
+        m = np.eye(4)
+        m[:3, 3] = [x0 + dx / 2.0, y0 + dy / 2.0, z0 + dz / 2.0]
+        return bk.transform(bk.make_box(dx, dy, dz), m)
+
+    # Split a plate into a 400 mm main cell + a 0.4 mm grazing wafer sharing a topological YZ face
+    plate = _box(0.4004, 0.04, 0.30, 0.0, 0.0, 0.0)
+    state = bk.partition_state([plate], 0.0)
+    sr = state.split_plane(state.ids()[0], [0.40, 0.02, 0.15], [1.0, 0.0, 0.0], False, 0.0)
+    assert sr.ok and len(state.ids()) == 2
+    st: dict = {}
+    merged = merge_wafer_cells(kernel, state, "plate", (0.0, 1.0, 0.0), HexPipeConfig(), st)
+    assert merged == 1
+    assert len(state.ids()) == 1
+    assert state.volume(state.ids()[0]) == pytest.approx(0.4004 * 0.04 * 0.30, rel=1e-6)
+
+
+def test_mild_bevel_end_does_not_create_capless_wedge(kernel):
+    """A plate trimmed at a mild 10-degree bevel on one end must remain a single sweepable cell
+    and never be sliced into a capless wedge along its thickness direction."""
+    from ada.fem.hexpipe.partition.plate_job import PlateJob, run_plate_job
+    from ada.geom.booleans import BoolOpEnum
+
+    bk = kernel.backend
+    m = np.eye(4)
+    m[:3, 3] = [0.25, 0.015, 0.15]
+    plate = bk.transform(bk.make_box(0.50, 0.03, 0.30), m)
+    # Trim the +X end at a 10-degree bevel (within SIDE_TILT_DEG=25 deg)
+    ang = np.radians(10.0)
+    n_bev = np.array([np.cos(ang), np.sin(ang), 0.0])
+    hs = bk.make_halfspace([0.48, 0.015, 0.15], (-n_bev).tolist(), False)
+    beveled = bk.boolean(BoolOpEnum.INTERSECTION, plate, hs)
+    beveled = (bk.solids(beveled) or [beveled])[0]
+
+    res = run_plate_job(
+        PlateJob("bevel_plate", [bk.serialize(beveled)], sweep_dir=(0.0, 1.0, 0.0)),
+        kernel,
+        HexPipeConfig(),
+    )
+    assert len(res.cells) == 1

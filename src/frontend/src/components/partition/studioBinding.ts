@@ -382,6 +382,7 @@ export function hideFromStudio(): void {
       labelLayers.delete(vp);
       vp.setObjectMarks?.(new Map());
       vp.setObjectFade?.(null);
+      vp.setTransparentView?.(null);
     }
   }
   shown = null;
@@ -437,6 +438,26 @@ export function applyStyle(): void {
   const qt = qualityFade ? qualityTarget() : null;
   if (qt?.covers) (fades.get(qt.vp) ?? fades.set(qt.vp, new Map()).get(qt.vp)!).set(qt.covers, new Set());
   for (const vp of apis()) vp.setObjectFade?.(fades.has(vp) ? { keep: fades.get(vp)!, opacity: qt?.covers && vp === qt.vp ? 0.08 : 0.15 } : null);
+  // Translucent 3D geometry mode: draw active pane solids at the chosen opacity in their own
+  // colours (`depthWrite: false`), so internal cell-partition edges shine through on both
+  // WebGPU and Three.js.
+  if (s.translucent && s.opacity < 0.995) {
+    const tViews = new Map<ViewportApi, Map<string, Set<string>>>();
+    for (const pane of ORDER) {
+      const vp = apiOf(pane);
+      const src = shown.sources[pane];
+      if (!vp || !src) continue;
+      if (qt?.covers === src && qt.vp === vp) continue;
+      const keep = tViews.get(vp) ?? tViews.set(vp, new Map()).get(vp)!;
+      keep.set(src, new Set());
+    }
+    for (const vp of apis()) {
+      const keep = tViews.get(vp);
+      vp.setTransparentView?.(keep?.size ? { keep, opacity: s.opacity } : null);
+    }
+  } else {
+    for (const vp of apis()) vp.setTransparentView?.(null);
+  }
 }
 
 const translate = (o: Vec3 | undefined): number[] | null => (o ? offsetMatrix(o) : null);
@@ -524,13 +545,21 @@ export function applyOverlays(): void {
   const edgeIds = index.model.edges.filter((e) => e.faces.some((f) => (index.face(f)?.cells ?? []).some((c) => shownCells.has(c)))).map((e) => e.id);
 
   if (shown.sources.partition) {
-    // B-rep edges of the shown cells.
-    const seg: number[] = [];
-    for (const id of edgeIds) {
-      const p = index.edge(id)!.polyline;
-      for (let i = 0; i + 5 < p.length; i += 3) seg.push(p[i], p[i + 1], p[i + 2], p[i + 3], p[i + 4], p[i + 5]);
+    // B-rep edges of the shown cells. In translucent mode, always show edges and separate internal
+    // partition edges (shared by >= 2 cells) from exterior edges so internal alignments stand out.
+    if (s.show.edges || s.translucent) {
+      const extSeg: number[] = [];
+      const intSeg: number[] = [];
+      for (const id of edgeIds) {
+        const edge = index.edge(id)!;
+        const p = edge.polyline;
+        const internal = s.translucent && edge.faces.some((f) => (index.face(f)?.cells.length ?? 0) >= 2);
+        const dst = internal ? intSeg : extSeg;
+        for (let i = 0; i + 5 < p.length; i += 3) dst.push(p[i], p[i + 1], p[i + 2], p[i + 3], p[i + 4], p[i + 5]);
+      }
+      if (extSeg.length) layer.addLines({ segments: new Float32Array(extSeg), color: [0.08, 0.09, 0.1], widthPx: 1, clipped: true, matrix, fitted: false });
+      if (intSeg.length) layer.addLines({ segments: new Float32Array(intSeg), color: [0.02, 0.3, 0.46], widthPx: 1.5, clipped: true, matrix, fitted: false });
     }
-    if (seg.length && s.show.edges) layer.addLines({ segments: new Float32Array(seg), color: [0.08, 0.09, 0.1], widthPx: 1, clipped: true, matrix, fitted: false });
     // Seed ticks: free seeds blue, constrained red.
     const free: number[] = [];
     const pinned: number[] = [];
@@ -732,8 +761,8 @@ function applyBodyTopoOverlays(pane: "input" | "adjusted"): LabelItem[] {
   if (!shown || !it || !off || !shown.sources[pane]) return [];
   const matrix = translate(off);
   const index = it.index;
-  // B-rep edges of visible bodies when Show > Edges is enabled, so edges are visible to pick.
-  if (s.show.edges) {
+  // B-rep edges of visible bodies when Show > Edges or translucent mode is enabled, so edges are visible to pick.
+  if (s.show.edges || s.translucent) {
     const refsMap = pane === "input" ? shown.inputRefs : shown.adjustedRefs;
     const visibility = vp.hasHidden?.() !== false ? vp.objectVisibility() : null;
     const ignored = s.excludes ?? [];
@@ -1401,7 +1430,7 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
         ensureTraceRun();
         return;
       }
-      if (s.view !== prev.view || s.colourBy !== prev.colourBy || s.replay !== prev.replay || s.feed !== prev.feed || s.excludes !== prev.excludes || s.selectIgnored !== prev.selectIgnored || s.doc !== prev.doc || s.inputTopo !== prev.inputTopo || s.adjustedTopo !== prev.adjustedTopo || s.cellClasses !== prev.cellClasses) {
+      if (s.view !== prev.view || s.colourBy !== prev.colourBy || s.translucent !== prev.translucent || s.opacity !== prev.opacity || s.replay !== prev.replay || s.feed !== prev.feed || s.excludes !== prev.excludes || s.selectIgnored !== prev.selectIgnored || s.doc !== prev.doc || s.inputTopo !== prev.inputTopo || s.adjustedTopo !== prev.adjustedTopo || s.cellClasses !== prev.cellClasses) {
         // (first: the check runs off this thread while the panes are restyled)
         if (s.colourBy !== prev.colourBy || s.feed !== prev.feed || s.excludes !== prev.excludes) ensureTraceRun();
         applyStyle();

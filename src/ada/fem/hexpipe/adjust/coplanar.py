@@ -404,6 +404,130 @@ def _solve_moves(body: _Body, planned: dict[int, tuple[np.ndarray, float]], max_
     return moves, bad
 
 
+def _solve_joint_moves(
+    info: dict[str, _Body],
+    plans_by_body: dict[str, dict[int, tuple[np.ndarray, float]]],
+    face_contacts: list,
+    max_move: float,
+    angle: float,
+    contact: float,
+) -> tuple[dict[str, dict[int, np.ndarray]], dict[tuple[str, int], str]]:
+    """Solve vertex displacements jointly across coincident vertices of touching contact partners
+    on the vertex-rebuild path so shared corners move identically with zero inter-body drift."""
+    # Collect every body vertex on a planned face or on a contact face of a participating body.
+    v_bodies = set(plans_by_body)
+    contact_faces: dict[str, set[int]] = {}
+    for (ba, fa), (bb, fb) in face_contacts:
+        if ba in v_bodies and bb in v_bodies:
+            contact_faces.setdefault(ba, set()).add(fa)
+            contact_faces.setdefault(bb, set()).add(fb)
+
+    nodes: list[tuple[str, int]] = []
+    node_idx: dict[tuple[str, int], int] = {}
+
+    def _add(b: str, v: int) -> int:
+        k = (b, v)
+        if k not in node_idx:
+            node_idx[k] = len(nodes)
+            nodes.append(k)
+        return node_idx[k]
+
+    for b, plan in plans_by_body.items():
+        body = info[b]
+        for fi in plan:
+            for v in body.face_vids[fi]:
+                _add(b, v)
+        for fi in contact_faces.get(b, ()):
+            for v in body.face_vids[fi]:
+                _add(b, v)
+
+    parent = list(range(len(nodes)))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(x: int, y: int) -> None:
+        rx, ry = _find(x), _find(y)
+        if rx != ry:
+            parent[max(rx, ry)] = min(rx, ry)
+
+    # Link vertices within `contact` across touching contact face pairs.
+    for (ba, fa), (bb, fb) in face_contacts:
+        if ba not in v_bodies or bb not in v_bodies:
+            continue
+        va = info[ba].face_vids[fa]
+        vb = info[bb].face_vids[fb]
+        if not va or not vb:
+            continue
+        pa = info[ba].verts[va]
+        pb = info[bb].verts[vb]
+        dmat = np.linalg.norm(pa[:, None, :] - pb[None, :, :], axis=2)
+        ia, ib = np.nonzero(dmat <= contact)
+        for i_, j_ in zip(ia, ib):
+            _union(_add(ba, va[int(i_)]), _add(bb, vb[int(j_)]))
+
+    groups: dict[int, list[tuple[str, int]]] = {}
+    for idx, node in enumerate(nodes):
+        groups.setdefault(_find(idx), []).append(node)
+
+    moves_of: dict[str, dict[int, np.ndarray]] = {b: {} for b in plans_by_body}
+    bad_all: dict[tuple[str, int], str] = {}
+
+    for grp in groups.values():
+        here_all: list[tuple[str, int]] = []
+        for b, v in grp:
+            plan = plans_by_body[b]
+            for fi in info[b].vert_faces[v]:
+                if fi in plan:
+                    here_all.append((b, v if False else fi))
+        if not here_all:
+            continue
+        rows, rhs, why = [], [], None
+        for b, v in grp:
+            body = info[b]
+            plan = plans_by_body[b]
+            inc = body.vert_faces[v]
+            here = [fi for fi in inc if fi in plan]
+            for fi in inc:
+                if fi in plan:
+                    n, d = plan[fi]
+                    rows.append(n)
+                    rhs.append(d - float(n @ body.verts[v]))
+                    continue
+                pl = body.plane(fi)
+                if pl is None:
+                    why = "curved_neighbour"
+                    break
+                if any(abs(float(pl[0] @ plan[f][0])) >= math.cos(angle) for f in here):
+                    why = "coplanar_neighbour"
+                    break
+                rows.append(pl[0])
+                rhs.append(0.0)
+            if why is not None:
+                break
+        if why is None:
+            A, bvec = np.asarray(rows, float), np.asarray(rhs, float)
+            delta = np.linalg.lstsq(A, bvec, rcond=None)[0]
+            if float(np.max(np.abs(A @ delta - bvec))) > PLANE_RESIDUAL:
+                why = "inconsistent_planes"
+            elif float(np.linalg.norm(delta)) > max_move:
+                why = "move_limit"
+            elif float(np.linalg.norm(delta)) > MOVE_EPS:
+                if any(k != "line" for b, v in grp for fi in info[b].vert_faces[v] for k in info[b].edges_at(fi, v)):
+                    why = "curved_neighbour"
+                else:
+                    for b, v in grp:
+                        moves_of[b][v] = info[b].verts[v] + delta
+        if why is not None:
+            for fk in here_all:
+                bad_all.setdefault(fk, why)
+
+    return moves_of, bad_all
+
+
 def _face_loops(be, face) -> list[np.ndarray]:
     loops = [np.asarray(be.wire_points(w), float).reshape(-1, 3) for w in be.wires(face)]
     return [lp[:-1] if len(lp) > 1 and np.linalg.norm(lp[0] - lp[-1]) <= 1e-9 else lp for lp in loops]
@@ -691,21 +815,35 @@ def snap_coplanar(
             changed = False
             moves_of: dict[str, dict] = {}
             plans: dict[str, dict] = {}
+            vertex_plans: dict[str, dict[int, tuple[np.ndarray, float]]] = {}
             for name in sorted({b for b, _ in planned}):
                 plan = {
                     fi: (np.asarray(clusters[c].normal), clusters[c].d) for (b, fi), c in planned.items() if b == name
                 }
-                moves, bad = _solve_moves(info[name], plan, acfg.coplanar_max_move, acfg.coplanar_angle)
                 if native and name not in vertex_only:
+                    moves, bad = _solve_moves(info[name], plan, acfg.coplanar_max_move, acfg.coplanar_angle)
                     bad = {fi: why for fi, why in bad.items() if why not in NATIVE_RESOLVES}
                     plan = {fi: p for fi, p in plan.items() if fi not in bad}
                     if plan and not bad:
                         plans[name] = plan
-                for fi, why in bad.items():
-                    withdraw((name, fi), why)
+                    for fi, why in bad.items():
+                        withdraw((name, fi), why)
+                        changed = True
+                    if not bad:
+                        moves_of[name] = moves
+                else:
+                    vertex_plans[name] = plan
+            if vertex_plans:
+                j_moves, j_bad = _solve_joint_moves(
+                    info, vertex_plans, face_contacts, acfg.coplanar_max_move, acfg.coplanar_angle, contact
+                )
+                for fk, why in j_bad.items():
+                    withdraw(fk, why)
                     changed = True
-                if not bad:
-                    moves_of[name] = moves
+                bad_bodies = {b for b, _ in j_bad}
+                for name, mv in j_moves.items():
+                    if name not in bad_bodies:
+                        moves_of[name] = mv
             for a, b in face_contacts:
                 if (a in planned) != (b in planned):
                     withdraw(a if a in planned else b, "contact_partner")
@@ -800,9 +938,24 @@ def snap_coplanar(
                 if victim is None:
                     da, db_ = _drift(info[a], info[b], trial.get(a), trial.get(b), face_contacts, contact)
                     if da or db_:
-                        vname = b if b in trial else a
-                        dvids = db_ if vname == b else da
-                        vfaces = {fi for vid in dvids for fi in info[vname].vert_faces[vid] if (vname, fi) in planned}
+                        ma = _moved_verts(info[a], trial.get(a))
+                        mb = _moved_verts(info[b], trial.get(b))
+                        sa_mv = max((float(np.linalg.norm(ma[v] - info[a].verts[v])) for v in da), default=0.0)
+                        sb_mv = max((float(np.linalg.norm(mb[v] - info[b].verts[v])) for v in db_), default=0.0)
+                        vfaces_a = {fi for vid in da for fi in info[a].vert_faces[vid] if (a, fi) in planned}
+                        vfaces_b = {fi for vid in db_ for fi in info[b].vert_faces[vid] if (b, fi) in planned}
+                        # Blame the body whose vertex actually moved (never an unmoved partner); break
+                        # ties by planned faces touching the drifting vertex, then larger movement.
+                        if a in trial and b in trial:
+                            if (sa_mv > MOVE_EPS) != (sb_mv > MOVE_EPS):
+                                vname = a if sa_mv > MOVE_EPS else b
+                            elif bool(vfaces_a) != bool(vfaces_b):
+                                vname = a if vfaces_a else b
+                            else:
+                                vname = a if sa_mv >= sb_mv else b
+                        else:
+                            vname = a if a in trial else b
+                        vfaces = vfaces_a if vname == a else vfaces_b
                         victim = (vname, "interface_mismatch", vfaces or None)
         if victim is None:
             break

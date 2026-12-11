@@ -473,6 +473,7 @@ def mesh_cells(
             by_id[cid].body not in dirs
             or "kink: the caps meet in an edge" in why
             or "no end faces along d" in why
+            or "neither end nor side along d" in why
             or is_bevel_tri
         )
         if not allow_alt:
@@ -553,6 +554,47 @@ def mesh_cells(
                 vt.failed.pop(cid, None)
             if by_id[cid].body in dirs:
                 fallback_cids.add(cid)
+    # Same-body target-cap sweep-axis alignment: when a directional (many-to-one) cell u (e.g. a
+    # fallback-aligned transition slice) has a target cap face f that is currently a SIDE face of a
+    # bidirectional sibling cell v on the SAME body, pre-structuring f as v's side grid would block
+    # u from morphing onto f (`capnodes`). Align v to u's sweep direction so u sweeps first and v
+    # adopts u's morphed cap without altering neighbouring bodies' seed chains.
+    aligned_tgt: dict[int, list[int]] = {}
+    for _align_pass in range(4):
+        side_owners: dict[int, list[int]] = defaultdict(list)
+        for cid_, tp_ in tps.items():
+            for f_ in tp_.sides:
+                side_owners[f_].append(cid_)
+        aligned_any = False
+        for u in sorted(tps):
+            tp_u = tps[u]
+            if tp_u.source_top is None and u not in aligned_tgt:
+                continue
+            tgt_u = aligned_tgt[u] if u in aligned_tgt else (tp_u.bottom if tp_u.source_top else tp_u.top)
+            d_u = np.asarray(tp_u.d, float)
+            d_u = d_u / max(1e-12, float(np.linalg.norm(d_u)))
+            for f_ in tgt_u:
+                for v in list(side_owners.get(f_, ())):
+                    if v == u or v not in tps or by_id[v].body != by_id[u].body:
+                        continue
+                    tp_v = tps[v]
+                    if tp_v.source_top is not None or v in aligned_tgt:
+                        continue
+                    tp_alt = topo_prism(vt, v, d_u, vetoed=vetoed)
+                    if not tp_alt.ok or tp_alt.source_top is not None:
+                        continue
+                    if f_ not in tp_alt.bottom and f_ not in tp_alt.top:
+                        continue
+                    opp_v = tp_alt.top if f_ in tp_alt.bottom else tp_alt.bottom
+                    if any(any(w != v for w in side_owners.get(fo, ())) for fo in opp_v):
+                        continue
+                    by_id[v].sweep_dir = tuple(float(x) for x in d_u)
+                    dir_of[v] = (d_u, v, None)
+                    tps[v] = tp_alt
+                    aligned_tgt[v] = list(opp_v)
+                    aligned_any = True
+        if not aligned_any:
+            break
     vt.sampler = sampler
     t_vt = time.perf_counter() - t0
     tps_all = {**getattr(vt, "failed", {}), **tps}
@@ -609,19 +651,33 @@ def mesh_cells(
                     M.grid(f, ch)
                 except Exception:  # noqa: BLE001 - reported when the cell is swept
                     pass
-        # Build many-to-one sweep DAG: if cell u's target cap feeds cell v's source cap (both
-        # directional), sweep u before v so v adopts u's morphed cap rather than conflicting.
+        # Build many-to-one sweep DAG: if directional cell u's target cap feeds cell v's source cap
+        # (or a same-body bidirectional sibling's cap), sweep u before v so v adopts u's morphed cap.
         src_of_vf: dict[int, list[int]] = defaultdict(list)
+        cap_of_vf: dict[int, list[int]] = defaultdict(list)
         for v, tp in tps.items():
             if tp.source_top is not None:
                 for f in tp.top if tp.source_top else tp.bottom:
                     src_of_vf[f].append(v)
+            else:
+                for f in tp.bottom + tp.top:
+                    cap_of_vf[f].append(v)
         prereq: dict[int, set[int]] = {v: set() for v in tps}
         for u, tp in tps.items():
             if tp.source_top is not None:
                 for f in tp.bottom if tp.source_top else tp.top:
                     for v in src_of_vf.get(f, ()):
                         if v != u:
+                            prereq[v].add(u)
+                    for v in cap_of_vf.get(f, ()):
+                        if v != u and by_id[v].body == by_id[u].body:
+                            prereq[v].add(u)
+            elif u in aligned_tgt:
+                # Propagate sweep order from an aligned cell to any neighbour whose cap sits on
+                # its downstream target face so that neighbour adopts the morphed cap mesh.
+                for f in aligned_tgt[u]:
+                    for v in (*src_of_vf.get(f, ()), *cap_of_vf.get(f, ())):
+                        if v != u and u not in prereq[v]:
                             prereq[v].add(u)
         sa_, ra_ = o.surface_algorithm, o.recombine_algorithm
         ladder = [None]

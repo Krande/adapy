@@ -419,6 +419,8 @@ def _apply_transition_cuts(
                 _transition_consistent_across_neighbours(q_name, eq, envs, n_p, t_dir, n1_lo, n2_lo, ov_lo, ov_hi)
                 and _transition_consistent_across_neighbours(q_name, eq, envs, n_p, t_dir, n1_hi, n2_hi, ov_lo, ov_hi)
             ):
+                handled.add(e1["body"])
+                handled.add(e2["body"])
                 continue
             pair_made = 0
             for x1, x2, side_lbl in ((n1_lo, n2_lo, "back"), (n1_hi, n2_hi, "front")):
@@ -541,8 +543,14 @@ def apply_plate_envelope_cuts(
         is_layered_plate = dq_u is not None and len(shs_q) > 1 and q_thick <= 0.15
         is_beam_solid = dq_u is not None and q_thick > 0.15
         do_flat = not (str(pc.plate_envelope_mode) == "layered" and not is_layered_plate)
+        do_local_sec = not do_flat and dq_u is not None and q_thick <= 0.15
         eq_q = envs.get(q_name)
-        if not do_flat and not (do_transitions and eq_q is not None) and not (do_collars and is_beam_solid):
+        if (
+            not do_flat
+            and not do_local_sec
+            and not (do_transitions and eq_q is not None)
+            and not (do_collars and is_beam_solid)
+        ):
             continue
 
         cands = []
@@ -645,7 +653,7 @@ def apply_plate_envelope_cuts(
                 body_cut = True
                 records.extend(t_recs)
 
-        for _rd in range(max_rounds if do_flat else 0):
+        for _rd in range(max_rounds if (do_flat or do_local_sec) else 0):
             rd_cuts = 0
             for env in cands:
                 if env["body"] in handled_trans:
@@ -660,7 +668,7 @@ def apply_plate_envelope_cuts(
                         t_dir = t_v / tn
 
                 # Optional localized arc-stop subdivision before front/back cuts
-                if arc_localize and t_dir is not None:
+                if do_flat and arc_localize and t_dir is not None:
                     for cid in list(state.ids()):
                         if cid not in state.ids():
                             continue
@@ -752,7 +760,7 @@ def apply_plate_envelope_cuts(
                                     ok_t = True
                         if not ok_t:
                             continue
-                        if not _span_ok(pts, hit, n_p, dq_u, span_frac):
+                        if do_flat and not _span_ok(pts, hit, n_p, dq_u, span_frac):
                             n_skip += 1
                             continue
                         anchor = hit.mean(axis=0)
@@ -766,6 +774,29 @@ def apply_plate_envelope_cuts(
                         sec = plane_section(kernel, sh, p0, n_p, anchor, body_st, anchored=True)
                         if not sec:
                             continue
+                        if do_local_sec:
+                            if t_dir is None:
+                                continue
+                            sec_pts = np.vstack(
+                                [np.asarray(kernel.backend.vertex_points(f), float).reshape(-1, 3) for f in sec]
+                            )
+                            sec_span = float(np.ptp(sec_pts @ t_dir)) if len(sec_pts) else 0.0
+                            hit_span = float(np.ptp(hit @ t_dir))
+                            cov = hit_span / max(sec_span, 1e-9)
+                            # Restrict single-layer envelope cuts to compact transverse bridging
+                            # plates whose contact spans the full local neck/arm cross-section,
+                            # avoiding long flange-to-flange cross-grids that multiply cell count.
+                            if sec_span > 0.60 or not (0.85 <= cov <= 1.05):
+                                n_skip += 1
+                                continue
+                            sec_area = sum(float(kernel.backend.area(f)) for f in sec)
+                            if sec_area > 1e-12:
+                                tr = state.split(cid, sec, True, min_rel)
+                                if not tr.ok or len(tr.shapes) < 2:
+                                    continue
+                                if min(float(kernel.backend.volume(sp)) / sec_area for sp in tr.shapes) < 3.0e-3:
+                                    n_skip += 1
+                                    continue
                         pieces, touched = split(state, cid, sec, body_st, min_rel)
                         if pieces and len(pieces) >= 2:
                             for t_ in touched:
