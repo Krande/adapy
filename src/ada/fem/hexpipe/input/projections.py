@@ -829,7 +829,10 @@ def angled_projections(
                         if len(wcs[cj]) > 2 and wcs[cj][2]:
                             continue
                         Pj = fw.w(wcs[cj][0], wcs[cj][1], fw.t / 2.0)
-                        if abs(float(ni_y @ Pj - di_y)) <= 2e-3 and float(np.linalg.norm(Pj - Pw)) <= max(fx.t, fy.t) * 2.5:
+                        if (
+                            abs(float(ni_y @ Pj - di_y)) <= 2e-3
+                            and float(np.linalg.norm(Pj - Pw)) <= max(fx.t, fy.t) * 2.5
+                        ):
                             uv_inner = fw.uv(qi0_new)
                             wcs[cj] = (float(uv_inner[0]), float(uv_inner[1])) + tuple(wcs[cj][2:])
                     break
@@ -840,7 +843,9 @@ def angled_projections(
                             "kind": "kink_extension",
                             "bodies": [short_name(w), short_name(x), short_name(other)],
                             "source": "auto",
-                            "max_move": float(np.linalg.norm((p0_new - p0_old) - float((p0_new - p0_old) @ fw.n) * fw.n)),
+                            "max_move": float(
+                                np.linalg.norm((p0_new - p0_old) - float((p0_new - p0_old) @ fw.n) * fw.n)
+                            ),
                             "locator": p0_new.tolist(),
                             "why": (
                                 f"web plate {short_name(w)} corner carried with kink extension of "

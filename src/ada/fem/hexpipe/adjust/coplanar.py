@@ -485,7 +485,9 @@ def _moved_verts(body: _Body, t: dict | None) -> np.ndarray:
     return new
 
 
-def _drift(a: _Body, b: _Body, ta: dict | None, tb: dict | None, contacts: list, contact: float) -> tuple[set[int], set[int]]:
+def _drift(
+    a: _Body, b: _Body, ta: dict | None, tb: dict | None, contacts: list, contact: float
+) -> tuple[set[int], set[int]]:
     """Return ``(drifting_vids_in_a, drifting_vids_in_b)`` where two vertices of a face contact
     between bodies ``a`` and ``b`` that were within ``contact`` of each other end up further apart."""
     fa = {fi for x, y in contacts for (bx, fi), (by, _) in ((x, y), (y, x)) if bx == a.name and by == b.name}

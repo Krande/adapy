@@ -762,7 +762,11 @@ def trim_plates_against_solids(
                 geom = Geometry(
                     "trim_cyl",
                     Cylinder(
-                        Axis2Placement3D(tuple(float(v) for v in org_lo), axis=tuple(float(v) for v in ax), ref_direction=tuple(float(v) for v in ref)),
+                        Axis2Placement3D(
+                            tuple(float(v) for v in org_lo),
+                            axis=tuple(float(v) for v in ax),
+                            ref_direction=tuple(float(v) for v in ref),
+                        ),
                         radius=float(cyl["radius"]),
                         height=float(t_hi - t_lo),
                     ),
@@ -966,7 +970,10 @@ def flush_boundary_plane_trim(
                     for ax_i in range(3):
                         if ax_i == dom_ax:
                             continue
-                        if float(pf["pts"][:, ax_i].max()) < lo_c[ax_i] + 1e-3 or float(pf["pts"][:, ax_i].min()) > hi_c[ax_i] - 1e-3:
+                        if (
+                            float(pf["pts"][:, ax_i].max()) < lo_c[ax_i] + 1e-3
+                            or float(pf["pts"][:, ax_i].min()) > hi_c[ax_i] - 1e-3
+                        ):
                             ov_t = False
                             break
                     if ov_t:

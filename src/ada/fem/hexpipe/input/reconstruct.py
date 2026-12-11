@@ -32,14 +32,6 @@ from .projections import (
     journal_spec_ops,
 )
 from .refit import faceted, fit_exact
-from .solid_align import (
-    align_end_faces_to_neighbors,
-    flush_boundary_plane_trim,
-    project_plates_to_solids,
-    snap_plate_arcs_to_solids,
-    snap_plate_edges_to_solids,
-    trim_plates_against_solids,
-)
 from .snaps import (
     PlateFrame,
     ReconstructState,
@@ -52,6 +44,14 @@ from .snaps import (
     short_name,
     tee_projections,
     vertex_snaps,
+)
+from .solid_align import (
+    align_end_faces_to_neighbors,
+    flush_boundary_plane_trim,
+    project_plates_to_solids,
+    snap_plate_arcs_to_solids,
+    snap_plate_edges_to_solids,
+    trim_plates_against_solids,
 )
 
 

@@ -67,9 +67,15 @@ ALGORITHMS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "partition_mesher_loop": (
         "Partition: mesher loop",
-        ("partition.mesher_loop.side_face", "partition.mesher_loop.cap_imprint", "partition.mesher_loop.cap_corner"),
+        (
+            "partition.mesher_loop.side_face",
+            "partition.mesher_loop.cap_imprint",
+            "partition.mesher_loop.cap_corner",
+            "partition.mesher_loop.cap_hole",
+        ),
     ),
-    "partition_solid_levels": ("Partition: solid levels", ("partition.solid_levels",)),
+    "partition_solid_levels": ("Partition: solid levels", ("partition.solid_levels", "partition.solid_radial")),
+    "partition_plate_envelope": ("Partition: plate envelope", ("partition.plate_envelope",)),
     "partition_mirror": ("Partition: mirror twins", ("partition.mirror",)),
     "partition_refine": ("Partition: mesher refine proposals", ("partition.refine",)),
     "partition_journal": ("Partition: journal cuts", ("partition.journal.extend_face", "partition.journal.plane")),
@@ -84,6 +90,7 @@ ALGORITHMS: dict[str, tuple[str, tuple[str, ...]]] = {
     # the hexpipe mesher's ids (ada.fem.hexpipe.mesh.mesher.ALGORITHMS): an id below one
     # (mesh.refused.<class>, mesh.refine.<source>) falls in its family's group
     "mesh_sweep": ("Mesh: swept cells", ("mesh.sweep",)),
+    "mesh_unstructured": ("Mesh: unstructured fallback", ("mesh.unstructured",)),
     "mesh_cap": ("Mesh: cap fallbacks", ("mesh.cap",)),
     "mesh_retry": ("Mesh: cell retries", ("mesh.retry",)),
     "mesh_refused": ("Mesh: refused cells", ("mesh.refused",)),

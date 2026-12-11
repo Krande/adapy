@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from ada.cadit.topo_glb import PARTITION_SCHEMA, assign_input_ids, write_topo_glb
-from ada.comms.rest.partition_trace import annotate_report
 
 from ..classify.cell_classify import classify_cell, topology_cell
 from ..geom.facade import Kernel
@@ -463,6 +462,8 @@ def build_report_doc(
         report["step_writer"] = step_log
     if input_validity is not None:
         report["input_validity"] = input_validity
+    from ada.comms.rest.partition_trace import annotate_report
+
     return annotate_report(report)
 
 

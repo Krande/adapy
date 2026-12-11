@@ -19,8 +19,16 @@ from ada.fem.hexpipe.input.solid_align import (
     snap_plate_arcs_to_solids,
     snap_plate_edges_to_solids,
 )
-from ada.fem.hexpipe.mesh.sweep_mesher import _has_crossing, _hot_scc_culprits, _q2, _q2_fast
-from ada.fem.hexpipe.report.step import export_fused_manifold_step, export_nonmanifold_partition
+from ada.fem.hexpipe.mesh.sweep_mesher import (
+    _has_crossing,
+    _hot_scc_culprits,
+    _q2,
+    _q2_fast,
+)
+from ada.fem.hexpipe.report.step import (
+    export_fused_manifold_step,
+    export_nonmanifold_partition,
+)
 
 X, Y, Z = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
 
