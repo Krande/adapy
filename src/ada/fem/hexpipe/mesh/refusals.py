@@ -492,6 +492,13 @@ def refine_cuts(vt, cells, tps_all, dir_of, why_all, fail_info, M, opts, inside_
     ar_in = opts.ar_inplane
     lsize = opts.layer_size or opts.element_size
     cuts, records, offs = [], [], []
+    vvert_faces: dict[int, set[int]] = defaultdict(set)
+    for nf_, lps_ in vt.loops.items():
+        if vt.topo.faces[nf_].planar and vt.topo.faces[nf_].normal is not None:
+            for lp_ in lps_:
+                for ve_, _ in lp_:
+                    vvert_faces[vt.ve_a[ve_]].add(nf_)
+                    vvert_faces[vt.ve_b[ve_]].add(nf_)
     skipped = {"count": 0, "volume": 0.0, "cells": []}
 
     def skip(rec, reason):
@@ -617,10 +624,34 @@ def refine_cuts(vt, cells, tps_all, dir_of, why_all, fail_info, M, opts, inside_
                     props += [pl + (None,) for _, pl in sorted(sp, key=lambda x: -x[0])]
                 if n != n2 or not props:
                     r = ch[1] if n > n2 else ch[3]
+                    # Prefer planar faces of neighbouring cells touching the unbalanced side face
+                    # whose normals are nearly perpendicular to ``d`` (e.g. outer side faces of a
+                    # butt-welded nearly-parallel plate): cutting along those exact neighbour faces
+                    # aligns the partition with the neighbour interface instead of an arbitrary offset.
+                    cell_fset = set(vt.topo.faces_of(v))
+                    side_verts = {k for x in ch for e, _ in x for k in (vt.ve_a[e], vt.ve_b[e])}
+                    cand_nbs = {nf_ for vk in side_verts for nf_ in vvert_faces.get(vk, ())} - cell_fset
+                    nb_planes = []
+                    for nf_ in cand_nbs:
+                        fo = vt.topo.faces[nf_]
+                        if fo.normal is None or fo.centroid is None:
+                            continue
+                        nn_f = _unit(fo.normal)
+                        if abs(float(nn_f @ d)) > math.sin(math.radians(15.0)):
+                            continue
+                        pl = g.plane(nn_f, fo.centroid)
+                        if pl is not None:
+                            nb_planes.append((vt.topo.face_area(nf_), pl))
+                    for _, pl in sorted(nb_planes, key=lambda x: -x[0])[:1]:
+                        props.append(pl + (None,))
                     t = _unit(g.flat(g.chain_pts(ch[0])[-1] - g.chain_pts(ch[0])[0]))
-                    props += g.isolate(
+                    iso = g.isolate(
                         g.chain_pts(r), axes=(t, np.cross(d, t)) if np.linalg.norm(t) > 0.5 else None, kmax=2
                     )
+                    if nb_planes:
+                        props += [(n_, o_, sub_, {**ex_, "fallback": True}) for n_, o_, sub_, ex_ in iso]
+                    else:
+                        props += iso
             elif kind == "seed_cycle":
                 sp, miss = [], []
                 for what, f in info.get("lifting", ()):

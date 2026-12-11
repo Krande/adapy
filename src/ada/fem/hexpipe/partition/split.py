@@ -22,6 +22,7 @@ ALGORITHMS = {
     "cap_hole": "partition.mesher_loop.cap_hole",
     "solid_levels": "partition.solid_levels",
     "solid_radial": "partition.solid_radial",
+    "plate_envelope": "partition.plate_envelope",
     "mirror": "partition.mirror",
     "refine": "partition.refine",  # + "." + the proposal's source (mesh_quality, mesh_side_face, ...)
     "extend_face": "partition.journal.extend_face",

@@ -1178,6 +1178,29 @@ class Mesher:
         else:
             src_top = tp.source_top
         src, tgt = (tp.top, tp.bottom) if src_top else (tp.bottom, tp.top)
+        col = {}
+        if not tp.partial:
+            for G in grids.values():
+                for i in range(G.shape[0]):
+                    c = [int(x) for x in (G[i, ::-1] if src_top else G[i, :])]
+                    col[c[0]] = c
+        else:  # stacked sides: a column runs through the storeys' grids, from the source cap to the target
+            part, ends = {}, set()
+            for G in grids.values():
+                for i in range(G.shape[0]):
+                    c = [int(x) for x in (G[i, ::-1] if src_top else G[i, :])]
+                    ends.add(c[-1])
+                    if len(c) > len(part.get(c[0], ())):
+                        part[c[0]] = c
+            for n, c in part.items():
+                if n in ends:
+                    continue
+                c = list(c)
+                while len(c) < nl + 1 and c[-1] in part:
+                    c += part[c[-1]][1:]
+                if len(c) != nl + 1:
+                    raise RuntimeError("stacked side faces: a column does not span the layers")
+                col[n] = c
         fresh = []
         proj_nodes0 = len(N.x)
         pinned_target: dict[int, int] = {}
@@ -1188,6 +1211,9 @@ class Mesher:
         # 2) When BOTH opposite faces are already meshed with matching topology (or just projected),
         #    pin every node n_s -> n_t directly so columns run straight to the exact target nodes
         #    without Laplace drift causing false `capnodes` rejections.
+        # 3) For a many-to-one cell (len(tgt) == 1 already meshed, len(src) >= 2 all unmeshed),
+        #    if the target mesh conforms to the source's inner imprint nodes/edges, project and
+        #    partition it across the source faces so sweeping forward matches element-for-element.
         if any(f in self.fmesh for f in tgt):
             pr_ = tp.prism
             sfaces_ = pr_.top if src_top else pr_.bottom
@@ -1198,12 +1224,7 @@ class Mesher:
                 if abs(nd_s) > 1e-9 and not any(
                     abs(abs(n_ @ ns_) - 1) > 1e-6 or abs(abs(c_) - abs(cs_)) > max(vt.tol, 1e-9) for n_, c_ in splanes_
                 ):
-                    col_t2s = {}
-                    if not tp.partial:
-                        for G_ in grids.values():
-                            for i_ in range(G_.shape[0]):
-                                c_ = [int(x) for x in (G_[i_, ::-1] if src_top else G_[i_, :])]
-                                col_t2s[c_[-1]] = c_[0]
+                    col_t2s = {c_[-1]: c_[0] for c_ in col.values()}
                     h_min = min(
                         vt.ve_len[e] / self.ndiv[e]
                         for f_ in src + tgt
@@ -1302,6 +1323,105 @@ class Mesher:
                                             pinned_target[ns_id] = nt_id
                                         used_src.add(fs_)
                                         break
+                    # Many-to-one projection: single already-meshed target face projected across >=2 source faces
+                    if (
+                        len(tgt) == 1
+                        and tgt[0] in self.fmesh
+                        and len(src) >= 2
+                        and any(f_ not in self.fmesh for f_ in src)
+                    ):
+                        ft_ = tgt[0]
+                        t_els = self.fmesh[ft_]
+                        t_all = sorted({n_ for el_ in t_els for n_ in el_})
+                        Pt_all = N.pos(t_all)
+                        Pt_all_s = Pt_all + np.outer((cs_ - Pt_all @ ns_) / nd_s, tp.d)
+                        src_all_b = sorted({n_ for bn_ in src_bnodes.values() for n_ in bn_})
+                        src_all_b_set = set(src_all_b)
+                        t_to_s: dict[int, int] = {}
+                        used_t = set()
+                        for nt_id in t_all:
+                            mapped = col_t2s.get(nt_id)
+                            if mapped is not None and mapped in src_all_b_set:
+                                t_to_s[nt_id] = mapped
+                                used_t.add(nt_id)
+                        # Match remaining source boundary/imprint nodes (plus interior nodes of any
+                        # already-meshed source face) to slid target nodes
+                        exist_src_nodes = sorted(
+                            src_all_b_set
+                            | {n_ for fs_ in src if fs_ in self.fmesh for el_ in self.fmesh[fs_] for n_ in el_}
+                        )
+                        inner_sb = [n_ for n_ in exist_src_nodes if n_ not in set(t_to_s.values())]
+                        ok_m2o = True
+                        if inner_sb:
+                            Ps_in = N.pos(inner_sb)
+                            m2o_tol = max(ptol, 0.25 * self.size[v])
+                            for k_, ns_id in enumerate(inner_sb):
+                                dd = np.linalg.norm(Pt_all_s - Ps_in[k_], axis=1)
+                                j_ = int(np.argmin(dd))
+                                nt_id = t_all[j_]
+                                if dd[j_] <= m2o_tol and nt_id not in used_t:
+                                    t_to_s[nt_id] = ns_id
+                                    used_t.add(nt_id)
+                                else:
+                                    ok_m2o = False
+                                    break
+                        if ok_m2o and src_all_b_set <= set(t_to_s.values()):
+                            # Check that every required source boundary/imprint edge exists in t_els (no straddling elements)
+                            t_edges = set()
+                            for el_ in t_els:
+                                for k_ in range(len(el_)):
+                                    a_, b_ = el_[k_], el_[(k_ + 1) % len(el_)]
+                                    if a_ in t_to_s and b_ in t_to_s:
+                                        sa_, sb_ = t_to_s[a_], t_to_s[b_]
+                                        t_edges.add((min(sa_, sb_), max(sa_, sb_)))
+                            req_edges = set()
+                            for fs_ in src:
+                                for lp_ in vt.loops[vt.vf_face[fs_]]:
+                                    for e_, _ in lp_:
+                                        en_ = self.en(e_)
+                                        for a_, b_ in zip(en_[:-1], en_[1:]):
+                                            req_edges.add((min(a_, b_), max(a_, b_)))
+                            if req_edges <= t_edges:
+                                t_int = [n_ for n_ in t_all if n_ not in t_to_s]
+                                nmap = dict(t_to_s)
+                                if t_int:
+                                    Pi = N.pos(t_int)
+                                    Pi_s = Pi + np.outer((cs_ - Pi @ ns_) / nd_s, tp.d)
+                                    new_ids = N.add_many(Pi_s)
+                                    for nt_id, ns_id in zip(t_int, new_ids.tolist()):
+                                        nmap[nt_id] = int(ns_id)
+                                polys_s = {fs_: self._poly(fs_) for fs_ in src}
+                                buckets: dict[int, list] = {fs_: [] for fs_ in src}
+                                for el_ in t_els:
+                                    sel_ = tuple(nmap[n_] for n_ in el_)
+                                    c_el = N.pos(sel_).mean(0)
+                                    placed = False
+                                    for fs_, (org_, e1_, e2_, lps_) in polys_s.items():
+                                        q_ = np.array([(c_el - org_) @ e1_, (c_el - org_) @ e2_])
+                                        if sum(_inside(q_, lp_) for lp_ in lps_) % 2:
+                                            buckets[fs_].append(sel_)
+                                            placed = True
+                                            break
+                                    if not placed:
+                                        sel_set = set(sel_)
+                                        best_fs = max(src, key=lambda fs_: len(sel_set & set(src_bnodes[fs_])))
+                                        buckets[best_fs].append(sel_)
+                                if all(buckets[fs_] for fs_ in src) and all(
+                                    fs_ not in self.fmesh
+                                    or (
+                                        len(buckets[fs_]) == len(self.fmesh[fs_])
+                                        and {frozenset(e_) for e_ in buckets[fs_]}
+                                        == {frozenset(e_) for e_ in self.fmesh[fs_]}
+                                    )
+                                    for fs_ in src
+                                ):
+                                    for fs_ in src:
+                                        if fs_ not in self.fmesh:
+                                            self.fmesh[fs_] = buckets[fs_]
+                                            self.fkind[fs_] = "projected"
+                                            fresh.append(fs_)
+                                    for nt_id, ns_id in nmap.items():
+                                        pinned_target[ns_id] = nt_id
         self.last_fresh = sum(f not in self.fmesh for f in src)
         for f in src:
             if f not in self.fmesh:
@@ -1379,29 +1499,6 @@ class Mesher:
                     ea=np.array(-a[kc]),
                     eb=np.array(b[kc]),
                 )
-        col = {}
-        if not tp.partial:
-            for G in grids.values():
-                for i in range(G.shape[0]):
-                    c = [int(x) for x in (G[i, ::-1] if src_top else G[i, :])]
-                    col[c[0]] = c
-        else:  # stacked sides: a column runs through the storeys' grids, from the source cap to the target
-            part, ends = {}, set()
-            for G in grids.values():
-                for i in range(G.shape[0]):
-                    c = [int(x) for x in (G[i, ::-1] if src_top else G[i, :])]
-                    ends.add(c[-1])
-                    if len(c) > len(part.get(c[0], ())):
-                        part[c[0]] = c
-            for n, c in part.items():
-                if n in ends:
-                    continue
-                c = list(c)
-                while len(c) < nl + 1 and c[-1] in part:
-                    c += part[c[-1]][1:]
-                if len(c) != nl + 1:
-                    raise RuntimeError("stacked side faces: a column does not span the layers")
-                col[n] = c
         snodes = sorted({n for el in elems for n in el})
         # Pin matched source->target face nodes directly into `col` with straight columns so
         # already-meshed opposite faces match node-for-node without Laplace drift.
@@ -1486,6 +1583,13 @@ class Mesher:
                     vt.ve_len[e] / self.ndiv[e] for f in src + tgt for loop in vt.loops[vt.vf_face[f]] for e, _ in loop
                 )
                 wtol = self.opts.weld_rel * h
+                if len(EX) >= 2:
+                    dmat = np.linalg.norm(EX[:, None, :] - EX[None, :, :], axis=2)
+                    np.fill_diagonal(dmat, np.inf)
+                    min_sep = float(dmat.min())
+                    wtol = max(wtol, min(0.2 * self.size[v], 0.35 * min_sep))
+                else:
+                    wtol = max(wtol, 0.2 * self.size[v])
                 for k, p in enumerate(top_pos):
                     dd = np.linalg.norm(EX - p, axis=1)
                     j = int(np.argmin(dd))

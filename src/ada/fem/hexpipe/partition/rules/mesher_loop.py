@@ -101,7 +101,16 @@ def defect_candidates(vt, tp, d, cell_pts=None) -> list:
             continue
         seen.append(u)
         out.append((np.asarray(p, float), t.copy(), np.asarray(p, float), "side_face"))
-    return out[:10]
+    if len(lp) > 1:
+        # Fallback for a side face carrying an internal hole loop: a single level cut normal to ``d``
+        # at the face's geometric mid-height along ``d`` (not vertex-count mean) opens the hole loop
+        # cleanly and symmetrically.
+        qd = lp[outer] @ d
+        z_mid = 0.5 * (float(qd.min()) + float(qd.max()))
+        p_mid = lp[outer].mean(axis=0)
+        p_mid = p_mid + (z_mid - float(p_mid @ d)) * d
+        out.append((np.asarray(p_mid, float), d.copy(), None, "side_face"))
+    return out[:11]
 
 
 def _arc_span(e) -> float:
@@ -423,7 +432,9 @@ def mesher_loop(kernel, state, body: str, d, st: dict, cfg=None, removed=(), opt
                     continue
                 ms["tried"] += 1
                 shape = state.shape(cell)
-                sec = plane_section(kernel, shape, p0, n, anchor, st, anchored=(src != "cap_hole"))
+                sec = plane_section(
+                    kernel, shape, p0, n, anchor, st, anchored=(src != "cap_hole" and anchor is not None)
+                )
                 if not sec:
                     continue
                 at_ = kernel.inside_point(shape)
@@ -433,6 +444,14 @@ def mesher_loop(kernel, state, body: str, d, st: dict, cfg=None, removed=(), opt
                     for t_ in touched:
                         corner_cache.pop(t_, None)
                         hole_cache.pop(t_, None)
+                    v1_ = np.cross(n, du)
+                    if float(np.linalg.norm(v1_)) < 1e-6:
+                        ref_ = np.eye(3)[int(np.argmin(np.abs(n)))]
+                        v1_ = np.cross(n, ref_)
+                        v1_ = v1_ / np.linalg.norm(v1_)
+                        v2_ = np.cross(n, v1_)
+                    else:
+                        v2_ = du
                     cut_record(
                         st,
                         "plane3",
@@ -443,7 +462,7 @@ def mesher_loop(kernel, state, body: str, d, st: dict, cfg=None, removed=(), opt
                         len(sec) > 1,
                         ALGORITHMS[src],
                         pieces,
-                        points=[p0, p0 + np.cross(n, du), p0 + du],
+                        points=[p0, p0 + v1_, p0 + v2_],
                         section_points=sps_,
                         why=str(why_not.get(v, ""))[:80],
                     )

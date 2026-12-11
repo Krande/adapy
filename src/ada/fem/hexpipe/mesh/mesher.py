@@ -464,8 +464,11 @@ def mesh_cells(
     # along d, have a degenerate bevel-wedge TR/BR corner, or belong to a solid body without an
     # explicit plate normal.
     fallback_cids: set[int] = set()
+    fallback_orig: dict[int, tuple] = {}
+    do_fallback = bool(final_fallback or (o.tet_fallback and not o.refine_cuts))
+    bevel_cap_lim = 12 if do_fallback else 4
     for cid, why in list(why_not.items()):
-        is_bevel_tri = ": TR at " in why or ": BR at " in why
+        is_bevel_tri = ": TR at " in why or ": BR at " in why or ": loop RRR at " in why
         allow_alt = (
             by_id[cid].body not in dirs
             or "kink: the caps meet in an edge" in why
@@ -511,7 +514,8 @@ def mesh_cells(
             tp_alt = topo_prism(vt, cid, u, vetoed=vetoed)
             if tp_alt.ok:
                 if is_bevel_tri and (
-                    not all(len(r) == 1 for r in tp_alt.rails) or max(len(tp_alt.bottom), len(tp_alt.top)) > 4
+                    not all(len(r) == 1 for r in tp_alt.rails)
+                    or max(len(tp_alt.bottom), len(tp_alt.top)) > bevel_cap_lim
                 ):
                     continue
                 tilt = _max_side_tilt(topo, tp_alt.prism) if tp_alt.prism is not None else 0.0
@@ -521,6 +525,13 @@ def mesh_cells(
                     best_key = key
         if best_alt is not None:
             u, tp_alt = best_alt
+            if by_id[cid].body in dirs:
+                fallback_orig[cid] = (
+                    by_id[cid].sweep_dir,
+                    dir_of[cid],
+                    why_not.get(cid),
+                    getattr(vt, "failed", {}).get(cid),
+                )
             by_id[cid].sweep_dir = tuple(float(x) for x in u)
             dir_of[cid] = (u, cid, None)
             tps[cid] = tp_alt
@@ -622,11 +633,20 @@ def mesh_cells(
                 hb = any(f in M.fmesh for f in tp_.bottom)
                 ht = any(f in M.fmesh for f in tp_.top)
                 both = 1 if (hb and ht) else 0
-                ready = (
-                    0
-                    if (hb != ht and (tp_.source_top is None or (tp_.source_top and ht) or (not tp_.source_top and hb)))
-                    else 1
-                )
+                if hb != ht:
+                    full_b = hb and all(f in M.fmesh for f in tp_.bottom)
+                    full_t = ht and all(f in M.fmesh for f in tp_.top)
+                    fwd_ok = tp_.source_top is None or (tp_.source_top and ht) or (not tp_.source_top and hb)
+                    if fwd_ok and (full_b or full_t):
+                        ready = 0
+                    elif not fwd_ok and ((full_b and len(tp_.bottom) == 1) or (full_t and len(tp_.top) == 1)):
+                        ready = 1
+                    elif fwd_ok:
+                        ready = 2
+                    else:
+                        ready = 3
+                else:
+                    ready = 3
                 return (blk, both, ready, -(len(tp_.bottom) + len(tp_.top)), -by_id[cid].volume, cid)
 
             v = min(remaining, key=_pick_key)
@@ -1044,8 +1064,23 @@ def mesh_cells(
     if o.refine_cuts:
         t_rc = time.perf_counter()
         try:
+            # If an alternate fallback sweep direction hit a target-cap node conflict (capnodes),
+            # restore the cell's original plate-normal refusal so the refiner proposes cuts along
+            # its true plate normal instead of masking the underlying geometric defect.
+            rc_dir = dict(dir_of)
+            rc_tps = dict(tps_all)
+            rc_fail = dict(fail_info)
             why_all = {v: why_not.get(v) for v in unmeshed}
-            stats.update(refine_cuts(vt, by_id, tps_all, dir_of, why_all, fail_info, M, o, inside_of))
+            for v in unmeshed:
+                if v in fallback_orig and (fail_info.get(v) or {}).get("kind") == "capnodes":
+                    _orig_sd, orig_d, orig_why, orig_tp = fallback_orig[v]
+                    rc_dir[v] = orig_d
+                    if orig_tp is not None:
+                        rc_tps[v] = orig_tp
+                    if orig_why is not None:
+                        why_all[v] = orig_why
+                    rc_fail.pop(v, None)
+            stats.update(refine_cuts(vt, by_id, rc_tps, rc_dir, why_all, rc_fail, M, o, inside_of))
             for p in stats["refine_cuts"]:
                 p[ALGORITHM_FIELD] = f"{ALGORITHMS['refine']}.{p['source']}"
                 rec(

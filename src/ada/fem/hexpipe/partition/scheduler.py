@@ -260,6 +260,7 @@ def partition(
                 "seconds": round(time.perf_counter() - t, 2),
             }
         )
+
         def _changed(r) -> bool:
             ii = (r.stats or {}).get("imprint") or {}
             cells_ = ii.get("cells")
@@ -336,6 +337,32 @@ def partition(
             if len(st.get("cuts") or []) > n0:
                 imprint("journal", changed=set(cut))
             cut.clear()
+        if (not start or fresh) and pc.plate_envelope_cuts:
+            from .rules.plate_envelope import apply_plate_envelope_cuts
+
+            t = time.perf_counter()
+            cur_bodies = {s: v["cells"] for s, v in state.items()}
+            env_bodies, env_changed, env_st = apply_plate_envelope_cuts(kernel, cur_bodies, dirs, cfg)
+            for s in sorted(env_changed):
+                shs_s = kernel.cells_from_brep(env_bodies[s])
+                if not shs_s:
+                    continue
+                mp = kernel.mass_props(shs_s)
+                B = np.asarray(mp.bboxes, float)
+                state[s] = {
+                    "cells": env_bodies[s],
+                    "bbox": np.concatenate([B[:, :3].min(0), B[:, 3:].max(0)]),
+                    "count": len(B),
+                    "volume": float(np.sum(mp.volumes)),
+                }
+            for c_rec in env_st.pop("records", ()):
+                c_rec = dict(c_rec, id=len(st.setdefault("cuts", [])))
+                st["cuts"].append(c_rec)
+            env_st["seconds"] = round(time.perf_counter() - t, 2)
+            st["plate_envelope"] = env_st
+            ph["plate_envelope"] = env_st["seconds"]
+            if env_changed:
+                imprint("plate_envelope", changed=set(env_changed))
         if pc.sweeploop:
             t = time.perf_counter()
             used = 0

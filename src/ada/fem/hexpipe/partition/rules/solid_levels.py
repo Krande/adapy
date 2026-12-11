@@ -60,7 +60,15 @@ def solid_level_cuts(kernel, state, body: str, st: dict, cfg=None) -> None:
         side, ok = {}, True
         for f in nrm:
             dots = np.abs(nrm[f] @ n) if len(nrm[f]) else np.zeros(1)
-            side[f] = bool(dots.max() <= sin_tol)
+            side[f] = bool(
+                dots.max() <= sin_tol
+                or (
+                    f not in flat
+                    and float(np.median(dots)) <= sin_tol
+                    and dots.max() <= 0.15
+                    and topo.face_area(f) < 5e-3
+                )
+            )
             if not side[f] and not (f in flat and dots.min() >= 1 - 1e-6):
                 ok = False
                 break
@@ -83,6 +91,13 @@ def solid_level_cuts(kernel, state, body: str, st: dict, cfg=None) -> None:
             best = (n, lv)
     if best is None:
         rec["status"] = "not a layered prism (no direction with only level faces and sides)"
+        int_made = _solid_internal_face_cuts(kernel, state, body, st, pc, rec)
+        if int_made:
+            rec["internal_cuts"] = rec.get("internal_cuts", 0) + int_made
+            rec["status"] = "internal_cut"
+            ss = st.setdefault("sweep_loop", {"cuts": 0, "tried": 0, "thin_rejects": 0})
+            ss["cuts"] = ss.get("cuts", 0) + int_made
+            ss["solid_internal_cuts"] = ss.get("solid_internal_cuts", 0) + int_made
         return
     n, lv = best
     rec.update(
@@ -137,11 +152,17 @@ def solid_level_cuts(kernel, state, body: str, st: dict, cfg=None) -> None:
     if radial_made:
         rec["radial_cuts"] = rec.get("radial_cuts", 0) + radial_made
         rec["status"] = "cut"
+    int_made = _solid_internal_face_cuts(kernel, state, body, st, pc, rec)
+    if int_made:
+        rec["internal_cuts"] = rec.get("internal_cuts", 0) + int_made
+        rec["status"] = "cut"
     ss = st.setdefault("sweep_loop", {"cuts": 0, "tried": 0, "thin_rejects": 0})
-    ss["cuts"] = ss.get("cuts", 0) + made + radial_made
+    ss["cuts"] = ss.get("cuts", 0) + made + radial_made + int_made
     ss["solid_level_cuts"] = ss.get("solid_level_cuts", 0) + made
     if radial_made:
         ss["solid_radial_cuts"] = ss.get("solid_radial_cuts", 0) + radial_made
+    if int_made:
+        ss["solid_internal_cuts"] = ss.get("solid_internal_cuts", 0) + int_made
 
 
 def _solid_radial_cuts(kernel, state, body: str, axis: np.ndarray, st: dict, pc, rec: dict) -> int:
@@ -254,4 +275,102 @@ def _solid_radial_cuts(kernel, state, body: str, axis: np.ndarray, st: dict, pc,
                 rec["radial_refused"] = rec.get("radial_refused", 0) + 1
         if plane_hit:
             applied_planes += 1
+    return made
+
+
+def _solid_internal_face_cuts(kernel, state, body: str, st: dict, pc, rec: dict) -> int:
+    """Extend internal planar partition faces shared between cells of a solid across adjacent
+    non-sweepable cells of the same solid (e.g. a curved bend whose middle cells are already split
+    along a symmetry or stiffener plane while its end cells still carry a side-face imprint hole).
+
+    A candidate cut is accepted only when a trial split strictly improves sweepability (at least one
+    resulting piece passes ``best_prism().caps_match``)."""
+    from ...classify.prism import best_prism
+    from ...classify.topology import from_shapes
+
+    if len(state.ids()) < 2:
+        return 0
+    min_t = float(pc.solid_level_min)
+    m2o = int(getattr(pc, "many_to_one_cap", 0))
+    vols = sorted(state.ids())
+    topo = from_shapes(kernel, [state.shape(v) for v in vols], vols)
+    unsweepable = {
+        v for v in vols if not best_prism(topo, v, face_dirs=6, fallback_vt=1e-3, max_source_faces=m2o).caps_match
+    }
+    if not unsweepable:
+        return 0
+    face_cells: dict[int, list[int]] = {}
+    for v in vols:
+        for f in set(topo.faces_of(v)):
+            face_cells.setdefault(f, []).append(v)
+    plane_groups: list[list] = []  # [unit_normal, offset, point, total_area]
+    for f, cs in face_cells.items():
+        if len(cs) < 2:
+            continue
+        tf = topo.faces[f]
+        if not tf.planar or tf.normal is None or tf.centroid is None:
+            continue
+        u = np.asarray(tf.normal, float)
+        un = float(np.linalg.norm(u))
+        if un < 0.5:
+            continue
+        u = u / un
+        if u[int(np.argmax(np.abs(u)))] < 0:
+            u = -u
+        p0 = np.asarray(tf.centroid, float)
+        off = float(p0 @ u)
+        area = float(topo.face_area(f))
+        for grp in plane_groups:
+            if abs(float(grp[0] @ u)) > 1.0 - 2e-4 and abs(grp[1] - off) < 1e-3:
+                grp[3] += area
+                break
+        else:
+            plane_groups.append([u, off, p0, area])
+    if not plane_groups:
+        return 0
+    plane_groups.sort(key=lambda g: -g[3])
+    made = 0
+    for u, _off, p0, _area in plane_groups[:6]:
+        for cell in sorted(state.ids()):
+            if cell not in unsweepable or cell not in state.ids():
+                continue
+            shape = state.shape(cell)
+            cg = CellGeom(kernel, shape)
+            crosses, thin = crossing(cg.samples(), p0, u, EPS)
+            if not crosses or thin < min_t:
+                continue
+            sec = plane_section(kernel, shape, p0, u, None, st)
+            if not sec:
+                continue
+            trial = state.split(cell, sec, True, 1e-3)
+            if not trial.ok or len(trial.shapes) < 2:
+                continue
+            t_tr = from_shapes(kernel, list(trial.shapes), list(range(len(trial.shapes))))
+            if not any(
+                best_prism(t_tr, i, face_dirs=6, fallback_vt=1e-3, max_source_faces=m2o).caps_match
+                for i in range(len(trial.shapes))
+            ):
+                continue
+            at_ = kernel.inside_point(shape)
+            sps_ = section_points(kernel, sec)
+            pieces, _ = split(state, cell, sec, st, 1e-3)
+            if pieces and len(pieces) >= 2:
+                w = np.cross(u, np.eye(3)[int(np.argmin(np.abs(u)))])
+                w /= np.linalg.norm(w)
+                cut_record(
+                    st,
+                    "plane3",
+                    body,
+                    p0,
+                    u,
+                    at_,
+                    len(sec) > 1,
+                    ALGORITHMS["solid_radial"],
+                    pieces,
+                    points=[p0, p0 + w, p0 + np.cross(u, w)],
+                    section_points=sps_,
+                    why="continuation of internal planar partition face across unsweepable solid cell",
+                )
+                made += 1
+                unsweepable.discard(cell)
     return made

@@ -1166,3 +1166,188 @@ def test_storey_rejects_repeated_edge_slit_loop():
     slit_loop = [(0, 1), (1, 1), (1, -1), (2, 1), (3, 1)]
     labels = ["B", "R", "R", "T", "R"]
     assert _storey(vt, slit_loop, labels, {0: 2, 1: 2, 2: 2, 3: 2}, np.array([0.0, 0.0, 1.0]), 0.7) is None
+
+
+def test_inner_segments_euclidean_no_half_integer_cliff():
+    """Euclidean inner-segment matching must avoid half-integer quantization cliffs and match a
+    collinear degree-2 split inner edge on one cap against an unsplit edge on the opposite cap."""
+    from types import SimpleNamespace
+
+    from ada.fem.hexpipe.classify.topo_sweep import _inner_segments
+
+    # Place an inner seam right on a half-integer boundary of q = 3 * tol (3.63 / 0.0024 = 1512.5)
+    # with tiny opposite-sign perturbation (+1e-7 vs -1e-7) and split the bottom inner edge in two.
+    pts = np.array(
+        [
+            [3.6300001, 0.0, 0.0],  # 0: top inner start
+            [3.6300001, 1.0, 0.0],  # 1: top inner end
+            [3.6299999, 0.0, 0.0],  # 2: bot inner start
+            [3.6299999, 0.5, 0.0],  # 3: bot inner midpoint (degree-2 collinear split)
+            [3.6299999, 1.0, 0.0],  # 4: bot inner end
+        ],
+        dtype=float,
+    )
+    vt = SimpleNamespace(
+        ve_a=[0, 2, 3],
+        ve_b=[1, 3, 4],
+        ve_curve=[None, None, None],
+        rep=pts,
+        tol=8e-4,
+    )
+    d = np.array([0.0, 0.0, 1.0])
+    s_top = _inner_segments(vt, {0: 2}, (d, 0.0, 1.0), d)
+    s_bot = _inner_segments(vt, {1: 2, 2: 2}, (d, 0.0, 1.0), d)
+    assert len(s_top) == 1
+    assert len(s_bot) == 1  # degree-2 collinear inner chain merged
+    p1, q1 = s_top[0][0], s_top[0][1]
+    p2, q2 = s_bot[0][0], s_bot[0][1]
+    d_dir = max(float(np.linalg.norm(p1 - p2)), float(np.linalg.norm(q1 - q2)))
+    d_rev = max(float(np.linalg.norm(p1 - q2)), float(np.linalg.norm(q1 - p2)))
+    assert min(d_dir, d_rev) <= 3.0 * vt.tol
+
+
+def test_plate_envelope_tapered_thickness_transition_meshes_cleanly(kernel):
+    """Opposing plates of differing thickness (20 mm vs 30 mm) welded on opposite sides of a 30 mm
+    through-plate must receive edge-to-edge tapered cuts with zero slivers and 100% pure hex."""
+    from ada.fem.hexpipe.conform.imprint import ImprintJob, run_imprint
+    from ada.fem.hexpipe.partition.rules.plate_envelope import apply_plate_envelope_cuts
+
+    bk = kernel.backend
+
+    def _box(dx, dy, dz, x0=0.0, y0=0.0, z0=0.0):
+        m = np.eye(4)
+        m[:3, 3] = [x0 + dx / 2.0, y0 + dy / 2.0, z0 + dz / 2.0]
+        return bk.transform(bk.make_box(dx, dy, dz), m)
+
+    # Through-plate Q: x in [0.0, 0.40], y in [0.0, 0.20], z in [0.0, 0.03] (30 mm)
+    # Bottom plate P_lo: 20 mm thick centered at x = 0.20 -> x in [0.190, 0.210], z in [-0.12, 0.0]
+    # Top plate P_hi:    30 mm thick centered at x = 0.20 -> x in [0.185, 0.215], z in [0.03, 0.15]
+    bodies = {
+        "through": kernel.cells_to_brep([_box(0.40, 0.20, 0.03, 0.0, 0.0, 0.0)]),
+        "bot_thin": kernel.cells_to_brep([_box(0.020, 0.20, 0.12, 0.190, 0.0, -0.12)]),
+        "top_thick": kernel.cells_to_brep([_box(0.030, 0.20, 0.12, 0.185, 0.0, 0.03)]),
+    }
+    dirs = {
+        "through": (0.0, 0.0, 1.0),
+        "bot_thin": (1.0, 0.0, 0.0),
+        "top_thick": (1.0, 0.0, 0.0),
+    }
+    cfg = HexPipeConfig().replace(mesh={"element_size": 0.04, "min_layers": 2, "order": 1})
+    out, changed, st = apply_plate_envelope_cuts(kernel, bodies, dirs, cfg)
+    assert "through" in changed
+    assert st["transition_cuts"] == 2
+    assert len(kernel.cells_from_brep(out["through"])) == 3
+
+    # Imprint and mesh all 3 bodies: expect 100% pure hex8 with 0 mismatched interfaces
+    imp = run_imprint(
+        ImprintJob(
+            "through",
+            out["through"],
+            [(1, "bot_thin", out["bot_thin"]), (2, "top_thick", out["top_thick"])],
+            0,
+            "imprint",
+            0.0,
+            1e-5,
+        ),
+        kernel,
+    )
+    out["through"] = imp.cells
+    hm = mesh_cells(
+        out,
+        kernel=kernel,
+        cfg=cfg,
+        dirs=dirs,
+        thickness={"through": 0.03, "bot_thin": 0.02, "top_thick": 0.03},
+    )
+    assert hm.meshed_fraction == pytest.approx(1.0)
+    assert hm.stats["interface_mesh_check"]["faces_without_partner"] == 0
+    assert hm.stats["elements"].get("hex8", 0) > 0
+    assert hm.stats["elements"].get("tet4", 0) == 0
+
+
+def test_plate_envelope_layered_propagation_and_axial_collar(kernel):
+    """Layered thin plates propagate envelope cuts across all stacked layers; thick beam/tube
+    solids are sliced along the front/back planes of welded collar plates."""
+    from ada.fem.hexpipe.partition.rules.plate_envelope import apply_plate_envelope_cuts
+
+    bk = kernel.backend
+
+    def _box(dx, dy, dz, x0=0.0, y0=0.0, z0=0.0):
+        m = np.eye(4)
+        m[:3, 3] = [x0 + dx / 2.0, y0 + dy / 2.0, z0 + dz / 2.0]
+        return bk.transform(bk.make_box(dx, dy, dz), m)
+
+    # 1. Three-layer thin plate (2.5 mm + 20 mm + 2.5 mm along Y) touched only on outer skins by stiffeners
+    layered = kernel.cells_to_brep(
+        [
+            _box(0.40, 0.0025, 0.20, 0.0, 0.0000, 0.0),
+            _box(0.40, 0.0200, 0.20, 0.0, 0.0025, 0.0),
+            _box(0.40, 0.0025, 0.20, 0.0, 0.0225, 0.0),
+        ]
+    )
+    stiff_bot = kernel.cells_to_brep([_box(0.02, 0.10, 0.20, 0.19, -0.10, 0.0)])
+    stiff_top = kernel.cells_to_brep([_box(0.02, 0.10, 0.20, 0.19, 0.025, 0.0)])
+    # 2. Thick beam solid (0.40 m tall along Y) touched on its side by a 25 mm collar plate
+    beam = kernel.cells_to_brep([_box(0.10, 0.40, 0.10, 1.0, 0.0, 0.0)])
+    collar = kernel.cells_to_brep([_box(0.20, 0.025, 0.10, 1.10, 0.15, 0.0)])
+
+    bodies = {
+        "layered": layered,
+        "stiff_bot": stiff_bot,
+        "stiff_top": stiff_top,
+        "beam": beam,
+        "collar": collar,
+    }
+    dirs = {
+        "layered": (0.0, 1.0, 0.0),
+        "stiff_bot": (1.0, 0.0, 0.0),
+        "stiff_top": (1.0, 0.0, 0.0),
+        "beam": (0.0, 1.0, 0.0),
+        "collar": (0.0, 1.0, 0.0),
+    }
+    cfg = HexPipeConfig()
+    out, changed, st = apply_plate_envelope_cuts(kernel, bodies, dirs, cfg)
+    assert "layered" in changed
+    # All 3 stacked layers split into 3 segments each = 9 aligned cells
+    assert len(kernel.cells_from_brep(out["layered"])) == 9
+    assert "beam" in changed
+    assert st["collar_cuts"] == 2
+    assert len(kernel.cells_from_brep(out["beam"])) == 3
+
+
+def test_plate_envelope_transition_skips_inconsistent_side_interface(kernel):
+    """A tapered thickness transition must be skipped when a continuing coplanar through-plate
+    across a bounding side plate carries a flat (non-tapered) joint at the same station."""
+    from ada.fem.hexpipe.partition.rules.plate_envelope import apply_plate_envelope_cuts
+
+    bk = kernel.backend
+
+    def _box(dx, dy, dz, x0=0.0, y0=0.0, z0=0.0):
+        m = np.eye(4)
+        m[:3, 3] = [x0 + dx / 2.0, y0 + dy / 2.0, z0 + dz / 2.0]
+        return bk.transform(bk.make_box(dx, dy, dz), m)
+
+    # Side plate S at y in [0.20, 0.24] separating Q1 (y in [0.0, 0.20]) and Q2 (y in [0.24, 0.44])
+    # Q1 has 20 mm below & 30 mm above (tapered); Q2 has 30 mm below & 30 mm above (flat) -> inconsistent!
+    bodies = {
+        "side": kernel.cells_to_brep([_box(0.40, 0.04, 0.30, 0.0, 0.20, -0.12)]),
+        "q1": kernel.cells_to_brep([_box(0.40, 0.20, 0.03, 0.0, 0.00, 0.0)]),
+        "q2": kernel.cells_to_brep([_box(0.40, 0.20, 0.03, 0.0, 0.24, 0.0)]),
+        "q1_bot": kernel.cells_to_brep([_box(0.020, 0.20, 0.12, 0.190, 0.00, -0.12)]),
+        "q1_top": kernel.cells_to_brep([_box(0.030, 0.20, 0.12, 0.185, 0.00, 0.03)]),
+        "q2_bot": kernel.cells_to_brep([_box(0.030, 0.20, 0.12, 0.185, 0.24, -0.12)]),
+        "q2_top": kernel.cells_to_brep([_box(0.030, 0.20, 0.12, 0.185, 0.24, 0.03)]),
+    }
+    dirs = {
+        "side": (0.0, 1.0, 0.0),
+        "q1": (0.0, 0.0, 1.0),
+        "q2": (0.0, 0.0, 1.0),
+        "q1_bot": (1.0, 0.0, 0.0),
+        "q1_top": (1.0, 0.0, 0.0),
+        "q2_bot": (1.0, 0.0, 0.0),
+        "q2_top": (1.0, 0.0, 0.0),
+    }
+    cfg = HexPipeConfig()
+    out, changed, st = apply_plate_envelope_cuts(kernel, bodies, dirs, cfg)
+    assert st["transition_cuts"] == 0
+    assert "q1" not in changed

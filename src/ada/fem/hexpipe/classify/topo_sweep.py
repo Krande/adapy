@@ -846,21 +846,37 @@ def topo_prism(vt: VT, vol: int, d, angle_tol_deg=1.0, max_shear_deg=60.0, vetoe
     else:
         # both caps carry inner edges: they must correspond (the target's must exist on the source)
         plane = _key_plane(vt, tp, tf, d)
-        eb_map, et_map = {}, {}
-        ib = _inner_keys(vt, cb, plane, d, edges=eb_map)
-        it = _inner_keys(vt, ct, plane, d, edges=et_map)
-        if it <= ib:
+        sb = _inner_segments(vt, cb, plane, d)
+        st = _inner_segments(vt, ct, plane, d)
+        q_tol = 3.0 * vt.tol
+
+        def _seg_hit(s1, s2) -> bool:
+            p1, q1 = s1[0], s1[1]
+            p2, q2 = s2[0], s2[1]
+            d_dir = max(float(np.linalg.norm(p1 - p2)), float(np.linalg.norm(q1 - q2)))
+            d_rev = max(float(np.linalg.norm(p1 - q2)), float(np.linalg.norm(q1 - p2)))
+            return min(d_dir, d_rev) <= q_tol
+
+        b_hit = [next((j for j, s2 in enumerate(st) if _seg_hit(s1, s2)), -1) for s1 in sb]
+        t_hit = [next((i for i, s1 in enumerate(sb) if _seg_hit(s1, s2)), -1) for s2 in st]
+        t_in_b = all(i >= 0 for i in t_hit)
+        b_in_t = all(j >= 0 for j in b_hit)
+        if t_in_b:
             tp.source_top = False
-        elif ib <= it:
+        elif b_in_t:
             tp.source_top = True
         else:
             tp.fail("caps differ: both ends carry imprints that do not correspond", "caps differ")
-            seg = {}
-            _inner_keys(vt, cb, plane, d, seg)
-            _inner_keys(vt, ct, plane, d, seg)
-            tp.defect = ("caps", [seg[k] for k in sorted(ib ^ it) if k in seg])
+            unmatched = [(s[2], s[3]) for s, j in zip(sb, b_hit) if j < 0] + [
+                (s[2], s[3]) for s, i in zip(st, t_hit) if i < 0
+            ]
+            tp.defect = ("caps", unmatched)
             return tp
-        tp.inner_pairs = [((eb_map[k],), (et_map[k],)) for k in sorted(ib & it) if k in eb_map and k in et_map]
+        tp.inner_pairs = [
+            (sb[i][4], st[j][4])
+            for i, j in enumerate(b_hit)
+            if j >= 0 and len(sb[i][4]) == 1 and len(st[j][4]) == 1 and sb[i][4] != st[j][4]
+        ]
     # Also pair aligned sub-chains on multi-edge side faces whose cap chains share projected
     # intermediate imprint vertices (sliding along d). Keeping opposite imprint segments locked to
     # equal seed counts prevents M.seed() from shifting imprint junctions sideways across a cap.
@@ -911,25 +927,76 @@ def _key_plane(vt, tp, top_faces, d):
     return n, None, topo.face_centroid(g)
 
 
-def _inner_keys(vt, cnt, plane, d, seg=None, edges=None):
-    """Inner cap edges as point pairs slid along d onto the key plane, rounded to 3 x the merge distance."""
+def _inner_segments(vt, cnt, plane, d) -> list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, tuple[int, ...]]]:
+    """Logical inner cap segments slid along ``d`` onto the key plane:
+    ``(slid_a, slid_b, orig_a, orig_b, edge_tuple)``.
+
+    Collinear connected inner straight edges meeting at a degree-2 inner vertex are merged into one
+    logical segment so an extra imprint vertex on one cap does not cause a false ``caps differ``.
+    Matched by direct Euclidean distance rather than quantized grid buckets so coordinates near a
+    half-integer multiple of ``3 * vt.tol`` never split across rounding boundaries."""
     n, c, g = plane
-    out = set()
-    q = 3 * vt.tol
+    out = []
+
+    def _slide(cl: int) -> np.ndarray:
+        p = vt.rep[cl]
+        return p + d * ((c - n @ p) / (n @ d)) if g is None else p + d * (float((g - p) @ n) / float(n @ d))
+
+    straight = []
+    curved = []
     for e, k in cnt.items():
         if k < 2:
             continue
-        pts = []
-        for cl in (vt.ve_a[e], vt.ve_b[e]):
-            p = vt.rep[cl]
-            p = p + d * ((c - n @ p) / (n @ d)) if g is None else p + d * (float((g - p) @ n) / float(n @ d))
-            pts.append(tuple(np.round(p / q).astype(np.int64)))
-        key = tuple(sorted(pts))
-        out.add(key)
-        if seg is not None:
-            seg[key] = (vt.rep[vt.ve_a[e]].copy(), vt.rep[vt.ve_b[e]].copy())
-        if edges is not None:
-            edges[key] = e
+        if vt.ve_curve[e] is None and vt.ve_a[e] != vt.ve_b[e]:
+            straight.append(e)
+        else:
+            curved.append(e)
+    for e in curved:
+        a, b = vt.ve_a[e], vt.ve_b[e]
+        out.append((_slide(a), _slide(b), vt.rep[a].copy(), vt.rep[b].copy(), (e,)))
+    adj: dict[int, list[tuple[int, int]]] = defaultdict(list)
+    for e in straight:
+        a, b = vt.ve_a[e], vt.ve_b[e]
+        adj[a].append((e, b))
+        adj[b].append((e, a))
+    merge_v: set[int] = set()
+    for v, inc in adj.items():
+        if len(inc) != 2:
+            continue
+        (_e1, n1), (_e2, n2) = inc
+        u1 = _slide(n1) - _slide(v)
+        u2 = _slide(n2) - _slide(v)
+        l1, l2 = float(np.linalg.norm(u1)), float(np.linalg.norm(u2))
+        if l1 > 1e-12 and l2 > 1e-12 and float(u1 @ u2) / (l1 * l2) < -0.9998:
+            merge_v.add(v)
+    used_e: set[int] = set()
+    for e in straight:
+        if e in used_e:
+            continue
+        chain_e = [e]
+        used_e.add(e)
+        a, b = vt.ve_a[e], vt.ve_b[e]
+        cur = a
+        while cur in merge_v:
+            nxt = [x for x in adj[cur] if x[0] not in used_e]
+            if not nxt:
+                break
+            e2, nb = nxt[0]
+            used_e.add(e2)
+            chain_e.insert(0, e2)
+            cur = nb
+        end_a = cur
+        cur = b
+        while cur in merge_v:
+            nxt = [x for x in adj[cur] if x[0] not in used_e]
+            if not nxt:
+                break
+            e2, nb = nxt[0]
+            used_e.add(e2)
+            chain_e.append(e2)
+            cur = nb
+        end_b = cur
+        out.append((_slide(end_a), _slide(end_b), vt.rep[end_a].copy(), vt.rep[end_b].copy(), tuple(chain_e)))
     return out
 
 

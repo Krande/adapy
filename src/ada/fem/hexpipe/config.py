@@ -163,6 +163,46 @@ class PartitionConfig:
         None,
         "source-cap face limit for clean many-to-one prisms (single target face) during partitioning",
     )
+    plate_envelope_cuts: bool = _f(
+        True,
+        None,
+        "pre-partition directly touching cells along neighbouring plates' front/back planes",
+    )
+    plate_envelope_mode: str = _f(
+        "layered",
+        None,
+        "which bodies receive flat plate-envelope cuts: 'layered' (multi-layer plates only) or 'all'",
+    )
+    plate_envelope_transitions: bool = _f(
+        True,
+        None,
+        "use edge-to-edge tapered cuts across a through-plate between opposing plates of differing thickness",
+    )
+    plate_envelope_max_taper_deg: float = _f(
+        20.0,
+        None,
+        "maximum taper angle (deg) from through-plate normal for edge-to-edge thickness transition cuts",
+    )
+    plate_envelope_collars: bool = _f(
+        True,
+        None,
+        "slice beam/tube solids along the front/back planes of thin collar/flange plates welded to their sides",
+    )
+    plate_envelope_span: float = _f(
+        0.60,
+        None,
+        "minimum fraction of a touched cell's in-plane span covered by a plate for an envelope cut",
+    )
+    plate_envelope_rounds: int = _f(
+        2,
+        None,
+        "hierarchical passes of localized plate-envelope cuts before sweep_loop",
+    )
+    plate_envelope_arc_localize: bool = _f(
+        False,
+        None,
+        "localize curved-arm cells near cylindrical cutouts before applying front/back plate cuts",
+    )
     small_plate: float = _f(0.012, "CAE_SMALL_PLATE")
     small_plate_cuts: int = _f(6, "CAE_SMALL_PLATE_CUTS")
     mesher_test: bool = _f(True, "CAE_MESHER_TEST", "test each cell with the mesher's sweep check")
