@@ -18,7 +18,7 @@ import type { TopoIndex } from "@/topo/model";
 import type { TopoRef, Vec3 } from "@/topo/ref";
 import { elementSurfaceTriangles, elementWireframeEdges } from "@/utils/partition/meshPane";
 import { linearHex } from "@/utils/scene/sceneColor";
-import { resolveCouplingMaster, resolveFeaTarget, type IndexedSkinFace, type ResolveContext } from "./resolveTargets";
+import { resolveCouplingMaster, resolveFeaTarget, type IndexedSkinFace, type MeshSurfaceIndex, type ResolveContext } from "./resolveTargets";
 import type { FeaSetupDoc, MeshFaceRef } from "./types";
 
 type Rgb = readonly [number, number, number];
@@ -162,9 +162,46 @@ export interface FeaGlyphInputs {
   readonly pickedFaces: readonly MeshFaceRef[];
   readonly pickedGeoRefs: readonly TopoRef[];
   readonly geoTopoForPicks: TopoIndex | null;
+  readonly hoveredNode?: number | null;
+  readonly hoveredElement?: number | null;
+  readonly hoveredFace?: MeshFaceRef | null;
+}
+
+export interface FeaHoverGlyphInputs {
+  readonly mesh: MeshSurfaceIndex | null;
+  readonly fallbackBounds?: readonly [number, number, number, number, number, number];
   readonly hoveredNode: number | null;
   readonly hoveredElement: number | null;
   readonly hoveredFace: MeshFaceRef | null;
+}
+
+/** Lightweight hover-only highlight geometry for a dedicated `"fea-setup-hover"` overlay layer. */
+export function buildFeaSetupHoverGlyphs(inp: FeaHoverGlyphInputs): FeaOverlayGeometry {
+  const b = new GeomBuilder();
+  const mesh = inp.mesh;
+  if (!mesh || (inp.hoveredNode === null && inp.hoveredFace === null && inp.hoveredElement === null)) {
+    return b.finish();
+  }
+  const bounds = mesh.bounds ?? inp.fallbackBounds ?? [0, 0, 0, 1, 1, 1];
+  const diag = Math.max(Math.hypot(bounds[3] - bounds[0], bounds[4] - bounds[1], bounds[5] - bounds[2]), 0.1);
+  const rNode = Math.max(Math.min(diag * 0.0085, mesh.charSize * 0.32), diag * 0.003);
+  const lift = diag * 0.0005;
+  const nodes = mesh.vol.nodes;
+  if (inp.hoveredNode !== null && inp.hoveredNode >= 0 && inp.hoveredNode < mesh.nodeCount) {
+    const o = inp.hoveredNode * 3;
+    b.diamond([nodes[o], nodes[o + 1], nodes[o + 2]], rNode * 1.65, C_HOVER);
+  }
+  if (inp.hoveredFace) {
+    const idx = mesh.faceLookup.get(`${inp.hoveredFace.element}:${inp.hoveredFace.localFace}`);
+    if (idx !== undefined) b.skinFace(nodes, mesh.skinFaces[idx], C_HOVER, lift * 2);
+  }
+  if (inp.hoveredElement !== null) {
+    const edges = elementWireframeEdges(mesh.vol, inp.hoveredElement);
+    for (let k = 0; k + 5 < edges.length; k += 6) {
+      b.line([edges[k], edges[k + 1], edges[k + 2]], [edges[k + 3], edges[k + 4], edges[k + 5]], C_HOVER);
+    }
+  }
+  return b.finish();
 }
 
 export function buildFeaSetupGlyphs(inp: FeaGlyphInputs): FeaOverlayGeometry {
@@ -351,7 +388,7 @@ export function buildFeaSetupGlyphs(inp: FeaGlyphInputs): FeaOverlayGeometry {
       }
     }
 
-    if (inp.hoveredNode !== null && inp.hoveredNode >= 0 && inp.hoveredNode < mesh.nodeCount) {
+    if (inp.hoveredNode != null && inp.hoveredNode >= 0 && inp.hoveredNode < mesh.nodeCount) {
       const o = inp.hoveredNode * 3;
       b.diamond([nodes[o], nodes[o + 1], nodes[o + 2]], rNode * 1.65, C_HOVER);
     }
@@ -359,7 +396,7 @@ export function buildFeaSetupGlyphs(inp: FeaGlyphInputs): FeaOverlayGeometry {
       const idx = mesh.faceLookup.get(`${inp.hoveredFace.element}:${inp.hoveredFace.localFace}`);
       if (idx !== undefined) b.skinFace(nodes, mesh.skinFaces[idx], C_HOVER, lift * 2);
     }
-    if (inp.hoveredElement !== null) {
+    if (inp.hoveredElement != null) {
       const edges = elementWireframeEdges(mesh.vol, inp.hoveredElement);
       for (let k = 0; k + 5 < edges.length; k += 6) {
         b.line([edges[k], edges[k + 1], edges[k + 2]], [edges[k + 3], edges[k + 4], edges[k + 5]], C_HOVER);
