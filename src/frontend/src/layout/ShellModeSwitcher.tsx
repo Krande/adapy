@@ -9,8 +9,9 @@ import {makePluginContext} from "@/plugins/context";
 import {useViewerStores} from "@/state/AdaViewerContext";
 import {usePluginTheme} from "@/state/themeStore";
 
-import {ModeToolbarRegion} from "./ModeToolbarRegion";
-import {CoreModeToolbars} from "./ModeToolbars";
+import {ModeToolbarRegion, type ModeToolbarItem} from "./ModeToolbarRegion";
+import {CORE_MODE_TOOLBARS, CoreModeToolbars} from "./ModeToolbars";
+import {CORE_MODE_TOOLBAR_IDS, type CoreModeToolbarId} from "./shellModes";
 import {modeAvailable, modeRequirementsVersion, subscribeModeAvailability} from "./modeRequirements";
 
 import {
@@ -176,7 +177,19 @@ export function ShellModeToolbar({region = true, end: withEnd = true}: {region?:
       {own}
     </>
   );
-  if (region) return <ModeToolbarRegion end={end}>{content}</ModeToolbarRegion>;
+  if (region) {
+    const items: ModeToolbarItem[] = [];
+    for (const id of mode.toolbars ?? []) {
+      if ((CORE_MODE_TOOLBAR_IDS as readonly string[]).includes(id)) {
+        const Toolbar = CORE_MODE_TOOLBARS[id as CoreModeToolbarId];
+        items.push({id: `core:${id}`, content: <Toolbar />});
+      }
+    }
+    tools.forEach((node, idx) => {
+      items.push({id: `own:${idx}`, content: node});
+    });
+    return <ModeToolbarRegion items={items} end={end} />;
+  }
   // Bare: the end controls follow the toolbars, and the shell lays them out itself.
   return (
     <>
