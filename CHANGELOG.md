@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.200.0 (2026-12-12)
+
+### Features
+
+- **hexpipe,frontend,occ**: Partition opacity slider, sliver fixes, coplanar snap & OCC
+  replace_face_planes ([#661](https://github.com/Krande/adapy/pull/661),
+  [`ed47813`](https://github.com/Krande/adapy/commit/ed478133f20fabdcb2d9bccf2b91fa2980b7e2f1))
+
+
 ## v0.199.0 (2026-12-11)
 
 ### Features
