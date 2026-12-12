@@ -7,7 +7,11 @@
 import React, { useEffect, useMemo, useState } from "react";
 
 import FeedBar from "@/components/partition/FeedBar";
-import { feedRunOf, getFeaSetup } from "@/services/partitionFeed";
+import { LocalBridgePrompt } from "@/components/localBridge/LocalBridge";
+import { localBridgeApi, type BridgeRequest } from "@/services/api/localBridge";
+import { actionEnablement, findAction, lastFraction, statusText } from "@/services/localBridge/logic";
+import { feedRunOf, getFeaSetup, putFeaSetup } from "@/services/partitionFeed";
+import { useLocalBridgePolling, useLocalBridgeStore } from "@/state/localBridgeStore";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import {
   buildMasterFromSelection,
@@ -24,6 +28,7 @@ import {
   MATERIAL_PRESETS,
   parseFeaSetupDoc,
   presetForDofs,
+  serialiseFeaSetupDoc,
   ZERO_DOF_VALUES,
   type BcPreset,
   type CouplingMaster,
@@ -791,6 +796,183 @@ function ModelTab({ ctx }: { ctx: ResolveContext }) {
           </div>
         ) : null}
       </div>
+
+      <LocalBridgeSolveCard />
+    </div>
+  );
+}
+
+interface SolverStepSummary {
+  step?: string;
+  max_u_mm?: number;
+  p99_vmis_mpa?: number;
+  max_vmis_mpa?: number;
+  rf_sum_n?: [number, number, number];
+}
+
+interface SolverRunSummary {
+  solve_s?: number;
+  total_s?: number;
+  steps?: SolverStepSummary[];
+}
+
+function LocalBridgeSolveCard() {
+  useLocalBridgePolling();
+  const clients = useLocalBridgeStore((s) => s.clients);
+  const bridgeErr = useLocalBridgeStore((s) => s.error);
+  const runKey = usePartitionStore((s) => s.key);
+  const runId = feedRunOf(runKey);
+  const [solver, setSolver] = useState<"both" | "abaqus" | "code_aster">("both");
+  const [cpus, setCpus] = useState(8);
+  const [req, setReq] = useState<BridgeRequest | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const action = "ada.fea.solve";
+  const enable = actionEnablement(clients, bridgeErr, action, runId ? null : "Open a partition feed run first");
+
+  const runSolve = async () => {
+    if (!runId) return;
+    setErr(null);
+    setBusy(true);
+    try {
+      // Persist latest setup so the local bridge fetches up-to-date BCs & loads.
+      const fea = useFeaSetupStore.getState();
+      const payload = JSON.parse(serialiseFeaSetupDoc({ ...fea.doc, runId })) as Record<string, unknown>;
+      await putFeaSetup(runId, payload);
+      fea.markSaved("Saved before solve");
+
+      const hit = findAction(clients, action);
+      const started = await localBridgeApi.run(action, { run_id: runId, solver, cpus }, hit?.client.client_id);
+      setReq(started);
+
+      let after = started.next;
+      let events = [...started.events];
+      let cur = started;
+      while (!cur.final) {
+        cur = await localBridgeApi.status(started.request_id, after, 15);
+        events = events.concat(cur.events);
+        after = cur.next;
+        setReq({ ...cur, events });
+      }
+      if (cur.status === "done") {
+        useFeaSetupStore.getState().setNote(`Local FEA solve (${solver}) finished`);
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const result = req?.result as {
+    abaqus?: SolverRunSummary;
+    code_aster?: SolverRunSummary;
+    comparison?: Record<string, number | number[]>;
+  } | null;
+  const frac = req ? lastFraction(req.events) : null;
+
+  return (
+    <div className="rounded border border-gray-700 bg-gray-800/50 p-2 space-y-1.5" data-testid="fea-bridge-solve">
+      <div className="flex items-center justify-between">
+        <span className="font-semibold text-gray-200">Local FEA Solve (WebSocket Bridge)</span>
+        <span className={`text-[10px] ${enable.enabled ? "text-emerald-300" : "text-gray-400"}`}>
+          {enable.enabled ? "Bridge ready" : enable.needsBridge ? "Bridge offline" : "Unavailable"}
+        </span>
+      </div>
+
+      {enable.needsBridge ? (
+        <LocalBridgePrompt />
+      ) : (
+        <>
+          <div className="grid grid-cols-3 gap-1.5">
+            <select
+              className={`${inp} col-span-2`}
+              value={solver}
+              disabled={busy}
+              onChange={(e) => setSolver(e.target.value as "both" | "abaqus" | "code_aster")}
+              aria-label="Solver selection"
+            >
+              <option value="both">Both (Abaqus + Code_Aster)</option>
+              <option value="abaqus">Abaqus/Standard</option>
+              <option value="code_aster">Code_Aster</option>
+            </select>
+            <input
+              type="number"
+              min={1}
+              max={32}
+              className={numInp}
+              value={cpus}
+              disabled={busy}
+              onChange={(e) => setCpus(Math.max(1, Math.min(32, Number(e.target.value) || 4)))}
+              title="CPU threads"
+              aria-label="Solver CPUs"
+            />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              className={btnPrimary}
+              disabled={busy || !enable.enabled}
+              title={enable.reason ?? "Save setup and execute local solver(s) via bridge"}
+              onClick={() => void runSolve()}
+              data-testid="fea-run-solve-btn"
+            >
+              {busy ? "Solving…" : "Save & Run Solve"}
+            </button>
+            {busy && req ? (
+              <button type="button" className={btn} onClick={() => void localBridgeApi.cancel(req.request_id)}>
+                Cancel
+              </button>
+            ) : null}
+          </div>
+        </>
+      )}
+
+      {err ? <div className="text-[11px] text-red-300">{err}</div> : null}
+
+      {req ? (
+        <div className="space-y-1 text-[11px]">
+          <div className="flex items-center justify-between text-gray-300">
+            <span>{statusText(req)}</span>
+            {frac !== null ? <span>{Math.round(frac * 100)}%</span> : null}
+          </div>
+          {frac !== null && !req.final ? (
+            <div className="h-1.5 w-full rounded bg-gray-900 overflow-hidden">
+              <div className="h-full bg-cyan-500 transition-all" style={{ width: `${Math.round(frac * 100)}%` }} />
+            </div>
+          ) : null}
+          {req.events.length ? (
+            <div className="max-h-24 overflow-y-auto rounded bg-gray-950/70 p-1 font-mono text-[10px] text-gray-300 space-y-0.5">
+              {req.events.slice(-6).map((ev, i) => (
+                <div key={i}>{ev.message ?? ev.status}</div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {result && (result.abaqus || result.code_aster) ? (
+        <div className="rounded border border-emerald-700/60 bg-emerald-950/30 p-1.5 text-[11px] space-y-1">
+          <div className="font-semibold text-emerald-200">Solve Results</div>
+          {(["abaqus", "code_aster"] as const).map((k) => {
+            const s = result[k];
+            const st0 = s?.steps?.[0];
+            if (!s || !st0) return null;
+            return (
+              <div key={k} className="text-gray-200">
+                <span className="font-medium uppercase text-cyan-300">{k === "abaqus" ? "Abaqus" : "Code_Aster"}</span>:{" "}
+                max |U|={st0.max_u_mm?.toFixed(3)} mm · p99 σ_vM={st0.p99_vmis_mpa?.toFixed(1)} MPa · {s.solve_s}s
+              </div>
+            );
+          })}
+          {result.comparison ? (
+            <div className="text-emerald-300">
+              Δ max |U|: {String(result.comparison.max_u_rel_diff_pct)}% · Δ RF: {String(result.comparison.rf_rel_diff_pct)}%
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

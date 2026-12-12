@@ -86,7 +86,9 @@ def _as_action(obj: Any, ep_name: str) -> LocalAction:
 def discover_actions(log: Callable[[str], None] | None = None) -> dict[str, LocalAction]:
     """Every action the installed packages register, by name. A broken entry point is reported
     through ``log`` and skipped."""
-    found: dict[str, LocalAction] = {}
+    from .fea_solve import FEA_SOLVE_ACTION
+
+    found: dict[str, LocalAction] = {FEA_SOLVE_ACTION.name: FEA_SOLVE_ACTION}
     for ep in entry_points(group=ENTRY_POINT_GROUP):
         try:
             action = _as_action(ep.load(), ep.name)
