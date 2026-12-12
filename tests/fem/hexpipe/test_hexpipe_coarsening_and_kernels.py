@@ -1509,3 +1509,41 @@ def test_mild_bevel_end_does_not_create_capless_wedge(kernel):
         HexPipeConfig(),
     )
     assert len(res.cells) == 1
+
+
+def test_plate_envelope_beam_perp_cuts_thick_extruded_solid(kernel):
+    """A thick extruded solid without an explicit sweep_dir is partitioned cleanly along the
+    front/back planes of a coplanar pair of perpendicular thin stiffeners landing on its
+    planar side face when the local wall cross-section is thin."""
+    from ada.fem.hexpipe.partition.rules.plate_envelope import apply_plate_envelope_cuts
+
+    bk = kernel.backend
+
+    def _box(dx, dy, dz, x0=0.0, y0=0.0, z0=0.0):
+        m = np.eye(4)
+        m[:3, 3] = [x0 + dx / 2.0, y0 + dy / 2.0, z0 + dz / 2.0]
+        return bk.transform(bk.make_box(dx, dy, dz), m)
+
+    # Thick extruded wall along Y (span 0.42 m, wall thickness 0.04 m in Z, length 0.50 m in X)
+    extruded = _box(0.50, 0.42, 0.04, 0.0, 0.0, 0.0)
+    # Coplanar pair of 20 mm stiffeners in X sitting on z = 0.04, flanking a 25 mm central gap
+    stiff_l = _box(0.02, 0.1975, 0.20, 0.24, 0.0, 0.04)
+    stiff_r = _box(0.02, 0.1975, 0.20, 0.24, 0.2225, 0.04)
+
+    bodies = {
+        "extruded": kernel.cells_to_brep([extruded]),
+        "stiff_l": kernel.cells_to_brep([stiff_l]),
+        "stiff_r": kernel.cells_to_brep([stiff_r]),
+    }
+    dirs = {
+        "extruded": None,
+        "stiff_l": (1.0, 0.0, 0.0),
+        "stiff_r": (1.0, 0.0, 0.0),
+    }
+
+    out, changed, st = apply_plate_envelope_cuts(kernel, bodies, dirs, HexPipeConfig())
+    assert "extruded" in changed
+    cells = kernel.cells_from_brep(out["extruded"])
+    assert len(cells) == 3
+    xs = sorted((round(float(bb[0]), 4), round(float(bb[3]), 4)) for bb in kernel.mass_props(cells).bboxes)
+    assert xs == [(0.0, 0.24), (0.24, 0.26), (0.26, 0.50)]
