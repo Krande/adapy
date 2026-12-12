@@ -47,9 +47,7 @@ class SweepRule:
     """The points where the two historic readings differ (everything else is shared)."""
 
     name: str = "mesher"
-    roles: str = (
-        "prism"  # "prism": prism.analyse (normal samples, inside probes); "spec": one normal per face, curved faces by their edges
-    )
+    roles: str = "prism"  # "prism": prism.analyse (normal samples, inside probes); "spec": one normal per face, curved faces by their edges
     # line_rel ... key_plane: the spec's reading, which the mesher adopted in hexpipe stage 6 (the gate and
     # the subset mesh identically with either value; the mesher's old value is given as "was").
     # a line: the edge's mid within line_rel x vt (+ the point tolerance) of its chord's middle (was 0.25) ...
@@ -1097,19 +1095,28 @@ def classify_rounds(
                     for loop in vt.loops[f]:
                         for e, _ in loop:
                             if (
-                                vt.ve_curve[e] is None
-                                and vt.ve_len[e] < short_rel * size - 1e-6
-                                and (min(vt.ve_a[e], vt.ve_b[e]), max(vt.ve_a[e], vt.ve_b[e])) not in rail_pairs
+                                vt.ve_a[e] == vt.ve_b[e]
+                                or vt.ve_len[e] >= short_rel * size - 1e-6
+                                or (min(vt.ve_a[e], vt.ve_b[e]), max(vt.ve_a[e], vt.ve_b[e])) in rail_pairs
                             ):
-                                new.append(
-                                    (
-                                        vt.ctag[vt.ve_a[e]],
-                                        vt.ctag[vt.ve_b[e]],
-                                        float(vt.ve_len[e]),
-                                        "short_edge_collapse",
-                                        cid,
-                                    )
+                                continue
+                            if vt.ve_curve[e] is not None:
+                                # Allow collapsing a tiny, nearly-straight curved stub (e.g. a
+                                # 1-5 mm fillet fragment with negligible sagitta).
+                                pa, pb = vt.rep[vt.ve_a[e]], vt.rep[vt.ve_b[e]]
+                                mid = np.asarray(vt.ve_curve[e][1], float)
+                                sag = float(np.linalg.norm(mid - 0.5 * (pa + pb)))
+                                if sag >= 0.05 * max(float(vt.ve_len[e]), 1e-12):
+                                    continue
+                            new.append(
+                                (
+                                    vt.ctag[vt.ve_a[e]],
+                                    vt.ctag[vt.ve_b[e]],
+                                    float(vt.ve_len[e]),
+                                    "short_edge_collapse",
+                                    cid,
                                 )
+                            )
             else:
                 why_not[v] = tp.reason
                 fails[v] = tp

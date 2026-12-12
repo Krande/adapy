@@ -149,26 +149,13 @@ def corner_candidates(kernel, cg: CellGeom, d, deg: float, width: float) -> list
             if len(lst) != 2:
                 continue
             (t1, p, e1), (t2, _, e2) = lst
-            ang = float(np.degrees(np.arccos(np.clip(t1 @ t2, -1.0, 1.0))))
-            if ang <= 0.05:  # a cusp: cut across the common tangent where the two are `width` apart
-                arc = [(e_, t_) for e_, t_ in ((e1, t1), (e2, t2)) if e_["kind"] == "circle"]
-                if len(arc) != 1:
-                    continue
-                e_, t_ = arc[0]
-                R = float(e_["radius"])
-                L = float(np.sqrt(2.0 * R * width))
-                if L > 0.8 * R or L / R > 0.9 * _arc_span(e_):
-                    continue
-                phi = 0.5 * L / R
-                pa = e_["centre"] + np.cos(phi) * (p - e_["centre"]) + np.sin(phi) * R * t_
-                if not on_face(0.5 * (p + 0.5 * L * t1 + pa)):
-                    continue
-                b_ = t1 - (t1 @ dn) * dn
-                b_ = b_ / np.linalg.norm(b_)
-                q = p + L * b_
-                out.append((q, b_.copy(), q, "cap_corner"))
+            # Only cut straight line-line sharp wedges here; line-arc tangent cusps are handled at
+            # wider cusp_gap by sweep_loop (cutting curved arcs at 5 mm width creates 1-2 mm
+            # crescent sliver faces along fillets).
+            if e1["kind"] != "line" or e2["kind"] != "line":
                 continue
-            if not ang < deg:
+            ang = float(np.degrees(np.arccos(np.clip(t1 @ t2, -1.0, 1.0))))
+            if not (0.05 < ang < deg):
                 continue
             b_ = t1 + t2
             b_ = b_ - (b_ @ dn) * dn
