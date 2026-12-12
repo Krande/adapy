@@ -624,6 +624,145 @@ def mesh_cells(
         b = blocks_l.setdefault(name, ([], [], []))
         b[0].append(ids), b[1].append(conn), b[2].append(np.full(len(conn), cid))
 
+    # Build many-to-one sweep DAG BEFORE seeding so converging bidirectional bridges (u1 -> v <- u2)
+    # can synchronize matching inner imprint edge seed counts across opposite caps (extra_pairs)
+    # and serialize into one directional chain u1 -> v -> u2 instead of colliding on v.
+    src_of_vf: dict[int, list[int]] = defaultdict(list)
+    cap_of_vf: dict[int, list[int]] = defaultdict(list)
+    for v, tp in tps.items():
+        if tp.source_top is not None:
+            for f in tp.top if tp.source_top else tp.bottom:
+                src_of_vf[f].append(v)
+        else:
+            for f in tp.bottom + tp.top:
+                cap_of_vf[f].append(v)
+    prereq: dict[int, set[int]] = {v: set() for v in tps}
+    for u, tp in tps.items():
+        if tp.source_top is not None:
+            for f in tp.bottom if tp.source_top else tp.top:
+                for v in src_of_vf.get(f, ()):
+                    if v != u:
+                        prereq[v].add(u)
+                for v in cap_of_vf.get(f, ()):
+                    if v != u and by_id[v].body == by_id[u].body:
+                        prereq[v].add(u)
+        elif u in aligned_tgt:
+            # Propagate sweep order from an aligned cell to any neighbour whose cap sits on
+            # its downstream target face so that neighbour adopts the morphed cap mesh.
+            for f in aligned_tgt[u]:
+                for v in (*src_of_vf.get(f, ()), *cap_of_vf.get(f, ())):
+                    if v != u and u not in prereq[v]:
+                        prereq[v].add(u)
+
+    def _reaches(start: int, target: int) -> bool:
+        seen, stack = set(), [start]
+        while stack:
+            cur = stack.pop()
+            if cur == target:
+                return True
+            if cur in seen:
+                continue
+            seen.add(cur)
+            stack.extend(prereq.get(cur, ()))
+        return False
+
+    def _chain_src_count(roots: list[int]) -> int:
+        seen, stack, tot = set(), list(roots), 0
+        while stack:
+            u = stack.pop()
+            if u in seen:
+                continue
+            seen.add(u)
+            tp_u = tps[u]
+            if tp_u.source_top is not None:
+                tot += len(tp_u.top if tp_u.source_top else tp_u.bottom)
+            stack.extend(prereq.get(u, ()))
+        return tot
+
+    def _cap_inner_edges(faces: list[int]) -> list[int]:
+        cnt: dict[int, int] = defaultdict(int)
+        for f_ in faces:
+            for lp_ in vt.loops[vt.vf_face[f_]]:
+                for e_, _ in lp_:
+                    cnt[e_] += 1
+        return [e_ for e_, c_ in cnt.items() if c_ >= 2]
+
+    extra_pairs: dict[int, list[tuple[tuple[int, ...], tuple[int, ...]]]] = defaultdict(list)
+    ptol_bridge = max(4.0 * vt.tol, 2e-3)
+    for v in sorted(tps):
+        tp_v = tps[v]
+        if tp_v.source_top is not None or len(prereq[v]) < 2:
+            continue
+        b_set, t_set = set(tp_v.bottom), set(tp_v.top)
+        b_feed = [
+            u
+            for u in sorted(prereq[v])
+            if tps[u].source_top is not None and (set(tps[u].bottom if tps[u].source_top else tps[u].top) & b_set)
+        ]
+        t_feed = [
+            u
+            for u in sorted(prereq[v])
+            if tps[u].source_top is not None and (set(tps[u].bottom if tps[u].source_top else tps[u].top) & t_set)
+        ]
+        if not (b_feed and t_feed):
+            continue
+        # Synchronize seed counts on geometrically matching inner imprint edges across opposing
+        # source caps so target->source projection reproduces the exact inner seam topology.
+        dv = np.asarray(tp_v.d, float)
+        dv = dv / max(1e-12, float(np.linalg.norm(dv)))
+        b_inner = [e_ for u in b_feed for e_ in _cap_inner_edges(tps[u].top if tps[u].source_top else tps[u].bottom)]
+        t_inner = [e_ for u in t_feed for e_ in _cap_inner_edges(tps[u].top if tps[u].source_top else tps[u].bottom)]
+        if b_inner and t_inner:
+
+            def _proj(p):
+                return p - float(p @ dv) * dv
+
+            used_t = set()
+            for e1 in b_inner:
+                a1, b1 = _proj(vt.rep[vt.ve_a[e1]]), _proj(vt.rep[vt.ve_b[e1]])
+                for e2 in t_inner:
+                    if e2 in used_t or e2 == e1:
+                        continue
+                    a2, b2 = _proj(vt.rep[vt.ve_a[e2]]), _proj(vt.rep[vt.ve_b[e2]])
+                    if (np.linalg.norm(a1 - a2) <= ptol_bridge and np.linalg.norm(b1 - b2) <= ptol_bridge) or (
+                        np.linalg.norm(a1 - b2) <= ptol_bridge and np.linalg.norm(b1 - a2) <= ptol_bridge
+                    ):
+                        extra_pairs[v].append(((e1,), (e2,)))
+                        used_t.add(e2)
+                        break
+        # Keep the more-constrained side upstream; reverse the opposing side downstream of v
+        if _chain_src_count(t_feed) > _chain_src_count(b_feed):
+            rev_roots = b_feed
+        else:
+            rev_roots = t_feed
+        # Recursively reverse upstream directional prereqs feeding rev_roots
+        rev_edges: list[tuple[int, int]] = [(v, u2) for u2 in rev_roots]
+        visited_rev = {v}
+        q_rev = list(rev_roots)
+        while q_rev:
+            u2 = q_rev.pop(0)
+            if u2 in visited_rev:
+                continue
+            visited_rev.add(u2)
+            for p_u in sorted(prereq[u2]):
+                if p_u not in visited_rev and by_id[p_u].body == by_id[u2].body:
+                    rev_edges.append((u2, p_u))
+                    q_rev.append(p_u)
+        for nxt, prv in rev_edges:
+            prereq[nxt].discard(prv)
+        for nxt, prv in rev_edges:
+            if not _reaches(nxt, prv):
+                prereq[prv].add(nxt)
+        for u2 in visited_rev - {v}:
+            tp_u2 = tps[u2]
+            if tp_u2.source_top is None:
+                continue
+            u2_src = tp_u2.top if tp_u2.source_top else tp_u2.bottom
+            for fs in u2_src:
+                for w in (*src_of_vf.get(fs, ()), *cap_of_vf.get(fs, ())):
+                    if w not in visited_rev and not _reaches(u2, w):
+                        prereq[w].add(u2)
+
     with gmsh_session(threads=o.threads):
         M = Mesher(
             vt,
@@ -635,6 +774,7 @@ def mesh_cells(
             laplace_fn=kernel.solve_laplace,
             cap_repair_fn=kernel.cap_repair,
             fallback_cids=fallback_cids,
+            extra_pairs=extra_pairs,
         )
         M.seed()
         why_not.update(M.seed_dropped)
@@ -651,34 +791,7 @@ def mesh_cells(
                     M.grid(f, ch)
                 except Exception:  # noqa: BLE001 - reported when the cell is swept
                     pass
-        # Build many-to-one sweep DAG: if directional cell u's target cap feeds cell v's source cap
-        # (or a same-body bidirectional sibling's cap), sweep u before v so v adopts u's morphed cap.
-        src_of_vf: dict[int, list[int]] = defaultdict(list)
-        cap_of_vf: dict[int, list[int]] = defaultdict(list)
-        for v, tp in tps.items():
-            if tp.source_top is not None:
-                for f in tp.top if tp.source_top else tp.bottom:
-                    src_of_vf[f].append(v)
-            else:
-                for f in tp.bottom + tp.top:
-                    cap_of_vf[f].append(v)
-        prereq: dict[int, set[int]] = {v: set() for v in tps}
-        for u, tp in tps.items():
-            if tp.source_top is not None:
-                for f in tp.bottom if tp.source_top else tp.top:
-                    for v in src_of_vf.get(f, ()):
-                        if v != u:
-                            prereq[v].add(u)
-                    for v in cap_of_vf.get(f, ()):
-                        if v != u and by_id[v].body == by_id[u].body:
-                            prereq[v].add(u)
-            elif u in aligned_tgt:
-                # Propagate sweep order from an aligned cell to any neighbour whose cap sits on
-                # its downstream target face so that neighbour adopts the morphed cap mesh.
-                for f in aligned_tgt[u]:
-                    for v in (*src_of_vf.get(f, ()), *cap_of_vf.get(f, ())):
-                        if v != u and u not in prereq[v]:
-                            prereq[v].add(u)
+        prereq = {v: prereq.get(v, set()) & set(tps) for v in tps}
         sa_, ra_ = o.surface_algorithm, o.recombine_algorithm
         ladder = [None]
         if o.cell_retry:

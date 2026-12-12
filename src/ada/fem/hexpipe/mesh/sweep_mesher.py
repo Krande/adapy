@@ -435,6 +435,7 @@ class Mesher:
         laplace_fn=None,
         cap_repair_fn=None,
         fallback_cids=(),
+        extra_pairs=None,
     ):
         self.vt, self.cells, self.tps, self.opts = vt, cells, tps, opts
         self._quality_fn = quality_fn
@@ -442,6 +443,7 @@ class Mesher:
         self._laplace_fn = laplace_fn
         self._cap_repair_fn = cap_repair_fn
         self.fallback_cids = set(fallback_cids)
+        self.extra_pairs = {int(k): list(v) for k, v in (extra_pairs or {}).items()}
         self.cap_variant = None
         self.last_fresh = 1
         self.cap_repairs = [0, 0]
@@ -526,6 +528,7 @@ class Mesher:
             cell_rail_pairs = [
                 [([int(e) for e in r1], [int(e) for e in r2]) for r1, r2 in self.tps[v].rail_pairs]
                 + [([int(e) for e in r1], [int(e) for e in r2]) for r1, r2 in self.tps[v].inner_pairs]
+                + [([int(e) for e in r1], [int(e) for e in r2]) for r1, r2 in self.extra_pairs.get(v, ())]
                 for v in cell_ids
             ]
             cell_sides = [
@@ -621,8 +624,8 @@ class Mesher:
                                 if al == 2:
                                     amplifiers.add(v)
                                     amp_edges[v].update(r)
-                    for r1, r2 in list(tp.rail_pairs) + list(
-                        tp.inner_pairs
+                    for r1, r2 in (
+                        list(tp.rail_pairs) + list(tp.inner_pairs) + list(self.extra_pairs.get(v, ()))
                     ):  # (storey rails + matching inner cap edges)
                         t1, t2 = total(r1), total(r2)
                         if t1 != t2:
@@ -1204,6 +1207,7 @@ class Mesher:
         fresh = []
         proj_nodes0 = len(N.x)
         pinned_target: dict[int, int] = {}
+
         # If any target-cap face already carries a mesh from a neighbour (e.g. a perpendicular
         # plate's structured side grid or an adjacent cell's cap):
         # 1) When its exact 1-to-1 opposite face on the source cap is still unmeshed, project
@@ -1214,6 +1218,56 @@ class Mesher:
         # 3) For a many-to-one cell (len(tgt) == 1 already meshed, len(src) >= 2 all unmeshed),
         #    if the target mesh conforms to the source's inner imprint nodes/edges, project and
         #    partition it across the source faces so sweeping forward matches element-for-element.
+        def _project_interior(t_els_, fixed_map: dict[int, int], t_int_: list[int], ns__, cs__, nd_s__, d__):
+            Pi_ = N.pos(t_int_)
+            Pi_s_ = Pi_ + np.outer((cs__ - Pi_ @ ns__) / nd_s__, d__)
+            if not fixed_map:
+                return Pi_s_
+            b_ids = sorted(fixed_map)
+            Pb_t = N.pos(b_ids)
+            Pb_t_s = Pb_t + np.outer((cs__ - Pb_t @ ns__) / nd_s__, d__)
+            Pb_s = N.pos([fixed_map[n_] for n_ in b_ids])
+            disp_b = Pb_s - Pb_t_s
+            if float(np.max(np.abs(disp_b))) <= 1e-5:
+                return Pi_s_
+            int_idx = {n_: i for i, n_ in enumerate(t_int_)}
+            bnd_idx = {n_: i for i, n_ in enumerate(b_ids)}
+            nbrs_i: list[set[int]] = [set() for _ in t_int_]
+            nbrs_b: list[set[int]] = [set() for _ in t_int_]
+            for el_ in t_els_:
+                k_len = len(el_)
+                for kk in range(k_len):
+                    u_, w_ = el_[kk], el_[(kk + 1) % k_len]
+                    if u_ in int_idx:
+                        iu = int_idx[u_]
+                        if w_ in int_idx:
+                            nbrs_i[iu].add(int_idx[w_])
+                        elif w_ in bnd_idx:
+                            nbrs_b[iu].add(bnd_idx[w_])
+                    if w_ in int_idx:
+                        iw = int_idx[w_]
+                        if u_ in int_idx:
+                            nbrs_i[iw].add(int_idx[u_])
+                        elif u_ in bnd_idx:
+                            nbrs_b[iw].add(bnd_idx[u_])
+            eii_ = [(i, j) for i, s_ in enumerate(nbrs_i) for j in s_ if i < j]
+            eib_ = [(i, j) for i, s_ in enumerate(nbrs_b) for j in s_]
+            deg_ = np.array([len(nbrs_i[i]) + len(nbrs_b[i]) for i in range(len(t_int_))], dtype=np.float64)
+            if eib_:
+                eii_a = np.array(eii_, dtype=np.int64).reshape(-1, 2)
+                eib_a = np.array(eib_, dtype=np.int64).reshape(-1, 2)
+                deg_safe = np.maximum(deg_, 1.0)
+                disp_i = (
+                    self._laplace_fn(len(t_int_), eii_a, eib_a, deg_safe, disp_b)
+                    if self._laplace_fn is not None
+                    else None
+                )
+                if disp_i is None:
+                    disp_i = _solve_laplace(len(t_int_), eii_a, eib_a, deg_safe, disp_b)
+                Pi_s_ = Pi_s_ + disp_i
+                Pi_s_ = Pi_s_ + np.outer((cs__ - Pi_s_ @ ns__) / nd_s__, d__)
+            return Pi_s_
+
         if any(f in self.fmesh for f in tgt):
             pr_ = tp.prism
             sfaces_ = pr_.top if src_top else pr_.bottom
@@ -1275,8 +1329,7 @@ class Mesher:
                                 t_int = [n_ for n_ in t_all if n_ not in bmap]
                                 nmap = dict(bmap)
                                 if t_int:
-                                    Pi = N.pos(t_int)
-                                    Pi_s = Pi + np.outer((cs_ - Pi @ ns_) / nd_s, tp.d)
+                                    Pi_s = _project_interior(t_els, bmap, t_int, ns_, cs_, nd_s, tp.d)
                                     new_ids = N.add_many(Pi_s)
                                     for nt_id, ns_id in zip(t_int, new_ids.tolist()):
                                         nmap[nt_id] = int(ns_id)
@@ -1385,8 +1438,7 @@ class Mesher:
                                 t_int = [n_ for n_ in t_all if n_ not in t_to_s]
                                 nmap = dict(t_to_s)
                                 if t_int:
-                                    Pi = N.pos(t_int)
-                                    Pi_s = Pi + np.outer((cs_ - Pi @ ns_) / nd_s, tp.d)
+                                    Pi_s = _project_interior(t_els, t_to_s, t_int, ns_, cs_, nd_s, tp.d)
                                     new_ids = N.add_many(Pi_s)
                                     for nt_id, ns_id in zip(t_int, new_ids.tolist()):
                                         nmap[nt_id] = int(ns_id)

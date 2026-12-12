@@ -1547,3 +1547,37 @@ def test_plate_envelope_beam_perp_cuts_thick_extruded_solid(kernel):
     assert len(cells) == 3
     xs = sorted((round(float(bb[0]), 4), round(float(bb[3]), 4)) for bb in kernel.mass_props(cells).bboxes)
     assert xs == [(0.0, 0.24), (0.24, 0.26), (0.26, 0.50)]
+
+
+def test_converging_bridge_meshes_conformally_across_sym_pockets(kernel):
+    """Two opposing many-to-one cells feeding opposite caps of a 1-to-1 bridge cell must
+    serialize into one directional chain with synchronized inner-seam seeds and harmonic
+    target->source projection so all cells mesh conformally without cap collisions."""
+    from ada.fem.hexpipe.conform.imprint import _fuse
+    from ada.fem.hexpipe.mesh.mesher import mesh_cells
+
+    bk = kernel.backend
+
+    def _box(dx, dy, dz, x0=0.0, y0=0.0, z0=0.0):
+        m = np.eye(4)
+        m[:3, 3] = [x0 + dx / 2.0, y0 + dy / 2.0, z0 + dz / 2.0]
+        return bk.transform(bk.make_box(dx, dy, dz), m)
+
+    # Outer tabs create matching 2-face imprint seams on y=0.0 and y=0.25 so c_lo (y=0..0.10)
+    # and c_hi (y=0.15..0.25) both converge inward as 2-to-1 sweeps onto bridge c_mid (y=0.10..0.15).
+    tab_lo = _box(0.20, 0.08, 0.25, 0.0, -0.08, 0.0)
+    c_lo = _box(0.40, 0.10, 0.25, 0.0, 0.00, 0.0)
+    c_mid = _box(0.40, 0.05, 0.25, 0.0, 0.10, 0.0)
+    c_hi = _box(0.40, 0.10, 0.25, 0.0, 0.15, 0.0)
+    tab_hi = _box(0.20, 0.08, 0.25, 0.0, 0.25, 0.0)
+
+    sols, _ = _fuse(kernel, [tab_lo, c_lo, c_mid, c_hi, tab_hi], 0.0)
+    assert len(sols) == 5
+
+    bodies = {"stack": kernel.cells_to_brep(sols)}
+    dirs = {"stack": (0.0, 1.0, 0.0)}
+    cfg = HexPipeConfig().replace(mesh={"element_size": 0.05})
+    hm = mesh_cells(bodies, kernel, cfg, dirs=dirs)
+    mrep = hm.report()
+    assert mrep.meshed_fraction == pytest.approx(1.0, abs=1e-6)
+    assert len(mrep.refusals) == 0
