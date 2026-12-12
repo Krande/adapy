@@ -6,7 +6,9 @@ import type {KebabMenuItem} from "@/components/common/PositionedMenu";
 import InlineNameInput from "@/components/common/InlineNameInput";
 import FolderClosedIcon from "../../icons/FolderClosedIcon";
 import FileRow, {type RowLoadProgress} from "./FileRow";
+import FeaObjectRow from "./FeaObjectRow";
 import FolderRow from "./FolderRow";
+import {isFeaObjectKey} from "@/services/simulations/feaObject";
 import ProceduralModelRow from "./ProceduralModelRow";
 import VersionsTree from "./VersionsTree";
 import {BranchGroup, KEYS_MIME, FOLDER_MIME, ServerFileTreeNode, countFiles, dirnameOf} from "./helpers";
@@ -204,6 +206,52 @@ const FileTreeList: React.FC<FileTreeListProps> = (props) => {
                                         }
                                         const items = fileMenuItems(node.file, node.displayName);
                                         const fileDir = dirnameOf(node.file.name);
+                                        if (isFeaObjectKey(node.file.name)) {
+                                            return (
+                                                <FeaObjectRow
+                                                    key={node.file.name}
+                                                    file={node.file}
+                                                    displayName={node.displayName}
+                                                    indentLevel={depth}
+                                                    isSelected={selection.has(node.file.name)}
+                                                    onSelectToggle={onRowSelectToggle}
+                                                    rowKey={`file:${node.file.name}`}
+                                                    focused={focusedKey === `file:${node.file.name}`}
+                                                    menuItems={items}
+                                                    onOpenContextMenu={(e) =>
+                                                        openCtxMenu(
+                                                            e,
+                                                            items,
+                                                            <span className="font-mono" title={node.file.name}>
+                                                                {node.file.name}
+                                                            </span>,
+                                                        )
+                                                    }
+                                                    draggable={canMutate}
+                                                    onDragStartRow={onDragStartFile(node.file)}
+                                                    onDragEndRow={onDragEndFile}
+                                                    onDropAt={(e) => {
+                                                        if (e.dataTransfer.getData(KEYS_MIME)) return;
+                                                        if (e.dataTransfer.files?.length) {
+                                                            void uploadFilesTo(
+                                                                Array.from(e.dataTransfer.files),
+                                                                fileDir,
+                                                            );
+                                                        }
+                                                    }}
+                                                    dimmed={!!draggingKeys?.includes(node.file.name)}
+                                                    renaming={
+                                                        renaming?.kind === "file" &&
+                                                        renaming.path === node.file.name
+                                                    }
+                                                    onRenameCommit={(v) =>
+                                                        void onRenameFileCommit(node.file, v)
+                                                    }
+                                                    onRenameCancel={() => setRenaming(null)}
+                                                    showModified={showModified}
+                                                />
+                                            );
+                                        }
                                         return (
                                             <FileRow
                                                 key={node.file.name}

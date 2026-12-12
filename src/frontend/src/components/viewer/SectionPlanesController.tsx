@@ -65,7 +65,9 @@ function init(
         // the geometry materials, stencil groups, caps and helpers, so mutating
         // a plane's constant during a gizmo drag updates everything at once.
         const planeById = new Map<string, THREE.Plane>();
-        const capById = new Map<string, THREE.Mesh>();
+        const capById = new Map<string, THREE.Mesh[]>();
+        const visualById = new Map<string, THREE.Group>();
+        let modelCenter = new THREE.Vector3();
 
         // Gizmo: drags a handle along the active plane's normal.
         const handle = new THREE.Object3D();
@@ -93,17 +95,113 @@ function init(
             }
             requestRender();
         });
+        const planeBasis = (plane: THREE.Plane) => {
+            const n = plane.normal.clone().normalize();
+            const refAxis = Math.abs(n.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+            const u = new THREE.Vector3().crossVectors(n, refAxis).normalize();
+            const v = new THREE.Vector3().crossVectors(n, u);
+            return {u, v, n};
+        };
+
+        const orientPlaneVisual = (group: THREE.Object3D, plane: THREE.Plane, center: THREE.Vector3) => {
+            const {u, v, n} = planeBasis(plane);
+            const p = plane.projectPoint(center, new THREE.Vector3());
+            group.position.copy(p);
+            group.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(u, v, n));
+        };
+
+        const createSectionPlaneVisual = (
+            plane: THREE.Plane,
+            bb: THREE.Box3 | null,
+            active: boolean,
+        ): THREE.Group => {
+            const {u, v} = planeBasis(plane);
+            const extents = bb ? bb.getSize(new THREE.Vector3()).multiplyScalar(0.5) : new THREE.Vector3(25, 25, 25);
+            const diagonal = bb ? bb.getSize(new THREE.Vector3()).length() || 1 : 50;
+            const projU = Math.abs(u.x) * extents.x + Math.abs(u.y) * extents.y + Math.abs(u.z) * extents.z;
+            const projV = Math.abs(v.x) * extents.x + Math.abs(v.y) * extents.y + Math.abs(v.z) * extents.z;
+            const pad = Math.max(diagonal * 0.06, 0.05);
+            const minHalf = Math.max(diagonal * 0.12, 0.1);
+            const halfU = Math.max(projU + pad, minHalf);
+            const halfV = Math.max(projV + pad, minHalf);
+
+            const group = new THREE.Group();
+            group.layers.set(1);
+
+            // Translucent tinted plane fill (double-sided, polygon-offset so it never z-fights with caps).
+            const fillGeo = new THREE.PlaneGeometry(halfU * 2, halfV * 2);
+            const fillMat = new THREE.MeshBasicMaterial({
+                color: active ? 0x3b82f6 : 0x60a5fa,
+                transparent: true,
+                opacity: active ? 0.06 : 0.03,
+                side: THREE.DoubleSide,
+                depthWrite: false,
+                polygonOffset: true,
+                polygonOffsetFactor: -1,
+                polygonOffsetUnits: -1,
+            });
+            const fill = new THREE.Mesh(fillGeo, fillMat);
+            fill.renderOrder = active ? 11 : 10;
+            fill.layers.set(1);
+            fill.userData.__disposeGeometry = true;
+            group.add(fill);
+
+            // Crisp border outline.
+            const borderPts = new Float32Array([
+                -halfU, -halfV, 0, halfU, -halfV, 0,
+                halfU, -halfV, 0, halfU, halfV, 0,
+                halfU, halfV, 0, -halfU, halfV, 0,
+                -halfU, halfV, 0, -halfU, -halfV, 0,
+            ]);
+            const borderGeo = new THREE.BufferGeometry();
+            borderGeo.setAttribute("position", new THREE.BufferAttribute(borderPts, 3));
+            const border = new THREE.LineSegments(
+                borderGeo,
+                new THREE.LineBasicMaterial({color: active ? 0x3b82f6 : 0x64748b, depthTest: false}),
+            );
+            border.renderOrder = 110;
+            border.layers.set(1);
+            border.userData.__disposeGeometry = true;
+            group.add(border);
+
+            // CAD corner brackets on the active plane.
+            if (active) {
+                const arm = Math.min(halfU, halfV) * 0.18;
+                const bPts: number[] = [];
+                for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const) {
+                    const cx = sx * halfU, cy = sy * halfV;
+                    bPts.push(cx, cy, 0, cx - sx * arm, cy, 0);
+                    bPts.push(cx, cy, 0, cx, cy - sy * arm, 0);
+                }
+                const bracketGeo = new THREE.BufferGeometry();
+                bracketGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(bPts), 3));
+                const brackets = new THREE.LineSegments(
+                    bracketGeo,
+                    new THREE.LineBasicMaterial({color: 0x60a5fa, depthTest: false}),
+                );
+                brackets.renderOrder = 111;
+                brackets.layers.set(1);
+                brackets.userData.__disposeGeometry = true;
+                group.add(brackets);
+            }
+
+            orientPlaneVisual(group, plane, modelCenter);
+            return group;
+        };
+
         gizmo.addEventListener("objectChange", () => {
             const id = useSectionStore.getState().activeId;
             if (!id) return;
             const plane = planeById.get(id);
             const sp = useSectionStore.getState().planes.find((p) => p.id === id);
-            const cap = capById.get(id);
+            const caps = capById.get(id);
+            const visual = visualById.get(id);
             if (!plane || !sp) return;
             // Live update without a store write (no rebuild mid-drag).
             const n = new THREE.Vector3(...sp.normal);
             plane.constant = -n.dot(handle.position);
-            if (cap) orientCapToPlane(cap, plane);
+            if (caps) for (const cap of caps) orientCapToPlane(cap, plane);
+            if (visual) orientPlaneVisual(visual, plane, modelCenter);
             requestRender();
         });
 
@@ -169,7 +267,9 @@ function init(
             for (let i = container.children.length - 1; i >= 0; i--) {
                 const o = container.children[i];
                 o.traverse((m: any) => {
-                    if (m.userData?.__sectionCap && m.geometry?.dispose) m.geometry.dispose();
+                    if ((m.userData?.__sectionCap || m.userData?.__disposeGeometry) && m.geometry?.dispose) {
+                        m.geometry.dispose();
+                    }
                     if (m.material) {
                         const mm = m.material;
                         (Array.isArray(mm) ? mm : [mm]).forEach((x: any) => x.dispose?.());
@@ -179,6 +279,7 @@ function init(
             }
             planeById.clear();
             capById.clear();
+            visualById.clear();
         };
 
         const rebuild = () => {
@@ -196,41 +297,61 @@ function init(
             applyMaterialClipping(planes);
 
             const bb = useModelState.getState().boundingBox;
+            modelCenter = bb ? bb.getCenter(new THREE.Vector3()) : new THREE.Vector3();
             const size = bb ? bb.getSize(new THREE.Vector3()).length() * 1.1 : 50;
             const capColor = new THREE.Color(st.capColor);
-            const meshes = planes.length ? batchedMeshes() : [];
+            const meshes = planes.length && st.capsVisible ? batchedMeshes() : [];
+            const solidMeshes = meshes.filter((m) => {
+                // Stencil capping assumes a CLOSED, OPAQUE SOLID: open shells (DoubleSide) and
+                // translucent overlays have no solid interior to fill.
+                const mats = Array.isArray(m.material) ? m.material : [m.material];
+                return !mats.some((mm) => {
+                    const mat = mm as THREE.Material | undefined;
+                    return !mat || mat.side === THREE.DoubleSide || mat.transparent || mat.opacity < 1;
+                });
+            });
 
-            enabled.forEach((sp, i) => {
+            let renderOrder = 1;
+            enabled.forEach((sp) => {
                 const plane = planeById.get(sp.id)!;
-                const order = i * 2 + 1;
+                const isActive = sp.id === st.activeId;
 
-                const helper = new THREE.PlaneHelper(plane, size, 0x2266ff);
-                helper.layers.set(1);
-                helper.visible = st.gizmoVisible;  // hide plane outline with the gizmo
-                container.add(helper);
+                const visual = createSectionPlaneVisual(plane, bb, isActive);
+                visual.visible = st.gizmoVisible;
+                visualById.set(sp.id, visual);
+                container.add(visual);
 
-                for (const m of meshes) {
-                    // Stencil capping assumes a CLOSED SOLID: back faces increment
-                    // and front faces decrement, netting non-zero only *inside* the
-                    // solid. An OPEN SHELL (DoubleSide mesh — thin plates, FEA shell
-                    // elements) breaks that: after the cut, a ray hits only the
-                    // shell's back face, so the stencil marks the whole far shell and
-                    // the cap quad fills it flat grey ("faces turn grey when clipped").
-                    // A shell has no interior to fill anyway — skip its cap.
-                    const mats = Array.isArray(m.material) ? m.material : [m.material];
-                    const isShell = mats.some(
-                        (mm) => (mm as THREE.Material | undefined)?.side === THREE.DoubleSide,
-                    );
-                    if (isShell) continue;
-                    m.updateWorldMatrix(true, false);
-                    container.add(createPlaneStencilGroup(m.geometry, plane, order, m.matrixWorld));
-                }
+                if (!st.capsVisible || solidMeshes.length === 0) return;
 
                 const others = planes.filter((pl) => pl !== plane);
-                const cap = createCapMesh(plane, size, capColor, others, order + 1);
-                cap.userData.__sectionCap = true;
-                capById.set(sp.id, cap);
-                container.add(cap);
+                const caps: THREE.Mesh[] = [];
+                if (st.capUseGeometryColor) {
+                    // Per-batch stencil + cap so each solid keeps its own material colour on the cut.
+                    for (const m of solidMeshes) {
+                        m.updateWorldMatrix(true, false);
+                        const orig = (m as {originalMaterial?: THREE.Material | THREE.Material[]}).originalMaterial ?? m.material;
+                        const mat0 = Array.isArray(orig) ? orig[0] : orig;
+                        const meshColor = (mat0 as {color?: THREE.Color} | undefined)?.color ?? capColor;
+                        container.add(createPlaneStencilGroup(m.geometry, plane, renderOrder, m.matrixWorld));
+                        const cap = createCapMesh(plane, size, meshColor, others, renderOrder + 1);
+                        cap.userData.__sectionCap = true;
+                        cap.userData.__sectionCapUseGeometryColor = true;
+                        caps.push(cap);
+                        container.add(cap);
+                        renderOrder += 2;
+                    }
+                } else {
+                    for (const m of solidMeshes) {
+                        m.updateWorldMatrix(true, false);
+                        container.add(createPlaneStencilGroup(m.geometry, plane, renderOrder, m.matrixWorld));
+                    }
+                    const cap = createCapMesh(plane, size, capColor, others, renderOrder + 1);
+                    cap.userData.__sectionCap = true;
+                    caps.push(cap);
+                    container.add(cap);
+                    renderOrder += 2;
+                }
+                capById.set(sp.id, caps);
             });
 
             // Gizmo follows the active (and enabled) plane — unless hidden, so
@@ -238,7 +359,7 @@ function init(
             const active = enabled.find((p) => p.id === st.activeId);
             const activePlane = active ? planeById.get(active.id) : undefined;
             if (active && activePlane && st.gizmoVisible) {
-                handle.position.copy(activePlane.coplanarPoint(new THREE.Vector3()));
+                activePlane.projectPoint(modelCenter, handle.position);
                 gizmo.showX = Math.abs(active.normal[0]) > 0.5;
                 gizmo.showY = Math.abs(active.normal[1]) > 0.5;
                 gizmo.showZ = Math.abs(active.normal[2]) > 0.5;

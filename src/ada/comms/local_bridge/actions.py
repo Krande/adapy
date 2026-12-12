@@ -86,7 +86,9 @@ def _as_action(obj: Any, ep_name: str) -> LocalAction:
 def discover_actions(log: Callable[[str], None] | None = None) -> dict[str, LocalAction]:
     """Every action the installed packages register, by name. A broken entry point is reported
     through ``log`` and skipped."""
-    found: dict[str, LocalAction] = {}
+    from .fea_solve import FEA_SOLVE_ACTION
+
+    found: dict[str, LocalAction] = {FEA_SOLVE_ACTION.name: FEA_SOLVE_ACTION}
     for ep in entry_points(group=ENTRY_POINT_GROUP):
         try:
             action = _as_action(ep.load(), ep.name)
@@ -152,6 +154,124 @@ class ActionContext:
         req = urllib.request.Request(self.studio_url + path, headers=self._auth_headers())
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - the studio's own URL
             return resp.read()
+
+    def studio_request_json(
+        self,
+        method: str,
+        path: str,
+        body: Mapping[str, Any] | None = None,
+        *,
+        timeout: float = 60,
+    ) -> dict[str, Any]:
+        """An authenticated JSON request on the connected studio; ``path`` starts with ``/api/``."""
+        import json
+
+        if not path.startswith("/api/") or ".." in path or "://" in path:
+            raise ActionError(f"studio_request_json: {path!r} is not a /api/ path")
+        headers = {"Accept": "application/json", **self._auth_headers()}
+        data: bytes | None = None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(self.studio_url + path, data=data, headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - the studio's own URL
+            raw = resp.read()
+        return json.loads(raw.decode("utf-8")) if raw else {}
+
+    def studio_upload_file(
+        self,
+        scope: str,
+        key: str,
+        file_path: str | Any,
+        *,
+        on_progress: Callable[[int, int], None] | None = None,
+        timeout: float = 600,
+    ) -> dict[str, Any]:
+        """Stream a local file into Studio scope storage (presigned PUT for large files, direct PUT fallback)."""
+        import http.client
+        import pathlib
+        import urllib.error
+        from urllib.parse import quote, urlsplit
+
+        p = pathlib.Path(file_path)
+        size = p.stat().st_size
+        enc_scope = quote(scope, safe="")
+
+        # 1. Try presigned S3 PUT (supports arbitrarily large .odb / .rmed files without API RAM buffering).
+        try:
+            presign = self.studio_request_json(
+                "POST",
+                f"/api/scopes/{enc_scope}/upload-url",
+                {"key": key, "size": size},
+                timeout=60,
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code != 503:
+                raise
+            presign = None
+
+        if presign and presign.get("url"):
+            u = urlsplit(str(presign["url"]))
+            conn_cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+            target = u.path + (f"?{u.query}" if u.query else "")
+            conn = conn_cls(u.hostname, u.port, timeout=timeout)
+            try:
+                conn.putrequest("PUT", target)
+                conn.putheader("Content-Length", str(size))
+                conn.putheader("Content-Type", "application/octet-stream")
+                conn.endheaders()
+                sent = 0
+                chunk_size = 4 * 1024 * 1024
+                with p.open("rb") as fh:
+                    while True:
+                        self.check_cancelled()
+                        buf = fh.read(chunk_size)
+                        if not buf:
+                            break
+                        conn.send(buf)
+                        sent += len(buf)
+                        if on_progress:
+                            on_progress(sent, size)
+                resp = conn.getresponse()
+                body_err = resp.read()
+                if resp.status >= 300:
+                    raise ActionError(f"Presigned PUT failed ({resp.status}): {body_err[:300]!r}")
+            finally:
+                conn.close()
+            self.studio_request_json("POST", f"/api/scopes/{enc_scope}/upload-complete", {"key": key}, timeout=60)
+            return {"scope": scope, "key": key, "size_bytes": size}
+
+        # 2. Fallback: direct streaming PUT to Studio blob endpoint (local storage backends).
+        u = urlsplit(self.studio_url + f"/api/scopes/{enc_scope}/blobs/{quote(key, safe='/')}")
+        conn_cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+        target = u.path + (f"?{u.query}" if u.query else "")
+        conn = conn_cls(u.hostname, u.port, timeout=timeout)
+        try:
+            conn.putrequest("PUT", target)
+            conn.putheader("Content-Length", str(size))
+            conn.putheader("Content-Type", "application/octet-stream")
+            for hk, hv in self._auth_headers().items():
+                conn.putheader(hk, hv)
+            conn.endheaders()
+            sent = 0
+            chunk_size = 4 * 1024 * 1024
+            with p.open("rb") as fh:
+                while True:
+                    self.check_cancelled()
+                    buf = fh.read(chunk_size)
+                    if not buf:
+                        break
+                    conn.send(buf)
+                    sent += len(buf)
+                    if on_progress:
+                        on_progress(sent, size)
+            resp = conn.getresponse()
+            body_err = resp.read()
+            if resp.status >= 300:
+                raise ActionError(f"Direct blob PUT failed ({resp.status}): {body_err[:300]!r}")
+        finally:
+            conn.close()
+        return {"scope": scope, "key": key, "size_bytes": size}
 
 
 def run_action_locally(

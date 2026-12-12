@@ -246,6 +246,9 @@ export interface ViewportApi {
      *  of date. A viewport that draws only when something changed may call it for every frame it
      *  draws. Returns the unsubscribe function. */
     onCameraChange(listener: () => void): () => void;
+    /** Optional pre-draw camera step notification (fires after camera update and before rendering,
+     *  so linked viewports can sync poses and draw in the same frame without 1-frame lag). */
+    onCameraStep?(listener: () => void): () => void;
 
     // Pointing at the model: what the Measure tab snaps to (utils/measure). Optional: a viewport
     // without them measures nothing.

@@ -43,6 +43,9 @@ ada = "ada_cli.main:main"
 [project.entry-points."paradoc.figure_sources"]
 fea_artefact_bundle = "ada.fem.results.docs:register_paradoc_block_sugar"
 
+[project.entry-points."ada.local_actions"]
+"ada.fea.solve" = "ada.comms.local_bridge.fea_solve:FEA_SOLVE_ACTION"
+
 [project.urls]
 "Homepage" = "https://github.com/Krande/adapy"
 "Bug Tracker" = "https://github.com/Krande/adapy/issues"

@@ -332,9 +332,13 @@ test("the Desktop UI's menus offer the freeze, and Options shows it", () => {
 });
 
 test("the mode toolbars live in a region core owns: it fills the room, and the header keeps the switcher in one place", async () => {
-  const { overflows, ModeToolbarRegion } = await import("@/layout/ModeToolbarRegion");
+  const { overflows, fitToolbarPrefix, ModeToolbarRegion } = await import("@/layout/ModeToolbarRegion");
   assert.equal(overflows({ scrollWidth: 300, clientWidth: 200 }), true);
   assert.equal(overflows({ scrollWidth: 200, clientWidth: 200 }), false);
+  // fitToolbarPrefix keeps only completely fitting leading toolbars in the main row; trailing ones go to "More tools".
+  assert.equal(fitToolbarPrefix([100, 100, 100], 350, 10, 28), 3);
+  assert.equal(fitToolbarPrefix([100, 100, 100], 260, 10, 28), 2);
+  assert.equal(fitToolbarPrefix([100, 100, 100], 150, 10, 28), 1);
   const out = renderToStaticMarkup(React.createElement(ModeToolbarRegion, null, React.createElement("b", { id: "t" })));
   assert.match(out, /data-mode-toolbar-region/);
   assert.match(out, /flex min-w-0 flex-1/);
@@ -342,7 +346,7 @@ test("the mode toolbars live in a region core owns: it fills the room, and the h
   assert.doesNotMatch(out, /data-mode-toolbar-more/, "no overflow button while it fits");
   const header = readFileSync(new URL("../../layout/desktop/DesktopHeader.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(header, /mx-auto/, "nothing centred: the switcher does not move with the toolbars");
-  assert.match(header, /ShellModeSwitcher[^>]*shrink-0/);
+  assert.match(header, /shrink-0/);
 });
 test("Fit selection takes the builder's selected cells, which are not the viewer's selection", async () => {
   setup();

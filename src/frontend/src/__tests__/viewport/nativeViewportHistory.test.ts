@@ -121,6 +121,7 @@ let release: () => void = () => {};
 
 /** What the renderer was last told: per object of model `m1` (its one instance), how it is drawn. */
 function picture(instance = 1): string {
+    h.scene.flushStates();
     // A model no state was ever set for is drawn as loaded: nothing selected, nothing hidden.
     const states = h.fake.states.get(instance) ?? new Uint32Array(NAMES.length * 2);
     return NAMES.map((name, i) => `${name}:${states[i * 2 + 1] & SegmentFlag.Hidden ? "hidden" : states[i * 2] ? "selected" : "shown"}`).join(" ");

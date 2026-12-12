@@ -195,11 +195,12 @@ const FileRow: React.FC<FileRowProps> = ({
                     e.stopPropagation();
                     return;
                 }
-                // Single click/tap = selection toggle (feeds the bulk
-                // toolbar); shift-click selects the visible range from
-                // the last toggled row. Context menu is right-click /
-                // long-press.
-                onSelectToggle(f.name, e.shiftKey);
+                // Multi-select only activates when holding Shift or Ctrl/Cmd while left-clicking.
+                if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                    onSelectToggle(f.name, e.shiftKey);
+                } else if (canOpenInScene(f.name) && !isViewing) {
+                    void onToggle(f, !(isLoaded || queued));
+                }
             }}
         >
             <div className="flex items-center justify-between gap-2">
@@ -248,7 +249,11 @@ const FileRow: React.FC<FileRowProps> = ({
                         type="button"
                         onClick={(e) => {
                             e.stopPropagation();
-                            onSelectToggle(f.name, e.shiftKey);
+                            if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                                onSelectToggle(f.name, e.shiftKey);
+                            } else if (canOpenInScene(f.name) && !isViewing) {
+                                void onToggle(f, !(isLoaded || queued));
+                            }
                         }}
                         className={`flex-1 min-w-0 text-left ${expandedName === f.name ? 'whitespace-normal break-all' : 'truncate'} ${isLoaded ? 'text-blue-200 font-medium' : ''}`}
                         title={f.name}

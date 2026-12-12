@@ -54,28 +54,50 @@ const BG: Record<LabelItem["kind"], string> = {
   title: "rgba(17,24,39,0.75)",
 };
 
-/** Draw `placed` into `layer` (an absolutely positioned, pointer-transparent div over the view). */
+/** Draw `placed` into `layer` (an absolutely positioned, pointer-transparent div over the view).
+ *  Reuses existing child DOM nodes across frames so orbiting with labels on avoids createElement /
+ *  replaceChildren churn, and short-circuits when both `placed` and `layer` are empty. */
 export function renderLabels(layer: HTMLElement, placed: readonly PlacedLabel[]): void {
-  layer.replaceChildren(
-    ...placed.map((l) => {
-      const d = layer.ownerDocument.createElement("div");
-      d.textContent = l.text;
-      d.dataset.partitionLabel = l.kind;
+  const n = placed.length;
+  const existing = layer.children;
+  if (n === 0) {
+    if (existing.length > 0) layer.replaceChildren();
+    return;
+  }
+  const doc = layer.ownerDocument;
+  // Shrink excess pooled nodes from the end.
+  while (existing.length > n) {
+    existing[existing.length - 1].remove();
+  }
+  for (let i = 0; i < n; i++) {
+    const l = placed[i];
+    let d = existing[i] as HTMLElement | undefined;
+    if (!d) {
+      d = doc.createElement("div");
       Object.assign(d.style, {
         position: "absolute",
-        left: `${l.x}px`,
-        top: `${l.y}px`,
-        transform: l.kind === "title" ? "translate(-50%, -100%)" : "translate(-50%, -50%)",
-        fontSize: `${l.fontPx}px`,
-        lineHeight: `${l.fontPx + 4}px`,
         padding: "0 4px",
         borderRadius: "3px",
         color: "#fff",
-        background: BG[l.kind],
         whiteSpace: "nowrap",
         pointerEvents: "none",
       });
-      return d;
-    }),
-  );
+      layer.appendChild(d);
+    }
+    if (d.textContent !== l.text) d.textContent = l.text;
+    if (d.dataset.partitionLabel !== l.kind) {
+      d.dataset.partitionLabel = l.kind;
+      d.style.transform = l.kind === "title" ? "translate(-50%, -100%)" : "translate(-50%, -50%)";
+      d.style.background = BG[l.kind];
+    }
+    const fontSize = `${l.fontPx}px`;
+    if (d.style.fontSize !== fontSize) {
+      d.style.fontSize = fontSize;
+      d.style.lineHeight = `${l.fontPx + 4}px`;
+    }
+    const left = `${l.x}px`;
+    const top = `${l.y}px`;
+    if (d.style.left !== left) d.style.left = left;
+    if (d.style.top !== top) d.style.top = top;
+  }
 }

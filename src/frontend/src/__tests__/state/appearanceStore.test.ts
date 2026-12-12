@@ -25,36 +25,48 @@ test("the defaults: half the viewer's old lights, results shaded, the background
     // #e7e7e7 is what 0.8 linear looks like on screen.
     A.hexLinear(A.APPEARANCE_DEFAULTS.defaultColor).forEach((c) => assert.ok(Math.abs(c - 0.8) < 0.005, String(c)));
     assert.equal(store().shadeResults, true);
-    assert.equal(store().edgeColor, "#ffffff");
-    assert.equal(store().edgeBrightness, 1);
+    assert.equal(store().edgeColor, "#242830");
+    assert.equal(store().edgeBrightness, 0.75);
     assert.equal(A.appearanceIsDefault(), true);
     assert.equal(A.edgeLookIsDefault(), true);
 });
 
-test("version-1 settings: the old defaults become the new ones, a value the user chose is kept", () => {
+test("version-1 and version-2 settings: the old defaults become the new ones, a value the user chose is kept", () => {
     // Never touched brightness or shading (another setting was changed, so all were stored).
     assert.deepEqual(A.migrateAppearance({brightness: 1, shadeResults: false, background: "#102030"}, 1), {
         brightness: 0.5, shadeResults: true, background: "#102030",
+    });
+    // Version-2 default white edges migrate to crisp dark charcoal; custom user edge choices stay.
+    assert.deepEqual(A.migrateAppearance({edgeColor: "#ffffff", edgeBrightness: 1}, 2), {
+        edgeColor: "#242830", edgeBrightness: 0.75,
+    });
+    assert.deepEqual(A.migrateAppearance({edgeColor: "#ff8800", edgeBrightness: 0.5}, 2), {
+        edgeColor: "#ff8800", edgeBrightness: 0.5,
     });
     // Chosen: kept.
     assert.deepEqual(A.migrateAppearance({brightness: 1.25, shadeResults: true}, 1), {brightness: 1.25, shadeResults: true});
     assert.deepEqual(A.migrateAppearance({brightness: 0.75, shadeResults: false}, 1), {brightness: 0.75, shadeResults: true});
     // This version's own values are never touched.
-    assert.deepEqual(A.migrateAppearance({brightness: 1, shadeResults: false}, 2), {brightness: 1, shadeResults: false});
+    assert.deepEqual(A.migrateAppearance({brightness: 1, shadeResults: false, edgeColor: "#ffffff", edgeBrightness: 1}, 3), {
+        brightness: 1, shadeResults: false, edgeColor: "#ffffff", edgeBrightness: 1,
+    });
     assert.equal(A.migrateAppearance(null, 1), null);
 });
 
-test("version-1 settings in storage are read through the migration", async () => {
-    memory.set("ada-appearance", JSON.stringify({state: {...A.APPEARANCE_DEFAULTS, brightness: 1, shadeResults: false, background: "#102030"}, version: 1}));
+test("version-1 and version-2 settings in storage are read through the migration", async () => {
+    memory.set("ada-appearance", JSON.stringify({state: {...A.APPEARANCE_DEFAULTS, brightness: 1, shadeResults: false, edgeColor: "#ffffff", edgeBrightness: 1, background: "#102030"}, version: 1}));
     await A.useAppearanceStore.persist.rehydrate();
     assert.equal(store().brightness, 0.5);
     assert.equal(store().shadeResults, true);
+    assert.equal(store().edgeColor, "#242830");
+    assert.equal(store().edgeBrightness, 0.75);
     assert.equal(store().background, "#102030");
-    assert.match(memory.get("ada-appearance") ?? "", /"version":2/);
-    memory.set("ada-appearance", JSON.stringify({state: {brightness: 1, shadeResults: false}, version: 2}));
+    assert.match(memory.get("ada-appearance") ?? "", /"version":3/);
+    memory.set("ada-appearance", JSON.stringify({state: {brightness: 1, shadeResults: false, edgeColor: "#ffffff", edgeBrightness: 1}, version: 3}));
     await A.useAppearanceStore.persist.rehydrate();
-    assert.equal(store().brightness, 1, "chosen under version 2: kept");
+    assert.equal(store().brightness, 1, "chosen under version 3: kept");
     assert.equal(store().shadeResults, false);
+    assert.equal(store().edgeColor, "#ffffff");
 });
 
 test("the edge colour and brightness are refused when not values, and have their own reset", () => {

@@ -40,7 +40,9 @@ interface SectionState {
     planes: SectionPlane[];
     activeId: string | null;        // plane the drag gizmo is attached to
     gizmoVisible: boolean;          // show/hide the drag gizmo (navigate safely)
-    capColor: string;               // fill colour of the cut cross-section
+    capsVisible: boolean;           // fill the cut cross-section of closed solids (default on)
+    capUseGeometryColor: boolean;   // fill each cut face with its own geometry colour (default on)
+    capColor: string;               // override fill colour when capUseGeometryColor is off
     addPlane: (axis: "x" | "y" | "z") => void;
     removePlane: (id: string) => void;
     toggle: (id: string) => void;
@@ -48,6 +50,8 @@ interface SectionState {
     flip: (id: string) => void;
     setActive: (id: string | null) => void;
     setGizmoVisible: (v: boolean) => void;
+    setCapsVisible: (v: boolean) => void;
+    setCapUseGeometryColor: (v: boolean) => void;
     setCapColor: (c: string) => void;
     clearAll: () => void;
 }
@@ -56,6 +60,8 @@ export const useSectionStore = create<SectionState>((set) => ({
     planes: [],
     activeId: null,
     gizmoVisible: true,
+    capsVisible: true,
+    capUseGeometryColor: true,
     capColor: "#9099a1",  // ~ the default geometry grey
     addPlane: (axis) => recorded("plane-add", () =>
         set((s) => {
@@ -91,6 +97,8 @@ export const useSectionStore = create<SectionState>((set) => ({
         }))),
     setActive: (id) => set({activeId: id}),
     setGizmoVisible: (gizmoVisible) => set({gizmoVisible}),
+    setCapsVisible: (capsVisible) => set({capsVisible}),
+    setCapUseGeometryColor: (capUseGeometryColor) => set({capUseGeometryColor}),
     setCapColor: (capColor) => set({capColor}),
     clearAll: () => recorded("plane-clear", () => set({planes: [], activeId: null})),
 }));

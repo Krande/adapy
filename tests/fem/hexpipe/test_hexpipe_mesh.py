@@ -210,3 +210,73 @@ def test_gmsh_only_in_the_session_module_and_no_kernel():
             if py.name != "gmsh_session.py":
                 assert "gmsh" not in words and not any(w.startswith("gmsh.") for w in words), (py.name, s)
             assert not any(w == k or w.startswith(k + ".") for w in words for k in ("OCC", "adacpp")), (py.name, s)
+
+
+def test_cusp_tip_curved_flank_single_span_and_eparam_propagation(kernel):
+    """A tangent-cusp tip cell keeps its curved flank single-span so the tip wedge stays above
+    the sharp-corner quality floor, and 1:1 side faces propagate non-uniform eparam cleanly."""
+    from ada.fem.hexpipe.config import HexPipeConfig
+    from ada.fem.hexpipe.mesh.mesher import mesh_cells
+    from ada.fem.hexpipe.mesh.quality import _EDGES, _pos, scaled_jacobian
+    from ada.geom.booleans import BoolOpEnum
+
+    bk = kernel.backend
+    # Build a synthetic cusp-tip prism (R=0.40 m fillet cut at gap=10 mm, L~89 mm, t=40 mm)
+    L = float(np.sqrt(2.0 * 0.4 * 0.010))
+    box = bk.transform(
+        bk.make_box(0.02, L, 0.04),
+        np.array([[1, 0, 0, 0.01], [0, 1, 0, 0.5 * L], [0, 0, 1, 0.02]], float),
+    )
+    cyl = bk.transform(
+        bk.make_cylinder(0.4, 0.2),
+        np.array([[1, 0, 0, 0.4], [0, 1, 0, 0.0], [0, 0, 1, -0.08], [0, 0, 0, 1]], float),
+    )
+    cusp = bk.boolean(BoolOpEnum.DIFFERENCE, box, cyl)
+    cfg = HexPipeConfig().replace(mesh={"element_size": 0.05, "min_layers": 2, "refine_cuts": False})
+    m = mesh_cells({"cusp": kernel.cells_to_brep([cusp])}, kernel=kernel, cfg=cfg, dirs={"cusp": (0.0, 0.0, 1.0)})
+    assert m.meshed_fraction == pytest.approx(1.0)
+    pos = _pos(m.node_ids, m.nodes)
+    sjs = []
+    for etype, (_eids, conn, _cids) in m.blocks.items():
+        topo = next((t for t in _EDGES if etype.startswith(t)), None)
+        if topo and len(conn):
+            sjs.append(scaled_jacobian(topo, pos[np.asarray(conn, dtype=np.int64)]))
+    assert sjs and float(np.concatenate(sjs).min()) > 0.095
+
+
+def test_short_nearly_straight_curved_stub_collapses(kernel):
+    """classify_rounds collapses a tiny nearly-straight curved cap edge stub (< short_rel * size
+    with negligible sagitta) just like a straight short edge."""
+    from ada.fem.hexpipe.classify.topo_sweep import classify_rounds
+    from ada.fem.hexpipe.classify.topology import from_shapes
+    from ada.geom.booleans import BoolOpEnum
+
+    bk = kernel.backend
+    # Box grazed at its corner by an R=0.05 m cylinder at depth 2 mm leaving a ~4 mm nearly-straight curved stub
+    r_cyl = 0.05
+    depth = 0.002
+    off = (r_cyl - depth) / np.sqrt(2.0)
+    box = bk.transform(
+        bk.make_box(0.4, 0.4, 0.04), np.array([[1, 0, 0, 0.2], [0, 1, 0, 0.2], [0, 0, 1, 0.02], [0, 0, 0, 1]], float)
+    )
+    cyl = bk.transform(
+        bk.make_cylinder(r_cyl, 0.2),
+        np.array([[1, 0, 0, 0.4 + off], [0, 1, 0, 0.4 + off], [0, 0, 1, -0.08], [0, 0, 0, 1]], float),
+    )
+    solid = bk.boolean(BoolOpEnum.DIFFERENCE, box, cyl)
+    topo = from_shapes(kernel, [solid], [0])
+    vt, tps, why_not, _, _ = classify_rounds(
+        topo,
+        {0: (np.array([0.0, 0.0, 1.0]), 0, None)},
+        [0],
+        1e-4,
+        0.05,
+        0.05,
+        2,
+        3.0,
+        0.1,
+        (),
+        on_segment_batch_fn=kernel.vt_on_segment_batch,
+    )
+    assert 0 in tps and not why_not
+    assert any(ev["kind"] == "short_edge_collapse" for ev in vt.evaluated)

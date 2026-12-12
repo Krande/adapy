@@ -31,7 +31,7 @@ test("core's sections keep their order and rules", () => {
     assert.deepEqual(
         CORE_PROPERTY_PROVIDERS.map((p) => p.id),
         [
-            "selection-summary", "partition-input", "partition-cell", "clash-contact", "fem-concepts", "source-jump", "object-metadata", "fea-element", "fea-sets", "indexed-attributes",
+            "selection-summary", "partition-input", "partition-cell", "partition-element", "clash-contact", "fem-concepts", "source-jump", "object-metadata", "fea-element", "fea-sets", "indexed-attributes",
             "related", "element-links", "tree-node", "cellbuilder-item", "cellbuilder-structure",
         ],
     );
@@ -41,9 +41,9 @@ test("core's sections keep their order and rules", () => {
     // FEM concept clears the scene selection (kind becomes "none"), so they are gated on not being a
     // builder pick (cell/ref) and not a "builder"-only panel, rather than on kind === "mesh" -- see
     // the dedicated test below for the "none" case.
-    assert.deepEqual(ids(none), ["clash-contact", "fem-concepts", "source-jump", "indexed-attributes", "related", "tree-node"]);
+    assert.deepEqual(ids(none), ["partition-element", "clash-contact", "fem-concepts", "source-jump", "indexed-attributes", "related", "tree-node"]);
     assert.deepEqual(ids({ ...none, kind: "mesh", name: "e", meshName: "e", count: 1 }), [
-        "selection-summary", "clash-contact", "fem-concepts", "source-jump", "object-metadata", "indexed-attributes", "related", "tree-node",
+        "selection-summary", "partition-element", "clash-contact", "fem-concepts", "source-jump", "object-metadata", "indexed-attributes", "related", "tree-node",
     ]);
     // The Results section: only for a selection of nodes of a stored model.
     const nodes = [{ key: "file:m.ifc#p:RACK" }];
@@ -67,7 +67,7 @@ test("a plugin provider slots in by order, after core's on a tie, and a throwing
     try {
         const ids = providersFor(sel, CORE_PROPERTY_PROVIDERS, plugins).map((p) => p.id);
         assert.deepEqual(ids, [
-            "selection-summary", "clash-contact", "fem-concepts", "source-jump", "object-metadata", "tie", "between",
+            "selection-summary", "partition-element", "clash-contact", "fem-concepts", "source-jump", "object-metadata", "tie", "between",
             "indexed-attributes", "related", "tree-node", "late",
         ]);
     } finally {

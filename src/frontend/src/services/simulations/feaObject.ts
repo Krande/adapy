@@ -16,6 +16,9 @@ import type { FeaSetup } from "./feaRunSetup";
 
 export const FEA_OBJECT_SCHEMA = "ada.fea/analysis@1";
 export const FEA_OBJECT_SUFFIX = ".adafea";
+/** Internal hidden prefix where managed assets owned by `.adafea` objects are stored so they
+ *  never appear as loose deletable sibling files in the Storage Explorer. */
+export const FEA_OBJECT_ASSETS_PREFIX = "_fea_objects/";
 /** The formats an object exports to, as the server names them, with what a person calls them. */
 export const FEA_EXPORT_FORMATS: readonly { id: string; label: string }[] = [
   { id: "abaqus", label: "Abaqus (.inp)" },
@@ -24,6 +27,56 @@ export const FEA_EXPORT_FORMATS: readonly { id: string; label: string }[] = [
   { id: "calculix", label: "CalculiX (.inp)" },
 ];
 
+export interface FeaPartitionRef {
+  readonly partition_doc_key?: string;
+  readonly topo_key?: string;
+  readonly report_key?: string;
+  readonly excludes_key?: string;
+  readonly build?: string;
+  readonly coverage?: number;
+  readonly cell_count?: number;
+  readonly run_id?: string;
+  readonly sha256?: string;
+}
+
+export interface FeaSourceCadRef {
+  readonly kind: "file" | "provider";
+  readonly key?: string;
+  readonly sha256?: string;
+  readonly size?: number;
+  readonly format?: string;
+  readonly label?: string;
+  readonly provider?: string;
+  readonly collection?: string;
+  readonly subject?: string;
+  readonly revision?: string;
+  readonly url?: string;
+  readonly input_glb_key?: string;
+  readonly input_topo_key?: string;
+  readonly input_manifest_key?: string;
+  readonly adjusted_step_key?: string;
+  readonly adjusted_glb_key?: string;
+  readonly adjusted_key?: string;
+  readonly partition_key?: string;
+  readonly run_id?: string;
+}
+
+export interface FeaSolverRunRecord {
+  readonly id: string;
+  readonly solver: string;
+  readonly status: string;
+  readonly revision: number;
+  readonly created_at: string;
+  readonly result_key?: string;
+  readonly result_format?: string;
+  readonly scope?: string;
+  readonly size_bytes?: number;
+  readonly deck_key?: string;
+  readonly solve_s?: number;
+  readonly summary?: Readonly<Record<string, unknown>>;
+  readonly error?: string;
+}
+
 export interface FeaObject {
   readonly schema: string;
   readonly id: string;
@@ -31,8 +84,35 @@ export interface FeaObject {
   readonly revision: number;
   readonly created_at: string;
   readonly updated_at: string;
-  readonly mesh: { readonly key: string; readonly sha256?: string; readonly size?: number; readonly format?: string };
+  readonly mesh: {
+    readonly key: string;
+    readonly sha256?: string;
+    readonly size?: number;
+    readonly format?: string;
+    readonly glb_key?: string;
+    readonly npz_key?: string;
+  };
   readonly setup: Readonly<Record<string, unknown>>;
+  readonly source_cad?: FeaSourceCadRef;
+  readonly partition?: FeaPartitionRef;
+  readonly fea_setup?: Readonly<Record<string, unknown>>;
+  readonly runs?: readonly FeaSolverRunRecord[];
+}
+
+export interface FeaObjectSummary {
+  readonly key: string;
+  readonly id: string;
+  readonly name: string;
+  readonly revision: number;
+  readonly created_at: string;
+  readonly updated_at: string;
+  readonly mesh: FeaObject["mesh"];
+  readonly source_cad?: FeaSourceCadRef | null;
+  readonly partition?: FeaPartitionRef | null;
+  readonly has_fea_setup?: boolean;
+  readonly run_count: number;
+  readonly solvers: readonly string[];
+  readonly latest_runs?: Readonly<Record<string, FeaSolverRunRecord>>;
 }
 
 /** What a run records of the object it was started from (`summary.fea_object`). */
@@ -43,7 +123,40 @@ export interface FeaObjectRunRef {
 }
 
 export function isFeaObjectKey(key: string): boolean {
-  return !key.startsWith("_simulations/") && key.toLowerCase().endsWith(FEA_OBJECT_SUFFIX);
+  return !key.startsWith("_simulations/") && !key.startsWith(FEA_OBJECT_ASSETS_PREFIX) && key.toLowerCase().endsWith(FEA_OBJECT_SUFFIX);
+}
+
+/** Collect every managed `_fea_objects/` asset key referenced by `obj` (for safe cascade cleanup
+ *  when the `.adafea` object itself is explicitly deleted). */
+export function feaObjectManagedAssetKeys(obj: FeaObject): string[] {
+  const keys = new Set<string>();
+  const add = (k?: string | null) => {
+    if (k && k.startsWith(FEA_OBJECT_ASSETS_PREFIX)) keys.add(k);
+  };
+  add(obj.mesh.key);
+  add(obj.mesh.glb_key);
+  add(obj.mesh.npz_key);
+  if (obj.source_cad) {
+    add(obj.source_cad.key);
+    add(obj.source_cad.input_glb_key);
+    add(obj.source_cad.input_topo_key);
+    add(obj.source_cad.input_manifest_key);
+    add(obj.source_cad.adjusted_step_key);
+    add(obj.source_cad.adjusted_glb_key);
+    add(obj.source_cad.adjusted_key);
+    add(obj.source_cad.partition_key);
+  }
+  if (obj.partition) {
+    add(obj.partition.partition_doc_key);
+    add(obj.partition.topo_key);
+    add(obj.partition.report_key);
+    add(obj.partition.excludes_key);
+  }
+  for (const r of obj.runs ?? []) {
+    add(r.result_key);
+    add(r.deck_key);
+  }
+  return [...keys];
 }
 
 /** The run batch every run started from the object is filed in. */
@@ -64,6 +177,22 @@ export function feaObjectKeyFor(meshKey: string, name: string): string {
 
 const base = (scope: ScopeUrl) => `${runtime.apiBase()}/scopes/${encodeURIComponent(scope)}/fea/objects`;
 
+export async function listFeaObjects(scope: ScopeUrl): Promise<FeaObjectSummary[]> {
+  const r = await authedFetch(base(scope));
+  const data = await jsonOrThrow<{ objects: FeaObjectSummary[] }>(r, "listFeaObjects");
+  return data.objects ?? [];
+}
+
+export async function getFeaObject(scope: ScopeUrl, key: string): Promise<{ key: string; object: FeaObject }> {
+  const encoded = key
+    .replace(/^\/+/, "")
+    .split("/")
+    .map(encodeURIComponent)
+    .join("/");
+  const r = await authedFetch(`${base(scope)}/${encoded}`);
+  return jsonOrThrow<{ key: string; object: FeaObject }>(r, "getFeaObject");
+}
+
 export async function readFeaObject(scope: ScopeUrl, key: string): Promise<FeaObject> {
   const text = new TextDecoder().decode(await filesApi.getBlob(scope, key));
   const obj = JSON.parse(text) as FeaObject;
@@ -74,7 +203,19 @@ export async function readFeaObject(scope: ScopeUrl, key: string): Promise<FeaOb
 /** Save (create, or update with a new revision when the settings changed) the object at `key`. */
 export async function saveFeaObject(
   scope: ScopeUrl,
-  body: { key: string; name?: string; mesh_key?: string; setup: FeaSetup | Readonly<Record<string, unknown>> },
+  body: {
+    key: string;
+    name?: string;
+    mesh_key?: string;
+    mesh_glb_key?: string;
+    mesh_npz_key?: string;
+    setup?: FeaSetup | Readonly<Record<string, unknown>>;
+    fea_setup?: Readonly<Record<string, unknown>> | null;
+    source_cad?: FeaSourceCadRef | null;
+    partition?: FeaPartitionRef | null;
+    runs?: readonly FeaSolverRunRecord[];
+    append_run?: FeaSolverRunRecord | readonly FeaSolverRunRecord[];
+  },
 ): Promise<{ key: string; object: FeaObject; changed: boolean }> {
   const r = await authedFetch(base(scope), {
     method: "POST",

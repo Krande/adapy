@@ -161,3 +161,112 @@ def test_an_fea_object_is_listed_in_storage():
     from ada.comms.rest.handlers import _infer_file_type
 
     assert _infer_file_type("fea-dev/cantilever.adafea") is not None
+
+
+def test_full_pipeline_source_cad_provider_runs_and_listing(client, store):
+    """Raw CAD (with provider provenance) -> volume mesh -> FEA setup -> solver runs (.odb/.rmed/.sin)."""
+    vol = store / SCOPE_DIR / "models" / "joint" / "mesh.vol.bin"
+    vol.parent.mkdir(parents=True)
+    vol.write_bytes(b"ADAMVOL1\x00\x00\x00\x00")
+    cad = store / SCOPE_DIR / "models" / "joint" / "raw.step"
+    cad.write_bytes(b"ISO-10303-21;\nEND-ISO-10303-21;\n")
+
+    key = "models/joint/joint_analysis.adafea"
+    source_cad = {
+        "kind": "provider",
+        "key": "models/joint/raw.step",
+        "label": "Structural Joint CAD",
+        "provider": "cad-vault",
+        "collection": "structural-nodes",
+        "subject": "node-001",
+        "revision": "rev-3",
+        "url": "https://example.invalid/providers/cad-vault/node-001?rev=3",
+        "partition_key": "models/joint/topo.glb",
+    }
+    fea_setup = {
+        "schema": "ada.hexpipe/fea-setup@1",
+        "name": "joint-validation",
+        "material": {"name": "STEEL_S355", "E": 210e9, "nu": 0.3, "rho": 7850.0},
+        "bcs": [],
+        "loads": [],
+    }
+    part_doc = store / SCOPE_DIR / "models" / "joint" / "partition.json"
+    part_doc.write_bytes(b'{"schema":"ada.hexpipe/partition-doc@1","journal":[]}')
+
+    # Managed assets live under hidden _fea_objects/: upload succeeds, hidden from user /files listing
+    up_vol = client.put(f"/api/scopes/{SCOPE}/blobs/_fea_objects/joint/mesh.vol.bin", content=b"ADAMVOL1")
+    assert up_vol.status_code in (200, 201), up_vol.text
+    up_pdoc = client.put(f"/api/scopes/{SCOPE}/blobs/_fea_objects/joint/partition.json", content=b"{}")
+    assert up_pdoc.status_code in (200, 201), up_pdoc.text
+    refused_hidden = _save(client, key="_fea_objects/x.adafea", mesh_key="models/joint/mesh.vol.bin", setup={})
+    assert refused_hidden.status_code == 403
+    files_resp = client.get(f"/api/scopes/{SCOPE}/files")
+    assert files_resp.status_code == 200
+    listed_names = [f.get("key") or f.get("name", "") for f in files_resp.json().get("files", [])]
+    assert not any(n.startswith("_fea_objects/") for n in listed_names), listed_names
+
+    r = _save(
+        client,
+        key=key,
+        name="Joint Validation",
+        mesh_key="models/joint/mesh.vol.bin",
+        setup={},
+        source_cad=source_cad,
+        partition={
+            "partition_doc_key": "models/joint/partition.json",
+            "topo_key": "models/joint/topo.glb",
+            "report_key": "models/joint/report.json",
+            "build": "abc12345",
+            "coverage": 1.0,
+            "cell_count": 42,
+        },
+        fea_setup=fea_setup,
+    )
+    assert r.status_code == 200, r.text
+    obj = r.json()["object"]
+    assert obj["mesh"]["format"] == "hexpipe-vol"
+    assert obj["source_cad"]["kind"] == "provider"
+    assert obj["source_cad"]["provider"] == "cad-vault"
+    assert obj["source_cad"]["subject"] == "node-001"
+    assert obj["source_cad"]["sha256"] == hashlib.sha256(cad.read_bytes()).hexdigest()
+    assert obj["partition"]["cell_count"] == 42
+    assert obj["partition"]["coverage"] == 1.0
+    assert obj["partition"]["sha256"] == hashlib.sha256(part_doc.read_bytes()).hexdigest()
+    assert obj["fea_setup"]["name"] == "joint-validation"
+
+    # Append 3 solver runs without bumping model revision
+    for solver, fmt, res_key in (
+        ("abaqus", "odb", "fea-results/joint/node_abq.odb"),
+        ("code_aster", "rmed", "fea-results/joint/node_ca.rmed"),
+        ("sestra", "sin", "fea-results/joint/node_sesR1.SIN"),
+    ):
+        rr = _save(
+            client,
+            key=key,
+            append_run={
+                "id": f"{solver}-1",
+                "solver": solver,
+                "status": "done",
+                "revision": 1,
+                "result_key": res_key,
+                "result_format": fmt,
+                "solve_s": 12.5,
+                "summary": {"steps": [{"max_u_mm": 1.25}]},
+            },
+        )
+        assert rr.status_code == 200, rr.text
+        assert rr.json()["object"]["revision"] == 1
+
+    got = client.get(f"/api/scopes/{SCOPE}/fea/objects/{key}")
+    assert got.status_code == 200, got.text
+    full = got.json()["object"]
+    assert [r["solver"] for r in full["runs"]] == ["abaqus", "code_aster", "sestra"]
+
+    listed = client.get(f"/api/scopes/{SCOPE}/fea/objects")
+    assert listed.status_code == 200, listed.text
+    items = listed.json()["objects"]
+    assert len(items) == 1
+    assert items[0]["key"] == key
+    assert items[0]["run_count"] == 3
+    assert items[0]["solvers"] == ["abaqus", "code_aster", "sestra"]
+    assert items[0]["source_cad"]["provider"] == "cad-vault"

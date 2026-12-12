@@ -5,7 +5,8 @@ import { describe, it } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { OpacityControl, PaneToggles } from "@/components/partition/PartitionToolbar";
+import { OpacityControl, PaneToggles, PickFilterButtons } from "@/components/partition/PartitionToolbar";
+import { encodeMeshVol } from "@/utils/partition/meshVol";
 import { CORE_COMMAND_IDS } from "@/layout/coreCommandIds";
 import { CORE_PANEL_IDS } from "@/layout/corePanelIds";
 import { desktopMenus, menuCommandIds } from "@/layout/desktop/desktopMenus";
@@ -63,5 +64,44 @@ describe("the 3D geometry opacity control", () => {
     usePartitionStore.getState().open({ key: "feed:r2", glb: cellsGlb(TWO_CELLS.map((b, i) => ({ name: `j/${i}/sweep`, positions: boxSoup(b) }))), feed: { runId: "r2", report: null } });
     assert.equal(usePartitionStore.getState().translucent, true);
     assert.equal(usePartitionStore.getState().opacity, 0.25);
+  });
+});
+
+describe("the Element pick mode", () => {
+  it("renders the Element button beside B-rep pick modes, disabled without meshVol and active when toggled", () => {
+    const disabledHtml = renderToStaticMarkup(
+      React.createElement(PickFilterButtons, { filter: "solid", pickElement: false, hasMeshVol: false, onFilter: () => {}, onPickElement: () => {} }),
+    );
+    assert.match(disabledHtml, /disabled=""[^>]*data-testid="pick-element-mode"/);
+    assert.match(disabledHtml, />Element<\/button>/);
+
+    const activeHtml = renderToStaticMarkup(
+      React.createElement(PickFilterButtons, { filter: "solid", pickElement: true, hasMeshVol: true, onFilter: () => {}, onPickElement: () => {} }),
+    );
+    assert.match(activeHtml, /aria-pressed="true"[^>]*data-testid="pick-element-mode"/);
+    assert.doesNotMatch(activeHtml, /aria-pressed="true"[^>]*>Cell</);
+
+    const volBytes = encodeMeshVol({
+      nodes: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1],
+      blocks: [{ type: "hex8", cell: 0, conn: [0, 1, 2, 3, 4, 5, 6, 7] }],
+    });
+    usePartitionStore.getState().open({
+      key: "feed:r3",
+      glb: cellsGlb(TWO_CELLS.map((b, i) => ({ name: `j/${i}/sweep`, positions: boxSoup(b) }))),
+      meshVol: volBytes,
+      feed: { runId: "r3", report: null },
+    });
+    usePartitionStore.getState().setPickElement(true);
+    assert.equal(usePartitionStore.getState().pickElement, true);
+    usePartitionStore.getState().selectElement(0);
+    const el = usePartitionStore.getState().selectedElement;
+    assert.ok(el);
+    assert.equal(el!.element, 0);
+    assert.equal(el!.type, "hex8");
+    assert.ok(Math.abs(el!.sj - 1) < 1e-9);
+    assert.ok(Math.abs(el!.ar - 1) < 1e-9);
+    assert.equal(el!.inverted, false);
+    usePartitionStore.getState().setPickElement(false);
+    assert.equal(usePartitionStore.getState().pickElement, false);
   });
 });

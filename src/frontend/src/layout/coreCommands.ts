@@ -76,7 +76,10 @@ import {
   type CameraView,
 } from "./coreCommandIds";
 import {openCoreDialog} from "./coreDialogs";
-import {activeViewport, NO_VIEWPORT} from "@/viewport/api/viewportApi";
+import {inputTargetOr} from "@/viewport/api/inputTarget";
+import {activeViewport as onScreenViewport, NO_VIEWPORT} from "@/viewport/api/viewportApi";
+
+const activeViewport = () => inputTargetOr(onScreenViewport());
 import {registerCommand, unregisterCommand, type CommandSpec} from "./commands";
 import {layoutStore} from "./layoutStore";
 import {listShellModes} from "./shellModes";
@@ -885,6 +888,20 @@ export function coreCommandSpecs(): CommandSpec[] {
       run: () => {
         const s = useSectionStore.getState();
         s.setGizmoVisible(!s.gizmoVisible);
+        requestRender();
+      },
+    },
+    {
+      id: ID.sectionCaps,
+      label: "Fill section cut",
+      group: "Section",
+      keywords: ["cap", "fill", "solid", "cross-section"],
+      checked: () => useSectionStore.getState().capsVisible,
+      disabledReason: () => (workingPlane() ? null : "No section plane"),
+      watch: watchSections,
+      run: () => {
+        const s = useSectionStore.getState();
+        s.setCapsVisible(!s.capsVisible);
         requestRender();
       },
     },

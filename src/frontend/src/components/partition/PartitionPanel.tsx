@@ -151,6 +151,7 @@ function OpenBar() {
 function StatusLine() {
   const index = usePartitionStore((s) => s.index);
   const filter = useTopoSelection((s) => s.filter);
+  const pickElement = usePartitionStore((s) => s.pickElement);
   const unresolved = usePartitionStore((s) => s.unresolved);
   const replay = usePartitionStore((s) => s.replay);
   const error = usePartitionStore((s) => s.error);
@@ -163,9 +164,10 @@ function StatusLine() {
     }
   }, []);
   const failed = replay?.outcomes.filter((o) => o.status === "failed").length ?? 0;
+  const prompt = pickElement ? "Select a mesh element in the Mesh pane to inspect its geometry and quality (Alt pick through, Tab: next filter)" : PROMPTS[filter];
   return (
     <div className="flex flex-col gap-0.5 px-2 py-1 border-t border-gray-700 text-xs" data-testid="partition-status">
-      <div className="text-cyan-200">{PROMPTS[filter]}</div>
+      <div className="text-cyan-200">{prompt}</div>
       <div className="flex flex-wrap gap-3 text-gray-400">
         {error ? <span className="text-red-300">{error}</span> : null}
         {index ? (
@@ -238,7 +240,16 @@ export default function PartitionPanel() {
         }
       } else if (e.key === "Tab" && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
-        useTopoSelection.getState().cycleFilter(e.shiftKey);
+        const ps = usePartitionStore.getState();
+        const ts = useTopoSelection.getState();
+        if (ps.pickElement) {
+          ps.setPickElement(false);
+          ts.setFilter(e.shiftKey ? "vertex" : "solid");
+        } else if (ps.meshVol && ((!e.shiftKey && ts.filter === "vertex") || (e.shiftKey && ts.filter === "solid"))) {
+          ps.setPickElement(true);
+        } else {
+          ts.cycleFilter(e.shiftKey);
+        }
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === "z" || e.key === "y") && usePartitionStore.getState().lastDomain === "journal") {
         // The journal was touched last: its history takes the key, not the viewer's.
         const done = e.key === "z" ? usePartitionStore.getState().undoJournal() : usePartitionStore.getState().redoJournal();

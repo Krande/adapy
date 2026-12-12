@@ -144,3 +144,25 @@ test("the menu bar, the status bar and the page header render", () => {
   assert.deepEqual(connectionLabel({ rest: false, wsOff: false, connected: false }), { text: "Not connected", ok: false });
   assert.equal(connectionLabel({ rest: true, wsOff: false, connected: false }).text, "Server");
 });
+
+test("DesktopHeader groups FEA subtabs in order with plugin Capacity last, and Construction as Fabrication | Installation", () => {
+  registerShells();
+  const withCapacity = [...modes, { id: "capacity", label: "Capacity", order: 40 }];
+  M.setShellModes(withCapacity, Mode.FemResults);
+  registerCoreCommands();
+  try {
+    const head = html(React.createElement(DesktopHeader));
+    assert.match(head, /data-testid="desktop-mode-fea"/);
+    assert.match(head, /data-testid="desktop-mode-construction"/);
+    assert.match(head, /data-testid="desktop-fea-subtabs"/);
+    // Capacity must appear inside FEA subtabs after Results, not as a separate top-level mode button.
+    const idxPart = head.indexOf('data-testid="desktop-fea-subtab-partition"');
+    const idxSetup = head.indexOf('data-testid="desktop-fea-subtab-setup"');
+    const idxRes = head.indexOf('data-testid="desktop-fea-subtab-results"');
+    const idxCap = head.indexOf('data-testid="desktop-fea-subtab-capacity"');
+    assert.ok(idxPart > 0 && idxPart < idxSetup && idxSetup < idxRes && idxRes < idxCap, "Partition < Setup < Results < Capacity");
+  } finally {
+    C.resetCommands();
+    M.setShellModes([]);
+  }
+});

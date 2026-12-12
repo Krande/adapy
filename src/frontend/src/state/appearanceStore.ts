@@ -91,8 +91,8 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceSettings> = {
     ambientShare: BASE_AMBIENT / BASE_TOTAL,
     background: "#393939",
     shadeResults: true,
-    edgeColor: "#ffffff",
-    edgeBrightness: 1,
+    edgeColor: "#242830",
+    edgeBrightness: 0.75,
     toneMapping: "off",
     exposure: 1,
     bloom: false,
@@ -101,9 +101,10 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceSettings> = {
     presetRestore: null,
 };
 
-/** The defaults of version 1 of the stored settings, which a version-1 value equal to is taken as
+/** The defaults of version 1 and 2 of the stored settings, which an older value equal to is taken as
  *  never chosen (see `migrateAppearance`). */
 const V1_DEFAULTS = {brightness: 1, shadeResults: false} as const;
+const V2_DEFAULTS = {edgeColor: "#ffffff", edgeBrightness: 1} as const;
 
 export const BRIGHTNESS_RANGE = {min: 0.25, max: 2, step: 0.05} as const;
 export const EDGE_BRIGHTNESS_RANGE = {min: 0, max: 1, step: 0.05} as const;
@@ -181,10 +182,20 @@ function sanitizeRestore(stored: unknown): PresetLook | null {
  * results under version 1 was choosing what was already there.)
  */
 export function migrateAppearance(stored: unknown, version: number): unknown {
-    if (version >= 2 || !stored || typeof stored !== "object") return stored;
+    if (version >= 3 || !stored || typeof stored !== "object") return stored;
     const s = {...(stored as Record<string, unknown>)};
-    if (s.brightness === V1_DEFAULTS.brightness) s.brightness = APPEARANCE_DEFAULTS.brightness;
-    if (s.shadeResults === V1_DEFAULTS.shadeResults) s.shadeResults = APPEARANCE_DEFAULTS.shadeResults;
+    if (version < 2) {
+        if (s.brightness === V1_DEFAULTS.brightness) s.brightness = APPEARANCE_DEFAULTS.brightness;
+        if (s.shadeResults === V1_DEFAULTS.shadeResults) s.shadeResults = APPEARANCE_DEFAULTS.shadeResults;
+    }
+    if (version < 3) {
+        if (typeof s.edgeColor === "string" && s.edgeColor.toLowerCase() === V2_DEFAULTS.edgeColor) {
+            s.edgeColor = APPEARANCE_DEFAULTS.edgeColor;
+        }
+        if (s.edgeBrightness === V2_DEFAULTS.edgeBrightness) {
+            s.edgeBrightness = APPEARANCE_DEFAULTS.edgeBrightness;
+        }
+    }
     return s;
 }
 
@@ -234,7 +245,7 @@ export const useAppearanceStore = create<AppearanceState>()(
         }),
         {
             name: "ada-appearance",
-            version: 2,
+            version: 3,
             migrate: (stored, version) => migrateAppearance(stored, version) as AppearanceState,
             // Where there is no browser storage (a worker, a test) the settings live for the page.
             storage: createJSONStorage(() => (typeof localStorage === "undefined" ? pageStorage : localStorage)),

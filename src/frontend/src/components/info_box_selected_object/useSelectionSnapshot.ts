@@ -7,6 +7,7 @@ import React, {useSyncExternalStore} from "react";
 import type {SelectionSnapshot} from "@/plugins/propertyProviders";
 import {useViewerStores} from "@/state/AdaViewerContext";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
+import {usePartitionStore} from "@/state/partition/partitionStore";
 import {useSceneMirrorStore} from "@/state/sceneMirrorStore";
 import {isMirroredWindow} from "@/layout/sceneActions";
 import {activeShellMode, builderPresence, shellModesVersion, subscribeShellModes} from "@/layout/shellModes";
@@ -53,10 +54,11 @@ export function useBuilderPickShown(): boolean {
  * (`core:selection`).
  */
 export function useSelectedRangeCount(): number {
-  // On the viewport on screen, whichever it is.
+  // On the viewport on screen, whichever it is (plus Partition mode's input/adjusted solid selection).
   const selected = useSelectionCount();
+  const inputSel = usePartitionStore((s) => s.inputSelection.length);
   const mirrored = useSceneMirrorStore((s) => s.rangeCount);
-  return isMirroredWindow() ? mirrored : selected;
+  return isMirroredWindow() ? mirrored : Math.max(selected, inputSel);
 }
 
 /** The selection's snapshot for the providers' `match` (see `snapshotFrom` for the decisions). */

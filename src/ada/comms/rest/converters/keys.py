@@ -402,6 +402,12 @@ def is_derived_key(key: str) -> bool:
 # whole answer). Hiding them would not degrade such a client, it would silently blank it — every
 # published dataset would read as "never published" with no error anywhere. If the listing really
 # has to shrink, add a prefix filter to the route rather than making the keys invisible.
+#: Internal managed assets belonging to ``.adafea`` FEA objects (raw CAD, adjusted/partitioned
+#: topology, partition documents, volume meshes, and solver result files). Kept hidden from the
+#: user file listing so dependent files cannot be accidentally deleted next to the ``.adafea``
+#: object, and never cleared by "Clear temp files".
+FEA_OBJECT_ASSETS_PREFIX = "_fea_objects/"
+
 #: Per-user preference files on a server with no database (routes/preferences.py).
 PREFERENCES_PREFIX = "_prefs/"
 
@@ -448,6 +454,9 @@ HIDDEN_PREFIXES: tuple[str, ...] = (
     # the run's job only, never through the blob route, and kept when temp files are cleared: a run
     # can take hours to make.
     "_simulations/",
+    # Dependent assets owned by `.adafea` FEA objects (raw CAD, partition docs, volume meshes,
+    # solver results). Hidden from the root file tree and expanded inline under the `.adafea` row.
+    FEA_OBJECT_ASSETS_PREFIX,
     # A user's preference documents on a server with no database (routes/preferences.py): the
     # viewer's panel layout, say. Never through the blob route (``is_preference_key``).
     PREFERENCES_PREFIX,
@@ -463,6 +472,11 @@ TEMP_PREFIXES: tuple[str, ...] = ("_derived/", "_overlays/", "_reconvert/")
 
 def is_hidden_key(key: str) -> bool:
     return key.lstrip("/").startswith(HIDDEN_PREFIXES)
+
+
+def is_fea_object_asset_key(key: str) -> bool:
+    """A managed artefact belonging to an ``.adafea`` FEA object under ``_fea_objects/``."""
+    return key.lstrip("/").startswith(FEA_OBJECT_ASSETS_PREFIX)
 
 
 # Per-scope state the VIEWER writes through the generic blob route -- the saved groups at
@@ -496,8 +510,12 @@ def is_subject_key(key: str) -> bool:
     it from the source-extension whitelist, as it does viewer-written scope state."""
     from ada.simulation.subjects import SUBJECT_KINDS
 
-    name = key.lstrip("/").rsplit("/", 1)[-1].lower()
-    if name.endswith(".adafea"):  # an ADA Studio FEA object (ada.simulation.fea_object): a fem-model subject
+    clean = key.lstrip("/")
+    name = clean.rsplit("/", 1)[-1].lower()
+    if name.endswith((".adafea", ".vol.bin", ".npz")):  # ADA Studio FEA objects & hexpipe volume meshes
+        return True
+    # Self-contained FEA object bundle artefacts (partition.json, report.json, excludes.json, manifests)
+    if clean.startswith("fea-objects/") and name.endswith(".json"):
         return True
     return any(name.endswith(f".{kind}.json") or name.endswith(f".{kind}.json.gz") for kind in SUBJECT_KINDS)
 

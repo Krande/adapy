@@ -255,3 +255,30 @@ export async function putExcludes(change: ExcludesChange): Promise<ExcludesDoc> 
   if (!r.ok) throw new Error(`partition feed excludes: ${r.status}`);
   return parseExcludes(await r.json());
 }
+
+/** Read a saved FEA setup (`fea_setup.json`) for `runId`; null when absent (404). */
+export async function getFeaSetup(runId: string): Promise<Record<string, unknown> | null> {
+  const r = await authedFetch(`${base()}/runs/${encodeURIComponent(runId)}/fea-setup`);
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`partition feed fea-setup: ${r.status}`);
+  return (await r.json()) as Record<string, unknown>;
+}
+
+/** Save an `ada.hexpipe/fea-setup@1` document beside `runId`. */
+export async function putFeaSetup(runId: string, body: Record<string, unknown>): Promise<{ path: string }> {
+  const r = await authedFetch(`${base()}/runs/${encodeURIComponent(runId)}/fea-setup`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(`partition feed fea-setup save: ${r.status}`);
+  return (await r.json()) as { path: string };
+}
+
+/** Read the latest FEA solve summary (metrics + uploaded .odb/.rmed storage keys) for `runId`; null when absent. */
+export async function getFeaSolveSummary(runId: string): Promise<Record<string, unknown> | null> {
+  const r = await authedFetch(`${base()}/runs/${encodeURIComponent(runId)}/fea-solve-summary`);
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`partition feed fea-solve-summary: ${r.status}`);
+  return (await r.json()) as Record<string, unknown>;
+}

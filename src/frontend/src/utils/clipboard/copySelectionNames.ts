@@ -14,6 +14,8 @@
 import {queryNameFromRangeId} from "@/utils/mesh_select/queryMeshDrawRange";
 import {activeViewport, type ObjectRef} from "@/viewport/api/viewportApi";
 import {selectedTreeRowNames} from "@/utils/tree_view/treeKeyboard";
+import {usePartitionStore} from "@/state/partition/partitionStore";
+import {pickCopyNames} from "./pickCopyNames";
 
 /** The names of `refs`, each looked up by its model and id. Failed lookups are dropped silently. */
 export async function resolveSelectionNames(refs: readonly ObjectRef[]): Promise<string[]> {
@@ -65,11 +67,14 @@ export async function writeToClipboard(text: string): Promise<boolean> {
 /** Convenience: resolve selection → join names with newlines →
  * copy. Returns the count of names actually copied (0 on failure). */
 export async function copySelectionNames(
-    /** Default: what is selected on the viewport on screen. */
-    selection: readonly ObjectRef[] = activeViewport()?.selection() ?? [],
+    /** Default: what is selected on the viewport on screen (or partition input/adjusted solids). */
+    selection?: readonly ObjectRef[],
 ): Promise<number> {
     // Levels picked in the tree copy as the levels' own names, not every member under them.
-    const names = selectedTreeRowNames() ?? (await resolveSelectionNames(selection));
+    const treeNames = selectedTreeRowNames();
+    const viewportNames = treeNames ? [] : await resolveSelectionNames(selection ?? activeViewport()?.selection() ?? []);
+    const inputSel = selection === undefined ? usePartitionStore.getState().inputSelection : [];
+    const names = pickCopyNames(treeNames, viewportNames, inputSel);
     if (names.length === 0) return 0;
     const ok = await writeToClipboard(names.join("\n"));
     return ok ? names.length : 0;

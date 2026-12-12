@@ -107,6 +107,10 @@ RUN_FILES: dict[str, str] = {
     # ignored bodies are included (:mod:`.partition_export`).
     "input_all.step": "model/step",
     "input_all.json": "application/json",
+    # Saved FEA setup (loads, boundary conditions, couplings, material) for this run.
+    "fea_setup.json": "application/json",
+    # Latest FEA solve summary (with uploaded .odb/.rmed storage keys and solver metrics).
+    "fea_solve_summary.json": "application/json",
 }
 FEEDBACK_SCHEMA = "ada.hexpipe/partition-feedback@1"
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -320,3 +324,71 @@ def update_excludes(root: pathlib.Path, body: Mapping, user: str | None = None) 
     tmp.write_text(json.dumps(out, indent=2), encoding="utf-8")
     os.replace(tmp, root / EXCLUDES_FILE)
     return out
+
+
+FEA_SETUP_FILE = "fea_setup.json"
+FEA_SETUP_SCHEMA = "ada.hexpipe/fea-setup@1"
+MAX_FEA_SETUP_BYTES = 5_000_000
+
+
+def read_fea_setup(root: pathlib.Path, run_id: str) -> dict | None:
+    """Read the saved FEA setup document beside ``run_id``, or None when absent."""
+    run_dir = _run_dir(root, run_id)
+    path = run_dir / FEA_SETUP_FILE
+    if not path.is_file():
+        return None
+    doc = _read_json(path)
+    return doc if isinstance(doc, dict) else None
+
+
+def write_fea_setup(root: pathlib.Path, run_id: str, body: Mapping, user: str | None = None) -> dict:
+    """Atomically save an ``ada.hexpipe/fea-setup@1`` document beside ``run_id``."""
+    run_dir = _run_dir(root, run_id)
+    if not isinstance(body, Mapping):
+        raise FeedError("FEA setup body must be a JSON object")
+    if body.get("schema") != FEA_SETUP_SCHEMA:
+        raise FeedError(f"unsupported FEA setup schema: {body.get('schema')!r}")
+    out = dict(body)
+    out["runId"] = run_id
+    out["updatedAt"] = datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
+    if user:
+        out["updatedBy"] = user
+    text = json.dumps(out, indent=2)
+    if len(text.encode()) > MAX_FEA_SETUP_BYTES:
+        raise FeedError("FEA setup document too large", status=413)
+    path = run_dir / FEA_SETUP_FILE
+    tmp = run_dir / f".{FEA_SETUP_FILE}.tmp"
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+    return {"path": path.relative_to(root).as_posix(), "doc": out}
+
+
+FEA_SOLVE_SUMMARY_FILE = "fea_solve_summary.json"
+
+
+def read_fea_solve_summary(root: pathlib.Path, run_id: str) -> dict | None:
+    """Read the latest FEA solve summary saved beside ``run_id``, or None when absent."""
+    run_dir = _run_dir(root, run_id)
+    path = run_dir / FEA_SOLVE_SUMMARY_FILE
+    if not path.is_file():
+        return None
+    doc = _read_json(path)
+    return doc if isinstance(doc, dict) else None
+
+
+def write_fea_solve_summary(root: pathlib.Path, run_id: str, body: Mapping) -> dict:
+    """Atomically save a solve summary JSON (metrics + uploaded storage keys) beside ``run_id``."""
+    run_dir = _run_dir(root, run_id)
+    if not isinstance(body, Mapping):
+        raise FeedError("FEA solve summary body must be a JSON object")
+    out = dict(body)
+    out["run_id"] = run_id
+    out["updated_at"] = datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
+    text = json.dumps(out, indent=2)
+    if len(text.encode()) > MAX_FEA_SETUP_BYTES:
+        raise FeedError("FEA solve summary too large", status=413)
+    path = run_dir / FEA_SOLVE_SUMMARY_FILE
+    tmp = run_dir / f".{FEA_SOLVE_SUMMARY_FILE}.tmp"
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+    return {"path": path.relative_to(root).as_posix(), "summary": out}

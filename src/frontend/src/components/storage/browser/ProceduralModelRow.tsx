@@ -80,7 +80,13 @@ const ProceduralModelRow: React.FC<{
             (isLoaded && !active ? "opacity-60 " : "")
         }
         style={{paddingLeft: `${0.5 + indentLevel * 0.75}rem`}}
-        onClick={onOpen}
+        onClick={(e) => {
+            if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                onSelectToggle(model.name, e.shiftKey);
+            } else {
+                onOpen();
+            }
+        }}
         onContextMenu={onOpenContextMenu}
         title={`Procedural model (${model.name}) — click to edit it in the builder`}
     >
