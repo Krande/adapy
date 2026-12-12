@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 16dc3a628936794fec371b066bc60139e22b5784a16d2336d63440377bfa3d9f
-bundle-sha256 71f4cf37c1b185799900786bf0d438758221e0072fa010f35d41b0fe81c33f97
+inputs-sha256 75272e733d41b4b674e02cb6619b20f00bb26aea0d6b2896bf93edc69e0fed1f
+bundle-sha256 787d746d4e915a1043fc6ed9b9553cc8bbdf1f6024e374bd907c3dab2b6c0b43
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -368,7 +368,7 @@ src/frontend/src/components/info_box_selected_object/coreSections/sourceJump.tsx
 src/frontend/src/components/info_box_selected_object/coreSections/treeNode.tsx 4a792c265ef0e00f6ad62e57187ae62d90c1dcb8
 src/frontend/src/components/info_box_selected_object/objectInfoOptions.ts 45cb78449af359ec0c8446985e9f08a41cba4c75
 src/frontend/src/components/info_box_selected_object/selectionSnapshot.ts 49775091e5f838464c1ddeb2589bd9e9b6c7e838
-src/frontend/src/components/info_box_selected_object/useSelectionSnapshot.ts f49e00e315863687d833cd042196b4cc510ddfe8
+src/frontend/src/components/info_box_selected_object/useSelectionSnapshot.ts 79f7f3eb27dfef62ff8adb237d4881627ca538ea
 src/frontend/src/components/layers/LayersPanel.tsx 96e59808d181e66eca5527b1ff59bbc9293f2a98
 src/frontend/src/components/localBridge/LocalBridge.tsx 0403772faaa5f90a0e19b1628aa2b1cc95f18c76
 src/frontend/src/components/models/ModelActionButtons.tsx 0e882bc7e69ca442eae51a5db33e3de5dfee01e3
@@ -407,7 +407,7 @@ src/frontend/src/components/partition/PartitionPanes.tsx cbd1b77315562d1b621644e
 src/frontend/src/components/partition/PartitionTabs.tsx 11699f23a1de5815c55fd4022eb34879f17b6bcb
 src/frontend/src/components/partition/PartitionToolbar.tsx 455a13f19d763be12d9c7c2908d328506caf9914
 src/frontend/src/components/partition/PlaneCutPanel.tsx 8780134326f0cff00b820c7a15a99f4f53fe0403
-src/frontend/src/components/partition/QueryPanel.tsx c61a17b6f99594c451979a8b88d6cda74c8606ff
+src/frontend/src/components/partition/QueryPanel.tsx b398190d28f69e9a5000e9cbaa95eae5a70a7c70
 src/frontend/src/components/partition/SavedTopoGroups.tsx ec03dac8590d3a0ddf733f46841d21ea0914a0d3
 src/frontend/src/components/partition/TracePanel.tsx 80c43615bdaba31ea9d2ddceb705b752035588d6
 src/frontend/src/components/partition/ignoreActions.ts 3a696b084085ad41b7563d0f1ed36a90e18465fb
@@ -416,7 +416,7 @@ src/frontend/src/components/partition/meshQualityClient.ts e369e78acfd0141e56308
 src/frontend/src/components/partition/partitionEditActions.ts 2d382471b7f24baebd3783eb23432a43865ad6f6
 src/frontend/src/components/partition/qualitySeam.ts ea9f6f3df550ba5b69e3dd13cf4baad651778b31
 src/frontend/src/components/partition/sidePanel.ts f4511c6d57bc3367950f4ea9df0dc98547a7ae55
-src/frontend/src/components/partition/studioBinding.ts ec3e07c194732e1d7f08dfd4126be93f5e416787
+src/frontend/src/components/partition/studioBinding.ts 2935d285525f067a8f65e576745350cd74a05930
 src/frontend/src/components/partition/traceContext.ts ceadc29c5df276c1efd9c87ae99585e00f5d3389
 src/frontend/src/components/playback/PlaybackTransport.tsx 312795770489207687ad54446dcce3caa03470c7
 src/frontend/src/components/playback/ScrubBar.tsx aefb2fc551a6d47cd7f8ac63faecc4f1de495667
@@ -1247,7 +1247,8 @@ src/frontend/src/utils/cellbuilder/structureFocus.ts e022e207ce060bc754008daf1ac
 src/frontend/src/utils/cellbuilder/structureNodes.ts 39842c7481b5c823a84599d195219fdec60f71af
 src/frontend/src/utils/clashContacts/clashContacts.ts 33d9c8f877125ffad15a57c5fb7ed467595a788a
 src/frontend/src/utils/clashContacts/clashContacts.worker.ts 08d576094f4e7413586e3b239c600cd00516b89f
-src/frontend/src/utils/clipboard/copySelectionNames.ts 44a03d0a9298b6965d7f2c485d208c9338444e4c
+src/frontend/src/utils/clipboard/copySelectionNames.ts 76f92390edfbae57380e1e61282259042a0287db
+src/frontend/src/utils/clipboard/pickCopyNames.ts b11eb5c3019c489e389601bba1be7298627304b2
 src/frontend/src/utils/colorLuminance.ts 1a01d3f4eadee1e3b1213053b2a0a86a832b5bc2
 src/frontend/src/utils/colorScale.ts 9b41d1cf426e7dcbe9c2b2f78bef7c06a6cc82f4
 src/frontend/src/utils/comms/index.ts 189e4cd04877e490291406f0a8f3f39a5ce2803a
