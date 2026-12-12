@@ -1969,6 +1969,18 @@ export class NativeScene {
         this.renderer.setSegmentStates(ghost, s, states.length / 2);
     }
 
+    /** Reusable growing scratch buffers for `writeStates` (avoids ~1 MB/flush GC on large meshes). */
+    private stateScratch = new Uint32Array(0);
+    private ghostScratch = new Uint32Array(0);
+    private transparentGhostScratch = new Uint32Array(0);
+
+    private ensureU32Scratch(buf: Uint32Array, len: number): Uint32Array {
+        if (buf.length < len) return new Uint32Array(len);
+        const view = buf.subarray(0, len);
+        view.fill(0);
+        return view;
+    }
+
     /** Every segment's state as the renderer takes it: hidden, else faded (drawn by the instance's
      *  ghost instead), else Transparent view (drawn by ITS OWN ghost, in its own colour --
      *  see `writeTransparentGhost`), else the colour a tool marked it with, else the selection's
@@ -1985,14 +1997,24 @@ export class NativeScene {
             const ids = model.keys;
             const colors = model.colored ? model.colors! : null;
             const uncoloured = model.uncoloured ?? null;
-            const states = new Uint32Array(segments.length * 2);
+            const needed = segments.length * 2;
+            if (this.stateScratch.length < needed) this.stateScratch = new Uint32Array(needed);
+            const states = this.ensureU32Scratch(this.stateScratch, needed);
             // A result's elements are the result's: they are not faded, and not put in Transparent view.
             const keep = fade && !model.resultSegments ? fade.keep.get(model.sourceName) ?? null : null;
             const tKeep = transparent && !model.resultSegments ? transparent.keep.get(model.sourceName) ?? null : null;
             // What the ghost draws: the faded (or Transparent-view) objects, every other segment
             // hidden. Edges get neither.
-            const ghost = keep && !outline && fade!.opacity > 0 ? new Uint32Array(segments.length * 2) : null;
-            const tGhost = tKeep && !outline && transparent!.opacity > 0 ? new Uint32Array(segments.length * 2) : null;
+            let ghost: Uint32Array | null = null;
+            if (keep && !outline && fade!.opacity > 0) {
+                if (this.ghostScratch.length < needed) this.ghostScratch = new Uint32Array(needed);
+                ghost = this.ensureU32Scratch(this.ghostScratch, needed);
+            }
+            let tGhost: Uint32Array | null = null;
+            if (tKeep && !outline && transparent!.opacity > 0) {
+                if (this.transparentGhostScratch.length < needed) this.transparentGhostScratch = new Uint32Array(needed);
+                tGhost = this.ensureU32Scratch(this.transparentGhostScratch, needed);
+            }
             let ghosted = 0;
             let tGhosted = 0;
             for (let i = 0; i < segments.length; i++) {

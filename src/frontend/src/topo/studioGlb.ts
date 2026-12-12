@@ -76,24 +76,24 @@ export function encodeStudioGlb(bodies: readonly StudioBody[], opts: StudioGlbOp
     if (b.metadata) objectMetadata[b.name] = { ...b.metadata };
   });
 
-  const chunks: Uint8Array[] = [];
+  interface MatWritePlan {
+    readonly positions: Float32Array;
+    readonly count: number;
+    readonly u16: boolean;
+    readonly idxByteOffset: number;
+    readonly posByteOffset: number;
+  }
+  const plans: MatWritePlan[] = [];
   const bufferViews: object[] = [];
   const accessors: object[] = [];
   const meshes: object[] = [];
   const nodes: object[] = [{ name: opts.rootName, children: [] as number[] }];
   const materials: object[] = [];
   let off = 0;
-  const push = (bytes: Uint8Array) => {
-    bufferViews.push({ buffer: 0, byteOffset: off, byteLength: bytes.length });
-    chunks.push(bytes, new Uint8Array(pad4(bytes.length)));
-    off += bytes.length + pad4(bytes.length);
-    return bufferViews.length - 1;
-  };
   perMat.forEach((p, m) => {
     if (!p.length) return;
     const n = p.length / 3;
-    const idx = new Uint32Array(n);
-    for (let i = 0; i < n; i++) idx[i] = i;
+    const u16 = n <= 65535;
     let minX = Infinity, minY = Infinity, minZ = Infinity;
     let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
     for (let i = 0; i < p.length; i += 3) {
@@ -107,12 +107,24 @@ export function encodeStudioGlb(bodies: readonly StudioBody[], opts: StudioGlbOp
     }
     const min = [minX, minY, minZ];
     const max = [maxX, maxY, maxZ];
-    const bvI = push(new Uint8Array(idx.buffer));
-    accessors.push({ bufferView: bvI, componentType: 5125, count: n, type: "SCALAR", min: [0], max: [n - 1] });
+
+    const idxByteLen = n * (u16 ? 2 : 4);
+    const idxByteOffset = off;
+    const bvI = bufferViews.length;
+    bufferViews.push({ buffer: 0, byteOffset: idxByteOffset, byteLength: idxByteLen });
+    off += idxByteLen + pad4(idxByteLen);
+    accessors.push({ bufferView: bvI, componentType: u16 ? 5123 : 5125, count: n, type: "SCALAR", min: [0], max: [n - 1] });
     const accI = accessors.length - 1;
-    const bvP = push(new Uint8Array(p.buffer));
+
+    const posByteLen = p.byteLength;
+    const posByteOffset = off;
+    const bvP = bufferViews.length;
+    bufferViews.push({ buffer: 0, byteOffset: posByteOffset, byteLength: posByteLen });
+    off += posByteLen + pad4(posByteLen);
     accessors.push({ bufferView: bvP, componentType: 5126, count: n, type: "VEC3", min, max });
     const accP = accessors.length - 1;
+
+    plans.push({ positions: p, count: n, u16, idxByteOffset, posByteOffset });
     meshes.push({ name: `node${m}`, primitives: [{ attributes: { POSITION: accP }, indices: accI, mode: 4, material: materials.length }] });
     const [r, g, b] = colors[m];
     materials.push({ name: `mat${m}`, pbrMetallicRoughness: { baseColorFactor: [r, g, b, 1], metallicFactor: 0.1, roughnessFactor: 0.7 }, doubleSided: true });
@@ -140,7 +152,39 @@ export function encodeStudioGlb(bodies: readonly StudioBody[], opts: StudioGlbOp
       },
     },
   };
-  return assembleGlb(json, chunks);
+
+  // Single pre-sized output buffer: write JSON + indices + positions directly with zero intermediate chunk copies.
+  const enc = new TextEncoder().encode(JSON.stringify(json));
+  const jsonPad = pad4(enc.length);
+  const jsonLen = enc.length + jsonPad;
+  const total = 12 + 8 + jsonLen + (off ? 8 + off : 0);
+  const out = new Uint8Array(total);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, 0x46546c67, true);
+  dv.setUint32(4, 2, true);
+  dv.setUint32(8, total, true);
+  dv.setUint32(12, jsonLen, true);
+  dv.setUint32(16, 0x4e4f534a, true);
+  out.set(enc, 20);
+  for (let i = 0; i < jsonPad; i++) out[20 + enc.length + i] = 0x20;
+  if (off) {
+    const binHeader = 20 + jsonLen;
+    dv.setUint32(binHeader, off, true);
+    dv.setUint32(binHeader + 4, 0x004e4942, true);
+    const binBase = binHeader + 8;
+    for (const plan of plans) {
+      const idxStart = binBase + plan.idxByteOffset;
+      if (plan.u16) {
+        const u16View = new Uint16Array(out.buffer, idxStart, plan.count);
+        for (let i = 0; i < plan.count; i++) u16View[i] = i;
+      } else {
+        const u32View = new Uint32Array(out.buffer, idxStart, plan.count);
+        for (let i = 0; i < plan.count; i++) u32View[i] = i;
+      }
+      out.set(new Uint8Array(plan.positions.buffer, plan.positions.byteOffset, plan.positions.byteLength), binBase + plan.posByteOffset);
+    }
+  }
+  return out;
 }
 
 export function assembleGlb(json: object, binChunks: readonly Uint8Array[]): Uint8Array {

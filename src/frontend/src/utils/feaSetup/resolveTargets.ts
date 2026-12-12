@@ -48,10 +48,32 @@ export const ELEMENT_LOCAL_FACES: Readonly<Record<Family, readonly (readonly num
   ],
 };
 
+const MID_LOCAL_TABLE: Readonly<Record<ElementType, Int8Array | null>> = (() => {
+  const types: ElementType[] = ["hex8", "hex20", "wedge6", "wedge15", "pyramid5", "pyramid13", "tet4", "tet10"];
+  const out = {} as Record<ElementType, Int8Array | null>;
+  for (const t of types) {
+    if (NODES_PER_ELEMENT[t] === CORNERS[t]) {
+      out[t] = null;
+      continue;
+    }
+    const tbl = new Int8Array(64).fill(-1);
+    const edges = MID_EDGES.gmsh[t] ?? [];
+    const base = CORNERS[t];
+    for (let k = 0; k < edges.length; k++) {
+      const [x, y] = edges[k];
+      tbl[(x << 3) | y] = base + k;
+      tbl[(y << 3) | x] = base + k;
+    }
+    out[t] = tbl;
+  }
+  return out;
+})();
+
 function midLocalNode(type: ElementType, a: number, b: number): number | null {
-  if (NODES_PER_ELEMENT[type] === CORNERS[type]) return null;
-  const k = (MID_EDGES.gmsh[type] ?? []).findIndex(([x, y]) => (x === a && y === b) || (x === b && y === a));
-  return k < 0 ? null : CORNERS[type] + k;
+  const tbl = MID_LOCAL_TABLE[type];
+  if (!tbl) return null;
+  const v = tbl[(a << 3) | b];
+  return v < 0 ? null : v;
 }
 
 /** One exterior (boundary) element face of the whole volume mesh. */
@@ -96,21 +118,34 @@ export interface MeshSurfaceIndex {
   readonly nodeGrid: SpatialGrid;
 }
 
+type GridKey = number | bigint;
+
 interface SpatialGrid {
   readonly cellSize: number;
-  readonly buckets: ReadonlyMap<string, number[]>;
+  readonly buckets: ReadonlyMap<GridKey, number[]>;
 }
 
-function gridKey(ix: number, iy: number, iz: number): string {
-  return `${ix},${iy},${iz}`;
+const GRID_BIAS = 65_536;
+const GRID_SPAN = 131_072; // 2^17 -> 3 axes = 51 bits <= MAX_SAFE_INTEGER
+
+function gridKey(ix: number, iy: number, iz: number): GridKey {
+  if (
+    ix >= -GRID_BIAS && ix < GRID_BIAS &&
+    iy >= -GRID_BIAS && iy < GRID_BIAS &&
+    iz >= -GRID_BIAS && iz < GRID_BIAS
+  ) {
+    return ((ix + GRID_BIAS) * GRID_SPAN + (iy + GRID_BIAS)) * GRID_SPAN + (iz + GRID_BIAS);
+  }
+  return (BigInt(ix + 0x80000000) << 64n) | (BigInt(iy + 0x80000000) << 32n) | BigInt(iz + 0x80000000);
 }
 
-function buildSpatialGrid(count: number, coordAt: (i: number) => Vec3, cellSize: number): SpatialGrid {
-  const buckets = new Map<string, number[]>();
-  const inv = 1 / Math.max(cellSize, 1e-6);
-  for (let i = 0; i < count; i++) {
-    const [x, y, z] = coordAt(i);
-    const k = gridKey(Math.floor(x * inv), Math.floor(y * inv), Math.floor(z * inv));
+function buildSpatialGridFromFaces(faces: readonly IndexedSkinFace[], cellSize: number): SpatialGrid {
+  const buckets = new Map<GridKey, number[]>();
+  const step = Math.max(cellSize, 1e-6);
+  const inv = 1 / step;
+  for (let i = 0; i < faces.length; i++) {
+    const c = faces[i].centroid;
+    const k = gridKey(Math.floor(c[0] * inv), Math.floor(c[1] * inv), Math.floor(c[2] * inv));
     let arr = buckets.get(k);
     if (!arr) {
       arr = [];
@@ -118,7 +153,44 @@ function buildSpatialGrid(count: number, coordAt: (i: number) => Vec3, cellSize:
     }
     arr.push(i);
   }
-  return { cellSize: Math.max(cellSize, 1e-6), buckets };
+  return { cellSize: step, buckets };
+}
+
+function buildSpatialGridFromNodes(skinNodeIds: Int32Array, nodes: Float64Array, cellSize: number): SpatialGrid {
+  const buckets = new Map<GridKey, number[]>();
+  const step = Math.max(cellSize, 1e-6);
+  const inv = 1 / step;
+  for (let i = 0; i < skinNodeIds.length; i++) {
+    const o = skinNodeIds[i] * 3;
+    const k = gridKey(Math.floor(nodes[o] * inv), Math.floor(nodes[o + 1] * inv), Math.floor(nodes[o + 2] * inv));
+    let arr = buckets.get(k);
+    if (!arr) {
+      arr = [];
+      buckets.set(k, arr);
+    }
+    arr.push(i);
+  }
+  return { cellSize: step, buckets };
+}
+
+/** Canonical sorted BigInt key for a 3- or 4-corner face (zero array/string allocations). */
+function canonicalFaceKey(conn: Uint32Array | Int32Array | readonly number[], base: number, fc: readonly number[]): bigint {
+  let a = conn[base + fc[0]];
+  let b = conn[base + fc[1]];
+  let c = conn[base + fc[2]];
+  if (fc.length === 3) {
+    if (a > b) { const t = a; a = b; b = t; }
+    if (b > c) { const t = b; b = c; c = t; }
+    if (a > b) { const t = a; a = b; b = t; }
+    return (BigInt(a) << 64n) | (BigInt(b) << 32n) | BigInt(c);
+  }
+  let d = conn[base + fc[3]];
+  if (a > b) { const t = a; a = b; b = t; }
+  if (c > d) { const t = c; c = d; d = t; }
+  if (a > c) { const t = a; a = c; c = t; }
+  if (b > d) { const t = b; b = d; d = t; }
+  if (b > c) { const t = b; b = c; c = t; }
+  return (1n << 128n) | (BigInt(a) << 96n) | (BigInt(b) << 64n) | (BigInt(c) << 32n) | BigInt(d);
 }
 
 function querySpatialGrid(grid: SpatialGrid, lo: Vec3, hi: Vec3, pad: number): number[] {
@@ -194,14 +266,14 @@ export function buildMeshSurfaceIndex(vol: MeshVol): MeshSurfaceIndex {
   const nodeCount = nodes.length / 3;
   const cellBlocks = new Map<number, MeshBlock[]>();
 
-  // Global skin: cancel any face shared by two elements across the entire mesh.
+  // Global skin: cancel any face shared by two elements across the entire mesh (numeric BigInt keys).
   interface RawFace {
     block: MeshBlock;
     local: number;
     localFace: number;
     faceCorners: readonly number[];
   }
-  const seen = new Map<string, RawFace | null>();
+  const seen = new Map<bigint, RawFace | null>();
   for (const block of vol.blocks) {
     if (!block.count) continue;
     let list = cellBlocks.get(block.cell);
@@ -212,15 +284,15 @@ export function buildMeshSurfaceIndex(vol: MeshVol): MeshSurfaceIndex {
     list.push(block);
     const npe = NODES_PER_ELEMENT[block.type];
     const faces = ELEMENT_LOCAL_FACES[familyOf(block.type)];
+    const conn = block.conn;
     for (let i = 0; i < block.count; i++) {
       const base = i * npe;
       for (let lf = 0; lf < faces.length; lf++) {
         const fc = faces[lf];
-        const key = fc
-          .map((k) => block.conn[base + k])
-          .sort((a, b) => a - b)
-          .join(",");
-        seen.set(key, seen.has(key) ? null : { block, local: i, localFace: lf, faceCorners: fc });
+        const key = canonicalFaceKey(conn, base, fc);
+        const cur = seen.get(key);
+        if (cur === undefined) seen.set(key, { block, local: i, localFace: lf, faceCorners: fc });
+        else if (cur !== null) seen.set(key, null);
       }
     }
   }
@@ -297,15 +369,8 @@ export function buildMeshSurfaceIndex(vol: MeshVol): MeshSurfaceIndex {
   const charSize = skinFaces.length > 0 ? Math.sqrt(areaSum / skinFaces.length) : 0.02;
   const gridStep = Math.max(charSize * 2.5, 0.02);
   const skinNodeIds = Int32Array.from(skinNodeSet);
-  const faceGrid = buildSpatialGrid(skinFaces.length, (i) => skinFaces[i].centroid, gridStep);
-  const nodeGrid = buildSpatialGrid(
-    skinNodeIds.length,
-    (i) => {
-      const n = skinNodeIds[i] * 3;
-      return [nodes[n], nodes[n + 1], nodes[n + 2]];
-    },
-    gridStep,
-  );
+  const faceGrid = buildSpatialGridFromFaces(skinFaces, gridStep);
+  const nodeGrid = buildSpatialGridFromNodes(skinNodeIds, nodes, gridStep);
 
   const built: MeshSurfaceIndex = {
     vol,

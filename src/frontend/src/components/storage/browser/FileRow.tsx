@@ -41,7 +41,7 @@ export interface FileRowProps {
     onSelectToggle: (name: string, shiftKey?: boolean) => void;
     /** Row actions — shared between the kebab and the right-click
      * context menu (parent builds both from one list). */
-    menuItems: KebabMenuItem[];
+    menuItems: KebabMenuItem[] | (() => KebabMenuItem[]);
     /** Desktop right-click AND touch long-press both land here. */
     onOpenContextMenu?: (e: {clientX: number; clientY: number; preventDefault?: () => void; stopPropagation?: () => void}) => void;
     /** Keyboard-navigation identity + highlight. */
@@ -324,7 +324,7 @@ const FileRow: React.FC<FileRowProps> = ({
                             <span className="leading-none text-sm font-mono">⇅</span>
                         </button>
                     )}
-                    {menuItems.length > 0 && (
+                    {(typeof menuItems === "function" || menuItems.length > 0) && (
                         <span onClick={(e) => e.stopPropagation()}>
                             <RowKebabMenu
                                 ariaLabel={`Actions for ${displayName}`}

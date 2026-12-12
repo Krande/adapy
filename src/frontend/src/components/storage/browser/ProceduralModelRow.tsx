@@ -40,7 +40,7 @@ const ProceduralModelRow: React.FC<{
     indentLevel: number;
     active: boolean;
     onOpen: () => void;
-    menuItems: KebabMenuItem[];
+    menuItems: KebabMenuItem[] | (() => KebabMenuItem[]);
     onOpenContextMenu?: (e: React.MouseEvent) => void;
     isSelected: boolean;
     onSelectToggle: (name: string, shiftKey?: boolean) => void;

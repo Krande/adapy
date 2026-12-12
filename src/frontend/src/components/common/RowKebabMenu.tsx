@@ -16,7 +16,7 @@ interface RowKebabMenuProps {
     /** Accessible button label. Caller supplies context — "More
      *  actions for foo.ifc" or similar. */
     ariaLabel: string;
-    items: KebabMenuItem[];
+    items: KebabMenuItem[] | (() => KebabMenuItem[]);
     /** When true, the kebab button itself is disabled (e.g. row is
      *  busy with another action). The menu can't open. */
     disabled?: boolean;
@@ -63,18 +63,22 @@ export const RowKebabMenu: React.FC<RowKebabMenuProps> = ({
             >
                 <KebabDotsIcon/>
             </button>
-            {open && (
-                <PositionedMenu
-                    items={items}
-                    header={header}
-                    onClose={() => setOpen(false)}
-                    ignoreOutsideRef={buttonRef}
-                    anchor={{
-                        kind: "rect",
-                        getRect: () => buttonRef.current?.getBoundingClientRect(),
-                    }}
-                />
-            )}
+            {open && (() => {
+                const resolved = typeof items === "function" ? items() : items;
+                if (resolved.length === 0) return null;
+                return (
+                    <PositionedMenu
+                        items={resolved}
+                        header={header}
+                        onClose={() => setOpen(false)}
+                        ignoreOutsideRef={buttonRef}
+                        anchor={{
+                            kind: "rect",
+                            getRect: () => buttonRef.current?.getBoundingClientRect(),
+                        }}
+                    />
+                );
+            })()}
         </>
     );
 };

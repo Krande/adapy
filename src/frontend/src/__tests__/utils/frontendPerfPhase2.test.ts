@@ -188,8 +188,8 @@ describe("Phase 2 responsiveness optimizations", () => {
   });
 
   it("NativeScene.hiddenIdsForModel extracts only hidden IDs for the requested model in O(|hidden|)", () => {
-    const fakeScene = Object.create(NativeScene.prototype) as NativeScene & { hidden: Set<string> };
-    fakeScene.hidden = new Set([
+    const fakeScene = Object.create(NativeScene.prototype) as NativeScene;
+    (fakeScene as unknown as { hidden: Set<string> }).hidden = new Set([
       objectKey("fea:run1", "E10"),
       objectKey("fea:run1", "E42"),
       objectKey("fea:run2", "E99"),
