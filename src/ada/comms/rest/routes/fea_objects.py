@@ -45,8 +45,10 @@ def _check_key(key: object) -> str:
     clean = key.strip().lstrip("/")
     if not clean.lower().endswith(".adafea"):
         raise HTTPException(status_code=400, detail="an FEA object's key ends in .adafea")
-    if clean.startswith(("_derived/", "_simulations/")):
-        raise HTTPException(status_code=403, detail="an FEA object is not kept under _derived/ or _simulations/")
+    if clean.startswith(("_derived/", "_simulations/", "_fea_objects/")):
+        raise HTTPException(
+            status_code=403, detail="an FEA object is not kept under _derived/, _simulations/, or _fea_objects/"
+        )
     return clean
 
 
@@ -75,7 +77,7 @@ async def api_fea_object_list(
     items: list[dict] = []
     for entry in entries:
         key = entry.key
-        if key.startswith(("_derived/", "_simulations/")) or not is_fea_object_key(key):
+        if key.startswith(("_derived/", "_simulations/", "_fea_objects/")) or not is_fea_object_key(key):
             continue
         try:
             data = await ctx.storage.get_bytes(scope_obj, key)

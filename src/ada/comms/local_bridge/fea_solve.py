@@ -94,6 +94,7 @@ def _run_fea_solve(params: dict, ctx: ActionContext) -> dict:
     fea_obj_meta: dict | None = None
     fea_obj_revision = 1
     result_folder = run_id
+    result_prefix = f"fea-results/{run_id}" if run_id else "fea-results/run"
 
     if fea_object_key:
         try:
@@ -101,8 +102,10 @@ def _run_fea_solve(params: dict, ctx: ActionContext) -> dict:
             fea_obj_meta = json.loads(obj_bytes.decode("utf-8")).get("object")
             if fea_obj_meta:
                 fea_obj_revision = int(fea_obj_meta.get("revision") or 1)
+                obj_folder = str(fea_obj_meta.get("id") or pathlib.PurePosixPath(fea_object_key).stem)
+                result_prefix = f"_fea_objects/{obj_folder}/results"
                 if not result_folder:
-                    result_folder = str(fea_obj_meta.get("id") or pathlib.PurePosixPath(fea_object_key).stem)
+                    result_folder = obj_folder
         except Exception as exc:
             if not run_id:
                 raise ActionError(f"Could not fetch FEA object {fea_object_key!r}: {exc}") from None
@@ -199,7 +202,7 @@ def _run_fea_solve(params: dict, ctx: ActionContext) -> dict:
         )
         odb_path = pathlib.Path(abq["odb"])
         if upload_results and odb_path.is_file():
-            odb_key = f"fea-results/{result_folder}/{odb_path.name}"
+            odb_key = f"{result_prefix}/{odb_path.name}"
             ctx.progress(
                 f"Uploading {odb_path.name} ({odb_path.stat().st_size / 1e6:.1f} MB) to Studio storage...",
                 fraction=base + slot * 0.92,
@@ -227,7 +230,7 @@ def _run_fea_solve(params: dict, ctx: ActionContext) -> dict:
         )
         rmed_path = pathlib.Path(ca["rmed"])
         if upload_results and rmed_path.is_file():
-            rmed_key = f"fea-results/{result_folder}/{rmed_path.name}"
+            rmed_key = f"{result_prefix}/{rmed_path.name}"
             ctx.progress(
                 f"Uploading {rmed_path.name} ({rmed_path.stat().st_size / 1e6:.1f} MB) to Studio storage...",
                 fraction=base + slot * 0.92,
@@ -252,7 +255,7 @@ def _run_fea_solve(params: dict, ctx: ActionContext) -> dict:
         )
         sin_path = pathlib.Path(ses["sin"])
         if upload_results and sin_path.is_file():
-            sin_key = f"fea-results/{result_folder}/{sin_path.name}"
+            sin_key = f"{result_prefix}/{sin_path.name}"
             ctx.progress(
                 f"Uploading {sin_path.name} ({sin_path.stat().st_size / 1e6:.1f} MB) to Studio storage...",
                 fraction=base + slot * 0.92,

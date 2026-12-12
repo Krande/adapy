@@ -16,6 +16,7 @@ import { localBridgeApi, type BridgeRequest } from "@/services/api/localBridge";
 import { actionEnablement, findAction, lastFraction, statusText } from "@/services/localBridge/logic";
 import { feedFile, feedRunOf, getFeaSetup, getFeaSolveSummary, putFeaSetup } from "@/services/partitionFeed";
 import {
+  FEA_OBJECT_ASSETS_PREFIX,
   getFeaObject,
   listFeaObjects,
   saveFeaObject,
@@ -25,6 +26,7 @@ import {
   type FeaSolverRunRecord,
   type FeaSourceCadRef,
 } from "@/services/simulations/feaObject";
+import { openFeaObjectInStudio } from "@/utils/feaSetup/openFeaObject";
 import { useLocalBridgePolling, useLocalBridgeStore } from "@/state/localBridgeStore";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import { currentScope } from "@/utils/systems/systems";
@@ -1170,46 +1172,7 @@ function FeaObjectBar() {
     setBusy("Opening .adafea…");
     setErr(null);
     try {
-      const { object } = await getFeaObject(scope, key);
-      const getOpt = (k?: string) => (k ? filesApi.getBlob(scope, k).catch(() => null) : Promise.resolve(null));
-      const topoKey = object.partition?.topo_key ?? object.source_cad?.partition_key;
-      const [meshBuf, meshGlbBuf, glbBuf, partDocBuf, inGlbBuf, inTopoBuf, adjGlbBuf, adjTopoBuf] = await Promise.all([
-        filesApi.getBlob(scope, object.mesh.key),
-        getOpt(object.mesh.glb_key),
-        getOpt(topoKey),
-        getOpt(object.partition?.partition_doc_key),
-        getOpt(object.source_cad?.input_glb_key),
-        getOpt(object.source_cad?.input_topo_key),
-        getOpt(object.source_cad?.adjusted_glb_key),
-        getOpt(object.source_cad?.adjusted_key),
-      ]);
-      const partJsonText = partDocBuf ? new TextDecoder().decode(partDocBuf) : null;
-      if (glbBuf) {
-        usePartitionStore.getState().open({
-          key,
-          partitionJson: partJsonText,
-          glb: glbBuf,
-          meshGlb: meshGlbBuf,
-          meshVol: meshBuf,
-          inputGlb: inGlbBuf,
-          adjustedGlb: adjGlbBuf,
-          inputTopoGlb: inTopoBuf,
-          adjustedTopoGlb: adjTopoBuf,
-        });
-      } else {
-        usePartitionStore.getState().openMeshOnly({ key, name: object.name, meshVol: meshBuf });
-      }
-      const fea = useFeaSetupStore.getState();
-      if (object.fea_setup) {
-        fea.loadDoc(parseFeaSetupDoc(object.fea_setup), {
-          sourceKey: key,
-          dirty: false,
-          note: `Opened ${object.name} (rev ${object.revision})`,
-        });
-      } else {
-        fea.syncSource(key, { name: object.name });
-      }
-      fea.setActiveFeaObject(key, object);
+      const object = await openFeaObjectInStudio(scope, key);
       if (object.source_cad) {
         setSourceKind(object.source_cad.kind);
         setProviderName(object.source_cad.provider ?? "");
@@ -1232,8 +1195,10 @@ function FeaObjectBar() {
       const fea = useFeaSetupStore.getState();
       const name = (saveName || activeObj?.name || docName || runId || "fea_analysis").trim();
       const slug = name.replace(/[^A-Za-z0-9_.-]+/g, "_").replace(/^_+|_+$/g, "") || "fea_analysis";
-      const folder = `fea-objects/${slug}`;
-      const targetKey = activeKey || `${folder}/${slug}.adafea`;
+      // Dependent assets live under hidden `_fea_objects/<slug>/` so they never appear as loose
+      // sibling files next to the user-visible `.adafea` object in Storage Explorer.
+      const assetFolder = `${FEA_OBJECT_ASSETS_PREFIX}${slug}`;
+      const targetKey = activeKey || `fea-objects/${slug}.adafea`;
 
       let meshKey = activeObj?.mesh.key ?? "";
       let meshGlbKey = activeObj?.mesh.glb_key;
@@ -1257,7 +1222,7 @@ function FeaObjectBar() {
           if (current) return current;
           const buf = await feedFile(runId, feedName);
           if (!buf) return undefined;
-          const dest = `${folder}/${destName}`;
+          const dest = `${assetFolder}/${destName}`;
           await filesApi.putBlob(scope, dest, buf);
           return dest;
         };
@@ -1280,7 +1245,7 @@ function FeaObjectBar() {
         if (!reportKey) {
           const repBuf = await feedFile(runId, "report.json");
           if (repBuf) {
-            reportKey = `${folder}/report.json`;
+            reportKey = `${assetFolder}/report.json`;
             await filesApi.putBlob(scope, reportKey, repBuf);
             try {
               const rep = JSON.parse(new TextDecoder().decode(repBuf)) as { coverage?: number; cells?: unknown[] };

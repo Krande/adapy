@@ -193,11 +193,17 @@ def test_full_pipeline_source_cad_provider_runs_and_listing(client, store):
     part_doc = store / SCOPE_DIR / "models" / "joint" / "partition.json"
     part_doc.write_bytes(b'{"schema":"ada.hexpipe/partition-doc@1","journal":[]}')
 
-    # Blob upload allows .vol.bin and fea-objects/*.json
-    up_vol = client.put(f"/api/scopes/{SCOPE}/blobs/fea-objects/joint/mesh.vol.bin", content=b"ADAMVOL1")
+    # Managed assets live under hidden _fea_objects/: upload succeeds, hidden from user /files listing
+    up_vol = client.put(f"/api/scopes/{SCOPE}/blobs/_fea_objects/joint/mesh.vol.bin", content=b"ADAMVOL1")
     assert up_vol.status_code in (200, 201), up_vol.text
-    up_pdoc = client.put(f"/api/scopes/{SCOPE}/blobs/fea-objects/joint/partition.json", content=b"{}")
+    up_pdoc = client.put(f"/api/scopes/{SCOPE}/blobs/_fea_objects/joint/partition.json", content=b"{}")
     assert up_pdoc.status_code in (200, 201), up_pdoc.text
+    refused_hidden = _save(client, key="_fea_objects/x.adafea", mesh_key="models/joint/mesh.vol.bin", setup={})
+    assert refused_hidden.status_code == 403
+    files_resp = client.get(f"/api/scopes/{SCOPE}/files")
+    assert files_resp.status_code == 200
+    listed_names = [f.get("key") or f.get("name", "") for f in files_resp.json().get("files", [])]
+    assert not any(n.startswith("_fea_objects/") for n in listed_names), listed_names
 
     r = _save(
         client,

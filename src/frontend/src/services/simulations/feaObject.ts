@@ -16,6 +16,9 @@ import type { FeaSetup } from "./feaRunSetup";
 
 export const FEA_OBJECT_SCHEMA = "ada.fea/analysis@1";
 export const FEA_OBJECT_SUFFIX = ".adafea";
+/** Internal hidden prefix where managed assets owned by `.adafea` objects are stored so they
+ *  never appear as loose deletable sibling files in the Storage Explorer. */
+export const FEA_OBJECT_ASSETS_PREFIX = "_fea_objects/";
 /** The formats an object exports to, as the server names them, with what a person calls them. */
 export const FEA_EXPORT_FORMATS: readonly { id: string; label: string }[] = [
   { id: "abaqus", label: "Abaqus (.inp)" },
@@ -120,7 +123,40 @@ export interface FeaObjectRunRef {
 }
 
 export function isFeaObjectKey(key: string): boolean {
-  return !key.startsWith("_simulations/") && key.toLowerCase().endsWith(FEA_OBJECT_SUFFIX);
+  return !key.startsWith("_simulations/") && !key.startsWith(FEA_OBJECT_ASSETS_PREFIX) && key.toLowerCase().endsWith(FEA_OBJECT_SUFFIX);
+}
+
+/** Collect every managed `_fea_objects/` asset key referenced by `obj` (for safe cascade cleanup
+ *  when the `.adafea` object itself is explicitly deleted). */
+export function feaObjectManagedAssetKeys(obj: FeaObject): string[] {
+  const keys = new Set<string>();
+  const add = (k?: string | null) => {
+    if (k && k.startsWith(FEA_OBJECT_ASSETS_PREFIX)) keys.add(k);
+  };
+  add(obj.mesh.key);
+  add(obj.mesh.glb_key);
+  add(obj.mesh.npz_key);
+  if (obj.source_cad) {
+    add(obj.source_cad.key);
+    add(obj.source_cad.input_glb_key);
+    add(obj.source_cad.input_topo_key);
+    add(obj.source_cad.input_manifest_key);
+    add(obj.source_cad.adjusted_step_key);
+    add(obj.source_cad.adjusted_glb_key);
+    add(obj.source_cad.adjusted_key);
+    add(obj.source_cad.partition_key);
+  }
+  if (obj.partition) {
+    add(obj.partition.partition_doc_key);
+    add(obj.partition.topo_key);
+    add(obj.partition.report_key);
+    add(obj.partition.excludes_key);
+  }
+  for (const r of obj.runs ?? []) {
+    add(r.result_key);
+    add(r.deck_key);
+  }
+  return [...keys];
 }
 
 /** The run batch every run started from the object is filed in. */
