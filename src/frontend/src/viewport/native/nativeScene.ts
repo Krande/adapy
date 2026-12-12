@@ -367,9 +367,13 @@ export class NativeScene {
         this.cleanups.push(useAppearanceStore.subscribe((now, before) => {
             if (now.background !== before.background) background();
             if (LOOK_SETTINGS.some((k) => now[k] !== before[k])) look();
-            const lightsChanged = now.brightness !== before.brightness || now.ambientShare !== before.ambientShare;
+            const lightsChanged =
+                now.brightness !== before.brightness ||
+                now.ambientShare !== before.ambientShare ||
+                now.environment !== before.environment ||
+                now.environmentIntensity !== before.environmentIntensity;
             if (lightsChanged) lights();
-            // A shaded result's colour is scaled by the lights (its exposure) as well.
+            // A shaded result's colour is scaled by the lights + environment (its exposure) as well.
             if (now.shadeResults !== before.shadeResults || lightsChanged) for (const layer of this.resultLayers) layer.refreshLook();
             if (now.defaultColor !== before.defaultColor) {
                 this.defaultSegmentColor = packSegmentColor(...defaultColorLinear());

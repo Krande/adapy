@@ -16,13 +16,18 @@
 // The ambient and headlight values are the appearance settings' (`lightIntensities`), the same lights
 // the rest of the model is lit by.
 
-import {lightIntensities, type AppearanceSettings} from "@/state/appearanceStore";
+import {lightIntensities, useAppearanceStore, type AppearanceSettings} from "@/state/appearanceStore";
 
 /** The factor the lights are scaled by for a shaded result: 1 while a face square to the headlight
- *  is lit to at most its legend colour, less when the lights would light it brighter. */
-export function resultExposure(s?: Pick<AppearanceSettings, "brightness" | "ambientShare">): number {
-    const {ambient, headlight} = lightIntensities(s);
-    const brightest = (ambient + headlight) / Math.PI;
+ *  is lit to at most its legend colour, less when the lights (plus IBL when active) would light it
+ *  brighter and make it glow/bloom. */
+export function resultExposure(
+    s?: Pick<AppearanceSettings, "brightness" | "ambientShare"> & Partial<Pick<AppearanceSettings, "environment" | "environmentIntensity">>,
+): number {
+    const cur = s ?? useAppearanceStore.getState();
+    const {ambient, headlight} = lightIntensities(cur);
+    const envAdd = cur.environment ? (cur.environmentIntensity ?? 1) * 0.85 : 0;
+    const brightest = (ambient + headlight) / Math.PI + envAdd;
     return brightest > 1 ? 1 / brightest : 1;
 }
 

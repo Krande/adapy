@@ -134,9 +134,10 @@ test("a result's faces are matte, and flat while painted unless results are shad
 test("element-edge lines take the edge colour and brightness settings, live", () => {
     const shell = withFeaEdgeColor(new THREE.LineBasicMaterial({transparent: true}), FEA_EDGE_COLOR);
     const beam = withFeaEdgeColor(new THREE.LineBasicMaterial(), FEA_BEAM_EDGE_COLOR);
-    assert.equal(shell.color.getHexString(), "ffffff", "white by default");
-    assert.equal(beam.color.getHexString(), "9aa0a6", "the beams' own grey");
+    assert.equal(shell.color.getHexString(), "1b1e24", "dark charcoal by default (0.75 * #242830)");
+    assert.equal(beam.color.getHexString(), "74787d", "the beams' own grey scaled by default brightness");
     settings().setEdgeColor("#ff0000");
+    settings().setEdgeBrightness(1);
     assert.equal(shell.color.getHexString(), "ff0000");
     assert.equal(beam.color.getHexString(), "9aa0a6", "the edge colour is the shell grid's and the beam solids'");
     settings().setEdgeBrightness(0.5);
@@ -144,5 +145,5 @@ test("element-edge lines take the edge colour and brightness settings, live", ()
     assert.equal(beam.color.getHexString(), "4d5053");
     assert.equal(withFeaEdgeColor(new THREE.LineBasicMaterial(), FEA_EDGE_COLOR).color.getHexString(), "800000", "a new edge takes the setting");
     settings().resetEdges();
-    assert.equal(shell.color.getHexString(), "ffffff");
+    assert.equal(shell.color.getHexString(), "1b1e24");
 });

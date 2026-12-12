@@ -21,6 +21,7 @@ import type { ResultMeshLayer } from "@/viewport/api/resultLayer";
 import { positionsDiagonal } from "@/viewport/api/resultLayer";
 
 import { FEA_EDGE_COLOR } from "./edgeColors";
+import { feaEdgeLinear } from "./edgeLook";
 import { paintNodalField } from "./nodalFieldPaint";
 import { layerResultObjects } from "./streaming/layerSession";
 import { linearHex } from "../sceneColor";
@@ -240,9 +241,9 @@ export async function mountOrUpdateOverlayRun(entry: FeaOverlayRunEntry): Promis
             indices: ov.edgeIndices,
             topology: "lines",
             matrix,
-            color: linearHex(FEA_EDGE_COLOR),
+            color: feaEdgeLinear(FEA_EDGE_COLOR),
             sizePx: 1,
-            opacity: Math.min(0.6, entry.opacity),
+            opacity: Math.min(0.55, entry.opacity),
           },
           { replaceModel: false },
         );

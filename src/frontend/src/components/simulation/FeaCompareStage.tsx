@@ -32,6 +32,7 @@ import { meshPaneBodies, meshPaneCells } from "@/utils/partition/meshPane";
 import { cellBodies, inputBodies, meshBodies } from "@/utils/partition/studioPanes";
 import { COLORMAP_NAMES, getColormap } from "@/utils/scene/fea/colormaps";
 import { FEA_EDGE_COLOR } from "@/utils/scene/fea/edgeColors";
+import { feaEdgeLinear, onFeaEdgeLookChange } from "@/utils/scene/fea/edgeLook";
 import {
   hideFeaElementsForGeometry,
   isolateFeaElementsForGeometry,
@@ -207,7 +208,14 @@ function FeaComparePane({
           );
         };
         applySection();
-        unsubSection = useSectionStore.subscribe(applySection);
+        const offSec = useSectionStore.subscribe(applySection);
+        const unsubEdgeLook = onFeaEdgeLookChange(() => {
+          edgeLayerRef.current?.setColor(feaEdgeLinear(FEA_EDGE_COLOR));
+        });
+        unsubSection = () => {
+          offSec();
+          unsubEdgeLook();
+        };
 
         scene = created;
         sceneRef.current = created;
@@ -412,9 +420,9 @@ function FeaComparePane({
               indices: edgeIndices,
               topology: "lines",
               matrix: glb.matrix,
-              color: linearHex(FEA_EDGE_COLOR),
+              color: feaEdgeLinear(FEA_EDGE_COLOR),
               sizePx: 1,
-              opacity: 0.45,
+              opacity: 0.55,
             },
             { replaceModel: false },
           );
