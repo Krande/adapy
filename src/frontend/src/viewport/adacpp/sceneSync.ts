@@ -40,7 +40,33 @@ interface Entry {
     colorVersion: number;
     morphAttr: object | undefined;
     morphVersion: number;
+    /** Last packed segment states sent for `"groups"` segmentKind, to skip identical uploads. */
+    groupStates?: Uint32Array;
     seen: number;
+}
+
+interface InstanceCache {
+    m: Float32Array;
+    r: number; g: number; b: number; a: number;
+    flags: number; influence: number;
+    metalness: number; roughness: number; specular: boolean;
+    lineWidth: number; dash: number; gap: number;
+}
+
+interface SpriteEntry {
+    id: number;
+    seen: number;
+    last?: [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number];
+}
+
+interface QuadEntry {
+    id: number;
+    seen: number;
+    m?: Float32Array;
+    texture?: number;
+    opacity?: number;
+    flags?: number;
+    renderOrder?: number;
 }
 
 type AnyMaterial = THREE.Material & {
@@ -178,11 +204,18 @@ const readPixelsWithCanvas: ReadPixels = (image) => {
 export class SceneSync {
     private readonly entries = new Map<string, Entry>();
     private readonly byInstance = new Map<number, Entry>();
+    private readonly instanceCache = new Map<number, InstanceCache>();
     private frame = 0;
     private readonly matrixPtr: number;
     private readonly viewPtr: number;
     private readonly projPtr: number;
+    private segScratchPtr = 0;
+    private segScratchBytes = 0;
     private readonly bg = new THREE.Color();
+    private bgSet = false;
+    private bgR = 0;
+    private bgG = 0;
+    private bgB = 0;
     // The parts of WebGLRenderer that onBeforeRender hooks use (LineMaterial reads the size).
     private readonly hookRenderer = {
         width: 1,
@@ -207,7 +240,7 @@ export class SceneSync {
      *  being left for the three.js pass. Cleared, with the reason in `nativeSpritesError`, if that fails. */
     nativeSprites = false;
     nativeSpritesError: string | null = null;
-    private readonly sprites = new Map<string, {id: number; seen: number}>();
+    private readonly sprites = new Map<string, SpriteEntry>();
     private readonly textures = new Map<string, {id: number; version: number; seen: number}>();
     private forceOnTop = false;
     /** Sprites the last sync found on the camera's layers; the caller draws them with three.js. */
@@ -250,6 +283,12 @@ export class SceneSync {
         this.unlight();
         this.entries.clear();
         this.byInstance.clear();
+        this.instanceCache.clear();
+        if (this.segScratchPtr) {
+            this.module._free(this.segScratchPtr);
+            this.segScratchPtr = 0;
+            this.segScratchBytes = 0;
+        }
         this.module._free(this.matrixPtr);
         this.module._free(this.viewPtr);
         this.module._free(this.projPtr);
@@ -269,7 +308,13 @@ export class SceneSync {
 
         if (scene.background instanceof THREE.Color) {
             this.bg.copy(scene.background).convertLinearToSRGB();
-            this.r.setBackground(this.bg.r, this.bg.g, this.bg.b);
+            if (!this.bgSet || this.bg.r !== this.bgR || this.bg.g !== this.bgG || this.bg.b !== this.bgB) {
+                this.bgSet = true;
+                this.bgR = this.bg.r;
+                this.bgG = this.bg.g;
+                this.bgB = this.bg.b;
+                this.r.setBackground(this.bgR, this.bgG, this.bgB);
+            }
         }
 
         scene.traverseVisible((obj) => {
@@ -367,15 +412,60 @@ export class SceneSync {
     }
 
     private drop(e: Entry): void {
-        if (e.ghost !== undefined) this.r.removeInstance(e.ghost);
+        if (e.ghost !== undefined) {
+            this.r.removeInstance(e.ghost);
+            this.instanceCache.delete(e.ghost);
+        }
         e.ghost = undefined;
-        if (e.transparentGhost !== undefined) this.r.removeInstance(e.transparentGhost);
+        if (e.transparentGhost !== undefined) {
+            this.r.removeInstance(e.transparentGhost);
+            this.instanceCache.delete(e.transparentGhost);
+        }
         e.transparentGhost = undefined;
         for (const id of e.instances) {
             this.r.removeInstance(id);
             this.byInstance.delete(id);
+            this.instanceCache.delete(id);
         }
         this.r.removeGeometry(e.geometry);
+    }
+
+    /** Push instance state to the renderer only when its transform or parameters actually changed. */
+    private setInstanceIfDirty(
+        instance: number, elements: ArrayLike<number>,
+        r: number, g: number, b: number, a: number, flags: number, influence: number,
+        metalness: number, roughness: number, specular: boolean, lineWidth: number, dash: number, gap: number,
+    ): void {
+        let c = this.instanceCache.get(instance);
+        if (
+            c &&
+            c.r === r && c.g === g && c.b === b && c.a === a &&
+            c.flags === flags && c.influence === influence &&
+            c.metalness === metalness && c.roughness === roughness && c.specular === specular &&
+            c.lineWidth === lineWidth && c.dash === dash && c.gap === gap
+        ) {
+            let same = true;
+            const cm = c.m;
+            for (let k = 0; k < 16; k++) {
+                if (cm[k] !== elements[k]) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) return;
+        }
+        if (!c) {
+            c = {m: new Float32Array(16), r, g, b, a, flags, influence, metalness, roughness, specular, lineWidth, dash, gap};
+            this.instanceCache.set(instance, c);
+        } else {
+            c.r = r; c.g = g; c.b = b; c.a = a;
+            c.flags = flags; c.influence = influence;
+            c.metalness = metalness; c.roughness = roughness; c.specular = specular;
+            c.lineWidth = lineWidth; c.dash = dash; c.gap = gap;
+        }
+        c.m.set(elements);
+        this.module.HEAPF32.set(c.m, this.matrixPtr >>> 2);
+        this.r.setInstance(instance, this.matrixPtr, r, g, b, a, flags, influence, metalness, roughness, specular, lineWidth, dash, gap);
     }
 
     /** A three.js Sprite as a renderer sprite: its map's pixels as a texture (uploaded again when the
@@ -402,11 +492,22 @@ export class SceneSync {
                 flags |= SpriteFlag.Clipped;
                 for (const p of mat.clippingPlanes) this.framePlanes.add(p);
             }
-            this.r.setSprite(
-                entry.id, texture, m[12], m[13], m[14], Math.hypot(m[0], m[1], m[2]), Math.hypot(m[4], m[5], m[6]),
-                sprite.center.x, sprite.center.y, mat.rotation, mat.color.r, mat.color.g, mat.color.b, mat.opacity,
-                flags, sprite.renderOrder,
-            );
+            const sx = Math.hypot(m[0], m[1], m[2]), sy = Math.hypot(m[4], m[5], m[6]);
+            const x = m[12], y = m[13], z = m[14];
+            const cx = sprite.center.x, cy = sprite.center.y, rot = mat.rotation;
+            const cr = mat.color.r, cg = mat.color.g, cb = mat.color.b, ca = mat.opacity;
+            const order = sprite.renderOrder;
+            const prev = entry.last;
+            if (
+                !prev ||
+                prev[0] !== texture || prev[1] !== x || prev[2] !== y || prev[3] !== z ||
+                prev[4] !== sx || prev[5] !== sy || prev[6] !== cx || prev[7] !== cy ||
+                prev[8] !== rot || prev[9] !== cr || prev[10] !== cg || prev[11] !== cb ||
+                prev[12] !== ca || prev[13] !== flags || prev[14] !== order
+            ) {
+                entry.last = [texture, x, y, z, sx, sy, cx, cy, rot, cr, cg, cb, ca, flags, order];
+                this.r.setSprite(entry.id, texture, x, y, z, sx, sy, cx, cy, rot, cr, cg, cb, ca, flags, order);
+            }
         } catch (err) {
             // Back to the three.js pass for good: a label drawn the old way beats no label.
             this.nativeSprites = false;
@@ -459,12 +560,28 @@ export class SceneSync {
             for (const plane of mat.clippingPlanes) this.framePlanes.add(plane);
         }
         quadMatrix(this.imageRect, mesh.matrixWorld.elements, this.imageMatrix);
-        this.module.HEAPF32.set(this.imageMatrix, this.matrixPtr >>> 2);
-        this.r.setQuad(quad.id, texture.id, this.matrixPtr, 1, 1, 1, mat.opacity, flags, mesh.renderOrder);
+        let quadChanged = !quad.m || quad.texture !== texture.id || quad.opacity !== mat.opacity || quad.flags !== flags || quad.renderOrder !== mesh.renderOrder;
+        if (!quadChanged && quad.m) {
+            for (let k = 0; k < 16; k++) {
+                if (quad.m[k] !== this.imageMatrix[k]) {
+                    quadChanged = true;
+                    break;
+                }
+            }
+        }
+        if (quadChanged) {
+            (quad.m ??= new Float32Array(16)).set(this.imageMatrix);
+            quad.texture = texture.id;
+            quad.opacity = mat.opacity;
+            quad.flags = flags;
+            quad.renderOrder = mesh.renderOrder;
+            this.module.HEAPF32.set(this.imageMatrix, this.matrixPtr >>> 2);
+            this.r.setQuad(quad.id, texture.id, this.matrixPtr, 1, 1, 1, mat.opacity, flags, mesh.renderOrder);
+        }
         return true;
     }
 
-    private readonly quads = new Map<string, {id: number; seen: number}>();
+    private readonly quads = new Map<string, QuadEntry>();
     private readonly imageRect = {origin: [0, 0, 0] as [number, number, number], u: [0, 0, 0] as [number, number, number], v: [0, 0, 0] as [number, number, number]};
     private readonly imageMatrix = new Float32Array(16);
 
@@ -591,10 +708,11 @@ export class SceneSync {
             flags |= InstanceFlag.Clipped;
             for (const p of planes) this.framePlanes.add(p);
         }
-        this.module.HEAPF32.set(obj.matrixWorld.elements, this.matrixPtr >>> 2);
         // Matte, as three.js lights the selection material.
-        this.r.setInstance(e.instances[0], this.matrixPtr, color.r, color.g, color.b, 1, flags,
-            face.overlay.morphTargetInfluences?.[0] ?? 0, 0, 1, true, 1, 0, 0);
+        this.setInstanceIfDirty(
+            e.instances[0], obj.matrixWorld.elements, color.r, color.g, color.b, 1, flags,
+            face.overlay.morphTargetInfluences?.[0] ?? 0, 0, 1, true, 1, 0, 0,
+        );
     }
 
     private syncObject(obj: THREE.Object3D): void {
@@ -860,18 +978,19 @@ export class SceneSync {
         const lineWidth = this.lineWidth(obj, mat);
         const [dash, gap] = dashOf(mat);
 
-        const heap = this.module.HEAPF32;
         const inst = obj as THREE.InstancedMesh;
+        const cr = color.r * tint, cg = color.g * tint, cb = color.b * tint;
         for (let i = 0; i < e.instances.length; i++) {
+            let elements: ArrayLike<number>;
             if (inst.isInstancedMesh) {
                 inst.getMatrixAt(i, this.tmpMatrix);
                 this.tmpMatrix.premultiply(obj.matrixWorld);
-                heap.set(this.tmpMatrix.elements, this.matrixPtr >>> 2);
+                elements = this.tmpMatrix.elements;
             } else {
-                heap.set(obj.matrixWorld.elements, this.matrixPtr >>> 2);
+                elements = obj.matrixWorld.elements;
             }
-            this.r.setInstance(
-                e.instances[i], this.matrixPtr, color.r * tint, color.g * tint, color.b * tint, opacity, flags, influence,
+            this.setInstanceIfDirty(
+                e.instances[i], elements, cr, cg, cb, opacity, flags, influence,
                 metalness, roughness, specular, lineWidth, dash, gap,
             );
         }
@@ -888,6 +1007,7 @@ export class SceneSync {
         if (opacity === null || obj.getHiddenRanges().size === 0) {
             if (e.ghost !== undefined) {
                 this.r.removeInstance(e.ghost);
+                this.instanceCache.delete(e.ghost);
                 e.ghost = undefined;
             }
             return;
@@ -899,8 +1019,7 @@ export class SceneSync {
         const color = materialColor(Array.isArray(obj.material) ? (obj.material[2] as AnyMaterial) : undefined, 0x8a8f98);
         const ghostFlags = InstanceFlag.Transparent | InstanceFlag.DoubleSided | InstanceFlag.NoPick | InstanceFlag.Unlit |
             (flags & (InstanceFlag.Clipped | InstanceFlag.MorphRelative));
-        // The matrix is still the mesh's, set for its last instance above.
-        this.r.setInstance(e.ghost, this.matrixPtr, color.r, color.g, color.b, opacity, ghostFlags, influence, 0, 1, false, 1, 0, 0);
+        this.setInstanceIfDirty(e.ghost, obj.matrixWorld.elements, color.r, color.g, color.b, opacity, ghostFlags, influence, 0, 1, false, 1, 0, 0);
     }
 
     /** The ghost of a batched mesh with Topology Output's Transparent view on
@@ -918,6 +1037,7 @@ export class SceneSync {
         if (!obj.hasTransparentView()) {
             if (e.transparentGhost !== undefined) {
                 this.r.removeInstance(e.transparentGhost);
+                this.instanceCache.delete(e.transparentGhost);
                 e.transparentGhost = undefined;
             }
             return;
@@ -928,9 +1048,8 @@ export class SceneSync {
         }
         const ghostFlags = InstanceFlag.Transparent | InstanceFlag.DoubleSided | InstanceFlag.NoPick |
             (flags & (InstanceFlag.VertexColors | InstanceFlag.Clipped | InstanceFlag.MorphRelative));
-        // The matrix is still the mesh's, set for its last instance above.
-        this.r.setInstance(
-            e.transparentGhost, this.matrixPtr, color.r * tint, color.g * tint, color.b * tint,
+        this.setInstanceIfDirty(
+            e.transparentGhost, obj.matrixWorld.elements, color.r * tint, color.g * tint, color.b * tint,
             obj.getTransparentViewOpacity(), ghostFlags, influence, metalness, roughness, specular,
             lineWidth, dash, gap,
         );
@@ -990,29 +1109,44 @@ export class SceneSync {
         } else if (e.segmentKind === "groups") {
             const mats = (obj as THREE.Mesh).material as AnyMaterial[];
             const groups = ((obj as THREE.Mesh).geometry as THREE.BufferGeometry).groups;
-            packed = new Uint32Array(groups.length * 2);
+            const len = groups.length * 2;
+            const prev = e.groupStates;
+            packed = new Uint32Array(len);
+            let same = prev !== undefined && prev.length === len;
             for (let s = 0; s < groups.length; s++) {
                 const m = mats[groups[s].materialIndex ?? 0];
-                if (!m || !m.visible) packed[s * 2 + 1] = SegmentFlag.Hidden;
-                else if (m.color instanceof THREE.Color) packed[s * 2] = packColor(m.color);
+                let c = 0, f = 0;
+                if (!m || !m.visible) f = SegmentFlag.Hidden;
+                else if (m.color instanceof THREE.Color) c = packColor(m.color);
+                packed[s * 2] = c;
+                packed[s * 2 + 1] = f;
+                if (same && (prev![s * 2] !== c || prev![s * 2 + 1] !== f)) same = false;
             }
+            if (same) return;
+            e.groupStates = packed;
         }
         if (!packed) return;
-        const p = this.module._malloc(packed.byteLength);
+        const p = this.stageSegments(packed.byteLength);
         this.module.HEAPU32.set(packed, p >>> 2);
-        try {
-            for (const id of e.instances) this.r.setSegmentStates(id, p, packed.length / 2);
-            if (ghostStates && e.ghost !== undefined) {
-                this.module.HEAPU32.set(ghostStates, p >>> 2);
-                this.r.setSegmentStates(e.ghost, p, ghostStates.length / 2);
-            }
-            if (transparentGhostStates && e.transparentGhost !== undefined) {
-                this.module.HEAPU32.set(transparentGhostStates, p >>> 2);
-                this.r.setSegmentStates(e.transparentGhost, p, transparentGhostStates.length / 2);
-            }
-        } finally {
-            this.module._free(p);
+        for (const id of e.instances) this.r.setSegmentStates(id, p, packed.length / 2);
+        if (ghostStates && e.ghost !== undefined) {
+            this.module.HEAPU32.set(ghostStates, p >>> 2);
+            this.r.setSegmentStates(e.ghost, p, ghostStates.length / 2);
         }
+        if (transparentGhostStates && e.transparentGhost !== undefined) {
+            this.module.HEAPU32.set(transparentGhostStates, p >>> 2);
+            this.r.setSegmentStates(e.transparentGhost, p, transparentGhostStates.length / 2);
+        }
+    }
+
+    private stageSegments(bytes: number): number {
+        const need = Math.max(8, bytes);
+        if (this.segScratchBytes < need) {
+            if (this.segScratchPtr) this.module._free(this.segScratchPtr);
+            this.segScratchPtr = this.module._malloc(need);
+            this.segScratchBytes = need;
+        }
+        return this.segScratchPtr;
     }
 
     private withF32(a: Float32Array, fn: (ptr: number, count: number) => void): void {

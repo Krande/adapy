@@ -119,6 +119,7 @@ beforeEach(() => {
 
 /** What the renderer was last told of each object of `instance`: drawn ("own") or hidden. */
 function picture(instance: number): string {
+    h.scene.flushStates();
     const states = h.fake.states.get(instance);
     if (!states) return "";
     const out: string[] = [];
@@ -128,7 +129,7 @@ function picture(instance: number): string {
 
 /** The ghosts the renderer holds: per instance made of a model's geometry (not a helper line's,
  *  which this renderer gives none), the geometry it draws. */
-const ghosts = () => [...h.fake.made].filter(([, m]) => m.geometry !== undefined).map(([id, m]) => ({id, ...m}));
+const ghosts = () => (h.scene.flushStates(), [...h.fake.made].filter(([, m]) => m.geometry !== undefined).map(([id, m]) => ({id, ...m})));
 const fade = (keep: Record<string, string[]>, opacity: number) => ({keep: new Map(Object.entries(keep).map(([k, v]) => [k, new Set(v)])), opacity});
 
 test("the rest of a model is faded: still drawn, by a see-through instance of its geometry that is never picked", () => {

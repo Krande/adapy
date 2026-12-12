@@ -290,6 +290,8 @@ export interface WebRendererApi {
     setQuad(quad: number, texture: number, matrix: number, r: number, g: number, b: number, a: number, flags: number, renderOrder: number): void;
     removeQuad(quad: number): void;
     pick(x: number, y: number, width: number, height: number, callback: (r: RawPick) => void): void;
+    /** Same as `pick`, skipping the second corner-snap render pass when only surface/id pick is needed. */
+    pickFast?(x: number, y: number, width: number, height: number, callback: (r: RawPick) => void): void;
     stats(): AdacppStats;
     readCullStats(callback: (s: AdacppStats) => void): void;
     // Visual effects (adacpp docs/render_effects.md). Absent from a module older than them: check

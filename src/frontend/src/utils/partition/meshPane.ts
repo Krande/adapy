@@ -8,7 +8,6 @@
 import type { TopoIndex } from "@/topo/model";
 import type { StudioBody } from "@/topo/studioGlb";
 import { blockOf, CORNERS, MID_EDGES, type ElementType, type MeshBlock, type MeshVol } from "./meshVol";
-import { rayTriangle } from "./meshQuality";
 import { meshNodeName } from "./studioPanes";
 import { entityId } from "./reference";
 
@@ -283,6 +282,8 @@ export function pickMeshElements(
   keepPoint: (point: readonly [number, number, number]) => boolean = () => true,
 ): MeshElementHit[] {
   const best = new Map<number, MeshElementHit>();
+  const ox = origin[0], oy = origin[1], oz = origin[2];
+  const dx = dir[0], dy = dir[1], dz = dir[2];
   for (const c of cells) {
     if (!c.positions.length || !keepCell(c.cell)) continue;
     if (!rayHitsBox(origin, dir, c.bounds)) continue;
@@ -291,19 +292,31 @@ export function pickMeshElements(
     const nTris = els.length;
     for (let ti = 0; ti < nTris; ti++) {
       const i = ti * 9;
-      const t = rayTriangle(
-        origin,
-        dir,
-        [p[i], p[i + 1], p[i + 2]],
-        [p[i + 3], p[i + 4], p[i + 5]],
-        [p[i + 6], p[i + 7], p[i + 8]],
-      );
-      if (t === null) continue;
-      const point: [number, number, number] = [origin[0] + dir[0] * t, origin[1] + dir[1] * t, origin[2] + dir[2] * t];
-      if (!keepPoint(point)) continue;
+      const ax = p[i], ay = p[i + 1], az = p[i + 2];
+      const e1x = p[i + 3] - ax, e1y = p[i + 4] - ay, e1z = p[i + 5] - az;
+      const e2x = p[i + 6] - ax, e2y = p[i + 7] - ay, e2z = p[i + 8] - az;
+      const px = dy * e2z - dz * e2y;
+      const py = dz * e2x - dx * e2z;
+      const pz = dx * e2y - dy * e2x;
+      const det = e1x * px + e1y * py + e1z * pz;
+      if (det > -1e-12 && det < 1e-12) continue;
+      const inv = 1 / det;
+      const tx = ox - ax, ty = oy - ay, tz = oz - az;
+      const u = (tx * px + ty * py + tz * pz) * inv;
+      if (u < -1e-6 || u > 1 + 1e-6) continue;
+      const qx = ty * e1z - tz * e1y;
+      const qy = tz * e1x - tx * e1z;
+      const qz = tx * e1y - ty * e1x;
+      const v = (dx * qx + dy * qy + dz * qz) * inv;
+      if (v < -1e-6 || u + v > 1 + 1e-6) continue;
+      const t = (e2x * qx + e2y * qy + e2z * qz) * inv;
+      if (t <= 1e-12) continue;
       const el = els[ti];
       const prev = best.get(el);
-      if (!prev || t < prev.t) best.set(el, { element: el, cell: c.cell, t, point });
+      if (prev && t >= prev.t) continue;
+      const point: [number, number, number] = [ox + dx * t, oy + dy * t, oz + dz * t];
+      if (!keepPoint(point)) continue;
+      best.set(el, { element: el, cell: c.cell, t, point });
     }
   }
   return [...best.values()].sort((a, b) => a.t - b.t);

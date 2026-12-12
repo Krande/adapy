@@ -127,6 +127,7 @@ function use(made: ReturnType<typeof makeScene>): void {
 
 /** What the renderer was last told of each object of instance 1. */
 function picture(instance = 1): string {
+    h.scene.flushStates();
     const states = h.fake.states.get(instance) ?? new Uint32Array(0);
     const out: string[] = [];
     for (let i = 0; i * 2 < states.length; i++) {
@@ -235,14 +236,17 @@ test("recolouring 10,000 objects is one pass over the segments: one write per in
         },
     };
     api.setObjectColors([ref(0)], "#111111"); // the model's id index is made once
+    h.scene.flushStates();
     const writes = h.fake.writes(), made = h.fake.geometries();
     const t0 = performance.now();
     assert.equal(api.setObjectColors(refs, "#3366cc"), 10_000);
+    h.scene.flushStates();
     const recolour = performance.now() - t0;
     assert.equal(h.fake.writes() - writes, 2, "the faces and their edges: one state write each");
     assert.equal(h.fake.geometries(), made, "no geometry");
     const t1 = performance.now();
     assert.equal(api.setObjectColors(null, null), 10_000);
+    h.scene.flushStates();
     const reset = performance.now() - t1;
     console.log(`three.js-free: recolour 10k objects ${recolour.toFixed(2)} ms, reset ${reset.toFixed(2)} ms`);
     assert.ok(recolour < 150 && reset < 150, `recolour ${recolour.toFixed(1)} ms, reset ${reset.toFixed(1)} ms`);

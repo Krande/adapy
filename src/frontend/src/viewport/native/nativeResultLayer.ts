@@ -29,9 +29,10 @@ export class NativeResultLayer implements ResultMeshLayer {
     private instance: number;
     private alive = true;
     // Kept on the module heap for the layer's life, so a step or a frame allocates nothing: packed
-    // RGBA8 per vertex, xyz per vertex, and the instance's matrix.
-    private readonly colorsPtr: number;
-    private readonly morphPtr: number;
+    // RGBA8 per vertex and xyz displacement are allocated lazily on first setColors/setDisplacement
+    // (overlays that never paint per-vertex colours or morph stay at zero heap/GPU cost).
+    private colorsPtr = 0;
+    private morphPtr = 0;
     private readonly matrixPtr: number;
     private readonly color: readonly [number, number, number];
     /** A plain colour given in place of the layer's own (setColor). */
@@ -95,11 +96,7 @@ export class NativeResultLayer implements ResultMeshLayer {
                 (this.opacity < 1 ? InstanceFlag.Transparent : 0);
         }
 
-        this.colorsPtr = M._malloc(Math.max(1, n) * 4);
-        this.morphPtr = M._malloc(Math.max(1, n) * 12);
         this.matrixPtr = M._malloc(64);
-        M.HEAPU32.fill(WHITE, this.colorsPtr >>> 2, (this.colorsPtr >>> 2) + n);
-        M.HEAPF32.fill(0, this.morphPtr >>> 2, (this.morphPtr >>> 2) + n * 3);
         M.HEAPF32.set(data.matrix ?? IDENTITY, this.matrixPtr >>> 2);
 
         const positionsPtr = M._malloc(Math.max(1, n) * 12);
@@ -119,8 +116,9 @@ export class NativeResultLayer implements ResultMeshLayer {
             if (indicesPtr) M.HEAPU32.set(data.indices!, indicesPtr >>> 2);
             if (segmentsPtr) M.HEAPU32.set(segments!, segmentsPtr >>> 2);
             // No normals: the renderer shades each face by its own, which follows the deformed shape.
+            // No colours or morph yet: allocated lazily on first setColors / setDisplacement.
             this.geometry = renderer.addGeometry(
-                TOPOLOGY[data.topology], positionsPtr, n, normalsPtr, this.colorsPtr, this.morphPtr, indicesPtr, indexCount,
+                TOPOLOGY[data.topology], positionsPtr, n, normalsPtr, 0, 0, indicesPtr, indexCount,
                 segmentsPtr, segmentCount, distancesPtr,
             );
         } finally {
@@ -183,6 +181,10 @@ export class NativeResultLayer implements ResultMeshLayer {
 
     setColors(rgb: Float32Array): void {
         if (!this.alive) return;
+        if (!this.colorsPtr) {
+            this.colorsPtr = this.module._malloc(Math.max(1, this.vertexCount) * 4);
+            this.module.HEAPU32.fill(WHITE, this.colorsPtr >>> 2, (this.colorsPtr >>> 2) + this.vertexCount);
+        }
         // Packed straight into the heap (linear RGBA8, as the renderer stores vertex colours). The
         // view is taken now: the heap may have grown since the layer was made.
         const out = this.module.HEAPU32;
@@ -207,6 +209,10 @@ export class NativeResultLayer implements ResultMeshLayer {
     setDisplacement(xyz: Float32Array): void {
         if (!this.alive) return;
         const n = this.vertexCount * 3;
+        if (!this.morphPtr) {
+            this.morphPtr = this.module._malloc(Math.max(1, this.vertexCount) * 12);
+            if (xyz.length < n) this.module.HEAPF32.fill(0, this.morphPtr >>> 2, (this.morphPtr >>> 2) + n);
+        }
         this.module.HEAPF32.set(xyz.length === n ? xyz : xyz.subarray(0, n), this.morphPtr >>> 2);
         this.renderer.updateMorph(this.geometry, this.morphPtr, this.vertexCount);
         this.changed();
@@ -273,8 +279,14 @@ export class NativeResultLayer implements ResultMeshLayer {
     detach(): void {
         if (!this.alive) return;
         this.alive = false;
-        this.module._free(this.colorsPtr);
-        this.module._free(this.morphPtr);
+        if (this.colorsPtr) {
+            this.module._free(this.colorsPtr);
+            this.colorsPtr = 0;
+        }
+        if (this.morphPtr) {
+            this.module._free(this.morphPtr);
+            this.morphPtr = 0;
+        }
         this.module._free(this.matrixPtr);
     }
 }
