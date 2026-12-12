@@ -1350,7 +1350,13 @@ def test_plate_envelope_transition_skips_inconsistent_side_interface(kernel):
     cfg = HexPipeConfig()
     out, changed, st = apply_plate_envelope_cuts(kernel, bodies, dirs, cfg)
     assert st["transition_cuts"] == 0
-    assert "q1" not in changed
+    # Flat-enclosing fallback aligns q1 with the wider 30 mm envelope (x in [0.185, 0.215])
+    # rather than tapering across the flat continuing q2 joint.
+    assert "q1" in changed
+    q1_cells = kernel.cells_from_brep(out["q1"])
+    assert len(q1_cells) == 3
+    xs = sorted((round(float(bb[0]), 4), round(float(bb[3]), 4)) for bb in kernel.mass_props(q1_cells).bboxes)
+    assert xs == [(0.0, 0.185), (0.185, 0.215), (0.215, 0.4)]
 
 
 def test_solid_radial_cuts_accepts_straight_bspline_imprint(kernel, monkeypatch):
@@ -1581,3 +1587,147 @@ def test_converging_bridge_meshes_conformally_across_sym_pockets(kernel):
     mrep = hm.report()
     assert mrep.meshed_fraction == pytest.approx(1.0, abs=1e-6)
     assert len(mrep.refusals) == 0
+
+
+def test_blocked_target_transition_bar_meshes_conformally(kernel):
+    """A 30mm-over-20mm thickness transition next to a continuous 30mm through-plate across a
+    40mm wall plate must cut flat along the wider envelope, preserve the 5mm overhang strip
+    without pinching, re-align the blocked transition bar along the junction axis, and mesh
+    100% conformally with pure hex/wedge elements."""
+    from ada.fem.hexpipe.mesh.mesher import mesh_cells
+    from ada.fem.hexpipe.partition.rules.plate_envelope import apply_plate_envelope_cuts
+    from ada.fem.hexpipe.partition.scheduler import partition
+
+    bk = kernel.backend
+
+    def _box(dx, dy, dz, x0=0.0, y0=0.0, z0=0.0):
+        m = np.eye(4)
+        m[:3, 3] = [x0 + dx / 2.0, y0 + dy / 2.0, z0 + dz / 2.0]
+        return bk.transform(bk.make_box(dx, dy, dz), m)
+
+    bodies = {
+        "wall": kernel.cells_to_brep([_box(0.40, 0.04, 0.43, 0.0, 0.20, 0.0)]),
+        "shelf_in": kernel.cells_to_brep([_box(0.40, 0.20, 0.03, 0.0, 0.00, 0.20)]),
+        "shelf_out": kernel.cells_to_brep([_box(0.40, 0.30, 0.03, 0.0, 0.24, 0.20)]),
+        "web_in_bot": kernel.cells_to_brep([_box(0.030, 0.20, 0.20, 0.185, 0.00, 0.0)]),
+        "web_in_top": kernel.cells_to_brep([_box(0.030, 0.20, 0.20, 0.185, 0.00, 0.23)]),
+        "web_out_bot": kernel.cells_to_brep([_box(0.020, 0.20, 0.20, 0.190, 0.24, 0.0)]),
+        "web_out_top": kernel.cells_to_brep([_box(0.030, 0.30, 0.20, 0.185, 0.24, 0.23)]),
+    }
+    dirs = {
+        "wall": (0.0, 1.0, 0.0),
+        "shelf_in": (0.0, 0.0, 1.0),
+        "shelf_out": (0.0, 0.0, 1.0),
+        "web_in_bot": (1.0, 0.0, 0.0),
+        "web_in_top": (1.0, 0.0, 0.0),
+        "web_out_bot": (1.0, 0.0, 0.0),
+        "web_out_top": (1.0, 0.0, 0.0),
+    }
+    thickness = {
+        "wall": 0.04,
+        "shelf_in": 0.03,
+        "shelf_out": 0.03,
+        "web_in_bot": 0.03,
+        "web_in_top": 0.03,
+        "web_out_bot": 0.02,
+        "web_out_top": 0.03,
+    }
+    cfg = HexPipeConfig().replace(mesh={"element_size": 0.05}, partition={"procs": 1})
+    env_bodies, changed, _st = apply_plate_envelope_cuts(kernel, bodies, dirs, cfg)
+    assert "shelf_out" in changed
+    part = partition(env_bodies, kernel=kernel, cfg=cfg, dirs=dirs, procs=1)
+    hm = mesh_cells(part.cells, kernel=kernel, cfg=cfg, dirs=dirs, thickness=thickness, final_fallback=True)
+    mrep = hm.report()
+    assert mrep.meshed_fraction == pytest.approx(1.0, abs=1e-6)
+    assert len(mrep.refusals) == 0
+
+
+def test_stacked_side_accepts_thin_overhang_storey(kernel):
+    """A 25mm plate meeting a 20mm perpendicular plate creates two 2.5mm overhang storeys on its
+    stacked side face; the classifier must accept those storeys (above 2.5 * vt.tol) and mesh
+    100% along the plate normal."""
+    from ada.fem.hexpipe.conform.imprint import _fuse
+    from ada.fem.hexpipe.mesh.mesher import mesh_cells
+
+    bk = kernel.backend
+
+    def _box(dx, dy, dz, x0=0.0, y0=0.0, z0=0.0):
+        m = np.eye(4)
+        m[:3, 3] = [x0 + dx / 2.0, y0 + dy / 2.0, z0 + dz / 2.0]
+        return bk.transform(bk.make_box(dx, dy, dz), m)
+
+    wide = _box(0.03, 0.025, 0.20, 0.0, 0.0, 0.0)
+    narrow = _box(0.15, 0.020, 0.20, 0.03, 0.0025, 0.0)
+    sols, _ = _fuse(kernel, [wide, narrow], 0.0)
+    assert len(sols) == 2
+    mp = kernel.mass_props(sols)
+    i_wide = int(np.argmin(mp.centroids[:, 0]))
+    i_nar = 1 - i_wide
+    bodies = {
+        "wide": kernel.cells_to_brep([sols[i_wide]]),
+        "narrow": kernel.cells_to_brep([sols[i_nar]]),
+    }
+    dirs = {"wide": (0.0, 1.0, 0.0), "narrow": (0.0, 1.0, 0.0)}
+    thickness = {"wide": 0.025, "narrow": 0.020}
+    cfg = HexPipeConfig().replace(mesh={"element_size": 0.05})
+    hm = mesh_cells(bodies, kernel, cfg, dirs=dirs, thickness=thickness, final_fallback=True)
+    mrep = hm.report()
+    assert mrep.meshed_fraction == pytest.approx(1.0, abs=1e-6)
+    assert len(mrep.refusals) == 0
+
+
+def test_min_weight_bijection_solves_anisotropic_grid():
+    """Optimal bipartite matching must recover the exact 1-to-1 bijection on an anisotropic
+    grid where greedy nearest-neighbour matching strands a corner node."""
+    from ada.fem.hexpipe.mesh.sweep_mesher import _min_weight_bijection
+
+    # 2 x 6 grid (dx=8 mm, dz=28 mm) shifted by +12 mm in Z and -2 mm in X:
+    # greedy matching along X can cross-pair adjacent columns, while Hungarian recovers exact 1-to-1.
+    xs = [0.0, 0.008]
+    zs = [0.028 * i for i in range(6)]
+    src = np.array([[x, 0.0, z] for x in xs for z in zs], float)
+    tgt = src + np.array([-0.002, 0.0, 0.012])
+    D = np.linalg.norm(src[:, None, :] - tgt[None, :, :], axis=2)
+    matching = _min_weight_bijection(D)
+    assert len(matching) == len(src)
+    assert sorted(matching) == [(i, i) for i in range(len(src))]
+
+
+def test_fallback_direction_prefers_coplanar_one_to_one_prism(kernel):
+    """When a cell's nominal plate normal fails due to a bevel kink, fallback direction search
+    must prefer a 1-to-1 coplanar extrusion direction over a many-to-one non-coplanar direction."""
+    from ada.fem.hexpipe.conform.imprint import _fuse
+    from ada.fem.hexpipe.mesh.mesher import mesh_cells
+    from ada.geom.booleans import BoolOpEnum
+
+    bk = kernel.backend
+    # Build a 5-sided bevelled pentagon prism extruded along Y (y in [0, 0.25]) by clipping two
+    # oblique corners of a box, then imprint y=0 and y=0.25 at x=0.02 so Y has 2 coplanar faces
+    # on bottom and 2 on top (1-to-1), while Z has 2 non-coplanar faces -> 1 face (many-to-one).
+    m0 = np.eye(4)
+    m0[:3, 3] = [0.02, 0.125, 0.035]
+    box = bk.transform(bk.make_box(0.04, 0.25, 0.07), m0)
+    hs1 = bk.make_halfspace([0.02, 0.125, 0.06], [-0.70710678, 0.0, -0.70710678], False)
+    hs2 = bk.make_halfspace([0.02, 0.125, 0.06], [0.70710678, 0.0, -0.70710678], False)
+    blk = bk.boolean(BoolOpEnum.INTERSECTION, box, hs1)
+    blk = bk.boolean(BoolOpEnum.INTERSECTION, (bk.solids(blk) or [blk])[0], hs2)
+    blk = (bk.solids(blk) or [blk])[0]
+
+    m1 = np.eye(4)
+    m1[:3, 3] = [0.01, -0.02, 0.035]
+    tab1 = bk.transform(bk.make_box(0.02, 0.04, 0.07), m1)
+    m2 = np.eye(4)
+    m2[:3, 3] = [0.01, 0.27, 0.035]
+    tab2 = bk.transform(bk.make_box(0.02, 0.04, 0.07), m2)
+    sols, _ = _fuse(kernel, [blk, tab1, tab2], 0.0)
+    mp = kernel.mass_props(sols)
+    i_blk = next(i for i, c in enumerate(mp.centroids) if 0.05 < float(c[1]) < 0.20)
+    bodies = {"blk": kernel.cells_to_brep([sols[i_blk]])}
+    # Give a nominal normal along X (which hits a bevel kink) so fallback must choose Y.
+    dirs = {"blk": (1.0, 0.0, 0.0)}
+    cfg = HexPipeConfig().replace(mesh={"element_size": 0.05})
+    hm = mesh_cells(bodies, kernel, cfg, dirs=dirs, final_fallback=True)
+    mrep = hm.report()
+    assert mrep.meshed_fraction == pytest.approx(1.0, abs=1e-6)
+    assert len(mrep.refusals) == 0
+    assert abs(hm.cells[0].sweep_dir[1]) > 0.99

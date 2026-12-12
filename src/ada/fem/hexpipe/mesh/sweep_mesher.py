@@ -28,6 +28,51 @@ DENSE_MAX = 1500  # inner nodes up to which the Laplace system is solved densely
 SEED_ROUNDS = 80  # balancing rounds before the cells that keep raising counts are dropped
 
 
+def _min_weight_bijection(cost: np.ndarray) -> list[tuple[int, int]]:
+    """Minimum-weight 1-to-1 matching on a square n x n cost matrix (Hungarian algorithm, O(n^3))."""
+    n = int(cost.shape[0])
+    u = np.zeros(n + 1, dtype=np.float64)
+    v = np.zeros(n + 1, dtype=np.float64)
+    p = np.zeros(n + 1, dtype=np.int64)
+    way = np.zeros(n + 1, dtype=np.int64)
+    for i in range(1, n + 1):
+        p[0] = i
+        j0 = 0
+        minv = np.full(n + 1, np.inf, dtype=np.float64)
+        used = np.zeros(n + 1, dtype=bool)
+        row_cost = cost
+        while True:
+            used[j0] = True
+            i0 = int(p[j0])
+            delta = np.inf
+            j1 = 0
+            for j in range(1, n + 1):
+                if not used[j]:
+                    cur = float(row_cost[i0 - 1, j - 1]) - u[i0] - v[j]
+                    if cur < minv[j]:
+                        minv[j] = cur
+                        way[j] = j0
+                    if minv[j] < delta:
+                        delta = minv[j]
+                        j1 = j
+            for j in range(n + 1):
+                if used[j]:
+                    u[p[j]] += delta
+                    v[j] -= delta
+                else:
+                    minv[j] -= delta
+            j0 = j1
+            if p[j0] == 0:
+                break
+        while True:
+            j1 = int(way[j0])
+            p[j0] = p[j1]
+            j0 = j1
+            if j0 == 0:
+                break
+    return [(int(p[j]) - 1, j - 1) for j in range(1, n + 1)]
+
+
 def _info(exc, **kw):
     """A refusal with its structured data (what the refusal records turn into cut proposals)."""
     exc.info = kw
@@ -1634,19 +1679,46 @@ class Mesher:
                 h = min(
                     vt.ve_len[e] / self.ndiv[e] for f in src + tgt for loop in vt.loops[vt.vf_face[f]] for e, _ in loop
                 )
-                wtol = self.opts.weld_rel * h
+                wtol_base = self.opts.weld_rel * h
                 if len(EX) >= 2:
                     dmat = np.linalg.norm(EX[:, None, :] - EX[None, :, :], axis=2)
                     np.fill_diagonal(dmat, np.inf)
-                    min_sep = float(dmat.min())
-                    wtol = max(wtol, min(0.2 * self.size[v], 0.35 * min_sep))
+                    local_sep = dmat.min(axis=1)
+                    wtol_per = np.maximum(wtol_base, np.minimum(0.2 * self.size[v], 0.42 * local_sep))
                 else:
-                    wtol = max(wtol, 0.2 * self.size[v])
+                    wtol_per = np.full(len(EX), max(wtol_base, 0.2 * self.size[v]))
                 for k, p in enumerate(top_pos):
                     dd = np.linalg.norm(EX - p, axis=1)
                     j = int(np.argmin(dd))
-                    if dd[j] <= wtol:
+                    if dd[j] <= wtol_per[j]:
                         adopt[k] = exist[j]
+                if len(set(adopt.values())) < len(exist):
+                    # Straight projection fallback: when a distant beveled boundary shifts the
+                    # harmonic displacement `sol` slightly past `wtol_per` at an aligned inner
+                    # imprint edge, match remaining nodes against the unshifted projection TI.
+                    used_ex = set(adopt.values())
+                    for k, p_ti in enumerate(TI):
+                        if k in adopt:
+                            continue
+                        dd = np.linalg.norm(EX - p_ti, axis=1)
+                        j = int(np.argmin(dd))
+                        if exist[j] not in used_ex and dd[j] <= wtol_per[j]:
+                            adopt[k] = exist[j]
+                            used_ex.add(exist[j])
+                if (
+                    len(inner) == len(exist)
+                    and len(exist) <= 500
+                    and (len(set(adopt.values())) != len(exist) or len(adopt) != len(exist))
+                ):
+                    # Anisotropic structured grid fallback: when source and target carry the exact
+                    # same interior node count (1-to-1 bijection), solve optimal minimum-weight
+                    # bipartite matching on top_pos -> EX (verified below by the exact element-for-
+                    # element topology check and scaled Jacobian gate).
+                    max_d = 0.5 * max(self.size[v], self.opts.element_size)
+                    D_all = np.linalg.norm(top_pos[:, None, :] - EX[None, :, :], axis=2)
+                    matching = _min_weight_bijection(D_all)
+                    if all(float(D_all[k_, j_]) <= max_d for k_, j_ in matching):
+                        adopt = {k_: exist[j_] for k_, j_ in matching}
                 if len(set(adopt.values())) != len(exist) or len(adopt) != len(exist):
                     for f in fresh:
                         self.fmesh.pop(f, None)

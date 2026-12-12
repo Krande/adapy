@@ -284,6 +284,9 @@ class _Imprint:
                     ks = [k for im in ims[i0:i1] for k in im]
                     ms = [bk.volume(shp[k]) for k in ks]
                     good = bool(ms) and min(ms) > 0 and abs(sum(ms) - vob) <= self.slack(f_, vob)
+                    better_tr = {k for im in ims[:i0] for k in im}
+                    if good and not any(k not in better_tr for k in ks):
+                        good = False  # (never accept a trial that drops every cell of objs)
                     opn = sum(1 for k in ks if not bk.shell_closed(shp[k])) if (good and self.closed) else 0
                     tb = self.blown([shp[k] for k in ks], [ps.shape(t) for t in objs]) if good and not opn else 0.0
                     if not good or opn or tb:
@@ -300,20 +303,19 @@ class _Imprint:
                 except Exception:  # noqa: BLE001 - a kernel failure is a bad trial
                     good = False
                 if good:
-                    trial.append((f_, shared))
+                    trial.append((f_, shared, shp, ims))
                     if shared:
                         break
             if not self.cfg.conform.imprint_shared:
                 trial = trial[:1]
-            if trial and blown and not any(s2 for _, s2 in trial):
+            if trial and blown and not any(s2 for _, s2, _, _ in trial):
                 # (the exact fragment shares no face - the bodies are microns apart - and the fuzzy value that
                 # would join them blows the tolerances up: the sketch fill joins them in clean material)
                 if self.try_fill(nm, [t for t in objs if ps.has(t)], ghs, before):
                     okg, trial = True, []
                     info.get("why", {}).pop(nm, None)
                     self.record("sketch_fill", nm, status="applied")
-            for f_ in [next((f2 for f2, s2 in trial if s2), trial[0][0])] if trial else []:
-                shp, ims = _fuse(self.k, args, f_)
+            for f_, _sh_, shp, ims in [next((t_ for t_ in trial if t_[1]), trial[0])] if trial else []:
                 own_ims = ims[i0:i1]
                 vol_ = {k: bk.volume(shp[k]) for im in own_ims for k in im}
                 if not vol_ or min(vol_.values()) <= 0 or abs(sum(vol_.values()) - vob) > self.slack(f_, vob):
@@ -363,11 +365,7 @@ class _Imprint:
                 good = good and (not self.closed or all(bk.shell_closed(shp[k]) for k in ks))
                 if not good:
                     continue
-                shp, ims = _fuse(self.k, own_ + bk.copy_shapes(fcs), f_)
                 kept = [[shp[k] for k in im] for im in ims[: len(objs)]]
-                ms = [bk.volume(x) for v in kept for x in v]
-                if sum(len(v) for v in kept) != len(objs) or min(ms) <= 0 or abs(sum(ms) - vob) > self.slack(f_, vob):
-                    raise _ImprintDiverged("the face imprint differs from its trial: the body keeps its cells")
                 got = ps.replace(objs, kept)
                 oset = set(objs)
                 self.cur = [t for t in self.cur if t not in oset] + list(dict.fromkeys(t for v in got for t in v))

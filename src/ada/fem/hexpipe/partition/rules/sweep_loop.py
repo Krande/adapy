@@ -235,10 +235,12 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
                     if pr_parent.bottom and pr_parent.top:
                         tr_w = state.split(cell, fs_, True, MIN_RELATIVE_PIECE)
                         if tr_w.ok and len(tr_w.shapes) >= 2:
+                            parent_wd = float((P @ du).max() - (P @ du).min())
                             makes_bevel_sliver = False
                             for s_p in tr_w.shapes:
+                                cg_s = CellGeom(kernel, s_p)
                                 pr_s = _analyse_prism(
-                                    CellGeom(kernel, s_p).topo,
+                                    cg_s.topo,
                                     0,
                                     du,
                                     side_tilt_deg=SIDE_TILT_DEG,
@@ -248,6 +250,19 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
                                 if (not pr_s.bottom or not pr_s.top) and not pr_s.bad:
                                     makes_bevel_sliver = True
                                     break
+                                # Also reject multi-piece (>=3) perpendicular cuts that carve off a
+                                # thin kink sliver (caps sharing an edge with thickness < 35% of the
+                                # parent plate along du): it cannot sweep along du and imprints
+                                # degenerate acute quads onto neighbouring walls.
+                                if len(tr_w.shapes) >= 3 and pr_s.bottom and pr_s.top:
+                                    b_es = {e for f in pr_s.bottom for e in cg_s.topo.faces[f].edges}
+                                    t_es = {e for f in pr_s.top for e in cg_s.topo.faces[f].edges}
+                                    if b_es & t_es:
+                                        Ps = cg_s.samples()
+                                        wd_s = float((Ps @ du).max() - (Ps @ du).min()) if len(Ps) else 0.0
+                                        if parent_wd > 1e-6 and wd_s < 0.35 * parent_wd:
+                                            makes_bevel_sliver = True
+                                            break
                             if makes_bevel_sliver:
                                 ss["thin_rejects"] += 1
                                 continue

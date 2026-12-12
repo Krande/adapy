@@ -419,6 +419,114 @@ def _apply_transition_cuts(
                 _transition_consistent_across_neighbours(q_name, eq, envs, n_p, t_dir, n1_lo, n2_lo, ov_lo, ov_hi)
                 and _transition_consistent_across_neighbours(q_name, eq, envs, n_p, t_dir, n1_hi, n2_hi, ov_lo, ov_hi)
             ):
+                # When a tapered cut conflicts with a flat continuing through-plate across the
+                # side wall, check if the wider enclosing plate (e.g. 30 mm enclosing 20 mm)
+                # matches that flat continuing joint. Cutting flat along the wider envelope keeps
+                # the side wall aligned and lets the mesher sweep the transition bar along t_dir.
+                flat_env = None
+                if (
+                    n2_lo <= n1_lo + 1e-3
+                    and n2_hi >= n1_hi - 1e-3
+                    and _transition_consistent_across_neighbours(
+                        q_name, eq, envs, n_p, t_dir, n2_lo, n2_lo, ov_lo, ov_hi
+                    )
+                    and _transition_consistent_across_neighbours(
+                        q_name, eq, envs, n_p, t_dir, n2_hi, n2_hi, ov_lo, ov_hi
+                    )
+                ):
+                    flat_env = (n2_lo, n2_hi, e2["body"])
+                elif (
+                    n1_lo <= n2_lo + 1e-3
+                    and n1_hi >= n2_hi - 1e-3
+                    and _transition_consistent_across_neighbours(
+                        q_name, eq, envs, n_p, t_dir, n1_lo, n1_lo, ov_lo, ov_hi
+                    )
+                    and _transition_consistent_across_neighbours(
+                        q_name, eq, envs, n_p, t_dir, n1_hi, n1_hi, ov_lo, ov_hi
+                    )
+                ):
+                    flat_env = (n1_lo, n1_hi, e1["body"])
+                if flat_env is not None:
+                    f_lo, f_hi, f_body = flat_env
+                    bar_cids: set[int] = set()
+                    for x_off, side_lbl in ((f_lo, "back"), (f_hi, "front")):
+                        p_cut = x_off * n_p + 0.5 * (z_lo + z_hi) * dq + t_mid * t_dir
+                        for cid in list(state.ids()):
+                            if cid not in state.ids():
+                                continue
+                            sh, bb, pts = cell_info(cid)
+                            if not len(pts):
+                                continue
+                            ct = pts @ t_dir
+                            c_lo, c_hi = float(ct.min()), float(ct.max())
+                            c_span = c_hi - c_lo
+                            local_ov = min(c_hi, ov_hi) - max(c_lo, ov_lo)
+                            if c_span <= 1e-6 or local_ov < span_frac * c_span:
+                                continue
+                            cr, th = crossing(pts, p_cut, n_p, 1e-6)
+                            if not cr or th < min_t:
+                                continue
+                            sec = plane_section(kernel, sh, p_cut, n_p, p_cut, body_st, anchored=True)
+                            if not sec:
+                                continue
+                            pieces, touched = split(state, cid, sec, body_st, min_rel)
+                            if pieces and len(pieces) >= 2:
+                                for t_ in touched:
+                                    cache.pop(t_, None)
+                                for pid_ in pieces:
+                                    bar_cids.add(pid_)
+                                records.append(
+                                    cut_record(
+                                        body_st,
+                                        "plate_envelope",
+                                        q_name,
+                                        p_cut,
+                                        n_p,
+                                        p_cut,
+                                        True,
+                                        ALGORITHMS["plate_envelope"],
+                                        pieces,
+                                        source=f"flat_enclosing:{f_body}:{side_lbl}",
+                                    )
+                                )
+                    # Isolate the overlap segment along t_dir inside the [f_lo, f_hi] junction bar
+                    # when the narrower plate terminates mid-bar (e.g. a shorter stiffener below).
+                    for t_stop, t_lbl in ((ov_lo, "lo"), (ov_hi, "hi")):
+                        p_stop = 0.5 * (f_lo + f_hi) * n_p + 0.5 * (z_lo + z_hi) * dq + t_stop * t_dir
+                        for cid in sorted(bar_cids):
+                            if cid not in state.ids():
+                                continue
+                            sh, bb, pts = cell_info(cid)
+                            if not len(pts):
+                                continue
+                            cn = pts @ n_p
+                            if float(cn.min()) < f_lo - 2e-3 or float(cn.max()) > f_hi + 2e-3:
+                                continue
+                            cr, th = crossing(pts, p_stop, t_dir, 1e-6)
+                            if not cr or th < min_t:
+                                continue
+                            sec = plane_section(kernel, sh, p_stop, t_dir, p_stop, body_st, anchored=True)
+                            if not sec:
+                                continue
+                            pieces, touched = split(state, cid, sec, body_st, min_rel)
+                            if pieces and len(pieces) >= 2:
+                                for t_ in touched:
+                                    cache.pop(t_, None)
+                                bar_cids.update(pieces)
+                                records.append(
+                                    cut_record(
+                                        body_st,
+                                        "plate_envelope",
+                                        q_name,
+                                        p_stop,
+                                        t_dir,
+                                        p_stop,
+                                        True,
+                                        ALGORITHMS["plate_envelope"],
+                                        pieces,
+                                        source=f"flat_enclosing_stop:{f_body}:{t_lbl}",
+                                    )
+                                )
                 handled.add(e1["body"])
                 handled.add(e2["body"])
                 continue
@@ -938,9 +1046,9 @@ def apply_plate_envelope_cuts(
                 max_taper_deg=max_taper_deg,
                 min_rel=min_rel,
             )
-            if t_made:
+            if t_made or t_recs:
                 n_trans += t_made
-                n_cuts += t_made
+                n_cuts += len(t_recs)
                 body_cut = True
                 records.extend(t_recs)
 
