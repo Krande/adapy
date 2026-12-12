@@ -28,7 +28,7 @@ import { keptByClips } from "@/topo/clipTool";
 import type { TopoCell, TopoIndex } from "@/topo/model";
 import type { MeshVol } from "@/utils/partition/meshVol";
 import { outcomeContextOf } from "@/state/partition/cellOutcomeContext";
-import { elementSurfaceTriangles, elementWireframeEdges, meshedCells, meshPaneBodies, meshPaneCells, mergedEdges, pickMeshElements, type MeshElementHit, type MeshPaneCell } from "@/utils/partition/meshPane";
+import { cachedMeshPaneCells, elementSurfaceTriangles, elementWireframeEdges, meshedCells, meshPaneBodies, mergedEdges, pickMeshElements, type MeshElementHit, type MeshPaneCell } from "@/utils/partition/meshPane";
 import { cycleLabel, pickCandidates, pixelRay, rayHits, screenNearestEdge, screenNearestVertex, verticesOfEdges } from "@/topo/pick";
 import type { TopoKind, TopoRef, Vec3 } from "@/topo/ref";
 import { selectedIds, topoSelectionSlices, useTopoSelection } from "@/topo/selectionStore";
@@ -474,11 +474,9 @@ const translate = (o: Vec3 | undefined): number[] | null => (o ? offsetMatrix(o)
 
 // --- the mesh pane: element edges and the unmeshed cells -----------------------------------------
 
-/** The mesh pane's cells of the last volume mesh (built once per mesh). */
-let meshCellsCache: { vol: MeshVol; cells: MeshPaneCell[] } | null = null;
+/** The mesh pane's cells of a volume mesh (shared WeakMap cache per MeshVol). */
 function meshCellsOf(vol: MeshVol): MeshPaneCell[] {
-  if (meshCellsCache?.vol !== vol) meshCellsCache = { vol, cells: meshPaneCells(vol) };
-  return meshCellsCache.cells;
+  return cachedMeshPaneCells(vol);
 }
 
 /** What the mesh pane's overlay was last drawn from: redrawn only when one of these changes (not on

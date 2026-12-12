@@ -191,7 +191,8 @@ function StatusLine() {
 export default function PartitionPanel() {
   const [tab, setTab] = useState<TabId>("cells");
   // The Crevices tab only when the run's report has the field.
-  const hasCrevices = usePartitionStore((s) => parseCrevices(s.feed?.report) !== null);
+  const feedReport = usePartitionStore((s) => s.feed?.report);
+  const hasCrevices = useMemo(() => parseCrevices(feedReport) !== null, [feedReport]);
   const micro = usePartitionStore((s) => s.micro);
   // The Trace tab while the display mode is a trace mode (contacts, crevices, an algorithm); picking
   // one opens it.

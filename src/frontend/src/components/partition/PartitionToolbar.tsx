@@ -2,7 +2,7 @@
 // ids and Save / Send feedback; the rest (neighbours, snap / flip / clear, all ids, which panes,
 // recompute, mesh) in a "More" menu. Everything stays reachable.
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 
 import { filesApi } from "@/services/api/files";
 import type { ScopeUrl } from "@/services/api/client";
@@ -323,9 +323,10 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
   const hasMeshVol = usePartitionStore((s) => !!s.meshVol);
   const planes = useSectionStore((s) => s.planes);
   // The display modes of the run's modelling changes: one per algorithm, then the user's edits.
-  usePartitionStore((s) => s.feed?.report);
-  usePartitionStore((s) => s.doc?.journal);
-  const groups = traceGroups(openChanges());
+  const feedReport = usePartitionStore((s) => s.feed?.report);
+  const docJournal = usePartitionStore((s) => s.doc?.journal);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const groups = useMemo(() => traceGroups(openChanges()), [feedReport, docJournal]);
   const st = usePartitionStore.getState();
   if (!index) return null;
   const owner = index.model.owner;

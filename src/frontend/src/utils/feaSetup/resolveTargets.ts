@@ -564,8 +564,24 @@ function summariseFaces(faces: readonly IndexedSkinFace[]): { centroid: Vec3 | n
   };
 }
 
-/** Resolve any `FeaTarget` to exact mesh nodes, elements, and skin faces. */
+const RESOLVE_TARGET_CACHE = new WeakMap<ResolveContext, WeakMap<FeaTarget, ResolvedTarget>>();
+
+/** Resolve any `FeaTarget` to exact mesh nodes, elements, and skin faces (memoised per `(ctx, target)`). */
 export function resolveFeaTarget(target: FeaTarget, ctx: ResolveContext): ResolvedTarget {
+  let byTarget = RESOLVE_TARGET_CACHE.get(ctx);
+  if (byTarget) {
+    const hit = byTarget.get(target);
+    if (hit) return hit;
+  } else {
+    byTarget = new WeakMap<FeaTarget, ResolvedTarget>();
+    RESOLVE_TARGET_CACHE.set(ctx, byTarget);
+  }
+  const resolved = resolveFeaTargetUncached(target, ctx);
+  byTarget.set(target, resolved);
+  return resolved;
+}
+
+function resolveFeaTargetUncached(target: FeaTarget, ctx: ResolveContext): ResolvedTarget {
   const mesh = ctx.mesh;
   if (!mesh) {
     // Geometry-only preview fallback when no volume mesh is loaded.

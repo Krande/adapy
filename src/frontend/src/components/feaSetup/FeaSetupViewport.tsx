@@ -5,7 +5,7 @@
 // renders B-rep / element edges and live 3D glyphs for BCs, loads, couplings, selection and hover,
 // and supports single/multi-click picking, Alt+click pick-through, and Shift+drag box selection.
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import { useFeaSetupStore } from "@/state/feaSetup/feaSetupStore";
@@ -19,7 +19,7 @@ import type { TopoKind, Vec3 } from "@/topo/ref";
 import { encodeStudioGlb } from "@/topo/studioGlb";
 import { drawMarquee, marqueeElement } from "@/utils/bboxSelection/marquee";
 import { boxModeOf, boxSelectTopo, pxRect } from "@/utils/partition/paneBoxSelect";
-import { mergedEdges, meshPaneBodies, meshPaneCells } from "@/utils/partition/meshPane";
+import { cachedMeshPaneCells, mergedEdges, meshPaneBodies } from "@/utils/partition/meshPane";
 import { offsetMatrix, paneOffset } from "@/utils/partition/paneCamera";
 import { cellBodies, inputBodies, meshBodies } from "@/utils/partition/studioPanes";
 import { linearHexText } from "@/utils/scene/sceneColor";
@@ -81,6 +81,7 @@ export default function FeaSetupViewport() {
   const fittedRunRef = useRef<string | null>(null);
   const [status, setStatus] = useState<"starting" | "active" | "failed">("starting");
   const [error, setError] = useState<string | null>(null);
+  const [sceneLoadRev, setSceneLoadRev] = useState(0);
 
   // Partition run data
   const runKey = usePartitionStore((s) => s.key);
@@ -182,7 +183,7 @@ export default function FeaSetupViewport() {
     let ownEdges = false;
 
     if (layer === "mesh") {
-      const cells = meshVol ? meshPaneCells(meshVol) : null;
+      const cells = meshVol ? cachedMeshPaneCells(meshVol) : null;
       const bodies = cells ? meshPaneBodies(cells) : meshGlb ? meshBodies(meshGlb) : [];
       if (bodies.length) {
         bytes = encodeStudioGlb(bodies, { rootName: "FEA Mesh", assemblyGuid: `fea-mesh-${runKey}` });
@@ -220,14 +221,20 @@ export default function FeaSetupViewport() {
       api.fitAll();
       fittedRunRef.current = runKey;
     }
+    setSceneLoadRev((r) => r + 1);
+  }, [status, runKey, layer, index, meshVol, meshGlb, adjustedGlb, adjustedTopo, inputGlb, result, feedBodies, replay]);
 
-    // Draw layer structural/element wireframe edges.
+  // 2b. Draw layer structural/element wireframe edges (decoupled from GLB build/load so toggling edges is instant).
+  useEffect(() => {
+    const scene = sceneRef.current;
+    const api = apiRef.current;
+    if (status !== "active" || !scene || !api || !runKey) return;
     const edgeLayer = api.overlays("fea-setup-edges");
     edgeLayer.clear();
     const off = paneOffset(scene.sceneOffset);
     const matrix = offsetMatrix(off);
     if (layer === "mesh" && meshVol && showElementEdges) {
-      const segs = mergedEdges(meshPaneCells(meshVol), () => true);
+      const segs = mergedEdges(cachedMeshPaneCells(meshVol), () => true);
       if (segs.length) edgeLayer.addLines({ segments: segs, color: [0.12, 0.14, 0.18], widthPx: 1, clipped: true, matrix, fitted: false });
     } else if (layer === "partition" && index) {
       const segs = buildTopoEdgeSegments(index);
@@ -236,7 +243,16 @@ export default function FeaSetupViewport() {
       const segs = buildTopoEdgeSegments(adjustedTopo.index);
       if (segs.length) edgeLayer.addLines({ segments: segs, color: [0.1, 0.12, 0.16], widthPx: 1.5, clipped: true, matrix, fitted: false });
     }
-  }, [status, runKey, layer, index, meshVol, meshGlb, adjustedGlb, adjustedTopo, inputGlb, result, feedBodies, replay, showElementEdges]);
+  }, [status, runKey, layer, index, meshVol, adjustedTopo, showElementEdges, sceneLoadRev]);
+
+  const resolveCtx = useMemo(
+    () => ({
+      mesh: meshVol ? buildMeshSurfaceIndex(meshVol) : null,
+      partitionTopo: index,
+      adjustedTopo,
+    }),
+    [meshVol, index, adjustedTopo],
+  );
 
   // 3. Apply translucency / opacity so internal faces/nodes stay visible on demand.
   useEffect(() => {
@@ -253,11 +269,10 @@ export default function FeaSetupViewport() {
     const glyphLayer = api.overlays("fea-setup-glyphs");
     glyphLayer.clear();
 
-    const meshIdx = meshVol ? buildMeshSurfaceIndex(meshVol) : null;
     const geoTopoForPicks = layer === "adjusted" ? adjustedTopo?.index ?? null : index;
     const geom = buildFeaSetupGlyphs({
       doc,
-      ctx: { mesh: meshIdx, partitionTopo: index, adjustedTopo },
+      ctx: resolveCtx,
       showBcs,
       showLoads,
       showCouplings,
@@ -303,7 +318,7 @@ export default function FeaSetupViewport() {
     status,
     layer,
     runKey,
-    meshVol,
+    resolveCtx,
     index,
     adjustedTopo,
     doc,
@@ -318,6 +333,7 @@ export default function FeaSetupViewport() {
     hoveredNode,
     hoveredElement,
     hoveredFace,
+    sceneLoadRev,
   ]);
 
   // 5. Pointer picking, Shift+drag box selection, and hover feedback.

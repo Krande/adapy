@@ -2,6 +2,7 @@
 // period knobs, and the options (colormap, layer, IP reduction, warp, edge fade, scale).
 
 import React, { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useFeaAnimationStore } from "@/state/feaAnimationStore";
 import { edgeFadeSnapshot, subscribeEdgeFade, useFeaControlActions } from "@/utils/scene/fea/feaControls";
 import { isMirroredWindow } from "@/layout/sceneActions";
@@ -23,12 +24,38 @@ import type { ControlPanelProps, ResultControlsOptions } from "./types";
 import { useFeaFieldView } from "./useFeaFieldView";
 import { onRequestText } from "@/utils/scene/fea/caseSteps";
 
+/** Leaf control subscribing only to `factor` so 60Hz animation playback never re-renders the whole transport panel. */
+const FeaFactorControl: React.FC<{
+    inline: boolean;
+    lo: number;
+    hi: number;
+    factorStep: number;
+    onFactorChange: (v: number) => void;
+}> = ({inline, lo, hi, factorStep, onFactorChange}) => {
+    const factor = useFeaAnimationStore((s) => s.factor);
+    return (
+        <div className={inline ? "flex items-center gap-2 w-40 shrink-0" : "flex items-center gap-2 flex-1 min-w-0"}>
+            <input
+                type="range"
+                min={lo}
+                max={hi}
+                step={factorStep}
+                value={factor}
+                onChange={(e) => onFactorChange(parseFloat(e.target.value))}
+                className="min-w-0 flex-1 h-2 rounded-lg appearance-none cursor-pointer accent-blue-700 bg-blue-700/30"
+            />
+            <div className="shrink-0 text-white text-sm font-mono w-12 text-center">
+                {factor.toFixed(2)}
+            </div>
+        </div>
+    );
+};
+
 export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultControlsOptions}> = ({onToggleData, display = {}}) => {
     const {layout = "panel", showWarpToggle = true, showBeamSolids = true, showColorToggle = false} = display;
     const inline = layout === "inline";
     const {
         range,
-        factor,
         period,
         isPlaying,
         stepIndex,
@@ -51,7 +78,33 @@ export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultCont
         envelopeMode,
         framePreload,
         resultColorsVisible,
-    } = useFeaAnimationStore();
+    } = useFeaAnimationStore(
+        useShallow((s) => ({
+            range: s.range,
+            period: s.period,
+            isPlaying: s.isPlaying,
+            stepIndex: s.stepIndex,
+            nSteps: s.nSteps,
+            sourceName: s.sourceName,
+            manifest: s.manifest,
+            fieldName: s.fieldName,
+            reduction: s.reduction,
+            colormap: s.colormap,
+            warpEnabled: s.warpEnabled,
+            scaleFactor: s.scaleFactor,
+            layer: s.layer,
+            ipReduction: s.ipReduction,
+            nodalAverage: s.nodalAverage,
+            beamSolidsVisible: s.beamSolidsVisible,
+            beamSolidsUnavailable: s.beamSolidsUnavailable,
+            beamSolidEdgesVisible: s.beamSolidEdgesVisible,
+            resultPointMarkersVisible: s.resultPointMarkersVisible,
+            timeHistory: s.timeHistory,
+            envelopeMode: s.envelopeMode,
+            framePreload: s.framePreload,
+            resultColorsVisible: s.resultColorsVisible,
+        })),
+    );
     // What the controls do: on this window's scene, or sent to the main window from a pop-out.
     const actions = useFeaControlActions();
     // The window of a pop-out has no canvas to export from.
@@ -325,20 +378,13 @@ export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultCont
                         )}
                     </div>
                 ) : (
-                    <div className={inline ? "flex items-center gap-2 w-40 shrink-0" : "flex items-center gap-2 flex-1 min-w-0"}>
-                        <input
-                            type="range"
-                            min={lo}
-                            max={hi}
-                            step={factorStep}
-                            value={factor}
-                            onChange={(e) => onFactorChange(parseFloat(e.target.value))}
-                            className="min-w-0 flex-1 h-2 rounded-lg appearance-none cursor-pointer accent-blue-700 bg-blue-700/30"
-                        />
-                        <div className="shrink-0 text-white text-sm font-mono w-12 text-center">
-                            {factor.toFixed(2)}
-                        </div>
-                    </div>
+                    <FeaFactorControl
+                        inline={inline}
+                        lo={lo}
+                        hi={hi}
+                        factorStep={factorStep}
+                        onFactorChange={onFactorChange}
+                    />
                 )}
             </div>
 

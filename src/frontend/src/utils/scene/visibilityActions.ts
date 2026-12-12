@@ -184,7 +184,7 @@ export function hasVisibilitySelection(): boolean {
     if (builderCellSelection()) return true;
     if (selectedTreeRows().length) return true;
     const v = activeViewport();
-    return !!v && [...v.selection()].length > 0;
+    return !!v && (typeof v.selectionCount === "function" ? v.selectionCount() > 0 : [...v.selection()].length > 0);
 }
 
 /** Is there anything for `showSelection`'s DISABLED check: a selection, or a memory of the last
