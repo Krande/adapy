@@ -24,12 +24,35 @@ const FACES: Readonly<Record<Family, readonly (readonly number[])[]>> = {
   tet: [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
 };
 
+/** Precomputed O(1) lookup table for mid-side local node index by `(a << 3) | b` (corners 0..7). */
+const MID_TABLE: Readonly<Record<ElementType, Int8Array | null>> = (() => {
+  const types: ElementType[] = ["hex8", "hex20", "wedge6", "wedge15", "pyramid5", "pyramid13", "tet4", "tet10"];
+  const out = {} as Record<ElementType, Int8Array | null>;
+  for (const t of types) {
+    if (NPE[t] === CORNERS[t]) {
+      out[t] = null;
+      continue;
+    }
+    const tbl = new Int8Array(64).fill(-1);
+    const edges = MID_EDGES.gmsh[t] ?? [];
+    const base = CORNERS[t];
+    for (let k = 0; k < edges.length; k++) {
+      const [x, y] = edges[k];
+      tbl[(x << 3) | y] = base + k;
+      tbl[(y << 3) | x] = base + k;
+    }
+    out[t] = tbl;
+  }
+  return out;
+})();
+
 /** The local node in the middle of the edge between local corners `a` and `b` (null on a linear
  *  element, or when a-b is not an edge). */
 export function midNode(type: ElementType, a: number, b: number): number | null {
-  if (NPE[type] === CORNERS[type]) return null;
-  const k = (MID_EDGES.gmsh[type] ?? []).findIndex(([x, y]) => (x === a && y === b) || (x === b && y === a));
-  return k < 0 ? null : CORNERS[type] + k;
+  const tbl = MID_TABLE[type];
+  if (!tbl) return null;
+  const v = tbl[(a << 3) | b];
+  return v < 0 ? null : v;
 }
 
 /** Partition cell id -> topology cell id, from the topology cells' `attrs.partition_id` (what the
@@ -91,6 +114,18 @@ interface SkinFace {
   readonly face: readonly number[];
 }
 
+const MESH_PANE_CELLS_CACHE = new WeakMap<MeshVol, MeshPaneCell[]>();
+
+/** Per meshed cell: its skin's triangles and the element edges on it, cached per `MeshVol`. */
+export function cachedMeshPaneCells(vol: MeshVol): MeshPaneCell[] {
+  let cells = MESH_PANE_CELLS_CACHE.get(vol);
+  if (!cells) {
+    cells = meshPaneCells(vol);
+    MESH_PANE_CELLS_CACHE.set(vol, cells);
+  }
+  return cells;
+}
+
 /** Per meshed cell: its skin's triangles and the element edges on it. */
 export function meshPaneCells(vol: MeshVol): MeshPaneCell[] {
   const byCell = new Map<number, MeshBlock[]>();
@@ -112,20 +147,48 @@ export function meshPaneCells(vol: MeshVol): MeshPaneCell[] {
   return out;
 }
 
+/** Canonical sorted BigInt key for a 3- or 4-corner face (zero array/string allocations). */
+function canonicalFaceKey(conn: Uint32Array | Int32Array | readonly number[], base: number, face: readonly number[]): bigint {
+  let a = conn[base + face[0]];
+  let b = conn[base + face[1]];
+  let c = conn[base + face[2]];
+  if (face.length === 3) {
+    if (a > b) { const t = a; a = b; b = t; }
+    if (b > c) { const t = b; b = c; c = t; }
+    if (a > b) { const t = a; a = b; b = t; }
+    return (BigInt(a) << 64n) | (BigInt(b) << 32n) | BigInt(c);
+  }
+  let d = conn[base + face[3]];
+  if (a > b) { const t = a; a = b; b = t; }
+  if (c > d) { const t = c; c = d; d = t; }
+  if (a > c) { const t = a; a = c; c = t; }
+  if (b > d) { const t = b; b = d; d = t; }
+  if (b > c) { const t = b; b = c; c = t; }
+  return (1n << 128n) | (BigInt(a) << 96n) | (BigInt(b) << 64n) | (BigInt(c) << 32n) | BigInt(d);
+}
+
 function cellSkin(blocks: readonly MeshBlock[]): SkinFace[] {
-  const seen = new Map<string, SkinFace | null>();
+  const seen = new Map<bigint, SkinFace | null>();
   for (const block of blocks) {
     const npe = NPE[block.type];
     const faces = FACES[familyOf(block.type)];
+    const conn = block.conn;
     for (let i = 0; i < block.count; i++) {
       const base = i * npe;
-      for (const face of faces) {
-        const key = face.map((k) => block.conn[base + k]).sort((x, y) => x - y).join(",");
-        seen.set(key, seen.has(key) ? null : { block, local: i, face });
+      for (let fi = 0; fi < faces.length; fi++) {
+        const face = faces[fi];
+        const key = canonicalFaceKey(conn, base, face);
+        const cur = seen.get(key);
+        if (cur === undefined) seen.set(key, { block, local: i, face });
+        else if (cur !== null) seen.set(key, null);
       }
     }
   }
-  return [...seen.values()].filter((f): f is SkinFace => f !== null);
+  const out: SkinFace[] = [];
+  for (const f of seen.values()) {
+    if (f !== null) out.push(f);
+  }
+  return out;
 }
 
 /** The global node of local node `k` of a face's element. */
@@ -135,34 +198,51 @@ const nodeOf = (f: SkinFace, k: number) => f.block.conn[f.local * NPE[f.block.ty
 function boundary(f: SkinFace): number[] {
   const out: number[] = [];
   const n = f.face.length;
+  const tbl = MID_TABLE[f.block.type];
+  const base = f.local * NPE[f.block.type];
+  const conn = f.block.conn;
   for (let j = 0; j < n; j++) {
     const a = f.face[j];
     const b = f.face[(j + 1) % n];
-    out.push(nodeOf(f, a));
-    const m = midNode(f.block.type, a, b);
-    if (m !== null) out.push(nodeOf(f, m));
+    out.push(conn[base + a]);
+    if (tbl) {
+      const m = tbl[(a << 3) | b];
+      if (m >= 0) out.push(conn[base + m]);
+    }
   }
   return out;
 }
 
+const EDGE_STRIDE = 67_108_864; // 2^26: fits two node IDs < 67M into an exact IEEE-754 integer
+
 function skinEdges(nodes: Float64Array, skin: readonly SkinFace[]): Float32Array {
-  const seen = new Set<string>();
+  const seen = new Set<number | bigint>();
   const seg: number[] = [];
-  const put = (a: number, b: number) => seg.push(nodes[a * 3], nodes[a * 3 + 1], nodes[a * 3 + 2], nodes[b * 3], nodes[b * 3 + 1], nodes[b * 3 + 2]);
-  for (const f of skin) {
+  const put = (a: number, b: number) => {
+    const oa = a * 3;
+    const ob = b * 3;
+    seg.push(nodes[oa], nodes[oa + 1], nodes[oa + 2], nodes[ob], nodes[ob + 1], nodes[ob + 2]);
+  };
+  for (let si = 0; si < skin.length; si++) {
+    const f = skin[si];
     const n = f.face.length;
+    const tbl = MID_TABLE[f.block.type];
+    const base = f.local * NPE[f.block.type];
+    const conn = f.block.conn;
     for (let j = 0; j < n; j++) {
       const a = f.face[j];
       const b = f.face[(j + 1) % n];
-      const ga = nodeOf(f, a);
-      const gb = nodeOf(f, b);
-      const key = ga < gb ? `${ga},${gb}` : `${gb},${ga}`;
+      const ga = conn[base + a];
+      const gb = conn[base + b];
+      const lo = ga < gb ? ga : gb;
+      const hi = ga < gb ? gb : ga;
+      const key: number | bigint = hi < EDGE_STRIDE ? lo * EDGE_STRIDE + hi : (BigInt(lo) << 32n) | BigInt(hi);
       if (seen.has(key)) continue;
       seen.add(key);
-      const m = midNode(f.block.type, a, b);
-      if (m === null) put(ga, gb);
+      const m = tbl ? tbl[(a << 3) | b] : -1;
+      if (m < 0) put(ga, gb);
       else {
-        const gm = nodeOf(f, m);
+        const gm = conn[base + m];
         put(ga, gm);
         put(gm, gb);
       }
@@ -199,16 +279,20 @@ function skinTriangles(nodes: Float64Array, skin: readonly SkinFace[]): {
   const lo: [number, number, number] = [Infinity, Infinity, Infinity];
   const hi: [number, number, number] = [-Infinity, -Infinity, -Infinity];
   const tri = (el: number, a: number, b: number, c: number) => {
-    for (const n of [a, b, c]) {
-      const x = nodes[n * 3], y = nodes[n * 3 + 1], z = nodes[n * 3 + 2];
-      out.push(x, y, z);
-      if (x < lo[0]) lo[0] = x;
-      if (y < lo[1]) lo[1] = y;
-      if (z < lo[2]) lo[2] = z;
-      if (x > hi[0]) hi[0] = x;
-      if (y > hi[1]) hi[1] = y;
-      if (z > hi[2]) hi[2] = z;
-    }
+    const oa = a * 3, ob = b * 3, oc = c * 3;
+    const ax = nodes[oa], ay = nodes[oa + 1], az = nodes[oa + 2];
+    const bx = nodes[ob], by = nodes[ob + 1], bz = nodes[ob + 2];
+    const cx = nodes[oc], cy = nodes[oc + 1], cz = nodes[oc + 2];
+    out.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    if (ax < lo[0]) lo[0] = ax; if (ax > hi[0]) hi[0] = ax;
+    if (ay < lo[1]) lo[1] = ay; if (ay > hi[1]) hi[1] = ay;
+    if (az < lo[2]) lo[2] = az; if (az > hi[2]) hi[2] = az;
+    if (bx < lo[0]) lo[0] = bx; if (bx > hi[0]) hi[0] = bx;
+    if (by < lo[1]) lo[1] = by; if (by > hi[1]) hi[1] = by;
+    if (bz < lo[2]) lo[2] = bz; if (bz > hi[2]) hi[2] = bz;
+    if (cx < lo[0]) lo[0] = cx; if (cx > hi[0]) hi[0] = cx;
+    if (cy < lo[1]) lo[1] = cy; if (cy > hi[1]) hi[1] = cy;
+    if (cz < lo[2]) lo[2] = cz; if (cz > hi[2]) hi[2] = cz;
     triEl.push(el);
   };
   for (const f of skin) {

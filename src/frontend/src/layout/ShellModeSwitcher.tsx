@@ -2,7 +2,7 @@
 // own toolbar (a plugin mode's `toolbar`). Each mode keeps its own arrangement of
 // panels, which the layout switches to with the mode (`./shellModes`).
 
-import React, {useSyncExternalStore} from "react";
+import React, {useMemo, useSyncExternalStore} from "react";
 
 import {disablePlugin, type AdaPluginContext} from "@/plugins/registry";
 import {makePluginContext} from "@/plugins/context";
@@ -26,9 +26,11 @@ import {
 
 /** The modes on offer (those whose `requires` holds), the active one and the switch, re-rendering on change. */
 export function useShellMode(): {modes: readonly ShellMode[]; active: string | null; setMode: (id: string) => boolean} {
-  useSyncExternalStore(subscribeShellModes, shellModesVersion, shellModesVersion);
-  useSyncExternalStore(subscribeModeAvailability, modeRequirementsVersion, modeRequirementsVersion);
-  return {modes: listShellModes().filter(modeAvailable), active: activeShellMode(), setMode: setShellMode};
+  const modesVer = useSyncExternalStore(subscribeShellModes, shellModesVersion, shellModesVersion);
+  const availVer = useSyncExternalStore(subscribeModeAvailability, modeRequirementsVersion, modeRequirementsVersion);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const modes = useMemo(() => listShellModes().filter(modeAvailable), [modesVer, availVer]);
+  return {modes, active: activeShellMode(), setMode: setShellMode};
 }
 
 export interface ShellModeSwitcherProps {

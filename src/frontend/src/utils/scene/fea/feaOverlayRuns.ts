@@ -13,6 +13,7 @@ import { useFeaAnimationStore } from "@/state/feaAnimationStore";
 import { useFeaCompareStore, type CompareItemKind, type FeaOverlayRunEntry } from "@/state/feaCompareStore";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import { parseGlb, primitiveSoup, walkNodes } from "@/topo/glb";
+import type { TopoIndex } from "@/topo/model";
 import { sourcesOf } from "@/topo/queries";
 import { readGlbMesh, type GlbMesh } from "@/utils/glb/glbMesh";
 import { cellIdOfName } from "@/utils/partition/studioPanes";
@@ -37,6 +38,62 @@ interface LoadedOverlay {
 }
 
 const activeOverlays = new Map<string, LoadedOverlay>();
+const plateToCellsCache = new WeakMap<TopoIndex, Map<string, number[]>>();
+const validIdsCache = new WeakMap<readonly string[], Set<string>>();
+
+function getPlateToCells(index: TopoIndex): Map<string, number[]> {
+  let map = plateToCellsCache.get(index);
+  if (map) return map;
+  map = new Map<string, number[]>();
+  for (const cell of index.model.cells) {
+    for (const s of sourcesOf(cell.attrs)) {
+      const k = s.trim().toLowerCase();
+      const arr = map.get(k);
+      if (arr) arr.push(cell.id);
+      else map.set(k, [cell.id]);
+    }
+    if (cell.name) {
+      const k = cell.name.trim().toLowerCase();
+      const arr = map.get(k);
+      if (arr) arr.push(cell.id);
+      else map.set(k, [cell.id]);
+    }
+  }
+  plateToCellsCache.set(index, map);
+  return map;
+}
+
+function getValidIdSet(ids: readonly string[]): Set<string> {
+  let set = validIdsCache.get(ids);
+  if (!set) {
+    set = new Set(ids);
+    validIdsCache.set(ids, set);
+  }
+  return set;
+}
+
+/** Fast appearance update for an already-mounted overlay layer without re-fetching or repainting.
+ *  Returns `true` if updated in-place, or `false` if the overlay is not yet mounted. */
+export function setOverlayRunAppearance(
+  id: string,
+  patch: { visible?: boolean; opacity?: number },
+): boolean {
+  const ov = activeOverlays.get(id);
+  if (!ov || !ov.meshLayer) return false;
+  if (patch.opacity !== undefined) {
+    ov.meshLayer.setOpacity(patch.opacity);
+    if (ov.edgeLayer) {
+      ov.edgeLayer.setOpacity(Math.min(0.6, patch.opacity));
+    }
+  }
+  if (patch.visible !== undefined) {
+    ov.meshLayer.setVisible(patch.visible);
+    if (ov.edgeLayer) {
+      ov.edgeLayer.setVisible(patch.visible);
+    }
+  }
+  return true;
+}
 
 const GEOMETRY_TINT: Record<Exclude<CompareItemKind, "result">, readonly [number, number, number]> = {
   input: [0.42, 0.56, 0.78],
@@ -346,25 +403,8 @@ export function resolveElementIdsForGeometry(pickedNames: readonly string[]): {
   const targetCells = new Set<number>();
   const labels: string[] = [];
 
-  // Pre-build a case-insensitive lookup of plate source names -> cell IDs so minor casing/whitespace
-  // differences never cause a miss.
-  const plateToCells = new Map<string, number[]>();
-  if (index) {
-    for (const cell of index.model.cells) {
-      for (const s of sourcesOf(cell.attrs)) {
-        const k = s.trim().toLowerCase();
-        const arr = plateToCells.get(k);
-        if (arr) arr.push(cell.id);
-        else plateToCells.set(k, [cell.id]);
-      }
-      if (cell.name) {
-        const k = cell.name.trim().toLowerCase();
-        const arr = plateToCells.get(k);
-        if (arr) arr.push(cell.id);
-        else plateToCells.set(k, [cell.id]);
-      }
-    }
-  }
+  // Pre-build (and WeakMap-cache per TopoIndex) a case-insensitive lookup of plate source names -> cell IDs.
+  const plateToCells = index ? getPlateToCells(index) : null;
 
   for (const rawName of pickedNames) {
     const directCell = cellIdOfName(rawName);
@@ -375,7 +415,7 @@ export function resolveElementIdsForGeometry(pickedNames: readonly string[]): {
     }
     const clean = rawName.trim();
     labels.push(clean);
-    const hits = plateToCells.get(clean.toLowerCase());
+    const hits = plateToCells?.get(clean.toLowerCase());
     if (hits) {
       for (const cid of hits) targetCells.add(cid);
     }
@@ -403,7 +443,7 @@ function matchObjectRefs(
   objects: { readonly model: string; readonly ids: readonly string[] } | null,
 ): { model: string; id: string }[] {
   if (!objects || !elemIds.length) return [];
-  const validIds = new Set(objects.ids);
+  const validIds = getValidIdSet(objects.ids);
   const refs: { model: string; id: string }[] = [];
   for (const eid of elemIds) {
     const eKey = `E${eid}`;

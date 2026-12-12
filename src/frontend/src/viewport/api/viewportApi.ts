@@ -128,6 +128,8 @@ export interface ViewportApi {
      *  for `core:show-complement`. Paired with `showComplement`; absent on a viewport that does
      *  not implement it. */
     hasHidden?(): boolean;
+    /** Optional O(|hidden|) lookup of hidden object IDs belonging to `model` (avoids scanning every object). */
+    hiddenIdsForModel?(model: string): ReadonlySet<string>;
     /** Hide `refs` (one undo step where the viewport has undo); the selection is cleared, as its
      *  highlight would keep drawing what was hidden. */
     hide(refs: Iterable<ObjectRef>): void;
