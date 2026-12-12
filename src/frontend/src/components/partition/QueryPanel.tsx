@@ -9,7 +9,8 @@ import { coplanarFaces, diagnostics, facesBetweenCells, growByAngle, neighbourCe
 import { locatorOf } from "@/topo/model";
 import { refKey, type TopoKind, type TopoRef } from "@/topo/ref";
 import { useTopoSelection } from "@/topo/selectionStore";
-import { adjacency, assetName, copyReference, entityId, fmtPoint } from "@/utils/partition/reference";
+import { adjacency, assetName, copyReference, elementReferenceLine, entityId, fmtPoint } from "@/utils/partition/reference";
+import { MeshElementCard } from "@/components/info_box_selected_object/coreSections/partitionElement";
 import { TECHNIQUE_LABELS } from "@/utils/partition/technique";
 import { OUTCOME_SOURCE_LABELS } from "@/utils/partition/cellOutcome";
 import { cellOutcomeOf } from "@/state/partition/cellOutcomeContext";
@@ -32,10 +33,11 @@ export function selectionReference(): string | null {
     ...(it ? sel.filter((r) => r.owner === it.owner).map((r) => inputReferenceLine(it, r, compact)) : []),
     ...(at ? sel.filter((r) => r.owner === at.owner).map((r) => inputReferenceLine(at, r, compact)) : []),
   ];
-  if (!mine.length && !input.length) return null;
+  const elem = s.selectedElement ? [elementReferenceLine(s.doc?.name ?? assetName(s.key), s.index, s.selectedElement, compact)] : [];
+  if (!mine.length && !input.length && !elem.length) return null;
   const overrides = s.replay?.cells ?? new Map();
   const head = mine.length ? [copyReference(s.doc?.name ?? assetName(s.key), s.index, mine, (c) => cellTechnique(s.index!, overrides, c), compact)] : [];
-  return [...head, ...input].join("\n");
+  return [...head, ...input, ...elem].join("\n");
 }
 
 /** Put the selection's reference on the clipboard; returns what was copied. */
@@ -88,6 +90,7 @@ export default function QueryPanel() {
   const notes = usePartitionStore((s) => s.notes);
   const compactRefs = usePartitionStore((s) => s.compactRefs);
   const setCompactRefs = usePartitionStore((s) => s.setCompactRefs);
+  const selectedElement = usePartitionStore((s) => s.selectedElement);
   const [copied, setCopied] = useState<string | null>(null);
   const [angle, setAngle] = useState("20");
   const [find, setFind] = useState("");
@@ -130,7 +133,7 @@ export default function QueryPanel() {
         </label>
         <button
           className={btn}
-          disabled={!items.some((r) => r.owner === owner || r.owner === inputTopo?.owner || r.owner === adjustedTopo?.owner)}
+          disabled={!selectedElement && !items.some((r) => r.owner === owner || r.owner === inputTopo?.owner || r.owner === adjustedTopo?.owner)}
           onClick={() => void copySelectionReference().then(setCopied)}
           title="Copy a reference to the selection (Ctrl+Shift+C)"
           data-testid="copy-reference"
@@ -172,6 +175,11 @@ export default function QueryPanel() {
           )}
         </div>
       ) : null}      {copied ? <pre className="whitespace-pre-wrap bg-gray-900 rounded p-1 text-[11px] text-gray-200 select-all">{copied}</pre> : null}
+      {selectedElement ? (
+        <div className="rounded bg-gray-800/70 p-2" data-testid="query-mesh-element">
+          <MeshElementCard el={selectedElement} />
+        </div>
+      ) : null}
       {p && adj ? (
         <div className="flex flex-col gap-1 rounded bg-gray-800/70 p-2">
           <div className="text-sm font-semibold">{entityId(p)}</div>
@@ -239,8 +247,8 @@ export default function QueryPanel() {
             </div>
           ) : null}
         </div>
-      ) : ip ? null : (
-        <div className="text-gray-400">Pick a cell, face, edge or vertex (filter in the toolbar, Tab to cycle).</div>
+      ) : ip || selectedElement ? null : (
+        <div className="text-gray-400">Pick a cell, face, edge, vertex or mesh element (filter in the toolbar, Tab to cycle).</div>
       )}
       {selCells.length >= 2 ? (
         <button className={btn} onClick={() => sel("face", facesBetweenCells(index.model, selCells))}>

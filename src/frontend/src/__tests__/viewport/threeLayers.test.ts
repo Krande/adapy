@@ -139,3 +139,31 @@ test("blended sampling is linear without mipmaps, and an image on top is not dep
     assert.equal(texture.generateMipmaps, false);
     assert.equal(mesh.material.depthTest, false);
 });
+
+test("depthWrite: false overlays enter the blended pass and respect renderOrder so edges draw over quality triangles", () => {
+    const {root, overlays} = scene();
+    overlays.addMesh({
+        positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+        indices: new Uint32Array([0, 1, 2]),
+        color: [0.1, 0.6, 0.25],
+        depthWrite: false,
+        renderOrder: 20,
+    });
+    overlays.addLines({
+        segments: new Float32Array([0, 0, 0, 1, 0, 0]),
+        color: [0.08, 0.09, 0.11],
+        widthPx: 1,
+        depthWrite: false,
+        renderOrder: 60,
+    });
+    const mesh = root.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+    const lines = root.children[1] as LineSegments2;
+    assert.equal(mesh.material.transparent, true);
+    assert.equal(mesh.material.depthWrite, false);
+    assert.equal(mesh.material.polygonOffset, true);
+    assert.equal(mesh.renderOrder, 20);
+    assert.equal(lines.material.transparent, true);
+    assert.equal(lines.material.depthWrite, false);
+    assert.equal(lines.renderOrder, 60);
+    assert.ok(lines.renderOrder > mesh.renderOrder);
+});

@@ -28,7 +28,7 @@ import { keptByClips } from "@/topo/clipTool";
 import type { TopoCell, TopoIndex } from "@/topo/model";
 import type { MeshVol } from "@/utils/partition/meshVol";
 import { outcomeContextOf } from "@/state/partition/cellOutcomeContext";
-import { meshedCells, meshPaneBodies, meshPaneCells, mergedEdges, type MeshPaneCell } from "@/utils/partition/meshPane";
+import { elementSurfaceTriangles, elementWireframeEdges, meshedCells, meshPaneBodies, meshPaneCells, mergedEdges, pickMeshElements, type MeshElementHit, type MeshPaneCell } from "@/utils/partition/meshPane";
 import { cycleLabel, pickCandidates, pixelRay, rayHits, screenNearestEdge, screenNearestVertex, verticesOfEdges } from "@/topo/pick";
 import type { TopoKind, TopoRef, Vec3 } from "@/topo/ref";
 import { selectedIds, topoSelectionSlices, useTopoSelection } from "@/topo/selectionStore";
@@ -377,6 +377,8 @@ export function hideFromStudio(): void {
       vp.overlays("face-ops").clear();
       vp.overlays("quality").clear();
       vp.overlays("quality-pick").clear();
+      vp.overlays("element-pick").clear();
+      vp.overlays("element-hover").clear();
       vp.overlays("mesh-pane").clear();
       labelLayers.get(vp)?.remove();
       labelLayers.delete(vp);
@@ -499,7 +501,9 @@ function applyMeshPaneOverlays(): void {
   const cells = meshCellsOf(s.meshVol);
   if (next.edges) {
     const segments = mergedEdges(cells, (c) => !s.view.hidden.has(c));
-    if (segments.length) layer.addLines({ segments, color: MESH_EDGE_COLOUR, widthPx: 1, matrix, fitted: false, clipped: true, renderOrder: 60 }); // after the quality colours
+    // `depthWrite: false` keeps edges in the blended render-order pass (renderOrder 60) after the
+    // quality colour overlay (renderOrder 20..25), on both WebGPU and three.js.
+    if (segments.length) layer.addLines({ segments, color: MESH_EDGE_COLOUR, widthPx: 1, depthWrite: false, matrix, fitted: false, clipped: true, renderOrder: 60 });
   }
   if (next.ghost) {
     const meshed = meshedCells(s.meshVol);
@@ -518,12 +522,43 @@ function applyMeshPaneOverlays(): void {
   }
 }
 
+/** Highlight the selected and hovered finite element(s) in the Mesh pane (faces + bold edges). */
+function applyElementOverlays(): void {
+  for (const vp of apis()) {
+    vp.overlays("element-pick").clear();
+    vp.overlays("element-hover").clear();
+  }
+  const vp = apiOf("mesh");
+  const s = usePartitionStore.getState();
+  const off = shown?.offsets.mesh;
+  if (!vp || !shown || !s.meshVol || !off) return;
+  const matrix = translate(off);
+  const drawElem = (layerName: "element-pick" | "element-hover", el: number, color: readonly [number, number, number], edgeColor: readonly [number, number, number], opacity: number, widthPx: number, baseOrder: number) => {
+    const layer = vp.overlays(layerName);
+    const tris = elementSurfaceTriangles(s.meshVol!, el);
+    if (tris.length) {
+      layer.addMesh({ positions: tris, indices: Uint32Array.from({ length: tris.length / 3 }, (_, k) => k), color, opacity, onTop: true, matrix, fitted: false, renderOrder: baseOrder });
+    }
+    const edges = elementWireframeEdges(s.meshVol!, el);
+    if (edges.length) {
+      layer.addLines({ segments: edges, color: edgeColor, widthPx, onTop: true, matrix, fitted: false, renderOrder: baseOrder + 1 });
+    }
+  };
+  if (s.selectedElement) {
+    drawElem("element-pick", s.selectedElement.element, [0.08, 0.78, 1], [0.1, 0.95, 1], 0.5, 3, 70);
+  }
+  if (s.hoveredElement !== null && s.hoveredElement !== s.selectedElement?.element) {
+    drawElem("element-hover", s.hoveredElement, HOVER, HOVER, 0.25, 2.5, 68);
+  }
+}
+
 /** Edges, seeds, sweep arrows and the topology selection drawn over the partition pane; pane
  *  titles and id labels. */
 export function applyOverlays(): void {
   const vp = apiOf("partition");
   const s = usePartitionStore.getState();
   applyMeshPaneOverlays();
+  applyElementOverlays();
   const inputLabels = applyBodyTopoOverlays("input");
   const adjustedLabels = applyBodyTopoOverlays("adjusted");
   if (!vp || !shown || !s.index || s.index !== shown.index) {
@@ -1028,6 +1063,32 @@ function candidatesAt(vp: ViewportApi, x: number, y: number, kind: TopoKind): { 
   return best ? { topo: best.topo, list: best.list } : null;
 }
 
+/** Elements under (x, y) (CSS px in `vp`'s view) in the Mesh pane, nearest first, respecting hidden cells and clip planes. */
+function meshElementsAt(vp: ViewportApi, x: number, y: number): MeshElementHit[] {
+  const s = usePartitionStore.getState();
+  const off = shown?.offsets.mesh;
+  if (!shown || !s.meshVol || !off || apiOf("mesh") !== vp) return [];
+  const pose = vp.cameraPose();
+  if (!pose) return [];
+  const size = vp.projectToScreen(new Float32Array(3), 0, new Float32Array(3));
+  const ray = pixelRay(pose, x, y, size.width, size.height);
+  const origin: Vec3 = [ray.origin[0] - off[0], ray.origin[1] - off[1], ray.origin[2] - off[2]];
+  const planes = useSectionStore.getState().planes.filter((p) => p.enabled).map((p) => ({ normal: p.normal, constant: p.constant }));
+  const cells = meshCellsOf(s.meshVol);
+  const visibility = vp.hasHidden?.() !== false ? vp.objectVisibility() : null;
+  const visible = pickableCells(cells.map((c) => c.cell), { hidden: s.view.hidden, ghost: s.view.ghost, refOf: (c) => shown!.meshRefs.get(c), visibility });
+  return pickMeshElements(
+    cells,
+    origin,
+    ray.dir,
+    (c) => visible.has(c),
+    (p) => keptByClips([p[0] + off[0], p[1] + off[1], p[2] + off[2]], planes),
+  );
+}
+
+/** Pick-through cycle for mesh elements (Alt+click in Element mode). */
+let elemCycle: { hits: MeshElementHit[]; index: number } | null = null;
+
 /** The Alt key of the last press: a click (`topoClick`) does not carry it. */
 let lastPressAlt = false;
 /** Whether the last press added to the selection (Shift / Ctrl / Cmd). */
@@ -1048,6 +1109,38 @@ export function topoClick(vp: ViewportApi, x: number, y: number, additive: boole
   if (!shown || !s.index || s.index !== shown.index) return false;
   // "Partition cell: plane" waiting for a pick: the click is its input, not a selection.
   if (usePlaneCutStore.getState().picking && planeCutClick(vp, x, y)) return true;
+  // Element pick mode: raycast individual elements in the Mesh pane.
+  if (s.pickElement && s.meshVol && apiOf("mesh") === vp) {
+    const hits = meshElementsAt(vp, x, y);
+    if (hits.length) {
+      let hit = hits[0];
+      if (alt) {
+        const same = elemCycle && elemCycle.hits.length === hits.length && elemCycle.hits.every((h, i) => h.element === hits[i].element);
+        elemCycle = same ? { hits, index: (elemCycle!.index + 1) % hits.length } : { hits, index: 0 };
+        hit = elemCycle.hits[elemCycle.index];
+        usePartitionStore.setState({ pickNote: `${elemCycle.index + 1} of ${hits.length}: element E${hit.element} (C${hit.cell})` });
+      } else {
+        elemCycle = null;
+        usePartitionStore.setState({ pickNote: null });
+      }
+      s.selectElement(hit.element);
+      setQualityHighlight(null);
+      const off = shown.offsets.mesh!;
+      notifyViewportPick({
+        ref: shown.meshRefs.get(hit.cell) ?? null,
+        point: [hit.point[0] + off[0], hit.point[1] + off[1], hit.point[2] + off[2]],
+      });
+      return true;
+    }
+    elemCycle = null;
+    if (paneTargets) {
+      if (!additive && !alt) {
+        s.selectElement(null);
+        usePartitionStore.setState({ pickNote: null });
+      }
+      return true;
+    }
+  }
   // Empty space (nothing of this pane under the pointer): the selection is cleared, every kind.
   if (emptyClickClears(additive, alt, !!candidatesAt(vp, x, y, "solid"))) {
     cycle = null;
@@ -1196,11 +1289,34 @@ function hookHover(vp: ViewportApi): () => void {
   let raf = 0;
   let last: PointerEvent | null = null;
   let mine = false;
+  let mineElem = false;
   const run = () => {
     raf = 0;
     const e = last;
     if (!e) return;
+    const ps = usePartitionStore.getState();
     const sel = useTopoSelection.getState();
+    if (ps.pickElement) {
+      if (mine) {
+        sel.setHover(null);
+        mine = false;
+      }
+      if (e.buttons !== 0 || !shown || !ps.meshVol || apiOf("mesh") !== vp) {
+        if (mineElem) ps.setHoveredElement(null);
+        mineElem = false;
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const hit = meshElementsAt(vp, e.clientX - rect.left, e.clientY - rect.top)[0] ?? null;
+      ps.setHoveredElement(hit ? hit.element : null);
+      mineElem = !!hit;
+      return;
+    }
+    if (mineElem) {
+      ps.setHoveredElement(null);
+      mineElem = false;
+    }
+    if (paneTargets && apiOf("mesh") === vp) return;
     if (e.buttons !== 0 || sel.filter === "solid" || !shown) {
       if (mine) sel.setHover(null);
       mine = false;
@@ -1219,6 +1335,8 @@ function hookHover(vp: ViewportApi): () => void {
     last = null;
     if (mine) useTopoSelection.getState().setHover(null);
     mine = false;
+    if (mineElem) usePartitionStore.getState().setHoveredElement(null);
+    mineElem = false;
   };
   el.addEventListener("pointermove", move);
   el.addEventListener("pointerleave", leave);
@@ -1385,8 +1503,8 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
     for (const vp of new Set(ORDER.map(apiOf).filter((a): a is ViewportApi => !!a))) {
       const pane = ORDER.find((p) => apiOf(p) === vp)!;
       attached.push(hookClicks(vp, paneTargets?.[pane]?.scene));
+      attached.push(hookHover(vp));
       if (pane !== "mesh" || !paneTargets) {
-        attached.push(hookHover(vp));
         attached.push(hookBoxSelect(vp));
       }
     }
@@ -1436,6 +1554,7 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
         applyStyle();
         applyOverlays();
       } else if (s.labels !== prev.labels || s.labelsAll !== prev.labelsAll || s.show !== prev.show) applyOverlays();
+      else if (s.selectedElement !== prev.selectedElement || s.hoveredElement !== prev.hoveredElement) applyElementOverlays();
       if (s.frame && s.frame !== prev.frame) frame(s.frame.refs);
     }),
     useCreviceStore.subscribe(() => applyOverlays()),
@@ -1448,7 +1567,10 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
     useTopoSelection.subscribe((s, prev) => {
       if (s.items !== prev.items) onTopoSelection();
       else if (s.hover !== prev.hover) applyOverlays();
-      if (s.filter !== prev.filter) applyFilter();
+      if (s.filter !== prev.filter) {
+        usePartitionStore.getState().setPickElement(false);
+        applyFilter();
+      }
     }),
   );
   applyFilter();
@@ -1614,8 +1736,15 @@ export function setQualityOverlay(meshes: readonly QualityMesh[] | null, fadeBas
   const matrix = translate(t.offset);
   meshes.forEach((m, i) => {
     if (!m.tris.length) return;
-    layer.addMesh({ positions: m.tris, indices: Uint32Array.from({ length: m.tris.length / 3 }, (_, k) => k), color: m.color, opacity: m.opacity ?? 1, onTop: m.onTop ?? false, matrix, fitted: false, renderOrder: 20 + i, ...(m.depthWrite === false ? { depthWrite: false } : {}) });
+    layer.addMesh({ positions: m.tris, indices: Uint32Array.from({ length: m.tris.length / 3 }, (_, k) => k), color: m.color, opacity: m.opacity ?? 1, onTop: m.onTop ?? false, clipped: true, matrix, fitted: false, renderOrder: 20 + i, ...(m.depthWrite === false ? { depthWrite: false } : {}) });
   });
+  // Re-add mesh-pane element edges after the quality bins so older adacpp_render.wasm builds
+  // (which draw blended overlays in creation order when setInstanceRenderOrder is absent) still
+  // draw the edges on top of the quality colours.
+  if (t.pane === "mesh" && meshPaneDrawn?.edges) {
+    meshPaneDrawn = null;
+    applyMeshPaneOverlays();
+  }
 }
 
 /** One element highlighted over the quality pane (its own layer: the colouring is not redrawn). */

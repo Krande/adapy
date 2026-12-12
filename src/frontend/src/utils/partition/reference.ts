@@ -14,6 +14,7 @@
 import type { TopoIndex } from "@/topo/model";
 import { sourcesOf } from "@/topo/queries";
 import type { TopoRef, Vec3 } from "@/topo/ref";
+import type { MeshElementInfo } from "./meshQuality";
 
 export const ID_PREFIX = { solid: "C", face: "F", edge: "E", vertex: "V" } as const;
 
@@ -162,4 +163,18 @@ export function copyReference(
 export function assetName(key: string): string {
   const base = key.slice(key.lastIndexOf("/") + 1);
   return base.replace(/\.partition\.json$/i, "").replace(/\.[a-z0-9]+$/i, "");
+}
+
+/** A compact or full clipboard reference for a picked mesh element (with quality metrics). */
+export function elementReferenceLine(asset: string, index: TopoIndex | null, el: MeshElementInfo, compact = false): string {
+  const fmtQ = (v: number) => (Number.isFinite(v) ? String(+v.toPrecision(4)) : "—");
+  const plates = index?.cell(el.cell) ? sourcesOf(index.cell(el.cell)!.attrs) : [];
+  if (compact) {
+    const pStr = plates.length ? ` ${plates.map(shortBodyName).join(",")}` : "";
+    return `[${shortAssetName(asset)}] elem E${el.element} (${el.type}, C${el.cell}${pStr}) @${fmtPointCompact(el.centroid)} SJ=${fmtQ(el.sj)} AR=${fmtQ(el.ar)}${el.inverted ? " INVERTED" : ""}`;
+  }
+  const head = `partition ${asset}${index?.model.build ? ` build ${index.model.build}` : ""}:`;
+  const lbl = el.label !== null ? ` (label ${el.label})` : "";
+  const pStr = plates.length ? `, plate ${plates.join(", ")}` : "";
+  return `${head} element E${el.element}${lbl} (${el.type}, cell C${el.cell}${pStr}) at ${fmtPoint(el.centroid)} SJ ${fmtQ(el.sj)} AR ${fmtQ(el.ar)}${el.inverted ? " inverted" : ""}`;
 }

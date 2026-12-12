@@ -27,7 +27,7 @@ function makeLines(spec: OverlayLines): LineSegments2 {
         dashSize: spec.dashed?.dash ?? 1,
         gapSize: spec.dashed?.gap ?? 1,
         opacity,
-        transparent: opacity < 1 || !!spec.onTop,
+        transparent: opacity < 1 || !!spec.onTop || spec.depthWrite === false,
         depthTest: !spec.onTop,
         depthWrite: false,
         // In front of the faces they run along (a stiffener on its plate), not hidden in them.
@@ -41,9 +41,8 @@ function makeLines(spec: OverlayLines): LineSegments2 {
     }
     const lines = new LineSegments2(geom, material);
     if (spec.dashed) lines.computeLineDistances();
-    lines.renderOrder = 7;
+    lines.renderOrder = spec.onTop ? 20 + (onTopSeq++ % 100000) * 1e-5 : (spec.renderOrder ?? 7);
     if (spec.onTop) {
-        lines.renderOrder = 20 + (onTopSeq++ % 100000) * 1e-5;
         // The WebGPU viewport draws these with three.js over its image (its sprite pass): nothing of
         // the model can then hide them, which is what they ask for.
         lines.userData.__overlayPass = true;
@@ -67,7 +66,7 @@ function makePoints(spec: OverlayPoints): THREE.Points {
         size: spec.sizePx ?? 6,
         sizeAttenuation: false,
         opacity,
-        transparent: opacity < 1 || !!spec.onTop,
+        transparent: opacity < 1 || !!spec.onTop || spec.depthWrite === false,
         depthTest: !spec.onTop,
         depthWrite: false,
     });
@@ -76,7 +75,7 @@ function makePoints(spec: OverlayPoints): THREE.Points {
         material.color.setRGB(r, g, b);
     }
     const points = new THREE.Points(geom, material);
-    points.renderOrder = spec.onTop ? 20 + (onTopSeq++ % 100000) * 1e-5 : 7;
+    points.renderOrder = spec.onTop ? 20 + (onTopSeq++ % 100000) * 1e-5 : (spec.renderOrder ?? 7);
     if (spec.onTop) points.userData.__overlayPass = true;
     return points;
 }
@@ -91,16 +90,19 @@ function makeMesh(spec: OverlayMesh): THREE.Mesh {
         vertexColors: !!spec.colors,
         side: spec.frontOnly ? THREE.FrontSide : THREE.DoubleSide,
         opacity,
-        transparent: opacity < 1 || !!spec.onTop,
+        transparent: opacity < 1 || !!spec.onTop || spec.depthWrite === false,
         depthTest: !spec.onTop,
         depthWrite: false,
+        polygonOffset: !spec.onTop,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
     });
     if (!spec.colors) {
         const [r, g, b] = spec.color ?? [1, 1, 1];
         material.color.setRGB(r, g, b);
     }
     const mesh = new THREE.Mesh(geom, material);
-    mesh.renderOrder = spec.onTop ? 20 + (onTopSeq++ % 100000) * 1e-5 : 7;
+    mesh.renderOrder = spec.onTop ? 20 + (onTopSeq++ % 100000) * 1e-5 : (spec.renderOrder ?? 7);
     if (spec.onTop) mesh.userData.__overlayPass = true;
     return mesh;
 }
@@ -129,6 +131,7 @@ interface Item {
     colored: boolean;
     dashed: boolean;
     onTop: boolean;
+    noDepthWrite: boolean;
 }
 
 /** New line geometry with room for `capacity` segments. */
@@ -212,7 +215,7 @@ export function createThreeOverlayLayer(parent: () => THREE.Object3D | null, nam
         parent()?.add(obj);
         if (look.clipped) clipWithModel(obj);
         const handle = nextHandle++;
-        items.set(handle, {obj, kind, colored, dashed, onTop: !!look.onTop});
+        items.set(handle, {obj, kind, colored, dashed, onTop: !!look.onTop, noDepthWrite: look.depthWrite === false});
         requestRender();
         return handle;
     };
@@ -266,7 +269,7 @@ export function createThreeOverlayLayer(parent: () => THREE.Object3D | null, nam
             if (look.visible !== undefined) obj.visible = look.visible;
             if (look.opacity !== undefined) {
                 material.opacity = Math.max(0, Math.min(1, look.opacity));
-                const transparent = material.opacity < 1 || item.onTop;
+                const transparent = material.opacity < 1 || item.onTop || item.noDepthWrite;
                 if (material.transparent !== transparent) {
                     material.transparent = transparent;
                     material.needsUpdate = true;
