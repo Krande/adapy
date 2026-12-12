@@ -43,6 +43,8 @@ export const CORE_PANEL_IDS = {
   partition: "core:partition",
   /** FEM > Partition's query: the picked entity, its adjacency and locator, notes, diagnostics. */
   partitionQuery: "core:partition-query",
+  /** FEM > FEA Setup: assign boundary conditions, loads, couplings and export solver inputs. */
+  feaSetup: "core:fea-setup",
 } as const;
 
 export type CorePanelId = (typeof CORE_PANEL_IDS)[keyof typeof CORE_PANEL_IDS];

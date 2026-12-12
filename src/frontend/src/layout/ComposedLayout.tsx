@@ -42,7 +42,20 @@ import {
   subscribeShellModes,
   type ShellMode,
 } from "./shellModes";
-import {coreModeDef, withCoreBehaviour} from "./modes";
+import {coreModeDef, Mode, withCoreBehaviour} from "./modes";
+import {CORE_PANEL_IDS} from "./corePanelIds";
+import type {GridNode} from "./splitTree";
+
+/** Replace `from` panel id with `to` throughout a split tree (used to derive a companion FEA Setup grid). */
+function replacePanelInGrid(node: GridNode, from: string, to: string): GridNode {
+  if (node.kind === "viewport") return node;
+  if (node.kind === "group") {
+    const panels = node.panels.map((p) => (p === from ? to : p));
+    const active = node.active === from ? to : node.active;
+    return {...node, panels, active};
+  }
+  return {...node, children: node.children.map((c) => replacePanelInGrid(c, from, to))};
+}
 
 /** Which loaded models the active mode draws: lazy, as it reads the scene's stores. */
 const ModeSceneScope = React.lazy(() => import("./ModeSceneScope").then((m) => ({default: m.ModeSceneScope})));
@@ -89,6 +102,23 @@ export function shellModes(spec: UiShellSpec): ShellMode[] {
     open: m.open,
     ...(m.toolbarEnd && shellPlugin ? {shellToolbarEnd: m.toolbarEnd, shellPluginId: shellPlugin} : {}),
   }));
+  // If a composed shell offers FEM > Partition without yet declaring FEM > FEA Setup, include
+  // FEA Setup as its companion mode right after Partition so every shell can switch seamlessly.
+  const partIdx = mine.findIndex((m) => m.id === Mode.FemPartition);
+  if (partIdx >= 0 && !mine.some((m) => m.id === Mode.FemSetup)) {
+    const setupDef = coreModeDef(Mode.FemSetup)!;
+    const part = mine[partIdx];
+    mine.splice(partIdx + 1, 0, {
+      id: Mode.FemSetup,
+      label: setupDef.label,
+      hint: setupDef.hint,
+      group: setupDef.group,
+      order: part.order + 0.5,
+      behaviour: withCoreBehaviour(Mode.FemSetup, undefined),
+      toolbars: ["section"],
+      open: [CORE_PANEL_IDS.feaSetup, CORE_PANEL_IDS.objectInfo],
+    });
+  }
   const extra = spec.layout?.modeArrangements ?? {};
   const theirs: ShellMode[] = getPluginModes()
     .filter(({mode}) => !own.some((m) => m.id === mode.id))
@@ -184,6 +214,16 @@ export function installShell(spec: UiShellSpec | null, baseline?: ShellRegistrat
   setShellModes(modes, initialShellMode(modes, asked, readMode(spec.id), spec.layout?.defaultMode, switching));
   const byMode: Record<string, ClassicArrangement> = {};
   for (const m of spec.layout?.modes ?? []) byMode[m.id] = {grid: m.grid, open: m.open, docks: m.docks, cover: m.viewportCover};
+  // Companion FEA Setup arrangement for shells that declare FemPartition without FemSetup.
+  if (byMode[Mode.FemPartition] && !byMode[Mode.FemSetup]) {
+    const p = byMode[Mode.FemPartition];
+    byMode[Mode.FemSetup] = {
+      grid: p.grid ? replacePanelInGrid(p.grid, CORE_PANEL_IDS.partition, CORE_PANEL_IDS.feaSetup) : undefined,
+      open: [CORE_PANEL_IDS.feaSetup, CORE_PANEL_IDS.objectInfo],
+      docks: p.docks,
+      cover: p.cover,
+    };
+  }
   // A plugin's mode the shell has an arrangement for (it does not declare the mode itself).
   for (const [id, m] of Object.entries(spec.layout?.modeArrangements ?? {})) {
     if (!byMode[id]) byMode[id] = {grid: m.grid, open: m.open, docks: m.docks, cover: m.viewportCover};

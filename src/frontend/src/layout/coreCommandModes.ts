@@ -22,7 +22,7 @@ export interface CommandModes {
   readonly exceptModes?: readonly string[];
 }
 
-const notInPartition: CommandModes = { exceptModes: [Mode.FemPartition] };
+const notInPartition: CommandModes = { exceptModes: [Mode.FemPartition, Mode.FemSetup] };
 
 export const CORE_COMMAND_MODES: Readonly<Record<string, CommandModes>> = {
   [CORE_COMMAND_IDS.openFile]: notInPartition,

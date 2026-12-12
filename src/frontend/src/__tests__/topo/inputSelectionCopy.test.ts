@@ -15,9 +15,10 @@ const MODEL: TopoModel = {
   owner: "part:test",
   origin: "topo-glb",
   build: "abc123",
+  units: "m",
   cells: [
-    { id: 0, volume: 1, centroid: [0, 0, 0], point: [0, 0, 0], positions: new Float32Array(0), faceRanges: [], attrs: { sources: ["PREFIX_plateA"] } },
-    { id: 1, volume: 1, centroid: [1, 0, 0], point: [1, 0, 0], positions: new Float32Array(0), faceRanges: [], attrs: { sources: ["PREFIX_plateB"] } },
+    { id: 0, name: "cell:0", volume: 1, centroid: [0, 0, 0], point: [0, 0, 0], positions: new Float32Array(0), faceRanges: [], attrs: { sources: ["PREFIX_plateA"] } },
+    { id: 1, name: "cell:1", volume: 1, centroid: [1, 0, 0], point: [1, 0, 0], positions: new Float32Array(0), faceRanges: [], attrs: { sources: ["PREFIX_plateB"] } },
   ],
   faces: [],
   edges: [],

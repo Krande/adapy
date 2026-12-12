@@ -68,6 +68,7 @@ import { playbackClock } from "@/state/playbackClock";
 import { useRunConsoleStore } from "@/state/runConsoleStore";
 import { useTimelinePanelStore } from "@/state/animation/timelinePanelStore";
 import { usePartitionPanelStore } from "@/state/partition/partitionPanelStore";
+import { useFeaSetupPanelStore } from "@/state/feaSetup/feaSetupPanelStore";
 import { bindStoreFlag, watchStores } from "./bindings";
 import { CLASSIC_PRESET_ID, CLASSIC_ZONES } from "./layout";
 import type { PanelBinding, PanelBodyLoader, PanelPlacement, PanelProps, PanelSpec } from "./panel";
@@ -691,6 +692,23 @@ export function corePanelSpecs(): PanelSpec[] {
       ),
       capabilities: { fill: true },
       placement: column(151),
+    },
+    {
+      // FEM > FEA Setup (components/feaSetup): assign boundary conditions, loads and couplings on
+      // mesh entities or partitioned/adjusted geometry, with a unified viewport and solver export.
+      id: CORE_PANEL_IDS.feaSetup,
+      title: "FEA Setup",
+      hint: "Toggle the FEA setup panel (loads, boundary conditions, couplings)",
+      body: classicBody(CORE_PANEL_IDS.feaSetup),
+      content: classicContent(CORE_PANEL_IDS.feaSetup),
+      binding: bindStoreFlag(
+        useFeaSetupPanelStore,
+        (s) => s.panelOpen,
+        (open, s) => s.setPanelOpen(open),
+      ),
+      capabilities: { fill: true, keepAlive: true },
+      constraints: { requiresCanvas: true },
+      placement: column(152),
     },
   ];
 }

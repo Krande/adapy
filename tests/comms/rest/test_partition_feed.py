@@ -9,14 +9,17 @@ import pytest
 
 from ada.comms.rest.partition_feed import (
     EXCLUDES_SCHEMA,
+    FEA_SETUP_SCHEMA,
     FEED_ENV,
     FEEDBACK_SCHEMA,
     FeedError,
     feed_root,
     list_runs,
     read_excludes,
+    read_fea_setup,
     run_file,
     update_excludes,
+    write_fea_setup,
     write_feedback,
 )
 
@@ -172,3 +175,25 @@ def test_excludes_merge_by_entry_and_keep_others(tmp_path):
     for bad in ({"upsert": [{"match": "glob", "value": "x"}]}, {"upsert": "x"}, {"remove": [{"match": "name"}]}):
         with pytest.raises(FeedError):
             update_excludes(tmp_path, bad)
+
+
+def test_fea_setup_round_trip(tmp_path):
+    _run(tmp_path, "run-fea", [])
+    assert read_fea_setup(tmp_path, "run-fea") is None
+    payload = {
+        "schema": FEA_SETUP_SCHEMA,
+        "name": "joint-setup",
+        "bcs": [{"id": "bc-1", "name": "Base", "enabled": True}],
+        "loads": [],
+        "couplings": [],
+    }
+    saved = write_fea_setup(tmp_path, "run-fea", payload, user="dev")
+    assert saved["path"] == "runs/run-fea/fea_setup.json"
+    loaded = read_fea_setup(tmp_path, "run-fea")
+    assert loaded is not None
+    assert loaded["schema"] == FEA_SETUP_SCHEMA
+    assert loaded["runId"] == "run-fea"
+    assert loaded["updatedBy"] == "dev"
+    assert loaded["bcs"][0]["name"] == "Base"
+    with pytest.raises(FeedError):
+        write_fea_setup(tmp_path, "run-fea", {"schema": "wrong"})
