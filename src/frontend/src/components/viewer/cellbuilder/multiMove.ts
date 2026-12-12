@@ -132,3 +132,59 @@ export function movableWorldCentre(st: St, set: MovableSet): Vec3 {
     if (!Number.isFinite(min[0])) return [0, 0, 0];
     return [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
 }
+
+/** Translate every movable item in the current multi-selection along `axis` by `delta` in a
+ *  single undo transaction, using the same safe write order as a gizmo drag (`spaces ->
+ *  equipment -> openings -> refs`, plus whole loft members). Returns how many independent items
+ *  moved. */
+export function translateSelectionAlongAxis(axis: 0 | 1 | 2, delta: number): number {
+    if (!Number.isFinite(delta) || delta === 0) return 0;
+    const st = useCellBuilderStore.getState();
+    const set = movableSet(st);
+    const count = movableCount(set);
+    if (count === 0) return 0;
+
+    const vec: Vec3 = [0, 0, 0];
+    vec[axis] = delta;
+
+    // Write spaces first, then equipment, then openings, then refs (matching cellGizmo.ts),
+    // so global openings/equipment re-home against their moved space rather than its old position.
+    const rank = (item: {kind: "cell" | "ref"; id: string}): number => {
+        if (item.kind === "ref") return 3;
+        const k = st.cells[item.id]?.kind;
+        return k === "cell" ? 0 : k === "opening" ? 2 : 1;
+    };
+    const ordered = [
+        ...set.entries,
+        ...set.riderIds.map((id) => ({kind: "cell" as const, id})),
+    ].sort((a, b) => rank(a) - rank(b));
+
+    st.beginTransaction();
+    try {
+        for (const item of ordered) {
+            const cur = useCellBuilderStore.getState();
+            if (item.kind === "ref") {
+                const ref = cur.refs[item.id];
+                if (!ref) continue;
+                const origin: Vec3 = [ref.origin[0] + vec[0], ref.origin[1] + vec[1], ref.origin[2] + vec[2]];
+                cur.writeRef(item.id, {origin, size: ref.size});
+            } else {
+                const cell = cur.cells[item.id];
+                if (!cell) continue;
+                const origin: Vec3 = [cell.origin[0] + vec[0], cell.origin[1] + vec[1], cell.origin[2] + vec[2]];
+                cur.updateCell(item.id, {origin});
+            }
+        }
+        for (const member of set.loftMembers) {
+            useCellBuilderStore.getState().moveLoftMember(member, vec);
+        }
+        if (set.blockedRefIds.length) {
+            useCellBuilderStore
+                .getState()
+                .setToolHint(`${set.blockedRefIds.length} item${set.blockedRefIds.length > 1 ? "s" : ""} not moved`);
+        }
+    } finally {
+        useCellBuilderStore.getState().endTransaction();
+    }
+    return count;
+}

@@ -24,7 +24,10 @@ from __future__ import annotations
 
 import os
 import pathlib
+import sys
+import threading
 import uuid
+from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Callable, Iterator
@@ -36,6 +39,117 @@ if TYPE_CHECKING:
 
 #: ``(done, total)``: told by :func:`collect_ngeom_records` as it serializes each object.
 _RECORD_PROGRESS: ContextVar[Callable[[int, int], None] | None] = ContextVar("ada_ngeom_record_progress", default=None)
+
+#: Bounded thread-safe LRU of per-object encoded NGEOM blobs for unchanged beams & plates.
+_MAX_NGEOM_BLOBS = 16384 if sys.platform == "emscripten" else 65536
+_NGEOM_BLOB_LOCK = threading.RLock()
+_NGEOM_BLOB_CACHE: OrderedDict[tuple, tuple[bytes, str]] = OrderedDict()
+
+
+def clear_ngeom_blob_cache() -> None:
+    """Drop all cached per-object NGEOM blobs."""
+    with _NGEOM_BLOB_LOCK:
+        _NGEOM_BLOB_CACHE.clear()
+
+
+def _ngeom_cache_enabled() -> bool:
+    raw = os.environ.get("ADA_NGEOM_CACHE", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _is_unrotated_transforms(transforms: list[list[float]] | None) -> bool:
+    if transforms is None:
+        return True
+    if len(transforms) != 1:
+        return False
+    t = transforms[0]
+    return (
+        t[0] == 1.0
+        and t[5] == 1.0
+        and t[10] == 1.0
+        and t[1] == 0.0
+        and t[2] == 0.0
+        and t[4] == 0.0
+        and t[6] == 0.0
+        and t[8] == 0.0
+        and t[9] == 0.0
+    )
+
+
+def _ngeom_blob_key(obj, transforms: list[list[float]] | None, mesh_kinds: bool) -> tuple | None:
+    """Exact geometry key for plain straight Beams and polygonal Plates without booleans, or None."""
+    from ada.api.beams.base_bm import Beam
+    from ada.api.plates.base_pl import Plate
+    from ada.sections.categories import BaseTypes
+
+    obj_type = type(obj)
+    if obj_type is Beam:
+        if obj._booleans or not _is_unrotated_transforms(transforms):
+            return None
+        sec = obj.section
+        if sec is None or sec.type == BaseTypes.POLY:
+            return None
+        p1 = obj.n1.p
+        p2 = obj.n2.p
+        xv = obj.xvec
+        yv = obj.yvec
+        up = obj.up
+        e1 = obj.e1
+        e2 = obj.e2
+        sec_key = (
+            sec.name,
+            str(sec.type),
+            sec.h,
+            sec.w_top,
+            sec.w_btn,
+            sec.t_w,
+            sec.t_ftop,
+            sec.t_fbtn,
+            sec.r,
+            sec.wt,
+            getattr(sec, "r_inner", None),
+            getattr(sec, "sec_str", None),
+        )
+        return (
+            "beam",
+            str(obj.name),
+            (float(p1[0]), float(p1[1]), float(p1[2])),
+            (float(p2[0]), float(p2[1]), float(p2[2])),
+            (float(xv[0]), float(xv[1]), float(xv[2])),
+            (float(yv[0]), float(yv[1]), float(yv[2])),
+            (float(up[0]), float(up[1]), float(up[2])),
+            str(obj.justification),
+            None if e1 is None else (float(e1[0]), float(e1[1]), float(e1[2])),
+            None if e2 is None else (float(e2[0]), float(e2[1]), float(e2[2])),
+            sec_key,
+            bool(mesh_kinds),
+        )
+
+    if obj_type is Plate:
+        if obj._booleans:
+            return None
+        poly = obj.poly
+        if getattr(poly, "_radiis", None):
+            return None
+        segs = getattr(poly, "_segments", None)
+        if segs is not None and any(type(s).__name__ != "LineSegment" for s in segs):
+            return None
+        orig = poly.origin
+        norm = poly.normal
+        xdir = poly.xdir
+        return (
+            "plate",
+            str(obj.name),
+            tuple((float(pt[0]), float(pt[1])) for pt in poly.points2d),
+            (float(orig[0]), float(orig[1]), float(orig[2])),
+            (float(norm[0]), float(norm[1]), float(norm[2])),
+            (float(xdir[0]), float(xdir[1]), float(xdir[2])),
+            float(obj.t),
+            str(Config().geom_thickness_anchor),
+            bool(mesh_kinds),
+        )
+
+    return None
 
 
 @contextmanager
@@ -218,13 +332,33 @@ def collect_ngeom_records(
         total = len(objects)
         progress(0, total)
 
+    cache_on = _ngeom_cache_enabled()
+    # Most beams & plates have identity local placement and no geometry instance transforms, so
+    # they share their parent Part's world matrix. Resolve once per Part per walk.
+    part_transforms_cache: dict[int, list[list[float]] | None] = {}
     for done, obj in enumerate(objects):
         if progress is not None and done:
             progress(done, total)
         if isinstance(obj, MassPoint) and not include_mass_points:
             continue  # a concept, not a part -- the Python STEP / IFC writers skip these too
         n_objects += 1
-        transforms = _world_transforms(obj)
+        parent_obj = getattr(obj, "parent", None)
+        obj_place = getattr(obj, "_placement", None)
+        if (
+            parent_obj is not None
+            and obj_place is not None
+            and obj_place.parent is obj
+            and obj_place._is_local_identity()
+            and _geometry_transforms(obj) is None
+        ):
+            pid = id(parent_obj)
+            if pid in part_transforms_cache:
+                transforms = part_transforms_cache[pid]
+            else:
+                transforms = _world_transforms(obj)
+                part_transforms_cache[pid] = transforms
+        else:
+            transforms = _world_transforms(obj)
         if isinstance(obj, ShapeProxy):
             # A lazily-loaded shape already holds its body as an NGEOM buffer: hand it over as is
             # (no hydration, no re-encode), unless it is a bare curve -- the GLB has no lines.
@@ -234,6 +368,18 @@ def collect_ngeom_records(
                 records.append(
                     (str(obj.name), bytes(blob), _object_color_rgba(obj), transforms, _paths_for(obj, transforms))
                 )
+                owners.append(obj)
+                continue
+        blob_key = _ngeom_blob_key(obj, transforms, mesh_kinds) if cache_on else None
+        if blob_key is not None:
+            with _NGEOM_BLOB_LOCK:
+                cached_blob = _NGEOM_BLOB_CACHE.get(blob_key)
+                if cached_blob is not None:
+                    _NGEOM_BLOB_CACHE.move_to_end(blob_key)
+            if cached_blob is not None:
+                blob, kind_name = cached_blob
+                kinds[kind_name] = kinds.get(kind_name, 0) + 1
+                records.append((str(obj.name), blob, _object_color_rgba(obj), transforms, _paths_for(obj, transforms)))
                 owners.append(obj)
                 continue
         try:
@@ -250,7 +396,14 @@ def collect_ngeom_records(
             continue
         blob = enc.finish([(idx, str(obj.name))])
         inner = getattr(geom, "geometry", geom)
-        kinds[type(inner).__name__] = kinds.get(type(inner).__name__, 0) + 1
+        kind_name = type(inner).__name__
+        if blob_key is not None:
+            with _NGEOM_BLOB_LOCK:
+                _NGEOM_BLOB_CACHE[blob_key] = (blob, kind_name)
+                _NGEOM_BLOB_CACHE.move_to_end(blob_key)
+                while len(_NGEOM_BLOB_CACHE) > _MAX_NGEOM_BLOBS:
+                    _NGEOM_BLOB_CACHE.popitem(last=False)
+        kinds[kind_name] = kinds.get(kind_name, 0) + 1
         records.append((str(obj.name), blob, _object_color_rgba(obj), transforms, _paths_for(obj, transforms)))
         owners.append(obj)
 
@@ -499,6 +652,7 @@ def _add_design_extension(
     embed_metadata: bool = True,
     assembly_guid: str | None = None,
     asset_extras: dict | None = None,
+    mass_cache: dict | None = None,
 ) -> None:
     """Give a native GLB the design block of its ``ADA_EXT_data`` the Python writer gives its own.
 
@@ -530,7 +684,9 @@ def _add_design_extension(
     ada_ext = doc.setdefault("extensions", {}).setdefault("ADA_EXT_data", {})
     if not ada_ext.get("design_objects"):
         face_nodes = [n["name"] for n in doc.get("nodes", []) if "mesh" in n and n.get("name")]
-        design = build_design_data_extension(part, face_nodes=face_nodes, embed_metadata=embed_metadata)
+        design = build_design_data_extension(
+            part, face_nodes=face_nodes, embed_metadata=embed_metadata, mass_cache=mass_cache
+        )
         if _unit_scale(part) != 1.0 and design.fem_concepts is not None:
             logger.info("native NGEOM->GLB: FEM concepts left out of a model not in metres")
             design.fem_concepts = None

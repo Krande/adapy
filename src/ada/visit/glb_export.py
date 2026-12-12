@@ -183,6 +183,7 @@ _NATIVE_PARAM_FIELDS = {
     "embed_object_metadata",
     "embed_model_stats",
     "embed_procedural_doc",
+    "gltf_asset_extras_dict",
     "merge_meshes",
     "stream_from_ifc_store",
     "auto_sync_ifc_store",
@@ -391,8 +392,9 @@ def _finish_native(model, glb_path: pathlib.Path, params) -> None:
     params = params or RenderParams()
     extras: dict = {}
     conv = SceneConverter(model, params)
+    mass_cache: dict = {}
     if params.embed_model_stats:
-        stats = conv.build_model_stats()
+        stats = conv.build_model_stats(mass_cache=mass_cache)
         if stats is not None:
             extras["model_stats"] = stats
     if params.embed_procedural_doc:
@@ -413,6 +415,7 @@ def _finish_native(model, glb_path: pathlib.Path, params) -> None:
         embed_metadata=bool(params.embed_object_metadata),
         assembly_guid=guid,
         asset_extras=extras or None,
+        mass_cache=mass_cache,
     )
 
 

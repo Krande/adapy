@@ -220,7 +220,7 @@ class _Acc:
         return round(float(self.mass) / _KG_PER_TONNE, 4)
 
 
-def model_takeoff(part: "Part", *, source_name: str | None = None) -> dict:
+def model_takeoff(part: "Part", *, source_name: str | None = None, mass_cache: dict | None = None) -> dict:
     """Compute the discipline-organised quantity take-off for ``part``.
 
     ``part`` is a compiled :class:`ada.Part`/:class:`ada.Assembly` (the procedural
@@ -253,7 +253,18 @@ def model_takeoff(part: "Part", *, source_name: str | None = None) -> dict:
     beams_by_section: dict[str, dict] = {}
     for bm in part.get_all_physical_objects(by_type=ada.Beam):
         try:
-            cog, mass_kg = bm.get_cog_and_mass()
+            cached = mass_cache.get(id(bm)) if mass_cache is not None else None
+            if cached is not None:
+                cog, _vol, mass_kg = cached
+                if mass_kg is None:
+                    continue
+            else:
+                cog, eff_len = bm.offset_helper.get_cog_and_length()
+                vol = float(bm.section.properties.Ax) * float(eff_len)
+                rho = bm.material.model.rho
+                mass_kg = float(vol * rho)
+                if mass_cache is not None:
+                    mass_cache[id(bm)] = (cog, vol, mass_kg)
         except Exception:
             continue
         length = float(bm.length)
@@ -271,8 +282,17 @@ def model_takeoff(part: "Part", *, source_name: str | None = None) -> dict:
     for pl in part.get_all_physical_objects(by_type=ada.Plate):
         try:
             area = float(pl.poly.get_area())
-            mass_kg = float(pl.get_mass())
-            cog = pl.get_cog()
+            cached = mass_cache.get(id(pl)) if mass_cache is not None else None
+            if cached is not None:
+                cog, _vol, mass_kg = cached
+                if mass_kg is None:
+                    continue
+            else:
+                vol = float(pl.t) * area
+                mass_kg = float(vol * pl.material.model.rho)
+                cog = pl.get_cog()
+                if mass_cache is not None:
+                    mass_cache[id(pl)] = (cog, vol, mass_kg)
         except Exception:
             continue
         thk = round(float(pl.t), 6)

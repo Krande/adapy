@@ -11,6 +11,7 @@
 import {capabilities} from "@/services/capabilities";
 import type {ProceduralCompileResponse} from "@/services/viewerApi";
 import {
+  downloadBasename,
   downloadBytes,
   runProceduralIo,
   XLSX_MIME,
@@ -136,15 +137,16 @@ export const createExportImportSlice: CellBuilderSlice<ExportImportSlice> = (set
       const active = get().active;
       if (!active || get().xlsxBusy) return;
       const engine = get().selectedEngine;
+      const stem = downloadBasename(active.name || "", "procedural-model");
       await runExport(get, set, {
         label: "Export to Excel",
-        filename: `${active.name || "procedural-model"}.xlsx`,
+        filename: `${stem}.xlsx`,
         mime: XLSX_MIME,
         task: () => proceduralIoTask(get, "export_xlsx", { slug: engine }),
         browser: (route, doc) =>
           runInBrowser(
             "export_xlsx",
-            { doc, engine: route.engine, name: active.name || "procedural-model" },
+            { doc, engine: route.engine, name: stem },
             { engineId: route.engineId },
           ),
         worker: (scope, explicit) =>
@@ -157,7 +159,7 @@ export const createExportImportSlice: CellBuilderSlice<ExportImportSlice> = (set
     exportModel: async (format) => {
       const active = get().active;
       if (!active || get().xlsxBusy) return;
-      const name = active.name || "procedural-model";
+      const name = downloadBasename(active.name || "", "procedural-model");
       await runExport(get, set, {
         label:
           format === "ifc"

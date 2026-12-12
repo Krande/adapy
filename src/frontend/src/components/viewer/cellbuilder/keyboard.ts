@@ -473,8 +473,8 @@ export const onKeyDown = (ctx: CellBuilderScene, ev: KeyboardEvent) => {
         // move gizmo on them, so a drag places them. Bare D keeps its own meaning
         // (previous face/edge, F's partner): this is a NEW chord, not a move of that one.
         if (ev.shiftKey && k === "d" && builderPresence() !== "compare") {
-            const ids = st.duplicateSelection();
-            if (ids) {
+            const res = st.startDuplicate();
+            if (res) {
                 ev.preventDefault();
                 ev.stopPropagation();
             }

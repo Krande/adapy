@@ -230,12 +230,111 @@ test("duplicating a loft member's structure copy carries over origin, include an
   });
 });
 
-test("Shift+D wired through the keyboard handler duplicates the selection", () => {
+test("Shift+D on a space with riders opens the Duplicate panel; empty space duplicates immediately", () => {
   withModel(() => {
     const s1 = cellId("Space_01");
     st().selectItems([s1], "only");
     const before = Object.keys(st().cells).length;
     onKeyDown({} as never, key("d"));
+    assert.ok(st().duplicateDraft !== null, "space with equipment opens the Duplicate panel");
+    assert.equal(Object.keys(st().cells).length, before, "nothing copied until Apply");
+    const kinds = st().duplicateRiderKinds();
+    assert.deepEqual(kinds, [{ id: "equipments", label: "Equipments", count: 1, enabled: true }]);
+    // Untick Equipments -> only the space is copied
+    st().setDuplicateRiderEnabled("equipments", false);
+    const ids = st().applyDuplicate();
+    assert.equal(ids?.length, 1);
+    assert.equal(st().duplicateDraft, null);
     assert.equal(Object.keys(st().cells).length, before + 1);
+    // Now duplicate the newly created empty space (no riders) via Shift+D -> duplicates immediately
+    const beforeEmpty = Object.keys(st().cells).length;
+    onKeyDown({} as never, key("d"));
+    assert.equal(st().duplicateDraft, null, "empty space duplicates immediately without a panel");
+    assert.equal(Object.keys(st().cells).length, beforeEmpty + 1);
+  });
+});
+
+test("duplicating a space together with its opening and equipment retargets SPACE_NAME to the new space", () => {
+  withModel(() => {
+    const s1 = cellId("Space_01");
+    const e1 = cellId("Equipment_01");
+    st().insertOpeningOnFace(s1, 0, "door");
+    const opening = Object.values(st().cells).find((c) => c.kind === "opening")!;
+    st().selectItems([s1, e1, opening.id], "only");
+    const ids = st().duplicateSelection();
+    assert.equal(ids?.length, 3);
+    const newSpace = ids!.map((id) => st().cells[id]).find((c) => c.kind === "cell")!;
+    const newEq = ids!.map((id) => st().cells[id]).find((c) => c.kind === "equipment")!;
+    const newOp = ids!.map((id) => st().cells[id]).find((c) => c.kind === "opening")!;
+    assert.equal(newSpace.name, "Space_02");
+    assert.equal(newEq.params?.SPACE_NAME, "Space_02");
+    assert.equal(newOp.params?.SPACE_NAME, "Space_02");
+    // Originals stay on Space_01
+    assert.equal(st().cells[e1].params?.SPACE_NAME, "Space_01");
+    assert.equal(st().cells[opening.id].params?.SPACE_NAME, "Space_01");
+  });
+});
+
+test("duplicating a space together with a ref passes spaceNameMap to provider.duplicate", () => {
+  withModel(() => {
+    let seenMap: ReadonlyMap<string, string> | undefined;
+    const off = registerBuilderRefs({
+      owner: "dup-space-ref",
+      project: () => [{ key: "s1", name: "Sup1", kindLabel: "Support", origin: [0, 0, 0], size: [1, 1, 1], space: "Space_01" }],
+      write: () => true,
+      duplicate: (refs, ctx) => {
+        seenMap = ctx?.spaceNameMap;
+        return refs.map((r) => `${r.key}-copy`);
+      },
+    });
+    try {
+      const s1 = cellId("Space_01");
+      st().selectItems([s1, "dup-space-ref:s1"], "only");
+      st().duplicateSelection();
+      assert.ok(seenMap, "spaceNameMap handed to provider.duplicate");
+      assert.equal(seenMap!.get("Space_01"), "Space_02");
+    } finally {
+      off();
+    }
+  });
+});
+
+test("Duplicate panel carries ticked equipments, openings, and plugin duplicate riders in one undo step", async () => {
+  const { registerBuilderDuplicateRiders } = await import("@/plugins/builderDuplicateRiders");
+  withModel(() => {
+    const off = registerBuilderDuplicateRiders({
+      id: "supports",
+      label: "Supports",
+      count: (ctx) => (ctx.spaceNameMap.has("Space_01") ? 1 : 0),
+      apply: (ctx) => ({
+        ...ctx.docExtras,
+        supports: [{ NAME: "Sup_2", SPACE_NAME: ctx.spaceNameMap.get("Space_01") }],
+      }),
+    });
+    try {
+      const s1 = cellId("Space_01");
+      st().insertOpeningOnFace(s1, 0, "door");
+      st().selectItems([s1], "only");
+      assert.equal(st().openDuplicate(), true);
+      assert.deepEqual(
+        st().duplicateRiderKinds().map((k) => [k.id, k.count, k.enabled]),
+        [
+          ["equipments", 1, true],
+          ["openings", 1, true],
+          ["supports", 1, true],
+        ],
+      );
+      const past = st().past.length;
+      const ids = st().applyDuplicate();
+      assert.equal(ids?.length, 3, "space + equipment + opening");
+      assert.equal(st().past.length, past + 1, "one undo step");
+      const copies = ids!.map((id) => st().cells[id]);
+      const newSpace = copies.find((c) => c.kind === "cell")!;
+      assert.equal(copies.find((c) => c.kind === "equipment")!.params?.SPACE_NAME, newSpace.name);
+      assert.equal(copies.find((c) => c.kind === "opening")!.params?.SPACE_NAME, newSpace.name);
+      assert.deepEqual((st().docExtras as { supports?: unknown[] }).supports, [{ NAME: "Sup_2", SPACE_NAME: newSpace.name }]);
+    } finally {
+      off();
+    }
   });
 });

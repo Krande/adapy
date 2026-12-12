@@ -293,6 +293,11 @@ def _norm_detailing(detailing: str | None) -> str | None:
     return None if detailing == "none" else detailing
 
 
+#: Bumped whenever the compiled GLB's metadata schema changes in a way older cached GLBs
+#: cannot satisfy (v2: per-object mass/cog in ADA_EXT_data.design_objects[*].object_metadata).
+COMPILE_SCHEMA_VERSION = 2
+
+
 def compile_fingerprint(
     doc_hash: str,
     *,
@@ -312,6 +317,7 @@ def compile_fingerprint(
 
     det = _norm_detailing(detailing)
     payload = {
+        "schema": COMPILE_SCHEMA_VERSION,
         "doc": doc_hash,
         "engine": _norm_engine(engine),
         "lod": "detail" if lod == "detail" else "sim",

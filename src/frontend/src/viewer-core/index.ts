@@ -923,7 +923,12 @@
 //          it keeps today's `adapy-default`-only behaviour.
 //   1.49.0 Registry ownership (see PLUGIN_API_VERSION's 1.49.0 note): commands, viewport HUDs and
 //          job finishers stay with the owner that registered them.
-export const VIEWER_CORE_API_VERSION = "1.49.0";
+//   1.50.0 Additive: `registerBuilderDuplicateRiders` / `releaseBuilderDuplicateRiders` and
+//          `BuilderDuplicateRider` / `BuilderDuplicateRiderContext` on the root entry (the
+//          Duplicate panel's "Also copy" checkboxes for plugin-owned riders alongside Equipments
+//          and Openings); optional `context?.spaceNameMap` on `BuilderRefProvider.duplicate`;
+//          `kindToggles` always lists built-in kinds plus optional `extraKinds`.
+export const VIEWER_CORE_API_VERSION = "1.50.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —
@@ -1385,6 +1390,10 @@ export type { BuilderCellMenuContext, BuilderCellMenuItem, BuilderCellMenuItemPr
 // `builderMirrorRiders()` -- not part of the public surface, so it is not re-exported here.
 export { registerBuilderMirrorRiders, releaseBuilderMirrorRiders } from "@/plugins/builderMirrorRiders";
 export type { BuilderMirrorRider, BuilderMirrorRiderContext } from "@/plugins/registryTypes/scene";
+// Builder duplicate riders: same shape as mirror riders, for the Duplicate panel's "Also copy"
+// checkboxes (Modifications, Supports, Loads, ...).
+export { registerBuilderDuplicateRiders, releaseBuilderDuplicateRiders } from "@/plugins/builderDuplicateRiders";
+export type { BuilderDuplicateRider, BuilderDuplicateRiderContext } from "@/plugins/registryTypes/scene";
 export { isItemIncluded, itemIncludeState, setCellIncludeRule } from "@/utils/cellbuilder/include";
 export type { CellInclude, CellIncludeRule, IncludeState } from "@/utils/cellbuilder/include";
 export { refIncludeState } from "@/utils/cellbuilder/refInclude";

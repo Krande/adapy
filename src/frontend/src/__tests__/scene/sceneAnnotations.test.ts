@@ -13,6 +13,7 @@ import * as THREE from "three";
 await import("../fixtures/panelRealm");
 
 const SA = await import("@/utils/scene/sceneAnnotations");
+const { DEFAULT_LABEL_PIXEL_HEIGHT } = await import("@/utils/scene/labelDeclutter");
 const { useModelState } = await import("@/state/modelState");
 const { setActiveViewport } = await import("@/viewport/api/viewportApi");
 const { projectToView } = await import("@/viewport/api/billboards");
@@ -414,7 +415,11 @@ test("two labels at very different depths get the SAME pixel size -- the billboa
     );
     try {
       const heights = [...fv.rawLayer().values()].map((b) => b.height);
-      assert.deepEqual(heights.sort(), [12, 12], "both at the same default pixel height regardless of their very different depths");
+      assert.deepEqual(
+        heights.sort(),
+        [DEFAULT_LABEL_PIXEL_HEIGHT, DEFAULT_LABEL_PIXEL_HEIGHT],
+        "both at the same default pixel height regardless of their very different depths",
+      );
     } finally {
       off();
     }
