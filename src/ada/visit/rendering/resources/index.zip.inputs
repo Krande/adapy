@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 0681ce045f32df066ce39accab61fb42f11eb5ded3bc68458808095aa797f383
-bundle-sha256 7062d827410f5d1787fe9e1bdabee963164e7a7a18a9c782d6de2380fd7abafd
+inputs-sha256 b6e941b7c23883c8fd8576c0f4aaff3afb991967ffb313a580a1c412a9d7e6d4
+bundle-sha256 de08fc2959021f0a8ca2f25858919c3b8e035c8fe7971a1305ea6db2569e0109
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -251,7 +251,7 @@ src/frontend/src/components/convert/ExistingFilesPanel.tsx d0836f87ee418b6de1f2f
 src/frontend/src/components/convert/SerializerTessellatorSelect.tsx ec2153d51e47ba806dee23767bdc73929b68f9de
 src/frontend/src/components/convert/WorkerStatusBadge.tsx 1b5385edd529d443f296ea9de881d98c7870b493
 src/frontend/src/components/export/ExportDialog.tsx 028ede513a7fcfebb0cd566013005d0dd84da15b
-src/frontend/src/components/feaSetup/FeaSetupPanel.tsx 3035a536ed3ceb5effc6106ab4aa3e8ac904c487
+src/frontend/src/components/feaSetup/FeaSetupPanel.tsx c9ab2ca43c346f3eba819938a052bc8c2bb0b18f
 src/frontend/src/components/feaSetup/FeaSetupStage.tsx 2f72e40e74d8111ce7b60591b698c469964938de
 src/frontend/src/components/feaSetup/FeaSetupToolbar.tsx 12f4544d711cc382924bbf735036749fca840c0b
 src/frontend/src/components/feaSetup/FeaSetupViewport.tsx d2a301627c0f0b1fd47a073de88d42714b239157
@@ -455,7 +455,7 @@ src/frontend/src/components/simulations/RunConsole.tsx 9398d0654d142f9d63a7bdd21
 src/frontend/src/components/simulations/SchemaForm.tsx ef720cb46d1226d2a281efaf340b56f6c8b870bd
 src/frontend/src/components/simulations/SimulationsFrame.tsx c92075b531027d1f4c05b2a1b86955b47cdf6e0f
 src/frontend/src/components/simulations/SimulationsPanel.tsx bb42c960b26dda24445de2bc8e5651a18f1f7480
-src/frontend/src/components/simulations/fea/FeaObjectCard.tsx 7a65eddee7e773c85e1f389b6383fb0c8b997454
+src/frontend/src/components/simulations/fea/FeaObjectCard.tsx dc8a0ad4ccf9ef52eb128092e45148656eae0d46
 src/frontend/src/components/simulations/fea/FeaRunForm.tsx 9384bab1973dca2cd6944fa798c89d1bc8dc0c57
 src/frontend/src/components/storage/FieldPickerModal.tsx cc5f8723119c49a5a7b4a78a106fc4bf7da7bb5e
 src/frontend/src/components/storage/GitHistoryPanel.tsx 5dd173dd9870939b23b2707d41c40c873857979a
@@ -970,7 +970,7 @@ src/frontend/src/services/savedSceneStates.ts 7180fe20efb2431735192aa27e12bda972
 src/frontend/src/services/sidecarElementField.ts b75889874015cdf691dd9b0a976c5c065bb2ed6f
 src/frontend/src/services/simulations/activityFeed.ts a744288f87881747c3b87a27af25774ae4985845
 src/frontend/src/services/simulations/batchRows.ts 18c105107f4ca88e4970a804894258cea39f0c7b
-src/frontend/src/services/simulations/feaObject.ts d04191177fb7d73f1d7800c6c1b25ffb2c399258
+src/frontend/src/services/simulations/feaObject.ts 35d6afb02729aff12273e9e0b049197237e80aa4
 src/frontend/src/services/simulations/feaRunSetup.ts 380a52de5c7cb1f5f6c3a7fd649b8ab0a9518d85
 src/frontend/src/services/simulations/modeScope.ts 5af879d77169ffd1ca7ebfc26045f90e7ab417f6
 src/frontend/src/services/simulations/runFeaOn.ts 359a7fc53a463fa0c6d795ec072f5712fe82d389
@@ -1104,7 +1104,7 @@ src/frontend/src/state/externalModelsStore.ts 2350435a9d9a1cc99be55f413f3df16cc1
 src/frontend/src/state/feaAnimationStore.ts 00d2e2f42dbfcb2de172139f2ddaa1d4dc74b57b
 src/frontend/src/state/feaIsolationStore.ts f841a2d7420109456e5ad81fc082d62fb43b2400
 src/frontend/src/state/feaSetup/feaSetupPanelStore.ts 9a7116541fe1b8eee208ee2fc7ebee3acfbe747b
-src/frontend/src/state/feaSetup/feaSetupStore.ts 8e4667fe75cfe7cd915af69f87aee269d1bf07be
+src/frontend/src/state/feaSetup/feaSetupStore.ts a52003e77dd2269593ea1111f0657697dea40992
 src/frontend/src/state/femConceptsStore.ts aee42ddad88fe8fb9a1714a6eb9e3b23c3e8cec7
 src/frontend/src/state/galleryStore.ts 4781c69263a4e0988570cc066127e775af01a198
 src/frontend/src/state/groundGridStore.ts cd7f564966391eb5e63730946992b9f8a79723b5
@@ -1138,7 +1138,7 @@ src/frontend/src/state/partition/cellOutcomeContext.ts 01a68438503848b59f1c93780
 src/frontend/src/state/partition/creviceStore.ts fb9e9adde51ff6c5da58f5b4ac105122db7aad3c
 src/frontend/src/state/partition/faceOpsStore.ts 4be8cc4b30323f9a8b73b6b3cf247bf053b5cb9d
 src/frontend/src/state/partition/partitionPanelStore.ts 876e95cfb8ab76ac2452714447171dba9931e1c5
-src/frontend/src/state/partition/partitionStore.ts 4406ccabca712b8cf38fdcb566b3e7588ac08e77
+src/frontend/src/state/partition/partitionStore.ts 8e3b2a28ade3776ceecc754b30a99627c638eb45
 src/frontend/src/state/partition/planeCutStore.ts 29a176481e92500b0694390a20e04650b1335b05
 src/frontend/src/state/partition/traceStore.ts ef1c089f946d1b052bb017df05c0a70d0bc0a6e3
 src/frontend/src/state/perfStore.ts 7d7480618bfeb8ef33daaae80c3e66b6b87d8e5b
