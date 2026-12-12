@@ -176,6 +176,8 @@ export interface PartitionState {
     adjustedTopoGlb?: ArrayBuffer | Uint8Array | null;
     feed?: { runId: string; report: FeedReport | null } | null;
   }) => void;
+  /** Open a standalone volume mesh (e.g. from an `.adafea` FEA object without a partition GLB). */
+  openMeshOnly: (input: { key: string; name?: string; meshVol: ArrayBuffer | Uint8Array }) => void;
   close: () => void;
   addFeature: (f: Omit<JournalFeature, "id" | "enabled">) => void;
   setFeatureEnabled: (id: string, enabled: boolean) => void;
@@ -379,6 +381,27 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
           feed: feed ? { runId: feed.runId, report: feed.report, diff: null, against: null } : null,
           unresolved,
           replay: replayOver(opened, doc.journal),
+        });
+      } catch (e) {
+        set({ error: e instanceof Error ? e.message : String(e) });
+      }
+    },
+    openMeshOnly: ({ key, name, meshVol }) => {
+      try {
+        const decoded = decodeMeshVol(meshVol);
+        const label = name || key.slice(key.lastIndexOf("/") + 1).replace(/\.adafea$/i, "");
+        const doc = parsePartitionFile({ schema: "ada.hexpipe/partition-doc@1", name: label, journal: [], options: {}, result: {} }, label);
+        const keep = get();
+        set({
+          ...initial,
+          show: keep.show,
+          labels: keep.show.labels,
+          translucent: keep.translucent,
+          opacity: keep.opacity,
+          key,
+          doc,
+          meshVol: decoded,
+          meshVolError: null,
         });
       } catch (e) {
         set({ error: e instanceof Error ? e.message : String(e) });

@@ -11,6 +11,7 @@ import { create } from "zustand";
 
 import type { TopoIndex } from "@/topo/model";
 import { refKey, type TopoRef, type Vec3 } from "@/topo/ref";
+import type { FeaObject } from "@/services/simulations/feaObject";
 import { inputEntityId, type InputTopo } from "@/utils/partition/inputTopo";
 import { pushSnapshot, redoStep, undoStep, type HistoryStacks } from "@/utils/history/stack";
 import { uniqueMeshFaces } from "@/utils/feaSetup/resolveTargets";
@@ -43,6 +44,9 @@ export type FeaLoadInput = DistributiveOmit<FeaLoad, "id"> & { readonly id?: str
 export interface FeaSetupState {
   /** Which partition run / document key this setup belongs to (mirrors `usePartitionStore.key`). */
   sourceKey: string | null;
+  /** Currently open or saved ADA FEA object (`.adafea`) key & metadata, if any. */
+  activeFeaObjectKey: string | null;
+  activeFeaObject: FeaObject | null;
   doc: FeaSetupDoc;
   history: HistoryStacks<FeaSetupDoc>;
   dirty: boolean;
@@ -81,6 +85,7 @@ export interface FeaSetupState {
   loadJsonText: (text: string) => void;
   markSaved: (note?: string | null) => void;
   setNote: (note: string | null) => void;
+  setActiveFeaObject: (key: string | null, obj: FeaObject | null) => void;
 
   // --- View & picking ---
   setLayer: (layer: FeaViewLayer) => void;
@@ -221,6 +226,8 @@ export function buildMasterFromSelection(
 
 export const useFeaSetupStore = create<FeaSetupState>((set, get) => ({
   sourceKey: null,
+  activeFeaObjectKey: null,
+  activeFeaObject: null,
   doc: createEmptyFeaSetupDoc(),
   history: EMPTY_HISTORY,
   dirty: false,
@@ -288,6 +295,7 @@ export const useFeaSetupStore = create<FeaSetupState>((set, get) => ({
 
   markSaved: (note = "Saved") => set({ dirty: false, note }),
   setNote: (note) => set({ note }),
+  setActiveFeaObject: (key, obj) => set({ activeFeaObjectKey: key, activeFeaObject: obj }),
 
   setLayer: (layer) =>
     set((s) => {

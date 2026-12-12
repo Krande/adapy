@@ -1,14 +1,16 @@
-"""Vectorized Abaqus and Code_Aster solver runner for hexpipe meshes + FEA Setup documents.
+"""Vectorized Abaqus, Code_Aster, and Sestra solver runner for hexpipe meshes + FEA Setup documents.
 
 Reads a partition run's volume mesh (``mesh.vol.bin`` or ``mesh.npz``) and an
 ``ada.hexpipe/fea-setup@1`` (or ``ada.fem/model-setup@1``) setup document, resolves mesh and
-geometry targets, writes native Abaqus (``.inp``) and Code_Aster (``.med`` + ``.comm`` +
-``.export``) decks in vectorized NumPy/HDF5, executes the solvers, and extracts comparable
-engineering summaries (displacements, reaction force equilibrium, von Mises stress).
+geometry targets, writes native Abaqus (``.inp``), Code_Aster (``.med`` + ``.comm`` +
+``.export``), and Sestra/Sesam (``T1.FEM`` + ``sestra.inp``) decks in vectorized NumPy/HDF5,
+executes the solvers, and extracts comparable engineering summaries (displacements, reaction
+force equilibrium, von Mises stress).
 """
 
 from __future__ import annotations
 
+import datetime
 import json
 import math
 import os
@@ -1261,3 +1263,571 @@ def compare_solver_summaries(abq: dict[str, Any], ca: dict[str, Any]) -> dict[st
         "code_aster_rf_sum_n": [round(float(x), 2) for x in rf_c],
         "rf_rel_diff_pct": round(rf_rel_pct, 4),
     }
+
+
+# --- Sestra (Sesam) vectorized T1.FEM + sestra.inp writer, runner & R1.SIN extractor --------------
+
+
+def _sesam_e16(v: float | int) -> str:
+    fv = float(v)
+    if fv == 0.0:
+        fv = 0.0
+    return f"  {fv:<14.8E}" if fv >= 0.0 else f" {fv:<15.8E}"
+
+
+def _sesam_card(flag: str, rows: list[tuple[float | int | str, ...]]) -> str:
+    last = len(rows) - 1
+    parts = [f"{flag:<8}"]
+    for i, row in enumerate(rows):
+        parts.append("".join(x if isinstance(x, str) else _sesam_e16(x) for x in row))
+        parts.append("\n" if i == last else "\n        ")
+    return "".join(parts)
+
+
+def _sesam_solid_map() -> dict[str, tuple[int, Any]]:
+    from ada.fem.shapes.definitions import SolidShapes
+
+    return {
+        "hex20": (20, SolidShapes.HEX20),
+        "wedge15": (30, SolidShapes.WEDGE15),
+        "hex8": (21, SolidShapes.HEX8),
+        "wedge6": (32, SolidShapes.WEDGE),
+        "tet4": (33, SolidShapes.TETRA),
+        "tet10": (31, SolidShapes.TETRA10),
+    }
+
+
+def write_sestra_deck(
+    mesh: VolumeMesh,
+    setup: ResolvedSetup,
+    out_dir: pathlib.Path,
+    job_name: str = "node_ses",
+    supnr: int = 1,
+) -> tuple[pathlib.Path, pathlib.Path]:
+    """Write a complete, solver-ready Sesam ``<job_name>T1.FEM`` and ``sestra.inp`` deck."""
+    from ada.fem.formats.sesam.node_order import SESAM_ORDER
+    from ada.fem.formats.sesam.write.solid_sides import SESAM_SOLID_SIDES, side_code
+    from ada.fem.formats.sesam.write.templates import (
+        sestra_header_inp_str,
+        sestra_static_inp_str,
+        top_level_fem_str,
+    )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fem_path = out_dir / f"{job_name}T{supnr}.FEM"
+    sestra_inp_path = out_dir / "sestra.inp"
+
+    sesam_types = _sesam_solid_map()
+    for etype in mesh.blocks:
+        if etype not in sesam_types:
+            raise ValueError(f"Sestra does not support solid element type {etype!r}")
+
+    now = datetime.datetime.now()
+    date_str = now.strftime("%d-%b-%Y")
+    clock_str = now.strftime("%H:%M:%S")
+    user = "ada"
+
+    # Build contiguous internal element numbering 1..E sorted by external element id.
+    # Also prepare Sesam-ordered 1-based node connectivities per block.
+    all_eids_parts: list[np.ndarray] = []
+    block_records: list[tuple[str, int, Any, np.ndarray, np.ndarray]] = []
+    for etype, (eids, conn0, _cids) in mesh.blocks.items():
+        eltyp, shape = sesam_types[etype]
+        ses_conn1 = SESAM_ORDER.conn_to_format(shape, conn0) + 1
+        all_eids_parts.append(eids)
+        block_records.append((etype, eltyp, shape, eids, ses_conn1))
+
+    # Map external eid -> (internal elno 1..E, shape, ses_conn1_row)
+    flat_order: list[tuple[int, int, int]] = []  # (ext_eid, block_idx, row_idx)
+    for bi, (_et, _eltyp, _shape, eids, _sc) in enumerate(block_records):
+        for ri, eid in enumerate(eids):
+            flat_order.append((int(eid), bi, ri))
+    flat_order.sort(key=lambda t: t[0])
+    eid_to_internal: dict[int, tuple[int, Any, np.ndarray]] = {}
+    for elno, (ext_eid, bi, ri) in enumerate(flat_order, start=1):
+        _et, _eltyp, shape, _eids, ses_conn1 = block_records[bi]
+        eid_to_internal[ext_eid] = (elno, shape, ses_conn1[ri])
+
+    mat_name = _sanitise_name(str(setup.material.get("name", "STEEL_S355")), limit=32)
+    young = float(setup.material["E"])
+    nu = float(setup.material["nu"])
+    rho = float(setup.material["rho"])
+    sig_y = float(setup.material.get("sig_y", 355e6))
+
+    with open(fem_path, "w", encoding="ascii") as fh:
+        fh.write(top_level_fem_str.format(date_str=date_str, clock_str=clock_str, user=user, seltyp=float(supnr)))
+        fh.write(
+            "UNITS     5.00000000E+00  1.00000000E+00  1.00000000E+00  1.00000000E+00\n"
+            "          1.00000000E+00\n"
+        )
+        fh.write(_sesam_card("TDMATER", [(4, 1, 100 + len(mat_name), 0), (mat_name,)]))
+        fh.write(_sesam_card("MISOSEL", [(1, young, nu, rho), (0.0, 1.2e-5, 1, sig_y)]))
+
+        # Stream GNODE (solid continuum nodes: NDOF=3, ODOF=123) and GCOORD in chunks
+        n_nodes = mesh.n_nodes
+        chunk = 20_000
+        s_ndof = _sesam_e16(3)
+        s_odof = _sesam_e16(123)
+        for start in range(0, n_nodes, chunk):
+            end = min(start + chunk, n_nodes)
+            buf = [
+                f"GNODE   {_sesam_e16(i)}{_sesam_e16(i)}{s_ndof}{s_odof}\n"
+                for i in range(start + 1, end + 1)
+            ]
+            fh.writelines(buf)
+
+        xs, ys, zs = mesh.nodes[:, 0], mesh.nodes[:, 1], mesh.nodes[:, 2]
+        for start in range(0, n_nodes, chunk):
+            end = min(start + chunk, n_nodes)
+            buf = [
+                f"GCOORD  {_sesam_e16(i + 1)}{_sesam_e16(xs[i])}{_sesam_e16(ys[i])}{_sesam_e16(zs[i])}\n"
+                for i in range(start, end)
+            ]
+            fh.writelines(buf)
+
+        # Boundary conditions: BNBCD (FIX=1 fixed, FIX=2 prescribed displacement)
+        bc_codes: dict[int, list[int]] = {}
+        prescribed: dict[int, list[float]] = {}
+        for bc in setup.bcs:
+            dofs = bc.get("dofs", [True, True, True, False, False, False])
+            vals = bc.get("values", [0.0] * 6)
+            for n0 in bc["resolved"]["node_ids0"]:
+                nid = int(n0) + 1
+                codes = bc_codes.setdefault(nid, [0, 0, 0])
+                for d in range(3):
+                    if not dofs[d]:
+                        continue
+                    v = float(vals[d]) if d < len(vals) else 0.0
+                    if abs(v) > 1e-12:
+                        codes[d] = 2
+                        pvec = prescribed.setdefault(nid, [0.0, 0.0, 0.0])
+                        pvec[d] = v
+                    elif codes[d] == 0:
+                        codes[d] = 1
+
+        if bc_codes:
+            fh.writelines(
+                _sesam_card("BNBCD", [(nid, 3, c[0], c[1]), (c[2],)])
+                for nid, c in sorted(bc_codes.items())
+            )
+
+        # Elements: GELMNT1 in ascending internal ELNO=1..E order
+        s_zero = _sesam_e16(0)
+        for start in range(0, len(flat_order), chunk):
+            end = min(start + chunk, len(flat_order))
+            buf: list[str] = []
+            for offset, (ext_eid, bi, ri) in enumerate(flat_order[start:end], start=start + 1):
+                _et, eltyp, _shape, _eids, ses_conn1 = block_records[bi]
+                row_nids = ses_conn1[ri]
+                parts = [f"GELMNT1 {_sesam_e16(ext_eid)}{_sesam_e16(offset)}{_sesam_e16(eltyp)}{s_zero}\n"]
+                n_row = len(row_nids)
+                for k in range(0, n_row, 4):
+                    parts.append("        " + "".join(_sesam_e16(int(v)) for v in row_nids[k : k + 4]) + "\n")
+                buf.append("".join(parts))
+            fh.writelines(buf)
+
+        # GELREF1 in ascending internal ELNO=1..E order (MATNO=1, GEONO=0 for solid elements)
+        s_one = _sesam_e16(1)
+        tail_gelref = f"{s_one}{s_zero}{s_zero}\n        {s_zero}{s_zero}{s_zero}{s_zero}\n        {s_zero}{s_zero}{s_zero}{s_zero}\n"
+        for start in range(0, len(flat_order), chunk):
+            end = min(start + chunk, len(flat_order))
+            fh.writelines(f"GELREF1 {_sesam_e16(elno)}{tail_gelref}" for elno in range(start + 1, end + 1))
+
+        # Load cases: TDLOAD, BGRAV, BNLOAD, BEUSLO, BNDISPL
+        for lid, lc in enumerate(setup.load_cases, start=1):
+            lc_name = _sanitise_name(str(lc.get("name", f"LC{lid}")), limit=24)
+            fh.write(_sesam_card("TDLOAD", [(4, lid, 100 + len(lc_name), 0), (lc_name,)]))
+            lc_id = lc.get("id")
+
+            grav = np.zeros(3, dtype=np.float64)
+            has_grav = False
+            nodal_forces: dict[int, np.ndarray] = {}
+            beuslo_lines: list[str] = []
+
+            for ld in setup.loads:
+                if ld.get("loadCaseId") != lc_id:
+                    continue
+                kind = ld.get("kind")
+                if kind == "gravity":
+                    ax, ay, az = [float(x) for x in ld.get("accel", [0.0, 0.0, -9.81])]
+                    if math.hypot(ax, ay, az) > 1e-12:
+                        grav += np.array([ax, ay, az], dtype=np.float64)
+                        has_grav = True
+                elif kind == "nodal-force":
+                    nids0 = ld["resolved"]["node_ids0"]
+                    n_n = max(len(nids0), 1)
+                    div = float(n_n) if ld.get("mode", "total") == "total" else 1.0
+                    fvec = np.array([float(x) / div for x in ld.get("force", [0.0, 0.0, 0.0])], dtype=np.float64)
+                    if np.linalg.norm(fvec) > 1e-12:
+                        for n0 in nids0:
+                            nid = int(n0) + 1
+                            acc = nodal_forces.get(nid)
+                            if acc is None:
+                                nodal_forces[nid] = fvec.copy()
+                            else:
+                                acc += fvec
+                elif kind == "surface-pressure":
+                    p_val = float(ld["pressure"])
+                    for f in ld["resolved"]["faces"]:
+                        info = eid_to_internal.get(f.elem_id)
+                        if info is None:
+                            continue
+                        elno, shape, ses_row = info
+                        side_table = SESAM_SOLID_SIDES.get(shape)
+                        if not side_table:
+                            continue
+                        target_set = {n0 + 1 for n0 in f.face_nodes}
+                        matched_side: int | None = None
+                        matched_len = 0
+                        for s_idx, local_1based in enumerate(side_table, start=1):
+                            snodes = {int(ses_row[k - 1]) for k in local_1based}
+                            if snodes == target_set:
+                                matched_side = s_idx
+                                matched_len = len(local_1based)
+                                break
+                        if matched_side is not None:
+                            intensities = [p_val] * matched_len
+                            rows = [
+                                (lid, 1, 0, 0),
+                                (elno, matched_len, 0, side_code(shape, matched_side)),
+                                *[tuple(intensities[i : i + 4]) for i in range(0, len(intensities), 4)],
+                            ]
+                            beuslo_lines.append(_sesam_card("BEUSLO", rows))
+                elif kind == "surface-traction":
+                    tx, ty, tz = [float(x) for x in ld.get("traction", [0.0, 0.0, 0.0])]
+                    if math.hypot(tx, ty, tz) > 1e-12:
+                        total_area = max(float(ld["resolved"]["area"]), 1e-12)
+                        scale = 1.0 / total_area if ld.get("mode") == "total-force" else 1.0
+                        tvec = np.array([tx * scale, ty * scale, tz * scale], dtype=np.float64)
+                        for f in ld["resolved"]["faces"]:
+                            f_total = tvec * float(f.area)
+                            fn = f.face_nodes
+                            # Consistent nodal weights on quadratic/linear faces:
+                            # 8-node quad: corners -1/12, mid-sides +1/3; 6-node tri: corners 0, mid-sides 1/3; linear: 1/N
+                            if len(fn) == 8:
+                                weights = [-1.0 / 12.0] * 4 + [1.0 / 3.0] * 4
+                            elif len(fn) == 6:
+                                weights = [0.0] * 3 + [1.0 / 3.0] * 3
+                            else:
+                                weights = [1.0 / max(len(fn), 1)] * len(fn)
+                            for n0, w in zip(fn, weights):
+                                if abs(w) < 1e-15:
+                                    continue
+                                nid = int(n0) + 1
+                                acc = nodal_forces.get(nid)
+                                if acc is None:
+                                    nodal_forces[nid] = f_total * w
+                                else:
+                                    acc += f_total * w
+
+            if has_grav:
+                fh.write(_sesam_card("BGRAV", [(lid, 0, 0, 0), (float(grav[0]), float(grav[1]), float(grav[2]))]))
+            if nodal_forces:
+                fh.writelines(
+                    _sesam_card("BNLOAD", [(lid, 0, 0, 0), (nid, 3, float(fv[0]), float(fv[1])), (float(fv[2]),)])
+                    for nid, fv in sorted(nodal_forces.items())
+                )
+            if beuslo_lines:
+                fh.writelines(beuslo_lines)
+            if lid == 1 and prescribed:
+                fh.writelines(
+                    _sesam_card("BNDISPL", [(lid, 1, 0, 0), (nid, 3, pv[0], pv[1]), (pv[2],)])
+                    for nid, pv in sorted(prescribed.items())
+                )
+
+        fh.write("IEND                0.00            0.00            0.00            0.00\n")
+
+    sestra_text = sestra_header_inp_str.format(
+        date_str=date_str, clock_str=clock_str, user=user
+    ) + sestra_static_inp_str.format(name=job_name, supnr=supnr)
+    sestra_inp_path.write_text(sestra_text + "\n", encoding="ascii")
+    return fem_path, sestra_inp_path
+
+
+def _find_sestra_exe() -> pathlib.Path:
+    from ada.fem.formats.sesam.sesam_exe_locator import (
+        _find_latest_dnv_exe,
+        get_sestra_default_exe_path,
+    )
+
+    exe = get_sestra_default_exe_path()
+    if exe and pathlib.Path(exe).is_file():
+        return pathlib.Path(exe)
+    latest = _find_latest_dnv_exe("Sestra", "Sestra.exe", subdir="Bin")
+    if latest and pathlib.Path(latest).is_file():
+        return pathlib.Path(latest)
+    raise FileNotFoundError("Sestra executable (Sestra.exe) not found")
+
+
+def extract_sestra_sin_summary(
+    sin_path: pathlib.Path,
+    step_names: list[str] | None = None,
+) -> dict[str, Any]:
+    """Extract displacements, summed reaction forces, and solid von Mises stresses from ``R1.SIN``."""
+    from ada.fem.formats.sesam.results.derived_values import solid_von_mises
+    from ada.fem.formats.sesam.results.sin_reader import open_sin
+
+    steps_out: list[dict[str, Any]] = []
+    with open_sin(sin_path) as sin:
+        sin.index_cases = True
+        # Discover result case IDs from RDRESREF or RVNODDIS
+        cases: list[int] = []
+        if "RDRESREF" in sin.type_blocks:
+            for rec in sin.iter_records("RDRESREF"):
+                if len(rec) >= 1:
+                    ires = int(round(rec[0]))
+                    if ires > 0 and ires not in cases:
+                        cases.append(ires)
+        if not cases:
+            cases = [1]
+
+        # Reaction component descriptor map: irrea -> tuple of 1-based DOF indices (1=FX, 2=FY, 3=FZ, ...)
+        rdnodrea_map: dict[int, tuple[int, ...]] = {}
+        if "RDNODREA" in sin.type_blocks:
+            for rec in sin.iter_records("RDNODREA"):
+                if len(rec) >= 3:
+                    irrea = int(round(rec[0]))
+                    ncomp = int(round(rec[1]))
+                    if irrea > 0 and ncomp > 0:
+                        rdnodrea_map[irrea] = tuple(int(round(c)) for c in rec[2 : 2 + ncomp])
+
+        # Stress component descriptor map: irstrs -> tuple of stress component codes (1..6 = SXX..TYZ)
+        rdstress_map: dict[int, tuple[int, ...]] = {}
+        if "RDSTRESS" in sin.type_blocks:
+            for rec in sin.iter_records("RDSTRESS"):
+                if len(rec) >= 3:
+                    irstrs = int(round(rec[0]))
+                    ncomp = int(round(rec[1]))
+                    if irstrs > 0 and ncomp > 0:
+                        rdstress_map[irstrs] = tuple(int(round(c)) for c in rec[2 : 2 + ncomp])
+
+        for idx_c, ires in enumerate(cases):
+            sname = step_names[idx_c] if step_names and idx_c < len(step_names) else f"LC{ires}"
+
+            # Displacements (RVNODDIS: [nfield, ires, inod, irdva, itrans, U1, U2, U3, ...])
+            max_u = 0.0
+            max_u_node = -1
+            u_min = [0.0, 0.0, 0.0]
+            u_max = [0.0, 0.0, 0.0]
+            disp_arr = sin.gather_records("RVNODDIS", where_first_word=ires)
+            if disp_arr is not None and disp_arr.size > 0 and disp_arr.shape[1] >= 8:
+                u = disp_arr[:, 5:8]
+                nids = disp_arr[:, 2].astype(np.int64)
+                umag = np.linalg.norm(u, axis=1)
+                imax = int(np.argmax(umag))
+                max_u = float(umag[imax])
+                max_u_node = int(nids[imax])
+                u_min = [float(x) for x in np.min(u, axis=0)]
+                u_max = [float(x) for x in np.max(u, axis=0)]
+            elif "RVNODDIS" in sin.type_blocks:
+                u_rows = []
+                n_rows = []
+                for rec in sin.iter_records("RVNODDIS", where_first_word=ires):
+                    if len(rec) >= 7:
+                        n_rows.append(int(round(rec[1])))
+                        u_rows.append((rec[4], rec[5], rec[6]))
+                if u_rows:
+                    u = np.asarray(u_rows, dtype=np.float64)
+                    umag = np.linalg.norm(u, axis=1)
+                    imax = int(np.argmax(umag))
+                    max_u = float(umag[imax])
+                    max_u_node = int(n_rows[imax])
+                    u_min = [float(x) for x in np.min(u, axis=0)]
+                    u_max = [float(x) for x in np.max(u, axis=0)]
+
+            # Reaction forces (RVNODREA: rec = [ires, inod, irrea, irboc, itrans, F...])
+            rf_sum = np.zeros(3, dtype=np.float64)
+            if "RVNODREA" in sin.type_blocks:
+                rea_arr = sin.gather_records("RVNODREA", where_first_word=ires)
+                if rea_arr is not None and rea_arr.size > 0:
+                    # Group by irrea descriptor
+                    irreas = np.rint(rea_arr[:, 3]).astype(np.int64)
+                    for ir in np.unique(irreas):
+                        comps = rdnodrea_map.get(int(ir), (1, 2, 3))
+                        sub = rea_arr[irreas == ir]
+                        for ci, dof in enumerate(comps):
+                            if 1 <= dof <= 3 and 6 + ci < sub.shape[1]:
+                                rf_sum[dof - 1] += float(np.sum(sub[:, 6 + ci]))
+                else:
+                    for rec in sin.iter_records("RVNODREA", where_first_word=ires):
+                        if len(rec) < 6:
+                            continue
+                        ir = int(round(rec[2]))
+                        comps = rdnodrea_map.get(ir, (1, 2, 3))
+                        for ci, dof in enumerate(comps):
+                            if 1 <= dof <= 3 and 5 + ci < len(rec):
+                                rf_sum[dof - 1] += float(rec[5 + ci])
+
+            # Solid von Mises stresses (RVSTRESS: rec = [ires, iielno, ispalt, irstrs, s1..sN])
+            vmis_chunks: list[np.ndarray] = []
+            if "RVSTRESS" in sin.type_blocks:
+                str_arr = sin.gather_records("RVSTRESS", where_first_word=ires)
+                if str_arr is not None and str_arr.size > 0:
+                    ir_col = np.rint(str_arr[:, 4]).astype(np.int64)
+                    for ir in np.unique(ir_col):
+                        comps = rdstress_map.get(int(ir), (1, 2, 3, 4, 5, 6))
+                        ncomp = len(comps)
+                        if ncomp < 6 or not all(c in comps for c in (1, 2, 3, 4, 5, 6)):
+                            continue
+                        idx6 = [comps.index(c) for c in (1, 2, 3, 4, 5, 6)]
+                        sub = str_arr[ir_col == ir, 5:]
+                        npts = sub.shape[1] // ncomp
+                        if npts > 0:
+                            pts = sub[:, : npts * ncomp].reshape(-1, ncomp)[:, idx6]
+                            vmis_chunks.append(solid_von_mises(pts))
+                else:
+                    # Mixed element types (e.g. hex20 + wedge15) have ragged RVSTRESS widths
+                    by_ir: dict[int, list[np.ndarray]] = {}
+                    for rec in sin.iter_records("RVSTRESS", where_first_word=ires):
+                        if len(rec) < 10:
+                            continue
+                        ir = int(round(rec[3]))
+                        comps = rdstress_map.get(ir, (1, 2, 3, 4, 5, 6))
+                        ncomp = len(comps)
+                        if ncomp < 6:
+                            continue
+                        data_len = len(rec) - 4
+                        npts = data_len // ncomp
+                        if npts > 0:
+                            by_ir.setdefault(ir, []).append(
+                                np.asarray(rec[4 : 4 + npts * ncomp], dtype=np.float64).reshape(npts, ncomp)
+                            )
+                    for ir, mats in by_ir.items():
+                        comps = rdstress_map.get(ir, (1, 2, 3, 4, 5, 6))
+                        if all(c in comps for c in (1, 2, 3, 4, 5, 6)):
+                            idx6 = [comps.index(c) for c in (1, 2, 3, 4, 5, 6)]
+                            pts = np.vstack(mats)[:, idx6]
+                            vmis_chunks.append(solid_von_mises(pts))
+
+            if vmis_chunks:
+                vmis_all = np.concatenate(vmis_chunks)
+                max_vmis = float(np.max(vmis_all))
+                p99_vmis = float(np.percentile(vmis_all, 99.0))
+            else:
+                max_vmis = 0.0
+                p99_vmis = 0.0
+
+            steps_out.append(
+                {
+                    "step": sname,
+                    "max_u_m": max_u,
+                    "max_u_mm": max_u * 1000.0,
+                    "max_u_node": max_u_node,
+                    "u_min_m": u_min,
+                    "u_max_m": u_max,
+                    "rf_sum_n": [float(rf_sum[0]), float(rf_sum[1]), float(rf_sum[2])],
+                    "max_vmis_pa": max_vmis,
+                    "max_vmis_mpa": max_vmis / 1e6,
+                    "p99_vmis_mpa": p99_vmis / 1e6,
+                }
+            )
+    return {"steps": steps_out}
+
+
+def run_sestra_setup(
+    mesh: VolumeMesh,
+    setup: ResolvedSetup,
+    work_dir: pathlib.Path,
+    job_name: str = "node_ses",
+    supnr: int = 1,
+    progress: Callable[[str, float], None] | None = None,
+) -> dict[str, Any]:
+    """Write, run, and extract engineering summary from DNV Sestra (Sesam)."""
+    from ada.fem.formats.sesam.execute import check_sestra_run
+
+    t0 = time.perf_counter()
+    exe = _find_sestra_exe()
+    work_dir.mkdir(parents=True, exist_ok=True)
+    if progress:
+        progress("Sestra: writing T1.FEM deck and sestra.inp...", 0.1)
+    fem_path, sestra_inp_path = write_sestra_deck(mesh, setup, work_dir, job_name=job_name, supnr=supnr)
+    t_write = time.perf_counter() - t0
+
+    if progress:
+        progress(f"Sestra: solving {mesh.n_elements:,} elements ({mesh.n_nodes:,} nodes)...", 0.25)
+    t_solve0 = time.perf_counter()
+    cmd = [str(exe), "/dsf", f"{job_name}T100"]
+    proc = subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True)
+    t_solve = time.perf_counter() - t_solve0
+    check_sestra_run(work_dir)
+    if proc.returncode != 0:
+        raise RuntimeError(f"Sestra exited with code {proc.returncode}: {(proc.stderr or proc.stdout)[-800:]}")
+
+    sin_path = work_dir / f"{job_name}R{supnr}.SIN"
+    if not sin_path.is_file():
+        sin_candidates = sorted(work_dir.glob(f"{job_name}R*.SIN"))
+        if sin_candidates:
+            sin_path = sin_candidates[0]
+        else:
+            raise RuntimeError(f"Sestra completed without writing {sin_path.name}")
+
+    if progress:
+        progress(f"Sestra: extracting displacements, reactions, and stresses from {sin_path.name}...", 0.85)
+    lc_names = [str(lc.get("name", f"LC{i}")) for i, lc in enumerate(setup.load_cases, start=1)]
+    summary = extract_sestra_sin_summary(sin_path, step_names=lc_names)
+    summary.update(
+        {
+            "solver": "sestra",
+            "nodes": mesh.n_nodes,
+            "elements": mesh.n_elements,
+            "write_s": round(t_write, 2),
+            "solve_s": round(t_solve, 2),
+            "total_s": round(time.perf_counter() - t0, 2),
+            "fem": str(fem_path),
+            "sestra_inp": str(sestra_inp_path),
+            "sin": str(sin_path),
+        }
+    )
+    return summary
+
+
+def compare_all_solvers(solvers: Mapping[str, dict[str, Any]]) -> dict[str, Any]:
+    """Compare 2 or more solver summaries (Abaqus, Code_Aster, Sestra) against the first reference solver."""
+    names = [k for k in ("abaqus", "code_aster", "sestra") if k in solvers and solvers[k].get("steps")]
+    for k in solvers:
+        if k not in names and solvers[k].get("steps"):
+            names.append(k)
+    if len(names) < 2:
+        return {}
+
+    ref_name = names[0]
+    ref = solvers[ref_name]["steps"][0]
+    u_ref = float(ref["max_u_mm"])
+    p99_ref = float(ref["p99_vmis_mpa"])
+    vm_ref = float(ref["max_vmis_mpa"])
+    rf_ref = np.asarray(ref["rf_sum_n"], dtype=np.float64)
+    rf_norm = max(float(np.linalg.norm(rf_ref)), 1e-12)
+
+    out: dict[str, Any] = {"reference": ref_name, "solvers": names}
+    max_u_diff_pct = 0.0
+    max_rf_diff_pct = 0.0
+    pairs: dict[str, dict[str, Any]] = {}
+
+    for nm in names:
+        st = solvers[nm]["steps"][0]
+        u = float(st["max_u_mm"])
+        p99 = float(st["p99_vmis_mpa"])
+        vm = float(st["max_vmis_mpa"])
+        rf = np.asarray(st["rf_sum_n"], dtype=np.float64)
+        out[f"{nm}_max_u_mm"] = round(u, 4)
+        out[f"{nm}_p99_vmis_mpa"] = round(p99, 3)
+        out[f"{nm}_max_vmis_mpa"] = round(vm, 3)
+        out[f"{nm}_rf_sum_n"] = [round(float(x), 2) for x in rf]
+        if nm != ref_name:
+            u_pct = abs(u - u_ref) / max(abs(u_ref), 1e-12) * 100.0
+            p99_pct = abs(p99 - p99_ref) / max(abs(p99_ref), 1e-12) * 100.0
+            vm_pct = abs(vm - vm_ref) / max(abs(vm_ref), 1e-12) * 100.0
+            rf_pct = float(np.linalg.norm(rf - rf_ref)) / rf_norm * 100.0
+            max_u_diff_pct = max(max_u_diff_pct, u_pct)
+            max_rf_diff_pct = max(max_rf_diff_pct, rf_pct)
+            pairs[f"{ref_name}_vs_{nm}"] = {
+                "max_u_rel_diff_pct": round(u_pct, 3),
+                "p99_vmis_rel_diff_pct": round(p99_pct, 3),
+                "max_vmis_rel_diff_pct": round(vm_pct, 3),
+                "rf_rel_diff_pct": round(rf_pct, 4),
+            }
+
+    out["max_u_rel_diff_pct"] = round(max_u_diff_pct, 3)
+    out["rf_rel_diff_pct"] = round(max_rf_diff_pct, 4)
+    out["pairs"] = pairs
+    return out

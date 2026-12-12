@@ -10,11 +10,13 @@ import numpy as np
 
 from ada.fem.hexpipe.solve import (
     MESH_VOL_MAGIC,
+    compare_all_solvers,
     compare_solver_summaries,
     load_volume_mesh,
     resolve_setup,
     write_abaqus_deck,
     write_code_aster_deck,
+    write_sestra_deck,
 )
 
 
@@ -119,9 +121,33 @@ def test_load_resolve_and_write_abaqus_and_code_aster(tmp_path):
     assert "FORCE_NODALE=_F(GROUP_NO='LDN_1', FZ=-10000)" in comm_text
     assert "PESANTEUR=" in comm_text
 
+    fem_path, sestra_inp = write_sestra_deck(mesh, resolved, tmp_path / "ses", "cube_ses")
+    assert fem_path.exists() and sestra_inp.exists()
+    fem_text = fem_path.read_text(encoding="ascii")
+    assert "GNODE   " in fem_text
+    assert "GCOORD  " in fem_text
+    assert "GELMNT1 " in fem_text
+    assert "GELREF1 " in fem_text
+    assert "BNBCD   " in fem_text
+    assert "BGRAV   " in fem_text
+    assert "BNLOAD  " in fem_text
+    assert "IEND    " in fem_text
+    assert "INAM  cube_ses" in sestra_inp.read_text(encoding="ascii")
+
     cmp = compare_solver_summaries(
         {"steps": [{"max_u_mm": 1.000, "p99_vmis_mpa": 100.0, "max_vmis_mpa": 120.0, "rf_sum_n": [0.0, 0.0, 40000.0]}]},
         {"steps": [{"max_u_mm": 1.005, "p99_vmis_mpa": 101.0, "max_vmis_mpa": 121.0, "rf_sum_n": [0.0, 0.0, 40000.0]}]},
     )
     assert cmp["max_u_rel_diff_pct"] == 0.5
     assert cmp["rf_rel_diff_pct"] == 0.0
+
+    cmp3 = compare_all_solvers(
+        {
+            "abaqus": {"steps": [{"max_u_mm": 1.000, "p99_vmis_mpa": 100.0, "max_vmis_mpa": 120.0, "rf_sum_n": [0.0, 0.0, 40000.0]}]},
+            "code_aster": {"steps": [{"max_u_mm": 1.002, "p99_vmis_mpa": 101.0, "max_vmis_mpa": 121.0, "rf_sum_n": [0.0, 0.0, 40000.0]}]},
+            "sestra": {"steps": [{"max_u_mm": 1.001, "p99_vmis_mpa": 100.5, "max_vmis_mpa": 120.5, "rf_sum_n": [0.0, 0.0, 40000.0]}]},
+        }
+    )
+    assert cmp3["solvers"] == ["abaqus", "code_aster", "sestra"]
+    assert "abaqus_vs_sestra" in cmp3["pairs"]
+    assert cmp3["pairs"]["abaqus_vs_sestra"]["max_u_rel_diff_pct"] == 0.1

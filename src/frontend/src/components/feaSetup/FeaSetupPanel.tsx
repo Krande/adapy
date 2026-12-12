@@ -14,7 +14,17 @@ import type { ScopeUrl } from "@/services/api/client";
 import { filesApi } from "@/services/api/files";
 import { localBridgeApi, type BridgeRequest } from "@/services/api/localBridge";
 import { actionEnablement, findAction, lastFraction, statusText } from "@/services/localBridge/logic";
-import { feedRunOf, getFeaSetup, getFeaSolveSummary, putFeaSetup } from "@/services/partitionFeed";
+import { feedFile, feedRunOf, getFeaSetup, getFeaSolveSummary, putFeaSetup } from "@/services/partitionFeed";
+import {
+  getFeaObject,
+  listFeaObjects,
+  saveFeaObject,
+  type FeaObject,
+  type FeaObjectSummary,
+  type FeaPartitionRef,
+  type FeaSolverRunRecord,
+  type FeaSourceCadRef,
+} from "@/services/simulations/feaObject";
 import { useLocalBridgePolling, useLocalBridgeStore } from "@/state/localBridgeStore";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import { currentScope } from "@/utils/systems/systems";
@@ -828,7 +838,34 @@ interface FeaSolveResult {
   scope?: string;
   abaqus?: SolverRunSummary;
   code_aster?: SolverRunSummary;
-  comparison?: Record<string, number | number[]>;
+  sestra?: SolverRunSummary;
+  comparison?: Record<string, unknown>;
+}
+
+type SolverChoice = "all" | "both" | "abaqus" | "code_aster" | "sestra";
+
+const SOLVER_META: Record<"abaqus" | "code_aster" | "sestra", { label: string; ext: string }> = {
+  abaqus: { label: "Abaqus", ext: ".odb" },
+  code_aster: { label: "Code_Aster", ext: ".rmed" },
+  sestra: { label: "Sestra", ext: ".sin" },
+};
+
+function solveResultFromFeaObject(obj: FeaObject | null): FeaSolveResult | null {
+  if (!obj?.runs?.length) return null;
+  const out: FeaSolveResult = {};
+  for (const r of obj.runs) {
+    if (r.solver !== "abaqus" && r.solver !== "code_aster" && r.solver !== "sestra") continue;
+    const summary = (r.summary ?? {}) as { steps?: SolverStepSummary[]; solve_s?: number; total_s?: number };
+    out[r.solver] = {
+      solve_s: r.solve_s ?? summary.solve_s,
+      total_s: summary.total_s,
+      storage_key: r.result_key,
+      scope: r.scope,
+      size_bytes: r.size_bytes,
+      steps: summary.steps,
+    };
+  }
+  return out.abaqus || out.code_aster || out.sestra ? out : null;
 }
 
 function LocalBridgeSolveCard() {
@@ -837,7 +874,9 @@ function LocalBridgeSolveCard() {
   const bridgeErr = useLocalBridgeStore((s) => s.error);
   const runKey = usePartitionStore((s) => s.key);
   const runId = feedRunOf(runKey);
-  const [solver, setSolver] = useState<"both" | "abaqus" | "code_aster">("both");
+  const activeFeaObjectKey = useFeaSetupStore((s) => s.activeFeaObjectKey);
+  const activeFeaObject = useFeaSetupStore((s) => s.activeFeaObject);
+  const [solver, setSolver] = useState<SolverChoice>("all");
   const [cpus, setCpus] = useState(8);
   const [req, setReq] = useState<BridgeRequest | null>(null);
   const [savedSummary, setSavedSummary] = useState<FeaSolveResult | null>(null);
@@ -845,7 +884,7 @@ function LocalBridgeSolveCard() {
   const [openingKey, setOpeningKey] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  // Auto-load any previously saved solve summary (including uploaded .odb / .rmed keys) for this run.
+  // Auto-load any previously saved solve summary (including uploaded .odb / .rmed / .sin keys) for this run.
   useEffect(() => {
     setSavedSummary(null);
     if (!runId) return;
@@ -861,22 +900,39 @@ function LocalBridgeSolveCard() {
   }, [runId]);
 
   const action = "ada.fea.solve";
-  const enable = actionEnablement(clients, bridgeErr, action, runId ? null : "Open a partition feed run first");
+  const hasTarget = !!(runId || activeFeaObjectKey);
+  const enable = actionEnablement(clients, bridgeErr, action, hasTarget ? null : "Open an .adafea object or partition feed run first");
 
   const runSolve = async () => {
-    if (!runId) return;
+    if (!hasTarget) return;
     setErr(null);
     setBusy(true);
     try {
-      // Persist latest setup so the local bridge fetches up-to-date BCs & loads.
       const fea = useFeaSetupStore.getState();
+      const scope = (currentScope() || "shared") as ScopeUrl;
       const payload = JSON.parse(serialiseFeaSetupDoc({ ...fea.doc, runId })) as Record<string, unknown>;
-      await putFeaSetup(runId, payload);
+      if (runId) {
+        await putFeaSetup(runId, payload);
+      }
+      if (activeFeaObjectKey) {
+        const saved = await saveFeaObject(scope, { key: activeFeaObjectKey, fea_setup: payload });
+        fea.setActiveFeaObject(saved.key, saved.object);
+      }
       fea.markSaved("Saved before solve");
 
       const hit = findAction(clients, action);
-      const scope = currentScope() || "shared";
-      const started = await localBridgeApi.run(action, { run_id: runId, scope, upload_results: true, solver, cpus }, hit?.client.client_id);
+      const started = await localBridgeApi.run(
+        action,
+        {
+          ...(runId ? { run_id: runId } : {}),
+          ...(activeFeaObjectKey ? { fea_object_key: activeFeaObjectKey } : {}),
+          scope,
+          upload_results: true,
+          solver,
+          cpus,
+        },
+        hit?.client.client_id,
+      );
       setReq(started);
 
       let after = started.next;
@@ -890,6 +946,14 @@ function LocalBridgeSolveCard() {
       }
       if (cur.status === "done") {
         if (cur.result) setSavedSummary(cur.result as unknown as FeaSolveResult);
+        if (activeFeaObjectKey) {
+          try {
+            const refreshed = await getFeaObject(scope, activeFeaObjectKey);
+            useFeaSetupStore.getState().setActiveFeaObject(refreshed.key, refreshed.object);
+          } catch {
+            // ignore refresh failure
+          }
+        }
         useFeaSetupStore.getState().setNote(`Local FEA solve (${solver}) finished and uploaded results`);
       }
     } catch (e) {
@@ -923,7 +987,8 @@ function LocalBridgeSolveCard() {
     }
   };
 
-  const result = (req?.result as unknown as FeaSolveResult | null) ?? savedSummary;
+  const objSummary = useMemo(() => solveResultFromFeaObject(activeFeaObject), [activeFeaObject]);
+  const result = (req?.result as unknown as FeaSolveResult | null) ?? savedSummary ?? objSummary;
   const frac = req ? lastFraction(req.events) : null;
 
   return (
@@ -944,12 +1009,14 @@ function LocalBridgeSolveCard() {
               className={`${inp} col-span-2`}
               value={solver}
               disabled={busy}
-              onChange={(e) => setSolver(e.target.value as "both" | "abaqus" | "code_aster")}
+              onChange={(e) => setSolver(e.target.value as SolverChoice)}
               aria-label="Solver selection"
             >
+              <option value="all">All (Abaqus + Code_Aster + Sestra)</option>
               <option value="both">Both (Abaqus + Code_Aster)</option>
               <option value="abaqus">Abaqus/Standard</option>
               <option value="code_aster">Code_Aster</option>
+              <option value="sestra">Sestra (Sesam)</option>
             </select>
             <input
               type="number"
@@ -1006,21 +1073,21 @@ function LocalBridgeSolveCard() {
         </div>
       ) : null}
 
-      {result && (result.abaqus || result.code_aster) ? (
+      {result && (result.abaqus || result.code_aster || result.sestra) ? (
         <div className="rounded border border-emerald-700/60 bg-emerald-950/30 p-1.5 text-[11px] space-y-1.5" data-testid="fea-solve-results">
           <div className="font-semibold text-emerald-200">Solve Results</div>
-          {(["abaqus", "code_aster"] as const).map((k) => {
+          {(["abaqus", "code_aster", "sestra"] as const).map((k) => {
             const s = result[k];
             const st0 = s?.steps?.[0];
             if (!s || !st0) return null;
             const key = s.storage_key;
             const resScope = s.scope ?? result.scope ?? currentScope() ?? "shared";
-            const extLabel = k === "abaqus" ? ".odb" : ".rmed";
+            const meta = SOLVER_META[k];
             const mb = typeof s.size_bytes === "number" ? ` · ${(s.size_bytes / 1e6).toFixed(1)} MB` : "";
             return (
               <div key={k} className="rounded border border-gray-700/80 bg-gray-900/50 p-1.5 space-y-1">
                 <div className="text-gray-200">
-                  <span className="font-medium uppercase text-cyan-300">{k === "abaqus" ? "Abaqus" : "Code_Aster"}</span>:{" "}
+                  <span className="font-medium uppercase text-cyan-300">{meta.label}</span>:{" "}
                   max |U|={st0.max_u_mm?.toFixed(3)} mm · p99 σ_vM={st0.p99_vmis_mpa?.toFixed(1)} MPa · {s.solve_s}s{mb}
                 </div>
                 {key ? (
@@ -1033,7 +1100,7 @@ function LocalBridgeSolveCard() {
                       title={`Load ${key} in ADA Studio's FEM > Results mode`}
                       data-testid={`fea-open-${k}`}
                     >
-                      {openingKey === key ? "Opening…" : `Open ${extLabel} in Results`}
+                      {openingKey === key ? "Opening…" : `Open ${meta.ext} in Results`}
                     </button>
                     <button
                       type="button"
@@ -1042,20 +1109,380 @@ function LocalBridgeSolveCard() {
                       title={`Download ${key}`}
                       data-testid={`fea-download-${k}`}
                     >
-                      Download {extLabel}
+                      Download {meta.ext}
                     </button>
                   </div>
                 ) : null}
               </div>
             );
           })}
-          {result.comparison ? (
+          {result.comparison && typeof result.comparison.max_u_rel_diff_pct === "number" ? (
             <div className="text-emerald-300">
-              Δ max |U|: {String(result.comparison.max_u_rel_diff_pct)}% · Δ RF: {String(result.comparison.rf_rel_diff_pct)}%
+              Max Δ |U|: {String(result.comparison.max_u_rel_diff_pct)}% · Max Δ RF: {String(result.comparison.rf_rel_diff_pct)}%
             </div>
           ) : null}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+// --- ADA FEA Object (.adafea) Bar -----------------------------------------------------------------
+
+function FeaObjectBar() {
+  const scope = (currentScope() || "shared") as ScopeUrl;
+  const runKey = usePartitionStore((s) => s.key);
+  const runId = feedRunOf(runKey);
+  const activeKey = useFeaSetupStore((s) => s.activeFeaObjectKey);
+  const activeObj = useFeaSetupStore((s) => s.activeFeaObject);
+  const docName = useFeaSetupStore((s) => s.doc.name);
+
+  const [objects, setObjects] = useState<FeaObjectSummary[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [showSave, setShowSave] = useState(false);
+
+  const [saveName, setSaveName] = useState("");
+  const [sourceKind, setSourceKind] = useState<"file" | "provider">("file");
+  const [providerName, setProviderName] = useState("");
+  const [collection, setCollection] = useState("");
+  const [subject, setSubject] = useState("");
+  const [sourceRev, setSourceRev] = useState("");
+  const [sourceUrl, setSourceUrl] = useState("");
+
+  const refresh = async () => {
+    try {
+      setObjects(await listFeaObjects(scope));
+    } catch {
+      // ignore if scope has no objects yet
+    }
+  };
+
+  useEffect(() => {
+    void refresh();
+  }, [scope]);
+
+  const openObject = async (key: string) => {
+    if (!key) {
+      useFeaSetupStore.getState().setActiveFeaObject(null, null);
+      return;
+    }
+    setBusy("Opening .adafea…");
+    setErr(null);
+    try {
+      const { object } = await getFeaObject(scope, key);
+      const getOpt = (k?: string) => (k ? filesApi.getBlob(scope, k).catch(() => null) : Promise.resolve(null));
+      const topoKey = object.partition?.topo_key ?? object.source_cad?.partition_key;
+      const [meshBuf, meshGlbBuf, glbBuf, partDocBuf, inGlbBuf, inTopoBuf, adjGlbBuf, adjTopoBuf] = await Promise.all([
+        filesApi.getBlob(scope, object.mesh.key),
+        getOpt(object.mesh.glb_key),
+        getOpt(topoKey),
+        getOpt(object.partition?.partition_doc_key),
+        getOpt(object.source_cad?.input_glb_key),
+        getOpt(object.source_cad?.input_topo_key),
+        getOpt(object.source_cad?.adjusted_glb_key),
+        getOpt(object.source_cad?.adjusted_key),
+      ]);
+      const partJsonText = partDocBuf ? new TextDecoder().decode(partDocBuf) : null;
+      if (glbBuf) {
+        usePartitionStore.getState().open({
+          key,
+          partitionJson: partJsonText,
+          glb: glbBuf,
+          meshGlb: meshGlbBuf,
+          meshVol: meshBuf,
+          inputGlb: inGlbBuf,
+          adjustedGlb: adjGlbBuf,
+          inputTopoGlb: inTopoBuf,
+          adjustedTopoGlb: adjTopoBuf,
+        });
+      } else {
+        usePartitionStore.getState().openMeshOnly({ key, name: object.name, meshVol: meshBuf });
+      }
+      const fea = useFeaSetupStore.getState();
+      if (object.fea_setup) {
+        fea.loadDoc(parseFeaSetupDoc(object.fea_setup), {
+          sourceKey: key,
+          dirty: false,
+          note: `Opened ${object.name} (rev ${object.revision})`,
+        });
+      } else {
+        fea.syncSource(key, { name: object.name });
+      }
+      fea.setActiveFeaObject(key, object);
+      if (object.source_cad) {
+        setSourceKind(object.source_cad.kind);
+        setProviderName(object.source_cad.provider ?? "");
+        setCollection(object.source_cad.collection ?? "");
+        setSubject(object.source_cad.subject ?? "");
+        setSourceRev(object.source_cad.revision ?? "");
+        setSourceUrl(object.source_cad.url ?? "");
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const packageAndSave = async () => {
+    setBusy("Packaging .adafea…");
+    setErr(null);
+    try {
+      const fea = useFeaSetupStore.getState();
+      const name = (saveName || activeObj?.name || docName || runId || "fea_analysis").trim();
+      const slug = name.replace(/[^A-Za-z0-9_.-]+/g, "_").replace(/^_+|_+$/g, "") || "fea_analysis";
+      const folder = `fea-objects/${slug}`;
+      const targetKey = activeKey || `${folder}/${slug}.adafea`;
+
+      let meshKey = activeObj?.mesh.key ?? "";
+      let meshGlbKey = activeObj?.mesh.glb_key;
+      let cadKey = activeObj?.source_cad?.key;
+      let inputGlbKey = activeObj?.source_cad?.input_glb_key;
+      let inputTopoKey = activeObj?.source_cad?.input_topo_key;
+      let inputManifestKey = activeObj?.source_cad?.input_manifest_key;
+      let adjustedStepKey = activeObj?.source_cad?.adjusted_step_key;
+      let adjustedGlbKey = activeObj?.source_cad?.adjusted_glb_key;
+      let adjKey = activeObj?.source_cad?.adjusted_key;
+      let partKey = activeObj?.partition?.topo_key ?? activeObj?.source_cad?.partition_key;
+      let partDocKey = activeObj?.partition?.partition_doc_key;
+      let reportKey = activeObj?.partition?.report_key;
+      let coverage = activeObj?.partition?.coverage;
+      let cellCount = activeObj?.partition?.cell_count;
+      let build = activeObj?.partition?.build ?? usePartitionStore.getState().index?.model.build ?? undefined;
+      let existingRuns: FeaSolverRunRecord[] = activeObj?.runs ? [...activeObj.runs] : [];
+
+      if (runId) {
+        const copyFeed = async (feedName: string, destName: string, current?: string): Promise<string | undefined> => {
+          if (current) return current;
+          const buf = await feedFile(runId, feedName);
+          if (!buf) return undefined;
+          const dest = `${folder}/${destName}`;
+          await filesApi.putBlob(scope, dest, buf);
+          return dest;
+        };
+
+        if (!meshKey) {
+          const uploaded = await copyFeed("mesh.vol.bin", "mesh.vol.bin");
+          if (!uploaded) throw new Error(`Run ${runId} has no mesh.vol.bin to package`);
+          meshKey = uploaded;
+        }
+        meshGlbKey = await copyFeed("mesh.glb", "mesh.glb", meshGlbKey);
+        cadKey = (await copyFeed("input_all.step", "raw_input.step", cadKey)) ?? (await copyFeed("input.step", "raw_input.step", cadKey));
+        inputGlbKey = await copyFeed("input.glb", "input.glb", inputGlbKey);
+        inputTopoKey = await copyFeed("input_topo.glb", "input_topo.glb", inputTopoKey);
+        inputManifestKey = await copyFeed("input_all.json", "input_all.json", inputManifestKey);
+        adjustedStepKey = await copyFeed("input_regularised.step", "input_regularised.step", adjustedStepKey);
+        adjustedGlbKey = await copyFeed("input_adjusted.glb", "input_adjusted.glb", adjustedGlbKey);
+        adjKey = await copyFeed("input_adjusted_topo.glb", "input_adjusted_topo.glb", adjKey);
+        partKey = await copyFeed("topo.glb", "topo.glb", partKey);
+        partDocKey = await copyFeed("partition.json", "partition.json", partDocKey);
+        if (!reportKey) {
+          const repBuf = await feedFile(runId, "report.json");
+          if (repBuf) {
+            reportKey = `${folder}/report.json`;
+            await filesApi.putBlob(scope, reportKey, repBuf);
+            try {
+              const rep = JSON.parse(new TextDecoder().decode(repBuf)) as { coverage?: number; cells?: unknown[] };
+              if (typeof rep.coverage === "number") coverage = rep.coverage;
+              if (Array.isArray(rep.cells)) cellCount = rep.cells.length;
+            } catch {
+              // ignore non-JSON report
+            }
+          }
+        }
+        // Attach any existing feed solve results (.odb / .rmed / .sin) when packaging
+        const feedSummary = (await getFeaSolveSummary(runId).catch(() => null)) as FeaSolveResult | null;
+        if (feedSummary) {
+          const seen = new Set(existingRuns.map((r) => `${r.solver}:${r.result_key ?? ""}`));
+          for (const sk of ["abaqus", "code_aster", "sestra"] as const) {
+            const sr = feedSummary[sk];
+            if (!sr) continue;
+            const sig = `${sk}:${sr.storage_key ?? ""}`;
+            if (seen.has(sig)) continue;
+            existingRuns.push({
+              id: `${sk}-${slug}`,
+              solver: sk,
+              status: "done",
+              revision: activeObj?.revision ?? 1,
+              created_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+              result_key: sr.storage_key,
+              result_format: sk === "abaqus" ? "odb" : sk === "code_aster" ? "rmed" : "sin",
+              scope: sr.scope ?? scope,
+              size_bytes: sr.size_bytes,
+              solve_s: sr.solve_s,
+              summary: { steps: sr.steps ?? [], solve_s: sr.solve_s, total_s: sr.total_s },
+            });
+          }
+        }
+      }
+
+      if (!meshKey) throw new Error("Load a partition run or existing .adafea before saving.");
+
+      const sourceCad: FeaSourceCadRef = {
+        kind: sourceKind,
+        ...(cadKey ? { key: cadKey, format: "step" } : {}),
+        label: name,
+        ...(sourceKind === "provider" && providerName.trim() ? { provider: providerName.trim() } : {}),
+        ...(sourceKind === "provider" && collection.trim() ? { collection: collection.trim() } : {}),
+        ...(sourceKind === "provider" && subject.trim() ? { subject: subject.trim() } : {}),
+        ...(sourceKind === "provider" && sourceRev.trim() ? { revision: sourceRev.trim() } : {}),
+        ...(sourceUrl.trim() ? { url: sourceUrl.trim() } : {}),
+        ...(inputGlbKey ? { input_glb_key: inputGlbKey } : {}),
+        ...(inputTopoKey ? { input_topo_key: inputTopoKey } : {}),
+        ...(inputManifestKey ? { input_manifest_key: inputManifestKey } : {}),
+        ...(adjustedStepKey ? { adjusted_step_key: adjustedStepKey } : {}),
+        ...(adjustedGlbKey ? { adjusted_glb_key: adjustedGlbKey } : {}),
+        ...(partKey ? { partition_key: partKey } : {}),
+        ...(adjKey ? { adjusted_key: adjKey } : {}),
+        ...(runId ? { run_id: runId } : {}),
+      };
+
+      const partition: FeaPartitionRef | null =
+        partDocKey || partKey || reportKey
+          ? {
+              ...(partDocKey ? { partition_doc_key: partDocKey } : {}),
+              ...(partKey ? { topo_key: partKey } : {}),
+              ...(reportKey ? { report_key: reportKey } : {}),
+              ...(build ? { build } : {}),
+              ...(coverage !== undefined ? { coverage } : {}),
+              ...(cellCount !== undefined ? { cell_count: cellCount } : {}),
+              ...(runId ? { run_id: runId } : {}),
+            }
+          : null;
+
+      const setupPayload = JSON.parse(serialiseFeaSetupDoc({ ...fea.doc, name, runId })) as Record<string, unknown>;
+      const saved = await saveFeaObject(scope, {
+        key: targetKey,
+        name,
+        mesh_key: meshKey,
+        ...(meshGlbKey ? { mesh_glb_key: meshGlbKey } : {}),
+        setup: activeObj?.setup ?? {},
+        fea_setup: setupPayload,
+        source_cad: sourceCad,
+        partition,
+        runs: existingRuns,
+      });
+      fea.setActiveFeaObject(saved.key, saved.object);
+      fea.markSaved(`Saved ${saved.key} (rev ${saved.object.revision})`);
+      setShowSave(false);
+      await refresh();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="px-2 py-1.5 border-b border-gray-700 bg-gray-900/90 text-[11px] space-y-1" data-testid="fea-object-bar">
+      <div className="flex items-center gap-1">
+        <span className="text-gray-400 shrink-0 font-medium">FEA Object</span>
+        <select
+          className={`${inp} flex-1`}
+          value={activeKey ?? ""}
+          disabled={busy !== null}
+          onChange={(e) => void openObject(e.target.value)}
+          aria-label="Open ADA FEA Object"
+          data-testid="fea-object-select"
+        >
+          <option value="">— Select .adafea ({objects.length}) —</option>
+          {objects.map((o) => (
+            <option key={o.key} value={o.key}>
+              {o.name} (rev {o.revision}{o.run_count ? ` · ${o.solvers.join("/")}` : ""})
+            </option>
+          ))}
+        </select>
+        <button type="button" className={btn} disabled={busy !== null} onClick={() => void refresh()} title="Refresh .adafea list">
+          ↻
+        </button>
+        <button
+          type="button"
+          className={btnPrimary}
+          disabled={busy !== null}
+          onClick={() => {
+            if (!saveName) setSaveName(activeObj?.name || docName || runId || "fea_analysis");
+            setShowSave((v) => !v);
+          }}
+          title="Package raw CAD, mesh, FEA setup, and solver runs into an .adafea object"
+          data-testid="fea-object-package-toggle"
+        >
+          {activeKey ? "Update" : "Save .adafea"}
+        </button>
+      </div>
+
+      {activeObj?.source_cad ? (
+        <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-gray-300" data-testid="fea-object-provenance">
+          <span className="text-gray-400">CAD:</span>
+          {activeObj.source_cad.kind === "provider" && activeObj.source_cad.provider ? (
+            <span className="rounded bg-cyan-950/70 border border-cyan-700/70 px-1 text-cyan-200">
+              {activeObj.source_cad.provider}
+              {activeObj.source_cad.collection ? ` / ${activeObj.source_cad.collection}` : ""}
+              {activeObj.source_cad.subject ? ` / ${activeObj.source_cad.subject}` : ""}
+              {activeObj.source_cad.revision ? ` @ ${activeObj.source_cad.revision}` : ""}
+            </span>
+          ) : null}
+          {activeObj.source_cad.key ? (
+            <button
+              type="button"
+              className="text-cyan-300 hover:underline"
+              onClick={() =>
+                void filesApi.downloadBlob(scope, activeObj.source_cad!.key!, activeObj.source_cad!.key!.split("/").pop() || "raw.step")
+              }
+            >
+              {activeObj.source_cad.key.split("/").pop()}
+            </button>
+          ) : null}
+          {activeObj.source_cad.url ? (
+            <a href={activeObj.source_cad.url} target="_blank" rel="noreferrer" className="text-cyan-300 underline">
+              Source ↗
+            </a>
+          ) : null}
+        </div>
+      ) : null}
+
+      {showSave ? (
+        <div className="rounded border border-gray-700 bg-gray-800/70 p-1.5 space-y-1">
+          <input
+            className={inp}
+            value={saveName}
+            onChange={(e) => setSaveName(e.target.value)}
+            placeholder="Analysis name (e.g. structural_joint_validation)"
+            aria-label="FEA Object Name"
+          />
+          <div className="flex items-center gap-3 text-[10px] text-gray-300">
+            <span className="text-gray-400">Raw CAD source:</span>
+            <label className="flex items-center gap-1 cursor-pointer">
+              <input type="radio" checked={sourceKind === "file"} onChange={() => setSourceKind("file")} />
+              Local CAD file
+            </label>
+            <label className="flex items-center gap-1 cursor-pointer">
+              <input type="radio" checked={sourceKind === "provider"} onChange={() => setSourceKind("provider")} />
+              Geometry provider
+            </label>
+          </div>
+          {sourceKind === "provider" ? (
+            <div className="grid grid-cols-2 gap-1">
+              <input className={inp} value={providerName} onChange={(e) => setProviderName(e.target.value)} placeholder="Provider (e.g. pdms / vault)" />
+              <input className={inp} value={collection} onChange={(e) => setCollection(e.target.value)} placeholder="Collection / project" />
+              <input className={inp} value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Asset / subject ID" />
+              <input className={inp} value={sourceRev} onChange={(e) => setSourceRev(e.target.value)} placeholder="Revision" />
+              <input className={`${inp} col-span-2`} value={sourceUrl} onChange={(e) => setSourceUrl(e.target.value)} placeholder="Provider URL (optional)" />
+            </div>
+          ) : null}
+          <div className="flex justify-end gap-1">
+            <button type="button" className={btn} onClick={() => setShowSave(false)}>
+              Cancel
+            </button>
+            <button type="button" className={btnPrimary} disabled={busy !== null} onClick={() => void packageAndSave()} data-testid="fea-object-save-confirm">
+              {busy ?? "Save .adafea"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {busy && !showSave ? <div className="text-cyan-300">{busy}</div> : null}
+      {err ? <div className="text-red-300">{err}</div> : null}
     </div>
   );
 }
@@ -1155,6 +1582,9 @@ export default function FeaSetupPanel() {
 
       {/* Share the partition feed run selector directly inside FEA Setup */}
       <FeedBar />
+
+      {/* ADA FEA Object (.adafea): raw CAD provenance, volume mesh, setup, and solver runs */}
+      <FeaObjectBar />
 
       {/* Live viewport selection & geometry-to-mesh resolution banner */}
       <div className="px-2 py-1.5 border-b border-gray-700 bg-gray-800/60 text-[11px]" data-testid="fea-selection-banner">

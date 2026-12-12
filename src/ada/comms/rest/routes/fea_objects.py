@@ -1,20 +1,23 @@
-"""ADA Studio FEA objects (``ada.fea/analysis@1``, ``<name>.adafea``): save and export.
+"""ADA Studio FEA objects (``ada.fea/analysis@1``, ``<name>.adafea``): list, read, save, and export.
+
+``GET /scopes/{scope}/fea/objects``
+    List all ``.adafea`` objects in the scope with provenance, mesh, and solver run summaries.
+
+``GET /scopes/{scope}/fea/objects/{key}``
+    Read a single ``.adafea`` object by storage key.
 
 ``POST /scopes/{scope}/fea/objects``
-    ``{key, name?, mesh_key?, setup}``: save the object at ``key``. A new object gets its id here; an
-    existing one keeps its id, and its ``revision`` goes up when the settings or the mesh change. The
-    mesh's sha256 is taken from the stored mesh, so the object says which mesh it was made on.
+    ``{key, name?, mesh_key?, setup?, fea_setup?, source_cad?, runs?, append_run?}``: save the object
+    at ``key``. A new object gets its id here; an existing one keeps its id, and its ``revision``
+    goes up when the settings, interactive ``fea_setup``, or mesh change. ``append_run`` records one
+    or more solver executions (with result file keys such as ``.odb`` / ``.rmed`` / ``.sin``) on the
+    object without bumping ``revision``.
     Returns ``{"key", "object", "changed"}``.
 
 ``POST /scopes/{scope}/fea/objects/export``
     ``{key, format}``: write the object's decks for ``abaqus`` / ``sesam`` / ``code_aster`` / ``calculix``
     on a worker (``fea_object_export``). Returns the job (poll ``/convert/{job_id}``) and the
     ``derived_key`` of the zip it writes.
-
-A run started from an object is an ordinary simulation run on it as a ``fem-model`` subject, filed in
-the run batch ``fea-<object id>`` (``ada.simulation.batches``): ``GET .../simulations?batch=fea-<id>``
-lists the object's runs, by its id, so the link survives renames and moves. Nothing of the runs is
-copied into the object.
 """
 
 from __future__ import annotations
@@ -60,6 +63,66 @@ async def _read_object(ctx: RestContext, scope: Scope, key: str):
         raise HTTPException(status_code=409, detail=f"{key} is not a readable FEA object: {exc}") from None
 
 
+@router.get("/scopes/{scope}/fea/objects")
+async def api_fea_object_list(
+    scope_obj: Scope = Depends(scope_from_path),
+    user: User = Depends(auth_module.current_user),
+    ctx: RestContext = Depends(rest_context),
+) -> JSONResponse:
+    from ada.simulation.fea_object import FeaAnalysis, FeaAnalysisError, is_fea_object_key
+
+    entries = await ctx.storage.list(scope_obj)
+    items: list[dict] = []
+    for entry in entries:
+        key = entry.key
+        if key.startswith(("_derived/", "_simulations/")) or not is_fea_object_key(key):
+            continue
+        try:
+            data = await ctx.storage.get_bytes(scope_obj, key)
+            obj = FeaAnalysis.loads(data)
+        except (Exception, FeaAnalysisError):  # noqa: BLE001
+            continue
+        solvers = sorted({r.solver for r in obj.runs})
+        latest_by_solver: dict[str, dict] = {}
+        for r in obj.runs:
+            prev = latest_by_solver.get(r.solver)
+            if prev is None or (r.created_at >= prev.get("created_at", "")):
+                latest_by_solver[r.solver] = r.to_dict()
+        items.append(
+            {
+                "key": key,
+                "id": obj.id,
+                "name": obj.name,
+                "revision": obj.revision,
+                "created_at": obj.created_at,
+                "updated_at": obj.updated_at,
+                "mesh": obj.mesh.to_dict(),
+                "source_cad": obj.source_cad.to_dict() if obj.source_cad else None,
+                "partition": obj.partition.to_dict() if obj.partition else None,
+                "has_fea_setup": obj.fea_setup is not None,
+                "run_count": len(obj.runs),
+                "solvers": solvers,
+                "latest_runs": latest_by_solver,
+            }
+        )
+    items.sort(key=lambda x: x.get("updated_at") or "", reverse=True)
+    return JSONResponse({"objects": items})
+
+
+@router.get("/scopes/{scope}/fea/objects/{key:path}")
+async def api_fea_object_get(
+    key: str,
+    scope_obj: Scope = Depends(scope_from_path),
+    user: User = Depends(auth_module.current_user),
+    ctx: RestContext = Depends(rest_context),
+) -> JSONResponse:
+    clean = _check_key(key)
+    obj = await _read_object(ctx, scope_obj, clean)
+    if obj is None:
+        raise HTTPException(status_code=404, detail=f"no FEA object at {clean!r}")
+    return JSONResponse({"key": clean, "object": obj.to_dict()})
+
+
 @router.post("/scopes/{scope}/fea/objects")
 async def api_fea_object_save(
     body: dict,
@@ -73,40 +136,116 @@ async def api_fea_object_save(
         FeaAnalysis,
         FeaAnalysisError,
         FeaMeshRef,
+        FeaPartitionRef,
+        FeaSolverRunRecord,
+        FeaSourceCadRef,
     )
 
     key = _check_key(body.get("key"))
     existing = await _read_object(ctx, scope_obj, key)
-    mesh_key = (body.get("mesh_key") or (existing.mesh.key if existing else "")).strip().lstrip("/")
-    if not mesh_key:
-        raise HTTPException(status_code=400, detail="'mesh_key' (the mesh this object analyses) is required")
-    if pathlib.PurePosixPath(mesh_key).suffix.lower() not in MESH_FORMATS:
-        raise HTTPException(status_code=400, detail=f"{mesh_key}: a mesh is a {', '.join(sorted(MESH_FORMATS))}")
-    try:
-        mesh_bytes = await ctx.storage.get_bytes(scope_obj, mesh_key)
-    except Exception:  # noqa: BLE001
-        raise HTTPException(status_code=404, detail=f"no mesh at {mesh_key!r}") from None
-    mesh = FeaMeshRef(
-        mesh_key,
-        hashlib.sha256(mesh_bytes).hexdigest(),
-        len(mesh_bytes),
-        MESH_FORMATS[pathlib.PurePosixPath(mesh_key).suffix.lower()],
+
+    append_raw = body.get("append_run")
+    only_append_run = (
+        existing is not None
+        and append_raw is not None
+        and not any(k in body for k in ("mesh_key", "setup", "fea_setup", "source_cad", "partition", "runs", "name"))
     )
+
+    if only_append_run:
+        mesh = existing.mesh
+    else:
+        mesh_key = (body.get("mesh_key") or (existing.mesh.key if existing else "")).strip().lstrip("/")
+        if not mesh_key:
+            raise HTTPException(status_code=400, detail="'mesh_key' (the mesh this object analyses) is required")
+        if pathlib.PurePosixPath(mesh_key).suffix.lower() not in MESH_FORMATS:
+            raise HTTPException(status_code=400, detail=f"{mesh_key}: a mesh is a {', '.join(sorted(MESH_FORMATS))}")
+        try:
+            mesh_bytes = await ctx.storage.get_bytes(scope_obj, mesh_key)
+        except Exception:  # noqa: BLE001
+            raise HTTPException(status_code=404, detail=f"no mesh at {mesh_key!r}") from None
+        mesh = FeaMeshRef(
+            mesh_key,
+            hashlib.sha256(mesh_bytes).hexdigest(),
+            len(mesh_bytes),
+            MESH_FORMATS[pathlib.PurePosixPath(mesh_key).suffix.lower()],
+            glb_key=body.get("mesh_glb_key") or (existing.mesh.glb_key if existing else None),
+            npz_key=body.get("mesh_npz_key") or (existing.mesh.npz_key if existing else None),
+        )
+
+    source_cad = existing.source_cad if existing else None
+    if "source_cad" in body:
+        if body["source_cad"] is None:
+            source_cad = None
+        else:
+            try:
+                source_cad = FeaSourceCadRef.from_dict(body["source_cad"])
+            except FeaAnalysisError as exc:
+                raise HTTPException(status_code=400, detail=f"invalid source_cad: {exc}") from None
+            if source_cad.key and not source_cad.sha256:
+                try:
+                    cad_bytes = await ctx.storage.get_bytes(scope_obj, source_cad.key.lstrip("/"))
+                    source_cad.sha256 = hashlib.sha256(cad_bytes).hexdigest()
+                    source_cad.size = len(cad_bytes)
+                    if not source_cad.format:
+                        source_cad.format = pathlib.PurePosixPath(source_cad.key).suffix.lstrip(".").lower() or None
+                except Exception:  # noqa: BLE001
+                    pass
+
+    partition = existing.partition if existing else None
+    if "partition" in body:
+        if body["partition"] is None:
+            partition = None
+        else:
+            try:
+                partition = FeaPartitionRef.from_dict(body["partition"])
+            except FeaAnalysisError as exc:
+                raise HTTPException(status_code=400, detail=f"invalid partition: {exc}") from None
+            if partition.partition_doc_key and not partition.sha256:
+                try:
+                    p_bytes = await ctx.storage.get_bytes(scope_obj, partition.partition_doc_key.lstrip("/"))
+                    partition.sha256 = hashlib.sha256(p_bytes).hexdigest()
+                except Exception:  # noqa: BLE001
+                    pass
+
     name = str(body.get("name") or (existing.name if existing else pathlib.PurePosixPath(key).stem)).strip()
     try:
         if existing is None:
-            obj = FeaAnalysis(name=name, mesh=mesh, setup={})
+            obj = FeaAnalysis(name=name, mesh=mesh, setup={}, source_cad=source_cad, partition=partition)
             obj = obj.with_setup(body.get("setup") or {})
+            if "fea_setup" in body and body["fea_setup"] is not None:
+                obj = obj.with_fea_setup(body["fea_setup"])
             obj.revision = 1
             changed = True
         else:
             obj = existing.with_setup(body.get("setup") if "setup" in body else existing.setup)
+            if "fea_setup" in body:
+                obj = obj.with_fea_setup(body["fea_setup"])
             mesh_moved = (existing.mesh.key, existing.mesh.sha256) != (mesh.key, mesh.sha256)
             if mesh_moved and obj.revision == existing.revision:
                 obj.revision += 1
             obj.mesh = mesh
             obj.name = name or existing.name
-            changed = obj.revision != existing.revision or obj.name != existing.name
+            cad_changed = (source_cad.to_dict() if source_cad else None) != (
+                existing.source_cad.to_dict() if existing.source_cad else None
+            )
+            part_changed = (partition.to_dict() if partition else None) != (
+                existing.partition.to_dict() if existing.partition else None
+            )
+            obj.source_cad = source_cad
+            obj.partition = partition
+            changed = obj.revision != existing.revision or obj.name != existing.name or cad_changed or part_changed
+
+        if "runs" in body and body["runs"] is not None:
+            if not isinstance(body["runs"], list):
+                raise FeaAnalysisError("runs: must be a list")
+            obj.runs = [FeaSolverRunRecord.from_dict(r) for r in body["runs"]]
+            changed = True
+
+        if append_raw is not None:
+            to_add = append_raw if isinstance(append_raw, list) else [append_raw]
+            for item in to_add:
+                obj = obj.with_run(FeaSolverRunRecord.from_dict(item))
+            changed = True
     except FeaAnalysisError as exc:
         raise HTTPException(status_code=400, detail=f"invalid FEA object: {exc}") from None
     await ctx.storage.put_bytes(scope_obj, key, obj.dumps().encode("utf-8"))

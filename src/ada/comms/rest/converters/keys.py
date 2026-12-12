@@ -496,8 +496,12 @@ def is_subject_key(key: str) -> bool:
     it from the source-extension whitelist, as it does viewer-written scope state."""
     from ada.simulation.subjects import SUBJECT_KINDS
 
-    name = key.lstrip("/").rsplit("/", 1)[-1].lower()
-    if name.endswith(".adafea"):  # an ADA Studio FEA object (ada.simulation.fea_object): a fem-model subject
+    clean = key.lstrip("/")
+    name = clean.rsplit("/", 1)[-1].lower()
+    if name.endswith((".adafea", ".vol.bin", ".npz")):  # ADA Studio FEA objects & hexpipe volume meshes
+        return True
+    # Self-contained FEA object bundle artefacts (partition.json, report.json, excludes.json, manifests)
+    if clean.startswith("fea-objects/") and name.endswith(".json"):
         return True
     return any(name.endswith(f".{kind}.json") or name.endswith(f".{kind}.json.gz") for kind in SUBJECT_KINDS)
 
