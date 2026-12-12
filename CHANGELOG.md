@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.201.0 (2026-12-12)
+
+### Features
+
+- **partition,viewport,hexpipe**: Element pick mode, quality edges, WebGPU perf, and cusp quality
+  fixes ([#662](https://github.com/Krande/adapy/pull/662),
+  [`7b5de01`](https://github.com/Krande/adapy/commit/7b5de019067e49662364eb90f22c52fb32245425))
+
+
 ## v0.200.0 (2026-12-12)
 
 ### Features
