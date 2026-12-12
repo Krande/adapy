@@ -14,9 +14,10 @@ import { parseGlb } from "@/topo/glb";
 import { indexTopo, type TopoIndex } from "@/topo/model";
 import type { TopoKind, TopoRef, Vec3 } from "@/topo/ref";
 
-import { fmtPoint } from "./reference";
+import { fmtPoint, fmtPointCompact, shortBodyName } from "./reference";
 
 export const INPUT_TOPO_FILE = "input_topo.glb";
+export const ADJUSTED_TOPO_FILE = "input_adjusted_topo.glb";
 const TAG = { face: "F", edge: "E", vertex: "V" } as const;
 type EntityKind = keyof typeof TAG;
 
@@ -36,17 +37,25 @@ export function inputOwner(key: string): string {
   return `input:${key}`;
 }
 
+/** The owner of adjusted-pane refs for the partition document `key`. */
+export function adjustedOwner(key: string): string {
+  return `adjusted:${key}`;
+}
+
 export function isInputRef(ref: Pick<TopoRef, "owner"> | null | undefined): boolean {
-  return !!ref && String(ref.owner).startsWith("input:");
+  return !!ref && (String(ref.owner).startsWith("input:") || String(ref.owner).startsWith("adjusted:"));
+}
+
+export function isAdjustedRef(ref: Pick<TopoRef, "owner"> | null | undefined): boolean {
+  return !!ref && String(ref.owner).startsWith("adjusted:");
 }
 
 type Rec = Record<string, unknown>;
 
-/** Read an `input_topo.glb`; null when it is not a topology GLB. */
-export function loadInputTopo(glb: ArrayBuffer | Uint8Array, key: string): InputTopo | null {
+/** Read an `input_topo.glb` (or `input_adjusted_topo.glb`); null when it is not a topology GLB. */
+export function loadInputTopo(glb: ArrayBuffer | Uint8Array, key: string, owner: string = inputOwner(key)): InputTopo | null {
   const parsed = parseGlb(glb);
   if (!isTopoGlb(parsed)) return null;
-  const owner = inputOwner(key);
   const model = topoModelFromGlb(parsed, owner);
   const table = (parsed.json.scenes?.[parsed.json.scene ?? 0]?.extras as Rec)[TOPO_EXTRAS_KEY] as Rec;
   const bodyOfCell = new Map<number, string>();
@@ -145,9 +154,28 @@ export function inputInfoRows(it: InputTopo, ref: Pick<TopoRef, "kind" | "id">):
 }
 
 /** One line of a copied reference for an input ref. */
-export function inputReferenceLine(it: InputTopo, ref: Pick<TopoRef, "kind" | "id">): string {
+export function inputReferenceLine(it: InputTopo, ref: Pick<TopoRef, "kind" | "id">, compact = false): string {
   const rows = new Map(inputInfoRows(it, ref));
   const sid = rows.get("id")!;
+  if (compact) {
+    const id = Number(ref.id);
+    const shortSid = shortBodyName(sid);
+    const prefix = isAdjustedRef({ owner: it.owner }) ? "adj" : "in";
+    if (ref.kind === "face") {
+      const f = it.index.face(id);
+      const pl = f ? facePlane(it, id) : null;
+      return `${prefix} ${shortSid}${f ? ` @${fmtPointCompact(f.point)}` : ""}${pl ? ` n${fmtPointCompact(pl.n)}` : ""}`;
+    }
+    if (ref.kind === "edge") {
+      const e = it.index.edge(id);
+      return `${prefix} ${shortSid}${e ? ` L=${Number(e.length.toFixed(3))}` : ""}${e?.mid ? ` mid${fmtPointCompact(e.mid)}` : ""}`;
+    }
+    if (ref.kind === "vertex") {
+      const v = it.index.model.vertices.find((x) => x.id === id);
+      return `${prefix} ${shortSid}${v ? ` @${fmtPointCompact(v.p)}` : ""}`;
+    }
+    return `${prefix} ${shortSid}`;
+  }
   const kind: Record<TopoKind, string> = { solid: "body", face: "face", edge: "edge", vertex: "vertex" };
   const extra =
     ref.kind === "face" ? ` area ${rows.get("area") ?? "?"}${rows.has("normal") ? ` n ${rows.get("normal")} ${rows.get("plane")}` : ` at ${rows.get("point") ?? "?"}`}`

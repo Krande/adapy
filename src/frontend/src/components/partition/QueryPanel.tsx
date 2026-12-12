@@ -26,10 +26,15 @@ export function selectionReference(): string | null {
   if (!s.index || !s.key) return null;
   const mine = sel.filter((r) => r.owner === s.index!.model.owner);
   const it = s.inputTopo;
-  const input = it ? sel.filter((r) => r.owner === it.owner).map((r) => inputReferenceLine(it, r)) : [];
+  const at = s.adjustedTopo;
+  const compact = s.compactRefs;
+  const input = [
+    ...(it ? sel.filter((r) => r.owner === it.owner).map((r) => inputReferenceLine(it, r, compact)) : []),
+    ...(at ? sel.filter((r) => r.owner === at.owner).map((r) => inputReferenceLine(at, r, compact)) : []),
+  ];
   if (!mine.length && !input.length) return null;
   const overrides = s.replay?.cells ?? new Map();
-  const head = mine.length ? [copyReference(s.doc?.name ?? assetName(s.key), s.index, mine, (c) => cellTechnique(s.index!, overrides, c))] : [];
+  const head = mine.length ? [copyReference(s.doc?.name ?? assetName(s.key), s.index, mine, (c) => cellTechnique(s.index!, overrides, c), compact)] : [];
   return [...head, ...input].join("\n");
 }
 
@@ -81,14 +86,18 @@ export default function QueryPanel() {
   const items = useTopoSelection((s) => s.items);
   const primary = useTopoSelection((s) => s.primary);
   const notes = usePartitionStore((s) => s.notes);
+  const compactRefs = usePartitionStore((s) => s.compactRefs);
+  const setCompactRefs = usePartitionStore((s) => s.setCompactRefs);
   const [copied, setCopied] = useState<string | null>(null);
   const [angle, setAngle] = useState("20");
   const [find, setFind] = useState("");
   const inputTopo = usePartitionStore((s) => s.inputTopo);
+  const adjustedTopo = usePartitionStore((s) => s.adjustedTopo);
   const diag = useMemo(() => (index ? diagnostics(index.model) : null), [index]);
   if (!index) return <div className="p-2 text-xs text-gray-400">No partition open.</div>;
   const owner = index.model.owner;
-  const ip: TopoRef | null = inputTopo && primary && primary.owner === inputTopo.owner ? primary : null;
+  const activeInputTopo = adjustedTopo && primary && primary.owner === adjustedTopo.owner ? adjustedTopo : inputTopo && primary && primary.owner === inputTopo.owner ? inputTopo : null;
+  const ip: TopoRef | null = activeInputTopo && primary ? primary : null;
   const p: TopoRef | null = primary && primary.owner === owner ? primary : null;
   const adj = p ? adjacency(index, p) : null;
   const loc = p ? locatorOf(index, p) : null;
@@ -105,10 +114,23 @@ export default function QueryPanel() {
     <div className="flex flex-col gap-2 p-2 text-xs" data-testid="partition-query">
       <div className="flex items-center gap-2">
         <span className="font-semibold">Query</span>
-        <span className="text-gray-400">{items.filter((r) => r.owner === owner || r.owner === inputTopo?.owner).length} selected</span>
+        <span className="text-gray-400">{items.filter((r) => r.owner === owner || r.owner === inputTopo?.owner || r.owner === adjustedTopo?.owner).length} selected</span>
+        <label
+          className="ml-auto flex items-center gap-1 text-[11px] text-gray-300 cursor-pointer select-none"
+          title="Use shortened reference identifiers (strips long prefixes, build hash, and extra metadata)"
+        >
+          <input
+            type="checkbox"
+            className="accent-cyan-400"
+            checked={compactRefs}
+            onChange={(e) => setCompactRefs(e.target.checked)}
+            data-testid="compact-reference-toggle"
+          />
+          Short
+        </label>
         <button
-          className={`${btn} ml-auto`}
-          disabled={!items.some((r) => r.owner === owner || r.owner === inputTopo?.owner)}
+          className={btn}
+          disabled={!items.some((r) => r.owner === owner || r.owner === inputTopo?.owner || r.owner === adjustedTopo?.owner)}
           onClick={() => void copySelectionReference().then(setCopied)}
           title="Copy a reference to the selection (Ctrl+Shift+C)"
           data-testid="copy-reference"
@@ -134,9 +156,9 @@ export default function QueryPanel() {
         />
         <button className={btn} type="submit" data-testid="query-find-go">Select</button>
       </form>
-      {ip && inputTopo ? (
+      {ip && activeInputTopo ? (
         <div className="flex flex-col gap-1 rounded bg-gray-800/70 p-2" data-testid="query-input-entity">
-          {inputInfoRows(inputTopo, ip).map(([k, v], i) => (i === 0 ? <div key={k} className="text-sm font-semibold">{v}</div> : <React.Fragment key={k}>{row(k, v)}</React.Fragment>))}
+          {inputInfoRows(activeInputTopo, ip).map(([k, v], i) => (i === 0 ? <div key={k} className="text-sm font-semibold">{v}</div> : <React.Fragment key={k}>{row(k, v)}</React.Fragment>))}
           {row(
             "note",
             <textarea

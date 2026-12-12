@@ -12,6 +12,10 @@ whole contract, so the algorithm never touches the viewer:
     ``mesh.npz``        optional
     ``mesh.glb``        optional: the hex mesh for the third pane (Studio layout, ``mesh:<cell id>``)
     ``input.glb``       optional: the input solids, for the first pane
+    ``input.step``      optional: the partitioned input bodies as STEP (``input_regularised.step``
+                        + ``.json`` with their names, for a reconstructed run)
+    ``input_all.step``  optional: every input body, the ignored ones too, + ``input_all.json``
+                        (``{"bodies": [{"index", "name"}]}``): the "with ignored" export
     ``DONE``            written LAST: a run without it is still being written and is ignored
 
 ``report.json`` (every field optional)::
@@ -87,13 +91,22 @@ RUN_FILES: dict[str, str] = {
     # utils/partition/meshVol.ts): nodes and per-cell element blocks.
     "mesh.vol.bin": "application/octet-stream",
     "input.glb": "model/gltf-binary",
+    # The adjusted/healed input solids before partitioning, for the Adjusted solids pane.
+    "input_adjusted.glb": "model/gltf-binary",
     # The input bodies' topology with stable face / edge / vertex ids (``attrs.sid``).
     "input_topo.glb": "model/gltf-binary",
+    # The adjusted input bodies' topology with stable face / edge / vertex ids (``attrs.sid``).
+    "input_adjusted_topo.glb": "model/gltf-binary",
     # The input as STEP, and the regularised input (what the engine partitioned, with the record
     # of what was changed): read by the CAE bridge.
     "input.step": "model/step",
     "input_regularised.step": "model/step",
     "input_regularised.json": "application/json",
+    # Every input body, the ignored ones too (exact B-reps, one solid per body) and their names
+    # (``{"bodies": [{"index", "name"}]}``): what "Download input as STEP / IFC" exports when the
+    # ignored bodies are included (:mod:`.partition_export`).
+    "input_all.step": "model/step",
+    "input_all.json": "application/json",
 }
 FEEDBACK_SCHEMA = "ada.hexpipe/partition-feedback@1"
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")

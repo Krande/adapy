@@ -18,6 +18,136 @@ export interface FeedRun {
   readonly failed_stages?: number;
   /** report.json `scope`: a run over a subset of the input bodies says so. */
   readonly scope?: { readonly kind?: string; readonly n_bodies?: number; readonly n_input_bodies?: number; readonly n_eligible_bodies?: number; readonly excludes_applied?: boolean; readonly n_excluded?: number };
+  /** report.json `bodies`, counted: every input body, and the ones the run ignored. */
+  readonly bodies?: { readonly total: number; readonly excluded: number };
+}
+
+/** "Download input as STEP / IFC": the formats, and the file the export of every body (the
+ *  ignored ones too) needs in the run. */
+export type InputExportFormat = "step" | "ifc";
+export const INPUT_ALL_FILE = "input_all.step";
+
+/** The run's partition input and ignored bodies, counted (null when the run does not say). */
+export function inputCounts(run: Pick<FeedRun, "bodies" | "scope">): { plates: number | null; ignored: number | null } {
+  if (run.bodies) return { plates: run.bodies.total - run.bodies.excluded, ignored: run.bodies.excluded };
+  return { plates: run.scope?.n_eligible_bodies ?? run.scope?.n_bodies ?? null, ignored: null };
+}
+
+/** "52 plates, 242 ignored". */
+export function inputCountsText(run: Pick<FeedRun, "bodies" | "scope">): string {
+  const { plates, ignored } = inputCounts(run);
+  const parts = [plates !== null ? `${plates} plate${plates === 1 ? "" : "s"}` : null, ignored !== null ? `${ignored} ignored` : null];
+  return parts.filter(Boolean).join(", ");
+}
+
+/** Why the ignored bodies cannot be included, or null when they can. */
+export function includeIgnoredBlocked(run: Pick<FeedRun, "files">): string | null {
+  return run.files.includes(INPUT_ALL_FILE) ? null : `This run has no exact geometry for its ignored bodies (no ${INPUT_ALL_FILE})`;
+}
+
+/** "adjusted": the bodies after the algorithmic adjustments, as partitioned; "raw": as given. */
+export type InputExportGeometry = "adjusted" | "raw";
+
+export function inputExportUrl(runId: string, format: InputExportFormat, includeIgnored: boolean, geometry: InputExportGeometry = "adjusted"): string {
+  const q = new URLSearchParams({ format, ignored: includeIgnored ? "include" : "exclude", geometry });
+  return `${base()}/runs/${encodeURIComponent(runId)}/export?${q}`;
+}
+
+/** The export's file name, as the server names it. */
+export function inputExportName(runId: string, format: InputExportFormat, includeIgnored: boolean, geometry: InputExportGeometry = "adjusted"): string {
+  return `${runId}_input_${geometry}${includeIgnored ? "_with_ignored" : ""}.${format}`;
+}
+
+/** The exported bodies' health (`.../export/check`): the count, then body names per issue. */
+export interface InputExportCheck {
+  readonly bodies: number;
+  readonly faceted: readonly string[];
+  readonly invalid: readonly string[];
+  readonly surfaces: readonly string[];
+  readonly short_edges?: readonly string[];
+  readonly duplicate_faces?: readonly string[];
+  readonly edge_gaps?: readonly string[];
+  /** The model's largest side in the download, metres: shows the scale (a node is metres across). */
+  readonly extent_m?: number;
+  /** "report": the issue lists are the publisher's own (`report.json` `input_validity`). */
+  readonly source?: string;
+  readonly geometry?: InputExportGeometry;
+  /** Adjusted only: the geometric adjustments in it (algorithmic plus the user's own journal edits;
+   *  mesh-only ones left out) and the largest move (m), from `report.json`. */
+  readonly adjustments?: {
+    readonly count: number;
+    readonly algorithmic?: number;
+    readonly user?: number;
+    readonly largest_move_m: number;
+  } | null;
+}
+
+/** "197 adjustments (185 algorithmic, 12 from your edits), largest 25.7 mm", or "" when there is
+ *  nothing to tell. The split is shown only when some came from the user's edits. */
+export function adjustmentsText(c: Pick<InputExportCheck, "adjustments">): string {
+  const a = c.adjustments;
+  if (!a) return "";
+  const user = a.user ?? 0;
+  const split = user ? ` (${a.algorithmic ?? a.count - user} algorithmic, ${user} from your edit${user === 1 ? "" : "s"})` : "";
+  return `${a.count} adjustment${a.count === 1 ? "" : "s"}${split}${a.count ? `, largest ${(a.largest_move_m * 1000).toFixed(1)} mm` : ""}`;
+}
+
+/** "N bodies; K faceted (names); J invalid (names)..." -- only the issues there are. */
+export function inputCheckText(c: InputExportCheck): string {
+  const list = (n: readonly string[]) => (n.length > 6 ? `${n.slice(0, 6).join(", ")}, +${n.length - 6}` : n.join(", "));
+  const issue = (names: readonly string[] | undefined, what: string) => (names?.length ? `${names.length} ${what} (${list(names)})` : "");
+  const size = c.extent_m ? `, ${c.extent_m < 0.1 ? `${(c.extent_m * 1000).toFixed(1)} mm` : `${c.extent_m.toFixed(1)} m`} across` : "";
+  const text = [
+    `${c.bodies} bod${c.bodies === 1 ? "y" : "ies"}${size}`,
+    issue(c.faceted, "faceted"),
+    issue(c.invalid, "invalid"),
+    issue(c.surfaces, "surfaces only"),
+    issue(c.short_edges, "with edges below tolerance"),
+    issue(c.edge_gaps, "with edge gaps above tolerance"),
+    issue(c.duplicate_faces, "with repeated faces"),
+  ]
+    .filter(Boolean)
+    .join("; ");
+  return c.source === "report" ? `${text} (the run's own check)` : text;
+}
+
+export async function fetchInputExportCheck(runId: string, includeIgnored: boolean, geometry: InputExportGeometry = "adjusted"): Promise<InputExportCheck> {
+  const q = new URLSearchParams({ ignored: includeIgnored ? "include" : "exclude", geometry });
+  const r = await authedFetch(`${base()}/runs/${encodeURIComponent(runId)}/export/check?${q}`);
+  if (!r.ok) {
+    let detail = `${r.status}`;
+    try {
+      detail = ((await r.json()) as { detail?: string }).detail ?? detail;
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(detail);
+  }
+  return (await r.json()) as InputExportCheck;
+}
+
+/** Fetch the export and hand it to the browser as a download; returns the file name. */
+export async function downloadInputExport(runId: string, format: InputExportFormat, includeIgnored: boolean, geometry: InputExportGeometry = "adjusted"): Promise<string> {
+  const r = await authedFetch(inputExportUrl(runId, format, includeIgnored, geometry));
+  if (!r.ok) {
+    let detail = `${r.status}`;
+    try {
+      detail = ((await r.json()) as { detail?: string }).detail ?? detail;
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(`export ${runId}: ${detail}`);
+  }
+  const name = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") ?? "")?.[1] ?? inputExportName(runId, format, includeIgnored, geometry);
+  const url = URL.createObjectURL(await r.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return name;
 }
 
 /** `report.json`: every field optional. */

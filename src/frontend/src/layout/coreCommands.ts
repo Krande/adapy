@@ -541,9 +541,10 @@ export function coreCommandSpecs(): CommandSpec[] {
         requestRender();
       },
     },
-    // FEM > Partition: its three pane windows, one toggle each (also on its toolbar).
+    // FEM > Partition: its pane windows, one toggle each (also on its toolbar).
     ...([
       [ID.partitionPaneInput, "input", "Input solids window"],
+      [ID.partitionPaneAdjusted, "adjusted", "Adjusted solids window"],
       [ID.partitionPanePartition, "partition", "Partitioned solid window"],
       [ID.partitionPaneMesh, "mesh", "Hex mesh window"],
     ] as const).map(([id, pane, label]) => ({

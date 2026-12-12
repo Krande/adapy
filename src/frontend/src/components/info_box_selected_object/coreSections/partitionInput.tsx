@@ -11,26 +11,32 @@ import { inputInfoRows } from "@/utils/partition/inputTopo";
 
 import { setPartitionInputProbe } from "./match";
 
-/** The picked input entity (not a body: Object info describes those already), or null. */
+/** The picked input or adjusted entity (not a body: Object info describes those already), or null. */
 export function inputPrimary(): TopoRef | null {
-  const it = usePartitionStore.getState().inputTopo;
+  const s = usePartitionStore.getState();
   const p = useTopoSelection.getState().primary;
-  return it && p && p.owner === it.owner && p.kind !== "solid" ? p : null;
+  if (!p || p.kind === "solid") return null;
+  if (s.inputTopo && p.owner === s.inputTopo.owner) return p;
+  if (s.adjustedTopo && p.owner === s.adjustedTopo.owner) return p;
+  return null;
 }
 
 setPartitionInputProbe(() => inputPrimary() !== null);
 
 export const PartitionInputEntity: React.FC = () => {
-  const it = usePartitionStore((s) => s.inputTopo);
+  const inputTopo = usePartitionStore((s) => s.inputTopo);
+  const adjustedTopo = usePartitionStore((s) => s.adjustedTopo);
   const p = useTopoSelection((s) => s.primary);
   const [copied, setCopied] = useState(false);
+  const isAdjusted = !!(adjustedTopo && p && p.owner === adjustedTopo.owner);
+  const it = isAdjusted ? adjustedTopo : inputTopo;
   if (!it || !p || p.owner !== it.owner || p.kind === "solid") return null;
   const rows = inputInfoRows(it, p);
   const id = rows[0][1];
   return (
     <div className="flex flex-col gap-0.5 text-xs" data-testid="input-entity-info">
       <div className="flex items-center gap-2">
-        <span className="font-semibold">Input {p.kind}</span>
+        <span className="font-semibold">{isAdjusted ? "Adjusted" : "Input"} {p.kind}</span>
         <code className="text-cyan-300" data-testid="input-entity-id">{id}</code>
         <button
           className="ml-auto px-1 rounded border border-gray-600 hover:bg-gray-700"

@@ -55,6 +55,7 @@ export const CORE_COMMAND_IDS = {
   walkMode: "core:view.walk-mode",
   /** FEM > Partition: show / hide one of its pane windows. */
   partitionPaneInput: "core:partition.pane-input",
+  partitionPaneAdjusted: "core:partition.pane-adjusted",
   partitionPanePartition: "core:partition.pane-partition",
   partitionPaneMesh: "core:partition.pane-mesh",
   stats: "core:stats",

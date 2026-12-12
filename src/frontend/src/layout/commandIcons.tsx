@@ -104,6 +104,13 @@ export const ShowComplementIcon = glyph(
   </>,
   "ShowComplement",
 );
+export const MeasureIcon = glyph(
+  <>
+    <path d="M4 16 16 4l4 4L8 20Z" />
+    <path d="m13 7 1.8 1.8M10 10l1.8 1.8M7 13l1.8 1.8" />
+  </>,
+  "Measure",
+);
 export const FitAllIcon = glyph(<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5M9 9l-5-5M15 9l5-5M15 15l5 5M9 15l-5 5" />, "FitAll");
 export const FitSelectionIcon = glyph(
   <>
@@ -458,6 +465,13 @@ export const CORE_COMMAND_ICONS: Readonly<Record<string, React.FC>> = {
   [C.sectionFlip]: FlipIcon,
   [C.sectionGizmo]: TranslateIcon,
   [C.sectionClear]: ClearSelectionIcon,
+  [C.measure]: MeasureIcon,
+  [C.measureDistance]: MeasureIcon,
+  [C.measureAngle]: MeasureIcon,
+  [C.measureEdgeAngle]: MeasureIcon,
+  [C.measurePath]: MeasureIcon,
+  [C.measurePoint]: MeasureIcon,
+  [C.measureClear]: ClearSelectionIcon,
   [C.feaToggleUndeformed]: UndeformedIcon,
   [C.feaToggleElementEdges]: ElementEdgesIcon,
   [C.feaToggleResultColors]: ResultColorsIcon,
