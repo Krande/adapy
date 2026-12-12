@@ -168,6 +168,7 @@ export function SectionToolbar({className = BAR}: {className?: string}) {
       <CommandButton id={ID.sectionToggle} />
       <CommandButton id={ID.sectionFlip} />
       <CommandButton id={ID.sectionGizmo} />
+      <CommandButton id={ID.sectionCaps} />
       {plane && bounds && span > 0 && (
         <>
           <input

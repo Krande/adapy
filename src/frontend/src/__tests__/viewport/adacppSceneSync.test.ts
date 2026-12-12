@@ -425,6 +425,12 @@ test("section caps are the renderer's: three.js' stencil helpers are not mirrore
     scene.remove(cap);
     sync.sync(scene, camera);
     assert.equal(caps.at(-1), false, "no cap quad, no caps");
+
+    // Geometry-coloured cap mode passes alpha = 0 so the WebGPU renderer uses each instance's colour.
+    cap.userData.__sectionCapUseGeometryColor = true;
+    scene.add(cap);
+    sync.sync(scene, camera);
+    assert.deepEqual(caps.slice(-2), [true, [0, 0, 0, 0]]);
 });
 
 test("depthTest false draws on top, and a single-sided transparent material keeps its culling", () => {

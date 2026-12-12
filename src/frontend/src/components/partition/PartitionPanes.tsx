@@ -122,8 +122,12 @@ export default function PartitionPanes() {
           scene.onPick = (key, world) =>
             notifyViewportPick({ ref: key ? splitObjectKey(key) : null, point: world ? modelPoint(world, scene.sceneOffset) : null });
           const cut = () => {
-            const { planes, capColor } = useSectionStore.getState();
-            scene.setSectionPlanes(planes.filter((x) => x.enabled), linearHexText(capColor));
+            const { planes, capColor, capsVisible, capUseGeometryColor } = useSectionStore.getState();
+            scene.setSectionPlanes(
+              planes.filter((x) => x.enabled),
+              capUseGeometryColor ? null : linearHexText(capColor),
+              capsVisible,
+            );
           };
           cut();
           const unsubSection = useSectionStore.subscribe(cut);

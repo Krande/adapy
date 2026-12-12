@@ -889,6 +889,20 @@ export function coreCommandSpecs(): CommandSpec[] {
       },
     },
     {
+      id: ID.sectionCaps,
+      label: "Fill section cut",
+      group: "Section",
+      keywords: ["cap", "fill", "solid", "cross-section"],
+      checked: () => useSectionStore.getState().capsVisible,
+      disabledReason: () => (workingPlane() ? null : "No section plane"),
+      watch: watchSections,
+      run: () => {
+        const s = useSectionStore.getState();
+        s.setCapsVisible(!s.capsVisible);
+        requestRender();
+      },
+    },
+    {
       id: ID.sectionClear,
       label: "Remove section planes",
       group: "Section",

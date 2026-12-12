@@ -16,8 +16,11 @@ const AXIS_LABELS = ["X", "Y", "Z"] as const;
 const planeAxis = (p: SectionPlane, offset: SceneOffset | null) => sectionAxis(p, activeViewport()?.modelBounds() ?? null, offset);
 
 const SectionPlanesPanel = () => {
-    const {planes, activeId, gizmoVisible, capColor, addPlane, removePlane, toggle, setConstant, flip, setActive, setGizmoVisible, setCapColor, clearAll} =
-        useSectionStore();
+    const {
+        planes, activeId, gizmoVisible, capsVisible, capUseGeometryColor, capColor,
+        addPlane, removePlane, toggle, setConstant, flip, setActive,
+        setGizmoVisible, setCapsVisible, setCapUseGeometryColor, setCapColor, clearAll,
+    } = useSectionStore();
     const [menuId, setMenuId] = React.useState<string | null>(null);
     // Either viewport's model counts; these two subscriptions are what re-renders the panel when one arrives.
     const threeModel = useModelState((s) => s.boundingBox);
@@ -121,9 +124,25 @@ const SectionPlanesPanel = () => {
                         <span>Show gizmo</span>
                     </label>
                     <label className="flex items-center gap-2">
-                        <span>Cap colour</span>
-                        <input type="color" value={capColor} onChange={(e) => setCapColor(e.target.value)}/>
+                        <input type="checkbox" checked={capsVisible} onChange={(e) => setCapsVisible(e.target.checked)}/>
+                        <span>Fill section cut</span>
                     </label>
+                    {capsVisible && (
+                        <label className="flex items-center gap-2 pl-4">
+                            <input
+                                type="checkbox"
+                                checked={capUseGeometryColor}
+                                onChange={(e) => setCapUseGeometryColor(e.target.checked)}
+                            />
+                            <span>Match geometry colour</span>
+                        </label>
+                    )}
+                    {capsVisible && !capUseGeometryColor && (
+                        <label className="flex items-center gap-2 pl-4">
+                            <span>Cap colour</span>
+                            <input type="color" value={capColor} onChange={(e) => setCapColor(e.target.value)}/>
+                        </label>
+                    )}
                 </div>
             )}
         </div>

@@ -1446,14 +1446,18 @@ export class NativeScene {
         return this.bounds;
     }
 
-    /** Cut the model by planes (`normal . x + constant = 0`, the +normal side is kept); none removes the cut. */
+    /** Cut the model by planes (`normal . x + constant = 0`, the +normal side is kept); none removes the cut.
+     *  When `capsEnabled` is true, closed solids are capped on each plane — in `capColor` (linear rgb) when
+     *  given, or each instance's own geometry colour when `capColor` is null. */
     setSectionPlanes(
         planes: readonly {normal: readonly [number, number, number]; constant: number}[],
         capColor: readonly [number, number, number] | null = null,
+        capsEnabled = true,
     ): void {
-        // The cut through closed solids is filled, in one colour (linear rgb) when given.
-        this.renderer.setSectionCaps(planes.length > 0);
+        // The cut through closed solids is filled when enabled: one uniform colour (a = 1) or each solid's own (a = 0).
+        this.renderer.setSectionCaps(capsEnabled && planes.length > 0);
         if (capColor) this.renderer.setSectionCapColor(capColor[0], capColor[1], capColor[2], 1);
+        else this.renderer.setSectionCapColor(0, 0, 0, 0);
         const used = planes.slice(0, MAX_CLIP_PLANES);
         const p = this.stageScratch(Math.max(1, used.length) * 16);
         const heap = this.module.HEAPF32;
@@ -2629,12 +2633,21 @@ export class NativeScene {
     }
 
     /** Place a quad: `matrix` (column-major 4x4) takes the unit square to the world, `opacity` is
-     *  times each pixel's own alpha, `flags` are InstanceFlag bits. Untinted. */
-    setQuad(quad: number, texture: number, matrix: ArrayLike<number>, opacity: number, flags: number): void {
+     *  times each pixel's own alpha, `flags` are InstanceFlag bits. Optional `color` (linear rgb)
+     *  tints the texture (or fills the quad when `texture === NO_TEXTURE`). */
+    setQuad(
+        quad: number,
+        texture: number,
+        matrix: ArrayLike<number>,
+        opacity: number,
+        flags: number,
+        color: readonly [number, number, number] = [1, 1, 1],
+        renderOrder = 0,
+    ): void {
         if (this.disposed) return;
         const p = (this.matrixRoom ||= this.module._malloc(64));
         this.module.HEAPF32.set(matrix, p >>> 2);
-        this.renderer.setQuad(quad, texture, p, 1, 1, 1, opacity, flags, 0);
+        this.renderer.setQuad(quad, texture, p, color[0], color[1], color[2], opacity, flags, renderOrder);
         this.invalidate();
     }
 

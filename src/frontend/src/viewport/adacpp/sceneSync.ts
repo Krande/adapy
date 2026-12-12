@@ -253,7 +253,7 @@ export class SceneSync {
     // Section caps: three.js fills a cut with stencil helper meshes and one cap quad per plane; the
     // renderer fills it itself, so those helpers are not mirrored. A cap quad seen this frame switches
     // the renderer's caps on, in its colour.
-    private frameCapColor: THREE.Color | null = null;
+    private frameCaps: "none" | "geometry" | THREE.Color = "none";
     private capsKey = "";
 
     constructor(
@@ -302,7 +302,7 @@ export class SceneSync {
         this.frame++;
         this.spriteCount = 0;
         this.framePlanes.clear();
-        this.frameCapColor = null;
+        this.frameCaps = "none";
         scene.updateMatrixWorld();
         if (camera.parent === null) camera.updateMatrixWorld();
 
@@ -345,7 +345,9 @@ export class SceneSync {
             // An image lying in the world (viewport/api/threeImages.ts) is a quad of the renderer.
             if (obj.userData.__worldImage && this.syncImage(obj as THREE.Mesh)) return;
             if (obj.userData.__sectionCap) {
-                this.frameCapColor = materialColor(baseMaterial(obj), 0x888888);
+                this.frameCaps = obj.userData.__sectionCapUseGeometryColor
+                    ? "geometry"
+                    : materialColor(baseMaterial(obj), 0x888888);
                 return;
             }
             // Nothing to see: what only writes depth or stencil (the caps' stencil passes).
@@ -396,13 +398,14 @@ export class SceneSync {
     }
 
     private pushSectionCaps(): void {
-        const c = this.frameCapColor;
-        const key = c ? `${c.r},${c.g},${c.b}` : "";
+        const c = this.frameCaps;
+        const key = c === "none" ? "" : c === "geometry" ? "geometry" : `${c.r},${c.g},${c.b}`;
         if (key === this.capsKey) return;
         this.capsKey = key;
         // Optional calls: a renderer from before caps existed draws the cut hollow, as it always did.
-        this.r.setSectionCaps?.(!!c);
-        if (c) this.r.setSectionCapColor?.(c.r, c.g, c.b, 1);
+        this.r.setSectionCaps?.(c !== "none");
+        if (c === "geometry") this.r.setSectionCapColor?.(0, 0, 0, 0);
+        else if (c !== "none") this.r.setSectionCapColor?.(c.r, c.g, c.b, 1);
     }
 
     /** The scene object an instance draws, and which of its segments' range ids is which. */
