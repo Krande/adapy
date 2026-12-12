@@ -91,6 +91,18 @@ interface SkinFace {
   readonly face: readonly number[];
 }
 
+const MESH_PANE_CELLS_CACHE = new WeakMap<MeshVol, MeshPaneCell[]>();
+
+/** Per meshed cell: its skin's triangles and the element edges on it, cached per `MeshVol`. */
+export function cachedMeshPaneCells(vol: MeshVol): MeshPaneCell[] {
+  let cells = MESH_PANE_CELLS_CACHE.get(vol);
+  if (!cells) {
+    cells = meshPaneCells(vol);
+    MESH_PANE_CELLS_CACHE.set(vol, cells);
+  }
+  return cells;
+}
+
 /** Per meshed cell: its skin's triangles and the element edges on it. */
 export function meshPaneCells(vol: MeshVol): MeshPaneCell[] {
   const byCell = new Map<number, MeshBlock[]>();

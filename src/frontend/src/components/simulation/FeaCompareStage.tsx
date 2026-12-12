@@ -28,7 +28,7 @@ import { encodeStudioGlb, type StudioBody } from "@/topo/studioGlb";
 import { openFeaObjectInStudio } from "@/utils/feaSetup/openFeaObject";
 import { readGlbMesh } from "@/utils/glb/glbMesh";
 import { registerMeasureViewports } from "@/utils/measure/measureController";
-import { meshPaneBodies, meshPaneCells } from "@/utils/partition/meshPane";
+import { cachedMeshPaneCells, meshPaneBodies } from "@/utils/partition/meshPane";
 import { cellBodies, inputBodies, meshBodies } from "@/utils/partition/studioPanes";
 import { COLORMAP_NAMES, getColormap } from "@/utils/scene/fea/colormaps";
 import { FEA_EDGE_COLOR } from "@/utils/scene/fea/edgeColors";
@@ -126,6 +126,7 @@ function FeaComparePane({
   pane,
   options,
   linkCamera,
+  cameraSyncingRef,
   focused,
   onFocus,
   onRegister,
@@ -136,6 +137,7 @@ function FeaComparePane({
   pane: FeaSplitPaneEntry;
   options: readonly CompareOption[];
   linkCamera: boolean;
+  cameraSyncingRef: React.MutableRefObject<boolean>;
   focused: boolean;
   onFocus: () => void;
   onRegister: (id: string, entry: RegisteredPane | null) => void;
@@ -149,6 +151,7 @@ function FeaComparePane({
   const meshLayerRef = useRef<ResultMeshLayer | null>(null);
   const edgeLayerRef = useRef<ResultMeshLayer | null>(null);
   const meshPositionsRef = useRef<Float32Array | null>(null);
+  const autoScaleRef = useRef<number>(1);
   const nidToNameRef = useRef<Map<string, string>>(new Map());
   const resultObjectsRef = useRef<{ readonly model: string; readonly ids: readonly string[] } | null>(null);
   const loadedSourceRef = useRef<string | null>(null);
@@ -159,6 +162,8 @@ function FeaComparePane({
   const [colormap, setColormap] = useState<string>("viridis");
   const [warpOn, setWarpOn] = useState<boolean>(true);
   const [warpScale, setWarpScale] = useState<number>(1.0);
+  const warpRef = useRef({ warpOn, warpScale });
+  warpRef.current = { warpOn, warpScale };
   const [legendRange, setLegendRange] = useState<[number, number] | null>(null);
   const [geoOpacity, setGeoOpacity] = useState<number>(1.0);
   const [syncSelectionNote, setSyncSelectionNote] = useState<string | null>(null);
@@ -326,7 +331,7 @@ function FeaComparePane({
               : srcGlb;
           } else if (pane.kind === "mesh") {
             if (pState.meshVol) {
-              bodies = meshPaneBodies(meshPaneCells(pState.meshVol));
+              bodies = meshPaneBodies(cachedMeshPaneCells(pState.meshVol));
               bytes = bodies.length
                 ? encodeStudioGlb(bodies, { rootName: "Mesh", assemblyGuid: `cmp-mesh-${pane.id}` })
                 : null;
@@ -503,7 +508,8 @@ function FeaComparePane({
     });
   }, [pane.kind, readySeq, getExtraResultTargets]);
 
-  // 3. Paint field & warp whenever field / component / colormap / warp changes (result panes)
+  // 3. Paint field & displacement whenever field / component / colormap changes (result panes).
+  //    `warpOn` / `warpScale` are split into effect 3b so dragging the warp slider never re-fetches or repaints.
   useEffect(() => {
     const meshLayer = meshLayerRef.current;
     const positions = meshPositionsRef.current;
@@ -548,7 +554,9 @@ function FeaComparePane({
         const diag = positionsDiagonal(positions) || 1;
         const maxU = warpField?.scalar_range?.magnitude?.[1] ?? warpField?.scalar_range?.ALL?.[1] ?? 1;
         const autoScale = maxU > 1e-12 ? (0.08 * diag) / maxU : 1;
-        const influence = warpOn ? warpScale * autoScale : 0;
+        autoScaleRef.current = autoScale;
+        const { warpOn: curWarpOn, warpScale: curWarpScale } = warpRef.current;
+        const influence = curWarpOn ? curWarpScale * autoScale : 0;
 
         meshLayer.setColors(colors);
         meshLayer.setColorsVisible(true);
@@ -567,34 +575,49 @@ function FeaComparePane({
     return () => {
       cancelled = true;
     };
-  }, [pane.kind, manifest, activeField, reduction, colormap, warpOn, warpScale, pane.resultKey, pane.scope]);
+  }, [pane.kind, manifest, activeField, reduction, colormap, pane.resultKey, pane.scope]);
 
-  // 4. Bidirectional camera link with the primary Studio viewport
+  // 3b. Lightweight morph influence update when toggling warp or dragging warp scale.
+  useEffect(() => {
+    if (pane.kind !== "result") return;
+    const meshLayer = meshLayerRef.current;
+    if (!meshLayer) return;
+    const influence = warpOn ? warpScale * autoScaleRef.current : 0;
+    meshLayer.setInfluence(influence);
+    edgeLayerRef.current?.setInfluence(influence);
+  }, [pane.kind, warpOn, warpScale]);
+
+  // 4. Bidirectional camera link with the primary Studio viewport (shared stage-level syncing guard).
   useEffect(() => {
     const paneApi = apiRef.current;
     const primary = activeViewport();
     if (!linkCamera || !paneApi || !primary || paneApi === primary) return;
 
-    let syncing = false;
     const syncToPane = () => {
-      if (syncing) return;
+      if (cameraSyncingRef.current) return;
       const p = primary.cameraPose();
       const q = paneApi.cameraPose();
       if (!p || (q && posesClose(p, q))) return;
-      syncing = true;
-      paneApi.setCameraPose(p.eye, p.target, p.roll ?? 0);
-      if (p.fovDeg) paneApi.setCameraFov?.(p.fovDeg);
-      syncing = false;
+      cameraSyncingRef.current = true;
+      try {
+        paneApi.setCameraPose(p.eye, p.target, p.roll ?? 0);
+        if (p.fovDeg) paneApi.setCameraFov?.(p.fovDeg);
+      } finally {
+        cameraSyncingRef.current = false;
+      }
     };
     const syncToPrimary = () => {
-      if (syncing) return;
+      if (cameraSyncingRef.current) return;
       const p = paneApi.cameraPose();
       const q = primary.cameraPose();
       if (!p || (q && posesClose(p, q))) return;
-      syncing = true;
-      primary.setCameraPose(p.eye, p.target, p.roll ?? 0);
-      if (p.fovDeg) primary.setCameraFov?.(p.fovDeg);
-      syncing = false;
+      cameraSyncingRef.current = true;
+      try {
+        primary.setCameraPose(p.eye, p.target, p.roll ?? 0);
+        if (p.fovDeg) primary.setCameraFov?.(p.fovDeg);
+      } finally {
+        cameraSyncingRef.current = false;
+      }
     };
 
     const unsub1 = (primary.onCameraStep ?? primary.onCameraChange).call(primary, syncToPane);
@@ -603,7 +626,7 @@ function FeaComparePane({
       unsub1();
       unsub2();
     };
-  }, [linkCamera, readySeq]);
+  }, [linkCamera, readySeq, cameraSyncingRef]);
 
   const compOptions = useMemo(() => {
     if (!activeField) return [];
@@ -844,6 +867,7 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
   const focusedIdRef = useRef<string | null>(null);
   const panesMapRef = useRef<Map<string, RegisteredPane>>(new Map());
   const draggingRef = useRef(false);
+  const cameraSyncingRef = useRef(false);
 
   const setFocus = useCallback((id: string | null) => {
     focusedIdRef.current = id;
@@ -1109,6 +1133,7 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
             pane={pane}
             options={options}
             linkCamera={linkCamera}
+            cameraSyncingRef={cameraSyncingRef}
             focused={focusedPaneId === pane.id}
             onFocus={() => setFocus(pane.id)}
             onRegister={registerPane}

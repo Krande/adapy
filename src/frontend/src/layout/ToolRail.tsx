@@ -41,9 +41,31 @@ const safe = <T,>(f: (() => T) | undefined, fallback: T): T => {
   }
 };
 
+type ToolState = {reason: string | null; checked: boolean | undefined};
+
 /** What a tool shows now: greyed (and why) or not, pressed or not. */
-function toolState(c: RegisteredCommand): {reason: string | null; checked: boolean | undefined} {
+function toolState(c: RegisteredCommand): ToolState {
   return {reason: safe(c.disabledReason, null), checked: safe(c.checked, undefined)};
+}
+
+function computeToolSnapshot(
+  ids: readonly string[],
+  byId: ReadonlyMap<string, RegisteredCommand>,
+): {sig: string; states: Map<string, ToolState>} {
+  const states = new Map<string, ToolState>();
+  const parts: string[] = new Array(ids.length);
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    const c = byId.get(id);
+    if (!c) {
+      parts[i] = "";
+      continue;
+    }
+    const s = toolState(c);
+    states.set(id, s);
+    parts[i] = `${s.reason ?? ""}|${s.checked ?? ""}`;
+  }
+  return {sig: parts.join("\u0000"), states};
 }
 
 /**
@@ -51,20 +73,26 @@ function toolState(c: RegisteredCommand): {reason: string | null; checked: boole
  * command or ticks a toggle lives in stores of every kind, so the rail asks
  * its tools again after a click or a key anywhere, when the selection, the
  * history or the layout changes, and once a second, and re-renders only when
- * an answer changed.
+ * an answer changed. Returns the computed per-tool state map so render never
+ * evaluates `toolState(c)` a second time.
  */
-function useToolStates(ids: readonly string[], byId: ReadonlyMap<string, RegisteredCommand>): void {
+function useToolStates(
+  ids: readonly string[],
+  byId: ReadonlyMap<string, RegisteredCommand>,
+): ReadonlyMap<string, ToolState> {
   const [, setSig] = useState("");
+  const snapRef = useRef<{
+    ids: readonly string[];
+    byId: ReadonlyMap<string, RegisteredCommand>;
+    sig: string;
+    states: Map<string, ToolState>;
+  } | null>(null);
   const read = useRef<() => string>(() => "");
-  read.current = () =>
-    ids
-      .map((id) => {
-        const c = byId.get(id);
-        if (!c) return "";
-        const s = toolState(c);
-        return `${s.reason ?? ""}|${s.checked ?? ""}`;
-      })
-      .join("\u0000");
+  read.current = () => {
+    const snap = computeToolSnapshot(ids, byId);
+    snapRef.current = {ids, byId, sig: snap.sig, states: snap.states};
+    return snap.sig;
+  };
   useEffect(() => {
     const check = () => setSig(read.current());
     check();
@@ -80,6 +108,12 @@ function useToolStates(ids: readonly string[], byId: ReadonlyMap<string, Registe
       window.clearInterval(tick);
     };
   }, []);
+
+  if (!snapRef.current || snapRef.current.ids !== ids || snapRef.current.byId !== byId) {
+    const snap = computeToolSnapshot(ids, byId);
+    snapRef.current = {ids, byId, sig: snap.sig, states: snap.states};
+  }
+  return snapRef.current.states;
 }
 
 /** Run a command offered now: a registered one through `runCommand`, core's panel and mode commands directly. */
@@ -108,7 +142,7 @@ export function ToolRail({shell, config}: ToolRailProps) {
   const byId = useCommandMap();
   // Only the tools the active mode offers (`CommandSpec.modes`), in the user's order; the rail keeps its width.
   const shown = useMemo(() => tidyRail(list, (id) => byId.has(id) && inActiveMode(byId.get(id)!)), [list, byId]);
-  useToolStates(shown, byId);
+  const states = useToolStates(shown, byId);
   const [menuAt, setMenuAt] = useState<{x: number; y: number; tool: string | null} | null>(null);
   const customisable = config.customisable !== false;
 
@@ -127,7 +161,7 @@ export function ToolRail({shell, config}: ToolRailProps) {
       {shown.map((id, i) => {
         if (isRailSeparator(id)) return <span key={`sep${i}`} role="separator" className="my-1 h-px w-6 shrink-0 bg-[var(--ada-window-border,#374151)]" />;
         const c = byId.get(id)!;
-        const {reason, checked} = toolState(c);
+        const {reason, checked} = states.get(id) ?? toolState(c);
         const chord = commandChord(c);
         return (
           <button

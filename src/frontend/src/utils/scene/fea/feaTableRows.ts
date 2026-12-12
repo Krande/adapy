@@ -40,34 +40,44 @@ export function tableRowIndices(
     if (!sort || !values) return indices;
 
     // Sort key per row: col 0 the node id, 1..n the component, n + 1 (a vector) the magnitude.
-    // Materialised once, then an index array is sorted: no closure work inside the comparator.
+    // Materialised once into a typed array, then sorted in-place via Int32Array without allocating
+    // per-row JS wrapper objects.
     const {col, dir} = sort;
+    if (col === 0) {
+        if (dir === "desc") indices.reverse();
+        return indices;
+    }
     const sign = dir === "asc" ? 1 : -1;
     const isMagCol = isVector && col === nComponents + 1;
     const compIdx = col - 1;
-    const keys = new Float64Array(indices.length);
-    for (let k = 0; k < indices.length; k++) {
+    const m = indices.length;
+    const keys = new Float64Array(m);
+    const magComps = Math.min(nComponents, 3);
+    for (let k = 0; k < m; k++) {
         const row = indices[k];
-        if (col === 0) {
-            keys[k] = row + 1;
-        } else if (isMagCol) {
+        if (isMagCol) {
             const off = row * nComponents;
-            let m = 0;
-            for (let c = 0; c < Math.min(nComponents, 3); c++) {
+            let sum = 0;
+            for (let c = 0; c < magComps; c++) {
                 const v = values[off + c] || 0;
-                m += v * v;
+                sum += v * v;
             }
-            keys[k] = Math.sqrt(m);
+            keys[k] = Math.sqrt(sum);
         } else {
             const v = values[row * nComponents + compIdx];
             keys[k] = isFinite(v) ? v : 0;
         }
     }
-    const sortedOrder = Array.from(indices)
-        .map((row, k) => ({row, key: keys[k]}))
-        .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0) * sign)
-        .map((x) => x.row);
-    return Int32Array.from(sortedOrder);
+    if (m === nPoints) {
+        // Unfiltered: `indices[k] === k`, so `keys[row]` matches row `row` directly.
+        indices.sort((a, b) => (keys[a] < keys[b] ? -sign : keys[a] > keys[b] ? sign : 0));
+        return indices;
+    }
+    const order = new Int32Array(m);
+    for (let k = 0; k < m; k++) order[k] = k;
+    order.sort((a, b) => (keys[a] < keys[b] ? -sign : keys[a] > keys[b] ? sign : 0));
+    for (let k = 0; k < m; k++) order[k] = indices[order[k]];
+    return order;
 }
 
 /** Does the field list per-node values (a nodal field)? Element fields live on integration points. */
