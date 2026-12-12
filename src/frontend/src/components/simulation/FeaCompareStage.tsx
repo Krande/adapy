@@ -867,6 +867,8 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
   const focusedIdRef = useRef<string | null>(null);
   const panesMapRef = useRef<Map<string, RegisteredPane>>(new Map());
   const draggingRef = useRef(false);
+  const pendingRatioRef = useRef<number | null>(null);
+  const dragRafRef = useRef(0);
   const cameraSyncingRef = useRef(false);
 
   const setFocus = useCallback((id: string | null) => {
@@ -1096,21 +1098,54 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
   }, [host, splitRatio, splitPanes.length]);
 
   useEffect(() => {
+    const applyWidthOnly = (ratio: number) => {
+      if (!host?.parentElement) return;
+      const area = host.parentElement;
+      const primaryEl =
+        area.querySelector<HTMLElement>('[data-native-viewport-host="true"]') ??
+        document.getElementById("canvasParent");
+      const leftPct = `${Math.round(ratio * 1000) / 10}%`;
+      const rightPct = `${Math.round((1 - ratio) * 1000) / 10}%`;
+      if (primaryEl) primaryEl.style.width = leftPct;
+      host.style.width = rightPct;
+    };
     const onMove = (e: PointerEvent) => {
       if (!draggingRef.current || !host?.parentElement) return;
       const r = host.parentElement.getBoundingClientRect();
-      if (r.width > 100) {
-        setSplitRatio((e.clientX - r.left) / r.width);
+      if (r.width <= 100) return;
+      pendingRatioRef.current = Math.max(0.2, Math.min(0.8, (e.clientX - r.left) / r.width));
+      if (!dragRafRef.current) {
+        dragRafRef.current = window.requestAnimationFrame(() => {
+          dragRafRef.current = 0;
+          if (pendingRatioRef.current !== null) applyWidthOnly(pendingRatioRef.current);
+        });
       }
     };
-    const onUp = () => {
+    const commitDrag = () => {
+      if (!draggingRef.current) return;
       draggingRef.current = false;
+      if (dragRafRef.current) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = 0;
+      }
+      const finalRatio = pendingRatioRef.current;
+      pendingRatioRef.current = null;
+      if (finalRatio !== null) {
+        applyWidthOnly(finalRatio);
+        setSplitRatio(finalRatio);
+      }
     };
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointerup", commitDrag);
+    window.addEventListener("pointercancel", commitDrag);
     return () => {
+      if (dragRafRef.current) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = 0;
+      }
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointerup", commitDrag);
+      window.removeEventListener("pointercancel", commitDrag);
     };
   }, [host, setSplitRatio]);
 

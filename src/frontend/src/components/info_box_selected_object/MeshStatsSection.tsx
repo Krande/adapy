@@ -5,7 +5,7 @@
 // mesh density (triangles per m²) that the gallery "density" walk sorts
 // by. Renders nothing when the selection has no triangle geometry.
 
-import React, {useState} from "react";
+import React, {useMemo, useState} from "react";
 
 import {useViewerStores} from "@/state/AdaViewerContext";
 import {CustomBatchedMesh} from "@/utils/mesh_select/CustomBatchedMesh";
@@ -49,25 +49,48 @@ interface Agg {
     volume: number;
 }
 
-/** The selection's tessellation, summed over every selected range; null when it has none. */
-export function useSelectionMeshStats(): Agg | null {
+/** The selection's tessellation, summed over every selected range; null when it has none or `enabled` is false. */
+export function useSelectionMeshStats(enabled = true): Agg | null {
     const {useSelectedObjectStore} = useViewerStores();
     const selectedObjects = useSelectedObjectStore((s) => s.selectedObjects);
-    const agg: Agg = {geoms: 0, triangles: 0, vertices: 0, area: 0, volume: 0};
-    selectedObjects.forEach((rangeIds, obj) => {
-        if (!(obj instanceof CustomBatchedMesh)) return;
-        rangeIds.forEach((rangeId) => {
-            const s = computeRangeStats(obj, rangeId);
-            if (!s) return;
-            agg.geoms += 1;
-            agg.triangles += s.triangles;
-            agg.vertices += s.vertices;
-            agg.area += s.area;
-            agg.volume += s.volume;
+    return useMemo(() => {
+        if (!enabled) return null;
+        const agg: Agg = {geoms: 0, triangles: 0, vertices: 0, area: 0, volume: 0};
+        selectedObjects.forEach((rangeIds, obj) => {
+            if (!(obj instanceof CustomBatchedMesh)) return;
+            rangeIds.forEach((rangeId) => {
+                const s = computeRangeStats(obj, rangeId);
+                if (!s) return;
+                agg.geoms += 1;
+                agg.triangles += s.triangles;
+                agg.vertices += s.vertices;
+                agg.area += s.area;
+                agg.volume += s.volume;
+            });
         });
-    });
 
-    return agg.geoms === 0 ? null : agg;
+        return agg.geoms === 0 ? null : agg;
+    }, [selectedObjects, enabled]);
+}
+
+/** Fast O(numRanges) triangle-count summary so the collapsed header skips full area/volume/spike scans. */
+function useSelectionTriangleCount(): {geoms: number; triangles: number} | null {
+    const {useSelectedObjectStore} = useViewerStores();
+    const selectedObjects = useSelectedObjectStore((s) => s.selectedObjects);
+    return useMemo(() => {
+        let geoms = 0;
+        let triangles = 0;
+        selectedObjects.forEach((rangeIds, obj) => {
+            if (!(obj instanceof CustomBatchedMesh)) return;
+            rangeIds.forEach((rangeId) => {
+                const range = obj.drawRanges.get(rangeId);
+                if (!range) return;
+                geoms += 1;
+                triangles += Math.floor(range[1] / 3);
+            });
+        });
+        return geoms === 0 ? null : {geoms, triangles};
+    }, [selectedObjects]);
 }
 
 /** The mesh stats as one line, for a menu: "2 tris · 4 verts · 1.00 m²". */
@@ -77,10 +100,11 @@ export function meshStatsLine(agg: Pick<Agg, "triangles" | "vertices" | "area">)
 
 const MeshStatsSection: React.FC = () => {
     const [expanded, setExpanded] = useState(false);
-    const agg = useSelectionMeshStats();
-    if (!agg) return null;
+    const summary = useSelectionTriangleCount();
+    const agg = useSelectionMeshStats(expanded);
+    if (!summary) return null;
 
-    const density = agg.area > 0 ? agg.triangles / agg.area : 0;
+    const density = agg && agg.area > 0 ? agg.triangles / agg.area : 0;
 
     return (
         <div className="mt-2">
@@ -92,9 +116,9 @@ const MeshStatsSection: React.FC = () => {
                 aria-controls="object-mesh-stats"
             >
                 <Chevron open={expanded} />
-                <span className="font-semibold">Mesh ({fmtInt(agg.triangles)} tris)</span>
+                <span className="font-semibold">Mesh ({fmtInt(summary.triangles)} tris)</span>
             </button>
-            {expanded && (
+            {expanded && agg && (
                 <div id="object-mesh-stats" className="mt-1 ml-4">
                     <table className="text-[11px] border-separate border-spacing-y-0.5">
                         <tbody>

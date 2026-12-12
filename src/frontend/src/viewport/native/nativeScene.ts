@@ -1203,6 +1203,17 @@ export class NativeScene {
         return this.hidden;
     }
 
+    /** Hidden object IDs belonging to `model`, in O(|hidden|) without scanning every loaded object. */
+    hiddenIdsForModel(model: string): Set<string> {
+        const out = new Set<string>();
+        if (this.hidden.size === 0) return out;
+        const prefix = model + KEY_SEPARATOR;
+        for (const key of this.hidden) {
+            if (key.startsWith(prefix)) out.add(key.slice(prefix.length));
+        }
+        return out;
+    }
+
     /** Go back to a state: show `show`, hide `hide`, and make `selected` the selection (null leaves
      *  it). Keys of objects that are no longer on screen are left out. */
     restoreSets(selected: ReadonlySet<string> | null, hide: readonly string[], show: readonly string[]): void {

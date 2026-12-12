@@ -30,7 +30,7 @@ import { ensureViewportInput } from "@/viewport/input";
 import { createNativeViewportApi } from "@/viewport/native/nativeViewportApi";
 import { NativeScene } from "@/viewport/native/nativeScene";
 import type { ViewportApi } from "@/viewport/api/viewportApi";
-import { buildFeaSetupGlyphs } from "@/utils/feaSetup/glyphs";
+import { buildFeaSetupGlyphs, buildFeaSetupHoverGlyphs } from "@/utils/feaSetup/glyphs";
 import { boxSelectMesh, pickMeshElementFaces, pickMeshNode } from "@/utils/feaSetup/meshPick";
 import { buildMeshSurfaceIndex } from "@/utils/feaSetup/resolveTargets";
 import { isMeshPickKind } from "@/utils/feaSetup/types";
@@ -109,9 +109,6 @@ export default function FeaSetupViewport() {
   const pickedElements = useFeaSetupStore((s) => s.pickedElements);
   const pickedFaces = useFeaSetupStore((s) => s.pickedFaces);
   const pickedGeoRefs = useFeaSetupStore((s) => s.pickedGeoRefs);
-  const hoveredNode = useFeaSetupStore((s) => s.hoveredNode);
-  const hoveredElement = useFeaSetupStore((s) => s.hoveredElement);
-  const hoveredFace = useFeaSetupStore((s) => s.hoveredFace);
 
   // 1. Create / dispose the dedicated WebGPU NativeScene.
   useEffect(() => {
@@ -261,7 +258,7 @@ export default function FeaSetupViewport() {
     api.setObjectFade?.(translucent ? { keep: new Map(), opacity } : null);
   }, [status, layer, runKey, translucent, opacity]);
 
-  // 4. Rebuild 3D FEA glyphs (BCs, loads, couplings, selection, hover).
+  // 4. Rebuild 3D FEA glyphs (BCs, loads, couplings, selection — decoupled from pointer hover).
   useEffect(() => {
     const scene = sceneRef.current;
     const api = apiRef.current;
@@ -282,9 +279,6 @@ export default function FeaSetupViewport() {
       pickedFaces,
       pickedGeoRefs,
       geoTopoForPicks,
-      hoveredNode,
-      hoveredElement,
-      hoveredFace,
     });
 
     const off = paneOffset(scene.sceneOffset);
@@ -330,11 +324,65 @@ export default function FeaSetupViewport() {
     pickedElements,
     pickedFaces,
     pickedGeoRefs,
-    hoveredNode,
-    hoveredElement,
-    hoveredFace,
     sceneLoadRev,
   ]);
+
+  // 4b. Lightweight hover highlight on its own `"fea-setup-hover"` overlay layer (no React re-render
+  //     and no full `buildFeaSetupGlyphs` rebuild on pointer move).
+  useEffect(() => {
+    const scene = sceneRef.current;
+    const api = apiRef.current;
+    if (status !== "active" || !scene || !api) return;
+    const drawHover = () => {
+      const hoverLayer = api.overlays("fea-setup-hover");
+      hoverLayer.clear();
+      const { hoveredNode, hoveredElement, hoveredFace } = useFeaSetupStore.getState();
+      if (hoveredNode === null && hoveredElement === null && hoveredFace === null) return;
+      const geom = buildFeaSetupHoverGlyphs({
+        mesh: resolveCtx.mesh,
+        fallbackBounds: index?.bounds,
+        hoveredNode,
+        hoveredElement,
+        hoveredFace,
+      });
+      const off = paneOffset(scene.sceneOffset);
+      const matrix = offsetMatrix(off);
+      if (geom.triPositions.length) {
+        const vCount = geom.triPositions.length / 3;
+        const indices = new Uint32Array(vCount);
+        for (let i = 0; i < vCount; i++) indices[i] = i;
+        hoverLayer.addMesh({
+          positions: geom.triPositions,
+          indices,
+          colors: geom.triColors,
+          opacity: 0.92,
+          clipped: true,
+          matrix,
+          fitted: false,
+        });
+      }
+      if (geom.linePositions.length) {
+        hoverLayer.addLines({
+          segments: geom.linePositions,
+          colors: geom.lineColors,
+          widthPx: 2.2,
+          clipped: true,
+          matrix,
+          fitted: false,
+        });
+      }
+    };
+    drawHover();
+    let prev = useFeaSetupStore.getState();
+    return useFeaSetupStore.subscribe((st) => {
+      if (st.hoveredNode !== prev.hoveredNode || st.hoveredElement !== prev.hoveredElement || st.hoveredFace !== prev.hoveredFace) {
+        prev = st;
+        drawHover();
+      } else {
+        prev = st;
+      }
+    });
+  }, [status, resolveCtx, index, sceneLoadRev]);
 
   // 5. Pointer picking, Shift+drag box selection, and hover feedback.
   useEffect(() => {
@@ -412,34 +460,40 @@ export default function FeaSetupViewport() {
       }
     };
 
-    const onMove = (e: PointerEvent) => {
+    let latestHoverClient: { x: number; y: number } | null = null;
+
+    const onDragMove = (e: PointerEvent) => {
+      if (!down || !down.shift) return;
       const rect = host.getBoundingClientRect();
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
-
-      if (down && down.shift) {
-        if (!draggingBox && Math.hypot(px - down.x, py - down.y) > 6) {
-          draggingBox = true;
-          marqueeEl = marqueeElement(host);
-        }
-        if (draggingBox && marqueeEl) {
-          e.stopPropagation();
-          drawMarquee(marqueeEl, host, { x: down.cx, y: down.cy }, { x: e.clientX, y: e.clientY });
-        }
-        return;
+      if (!draggingBox && Math.hypot(px - down.x, py - down.y) > 6) {
+        draggingBox = true;
+        marqueeEl = marqueeElement(host);
       }
+      if (draggingBox && marqueeEl) {
+        e.stopPropagation();
+        drawMarquee(marqueeEl, host, { x: down.cx, y: down.cy }, { x: e.clientX, y: e.clientY });
+      }
+    };
 
-      if (down) return; // camera orbiting
-
-      // Lightweight throttled hover on Mesh layer.
+    const onHoverMove = (e: PointerEvent) => {
+      if (down) return; // camera orbiting or marquee dragging
+      latestHoverClient = { x: e.clientX, y: e.clientY };
       if (hoverRaf) return;
       hoverRaf = window.requestAnimationFrame(() => {
         hoverRaf = 0;
+        const pt = latestHoverClient;
+        if (!pt || down) return;
         const scene = sceneRef.current;
         const api = apiRef.current;
         const st = useFeaSetupStore.getState();
         const vol = usePartitionStore.getState().meshVol;
         if (!scene || !api || st.layer !== "mesh" || !vol) return;
+        const rect = host.getBoundingClientRect();
+        const px = pt.x - rect.left;
+        const py = pt.y - rect.top;
+        if (px < 0 || py < 0 || px > rect.width || py > rect.height) return;
         const off = paneOffset(scene.sceneOffset);
         const ray = rayAt(api, off, px, py);
         if (!ray) return;
@@ -566,11 +620,17 @@ export default function FeaSetupViewport() {
     };
 
     const onLeave = () => {
+      latestHoverClient = null;
+      if (hoverRaf) {
+        window.cancelAnimationFrame(hoverRaf);
+        hoverRaf = 0;
+      }
       useFeaSetupStore.getState().setHover({ node: null, element: null, face: null });
     };
 
     host.addEventListener("pointerdown", onDown, { capture: true });
-    window.addEventListener("pointermove", onMove, { capture: true });
+    host.addEventListener("pointermove", onHoverMove);
+    window.addEventListener("pointermove", onDragMove, { capture: true });
     window.addEventListener("pointerup", onUp, { capture: true });
     host.addEventListener("pointerleave", onLeave);
 
@@ -578,7 +638,8 @@ export default function FeaSetupViewport() {
       if (hoverRaf) window.cancelAnimationFrame(hoverRaf);
       marqueeEl?.remove();
       host.removeEventListener("pointerdown", onDown, { capture: true });
-      window.removeEventListener("pointermove", onMove, { capture: true });
+      host.removeEventListener("pointermove", onHoverMove);
+      window.removeEventListener("pointermove", onDragMove, { capture: true });
       window.removeEventListener("pointerup", onUp, { capture: true });
       host.removeEventListener("pointerleave", onLeave);
     };

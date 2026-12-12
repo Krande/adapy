@@ -89,13 +89,66 @@ export default function PartitionPanes() {
     };
   }, [gpu]);
 
-  // Lazily create a pane's NativeScene only when that pane is actually shown (never allocating a
-  // WebGPU swapchain/render targets for hidden panes like `adjusted` until toggled on).
+  // Lazily create a pane's NativeScene only when that pane is actually shown, and dispose any pane's
+  // NativeScene when hidden so hidden panes never hold live WebGPU swapchains/render targets.
   useEffect(() => {
     if (!gpu) return;
     const runId = activeRunRef.current;
+
+    const rewireSharedTargets = () => {
+      sharedCleanupRef.current?.();
+      const sharedCleanups: (() => void)[] = [];
+      const targets: Partial<Record<StudioPane, PaneTarget>> = {};
+      for (const p of ORDER) {
+        const entry = scenesRef.current[p];
+        if (entry) targets[p] = entry.target;
+      }
+      const activeApis = Object.values(targets).map((t) => t!.api);
+      if (activeApis.length > 1) {
+        sharedCleanups.push(linkCameras(activeApis));
+      }
+      const activePanes = ORDER.filter((p) => targets[p]);
+      if (activePanes.length > 0) {
+        const focus = createPaneFocus(activePanes);
+        for (const p of activePanes) {
+          const host = hosts.current[p];
+          if (!host) continue;
+          const on = (type: "pointerenter" | "pointerleave" | "pointerdown", fn: () => void) => {
+            host.addEventListener(type, fn);
+            sharedCleanups.push(() => host.removeEventListener(type, fn));
+          };
+          on("pointerenter", () => focus.enter(p));
+          on("pointerleave", () => focus.leave(p));
+          on("pointerdown", () => focus.press(p));
+        }
+        sharedCleanups.push(
+          setSpaceMouseTarget(() => {
+            const p = focus.current();
+            return p ? (targets[p]?.api ?? null) : null;
+          }),
+        );
+      }
+      sharedCleanupRef.current = () => sharedCleanups.forEach((f) => f());
+      setPaneTargets(Object.keys(targets).length > 0 ? targets : null);
+    };
+
+    // Dispose scenes for panes that were hidden.
+    let disposedAny = false;
+    for (const p of ORDER) {
+      if (!panes[p] && scenesRef.current[p]) {
+        const entry = scenesRef.current[p]!;
+        entry.cleanup();
+        entry.target.scene?.dispose();
+        delete scenesRef.current[p];
+        disposedAny = true;
+      }
+    }
+
     const needed = ORDER.filter((p) => panes[p] && hosts.current[p] && !scenesRef.current[p] && !creatingRef.current.has(p));
-    if (!needed.length) return;
+    if (!needed.length) {
+      if (disposedAny) rewireSharedTargets();
+      return;
+    }
     for (const p of needed) creatingRef.current.add(p);
     if (Object.keys(scenesRef.current).length === 0) setState("starting");
     void (async () => {
@@ -115,10 +168,15 @@ export default function PartitionPanes() {
           for (const { scene } of created) scene.dispose();
           return;
         }
+        const currentPanes = usePartitionStore.getState().panes;
         // Align newly opened panes with any existing pane's camera pose.
         const existingPose = ORDER.map((p) => scenesRef.current[p]?.target.api.cameraPose()).find((pose) => !!pose) ?? null;
         for (const { p, scene } of created) {
           creatingRef.current.delete(p);
+          if (!currentPanes[p]) {
+            scene.dispose();
+            continue;
+          }
           scene.onPick = (key, world) =>
             notifyViewportPick({ ref: key ? splitObjectKey(key) : null, point: world ? modelPoint(world, scene.sceneOffset) : null });
           const cut = () => {
@@ -138,35 +196,7 @@ export default function PartitionPanes() {
           }
           scenesRef.current[p] = { target: { api, scene }, cleanup: unsubSection };
         }
-        // Re-wire camera link and 3D-mouse focus across every created pane.
-        sharedCleanupRef.current?.();
-        const sharedCleanups: (() => void)[] = [];
-        const targets: Partial<Record<StudioPane, PaneTarget>> = {};
-        for (const p of ORDER) {
-          const entry = scenesRef.current[p];
-          if (entry) targets[p] = entry.target;
-        }
-        sharedCleanups.push(linkCameras(Object.values(targets).map((t) => t!.api)));
-        const focus = createPaneFocus(ORDER.filter((p) => targets[p]));
-        for (const p of ORDER) {
-          const host = hosts.current[p];
-          if (!host || !targets[p]) continue;
-          const on = (type: "pointerenter" | "pointerleave" | "pointerdown", fn: () => void) => {
-            host.addEventListener(type, fn);
-            sharedCleanups.push(() => host.removeEventListener(type, fn));
-          };
-          on("pointerenter", () => focus.enter(p));
-          on("pointerleave", () => focus.leave(p));
-          on("pointerdown", () => focus.press(p));
-        }
-        sharedCleanups.push(
-          setSpaceMouseTarget(() => {
-            const p = focus.current();
-            return p ? (targets[p]?.api ?? null) : null;
-          }),
-        );
-        sharedCleanupRef.current = () => sharedCleanups.forEach((f) => f());
-        setPaneTargets(targets);
+        rewireSharedTargets();
         setState("active");
       } catch (err) {
         for (const p of needed) creatingRef.current.delete(p);
@@ -217,6 +247,7 @@ function PaneWindows({
 }) {
   const [prefs, setPrefs] = useState<PaneLayoutPrefs>(() => loadPaneLayout());
   const row = useRef<HTMLDivElement>(null);
+  const paneContainers = useRef<Partial<Record<StudioPane, HTMLDivElement | null>>>({});
   const maximised = prefs.maximised && panes[prefs.maximised as StudioPane] ? (prefs.maximised as StudioPane) : null;
   const shown = maximised ? [maximised] : ORDER.filter((p) => panes[p]);
   const key = shown.join(",");
@@ -230,17 +261,44 @@ function PaneWindows({
     const width = row.current?.getBoundingClientRect().width ?? 1;
     const x0 = e.clientX;
     const base = sizes;
-    const move = (ev: PointerEvent) => setPrefs((pr) => ({ ...pr, sizes: { ...pr.sizes, [key]: dragSplitter(base, i, (ev.clientX - x0) / width) } }));
+    let latestSizes: number[] | null = null;
+    let raf = 0;
+    const applyFlex = (nextSizes: number[]) => {
+      for (let k = 0; k < shown.length; k++) {
+        const el = paneContainers.current[shown[k]];
+        if (el) el.style.flex = `${nextSizes[k]} 1 0`;
+      }
+    };
+    const move = (ev: PointerEvent) => {
+      latestSizes = dragSplitter(base, i, (ev.clientX - x0) / width);
+      if (!raf) {
+        raf = window.requestAnimationFrame(() => {
+          raf = 0;
+          if (latestSizes) applyFlex(latestSizes);
+        });
+      }
+    };
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
-      setPrefs((pr) => {
-        savePaneLayout(pr);
-        return pr;
-      });
+      window.removeEventListener("pointercancel", up);
+      if (raf) {
+        window.cancelAnimationFrame(raf);
+        raf = 0;
+      }
+      const committed = latestSizes;
+      if (committed) {
+        applyFlex(committed);
+        setPrefs((pr) => {
+          const next = { ...pr, sizes: { ...pr.sizes, [key]: committed } };
+          savePaneLayout(next);
+          return next;
+        });
+      }
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
   };
   return (
     <div ref={row} className="relative flex h-full min-h-0 bg-gray-900 pointer-events-auto" data-testid="partition-panes" data-backend="webgpu">
@@ -248,7 +306,7 @@ function PaneWindows({
         const at = shown.indexOf(p);
         return (
           <React.Fragment key={p}>
-            <div className={`relative min-w-0 ${at < 0 ? "hidden" : ""}`} style={at < 0 ? undefined : { flex: `${sizes[at]} 1 0` }} data-testid={`pane-${p}`}>
+            <div ref={(el) => void (paneContainers.current[p] = el)} className={`relative min-w-0 ${at < 0 ? "hidden" : ""}`} style={at < 0 ? undefined : { flex: `${sizes[at]} 1 0` }} data-testid={`pane-${p}`}>
               <div className="absolute z-10 left-0 top-0 max-w-full flex flex-wrap items-center gap-x-2 px-2 py-0.5 text-[11px] text-gray-200 bg-gray-900/70">
                 <span>{TITLES[p]}</span>
                 {p === "adjusted" && !hasAdjusted ? <span className="text-amber-300">(not in this run)</span> : null}

@@ -125,6 +125,7 @@ export function createNativeViewportApi(scene: NativeScene): ViewportApi {
         // read undefined, so `core:show-complement` showed disabled on this viewport even with
         // something hidden.
         hasHidden: () => scene.anyHidden,
+        hiddenIdsForModel: (model) => scene.hiddenIdsForModel(model),
         fitAll: () => scene.fit(MOVE_SECONDS),
         fitSelection: () => void scene.fitSelection(),
         setView: (view: CameraView) => scene.viewFrom(namedViewDirection(view)),
