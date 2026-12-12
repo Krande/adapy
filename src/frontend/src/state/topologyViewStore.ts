@@ -30,7 +30,11 @@ function resolveMode(
     fallback: TopologyViewMode,
 ): TopologyViewMode {
     if (!modeId) return fallback;
-    return picks[modeId] ?? defaults[modeId] ?? "default";
+    if (modeId in picks) return picks[modeId];
+    if (modeId in defaults) return defaults[modeId];
+    // Preserve an unscoped pick (set while activeModeId was null) when no per-mode defaults are
+    // configured; once a shell registers per-mode defaults, unlisted modes fall back to "default".
+    return Object.keys(defaults).length ? "default" : fallback;
 }
 
 export const useTopologyViewStore = create<TopologyViewState>((set, get) => ({
@@ -52,10 +56,19 @@ export const useTopologyViewStore = create<TopologyViewState>((set, get) => ({
             };
         }),
     syncActiveMode: (modeId) =>
-        set((s) => ({
-            activeModeId: modeId,
-            mode: resolveMode(modeId, s.picksByMode, s.defaultsByMode, s.mode),
-        })),
+        set((s) => {
+            // If a user/test set `mode` while activeModeId was still null (before the first mode
+            // sync), adopt that pick for the first active mode rather than discarding it.
+            const picks =
+                s.activeModeId === null && modeId && !(modeId in s.picksByMode) && s.mode !== "default"
+                    ? {...s.picksByMode, [modeId]: s.mode}
+                    : s.picksByMode;
+            return {
+                activeModeId: modeId,
+                picksByMode: picks,
+                mode: resolveMode(modeId, picks, s.defaultsByMode, s.mode),
+            };
+        }),
     modeFor: (modeId) => {
         const s = get();
         return resolveMode(modeId, s.picksByMode, s.defaultsByMode, s.mode);

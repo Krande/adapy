@@ -149,6 +149,13 @@ export function setTopologyViewMode(mode: TopologyViewMode): void {
     applyTopologyTransparentView(mode === "transparent");
 }
 
+function shouldSyncMode(modeId: string | null, inScope: boolean): boolean {
+    if (!modeId) return false;
+    if (inScope) return true;
+    const s = useTopologyViewStore.getState();
+    return modeId in s.defaultsByMode || modeId in s.picksByMode;
+}
+
 /** Re-apply the CURRENT View mode -- called wherever a (re)compiled result or directly opened
  *  GLB lands in the scene (`jobsSlice.ts`'s `viewResult`/`runBrowserCompile` and `loadModel.ts`),
  *  since a freshly loaded `CustomBatchedMesh` starts opaque even while Transparent view is active.
@@ -156,9 +163,11 @@ export function setTopologyViewMode(mode: TopologyViewMode): void {
  *  hosts `<ViewToolbar />` conditionally without listing `"view"` in its static `toolbars`. */
 export function reapplyTopologyTransparentView(forceInScope = false): void {
     const curMode = activeShellMode() ?? null;
-    const store = useTopologyViewStore.getState();
-    if (curMode !== store.activeModeId) store.syncActiveMode(curMode);
     const inScope = forceInScope || !!activeModeDef()?.toolbars?.includes("view");
+    const store = useTopologyViewStore.getState();
+    if (shouldSyncMode(curMode, inScope) && curMode !== store.activeModeId) {
+        store.syncActiveMode(curMode);
+    }
     applyTopologyTransparentView(inScope && useTopologyViewStore.getState().mode === "transparent");
 }
 
@@ -172,6 +181,8 @@ export function reapplyTopologyTransparentView(forceInScope = false): void {
  */
 export function notifyActiveModeTopologyView(inScope: boolean): void {
     const curMode = activeShellMode() ?? null;
-    useTopologyViewStore.getState().syncActiveMode(curMode);
+    if (shouldSyncMode(curMode, inScope)) {
+        useTopologyViewStore.getState().syncActiveMode(curMode);
+    }
     applyTopologyTransparentView(inScope && useTopologyViewStore.getState().mode === "transparent");
 }
