@@ -1,0 +1,2545 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A python library for structural analysis and design, focused on interoperability between IFC and Finite Element formats.">
+      
+      
+        <meta name="author" content="Kristoffer H. Andersen">
+      
+      
+        <link rel="canonical" href="https://krande.github.io/adapy/fea/hexpipe/">
+      
+      
+        <link rel="prev" href="../verification/">
+      
+      
+        <link rel="next" href="../../architecture/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="zensical-0.0.68">
+    
+    
+      
+        <title>Hex partition and mesher (ada.fem.hexpipe) - ADA - Advanced Design & Analysis</title>
+      
+    
+    
+      
+        
+      
+      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.595f2bf5.min.css">
+      
+        
+          
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/modern/palette.b27955a4.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:300,300i,400,400i,500,500i,700,700i%7CJetBrains+Mono:400,400i,700,700i&amp;display=fallback">
+        <style>:root{--md-text-font:"Inter";--md-code-font:"JetBrains Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../_static/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer" aria-hidden="true"></label>
+    <div data-md-component="skip">
+      <a href="#__skip" class="md-skip">
+        Skip to content
+      </a>
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="ADA - Advanced Design &amp; Analysis" class="md-header__button md-logo" aria-label="ADA - Advanced Design & Analysis" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer" aria-label="Navigation">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-menu" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            ADA - Advanced Design & Analysis
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Hex partition and mesher (ada.fem.hexpipe)
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-moon" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search" aria-label="Search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog" aria-label="Search">
+  <button type="button" class="md-search__button">
+    Search
+  </button>
+</div>
+      
+    
+    <div class="md-header__source">
+      
+        <a href="https://github.com/Krande/adapy" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Krande/adapy
+  </div>
+</a>
+      
+    </div>
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="ADA - Advanced Design &amp; Analysis" class="md-nav__button md-logo" aria-label="ADA - Advanced Design & Analysis" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-book-open" viewBox="0 0 24 24"><path d="M12 5v16M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z"/></svg>
+
+    </a>
+    ADA - Advanced Design & Analysis
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/Krande/adapy" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Krande/adapy
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Home
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Features
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_2">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Features
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ada_studio/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Ada Studio
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../procedural_modelling/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Procedural modelling
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../dexpi/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  From P&amp;ID to 3D model
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../path_to_software_agnosticism/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Path to Software Agnosticism
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../meshing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Build mesh recipes, not meshes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../drawings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Drawings
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Command line interface
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Primitives
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_3">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Primitives
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../notebooks/design/primitives/box/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Box
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../notebooks/design/primitives/sphere/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sphere
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../notebooks/design/primitives/cylinder/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Cylinder
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../notebooks/design/primitives/cone/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Cone
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../notebooks/design/primitives/extrusion/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Extrusion
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../notebooks/design/primitives/revolve/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Revolution
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../notebooks/design/primitives/sweeps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sweeps
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../notebooks/design/primitives/beams/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Beams
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../notebooks/design/primitives/plates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Plates
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../notebooks/design/primitives/pipe/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Pipe
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Modelling
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_4">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Modelling
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../notebooks/design/boolean_operations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Boolean Operations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../notebooks/design/parts_and_assemblies/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Parts and Assemblies
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../notebooks/design/placement/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Placement of parts and objects
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../notebooks/design/sections/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sections in ADA
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  FEA
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+            <label class="md-nav__title" for="__nav_5">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  FEA
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../software/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  FEA Software
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../verification/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  FEA Verification Report
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Hex partition and mesher (ada.fem.hexpipe)
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="././" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Hex partition and mesher (ada.fem.hexpipe)
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Configuration
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#journal" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Journal
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#kernel-facade-and-classifiers" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Kernel facade and classifiers
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#partition-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Partition rules
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#conformity-and-the-scheduler" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Conformity and the scheduler
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#mesh" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Mesh
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#input-reconstruction-and-geometry-builders" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Input reconstruction and geometry builders
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pipeline-reporting-and-cli" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Pipeline, reporting and CLI
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../architecture/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Architecture
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_6" id="__nav_6_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_6">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Architecture
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/core_model/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Core object model
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/topology_engine/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Topology engine
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/geometry_and_visualisation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Geometry &amp; visualisation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/interop/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Interoperability
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/fea/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  FEA
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/platform/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Viewer platform
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/viewer_control/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Viewer control API
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/robot_asset_bundles/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Robot-asset bundles (.adabots)
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/frontend/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Frontend
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/threejs_free_viewport/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  A viewer without three.js
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/docs_pipeline/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Docs pipeline
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Code
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_7">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Code
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../code/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Code Documentation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Profiling
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_8">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Profiling
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../profiling/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Profiling Dashboard
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  
+                    
+                    
+                    
+                      
+                    
+                    
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
+                  
+                  <div class="md-sidebar__inner">
+                    
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Configuration
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#journal" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Journal
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#kernel-facade-and-classifiers" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Kernel facade and classifiers
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#partition-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Partition rules
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#conformity-and-the-scheduler" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Conformity and the scheduler
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#mesh" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Mesh
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#input-reconstruction-and-geometry-builders" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Input reconstruction and geometry builders
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pipeline-reporting-and-cli" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Pipeline, reporting and CLI
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                <a id="__skip" tabindex="-1"></a>
+                
+                  
+
+  
+    <a href="https://github.com/Krande/adapy/edit/main/docs/fea/hexpipe.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-file-pen" viewBox="0 0 24 24"><path d="M12.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v9.34"/><path d="M14 2v5a1 1 0 0 0 1 1h5M10.378 12.622a1 1 0 0 1 3 3.003L8.36 20.637a2 2 0 0 1-.854.506l-2.867.837a.5.5 0 0 1-.62-.62l.836-2.869a2 2 0 0 1 .506-.853z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="hex-partition-and-mesher-adafemhexpipe">Hex partition and mesher (<code>ada.fem.hexpipe</code>)<a class="headerlink" href="#hex-partition-and-mesher-adafemhexpipe" title="Permanent link">&para;</a></h1>
+<p><code>ada.fem.hexpipe</code> partitions plate and solid assemblies into sweepable cells and sweeps
+conformal hex meshes through them. The steps are: reconstruct the input bodies, partition each
+body, make the cells conformal across bodies, mesh, then refine where the mesher refuses. All
+geometry goes through the <code>ada.cad</code> CadBackend. gmsh is used only by the mesher.</p>
+<p>The package is being ported in stages. Present so far:</p>
+<table>
+<thead>
+<tr>
+<th>module</th>
+<th>what it holds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hexpipe.models</code></td>
+<td>the typed stage data, as frozen dataclasses with a JSON round trip: <code>Body</code>, <code>Cell</code>, <code>PlateCells</code>, <code>Cut</code> (with its <code>CutSource</code>), <code>Adjustment</code>, <code>Veto</code>, <code>Interface</code>, <code>MeshReport</code>, <code>RefineRound</code>, <code>RunResult</code></td>
+</tr>
+<tr>
+<td><code>hexpipe.config</code></td>
+<td><code>HexPipeConfig</code>: every setting, in the sections <code>kernel</code>, <code>reconstruct</code>, <code>partition</code>, <code>conform</code>, <code>classify</code>, <code>mesh</code>, <code>refine</code> and <code>report</code></td>
+</tr>
+<tr>
+<td><code>hexpipe.adjust.journal</code></td>
+<td>the user's journal (<code>ada.hexpipe/partition-feedback@1</code> documents and geometry-op lists), parsed into typed ops and sorted into a <code>JournalPlan</code> per stage</td>
+</tr>
+<tr>
+<td><code>hexpipe.store</code></td>
+<td>the <code>FeedStore</code> protocol (one case's runs, excludes, journal and geometry ops) and <code>DirFeedStore</code>, the feed folder</td>
+</tr>
+</tbody>
+</table>
+<p>The stage packages (<code>geom</code>, <code>input</code>, <code>classify</code>, <code>partition</code>, <code>conform</code>, <code>mesh</code>, <code>report</code>) are
+still empty.</p>
+<h2 id="configuration">Configuration<a class="headerlink" href="#configuration" title="Permanent link">&para;</a></h2>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe</span><span class="w"> </span><span class="kn">import</span> <span class="n">HexPipeConfig</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="n">cfg</span> <span class="o">=</span> <span class="n">HexPipeConfig</span><span class="p">()</span>                                     <span class="c1"># the reference defaults</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="n">cfg</span> <span class="o">=</span> <span class="n">cfg</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="n">mesh</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;element_size&quot;</span><span class="p">:</span> <span class="mf">0.02</span><span class="p">},</span> <span class="n">refine</span><span class="o">=</span><span class="p">{</span><span class="s2">&quot;rounds&quot;</span><span class="p">:</span> <span class="mi">2</span><span class="p">})</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="n">data</span> <span class="o">=</span> <span class="n">cfg</span><span class="o">.</span><span class="n">to_dict</span><span class="p">()</span>                                      <span class="c1"># nested plain dict (JSON-safe)</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="k">assert</span> <span class="n">HexPipeConfig</span><span class="o">.</span><span class="n">from_dict</span><span class="p">(</span><span class="n">data</span><span class="p">)</span> <span class="o">==</span> <span class="n">cfg</span>
+</span></code></pre></div>
+<p>The pipeline never reads environment variables. <code>HexPipeConfig.from_env(environ=None)</code> is the
+only place that does. It maps the prototype's legacy switches onto the fields, so a run set up
+with the old variables can be reproduced and compared. Each field names its legacy switch in
+<code>metadata["env"]</code>, and <code>ada.fem.hexpipe.config.LEGACY_ENV</code> maps the switch to its
+<code>(section, field)</code>. Some examples:</p>
+<table>
+<thead>
+<tr>
+<th>legacy switch</th>
+<th>field</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>HEXPIPE_BACKEND</code>, <code>CAE_NATIVE*</code>, <code>CAE_SAFE</code>, <code>NC_*</code></td>
+<td><code>kernel.*</code></td>
+</tr>
+<tr>
+<td><code>HEXPIPE_FUZZY</code>, <code>HEXPIPE_CONTACT</code>, <code>HEXPIPE_HEAL</code>, <code>RC_*</code></td>
+<td><code>reconstruct.*</code> (<code>RC_TOL</code> -&gt; <code>reconstruct.tol</code>)</td>
+</tr>
+<tr>
+<td><code>CAE_PAR_SWEEP_ROUNDS</code>, <code>CAE_MIRROR*</code>, <code>CAE_SOLID_LEVEL*</code>, <code>CAE_SMALL_PLATE*</code></td>
+<td><code>partition.*</code></td>
+</tr>
+<tr>
+<td><code>CAE_IMPRINT_*</code>, <code>CAE_FILL_*</code>, <code>CAE_FUZZY*</code></td>
+<td><code>conform.*</code></td>
+</tr>
+<tr>
+<td><code>CAE_MESH_SIZE</code>, <code>CAE_MESH_LAYERS</code>, <code>TOPO_*</code></td>
+<td><code>mesh.element_size</code>, <code>mesh.min_layers</code>, <code>mesh.*</code></td>
+</tr>
+<tr>
+<td><code>HEXPIPE_REFINE_ROUNDS</code> / <code>_SECONDS</code> / <code>_PATIENCE</code>, <code>CAE_REFINE_MIN*</code></td>
+<td><code>refine.*</code></td>
+</tr>
+<tr>
+<td><code>CAE_DUMP</code>, <code>CAE_PROGRESS</code>, <code>NC_TRACE</code></td>
+<td><code>report.*</code></td>
+</tr>
+</tbody>
+</table>
+<p>Values parse by the field's type. A boolean accepts <code>1/0</code>, <code>true/false</code>, <code>yes/no</code> and <code>on/off</code>.
+A tuple takes a comma list or a JSON list. An empty value gives <code>None</code> for an optional field.
+Where two switches feed one field, the later one wins (<code>TOPO_VT</code> over <code>CAE_MESH_VT</code>).</p>
+<p>Switches for parts that are not ported are not carried. These are the closure, cellbuild, glue,
+patch weld, contact extension and the per-plate split loop, plus dead modes, debug switches and
+run plumbing (paths, restart state, journal transport). <code>DROPPED_ENV</code> lists them by reason.</p>
+<h2 id="journal">Journal<a class="headerlink" href="#journal" title="Permanent link">&para;</a></h2>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe.adjust.journal</span><span class="w"> </span><span class="kn">import</span> <span class="n">apply_journal</span><span class="p">,</span> <span class="n">latest_feedback</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe.store</span><span class="w"> </span><span class="kn">import</span> <span class="n">DirFeedStore</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="n">store</span> <span class="o">=</span> <span class="n">DirFeedStore</span><span class="p">(</span><span class="n">feed_dir</span><span class="p">)</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="n">run_id</span><span class="p">,</span> <span class="n">docs</span> <span class="o">=</span> <span class="n">latest_feedback</span><span class="p">(</span><span class="n">store</span><span class="p">)</span>          <span class="c1"># [(name, document)] of the newest run</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="n">plan</span> <span class="o">=</span> <span class="n">apply_journal</span><span class="p">(</span><span class="n">docs</span> <span class="o">+</span> <span class="p">[(</span><span class="s2">&quot;geom_ops.json&quot;</span><span class="p">,</span> <span class="n">store</span><span class="o">.</span><span class="n">read_geom_ops</span><span class="p">())])</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="n">plan</span><span class="o">.</span><span class="n">geom_ops</span><span class="p">,</span> <span class="n">plan</span><span class="o">.</span><span class="n">vetoes</span><span class="p">,</span> <span class="n">plan</span><span class="o">.</span><span class="n">plane_cuts</span>    <span class="c1"># what each stage consumes</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="n">plan</span><span class="o">.</span><span class="n">rows</span>                                      <span class="c1"># per op: queued for a stage, or skipped and why</span>
+</span></code></pre></div>
+<p>The journal works on documents, not folders. Every op keeps its raw form, so
+<code>JournalDocument.to_dict()</code> returns the input unchanged. Entities are referenced by locator
+(a point), never by a run's ids.</p>
+<h2 id="kernel-facade-and-classifiers">Kernel facade and classifiers<a class="headerlink" href="#kernel-facade-and-classifiers" title="Permanent link">&para;</a></h2>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe.geom.facade</span><span class="w"> </span><span class="kn">import</span> <span class="n">Kernel</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe.classify.topology</span><span class="w"> </span><span class="kn">import</span> <span class="n">CellTopology</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe.classify.topo_sweep</span><span class="w"> </span><span class="kn">import</span> <span class="n">classify_rounds</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe.classify.cell_classify</span><span class="w"> </span><span class="kn">import</span> <span class="n">classify_cell</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="n">kernel</span> <span class="o">=</span> <span class="n">Kernel</span><span class="p">(</span><span class="s2">&quot;adacpp&quot;</span><span class="p">)</span>                               <span class="c1"># or &quot;occ&quot;; Kernel(kernel.name) in a worker</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="n">topo</span> <span class="o">=</span> <span class="n">CellTopology</span><span class="o">.</span><span class="n">from_dict</span><span class="p">(</span><span class="n">kernel</span><span class="o">.</span><span class="n">cell_topology</span><span class="p">(</span><span class="n">cells</span><span class="p">))</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="n">vt</span><span class="p">,</span> <span class="n">sweepable</span><span class="p">,</span> <span class="n">why_not</span><span class="p">,</span> <span class="n">merges</span><span class="p">,</span> <span class="n">records</span> <span class="o">=</span> <span class="n">classify_rounds</span><span class="p">(</span>
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>    <span class="n">topo</span><span class="p">,</span> <span class="p">{</span><span class="n">i</span><span class="p">:</span> <span class="p">(</span><span class="n">sweep_dir</span><span class="p">,</span> <span class="n">i</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">topo</span><span class="o">.</span><span class="n">cells</span><span class="p">},</span> <span class="kc">None</span><span class="p">,</span> <span class="n">tol</span><span class="o">=</span><span class="mf">1e-3</span><span class="p">,</span> <span class="n">lsize</span><span class="o">=</span><span class="mf">0.05</span><span class="p">,</span> <span class="n">element_size</span><span class="o">=</span><span class="mf">0.05</span><span class="p">,</span> <span class="n">min_layers</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="n">classify_cell</span><span class="p">(</span><span class="n">cell</span><span class="p">)</span>   <span class="c1"># one cell in the topology@1 shape: technique, permitted, reasons</span>
+</span></code></pre></div>
+<p><code>Kernel.cell_topology</code> returns the <code>ada.hexpipe/cell-topology@1</code> document: the <code>ada.topo@1</code>
+tables plus what the sweep tests sample from the kernel (edge kinds, ends and lengths, face
+normals, the inside probes of each face). A face between two cells has one id in both. The
+classifiers import no kernel; they work on that document only.</p>
+<p>There is one sweep engine (<code>classify.topo_sweep</code>). The mesher and the partitioner read a cell with
+the <code>MESHER</code> rule; <code>classify_cell</code>, whose TypeScript port runs in the viewer on the same golden
+cases (<code>cell-classify-cases@3</code>), reads it with <code>SPEC_V3</code>. A <code>SweepRule</code> lists the few points where
+the two readings differ: how face roles are found (inside probes and normal samples, or one normal
+per face), the line test of the virtual topology, when a closed edge collapses, and the stacked-side
+and open-gap repairs of the mesher.</p>
+<h2 id="partition-rules">Partition rules<a class="headerlink" href="#partition-rules" title="Permanent link">&para;</a></h2>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe.config</span><span class="w"> </span><span class="kn">import</span> <span class="n">HexPipeConfig</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe.partition.plate_job</span><span class="w"> </span><span class="kn">import</span> <span class="n">PlateJob</span><span class="p">,</span> <span class="n">run_plate_job</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="n">job</span> <span class="o">=</span> <span class="n">PlateJob</span><span class="p">(</span><span class="s2">&quot;plate&quot;</span><span class="p">,</span> <span class="n">brep_texts</span><span class="p">,</span> <span class="n">sweep_dir</span><span class="o">=</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">refine_cuts</span><span class="o">=</span><span class="n">proposals</span><span class="p">,</span> <span class="n">mirror_cuts</span><span class="o">=</span><span class="n">twin_cuts</span><span class="p">)</span>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="n">res</span> <span class="o">=</span> <span class="n">run_plate_job</span><span class="p">(</span><span class="n">job</span><span class="p">,</span> <span class="s2">&quot;adacpp&quot;</span><span class="p">,</span> <span class="n">HexPipeConfig</span><span class="p">())</span>    <span class="c1"># res.cells: BREP text per cell; res.stats[&quot;cuts&quot;]</span>
+</span></code></pre></div>
+<p>One body is partitioned in one process: its cells go into the backend's <code>PartitionState</code>, the
+rules cut them, and the job hands the cells back as BREP text. Every kernel call goes through the
+<code>Kernel</code> facade and <code>PartitionState</code>, so the rules run unchanged on any <code>CadBackend</code>. A job that
+changes the body's volume by more than <code>PartitionConfig.phase_vol_rtol</code> raises; the caller keeps
+the old cells.</p>
+<p>The rules, in the order a sweep job runs them (<code>partition.rules</code>):</p>
+<table>
+<thead>
+<tr>
+<th>rule</th>
+<th>cuts</th>
+<th>settings</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>solid_levels</code></td>
+<td>a body without a sweep direction that is a layered prism: planes normal to its axis where a side face ends inside a cell</td>
+<td><code>solid_level_*</code></td>
+</tr>
+<tr>
+<td><code>refine</code></td>
+<td>the mesher's cut proposals for the cells it refused (whole plane, or a local rectangle with an <code>extent</code>)</td>
+<td><code>RefineConfig</code></td>
+</tr>
+<tr>
+<td><code>mirror</code></td>
+<td>the mirror twin's cuts, mirrored (<code>find_mirror_pairs</code>, <code>mirror_cut</code>)</td>
+<td><code>mirror_*</code>, <code>sweep_min</code></td>
+</tr>
+<tr>
+<td><code>sweep_loop</code></td>
+<td>per cell that is not a sweepable prism: cusp cuts, arc-block planes, cap-defect planes</td>
+<td><code>sweep_iters</code>, <code>sweep_min</code>, <code>arc_cuts</code>, <code>cusp_cuts</code>, <code>cusp_*</code>, <code>opt_budget</code>, <code>loop_seconds</code></td>
+</tr>
+<tr>
+<td><code>mesher_loop</code></td>
+<td>the cells the mesher's own classification refuses: side-face islands and steps, unmatched cap imprints, sharp cap corners</td>
+<td><code>side_*</code>, <code>cap_*</code>, <code>MeshConfig</code> sizes</td>
+</tr>
+<tr>
+<td><code>journal</code></td>
+<td>the journal's <code>extend_face</code> planes and <code>partition_cells_by_plane</code> cuts (phase <code>"journal"</code>)</td>
+<td><code>extend_min</code></td>
+</tr>
+</tbody>
+</table>
+<p>Each cut is recorded in <code>stats["cuts"]</code> with its plane, the points of its section pieces (where a
+mirror twin finds its cells) and a stable algorithm id in the <code>algorithm</code> field
+(<code>partition.split.ALGORITHMS</code>, e.g. <code>partition.sweep_loop.arc_vertex</code>,
+<code>partition.mesher_loop.cap_corner</code>, <code>partition.refine.mesh_quality</code>).</p>
+<p>Candidates are tried in the order the cell's BREP lists its faces and edges, with an edge's ends in
+curve-parameter order. Ellipse and spline edges are sampled through the backend's curve evaluator
+(<code>CadBackend.edge_samples</code>); a backend without one raises <code>NotImplementedError</code> for such cells.
+Candidates are tried in that order, except where they tie: the planes at one arc's two ends (and at
+its extreme points), and cap planes of equal score and edge length. Their order is only the
+orientation of an edge, so tied candidates are ranked by a trial split: the plane whose pieces
+sweep (prisms along the sweep direction) first, then the one with fewer pieces; the first on a
+tie. The trials are reported in <code>stats["tie_breaks"]</code>.</p>
+<h2 id="conformity-and-the-scheduler">Conformity and the scheduler<a class="headerlink" href="#conformity-and-the-scheduler" title="Permanent link">&para;</a></h2>
+<p>The bodies are partitioned together by <code>partition.scheduler.partition(bodies, kernel, cfg, ...)</code>.
+The state is <code>{body: its cells as one BREP text}</code> (<code>Kernel.cells_to_brep</code>, so a face two cells share
+stays one face). Each phase runs one job per body in a process pool (<code>PartitionConfig.procs</code>,
+default half the CPUs, 2 to 24; <code>procs=1</code> or a pool that cannot start runs them in the calling
+process) and takes the results in body-name order, so the run is the same with any pool size:</p>
+<ol>
+<li><code>fuse</code> (a fresh run): each body imprinted by its neighbours (<code>conform.imprint</code>);</li>
+<li><code>journal</code>: the journal's extend-face planes and plane cuts, then an imprint of the bodies cut;</li>
+<li><code>sweep</code> rounds (<code>sweep_rounds</code>): the plate jobs above, then an imprint of the bodies cut and
+   their neighbours; only those sweep again (<code>sweep_dirty</code>). Mirror twins take each other's cuts;
+   small bodies (<code>small_plate</code>) get at most <code>small_plate_cuts</code> optional cuts over all rounds.</li>
+</ol>
+<p>A worker that fails or runs over <code>worker_seconds</code> leaves its body as it was (<code>stats["par_failed"]</code>).</p>
+<p>The imprint (<code>conform.imprint.run_imprint</code>) fuses a body's cells with its neighbours' on copies
+first (exact, the run's fuzzy value, then <code>fuzzy_wide</code> times it) and keeps the first result that
+shares a face with the neighbour; results that lose volume, open a shell or blow tolerances up
+(<code>tol_accept</code>) are refused. The fallbacks are an imprint of the neighbour's faces and the sketch fill
+(<code>conform.slivers.sketch_fill</code>). An overlap goes to the better-ranked body. The rank
+(<code>scheduler.rank_bodies</code>) is geometric: volume at 3 significant digits, then box diagonal and
+centre at 1 mm, then the name, so near-equal bodies keep their order when the inputs move by
+microns. Micro cells left by an imprint (<code>sliver_cell</code>) are fused into their largest face neighbour
+or removed.</p>
+<p>Every conformity change is recorded with an algorithm id (<code>conform.ALGORITHMS</code>) that is a group of
+the partition trace: <code>conform_imprint</code> (kinds <code>imprint</code>, <code>imprint_fuzzy</code>, <code>face_imprint</code>,
+<code>imprint_failed</code>), <code>conform_overlap</code> (<code>overlap_given</code>), <code>conform_slivers</code> (<code>sliver_cell_merged</code>,
+<code>sliver_cell_removed</code>) and <code>sketch_fill</code>. The partition rules' own ids (<code>partition.sweep_loop.cusp</code>, <code>partition.refine.&lt;source&gt;</code> ...) are grouped by rule family (<code>partition_sweep_loop</code>, <code>partition_mesher_loop</code>, <code>partition_solid_levels</code>, <code>partition_mirror</code>, <code>partition_refine</code>, <code>partition_journal</code>, <code>partition_refused</code>; <code>partition_trace.algorithm_group</code>, the exact id kept as <code>algorithm_id</code>). A report's <code>cuts</code> and <code>conform</code> lists are traced with the other change records.</p>
+<p><code>conform.interfaces.check_interfaces(kernel, cells, tol)</code> checks the result: coplanar planar faces
+of two bodies that overlap must have the same vertex set (<code>interface_summary</code> gives the touching
+pairs and those with a mismatched face).</p>
+<p>The conformity verbs on <code>CadBackend</code> are <code>copy_shapes</code>, <code>fuse_unify</code>, <code>serialize_cells</code> and
+<code>deserialize_cells</code>; <code>PartitionState</code> adds <code>has</code>, <code>remove</code>, <code>replace</code>, <code>bbox</code>, <code>centroid</code>,
+<code>shared_face_area</code>, <code>face_count</code> and <code>face_area</code>.</p>
+<h2 id="mesh">Mesh<a class="headerlink" href="#mesh" title="Permanent link">&para;</a></h2>
+<p><code>mesh.mesh_cells(bodies, kernel, cfg, dirs=..., thickness=..., vetoed=...)</code> meshes the cells of
+<code>{body: its cells as one BREP text, or shapes}</code> into a <code>HexMesh</code> (second order by default:
+hex20 and wedge15; <code>MeshConfig.order = 1</code> gives hex8 and wedge6; <code>mesh.export.write_inp</code> writes
+an Abaqus input). gmsh is the mesher only: it is started in <code>mesh.gmsh_session</code> and nowhere else.
+The CAD backend answers every geometric question: the shared cell topology
+(<code>Kernel.cell_topology</code>), curve samples (<code>CadBackend.edge_samples</code>; ada-cpp evaluates every curve
+type natively from 0.57) and point classification.</p>
+<p>Each cell is read with the <code>MESHER</code> sweep rule (<code>classify.topo_sweep</code>, the virtual topology of
+<code>MeshConfig.vt</code>), its edges are seeded so that every side face balances, and the side faces are
+structured before any cap is meshed. A swept cell's source cap is meshed free by gmsh
+(<code>surface_algorithm</code>, <code>recombine_algorithm</code>) and swept layer by layer to the target cap; a cap a
+neighbour has meshed already is reused node for node. A cell whose swept elements fail the quality
+gate (<code>min_scaled_jacobian</code>, <code>max_aspect_ratio</code>) is tried again from the other cap and then, with
+<code>cell_retry</code>, with the cap's bad elements repaired, another algorithm and a triangle cap
+(<code>cell_retry_tri</code>).</p>
+<p>gmsh's free cap mesh depends on how the cap is handed to it: the order in which the curves are
+made, their sense, where each loop starts and the plane's origin. These all follow the geometry,
+not the cells' order or ids: curves are made in a canonical geometric order and sense, loops run
+counter-clockwise from their first curve, and the origin is the smallest boundary node. So the mesh
+is the same for any order of the bodies and cells. Builds of the same gmsh version can still mesh
+the same cap differently (the PyPI wheel and the conda-forge build of 4.15.2 do), so compare meshes
+from one gmsh build only.</p>
+<p>A cell the mesher cannot mesh is left out and recorded as <code>mesh.refused.&lt;class&gt;</code>
+(<code>REFUSAL_CLASSES</code>: <code>no_direction</code>, <code>topology</code>, <code>seed_cycle</code>, <code>seed</code>, <code>quality</code>, <code>caps</code>,
+<code>nonconformal</code>, ...). With <code>refine_cuts</code> it proposes cuts for the cell (<code>mesh.refine.&lt;source&gt;</code>),
+which the refine rounds apply. Retries, flips and cap fallbacks have their own ids
+(<code>mesh.retry.*</code>, <code>mesh.sweep.flip</code>, <code>mesh.cap.recombine_fallback</code>). The mesh records are traced with
+the partition records (<code>mesh_sweep</code>, <code>mesh_cap</code>, <code>mesh_retry</code>, <code>mesh_refused</code>, <code>mesh_refine</code>).</p>
+<p>After meshing, a strict node check runs (<code>MeshConfig.interface_check</code>):</p>
+<table>
+<thead>
+<tr>
+<th>mode</th>
+<th>an element face has no partner when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>geometric</code> (default)</td>
+<td>it is used by one element only and its outside (a small step off the face) lies in another meshed cell</td>
+</tr>
+<tr>
+<td><code>shared_face</code></td>
+<td>it lies on a face two meshed cells share in the topology (on both cells' boundaries and on that face) and is used by one element only; cells whose touching faces are not shared (not glued) are not checked</td>
+</tr>
+</tbody>
+</table>
+<p>Of two cells whose shared face does not match node for node, the smaller one is taken out of the
+mesh (<code>nonconformal</code>), and the check is made again. <code>geometric</code> can find cracks between cells that
+touch without being glued, so it can remove more cells than <code>shared_face</code>. The report's
+<code>interface_mesh_check</code> gives the faces two meshed cells share, the pairs and the faces without a
+partner.</p>
+<p>Holes that are a single closed edge (a full circle) are kept in the cap, and the hole's
+cylindrical face is a side face with its seam. A cell with such a hole is meshed when the sweep
+gives good elements. If not, it is refused for quality and the mesher proposes cuts.</p>
+<h2 id="input-reconstruction-and-geometry-builders">Input reconstruction and geometry builders<a class="headerlink" href="#input-reconstruction-and-geometry-builders" title="Permanent link">&para;</a></h2>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe.config</span><span class="w"> </span><span class="kn">import</span> <span class="n">HexPipeConfig</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe.fixtures</span><span class="w"> </span><span class="kn">import</span> <span class="n">stiffened_panel</span>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe.geom.facade</span><span class="w"> </span><span class="kn">import</span> <span class="n">Kernel</span>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe.input</span><span class="w"> </span><span class="kn">import</span> <span class="n">reconstruct_input</span>
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="n">res</span> <span class="o">=</span> <span class="n">reconstruct_input</span><span class="p">(</span><span class="n">stiffened_panel</span><span class="p">(),</span> <span class="p">[],</span> <span class="n">Kernel</span><span class="p">(</span><span class="s2">&quot;adacpp&quot;</span><span class="p">),</span> <span class="n">HexPipeConfig</span><span class="p">())</span>
+</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="c1"># res.bodies, res.cell_breps, res.adjustments, res.checks, res.extend_planes</span>
+</span></code></pre></div>
+<p><code>geom.outline</code> turns corner lists <code>(x, y[, r])</code> (with fillets, short-edge merging, collinear drop,
+center arcs and near-contact cleaning) into 2D <code>Loop</code>s. <code>input.build</code> extrudes <code>PlateSpec</code>s,
+extends cutters past coplanar host faces, cuts them, optionally removes cut slivers, and validates
+<code>SolidSpec</code>s — all through <code>CadBackend</code>.</p>
+<p><code>input.reconstruct_input</code> runs the ordered reconstruction pipeline:</p>
+<ol>
+<li><strong>Spec-level snaps and projections (<code>input.snaps</code>, <code>input.projections</code>):</strong></li>
+<li><code>orientation_snaps</code> rotates nearly perpendicular plates (<code>&lt;= perp</code>) about a contact-preserving
+     pivot;</li>
+<li><code>journal_spec_ops</code> applies user <code>make_coplanar</code> / <code>trim_by_plane</code> ops at spec level first (and
+     re-asserts them last);</li>
+<li><code>plane_snaps</code> aligns parallel mid-planes and laps within <code>tol</code>;</li>
+<li><code>tee_projections</code> projects outline corners onto perpendicular face planes (<code>gap_closure</code>,
+     <code>overlap_trim</code>, <code>corner_intersection</code>, <code>edge_snap</code>);</li>
+<li><code>edge_align</code> aligns outline edges onto through-thickness corner-edge lines of larger plates;</li>
+<li><code>angled_projections</code> handles two-sided <code>kink_extension</code> and one-sided <code>angled_projection</code>
+     (journal ops first, then automatic);</li>
+<li><code>vertex_snaps</code> slides footprint corners along contact lines onto partner key points;</li>
+<li><code>cleanup_outlines</code> drops coincident and collinear vertices.</li>
+<li><strong>Build, refit, condition, and body-level journal ops:</strong></li>
+<li><code>build_bodies</code> builds the adjusted specs;</li>
+<li><code>input.refit</code> (<code>faceted</code>, <code>fit_exact</code>) rebuilds faceted circular chains on layered prisms into
+     exact circular arcs;</li>
+<li><code>input.condition</code> (<code>condition_inputs</code>) tightens left-over tolerances, drops micro/degenerate
+     solids, self-fills bad-tolerance regions via <code>conform.slivers.sketch_fill</code>, and unites a body's
+     own overlapping solids;</li>
+<li><code>adjust.geomops</code> (<code>apply_geom_ops</code>) applies body-level <code>make_coplanar</code>, <code>extend_face</code> (with
+     optional mirror and weld fill) and <code>trim_by_plane</code>. <code>adjust.weld</code> (<code>weld_grind</code>, <code>kink_split</code>,
+     <code>angled_pairs</code>) and <code>adjust.vcrevice</code> (<code>fill_vcrevices</code>) provide the weld/kink and V-crevice
+     body operations behind <code>CadBackend</code>.</li>
+<li><strong>One-part assembly and contact check (<code>input.overlaps</code>, <code>input.assemble</code>, <code>input.contacts</code>):</strong></li>
+<li><code>single_part</code> trims kink overshoots (<code>kink_trim</code>), splits thicker centred parallel plates at
+     thinner partners' faces (<code>layer_split</code>), fragments all bodies into one shared-face part, cuts
+     design overlaps (<code>resolve_overlaps</code>), drops degenerate zero-volume lenses, and reports manifold
+     and volume checks;</li>
+<li><code>contact_check</code> verifies that no unmodified input contact opened into a gap (both pair-level
+     and locally at contact sites for rigidly moved bodies).</li>
+</ol>
+<p><code>fixtures.py</code> provides the four synthetic gate assemblies (<code>stiffened_panel</code>, <code>gusset_brace</code>,
+<code>tube_stub</code>, <code>tapered_splice</code>) built solely through <code>Kernel</code>.</p>
+<h2 id="pipeline-reporting-and-cli">Pipeline, reporting and CLI<a class="headerlink" href="#pipeline-reporting-and-cli" title="Permanent link">&para;</a></h2>
+<p><code>ada.fem.hexpipe.run(plates, solids=(), cfg=None, ...)</code> orchestrates the complete pipeline:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe</span><span class="w"> </span><span class="kn">import</span> <span class="n">HexPipeConfig</span><span class="p">,</span> <span class="n">run</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe.fixtures</span><span class="w"> </span><span class="kn">import</span> <span class="n">stiffened_panel</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe.report</span><span class="w"> </span><span class="kn">import</span> <span class="n">publish_run</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ada.fem.hexpipe.store</span><span class="w"> </span><span class="kn">import</span> <span class="n">DirFeedStore</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="n">out</span> <span class="o">=</span> <span class="n">run</span><span class="p">(</span><span class="n">stiffened_panel</span><span class="p">(),</span> <span class="n">cfg</span><span class="o">=</span><span class="n">HexPipeConfig</span><span class="p">())</span>
+</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="n">pub</span> <span class="o">=</span> <span class="n">publish_run</span><span class="p">(</span><span class="n">out</span><span class="p">,</span> <span class="n">DirFeedStore</span><span class="p">(</span><span class="s2">&quot;feed&quot;</span><span class="p">),</span> <span class="n">tag</span><span class="o">=</span><span class="s2">&quot;panel&quot;</span><span class="p">,</span> <span class="n">validate_step</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+</span></code></pre></div>
+<ol>
+<li><strong>Input &amp; exclusions (<code>pipeline.py</code>):</strong> resolves <code>ada.hexpipe/excludes@1</code> entries and optional
+   <code>subset</code> filters, builds raw bodies for per-body volume accounting, and runs either
+   <code>input.reconstruct_input</code> (<code>reconstruct.input = "reconstructed"</code>) or <code>input.build_bodies</code> with
+   optional <code>adjust.geomops</code>, <code>adjust.vcrevice</code>, and <code>adjust.coplanar.snap_coplanar</code> (<code>"asgiven"</code>).</li>
+<li><strong>Partition, mesh, and refine loop (<code>pipeline.py</code>):</strong> detects mirror twins
+   (<code>partition.rules.mirror.find_mirror_pairs</code>), runs <code>partition.scheduler.partition</code> and
+   <code>mesh.mesher.mesh_cells</code>, then iterates up to <code>refine.rounds</code> refinement passes using the
+   mesher's refusal cut proposals (<code>best-of</code> meshed volume fraction, continuing up to
+   <code>refine.patience</code> non-improving rounds within <code>refine.seconds</code>). Runs the strict interface check
+   and per-body volume accounting on the kept round.</li>
+<li><strong>Feed publishing, STEP export, and validity (<code>report/</code>):</strong></li>
+<li><code>report.publish.publish_run</code> writes the <code>ada.comms.rest.partition_feed</code> contract files through
+     <code>FeedStore</code> (<code>partition.json</code> with unified topology IDs and <code>classify_cell</code> annotations,
+     <code>topo.glb</code> via <code>ada.cadit.topo_glb</code>, <code>input.glb</code>, <code>mesh.npz</code>, <code>mesh.glb</code>, <code>mesh.vol.bin</code> in
+     <code>ada.hexpipe/mesh-vol@1</code> format, <code>report.json</code> trace-annotated via
+     <code>ada.comms.rest.partition_trace.annotate_report</code>, and <code>DONE</code> last).</li>
+<li><code>report.step</code> exports named AP214 STEP files (<code>input.step</code>, <code>input_regularised.step</code>,
+     <code>input_all.step</code>) through <code>CadBackend.write_step</code> with optional single-level assembly
+     flattening and round-trip verification.</li>
+<li><code>report.validity</code> implements <code>input_validity@2</code> checks and safe tolerance tightening through
+     <code>CadBackend</code> (no gmsh imports).</li>
+<li><strong>CLI (<code>cli.py</code>):</strong> <code>python -m ada.fem.hexpipe.cli --fixture stiffened_panel --feed-dir &lt;dir&gt; --publish</code>
+   (or <code>--specs &lt;path.json|pkl&gt;</code>, <code>--config &lt;cfg.json&gt;</code>, <code>--from-env</code> via <code>HexPipeConfig.from_env()</code>).</li>
+</ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-circle-arrow-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../verification/" class="md-footer__link md-footer__link--prev" aria-label="Previous: FEA Verification Report">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7M19 12H5"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                FEA Verification Report
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../../architecture/" class="md-footer__link md-footer__link--next" aria-label="Next: Architecture overview">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Architecture overview
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      &copy; Kristoffer H. Andersen
+    </div>
+  
+  
+    Made with
+    <a href="https://zensical.org/" target="_blank" rel="noopener">
+      Zensical
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog" role="status" aria-atomic="true">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      
+      
+        
+        
+      <script id="__config" type="application/json">{"annotate":null,"base":"../..","features":["content.action.edit","content.code.copy","content.tabs.link","navigation.indexes","navigation.sections","navigation.top","navigation.footer","search.highlight","toc.follow"],"redirect":null,"search":"../../assets/javascripts/workers/search.7d14d953.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.3c842f4c.min.js"></script>
+      
+        <script src="../../_static/diagrams.js"></script>
+      
+    
+  </body>
+</html>
