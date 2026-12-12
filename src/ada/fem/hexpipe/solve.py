@@ -1357,8 +1357,7 @@ def write_sestra_deck(
     with open(fem_path, "w", encoding="ascii") as fh:
         fh.write(top_level_fem_str.format(date_str=date_str, clock_str=clock_str, user=user, seltyp=float(supnr)))
         fh.write(
-            "UNITS     5.00000000E+00  1.00000000E+00  1.00000000E+00  1.00000000E+00\n"
-            "          1.00000000E+00\n"
+            "UNITS     5.00000000E+00  1.00000000E+00  1.00000000E+00  1.00000000E+00\n" "          1.00000000E+00\n"
         )
         fh.write(_sesam_card("TDMATER", [(4, 1, 100 + len(mat_name), 0), (mat_name,)]))
         fh.write(_sesam_card("MISOSEL", [(1, young, nu, rho), (0.0, 1.2e-5, 1, sig_y)]))
@@ -1370,10 +1369,7 @@ def write_sestra_deck(
         s_odof = _sesam_e16(123)
         for start in range(0, n_nodes, chunk):
             end = min(start + chunk, n_nodes)
-            buf = [
-                f"GNODE   {_sesam_e16(i)}{_sesam_e16(i)}{s_ndof}{s_odof}\n"
-                for i in range(start + 1, end + 1)
-            ]
+            buf = [f"GNODE   {_sesam_e16(i)}{_sesam_e16(i)}{s_ndof}{s_odof}\n" for i in range(start + 1, end + 1)]
             fh.writelines(buf)
 
         xs, ys, zs = mesh.nodes[:, 0], mesh.nodes[:, 1], mesh.nodes[:, 2]
@@ -1406,10 +1402,7 @@ def write_sestra_deck(
                         codes[d] = 1
 
         if bc_codes:
-            fh.writelines(
-                _sesam_card("BNBCD", [(nid, 3, c[0], c[1]), (c[2],)])
-                for nid, c in sorted(bc_codes.items())
-            )
+            fh.writelines(_sesam_card("BNBCD", [(nid, 3, c[0], c[1]), (c[2],)]) for nid, c in sorted(bc_codes.items()))
 
         # Elements: GELMNT1 in ascending internal ELNO=1..E order
         s_zero = _sesam_e16(0)

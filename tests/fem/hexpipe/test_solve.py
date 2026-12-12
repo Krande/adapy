@@ -143,9 +143,21 @@ def test_load_resolve_and_write_abaqus_and_code_aster(tmp_path):
 
     cmp3 = compare_all_solvers(
         {
-            "abaqus": {"steps": [{"max_u_mm": 1.000, "p99_vmis_mpa": 100.0, "max_vmis_mpa": 120.0, "rf_sum_n": [0.0, 0.0, 40000.0]}]},
-            "code_aster": {"steps": [{"max_u_mm": 1.002, "p99_vmis_mpa": 101.0, "max_vmis_mpa": 121.0, "rf_sum_n": [0.0, 0.0, 40000.0]}]},
-            "sestra": {"steps": [{"max_u_mm": 1.001, "p99_vmis_mpa": 100.5, "max_vmis_mpa": 120.5, "rf_sum_n": [0.0, 0.0, 40000.0]}]},
+            "abaqus": {
+                "steps": [
+                    {"max_u_mm": 1.000, "p99_vmis_mpa": 100.0, "max_vmis_mpa": 120.0, "rf_sum_n": [0.0, 0.0, 40000.0]}
+                ]
+            },
+            "code_aster": {
+                "steps": [
+                    {"max_u_mm": 1.002, "p99_vmis_mpa": 101.0, "max_vmis_mpa": 121.0, "rf_sum_n": [0.0, 0.0, 40000.0]}
+                ]
+            },
+            "sestra": {
+                "steps": [
+                    {"max_u_mm": 1.001, "p99_vmis_mpa": 100.5, "max_vmis_mpa": 120.5, "rf_sum_n": [0.0, 0.0, 40000.0]}
+                ]
+            },
         }
     )
     assert cmp3["solvers"] == ["abaqus", "code_aster", "sestra"]

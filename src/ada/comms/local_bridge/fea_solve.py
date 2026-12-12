@@ -293,7 +293,9 @@ def _run_fea_solve(params: dict, ctx: ActionContext) -> dict:
 
     if run_id:
         try:
-            ctx.studio_request_json("PUT", f"/api/dev/partition-feed/runs/{quote(run_id, safe='')}/fea-solve-summary", results)
+            ctx.studio_request_json(
+                "PUT", f"/api/dev/partition-feed/runs/{quote(run_id, safe='')}/fea-solve-summary", results
+            )
         except Exception:
             pass
 

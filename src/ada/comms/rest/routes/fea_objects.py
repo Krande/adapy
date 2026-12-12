@@ -71,7 +71,11 @@ async def api_fea_object_list(
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
-    from ada.simulation.fea_object import FeaAnalysis, FeaAnalysisError, is_fea_object_key
+    from ada.simulation.fea_object import (
+        FeaAnalysis,
+        FeaAnalysisError,
+        is_fea_object_key,
+    )
 
     entries = await ctx.storage.list(scope_obj)
     items: list[dict] = []

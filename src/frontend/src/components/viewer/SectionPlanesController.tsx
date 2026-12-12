@@ -133,7 +133,7 @@ function init(
             const fillMat = new THREE.MeshBasicMaterial({
                 color: active ? 0x3b82f6 : 0x60a5fa,
                 transparent: true,
-                opacity: active ? 0.14 : 0.07,
+                opacity: active ? 0.06 : 0.03,
                 side: THREE.DoubleSide,
                 depthWrite: false,
                 polygonOffset: true,

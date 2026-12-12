@@ -47,7 +47,9 @@ class SweepRule:
     """The points where the two historic readings differ (everything else is shared)."""
 
     name: str = "mesher"
-    roles: str = "prism"  # "prism": prism.analyse (normal samples, inside probes); "spec": one normal per face, curved faces by their edges
+    roles: str = (
+        "prism"  # "prism": prism.analyse (normal samples, inside probes); "spec": one normal per face, curved faces by their edges
+    )
     # line_rel ... key_plane: the spec's reading, which the mesher adopted in hexpipe stage 6 (the gate and
     # the subset mesh identically with either value; the mesher's old value is given as "was").
     # a line: the edge's mid within line_rel x vt (+ the point tolerance) of its chord's middle (was 0.25) ...

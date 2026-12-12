@@ -151,6 +151,7 @@ function FeaComparePane({
   const meshPositionsRef = useRef<Float32Array | null>(null);
   const nidToNameRef = useRef<Map<string, string>>(new Map());
   const resultObjectsRef = useRef<{ readonly model: string; readonly ids: readonly string[] } | null>(null);
+  const loadedSourceRef = useRef<string | null>(null);
 
   const [manifest, setManifest] = useState<FeaManifest | null>(null);
   const [fieldName, setFieldName] = useState<string>("");
@@ -234,6 +235,7 @@ function FeaComparePane({
       edgeLayerRef.current?.remove();
       meshLayerRef.current = null;
       edgeLayerRef.current = null;
+      loadedSourceRef.current = null;
       scene?.dispose();
       apiRef.current = null;
       sceneRef.current = null;
@@ -280,7 +282,10 @@ function FeaComparePane({
         resultObjectsRef.current = null;
         nidToNameRef.current = new Map();
         setManifest(null);
-        scene.clearModels();
+        if (loadedSourceRef.current) {
+          scene.unloadSource(loadedSourceRef.current);
+          loadedSourceRef.current = null;
+        }
 
         const scope = pane.scope as ScopeUrl;
 
@@ -349,11 +354,13 @@ function FeaComparePane({
             nidToNameRef.current = extractIdHierarchyMap(bytes);
           }
 
+          const sourceName = `fea-compare/${pane.kind}`;
           const modelKey = `fea-compare-${pane.kind}-${++compareLoadSeq}`;
           scene.load(bytes, modelKey, {
-            sourceName: `fea-compare/${pane.kind}`,
+            sourceName,
             translate: true,
           });
+          loadedSourceRef.current = sourceName;
 
           const primaryPose = activeViewport()?.cameraPose();
           if (primaryPose && linkCamera) {

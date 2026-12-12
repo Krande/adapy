@@ -38,10 +38,10 @@ const COLLAR_DRAG: V3 = [1.0, 0.90, 0.45];
 
 const HANDLE_DRAG: V3 = [1.0, 0.72, 0.08];
 
-const FILL_OPACITY_ACTIVE = 0.14;
-const FILL_OPACITY_HOVER = 0.21;
-const FILL_OPACITY_DRAG = 0.22;
-const FILL_OPACITY_INACTIVE = 0.07;
+const FILL_OPACITY_ACTIVE = 0.06;
+const FILL_OPACITY_HOVER = 0.12;
+const FILL_OPACITY_DRAG = 0.16;
+const FILL_OPACITY_INACTIVE = 0.03;
 
 /** A pointer this close to the handle shaft/collar, in CSS pixels, highlights or grabs the drag. */
 const GRAB_PX = 18;
