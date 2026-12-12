@@ -3,7 +3,12 @@
 Mounted only when ``ADA_PARTITION_FEED_DIR`` names a folder when the app is created:
 
 * ``GET  /dev/partition-feed``                          -- ``{root_set, runs: [...]}``, newest first
-* ``GET  /dev/partition-feed/runs/{run_id}/{name}``     -- one of the run's contract files
+* ``GET  /dev/partition-feed/runs/{run_id}/export?format=step|ifc&ignored=include|exclude&geometry=adjusted|raw``
+  -- the run's input as one named STEP / IFC file (``<run>_input_<geometry>[_with_ignored].<ext>``)
+* ``GET  /dev/partition-feed/runs/{run_id}/export/check?ignored=...&geometry=...`` -- the
+  exported bodies' health (faceted / invalid / surfaces-only ... by name)
+* ``GET  /dev/partition-feed/runs/{run_id}/{name}``     -- one of the run's contract files;
+  ``report.json`` with its change records stamped with their algorithm (:mod:`..partition_trace`)
 * ``GET  /dev/partition-feed/excludes``                 -- ``excludes.json`` (``ada.hexpipe/excludes@1``)
 * ``PUT  /dev/partition-feed/excludes``                 -- ``{upsert, remove}`` merged into the latest
   file on disk (others' entries kept), written atomically; answers the new document
@@ -15,12 +20,15 @@ The feed folder is read on every request, so runs the algorithm adds show up wit
 
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from .. import auth as auth_module
 from ..auth import User
+from ..partition_export import export_check, export_input
 from ..partition_feed import (
     FeedError,
     feed_root,
@@ -30,6 +38,7 @@ from ..partition_feed import (
     update_excludes,
     write_feedback,
 )
+from ..partition_trace import annotate_report
 
 router = APIRouter()
 
@@ -52,12 +61,48 @@ async def api_partition_feed() -> JSONResponse:
     return JSONResponse({"root_set": True, "runs": runs})
 
 
+@router.get("/dev/partition-feed/runs/{run_id}/export")
+async def api_partition_feed_export(
+    run_id: str, format: str = "step", ignored: str = "exclude", geometry: str = "adjusted"
+) -> Response:
+    """The run's input as one named STEP or IFC file (:mod:`..partition_export`)."""
+    try:
+        data, name, media = await run_in_threadpool(export_input, _root(), run_id, format, ignored, geometry)
+    except FeedError as e:
+        raise _fail(e) from None
+    return Response(
+        data,
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"},
+    )
+
+
+@router.get("/dev/partition-feed/runs/{run_id}/export/check")
+async def api_partition_feed_export_check(
+    run_id: str, ignored: str = "exclude", geometry: str = "adjusted"
+) -> JSONResponse:
+    """The exported bodies' health (:func:`..partition_export.export_check`)."""
+    try:
+        summary = await run_in_threadpool(export_check, _root(), run_id, ignored, geometry)
+    except FeedError as e:
+        raise _fail(e) from None
+    return JSONResponse(summary, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/dev/partition-feed/runs/{run_id}/{name}")
-async def api_partition_feed_file(run_id: str, name: str) -> FileResponse:
+async def api_partition_feed_file(run_id: str, name: str) -> Response:
     try:
         path, media = run_file(_root(), run_id, name)
     except FeedError as e:
         raise _fail(e) from None
+    if name == "report.json":
+        # Stamped with each change's algorithm and origin; served as it is when it does not parse.
+        try:
+            report = await run_in_threadpool(lambda: annotate_report(json.loads(path.read_text(encoding="utf-8"))))
+        except (OSError, ValueError):
+            report = None
+        if isinstance(report, dict):
+            return JSONResponse(report, headers={"Cache-Control": "no-store"})
     return FileResponse(path, media_type=media, headers={"Cache-Control": "no-store"})
 
 

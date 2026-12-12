@@ -31,6 +31,9 @@ from ada.comms.rest.config import (  # noqa: E402
     Settings,
 )
 
+# Providers registered and readers patched in this process: the jobs must run here to see them.
+pytestmark = pytest.mark.usefixtures("inline_local_jobs")
+
 SCOPE = "user:me"
 SCOPE_DIR = "users/local-dev"
 
@@ -66,7 +69,7 @@ def _wait(client, job_id, timeout_s=60.0) -> dict:
     status = None
     while time.monotonic() < deadline:
         status = client.get(f"/api/convert/{job_id}").json()
-        if status["status"] != "running":
+        if status["status"] not in ("queued", "running"):
             return status
         time.sleep(0.05)
     raise AssertionError(f"job {job_id} did not finish in {timeout_s}s: {status}")
@@ -182,9 +185,11 @@ def test_a_group_run_whose_part_does_not_rebuild_is_still_stored(client):
     assert run.provenance["applicability"] == {"resolved": 0, "unbound": 1}
 
 
-def test_a_group_run_whose_models_do_not_rebuild_gets_its_roles_from_the_meshes(client, monkeypatch):
+def test_a_group_run_whose_models_do_not_rebuild_gets_its_roles_from_the_meshes(client, monkeypatch, tmp_path):
     """A model this process cannot read into members (here: neither exists) still has its GLB, and
     the roles are read off the members' meshes there."""
+    import json
+
     import numpy as np
 
     from ada.clash import contacts
@@ -192,10 +197,12 @@ def test_a_group_run_whose_models_do_not_rebuild_gets_its_roles_from_the_meshes(
     def box(lo, hi):
         return np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
 
-    asked = []
+    # Written to a file: the work runs in a forked child where one is available, whose memory is its own.
+    asked_log = tmp_path / "asked.jsonl"
 
     def fake_vertices(run, get_bytes, read_members=None):
-        asked.append([p["key"] for p in run.parts])
+        with asked_log.open("a") as fh:
+            fh.write(json.dumps([p["key"] for p in run.parts]) + "\n")
         # g1 along x through the contact; g2 along y, its end face at y = 0.073.
         return {0: box((0, -0.075, 2.35), (4.0, 0.075, 2.65)), 1: box((1.925, 0.073, 2.35), (2.075, 3.0, 2.65))}
 
@@ -208,6 +215,7 @@ def test_a_group_run_whose_models_do_not_rebuild_gets_its_roles_from_the_meshes(
     assert r.status_code == 200, r.text
     assert _wait(client, r.json()["job_id"])["status"] == "done"
     run = parse_run(client.get(f"/api/scopes/{SCOPE}/clash-contacts/run", params={"key": r.json()["run_key"]}).json())
+    asked = [json.loads(line) for line in asked_log.read_text().splitlines()]
     assert asked == [["_derived/models/a.ifc.glb", "_derived/models/b.ifc.glb"]]
     assert "no model of this group rebuilt" in run.provenance["applicability"]["error"]
     assert run.contacts[0].roles == {"incoming": 1, "landing": 0}

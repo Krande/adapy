@@ -22,7 +22,24 @@ export function entityId(ref: Pick<TopoRef, "kind" | "id">): string {
 }
 
 const num = (v: number) => String(+v.toPrecision(6));
+const numShort = (v: number) => String(Number(v.toFixed(3)));
 export const fmtPoint = (p: Vec3) => `(${p.map(num).join(", ")})`;
+export const fmtPointCompact = (p: Vec3) => `(${p.map(numShort).join(", ")})`;
+
+/** Shorten a long prefixed body/plate name (e.g. `PREFIX_PART02` -> `PART02`) for compact refs. */
+export function shortBodyName(name: string): string {
+  const colon = name.indexOf(":");
+  const body = colon >= 0 ? name.slice(0, colon) : name;
+  const suffix = colon >= 0 ? name.slice(colon) : "";
+  const under = body.lastIndexOf("_");
+  if (under >= 6 && under < body.length - 1) return body.slice(under + 1) + suffix;
+  return name;
+}
+
+/** Shorten a timestamped run/asset name (e.g. `20261211-120628_run-39` -> `run-39`). */
+export function shortAssetName(asset: string): string {
+  return asset.replace(/^\d{8}-\d{6}_/, "");
+}
 
 /** The entities adjacent to `ref`: cells <-> faces <-> edges <-> vertices. */
 export interface Adjacency {
@@ -65,9 +82,39 @@ export function adjacency(index: TopoIndex, ref: Pick<TopoRef, "kind" | "id">): 
 }
 
 /** One entity's line of the reference. */
-export function referenceLine(index: TopoIndex, ref: Pick<TopoRef, "kind" | "id">, technique?: (cell: number) => string | undefined): string {
+export function referenceLine(
+  index: TopoIndex,
+  ref: Pick<TopoRef, "kind" | "id">,
+  technique?: (cell: number) => string | undefined,
+  compact = false,
+): string {
   const id = Number(ref.id);
   const name = entityId(ref);
+  if (compact) {
+    switch (ref.kind) {
+      case "solid": {
+        const c = index.cell(id);
+        if (!c) return `${name} (missing)`;
+        const plates = sourcesOf(c.attrs).map(shortBodyName);
+        return `${name}${plates.length ? ` (${plates.join(",")})` : ""} @${fmtPointCompact(c.point)}`;
+      }
+      case "face": {
+        const f = index.face(id);
+        if (!f) return `${name} (missing)`;
+        const plates = f.plates.map(shortBodyName);
+        return `${name}${plates.length ? ` (${plates.join(",")})` : ""} @${fmtPointCompact(f.point)}${f.normal ? ` n${fmtPointCompact(f.normal)}` : ""}`;
+      }
+      case "edge": {
+        const e = index.edge(id);
+        if (!e) return `${name} (missing)`;
+        return `${name}${e.mid ? ` mid${fmtPointCompact(e.mid)}` : ""} ${e.faces.map((f) => `F${f}`).join(",")}`;
+      }
+      case "vertex": {
+        const v = index.model.vertices.find((x) => x.id === id);
+        return v ? `${name} @${fmtPointCompact(v.p)}` : `${name} (missing)`;
+      }
+    }
+  }
   switch (ref.kind) {
     case "solid": {
       const c = index.cell(id);
@@ -96,10 +143,18 @@ export function referenceLine(index: TopoIndex, ref: Pick<TopoRef, "kind" | "id"
 }
 
 /** The clipboard text for `refs`: a header, then one line per entity (one line in all for one). */
-export function copyReference(asset: string, index: TopoIndex, refs: readonly Pick<TopoRef, "kind" | "id">[], technique?: (cell: number) => string | undefined): string {
-  const head = `partition ${asset}${index.model.build ? ` build ${index.model.build}` : ""}:`;
-  const lines = refs.map((r) => referenceLine(index, r, technique));
-  if (lines.length === 0) return head.slice(0, -1);
+export function copyReference(
+  asset: string,
+  index: TopoIndex,
+  refs: readonly Pick<TopoRef, "kind" | "id">[],
+  technique?: (cell: number) => string | undefined,
+  compact = false,
+): string {
+  const head = compact
+    ? `[${shortAssetName(asset)}]`
+    : `partition ${asset}${index.model.build ? ` build ${index.model.build}` : ""}:`;
+  const lines = refs.map((r) => referenceLine(index, r, technique, compact));
+  if (lines.length === 0) return compact ? head : head.slice(0, -1);
   return lines.length === 1 ? `${head} ${lines[0]}` : [head, ...lines].join("\n");
 }
 

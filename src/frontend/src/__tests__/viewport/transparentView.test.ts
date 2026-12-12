@@ -132,11 +132,11 @@ function picture(instance: number): string {
 const ghosts = () => [...h.fake.made].filter(([, m]) => m.geometry !== undefined).map(([id, m]) => ({id, ...m}));
 const view = (keep: Record<string, string[]>, opacity: number) => ({keep: new Map(Object.entries(keep).map(([k, v]) => [k, new Set(v)])), opacity});
 
-test("the API feature-detects: present on native, absent on three.js today (Transparent view stays on CustomBatchedMesh there)", async () => {
+test("both native and three.js viewports implement setTransparentView", async () => {
     assert.equal(typeof api.setTransparentView, "function", "native implements it");
     const {readFileSync} = await import("node:fs");
     const threeViewport = readFileSync(new URL("../../viewport/api/threeViewport.ts", import.meta.url), "utf8");
-    assert.doesNotMatch(threeViewport, /setTransparentView/, "three.js's own ViewportApi has no implementation yet");
+    assert.match(threeViewport, /setTransparentView/, "three.js ViewportApi implements setTransparentView");
 });
 
 test("the rest of a model goes translucent: a WHITE-tinted ghost (not the fade grey), never picked", () => {
@@ -197,4 +197,18 @@ test("a load that replaces the scene forgets Transparent view: the renderer drop
     api.setSelection([{model: "m1", id: "o3"}]);
     assert.equal(picture(2), "own own own own");
     assert.deepEqual(ghosts(), []);
+});
+
+test("translucent objects keep per-object colours and custom opacity levels", () => {
+    api.setObjectColors!([{model: "m1", id: "o0"}], "#22aa66");
+    api.setTransparentView!(view({"one.glb": []}, 0.45));
+    const [ghost] = ghosts();
+    assert.ok(ghost, "ghost created");
+    assert.ok(Math.abs(ghost.opacity! - 0.45) < 1e-6, "custom opacity forwarded");
+    const st = h.fake.states.get(ghost.id)!;
+    assert.ok(st[0] !== 0, "o0 keeps its per-object colour on the transparent ghost");
+    assert.equal(st[2], 0, "o1 has no per-object override colour");
+    api.setTransparentView!(view({"one.glb": []}, 0.15));
+    const [updated] = ghosts();
+    assert.ok(Math.abs(updated.opacity! - 0.15) < 1e-6, "opacity slider updates ghost alpha");
 });

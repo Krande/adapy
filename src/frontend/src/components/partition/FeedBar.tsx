@@ -7,10 +7,11 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { parsePartitionResult } from "@/assets/partitions";
 import { ListboxSelect, type ListboxOption } from "@/components/common/ListboxSelect";
 import { LocalBridgeIndicator, OpenInCaeButton } from "@/components/localBridge/LocalBridge";
+import { DownloadInputButton } from "./DownloadInput";
 import { FEED_POLL_MS, feedFile, feedJson, feedKey, fmtCoverage, listFeedRuns, newRuns, previousRun, type FeedReport, type FeedRun } from "@/services/partitionFeed";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import { indexTopo } from "@/topo/model";
-import { INPUT_TOPO_FILE } from "@/utils/partition/inputTopo";
+import { ADJUSTED_TOPO_FILE, INPUT_TOPO_FILE } from "@/utils/partition/inputTopo";
 import { loadPartitionTopology } from "@/utils/partition/load";
 import { diffCounts, diffRuns, DIFF_COLORS } from "@/utils/partition/runDiff";
 import { runScope, scopeBadge, scopeHover, type RunScope } from "@/utils/partition/runScope";
@@ -96,14 +97,16 @@ export async function openFeedRun(run: FeedRun): Promise<void> {
   // The mesh pane draws the elements of mesh.vol.bin; mesh.glb (surface triangles, no elements)
   // only when the run has no volume mesh.
   const hasVol = run.files.includes("mesh.vol.bin");
-  const [partition, glb, report, input, mesh, inputTopo, meshVol] = await Promise.all([
+  const [partition, glb, report, input, adjusted, mesh, inputTopo, adjustedTopo, meshVol] = await Promise.all([
     feedFile(run.run_id, "partition.json"),
     feedFile(run.run_id, "topo.glb"),
     feedJson<FeedReport>(run.run_id, "report.json"),
     run.files.includes("input.glb") ? feedFile(run.run_id, "input.glb") : Promise.resolve(null),
+    run.files.includes("input_adjusted.glb") ? feedFile(run.run_id, "input_adjusted.glb").catch(() => null) : Promise.resolve(null),
     !hasVol && run.files.includes("mesh.glb") ? feedFile(run.run_id, "mesh.glb") : Promise.resolve(null),
-    // The input bodies' face / edge / vertex ids, when the run has them (optional).
+    // The input and adjusted bodies' face / edge / vertex ids, when the run has them (optional).
     run.files.includes(INPUT_TOPO_FILE) ? feedFile(run.run_id, INPUT_TOPO_FILE).catch(() => null) : Promise.resolve(null),
+    run.files.includes(ADJUSTED_TOPO_FILE) ? feedFile(run.run_id, ADJUSTED_TOPO_FILE).catch(() => null) : Promise.resolve(null),
     hasVol ? feedFile(run.run_id, "mesh.vol.bin").catch(() => null) : Promise.resolve(null),
   ]);
   if (!glb) throw new Error(`run ${run.run_id} has no topo.glb`);
@@ -112,7 +115,9 @@ export async function openFeedRun(run: FeedRun): Promise<void> {
     partitionJson: partition ? new TextDecoder().decode(partition) : null,
     glb,
     inputGlb: input,
+    adjustedGlb: adjusted,
     inputTopoGlb: inputTopo,
+    adjustedTopoGlb: adjustedTopo,
     meshGlb: mesh,
     meshVol,
     // The run list's scope (its denominator may come from a whole run) over the report's own.
@@ -206,6 +211,7 @@ export default function FeedBar() {
       <button className={btn} disabled={busy || !prev} onClick={act(() => diffAgainst(prev!))} title="Colour cells by what changed against the run before">
         Diff vs previous
       </button>
+      <DownloadInputButton run={current} />
       <OpenInCaeButton runId={feed?.runId ?? null} />
       <LocalBridgeIndicator />
       {counts && feed?.against ? (

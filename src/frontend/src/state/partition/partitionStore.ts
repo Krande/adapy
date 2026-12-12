@@ -29,15 +29,17 @@ import type { ExcludeEntry } from "@/utils/partition/excludes";
 import { pushSnapshot, redoStep, undoStep, type HistoryStacks } from "@/utils/history/stack";
 import { nextFeatureId, replayJournal, retarget, type JournalFeature, type ReplayResult } from "@/utils/partition/journal";
 import { loadPartitionTopology, type Unresolved } from "@/utils/partition/load";
-import { loadInputTopo, type InputTopo } from "@/utils/partition/inputTopo";
+import { adjustedOwner, loadInputTopo, type InputTopo } from "@/utils/partition/inputTopo";
 import { decodeMeshVol, remapMeshCells, type MeshVol } from "@/utils/partition/meshVol";
 import { partitionIdMap } from "@/utils/partition/meshPane";
 import { recordViewerAction, type StateSlice } from "@/utils/scene/viewerHistory";
-import { classifyCells, type CellClass } from "@/utils/partition/cellClassify";
+import { classifyCells, withClassifyHints, type CellClass } from "@/utils/partition/cellClassify";
 import { loadShow, saveShow, type ShowLayers } from "@/utils/partition/showLayers";
+import type { ColourChoice } from "@/utils/partition/cellColours";
 import { applyTopologyEdits, removeFaceFeature, removeFaceRefusal, topologyKey, type DraftResult } from "@/utils/partition/partitionEdits";
 
-export type ColourBy = "technique" | "check" | "source" | "layers" | "sliver" | "diff";
+/** How the cells are coloured -- or a trace mode (contacts, crevices, `algo:<id>`, `traceView.ts`). */
+export type ColourBy = ColourChoice;
 
 /** A free-text note on one entity, sent back with the feedback of a feed run. */
 export interface EntityNote {
@@ -53,9 +55,27 @@ export interface FeedRunState {
   readonly diff: ReadonlyMap<number, CellChange> | null;
   readonly against: string | null;
 }
-export type PaneId = "input" | "partition" | "mesh";
+export type PaneId = "input" | "adjusted" | "partition" | "mesh";
 
 const JOURNAL_LIMIT = 200;
+const COMPACT_REFS_KEY = "ada.partition.compactRefs";
+
+function loadCompactRefs(): boolean {
+  try {
+    const v = globalThis.localStorage?.getItem(COMPACT_REFS_KEY);
+    return v === null ? true : v === "1";
+  } catch {
+    return true;
+  }
+}
+
+function saveCompactRefs(compact: boolean): void {
+  try {
+    globalThis.localStorage?.setItem(COMPACT_REFS_KEY, compact ? "1" : "0");
+  } catch {
+    // ignore storage failures in headless/private contexts
+  }
+}
 
 export interface PartitionState {
   /** The document's storage key (or file name): the owner of every TopoRef here. */
@@ -104,13 +124,23 @@ export interface PartitionState {
   /** Id labels for the selection; `labelsAll` also labels every edge and vertex of shown cells. */
   labels: boolean;
   labelsAll: boolean;
+  /** Translucent 3D geometry mode (0.05..1) so internal cell-partition edges stay readable. */
+  translucent: boolean;
+  opacity: number;
+  /** Global toggle for shortened "Copy reference" output (persisted in localStorage). */
+  compactRefs: boolean;
+  setCompactRefs: (compact: boolean) => void;
   /** A request to frame these refs in the panes (a table row double-clicked). */
   frame: { refs: readonly TopoRef[]; at: number } | null;
   frameRefs: (refs: readonly TopoRef[]) => void;
   /** The input solids for the first pane (one node per body), when given. */
   inputGlb: Uint8Array | null;
+  /** The adjusted/healed input solids before partitioning (`input_adjusted.glb`), when given. */
+  adjustedGlb: Uint8Array | null;
   /** The input bodies' topology with stable ids (`input_topo.glb`), when the run has one. */
   inputTopo: InputTopo | null;
+  /** The adjusted bodies' topology with stable ids (`input_adjusted_topo.glb`), when the run has one. */
+  adjustedTopo: InputTopo | null;
   /** What the last pick-through click picked ("2 of 5: face 214 (cells 12 | 40)"). */
   pickNote: string | null;
   /** The feed's ignored bodies (`excludes.json`), and whether ignored bodies can be picked. */
@@ -131,7 +161,9 @@ export interface PartitionState {
     meshGlb?: ArrayBuffer | Uint8Array | null;
     meshVol?: ArrayBuffer | Uint8Array | null;
     inputGlb?: ArrayBuffer | Uint8Array | null;
+    adjustedGlb?: ArrayBuffer | Uint8Array | null;
     inputTopoGlb?: ArrayBuffer | Uint8Array | null;
+    adjustedTopoGlb?: ArrayBuffer | Uint8Array | null;
     feed?: { runId: string; report: FeedReport | null } | null;
   }) => void;
   close: () => void;
@@ -145,7 +177,7 @@ export interface PartitionState {
   setView: (view: CellView) => void;
   setColourBy: (c: ColourBy) => void;
   togglePane: (p: PaneId) => void;
-  set: (patch: Partial<Pick<PartitionState, "linkCamera" | "linkSelection" | "labels" | "labelsAll" | "excludes" | "selectIgnored" | "inputSelection">>) => void;
+  set: (patch: Partial<Pick<PartitionState, "linkCamera" | "linkSelection" | "labels" | "labelsAll" | "translucent" | "opacity" | "excludes" | "selectIgnored" | "inputSelection">>) => void;
   /** The stored text, stamped for `who`. */
   serialise: (who: { sub: string | null; email: string | null }) => string | null;
   markSaved: (doc: PartitionDoc) => void;
@@ -172,14 +204,19 @@ const initial = {
   error: null,
   view: EMPTY_VIEW,
   colourBy: "technique" as ColourBy,
-  panes: { input: true, partition: true, mesh: true },
+  panes: { input: true, adjusted: true, partition: true, mesh: true },
   linkCamera: true,
   linkSelection: true,
   labels: true,
   labelsAll: false,
+  translucent: false,
+  opacity: 0.3,
+  compactRefs: loadCompactRefs(),
   frame: null,
   inputGlb: null,
+  adjustedGlb: null,
   inputTopo: null as InputTopo | null,
+  adjustedTopo: null as InputTopo | null,
   pickNote: null as string | null,
   excludes: null as readonly ExcludeEntry[] | null,
   selectIgnored: false,
@@ -188,10 +225,10 @@ const initial = {
   notes: new Map<string, EntityNote>(),
 };
 
-/** The input topology, or null when the file does not read (the pane then picks bodies only). */
-function safeInputTopo(glb: ArrayBuffer | Uint8Array, key: string): InputTopo | null {
+/** The input/adjusted topology, or null when the file does not read (the pane then picks bodies only). */
+function safeInputTopo(glb: ArrayBuffer | Uint8Array, key: string, owner?: string): InputTopo | null {
   try {
-    return loadInputTopo(glb, key);
+    return loadInputTopo(glb, key, owner);
   } catch {
     return null;
   }
@@ -284,13 +321,15 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
   return {
     ...initial,
     show: loadShow(),
-    open:({ key, partitionJson, glb, meshGlb, meshVol, inputGlb, inputTopoGlb, feed }) => {
+    open:({ key, partitionJson, glb, meshGlb, meshVol, inputGlb, adjustedGlb, inputTopoGlb, adjustedTopoGlb, feed }) => {
       try {
         const name = feed ? feed.runId : key.slice(key.lastIndexOf("/") + 1).replace(/\.partition\.json$/i, "");
-        const doc = partitionJson ? parsePartitionFile(partitionJson, name) : parsePartitionFile({ schema: "ada.hexpipe/partition-doc@1", name, journal: [], options: {}, result: {} }, name);
+        const raw: unknown = partitionJson ? JSON.parse(partitionJson) : null;
+        const doc = raw ? parsePartitionFile(raw, name) : parsePartitionFile({ schema: "ada.hexpipe/partition-doc@1", name, journal: [], options: {}, result: {} }, name);
         const result = doc.result.partition ?? null;
         const { model, unresolved } = loadPartitionTopology({ owner: key, result, glb });
-        const baseIndex = indexTopo(withReport(model, feed?.report ?? null));
+        // The mesher's sizes, when the run published them: the cell check runs its repair rounds.
+        const baseIndex = indexTopo(withReport(withClassifyHints(model, raw, feed?.report ?? null), feed?.report ?? null));
         const opened = applyTopologyEdits(baseIndex, doc.journal);
         draft = { key: topologyKey(doc.journal), base: baseIndex, result: opened };
         const index = opened.index;
@@ -300,9 +339,11 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
           // A new run of the same feed keeps how it is looked at.
           ...(feed && keep.feed ? { panes: keep.panes, colourBy: keep.colourBy, labels: keep.labels, linkSelection: keep.linkSelection } : {}),
           panes: usePartitionPanelStore.getState().panes,
-          // The Show group's choices are the viewer's own, kept across runs.
+          // The Show group's choices and opacity view are the viewer's own, kept across runs.
           show: keep.show,
           labels: keep.show.labels,
+          translucent: keep.translucent,
+          opacity: keep.opacity,
           ...(keep.show.checkColours ? { colourBy: "check" as ColourBy } : {}),
           excludes: keep.excludes,
           selectIgnored: keep.selectIgnored,
@@ -317,7 +358,9 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
           meshGlb: bytes(meshGlb),
           ...safeMeshVol(meshVol, baseIndex),
           inputGlb: bytes(inputGlb),
+          adjustedGlb: bytes(adjustedGlb),
           inputTopo: inputTopoGlb ? safeInputTopo(inputTopoGlb, key) : null,
+          adjustedTopo: adjustedTopoGlb ? safeInputTopo(adjustedTopoGlb, key, adjustedOwner(key)) : null,
           feed: feed ? { runId: feed.runId, report: feed.report, diff: null, against: null } : null,
           unresolved,
           replay: replayOver(opened, doc.journal),
@@ -408,6 +451,10 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
       const cur = get().colourBy;
       const colourBy: ColourBy = patch.checkColours === undefined ? cur : patch.checkColours ? "check" : cur === "check" ? "technique" : cur;
       set({ show, labels: show.labels, colourBy });
+    },
+    setCompactRefs: (compact) => {
+      saveCompactRefs(compact);
+      set({ compactRefs: compact });
     },
     togglePane: (p) => usePartitionPanelStore.getState().togglePane(p),
     set: (patch) => set(patch),

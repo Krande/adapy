@@ -85,6 +85,8 @@ def _job(job_id: str, status: str = STATUS_RUNNING, age_s: float = 0.0) -> Local
         status=status,
     )
     job.started_at = time.time() - age_s
+    if status == STATUS_RUNNING:
+        job.run_started_at = job.started_at  # it got its turn when it was made
     return job
 
 
@@ -235,7 +237,7 @@ def test_a_completed_job_writes_its_summary_to_derived_key(tmp_path):
         status = None
         for _ in range(200):
             status = client.get(f"/api/convert/{job_id}").json()
-            if status["status"] != STATUS_RUNNING:
+            if status["status"] not in ("queued", STATUS_RUNNING):
                 break
             time.sleep(0.05)
         assert status["status"] == STATUS_DONE, status
@@ -338,3 +340,21 @@ def test_an_unknown_in_process_job_id_is_a_404_not_the_queue_gate_503(tmp_path):
         # A queue job id without a queue still meets the gate.
         r = client.get("/api/convert/0123456789abcdef0123456789abcdef")
         assert r.status_code == 503, r.text
+
+
+def test_time_waiting_in_the_local_queue_does_not_count_towards_the_stuck_limit():
+    """The age sweep measures how long a job has RUN: one that waited hours behind a backlog and
+    only just started is not stuck, and one still waiting is not running at all."""
+    reg = LocalJobRegistry()
+    started_late = _job("started-late", status=STATUS_RUNNING, age_s=reg.MAX_RUNTIME_S + 60)
+    started_late.run_started_at = time.time() - 5.0
+    waiting = _job("waiting", status="queued", age_s=reg.MAX_RUNTIME_S + 60)
+    reg.add(started_late)
+    reg.add(waiting)
+    assert reg.get("started-late").status == STATUS_RUNNING
+    assert reg.get("waiting").status == "queued"
+
+
+def test_a_job_says_queued_until_the_local_queue_lets_it_start():
+    job = LocalJob(job_id="q", plugin_id="p", scope_kind="shared", scope_id=None, derived_key="d")
+    assert job.status == "queued" and job.as_json()["status"] == "queued"

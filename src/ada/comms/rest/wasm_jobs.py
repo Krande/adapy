@@ -8,10 +8,8 @@ said it goes (``browser_jobs.output_target``).
 
 THE SAME CODE, NOT A PORT. Every kind calls the function its worker handler calls:
 
-* ``clash_check`` / ``clash_check_asset`` / ``clash_check_group``: ``ada.clash.run_clash_check``
-  on the source's members (``native_members.load_members_or_model``), or
-  ``clash_check_from_asset_node`` / ``clash_check_group``;
-* ``clash_detail`` / ``clash_detail_group``: ``ada.clash.detail.joints_by_id`` + ``build_detail``;
+* ``clash_check`` / ``clash_check_asset`` / ``clash_check_group`` / ``clash_detail`` /
+  ``clash_detail_group``: :mod:`.job_work`, the one implementation the worker handlers run too;
 * ``clash_contacts``: :func:`.clash_contacts_work.contacts_work` (check, annotate, detail,
   subjects) -- the convex-contact pass is adacpp's coal C++, which the Pyodide wheel carries;
 * ``component_build``: ``ada.api.connections.build_component`` / ``library.build_with_report`` /
@@ -26,12 +24,13 @@ lazily, in the browser.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import pathlib
 import tempfile
 from collections.abc import Callable, Mapping
 from typing import Any
+
+from . import job_work
 
 #: The kinds :func:`run` runs (``browser_jobs.BROWSER_KINDS`` claims only these).
 KINDS: tuple[str, ...] = (
@@ -103,15 +102,6 @@ def _ensure_backend() -> None:
         pass
 
 
-def _adapy_version() -> str:
-    try:
-        import ada
-
-        return getattr(ada, "__version__", "unknown")
-    except Exception:  # noqa: BLE001 - provenance is best-effort
-        return "unknown"
-
-
 def _capability_of(reg) -> str | None:
     """Which pool serves a spec, as a worker's heartbeat would answer: None for a built-in, else
     the capability its registration names (a spec a baked plugin wheel registered here)."""
@@ -131,119 +121,27 @@ def _source_file(storage, key: str, tmp: pathlib.Path) -> pathlib.Path:
     return path
 
 
+def _browser_context() -> job_work.WorkContext:
+    return job_work.WorkContext(
+        capability_of=_capability_of,
+        provenance={"adapy_version": job_work.adapy_version(), "executed_in": "browser"},
+    )
+
+
 def _clash_check(claim: Mapping, storage, progress: Progress) -> dict[str, bytes]:
-    from ada.cadit.ifc.read.native_members import load_members_or_model
-    from ada.clash import ClashOptions, run_clash_check
-    from ada.clash.builtin_specs import register_builtin_specs
-
-    from .converters.ada_load import _load_with_ada
-
-    opts = dict(claim.get("conversion_options") or {})
-    source_key = str(opts.get("source_key") or claim.get("source_key") or "")
-    options = ClashOptions.from_dict(opts.get("options") or {})
-    register_builtin_specs()
-    with tempfile.TemporaryDirectory(prefix="ada_clash_") as tmp:
-        progress("loading", 0.15)
-        src = _source_file(storage, str(claim.get("source_key") or source_key), pathlib.Path(tmp))
-        model = load_members_or_model(src, src.suffix.lower(), _load_with_ada)
-        sha = hashlib.sha256(src.read_bytes()).hexdigest()
-        progress("clash", 0.55)
-        result = run_clash_check(
-            model,
-            source_key=source_key,
-            options=options,
-            capability_of=_capability_of,
-            source_sha256=sha,
-            provenance={"adapy_version": _adapy_version(), "executed_in": "browser"},
-        )
-    doc = result.to_json()
-    return {"result": doc.encode("utf-8") if isinstance(doc, str) else doc}
+    return job_work.clash_check(claim, storage, progress, _browser_context())
 
 
 def _clash_check_asset(claim: Mapping, storage, progress: Progress) -> dict[str, bytes]:
-    from ada.clash import ClashOptions
-    from ada.clash.from_asset import clash_check_from_asset_node
-
-    opts = dict(claim.get("conversion_options") or {})
-    progress("clash", 0.4)
-    document = clash_check_from_asset_node(
-        collection=str(opts.get("collection") or ""),
-        subject=str(opts.get("subject") or ""),
-        storage=storage,
-        revision=opts.get("revision") or None,
-        node=opts.get("node") or None,
-        options=ClashOptions.from_dict(opts.get("options") or {}),
-    )
-    return {"result": json.dumps(document).encode("utf-8")}
+    return job_work.clash_check_asset(claim, storage, progress, _browser_context())
 
 
 def _clash_check_group(claim: Mapping, storage, progress: Progress) -> dict[str, bytes]:
-    from ada.clash import ClashOptions
-    from ada.clash.group_model import clash_check_group
-
-    opts = dict(claim.get("conversion_options") or {})
-    progress("clash", 0.4)
-    document = clash_check_group(
-        dict(opts.get("group") or {}),
-        token=str(opts.get("group_token") or ""),
-        options=ClashOptions.from_dict(opts.get("options") or {}),
-        storage=storage,
-        capability_of=_capability_of,
-        provenance={"adapy_version": _adapy_version(), "executed_in": "browser"},
-    )
-    return {"result": json.dumps(document).encode("utf-8")}
+    return job_work.clash_check_group(claim, storage, progress, _browser_context())
 
 
 def _clash_detail(claim: Mapping, storage, progress: Progress) -> dict[str, bytes]:
-    from ada.api.connections.spec import get_registered
-    from ada.clash import ClashOptions, ClashResultError, parse_clash_result
-    from ada.clash.builtin_specs import register_builtin_specs
-    from ada.clash.detail import build_detail, detail_progress, joints_by_id
-
-    from .converters.ada_load import _load_with_ada
-
-    opts = dict(claim.get("conversion_options") or {})
-    joint_ids = [str(j) for j in (opts.get("joint_ids") or [])]
-    spec_name = str(opts.get("spec") or "")
-    cached = parse_clash_result(storage.get_bytes(str(opts["result_key"])))
-    options = ClashOptions.from_dict(cached.options)
-    register_builtin_specs()
-    try:
-        registered = get_registered(spec_name)
-    except KeyError as exc:
-        raise LookupError(f"spec {spec_name!r} is not registered in this browser") from exc
-    progress("loading", 0.2)
-    with tempfile.TemporaryDirectory(prefix="ada_detail_") as tmp:
-        if claim.get("kind") == "clash_detail_group":
-            from ada.clash.group_model import build_group_model
-
-            group = cached.provenance.get("group")
-            if not isinstance(group, dict):
-                raise ClashResultError("this clash result was not checked over a group (no provenance.group)")
-            model = build_group_model(group, storage=storage).model
-        else:
-            src = _source_file(storage, str(claim.get("source_key") or cached.source_key), pathlib.Path(tmp))
-            model = _load_with_ada(src, src.suffix.lower())
-        by_id = joints_by_id(model, options)
-    absent = [jid for jid in joint_ids if jid not in by_id]
-    if absent:
-        raise ValueError(
-            "joint id(s) not reproducible from this source at these options: "
-            f"{', '.join(absent)} -- the cached result and the source may have drifted apart"
-        )
-    progress("detail", 0.55)
-    glb, stats = build_detail(
-        registered,
-        spec_name=spec_name,
-        joint_ids=joint_ids,
-        by_id=by_id,
-        gen_options=dict(opts.get("options") or {}),
-        on_progress=detail_progress(progress),
-    )
-    out = {"stats": json.dumps(stats).encode("utf-8")}
-    if opts.get("glb_key"):
-        out["glb"] = glb
-    return out
+    return job_work.clash_detail(claim, storage, progress, _browser_context())
 
 
 def _clash_contacts(claim: Mapping, storage, progress: Progress) -> dict[str, bytes]:

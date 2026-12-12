@@ -1,0 +1,79 @@
+{
+  "about": "Synthetic crevice cases shared by the TypeScript check (utils/partition/contactCheck.ts) and its Python mirror (ada.clash.crevices). Units: metres. A body is a box [min, max], optionally turned about the y axis by rotate_y_deg round pivot.",
+  "options": { "max_gap_mm": 3, "max_angle_deg": 30 },
+  "cases": [
+    {
+      "name": "gap_2mm",
+      "bodies": [
+        { "name": "A", "min": [0, 0, 0], "max": [1, 1, 0.01] },
+        { "name": "B", "min": [0, 0, 0.012], "max": [1, 1, 0.022] }
+      ],
+      "expect": [{ "kind": "gap", "bodies": ["A", "B"], "gap": 0.002, "area": 1.0 }],
+      "contacts": 0
+    },
+    {
+      "name": "gap_5mm_is_none",
+      "bodies": [
+        { "name": "A", "min": [0, 0, 0], "max": [1, 1, 0.01] },
+        { "name": "B", "min": [0, 0, 0.015], "max": [1, 1, 0.025] }
+      ],
+      "expect": [],
+      "contacts": 0
+    },
+    {
+      "name": "touching_is_a_contact",
+      "bodies": [
+        { "name": "A", "min": [0, 0, 0], "max": [1, 1, 0.01] },
+        { "name": "B", "min": [0, 0, 0.01], "max": [1, 1, 0.02] }
+      ],
+      "expect": [],
+      "contacts": 1
+    },
+    {
+      "name": "gap_partial_overlap",
+      "bodies": [
+        { "name": "A", "min": [0, 0, 0], "max": [1, 1, 0.01] },
+        { "name": "B", "min": [0.5, 0, 0.011], "max": [1.5, 1, 0.021] }
+      ],
+      "expect": [{ "kind": "gap", "bodies": ["A", "B"], "gap": 0.001, "area": 0.5 }],
+      "contacts": 0
+    },
+    {
+      "name": "acute_20deg",
+      "bodies": [
+        { "name": "A", "min": [-1, -0.5, -0.01], "max": [1, 0.5, 0] },
+        { "name": "B", "min": [0, -0.5, 0], "max": [0.5, 0.5, 0.01], "rotate_y_deg": -20, "pivot": [0, 0, 0] }
+      ],
+      "expect": [{ "kind": "acute", "bodies": ["A", "B"], "angle_deg": 20, "length": 1.0 }],
+      "contacts": 0
+    },
+    {
+      "name": "acute_45deg_is_none",
+      "bodies": [
+        { "name": "A", "min": [-1, -0.5, -0.01], "max": [1, 0.5, 0] },
+        { "name": "B", "min": [0, -0.5, 0], "max": [0.5, 0.5, 0.01], "rotate_y_deg": -45, "pivot": [0, 0, 0] }
+      ],
+      "expect": [],
+      "contacts": 0
+    },
+    {
+      "name": "acute_with_joint_is_none",
+      "bodies": [
+        { "name": "A", "min": [-1, -0.5, -0.01], "max": [1, 0.5, 0] },
+        { "name": "B", "min": [0, -0.5, 0], "max": [0.5, 0.5, 0.01], "rotate_y_deg": -20, "pivot": [0, 0, 0] }
+      ],
+      "joints": [{ "bodies": ["B", "A"], "locator": [0, 0, 0] }],
+      "expect": [],
+      "contacts": 0
+    },
+    {
+      "name": "t_joint_90deg_is_none",
+      "bodies": [
+        { "name": "A", "min": [-1, -0.5, -0.01], "max": [1, 0.5, 0] },
+        { "name": "B", "min": [-0.005, -0.5, 0], "max": [0.005, 0.5, 0.5] }
+      ],
+      "expect": [],
+      "contacts": 1
+    }
+  ]
+}

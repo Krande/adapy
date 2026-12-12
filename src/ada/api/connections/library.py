@@ -401,8 +401,8 @@ def _joint_properties(
     members it says it joins). Positions are in the GLB's model frame, for the studio's overlays:
     a beam's ``axis`` (n1, n2), a plate's ``centre``, a weld's ``at`` (where it meets its members)."""
     from ada import Beam
+    from ada.api.object_metadata import beam_metadata, plate_metadata
     from ada.api.weld_symbols import weld_symbol_svg
-    from ada.comms.msg_handling.object_metadata import beam_metadata, plate_metadata
     from ada.visit.scene_handling.scene_from_part import _weld_metadata
 
     role_of = {f"sample_{role}": role for role in roles}

@@ -6,7 +6,6 @@ from itertools import chain
 from typing import TYPE_CHECKING, Dict, Iterable, List, Literal, Union
 
 from ada.api.containers import Nodes
-from ada.comms.fb_wrap_model_gen import FilePurposeDC
 from ada.config import logger
 
 from .containers import FemElements, FemSections, FemSets
@@ -17,6 +16,7 @@ if TYPE_CHECKING:
     from ada import Part
     from ada.api.beams import Beam
     from ada.api.nodes import Node
+    from ada.comms.fb_wrap_model_gen import FilePurposeDC
     from ada.fem import (
         Amplitude,
         Bc,
@@ -420,7 +420,7 @@ class FEM:
         server_args: list[str] = None,
         run_ws_in_thread=False,
         unique_id=None,
-        purpose: FilePurposeDC = FilePurposeDC.ANALYSIS,
+        purpose: FilePurposeDC | None = None,
         params_override: RenderParams = None,
         solid_beams=True,
         ping_timeout=1,
@@ -439,6 +439,10 @@ class FEM:
             ping_timeout=ping_timeout,
         )
 
+        if purpose is None:
+            from ada.comms.fb_wrap_model_gen import FilePurposeDC
+
+            purpose = FilePurposeDC.ANALYSIS
         if params_override is None:
             fea_params = FEARenderParams(solid_beams=solid_beams)
             params_override = RenderParams(unique_id=unique_id, purpose=purpose, fea_params=fea_params)

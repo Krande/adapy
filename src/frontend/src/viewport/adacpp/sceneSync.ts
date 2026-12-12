@@ -931,7 +931,7 @@ export class SceneSync {
         // The matrix is still the mesh's, set for its last instance above.
         this.r.setInstance(
             e.transparentGhost, this.matrixPtr, color.r * tint, color.g * tint, color.b * tint,
-            CustomBatchedMesh.TRANSPARENT_VIEW_OPACITY, ghostFlags, influence, metalness, roughness, specular,
+            obj.getTransparentViewOpacity(), ghostFlags, influence, metalness, roughness, specular,
             lineWidth, dash, gap,
         );
     }

@@ -352,7 +352,7 @@ def _build_materials_dict(assembly: "Assembly") -> dict[str, dict]:
     """One dict entry per unique material referenced by any line or
     shell FemSection that survived to the sidecar. ``None`` materials
     and entries without numeric properties are skipped."""
-    from ada.comms.msg_handling.object_metadata import material_to_dict
+    from ada.api.object_metadata import material_to_dict
 
     seen: dict[str, dict] = {}
     fems = [assembly.fem] if assembly.fem is not None else []

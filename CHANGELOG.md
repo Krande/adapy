@@ -1,6 +1,39 @@
 # CHANGELOG
 
 
+## v0.200.0 (2026-12-12)
+
+### Features
+
+- **hexpipe,frontend,occ**: Partition opacity slider, sliver fixes, coplanar snap & OCC
+  replace_face_planes ([#661](https://github.com/Krande/adapy/pull/661),
+  [`ed47813`](https://github.com/Krande/adapy/commit/ed478133f20fabdcb2d9bccf2b91fa2980b7e2f1))
+
+
+## v0.199.0 (2026-12-11)
+
+### Features
+
+- Hexpipe partition/mesh pipeline, viewer partition UI upgrades, exact adacpp sweeps, and ada-cpp
+  0.58 alignment ([#656](https://github.com/Krande/adapy/pull/656),
+  [`d3003fc`](https://github.com/Krande/adapy/commit/d3003fcc691439736d069978c1f2e6acd348fc98))
+
+
+## v0.198.1 (2026-12-10)
+
+### Bug Fixes
+
+- **worker**: Keep template docs out of the registration heartbeat
+  ([#659](https://github.com/Krande/adapy/pull/659),
+  [`46a5c50`](https://github.com/Krande/adapy/commit/46a5c50d45ffdcb33e2bad80f24a71362fd021dd))
+
+### Chores
+
+- **clash**: Stop ada.clash and ada.comms.rest importing each other
+  ([#658](https://github.com/Krande/adapy/pull/658),
+  [`70ba84e`](https://github.com/Krande/adapy/commit/70ba84e9fb6ef2e4e007f0f5bdf5fbb9303d2384))
+
+
 ## v0.198.0 (2026-12-08)
 
 ### Features

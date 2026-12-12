@@ -194,5 +194,11 @@ describe("copy reference", () => {
     assert.equal(adj.edges.length, 4);
     assert.equal(adj.vertices.length, 4);
     assert.equal(adjacency(idx, { kind: "solid", id: 0 }).cells.join(), "1");
+
+    // Compact mode strips timestamp prefix, build hash, and verbose words
+    const compact = copyReference("20261211-120628_demo-run", idx, [{ kind: "solid", id: 1 }, { kind: "face", id: internal.id }], undefined, true).split("\n");
+    assert.equal(compact[0], "[demo-run]");
+    assert.equal(compact[1], "C1 (plate_b) @(1.5, 0.5, 0.5)");
+    assert.match(compact[2], new RegExp(`^F${internal.id} \\(plate_a,plate_b\\) @\\(1, [\\d.]+, [\\d.]+\\) n\\(-?1, -?0, -?0\\)$`));
   });
 });

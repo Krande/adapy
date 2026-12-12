@@ -90,4 +90,4 @@ registerJobFinisher(RESCAN_KIND, async ({derivedKey, data, setStage}) => {
         }
         await sleep(ADVERT_POLL_MS);
     }
-});
+}, "core");

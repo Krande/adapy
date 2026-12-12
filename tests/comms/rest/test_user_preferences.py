@@ -119,6 +119,29 @@ def test_without_a_database_preferences_are_storage_files(tmp_path, stored):
     assert stored == {}, "the database helpers are not touched without a pool"
 
 
+def test_an_unreadable_preference_store_is_an_error_not_an_unset_value(tmp_path, stored, monkeypatch):
+    """Only a missing file reads as unset. A storage that fails is a 500: answering null would let
+    the viewer start from an empty layout and save it over the real one."""
+    from ada.comms.rest.storage import Storage
+
+    with TestClient(create_app(_settings(tmp_path)), raise_server_exceptions=False) as c:
+        assert c.get("/api/me/preferences/layout").json()["value"] is None
+
+        async def broken(self, scope, key):
+            raise OSError("storage unavailable")
+
+        monkeypatch.setattr(Storage, "get_bytes", broken)
+        assert c.get("/api/me/preferences/layout").status_code == 500
+
+
+def test_a_damaged_preference_file_reads_as_unset(tmp_path, stored):
+    with TestClient(create_app(_settings(tmp_path))) as c:
+        assert c.put("/api/me/preferences/layout", json={"value": {"v": 1}}).status_code == 200
+        (path,) = (tmp_path / "shared" / "_prefs").rglob("layout.json")
+        path.write_text("{not json")
+        assert c.get("/api/me/preferences/layout").json()["value"] is None
+
+
 def test_preference_files_are_not_reachable_through_the_blob_routes(tmp_path, stored):
     """``_prefs/`` is each user's own: a scope member may read the scope's blobs, but not
     another user's preferences by guessing the hashed path. Only /me/preferences reads them."""

@@ -881,7 +881,15 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          `register_procedural_opening_type`) and the `/cell-types` / `/opening-types` REST
 //          routes take an engine, mirroring the structural-blueprint catalog; a caller that omits
 //          it keeps today's `adapy-default`-only behaviour.
-export const PLUGIN_API_VERSION = "1.48.0";
+//   1.49.0 Registry ownership.
+//          `registerCommand`, `registerViewportOverlay` and `registerJobFinisher` no longer let a
+//          later registration replace one a DIFFERENT owner made: the id (or job kind) stays with
+//          its first owner, the later call is refused with a warning, and each now returns whether
+//          it registered. The same owner registering again still replaces its own (a shell
+//          re-installed). `registerJobFinisher(kind, fn, owner?)` takes an owner for that; one
+//          registered without an owner is replaced by nothing. A plugin that needs to know asks
+//          for the return value (`undefined` on an older core).
+export const PLUGIN_API_VERSION = "1.49.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(

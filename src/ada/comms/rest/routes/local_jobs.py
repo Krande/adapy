@@ -154,7 +154,7 @@ async def api_local_jobs_settings(
     body = await request.json()
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="body must be an object")
-    pool = getattr(request.app.state, "db_pool", None)
+    pool = ctx.stores.pool
     values = await read_stored(ctx.storage, pool)
     for field in ("max_parallel", "cpu_budget"):
         if field in body:

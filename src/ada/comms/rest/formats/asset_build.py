@@ -45,10 +45,10 @@ from ada.assets.builders import (
 )
 from ada.config import logger
 
-from .. import db as db_module
 from ..queue import JOB_STATUS_DONE, JOB_STATUS_ERROR, Job, JobQueue
 from ..storage import Storage
 from ..worker.audit import _audit_done
+from ..worker.cancel import is_cancelled
 from ..worker.source_nodes import _SyncStorageFacade
 from .registry import JobContext, SyntheticFormatHandler
 
@@ -114,14 +114,11 @@ async def _run_asset_build(
     async def _cancel_poller() -> None:
         while True:
             await asyncio.sleep(2.0)
-            try:
-                if await db_module.audit_is_cancelled(db_pool, job_id):
-                    cancel_event.set()
-                    return
-            except Exception:
-                logger.debug("worker: asset_build cancel poll failed for %s", job_id, exc_info=True)
+            if await is_cancelled(queue, db_pool, job_id):
+                cancel_event.set()
+                return
 
-    poller = asyncio.create_task(_cancel_poller()) if db_pool is not None else None
+    poller = asyncio.create_task(_cancel_poller())
 
     # The descendants core decided this build must skip (apply-changes.md section 4). Handed over
     # only when there are some and only to a builder that declares the parameter, so a provider

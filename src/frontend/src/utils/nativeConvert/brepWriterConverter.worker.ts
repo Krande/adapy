@@ -11,6 +11,7 @@
 import * as Comlink from "comlink";
 
 import {loadEmscriptenModule} from "@/utils/wasm/emscriptenLoader";
+import {DEFAULT_ANGULAR_DEG, DEFAULT_DEFLECTION} from "./tessDefaults";
 import {WasmfsModule, OPFS_MOUNT, ensureOpfsMounted, streamUrlToOpfs, unlinkAll, writeFileFresh} from "./opfsWasmfs";
 
 const WASM_URL = "/wasm/adacpp_brep_writer.js";
@@ -53,10 +54,8 @@ export interface NativeBrepWriteResult {
     ms: number;
 }
 
-// AP242 face-set fallback tolerances (only used for geometry the analytic emitter can't represent);
-// match the adapy production defaults. IFC schema for the STEP→IFC direction.
-const DEFAULT_DEFLECTION = 2.0;
-const DEFAULT_ANGULAR_DEG = 20.0;
+// AP242 face-set fallback tolerances (only used for geometry the analytic emitter can't represent)
+// are the server's (tessDefaults.ts). IFC schema for the STEP→IFC direction.
 const DEFAULT_IFC_SCHEMA = "IFC4X3_ADD2";
 
 const srcExt = (dir: BrepDir) => (dir === "step2ifc" ? "step" : "ifc");

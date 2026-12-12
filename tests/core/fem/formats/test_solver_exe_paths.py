@@ -157,3 +157,40 @@ def test_enum_aliases_reach_the_deprecated_variables(tmp_path, monkeypatch):
     monkeypatch.setenv("ADA_ABAQUS_EXE", str(old))
     with pytest.warns(DeprecationWarning):
         assert utils.get_exe_path(FEATypes.ABAQUS, aliases=(FEATypes.ABAQUS,)) == old
+
+
+def test_abaqus_set_only_in_the_config_is_launched(tmp_path, monkeypatch):
+    """No abaqus on PATH: the run must not stop at a version lookup on PATH before it reaches the
+    configured executable. GPUs reach the command, as their own argument."""
+    from ada.fem.formats.abaqus.execute import AbaqusExecute, run_abaqus
+
+    abaqus = exe(tmp_path, "abaqus")
+    write_config(tmp_path, f'[fea]\nfem_exe_paths = {{ abaqus = "{abaqus.as_posix()}" }}\n')
+    commands: list[list[str]] = []
+    monkeypatch.setattr(AbaqusExecute, "_run_local", lambda self, cmd, *a, **k: commands.append(cmd))
+    inp = tmp_path / "job" / "m.inp"
+    inp.parent.mkdir()
+    inp.write_text("*Heading\n")
+
+    run_abaqus(inp, cpus=4, gpus=1, execute=False)
+    (cmd,) = commands
+    assert cmd[0] == str(abaqus)
+    assert cmd[cmd.index("CPUS=4") + 1] == "GPUS=1"
+
+
+def test_abaqus_licensing_asks_the_configured_abaqus(tmp_path, monkeypatch):
+    import subprocess
+
+    from ada.fem.formats.abaqus import licensing
+
+    abaqus = exe(tmp_path, "abaqus")
+    write_config(tmp_path, f'[fea]\nfem_exe_paths = {{ abaqus = "{abaqus.as_posix()}" }}\n')
+    asked: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        asked.append(argv)
+        raise subprocess.SubprocessError("not a real abaqus")
+
+    monkeypatch.setattr(licensing.subprocess, "run", fake_run)
+    assert licensing.abaqus_token_status() is None
+    assert asked and asked[0][0] == str(abaqus)

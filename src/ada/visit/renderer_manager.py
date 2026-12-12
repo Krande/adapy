@@ -170,13 +170,16 @@ class RendererManager:
 
             return base64.b64encode(native_glb).decode("utf-8")
 
-        if (
-            self.is_in_notebook() and auto_embed_glb_in_notebook and always_use_external_viewer is False
-        ) or force_embed_glb:
-            self.embed_glb = True
+        # Decided for this render only: setting it on the manager kept every later render through the
+        # same manager embedded.
+        embed_glb = (
+            self.embed_glb
+            or force_embed_glb
+            or (self.is_in_notebook() and auto_embed_glb_in_notebook and always_use_external_viewer is False)
+        )
 
         renderer_obj = RendererReact()
-        if self.embed_glb:
+        if embed_glb:
             encoded = encoded_glb()
             if self.is_in_notebook() and always_use_external_viewer is False:
                 renderer = renderer_obj.get_notebook_renderer_widget(

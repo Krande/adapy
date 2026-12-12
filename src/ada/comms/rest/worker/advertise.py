@@ -162,6 +162,54 @@ def _capture_worker_packages() -> list[dict]:
     return sorted(pkgs.values(), key=lambda p: (p.get("name") or "").lower())
 
 
+async def _template_heartbeat_specs(queue, full_specs: list[dict]) -> list[dict]:
+    """The ``procedural_template_specs`` entries for the registration heartbeat: ``slug`` /
+    ``name`` / ``engine`` plus ``doc_ref`` -- never the full ``doc`` the base
+    :func:`_advertised_specs` call returns it with.
+
+    Each doc is stored once, in the registry bucket, under the content hash
+    ``doc_ref`` names (``queue.put_template_doc`` / ``ada.comms.rest.queue.template_doc_ref``),
+    instead of riding along on every heartbeat. A plugin registering dozens of sizeable
+    templates otherwise pushes the registration row past NATS's default 1 MB ``max_payload``
+    and the worker never shows as online (observed: one plugin's 35 templates made this one
+    field 801 kB) -- see ``JobQueue.register_worker``.
+
+    A template whose doc alone will not fit one KV value is left out of the heartbeat
+    entirely, with a WARNING naming it and its size, rather than failing the whole
+    registration over one oversized template.
+    """
+    from ..queue import TemplateDocTooLarge, template_doc_ref
+
+    out: list[dict] = []
+    for spec in full_specs:
+        if not isinstance(spec, dict):
+            continue
+        doc = spec.get("doc")
+        if not isinstance(doc, dict):
+            continue
+        doc_hash = template_doc_ref(doc)
+        try:
+            await queue.put_template_doc(doc_hash, doc)
+        except TemplateDocTooLarge as exc:
+            logger.warning(
+                "worker: procedural template %r's doc is %d bytes, over the %d byte KV-value "
+                "limit -- leaving it out of the registration heartbeat",
+                spec.get("slug"),
+                exc.size,
+                exc.limit,
+            )
+            continue
+        out.append(
+            {
+                "slug": spec.get("slug"),
+                "name": spec.get("name"),
+                "engine": spec.get("engine"),
+                "doc_ref": doc_hash,
+            }
+        )
+    return out
+
+
 def _advertised_specs(label: str, module: str, attr: str) -> list:
     """One catalog this worker advertises on its heartbeat: ``module.attr()``
     (a spec-list function such as ``ada.topo_model.procedural_blueprint_specs``),

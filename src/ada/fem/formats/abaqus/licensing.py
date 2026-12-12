@@ -42,7 +42,6 @@ import contextlib
 import getpass
 import os
 import re
-import shutil
 import socket
 import subprocess
 import threading
@@ -95,8 +94,13 @@ def parse_abaqus_tokens(text: str, user: str | None = None, host: str | None = N
 
 def abaqus_token_status(timeout_s: float = 60.0) -> Optional[AbaqusTokens]:
     """The ``abaqus`` feature's tokens from the license server, or None when it cannot be asked."""
-    exe = shutil.which("abaqus")
-    if exe is None:
+    from ada.fem.formats.general import FEATypes
+    from ada.fem.formats.utils import get_exe_path
+
+    # The executable every run uses ([fea] fem_exe_paths first, then PATH), not only one on PATH.
+    try:
+        exe = str(get_exe_path(FEATypes.ABAQUS))
+    except FileNotFoundError:
         return None
     try:
         out = subprocess.run(

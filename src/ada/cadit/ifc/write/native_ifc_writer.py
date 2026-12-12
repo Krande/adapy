@@ -9,7 +9,10 @@ IfcSweptDiskSolid / IfcBooleanResult / IfcAdvancedBrep / ...) + IfcStyledItem + 
 
 Blob source per shape: a lazy ``ShapeProxy`` hands over its stored blob as-is (zero re-encode); any
 other physical object is serialized from its parametric ``solid_geom()`` through the NGEOM encoder.
-Objects with neither (raw-OCC imports) are skipped and logged.
+An object with neither (a raw-OCC import), or a solid or face the emitter leaves out, fails the
+write with :class:`~ada.cadit.ngeom.export.NativeExportUnsupported` naming what it could not write,
+and nothing is left at the destination: a partial IFC is never written. (An object the export plan
+itself cannot describe is left out by both IFC writers alike, and logged.)
 
 What the record carries depends on the installed adacpp (``ada.cadit.ifc.native_caps``):
 
@@ -162,7 +165,7 @@ def schema_info(schema: str = "IFC4X3_ADD2"):
 
 def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
     """(name, blob, rgba|None, transforms|None, paths|None[, description]) per emittable product
-    + a skip count, from the export plan."""
+    + the products this writer could not encode (``"<name> (<type>): <why>"``), from the export plan."""
     import numpy as np
 
     from ada import Beam, PipeSegElbow, PipeSegStraight, Plate
@@ -192,7 +195,7 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
     with_csg = writer_records_version() >= 3
     paths_by_level = _legacy_paths(plan)
     records: list[tuple] = []
-    skipped = len(plan.skipped)
+    skipped: list[str] = []
 
     def legacy_path(product) -> list | None:
         levels = paths_by_level.get(product.parent) or []
@@ -209,8 +212,7 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
                 enc = _Encoder()
                 blob = enc.finish([(enc.root(geom), name)])
             except Exception as ex:  # noqa: BLE001
-                skipped += 1
-                logger.debug("native IFC writer: weld %s not serializable: %s", name, ex)
+                skipped.append(f"{name} (Weld): not serializable: {ex}")
                 continue
             records.append((name, bytes(blob), None, None, None, product_record(prod)))
             continue
@@ -307,14 +309,10 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
             idx = enc.root(geom)
             blob = enc.finish([(idx, name)])
         except _Unsupported as ex:
-            skipped += 1
-            logger.debug(
-                "native IFC writer: %s (%s) unsupported by the NGEOM encoder: %s", name, type(obj).__name__, ex
-            )
+            skipped.append(f"{name} ({type(obj).__name__}): unsupported by the NGEOM encoder: {ex}")
             continue
         except Exception as ex:
-            skipped += 1
-            logger.debug("native IFC writer: %s (%s) not serializable: %s", name, type(obj).__name__, ex)
+            skipped.append(f"{name} ({type(obj).__name__}): not serializable: {ex}")
             continue
         # solid_geom() is local to the object: its world placement rides as the (single) transform
         # (none for the identity).
@@ -337,40 +335,70 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
     return records, skipped, plan
 
 
+#: How many of the objects it could not write a refusal names (the count is always complete).
+_NAMED_SKIPS = 10
+
+
 def native_write_ifc(assembly, out_path: str | pathlib.Path, schema: str = "IFC4X3_ADD2") -> dict:
     """Write ``assembly`` to an IFC file natively. Returns the losslessness audit dict
-    (solids_in/out, faces_in/out/dropped, drop_reasons). Raises if no shape yields an NGEOM blob
-    and the installed adacpp cannot write a model without products (writer records < 1)."""
+    (solids_in/out, faces_in/out/dropped, drop_reasons).
+
+    Every product is written or nothing is: one this writer cannot encode, or a solid or face the
+    emitter leaves out, raises :class:`~ada.cadit.ngeom.export.NativeExportUnsupported` and leaves
+    no file at ``out_path`` (an existing one is kept); the ifcopenshell writer writes such a model.
+    It also raises when no shape yields an NGEOM blob and the installed adacpp cannot write a model
+    without products (writer records < 1)."""
     import adacpp
 
     from ada.base.units import Units
     from ada.cadit.ifc.native_caps import writer_records_version
+    from ada.cadit.ngeom.export import NativeExportUnsupported, whole_or_nothing
 
     records, skipped, plan = _shape_records(assembly, schema=schema)
-    if not records and writer_records_version() < 1:
-        raise RuntimeError("native IFC writer: no shape yields an NGEOM blob (stored or via solid_geom())")
     if skipped:
-        logger.warning("native IFC writer: %d object(s) skipped (no NGEOM-serializable geometry)", skipped)
+        more = f" (+{len(skipped) - _NAMED_SKIPS} more)" if len(skipped) > _NAMED_SKIPS else ""
+        raise NativeExportUnsupported(
+            f"native IFC writer: {len(skipped)} object(s) have no NGEOM-serializable geometry: "
+            + "; ".join(skipped[:_NAMED_SKIPS])
+            + more
+        )
+    if not records and writer_records_version() < 1:
+        raise NativeExportUnsupported("native IFC writer: no shape yields an NGEOM blob (stored or via solid_geom())")
+    if plan.skipped:
+        logger.warning(
+            "native IFC writer: %d object(s) the export plan cannot describe are left out: %s",
+            len(plan.skipped),
+            "; ".join(f"{n}: {why}" for n, why in plan.skipped[:_NAMED_SKIPS]),
+        )
 
     unit_scale = 0.001 if assembly.units == Units.MM else 1.0
-    if hasattr(adacpp.cad, "stream_ngeom_to_ifc"):
-        kwargs = {}
-        if writer_records_version() >= 1:
-            from ada.cadit.ifc.plan.model import (
-                file_header_record,
-                owner_history_record,
-            )
+    with whole_or_nothing(pathlib.Path(out_path)) as tmp:
+        if hasattr(adacpp.cad, "stream_ngeom_to_ifc"):
+            kwargs = {}
+            if writer_records_version() >= 1:
+                from ada.cadit.ifc.plan.model import (
+                    file_header_record,
+                    owner_history_record,
+                )
 
-            model = plan_model_record(plan)
-            model["file"] = file_header_record(assembly, out_path)
-            owner = owner_history_record(getattr(assembly, "user", None))
-            if owner is not None:
-                model["owner_history"] = owner
-            kwargs["model"] = model
-        return adacpp.cad.stream_ngeom_to_ifc(records, str(out_path), schema=schema, unit_scale=unit_scale, **kwargs)
-    # Older adacpp: the parallel-list form (colour sentinel alpha=-1 for "no colour").
-    blobs = [r[1] for r in records]
-    colors = [r[2] if r[2] is not None else [0.0, 0.0, 0.0, -1.0] for r in records]
-    transforms = [r[3] or [] for r in records]
-    paths = [r[4] or [] for r in records]
-    return adacpp.cad.blobs_to_ifc(blobs, colors, transforms, paths, str(out_path), schema, unit_scale)
+                model = plan_model_record(plan)
+                model["file"] = file_header_record(assembly, out_path)
+                owner = owner_history_record(getattr(assembly, "user", None))
+                if owner is not None:
+                    model["owner_history"] = owner
+                kwargs["model"] = model
+            stats = adacpp.cad.stream_ngeom_to_ifc(records, str(tmp), schema=schema, unit_scale=unit_scale, **kwargs)
+        else:
+            # Older adacpp: the parallel-list form (colour sentinel alpha=-1 for "no colour").
+            blobs = [r[1] for r in records]
+            colors = [r[2] if r[2] is not None else [0.0, 0.0, 0.0, -1.0] for r in records]
+            transforms = [r[3] or [] for r in records]
+            paths = [r[4] or [] for r in records]
+            stats = adacpp.cad.blobs_to_ifc(blobs, colors, transforms, paths, str(tmp), schema, unit_scale)
+        stats = dict(stats or {})
+        for key, what in (("solids_skipped", "solid(s)"), ("faces_dropped", "face(s)")):
+            if stats.get(key):
+                raise NativeExportUnsupported(
+                    f"native IFC writer: the emitter left out {stats[key]} {what}: {stats.get('drop_reasons')}"
+                )
+    return stats

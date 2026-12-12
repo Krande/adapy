@@ -31,6 +31,16 @@ function normalizeInstanceId(id: number): number {
 // sendCommand is a POST to <apiBase>/rpc whose response body is a
 // serialized Message that we feed back through onMessage handlers, so
 // dispatch is identical to the WS path. Used by the hosted viewer mode.
+// The FastAPI ``{"detail": ...}`` of an error response, as ": <detail>", or "" when there is none.
+async function errorDetail(resp: Response): Promise<string> {
+  try {
+    const body = await resp.json();
+    return typeof body?.detail === "string" && body.detail ? `: ${body.detail}` : "";
+  } catch (_) {
+    return "";
+  }
+}
+
 export class RESTComms implements Comms {
   private apiBase: string = "/api";
   private connected = false;
@@ -161,7 +171,7 @@ export class RESTComms implements Comms {
       try {
         const resp = await respPromise;
         if (!resp.ok) {
-          throw new Error(`REST rpc failed: HTTP ${resp.status}`);
+          throw new Error(`REST rpc failed: HTTP ${resp.status}${await errorDetail(resp)}`);
         }
         // 204 / empty body means no Message to dispatch.
         if (resp.status === 204) return;
@@ -176,6 +186,13 @@ export class RESTComms implements Comms {
         if (err?.name !== "AbortError") {
           console.error("Error dispatching REST response:", err);
         }
+        // The request this POST carried learns of the failure now, not at its timeout. Covers an
+        // HTTP error, a network error and the 30 s abort above; after a disconnect the request was
+        // already rejected (rejectAll) and this does nothing.
+        this.requests.failPayload(
+          payload,
+          err?.name === "AbortError" ? new Error("REST rpc aborted (timed out or disconnected)") : err,
+        );
       } finally {
         window.clearTimeout(timeoutId);
         const i = this.inflight.indexOf(ctl);

@@ -1,4 +1,4 @@
-﻿import math
+import math
 
 import numpy as np
 import pytest
@@ -265,3 +265,105 @@ def test_sweep_a_closed_ring_path():
     bm = BeamSweep("ring", ring, SEC_TUBE)
     mesh = _stream_mesh(bm)
     assert mesh.volume == pytest.approx(TUBE_AREA * 2 * math.pi * ring_r, rel=0.03)
+
+
+def _exact_brep(bm):
+    """The adacpp B-rep of a sweep: (backend, shape, Counter of face surface types)."""
+    from collections import Counter
+
+    from ada.cad import AdacppBackend, active_backend
+
+    be = active_backend()
+    if not isinstance(be, AdacppBackend):
+        pytest.skip("exact planar sweeps are built by the adacpp backend")
+    shape = be.build(bm.solid_geom())
+    return be, shape, Counter(be.face_surface_type(f) for f in be.faces(shape))
+
+
+def _assert_exact_solid(be, shape, kinds, volume):
+    assert be.is_valid(shape)
+    cad = be._cad
+    if hasattr(cad, "shell_closed"):
+        assert cad.shell_closed(shape)
+    if hasattr(cad, "max_tolerance"):
+        assert cad.max_tolerance(shape) < 1e-5
+    # Planes and cylinders only: no faceted ruled bands, no B-spline approximations.
+    assert set(kinds) <= {"plane", "cylinder"}, kinds
+    assert be.volume(shape) == pytest.approx(volume, rel=1e-6)
+
+
+def test_flat_bar_line_arc_line_sweep_is_exact():
+    """A flat bar along a straight-bend-straight path: one prism per leg, a revolve for the bend,
+    fused -- not a ruled loft through stations a few degrees apart."""
+    r, leg = 0.32, 1.0
+    s = math.sqrt(0.5)
+    path = gc.IndexedPolyCurve(
+        [
+            gc.Edge((0, 0, leg + r), (0, 0, r)),
+            gc.ArcLine((0, 0, r), (r - r * s, 0, r - r * s), (r, 0, 0)),
+            gc.Edge((r, 0, 0), (leg + r, 0, 0)),
+        ]
+    )
+    bm = BeamSweep("fb", path, "FB200x40", up=(0, 1, 0))
+    be, shape, kinds = _exact_brep(bm)
+    assert sum(kinds.values()) <= 12, kinds
+    assert kinds["cylinder"] == 2
+    _assert_exact_solid(be, shape, kinds, 0.2 * 0.04 * (2 * leg + math.pi * r / 2))
+
+
+def test_rolled_plate_arc_sweep_is_exact():
+    """A rolled plate (inner/outer radius 300/340 mm): a pure arc spine is one revolve, six faces."""
+    r = 0.32
+    bm = BeamSweep("rp", gc.ArcLine((r, 0, 0), (0, r, 0), (-r, 0, 0)), "FB200x40", up=(0, 0, 1))
+    be, shape, kinds = _exact_brep(bm)
+    assert kinds == {"plane": 4, "cylinder": 2}
+    _assert_exact_solid(be, shape, kinds, 0.2 * 0.04 * math.pi * r)
+
+
+def _polyline_90_30():
+    c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
+    return [(0, 0, 0), (1, 0, 0), (1, 1, 0), (1 - s, 1 + c, 0)], 3.0
+
+
+@pytest.mark.parametrize("variant", ["sharp", "tiny-kink", "zero-length-leg"])
+def test_flat_bar_polyline_mitred_corners_are_exact(variant):
+    """A flat bar bent with sharp corners (90 and 30 degrees): a prism per leg, mitred at the
+    bisector planes. The section is centred on the path, so the mitre wedges gained outside the
+    corners equal those lost inside: volume = area x path length. Also with export round-off at a
+    corner -- a corner a micro-radian off straight, a near-zero-length leg -- which must not
+    turn into extra faces or a loft."""
+    pts, length = _polyline_90_30()
+    edges = [gc.Edge(a, b) for a, b in zip(pts[:-1], pts[1:])]
+    if variant == "tiny-kink":
+        # the first leg ends 1e-6 m off the straight line into the next leg
+        edges[0] = gc.Edge((0, 0, 0), (1, 1e-6, 0))
+        edges[1] = gc.Edge((1, 1e-6, 0), (1, 1, 0))
+        length = math.dist((0, 0, 0), (1, 1e-6, 0)) + (1 - 1e-6) + 1
+    elif variant == "zero-length-leg":
+        edges[1:2] = [gc.Edge((1, 0, 0), (1, 1e-9, 0)), gc.Edge((1, 1e-9, 0), (1, 1, 0))]
+    bm = BeamSweep("fb", gc.IndexedPolyCurve(edges), "FB200x40", up=(0, 0, 1))
+    be, shape, kinds = _exact_brep(bm)
+    assert kinds == {"plane": 10}, kinds
+    _assert_exact_solid(be, shape, kinds, 0.2 * 0.04 * length)
+
+
+def test_fixed_reference_frame_flip_is_normalised():
+    """A fixed-reference sweep (no precomputed frames) round a half ring in a vertical plane with
+    the fixed reference along global Z: at the vertical tangent ``tangent x Z`` changes sign, so
+    the station frames turn half round about the path there. For a section symmetric under that
+    half turn (a flat bar) it is the same placed section -- an artefact, built exact; an
+    asymmetric section (an angle) really is flipped and keeps the loft."""
+    r = 0.32
+    ring = gc.IndexedPolyCurve([gc.ArcLine((0, 0, -r), (r, 0, 0), (0, 0, r))])
+    bm = BeamSweep("fb", ring, "FB200x40", up=(0, 0, 1))
+    geo = bm.solid_geom()
+    geo.geometry.precomputed_frames = None
+    geo.geometry.fixed_reference = np.array((0.0, 0.0, 1.0))
+
+    class _Bm:
+        def solid_geom(self):
+            return geo
+
+    be, shape, kinds = _exact_brep(_Bm())
+    assert kinds == {"plane": 4, "cylinder": 2}, kinds
+    _assert_exact_solid(be, shape, kinds, 0.2 * 0.04 * math.pi * r)

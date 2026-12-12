@@ -1,9 +1,9 @@
 """Build ONE model out of a named group's members -- the half of a group check that opens things.
 
 The request half (parsing, normalising, keying) is ``ada.clash.group``, which the slim api imports;
-this module reads files and providers and so runs only where a check runs (a worker, or the
-queue-less engine in ``local_jobs``). The check and the detail hand-off both build the group's model
-HERE, through the one function below: a joint's id is a hash of its members' names, and a detail
+this module reads files and providers and so runs only where a check runs (a worker, the
+queue-less server's child process, the browser). The check and the detail hand-off both build the
+group's model HERE, through the one function below: a joint's id is a hash of its members' names, and a detail
 job can only find the joints the check found if it rebuilds the same model the same way.
 
 ONE READ PER SOURCE. Members that share a file (or a published node at one revision) are resolved
@@ -167,7 +167,7 @@ def _drop_contained_across_sources(placed: dict[int, tuple[Mapping[str, Any], An
 def _place(obj: Any, holder: Any) -> None:
     """Move a resolved member under ``holder``, keeping it where its source placed it."""
     import ada
-    from ada.comms.rest.selection_export import reparent_selection
+    from ada.core.model_selection import reparent_selection
 
     if isinstance(obj, ada.Assembly):
         # A whole file: its parts and any objects on its root move, the Assembly itself does not.
@@ -204,12 +204,13 @@ def build_group_model(
     re-addressed group, which is what a detail job has to rebuild from.
 
     ``rooted`` places each member beneath copies of its ancestors up to its model's top level
-    (``selection_export.place_rooted``) instead of in a ``"<n>: <label>"`` part of its own -- what
+    (``ada.core.model_selection.place_rooted``) instead of in a ``"<n>: <label>"`` part of its own -- what
     an export needs, so no element is written without the levels above it. With members from
     several sources, each source's root is kept as a top-level part.
     """
     import ada
-    from ada.comms.rest.selection_export import SelectionExportError, find_selection
+    from ada.core.model_selection import SelectionError as SelectionExportError
+    from ada.core.model_selection import find_selection
 
     remap = None
     asked = len(group.get("members") or ())
@@ -305,7 +306,7 @@ def build_group_model(
 
     asm = ada.Assembly(str(group.get("name") or "group"))
     if rooted:
-        from ada.comms.rest.selection_export import place_rooted
+        from ada.core.model_selection import place_rooted
 
         sources = {source_identity(placed[n][0]["target"]) for n in placed}
         if len(sources) == 1:
@@ -354,8 +355,8 @@ def clash_check_group(
 ) -> dict:
     """Build the group's model and check it; the ``ada.clash/result@2`` document as a dict.
 
-    Transport-free, so the worker's ``clash_check_group`` handler and the queue-less engine in
-    ``local_jobs`` run the identical check. ``provenance.group`` is the group exactly as given
+    Transport-free, so the worker's ``clash_check_group`` handler (which a queue-less server runs
+    too) and the browser run the identical check (``ada.comms.rest.job_work``). ``provenance.group`` is the group exactly as given
     -- normalised, node revisions resolved -- because a detail job rebuilds the model from it. With
     ``options.geometry_provider`` it is the group AS CHECKED, every member re-addressed to that
     provider, and ``provenance.requested_group`` is the one given: the detail job then rebuilds the

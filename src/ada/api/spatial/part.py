@@ -22,11 +22,9 @@ from ada.base.ifc_types import SpatialTypes
 from ada.base.physical_objects import BackendGeom
 from ada.base.types import GeomRepr
 from ada.base.units import Units
-from ada.comms.fb_wrap_model_gen import FileObjectDC, FilePurposeDC, FileTypeDC
 from ada.config import Config, logger
 from ada.fem.concept.base import ConceptFEM
 from ada.visit.gltf.graph import GraphNode, GraphStore
-from ada.visit.render_params import RenderParams
 from ada.visit.scene_converter import SceneConverter
 
 if TYPE_CHECKING:
@@ -49,6 +47,7 @@ if TYPE_CHECKING:
     from ada.cadit.ifc.store import IfcStore
     from ada.fem.containers import COG
     from ada.fem.meshing import GmshOptions
+    from ada.visit.render_params import RenderParams
     from ada.visit.rendering.camera import Camera
 
 
@@ -1670,7 +1669,7 @@ class Part(BackendGeom):
         from ada.visit.glb_export import export_glb
 
         if params is None:
-            from ada.visit.render_params import FEARenderParams
+            from ada.visit.render_params import FEARenderParams, RenderParams
 
             params = RenderParams(
                 stream_from_ifc_store=stream_from_ifc,
@@ -1705,6 +1704,8 @@ class Part(BackendGeom):
     ) -> trimesh.Scene:
         """Create a Trimesh.Scene from ada.Part."""
         if params is None:
+            from ada.visit.render_params import RenderParams
+
             params = RenderParams(
                 stream_from_ifc_store=stream_from_ifc,
                 merge_meshes=merge_meshes,
@@ -1913,6 +1914,8 @@ class Part(BackendGeom):
 
         ifc_file = backend_file_dir / f"{self.name}.ifc"
         self.to_ifc(ifc_file)
+
+        from ada.comms.fb_wrap_model_gen import FileObjectDC, FilePurposeDC, FileTypeDC
 
         wc.update_file_server(FileObjectDC(self.name, FileTypeDC.IFC, FilePurposeDC.DESIGN, ifc_file))
 

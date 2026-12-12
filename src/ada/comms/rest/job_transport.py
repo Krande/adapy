@@ -497,13 +497,11 @@ class QueueJobTransport(_BaseTransport):
         return JobSnapshot(job_id=job.job_id, status=job.status, scope=scope, payload=asdict(job), local=False)
 
     async def cancel(self, job_id: str) -> bool:
-        """Nudge the KV record so an active poll sees the new status.
-
-        Best-effort and decorative, exactly as the cancel route always treated
-        it: the worker is not notified, so a bake mid-run runs to completion,
-        and its next progress tick overwrites this. The audit row is the
-        source of truth for what the user is shown.
-        """
+        """Mark the KV record cancelled. An active poll sees the new status, a later update from
+        the worker cannot report the job done over it (``JobQueue.update``), and the worker's
+        cancel checks read it (``worker.cancel.is_cancelled``) -- on a worker without a database,
+        the only record of the cancel there is. With a database the audit row is the source of
+        truth for what the user is shown."""
         try:
             await self._queue.update(job_id, status="cancelled", error="cancelled by user")
         except Exception:
@@ -603,16 +601,7 @@ class LocalJobTransport(_BaseTransport):
             # deployment that cannot run plugin jobs at all — 501, not 503, and
             # the message names what to fix.
             raise HTTPException(status_code=501, detail=str(exc)) from exc
-        payload = job.as_json()
-        return SubmittedJob(
-            job_id=job.job_id,
-            derived_key=job.derived_key,
-            status=job.status,
-            stage=job.stage,
-            progress=job.progress,
-            target_capability=None,
-            payload=payload,
-        )
+        return _submitted_from_local(job)
 
     def _submit_procedural_build(self, req: JobRequest) -> SubmittedJob:
         """A procedural compile in this process. Only the single-stage build: an EXTERNAL
@@ -633,15 +622,7 @@ class LocalJobTransport(_BaseTransport):
             scope=req.scope,
             db_pool=(req.inprocess_inputs or {}).get("db_pool"),
         )
-        return SubmittedJob(
-            job_id=job.job_id,
-            derived_key=job.derived_key,
-            status=job.status,
-            stage=job.stage,
-            progress=job.progress,
-            target_capability=None,
-            payload=job.as_json(),
-        )
+        return _submitted_from_local(job)
 
     def _submit_procedural_model_job(self, req: JobRequest) -> SubmittedJob:
         """A procedural Excel/IFC/Genie export, a relocation proposal, or an Excel import into
@@ -771,187 +752,84 @@ class LocalJobTransport(_BaseTransport):
             # No builder HERE for that capability: 501 (this process cannot), not 503 (this
             # deployment cannot) — the message names the capability to install or route to.
             raise HTTPException(status_code=501, detail=str(exc)) from exc
-        return SubmittedJob(
-            job_id=job.job_id,
-            derived_key=job.derived_key,
-            status=job.status,
-            stage=job.stage,
-            progress=job.progress,
-            target_capability=None,
-            payload=job.as_json(),
-        )
+        return _submitted_from_local(job)
+
+    def _start_worker_kind(self, req: JobRequest, *, light: bool = False) -> SubmittedJob:
+        """A clash or selection-export job, run by the worker's own handler for its kind in a child
+        process of this server (``local_jobs.start_worker_job``) -- the handler a worker runs, so the
+        document is the same, and a native fault in a reader or writer ends the job, not the
+        server. The route already composed the request the way it does for a queue."""
+        try:
+            job = local_jobs.start_worker_job(
+                target_format=req.target_format,
+                source_key=req.source_key,
+                derived_key=req.derived_key or "",
+                storage=self._storage,
+                scope=req.scope,
+                conversion_options=req.conversion_options,
+                force_rebuild=req.force_rebuild,
+                light=light,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
+        return _submitted_from_local(job)
 
     def _submit_clash_check(self, req: JobRequest) -> SubmittedJob:
-        """The check kind's local engine. Its identity travels in ``conversion_options`` (the
-        route composed it), matching ``_submit_asset_build``'s argument for why."""
-        opts = req.conversion_options or {}
-        if opts.get("group"):
-            # A named GROUP of members from several sources, checked as one model.
-            job = local_jobs.start_clash_check_group(
-                group=dict(opts["group"]),
-                token=str(opts.get("group_token") or ""),
-                options=dict(opts.get("options") or {}),
-                derived_key=req.derived_key or "",
-                storage=self._storage,
-                scope=req.scope,
-            )
-            return SubmittedJob(
-                job_id=job.job_id,
-                derived_key=job.derived_key,
-                status=job.status,
-                stage=job.stage,
-                progress=job.progress,
-                target_capability=None,
-                payload=job.as_json(),
-            )
-        # A published NODE names itself with a subject, not a key -- and its model comes from the
-        # provider that owns the format rather than from a file this process can open. Told apart
-        # by what the route put in the options, not by the source key's shape: an asset source IS a
-        # real key, so sniffing it would be guessing at something already stated.
-        if opts.get("collection") and opts.get("subject"):
-            job = local_jobs.start_clash_check_asset(
-                collection=str(opts["collection"]),
-                subject=str(opts["subject"]),
-                revision=opts.get("revision") or None,
-                node=opts.get("node") or None,
-                options=dict(opts.get("options") or {}),
-                derived_key=req.derived_key or "",
-                storage=self._storage,
-                scope=req.scope,
-            )
-            return SubmittedJob(
-                job_id=job.job_id,
-                derived_key=job.derived_key,
-                status=job.status,
-                stage=job.stage,
-                progress=job.progress,
-                target_capability=None,
-                payload=job.as_json(),
-            )
-        source_key = str(opts.get("source_key") or req.source_key)
-        job = local_jobs.start_clash_check(
-            source_key=source_key,
-            options=dict(opts.get("options") or {}),
-            derived_key=req.derived_key or "",
-            storage=self._storage,
-            scope=req.scope,
-        )
-        return SubmittedJob(
-            job_id=job.job_id,
-            derived_key=job.derived_key,
-            status=job.status,
-            stage=job.stage,
-            progress=job.progress,
-            target_capability=None,
-            payload=job.as_json(),
-        )
+        """``clash_check`` (a file), ``clash_check_asset`` (a published node) or
+        ``clash_check_group`` (a named group), as the route named it."""
+        return self._start_worker_kind(req)
 
     def _submit_clash_contacts(self, req: JobRequest) -> SubmittedJob:
-        """The ``clash_contacts`` kind's local engine (``local_jobs.start_clash_contacts``)."""
-        try:
-            job = local_jobs.start_clash_contacts(
-                options=dict(req.conversion_options or {}),
-                derived_key=req.derived_key or "",
-                storage=self._storage,
-                scope=req.scope,
+        """The ``clash_contacts`` kind. A mode the handler does not know is refused here, before a
+        process is started for it."""
+        from .clash_contacts_work import CONTACT_MODES
+
+        mode = (req.conversion_options or {}).get("mode")
+        if mode not in CONTACT_MODES:
+            raise HTTPException(
+                status_code=501,
+                detail=f"clash_contacts needs a mode, one of {', '.join(CONTACT_MODES)} (got {mode!r})",
             )
-        except LookupError as exc:
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
-        return SubmittedJob(
-            job_id=job.job_id,
-            derived_key=job.derived_key,
-            status=job.status,
-            stage=job.stage,
-            progress=job.progress,
-            target_capability=None,
-            payload=job.as_json(),
-        )
+        return self._start_worker_kind(req, light=mode == "detail")
 
     def _submit_clash_detail(self, req: JobRequest) -> SubmittedJob:
-        """The detail kind's local engine -- only a BUILT-IN spec can ever be served here (see
-        ``local_jobs.start_clash_detail``); an out-of-tree spec has no pool in a queue-less
-        deployment for a route to route it to, and ``LookupError`` from the engine becomes the
-        501 naming that."""
+        """``clash_detail`` / ``clash_detail_group``. Only a spec registered in this process can be
+        served here -- a queue-less deployment has no pool to route another to -- so one that is not
+        is a 501 naming it, before a process is started."""
         opts = req.conversion_options or {}
+        if not opts.get("result_key") or not opts.get("spec"):
+            missing = "result_key" if not opts.get("result_key") else "spec"
+            raise HTTPException(status_code=500, detail=f"clash_detail is missing '{missing}' in conversion_options")
         try:
-            job = local_jobs.start_clash_detail(
-                result_key=str(opts["result_key"]),
-                joint_ids=[str(j) for j in (opts.get("joint_ids") or [])],
-                spec_name=str(opts["spec"]),
-                options=dict(opts.get("options") or {}),
-                glb_key=opts.get("glb_key"),
-                derived_key=req.derived_key or "",
-                storage=self._storage,
-                scope=req.scope,
-            )
-        except KeyError as exc:
-            raise HTTPException(status_code=500, detail=f"clash_detail is missing {exc} in conversion_options") from exc
+            local_jobs.require_local_spec(str(opts["spec"]))
         except LookupError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
-        return SubmittedJob(
-            job_id=job.job_id,
-            derived_key=job.derived_key,
-            status=job.status,
-            stage=job.stage,
-            progress=job.progress,
-            target_capability=None,
-            payload=job.as_json(),
-        )
+        return self._start_worker_kind(req, light=True)
 
     def _submit_export_selection(self, req: JobRequest) -> SubmittedJob:
-        """The selection export's local engine. Both ways of naming the model run here -- a file
-        this process reads, or a published node whose provider is installed here -- told apart
-        by what the route put in the options, as ``_submit_clash_check`` does."""
-        opts = dict(req.conversion_options or {})
+        """``export_selection`` (a file), ``export_selection_asset`` (a published node) or
+        ``export_selection_group``, through the worker handlers; ``asset_download`` (a provider's
+        own format) is written here by the provider registered in this process. A format or a
+        group the handler cannot write is a 400 here."""
+        from .selection_export import SELECTION_EXPORT_FORMATS
+
+        opts = req.conversion_options or {}
         if req.target_format == "asset_download":
-            # A provider's own format: written here by the provider registered in this process.
             job = local_jobs.start_asset_download(
-                options=opts, derived_key=req.derived_key or "", storage=self._storage, scope=req.scope
+                options=dict(opts), derived_key=req.derived_key or "", storage=self._storage, scope=req.scope
             )
-            return SubmittedJob(
-                job_id=job.job_id,
-                derived_key=job.derived_key,
-                status=job.status,
-                stage=job.stage,
-                progress=job.progress,
-                target_capability=None,
-                payload=job.as_json(),
+            return _submitted_from_local(job)
+        fmt = str(opts.get("format") or "")
+        if fmt not in SELECTION_EXPORT_FORMATS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"unsupported export format {fmt!r} (expected one of {sorted(SELECTION_EXPORT_FORMATS)})",
             )
         if req.target_format == "export_selection_group":
-            try:
-                job = local_jobs.start_export_selection_group(
-                    options=opts, derived_key=req.derived_key or "", storage=self._storage, scope=req.scope
-                )
-            except LookupError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-            return SubmittedJob(
-                job_id=job.job_id,
-                derived_key=job.derived_key,
-                status=job.status,
-                stage=job.stage,
-                progress=job.progress,
-                target_capability=None,
-                payload=job.as_json(),
-            )
-        try:
-            job = local_jobs.start_export_selection(
-                source_key=None if opts.get("collection") else str(opts.get("source_key") or req.source_key),
-                options=opts,
-                derived_key=req.derived_key or "",
-                storage=self._storage,
-                scope=req.scope,
-            )
-        except LookupError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return SubmittedJob(
-            job_id=job.job_id,
-            derived_key=job.derived_key,
-            status=job.status,
-            stage=job.stage,
-            progress=job.progress,
-            target_capability=None,
-            payload=job.as_json(),
-        )
+            group = opts.get("group")
+            if not isinstance(group, dict) or not group.get("members"):
+                raise HTTPException(status_code=400, detail="export_selection_group needs 'group' in its options")
+        return self._start_worker_kind(req)
 
     def _submit_simulation(self, req: JobRequest) -> SubmittedJob:
         """The ``simulation_run`` kind's local engine (``local_jobs.start_simulation_run``). A
@@ -971,15 +849,7 @@ class LocalJobTransport(_BaseTransport):
             ) from exc
         except LookupError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
-        return SubmittedJob(
-            job_id=job.job_id,
-            derived_key=job.derived_key,
-            status=job.status,
-            stage=job.stage,
-            progress=job.progress,
-            target_capability=None,
-            payload=job.as_json(),
-        )
+        return _submitted_from_local(job)
 
     def _submit_asset_publish(self, req: JobRequest) -> SubmittedJob:
         """The publish kind's local engine -- same argument as the build's: a single-node viewer
@@ -1003,15 +873,7 @@ class LocalJobTransport(_BaseTransport):
             )
         except LookupError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
-        return SubmittedJob(
-            job_id=job.job_id,
-            derived_key=job.derived_key,
-            status=job.status,
-            stage=job.stage,
-            progress=job.progress,
-            target_capability=None,
-            payload=job.as_json(),
-        )
+        return _submitted_from_local(job)
 
     def inprocess(self, job_id: str) -> JobSnapshot | None:
         job = local_jobs.registry.get(job_id)

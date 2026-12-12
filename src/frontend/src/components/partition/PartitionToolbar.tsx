@@ -9,6 +9,9 @@ import type { ScopeUrl } from "@/services/api/client";
 import { feedRunOf, postFeedback } from "@/services/partitionFeed";
 import { useMeStore } from "@/state/meStore";
 import { usePartitionStore, type ColourBy, type PaneId } from "@/state/partition/partitionStore";
+import { traceGroups } from "@/utils/partition/algorithmTrace";
+import { ALGO_PREFIX } from "@/utils/partition/traceView";
+import { openChanges } from "./traceContext";
 import { usePlaneCutStore } from "@/state/partition/planeCutStore";
 import { useSectionStore } from "@/state/sectionStore";
 import { addClipPlane, clearClips, flipActiveClip, snapClipToFace } from "@/topo/clipTool";
@@ -133,15 +136,59 @@ export function IgnoreButton() {
   );
 }
 
-/** The three pane windows' toggles: primary controls, always on the toolbar. */
+/** The pane windows' toggles: primary controls, always on the toolbar. */
+const PANE_LABELS: Record<PaneId, string> = { input: "Input", adjusted: "Adjusted", partition: "Partition", mesh: "Mesh" };
 export function PaneToggles({ panes, onToggle }: { panes: Readonly<Record<PaneId, boolean>>; onToggle: (p: PaneId) => void }) {
   return (
     <span className="flex items-center gap-0.5" title="The pane windows (also in Window > Partition panes)">
-      {(["input", "partition", "mesh"] as PaneId[]).map((p) => (
+      {(["input", "adjusted", "partition", "mesh"] as PaneId[]).map((p) => (
         <button key={p} className={`${btn} ${panes[p] ? on : ""}`} onClick={() => onToggle(p)} aria-pressed={panes[p]} data-testid={`pane-toggle-${p}`}>
-          {p === "input" ? "Input" : p === "partition" ? "Partition" : "Mesh"}
+          {PANE_LABELS[p]}
         </button>
       ))}
+    </span>
+  );
+}
+
+/** 3D geometry opacity toggle + inline level slider so internal cell partition edges stay readable. */
+export function OpacityControl({
+  translucent,
+  opacity,
+  onToggle,
+  onOpacity,
+}: {
+  translucent: boolean;
+  opacity: number;
+  onToggle: () => void;
+  onOpacity: (value: number) => void;
+}) {
+  const pct = Math.round(opacity * 100);
+  return (
+    <span className="flex items-center gap-1" data-keep-open>
+      <button
+        className={`${btn} ${translucent ? on : ""}`}
+        aria-pressed={translucent}
+        onClick={onToggle}
+        title="Toggle translucent 3D geometry to inspect internal cell-partition edges"
+        data-testid="opacity-toggle"
+      >
+        Opacity
+      </button>
+      <input
+        type="range"
+        min={0.05}
+        max={1}
+        step={0.05}
+        value={opacity}
+        onChange={(e) => onOpacity(Number(e.target.value))}
+        className="w-16 accent-cyan-400 cursor-pointer"
+        aria-label="3D geometry opacity"
+        title={`3D geometry opacity (${pct}%)`}
+        data-testid="opacity-slider"
+      />
+      <span className="text-gray-300 tabular-nums w-7 text-right" data-testid="opacity-value">
+        {translucent ? `${pct}%` : "100%"}
+      </span>
     </span>
   );
 }
@@ -225,11 +272,17 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
   const panes = usePartitionStore((s) => s.panes);
   const labels = usePartitionStore((s) => s.labels);
   const labelsAll = usePartitionStore((s) => s.labelsAll);
+  const translucent = usePartitionStore((s) => s.translucent);
+  const opacity = usePartitionStore((s) => s.opacity);
   const show = usePartitionStore((s) => s.show);
   const selectIgnored = usePartitionStore((s) => s.selectIgnored);
   const inputSelection = usePartitionStore((s) => s.inputSelection);
   const excludes = usePartitionStore((s) => s.excludes);
   const planes = useSectionStore((s) => s.planes);
+  // The display modes of the run's modelling changes: one per algorithm, then the user's edits.
+  usePartitionStore((s) => s.feed?.report);
+  usePartitionStore((s) => s.doc?.journal);
+  const groups = traceGroups(openChanges());
   const st = usePartitionStore.getState();
   if (!index) return null;
   const owner = index.model.owner;
@@ -281,16 +334,41 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
     },
     { id: "clip", priority: 35, render: () => <button className={btn} onClick={() => addClipPlane(centre, [0, 0, -1], "Z")} title="Add a clip plane through the model centre">+Clip</button> },
     {
+      id: "opacity",
+      priority: 75,
+      render: () => (
+        <OpacityControl
+          translucent={translucent}
+          opacity={opacity}
+          onToggle={() => st.set({ translucent: !translucent })}
+          onOpacity={(value) => st.set({ translucent: value < 0.995, opacity: value })}
+        />
+      ),
+    },
+    {
       id: "colour",
       priority: 70,
       render: () => (
-        <select className="bg-gray-800 border border-gray-600 rounded px-1" value={colourBy} onChange={(e) => st.setColourBy(e.target.value as ColourBy)} title="Colour cells by" data-testid="colour-by">
+        <select className="bg-gray-800 border border-gray-600 rounded px-1" value={colourBy} onChange={(e) => st.setColourBy(e.target.value as ColourBy)} title="Display mode: colour cells by, or list and highlight contacts, crevices or one algorithm's changes" data-testid="colour-by">
           <option value="technique">Technique</option>
           <option value="check">Cell check</option>
           <option value="source">Plate</option>
           <option value="layers">Layers</option>
           <option value="sliver">Sliver</option>
           <option value="diff">Diff vs previous run</option>
+          <optgroup label="Checks">
+            <option value="contacts">Contacts</option>
+            <option value="crevices">Crevices</option>
+          </optgroup>
+          {groups.length ? (
+            <optgroup label="Changes by algorithm">
+              {groups.map((g) => (
+                <option key={g.id} value={`${ALGO_PREFIX}${g.id}`} data-testid={`algo-${g.id}`}>
+                  {g.label} ({g.count})
+                </option>
+              ))}
+            </optgroup>
+          ) : null}
         </select>
       ),
     },

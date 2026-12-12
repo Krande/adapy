@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { PaneToggles } from "@/components/partition/PartitionToolbar";
+import { OpacityControl, PaneToggles } from "@/components/partition/PartitionToolbar";
 import { CORE_COMMAND_IDS } from "@/layout/coreCommandIds";
 import { CORE_PANEL_IDS } from "@/layout/corePanelIds";
 import { desktopMenus, menuCommandIds } from "@/layout/desktop/desktopMenus";
@@ -20,17 +20,17 @@ describe("the pane toggles", () => {
     usePartitionStore.getState().open({ key: "feed:r1", glb: cellsGlb(TWO_CELLS.map((b, i) => ({ name: `j/${i}/sweep`, positions: boxSoup(b) }))), feed: { runId: "r1", report: null } });
     assert.equal(usePartitionStore.getState().error, null);
     assert.ok(usePartitionStore.getState().index, "opened");
-    usePartitionPanelStore.setState({ panes: { input: true, partition: true, mesh: false } });
+    usePartitionPanelStore.setState({ panes: { input: true, adjusted: false, partition: true, mesh: false } });
     // The toolbar renders the toggles from these flags (PartitionToolbar -> PaneToggles).
     const html = renderToStaticMarkup(React.createElement(PaneToggles, { panes: usePartitionPanelStore.getState().panes, onToggle: () => {} }));
-    for (const p of ["input", "partition", "mesh"]) assert.match(html, new RegExp(`data-testid="pane-toggle-${p}"`));
+    for (const p of ["input", "adjusted", "partition", "mesh"]) assert.match(html, new RegExp(`data-testid="pane-toggle-${p}"`));
     assert.match(html, /aria-pressed="false" data-testid="pane-toggle-mesh"/);
     assert.match(html, /aria-pressed="true" data-testid="pane-toggle-input"/);
     // The partition store follows the panel store (the Window menu drives the same flags).
     usePartitionPanelStore.getState().togglePane("mesh");
     assert.equal(usePartitionStore.getState().panes.mesh, true);
     // At least one window stays shown.
-    usePartitionPanelStore.setState({ panes: { input: true, partition: false, mesh: false } });
+    usePartitionPanelStore.setState({ panes: { input: true, adjusted: false, partition: false, mesh: false } });
     usePartitionPanelStore.getState().togglePane("input");
     assert.equal(usePartitionPanelStore.getState().panes.input, true);
   });
@@ -38,10 +38,30 @@ describe("the pane toggles", () => {
   it("are in the Window menu with Object info and Query, where the Partition mode is offered", () => {
     const menus = desktopMenus({ modes: [{ id: Mode.FemPartition }], workspaces: [], shells: [], themes: [] });
     const ids = menuCommandIds(menus);
-    for (const id of [CORE_COMMAND_IDS.partitionPaneInput, CORE_COMMAND_IDS.partitionPanePartition, CORE_COMMAND_IDS.partitionPaneMesh, `panel:${CORE_PANEL_IDS.objectInfo}`, `panel:${CORE_PANEL_IDS.partitionQuery}`]) {
+    for (const id of [CORE_COMMAND_IDS.partitionPaneInput, CORE_COMMAND_IDS.partitionPaneAdjusted, CORE_COMMAND_IDS.partitionPanePartition, CORE_COMMAND_IDS.partitionPaneMesh, `panel:${CORE_PANEL_IDS.objectInfo}`, `panel:${CORE_PANEL_IDS.partitionQuery}`]) {
       assert.ok(ids.includes(id), id);
     }
     const without = menuCommandIds(desktopMenus({ modes: [{ id: Mode.TopologyOutput }], workspaces: [], shells: [], themes: [] }));
     assert.ok(!without.includes(CORE_COMMAND_IDS.partitionPaneInput));
+  });
+});
+
+describe("the 3D geometry opacity control", () => {
+  it("renders toggle + slider reflecting store opacity state and keeps opacity across feed runs", () => {
+    const offHtml = renderToStaticMarkup(React.createElement(OpacityControl, { translucent: false, opacity: 0.3, onToggle: () => {}, onOpacity: () => {} }));
+    assert.match(offHtml, /aria-pressed="false"[^>]*data-testid="opacity-toggle"/);
+    assert.match(offHtml, /data-testid="opacity-slider"/);
+    assert.match(offHtml, /data-testid="opacity-value">100%</);
+
+    const onHtml = renderToStaticMarkup(React.createElement(OpacityControl, { translucent: true, opacity: 0.35, onToggle: () => {}, onOpacity: () => {} }));
+    assert.match(onHtml, /aria-pressed="true"[^>]*data-testid="opacity-toggle"/);
+    assert.match(onHtml, /data-testid="opacity-value">35%</);
+
+    usePartitionStore.getState().set({ translucent: true, opacity: 0.25 });
+    assert.equal(usePartitionStore.getState().translucent, true);
+    assert.equal(usePartitionStore.getState().opacity, 0.25);
+    usePartitionStore.getState().open({ key: "feed:r2", glb: cellsGlb(TWO_CELLS.map((b, i) => ({ name: `j/${i}/sweep`, positions: boxSoup(b) }))), feed: { runId: "r2", report: null } });
+    assert.equal(usePartitionStore.getState().translucent, true);
+    assert.equal(usePartitionStore.getState().opacity, 0.25);
   });
 });

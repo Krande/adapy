@@ -11,14 +11,16 @@ import { CORNERS, MID_EDGES, type ElementType, type MeshBlock, type MeshVol } fr
 import { meshNodeName } from "./studioPanes";
 import { entityId } from "./reference";
 
-type Family = "hex" | "wedge" | "tet";
-const familyOf = (t: ElementType): Family => (t.startsWith("hex") ? "hex" : t.startsWith("wedge") ? "wedge" : "tet");
-const NPE: Readonly<Record<ElementType, number>> = { hex8: 8, hex20: 20, wedge6: 6, wedge15: 15, tet4: 4, tet10: 10 };
+type Family = "hex" | "wedge" | "pyramid" | "tet";
+const familyOf = (t: ElementType): Family =>
+  t.startsWith("hex") ? "hex" : t.startsWith("wedge") ? "wedge" : t.startsWith("pyramid") ? "pyramid" : "tet";
+const NPE: Readonly<Record<ElementType, number>> = { hex8: 8, hex20: 20, wedge6: 6, wedge15: 15, pyramid5: 5, pyramid13: 13, tet4: 4, tet10: 10 };
 
 /** Each family's faces by local corner, outward for a valid element (gmsh order). */
 const FACES: Readonly<Record<Family, readonly (readonly number[])[]>> = {
   hex: [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]],
   wedge: [[0, 2, 1], [3, 4, 5], [0, 1, 4, 3], [1, 2, 5, 4], [2, 0, 3, 5]],
+  pyramid: [[0, 3, 2, 1], [0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]],
   tet: [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
 };
 

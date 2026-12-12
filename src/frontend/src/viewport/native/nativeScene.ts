@@ -15,7 +15,7 @@ import {growObjectBounds, indexResultSegments, resultSegments} from "./resultObj
 import {useCameraControlsStore} from "@/state/cameraControlsStore";
 import {useVisibilityStore} from "@/state/visibilityStore";
 import {dragAction, mouseButtonOf, wheelZoomFactor, type CameraAction} from "@/utils/camera/cameraMapping";
-import {startRenderer} from "@/viewport/adacpp/rendererModule";
+import {startOnCanvas, startRenderer} from "@/viewport/adacpp/rendererModule";
 import {rolledUpAxis} from "@/utils/camera/roll";
 import {nativeViewPose} from "./viewPose";
 import {linearColor} from "@/utils/scene/sceneColor";
@@ -410,13 +410,15 @@ export class NativeScene {
         const canvas = document.createElement("canvas");
         canvas.id = `adacpp-native-canvas-${++canvasSerial}`;
         Object.assign(canvas.style, {position: "absolute", inset: "0", width: "100%", height: "100%", display: "block", pointerEvents: "none"});
-        container.insertBefore(canvas, container.firstChild);
-        const renderer = new module.WebRenderer(`#${canvas.id}`, gpu.getPreferredCanvasFormat());
-        if (typeof renderer.setCameraControlled !== "function") {
-            renderer.delete();
-            canvas.remove();
-            throw new Error("the WebGPU renderer module is older than this viewer (no camera of its own)");
-        }
+        // A renderer that does not start, or is too old, takes its canvas and the device with it.
+        const renderer = startOnCanvas(container, canvas, device, () => {
+            const made = new module.WebRenderer(`#${canvas.id}`, gpu.getPreferredCanvasFormat());
+            if (typeof made.setCameraControlled !== "function") {
+                made.delete();
+                throw new Error("the WebGPU renderer module is older than this viewer (no camera of its own)");
+            }
+            return made;
+        });
         return new NativeScene(container, input, canvas, module, renderer, device);
     }
 
@@ -1949,7 +1951,18 @@ export class NativeScene {
                 else if (tKeep && !keptByFade && !tKeep.has(model.table.ids[object])) {
                     states[i * 2 + 1] = SegmentFlag.Hidden;
                     if (tGhost) {
-                        tGhost[i * 2 + 1] = 0;
+                        if (anyMarked && this.marks.has(id)) {
+                            tGhost[i * 2] = this.marks.get(id)!;
+                            tGhost[i * 2 + 1] = SegmentFlag.Matte;
+                        } else if (anySelected && this.selected.has(id)) {
+                            tGhost[i * 2] = SELECTED;
+                            tGhost[i * 2 + 1] = SegmentFlag.Matte;
+                        } else if (colors && colors[object]) {
+                            tGhost[i * 2] = colors[object];
+                            tGhost[i * 2 + 1] = 0;
+                        } else {
+                            tGhost[i * 2 + 1] = 0;
+                        }
                         tGhosted++;
                     }
                 } else if (outline) continue;

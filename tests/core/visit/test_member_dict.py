@@ -10,7 +10,7 @@ import pytest
 
 import ada
 from ada.api.curves import ArcSegment, CurvePoly2d, LineSegment
-from ada.comms.msg_handling.member_dict import (
+from ada.api.member_dict import (
     UnknownPrimitive,
     beam_from_metadata,
     booleans_from_list,

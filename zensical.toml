@@ -50,6 +50,7 @@ nav = [
   { "FEA" = [
     "fea/software.md",
     "fea/verification.md",
+    "fea/hexpipe.md",
   ] },
   { "Architecture" = [
     "architecture/index.md",

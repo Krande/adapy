@@ -1,20 +1,23 @@
 // Which mesh techniques a cell permits, from its topology alone: a port of the partition engine's
-// `classify_cell`, spec v2 (cell_classify_SPEC.md; the shared authority, both run the same golden
-// cases `ada.hexpipe/cell-classify-cases@2`). Rules, in short:
+// `classify_cell`, spec v3 (cell_classify_SPEC.md; the shared authority, both run the same golden
+// cases `ada.hexpipe/cell-classify-cases@3`). Rules, in short:
 //   structured  a topological box: 6 faces of one 4-edge loop each, 12 edges, 8 vertices of degree 3
 //   sweep       a TOPOLOGICAL sweep along d (the hint, then each planar face normal, faces with more
 //               edges first), on the virtual topology (vertices closer than merge_tol are one, split
 //               and doubled edges resolved): every face a side (normal within 25° of ⟂ d, or curved
 //               along d) or an end (normal within 60° of d); every side face one loop of the runs
 //               bottom, rail, top, rail; the caps' boundaries on the sides; one cap a single face or
-//               the target's inner edges found on the source
+//               the target's inner edges found on the source. With the mesher's sizes
+//               (`element_size`) the mesher's repair rounds run too: short cap edges and the short
+//               cap chain of a triangular side face are collapsed, within a move limit. Without
+//               them: the rule of spec v2.
 //   free_hex    no face with a hole, every face planar, the cell convex
 //   hex_dominated, free_tet  always
 // `reasons` say why the better techniques are out (only "not a topological box" once sweep is in).
 //
 // Pure: node-testable.
 
-import type { TopoModel } from "@/topo/model";
+import type { ClassifyHints, TopoModel } from "@/topo/model";
 import type { Vec3 } from "@/topo/ref";
 
 export const CELL_TECHNIQUES = ["structured", "sweep", "free_hex", "hex_dominated", "free_tet"] as const;
@@ -24,10 +27,26 @@ export type CellTechnique = (typeof CELL_TECHNIQUES)[number];
 export interface CellTopology {
   readonly vertices: readonly (readonly number[])[];
   readonly edges: readonly { readonly id: number; readonly verts: readonly number[]; readonly mid: readonly number[] }[];
-  readonly faces: readonly { readonly id: number; readonly edges: readonly number[]; readonly normal?: readonly number[] | null; readonly point?: readonly number[] | null }[];
+  readonly faces: readonly {
+    readonly id: number;
+    readonly edges: readonly number[];
+    readonly normal?: readonly number[] | null;
+    readonly point?: readonly number[] | null;
+    /** The kernel's surface kind: when given, a face is planar iff it is "plane" (v3). */
+    readonly surface?: string | null;
+    /** The normal at `point`, used when `normal` is null (curved faces, v3). */
+    readonly normal_at_point?: readonly number[] | null;
+  }[];
   readonly sweep_dir?: readonly number[] | null;
   /** Virtual-topology merge distance (model units), default 1e-3. */
   readonly merge_tol?: number | null;
+  /** The mesher's in-plane element size: enables the repair rounds (v3). */
+  readonly element_size?: number | null;
+  /** Through-thickness size, default `element_size`. */
+  readonly layer_size?: number | null;
+  readonly min_layers?: number | null;
+  /** Vertex index pairs already merged (collapses the mesher applied for neighbours). */
+  readonly forced?: readonly (readonly number[])[] | null;
 }
 
 export interface CellClass {
@@ -37,11 +56,19 @@ export interface CellClass {
   readonly sweep_dir: Vec3 | null;
 }
 
-const ANGLE_TOL = (1 * Math.PI) / 180;
-const SIDE_TILT = (25 * Math.PI) / 180;
-const MAX_SHEAR = (60 * Math.PI) / 180;
+const RAD = Math.PI / 180;
+const ANGLE_TOL = 1 * RAD;
+const SIDE_TILT = 25 * RAD;
+const MAX_SHEAR = 60 * RAD;
 const REL_TOL = 1e-6;
 const MERGE_TOL = 1e-3;
+const LINE_REL = 0.5;
+// The mesher's repair constants.
+const REPAIR_ROUNDS = 4;
+const SHORT_EDGE_REL = 0.1;
+const MAX_MOVE_REL = 0.25;
+const AR_INPLANE = 3.0;
+const MIN_LAYERS = 2;
 
 type V3 = [number, number, number];
 const sub = (a: readonly number[], b: readonly number[]): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -52,6 +79,7 @@ const unit = (a: readonly number[]): V3 => {
   const n = norm(a);
   return n > 0 ? [a[0] / n, a[1] / n, a[2] / n] : [a[0], a[1], a[2]];
 };
+const pairKey = (a: number, b: number) => `${Math.min(a, b)},${Math.max(a, b)}`;
 
 type Edge = CellTopology["edges"][number];
 interface Face {
@@ -69,7 +97,7 @@ interface Prep {
   faces: Face[];
   tol: number;
   vt: number;
-  vtopo?: VTopo;
+  vtopo: Map<string, VTopo>;
 }
 
 const first = (e: Edge) => e.verts[0];
@@ -91,6 +119,8 @@ function loops(es: readonly Edge[]): number {
   return roots.size;
 }
 
+const vec3 = (v: readonly number[] | null | undefined): V3 | null => (v && v.length === 3 ? [v[0], v[1], v[2]] : null);
+
 function prep(cell: CellTopology): Prep {
   const V = cell.vertices.map((v) => [v[0], v[1], v[2]] as V3);
   const E = new Map(cell.edges.map((e) => [e.id, e]));
@@ -108,15 +138,20 @@ function prep(cell: CellTopology): Prep {
   const vt = cell.merge_tol || MERGE_TOL;
   const tol = Math.max(REL_TOL * diag, 1e-7, 0.005 * vt); // (published coordinates are rounded)
   const faces = cell.faces.map((f): Face => {
-    const n: V3 = f.normal && f.normal.length === 3 ? unit(f.normal) : [0, 0, 0];
-    const p: V3 = f.point && f.point.length === 3 ? [f.point[0], f.point[1], f.point[2]] : [0, 0, 0];
+    const nv = vec3(f.normal) ?? vec3(f.normal_at_point);
+    const n: V3 = nv ? unit(nv) : [0, 0, 0];
+    const p: V3 = vec3(f.point) ?? [0, 0, 0];
     const es = f.edges.map((i) => E.get(i)!).filter(Boolean);
     const vids = [...new Set(es.flatMap((e) => e.verts))].sort((a, b) => a - b);
-    const pts: readonly number[][] = [...vids.map((v) => V[v]), ...es.map((e) => [...e.mid])];
-    const planar = pts.length ? norm(n) > 0.5 && Math.max(...pts.map((q) => Math.abs(dot(sub(q, p), n)))) <= 10 * tol : true;
+    let planar: boolean;
+    if (f.surface != null) planar = f.surface === "plane" && norm(n) > 0.5; // (v3: the kernel's kind; tolerant vertices sit off the plane)
+    else {
+      const pts: readonly number[][] = [...vids.map((v) => V[v]), ...es.map((e) => [...e.mid])];
+      planar = pts.length ? norm(n) > 0.5 && Math.max(...pts.map((q) => Math.abs(dot(sub(q, p), n)))) <= 10 * tol : true;
+    }
     return { id: f.id, n, p, edges: es, vids, planar, loops: loops(es) };
   });
-  return { V, E, faces, tol, vt };
+  return { V, E, faces, tol, vt, vtopo: new Map() };
 }
 
 function straight(e: Edge, V: V3[], tol: number): boolean {
@@ -131,6 +166,13 @@ function along(e: Edge, V: V3[], d: V3, tol: number): boolean {
   return Math.abs(dot(unit(sub(V[last(e)], V[first(e)])), d)) >= Math.cos(ANGLE_TOL);
 }
 
+/** The edge's chord leans at most SIDE_TILT from d (an arc or a tolerant rail of a curved side). */
+function rail(e: Edge, V: V3[], d: V3, tol: number): boolean {
+  const c = sub(V[last(e)], V[first(e)]);
+  const L = norm(c);
+  return L > tol && Math.abs(dot(c, d)) / L >= Math.cos(SIDE_TILT);
+}
+
 function level(e: Edge, V: V3[], d: V3, tol: number): boolean {
   const s = [...e.verts.map((v) => dot(V[v], d)), dot(e.mid, d)];
   return Math.max(...s) - Math.min(...s) <= 10 * tol;
@@ -138,15 +180,27 @@ function level(e: Edge, V: V3[], d: V3, tol: number): boolean {
 
 function centroid(V: V3[]): V3 {
   const c: V3 = [0, 0, 0];
-  for (const v of V) for (let k = 0; k < 3; k++) c[k] += v[k] / V.length;
-  return c;
+  for (const v of V) for (let k = 0; k < 3; k++) c[k] += v[k];
+  return [c[0] / V.length, c[1] / V.length, c[2] / V.length];
 }
 
-/** Whether the cell is a sweep along `d`, and the reasons when not. */
-export function sweepCheck(cell: CellTopology, dir: readonly number[], pre: Prep = prep(cell)): { ok: boolean; reasons: string[] } {
+interface Once {
+  ok: boolean;
+  reasons: string[];
+  /** Bottom and top face ids (a sweep only). */
+  bottom: number[];
+  top: number[];
+  /** Extent along d of the caps (raw vertices). */
+  ext: number;
+  /** The rails' cluster pairs (`pairKey`). */
+  rails: Set<string>;
+  /** A triangular side face's one cap chain: start / end cluster and length. */
+  repair: [number, number, number] | null;
+}
+
+/** One evaluation of the sweep rule on the virtual topology T. */
+function sweepOnce(pre: Prep, d: V3, T: VTopo): Once {
   const { V, faces, tol } = pre;
-  const d = unit(dir);
-  const T = virtualTopology(pre);
   const { vt, rep, ve } = T;
   const sinTilt = Math.sin(SIDE_TILT);
   const cosShear = Math.cos(MAX_SHEAR);
@@ -155,7 +209,8 @@ export function sweepCheck(cell: CellTopology, dir: readonly number[], pre: Prep
   const top: Face[] = [];
   const sides: Face[] = [];
   const reasons: string[] = [];
-  const fail = (r: string) => ({ ok: false, reasons: [r] });
+  const res: Once = { ok: false, reasons: [], bottom: [], top: [], ext: 0, rails: new Set(), repair: null };
+  const fail = (r: string) => ({ ...res, reasons: [r] });
   for (const f of faces) {
     if (!T.faces.has(f.id)) continue; // collapsed by the virtual topology
     if (f.planar) {
@@ -164,14 +219,23 @@ export function sweepCheck(cell: CellTopology, dir: readonly number[], pre: Prep
       else if (c >= cosShear) (dot(sub(f.p, centre), d) < 0 ? bottom : top).push(f);
       else reasons.push("kink");
     } else {
-      // A curved face is a side when every edge runs along d or keeps one level (a hole, a rounded edge).
+      // A curved face is a side when every edge keeps one level or is a rail, one at least is a rail,
+      // and its normal (when known) is within the side tilt of normal to d.
       const es = f.edges.filter((e) => T.chain.get(e.id)!.length);
-      if (es.every((e) => along(e, V, d, tol) || level(e, V, d, tol)) && es.some((e) => along(e, V, d, tol))) sides.push(f);
+      const lw = Math.max(tol, 0.1 * vt);
+      const isRail = es.map((e) => along(e, V, d, tol) || rail(e, V, d, tol));
+      const known = norm(f.n) > 0.5;
+      if (es.every((e, i) => level(e, V, d, lw) || isRail[i]) && isRail.some(Boolean) && (!known || Math.abs(dot(f.n, d)) <= sinTilt)) sides.push(f);
       else reasons.push("curved end face");
     }
   }
   if (!bottom.length || !top.length) reasons.push("no end faces");
-  if (reasons.length) return { ok: false, reasons: uniqSorted(reasons) };
+  if (reasons.length) return { ...res, reasons: uniqSorted(reasons) };
+  let tmax = -Infinity;
+  let bmin = Infinity;
+  for (const f of top) for (const v of f.vids) tmax = Math.max(tmax, dot(V[v], d));
+  for (const f of bottom) for (const v of f.vids) bmin = Math.min(bmin, dot(V[v], d));
+  res.ext = tmax - bmin;
 
   const count = (fs: Face[]) => {
     const cnt = new Map<number, number>();
@@ -188,23 +252,40 @@ export function sweepCheck(cell: CellTopology, dir: readonly number[], pre: Prep
   for (const x of cb.keys()) if (ct.has(x)) return fail("kink");
   const covered = new Set<number>();
   for (const f of sides) {
-    const loops = T.faces.get(f.id)!;
-    const lab = loops[0].map(([x]) => (cb.has(x) ? "B" : ct.has(x) ? "T" : "R"));
+    const lps = T.faces.get(f.id)!;
+    if (lps.length !== 1) return fail("non-quad side face");
+    const loop = lps[0];
+    const lab = loop.map(([x]) => (cb.has(x) ? "B" : ct.has(x) ? "T" : "R"));
     const n = lab.length;
-    let i0 = -1;
-    for (let i = 0; i < n; i++)
-      if (lab[i] === "B" && lab[(i - 1 + n) % n] !== "B") {
-        i0 = i;
-        break;
-      }
-    const runs: string[] = [];
+    const startAt = (c: string) => {
+      for (let i = 0; i < n; i++) if (lab[i] === c && lab[(i - 1 + n) % n] !== c) return i;
+      return -1;
+    };
+    let i0 = startAt("B");
+    if (i0 < 0) i0 = startAt("T"); // (no bottom edge: read from the top chain, so a triangular face can be repaired)
+    const runs: [string, number[]][] = [];
     if (i0 >= 0)
       for (let k = 0; k < n; k++) {
-        const c = lab[(i0 + k) % n];
-        if (runs[runs.length - 1] !== c) runs.push(c);
+        const i = (i0 + k) % n;
+        const r = runs[runs.length - 1];
+        if (r && r[0] === lab[i]) r[1].push(i);
+        else runs.push([lab[i], [i]]);
       }
-    if (loops.length !== 1 || runs.join() !== "B,R,T,R") return fail("non-quad side face");
-    for (const [x] of loops[0]) if (cb.has(x) || ct.has(x)) covered.add(x);
+    if (runs.map((r) => r[0]).join() !== "B,R,T,R") {
+      const caps = runs.filter((r) => r[0] !== "R");
+      if (caps.length === 1 && runs.length <= 3) {
+        // A triangular side face: its one cap chain may be collapsed.
+        const ch = caps[0][1].map((i) => loop[i]);
+        const [x0, d0] = ch[0];
+        const [x1, d1] = ch[ch.length - 1];
+        const s = d0 > 0 ? ve[x0][0] : ve[x0][1];
+        const e = d1 > 0 ? ve[x1][1] : ve[x1][0];
+        res.repair = [s, e, ch.reduce((a, [x]) => a + T.len[x], 0)];
+      }
+      return fail("non-quad side face");
+    }
+    for (const [x] of loop) if (cb.has(x) || ct.has(x)) covered.add(x);
+    for (const r of [runs[1], runs[3]]) for (const i of r[1]) res.rails.add(pairKey(...ve[loop[i][0]]));
   }
   const uncovered = [cb, ct].some((cnt) => [...cnt].some(([x, k]) => k === 1 && !covered.has(x)));
   if (!sides.length || uncovered) return fail("caps differ");
@@ -242,7 +323,82 @@ export function sweepCheck(cell: CellTopology, dir: readonly number[], pre: Prep
     const subset = (a: Set<string>, b: Set<string>) => [...a].every((x) => b.has(x));
     if (!subset(kt, kb) && !subset(kb, kt)) return fail("caps differ");
   }
-  return { ok: true, reasons: [] };
+  return { ...res, ok: true, bottom: bottom.map((f) => f.id), top: top.map((f) => f.id) };
+}
+
+/** Whether the cell is a sweep along `d`, and the reasons when not: the rule on the virtual
+ *  topology, repeated after the mesher's repairs when the cell carries `element_size`. */
+export function sweepCheck(cell: CellTopology, dir: readonly number[], pre: Prep = prep(cell)): { ok: boolean; reasons: string[] } {
+  const { V } = pre;
+  const d = unit(dir);
+  const forced: [number, number][] = (cell.forced ?? []).map((p) => [Number(p[0]), Number(p[1])]);
+  const h = cell.element_size || 0;
+  let out: Once | null = null;
+  for (let round = 0; round < REPAIR_ROUNDS; round++) {
+    const T = virtualTopology(pre, forced);
+    const r = sweepOnce(pre, d, T);
+    out = r;
+    if (!h) break; // no mesh size: no repair rounds (the rule of spec v2)
+    const ls = cell.layer_size || h;
+    const nl = Math.max(Math.trunc(cell.min_layers || MIN_LAYERS), Math.ceil(r.ext / ls - 1e-9));
+    const size = r.ext > 0 ? Math.min(h, (AR_INPLANE * r.ext) / nl) : h;
+    const lead = T.members.map((m) => Math.min(...m));
+    const proposed: [number, number][] = [];
+    if (r.ok) {
+      // 1. Short straight cap edges that are not rails.
+      for (const fid of [...r.bottom, ...r.top])
+        for (const loop of T.faces.get(fid)!)
+          for (const [x] of loop) {
+            const [a, b] = T.ve[x];
+            if (T.straight.has(x) && T.len[x] < SHORT_EDGE_REL * size && !r.rails.has(pairKey(a, b))) proposed.push([lead[a], lead[b]]);
+          }
+    } else if (r.repair && r.repair[2] <= 2 * MAX_MOVE_REL * size) {
+      // 2. The short cap chain of a triangular side face.
+      proposed.push([lead[r.repair[0]], lead[r.repair[1]]]);
+    }
+    const done = new Set<string>();
+    for (const [a, b] of forced) done.add(`${a},${b}`).add(`${b},${a}`);
+    let add: [number, number][] = [];
+    for (const [a, b] of proposed) {
+      if (a === b || done.has(`${a},${b}`)) continue;
+      done.add(`${a},${b}`);
+      add.push([a, b]);
+    }
+    if (add.length) {
+      // 3. Move limit: merge groups that would move a vertex more than MAX_MOVE_REL x h are withdrawn.
+      const par = T.members.map((_, k) => k);
+      const find = (k: number) => {
+        while (par[k] !== k) {
+          par[k] = par[par[k]];
+          k = par[k];
+        }
+        return k;
+      };
+      for (const [a, b] of add) {
+        const ra = find(T.cl[a]);
+        const rb = find(T.cl[b]);
+        if (ra !== rb) par[Math.max(ra, rb)] = Math.min(ra, rb);
+      }
+      const groups = new Map<number, number[]>();
+      par.forEach((_, k) => {
+        const g = find(k);
+        const l = groups.get(g);
+        if (l) l.push(k);
+        else groups.set(g, [k]);
+      });
+      const over = new Set<number>();
+      for (const [g, ks] of groups) {
+        if (ks.length < 2) continue;
+        const P = ks.flatMap((k) => T.members[k].map((i) => V[i]));
+        const m = centroid(P);
+        if (Math.max(...P.map((p) => norm(sub(p, m)))) > MAX_MOVE_REL * h) over.add(g);
+      }
+      add = add.filter(([a]) => !over.has(find(T.cl[a])));
+    }
+    if (!add.length) break;
+    forced.push(...add);
+  }
+  return { ok: out!.ok, reasons: out!.reasons };
 }
 
 /** numpy's round: halves to even. */
@@ -251,7 +407,7 @@ function roundHalfEven(x: number): number {
   return Math.abs(x % 1) === 0.5 ? 2 * Math.round(x / 2) : r;
 }
 
-// --- Virtual topology (spec v2) ------------------------------------------------------------------
+// --- Virtual topology (spec v3) ------------------------------------------------------------------
 
 /** A virtual edge instance: [virtual edge index, direction ±1]. */
 type VEdge = [number, number];
@@ -259,8 +415,16 @@ interface VTopo {
   vt: number;
   /** Cluster positions. */
   rep: V3[];
+  /** Per vertex: its cluster. */
+  cl: number[];
+  /** Per cluster: its vertices, ascending. */
+  members: number[][];
   /** Virtual edges as cluster pairs. */
   ve: [number, number][];
+  /** The straight virtual edges. */
+  straight: Set<number>;
+  /** Per virtual edge: its length (a curved one through its mid point). */
+  len: number[];
   /** Per non-collapsed face id: its loops. */
   faces: Map<number, VEdge[][]>;
   /** Per raw edge id: its virtual edges (empty: collapsed). */
@@ -268,9 +432,11 @@ interface VTopo {
   collapsed: number[];
 }
 
-function virtualTopology(pre: Prep): VTopo {
-  if (pre.vtopo) return pre.vtopo;
-  const { V, E, faces, vt } = pre;
+function virtualTopology(pre: Prep, forced: readonly [number, number][] = []): VTopo {
+  const ck = forced.join(";");
+  const hit0 = pre.vtopo.get(ck);
+  if (hit0) return hit0;
+  const { V, E, faces, vt, tol } = pre;
   const n = V.length;
   const par = Array.from({ length: n }, (_, i) => i);
   const find = (a: number) => {
@@ -280,31 +446,25 @@ function virtualTopology(pre: Prep): VTopo {
     }
     return a;
   };
-  for (let i = 0; i < n; i++)
-    for (let j = i + 1; j < n; j++)
-      if (norm(sub(V[i], V[j])) < vt) {
-        const ra = find(i);
-        const rb = find(j);
-        if (ra !== rb) par[Math.max(ra, rb)] = Math.min(ra, rb);
-      }
+  const union = (i: number, j: number) => {
+    const ra = find(i);
+    const rb = find(j);
+    if (ra !== rb) par[Math.max(ra, rb)] = Math.min(ra, rb);
+  };
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (norm(sub(V[i], V[j])) < vt) union(i, j);
+  for (const [i, j] of forced) union(i, j);
   const roots = [...new Set(par.map((_, i) => find(i)))].sort((a, b) => a - b);
   const cix = new Map(roots.map((r, k) => [r, k]));
   const cl = par.map((_, i) => cix.get(find(i))!);
-  const rep: V3[] = roots.map((_, k) => {
-    const s: V3 = [0, 0, 0];
-    let m = 0;
-    for (let i = 0; i < n; i++)
-      if (cl[i] === k) {
-        for (let q = 0; q < 3; q++) s[q] += V[i][q];
-        m++;
-      }
-    return [s[0] / m, s[1] / m, s[2] / m];
-  });
+  const members: number[][] = roots.map(() => []);
+  for (let i = 0; i < n; i++) members[cl[i]].push(i);
+  const rep: V3[] = members.map((m) => centroid(m.map((i) => V[i])));
   const ve: [number, number][] = [];
   const skey = new Map<string, number>();
   const ckey = new Map<string, { mid: readonly number[]; hit: number }[]>();
+  const cmid = new Map<number, readonly number[]>();
   const straightVe = (p: number, q: number): VEdge => {
-    const key = `${Math.min(p, q)},${Math.max(p, q)}`;
+    const key = pairKey(p, q);
     let x = skey.get(key);
     if (x === undefined) {
       skey.set(key, (x = ve.length));
@@ -312,6 +472,16 @@ function virtualTopology(pre: Prep): VTopo {
     }
     return [x, p < q ? 1 : -1];
   };
+  // Per edge: the normals of the planar faces on it (two planes at an angle meet in a line).
+  const pl = new Map<number, V3[]>();
+  for (const f of faces)
+    if (f.planar)
+      for (const e of f.edges) {
+        const l = pl.get(e.id);
+        if (l) l.push(f.n);
+        else pl.set(e.id, [f.n]);
+      }
+  const cosPar = Math.cos(ANGLE_TOL);
   const chain = new Map<number, VEdge[]>();
   for (const eid of [...E.keys()].sort((a, b) => a - b)) {
     const e = E.get(eid)!;
@@ -320,7 +490,10 @@ function virtualTopology(pre: Prep): VTopo {
     const mid = e.mid;
     const a = V[first(e)];
     const b = V[last(e)];
-    const line = norm(sub(mid, [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])])) < 0.25 * vt;
+    const ns = pl.get(eid) ?? [];
+    const line =
+      norm(sub(mid, [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])])) <= LINE_REL * vt + tol ||
+      (s !== t && ns.some((p, i) => ns.slice(i + 1).some((q) => Math.abs(dot(p, q)) < cosPar)));
     if (s === t && (line || norm(sub(mid, rep[s])) < 2 * vt)) {
       chain.set(eid, []); // collapsed
       continue;
@@ -345,7 +518,7 @@ function virtualTopology(pre: Prep): VTopo {
       );
       continue;
     }
-    const key = `${Math.min(s, t)},${Math.max(s, t)}`;
+    const key = pairKey(s, t);
     const list = ckey.get(key) ?? [];
     let hit = list.find((m) => norm(sub(m.mid, mid)) < 2 * vt)?.hit;
     if (hit === undefined) {
@@ -353,9 +526,15 @@ function virtualTopology(pre: Prep): VTopo {
       ve.push([s, t]);
       list.push({ mid, hit });
       ckey.set(key, list);
+      cmid.set(hit, mid);
     }
     chain.set(eid, [[hit, ve[hit][0] === s || s === t ? 1 : -1]]);
   }
+  const straightSet = new Set(skey.values());
+  const len = ve.map(([a, b], x) => {
+    const m = cmid.get(x);
+    return m ? norm(sub(rep[a], m)) + norm(sub(m, rep[b])) : norm(sub(rep[a], rep[b]));
+  });
   const out = new Map<number, VEdge[][]>();
   const collapsed: number[] = [];
   for (const f of faces) {
@@ -364,6 +543,7 @@ function virtualTopology(pre: Prep): VTopo {
     const keys = [...cnt.keys()].sort((a, b) => a - b);
     let es: number[];
     if (f.planar) es = keys.filter((x) => cnt.get(x)! % 2);
+    else if (keys.length && keys.every((x) => cnt.get(x)! % 2 === 0 && straightSet.has(x))) es = []; // (a curved strip whose rims collapsed)
     else {
       const deg = new Map<number, number>();
       for (const x of keys) for (const c of ve[x]) deg.set(c, (deg.get(c) ?? 0) + 1);
@@ -376,7 +556,9 @@ function virtualTopology(pre: Prep): VTopo {
     }
     out.set(f.id, walk(es, ve));
   }
-  return (pre.vtopo = { vt, rep, ve, faces: out, chain, collapsed });
+  const T: VTopo = { vt, rep, cl, members, ve, straight: straightSet, len, faces: out, chain, collapsed };
+  pre.vtopo.set(ck, T);
+  return T;
 }
 
 /** Edge instances ordered into closed loops; closed edges are taken first at a vertex. */
@@ -466,24 +648,29 @@ export function classifyCell(cell: CellTopology): CellClass {
   return { technique: permitted[0], permitted, reasons: uniqSorted(reasons), sweep_dir: sweepDir ? [round6(sweepDir[0]), round6(sweepDir[1]), round6(sweepDir[2])] : null };
 }
 
-/** The classifier's input for one cell of a topology model (its faces, their edges and vertices). */
-export function cellTopology(model: Pick<TopoModel, "cells" | "faces" | "edges" | "vertices">, cellId: number, maps?: TopoMaps): CellTopology | null {
+/** What `cellTopology` reads of a model: its entities, plus where they came from and the mesher's
+ *  sizes (when the run published them). */
+export type ClassifiedModel = Pick<TopoModel, "cells" | "faces" | "edges" | "vertices"> & Partial<Pick<TopoModel, "origin" | "classifyHints">>;
+
+/** The classifier's input for one cell of a topology model (its faces, their edges and vertices),
+ *  as the engine's `topology_cell`: faces and vertices in id order, the kernel's surface kind
+ *  (a topology GLB's own), the normals at the faces' points and the mesher's sizes when known. */
+export function cellTopology(model: ClassifiedModel, cellId: number, maps?: TopoMaps): CellTopology | null {
   const m = maps ?? topoMaps(model);
   const cell = m.cells.get(cellId);
   if (!cell) return null;
-  const faceIds = [...new Set(cell.faceRanges.map((r) => r.faceId))];
+  // (the faces the cell draws, and those the face table gives it: a face without triangles, a micro face, draws nothing)
+  const faceIds = [...new Set([...cell.faceRanges.map((r) => r.faceId), ...(m.cellFaces.get(cellId) ?? [])])].sort((a, b) => a - b);
   const faces = faceIds.map((id) => m.faces.get(id)).filter((f): f is NonNullable<typeof f> => !!f);
   const edgeIds = [...new Set(faces.flatMap((f) => f.edges))].sort((a, b) => a - b);
   const vertices: number[][] = [];
   const local = new Map<number, number>();
-  const at = (vid: number) => {
-    let i = local.get(vid);
-    if (i === undefined) {
-      local.set(vid, (i = vertices.length));
-      vertices.push([...(m.verts.get(vid) ?? [0, 0, 0])]);
-    }
-    return i;
-  };
+  const vids = [...new Set(edgeIds.flatMap((id) => m.edges.get(id)?.verts ?? []))].sort((a, b) => a - b);
+  for (const vid of vids) {
+    local.set(vid, vertices.length);
+    vertices.push([...(m.verts.get(vid) ?? [0, 0, 0])]);
+  }
+  const at = (vid: number) => local.get(vid)!;
   const edges = edgeIds.flatMap((id) => {
     const e = m.edges.get(id);
     if (!e) return [];
@@ -499,11 +686,55 @@ export function cellTopology(model: Pick<TopoModel, "cells" | "faces" | "edges" 
     return [{ id, verts, mid: [...mid] }];
   });
   const dir = cell.attrs.sweep_dir;
+  // The kernel's surface kind is only known for a topology GLB's faces ("other": not said).
+  const kinds = model.origin === "topo-glb";
+  const hints = model.classifyHints ?? {};
   return {
     vertices,
     edges,
-    faces: faces.map((f) => ({ id: f.id, edges: [...f.edges], normal: f.normal ? [...f.normal] : null, point: [...f.point] })),
+    faces: faces.map((f) => ({
+      id: f.id,
+      edges: [...f.edges],
+      normal: f.normal ? [...f.normal] : null,
+      point: [...f.point],
+      ...(kinds && f.surface && f.surface !== "other" ? { surface: f.surface } : {}),
+      ...(f.normalAtPoint ? { normal_at_point: [...f.normalAtPoint] } : {}),
+    })),
     sweep_dir: Array.isArray(dir) && dir.length === 3 && dir.every((x) => typeof x === "number") ? (dir as number[]) : null,
+    ...(hints.merge_tol ? { merge_tol: hints.merge_tol } : {}),
+    // (the mesher's sizes enable the repair rounds; an edited cell gets them too)
+    ...(hints.element_size ? { element_size: hints.element_size, layer_size: hints.layer_size ?? null, min_layers: hints.min_layers ?? null } : {}),
+  };
+}
+
+/** The classifier's hints from a published run: the mesher's sizes (partition.json
+ *  `options.mesh`), the virtual-topology merge distance (report.json `mesh_virtual_topology.tol`)
+ *  and the faces' normals at their points (partition.json `topology.faces[]`, by face id). Runs
+ *  without them keep the model as it is (the classifier's v2 behaviour). */
+export function withClassifyHints<M extends TopoModel>(model: M, partition: unknown, report: unknown): M {
+  const rec = (x: unknown): Record<string, unknown> | null => (x && typeof x === "object" && !Array.isArray(x) ? (x as Record<string, unknown>) : null);
+  const pos = (x: unknown) => (typeof x === "number" && Number.isFinite(x) && x > 0 ? x : undefined);
+  const p = rec(partition);
+  const mesh = rec(rec(p?.options)?.mesh);
+  const hints: ClassifyHints = {
+    element_size: pos(mesh?.element_size),
+    layer_size: pos(mesh?.layer_size),
+    min_layers: pos(mesh?.min_layers),
+    merge_tol: pos(rec(rec(report)?.mesh_virtual_topology)?.tol),
+  };
+  const nap = new Map<number, Vec3>();
+  const tfaces = rec(p?.topology)?.faces;
+  if (model.origin === "topo-glb" && Array.isArray(tfaces))
+    for (const f of tfaces) {
+      const v = rec(f)?.normal_at_point;
+      if (Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === "number")) nap.set(Number(rec(f)!.id), [v[0], v[1], v[2]]);
+    }
+  const given = Object.values(hints).some((x) => x !== undefined);
+  if (!given && !nap.size) return model;
+  return {
+    ...model,
+    ...(given ? { classifyHints: Object.fromEntries(Object.entries(hints).filter(([, x]) => x !== undefined)) as ClassifyHints } : {}),
+    faces: nap.size ? model.faces.map((f) => (nap.has(f.id) && !f.normalAtPoint ? { ...f, normalAtPoint: nap.get(f.id)! } : f)) : model.faces,
   };
 }
 
@@ -519,19 +750,29 @@ export interface TopoMaps {
   readonly faces: ReadonlyMap<number, TopoModel["faces"][number]>;
   readonly edges: ReadonlyMap<number, TopoModel["edges"][number]>;
   readonly verts: ReadonlyMap<number, Vec3>;
+  /** Per cell: the faces that name it. */
+  readonly cellFaces: ReadonlyMap<number, readonly number[]>;
 }
 
 export function topoMaps(model: Pick<TopoModel, "cells" | "faces" | "edges" | "vertices">): TopoMaps {
+  const cellFaces = new Map<number, number[]>();
+  for (const f of model.faces)
+    for (const c of f.cells) {
+      const l = cellFaces.get(c);
+      if (l) l.push(f.id);
+      else cellFaces.set(c, [f.id]);
+    }
   return {
     cells: new Map(model.cells.map((c) => [c.id, c])),
     faces: new Map(model.faces.map((f) => [f.id, f])),
     edges: new Map(model.edges.map((e) => [e.id, e])),
     verts: new Map(model.vertices.map((v) => [v.id, v.p])),
+    cellFaces,
   };
 }
 
 /** Every cell's class. */
-export function classifyCells(model: Pick<TopoModel, "cells" | "faces" | "edges" | "vertices">): Map<number, CellClass> {
+export function classifyCells(model: ClassifiedModel): Map<number, CellClass> {
   const maps = topoMaps(model);
   const out = new Map<number, CellClass>();
   for (const c of model.cells) {

@@ -22,8 +22,8 @@ The plugin sees the same contract either way — the same ``job_entrypoint``, th
 same sync storage facade, the same ``on_progress`` and ``cancel_event`` — so
 nothing about a plugin has to know which mode it is in.
 
-A worker's own job kinds -- conversions, FEA bakes, utilities, component builds -- are
-heavier than a thread should carry: a native fault in a CAD reader would take the server with
+A worker's own job kinds -- conversions, FEA bakes, utilities, component builds, clash checks,
+details and contacts, selection exports -- are heavier than a thread should carry: a native fault in a CAD reader would take the server with
 it. Those run in a CHILD PROCESS of this interpreter instead (``start_worker_job``, which starts
 :mod:`ada.comms.rest.local_runner`), through the worker's own pipeline, and report back over a
 pipe into the same registry. So does a procedural model's IFC / Genie export, which goes through
@@ -40,13 +40,11 @@ in for rather than replaces.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import importlib
 import inspect
 import json
 import logging
 import os
-import pathlib
 import signal
 import subprocess
 import sys
@@ -63,12 +61,16 @@ from .plugin_registry import locally_registered_spec
 
 logger = logging.getLogger(__name__)
 
-#: Terminal + running states, spelled the way the queue spells them so the
-#: frontend polling loop cannot tell the two paths apart.
+#: Waiting, running and terminal states, spelled the way the queue spells them so the
+#: frontend polling loop cannot tell the two paths apart. A job is ``queued`` while it waits for
+#: its turn in the local queue (``local_queue``) and ``running`` from when it gets it.
+STATUS_QUEUED = "queued"
 STATUS_RUNNING = "running"
 STATUS_DONE = "done"
 STATUS_ERROR = "error"
 STATUS_CANCELLED = "cancelled"
+#: The states a job is still in play in: not yet ruled on.
+ACTIVE_STATUSES: frozenset[str] = frozenset({STATUS_QUEUED, STATUS_RUNNING})
 
 
 @dataclass
@@ -78,7 +80,7 @@ class LocalJob:
     scope_kind: str
     scope_id: str | None
     derived_key: str
-    status: str = STATUS_RUNNING
+    status: str = STATUS_QUEUED
     stage: str = "queued"
     progress: float = 0.0
     error: str | None = None
@@ -145,13 +147,18 @@ class LocalJobRegistry:
         """Declare over-age running jobs stuck. Caller holds ``_lock``."""
         now = time.time()
         for job in self._jobs.values():
-            if job.status != STATUS_RUNNING or (now - job.started_at) <= self.MAX_RUNTIME_S:
+            # Counted from when the job got its turn, not from when it was submitted: time spent
+            # waiting in the local queue behind other jobs is not time spent stuck.
+            if job.status != STATUS_RUNNING or job.run_started_at is None:
+                continue
+            ran = now - job.run_started_at
+            if ran <= self.MAX_RUNTIME_S:
                 continue
             logger.warning(
                 "local plugin job %s (%s) has run for %.0fs (limit %ds) — abandoning it",
                 job.job_id,
                 job.plugin_id,
-                now - job.started_at,
+                ran,
                 self.MAX_RUNTIME_S,
             )
             job.cancel_event.set()
@@ -168,7 +175,7 @@ class LocalJobRegistry:
             self._jobs[job.job_id] = job
             if len(self._jobs) > self.MAX_JOBS:
                 for jid, j in list(self._jobs.items()):
-                    if j.status != STATUS_RUNNING:
+                    if j.status not in ACTIVE_STATUSES:
                         del self._jobs[jid]
                     if len(self._jobs) <= self.MAX_JOBS:
                         break
@@ -184,7 +191,7 @@ class LocalJobRegistry:
 
     def cancel(self, job_id: str) -> bool:
         job = self.get(job_id)
-        if job is None or job.status != STATUS_RUNNING:
+        if job is None or job.status not in ACTIVE_STATUSES:
             return False
         job.cancel_event.set()
         local_queue.queue.wake()  # a queued job leaves the queue now, not on the next poll
@@ -267,14 +274,8 @@ def start_plugin_job(
     registry.add(job)
 
     def _on_progress(stage: str, frac: float) -> None:
-        # Called from the job thread. Plain assignment: these are only ever read
-        # by the polling endpoint, and a torn read of a float progress bar is not
-        # a correctness problem worth a lock on every tick.
-        job.stage = str(stage)
-        try:
-            job.progress = max(0.0, min(1.0, float(frac)))
-        except (TypeError, ValueError):
-            pass
+        # Called from the job thread; ignored once the job has a verdict.
+        _apply_update(job, {"stage": str(stage), "progress": frac})
 
     # Only pass cancel_event to an entrypoint that accepts it, so a plugin whose
     # signature predates the kwarg keeps working.
@@ -303,8 +304,7 @@ def start_plugin_job(
                 # the job is over — do not walk a terminal state back to `done`.
                 return
             if job.cancel_event.is_set():
-                job.status = STATUS_CANCELLED
-                job.stage = "cancelled"
+                _apply_update(job, {"status": STATUS_CANCELLED, "stage": "cancelled"})
                 return
             # Store the summary at `derived_key`, which is what the worker does
             # with the same return value. The caller was handed that key in the
@@ -314,24 +314,18 @@ def start_plugin_job(
             # its result sits in a dict nothing can read (`as_json` does not
             # return it, by design — it is a blob, not a status field).
             payload = result if isinstance(result, dict) else {"result": result}
-            job.stage = "upload"
-            job.progress = 0.95
+            _apply_update(job, {"stage": "upload", "progress": 0.95})
             sync_storage.put_bytes(derived_key, json.dumps(payload).encode("utf-8"), content_encoding="gzip")
             job.result = payload
-            job.status = STATUS_DONE
-            job.stage = "done"
-            job.progress = 1.0
+            _apply_update(job, {"status": STATUS_DONE, "stage": "done", "progress": 1.0})
         except Exception as exc:  # noqa: BLE001 — the job's failure is data, not ours
             if job.status != STATUS_RUNNING:
                 return
             if job.cancel_event.is_set():
-                job.status = STATUS_CANCELLED
-                job.stage = "cancelled"
+                _apply_update(job, {"status": STATUS_CANCELLED, "stage": "cancelled"})
                 return
             logger.exception("local plugin job %s (%s) failed", job.job_id, plugin_id)
-            job.error = f"{type(exc).__name__}: {exc}"
-            job.stage = "error"
-            job.status = STATUS_ERROR
+            _apply_update(job, {"error": f"{type(exc).__name__}: {exc}", "stage": "error", "status": STATUS_ERROR})
             logger.debug("local plugin job traceback:\n%s", traceback.format_exc())
 
     # A plain daemon thread rather than the default executor: a capacity check
@@ -355,17 +349,7 @@ class _LocalJobQueue:
         self.job = job
 
     async def update(self, job_id: str, **fields: Any) -> None:
-        if "stage" in fields and fields["stage"] is not None:
-            self.job.stage = str(fields["stage"])
-        if fields.get("progress") is not None:
-            self.job.progress = max(0.0, min(1.0, float(fields["progress"])))
-        if "error" in fields:
-            self.job.error = fields["error"]
-        if fields.get("artefacts_ready") is not None:
-            self.job.artefacts_ready = dict(fields["artefacts_ready"])
-        status = fields.get("status")
-        if status in (STATUS_DONE, STATUS_ERROR):
-            self.job.status = status
+        _apply_update(self.job, fields)
 
 
 #: The running in-process compiles and bakes, held so the loop does not drop their tasks.
@@ -455,8 +439,11 @@ def _tail(log: IO[bytes]) -> str:
 
 
 def _apply_update(job: LocalJob, fields: dict[str, Any]) -> None:
-    """One ``queue.update`` from the job process, applied to the job the polling route reads."""
-    if job.status != STATUS_RUNNING:
+    """One ``queue.update``, applied to the job the polling route reads -- the only way a local job's
+    state changes while it runs: from a job process, from a handler run in this process
+    (:class:`_LocalJobQueue`) and from a plugin job's thread. A job with a verdict (done, an error,
+    cancelled, or the age sweep's) keeps it: a late update is dropped."""
+    if job.status not in ACTIVE_STATUSES:
         return  # already ruled on (cancelled, or the age sweep)
     if fields.get("stage") is not None:
         job.stage = str(fields["stage"])
@@ -474,12 +461,62 @@ def _apply_update(job: LocalJob, fields: dict[str, Any]) -> None:
         job.status = status
 
 
+#: Run a worker job's handler on a thread of this process instead of in a job process. Not for a
+#: deployment -- a native fault in the job then takes the server down, which is what the job
+#: process is for -- but for a test (or a debugger) that registers a provider or patches a reader in
+#: this process, which a job process would not see. The handler, the pipeline and the updates are
+#: the job process's own (``local_runner``); only the process boundary is left out.
+ENV_INLINE = "ADA_LOCAL_JOBS_INLINE"
+
+
+def _inline() -> bool:
+    return os.environ.get(ENV_INLINE, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+class _UpdateRelay:
+    """The protocol stream ``local_runner`` writes to, applied to the job as it is written."""
+
+    def __init__(self, job: LocalJob) -> None:
+        self._job = job
+        self._buf = ""
+
+    def write(self, text: str) -> int:
+        self._buf += text
+        while "\n" in self._buf:
+            line, self._buf = self._buf.split("\n", 1)
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(msg, dict) and isinstance(msg.get("update"), dict):
+                _apply_update(self._job, msg["update"])
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+
+def _run_inline(job: LocalJob, payload: dict[str, Any]) -> None:
+    from .local_runner import _run
+
+    asyncio.run(_run(payload, _UpdateRelay(job)))
+    if job.status == STATUS_RUNNING:
+        if job.cancel_event.is_set():
+            job.status, job.stage = STATUS_CANCELLED, "cancelled"
+            return
+        job.error = job.error or f"{job.plugin_id} ended without a result"
+        job.status, job.stage = STATUS_ERROR, "error"
+
+
 def _run_job_process(job: LocalJob, payload: dict[str, Any], *, light: bool = False) -> None:
     """Wait for the job's turn in the local queue, start the job process, relay its updates, and
     turn how it ended into the job's verdict. Runs on its own thread, one per job."""
     if not local_queue.queue.acquire(job, light=light):
         return  # cancelled while it waited: never started
     try:
+        if _inline():
+            _run_inline(job, payload)
+            return
         with tempfile.TemporaryFile(prefix="ada-local-job-") as log:
             _supervise(job, payload, log)
     except Exception as exc:  # noqa: BLE001 -- e.g. the interpreter could not be started
@@ -618,13 +655,15 @@ def start_worker_job(
     conversion_options: dict[str, Any] | None = None,
     force_rebuild: bool = False,
     model_row: dict[str, Any] | None = None,
+    light: bool = False,
 ) -> LocalJob:
     """Run one job of a worker's kind -- a conversion, a FEA bake, a utility, a component build,
     a procedural IFC / Genie export -- in a child process of this server, through the worker's
     own pipeline (:mod:`ada.comms.rest.local_runner`). Returns the handle at once.
 
     ``model_row`` is the procedural model a job on one reads (the export), as this server's
-    file store holds it: the job process has no database to read it from.
+    file store holds it: the job process has no database to read it from. ``light`` puts a short
+    job (a clash detail) in the local queue's light lane, as ``LIGHT_WORKER_KINDS`` does by kind.
 
     Raises ``LookupError`` before starting anything when this process has no handler for the
     kind, or its storage cannot be opened from another process -- a 501 the caller can read
@@ -677,11 +716,30 @@ def start_worker_job(
     threading.Thread(
         target=_run_job_process,
         args=(job, payload),
-        kwargs={"light": target_format in LIGHT_WORKER_KINDS},
+        kwargs={"light": light or target_format in LIGHT_WORKER_KINDS},
         name=f"local-job-{target_format}",
         daemon=True,
     ).start()
     return job
+
+
+def require_local_spec(spec_name: str) -> None:
+    """Raise ``LookupError`` unless ``spec_name`` is a connection spec registered in this process.
+
+    A queue-less server can detail a joint only with a spec it has imported itself (the built-ins
+    always are): there is no pool to route another to. Asked before a job process is started, so
+    the caller gets a 501 naming the spec rather than a job that errors two polls later."""
+    from ada.api.connections.spec import get_registered
+    from ada.clash.builtin_specs import register_builtin_specs
+
+    register_builtin_specs()
+    try:
+        get_registered(spec_name)
+    except KeyError as exc:
+        raise LookupError(
+            f"spec {spec_name!r} is not registered in this process -- a queue-less viewer can "
+            "only detail a joint with a spec it has itself imported (the built-ins always are)"
+        ) from exc
 
 
 def start_fea_job(
@@ -787,14 +845,13 @@ def start_procedural_build(
             )
         except Exception as exc:  # noqa: BLE001 — the job's failure is data, not ours
             logger.exception("local procedural build %s failed", job.job_id)
-            job.error = f"{type(exc).__name__}: {exc}"
-            job.status = STATUS_ERROR
-            job.stage = "error"
+            _apply_update(job, {"error": f"{type(exc).__name__}: {exc}", "status": STATUS_ERROR, "stage": "error"})
             return
         if job.status == STATUS_RUNNING:
             # The handler returned without a verdict: say so rather than poll for ever.
-            job.error = job.error or "procedural build ended without a result"
-            job.status = STATUS_ERROR
+            _apply_update(
+                job, {"error": job.error or "procedural build ended without a result", "status": STATUS_ERROR}
+            )
 
     task = asyncio.get_running_loop().create_task(_run())
     _PROCEDURAL_TASKS.add(task)
@@ -863,16 +920,15 @@ def _start_procedural_handler(
             )
         except Exception as exc:  # noqa: BLE001 — the job's failure is data, not ours
             logger.exception("local %s %s failed", target_format, job.job_id)
-            job.error = f"{type(exc).__name__}: {exc}"
-            job.status = STATUS_ERROR
-            job.stage = "error"
+            _apply_update(job, {"error": f"{type(exc).__name__}: {exc}", "status": STATUS_ERROR, "stage": "error"})
             return
         finally:
             local_queue.queue.release(job)
         if job.status == STATUS_RUNNING:
             # The handler returned without a verdict: say so rather than poll for ever.
-            job.status = STATUS_ERROR
-            job.error = job.error or f"{target_format} ended without a result"
+            _apply_update(
+                job, {"error": job.error or f"{target_format} ended without a result", "status": STATUS_ERROR}
+            )
 
     task = asyncio.get_running_loop().create_task(_run())
     _PROCEDURAL_TASKS.add(task)
@@ -957,7 +1013,11 @@ def start_procedural_import(
         force_rebuild=True,
         scope=scope,
         handler=_run_procedural_import_xlsx,
-        handler_kwargs={"storage": storage, "db_pool": db_pool, "store": procedural_store(db_pool, storage)},
+        handler_kwargs={
+            "storage": storage,
+            "db_pool": db_pool,
+            "store": procedural_store(db_pool, storage, local=True),
+        },
     )
 
 
@@ -1014,11 +1074,7 @@ def start_asset_build(
     registry.add(job)
 
     def _on_progress(stage: str, frac: float) -> None:
-        job.stage = str(stage)
-        try:
-            job.progress = max(0.0, min(1.0, float(frac)))
-        except (TypeError, ValueError):
-            pass
+        _apply_update(job, {"stage": str(stage), "progress": frac})
 
     def _run() -> None:
         try:
@@ -1036,8 +1092,7 @@ def start_asset_build(
             if job.status != STATUS_RUNNING:
                 return
             if job.cancel_event.is_set():
-                job.status = STATUS_CANCELLED
-                job.stage = "cancelled"
+                _apply_update(job, {"status": STATUS_CANCELLED, "stage": "cancelled"})
                 return
             summary = result if isinstance(result, BuildSummary) else parse_build_summary(result)
             validate_build_summary(
@@ -1050,36 +1105,28 @@ def start_asset_build(
                 fingerprint=request.fingerprint,
                 derived_prefix=derived_prefix,
             )
-            job.stage = "upload"
-            job.progress = 0.95
+            _apply_update(job, {"stage": "upload", "progress": 0.95})
             payload = summary.to_dict()
             if not honoured:
                 payload["warnings"] = [*payload.get("warnings", []), unhonoured_exclusions_warning(excluded)]
             sync_storage.put_bytes(derived_key, json.dumps(payload).encode("utf-8"), content_encoding="gzip")
             job.result = payload
-            job.status = STATUS_DONE
-            job.stage = "done"
-            job.progress = 1.0
+            _apply_update(job, {"status": STATUS_DONE, "stage": "done", "progress": 1.0})
         except BuildError as exc:
             # A summary core refuses is the builder's bug, and it must not reach the store: the
             # browser would then validate a blob it did not ask for and blame the wrong side.
             if job.status != STATUS_RUNNING:
                 return
             logger.error("local asset build %s refused its own summary: %s", job.job_id, exc)
-            job.status = STATUS_ERROR
-            job.error = str(exc)
-            job.stage = "error"
+            _apply_update(job, {"error": str(exc), "status": STATUS_ERROR, "stage": "error"})
         except Exception as exc:  # noqa: BLE001 — the build's failure is data, not ours
             if job.status != STATUS_RUNNING:
                 return
             if job.cancel_event.is_set():
-                job.status = STATUS_CANCELLED
-                job.stage = "cancelled"
+                _apply_update(job, {"status": STATUS_CANCELLED, "stage": "cancelled"})
                 return
             logger.exception("local asset build %s (%s) failed", job.job_id, capability)
-            job.error = f"{type(exc).__name__}: {exc}"
-            job.stage = "error"
-            job.status = STATUS_ERROR
+            _apply_update(job, {"error": f"{type(exc).__name__}: {exc}", "status": STATUS_ERROR, "stage": "error"})
             logger.debug("local asset build traceback:\n%s", traceback.format_exc())
 
     _start_queued(job, _run, f"local-asset-build-{capability}")
@@ -1130,8 +1177,7 @@ def start_asset_publish(
 
     def _run() -> None:
         try:
-            job.stage = "derive"
-            job.progress = 0.1
+            _apply_update(job, {"stage": "derive", "progress": 0.1})
             plan = publisher.derive(
                 scope,
                 dict(staged),
@@ -1145,8 +1191,7 @@ def start_asset_publish(
             occupied: set[str] = set()
             for prefix in sorted({w.key.rsplit("/", 1)[0] for w in plan.writes}):
                 occupied.update(sync_storage.list_keys(f"{prefix}/"))
-            job.stage = "publish"
-            job.progress = 0.6
+            _apply_update(job, {"stage": "publish", "progress": 0.6})
             outcome = apply_publish_plan(
                 plan,
                 published_by=Actor(id=published_by, display=published_by_display),
@@ -1161,8 +1206,7 @@ def start_asset_publish(
                 provider=provider_id,
             )
             payload = outcome.to_dict()
-            job.stage = "upload"
-            job.progress = 0.95
+            _apply_update(job, {"stage": "upload", "progress": 0.95})
             sync_storage.put_bytes(derived_key, json.dumps(payload).encode("utf-8"), content_encoding="gzip")
             # Clear what the publish consumed, as the queued path does (see `consumed_staging`).
             from ada.comms.rest.formats.asset_publish import consumed_staging
@@ -1173,535 +1217,15 @@ def start_asset_publish(
                 except Exception:  # noqa: BLE001 — a key left staged is listed as such, not lost
                     logger.warning("local asset publish %s could not clear staged %s", job.job_id, key)
             job.result = payload
-            job.status = STATUS_DONE
-            job.stage = "done"
-            job.progress = 1.0
+            _apply_update(job, {"status": STATUS_DONE, "stage": "done", "progress": 1.0})
         except Exception as exc:  # noqa: BLE001 — the publish's failure is data, not ours
             if job.status != STATUS_RUNNING:
                 return
             logger.exception("local asset publish %s (%s) failed", job.job_id, provider_id)
-            job.error = f"{type(exc).__name__}: {exc}"
-            job.stage = "error"
-            job.status = STATUS_ERROR
+            _apply_update(job, {"error": f"{type(exc).__name__}: {exc}", "status": STATUS_ERROR, "stage": "error"})
             logger.debug("local asset publish traceback:\n%s", traceback.format_exc())
 
     _start_queued(job, _run, f"local-asset-publish-{provider_id}", light=True)
-    return job
-
-
-def start_clash_check(
-    *,
-    source_key: str,
-    options: dict[str, Any],
-    derived_key: str,
-    storage: Any,
-    scope: Any,
-) -> LocalJob:
-    """Run a ``clash_check`` in a thread -- the queue-less half of Decision 10's identification
-    surface. Same argument as ``start_asset_build``: a single-node viewer with a model open in its
-    own scope should be able to check it for joints without a cluster, and it needs no capability
-    pool to do that -- identifying and typing joints wants no kernel this process does not already
-    have (the worker-side handler's own comment: "nothing here needs a capability pool")."""
-    from ada.cadit.ifc.read.native_members import load_members_or_model
-    from ada.clash import ClashOptions, run_clash_check
-    from ada.clash.builtin_specs import register_builtin_specs
-    from ada.comms.rest.converters.ada_load import _load_with_ada
-    from ada.core.file_system import new_temp_path
-
-    loop = asyncio.get_running_loop()
-
-    from ada.comms.rest.worker import _SyncStorageFacade
-
-    sync_storage = _SyncStorageFacade(storage, scope, loop)
-
-    job = LocalJob(
-        job_id=f"local-{uuid.uuid4().hex[:16]}",
-        plugin_id="clash_check",
-        scope_kind=getattr(scope, "kind", "shared"),
-        scope_id=getattr(scope, "id", None),
-        derived_key=derived_key,
-    )
-    registry.add(job)
-
-    def _run() -> None:
-        tmp = new_temp_path(suffix=pathlib.PurePosixPath(source_key).suffix or None)
-        try:
-            job.stage, job.progress = "loading", 0.15
-            sync_storage.fetch_to_path(source_key, tmp)
-            # For an IFC this reads MEMBERS natively -- no ifcopenshell, no geometry -- which is
-            # the whole of what a check needs; anything else falls back to the full reader.
-            model = load_members_or_model(tmp, tmp.suffix.lower(), _load_with_ada)
-            with open(tmp, "rb") as fh:  # chunked: a source can be GBs
-                source_sha256 = hashlib.file_digest(fh, "sha256").hexdigest()
-            register_builtin_specs()
-            clash_options = ClashOptions.from_dict(options)
-            if job.status != STATUS_RUNNING:
-                return
-            job.stage, job.progress = "clash", 0.55
-            # No live pool exists behind this transport (`advertised_specs` always answers
-            # {} -- see LocalJobTransport below), so `capability_of` is left at its default:
-            # every non-builtin spec that happens to be registered here reports capability
-            # None, which the panel already reads as "registered, served by nobody right
-            # now" -- the honest answer for a queue-less viewer.
-            result = run_clash_check(
-                model,
-                source_key=source_key,
-                options=clash_options,
-                source_sha256=source_sha256,
-            )
-            if job.status != STATUS_RUNNING:
-                return
-            job.stage, job.progress = "upload", 0.95
-            payload = result.to_dict()
-            sync_storage.put_bytes(derived_key, json.dumps(payload).encode("utf-8"), content_encoding="gzip")
-            job.result = payload
-            job.status, job.stage, job.progress = STATUS_DONE, "done", 1.0
-        except Exception as exc:  # noqa: BLE001 — the check's failure is data, not ours
-            if job.status != STATUS_RUNNING:
-                return
-            if job.cancel_event.is_set():
-                job.status, job.stage = STATUS_CANCELLED, "cancelled"
-                return
-            logger.exception("local clash_check %s failed", job.job_id)
-            job.error = f"{type(exc).__name__}: {exc}"
-            job.stage = "error"
-            job.status = STATUS_ERROR
-            logger.debug("local clash_check traceback:\n%s", traceback.format_exc())
-        finally:
-            tmp.unlink(missing_ok=True)
-
-    _start_queued(job, _run, "local-clash-check")
-    return job
-
-
-def start_clash_contacts(
-    *,
-    options: dict[str, Any],
-    derived_key: str,
-    storage: Any,
-    scope: Any,
-) -> LocalJob:
-    """Run a ``clash_contacts`` job (check / annotate / detail) in a thread -- the queue-less half of
-    ``formats/clash_contacts.py``, calling the very same ``contacts_work``. A detail here can serve a
-    built-in spec, or one whose package this process imported; anything else fails by name."""
-    from ada.comms.rest.assoc_links import (
-        store_source_states_sync,
-        store_subject_links_sync,
-    )
-    from ada.comms.rest.clash_runs import write_run_and_index_sync
-    from ada.comms.rest.formats.clash_contacts import CONTACT_MODES, contacts_work
-
-    mode = options.get("mode")
-    if mode not in CONTACT_MODES:
-        raise LookupError(f"clash_contacts needs a mode, one of {', '.join(CONTACT_MODES)} (got {mode!r})")
-    loop = asyncio.get_running_loop()
-
-    from ada.comms.rest.worker import _SyncStorageFacade
-
-    sync_storage = _SyncStorageFacade(storage, scope, loop)
-
-    job = LocalJob(
-        job_id=f"local-{uuid.uuid4().hex[:16]}",
-        plugin_id=f"clash_{mode}",
-        scope_kind=getattr(scope, "kind", "shared"),
-        scope_id=getattr(scope, "id", None),
-        derived_key=derived_key,
-    )
-    registry.add(job)
-
-    def _progress(stage: str, frac: float) -> None:
-        job.stage, job.progress = stage, frac
-
-    def _run() -> None:
-        try:
-            # No live pool behind this transport: capability_of stays None, exactly as
-            # start_clash_check explains for the specs a check reports.
-            outputs = contacts_work(dict(options), sync_storage, _progress)
-            if job.status != STATUS_RUNNING:
-                return
-            job.stage, job.progress = "upload", 0.95
-            if mode == "detail":
-                if options.get("glb_key"):
-                    sync_storage.put_bytes(str(options["glb_key"]), outputs["glb"], content_encoding="gzip")
-                sync_storage.put_bytes(derived_key, outputs["stats"], content_encoding="gzip")
-                job.result = json.loads(outputs["stats"])
-                if "subjects" in outputs:
-                    store_subject_links_sync(sync_storage, json.loads(outputs["subjects"]).get("subjects") or ())
-            elif mode == "subjects":
-                sync_storage.put_bytes(derived_key, outputs["subjects"], content_encoding="gzip")
-                job.result = json.loads(outputs["subjects"])
-                store_subject_links_sync(sync_storage, job.result.get("subjects") or ())
-            else:
-                write_run_and_index_sync(sync_storage, derived_key, outputs["run"])
-                if "states" in outputs:
-                    store_source_states_sync(sync_storage, json.loads(outputs["states"]))
-            job.status, job.stage, job.progress = STATUS_DONE, "done", 1.0
-        except Exception as exc:  # noqa: BLE001 — the job's failure is data, not ours
-            if job.status != STATUS_RUNNING:
-                return
-            if job.cancel_event.is_set():
-                job.status, job.stage = STATUS_CANCELLED, "cancelled"
-                return
-            logger.exception("local clash_contacts %s failed", job.job_id)
-            job.error = f"{type(exc).__name__}: {exc}"
-            job.stage = "error"
-            job.status = STATUS_ERROR
-            logger.debug("local clash_contacts traceback:\n%s", traceback.format_exc())
-
-    _start_queued(job, _run, f"local-clash-{mode}", light=mode == "detail")
-    return job
-
-
-def start_clash_check_asset(
-    *,
-    collection: str,
-    subject: str,
-    revision: "str | None",
-    node: "str | None",
-    options: dict[str, Any],
-    derived_key: str,
-    storage: Any,
-    scope: Any,
-) -> LocalJob:
-    """Run a clash check over a PUBLISHED NODE in a thread -- the queue-less twin of
-    ``start_clash_check``.
-
-    No temp file and no extension: the model comes from the provider that owns the format, which
-    reads whatever blobs it needs through the same storage facade. A single-node viewer can
-    therefore check a published export it has no reader for, provided the provider's package is
-    installed here -- and when it is not, the error says so by name rather than answering "no
-    joints".
-    """
-    from ada.clash import ClashOptions
-    from ada.clash.from_asset import clash_check_from_asset_node
-    from ada.comms.rest.worker import _SyncStorageFacade
-
-    loop = asyncio.get_running_loop()
-    sync_storage = _SyncStorageFacade(storage, scope, loop)
-
-    job = LocalJob(
-        job_id=f"local-{uuid.uuid4().hex[:16]}",
-        plugin_id="clash_check",
-        scope_kind=getattr(scope, "kind", "shared"),
-        scope_id=getattr(scope, "id", None),
-        derived_key=derived_key,
-    )
-    registry.add(job)
-
-    def _run() -> None:
-        try:
-            job.stage, job.progress = "clash", 0.4
-            clash_options = ClashOptions.from_dict(options)
-            payload = clash_check_from_asset_node(
-                collection=collection,
-                subject=subject,
-                storage=sync_storage,
-                revision=revision,
-                node=node,
-                options=clash_options,
-            )
-            if job.status != STATUS_RUNNING:
-                return
-            job.stage, job.progress = "upload", 0.95
-            sync_storage.put_bytes(derived_key, json.dumps(payload).encode("utf-8"), content_encoding="gzip")
-            job.result = payload
-            job.status, job.stage, job.progress = STATUS_DONE, "done", 1.0
-        except Exception as exc:  # noqa: BLE001 — the check's failure is data, not ours
-            if job.status != STATUS_RUNNING:
-                return
-            if job.cancel_event.is_set():
-                job.status, job.stage = STATUS_CANCELLED, "cancelled"
-                return
-            logger.exception("local clash_check_asset %s failed", job.job_id)
-            job.error = f"{type(exc).__name__}: {exc}"
-            job.stage = "error"
-            job.status = STATUS_ERROR
-            logger.debug("local clash_check_asset traceback:\n%s", traceback.format_exc())
-
-    _start_queued(job, _run, "local-clash-check-asset")
-    return job
-
-
-def start_clash_check_group(
-    *,
-    group: dict[str, Any],
-    token: str,
-    options: dict[str, Any],
-    derived_key: str,
-    storage: Any,
-    scope: Any,
-) -> LocalJob:
-    """Run a clash check over a named GROUP in a thread -- the queue-less twin of the worker's
-    ``clash_check_group`` kind, through the same ``ada.clash.group_model.clash_check_group``.
-
-    Every member's source is read here: files with this process's readers, published nodes with
-    their providers' concepts. A member whose provider is not installed is left out with a warning
-    naming it, the same as on a worker that cannot serve it.
-    """
-    from ada.clash import ClashOptions
-    from ada.clash.group_model import clash_check_group
-    from ada.comms.rest.worker import _SyncStorageFacade
-
-    sync_storage = _SyncStorageFacade(storage, scope, asyncio.get_running_loop())
-
-    job = LocalJob(
-        job_id=f"local-{uuid.uuid4().hex[:16]}",
-        plugin_id="clash_check",
-        scope_kind=getattr(scope, "kind", "shared"),
-        scope_id=getattr(scope, "id", None),
-        derived_key=derived_key,
-    )
-    registry.add(job)
-
-    def _run() -> None:
-        try:
-            job.stage, job.progress = "clash", 0.4
-            payload = clash_check_group(
-                group,
-                token=token,
-                options=ClashOptions.from_dict(options),
-                storage=sync_storage,
-            )
-            if job.status != STATUS_RUNNING:
-                return
-            job.stage, job.progress = "upload", 0.95
-            sync_storage.put_bytes(derived_key, json.dumps(payload).encode("utf-8"), content_encoding="gzip")
-            job.result = payload
-            job.status, job.stage, job.progress = STATUS_DONE, "done", 1.0
-        except Exception as exc:  # noqa: BLE001 — the check's failure is data, not ours
-            if job.status != STATUS_RUNNING:
-                return
-            if job.cancel_event.is_set():
-                job.status, job.stage = STATUS_CANCELLED, "cancelled"
-                return
-            logger.exception("local clash_check_group %s failed", job.job_id)
-            job.error = f"{type(exc).__name__}: {exc}"
-            job.stage = "error"
-            job.status = STATUS_ERROR
-            logger.debug("local clash_check_group traceback:\n%s", traceback.format_exc())
-
-    _start_queued(job, _run, "local-clash-check-group")
-    return job
-
-
-def start_clash_detail(
-    *,
-    result_key: str,
-    joint_ids: list[str],
-    spec_name: str,
-    options: dict[str, Any],
-    glb_key: "str | None",
-    derived_key: str,
-    storage: Any,
-    scope: Any,
-) -> LocalJob:
-    """Run a ``clash_detail`` in a thread. Same argument as ``start_clash_check``: a queue-less
-    viewer must be able to hand a group of joints to a BUILT-IN generator without a cluster.
-
-    An out-of-tree spec is never reachable here: ``get_registered`` raises before a job (and its
-    thread) is even started when this process never imported it, which on a single-node viewer
-    means it was never registered at all -- the caller gets a 501 naming the spec rather than a
-    job id that errors two polls later.
-    """
-    from ada.api.connections.spec import get_registered
-
-    try:
-        registered = get_registered(spec_name)
-    except KeyError as exc:
-        raise LookupError(
-            f"spec {spec_name!r} is not registered in this process -- a queue-less viewer can "
-            "only detail a joint with a spec it has itself imported (the built-ins always are)"
-        ) from exc
-
-    from ada.clash import ClashOptions, ClashResultError, parse_clash_result
-    from ada.clash.detail import build_detail, detail_progress, joints_by_id
-    from ada.comms.rest.converters.ada_load import _load_with_ada
-    from ada.core.file_system import new_temp_path
-
-    loop = asyncio.get_running_loop()
-
-    from ada.comms.rest.worker import _SyncStorageFacade
-
-    sync_storage = _SyncStorageFacade(storage, scope, loop)
-
-    job = LocalJob(
-        job_id=f"local-{uuid.uuid4().hex[:16]}",
-        plugin_id=spec_name,
-        scope_kind=getattr(scope, "kind", "shared"),
-        scope_id=getattr(scope, "id", None),
-        derived_key=derived_key,
-    )
-    registry.add(job)
-
-    def _run() -> None:
-        try:
-            job.stage, job.progress = "fetch", 0.10
-            raw = sync_storage.get_bytes(result_key)
-            cached = parse_clash_result(raw)
-            if not cached.source_key:
-                raise ClashResultError(f"{result_key}: clash result carries no source_key")
-            clash_options = ClashOptions.from_dict(cached.options)
-            job.stage, job.progress = "loading", 0.25
-            group = cached.provenance.get("group")
-            if isinstance(group, dict):
-                # A result over a named group: no one source to fetch, so the model is rebuilt the
-                # way the check built it -- which is what makes the ids reproduce.
-                from ada.clash.group_model import build_group_model
-
-                model = build_group_model(group, storage=sync_storage).model
-            else:
-                tmp = new_temp_path(suffix=pathlib.PurePosixPath(cached.source_key).suffix or None)
-                try:
-                    sync_storage.fetch_to_path(cached.source_key, tmp)
-                    model = _load_with_ada(tmp, tmp.suffix.lower())
-                finally:
-                    tmp.unlink(missing_ok=True)
-            by_id = joints_by_id(model, clash_options)
-            absent = [jid for jid in joint_ids if jid not in by_id]
-            if absent:
-                raise ValueError(
-                    "joint id(s) not reproducible from this source at these options: "
-                    f"{', '.join(absent)} -- the cached result and the source may have drifted apart"
-                )
-            if job.status != STATUS_RUNNING:
-                return
-
-            job.stage, job.progress = "detail", 0.55
-
-            # The worker's loop, not a copy of it: the two engines must not differ in what a
-            # builder receives (see `ada.clash.detail`).
-            def _report(stage: str, progress: float) -> None:
-                if job.status == STATUS_RUNNING:
-                    job.stage, job.progress = stage, progress
-
-            reporter = detail_progress(_report)
-            glb_bytes, stats = build_detail(
-                registered,
-                spec_name=spec_name,
-                joint_ids=joint_ids,
-                by_id=by_id,
-                gen_options=options,
-                on_progress=reporter,
-            )
-
-            if job.status != STATUS_RUNNING:
-                return
-            if glb_key:
-                reporter.upload("GLB", len(glb_bytes), index=0, count=2)
-                sync_storage.put_bytes(glb_key, glb_bytes, content_encoding="gzip")
-            reporter.upload("stats", index=1, count=2)
-            payload = stats
-            sync_storage.put_bytes(derived_key, json.dumps(payload).encode("utf-8"), content_encoding="gzip")
-            job.result = payload
-            job.status, job.stage, job.progress = STATUS_DONE, "done", 1.0
-        except Exception as exc:  # noqa: BLE001 — the detail's failure is data, not ours
-            if job.status != STATUS_RUNNING:
-                return
-            if job.cancel_event.is_set():
-                job.status, job.stage = STATUS_CANCELLED, "cancelled"
-                return
-            logger.exception("local clash_detail %s (%s) failed", job.job_id, spec_name)
-            job.error = f"{type(exc).__name__}: {exc}"
-            job.stage = "error"
-            job.status = STATUS_ERROR
-            logger.debug("local clash_detail traceback:\n%s", traceback.format_exc())
-
-    _start_queued(job, _run, f"local-clash-detail-{spec_name}", light=True)
-    return job
-
-
-def start_export_selection(
-    *,
-    source_key: "str | None",
-    options: dict[str, Any],
-    derived_key: str,
-    storage: Any,
-    scope: Any,
-) -> LocalJob:
-    """Write a selection as STEP/IFC in a thread -- the queue-less twin of the worker's
-    ``export_selection`` / ``export_selection_asset`` kinds (``formats/export_selection.py``).
-
-    ``source_key`` names a file this process reads; ``None`` means ``options`` names a published
-    node, whose provider reads its own format here -- and says so by name when it is not
-    installed. Either way the same leaf functions the worker calls do the work, so the file a
-    single-node viewer hands out is the one a cluster would.
-    """
-    from ada.comms.rest.selection_export import (
-        SELECTION_EXPORT_FORMATS,
-        SelectionExportError,
-        export_asset_selection,
-        export_source_selection,
-    )
-    from ada.comms.rest.worker import _SyncStorageFacade
-    from ada.core.file_system import new_temp_path
-
-    fmt = str(options.get("format") or "")
-    if fmt not in SELECTION_EXPORT_FORMATS:
-        raise LookupError(f"unsupported export format {fmt!r} (expected one of {sorted(SELECTION_EXPORT_FORMATS)})")
-
-    sync_storage = _SyncStorageFacade(storage, scope, asyncio.get_running_loop())
-
-    job = LocalJob(
-        job_id=f"local-{uuid.uuid4().hex[:16]}",
-        plugin_id="export_selection",
-        scope_kind=getattr(scope, "kind", "shared"),
-        scope_id=getattr(scope, "id", None),
-        derived_key=derived_key,
-    )
-    registry.add(job)
-
-    def _run() -> None:
-        out_path = new_temp_path(suffix=SELECTION_EXPORT_FORMATS[fmt])
-        src = new_temp_path(suffix=pathlib.PurePosixPath(source_key).suffix or None) if source_key else None
-        try:
-            job.stage, job.progress = "export", 0.3
-            element = options.get("element") or None
-            path = options.get("path") or ()
-            export_options = options.get("export_options")
-            if source_key is not None:
-                sync_storage.fetch_to_path(source_key, src)
-                export_source_selection(src, fmt, out_path, element=element, path=path, export_options=export_options)
-            else:
-                export_asset_selection(
-                    collection=str(options.get("collection") or ""),
-                    subject=str(options.get("subject") or ""),
-                    storage=sync_storage,
-                    fmt=fmt,
-                    out_path=out_path,
-                    revision=options.get("revision") or None,
-                    node=options.get("node") or None,
-                    element=element,
-                    path=path,
-                    export_options=export_options,
-                )
-            if job.status != STATUS_RUNNING:
-                return
-            job.stage, job.progress = "upload", 0.9
-            # Identity, not gzip: the blob GET must hand the browser a file it can save as is.
-            # Streamed from disk, never read whole.
-            sync_storage.put_path(derived_key, out_path)
-            job.status, job.stage, job.progress = STATUS_DONE, "done", 1.0
-        except Exception as exc:  # noqa: BLE001 — the export's failure is data, not ours
-            if job.status != STATUS_RUNNING:
-                return
-            if job.cancel_event.is_set():
-                job.status, job.stage = STATUS_CANCELLED, "cancelled"
-                return
-            job.status = STATUS_ERROR
-            job.stage = "error"
-            if isinstance(exc, SelectionExportError):
-                # The selection's own problem, worded for the user who made it.
-                job.error = str(exc)
-                return
-            logger.exception("local export_selection %s failed", job.job_id)
-            job.error = f"{type(exc).__name__}: {exc}"
-            logger.debug("local export_selection traceback:\n%s", traceback.format_exc())
-        finally:
-            out_path.unlink(missing_ok=True)
-            if src is not None:
-                src.unlink(missing_ok=True)
-
-    _start_queued(job, _run, "local-export-selection")
     return job
 
 
@@ -1774,93 +1298,6 @@ def start_asset_download(
     return job
 
 
-def start_export_selection_group(
-    *,
-    options: dict[str, Any],
-    derived_key: str,
-    storage: Any,
-    scope: Any,
-) -> LocalJob:
-    """Write a group's members as one STEP/IFC in a thread -- the queue-less twin of the worker's
-    ``export_selection_group`` kind, through the same ``export_group_selection``."""
-    from ada.comms.rest.selection_export import (
-        EXPORT_LOG_SUFFIX,
-        SELECTION_EXPORT_FORMATS,
-        SelectionExportError,
-        export_group_selection,
-        failure_log,
-    )
-    from ada.comms.rest.worker import _SyncStorageFacade
-    from ada.core.file_system import new_temp_path
-
-    fmt = str(options.get("format") or "")
-    if fmt not in SELECTION_EXPORT_FORMATS:
-        raise LookupError(f"unsupported export format {fmt!r} (expected one of {sorted(SELECTION_EXPORT_FORMATS)})")
-    group = options.get("group")
-    if not isinstance(group, dict) or not group.get("members"):
-        raise LookupError("export_selection_group needs 'group' in its options")
-    geometry_provider = options.get("geometry_provider") or None
-
-    sync_storage = _SyncStorageFacade(storage, scope, asyncio.get_running_loop())
-
-    job = LocalJob(
-        job_id=f"local-{uuid.uuid4().hex[:16]}",
-        plugin_id="export_selection",
-        scope_kind=getattr(scope, "kind", "shared"),
-        scope_id=getattr(scope, "id", None),
-        derived_key=derived_key,
-    )
-    registry.add(job)
-
-    def _run() -> None:
-        out_path = new_temp_path(suffix=SELECTION_EXPORT_FORMATS[fmt])
-        try:
-            job.stage, job.progress = "export", 0.3
-            warnings = export_group_selection(
-                group,
-                storage=sync_storage,
-                fmt=fmt,
-                out_path=out_path,
-                geometry_provider=geometry_provider,
-                export_options=options.get("export_options"),
-            )
-            if job.status != STATUS_RUNNING:
-                return
-            job.stage, job.progress = "upload", 0.9
-            sync_storage.put_path(derived_key, out_path)
-            report = {"geometry_provider": geometry_provider, "members": len(group["members"]), "warnings": warnings}
-            sync_storage.put_bytes(f"{derived_key}{EXPORT_LOG_SUFFIX}", json.dumps(report).encode("utf-8"))
-            job.status, job.stage, job.progress = STATUS_DONE, "done", 1.0
-        except Exception as exc:  # noqa: BLE001 — the export's failure is data, not ours
-            if job.status != STATUS_RUNNING:
-                return
-            if job.cancel_event.is_set():
-                job.status, job.stage = STATUS_CANCELLED, "cancelled"
-                return
-            if isinstance(exc, SelectionExportError):
-                report = {"geometry_provider": geometry_provider, "members": len(group["members"]), "warnings": []}
-                doc = failure_log(report, exc)
-                if doc is not None:
-                    # Before the job reads as failed, as the worker's handler does.
-                    try:
-                        sync_storage.put_bytes(f"{derived_key}{EXPORT_LOG_SUFFIX}", json.dumps(doc).encode("utf-8"))
-                    except Exception:  # noqa: BLE001 - the sentence still says what failed
-                        logger.warning("local export_selection_group %s: no failure log", job.job_id, exc_info=True)
-                job.error = str(exc)
-                job.status, job.stage = STATUS_ERROR, "error"
-                return
-            job.status = STATUS_ERROR
-            job.stage = "error"
-            logger.exception("local export_selection_group %s failed", job.job_id)
-            job.error = f"{type(exc).__name__}: {exc}"
-            logger.debug("local export_selection_group traceback:\n%s", traceback.format_exc())
-        finally:
-            out_path.unlink(missing_ok=True)
-
-    _start_queued(job, _run, "local-export-selection-group")
-    return job
-
-
 def start_simulation_run(
     *,
     provider_id: str,
@@ -1906,7 +1343,7 @@ def start_simulation_run(
 
     def _on_progress(fraction: float, stage: str) -> None:
         # Below 1.0 until the run has ended: only the final status says it is over.
-        job.stage, job.progress = stage or "running", min(fraction, 0.99)
+        _apply_update(job, {"stage": stage or "running", "progress": min(fraction, 0.99)})
 
     def _on_artefacts(artefacts: list[dict], complete: bool) -> None:
         job.artefacts_ready = {"artefacts": artefacts, "complete": complete}
@@ -1932,20 +1369,21 @@ def start_simulation_run(
                 return
             outcome = finished.get("status")
             if outcome == RUN_DONE:
-                job.status, job.stage, job.progress = STATUS_DONE, "done", 1.0
+                _apply_update(job, {"status": STATUS_DONE, "stage": "done", "progress": 1.0})
             elif outcome == RUN_CANCELLED:
-                job.status, job.stage = STATUS_CANCELLED, "cancelled"
+                _apply_update(job, {"status": STATUS_CANCELLED, "stage": "cancelled"})
             else:
-                job.status, job.stage = STATUS_ERROR, "error"
-                job.error = str(finished.get("error") or "the run failed")
+                _apply_update(
+                    job,
+                    {"error": str(finished.get("error") or "the run failed"), "status": STATUS_ERROR, "stage": "error"},
+                )
         except Exception as exc:  # noqa: BLE001 — the run's failure is data, not ours
             # Not the provider failing (``execute_run`` reports that in the record): the record
             # could not be read or written.
             if job.status != STATUS_RUNNING:
                 return
             logger.exception("local simulation run %s (%s) failed", run_id, provider_id)
-            job.status, job.stage = STATUS_ERROR, "error"
-            job.error = f"{type(exc).__name__}: {exc}"
+            _apply_update(job, {"error": f"{type(exc).__name__}: {exc}", "status": STATUS_ERROR, "stage": "error"})
             if record is not None:
                 try:
                     failed = {**record, "status": RUN_ERROR, "stage": "error", "error": job.error}

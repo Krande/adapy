@@ -8,6 +8,24 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { TRACE_COLORS } from "@/utils/partition/cellColours";
+import { traceModeOf } from "@/utils/partition/traceView";
+
+/** The trace modes' legend: picked, touched, the rest. */
+function TraceLegend() {
+  const items: [string, string][] = [[TRACE_COLORS.picked, "picked"], [TRACE_COLORS.touched, "touched"], [TRACE_COLORS.rest, "not touched"]];
+  return (
+    <span className="flex gap-3 text-xs">
+      {items.map(([c, l]) => (
+        <span key={l} className="flex items-center gap-1">
+          <span className="inline-block w-2.5 h-2.5 rounded-sm" style={{ background: c }} />
+          {l}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 import { usePerfStore } from "@/state/perfStore";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import { useFaceOpsStore } from "@/state/partition/faceOpsStore";
@@ -147,7 +165,7 @@ export default function PaneStage({ editable }: { editable: boolean }) {
         <PartitionPanes />
       </div>
       <div ref={bottom} className="pointer-events-auto shrink-0 px-2 py-0.5 bg-gray-900/90 border-t border-gray-700" data-testid="partition-legend">
-        {colourBy === "check" ? <CheckLegend /> : <TechniqueLegend />}
+        {colourBy === "check" ? <CheckLegend /> : traceModeOf(colourBy) ? <TraceLegend /> : <TechniqueLegend />}
       </div>
       {menu ? <IgnoreMenu x={menu.x} y={menu.y} face={menu.face ?? null} cell={menu.cell ?? null} onClose={() => setMenu(null)} /> : null}
       <FaceOpsDialog />
