@@ -40,6 +40,8 @@ export default defineConfig({
                 manualChunks: {
                     three: ['three', 'camera-controls', 'urdf-loader'],
                     react: ['react', 'react-dom'],
+                    tree: ['react-arborist', 'dnd-core', 'react-dnd-html5-backend'],
+                    data: ['flatbuffers', 'pako', 'dexie'],
                 },
             },
         },

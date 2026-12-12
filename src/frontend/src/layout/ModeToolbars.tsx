@@ -19,7 +19,7 @@
 // toolbar; there is no group for them.
 
 import React from "react";
-import {useStore} from "zustand";
+import {useShallow} from "zustand/react/shallow";
 
 import {sessionResultNSteps, useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {useModelState} from "@/state/modelState";
@@ -146,8 +146,8 @@ const AXIS_LABELS = ["X", "Y", "Z"] as const;
 /** Section planes: one per axis, on / off, flip, the gizmo, the position along the axis (slid or
  *  typed, in model coordinates: utils/scene/sectionOffset), remove all. */
 export function SectionToolbar({className = BAR}: {className?: string}) {
-  // Re-render on every change to the planes, to the model on screen (either viewport's) and to where it is placed.
-  useStore(useSectionStore);
+  // Re-render only when planes or activeId change (plus model bounds/placement).
+  useSectionStore(useShallow((s) => ({planes: s.planes, activeId: s.activeId})));
   useModelState((s) => s.boundingBox);
   useNativeViewport((s) => s.model);
   const shift = useSceneFrameStore((s) => s.offset);
@@ -305,16 +305,6 @@ export function MassToolbar({className = BAR}: {className?: string}) {
   );
 }
 
-/** Re-render when anything the builder's buttons show changes (the model, history, compile, the tools, the view). */
-function useBuilderKey(): void {
-  useCellBuilderStore(
-    (s) =>
-      `${s.active?.name ?? ""}|${s.active?.revision ?? ""}|${s.dirty}|${s.past.length}|${s.future.length}|${s.compileJob?.status ?? ""}|${s.committing}` +
-      `|${s.mode}|${s.gizmoMode}|${s.repMode}|${s.superimpose}|${s.sideBySide}|${s.selection?.cellId ?? ""}` +
-      `|${s.openingTypes.length}|${s.equipmentTypes.length}|${s.selectedOpeningType ?? ""}|${s.selectedEquipmentType ?? ""}|${Object.keys(s.cells).length}`,
-  );
-}
-
 /** The label of the type `slug` among `types`, null when none is picked (or the pick is gone from the list). */
 function pickedTypeLabel(types: {slug: string; name: string; origin: string}[], slug: string | null): string | null {
   return typePickerItems(types).find((t) => t.slug === slug)?.label ?? null;
@@ -326,11 +316,20 @@ function pickedTypeLabel(types: {slug: string; name: string; origin: string}[], 
  * while none is picked yet). Equipment's picker also seats a piece onto or into an existing cell.
  */
 export function BuilderPlacementTools() {
-  useBuilderKey();
+  const {openingTypes, equipmentTypes, selectedOpeningType, selectedEquipmentType, hasCells} = useCellBuilderStore(
+    useShallow((s) => ({
+      openingTypes: s.openingTypes,
+      equipmentTypes: s.equipmentTypes,
+      selectedOpeningType: s.selectedOpeningType,
+      selectedEquipmentType: s.selectedEquipmentType,
+      hasCells: Object.values(s.cells).some((c) => c.kind === "cell"),
+    })),
+  );
+  // Also subscribe to mode/active so command buttons reflect active placement tool.
+  useCellBuilderStore((s) => `${s.active?.modelId ?? ""}|${s.mode}`);
   const s = useCellBuilderStore.getState();
-  const hasCells = Object.values(s.cells).some((c) => c.kind === "cell");
-  const opening: SplitButtonItem[] = s.openingTypes.length
-    ? typePickerItems(s.openingTypes).map((t) => ({
+  const opening: SplitButtonItem[] = openingTypes.length
+    ? typePickerItems(openingTypes).map((t) => ({
         key: t.key,
         label: t.label,
         onClick: () => {
@@ -340,8 +339,8 @@ export function BuilderPlacementTools() {
       }))
     : [{key: "none", label: "No opening types", disabled: true, onClick: () => {}}];
   const equipment: SplitButtonItem[] = [
-    ...(s.equipmentTypes.length
-      ? typePickerItems(s.equipmentTypes).map((t) => ({
+    ...(equipmentTypes.length
+      ? typePickerItems(equipmentTypes).map((t) => ({
           key: t.key,
           label: t.label,
           title: "Place this type at the cursor",
@@ -355,7 +354,7 @@ export function BuilderPlacementTools() {
       key: "insert",
       label: "Insert onto/into cell…",
       separatorBefore: true,
-      disabled: !hasCells || s.equipmentTypes.length === 0,
+      disabled: !hasCells || equipmentTypes.length === 0,
       title: hasCells ? "Seat the picked type on a cell's floor or roof, centred on its footprint" : "Add a cell first",
       onClick: () => {
         // The insert flow builds the picked type; the first when none is picked yet.
@@ -371,13 +370,13 @@ export function BuilderPlacementTools() {
       <SplitButton
         id={ID.builderAddOpening}
         items={opening}
-        chosen={pickedTypeLabel(s.openingTypes, s.selectedOpeningType)}
+        chosen={pickedTypeLabel(openingTypes, selectedOpeningType)}
         menuHeader={<span className="font-medium text-gray-200">Opening type</span>}
       />
       <SplitButton
         id={ID.builderAddEquipment}
         items={equipment}
-        chosen={pickedTypeLabel(s.equipmentTypes, s.selectedEquipmentType)}
+        chosen={pickedTypeLabel(equipmentTypes, selectedEquipmentType)}
         menuHeader={<span className="font-medium text-gray-200">Equipment type</span>}
       />
     </div>
@@ -386,7 +385,7 @@ export function BuilderPlacementTools() {
 
 /** The move, rotate and resize gizmos on the selected component (the G, R and S keys). */
 export function BuilderGizmoTools() {
-  useBuilderKey();
+  useCellBuilderStore((s) => `${s.gizmoMode}|${s.selection?.cellId ?? ""}`);
   return (
     <div className={BAR} role="group" aria-label="Gizmos" data-builder-tools="gizmo">
       <CommandButton id={ID.builderTranslate} />
@@ -398,7 +397,7 @@ export function BuilderGizmoTools() {
 
 /** What the builder shows: the topology, the simulation or the detail model; the result over or beside the topology. */
 export function BuilderViewTools() {
-  useBuilderKey();
+  useCellBuilderStore((s) => `${s.repMode}|${s.superimpose}|${s.sideBySide}|${s.active?.modelId ?? ""}`);
   return (
     <div className={BAR} role="group" aria-label="Model view" data-builder-tools="view">
       <CommandButton id={ID.builderRepTopology}>
@@ -425,11 +424,9 @@ export function BuilderViewTools() {
  * `kindVisibilityStore`, never the per-item hidden set, and vice versa.
  */
 export function BuilderShowTools() {
-  useBuilderKey();
-  const cells = useCellBuilderStore.getState().cells;
-  const refs = useCellBuilderStore.getState().refs;
+  const {cells, refs} = useCellBuilderStore(useShallow((s) => ({cells: s.cells, refs: s.refs})));
   const kindVisibility = useKindVisibilityStore((s) => s.kindVisibility);
-  const toggles = kindToggles(cells, Object.values(refs));
+  const toggles = React.useMemo(() => kindToggles(cells, Object.values(refs)), [cells, refs]);
   if (!toggles.length) return null;
   return (
     <div className={BAR} role="group" aria-label="Show" data-builder-tools="show">
@@ -461,19 +458,27 @@ export function BuilderShowTools() {
  * greyed with its reason when the model is read-only, the connection cannot compile, or there is nothing to do.
  */
 export function BuilderToolbar({className = BAR}: {className?: string}) {
-  useBuilderKey();
-  const s = useCellBuilderStore.getState();
-  const loaded = s.active !== null || hasEmbeddedDoc(s);
+  const {active, dirty, compileStatus, committing, loaded} = useCellBuilderStore(
+    useShallow((s) => ({
+      active: s.active,
+      dirty: s.dirty,
+      compileStatus: s.compileJob?.status ?? "",
+      committing: s.committing,
+      loaded: s.active !== null || hasEmbeddedDoc(s),
+    })),
+  );
+  // Undo/redo disabled state depends on past/future length.
+  useCellBuilderStore((s) => `${s.past.length}|${s.future.length}`);
   return (
     <div className={className} role="group" aria-label="Procedural builder" data-mode-toolbar="build">
-      <span className="mr-1 max-w-48 truncate font-semibold" data-builder-model="" title={s.active?.modelId ?? undefined}>
-        {s.active ? `${s.active.name} r${s.active.revision}` : loaded ? "Model from the scene (read-only)" : "No procedural model"}
+      <span className="mr-1 max-w-48 truncate font-semibold" data-builder-model="" title={active?.modelId ?? undefined}>
+        {active ? `${active.name} r${active.revision}` : loaded ? "Model from the scene (read-only)" : "No procedural model"}
       </span>
-      {isSequenceModel(s.active) ? (
+      {isSequenceModel(active) ? (
         <span className="mr-1 whitespace-nowrap text-lime-400" data-builder-replaying="" title={SEQUENCE_REPLAY_REFUSAL}>
           replaying, read-only
         </span>
-      ) : s.dirty && (
+      ) : dirty && (
         <span className="mr-1 whitespace-nowrap text-amber-400" data-builder-dirty="">
           unsaved
         </span>
@@ -485,11 +490,11 @@ export function BuilderToolbar({className = BAR}: {className?: string}) {
       <CommandButton id={ID.builderRedo} />
       {DIVIDER}
       <CommandButton id={ID.builderCompile}>
-        <span className="ml-1">{s.compileJob?.status === "queued" || s.compileJob?.status === "running" ? "Compiling…" : "Compile"}</span>
+        <span className="ml-1">{compileStatus === "queued" || compileStatus === "running" ? "Compiling…" : "Compile"}</span>
       </CommandButton>
       <CommandButton id={ID.builderCompileBrowser} label="Compile in browser (WASM)" />
       <CommandButton id={ID.builderCommit}>
-        <span className="ml-1">{s.committing ? "Committing…" : "Commit"}</span>
+        <span className="ml-1">{committing ? "Committing…" : "Commit"}</span>
       </CommandButton>
       {DIVIDER}
       <CommandButton id={ID.builderClose} />

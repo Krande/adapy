@@ -27,7 +27,7 @@ export interface FolderRowProps {
     /** Shared with the right-click context menu — built once by the
      * parent so kebab and context menu never diverge. Empty array
      * hides the kebab. */
-    menuItems: KebabMenuItem[];
+    menuItems: KebabMenuItem[] | (() => KebabMenuItem[]);
     onOpenContextMenu?: (e: React.MouseEvent) => void;
     /** Drop handler for in-panel moves + OS-file uploads into this
      * folder. Hover highlight is local state. */
@@ -149,7 +149,7 @@ const FolderRow: React.FC<FolderRowProps> = ({
             <span className="text-[10px] text-gray-400 shrink-0">
                 {isPending ? "empty" : fileCount}
             </span>
-            {menuItems.length > 0 && (
+            {(typeof menuItems === "function" || menuItems.length > 0) && (
                 <span
                     className="shrink-0"
                     onClick={(e) => e.stopPropagation()}
