@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 675599ce927026189e428a3c0d7a1b4b52b3a5369b5eef4f4095e03364df22b1
-bundle-sha256 b0ec9eda555eb53a87faa7e51c6a1abbe573db29166c98e957d7e4a6ea352074
+inputs-sha256 0ef8df037c46ffd0327c7251325097b30f7cb02d7819c51151e57cc1f0763d69
+bundle-sha256 20df394637bb874bdf2b0fc320a829d942f1955de223fd7a993ee571f6c6c3bc
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -435,7 +435,7 @@ src/frontend/src/components/settings/SettingsPanel.tsx 205875473ae568933cb93c015
 src/frontend/src/components/settings/settingsSections.tsx 50f582bb31f08d2887c2af766d8f2045c5167f77
 src/frontend/src/components/settings/settingsTab.ts 8477229218c37ab00020f6137ffde3ffcb6cf2c9
 src/frontend/src/components/simulation/AnimationExportButton.tsx 439871b93af8e802b97da670185eb8dc53ba1b99
-src/frontend/src/components/simulation/FeaCompareStage.tsx a83f7990f5b0b1ab8b3271761631c2a6d2cd15fc
+src/frontend/src/components/simulation/FeaCompareStage.tsx 820a430945d7cb39aa69f02f29486ee06117cbf6
 src/frontend/src/components/simulation/FeaResultTimeline.tsx fcb42c8dac6cb9a313bf97a3c11a9d6113dca028
 src/frontend/src/components/simulation/FeaRunSelector.tsx 15b8b1d1d84d71ffacad98bdf972d4f6c5110e4d
 src/frontend/src/components/simulation/FemConceptsPanel.tsx e19718ccad4ba40f24c23e0917582ecd95b308cd
@@ -537,7 +537,7 @@ src/frontend/src/components/viewer/ProceduralFollowerController.tsx d59a9ff3a1f4
 src/frontend/src/components/viewer/RenderRecordingHud.tsx cff70d1a8768fd866b6efafabe498a919d0572d2
 src/frontend/src/components/viewer/RequestDesignGeometryButton.tsx 87ce30bf0b43f6428941c6c058af33f8377f6025
 src/frontend/src/components/viewer/SceneAnnotationsController.tsx 76e23247782b047f8d8ca2765b3a6b7fa93db4a5
-src/frontend/src/components/viewer/SectionPlanesController.tsx b2a3fac70badede5bf2b5003bd2998fd9c414ec8
+src/frontend/src/components/viewer/SectionPlanesController.tsx aee863fd4a84c8d232748bebc82bb978d789e31b
 src/frontend/src/components/viewer/SpaceMouseConnectChip.tsx 8b7d08eaded37e615320b44d3c1e650690316d36
 src/frontend/src/components/viewer/ThreeCanvas.tsx e63861ab3de270dd4f8e6f174d95949dfbab70f6
 src/frontend/src/components/viewer/TypeIconController.tsx fafde94ccda75f0cfdd7311fa950653db3b5d01e
@@ -1745,7 +1745,7 @@ src/frontend/src/viewport/native/nativeViewportHistory.ts 84f53000bb879c6929042b
 src/frontend/src/viewport/native/nodePlacement.ts c41034464a0fd19af49620b4317e8274b730210c
 src/frontend/src/viewport/native/orientationGizmo.ts b4de3350f4d4c3de540c559ac2143f910676487b
 src/frontend/src/viewport/native/resultObjects.ts 20f35c7825afcf93211935b40343c166d63c0f47
-src/frontend/src/viewport/native/sectionGizmo.ts e3ff464a25238886408ee822a59000b8de34e570
+src/frontend/src/viewport/native/sectionGizmo.ts b8cb282334e114c079c64fd78af3f52284850734
 src/frontend/src/viewport/native/viewPose.ts 72050c821844215f43d875180dee9cd424e2bd3a
 src/frontend/src/viewport/nullRenderer.ts f000d1ceac7645e6992b39f1b37497053beb3eeb
 src/frontend/src/viewport/pickThroughTransparency.ts d2c4c2cb211084e87c0dc5c8445fdce65d1134dc
