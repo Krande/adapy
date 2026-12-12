@@ -9,7 +9,7 @@ import { coplanarFaces, diagnostics, facesBetweenCells, growByAngle, neighbourCe
 import { locatorOf } from "@/topo/model";
 import { refKey, type TopoKind, type TopoRef } from "@/topo/ref";
 import { useTopoSelection } from "@/topo/selectionStore";
-import { adjacency, assetName, copyReference, elementReferenceLine, entityId, fmtPoint } from "@/utils/partition/reference";
+import { adjacency, assetName, copyReference, elementReferenceLine, entityId, fmtPoint, shortBodyName } from "@/utils/partition/reference";
 import { MeshElementCard } from "@/components/info_box_selected_object/coreSections/partitionElement";
 import { TECHNIQUE_LABELS } from "@/utils/partition/technique";
 import { OUTCOME_SOURCE_LABELS } from "@/utils/partition/cellOutcome";
@@ -23,12 +23,16 @@ const btn = "px-2 py-0.5 rounded border border-gray-600 hover:border-gray-400 ho
 /** The selection's reference text, or null with nothing selected. */
 export function selectionReference(): string | null {
   const s = usePartitionStore.getState();
-  const sel = useTopoSelection.getState().items;
+  const { items: sel, primary } = useTopoSelection.getState();
   if (!s.index || !s.key) return null;
+  const compact = s.compactRefs;
+  // Solids picked directly in the Input or Adjusted pane (no primary partition cell/face/edge/vertex).
+  if (s.inputSelection.length > 0 && !primary && !s.selectedElement) {
+    return s.inputSelection.map((n) => (compact ? shortBodyName(n) : n)).join("\n");
+  }
   const mine = sel.filter((r) => r.owner === s.index!.model.owner);
   const it = s.inputTopo;
   const at = s.adjustedTopo;
-  const compact = s.compactRefs;
   const input = [
     ...(it ? sel.filter((r) => r.owner === it.owner).map((r) => inputReferenceLine(it, r, compact)) : []),
     ...(at ? sel.filter((r) => r.owner === at.owner).map((r) => inputReferenceLine(at, r, compact)) : []),
@@ -91,6 +95,7 @@ export default function QueryPanel() {
   const compactRefs = usePartitionStore((s) => s.compactRefs);
   const setCompactRefs = usePartitionStore((s) => s.setCompactRefs);
   const selectedElement = usePartitionStore((s) => s.selectedElement);
+  const inputSelection = usePartitionStore((s) => s.inputSelection);
   const [copied, setCopied] = useState<string | null>(null);
   const [angle, setAngle] = useState("20");
   const [find, setFind] = useState("");
@@ -117,7 +122,11 @@ export default function QueryPanel() {
     <div className="flex flex-col gap-2 p-2 text-xs" data-testid="partition-query">
       <div className="flex items-center gap-2">
         <span className="font-semibold">Query</span>
-        <span className="text-gray-400">{items.filter((r) => r.owner === owner || r.owner === inputTopo?.owner || r.owner === adjustedTopo?.owner).length} selected</span>
+        <span className="text-gray-400">
+          {inputSelection.length && !primary && !selectedElement
+            ? `${inputSelection.length} selected`
+            : `${items.filter((r) => r.owner === owner || r.owner === inputTopo?.owner || r.owner === adjustedTopo?.owner).length} selected`}
+        </span>
         <label
           className="ml-auto flex items-center gap-1 text-[11px] text-gray-300 cursor-pointer select-none"
           title="Use shortened reference identifiers (strips long prefixes, build hash, and extra metadata)"
@@ -133,7 +142,7 @@ export default function QueryPanel() {
         </label>
         <button
           className={btn}
-          disabled={!selectedElement && !items.some((r) => r.owner === owner || r.owner === inputTopo?.owner || r.owner === adjustedTopo?.owner)}
+          disabled={!selectedElement && !inputSelection.length && !items.some((r) => r.owner === owner || r.owner === inputTopo?.owner || r.owner === adjustedTopo?.owner)}
           onClick={() => void copySelectionReference().then(setCopied)}
           title="Copy a reference to the selection (Ctrl+Shift+C)"
           data-testid="copy-reference"

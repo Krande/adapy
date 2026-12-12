@@ -966,7 +966,7 @@ function onStudioSelection(vp: ViewportApi): void {
   if (!s.selectIgnored && plates.some((n) => isIgnored(ignored, n))) {
     const keep = vp.selection().filter((ref) => {
       const { name, sourceName } = describeObject(ref.model, ref.id);
-      return !(sourceName === shown!.sources.input && name && isIgnored(ignored, name));
+      return !((sourceName === shown!.sources.input || sourceName === shown!.sources.adjusted) && name && isIgnored(ignored, name));
     });
     link.write(() => quietly(() => (keep.length ? vp.setSelection(keep) : vp.clearSelection())));
     for (let i = plates.length - 1; i >= 0; i--) if (isIgnored(ignored, plates[i])) plates.splice(i, 1);
@@ -1479,16 +1479,30 @@ function hookBoxSelect(vp: ViewportApi): () => void {
 }
 
 /** A click whose press the box selection took (Shift held, never moved): what the view's own click
- *  would do -- the topology's pick first (`topoClick`), else the object under the pointer, added to
- *  the selection. Modifiers come from the event itself. */
+ *  would do -- the topology's pick first (`topoClick`), else the object under the pointer, toggled
+ *  into the selection when additive. Modifiers come from the event itself. */
 async function shiftClick(vp: ViewportApi, view: HTMLElement, up: PointerEvent, add: boolean): Promise<void> {
   const r = view.getBoundingClientRect();
   const x = up.clientX - r.left;
   const y = up.clientY - r.top;
+  lastPressAdditive = add;
   if (topoClick(vp, x, y, add, up.altKey)) return;
   const ref = (await vp.surfaceAt?.(x, y))?.ref ?? null;
-  if (ref) vp.setSelection([ref], { add });
-  else if (!add) vp.clearSelection();
+  if (ref) {
+    if (add) {
+      const cur = vp.selection();
+      const exists = cur.some((c) => c.model === ref.model && c.id === ref.id);
+      if (exists) {
+        const rest = cur.filter((c) => !(c.model === ref.model && c.id === ref.id));
+        if (rest.length) vp.setSelection(rest);
+        else vp.clearSelection();
+      } else {
+        vp.setSelection([ref], { add: true });
+      }
+    } else {
+      vp.setSelection([ref]);
+    }
+  } else if (!add) vp.clearSelection();
   notifyViewportPick({ ref, point: null });
 }
 
