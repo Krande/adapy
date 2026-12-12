@@ -274,3 +274,11 @@ export async function putFeaSetup(runId: string, body: Record<string, unknown>):
   if (!r.ok) throw new Error(`partition feed fea-setup save: ${r.status}`);
   return (await r.json()) as { path: string };
 }
+
+/** Read the latest FEA solve summary (metrics + uploaded .odb/.rmed storage keys) for `runId`; null when absent. */
+export async function getFeaSolveSummary(runId: string): Promise<Record<string, unknown> | null> {
+  const r = await authedFetch(`${base()}/runs/${encodeURIComponent(runId)}/fea-solve-summary`);
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`partition feed fea-solve-summary: ${r.status}`);
+  return (await r.json()) as Record<string, unknown>;
+}

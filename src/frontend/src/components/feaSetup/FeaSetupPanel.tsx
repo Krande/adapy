@@ -8,11 +8,16 @@ import React, { useEffect, useMemo, useState } from "react";
 
 import FeedBar from "@/components/partition/FeedBar";
 import { LocalBridgePrompt } from "@/components/localBridge/LocalBridge";
+import { Mode } from "@/layout/modes";
+import { setShellMode } from "@/layout/shellModes";
+import type { ScopeUrl } from "@/services/api/client";
+import { filesApi } from "@/services/api/files";
 import { localBridgeApi, type BridgeRequest } from "@/services/api/localBridge";
 import { actionEnablement, findAction, lastFraction, statusText } from "@/services/localBridge/logic";
-import { feedRunOf, getFeaSetup, putFeaSetup } from "@/services/partitionFeed";
+import { feedRunOf, getFeaSetup, getFeaSolveSummary, putFeaSetup } from "@/services/partitionFeed";
 import { useLocalBridgePolling, useLocalBridgeStore } from "@/state/localBridgeStore";
 import { usePartitionStore } from "@/state/partition/partitionStore";
+import { currentScope } from "@/utils/systems/systems";
 import {
   buildMasterFromSelection,
   buildTargetFromSelection,
@@ -813,7 +818,17 @@ interface SolverStepSummary {
 interface SolverRunSummary {
   solve_s?: number;
   total_s?: number;
+  storage_key?: string;
+  scope?: string;
+  size_bytes?: number;
   steps?: SolverStepSummary[];
+}
+
+interface FeaSolveResult {
+  scope?: string;
+  abaqus?: SolverRunSummary;
+  code_aster?: SolverRunSummary;
+  comparison?: Record<string, number | number[]>;
 }
 
 function LocalBridgeSolveCard() {
@@ -825,8 +840,25 @@ function LocalBridgeSolveCard() {
   const [solver, setSolver] = useState<"both" | "abaqus" | "code_aster">("both");
   const [cpus, setCpus] = useState(8);
   const [req, setReq] = useState<BridgeRequest | null>(null);
+  const [savedSummary, setSavedSummary] = useState<FeaSolveResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [openingKey, setOpeningKey] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  // Auto-load any previously saved solve summary (including uploaded .odb / .rmed keys) for this run.
+  useEffect(() => {
+    setSavedSummary(null);
+    if (!runId) return;
+    let cancelled = false;
+    void getFeaSolveSummary(runId)
+      .then((doc) => {
+        if (!cancelled && doc) setSavedSummary(doc as unknown as FeaSolveResult);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [runId]);
 
   const action = "ada.fea.solve";
   const enable = actionEnablement(clients, bridgeErr, action, runId ? null : "Open a partition feed run first");
@@ -843,7 +875,8 @@ function LocalBridgeSolveCard() {
       fea.markSaved("Saved before solve");
 
       const hit = findAction(clients, action);
-      const started = await localBridgeApi.run(action, { run_id: runId, solver, cpus }, hit?.client.client_id);
+      const scope = currentScope() || "shared";
+      const started = await localBridgeApi.run(action, { run_id: runId, scope, upload_results: true, solver, cpus }, hit?.client.client_id);
       setReq(started);
 
       let after = started.next;
@@ -856,7 +889,8 @@ function LocalBridgeSolveCard() {
         setReq({ ...cur, events });
       }
       if (cur.status === "done") {
-        useFeaSetupStore.getState().setNote(`Local FEA solve (${solver}) finished`);
+        if (cur.result) setSavedSummary(cur.result as unknown as FeaSolveResult);
+        useFeaSetupStore.getState().setNote(`Local FEA solve (${solver}) finished and uploaded results`);
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
@@ -865,11 +899,31 @@ function LocalBridgeSolveCard() {
     }
   };
 
-  const result = req?.result as {
-    abaqus?: SolverRunSummary;
-    code_aster?: SolverRunSummary;
-    comparison?: Record<string, number | number[]>;
-  } | null;
+  const openInResults = async (storageKey: string) => {
+    setErr(null);
+    setOpeningKey(storageKey);
+    try {
+      setShellMode(Mode.FemResults);
+      const { load_fea_with_defaults } = await import("@/utils/scene/handlers/load_fea_streaming");
+      await load_fea_with_defaults(storageKey);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setOpeningKey(null);
+    }
+  };
+
+  const downloadResult = async (scope: string, storageKey: string) => {
+    setErr(null);
+    try {
+      const name = storageKey.split("/").pop() || "result";
+      await filesApi.downloadBlob(scope as ScopeUrl, storageKey, name);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const result = (req?.result as unknown as FeaSolveResult | null) ?? savedSummary;
   const frac = req ? lastFraction(req.events) : null;
 
   return (
@@ -953,16 +1007,45 @@ function LocalBridgeSolveCard() {
       ) : null}
 
       {result && (result.abaqus || result.code_aster) ? (
-        <div className="rounded border border-emerald-700/60 bg-emerald-950/30 p-1.5 text-[11px] space-y-1">
+        <div className="rounded border border-emerald-700/60 bg-emerald-950/30 p-1.5 text-[11px] space-y-1.5" data-testid="fea-solve-results">
           <div className="font-semibold text-emerald-200">Solve Results</div>
           {(["abaqus", "code_aster"] as const).map((k) => {
             const s = result[k];
             const st0 = s?.steps?.[0];
             if (!s || !st0) return null;
+            const key = s.storage_key;
+            const resScope = s.scope ?? result.scope ?? currentScope() ?? "shared";
+            const extLabel = k === "abaqus" ? ".odb" : ".rmed";
+            const mb = typeof s.size_bytes === "number" ? ` · ${(s.size_bytes / 1e6).toFixed(1)} MB` : "";
             return (
-              <div key={k} className="text-gray-200">
-                <span className="font-medium uppercase text-cyan-300">{k === "abaqus" ? "Abaqus" : "Code_Aster"}</span>:{" "}
-                max |U|={st0.max_u_mm?.toFixed(3)} mm · p99 σ_vM={st0.p99_vmis_mpa?.toFixed(1)} MPa · {s.solve_s}s
+              <div key={k} className="rounded border border-gray-700/80 bg-gray-900/50 p-1.5 space-y-1">
+                <div className="text-gray-200">
+                  <span className="font-medium uppercase text-cyan-300">{k === "abaqus" ? "Abaqus" : "Code_Aster"}</span>:{" "}
+                  max |U|={st0.max_u_mm?.toFixed(3)} mm · p99 σ_vM={st0.p99_vmis_mpa?.toFixed(1)} MPa · {s.solve_s}s{mb}
+                </div>
+                {key ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      className={btnPrimary}
+                      disabled={openingKey !== null}
+                      onClick={() => void openInResults(key)}
+                      title={`Load ${key} in ADA Studio's FEM > Results mode`}
+                      data-testid={`fea-open-${k}`}
+                    >
+                      {openingKey === key ? "Opening…" : `Open ${extLabel} in Results`}
+                    </button>
+                    <button
+                      type="button"
+                      className={btn}
+                      onClick={() => void downloadResult(resScope, key)}
+                      title={`Download ${key}`}
+                      data-testid={`fea-download-${k}`}
+                    >
+                      Download {extLabel}
+                    </button>
+                  </div>
+                ) : null}
               </div>
             );
           })}

@@ -19,6 +19,8 @@ PARAMS_SCHEMA: dict = {
     "properties": {
         "studio_url": {"type": "string"},
         "run_id": {"type": "string", "minLength": 1},
+        "scope": {"type": "string", "default": "shared"},
+        "upload_results": {"type": "boolean", "default": True},
         "solver": {"type": "string", "enum": ["abaqus", "code_aster", "both"], "default": "both"},
         "cpus": {"type": "integer", "minimum": 1, "maximum": 64, "default": 8},
         "memory_gb": {"type": "integer", "minimum": 2, "maximum": 256, "default": 32},
@@ -40,6 +42,8 @@ def _run_fea_solve(params: dict, ctx: ActionContext) -> dict:
     )
 
     run_id = str(params["run_id"]).strip()
+    scope = str(params.get("scope") or "shared").strip() or "shared"
+    upload_results = bool(params.get("upload_results", True))
     solver = str(params.get("solver", "both"))
     cpus = int(params.get("cpus", 8))
     memory_gb = int(params.get("memory_gb", 32))
@@ -86,6 +90,7 @@ def _run_fea_solve(params: dict, ctx: ActionContext) -> dict:
 
     results: dict = {
         "run_id": run_id,
+        "scope": scope,
         "work_dir": str(work_root),
         "nodes": mesh.n_nodes,
         "elements": mesh.n_elements,
@@ -102,8 +107,16 @@ def _run_fea_solve(params: dict, ctx: ActionContext) -> dict:
             cpus=cpus,
             memory_gb=memory_gb,
             hex_type=hex_type,
-            progress=lambda msg, frac: ctx.progress(msg, fraction=0.15 + 0.35 * frac),
+            progress=lambda msg, frac: ctx.progress(msg, fraction=0.15 + 0.30 * frac),
         )
+        odb_path = pathlib.Path(abq["odb"])
+        if upload_results and odb_path.is_file():
+            odb_key = f"fea-results/{run_id}/{odb_path.name}"
+            ctx.progress(f"Uploading {odb_path.name} ({odb_path.stat().st_size / 1e6:.1f} MB) to Studio storage...", fraction=0.48)
+            up = ctx.studio_upload_file(scope, odb_key, odb_path)
+            abq["storage_key"] = up["key"]
+            abq["scope"] = up["scope"]
+            abq["size_bytes"] = up["size_bytes"]
         results["abaqus"] = abq
 
     if solver in ("code_aster", "both"):
@@ -116,8 +129,16 @@ def _run_fea_solve(params: dict, ctx: ActionContext) -> dict:
             cpus=cpus,
             memory_mb=memory_gb * 1024,
             solver=ca_solver,
-            progress=lambda msg, frac: ctx.progress(msg, fraction=0.55 + 0.40 * frac),
+            progress=lambda msg, frac: ctx.progress(msg, fraction=0.52 + 0.35 * frac),
         )
+        rmed_path = pathlib.Path(ca["rmed"])
+        if upload_results and rmed_path.is_file():
+            rmed_key = f"fea-results/{run_id}/{rmed_path.name}"
+            ctx.progress(f"Uploading {rmed_path.name} ({rmed_path.stat().st_size / 1e6:.1f} MB) to Studio storage...", fraction=0.92)
+            up = ctx.studio_upload_file(scope, rmed_key, rmed_path)
+            ca["storage_key"] = up["key"]
+            ca["scope"] = up["scope"]
+            ca["size_bytes"] = up["size_bytes"]
         results["code_aster"] = ca
 
     if "abaqus" in results and "code_aster" in results:
@@ -126,7 +147,11 @@ def _run_fea_solve(params: dict, ctx: ActionContext) -> dict:
     summary_file = work_root / "solve_summary.json"
     summary_file.write_text(json.dumps(results, indent=2), encoding="utf-8")
     results["summary_file"] = str(summary_file)
-    ctx.progress("FEA solve completed.", fraction=1.0)
+    try:
+        ctx.studio_request_json("PUT", f"/api/dev/partition-feed/runs/{enc_id}/fea-solve-summary", results)
+    except Exception:
+        pass
+    ctx.progress("FEA solve & result upload completed.", fraction=1.0)
     return results
 
 
