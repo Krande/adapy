@@ -136,7 +136,7 @@ export const DESKTOP_PARTITION_GRID: GridNode = {
   dir: "row",
   sizes: [0.2, 0.64, 0.16],
   children: [
-    { kind: "group", id: DESKTOP_GROUPS.left, panels: [partition, tree, storage], active: partition, fixed: PARTITION_SIDE },
+    { kind: "group", id: DESKTOP_GROUPS.left, panels: [partition, storage], active: partition, fixed: PARTITION_SIDE },
     { kind: "viewport" },
     {
       kind: "split",
@@ -146,32 +146,22 @@ export const DESKTOP_PARTITION_GRID: GridNode = {
       fixed: RIGHT,
       children: [
         { kind: "group", id: DESKTOP_GROUPS.rightTop, panels: [objectInfo], active: objectInfo },
-        { kind: "group", id: DESKTOP_GROUPS.rightBottom, panels: [partitionQuery, scene], active: partitionQuery },
+        { kind: "group", id: DESKTOP_GROUPS.rightBottom, panels: [partitionQuery], active: partitionQuery },
       ],
     },
   ],
 };
 
-/** The FEA Setup mode's grid: FEA Setup panel on the left, unified viewport in the middle, object info & scene on the right. */
+/** The FEA Setup mode's grid: FEA Setup panel on the left, unified viewport in the middle, object info on the right. */
 export const DESKTOP_FEA_SETUP_GRID: GridNode = {
   kind: "split",
   id: "s-main",
   dir: "row",
   sizes: [0.22, 0.62, 0.16],
   children: [
-    { kind: "group", id: DESKTOP_GROUPS.left, panels: [feaSetup, tree, storage], active: feaSetup, fixed: PARTITION_SIDE },
+    { kind: "group", id: DESKTOP_GROUPS.left, panels: [feaSetup, storage], active: feaSetup, fixed: PARTITION_SIDE },
     { kind: "viewport" },
-    {
-      kind: "split",
-      id: "s-right",
-      dir: "col",
-      sizes: [0.5, 0.5],
-      fixed: RIGHT,
-      children: [
-        { kind: "group", id: DESKTOP_GROUPS.rightTop, panels: [objectInfo], active: objectInfo },
-        { kind: "group", id: DESKTOP_GROUPS.rightBottom, panels: [scene], active: scene },
-      ],
-    },
+    { kind: "group", id: DESKTOP_GROUPS.rightTop, panels: [objectInfo], active: objectInfo, fixed: RIGHT },
   ],
 };
 /** The Model mode's grid: results dock collapsed. */
@@ -287,14 +277,14 @@ export function desktopUiShellSpec(): UiShellSpec {
           id: Mode.FemPartition,
           grid: DESKTOP_PARTITION_GRID,
           open: [partition, objectInfo, partitionQuery],
-          toolbars: ["section", "colorBy"],
+          toolbars: ["section"],
         },
         // FEM > FEA Setup: loads, boundary conditions, couplings and solver export.
         {
           id: Mode.FemSetup,
           grid: DESKTOP_FEA_SETUP_GRID,
           open: [feaSetup, objectInfo],
-          toolbars: ["section", "colorBy"],
+          toolbars: ["section"],
         },
         // Construction's simulation cells, under core's labels. Their behaviour is core's default
         // (`CORE_MODES`): the builder put away, no FEA colouring or warp, and the Simulations panel
@@ -317,7 +307,7 @@ export function desktopUiShellSpec(): UiShellSpec {
       // The ids these modes had before they were core's: an old `?mode=` link or remembered mode lands on the mode it means.
       modeSwitching: { aliases: DESKTOP_MODE_ALIASES },
       // Raise when the arrangements above change, so saved ones start over.
-      version: 10,
+      version: 11,
     },
     panels: {
       // In the Build mode the toolbar carries undo / redo, compile and commit, so the panel leaves out its footer and undo / redo.

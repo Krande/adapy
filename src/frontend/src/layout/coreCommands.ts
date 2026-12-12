@@ -76,7 +76,10 @@ import {
   type CameraView,
 } from "./coreCommandIds";
 import {openCoreDialog} from "./coreDialogs";
-import {activeViewport, NO_VIEWPORT} from "@/viewport/api/viewportApi";
+import {inputTargetOr} from "@/viewport/api/inputTarget";
+import {activeViewport as onScreenViewport, NO_VIEWPORT} from "@/viewport/api/viewportApi";
+
+const activeViewport = () => inputTargetOr(onScreenViewport());
 import {registerCommand, unregisterCommand, type CommandSpec} from "./commands";
 import {layoutStore} from "./layoutStore";
 import {listShellModes} from "./shellModes";

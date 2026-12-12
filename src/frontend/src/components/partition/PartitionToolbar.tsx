@@ -26,8 +26,6 @@ import { ignoreAction } from "@/utils/partition/excludes";
 import { toggleIgnoreSelected, useIgnoreTargets } from "./ignoreActions";
 import { toggleSide, useSideHidden } from "./sidePanel";
 import { currentScope } from "@/utils/systems/systems";
-import { Mode } from "@/layout/modes";
-import { setShellMode } from "@/layout/shellModes";
 import { OverflowRow, type OverflowItem } from "@/layout/OverflowRow";
 
 // The Studio binding (renderer code) is loaded on use: this toolbar stays light.
@@ -473,20 +471,6 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
         ]
       : []),
     { id: "save", priority: 85, render: () => <span className="flex items-center gap-1" data-keep-open><SaveButton editable={editable} /></span> },
-    {
-      id: "fea-setup",
-      priority: 88,
-      render: () => (
-        <button
-          className={`${btn} border-cyan-500/80 text-cyan-200`}
-          onClick={() => setShellMode(Mode.FemSetup)}
-          title="Switch to FEA Setup mode to assign boundary conditions, loads and couplings"
-          data-testid="toolbar-fea-setup"
-        >
-          FEA Setup →
-        </button>
-      ),
-    },
     { id: "tools", priority: 20, render: (place) => <ToolsMenu actions={tools} place={place} /> },
   ];
   return (

@@ -573,7 +573,11 @@ test("the toolbars: representation carries the label switches, colorBy a picker 
 
 test("the Desktop UI uses them: toolbars on both modes, labels and the colour-by legend placed", () => {
   const spec = D.desktopUiShellSpec();
-  for (const m of spec.layout!.modes!.filter((x) => x.id !== Mode.TopologyInput)) assert.ok(m.toolbars!.includes("colorBy"), m.id);
+  const withoutColorBy = new Set<string>([Mode.TopologyInput, Mode.FemPartition, Mode.FemSetup]);
+  for (const m of spec.layout!.modes!.filter((x) => !withoutColorBy.has(x.id))) assert.ok(m.toolbars!.includes("colorBy"), m.id);
+  for (const m of spec.layout!.modes!.filter((x) => x.id === Mode.FemPartition || x.id === Mode.FemSetup)) {
+    assert.ok(!m.toolbars!.includes("colorBy"), `${m.id} omits generic Colour by toolbar`);
+  }
   assert.equal(spec.chrome!.overlays!.labels, true);
   assert.ok(spec.chrome!.overlays!.colorByLegend);
 });

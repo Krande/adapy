@@ -7,8 +7,6 @@
 
 import React, { useRef } from "react";
 
-import { setShellMode } from "@/layout/shellModes";
-import { Mode } from "@/layout/modes";
 import { feedRunOf, putFeaSetup } from "@/services/partitionFeed";
 import { usePartitionStore } from "@/state/partition/partitionStore";
 import { useFeaSetupStore } from "@/state/feaSetup/feaSetupStore";
@@ -150,18 +148,6 @@ export default function FeaSetupToolbar() {
       className="flex flex-wrap items-center gap-1.5 px-2 py-1 text-[11px] text-white bg-gray-900/95 border-b border-gray-700"
       data-testid="fea-setup-toolbar"
     >
-      <button
-        type="button"
-        className={`${btn} border-blue-500/70 text-blue-200`}
-        onClick={() => setShellMode(Mode.FemPartition)}
-        title="Return to FEM > Partition mode"
-        data-testid="fea-back-partition"
-      >
-        ← Partition
-      </button>
-
-      <span className="h-4 w-px bg-gray-700" />
-
       {/* Target layer switcher */}
       <span className="flex items-center gap-0.5" role="group" aria-label="Target layer">
         <span className="text-gray-400 mr-0.5">Target:</span>

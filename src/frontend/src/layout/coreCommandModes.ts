@@ -3,9 +3,11 @@
 // A command listed nowhere here applies in every mode (as before).
 //
 // Audit (what each mode hides from DESKTOP_RAIL_TOOLS):
-//   fem-partition   open file, storage, select all, select parent / child / previous / next
-//                   sibling (the scene tree's), edges and colour legend (the partition panes have
-//                   their own Show group and legend), the data dock, FEA "clear isolation"
+//   fem-partition / fem-setup
+//                   open file, storage, select all, select parent / child / previous / next
+//                   sibling (the scene tree's), edges and colour legend (these modes have their
+//                   own display/layer controls), the data dock, FEA "clear isolation"
+//   fem-results     select all, select parent / child / previous / next sibling (CAD tree nav)
 //   every mode but fem-model / fem-results   FEA "clear isolation"
 // Every other mode keeps the rail as it was.
 //
@@ -23,15 +25,16 @@ export interface CommandModes {
 }
 
 const notInPartition: CommandModes = { exceptModes: [Mode.FemPartition, Mode.FemSetup] };
+const notInFeaSubtabs: CommandModes = { exceptModes: [Mode.FemPartition, Mode.FemSetup, Mode.FemResults] };
 
 export const CORE_COMMAND_MODES: Readonly<Record<string, CommandModes>> = {
   [CORE_COMMAND_IDS.openFile]: notInPartition,
   [`panel:${CORE_PANEL_IDS.storage}`]: notInPartition,
-  [CORE_COMMAND_IDS.selectAll]: notInPartition,
-  [CORE_COMMAND_IDS.selectParent]: notInPartition,
-  [CORE_COMMAND_IDS.selectChild]: notInPartition,
-  [CORE_COMMAND_IDS.selectPrevSibling]: notInPartition,
-  [CORE_COMMAND_IDS.selectNextSibling]: notInPartition,
+  [CORE_COMMAND_IDS.selectAll]: notInFeaSubtabs,
+  [CORE_COMMAND_IDS.selectParent]: notInFeaSubtabs,
+  [CORE_COMMAND_IDS.selectChild]: notInFeaSubtabs,
+  [CORE_COMMAND_IDS.selectPrevSibling]: notInFeaSubtabs,
+  [CORE_COMMAND_IDS.selectNextSibling]: notInFeaSubtabs,
   [CORE_COMMAND_IDS.edges]: notInPartition,
   [CORE_COMMAND_IDS.colorLegend]: notInPartition,
   [CORE_COMMAND_IDS.dataDock]: notInPartition,

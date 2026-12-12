@@ -74,6 +74,7 @@ import { CLASSIC_PRESET_ID, CLASSIC_ZONES } from "./layout";
 import type { PanelBinding, PanelBodyLoader, PanelPlacement, PanelProps, PanelSpec } from "./panel";
 import { getPanel, registerPanel } from "./registry";
 import { isMirroredWindow } from "./sceneActions";
+import { Mode } from "./modes";
 import { activeModeOpens, activeShellMode, builderPresence, subscribeShellModes } from "./shellModes";
 
 import { CORE_PANEL_IDS, CORE_PANEL_OWNER, type CorePanelId } from "./corePanelIds";
@@ -98,8 +99,25 @@ function classicContent(id: CorePanelId): PanelBodyLoader {
   return () => import("@/app").then((m) => m.loadClassicPanel(id, "content"));
 }
 
-/** The stores the Simulation button's condition reads. */
-const watchSimulation = watchStores(useAnimationStore, useFeaAnimationStore, useFemConceptsStore);
+/** The stores the Simulation button's condition reads (plus shell mode changes). */
+const watchSimulation = (cb: () => void): (() => void) => {
+  const offStores = watchStores(useAnimationStore, useFeaAnimationStore, useFemConceptsStore)(cb);
+  const offModes = subscribeShellModes(cb);
+  return () => {
+    offStores();
+    offModes();
+  };
+};
+
+const isInPartitionOrSetup = () => {
+  const m = activeShellMode();
+  return m === Mode.FemPartition || m === Mode.FemSetup;
+};
+
+const isInFeaSubtab = () => {
+  const m = activeShellMode();
+  return m === Mode.FemPartition || m === Mode.FemSetup || m === Mode.FemResults;
+};
 
 /** A placement in the classic preset. */
 const classic = (p: PanelPlacement) => ({ [CLASSIC_PRESET_ID]: p });
@@ -192,6 +210,8 @@ export function corePanelSpecs(): PanelSpec[] {
         (s) => !s.isTreeCollapsed,
         (open, s) => s.setIsTreeCollapsed(!open),
       ),
+      watch: subscribeShellModes,
+      available: () => !isInPartitionOrSetup(),
       // Kept mounted once opened, as the classic drawer is: reopening must not rebuild the tree.
       // In a pop-out window it shows the main window's tree (`core:scene-tree`) and acts there.
       capabilities: { stackable: false, keepAlive: true, mirrored: true },
@@ -266,7 +286,8 @@ export function corePanelSpecs(): PanelSpec[] {
         (s) => s.open,
         (open, s) => (open ? s.show() : s.hide()),
       ),
-      available: (env) => env.restMode !== false,
+      watch: subscribeShellModes,
+      available: (env) => env.restMode !== false && !isInPartitionOrSetup(),
       constraints: { requiresRest: true },
       placement: classic({ zone: CLASSIC_ZONES.float, order: 10 }),
       toolbar: { order: 50 },
@@ -303,6 +324,8 @@ export function corePanelSpecs(): PanelSpec[] {
         (s) => s.show_scene_info_box,
         (open, s) => s.setShowSceneInfoBox(open),
       ),
+      watch: subscribeShellModes,
+      available: () => !isInPartitionOrSetup(),
       // In a pop-out window: the Model tab -- loaded models, take-off, groups, selection boxes
       // (`core:scene-info`); the tabs that act on the scene stay in the main window.
       capabilities: { mirrored: true },
@@ -344,7 +367,7 @@ export function corePanelSpecs(): PanelSpec[] {
         (s) => s.isControlsVisible,
         (open, s) => s.setIsControlsVisible(open),
       ),
-      available: () => simulationOffered(),
+      available: () => simulationOffered() && !isInPartitionOrSetup(),
       // In a pop-out window it shows the main window's result session and drives it (core:fea-controls).
       capabilities: { mirrored: true },
       constraints: { requiresCanvas: true },
@@ -363,7 +386,7 @@ export function corePanelSpecs(): PanelSpec[] {
         (s) => s.isPanelOpen,
         (open, s) => s.setPanelOpen(open),
       ),
-      available: () => simulationOffered(),
+      available: () => simulationOffered() && !isInPartitionOrSetup(),
       // In a pop-out window it lists rows the main window sends (core:fea-table).
       capabilities: { keepAlive: true, stackable: false, mirrored: true },
       placement: classic({ zone: CLASSIC_ZONES.menuColumn, parent: CORE_PANEL_IDS.simulation, as: "section" }),
@@ -387,7 +410,8 @@ export function corePanelSpecs(): PanelSpec[] {
         (s) => s.isVisible,
         (open, s) => s.setIsVisible(open),
       ),
-      available: () => connectionsPanelOffered(),
+      watch: subscribeShellModes,
+      available: () => connectionsPanelOffered() && !isInFeaSubtab(),
       placement: column(70),
       toolbar: { order: 90 },
     },
@@ -512,7 +536,8 @@ export function corePanelSpecs(): PanelSpec[] {
         (s) => s.panelOpen,
         (open, s) => s.setPanelOpen(open),
       ),
-      available: () => true,
+      watch: subscribeShellModes,
+      available: () => !isInFeaSubtab(),
       capabilities: { fill: true },
       placement: classic({
         zone: CLASSIC_ZONES.menuColumn,
@@ -572,13 +597,20 @@ export function corePanelSpecs(): PanelSpec[] {
       hint: "Toggle simulations panel",
       body: classicBody(CORE_PANEL_IDS.simulations),
       content: classicContent(CORE_PANEL_IDS.simulations),
-      watch: watchStores(useSimulationStore),
+      watch: (cb) => {
+        const offStore = watchStores(useSimulationStore)(cb);
+        const offModes = subscribeShellModes(cb);
+        return () => {
+          offStore();
+          offModes();
+        };
+      },
       binding: bindStoreFlag(
         useSimulationStore,
         (s) => s.panelOpen,
         (open, s) => s.setPanelOpen(open),
       ),
-      available: (env) => env.restMode !== false && simulationsOffered(useSimulationStore.getState()),
+      available: (env) => env.restMode !== false && simulationsOffered(useSimulationStore.getState()) && !isInPartitionOrSetup(),
       // Its plugin sections are given a plugin context, which reads the viewer's stores.
       constraints: { requiresRest: true, requiresViewerProvider: true },
       placement: column(110),
@@ -647,6 +679,8 @@ export function corePanelSpecs(): PanelSpec[] {
         (s) => s.panelOpen,
         (open, s) => s.setPanelOpen(open),
       ),
+      watch: subscribeShellModes,
+      available: () => !isInFeaSubtab(),
       capabilities: { fill: true },
       constraints: { requiresCanvas: true },
       placement: classic({
@@ -671,6 +705,8 @@ export function corePanelSpecs(): PanelSpec[] {
         (s) => s.panelOpen,
         (open, s) => s.setPanelOpen(open),
       ),
+      watch: subscribeShellModes,
+      available: () => activeShellMode() === null || activeShellMode() === Mode.FemPartition,
       // Kept mounted while its dock is collapsed: it holds the panes and their binding.
       capabilities: { fill: true, keepAlive: true },
       constraints: { requiresCanvas: true },
@@ -690,6 +726,8 @@ export function corePanelSpecs(): PanelSpec[] {
         (s) => s.queryOpen,
         (open, s) => s.setQueryOpen(open),
       ),
+      watch: subscribeShellModes,
+      available: () => activeShellMode() === null || activeShellMode() === Mode.FemPartition,
       capabilities: { fill: true },
       placement: column(151),
     },
@@ -706,6 +744,8 @@ export function corePanelSpecs(): PanelSpec[] {
         (s) => s.panelOpen,
         (open, s) => s.setPanelOpen(open),
       ),
+      watch: subscribeShellModes,
+      available: () => activeShellMode() === null || activeShellMode() === Mode.FemSetup,
       capabilities: { fill: true, keepAlive: true },
       constraints: { requiresCanvas: true },
       placement: column(152),

@@ -24,8 +24,18 @@ describe("core's rail per mode", () => {
     assert.deepEqual(kept, DESKTOP_RAIL_TOOLS.filter((id) => kept.includes(id)));
   });
 
-  it("FEA clear-isolation only in the FE model and results; other modes keep the rest", () => {
-    assert.ok(railIn(Mode.FemResults).includes(CORE_COMMAND_IDS.feaClearIsolation));
+  it("FEA clear-isolation only in the FE model and results; results drops CAD-tree nav; other modes keep the rest", () => {
+    const res = railIn(Mode.FemResults);
+    assert.ok(res.includes(CORE_COMMAND_IDS.feaClearIsolation));
+    for (const id of [
+      CORE_COMMAND_IDS.selectAll,
+      CORE_COMMAND_IDS.selectParent,
+      CORE_COMMAND_IDS.selectChild,
+      CORE_COMMAND_IDS.selectPrevSibling,
+      CORE_COMMAND_IDS.selectNextSibling,
+    ]) {
+      assert.ok(!res.includes(id), `FemResults drops ${id}`);
+    }
     assert.ok(!railIn(Mode.TopologyOutput).includes(CORE_COMMAND_IDS.feaClearIsolation));
     const all = DESKTOP_RAIL_TOOLS.filter((id) => !isRailSeparator(id));
     assert.deepEqual(railIn(Mode.TopologyOutput), all.filter((id) => id !== CORE_COMMAND_IDS.feaClearIsolation));
