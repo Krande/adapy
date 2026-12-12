@@ -11,7 +11,7 @@ import {THEME_PRESETS} from "@/state/themeStore";
 
 import {MenuBar, openCommandPalette} from "../CommandPalette";
 import {useWorkspaceNames} from "../coreCommands";
-import {Mode} from "../modes";
+import {Mode, ModeGroup} from "../modes";
 import {ShellModeToolbar, useShellMode} from "../ShellModeSwitcher";
 import {shellModeBadge, type ShellMode} from "../shellModes";
 import {desktopMenus} from "./desktopMenus";
@@ -35,26 +35,32 @@ const THEMES = Object.keys(THEME_PRESETS);
 
 interface ModeGroupSpec {
   readonly id: string;
+  readonly modeGroup: string;
   readonly label: string;
   readonly hint: string;
   readonly defaultSubtab: string;
   readonly subtabs: readonly {id: string; label: string; hint: string}[];
+  /** Additional plugin mode ids (that omit `group`) folded at the end of this group when installed. */
+  readonly extraModeIds?: readonly string[];
 }
 
 const DESKTOP_MODE_GROUPS: readonly ModeGroupSpec[] = [
   {
     id: "fea",
+    modeGroup: ModeGroup.Fem,
     label: "FEA",
-    hint: "FEA workspace: Partition, Setup, and Results",
+    hint: "FEA workspace: Partition, Setup, Results, and checks",
     defaultSubtab: Mode.FemResults,
     subtabs: [
       {id: Mode.FemPartition, label: "Partition", hint: "Partition geometry and inspect volume mesh"},
       {id: Mode.FemSetup, label: "Setup", hint: "Assign boundary conditions, loads, couplings, and run local solvers"},
       {id: Mode.FemResults, label: "Results", hint: "Inspect and compare FEA solver results"},
     ],
+    extraModeIds: ["capacity"],
   },
   {
     id: "construction",
+    modeGroup: ModeGroup.Construction,
     label: "Construction",
     hint: "Construction workflows: Fabrication and Installation",
     defaultSubtab: Mode.ConstructionRobotSim,
@@ -66,10 +72,49 @@ const DESKTOP_MODE_GROUPS: readonly ModeGroupSpec[] = [
 ];
 
 const GROUP_BY_MODE_ID = new Map<string, ModeGroupSpec>(
-  DESKTOP_MODE_GROUPS.flatMap((g) => g.subtabs.map((s) => [s.id, g] as const)),
+  DESKTOP_MODE_GROUPS.flatMap((g) => [
+    ...g.subtabs.map((s) => [s.id, g] as const),
+    ...(g.extraModeIds ?? []).map((id) => [id, g] as const),
+  ]),
 );
 
-/** Desktop UI mode switcher: collapses FEA (`Partition | Setup | Results`) and Construction
+const GROUP_BY_MODE_GROUP = new Map<string, ModeGroupSpec>(
+  DESKTOP_MODE_GROUPS.map((g) => [g.modeGroup, g] as const),
+);
+
+function groupForMode(m: ShellMode): ModeGroupSpec | null {
+  return GROUP_BY_MODE_ID.get(m.id) ?? (m.group ? GROUP_BY_MODE_GROUP.get(m.group) ?? null : null);
+}
+
+interface ResolvedSubtab {
+  readonly id: string;
+  readonly label: string;
+  readonly hint: string;
+  readonly icon?: React.FC;
+}
+
+function resolveGroupSubtabs(group: ModeGroupSpec, modes: readonly ShellMode[]): ResolvedSubtab[] {
+  const byId = new Map(modes.map((m) => [m.id, m] as const));
+  const out: ResolvedSubtab[] = [];
+  const seen = new Set<string>();
+  for (const s of group.subtabs) {
+    const m = byId.get(s.id);
+    if (!m) continue;
+    seen.add(s.id);
+    out.push({id: s.id, label: s.label, hint: s.hint, icon: m.icon});
+  }
+  // Any plugin mode belonging to this group (via `group` or `extraModeIds`, e.g. `capacity`) lands after core subtabs.
+  for (const m of modes) {
+    if (seen.has(m.id)) continue;
+    if (groupForMode(m)?.id === group.id) {
+      seen.add(m.id);
+      out.push({id: m.id, label: m.label, hint: m.hint ?? m.label, icon: m.icon});
+    }
+  }
+  return out;
+}
+
+/** Desktop UI mode switcher: collapses FEA (`Partition | Setup | Results | ...`) and Construction
  *  (`Fabrication | Installation`) under single top-level buttons with contextual subtabs. */
 function DesktopModeSwitcher() {
   const {modes, active, setMode} = useShellMode();
@@ -78,7 +123,8 @@ function DesktopModeSwitcher() {
     construction: Mode.ConstructionRobotSim,
   });
 
-  const activeGroup = active ? GROUP_BY_MODE_ID.get(active) ?? null : null;
+  const activeModeObj = active ? modes.find((m) => m.id === active) ?? null : null;
+  const activeGroup = activeModeObj ? groupForMode(activeModeObj) : null;
 
   useEffect(() => {
     if (active && activeGroup) {
@@ -88,15 +134,14 @@ function DesktopModeSwitcher() {
 
   if (!modes.length) return null;
 
-  const availableIds = new Set(modes.map((m) => m.id));
-  const topItems: ({kind: "mode"; mode: ShellMode} | {kind: "group"; group: ModeGroupSpec; subtabs: ModeGroupSpec["subtabs"]})[] = [];
+  const topItems: ({kind: "mode"; mode: ShellMode} | {kind: "group"; group: ModeGroupSpec; subtabs: ResolvedSubtab[]})[] = [];
   const insertedGroups = new Set<string>();
 
   for (const m of modes) {
-    const grp = GROUP_BY_MODE_ID.get(m.id);
+    const grp = groupForMode(m);
     if (grp) {
       if (!insertedGroups.has(grp.id)) {
-        const subtabs = grp.subtabs.filter((s) => availableIds.has(s.id));
+        const subtabs = resolveGroupSubtabs(grp, modes);
         if (subtabs.length > 0) {
           topItems.push({kind: "group", group: grp, subtabs});
           insertedGroups.add(grp.id);
@@ -107,7 +152,7 @@ function DesktopModeSwitcher() {
     topItems.push({kind: "mode", mode: m});
   }
 
-  const activeSubtabs = activeGroup ? activeGroup.subtabs.filter((s) => availableIds.has(s.id)) : [];
+  const activeSubtabs = activeGroup ? resolveGroupSubtabs(activeGroup, modes) : [];
 
   return (
     <div className="mx-4 flex shrink-0 items-center gap-2">
@@ -180,18 +225,34 @@ function DesktopModeSwitcher() {
         >
           {activeSubtabs.map((s) => {
             const on = s.id === active;
+            const Icon = s.icon;
+            const badge = shellModeBadge(s.id);
+            const note = badge === null ? "" : badge === "dot" ? " (something new here)" : ` (${badge} waiting)`;
             return (
               <button
                 key={s.id}
                 type="button"
                 role="tab"
                 aria-selected={on}
-                className={SUBTAB_BUTTON(on)}
-                title={s.hint}
+                className={`relative gap-1 ${SUBTAB_BUTTON(on)}`}
+                title={s.hint + note}
                 data-testid={`desktop-${activeGroup.id}-subtab-${s.label.toLowerCase()}`}
                 onClick={() => setMode(s.id)}
               >
-                {s.label}
+                {Icon && <Icon />}
+                <span>{s.label}</span>
+                {badge !== null && (
+                  <span
+                    aria-hidden="true"
+                    className={
+                      badge === "dot"
+                        ? "absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--ada-accent,#3b82f6)]"
+                        : "absolute -right-1.5 -top-1.5 min-w-4 rounded-full bg-[var(--ada-accent,#3b82f6)] px-1 text-[10px] leading-4 text-white"
+                    }
+                  >
+                    {badge === "dot" ? null : badge}
+                  </span>
+                )}
               </button>
             );
           })}
