@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 e69ac48c2844eb422fc09e17840f3a5967cd73179012c847816738d1c931d1a5
-bundle-sha256 d95459ec0f605dc5b2e6c510bb95f475440f13aa452afb3a4cd7faa5465c557c
+inputs-sha256 59a0282577a7678659ead8e7ca0ad399c3f0971fa2c1ee9a892dd9410c695954
+bundle-sha256 412b05b26bc161bd755c164167707a725dd5da7ff8bbea93c35a7c16952c88c3
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -435,7 +435,7 @@ src/frontend/src/components/settings/SettingsPanel.tsx 205875473ae568933cb93c015
 src/frontend/src/components/settings/settingsSections.tsx 50f582bb31f08d2887c2af766d8f2045c5167f77
 src/frontend/src/components/settings/settingsTab.ts 8477229218c37ab00020f6137ffde3ffcb6cf2c9
 src/frontend/src/components/simulation/AnimationExportButton.tsx 439871b93af8e802b97da670185eb8dc53ba1b99
-src/frontend/src/components/simulation/FeaCompareStage.tsx faa2ce52c4f63afc37218ac8583c0efaae0654de
+src/frontend/src/components/simulation/FeaCompareStage.tsx a83f7990f5b0b1ab8b3271761631c2a6d2cd15fc
 src/frontend/src/components/simulation/FeaResultTimeline.tsx fcb42c8dac6cb9a313bf97a3c11a9d6113dca028
 src/frontend/src/components/simulation/FeaRunSelector.tsx 15b8b1d1d84d71ffacad98bdf972d4f6c5110e4d
 src/frontend/src/components/simulation/FemConceptsPanel.tsx e19718ccad4ba40f24c23e0917582ecd95b308cd
@@ -1014,7 +1014,7 @@ src/frontend/src/state/animation/starterCells.ts 130e6963842381d77234ad431d7db75
 src/frontend/src/state/animation/timelinePanelStore.ts e8342b6f7a664e3cbaf17eb5bd1e7fd152fd0d06
 src/frontend/src/state/animation/timelineStore.ts 85944dfa4c780fdd7a92669fa6e161d2df172e21
 src/frontend/src/state/animationStore.ts 79b8eb664bbcd85f59bc8fe362ec21d1f18c2e90
-src/frontend/src/state/appearanceStore.ts 65eb9e4acaa53fca889a765ee8345fde72518770
+src/frontend/src/state/appearanceStore.ts 685a91f47202f9551366c28122a8d5ef37ac5993
 src/frontend/src/state/assetBrowserCache.ts 835b601fc6ada24d0f05ea73e2256bd78821dc6a
 src/frontend/src/state/assetBrowserLoader.ts ba3fccc83a820ec8d09834c373fa26e27552bced
 src/frontend/src/state/assetBrowserStore.ts a16f0e051b3894415f83060d828b0d4fcfbfede2
@@ -1482,7 +1482,7 @@ src/frontend/src/utils/scene/fea/feaControls.ts 8680d8ee6bdd2feb3390cc357e59d71b
 src/frontend/src/utils/scene/fea/feaEdgeFilter.ts 5cb9aeea29fccb6ee4d1d8ad920525f5c4f43188
 src/frontend/src/utils/scene/fea/feaIsolation.ts 5a7d191a41ce62b0cee015cc0c3d925cb4228120
 src/frontend/src/utils/scene/fea/feaModePick.ts d0e2c0602aec083cf8be72feddcab3e892b361e9
-src/frontend/src/utils/scene/fea/feaOverlayRuns.ts 6667adc6ddacd024adfc2fbebcbf32122526a8b1
+src/frontend/src/utils/scene/fea/feaOverlayRuns.ts d3502b4cf81aeb2ae4163256686b8f1a913ca6e3
 src/frontend/src/utils/scene/fea/feaPropertyMembership.ts e1a0195ab59f56a2e13d408d9803d66cf4713697
 src/frontend/src/utils/scene/fea/feaSets.ts ddc4f559b218d235fe7127be4893e583c0bc49a5
 src/frontend/src/utils/scene/fea/feaTableMirror.ts 44cd27386174108dc7f362f7488d695e67c12f96
@@ -1515,7 +1515,7 @@ src/frontend/src/utils/scene/fea/resultLayers.ts 1ff8581f9124ceac251c2fae92bbc92
 src/frontend/src/utils/scene/fea/resultLineSegments.ts 300f7ff5f9797a665245d6d394dd72dea92495ae
 src/frontend/src/utils/scene/fea/resultPointMarkers.ts 6bd68fa4de462963ba24d6957099d5e95ad48aa1
 src/frontend/src/utils/scene/fea/resultSelection.ts 7a5d90c9d8b34e364d9b971b57ec0f23fbea68bd
-src/frontend/src/utils/scene/fea/resultShading.ts 4e6c9e3c5a8f7c849dd78281bc64305a06419e2a
+src/frontend/src/utils/scene/fea/resultShading.ts afae099398030f4887bf9a90fdbf445851610c79
 src/frontend/src/utils/scene/fea/resultUnits.ts 37097099ceb9a18d65640d14661ce0b9ac2b375e
 src/frontend/src/utils/scene/fea/shownRange.ts 968056016a7cb9a877ac1f2f3f1068200b88c68c
 src/frontend/src/utils/scene/fea/sourceMorph.ts b1b0bfa5f0b47704fb955314f3e5ab0488fb2199
@@ -1739,7 +1739,7 @@ src/frontend/src/viewport/native/nativeImages.ts 56dd94125cf9034aa41504da4cdcc84
 src/frontend/src/viewport/native/nativeModel.ts 8154df1239dc26603797c12fa052f1d575ac4d83
 src/frontend/src/viewport/native/nativeOverlays.ts b6ee6fd7336b3ff177a13b98bf7e498d2e370423
 src/frontend/src/viewport/native/nativeResultLayer.ts 34357fc9fc09aafa7dd4d758107c61dc3c2fd213
-src/frontend/src/viewport/native/nativeScene.ts 65fca1402036619f62c890528cedf9d0ddab0ffb
+src/frontend/src/viewport/native/nativeScene.ts 035734ddabcd35b223b113b6db29be0f20f0f173
 src/frontend/src/viewport/native/nativeViewportApi.ts e36e3a4e61510369fddb71b6f4c3e75b9d3904a6
 src/frontend/src/viewport/native/nativeViewportHistory.ts 84f53000bb879c6929042bf82461a94e432323a5
 src/frontend/src/viewport/native/nodePlacement.ts c41034464a0fd19af49620b4317e8274b730210c
