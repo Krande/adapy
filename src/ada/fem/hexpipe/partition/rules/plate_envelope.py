@@ -419,6 +419,116 @@ def _apply_transition_cuts(
                 _transition_consistent_across_neighbours(q_name, eq, envs, n_p, t_dir, n1_lo, n2_lo, ov_lo, ov_hi)
                 and _transition_consistent_across_neighbours(q_name, eq, envs, n_p, t_dir, n1_hi, n2_hi, ov_lo, ov_hi)
             ):
+                # When a tapered cut conflicts with a flat continuing through-plate across the
+                # side wall, check if the wider enclosing plate (e.g. 30 mm enclosing 20 mm)
+                # matches that flat continuing joint. Cutting flat along the wider envelope keeps
+                # the side wall aligned and lets the mesher sweep the transition bar along t_dir.
+                flat_env = None
+                if (
+                    n2_lo <= n1_lo + 1e-3
+                    and n2_hi >= n1_hi - 1e-3
+                    and _transition_consistent_across_neighbours(
+                        q_name, eq, envs, n_p, t_dir, n2_lo, n2_lo, ov_lo, ov_hi
+                    )
+                    and _transition_consistent_across_neighbours(
+                        q_name, eq, envs, n_p, t_dir, n2_hi, n2_hi, ov_lo, ov_hi
+                    )
+                ):
+                    flat_env = (n2_lo, n2_hi, e2["body"])
+                elif (
+                    n1_lo <= n2_lo + 1e-3
+                    and n1_hi >= n2_hi - 1e-3
+                    and _transition_consistent_across_neighbours(
+                        q_name, eq, envs, n_p, t_dir, n1_lo, n1_lo, ov_lo, ov_hi
+                    )
+                    and _transition_consistent_across_neighbours(
+                        q_name, eq, envs, n_p, t_dir, n1_hi, n1_hi, ov_lo, ov_hi
+                    )
+                ):
+                    flat_env = (n1_lo, n1_hi, e1["body"])
+                if flat_env is not None:
+                    f_lo, f_hi, f_body = flat_env
+                    bar_cids: set[int] = set()
+                    for x_off, side_lbl in ((f_lo, "back"), (f_hi, "front")):
+                        p_cut = x_off * n_p + 0.5 * (z_lo + z_hi) * dq + t_mid * t_dir
+                        for cid in list(state.ids()):
+                            if cid not in state.ids():
+                                continue
+                            sh, bb, pts = cell_info(cid)
+                            if not len(pts):
+                                continue
+                            ct = pts @ t_dir
+                            c_lo, c_hi = float(ct.min()), float(ct.max())
+                            c_span = c_hi - c_lo
+                            local_ov = min(c_hi, ov_hi) - max(c_lo, ov_lo)
+                            if c_span <= 1e-6 or local_ov < span_frac * c_span:
+                                continue
+                            cr, th = crossing(pts, p_cut, n_p, 1e-6)
+                            if not cr or th < min_t:
+                                continue
+                            sec = plane_section(kernel, sh, p_cut, n_p, p_cut, body_st, anchored=True)
+                            if not sec:
+                                continue
+                            pieces, touched = split(state, cid, sec, body_st, min_rel)
+                            if pieces and len(pieces) >= 2:
+                                for t_ in touched:
+                                    cache.pop(t_, None)
+                                for pid_ in pieces:
+                                    bar_cids.add(pid_)
+                                records.append(
+                                    cut_record(
+                                        body_st,
+                                        "plate_envelope",
+                                        q_name,
+                                        p_cut,
+                                        n_p,
+                                        p_cut,
+                                        True,
+                                        ALGORITHMS["plate_envelope"],
+                                        pieces,
+                                        source=f"flat_enclosing:{f_body}:{side_lbl}",
+                                    )
+                                )
+                    # Isolate the overlap segment along t_dir inside the [f_lo, f_hi] junction bar
+                    # when the narrower plate terminates mid-bar (e.g. a shorter stiffener below).
+                    for t_stop, t_lbl in ((ov_lo, "lo"), (ov_hi, "hi")):
+                        p_stop = 0.5 * (f_lo + f_hi) * n_p + 0.5 * (z_lo + z_hi) * dq + t_stop * t_dir
+                        for cid in sorted(bar_cids):
+                            if cid not in state.ids():
+                                continue
+                            sh, bb, pts = cell_info(cid)
+                            if not len(pts):
+                                continue
+                            cn = pts @ n_p
+                            if float(cn.min()) < f_lo - 2e-3 or float(cn.max()) > f_hi + 2e-3:
+                                continue
+                            cr, th = crossing(pts, p_stop, t_dir, 1e-6)
+                            if not cr or th < min_t:
+                                continue
+                            sec = plane_section(kernel, sh, p_stop, t_dir, p_stop, body_st, anchored=True)
+                            if not sec:
+                                continue
+                            pieces, touched = split(state, cid, sec, body_st, min_rel)
+                            if pieces and len(pieces) >= 2:
+                                for t_ in touched:
+                                    cache.pop(t_, None)
+                                bar_cids.update(pieces)
+                                records.append(
+                                    cut_record(
+                                        body_st,
+                                        "plate_envelope",
+                                        q_name,
+                                        p_stop,
+                                        t_dir,
+                                        p_stop,
+                                        True,
+                                        ALGORITHMS["plate_envelope"],
+                                        pieces,
+                                        source=f"flat_enclosing_stop:{f_body}:{t_lbl}",
+                                    )
+                                )
+                handled.add(e1["body"])
+                handled.add(e2["body"])
                 continue
             pair_made = 0
             for x1, x2, side_lbl in ((n1_lo, n2_lo, "back"), (n1_hi, n2_hi, "front")):
@@ -473,6 +583,271 @@ def _apply_transition_cuts(
                 handled.add(e2["body"])
 
     return n_cuts, handled, records
+
+
+def _infer_solid_axis(kernel: Kernel, shs: list) -> tuple[np.ndarray | None, float]:
+    """Infer an extrusion axis and span for a ``SolidSpec`` without an explicit ``sweep_dir``
+    by finding the largest-area pair of opposing parallel planar faces."""
+    groups: list[list] = []
+    for sh in shs:
+        for fi in kernel.backend.face_infos(sh):
+            if fi.kind != "plane" or fi.normal is None or fi.centroid is None or float(fi.area) < 1e-4:
+                continue
+            n = np.asarray(fi.normal, float)
+            ln = float(np.linalg.norm(n))
+            if ln < 1e-12:
+                continue
+            n = n / ln
+            if n[int(np.argmax(np.abs(n)))] < 0:
+                n = -n
+            off = float(np.asarray(fi.centroid, float) @ n)
+            area = float(fi.area)
+            for g in groups:
+                if abs(float(g[0] @ n)) > 0.995:
+                    g[1] += area
+                    g[2].append((off, area))
+                    break
+            else:
+                groups.append([n, area, [(off, area)]])
+    best_n = None
+    best_score = 0.0
+    best_span = 0.0
+    for n, total_a, offs in groups:
+        # Cluster distinct plane offsets along n
+        levels: list[list[float]] = []
+        for off, area in offs:
+            for lv in levels:
+                if abs(lv[0] - off) < 1e-3:
+                    lv[1] += area
+                    break
+            else:
+                levels.append([off, area])
+        if len(levels) < 2:
+            continue
+        max_a = max(lv[1] for lv in levels)
+        major = [lv[0] for lv in levels if lv[1] >= 0.15 * max_a]
+        if len(major) < 2:
+            continue
+        span = float(max(major) - min(major))
+        if span <= 0.15:
+            continue
+        if total_a > best_score:
+            best_score = total_a
+            best_n = n
+            best_span = span
+    return best_n, best_span
+
+
+def _interval_union_len(intervals: list[tuple[float, float]]) -> float:
+    if not intervals:
+        return 0.0
+    ivs = sorted(intervals)
+    tot = 0.0
+    lo, hi = ivs[0]
+    for a, b in ivs[1:]:
+        if a <= hi + 2e-3:
+            hi = max(hi, b)
+        else:
+            tot += max(0.0, hi - lo)
+            lo, hi = a, b
+    return tot + max(0.0, hi - lo)
+
+
+def _hits_planar_t_face(
+    kernel: Kernel,
+    sh,
+    hit: np.ndarray,
+    n_p: np.ndarray,
+    dq_u: np.ndarray,
+    tol: float = 2.5e-3,
+) -> bool:
+    """Return True when most of ``hit`` lies on a planar side face of ``sh`` forming a transverse
+    T-junction with ``n_p`` (neither parallel to ``n_p`` nor an end cap along ``dq_u``)."""
+    if len(hit) < 2:
+        return False
+    for fi in kernel.backend.face_infos(sh):
+        if fi.kind != "plane" or fi.normal is None or fi.centroid is None:
+            continue
+        fn = np.asarray(fi.normal, float)
+        fn_len = float(np.linalg.norm(fn))
+        if fn_len < 1e-12:
+            continue
+        fn = fn / fn_len
+        if abs(float(fn @ n_p)) > 0.90 or abs(float(fn @ dq_u)) > 0.25:
+            continue
+        fc = np.asarray(fi.centroid, float)
+        d = np.abs((hit - fc[None, :]) @ fn)
+        if float(np.mean(d <= tol)) >= 0.75:
+            return True
+    return False
+
+
+def _apply_beam_perp_cuts(
+    kernel: Kernel,
+    state,
+    q_name: str,
+    dq_u: np.ndarray,
+    cands: list[dict],
+    cell_info,
+    cache: dict,
+    body_st: dict,
+    *,
+    span_frac: float,
+    min_t: float,
+    min_rel: float,
+) -> tuple[int, list[dict]]:
+    """Cut a thick extruded solid (``q_true_thick > 0.15``) along the front/back planes of thin
+    perpendicular plates (or coplanar sister plate pairs) landing on a planar side face of the
+    extrusion, whenever the local anchored cross-section cuts cleanly through a thin wall
+    (``sec_t <= 0.15``) and the combined planar contact covers ``>= span_frac`` along ``dq_u``."""
+    # Group coplanar thin plate candidates sharing (n_p, o_min, o_max) within 2 mm so sister plates
+    # flanking a web (e.g. left/right stiffeners on either side of a central gusset) combine cleanly.
+    groups: list[dict] = []
+    for env in cands:
+        if env["thickness"] > 0.15:
+            continue
+        n_p = env["normal"]
+        o_min, o_max = env["o_min"], env["o_max"]
+        for g in groups:
+            dot = float(g["normal"] @ n_p)
+            if abs(dot) > 0.995:
+                lo, hi = (o_min, o_max) if dot > 0 else (-o_max, -o_min)
+                if abs(lo - g["o_min"]) < 2e-3 and abs(hi - g["o_max"]) < 2e-3:
+                    g["envs"].append(env)
+                    break
+        else:
+            groups.append({"normal": n_p, "o_min": o_min, "o_max": o_max, "envs": [env]})
+
+    n_cuts = 0
+    records: list[dict] = []
+    for grp in groups:
+        n_p = grp["normal"]
+        o_min, o_max = grp["o_min"], grp["o_max"]
+        t_v = np.cross(n_p, dq_u)
+        tn = float(np.linalg.norm(t_v))
+        if tn <= 0.5:
+            continue
+        t_dir = t_v / tn
+
+        # Verify that on at least one cell of Q, the combined planar T-junction contact of this
+        # coplanar plate group covers >= span_frac of the cell's dq_u extent.
+        contact_hits: list[np.ndarray] = []
+        for cid in list(state.ids()):
+            sh, bb, pts = cell_info(cid)
+            if not len(pts):
+                continue
+            c_dspan = float(np.ptp(pts @ dq_u))
+            if c_dspan <= 1e-6:
+                continue
+            ivs: list[tuple[float, float]] = []
+            cell_hits: list[np.ndarray] = []
+            for env in grp["envs"]:
+                ok_t, hit = _cell_touches_plate(kernel, sh, bb, pts, env)
+                if not ok_t:
+                    continue
+                if not _hits_planar_t_face(kernel, sh, hit, n_p, dq_u):
+                    continue
+                hd = hit @ dq_u
+                ivs.append((float(hd.min()), float(hd.max())))
+                cell_hits.append(hit)
+            if cell_hits and _interval_union_len(ivs) >= span_frac * c_dspan:
+                contact_hits.extend(cell_hits)
+        if not contact_hits:
+            continue
+        H_all = np.vstack(contact_hits)
+        h_mid = H_all.mean(axis=0)
+        h_t_lo = float((H_all @ t_dir).min())
+        h_t_hi = float((H_all @ t_dir).max())
+        src_lbl = "+".join(e["body"] for e in grp["envs"])
+
+        # Pre-check: every side of this plate group that crosses Q near the contact must yield a
+        # clean single thin-wall cross-section (rejects oblique corner plates whose other face
+        # slices diagonally through a wide/multi-branch cross-section).
+        sides_ok = True
+        for off in (o_min, o_max):
+            p0 = off * n_p
+            for cid in list(state.ids()):
+                sh, bb, pts = cell_info(cid)
+                if not len(pts):
+                    continue
+                cr, th = crossing(pts, p0, n_p, 1e-6)
+                if not cr or th < min_t:
+                    continue
+                ct = pts @ t_dir
+                if float(ct.max()) < h_t_lo - 0.06 or float(ct.min()) > h_t_hi + 0.06:
+                    continue
+                cd = pts @ dq_u
+                c_mid_d = 0.5 * (float(cd.min()) + float(cd.max()))
+                anchor = h_mid + (off - float(h_mid @ n_p)) * n_p + (c_mid_d - float(h_mid @ dq_u)) * dq_u
+                sec = plane_section(kernel, sh, p0, n_p, anchor, body_st, anchored=True)
+                if not sec or len(sec) != 1:
+                    sides_ok = False
+                    break
+                sec_pts = np.asarray(kernel.backend.vertex_points(sec[0]), float).reshape(-1, 3)
+                if not len(sec_pts) or float(np.ptp(sec_pts @ t_dir)) > 0.15:
+                    sides_ok = False
+                    break
+            if not sides_ok:
+                break
+        if not sides_ok:
+            continue
+
+        for off, side_lbl in ((o_min, "back"), (o_max, "front")):
+            p0 = off * n_p
+            for cid in list(state.ids()):
+                if cid not in state.ids():
+                    continue
+                sh, bb, pts = cell_info(cid)
+                if not len(pts):
+                    continue
+                cr, th = crossing(pts, p0, n_p, 1e-6)
+                if not cr or th < min_t:
+                    continue
+                ct = pts @ t_dir
+                if float(ct.max()) < h_t_lo - 0.06 or float(ct.min()) > h_t_hi + 0.06:
+                    continue
+                cd = pts @ dq_u
+                c_mid_d = 0.5 * (float(cd.min()) + float(cd.max()))
+                anchor = h_mid + (off - float(h_mid @ n_p)) * n_p + (c_mid_d - float(h_mid @ dq_u)) * dq_u
+                sec = plane_section(kernel, sh, p0, n_p, anchor, body_st, anchored=True)
+                if not sec or len(sec) != 1:
+                    continue
+                sec_pts = np.asarray(kernel.backend.vertex_points(sec[0]), float).reshape(-1, 3)
+                if not len(sec_pts):
+                    continue
+                sec_t = float(np.ptp(sec_pts @ t_dir))
+                if sec_t > 0.15:
+                    continue
+                st_lo, st_hi = float((sec_pts @ t_dir).min()), float((sec_pts @ t_dir).max())
+                if st_hi < h_t_lo - 5e-3 or st_lo > h_t_hi + 5e-3:
+                    continue
+                sec_area = float(kernel.backend.area(sec[0]))
+                if sec_area > 1e-12:
+                    tr = state.split(cid, sec, True, min_rel)
+                    if not tr.ok or len(tr.shapes) < 2:
+                        continue
+                    if min(float(kernel.backend.volume(sp)) / sec_area for sp in tr.shapes) < 3.0e-3:
+                        continue
+                pieces, touched = split(state, cid, sec, body_st, min_rel)
+                if pieces and len(pieces) >= 2:
+                    for t_ in touched:
+                        cache.pop(t_, None)
+                    n_cuts += 1
+                    records.append(
+                        cut_record(
+                            body_st,
+                            "plate_envelope",
+                            q_name,
+                            p0,
+                            n_p,
+                            anchor,
+                            True,
+                            ALGORITHMS["plate_envelope"],
+                            pieces,
+                            source=f"beam_perp:{src_lbl}:{side_lbl}",
+                        )
+                    )
+    return n_cuts, records
 
 
 def apply_plate_envelope_cuts(
@@ -541,13 +916,26 @@ def apply_plate_envelope_cuts(
         is_layered_plate = dq_u is not None and len(shs_q) > 1 and q_thick <= 0.15
         is_beam_solid = dq_u is not None and q_thick > 0.15
         do_flat = not (str(pc.plate_envelope_mode) == "layered" and not is_layered_plate)
+        do_local_sec = not do_flat and dq_u is not None and q_thick <= 0.15
         eq_q = envs.get(q_name)
-        if not do_flat and not (do_transitions and eq_q is not None) and not (do_collars and is_beam_solid):
+        beam_axis = dq_u
+        beam_span = eq_q["thickness"] if eq_q is not None else q_thick
+        if beam_axis is None and do_collars:
+            beam_axis, beam_span = _infer_solid_axis(kernel, shs_q)
+        do_beam_perp = bool(beam_axis is not None and beam_span > 0.15 and do_collars)
+        if (
+            not do_flat
+            and not do_local_sec
+            and not (do_transitions and eq_q is not None)
+            and not (do_collars and is_beam_solid)
+            and not do_beam_perp
+        ):
             continue
 
         cands = []
         collar_cands = []
         par_cos = math.cos(math.radians(15.0))
+        axis_chk = dq_u if dq_u is not None else beam_axis
         for env in plate_order:
             if env["body"] == q_name:
                 continue
@@ -555,8 +943,8 @@ def apply_plate_envelope_cuts(
             if np.any(bb_q[:3] > pb[3:] + 3e-3) or np.any(bb_q[3:] < pb[:3] - 3e-3):
                 continue
             n_p = env["normal"]
-            if dq_u is not None:
-                dot_nd = abs(float(n_p @ dq_u))
+            if axis_chk is not None:
+                dot_nd = abs(float(n_p @ axis_chk))
                 if is_beam_solid and do_collars and env["thickness"] <= 0.15 and dot_nd >= par_cos:
                     collar_cands.append(env)
                 if dot_nd > _PERP_SIN:
@@ -622,6 +1010,25 @@ def apply_plate_envelope_cuts(
                                 )
                             )
 
+        if do_beam_perp and beam_axis is not None and cands:
+            bp_made, bp_recs = _apply_beam_perp_cuts(
+                kernel,
+                state,
+                q_name,
+                beam_axis,
+                cands,
+                cell_info,
+                cache,
+                body_st,
+                span_frac=span_frac,
+                min_t=min_t,
+                min_rel=min_rel,
+            )
+            if bp_made:
+                n_cuts += bp_made
+                body_cut = True
+                records.extend(bp_recs)
+
         handled_trans: set[str] = set()
         if do_transitions and eq_q is not None:
             t_made, handled_trans, t_recs = _apply_transition_cuts(
@@ -639,13 +1046,13 @@ def apply_plate_envelope_cuts(
                 max_taper_deg=max_taper_deg,
                 min_rel=min_rel,
             )
-            if t_made:
+            if t_made or t_recs:
                 n_trans += t_made
-                n_cuts += t_made
+                n_cuts += len(t_recs)
                 body_cut = True
                 records.extend(t_recs)
 
-        for _rd in range(max_rounds if do_flat else 0):
+        for _rd in range(max_rounds if (do_flat or do_local_sec) else 0):
             rd_cuts = 0
             for env in cands:
                 if env["body"] in handled_trans:
@@ -660,7 +1067,7 @@ def apply_plate_envelope_cuts(
                         t_dir = t_v / tn
 
                 # Optional localized arc-stop subdivision before front/back cuts
-                if arc_localize and t_dir is not None:
+                if do_flat and arc_localize and t_dir is not None:
                     for cid in list(state.ids()):
                         if cid not in state.ids():
                             continue
@@ -752,7 +1159,7 @@ def apply_plate_envelope_cuts(
                                     ok_t = True
                         if not ok_t:
                             continue
-                        if not _span_ok(pts, hit, n_p, dq_u, span_frac):
+                        if do_flat and not _span_ok(pts, hit, n_p, dq_u, span_frac):
                             n_skip += 1
                             continue
                         anchor = hit.mean(axis=0)
@@ -766,6 +1173,29 @@ def apply_plate_envelope_cuts(
                         sec = plane_section(kernel, sh, p0, n_p, anchor, body_st, anchored=True)
                         if not sec:
                             continue
+                        if do_local_sec:
+                            if t_dir is None:
+                                continue
+                            sec_pts = np.vstack(
+                                [np.asarray(kernel.backend.vertex_points(f), float).reshape(-1, 3) for f in sec]
+                            )
+                            sec_span = float(np.ptp(sec_pts @ t_dir)) if len(sec_pts) else 0.0
+                            hit_span = float(np.ptp(hit @ t_dir))
+                            cov = hit_span / max(sec_span, 1e-9)
+                            # Restrict single-layer envelope cuts to compact transverse bridging
+                            # plates whose contact spans the full local neck/arm cross-section,
+                            # avoiding long flange-to-flange cross-grids that multiply cell count.
+                            if sec_span > 0.60 or not (0.85 <= cov <= 1.05):
+                                n_skip += 1
+                                continue
+                            sec_area = sum(float(kernel.backend.area(f)) for f in sec)
+                            if sec_area > 1e-12:
+                                tr = state.split(cid, sec, True, min_rel)
+                                if not tr.ok or len(tr.shapes) < 2:
+                                    continue
+                                if min(float(kernel.backend.volume(sp)) / sec_area for sp in tr.shapes) < 3.0e-3:
+                                    n_skip += 1
+                                    continue
                         pieces, touched = split(state, cid, sec, body_st, min_rel)
                         if pieces and len(pieces) >= 2:
                             for t_ in touched:

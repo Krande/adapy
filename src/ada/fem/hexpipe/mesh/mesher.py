@@ -473,6 +473,7 @@ def mesh_cells(
             by_id[cid].body not in dirs
             or "kink: the caps meet in an edge" in why
             or "no end faces along d" in why
+            or "neither end nor side along d" in why
             or is_bevel_tri
         )
         if not allow_alt:
@@ -532,7 +533,20 @@ def mesh_cells(
                 ):
                     continue
                 tilt = _max_side_tilt(topo, tp_alt.prism) if tp_alt.prism is not None else 0.0
-                key = (round(tilt, 4), len(tp_alt.bottom) + len(tp_alt.top))
+                cap_tilt = max(
+                    (
+                        1.0 - abs(float(np.asarray(topo.faces[vt.vf_face[f_]].normal, float) @ u))
+                        for f_ in tp_alt.bottom + tp_alt.top
+                        if topo.faces[vt.vf_face[f_]].normal is not None
+                    ),
+                    default=0.0,
+                )
+                key = (
+                    int(tp_alt.source_top is not None),
+                    round(cap_tilt, 3),
+                    round(tilt, 4),
+                    len(tp_alt.bottom) + len(tp_alt.top),
+                )
                 if best_key is None or key < best_key:
                     best_alt = (u, tp_alt)
                     best_key = key
@@ -553,6 +567,200 @@ def mesh_cells(
                 vt.failed.pop(cid, None)
             if by_id[cid].body in dirs:
                 fallback_cids.add(cid)
+    # Same-body target-cap sweep-axis alignment: when a directional (many-to-one) cell u (e.g. a
+    # fallback-aligned transition slice) has a target cap face f that is currently a SIDE face of a
+    # bidirectional sibling cell v on the SAME body, pre-structuring f as v's side grid would block
+    # u from morphing onto f (`capnodes`). Align v to u's sweep direction so u sweeps first and v
+    # adopts u's morphed cap without altering neighbouring bodies' seed chains.
+    aligned_tgt: dict[int, list[int]] = {}
+    for _align_pass in range(4):
+        side_owners: dict[int, list[int]] = defaultdict(list)
+        for cid_, tp_ in tps.items():
+            for f_ in tp_.sides:
+                side_owners[f_].append(cid_)
+        aligned_any = False
+        for u in sorted(tps):
+            tp_u = tps[u]
+            if tp_u.source_top is None and u not in aligned_tgt:
+                continue
+            tgt_u = aligned_tgt[u] if u in aligned_tgt else (tp_u.bottom if tp_u.source_top else tp_u.top)
+            d_u = np.asarray(tp_u.d, float)
+            d_u = d_u / max(1e-12, float(np.linalg.norm(d_u)))
+            for f_ in tgt_u:
+                for v in list(side_owners.get(f_, ())):
+                    if v == u or v not in tps or by_id[v].body != by_id[u].body:
+                        continue
+                    tp_v = tps[v]
+                    if tp_v.source_top is not None or v in aligned_tgt:
+                        continue
+                    tp_alt = topo_prism(vt, v, d_u, vetoed=vetoed)
+                    if not tp_alt.ok or tp_alt.source_top is not None:
+                        continue
+                    if f_ not in tp_alt.bottom and f_ not in tp_alt.top:
+                        continue
+                    opp_v = tp_alt.top if f_ in tp_alt.bottom else tp_alt.bottom
+                    if any(any(w != v for w in side_owners.get(fo, ())) for fo in opp_v):
+                        continue
+                    by_id[v].sweep_dir = tuple(float(x) for x in d_u)
+                    dir_of[v] = (d_u, v, None)
+                    tps[v] = tp_alt
+                    aligned_tgt[v] = list(opp_v)
+                    aligned_any = True
+        if not aligned_any:
+            break
+    # Blocked-target perpendicular re-alignment: when a many-to-one directional cell u with a single
+    # target face has that target cap pre-structured as a SIDE face of another cell (e.g. a
+    # 30mm-to-20mm thickness transition bar whose 3-strip bottom cannot morph onto a 1-face
+    # structured top), switch u to a perpendicular sweep axis d_alt (the junction axis) and
+    # propagate d_alt through collinear simple 1-to-1 bar cells whose side faces block the chain.
+    realigned_bars: set[int] = set()
+    for _bt_pass in range(3):
+        side_owners = defaultdict(list)
+        cap_owners: dict[int, list[int]] = defaultdict(list)
+        for cid_, tp_ in tps.items():
+            for f_ in tp_.sides:
+                side_owners[f_].append(cid_)
+            for f_ in tp_.bottom + tp_.top:
+                cap_owners[f_].append(cid_)
+        did_bt = False
+        for u in sorted(tps):
+            if u in realigned_bars:
+                continue
+            tp_u = tps[u]
+            if tp_u.source_top is None:
+                continue
+            tgt_u = tp_u.bottom if tp_u.source_top else tp_u.top
+            # Only trigger for a single blocked target face (not multi-face plate caps).
+            if len(tgt_u) != 1:
+                continue
+            if not any(w != u for w in side_owners.get(tgt_u[0], ())):
+                continue
+            du = np.asarray(tp_u.d, float)
+            du = du / max(1e-12, float(np.linalg.norm(du)))
+            # Collect distinct planar face normals of u perpendicular to du
+            cand_dirs: list[np.ndarray] = []
+            for fid_ in topo.cells[u].faces:
+                fc_ = topo.faces[fid_]
+                if not fc_.planar or fc_.normal is None:
+                    continue
+                fn = np.asarray(fc_.normal, float)
+                ln = float(np.linalg.norm(fn))
+                if ln < 1e-12:
+                    continue
+                fn = fn / ln
+                if abs(float(fn @ du)) > 0.25:
+                    continue
+                if fn[int(np.argmax(np.abs(fn)))] < 0:
+                    fn = -fn
+                if not any(abs(float(fn @ c_)) > 0.99 for c_ in cand_dirs):
+                    cand_dirs.append(fn)
+            best_bt = None
+            for d_alt in cand_dirs:
+                tp_alt = topo_prism(vt, u, d_alt, vetoed=vetoed)
+                if not tp_alt.ok:
+                    continue
+                # Keep re-alignment local to simple junction bars (not huge multi-face webs).
+                if len(tp_alt.sides) > 8:
+                    continue
+                b_side = any(any(w != u for w in side_owners.get(f_, ())) for f_ in tp_alt.bottom)
+                t_side = any(any(w != u for w in side_owners.get(f_, ())) for f_ in tp_alt.top)
+                if tp_alt.source_top is None:
+                    if b_side and t_side:
+                        continue
+                    score = (
+                        0,
+                        int(b_side) + int(t_side),
+                        -sum(vt.topo.face_area(vt.vf_face[f_]) for f_ in tp_alt.bottom),
+                    )
+                else:
+                    # Many-to-one along d_alt is valid if its source cap is unblocked and any
+                    # side-owners on its 1-face target cap are simple 1-to-1 bars that can join d_alt.
+                    src_alt = tp_alt.top if tp_alt.source_top else tp_alt.bottom
+                    tgt_alt = tp_alt.bottom if tp_alt.source_top else tp_alt.top
+                    if len(tgt_alt) != 1:
+                        continue
+                    src_blocked = any(any(w != u for w in side_owners.get(f_, ())) for f_ in src_alt)
+                    if src_blocked:
+                        continue
+                    tgt_blockers = [w for w in side_owners.get(tgt_alt[0], ()) if w != u]
+                    can_unblock = True
+                    for w in tgt_blockers:
+                        if w not in tps or w in realigned_bars or tps[w].source_top is not None:
+                            can_unblock = False
+                            break
+                        tp_w_chk = topo_prism(vt, w, d_alt, vetoed=vetoed)
+                        if (
+                            not tp_w_chk.ok
+                            or tp_w_chk.source_top is not None
+                            or len(tp_w_chk.bottom) != 1
+                            or len(tp_w_chk.top) != 1
+                            or len(tp_w_chk.sides) > 8
+                            or (tgt_alt[0] not in tp_w_chk.bottom and tgt_alt[0] not in tp_w_chk.top)
+                        ):
+                            can_unblock = False
+                            break
+                    if not can_unblock:
+                        continue
+                    score = (1, len(tgt_blockers), -sum(vt.topo.face_area(vt.vf_face[f_]) for f_ in tgt_alt))
+                if best_bt is None or score < best_bt[0]:
+                    best_bt = (score, d_alt, tp_alt)
+            if best_bt is None:
+                continue
+            _, d_alt, tp_alt = best_bt
+            by_id[u].sweep_dir = tuple(float(x) for x in d_alt)
+            dir_of[u] = (d_alt, u, None)
+            tps[u] = tp_alt
+            realigned_bars.add(u)
+            did_bt = True
+            # Propagate d_alt along the collinear simple bar channel (across cap-aligned bridges
+            # like a wall strip into an adjacent coplanar bar whose side face blocks the chain).
+            visited_ch = {u}
+            frontier = list(tp_alt.bottom) + list(tp_alt.top)
+            while frontier:
+                f_cur = frontier.pop(0)
+                # Walk through already-collinear simple 1-to-1 cap neighbours
+                for m in list(cap_owners.get(f_cur, ())):
+                    if m in visited_ch or m not in tps:
+                        continue
+                    tp_m = tps[m]
+                    dm = np.asarray(tp_m.d, float)
+                    dm = dm / max(1e-12, float(np.linalg.norm(dm)))
+                    if (
+                        tp_m.source_top is None
+                        and len(tp_m.bottom) <= 2
+                        and len(tp_m.top) <= 2
+                        and abs(float(dm @ d_alt)) > 0.99
+                    ):
+                        visited_ch.add(m)
+                        opp_m = tp_m.top if f_cur in tp_m.bottom else tp_m.bottom
+                        frontier.extend(opp_m)
+                # Re-align a simple 1-to-1 bar cell whose SIDE face sits on f_cur
+                for w in list(side_owners.get(f_cur, ())):
+                    if w in visited_ch or w not in tps or w in realigned_bars:
+                        continue
+                    tp_w = tps[w]
+                    if tp_w.source_top is not None:
+                        continue
+                    tp_w_alt = topo_prism(vt, w, d_alt, vetoed=vetoed)
+                    if (
+                        not tp_w_alt.ok
+                        or tp_w_alt.source_top is not None
+                        or len(tp_w_alt.bottom) != 1
+                        or len(tp_w_alt.top) != 1
+                        or len(tp_w_alt.sides) > 8
+                    ):
+                        continue
+                    if f_cur not in tp_w_alt.bottom and f_cur not in tp_w_alt.top:
+                        continue
+                    by_id[w].sweep_dir = tuple(float(x) for x in d_alt)
+                    dir_of[w] = (d_alt, w, None)
+                    tps[w] = tp_w_alt
+                    realigned_bars.add(w)
+                    visited_ch.add(w)
+                    opp_w = tp_w_alt.top if f_cur in tp_w_alt.bottom else tp_w_alt.bottom
+                    frontier.extend(opp_w)
+        if not did_bt:
+            break
     vt.sampler = sampler
     t_vt = time.perf_counter() - t0
     tps_all = {**getattr(vt, "failed", {}), **tps}
@@ -582,6 +790,190 @@ def mesh_cells(
         b = blocks_l.setdefault(name, ([], [], []))
         b[0].append(ids), b[1].append(conn), b[2].append(np.full(len(conn), cid))
 
+    # Build many-to-one sweep DAG BEFORE seeding so converging bidirectional bridges (u1 -> v <- u2)
+    # can synchronize matching inner imprint edge seed counts across opposite caps (extra_pairs)
+    # and serialize into one directional chain u1 -> v -> u2 instead of colliding on v.
+    src_of_vf: dict[int, list[int]] = defaultdict(list)
+    cap_of_vf: dict[int, list[int]] = defaultdict(list)
+    for v, tp in tps.items():
+        if tp.source_top is not None:
+            for f in tp.top if tp.source_top else tp.bottom:
+                src_of_vf[f].append(v)
+        else:
+            for f in tp.bottom + tp.top:
+                cap_of_vf[f].append(v)
+    prereq: dict[int, set[int]] = {v: set() for v in tps}
+
+    def _reaches(start: int, target: int) -> bool:
+        seen, stack = set(), [start]
+        while stack:
+            cur = stack.pop()
+            if cur == target:
+                return True
+            if cur in seen:
+                continue
+            seen.add(cur)
+            stack.extend(prereq.get(cur, ()))
+        return False
+
+    for u, tp in tps.items():
+        if tp.source_top is not None:
+            for f in tp.bottom if tp.source_top else tp.top:
+                for v in src_of_vf.get(f, ()):
+                    if v != u:
+                        prereq[v].add(u)
+                for v in cap_of_vf.get(f, ()):
+                    if v != u and (by_id[v].body == by_id[u].body or (v in realigned_bars and not _reaches(u, v))):
+                        prereq[v].add(u)
+        elif u in aligned_tgt:
+            # Propagate sweep order from an aligned cell to any neighbour whose cap sits on
+            # its downstream target face so that neighbour adopts the morphed cap mesh.
+            for f in aligned_tgt[u]:
+                for v in (*src_of_vf.get(f, ()), *cap_of_vf.get(f, ())):
+                    if v != u and u not in prereq[v]:
+                        prereq[v].add(u)
+
+    def _chain_src_count(roots: list[int]) -> int:
+        seen, stack, tot = set(), list(roots), 0
+        while stack:
+            u = stack.pop()
+            if u in seen:
+                continue
+            seen.add(u)
+            tp_u = tps[u]
+            if tp_u.source_top is not None:
+                tot += len(tp_u.top if tp_u.source_top else tp_u.bottom)
+            stack.extend(prereq.get(u, ()))
+        return tot
+
+    def _cap_inner_edges(faces: list[int]) -> list[int]:
+        cnt: dict[int, int] = defaultdict(int)
+        for f_ in faces:
+            for lp_ in vt.loops[vt.vf_face[f_]]:
+                for e_, _ in lp_:
+                    cnt[e_] += 1
+        return [e_ for e_, c_ in cnt.items() if c_ >= 2]
+
+    extra_pairs: dict[int, list[tuple[tuple[int, ...], tuple[int, ...]]]] = defaultdict(list)
+    ptol_bridge = max(4.0 * vt.tol, 2e-3)
+    for v in sorted(tps):
+        tp_v = tps[v]
+        if tp_v.source_top is not None or len(prereq[v]) < 2:
+            continue
+        b_set, t_set = set(tp_v.bottom), set(tp_v.top)
+        b_feed = [
+            u
+            for u in sorted(prereq[v])
+            if tps[u].source_top is not None and (set(tps[u].bottom if tps[u].source_top else tps[u].top) & b_set)
+        ]
+        t_feed = [
+            u
+            for u in sorted(prereq[v])
+            if tps[u].source_top is not None and (set(tps[u].bottom if tps[u].source_top else tps[u].top) & t_set)
+        ]
+        if not (b_feed and t_feed):
+            continue
+        # Synchronize seed counts on geometrically matching inner imprint edges across opposing
+        # source caps so target->source projection reproduces the exact inner seam topology.
+        dv = np.asarray(tp_v.d, float)
+        dv = dv / max(1e-12, float(np.linalg.norm(dv)))
+        b_inner = [e_ for u in b_feed for e_ in _cap_inner_edges(tps[u].top if tps[u].source_top else tps[u].bottom)]
+        t_inner = [e_ for u in t_feed for e_ in _cap_inner_edges(tps[u].top if tps[u].source_top else tps[u].bottom)]
+        if b_inner and t_inner:
+
+            def _proj(p):
+                return p - float(p @ dv) * dv
+
+            used_t = set()
+            for e1 in b_inner:
+                a1, b1 = _proj(vt.rep[vt.ve_a[e1]]), _proj(vt.rep[vt.ve_b[e1]])
+                for e2 in t_inner:
+                    if e2 in used_t or e2 == e1:
+                        continue
+                    a2, b2 = _proj(vt.rep[vt.ve_a[e2]]), _proj(vt.rep[vt.ve_b[e2]])
+                    if (np.linalg.norm(a1 - a2) <= ptol_bridge and np.linalg.norm(b1 - b2) <= ptol_bridge) or (
+                        np.linalg.norm(a1 - b2) <= ptol_bridge and np.linalg.norm(b1 - a2) <= ptol_bridge
+                    ):
+                        extra_pairs[v].append(((e1,), (e2,)))
+                        used_t.add(e2)
+                        break
+        # Keep the more-constrained side upstream; reverse the opposing side downstream of v
+        if _chain_src_count(t_feed) > _chain_src_count(b_feed):
+            rev_roots = b_feed
+        else:
+            rev_roots = t_feed
+        # Recursively reverse upstream directional prereqs feeding rev_roots
+        rev_edges: list[tuple[int, int]] = [(v, u2) for u2 in rev_roots]
+        visited_rev = {v}
+        q_rev = list(rev_roots)
+        while q_rev:
+            u2 = q_rev.pop(0)
+            if u2 in visited_rev:
+                continue
+            visited_rev.add(u2)
+            for p_u in sorted(prereq[u2]):
+                if p_u not in visited_rev and by_id[p_u].body == by_id[u2].body:
+                    rev_edges.append((u2, p_u))
+                    q_rev.append(p_u)
+        for nxt, prv in rev_edges:
+            prereq[nxt].discard(prv)
+        for nxt, prv in rev_edges:
+            if not _reaches(nxt, prv):
+                prereq[prv].add(nxt)
+        for u2 in visited_rev - {v}:
+            tp_u2 = tps[u2]
+            if tp_u2.source_top is None:
+                continue
+            u2_src = tp_u2.top if tp_u2.source_top else tp_u2.bottom
+            for fs in u2_src:
+                for w in (*src_of_vf.get(fs, ()), *cap_of_vf.get(fs, ())):
+                    if w not in visited_rev and not _reaches(u2, w):
+                        prereq[w].add(u2)
+
+    # Synchronize seed counts on geometrically matching edges across opposite multi-face caps of
+    # any single swept cell (e.g. a wall plate whose front and back caps carry identical opposing
+    # rib imprints that belong to different seed chains on the two sides of the wall).
+    for v in sorted(tps):
+        tp_v = tps[v]
+        if len(tp_v.bottom) <= 1 or len(tp_v.top) <= 1:
+            continue
+        dv = np.asarray(tp_v.d, float)
+        dv = dv / max(1e-12, float(np.linalg.norm(dv)))
+        b_edges = list(dict.fromkeys(e_ for f_ in tp_v.bottom for lp_ in vt.loops[vt.vf_face[f_]] for e_, _ in lp_))
+        t_edges = list(dict.fromkeys(e_ for f_ in tp_v.top for lp_ in vt.loops[vt.vf_face[f_]] for e_, _ in lp_))
+        # Never pair edges that already participate in a multi-edge side-face chain of v:
+        # pairing a subset of a sum constraint (e.g. A+B == C+D together with A == C) causes
+        # iterative seed lifting to pump A -> C -> A without converging.
+        multi_side_e = {e_ for ch_ in tp_v.sides.values() for c_ in (ch_[0], ch_[2]) if len(c_) > 1 for e_, _ in c_}
+        b_edges = [e_ for e_ in b_edges if e_ not in multi_side_e]
+        t_edges = [e_ for e_ in t_edges if e_ not in multi_side_e]
+        if not (b_edges and t_edges):
+            continue
+        existing_pairs = {frozenset((p[0], p[1])) for p in extra_pairs.get(v, ())}
+        used_t = set()
+        for e1 in b_edges:
+            a1 = vt.rep[vt.ve_a[e1]]
+            b1 = vt.rep[vt.ve_b[e1]]
+            a1p = a1 - float(a1 @ dv) * dv
+            b1p = b1 - float(b1 @ dv) * dv
+            for e2 in t_edges:
+                if e2 in used_t or e2 == e1:
+                    continue
+                if frozenset(((e1,), (e2,))) in existing_pairs:
+                    used_t.add(e2)
+                    break
+                a2 = vt.rep[vt.ve_a[e2]]
+                b2 = vt.rep[vt.ve_b[e2]]
+                a2p = a2 - float(a2 @ dv) * dv
+                b2p = b2 - float(b2 @ dv) * dv
+                if (np.linalg.norm(a1p - a2p) <= ptol_bridge and np.linalg.norm(b1p - b2p) <= ptol_bridge) or (
+                    np.linalg.norm(a1p - b2p) <= ptol_bridge and np.linalg.norm(b1p - a2p) <= ptol_bridge
+                ):
+                    extra_pairs[v].append(((e1,), (e2,)))
+                    existing_pairs.add(frozenset(((e1,), (e2,))))
+                    used_t.add(e2)
+                    break
+
     with gmsh_session(threads=o.threads):
         M = Mesher(
             vt,
@@ -593,6 +985,7 @@ def mesh_cells(
             laplace_fn=kernel.solve_laplace,
             cap_repair_fn=kernel.cap_repair,
             fallback_cids=fallback_cids,
+            extra_pairs=extra_pairs,
         )
         M.seed()
         why_not.update(M.seed_dropped)
@@ -609,20 +1002,7 @@ def mesh_cells(
                     M.grid(f, ch)
                 except Exception:  # noqa: BLE001 - reported when the cell is swept
                     pass
-        # Build many-to-one sweep DAG: if cell u's target cap feeds cell v's source cap (both
-        # directional), sweep u before v so v adopts u's morphed cap rather than conflicting.
-        src_of_vf: dict[int, list[int]] = defaultdict(list)
-        for v, tp in tps.items():
-            if tp.source_top is not None:
-                for f in tp.top if tp.source_top else tp.bottom:
-                    src_of_vf[f].append(v)
-        prereq: dict[int, set[int]] = {v: set() for v in tps}
-        for u, tp in tps.items():
-            if tp.source_top is not None:
-                for f in tp.bottom if tp.source_top else tp.top:
-                    for v in src_of_vf.get(f, ()):
-                        if v != u:
-                            prereq[v].add(u)
+        prereq = {v: prereq.get(v, set()) & set(tps) for v in tps}
         sa_, ra_ = o.surface_algorithm, o.recombine_algorithm
         ladder = [None]
         if o.cell_retry:

@@ -11,6 +11,8 @@ import time
 
 import numpy as np
 
+from ...classify.prism import analyse as _analyse_prism
+from ...classify.topo_sweep import SIDE_TILT_DEG
 from ..features import CellGeom, arc_features, cap_features, cusp_features
 from ..split import (
     ALGORITHMS,
@@ -224,6 +226,46 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
                 fs_ = plane_section(kernel, shape, p0, n, mid, st)
                 if not fs_:
                     continue
+                # Guard: never slice off a capless mild-bevel wedge along du when the parent cell
+                # has both bottom and top caps (such wedges cannot sweep along du and imprint slivers).
+                if abs(float(n @ du)) < 1e-3:
+                    pr_parent = _analyse_prism(
+                        cg.topo, 0, du, side_tilt_deg=SIDE_TILT_DEG, match=False, topo_fallback=False
+                    )
+                    if pr_parent.bottom and pr_parent.top:
+                        tr_w = state.split(cell, fs_, True, MIN_RELATIVE_PIECE)
+                        if tr_w.ok and len(tr_w.shapes) >= 2:
+                            parent_wd = float((P @ du).max() - (P @ du).min())
+                            makes_bevel_sliver = False
+                            for s_p in tr_w.shapes:
+                                cg_s = CellGeom(kernel, s_p)
+                                pr_s = _analyse_prism(
+                                    cg_s.topo,
+                                    0,
+                                    du,
+                                    side_tilt_deg=SIDE_TILT_DEG,
+                                    match=False,
+                                    topo_fallback=False,
+                                )
+                                if (not pr_s.bottom or not pr_s.top) and not pr_s.bad:
+                                    makes_bevel_sliver = True
+                                    break
+                                # Also reject multi-piece (>=3) perpendicular cuts that carve off a
+                                # thin kink sliver (caps sharing an edge with thickness < 35% of the
+                                # parent plate along du): it cannot sweep along du and imprints
+                                # degenerate acute quads onto neighbouring walls.
+                                if len(tr_w.shapes) >= 3 and pr_s.bottom and pr_s.top:
+                                    b_es = {e for f in pr_s.bottom for e in cg_s.topo.faces[f].edges}
+                                    t_es = {e for f in pr_s.top for e in cg_s.topo.faces[f].edges}
+                                    if b_es & t_es:
+                                        Ps = cg_s.samples()
+                                        wd_s = float((Ps @ du).max() - (Ps @ du).min()) if len(Ps) else 0.0
+                                        if parent_wd > 1e-6 and wd_s < 0.35 * parent_wd:
+                                            makes_bevel_sliver = True
+                                            break
+                            if makes_bevel_sliver:
+                                ss["thin_rejects"] += 1
+                                continue
                 at_ = kernel.inside_point(shape)
                 sps_ = section_points(kernel, fs_)
                 pieces, touched = split(state, cell, fs_, st, MIN_RELATIVE_PIECE)

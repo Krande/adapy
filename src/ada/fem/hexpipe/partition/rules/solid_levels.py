@@ -74,19 +74,42 @@ def solid_level_cuts(kernel, state, body: str, st: dict, cfg=None) -> None:
                 break
         if not ok:
             continue
-        zs = []
+        z_w: list[tuple[float, float]] = []
+        body_zmin, body_zmax = float("inf"), float("-inf")
         for fs in cf.values():
             zv = np.concatenate([fpts[f] @ n for f in fs if len(fpts[f])] or [np.zeros(0)])
             if not len(zv):
                 continue
+            c_lo, c_hi = float(zv.min()), float(zv.max())
+            body_zmin, body_zmax = min(body_zmin, c_lo), max(body_zmax, c_hi)
             for f in fs:
                 if side[f] and len(fpts[f]):
                     zf = fpts[f] @ n
-                    zs += [float(z) for z in (zf.min(), zf.max()) if zv.min() + EPS < z < zv.max() - EPS]
+                    w = float(topo.face_area(f))
+                    for z in (float(zf.min()), float(zf.max())):
+                        if c_lo + EPS < z < c_hi - EPS:
+                            z_w.append((z, w))
+        # Deduplicate within EPS (summing face areas), then cluster close levels within skin_t
+        # so small thickness steps (e.g. 25 mm vs 20 mm = 2.5 mm skin) do not slice thin layers.
+        dedup: list[list[float]] = []
+        for z, w in sorted(z_w, key=lambda x: x[0]):
+            if not dedup or z - dedup[-1][0] > EPS:
+                dedup.append([z, w])
+            else:
+                dedup[-1][1] += w
+        body_span = max(0.0, body_zmax - body_zmin) if body_zmax > body_zmin else 0.0
+        skin_t = max(min_t, min(4.5e-3, 0.22 * body_span))
+        body_mid = 0.5 * (body_zmin + body_zmax) if body_span > 0.0 else 0.0
         lv = []
-        for z in sorted(zs):
-            if not lv or z - lv[-1] > EPS:
-                lv.append(z)
+        i = 0
+        while i < len(dedup):
+            grp = [dedup[i]]
+            while i + 1 < len(dedup) and dedup[i + 1][0] - grp[-1][0] < skin_t:
+                i += 1
+                grp.append(dedup[i])
+            best_z = max(grp, key=lambda g: (g[1], abs(g[0] - body_mid)))[0]
+            lv.append(best_z)
+            i += 1
         if best is None or len(lv) < len(best[1]):
             best = (n, lv)
     if best is None:
@@ -116,10 +139,13 @@ def solid_level_cuts(kernel, state, body: str, st: dict, cfg=None) -> None:
             if cell not in state.ids():
                 continue
             shape = state.shape(cell)
-            crosses, thin = crossing(CellGeom(kernel, shape).samples(), p0, n, EPS)
+            pts_c = CellGeom(kernel, shape).samples()
+            crosses, thin = crossing(pts_c, p0, n, EPS)
             if not crosses:
                 continue
-            if thin < min_t:
+            c_span = float(np.ptp(pts_c @ n)) if len(pts_c) else 0.0
+            cell_min_t = max(min_t, min(4.5e-3, 0.22 * c_span))
+            if thin < cell_min_t:
                 rec["thin"] = rec.get("thin", 0) + 1
                 continue
             sec = plane_section(kernel, shape, p0, n, None, st)

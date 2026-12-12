@@ -28,6 +28,51 @@ DENSE_MAX = 1500  # inner nodes up to which the Laplace system is solved densely
 SEED_ROUNDS = 80  # balancing rounds before the cells that keep raising counts are dropped
 
 
+def _min_weight_bijection(cost: np.ndarray) -> list[tuple[int, int]]:
+    """Minimum-weight 1-to-1 matching on a square n x n cost matrix (Hungarian algorithm, O(n^3))."""
+    n = int(cost.shape[0])
+    u = np.zeros(n + 1, dtype=np.float64)
+    v = np.zeros(n + 1, dtype=np.float64)
+    p = np.zeros(n + 1, dtype=np.int64)
+    way = np.zeros(n + 1, dtype=np.int64)
+    for i in range(1, n + 1):
+        p[0] = i
+        j0 = 0
+        minv = np.full(n + 1, np.inf, dtype=np.float64)
+        used = np.zeros(n + 1, dtype=bool)
+        row_cost = cost
+        while True:
+            used[j0] = True
+            i0 = int(p[j0])
+            delta = np.inf
+            j1 = 0
+            for j in range(1, n + 1):
+                if not used[j]:
+                    cur = float(row_cost[i0 - 1, j - 1]) - u[i0] - v[j]
+                    if cur < minv[j]:
+                        minv[j] = cur
+                        way[j] = j0
+                    if minv[j] < delta:
+                        delta = minv[j]
+                        j1 = j
+            for j in range(n + 1):
+                if used[j]:
+                    u[p[j]] += delta
+                    v[j] -= delta
+                else:
+                    minv[j] -= delta
+            j0 = j1
+            if p[j0] == 0:
+                break
+        while True:
+            j1 = int(way[j0])
+            p[j0] = p[j1]
+            j0 = j1
+            if j0 == 0:
+                break
+    return [(int(p[j]) - 1, j - 1) for j in range(1, n + 1)]
+
+
 def _info(exc, **kw):
     """A refusal with its structured data (what the refusal records turn into cut proposals)."""
     exc.info = kw
@@ -435,6 +480,7 @@ class Mesher:
         laplace_fn=None,
         cap_repair_fn=None,
         fallback_cids=(),
+        extra_pairs=None,
     ):
         self.vt, self.cells, self.tps, self.opts = vt, cells, tps, opts
         self._quality_fn = quality_fn
@@ -442,6 +488,7 @@ class Mesher:
         self._laplace_fn = laplace_fn
         self._cap_repair_fn = cap_repair_fn
         self.fallback_cids = set(fallback_cids)
+        self.extra_pairs = {int(k): list(v) for k, v in (extra_pairs or {}).items()}
         self.cap_variant = None
         self.last_fresh = 1
         self.cap_repairs = [0, 0]
@@ -526,6 +573,7 @@ class Mesher:
             cell_rail_pairs = [
                 [([int(e) for e in r1], [int(e) for e in r2]) for r1, r2 in self.tps[v].rail_pairs]
                 + [([int(e) for e in r1], [int(e) for e in r2]) for r1, r2 in self.tps[v].inner_pairs]
+                + [([int(e) for e in r1], [int(e) for e in r2]) for r1, r2 in self.extra_pairs.get(v, ())]
                 for v in cell_ids
             ]
             cell_sides = [
@@ -621,8 +669,8 @@ class Mesher:
                                 if al == 2:
                                     amplifiers.add(v)
                                     amp_edges[v].update(r)
-                    for r1, r2 in list(tp.rail_pairs) + list(
-                        tp.inner_pairs
+                    for r1, r2 in (
+                        list(tp.rail_pairs) + list(tp.inner_pairs) + list(self.extra_pairs.get(v, ()))
                     ):  # (storey rails + matching inner cap edges)
                         t1, t2 = total(r1), total(r2)
                         if t1 != t2:
@@ -1204,6 +1252,7 @@ class Mesher:
         fresh = []
         proj_nodes0 = len(N.x)
         pinned_target: dict[int, int] = {}
+
         # If any target-cap face already carries a mesh from a neighbour (e.g. a perpendicular
         # plate's structured side grid or an adjacent cell's cap):
         # 1) When its exact 1-to-1 opposite face on the source cap is still unmeshed, project
@@ -1214,6 +1263,56 @@ class Mesher:
         # 3) For a many-to-one cell (len(tgt) == 1 already meshed, len(src) >= 2 all unmeshed),
         #    if the target mesh conforms to the source's inner imprint nodes/edges, project and
         #    partition it across the source faces so sweeping forward matches element-for-element.
+        def _project_interior(t_els_, fixed_map: dict[int, int], t_int_: list[int], ns__, cs__, nd_s__, d__):
+            Pi_ = N.pos(t_int_)
+            Pi_s_ = Pi_ + np.outer((cs__ - Pi_ @ ns__) / nd_s__, d__)
+            if not fixed_map:
+                return Pi_s_
+            b_ids = sorted(fixed_map)
+            Pb_t = N.pos(b_ids)
+            Pb_t_s = Pb_t + np.outer((cs__ - Pb_t @ ns__) / nd_s__, d__)
+            Pb_s = N.pos([fixed_map[n_] for n_ in b_ids])
+            disp_b = Pb_s - Pb_t_s
+            if float(np.max(np.abs(disp_b))) <= 1e-5:
+                return Pi_s_
+            int_idx = {n_: i for i, n_ in enumerate(t_int_)}
+            bnd_idx = {n_: i for i, n_ in enumerate(b_ids)}
+            nbrs_i: list[set[int]] = [set() for _ in t_int_]
+            nbrs_b: list[set[int]] = [set() for _ in t_int_]
+            for el_ in t_els_:
+                k_len = len(el_)
+                for kk in range(k_len):
+                    u_, w_ = el_[kk], el_[(kk + 1) % k_len]
+                    if u_ in int_idx:
+                        iu = int_idx[u_]
+                        if w_ in int_idx:
+                            nbrs_i[iu].add(int_idx[w_])
+                        elif w_ in bnd_idx:
+                            nbrs_b[iu].add(bnd_idx[w_])
+                    if w_ in int_idx:
+                        iw = int_idx[w_]
+                        if u_ in int_idx:
+                            nbrs_i[iw].add(int_idx[u_])
+                        elif u_ in bnd_idx:
+                            nbrs_b[iw].add(bnd_idx[u_])
+            eii_ = [(i, j) for i, s_ in enumerate(nbrs_i) for j in s_ if i < j]
+            eib_ = [(i, j) for i, s_ in enumerate(nbrs_b) for j in s_]
+            deg_ = np.array([len(nbrs_i[i]) + len(nbrs_b[i]) for i in range(len(t_int_))], dtype=np.float64)
+            if eib_:
+                eii_a = np.array(eii_, dtype=np.int64).reshape(-1, 2)
+                eib_a = np.array(eib_, dtype=np.int64).reshape(-1, 2)
+                deg_safe = np.maximum(deg_, 1.0)
+                disp_i = (
+                    self._laplace_fn(len(t_int_), eii_a, eib_a, deg_safe, disp_b)
+                    if self._laplace_fn is not None
+                    else None
+                )
+                if disp_i is None:
+                    disp_i = _solve_laplace(len(t_int_), eii_a, eib_a, deg_safe, disp_b)
+                Pi_s_ = Pi_s_ + disp_i
+                Pi_s_ = Pi_s_ + np.outer((cs__ - Pi_s_ @ ns__) / nd_s__, d__)
+            return Pi_s_
+
         if any(f in self.fmesh for f in tgt):
             pr_ = tp.prism
             sfaces_ = pr_.top if src_top else pr_.bottom
@@ -1275,8 +1374,7 @@ class Mesher:
                                 t_int = [n_ for n_ in t_all if n_ not in bmap]
                                 nmap = dict(bmap)
                                 if t_int:
-                                    Pi = N.pos(t_int)
-                                    Pi_s = Pi + np.outer((cs_ - Pi @ ns_) / nd_s, tp.d)
+                                    Pi_s = _project_interior(t_els, bmap, t_int, ns_, cs_, nd_s, tp.d)
                                     new_ids = N.add_many(Pi_s)
                                     for nt_id, ns_id in zip(t_int, new_ids.tolist()):
                                         nmap[nt_id] = int(ns_id)
@@ -1385,8 +1483,7 @@ class Mesher:
                                 t_int = [n_ for n_ in t_all if n_ not in t_to_s]
                                 nmap = dict(t_to_s)
                                 if t_int:
-                                    Pi = N.pos(t_int)
-                                    Pi_s = Pi + np.outer((cs_ - Pi @ ns_) / nd_s, tp.d)
+                                    Pi_s = _project_interior(t_els, t_to_s, t_int, ns_, cs_, nd_s, tp.d)
                                     new_ids = N.add_many(Pi_s)
                                     for nt_id, ns_id in zip(t_int, new_ids.tolist()):
                                         nmap[nt_id] = int(ns_id)
@@ -1582,19 +1679,46 @@ class Mesher:
                 h = min(
                     vt.ve_len[e] / self.ndiv[e] for f in src + tgt for loop in vt.loops[vt.vf_face[f]] for e, _ in loop
                 )
-                wtol = self.opts.weld_rel * h
+                wtol_base = self.opts.weld_rel * h
                 if len(EX) >= 2:
                     dmat = np.linalg.norm(EX[:, None, :] - EX[None, :, :], axis=2)
                     np.fill_diagonal(dmat, np.inf)
-                    min_sep = float(dmat.min())
-                    wtol = max(wtol, min(0.2 * self.size[v], 0.35 * min_sep))
+                    local_sep = dmat.min(axis=1)
+                    wtol_per = np.maximum(wtol_base, np.minimum(0.2 * self.size[v], 0.42 * local_sep))
                 else:
-                    wtol = max(wtol, 0.2 * self.size[v])
+                    wtol_per = np.full(len(EX), max(wtol_base, 0.2 * self.size[v]))
                 for k, p in enumerate(top_pos):
                     dd = np.linalg.norm(EX - p, axis=1)
                     j = int(np.argmin(dd))
-                    if dd[j] <= wtol:
+                    if dd[j] <= wtol_per[j]:
                         adopt[k] = exist[j]
+                if len(set(adopt.values())) < len(exist):
+                    # Straight projection fallback: when a distant beveled boundary shifts the
+                    # harmonic displacement `sol` slightly past `wtol_per` at an aligned inner
+                    # imprint edge, match remaining nodes against the unshifted projection TI.
+                    used_ex = set(adopt.values())
+                    for k, p_ti in enumerate(TI):
+                        if k in adopt:
+                            continue
+                        dd = np.linalg.norm(EX - p_ti, axis=1)
+                        j = int(np.argmin(dd))
+                        if exist[j] not in used_ex and dd[j] <= wtol_per[j]:
+                            adopt[k] = exist[j]
+                            used_ex.add(exist[j])
+                if (
+                    len(inner) == len(exist)
+                    and len(exist) <= 500
+                    and (len(set(adopt.values())) != len(exist) or len(adopt) != len(exist))
+                ):
+                    # Anisotropic structured grid fallback: when source and target carry the exact
+                    # same interior node count (1-to-1 bijection), solve optimal minimum-weight
+                    # bipartite matching on top_pos -> EX (verified below by the exact element-for-
+                    # element topology check and scaled Jacobian gate).
+                    max_d = 0.5 * max(self.size[v], self.opts.element_size)
+                    D_all = np.linalg.norm(top_pos[:, None, :] - EX[None, :, :], axis=2)
+                    matching = _min_weight_bijection(D_all)
+                    if all(float(D_all[k_, j_]) <= max_d for k_, j_ in matching):
+                        adopt = {k_: exist[j_] for k_, j_ in matching}
                 if len(set(adopt.values())) != len(exist) or len(adopt) != len(exist):
                     for f in fresh:
                         self.fmesh.pop(f, None)

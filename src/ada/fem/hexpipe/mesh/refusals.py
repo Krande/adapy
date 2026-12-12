@@ -682,6 +682,68 @@ def refine_cuts(vt, cells, tps_all, dir_of, why_all, fail_info, M, opts, inside_
                         props += g.isolate(r_pts, kmax=2)
             elif cls == "mesh_caps":
                 segs, near = [], info.get("unmatched")
+                if kind == "capnodes" and tp is not None and tp.source_top is not None:
+                    # If our target cap is currently a SIDE face of a same-body sibling cell w,
+                    # check whether w could sweep along our direction d once split along the
+                    # interior straight edges of w's opposite cap. Cutting both w and v on that
+                    # plane lets w align to d in the next round so v morphs cleanly into w.
+                    from ..classify.topo_sweep import topo_prism as _topo_prism
+
+                    tgt_fs = set(tp.bottom if tp.source_top else tp.top)
+                    for w, tp_w in tps_all.items():
+                        if w == v or cells[w].body != c.body or not tp_w.ok:
+                            continue
+                        hit_fs = tgt_fs & set(tp_w.sides)
+                        if not hit_fs:
+                            continue
+                        tp_alt = _topo_prism(vt, w, d)
+                        if not tp_alt.ok:
+                            continue
+                        f_hit = next(iter(hit_fs))
+                        if f_hit not in tp_alt.bottom and f_hit not in tp_alt.top:
+                            continue
+                        opp_w = tp_alt.top if f_hit in tp_alt.bottom else tp_alt.bottom
+                        if len(opp_w) < 2:
+                            continue
+                        cnt_w: dict[int, int] = defaultdict(int)
+                        for fo in opp_w:
+                            for lp_o in vt.loops[vt.vf_face[fo]]:
+                                for e_o, _ in lp_o:
+                                    cnt_w[e_o] += 1
+                        w_segs = [
+                            (vt.rep[vt.ve_a[e_o]], vt.rep[vt.ve_b[e_o]])
+                            for e_o, k_o in cnt_w.items()
+                            if k_o >= 2 and vt.ve_curve[e_o] is None
+                        ]
+                        if not w_segs:
+                            continue
+                        gw = _CellGeo(vt, w, d, tp_alt, hs, inside_of(w))
+                        loc_w = gw.locator() if len(gw.M3) else None
+                        if loc_w is None:
+                            continue
+                        for a_s, b_s in w_segs[:REFINE_MAX]:
+                            n_s = _unit(np.cross(b_s - a_s, d))
+                            if float(np.linalg.norm(n_s)) < 0.5:
+                                continue
+                            p_s = 0.5 * (a_s + b_s)
+                            pl_w = gw.plane(n_s, p_s)
+                            if pl_w is None:
+                                continue
+                            cuts.append(
+                                {
+                                    "cell": cells[w].id,
+                                    "plate": cells[w].body,
+                                    "locator": [round(float(x), 6) for x in loc_w],
+                                    **gw.record(pl_w[0], pl_w[1]),
+                                    "source": cls,
+                                    "why": f"align sibling cap for target of cell {c.id}",
+                                    "priority": 0,
+                                    "id": f"{c.id}:sib:{w}",
+                                }
+                            )
+                            pl_v = g.plane(n_s, p_s)
+                            if pl_v is not None:
+                                props.append(pl_v + (None,))
                 if defect:
                     segs = list(defect[1])
                 elif kind == "planes":  # the creases of a cap

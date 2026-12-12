@@ -150,6 +150,49 @@ export function PaneToggles({ panes, onToggle }: { panes: Readonly<Record<PaneId
   );
 }
 
+/** 3D geometry opacity toggle + inline level slider so internal cell partition edges stay readable. */
+export function OpacityControl({
+  translucent,
+  opacity,
+  onToggle,
+  onOpacity,
+}: {
+  translucent: boolean;
+  opacity: number;
+  onToggle: () => void;
+  onOpacity: (value: number) => void;
+}) {
+  const pct = Math.round(opacity * 100);
+  return (
+    <span className="flex items-center gap-1" data-keep-open>
+      <button
+        className={`${btn} ${translucent ? on : ""}`}
+        aria-pressed={translucent}
+        onClick={onToggle}
+        title="Toggle translucent 3D geometry to inspect internal cell-partition edges"
+        data-testid="opacity-toggle"
+      >
+        Opacity
+      </button>
+      <input
+        type="range"
+        min={0.05}
+        max={1}
+        step={0.05}
+        value={opacity}
+        onChange={(e) => onOpacity(Number(e.target.value))}
+        className="w-16 accent-cyan-400 cursor-pointer"
+        aria-label="3D geometry opacity"
+        title={`3D geometry opacity (${pct}%)`}
+        data-testid="opacity-slider"
+      />
+      <span className="text-gray-300 tabular-nums w-7 text-right" data-testid="opacity-value">
+        {translucent ? `${pct}%` : "100%"}
+      </span>
+    </span>
+  );
+}
+
 /** One action of the Tools menu. */
 interface ToolAction {
   readonly label: string;
@@ -229,6 +272,8 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
   const panes = usePartitionStore((s) => s.panes);
   const labels = usePartitionStore((s) => s.labels);
   const labelsAll = usePartitionStore((s) => s.labelsAll);
+  const translucent = usePartitionStore((s) => s.translucent);
+  const opacity = usePartitionStore((s) => s.opacity);
   const show = usePartitionStore((s) => s.show);
   const selectIgnored = usePartitionStore((s) => s.selectIgnored);
   const inputSelection = usePartitionStore((s) => s.inputSelection);
@@ -288,6 +333,18 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
       ),
     },
     { id: "clip", priority: 35, render: () => <button className={btn} onClick={() => addClipPlane(centre, [0, 0, -1], "Z")} title="Add a clip plane through the model centre">+Clip</button> },
+    {
+      id: "opacity",
+      priority: 75,
+      render: () => (
+        <OpacityControl
+          translucent={translucent}
+          opacity={opacity}
+          onToggle={() => st.set({ translucent: !translucent })}
+          onOpacity={(value) => st.set({ translucent: value < 0.995, opacity: value })}
+        />
+      ),
+    },
     {
       id: "colour",
       priority: 70,

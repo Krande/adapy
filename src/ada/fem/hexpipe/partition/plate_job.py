@@ -83,6 +83,10 @@ def _sweep_phase(kernel, state, job: PlateJob, st: dict, cfg) -> None:
         if not job.solid_levels:  # (a layered solid along its level axis: the mesher's cuts only)
             sweep_loop(kernel, state, job.body, d, st, job.tol, pc, job.removed, job.opt_budget)
         mesher_loop(kernel, state, job.body, d, st, cfg, job.removed, job.opt_budget)
+    if len(state.ids()) >= 2:
+        from ..conform.slivers import merge_wafer_cells
+
+        merge_wafer_cells(kernel, state, job.body, d, cfg, st)
     for k in ("refine", "mirror"):
         if st.get(k):
             ss = st.setdefault("sweep_loop", {"cuts": 0, "tried": 0, "thin_rejects": 0})

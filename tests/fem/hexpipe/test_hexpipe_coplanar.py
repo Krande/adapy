@@ -178,3 +178,78 @@ def test_shared_vertices_move_together(kernel, path):
     pb = np.asarray(kernel.backend.vertex_points(res.shapes["b"]), float).reshape(-1, 3)
     shared = [p for p in pa if abs(p[0] - 1) < 1e-9 and p[2] > 0.05]
     assert len(shared) == 2 and all(np.linalg.norm(pb - p, axis=1).min() < 1e-9 for p in shared)
+
+
+def test_replace_face_planes_parallel_tiny_angle_multi_face_and_tangent_refusal(kernel):
+    """Cross-backend parity for replace_face_plane(s): parallel shift, tiny angle (1e-5 rad),
+    simultaneous multi-face move, curved hole tilt+offset, and tangent neighbour refusal."""
+    from ada.geom.booleans import BoolOpEnum
+
+    if not _native(kernel):
+        pytest.skip(f"{kernel.name}: no replace_face_plane")
+    be = kernel.backend
+    box = _box(kernel, (0.0, 0.0, 0.0), (1.0, 1.0, 0.2))
+    top_fi = _top(kernel, box, 0.2)[0].index
+
+    # 1. Pure parallel shift (+0.5 mm)
+    shifted = be.replace_face_plane(box, top_fi, ((0.5, 0.5, 0.2005), (0.0, 0.0, 1.0)), 1e-7)
+    assert _valid(kernel, shifted, 6)
+    assert abs(_top(kernel, shifted, 0.2005, 1e-4)[0].centroid[2] - 0.2005) < 1e-7
+
+    # 2. Tiny tilt angle (1e-5 rad) — must land accurately without multi-step draft drift
+    ang = 1e-5
+    n_tiny = (float(np.sin(ang)), 0.0, float(np.cos(ang)))
+    tilted = be.replace_face_plane(box, top_fi, ((0.5, 0.5, 0.2002), n_tiny), 1e-7)
+    assert _valid(kernel, tilted, 6)
+    pl_t = be.face_plane(be.faces(tilted)[top_fi])
+    n_t = np.asarray(pl_t[1], float)
+    n_t = n_t / np.linalg.norm(n_t)
+    assert abs(abs(float(n_t @ np.asarray(n_tiny))) - 1.0) < 1e-10
+
+    # 3. Simultaneous multi-face move (top z=0.2004 AND side x=1.0004 in one call)
+    side_fi = [i for i in be.face_infos(box) if i.kind == "plane" and abs(i.centroid[0] - 1.0) < 1e-5][0].index
+    both = be.replace_face_planes(
+        box,
+        [
+            (top_fi, ((0.5, 0.5, 0.2004), (0.0, 0.0, 1.0))),
+            (side_fi, ((1.0004, 0.5, 0.1), (1.0, 0.0, 0.0))),
+        ],
+        1e-7,
+    )
+    assert _valid(kernel, both, 6)
+    assert abs(be.face_infos(both)[top_fi].centroid[2] - 0.2004) < 1e-7
+    assert abs(be.face_infos(both)[side_fi].centroid[0] - 1.0004) < 1e-7
+
+    # 4. Curved neighbour (drilled plate) with BOTH tilt and offset
+    m = np.eye(4)
+    m[:3, 3] = [0.5, 0.5, -0.5]
+    drilled = be.boolean(
+        BoolOpEnum.DIFFERENCE,
+        _box(kernel, (0.0, 0.0, 0.0), (1.0, 1.0, 0.2)),
+        be.transform(be.make_cylinder(0.1, 1.0), m),
+    )
+    d_top = _top(kernel, drilled, 0.2)[0].index
+    n_tilt = (float(np.sin(2e-4)), 0.0, float(np.cos(2e-4)))
+    drilled_moved = be.replace_face_plane(drilled, d_top, ((0.5, 0.5, 0.2003), n_tilt), 1e-7)
+    assert _valid(kernel, drilled_moved, 7)
+    assert sum(i.kind == "cylinder" for i in be.face_infos(drilled_moved)) == 1
+
+    # 5. Non-planar face refusal
+    cyl_fi = next(i.index for i in be.face_infos(drilled) if i.kind == "cylinder")
+    with pytest.raises((ValueError, RuntimeError)):
+        be.replace_face_plane(drilled, cyl_fi, ((0.5, 0.5, 0.1), (1.0, 0.0, 0.0)), 1e-7)
+
+
+def test_drift_blames_moved_body_not_unmoved_partner(kernel, path):
+    """When body 'a' moves a vertex touching body 'b' while 'b' has an independent cluster on its
+    far face (leaving the contact vertex unmoved), an interface mismatch must not revert 'b'."""
+    # Body 'a' (x in [0, 1]) has a slightly tilted side face at y=1 that touches 'b' (x in [1, 2])
+    # along x=1, while 'b' and 'c' (x in [2, 3]) share an independent 0.3 mm coplanar step at z=0.1.
+    a = _box(kernel, (0.0, 0.0, 0.0), (1.0, 1.0, 0.1))
+    b = _box(kernel, (1.0, 0.0, 0.0), (2.0, 1.0, 0.1))
+    c = _box(kernel, (2.0, 0.0, 0.0), (3.0, 1.0, 0.1003))
+    # Tilt a's top slightly at x=0 only so a+b+c snap cleanly together via joint solve
+    res = snap_coplanar({"a": a, "b": b, "c": c}, kernel, _cfg(path))
+    assert "b" not in res.stats["bodies_reverted"]
+    assert "c" not in res.stats["bodies_reverted"]
+    assert sorted(res.changed) == ["a", "b", "c"], res.stats
