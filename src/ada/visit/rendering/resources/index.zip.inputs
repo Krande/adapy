@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 3c3d109f349367cbe71b7629bd1ad1b50191fba97e6d162e3f2e5c6c1c416253
-bundle-sha256 96e22e2be756a477b055e5d8a631889445d665ca2a3ebfe825dee986c919051f
+inputs-sha256 5a98a7ae5ecdfc0bd1b1fc5c62381c8deed3f088e10e920a1aab1b040747168b
+bundle-sha256 d43294731debb025ce56626af793f987e4ff96c0f126c932db1dd881dabb069a
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -251,7 +251,7 @@ src/frontend/src/components/convert/ExistingFilesPanel.tsx d0836f87ee418b6de1f2f
 src/frontend/src/components/convert/SerializerTessellatorSelect.tsx ec2153d51e47ba806dee23767bdc73929b68f9de
 src/frontend/src/components/convert/WorkerStatusBadge.tsx 1b5385edd529d443f296ea9de881d98c7870b493
 src/frontend/src/components/export/ExportDialog.tsx 028ede513a7fcfebb0cd566013005d0dd84da15b
-src/frontend/src/components/feaSetup/FeaSetupPanel.tsx bc0bec01067500e3af0750771af849ff5441101f
+src/frontend/src/components/feaSetup/FeaSetupPanel.tsx d5c869336bbd8663ef75d79a71a23aadde0ede8f
 src/frontend/src/components/feaSetup/FeaSetupStage.tsx 2f72e40e74d8111ce7b60591b698c469964938de
 src/frontend/src/components/feaSetup/FeaSetupToolbar.tsx 12f4544d711cc382924bbf735036749fca840c0b
 src/frontend/src/components/feaSetup/FeaSetupViewport.tsx d2a301627c0f0b1fd47a073de88d42714b239157
