@@ -16,6 +16,22 @@ export function clampWalkSpeed(speed: number): number {
   return Math.min(MAX_WALK_SPEED, Math.max(MIN_WALK_SPEED, speed));
 }
 
+export interface WalkDropPose {
+  eye: [number, number, number];
+  target: [number, number, number];
+  /** Optional smooth camera swoop duration (ms) into the dropped position. */
+  animateMs?: number;
+}
+
+export interface PegmanDragState {
+  clientX: number;
+  clientY: number;
+  /** True while the pointer is inside the 3D viewport element. */
+  overViewport: boolean;
+  /** World-space surface hit under the pointer, or null when hovering empty space. */
+  hitWorld: [number, number, number] | null;
+}
+
 export interface WalkModeState {
   active: boolean;
   /** Movement speed in metres per second (scaled by Shift / Alt and mouse wheel). */
@@ -24,11 +40,24 @@ export interface WalkModeState {
   pointerLocked: boolean;
   /** Whether orthographic projection was active when Walk mode started (restored on exit). */
   restoreOrthoOnExit: boolean;
+  /** One-shot drop pose requested by Pegman drag-and-drop; consumed by WalkModeController. */
+  pendingPose: WalkDropPose | null;
+  /** Monotonic counter bumped whenever `enterAt` targets a new pose (even while already walking). */
+  poseVersion: number;
+  /** Live drag state while the user is dragging the Walk (Pegman) icon onto the 3D model. */
+  pegmanDrag: PegmanDragState | null;
   enter: (initialSpeed?: number) => void;
+  enterAt: (
+    eye: readonly [number, number, number],
+    target: readonly [number, number, number],
+    options?: { animateMs?: number; initialSpeed?: number },
+  ) => void;
+  consumePendingPose: () => WalkDropPose | null;
   exit: () => void;
   toggle: () => void;
   setSpeed: (speed: number) => void;
   setPointerLocked: (locked: boolean) => void;
+  setPegmanDrag: (drag: PegmanDragState | null) => void;
 }
 
 export const useWalkModeStore = create<WalkModeState>((set, get) => ({
@@ -36,6 +65,9 @@ export const useWalkModeStore = create<WalkModeState>((set, get) => ({
   speed: DEFAULT_WALK_SPEED,
   pointerLocked: false,
   restoreOrthoOnExit: false,
+  pendingPose: null,
+  poseVersion: 0,
+  pegmanDrag: null,
   enter: (initialSpeed) => {
     if (get().active) return;
     const proj = useProjectionStore.getState();
@@ -46,12 +78,39 @@ export const useWalkModeStore = create<WalkModeState>((set, get) => ({
       speed: initialSpeed !== undefined ? clampWalkSpeed(initialSpeed) : get().speed,
       pointerLocked: false,
       restoreOrthoOnExit: wasOrtho,
+      pendingPose: null,
     });
+  },
+  enterAt: (eye, target, options) => {
+    const s = get();
+    let restoreOrthoOnExit = s.restoreOrthoOnExit;
+    if (!s.active) {
+      const proj = useProjectionStore.getState();
+      restoreOrthoOnExit = proj.orthographic;
+      if (restoreOrthoOnExit) proj.setOrthographic(false);
+    }
+    set({
+      active: true,
+      speed: options?.initialSpeed !== undefined ? clampWalkSpeed(options.initialSpeed) : s.speed,
+      pointerLocked: false,
+      restoreOrthoOnExit,
+      pendingPose: {
+        eye: [eye[0], eye[1], eye[2]],
+        target: [target[0], target[1], target[2]],
+        animateMs: options?.animateMs,
+      },
+      poseVersion: s.poseVersion + 1,
+    });
+  },
+  consumePendingPose: () => {
+    const pose = get().pendingPose;
+    if (pose !== null) set({ pendingPose: null });
+    return pose;
   },
   exit: () => {
     const s = get();
     if (!s.active) return;
-    set({ active: false, pointerLocked: false, restoreOrthoOnExit: false });
+    set({ active: false, pointerLocked: false, restoreOrthoOnExit: false, pendingPose: null });
     if (s.restoreOrthoOnExit) {
       useProjectionStore.getState().setOrthographic(true);
     }
@@ -62,4 +121,5 @@ export const useWalkModeStore = create<WalkModeState>((set, get) => ({
   },
   setSpeed: (speed) => set({ speed: clampWalkSpeed(speed) }),
   setPointerLocked: (pointerLocked) => set({ pointerLocked }),
+  setPegmanDrag: (pegmanDrag) => set({ pegmanDrag }),
 }));

@@ -5,6 +5,7 @@
 //     the HUD button or pressing L); wheel adjusts speed; Escape exits Pointer Lock or Walk mode.
 
 import React from "react";
+import { createPortal } from "react-dom";
 
 import { useWalkModeStore } from "@/state/walkModeStore";
 import { getViewerRuntime } from "@/state/viewerRuntime";
@@ -25,6 +26,119 @@ import { registerViewportOverlay, unregisterViewportOverlay } from "./viewportOv
 
 const WALK_HUD_ID = "core:walk-mode-hud";
 const WHEEL_SPEED_FACTOR = 1.18;
+
+const PEGMAN_KEYFRAMES = `
+@keyframes ada-pegman-swing {
+  0%, 100% { transform: rotate(-11deg); }
+  50% { transform: rotate(11deg); }
+}
+@keyframes ada-pegman-pulse {
+  0%, 100% { transform: scale(0.92); opacity: 0.9; }
+  50% { transform: scale(1.12); opacity: 0.45; }
+}
+`;
+
+/** Floating Street-View-style Pegman cursor rendered while dragging the Walk button onto the 3D model. */
+const PegmanDragOverlay: React.FC = () => {
+  const drag = useWalkModeStore((s) => s.pegmanDrag);
+  if (!drag || typeof document === "undefined") return null;
+
+  const landed = drag.overViewport && drag.hitWorld !== null;
+  const label = landed ? "Drop to walk here" : "Drag onto model";
+
+  return createPortal(
+    <div
+      className="pointer-events-none fixed inset-0 z-[9999] select-none"
+      data-pegman-drag-overlay=""
+      data-pegman-valid={landed ? "true" : "false"}
+    >
+      <style>{PEGMAN_KEYFRAMES}</style>
+      <div
+        style={{
+          position: "fixed",
+          left: drag.clientX,
+          top: drag.clientY,
+          transform: "translate(-50%, -88%)",
+        }}
+        className="flex flex-col items-center"
+      >
+        <div
+          style={{
+            transformOrigin: "50% 18%",
+            animation: landed ? "none" : "ada-pegman-swing 0.55s ease-in-out infinite",
+            transition: "transform 120ms ease-out",
+          }}
+          className="relative flex items-center justify-center drop-shadow-[0_3px_6px_rgba(0,0,0,0.55)]"
+        >
+          <svg
+            width="34"
+            height="42"
+            viewBox="0 0 34 42"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+            aria-hidden="true"
+          >
+            {/* Head */}
+            <circle cx="17" cy="7.5" r="5" fill="#FBBF24" stroke="#78350F" strokeWidth="1.6" />
+            {/* Torso */}
+            <path
+              d="M11 15.5C11 13.8 12.4 13 17 13C21.6 13 23 13.8 23 15.5V24.5C23 25.8 22 26.8 20.6 26.8H13.4C12 26.8 11 25.8 11 24.5V15.5Z"
+              fill="#F59E0B"
+              stroke="#78350F"
+              strokeWidth="1.6"
+            />
+            {/* Arms: slightly raised while dangling, relaxed when over a valid surface */}
+            <path
+              d={landed ? "M11 16.5L7.5 23.5M23 16.5L26.5 23.5" : "M11 16L6 11.5M23 16L28 11.5"}
+              stroke="#FBBF24"
+              strokeWidth="3.2"
+              strokeLinecap="round"
+            />
+            <path
+              d={landed ? "M11 16.5L7.5 23.5M23 16.5L26.5 23.5" : "M11 16L6 11.5M23 16L28 11.5"}
+              stroke="#78350F"
+              strokeWidth="1.1"
+              strokeLinecap="round"
+            />
+            {/* Legs */}
+            <path
+              d={landed ? "M14.2 26.8L13.8 37M19.8 26.8L20.2 37" : "M14.2 26.8L11.5 36.5M19.8 26.8L22.5 36.5"}
+              stroke="#F59E0B"
+              strokeWidth="3.6"
+              strokeLinecap="round"
+            />
+            <path
+              d={landed ? "M14.2 26.8L13.8 37M19.8 26.8L20.2 37" : "M14.2 26.8L11.5 36.5M19.8 26.8L22.5 36.5"}
+              stroke="#78350F"
+              strokeWidth="1.1"
+              strokeLinecap="round"
+            />
+          </svg>
+        </div>
+
+        {/* Foot halo when hovering a valid surface */}
+        {landed && (
+          <div
+            style={{ animation: "ada-pegman-pulse 0.9s ease-in-out infinite" }}
+            className="-mt-1.5 h-3 w-7 rounded-full border-2 border-emerald-400 bg-emerald-400/25"
+          />
+        )}
+
+        <div
+          className={
+            "mt-1 whitespace-nowrap rounded-sm border px-2 py-0.5 text-[10px] font-medium shadow-md backdrop-blur-sm " +
+            (landed
+              ? "border-emerald-400/70 bg-slate-900/90 text-emerald-200"
+              : "border-white/20 bg-slate-900/85 text-slate-200")
+          }
+        >
+          {label}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+};
 
 const WalkModeHud: React.FC = () => {
   const active = useWalkModeStore((s) => s.active);
@@ -78,13 +192,25 @@ function bindWalkSession(vp: ViewportApi): () => void {
   const bounds = vp.modelBounds();
   if (bounds) store.setSpeed(defaultWalkSpeedForBounds(bounds));
 
-  let eye: Vec3 = [...initialPose.eye];
-  let orientation: WalkOrientation = poseToWalkOrientation(initialPose.eye, initialPose.target, initialPose.up);
+  const droppedPose = store.consumePendingPose();
+  let eye: Vec3 = droppedPose ? [...droppedPose.eye] : [...initialPose.eye];
+  let orientation: WalkOrientation = droppedPose
+    ? poseToWalkOrientation(droppedPose.eye, droppedPose.target, initialPose.up)
+    : poseToWalkOrientation(initialPose.eye, initialPose.target, initialPose.up);
   const keys: WalkKeys = {};
   let rafId: number | null = null;
+  let swoopRafId: number | null = null;
   let lastTime = 0;
 
+  const cancelSwoop = () => {
+    if (swoopRafId !== null) {
+      cancelAnimationFrame(swoopRafId);
+      swoopRafId = null;
+    }
+  };
+
   const applyPose = () => {
+    cancelSwoop();
     const { forward } = walkBasis(orientation);
     const target: Vec3 = [
       eye[0] + forward[0] * LOOK_DISTANCE,
@@ -94,8 +220,40 @@ function bindWalkSession(vp: ViewportApi): () => void {
     vp.setCameraPose(eye, target, 0);
   };
 
-  // Immediately tighten the look target to LOOK_DISTANCE ahead of eye so yaw/pitch feel crisp.
-  applyPose();
+  // When dropped via Pegman with an animation duration, swoop smoothly from the overview camera
+  // into the standing pose; otherwise snap the look target to LOOK_DISTANCE ahead immediately.
+  if (droppedPose && droppedPose.animateMs && droppedPose.animateMs > 0) {
+    const startEye: Vec3 = [...initialPose.eye];
+    const startTarget: Vec3 = [...initialPose.target];
+    const endEye: Vec3 = [...droppedPose.eye];
+    const endTarget: Vec3 = [...droppedPose.target];
+    const duration = droppedPose.animateMs;
+    const t0 = performance.now();
+    const stepSwoop = (now: number) => {
+      swoopRafId = null;
+      if (!useWalkModeStore.getState().active) return;
+      const rawT = Math.min(1, (now - t0) / duration);
+      // Cubic ease-out for a crisp Street-View-like landing.
+      const t = 1 - (1 - rawT) ** 3;
+      const curEye: Vec3 = [
+        startEye[0] + (endEye[0] - startEye[0]) * t,
+        startEye[1] + (endEye[1] - startEye[1]) * t,
+        startEye[2] + (endEye[2] - startEye[2]) * t,
+      ];
+      const curTarget: Vec3 = [
+        startTarget[0] + (endTarget[0] - startTarget[0]) * t,
+        startTarget[1] + (endTarget[1] - startTarget[1]) * t,
+        startTarget[2] + (endTarget[2] - startTarget[2]) * t,
+      ];
+      vp.setCameraPose(curEye, curTarget, 0);
+      if (rawT < 1) {
+        swoopRafId = requestAnimationFrame(stepSwoop);
+      }
+    };
+    swoopRafId = requestAnimationFrame(stepSwoop);
+  } else {
+    applyPose();
+  }
 
   const anyMoveKey = () =>
     !!(keys.forward || keys.backward || keys.left || keys.right || keys.up || keys.down);
@@ -116,6 +274,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
   };
 
   const ensureLoop = () => {
+    cancelSwoop();
     if (rafId === null && anyMoveKey()) {
       lastTime = performance.now();
       rafId = requestAnimationFrame(tick);
@@ -309,6 +468,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
   inputEl?.addEventListener("wheel", onWheel, { passive: false, capture: true });
 
   return () => {
+    cancelSwoop();
     if (rafId !== null) cancelAnimationFrame(rafId);
     releasePresses();
     window.removeEventListener("keydown", onKeyDown, true);
@@ -353,7 +513,7 @@ const WalkModeController: React.FC = () => {
     };
 
     const unsubStore = useWalkModeStore.subscribe((s, prev) => {
-      if (s.active !== prev.active) sync();
+      if (s.active !== prev.active || (s.active && s.poseVersion !== prev.poseVersion)) sync();
     });
     const unsubVp = followActiveViewport(() => {
       if (useWalkModeStore.getState().active) sync();
@@ -368,7 +528,7 @@ const WalkModeController: React.FC = () => {
       unregisterViewportOverlay(WALK_HUD_ID);
     };
   }, []);
-  return null;
+  return <PegmanDragOverlay />;
 };
 
 export default WalkModeController;
