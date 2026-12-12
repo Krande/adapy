@@ -53,7 +53,11 @@ export function encodeStudioGlb(bodies: readonly StudioBody[], opts: StudioGlbOp
   const hierarchy: Record<string, [string, string]> = { "0": [opts.rootName, "*"] };
   const draw: Record<string, Record<string, [number, number]>> = {};
   const faces: Record<string, Record<string, [number, number, number, number][]>> = {};
-  const perMat: number[][] = colors.map(() => []);
+  // Pre-size one Float32Array per material instead of pushing boxed JS floats into number[].
+  const matLengths = new Uint32Array(colors.length);
+  for (let i = 0; i < bodies.length; i++) matLengths[bodyMat[i]] += bodies[i].positions.length;
+  const perMat: Float32Array[] = colors.map((_, m) => new Float32Array(matLengths[m]));
+  const matCursors = new Uint32Array(colors.length);
   const objectGuids: Record<string, string> = {};
   const objectMetadata: Record<string, Record<string, unknown>> = {};
   let seq = 0;
@@ -61,8 +65,10 @@ export function encodeStudioGlb(bodies: readonly StudioBody[], opts: StudioGlbOp
     const nid = String(i + 1);
     const m = bodyMat[i];
     hierarchy[nid] = [b.name, "0"];
-    const start = perMat[m].length / 3;
-    for (let k = 0; k < b.positions.length; k++) perMat[m].push(b.positions[k]);
+    const cursor = matCursors[m];
+    const start = cursor / 3;
+    perMat[m].set(b.positions, cursor);
+    matCursors[m] = cursor + b.positions.length;
     const len = Math.floor(b.positions.length / 3);
     (draw[`draw_ranges_node${m}`] ??= {})[nid] = [start, len];
     if (b.faceRanges?.length) (faces[`face_ranges_node${m}`] ??= {})[nid] = b.faceRanges.map((r) => [r.start * 3, r.count * 3, r.faceId, seq++]);
@@ -83,18 +89,24 @@ export function encodeStudioGlb(bodies: readonly StudioBody[], opts: StudioGlbOp
     off += bytes.length + pad4(bytes.length);
     return bufferViews.length - 1;
   };
-  perMat.forEach((pos, m) => {
-    if (!pos.length) return;
-    const p = new Float32Array(pos);
+  perMat.forEach((p, m) => {
+    if (!p.length) return;
     const n = p.length / 3;
     const idx = new Uint32Array(n);
     for (let i = 0; i < n; i++) idx[i] = i;
-    const min = [Infinity, Infinity, Infinity];
-    const max = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < p.length; i++) {
-      min[i % 3] = Math.min(min[i % 3], p[i]);
-      max[i % 3] = Math.max(max[i % 3], p[i]);
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < p.length; i += 3) {
+      const x = p[i], y = p[i + 1], z = p[i + 2];
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (z < minZ) minZ = z;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+      if (z > maxZ) maxZ = z;
     }
+    const min = [minX, minY, minZ];
+    const max = [maxX, maxY, maxZ];
     const bvI = push(new Uint8Array(idx.buffer));
     accessors.push({ bufferView: bvI, componentType: 5125, count: n, type: "SCALAR", min: [0], max: [n - 1] });
     const accI = accessors.length - 1;

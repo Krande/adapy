@@ -39,10 +39,10 @@ const near = (a: ViewportCameraPose, b: ViewportCameraPose, tol: number) =>
  * the pose this link set there, so it is never copied on again (no loop, no fight with the drag).
  * Returns the unlink.
  */
-export function linkCameras(apis: readonly Pick<ViewportApi, "cameraPose" | "setCameraPose" | "onCameraChange" | "setCameraFov">[]): () => void {
+export function linkCameras(apis: readonly Pick<ViewportApi, "cameraPose" | "setCameraPose" | "onCameraChange" | "onCameraStep" | "setCameraFov">[]): () => void {
   const lastSet = new Map<object, ViewportCameraPose>();
   const offs = apis.map((from) =>
-    from.onCameraChange(() => {
+    (from.onCameraStep ?? from.onCameraChange)(() => {
       const pose = from.cameraPose();
       if (!pose) return;
       const tol = Math.max(1e-9, Math.hypot(pose.eye[0] - pose.target[0], pose.eye[1] - pose.target[1], pose.eye[2] - pose.target[2]) * 1e-6);

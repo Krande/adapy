@@ -24,6 +24,68 @@ export interface RayHit {
   readonly point?: Vec3;
 }
 
+/** Lazily-cached per-cell axis-aligned bounding boxes (6 floats per cell in `index.model.cells`
+ *  order), so `rayHits` skips every cell whose box the ray misses before scanning its triangles. */
+const cellBoxesCache = new WeakMap<TopoIndex, Float64Array>();
+
+function cellBoxesOf(index: TopoIndex): Float64Array {
+  let boxes = cellBoxesCache.get(index);
+  if (boxes) return boxes;
+  const cells = index.model.cells;
+  boxes = new Float64Array(cells.length * 6);
+  for (let ci = 0; ci < cells.length; ci++) {
+    const s = cells[ci].positions;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i + 2 < s.length; i += 3) {
+      const x = s[i], y = s[i + 1], z = s[i + 2];
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (z < minZ) minZ = z;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+      if (z > maxZ) maxZ = z;
+    }
+    const o = ci * 6;
+    boxes[o] = minX;
+    boxes[o + 1] = minY;
+    boxes[o + 2] = minZ;
+    boxes[o + 3] = maxX;
+    boxes[o + 4] = maxY;
+    boxes[o + 5] = maxZ;
+  }
+  cellBoxesCache.set(index, boxes);
+  return boxes;
+}
+
+/** Ray-AABB slab intersection test for `t >= 0` (with tiny padding for axis-aligned planar faces). */
+function rayHitsBox(
+  ox: number, oy: number, oz: number,
+  invDx: number, invDy: number, invDz: number,
+  minX: number, minY: number, minZ: number,
+  maxX: number, maxY: number, maxZ: number,
+): boolean {
+  if (minX > maxX) return false;
+  const pad = 1e-7;
+  let tmin = 0;
+  let tmax = Infinity;
+  const tx1 = (minX - pad - ox) * invDx;
+  const tx2 = (maxX + pad - ox) * invDx;
+  tmin = Math.max(tmin, Math.min(tx1, tx2));
+  tmax = Math.min(tmax, Math.max(tx1, tx2));
+  if (tmax < tmin) return false;
+  const ty1 = (minY - pad - oy) * invDy;
+  const ty2 = (maxY + pad - oy) * invDy;
+  tmin = Math.max(tmin, Math.min(ty1, ty2));
+  tmax = Math.min(tmax, Math.max(ty1, ty2));
+  if (tmax < tmin) return false;
+  const tz1 = (minZ - pad - oz) * invDz;
+  const tz2 = (maxZ + pad - oz) * invDz;
+  tmin = Math.max(tmin, Math.min(tz1, tz2));
+  tmax = Math.min(tmax, Math.max(tz1, tz2));
+  return tmax >= tmin;
+}
+
 /**
  * Every triangle of the shown cells a ray crosses (in the model's own coordinates), nearest first:
  * the CPU ray the Studio viewport's single-hit picking cannot give -- what pick-through lists.
@@ -33,8 +95,22 @@ export function rayHits(index: TopoIndex, origin: Vec3, dir: Vec3, cells?: Reado
   const out: RayHit[] = [];
   const [ox, oy, oz] = origin;
   const [dx, dy, dz] = dir;
-  for (const c of index.model.cells) {
+  const invDx = dx === 0 ? (ox >= 0 ? Infinity : -Infinity) : 1 / dx;
+  const invDy = dy === 0 ? (oy >= 0 ? Infinity : -Infinity) : 1 / dy;
+  const invDz = dz === 0 ? (oz >= 0 ? Infinity : -Infinity) : 1 / dz;
+  const boxes = cellBoxesOf(index);
+  const allCells = index.model.cells;
+  for (let ci = 0; ci < allCells.length; ci++) {
+    const c = allCells[ci];
     if (cells && !cells.has(c.id)) continue;
+    const o = ci * 6;
+    if (
+      dx !== 0 && dy !== 0 && dz !== 0
+        ? !rayHitsBox(ox, oy, oz, invDx, invDy, invDz, boxes[o], boxes[o + 1], boxes[o + 2], boxes[o + 3], boxes[o + 4], boxes[o + 5])
+        : !rayHitsBoxSafe(ox, oy, oz, dx, dy, dz, boxes[o], boxes[o + 1], boxes[o + 2], boxes[o + 3], boxes[o + 4], boxes[o + 5])
+    ) {
+      continue;
+    }
     const s = c.positions;
     for (let t = 0, i = 0; i + 8 < s.length; t++, i += 9) {
       const e1x = s[i + 3] - s[i], e1y = s[i + 4] - s[i + 1], e1z = s[i + 5] - s[i + 2];
@@ -57,6 +133,44 @@ export function rayHits(index: TopoIndex, origin: Vec3, dir: Vec3, cells?: Reado
     }
   }
   return out.sort((x, y) => x.distance - y.distance);
+}
+
+/** Axis-aligned ray fallback when any direction component is exactly 0 (avoids 0 * Infinity = NaN). */
+function rayHitsBoxSafe(
+  ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number,
+  minX: number, minY: number, minZ: number,
+  maxX: number, maxY: number, maxZ: number,
+): boolean {
+  if (minX > maxX) return false;
+  const pad = 1e-7;
+  let tmin = 0;
+  let tmax = Infinity;
+  if (dx === 0) {
+    if (ox < minX - pad || ox > maxX + pad) return false;
+  } else {
+    const t1 = (minX - pad - ox) / dx, t2 = (maxX + pad - ox) / dx;
+    tmin = Math.max(tmin, Math.min(t1, t2));
+    tmax = Math.min(tmax, Math.max(t1, t2));
+    if (tmax < tmin) return false;
+  }
+  if (dy === 0) {
+    if (oy < minY - pad || oy > maxY + pad) return false;
+  } else {
+    const t1 = (minY - pad - oy) / dy, t2 = (maxY + pad - oy) / dy;
+    tmin = Math.max(tmin, Math.min(t1, t2));
+    tmax = Math.min(tmax, Math.max(t1, t2));
+    if (tmax < tmin) return false;
+  }
+  if (dz === 0) {
+    if (oz < minZ - pad || oz > maxZ + pad) return false;
+  } else {
+    const t1 = (minZ - pad - oz) / dz, t2 = (maxZ + pad - oz) / dz;
+    tmin = Math.max(tmin, Math.min(t1, t2));
+    tmax = Math.min(tmax, Math.max(t1, t2));
+    if (tmax < tmin) return false;
+  }
+  return tmax >= tmin;
 }
 
 /** The ray through a pixel of a perspective view (`x`, `y` CSS px from the top-left of a view

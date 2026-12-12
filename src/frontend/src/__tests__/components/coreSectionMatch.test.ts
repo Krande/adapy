@@ -74,8 +74,8 @@ test("selection-summary: shown for anything but an empty 'none', or an empty sce
   for (const kind of ["mesh", "cell", "ref"] as const) assert.equal(MATCH["selection-summary"](base({ kind })), true);
 });
 
-test("clash-contact / fem-concepts / tree-node: sceneConceptPick, not kind === 'mesh'", () => {
-  for (const id of ["clash-contact", "fem-concepts", "tree-node"]) {
+test("partition-element / clash-contact / fem-concepts / tree-node: sceneConceptPick, not kind === 'mesh'", () => {
+  for (const id of ["partition-element", "clash-contact", "fem-concepts", "tree-node"]) {
     assert.equal(MATCH[id](base({ kind: "none" })), true, `${id}: shows on a stale pick even with kind none`);
     assert.equal(MATCH[id](base({ kind: "none", selectionSource: "builder" })), false, `${id}: not in a builder-only panel`);
     assert.equal(MATCH[id](base({ kind: "cell", cellBuilderActive: true })), false, `${id}: never under a builder pick`);

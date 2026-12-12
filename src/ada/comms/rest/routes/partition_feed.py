@@ -34,8 +34,12 @@ from ..partition_feed import (
     feed_root,
     list_runs,
     read_excludes,
+    read_fea_setup,
+    read_fea_solve_summary,
     run_file,
     update_excludes,
+    write_fea_setup,
+    write_fea_solve_summary,
     write_feedback,
 )
 from ..partition_trace import annotate_report
@@ -87,6 +91,56 @@ async def api_partition_feed_export_check(
     except FeedError as e:
         raise _fail(e) from None
     return JSONResponse(summary, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/dev/partition-feed/runs/{run_id}/fea-setup")
+async def api_partition_feed_fea_setup_get(run_id: str) -> JSONResponse:
+    try:
+        doc = await run_in_threadpool(read_fea_setup, _root(), run_id)
+    except FeedError as e:
+        raise _fail(e) from None
+    if doc is None:
+        raise HTTPException(status_code=404, detail="no saved FEA setup for this run")
+    return JSONResponse(doc, headers={"Cache-Control": "no-store"})
+
+
+@router.put("/dev/partition-feed/runs/{run_id}/fea-setup")
+async def api_partition_feed_fea_setup_put(
+    request: Request,
+    run_id: str,
+    user: User = Depends(auth_module.current_user),
+) -> JSONResponse:
+    body = await request.json()
+    who = getattr(user, "email", None) or getattr(user, "sub", None)
+    try:
+        out = await run_in_threadpool(write_fea_setup, _root(), run_id, body, who)
+    except FeedError as e:
+        raise _fail(e) from None
+    return JSONResponse(out)
+
+
+@router.get("/dev/partition-feed/runs/{run_id}/fea-solve-summary")
+async def api_partition_feed_fea_solve_summary_get(run_id: str) -> JSONResponse:
+    try:
+        doc = await run_in_threadpool(read_fea_solve_summary, _root(), run_id)
+    except FeedError as e:
+        raise _fail(e) from None
+    if doc is None:
+        raise HTTPException(status_code=404, detail="no FEA solve summary for this run")
+    return JSONResponse(doc, headers={"Cache-Control": "no-store"})
+
+
+@router.put("/dev/partition-feed/runs/{run_id}/fea-solve-summary")
+async def api_partition_feed_fea_solve_summary_put(
+    request: Request,
+    run_id: str,
+) -> JSONResponse:
+    body = await request.json()
+    try:
+        out = await run_in_threadpool(write_fea_solve_summary, _root(), run_id, body)
+    except FeedError as e:
+        raise _fail(e) from None
+    return JSONResponse(out)
 
 
 @router.get("/dev/partition-feed/runs/{run_id}/{name}")

@@ -235,6 +235,13 @@ export const SectionIcon = glyph(
   </>,
   "Section",
 );
+export const SectionCapsIcon = glyph(
+  <>
+    <rect x="4" y="4" width="16" height="16" rx="1.5" />
+    <path d="M4 10 10 4M4 16 16 4M8 20 20 8M14 20 20 14" strokeWidth="1.5" />
+  </>,
+  "SectionCaps",
+);
 export const FlipIcon = glyph(<path d="M4 8h14l-3-3M20 16H6l3 3" />, "Flip");
 export const UndeformedIcon = glyph(
   <>
@@ -455,6 +462,7 @@ export const CORE_COMMAND_ICONS: Readonly<Record<string, React.FC>> = {
   [C.sectionToggle]: SectionIcon,
   [C.sectionFlip]: FlipIcon,
   [C.sectionGizmo]: TranslateIcon,
+  [C.sectionCaps]: SectionCapsIcon,
   [C.sectionClear]: ClearSelectionIcon,
   [C.measure]: MeasureIcon,
   [C.measureDistance]: MeasureIcon,

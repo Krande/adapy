@@ -787,6 +787,29 @@ def topo_prism(vt: VT, vol: int, d, angle_tol_deg=1.0, max_shear_deg=60.0, vetoe
                             )
             return tp
         ch = [[loop[i] for i in r[1]] for r in runs]
+        # Reject a multi-edge rail chain that detours horizontally (perpendicular to d) into a
+        # deep notch/step on the side face: it is not a monotonic rail and would unbalance seeds.
+        step_tol = 0.25 * max(float(tp.extent), 1e-6)
+        has_step_rail = False
+        for r_ch in (ch[1], ch[3]):
+            if len(r_ch) < 2:
+                continue
+            for e_r, _ in r_ch:
+                pa_r, pb_r = vt.rep[vt.ve_a[e_r]], vt.rep[vt.ve_b[e_r]]
+                l_r = float(vt.ve_len[e_r])
+                if l_r > step_tol and abs(float((pb_r - pa_r) @ d)) < 0.25 * l_r:
+                    has_step_rail = True
+                    break
+            if has_step_rail:
+                break
+        if has_step_rail:
+            at = vt.rep[[vt.ve_a[e] for e, _ in loop]].mean(0)
+            tp.fail(
+                "side face not mappable (stepped rail) at " + ",".join(f"{x:.3f}" for x in at),
+                "non-quad side face",
+            )
+            tp.defect = ("side", side_key(f))
+            return tp
         tp.sides[side_key(f)] = tuple(ch)
         covered.update(e for e, _ in ch[0] + ch[2])
         for r in (ch[1], ch[3]):
@@ -1097,19 +1120,28 @@ def classify_rounds(
                     for loop in vt.loops[f]:
                         for e, _ in loop:
                             if (
-                                vt.ve_curve[e] is None
-                                and vt.ve_len[e] < short_rel * size - 1e-6
-                                and (min(vt.ve_a[e], vt.ve_b[e]), max(vt.ve_a[e], vt.ve_b[e])) not in rail_pairs
+                                vt.ve_a[e] == vt.ve_b[e]
+                                or vt.ve_len[e] >= short_rel * size - 1e-6
+                                or (min(vt.ve_a[e], vt.ve_b[e]), max(vt.ve_a[e], vt.ve_b[e])) in rail_pairs
                             ):
-                                new.append(
-                                    (
-                                        vt.ctag[vt.ve_a[e]],
-                                        vt.ctag[vt.ve_b[e]],
-                                        float(vt.ve_len[e]),
-                                        "short_edge_collapse",
-                                        cid,
-                                    )
+                                continue
+                            if vt.ve_curve[e] is not None:
+                                # Allow collapsing a tiny, nearly-straight curved stub (e.g. a
+                                # 1-5 mm fillet fragment with negligible sagitta).
+                                pa, pb = vt.rep[vt.ve_a[e]], vt.rep[vt.ve_b[e]]
+                                mid = np.asarray(vt.ve_curve[e][1], float)
+                                sag = float(np.linalg.norm(mid - 0.5 * (pa + pb)))
+                                if sag >= 0.05 * max(float(vt.ve_len[e]), 1e-12):
+                                    continue
+                            new.append(
+                                (
+                                    vt.ctag[vt.ve_a[e]],
+                                    vt.ctag[vt.ve_b[e]],
+                                    float(vt.ve_len[e]),
+                                    "short_edge_collapse",
+                                    cid,
                                 )
+                            )
             else:
                 why_not[v] = tp.reason
                 fails[v] = tp

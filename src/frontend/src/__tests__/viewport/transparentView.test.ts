@@ -122,6 +122,7 @@ beforeEach(() => {
 });
 
 function picture(instance: number): string {
+    h.scene.flushStates();
     const states = h.fake.states.get(instance);
     if (!states) return "";
     const out: string[] = [];
@@ -129,7 +130,7 @@ function picture(instance: number): string {
     return out.join(" ");
 }
 
-const ghosts = () => [...h.fake.made].filter(([, m]) => m.geometry !== undefined).map(([id, m]) => ({id, ...m}));
+const ghosts = () => (h.scene.flushStates(), [...h.fake.made].filter(([, m]) => m.geometry !== undefined).map(([id, m]) => ({id, ...m})));
 const view = (keep: Record<string, string[]>, opacity: number) => ({keep: new Map(Object.entries(keep).map(([k, v]) => [k, new Set(v)])), opacity});
 
 test("both native and three.js viewports implement setTransparentView", async () => {

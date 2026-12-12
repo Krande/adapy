@@ -194,6 +194,11 @@ export function createNativeViewportApi(scene: NativeScene): ViewportApi {
             scene.onFrame.add(listener);
             return () => void scene.onFrame.delete(listener);
         },
+        // Pre-draw step: fires after camera update and before render, so linked panes draw in the same frame.
+        onCameraStep: (listener) => {
+            scene.onBeforeDraw.add(listener);
+            return () => void scene.onBeforeDraw.delete(listener);
+        },
         // The renderer's own pick, in the frame last drawn: the object (null for a surface that is
         // none) and its point in the world. Asked on hover as well as on a click.
         surfaceAt: async (x, y) => {

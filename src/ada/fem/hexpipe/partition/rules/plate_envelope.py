@@ -653,33 +653,86 @@ def _interval_union_len(intervals: list[tuple[float, float]]) -> float:
     return tot + max(0.0, hi - lo)
 
 
-def _hits_planar_t_face(
+def _hits_transverse_side_face(
     kernel: Kernel,
     sh,
     hit: np.ndarray,
     n_p: np.ndarray,
     dq_u: np.ndarray,
+    plate_thick: float = 0.0,
     tol: float = 2.5e-3,
 ) -> bool:
-    """Return True when most of ``hit`` lies on a planar side face of ``sh`` forming a transverse
-    T-junction with ``n_p`` (neither parallel to ``n_p`` nor an end cap along ``dq_u``)."""
+    """Return True when most of ``hit`` lies on a transverse side face of ``sh`` forming a
+    T-junction with ``n_p`` — either a planar side face (neither parallel to ``n_p`` nor an end
+    cap along ``dq_u``) or a cylindrical side face met end-on radially by the plate."""
     if len(hit) < 2:
         return False
+    has_cyl_hit = False
+    on_parallel_or_cap = False
     for fi in kernel.backend.face_infos(sh):
-        if fi.kind != "plane" or fi.normal is None or fi.centroid is None:
+        if fi.kind == "plane" and fi.normal is not None and fi.centroid is not None:
+            fn = np.asarray(fi.normal, float)
+            fn_len = float(np.linalg.norm(fn))
+            if fn_len < 1e-12:
+                continue
+            fn = fn / fn_len
+            fc = np.asarray(fi.centroid, float)
+            d = np.abs((hit - fc[None, :]) @ fn)
+            if float(np.mean(d <= tol)) >= 0.75:
+                if abs(float(fn @ n_p)) > 0.90 or abs(float(fn @ dq_u)) > 0.25:
+                    on_parallel_or_cap = True
+                else:
+                    return True
+        elif fi.kind == "cylinder":
+            has_cyl_hit = True
+    if not has_cyl_hit or on_parallel_or_cap:
+        return False
+    # Radial/transverse contact on a cylindrical side face: contact spans the plate's thickness
+    # along n_p while staying narrow along the radial direction t_dir = n_p x dq_u.
+    t_v = np.cross(n_p, dq_u)
+    tn = float(np.linalg.norm(t_v))
+    if tn <= 0.5:
+        return False
+    t_dir = t_v / tn
+    span_n = float(np.ptp(hit @ n_p))
+    span_t = float(np.ptp(hit @ t_dir))
+    if plate_thick > 1e-6 and span_n < 0.5 * plate_thick - tol:
+        return False
+    if span_t > max(0.03, 1.5 * max(plate_thick, 0.01)):
+        return False
+    h_lo, h_hi = hit.min(axis=0), hit.max(axis=0)
+    bk = kernel.backend
+    for f in bk.faces(sh):
+        if str(bk.face_surface_type(f)).lower() != "cylinder":
             continue
-        fn = np.asarray(fi.normal, float)
-        fn_len = float(np.linalg.norm(fn))
-        if fn_len < 1e-12:
-            continue
-        fn = fn / fn_len
-        if abs(float(fn @ n_p)) > 0.90 or abs(float(fn @ dq_u)) > 0.25:
-            continue
-        fc = np.asarray(fi.centroid, float)
-        d = np.abs((hit - fc[None, :]) @ fn)
-        if float(np.mean(d <= tol)) >= 0.75:
+        fb = np.asarray(bk.bbox(f), float)
+        if not (np.any(h_hi < fb[:3] - tol) or np.any(h_lo > fb[3:] + tol)):
             return True
     return False
+
+
+def _pick_local_section(
+    kernel: Kernel, sec: list, anchor: np.ndarray, t_dir: np.ndarray, h_t_lo: float, h_t_hi: float
+) -> list:
+    """When an anchored plane section across a concave/C-shaped shell yields multiple faces,
+    keep only the single local cross-section face closest to ``anchor`` within the contact band."""
+    if len(sec) <= 1:
+        return sec
+    best_f = None
+    best_d = float("inf")
+    for f in sec:
+        pts_f = np.asarray(kernel.backend.vertex_points(f), float).reshape(-1, 3)
+        if not len(pts_f):
+            continue
+        ft = pts_f @ t_dir
+        if float(ft.max()) < h_t_lo - 0.08 or float(ft.min()) > h_t_hi + 0.08:
+            continue
+        c_f = pts_f.mean(axis=0)
+        d = float(np.linalg.norm(c_f - anchor))
+        if d < best_d:
+            best_d = d
+            best_f = f
+    return [best_f] if best_f is not None else []
 
 
 def _apply_beam_perp_cuts(
@@ -745,7 +798,7 @@ def _apply_beam_perp_cuts(
                 ok_t, hit = _cell_touches_plate(kernel, sh, bb, pts, env)
                 if not ok_t:
                     continue
-                if not _hits_planar_t_face(kernel, sh, hit, n_p, dq_u):
+                if not _hits_transverse_side_face(kernel, sh, hit, n_p, dq_u, plate_thick=float(env["thickness"])):
                     continue
                 hd = hit @ dq_u
                 ivs.append((float(hd.min()), float(hd.max())))
@@ -780,6 +833,7 @@ def _apply_beam_perp_cuts(
                 c_mid_d = 0.5 * (float(cd.min()) + float(cd.max()))
                 anchor = h_mid + (off - float(h_mid @ n_p)) * n_p + (c_mid_d - float(h_mid @ dq_u)) * dq_u
                 sec = plane_section(kernel, sh, p0, n_p, anchor, body_st, anchored=True)
+                sec = _pick_local_section(kernel, sec, anchor, t_dir, h_t_lo, h_t_hi)
                 if not sec or len(sec) != 1:
                     sides_ok = False
                     break
@@ -810,6 +864,7 @@ def _apply_beam_perp_cuts(
                 c_mid_d = 0.5 * (float(cd.min()) + float(cd.max()))
                 anchor = h_mid + (off - float(h_mid @ n_p)) * n_p + (c_mid_d - float(h_mid @ dq_u)) * dq_u
                 sec = plane_section(kernel, sh, p0, n_p, anchor, body_st, anchored=True)
+                sec = _pick_local_section(kernel, sec, anchor, t_dir, h_t_lo, h_t_hi)
                 if not sec or len(sec) != 1:
                     continue
                 sec_pts = np.asarray(kernel.backend.vertex_points(sec[0]), float).reshape(-1, 3)
@@ -1185,7 +1240,8 @@ def apply_plate_envelope_cuts(
                             # Restrict single-layer envelope cuts to compact transverse bridging
                             # plates whose contact spans the full local neck/arm cross-section,
                             # avoiding long flange-to-flange cross-grids that multiply cell count.
-                            if sec_span > 0.60 or not (0.85 <= cov <= 1.05):
+                            max_local_span = 0.90 if (0.90 <= cov <= 1.05) else 0.60
+                            if sec_span > max_local_span or not (0.85 <= cov <= 1.05):
                                 n_skip += 1
                                 continue
                             sec_area = sum(float(kernel.backend.area(f)) for f in sec)

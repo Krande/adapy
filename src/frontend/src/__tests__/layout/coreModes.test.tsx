@@ -31,6 +31,7 @@ test("the catalogue: every core mode under a heading, in work order, with the Do
       "topology-input",
       "topology-output",
       "fem-partition",
+      "fem-setup",
       "fem-model",
       "fem-results",
       "construction-fabrication",
@@ -40,7 +41,7 @@ test("the catalogue: every core mode under a heading, in work order, with the Do
   );
   assert.deepEqual(
     CORE_MODES.map((m) => m.label),
-    ["Input", "Output", "Partition", "Model", "Results", "Fabrication-cad", "Robot-sim (weld)", "Installation-sim"],
+    ["Input", "Output", "Partition", "FEA Setup", "Model", "Results", "Fabrication-cad", "Robot-sim (weld)", "Installation-sim"],
   );
   const orders = CORE_MODES.map((m) => m.order);
   assert.deepEqual(orders, [...orders].sort((a, b) => a - b), "listed in work order");
@@ -154,6 +155,7 @@ test("the Desktop UI offers core's modes, under its own labels, its old ids as a
       [Mode.FemResults, "Results", "compare"],
       [Mode.TopologyInput, "Build", "edit"],
       [Mode.FemPartition, undefined, undefined],
+      [Mode.FemSetup, undefined, undefined],
       [Mode.ConstructionRobotSim, undefined, undefined],
       [Mode.ConstructionInstallationSim, undefined, undefined],
     ],

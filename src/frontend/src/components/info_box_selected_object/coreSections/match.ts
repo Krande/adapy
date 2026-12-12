@@ -45,6 +45,9 @@ export const MATCH: Readonly<Record<string, (sel: SelectionSnapshot) => boolean>
   "partition-input": (sel) => notCell(sel) && partitionInputPicked(),
   // The partition cell picked (or the cells of a picked face): its cell check, class and reasons.
   "partition-cell": (sel) => notCell(sel) && partitionCellPicked(),
+  // A single finite element picked in the Mesh pane ("Element" pick mode or Quality tab):
+  // quality metrics (scaled Jacobian, aspect ratio, inverted) and element geometry/connectivity.
+  "partition-element": sceneConceptPick,
   // The clash contact last pointed at in the 3D view (its marker or patch clicked): what the
   // clash result holds of it, and a link to it in Connections > Review.
   // `sceneConceptPick`, not "always": its pick store is its own and never cleared on a mode

@@ -120,6 +120,113 @@ export const FeaObjectCard: React.FC<{
         </button>
       </div>
 
+      {/* RAW CAD PROVENANCE */}
+      {obj.source_cad && (
+        <div className="flex items-center gap-1.5 flex-wrap text-[11px]" data-fea-object-source-cad>
+          <span className={MUTED}>Source CAD:</span>
+          {obj.source_cad.kind === "provider" && obj.source_cad.provider ? (
+            <span className="rounded-sm bg-cyan-950/60 border border-cyan-700/60 px-1.5 py-0.25 text-cyan-200">
+              {obj.source_cad.provider}
+              {obj.source_cad.collection ? ` / ${obj.source_cad.collection}` : ""}
+              {obj.source_cad.subject ? ` / ${obj.source_cad.subject}` : ""}
+              {obj.source_cad.revision ? ` @ ${obj.source_cad.revision}` : ""}
+            </span>
+          ) : null}
+          {obj.source_cad.key ? (
+            <button
+              type="button"
+              className={`${BUTTON} ${MUTED}`}
+              title={`Download raw CAD ${obj.source_cad.key}`}
+              onClick={() =>
+                void act(`cad ${obj.source_cad!.key}`, () =>
+                  filesApi.downloadBlob(scope, obj.source_cad!.key!, obj.source_cad!.key!.split("/").pop() ?? "cad").then(() => {}),
+                )
+              }
+            >
+              {obj.source_cad.label || obj.source_cad.key.split("/").pop()}
+            </button>
+          ) : obj.source_cad.label ? (
+            <span className="text-[var(--ada-panel-text)]">{obj.source_cad.label}</span>
+          ) : null}
+          {obj.source_cad.url ? (
+            <a
+              href={obj.source_cad.url}
+              target="_blank"
+              rel="noreferrer"
+              className="text-cyan-300 underline hover:text-cyan-200"
+            >
+              Source link
+            </a>
+          ) : null}
+        </div>
+      )}
+
+      {/* PARTITIONING RESULTS */}
+      {obj.partition && (
+        <div className="flex items-center gap-1.5 flex-wrap text-[11px]" data-fea-object-partition>
+          <span className={MUTED}>Partition:</span>
+          <span className="text-[var(--ada-panel-text)]">
+            {typeof obj.partition.cell_count === "number" ? `${obj.partition.cell_count} cells` : "stored"}
+            {typeof obj.partition.coverage === "number" ? ` · ${Math.round(obj.partition.coverage * 1000) / 10}% mesh` : ""}
+            {obj.partition.build ? ` · ${obj.partition.build.slice(0, 8)}` : ""}
+          </span>
+          {obj.partition.partition_doc_key ? (
+            <button
+              type="button"
+              className={`${BUTTON} ${MUTED}`}
+              title={`Download ${obj.partition.partition_doc_key}`}
+              onClick={() =>
+                void act(`part ${obj.partition!.partition_doc_key}`, () =>
+                  filesApi.downloadBlob(scope, obj.partition!.partition_doc_key!, "partition.json").then(() => {}),
+                )
+              }
+            >
+              partition.json
+            </button>
+          ) : null}
+        </div>
+      )}
+
+      {/* EMBEDDED SOLVER RUNS (e.g. local bridge Abaqus / Code_Aster / Sestra) */}
+      {obj.runs && obj.runs.length > 0 && (
+        <div className="flex flex-col gap-0.5" data-fea-object-embedded-runs>
+          <div className={MUTED}>Recorded solver runs ({obj.runs.length})</div>
+          {obj.runs.map((r) => (
+            <div key={r.id} className="flex items-center gap-1 flex-wrap pl-2">
+              <span className="text-[var(--ada-panel-text)] uppercase">{r.solver}</span>
+              <span className={MUTED}>
+                rev {r.revision}
+                {typeof r.solve_s === "number" ? ` · ${r.solve_s.toFixed(1)} s` : ""}
+              </span>
+              {r.result_key ? (
+                <>
+                  <button
+                    type="button"
+                    className={BUTTON}
+                    title={`Open ${r.result_key}`}
+                    onClick={() => void act(`open ${r.result_key}`, () => openResult(r.result_key!))}
+                  >
+                    Open .{r.result_format ?? "result"}
+                  </button>
+                  <button
+                    type="button"
+                    className={`${BUTTON} ${MUTED}`}
+                    title={`Download ${r.result_key}`}
+                    onClick={() =>
+                      void act(`dl ${r.result_key}`, () =>
+                        filesApi.downloadBlob((r.scope as ScopeUrl) || scope, r.result_key!, r.result_key!.split("/").pop() ?? "result").then(() => {}),
+                      )
+                    }
+                  >
+                    Download
+                  </button>
+                </>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* RUN HISTORY, by solver */}
       <div className="flex flex-col gap-0.5" data-fea-object-runs>
         <div className={MUTED}>

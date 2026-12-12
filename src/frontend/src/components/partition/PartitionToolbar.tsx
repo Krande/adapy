@@ -136,6 +136,47 @@ export function IgnoreButton() {
   );
 }
 
+/** Pick filter buttons: B-rep Cell / Face / Edge / Vertex plus Mesh Element mode. */
+export function PickFilterButtons({
+  filter,
+  pickElement,
+  hasMeshVol,
+  onFilter,
+  onPickElement,
+}: {
+  filter: TopoKind;
+  pickElement: boolean;
+  hasMeshVol: boolean;
+  onFilter: (k: TopoKind) => void;
+  onPickElement: () => void;
+}) {
+  return (
+    <span className="flex items-center gap-0.5">
+      {TOPO_KINDS.map((k) => (
+        <button
+          key={k}
+          className={`${btn} ${!pickElement && filter === k ? on : ""}`}
+          aria-pressed={!pickElement && filter === k}
+          onClick={() => onFilter(k)}
+          title={`Pick ${KIND_LABELS[k].toLowerCase()}s (Tab cycles)`}
+        >
+          {KIND_LABELS[k]}
+        </button>
+      ))}
+      <button
+        className={`${btn} ${pickElement ? on : ""}`}
+        disabled={!hasMeshVol}
+        aria-pressed={pickElement}
+        data-testid="pick-element-mode"
+        onClick={onPickElement}
+        title={hasMeshVol ? "Pick individual mesh elements in the Mesh pane (Tab cycles)" : "No volume mesh loaded (mesh.vol.bin)"}
+      >
+        Element
+      </button>
+    </span>
+  );
+}
+
 /** The pane windows' toggles: primary controls, always on the toolbar. */
 const PANE_LABELS: Record<PaneId, string> = { input: "Input", adjusted: "Adjusted", partition: "Partition", mesh: "Mesh" };
 export function PaneToggles({ panes, onToggle }: { panes: Readonly<Record<PaneId, boolean>>; onToggle: (p: PaneId) => void }) {
@@ -278,6 +319,8 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
   const selectIgnored = usePartitionStore((s) => s.selectIgnored);
   const inputSelection = usePartitionStore((s) => s.inputSelection);
   const excludes = usePartitionStore((s) => s.excludes);
+  const pickElement = usePartitionStore((s) => s.pickElement);
+  const hasMeshVol = usePartitionStore((s) => !!s.meshVol);
   const planes = useSectionStore((s) => s.planes);
   // The display modes of the run's modelling changes: one per algorithm, then the user's edits.
   usePartitionStore((s) => s.feed?.report);
@@ -310,13 +353,16 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
       id: "pick",
       priority: 95,
       render: () => (
-        <span className="flex items-center gap-0.5">
-          {TOPO_KINDS.map((k) => (
-            <button key={k} className={`${btn} ${filter === k ? on : ""}`} onClick={() => useTopoSelection.getState().setFilter(k)} title={`Pick ${KIND_LABELS[k].toLowerCase()}s (Tab cycles)`}>
-              {KIND_LABELS[k]}
-            </button>
-          ))}
-        </span>
+        <PickFilterButtons
+          filter={filter}
+          pickElement={pickElement}
+          hasMeshVol={hasMeshVol}
+          onFilter={(k) => {
+            st.setPickElement(false);
+            useTopoSelection.getState().setFilter(k);
+          }}
+          onPickElement={() => st.setPickElement(true)}
+        />
       ),
     },
     {

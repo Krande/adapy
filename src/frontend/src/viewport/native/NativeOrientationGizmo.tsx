@@ -14,15 +14,28 @@ const DOT = 10;
 export const NativeOrientationGizmo: React.FC<{scene: NativeScene}> = ({scene}) => {
     const [ends, setEnds] = React.useState<AxisEnd[]>([]);
     React.useEffect(() => {
-        let last = "";
+        // Quantized last-seen camera basis (right, up, back) so a pan or zoom triggers zero React
+        // renders and zero temporary string/array allocations per frame.
+        let hasLast = false;
+        const last = new Int32Array(9);
         const read = () => {
             const {right, up, back} = scene.cameraAxes();
-            const next = axisEnds(right, up, back);
-            // Only a camera that has turned is a new picture; a pan or a zoom is not.
-            const key = next.map((e) => `${e.label}:${e.x.toFixed(3)},${e.y.toFixed(3)}`).join(";");
-            if (key === last) return;
-            last = key;
-            setEnds(next);
+            const q0 = Math.round(right[0] * 1000), q1 = Math.round(right[1] * 1000), q2 = Math.round(right[2] * 1000);
+            const q3 = Math.round(up[0] * 1000), q4 = Math.round(up[1] * 1000), q5 = Math.round(up[2] * 1000);
+            const q6 = Math.round(back[0] * 1000), q7 = Math.round(back[1] * 1000), q8 = Math.round(back[2] * 1000);
+            if (
+                hasLast &&
+                last[0] === q0 && last[1] === q1 && last[2] === q2 &&
+                last[3] === q3 && last[4] === q4 && last[5] === q5 &&
+                last[6] === q6 && last[7] === q7 && last[8] === q8
+            ) {
+                return;
+            }
+            hasLast = true;
+            last[0] = q0; last[1] = q1; last[2] = q2;
+            last[3] = q3; last[4] = q4; last[5] = q5;
+            last[6] = q6; last[7] = q7; last[8] = q8;
+            setEnds(axisEnds(right, up, back));
         };
         read();
         scene.onFrame.add(read);

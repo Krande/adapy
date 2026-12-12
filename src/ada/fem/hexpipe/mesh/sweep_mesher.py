@@ -527,12 +527,78 @@ class Mesher:
                 for loop in vt.loops[vt.vf_face[f]]:
                     for e, _ in loop:
                         esize[e] = min(esize[e], s)
+        # Identify tangent-cusp flank edges (a straight edge and a curved arc meeting at < 15 deg
+        # on a cap loop, both short cusp-tip spans <= 2.5 * esize). Subdividing a 0 deg cusp tip
+        # halves the tip triangle angle (~ h / (2R)) and produces needle wedges; keep base seed 1
+        # and deprioritize lifting cusp flanks when other edges in a chain can absorb the lift.
+        cusp_cos = math.cos(math.radians(15.0))
+        cusp_flanks: set[int] = set()
+        cusp_straight: set[int] = set()
+
+        def _edge_tangent(e_id: int, at_v: int) -> np.ndarray | None:
+            va, vb = vt.ve_a[e_id], vt.ve_b[e_id]
+            if va == vb:
+                return None
+            pa, pb = vt.rep[va], vt.rep[vb]
+            if vt.ve_curve[e_id] is None:
+                tv = (pb - pa) if at_v == va else (pa - pb)
+            else:
+                mid = np.asarray(vt.ve_curve[e_id][1], float)
+                tv = (4.0 * mid - 3.0 * pa - pb) if at_v == va else (4.0 * mid - 3.0 * pb - pa)
+            ln = float(np.linalg.norm(tv))
+            return (tv / ln) if ln > 1e-12 else None
+
+        seen_cap_f: set[int] = set()
+        for tp in self.tps.values():
+            for vf in tp.bottom + tp.top:
+                rf = vt.vf_face[vf]
+                if rf in seen_cap_f:
+                    continue
+                seen_cap_f.add(rf)
+                for loop in vt.loops[rf]:
+                    m_lp = len(loop)
+                    if m_lp < 2:
+                        continue
+                    for idx_l in range(m_lp):
+                        e1, d1 = loop[idx_l]
+                        e2, d2 = loop[(idx_l + 1) % m_lp]
+                        if (vt.ve_curve[e1] is None) == (vt.ve_curve[e2] is None):
+                            continue
+                        if vt.ve_a[e1] == vt.ve_b[e1] or vt.ve_a[e2] == vt.ve_b[e2]:
+                            continue
+                        vc = vt.ve_b[e1] if d1 > 0 else vt.ve_a[e1]
+                        t1 = _edge_tangent(e1, vc)
+                        t2 = _edge_tangent(e2, vc)
+                        if t1 is None or t2 is None or float(t1 @ t2) < cusp_cos:
+                            continue
+                        lim = 2.5 * min(esize[e1], esize[e2])
+                        if vt.ve_len[e1] <= lim and vt.ve_len[e2] <= lim:
+                            # Keep the curved cusp-flank edge single-span (its quadratic midside
+                            # node still tracks the arc); keep the straight flank at nominal global
+                            # element-size rounding and deprioritize lifting it so adjacent plates
+                            # stay aligned without bisecting the 0 deg tip into a needle wedge.
+                            e_arc = e1 if vt.ve_curve[e1] is not None else e2
+                            e_str = e2 if e_arc == e1 else e1
+                            cusp_flanks.add(e_arc)
+                            cusp_straight.add(e_str)
+
         base = {}
         for e in range(len(vt.ve_a)):
+            if e in cusp_flanks:
+                base[e] = 1
+                continue
+            if e in cusp_straight:
+                base[e] = max(1, int(round(vt.ve_len[e] / max(o.element_size, 1e-9))))
+                continue
             n = max(1, math.ceil(vt.ve_len[e] / esize[e] - 1e-9))
             if vt.ve_curve[e] is not None:
                 n = max(n, 8 if vt.ve_a[e] == vt.ve_b[e] else 2)
             base[e] = n
+
+        lift_len = [
+            (0.01 if (e in cusp_flanks or e in cusp_straight) else 1.0) * float(vt.ve_len[e])
+            for e in range(len(vt.ve_a))
+        ]
 
         def total(ch):
             return sum(self.ndiv[e] for e in ch)
@@ -548,14 +614,14 @@ class Mesher:
             # Distribute bulk increments proportional to edge length in O(len(ch)) so an
             # exponential seed cycle never stalls inside a +1 increment loop.
             if rem > 4 * len(ch):
-                lens = [max(float(vt.ve_len[e]), 1e-12) for e in ch]
+                lens = [max(lift_len[e], 1e-12) for e in ch]
                 ltot = sum(lens)
                 for e, le in zip(ch, lens):
                     add = int(target * le / ltot) - self.ndiv[e]
                     if add >= 1:
                         self.ndiv[e] += add
             while total(ch) < target:
-                e = max(ch, key=lambda e: vt.ve_len[e] / self.ndiv[e])
+                e = max(ch, key=lambda e: lift_len[e] / self.ndiv[e])
                 self.ndiv[e] += 1
             return True
 
@@ -586,7 +652,7 @@ class Mesher:
             cell_nlmin = [int(nlmin[v]) for v in cell_ids]
             n_edges = len(vt.ve_a)
             base_arr = [int(base[e]) for e in range(n_edges)]
-            len_arr = [float(vt.ve_len[e]) for e in range(n_edges)]
+            len_arr = lift_len
             max_cap = max(600, 10 * max(base_arr, default=2))
             res = self._seed_balance_fn(
                 n_edges,
@@ -781,6 +847,35 @@ class Mesher:
                     t = np.concatenate([ts[0]] + [x[1:] for x in ts[1:]])
                     if np.all(np.diff(t) > 1e-9):
                         self.eparam[e] = t
+        # Propagate non-uniform edge parameterizations across adjacent 1:1 straight side-face
+        # pairs so opposing structured faces on thin/adjacent plates stay aligned node-for-node.
+        if self.eparam:
+            pairs: list[tuple[int, int]] = []
+            for tp in self.tps.values():
+                for ch in tp.sides.values():
+                    if len(ch[0]) == 1 and len(ch[2]) == 1:
+                        e1, e2 = ch[0][0][0], ch[2][0][0]
+                        if (
+                            e1 != e2
+                            and vt.ve_curve[e1] is None
+                            and vt.ve_curve[e2] is None
+                            and self.ndiv[e1] == self.ndiv[e2]
+                        ):
+                            pairs.append((e1, e2))
+            for _ in range(len(pairs) + 1):
+                changed = False
+                for e1, e2 in pairs:
+                    for src_e, dst_e in ((e1, e2), (e2, e1)):
+                        if src_e in self.eparam and dst_e not in self.eparam:
+                            u1 = vt.rep[vt.ve_b[src_e]] - vt.rep[vt.ve_a[src_e]]
+                            u2 = vt.rep[vt.ve_b[dst_e]] - vt.rep[vt.ve_a[dst_e]]
+                            if float(u1 @ u2) >= 0.0:
+                                self.eparam[dst_e] = self.eparam[src_e].copy()
+                            else:
+                                self.eparam[dst_e] = 1.0 - self.eparam[src_e][::-1]
+                            changed = True
+                if not changed:
+                    break
 
     # -- nodes
     def cn(self, c):

@@ -5,7 +5,7 @@
 // faces drawn and picked, and the crack check (element faces with no partner where two cells
 // meet). Pure: the module is passed in (`MeshqEngine`), so this runs in the worker and in tests.
 
-import { CORNERS, type ElementType, type MeshVol } from "./meshVol";
+import { blockOf, CORNERS, type ElementType, type MeshVol } from "./meshVol";
 
 /** The embind surface of adacpp_meshq (adacpp #103). */
 export interface MeshqEngine {
@@ -390,6 +390,160 @@ export function elementsBox(vol: MeshVol, elements: Iterable<number>): [number[]
     hi[k] = Math.max(hi[k], t[i + k]);
   }
   return [lo, hi];
+}
+
+export interface MeshElementInfo {
+  readonly element: number;
+  readonly label: number | null;
+  readonly cell: number;
+  readonly type: ElementType;
+  readonly nodeCount: number;
+  readonly cornerCount: number;
+  readonly nodes: readonly number[];
+  readonly centroid: readonly [number, number, number];
+  readonly bounds: readonly [number, number, number, number, number, number];
+  readonly volume: number;
+  readonly minEdgeLength: number;
+  readonly maxEdgeLength: number;
+  readonly sj: number;
+  readonly maxSj: number;
+  readonly ar: number;
+  readonly inverted: boolean;
+  readonly units: string;
+}
+
+/** Corner edge triples matching adacpp::meshq::mesh_quality (each entry: [corner, a, b, c]). */
+const CORNER_TRIPLES: Readonly<Record<"hex" | "wedge" | "pyramid" | "tet", readonly (readonly [number, number, number, number])[]>> = {
+  hex: [[0, 1, 3, 4], [1, 2, 0, 5], [2, 3, 1, 6], [3, 0, 2, 7], [4, 7, 5, 0], [5, 4, 6, 1], [6, 5, 7, 2], [7, 6, 4, 3]],
+  wedge: [[0, 1, 2, 3], [1, 2, 0, 4], [2, 0, 1, 5], [3, 5, 4, 0], [4, 3, 5, 1], [5, 4, 3, 2]],
+  pyramid: [[0, 1, 3, 4], [1, 2, 0, 4], [2, 3, 1, 4], [3, 0, 2, 4]],
+  tet: [[0, 1, 2, 3]],
+};
+
+/** Corner-node edges matching adacpp::meshq::mesh_quality. */
+const CORNER_EDGES: Readonly<Record<"hex" | "wedge" | "pyramid" | "tet", readonly (readonly [number, number])[]>> = {
+  hex: [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]],
+  wedge: [[0, 1], [1, 2], [2, 0], [3, 4], [4, 5], [5, 3], [0, 3], [1, 4], [2, 5]],
+  pyramid: [[0, 1], [1, 2], [2, 3], [3, 0], [0, 4], [1, 4], [2, 4], [3, 4]],
+  tet: [[0, 1], [1, 2], [2, 0], [0, 3], [1, 3], [2, 3]],
+};
+
+/** Geometry and quality properties of a single global element (exact same SJ/AR definition as adacpp_meshq). */
+export function inspectElement(vol: MeshVol, element: number): MeshElementInfo | null {
+  const at = blockOf(vol, element);
+  if (!at) return null;
+  const { block, local } = at;
+  const npe = npeOf[block.type];
+  const cornerCount = CORNERS[block.type];
+  const fam = familyOf(block.type);
+  const base = local * npe;
+  const nodes: number[] = [];
+  for (let k = 0; k < npe; k++) nodes.push(block.conn[base + k]);
+
+  const coords = vol.nodes;
+  let cx = 0, cy = 0, cz = 0;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let k = 0; k < npe; k++) {
+    const ni = nodes[k] * 3;
+    const x = coords[ni], y = coords[ni + 1], z = coords[ni + 2];
+    if (k < cornerCount) {
+      cx += x;
+      cy += y;
+      cz += z;
+    }
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (z < minZ) minZ = z;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+    if (z > maxZ) maxZ = z;
+  }
+  cx /= cornerCount;
+  cy /= cornerCount;
+  cz /= cornerCount;
+
+  let minSj = Infinity;
+  let maxSj = -Infinity;
+  for (const [o, a, b, c] of CORNER_TRIPLES[fam]) {
+    const no = nodes[o] * 3, na = nodes[a] * 3, nb = nodes[b] * 3, nc = nodes[c] * 3;
+    const e1x = coords[na] - coords[no], e1y = coords[na + 1] - coords[no + 1], e1z = coords[na + 2] - coords[no + 2];
+    const e2x = coords[nb] - coords[no], e2y = coords[nb + 1] - coords[no + 1], e2z = coords[nb + 2] - coords[no + 2];
+    const e3x = coords[nc] - coords[no], e3y = coords[nc + 1] - coords[no + 1], e3z = coords[nc + 2] - coords[no + 2];
+    const crx = e2y * e3z - e2z * e3y;
+    const cry = e2z * e3x - e2x * e3z;
+    const crz = e2x * e3y - e2y * e3x;
+    const det = e1x * crx + e1y * cry + e1z * crz;
+    const nrm = Math.hypot(e1x, e1y, e1z) * Math.hypot(e2x, e2y, e2z) * Math.hypot(e3x, e3y, e3z);
+    const val = det / Math.max(nrm, 1e-300);
+    if (val < minSj) minSj = val;
+    if (val > maxSj) maxSj = val;
+  }
+
+  let minEdgeLength = Infinity;
+  let maxEdgeLength = 0;
+  for (const [u, v] of CORNER_EDGES[fam]) {
+    const nu = nodes[u] * 3, nv = nodes[v] * 3;
+    const len = Math.hypot(coords[nv] - coords[nu], coords[nv + 1] - coords[nu + 1], coords[nv + 2] - coords[nu + 2]);
+    if (len < minEdgeLength) minEdgeLength = len;
+    if (len > maxEdgeLength) maxEdgeLength = len;
+  }
+  const ar = maxEdgeLength / Math.max(minEdgeLength, 1e-30);
+
+  // Signed volume via divergence theorem about the element centroid (symmetric on warped quads).
+  let vol6 = 0;
+  const tet6 = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, px: number, py: number, pz: number) =>
+    ax * (by * pz - bz * py) + ay * (bz * px - bx * pz) + az * (bx * py - by * px);
+  for (const f of FACES[fam]) {
+    const fn = f.length;
+    if (fn === 3) {
+      const n0 = nodes[f[0]] * 3, n1 = nodes[f[1]] * 3, n2 = nodes[f[2]] * 3;
+      vol6 += tet6(
+        coords[n0] - cx, coords[n0 + 1] - cy, coords[n0 + 2] - cz,
+        coords[n1] - cx, coords[n1 + 1] - cy, coords[n1 + 2] - cz,
+        coords[n2] - cx, coords[n2 + 1] - cy, coords[n2 + 2] - cz,
+      );
+    } else {
+      let fx = 0, fy = 0, fz = 0;
+      for (const k of f) {
+        const nk = nodes[k] * 3;
+        fx += coords[nk] - cx;
+        fy += coords[nk + 1] - cy;
+        fz += coords[nk + 2] - cz;
+      }
+      fx /= fn;
+      fy /= fn;
+      fz /= fn;
+      for (let j = 0; j < fn; j++) {
+        const na = nodes[f[j]] * 3, nb = nodes[f[(j + 1) % fn]] * 3;
+        vol6 += tet6(
+          fx, fy, fz,
+          coords[na] - cx, coords[na + 1] - cy, coords[na + 2] - cz,
+          coords[nb] - cx, coords[nb + 1] - cy, coords[nb + 2] - cz,
+        );
+      }
+    }
+  }
+
+  return {
+    element,
+    label: block.ids ? block.ids[local] : null,
+    cell: block.cell,
+    type: block.type,
+    nodeCount: npe,
+    cornerCount,
+    nodes,
+    centroid: [cx, cy, cz],
+    bounds: [minX, minY, minZ, maxX, maxY, maxZ],
+    volume: vol6 / 6,
+    minEdgeLength,
+    maxEdgeLength,
+    sj: minSj,
+    maxSj,
+    ar,
+    inverted: minSj <= 0,
+    units: vol.units,
+  };
 }
 
 export { CORNERS };

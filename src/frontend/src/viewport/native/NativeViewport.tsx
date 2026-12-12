@@ -120,8 +120,12 @@ const NativeViewport: React.FC = () => {
             };
             // Section planes: the same store the three.js viewport cuts by.
             const cut = () => {
-                const {planes, capColor} = useSectionStore.getState();
-                scene.setSectionPlanes(planes.filter((p) => p.enabled), linearHexText(capColor));
+                const {planes, capColor, capsVisible, capUseGeometryColor} = useSectionStore.getState();
+                scene.setSectionPlanes(
+                    planes.filter((p) => p.enabled),
+                    capUseGeometryColor ? null : linearHexText(capColor),
+                    capsVisible,
+                );
             };
             cut();
             const uncut = useSectionStore.subscribe(cut);

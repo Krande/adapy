@@ -31,6 +31,7 @@ import { nextFeatureId, replayJournal, retarget, type JournalFeature, type Repla
 import { loadPartitionTopology, type Unresolved } from "@/utils/partition/load";
 import { adjustedOwner, loadInputTopo, type InputTopo } from "@/utils/partition/inputTopo";
 import { decodeMeshVol, remapMeshCells, type MeshVol } from "@/utils/partition/meshVol";
+import { inspectElement, type MeshElementInfo } from "@/utils/partition/meshQuality";
 import { partitionIdMap } from "@/utils/partition/meshPane";
 import { recordViewerAction, type StateSlice } from "@/utils/scene/viewerHistory";
 import { classifyCells, withClassifyHints, type CellClass } from "@/utils/partition/cellClassify";
@@ -109,6 +110,15 @@ export interface PartitionState {
    *  the run has none (the pane then falls back to `meshGlb`) or it does not read (`meshVolError`). */
   meshVol: MeshVol | null;
   meshVolError: string | null;
+  /** Whether the toolbar's Element pick mode is active (single finite-element picking in the Mesh pane). */
+  pickElement: boolean;
+  setPickElement: (on: boolean) => void;
+  /** The currently picked single mesh element (with geometry + quality properties), or null. */
+  selectedElement: MeshElementInfo | null;
+  selectElement: (element: number | null) => void;
+  /** Transient global element index hovered under the cursor in Element pick mode. */
+  hoveredElement: number | null;
+  setHoveredElement: (element: number | null) => void;
   unresolved: readonly Unresolved[];
   replay: ReplayResult | null;
   journalHistory: HistoryStacks<readonly JournalFeature[]>;
@@ -166,6 +176,8 @@ export interface PartitionState {
     adjustedTopoGlb?: ArrayBuffer | Uint8Array | null;
     feed?: { runId: string; report: FeedReport | null } | null;
   }) => void;
+  /** Open a standalone volume mesh (e.g. from an `.adafea` FEA object without a partition GLB). */
+  openMeshOnly: (input: { key: string; name?: string; meshVol: ArrayBuffer | Uint8Array }) => void;
   close: () => void;
   addFeature: (f: Omit<JournalFeature, "id" | "enabled">) => void;
   setFeatureEnabled: (id: string, enabled: boolean) => void;
@@ -196,6 +208,9 @@ const initial = {
   meshGlb: null,
   meshVol: null as MeshVol | null,
   meshVolError: null as string | null,
+  pickElement: false,
+  selectedElement: null as MeshElementInfo | null,
+  hoveredElement: null as number | null,
   unresolved: [],
   replay: null,
   journalHistory: { past: [], future: [] },
@@ -334,6 +349,7 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
         draft = { key: topologyKey(doc.journal), base: baseIndex, result: opened };
         const index = opened.index;
         const keep = get();
+        const meshVolResult = safeMeshVol(meshVol, baseIndex);
         set({
           ...initial,
           // A new run of the same feed keeps how it is looked at.
@@ -344,6 +360,7 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
           labels: keep.show.labels,
           translucent: keep.translucent,
           opacity: keep.opacity,
+          pickElement: keep.pickElement && !!meshVolResult.meshVol,
           ...(keep.show.checkColours ? { colourBy: "check" as ColourBy } : {}),
           excludes: keep.excludes,
           selectIgnored: keep.selectIgnored,
@@ -356,7 +373,7 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
           cellClasses: classifyCells(index.model),
           micro: feed ? parseMicroFeatures(feed.report, baseIndex) : null,
           meshGlb: bytes(meshGlb),
-          ...safeMeshVol(meshVol, baseIndex),
+          ...meshVolResult,
           inputGlb: bytes(inputGlb),
           adjustedGlb: bytes(adjustedGlb),
           inputTopo: inputTopoGlb ? safeInputTopo(inputTopoGlb, key) : null,
@@ -364,6 +381,27 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
           feed: feed ? { runId: feed.runId, report: feed.report, diff: null, against: null } : null,
           unresolved,
           replay: replayOver(opened, doc.journal),
+        });
+      } catch (e) {
+        set({ error: e instanceof Error ? e.message : String(e) });
+      }
+    },
+    openMeshOnly: ({ key, name, meshVol }) => {
+      try {
+        const decoded = decodeMeshVol(meshVol);
+        const label = name || key.slice(key.lastIndexOf("/") + 1).replace(/\.adafea$/i, "");
+        const doc = parsePartitionFile({ schema: "ada.hexpipe/partition-doc@1", name: label, journal: [], options: {}, result: {} }, label);
+        const keep = get();
+        set({
+          ...initial,
+          show: keep.show,
+          labels: keep.show.labels,
+          translucent: keep.translucent,
+          opacity: keep.opacity,
+          key,
+          doc,
+          meshVol: decoded,
+          meshVolError: null,
         });
       } catch (e) {
         set({ error: e instanceof Error ? e.message : String(e) });
@@ -455,6 +493,20 @@ export const usePartitionStore = create<PartitionState>((set, get) => {
     setCompactRefs: (compact) => {
       saveCompactRefs(compact);
       set({ compactRefs: compact });
+    },
+    setPickElement: (on) => {
+      const want = on && !!get().meshVol;
+      if (want === get().pickElement && (want || get().hoveredElement === null)) return;
+      set({ pickElement: want, ...(want ? {} : { hoveredElement: null }) });
+    },
+    selectElement: (element) => {
+      const vol = get().meshVol;
+      const next = element !== null && vol ? inspectElement(vol, element) : null;
+      if (next?.element === get().selectedElement?.element && next === null === (get().selectedElement === null)) return;
+      set({ selectedElement: next });
+    },
+    setHoveredElement: (element) => {
+      if (element !== get().hoveredElement) set({ hoveredElement: element });
     },
     togglePane: (p) => usePartitionPanelStore.getState().togglePane(p),
     set: (patch) => set(patch),

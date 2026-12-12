@@ -112,6 +112,8 @@ export const CORE_COMMAND_IDS = {
   sectionFlip: "core:section-flip",
   /** Show or hide the working plane's outline and drag arrow (the cut stays). */
   sectionGizmo: "core:section-gizmo",
+  /** Fill or leave hollow the cross-section cut through closed solids. */
+  sectionCaps: "core:section-caps",
   sectionClear: "core:section-clear",
   /** The Scene panel's Measure tab (Shift+M), and the tab with one of its tools in hand; remove every measurement. */
   measure: "core:measure",

@@ -15,12 +15,15 @@ import {
   crackFaces,
   failing,
   freeFaces,
+  inspectElement,
   parseMeshInterfaces,
   perCell,
   pickElement,
   worst,
   type MeshqEngine,
 } from "@/utils/partition/meshQuality";
+import { elementSurfaceTriangles, elementWireframeEdges, meshPaneCells, pickMeshElements } from "@/utils/partition/meshPane";
+import { elementReferenceLine } from "@/utils/partition/reference";
 import { MeshQualitySession } from "@/utils/partition/meshQualitySession";
 import { decodeMeshVol, encodeMeshVol, type ElementType } from "@/utils/partition/meshVol";
 
@@ -163,6 +166,64 @@ describe("the skin, picking and the crack check", () => {
     assert.deepEqual(parseMeshInterfaces({ mesh_interfaces: [{ cells: [1, 2], face: 9, status: "crack", free_faces: 4, reason: "nodes not merged" }] }), [
       { cells: [1, 2], face: 9, status: "crack", freeFaces: 4, reason: "nodes not merged" },
     ]);
+  });
+
+  it("inspects single element geometry & quality and picks individual elements along a ray (respecting visibility and clip planes)", () => {
+    const row = hexRow(3, true);
+    const vol = decodeMeshVol(encodeMeshVol({
+      nodes: row.nodes,
+      blocks: [
+        { ...row.blocks[0], ids: [101] },
+        { ...row.blocks[1], ids: [102] },
+        { ...row.blocks[2], ids: [103] },
+      ],
+    }));
+    const info = inspectElement(vol, 1);
+    assert.ok(info);
+    assert.equal(info!.element, 1);
+    assert.equal(info!.label, 102);
+    assert.equal(info!.cell, 1);
+    assert.equal(info!.type, "hex8");
+    assert.equal(info!.nodeCount, 8);
+    assert.equal(info!.cornerCount, 8);
+    assert.ok(Math.abs(info!.sj - 1) < 1e-9);
+    assert.ok(Math.abs(info!.maxSj - 1) < 1e-9);
+    assert.ok(Math.abs(info!.ar - 1) < 1e-9);
+    assert.ok(Math.abs(info!.volume - 1) < 1e-9);
+    assert.ok(Math.abs(info!.minEdgeLength - 1) < 1e-9);
+    assert.ok(Math.abs(info!.maxEdgeLength - 1) < 1e-9);
+    assert.equal(info!.inverted, false);
+    assert.deepEqual(info!.centroid, [1.5, 0.5, 0.5]);
+
+    // Inverted element reports negative SJ, negative volume and inverted = true.
+    const f = row.blocks[1].conn;
+    const invConn = [f[0], f[3], f[2], f[1], f[4], f[7], f[6], f[5]];
+    const invVol = decodeMeshVol(encodeMeshVol({ nodes: row.nodes, blocks: [{ type: "hex8", cell: 1, conn: invConn }] }));
+    const invInfo = inspectElement(invVol, 0)!;
+    assert.ok(invInfo.sj <= -0.99);
+    assert.ok(invInfo.volume < 0);
+    assert.equal(invInfo.inverted, true);
+
+    // Ray picking across mesh pane cells (front-to-back, cell hiding, clip plane).
+    const cells = meshPaneCells(vol);
+    const hits = pickMeshElements(cells, [-1, 0.5, 0.5], [1, 0, 0]);
+    assert.deepEqual(hits.map((h) => h.element), [0, 1, 2]);
+    // Hiding cell 0 exposes cell 1 first.
+    const hiddenHits = pickMeshElements(cells, [-1, 0.5, 0.5], [1, 0, 0], (c) => c !== 0);
+    assert.deepEqual(hiddenHits.map((h) => h.element), [1, 2]);
+    // Clipping x < 1.5 skips element 0 and hits element 1 / 2.
+    const clippedHits = pickMeshElements(cells, [-1, 0.5, 0.5], [1, 0, 0], () => true, (p) => p[0] >= 1.5);
+    assert.deepEqual(clippedHits.map((h) => h.element), [1, 2]);
+
+    // Single-element surface triangles and wireframe edges.
+    assert.equal(elementSurfaceTriangles(vol, 1).length, 12 * 9); // 6 quads -> 12 triangles
+    assert.equal(elementWireframeEdges(vol, 1).length, 12 * 6); // 12 edges
+
+    // Reference line formatting (compact and full).
+    const shortRef = elementReferenceLine("20261212-100005_run-1", null, info!, true);
+    assert.match(shortRef, /^\[run-1\] elem E1 \(hex8, C1\) @\(1\.5, 0\.5, 0\.5\) SJ=1 AR=1$/);
+    const fullRef = elementReferenceLine("run-1", null, info!, false);
+    assert.match(fullRef, /element E1 \(label 102\) \(hex8, cell C1\) at \(1\.5, 0\.5, 0\.5\) SJ 1 AR 1$/);
   });
 });
 

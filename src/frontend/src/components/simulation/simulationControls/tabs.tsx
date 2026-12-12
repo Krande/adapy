@@ -13,6 +13,7 @@ import { LEGEND_TAB, MODEL_TAB, MODEL_TAB_LABEL, RESULTS_TAB, RESULTS_TAB_LABEL,
 import type { ResultControlsOptions } from "./types";
 import { FeaModeControls } from "./FeaModeControls";
 import { GltfClipControls } from "./GltfClipControls";
+import FeaRunSelector from "../FeaRunSelector";
 
 // Built-in Results tab (id "animation") — the FEA / GLTF transport controls, the optional
 // data panel, plus the additive plugin color-field picker and any buttonless
@@ -30,6 +31,7 @@ export const AnimationTab: React.FC<{
     const dataElsewhere = !isMirroredWindow() && isPlacedElsewhere(CORE_PANEL_IDS.feaTable);
     return (
     <div className="flex flex-col gap-2">
+        {!isMirroredWindow() && <FeaRunSelector />}
         {sessionActive ? (
             <FeaModeControls showSimData={showSimData} onToggleData={onToggleData} display={display} />
         ) : hasResults ? (

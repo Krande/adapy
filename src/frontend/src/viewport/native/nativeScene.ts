@@ -15,7 +15,7 @@ import {growObjectBounds, indexResultSegments, resultSegments} from "./resultObj
 import {useCameraControlsStore} from "@/state/cameraControlsStore";
 import {useVisibilityStore} from "@/state/visibilityStore";
 import {dragAction, mouseButtonOf, wheelZoomFactor, type CameraAction} from "@/utils/camera/cameraMapping";
-import {startOnCanvas, startRenderer} from "@/viewport/adacpp/rendererModule";
+import {acquireSharedRenderer, startOnSharedCanvas} from "@/viewport/adacpp/rendererModule";
 import {rolledUpAxis} from "@/utils/camera/roll";
 import {nativeViewPose} from "./viewPose";
 import {linearColor} from "@/utils/scene/sceneColor";
@@ -27,7 +27,7 @@ import {glbUncoloured, UNCOLOURED_BLACK} from "@/utils/glb/glbUncoloured";
 import type {ObjectColorState} from "@/viewport/api/objectColors";
 import {FADE_COLOR} from "@/viewport/api/objectFade";
 import {type Box6, type Vec3} from "@/viewport/api/sceneFrame";
-import {placeInSceneFrame, sceneOffset} from "@/state/sceneFrameStore";
+import {placeInSceneFrame, sceneOffset, useSceneFrameStore} from "@/state/sceneFrameStore";
 import {glbObjectReader, type GlbObjectReader} from "@/utils/glb/glbObjectTriangles";
 import {computeEdgeArrays} from "@/utils/mesh_select/edgeCore";
 import {boundingSphere, clipRangeFor, DEFAULT_VIEW, framePose, namedViewPose, ORTHO_FIT_BOX_MARGIN, ORTHO_FIT_MARGIN, orthoFramePose, selectionFramePose} from "@/viewport/api/cameraFrame";
@@ -231,6 +231,13 @@ function boundsOf(positions: Float32Array, matrix?: ArrayLike<number> | null): B
     return box;
 }
 
+/** When a scene's frame tick runs `onBeforeDraw`, linked-camera listeners may call `invalidate()` on
+ *  sibling panes. Collecting those siblings in `sameFrameQueue` lets the outer tick prepare and draw
+ *  them in the SAME animation frame (zero 1-frame lag), while keeping each scene's `raf` handle
+ *  independent so undisposed or idle scenes never block each other. */
+let flushingFrame = false;
+const sameFrameQueue = new Set<NativeScene>();
+
 export class NativeScene {
     /** Per instance, the object index of each of its segments (-1: none); `outline`: the feature edges
      *  of the objects, which are hidden with them and never take the selection's colour. */
@@ -251,9 +258,13 @@ export class NativeScene {
     private readonly selected = new Set<string>();
     private readonly hidden = new TrackedSet();
     private dirty = true;
+    private statesDirty = false;
+    private cssWidth = 0;
+    private cssHeight = 0;
     private raf = 0;
     private disposed = false;
     private readonly cleanups: (() => void)[] = [];
+    private static readonly PATH_COLLATOR = new Intl.Collator();
     /** Selection, visibility or the object list changed. */
     onChange: (() => void) | null = null;
     /** A click picked an object (its id), or empty space (null); the selection is already updated. */
@@ -327,7 +338,10 @@ export class NativeScene {
         private readonly module: AdacppModule,
         private readonly renderer: WebRendererApi,
         private readonly device: GpuDeviceLike,
+        private readonly ownsDevice = true,
     ) {
+        this.cssWidth = container.clientWidth;
+        this.cssHeight = container.clientHeight;
         // The appearance settings, shared with the three.js viewport (state/appearanceStore.ts):
         // set here and when they change, never per frame.
         const background = () => {
@@ -353,13 +367,17 @@ export class NativeScene {
         this.cleanups.push(useAppearanceStore.subscribe((now, before) => {
             if (now.background !== before.background) background();
             if (LOOK_SETTINGS.some((k) => now[k] !== before[k])) look();
-            const lightsChanged = now.brightness !== before.brightness || now.ambientShare !== before.ambientShare;
+            const lightsChanged =
+                now.brightness !== before.brightness ||
+                now.ambientShare !== before.ambientShare ||
+                now.environment !== before.environment ||
+                now.environmentIntensity !== before.environmentIntensity;
             if (lightsChanged) lights();
-            // A shaded result's colour is scaled by the lights (its exposure) as well.
+            // A shaded result's colour is scaled by the lights + environment (its exposure) as well.
             if (now.shadeResults !== before.shadeResults || lightsChanged) for (const layer of this.resultLayers) layer.refreshLook();
             if (now.defaultColor !== before.defaultColor) {
                 this.defaultSegmentColor = packSegmentColor(...defaultColorLinear());
-                this.writeStates();
+                this.markStatesDirty();
             }
             this.invalidate();
         }));
@@ -384,7 +402,13 @@ export class NativeScene {
         this.cleanups.push(usePerfStore.subscribe((now, before) => {
             if (now.pixelRatioCap !== before.pixelRatioCap) this.invalidate();
         }));
-        const resize = new ResizeObserver(() => this.invalidate());
+        const resize = new ResizeObserver((entries) => {
+            for (const e of entries) {
+                this.cssWidth = e.contentRect.width;
+                this.cssHeight = e.contentRect.height;
+            }
+            this.invalidate();
+        });
         resize.observe(container);
         this.cleanups.push(() => resize.disconnect());
         void device.lost.then((info) => {
@@ -405,13 +429,13 @@ export class NativeScene {
 
     /** Throws, with the reason, when WebGPU or the renderer cannot start. */
     static async create(container: HTMLElement, input: HTMLElement): Promise<NativeScene> {
-        const {gpu, device, module} = await startRenderer("adacpp.native");
-        device.onuncapturederror = (ev) => console.error("[adacpp-native]", ev.error.message);
+        const {gpu, device, module} = await acquireSharedRenderer("adacpp.native");
         const canvas = document.createElement("canvas");
         canvas.id = `adacpp-native-canvas-${++canvasSerial}`;
         Object.assign(canvas.style, {position: "absolute", inset: "0", width: "100%", height: "100%", display: "block", pointerEvents: "none"});
-        // A renderer that does not start, or is too old, takes its canvas and the device with it.
-        const renderer = startOnCanvas(container, canvas, device, () => {
+        // A renderer that does not start, or is too old, takes its canvas with it while keeping
+        // the shared GPU device alive for other viewports.
+        const renderer = startOnSharedCanvas(container, canvas, () => {
             const made = new module.WebRenderer(`#${canvas.id}`, gpu.getPreferredCanvasFormat());
             if (typeof made.setCameraControlled !== "function") {
                 made.delete();
@@ -419,13 +443,17 @@ export class NativeScene {
             }
             return made;
         });
-        return new NativeScene(container, input, canvas, module, renderer, device);
+        return new NativeScene(container, input, canvas, module, renderer, device, false);
     }
 
     /** Show a GLB, known to the rest of the viewer as `modelKey`: instead of what is on screen, or with
      *  `add` beside it (a model already loaded under that key is replaced). Objects are known by
      *  `objectKey(modelKey, id)`. Throws when the GLB has nothing to draw. */
-    load(bytes: Uint8Array, modelKey = "", options: {add?: boolean; sourceName?: string; posable?: boolean; keepCamera?: boolean; translate?: boolean} = {}): void {
+    load(
+        bytes: Uint8Array,
+        modelKey = "",
+        options: {add?: boolean; sourceName?: string; posable?: boolean; keepCamera?: boolean; translate?: boolean; featureEdgeAngleDeg?: number} = {},
+    ): void {
         // A model whose nodes are placed from outside: every node is kept an instance of its own
         // (utils/glb/glbPosable.ts). What is read below is that file; `bytes` stays the caller's.
         const posable = options.posable && this.playsAnimations ? makeGlbPosable(bytes) : null;
@@ -453,6 +481,7 @@ export class NativeScene {
             this.segments = new Map();
             this.selected.clear();
             this.hidden.clear();
+            this.statesDirty = false;
             this.colorsVersion++;
         }
         this.modelKey = modelKey;
@@ -471,7 +500,8 @@ export class NativeScene {
             // The file's visual effects ("ada_effects" in its scene extras), where the module draws
             // them. Their look (tone mapping, bloom, environment) stays the viewer's setting.
             const effects = this.drawsEffects;
-            loaded = this.renderer.loadGlb(p, file.byteLength, {featureEdgeAngleDeg: FEATURE_EDGE_ANGLE_DEG, lineColor: EDGE_COLOR, sectionCaps: true, offset, animations, effects});
+            const featureEdgeAngleDeg = options.featureEdgeAngleDeg ?? FEATURE_EDGE_ANGLE_DEG;
+            loaded = this.renderer.loadGlb(p, file.byteLength, {featureEdgeAngleDeg, lineColor: EDGE_COLOR, sectionCaps: true, offset, animations, effects});
         } finally {
             this.module._free(p);
         }
@@ -536,7 +566,7 @@ export class NativeScene {
         this.tellLoaded();
         if (add) this.pushStates();
         else {
-            if (uncoloured) this.writeStates();
+            if (uncoloured) this.markStatesDirty();
             this.onChange?.();
         }
     }
@@ -624,8 +654,9 @@ export class NativeScene {
         }
         if (model.resultSegments) model.instances = [];
         for (const instance of model.instances) {
-            // Its ghost draws the same geometry: it goes first.
+            // Its ghosts draw the same geometry: they go first.
             this.dropGhost(instance);
+            this.dropTransparentGhost(instance);
             this.renderer.removeInstance(instance);
             this.segments.delete(instance);
         }
@@ -800,14 +831,10 @@ export class NativeScene {
 
     /** `segments` of `instance` glow with ramp `ramp` (-1: as their instance does). */
     private segmentEmissive(instance: number, segments: Uint32Array, ramp: number): void {
-        const p = this.module._malloc(segments.byteLength);
-        try {
-            // The view is taken now: the heap may have grown.
-            new Uint32Array(this.module.HEAPU8.buffer, p >>> 0, segments.length).set(segments);
-            this.renderer.setSegmentEmissive!(instance, p, segments.length, ramp);
-        } finally {
-            this.module._free(p);
-        }
+        const p = this.stageScratch(segments.byteLength);
+        // The view is taken now: the heap may have grown.
+        new Uint32Array(this.module.HEAPU8.buffer, p >>> 0, segments.length).set(segments);
+        this.renderer.setSegmentEmissive!(instance, p, segments.length, ramp);
     }
 
     /** Take what `entry` holds out of the renderer. */
@@ -886,6 +913,17 @@ export class NativeScene {
 
     /** Sixteen floats on the module heap, kept for placing instances; 0 until first needed. */
     private matrixRoom = 0;
+    /** Growable scratch room on the module heap for segment states, clip planes and emissive lists. */
+    private scratchRoom = {ptr: 0, bytes: 0};
+
+    private stageScratch(bytes: number): number {
+        const need = Math.max(16, bytes);
+        if (this.scratchRoom.bytes < need) {
+            if (this.scratchRoom.ptr) this.module._free(this.scratchRoom.ptr);
+            this.scratchRoom = {ptr: this.module._malloc(need), bytes: need};
+        }
+        return this.scratchRoom.ptr;
+    }
 
     /**
      * The nodes called `names` of the model loaded as `sourceName`, for a caller that places them
@@ -973,7 +1011,7 @@ export class NativeScene {
 
     /** The list of pickable objects and the box around everything, from the models on screen. */
     private rebuild(): void {
-        const list: NativeObject[] = [];
+        const sortable: {obj: NativeObject; key: string}[] = [];
         // A result's elements, kept in the order they were given: there can be hundreds of
         // thousands, and their ids are numbers that sorting as text would not put in order anyway.
         const unsorted: NativeObject[] = [];
@@ -993,12 +1031,14 @@ export class NativeScene {
                 if (table.segmentOffsets[i + 1] === table.segmentOffsets[i]) continue;
                 const path: string[] = [];
                 for (let o = i; o >= 0; o = table.parents[o]) path.unshift(table.names[o] || table.ids[o]);
-                list.push({id: model.keys[i], path});
+                sortable.push({obj: {id: model.keys[i], path}, key: path.join("/")});
             }
             const b = model.bounds;
             box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.min(box[2], b[2]), Math.max(box[3], b[3]), Math.max(box[4], b[4]), Math.max(box[5], b[5])] : [...b];
         }
-        this.objectList = list.sort((x, y) => x.path.join("/").localeCompare(y.path.join("/")));
+        const compare = NativeScene.PATH_COLLATOR.compare;
+        sortable.sort((x, y) => compare(x.key, y.key));
+        this.objectList = sortable.map((s) => s.obj);
         if (unsorted.length) this.objectList = this.objectList.length ? this.objectList.concat(unsorted) : unsorted;
         this.bounds = box;
     }
@@ -1030,6 +1070,7 @@ export class NativeScene {
             this.objectList = [];
             this.selected.clear();
             this.hidden.clear();
+            this.statesDirty = false;
             this.colorsVersion++;
             this.selectionVersion = {};
             // As a model load: helper lines and sprites went with renderer.clear().
@@ -1255,7 +1296,7 @@ export class NativeScene {
     screenProjection(): {view: Float32Array; proj: Float32Array; width: number; height: number} {
         this.syncSize();
         const {view, proj} = this.renderer.cameraMatrices();
-        return {view, proj, width: this.container.clientWidth, height: this.container.clientHeight};
+        return {view, proj, width: this.cssWidth, height: this.cssHeight};
     }
 
     /** The view as it is now, drawn at `width` x `height` pixels onto a canvas of its own; null when the
@@ -1267,6 +1308,7 @@ export class NativeScene {
         const ctx = out.getContext("2d");
         if (!ctx || this.disposed) return null;
         try {
+            this.flushStates();
             this.canvas.width = width;
             this.canvas.height = height;
             this.renderer.resize(width, height);
@@ -1289,8 +1331,8 @@ export class NativeScene {
     captureLimits(): {width: number; height: number; maxEdge: number} {
         const ratio = this.pixelRatio();
         return {
-            width: Math.max(1, Math.floor(this.container.clientWidth * ratio)),
-            height: Math.max(1, Math.floor(this.container.clientHeight * ratio)),
+            width: Math.max(1, Math.floor(this.cssWidth * ratio)),
+            height: Math.max(1, Math.floor(this.cssHeight * ratio)),
             maxEdge: 8192,
         };
     }
@@ -1333,6 +1375,7 @@ export class NativeScene {
         if (this.disposed) return false;
         try {
             this.syncSize();
+            this.flushStates();
             this.renderer.render();
             ctx.drawImage(this.canvas, 0, 0, this.canvas.width, this.canvas.height, 0, 0, width, height);
             return true;
@@ -1407,22 +1450,30 @@ export class NativeScene {
         return this.bounds;
     }
 
-    /** Cut the model by planes (`normal . x + constant = 0`, the +normal side is kept); none removes the cut. */
+    /** Cut the model by planes (`normal . x + constant = 0`, the +normal side is kept); none removes the cut.
+     *  When `capsEnabled` is true, closed solids are capped on each plane — in `capColor` (linear rgb) when
+     *  given, or each instance's own geometry colour when `capColor` is null. */
     setSectionPlanes(
         planes: readonly {normal: readonly [number, number, number]; constant: number}[],
         capColor: readonly [number, number, number] | null = null,
+        capsEnabled = true,
     ): void {
-        // The cut through closed solids is filled, in one colour (linear rgb) when given.
-        this.renderer.setSectionCaps(planes.length > 0);
+        // The cut through closed solids is filled when enabled: one uniform colour (a = 1) or each solid's own (a = 0).
+        this.renderer.setSectionCaps(capsEnabled && planes.length > 0);
         if (capColor) this.renderer.setSectionCapColor(capColor[0], capColor[1], capColor[2], 1);
+        else this.renderer.setSectionCapColor(0, 0, 0, 0);
         const used = planes.slice(0, MAX_CLIP_PLANES);
-        const p = this.module._malloc(Math.max(1, used.length) * 16);
-        used.forEach((plane, i) => this.module.HEAPF32.set([...plane.normal, plane.constant], (p >>> 2) + i * 4));
-        try {
-            this.renderer.setClipPlanes(p, used.length);
-        } finally {
-            this.module._free(p);
+        const p = this.stageScratch(Math.max(1, used.length) * 16);
+        const heap = this.module.HEAPF32;
+        const base = p >>> 2;
+        for (let i = 0; i < used.length; i++) {
+            const plane = used[i];
+            heap[base + i * 4] = plane.normal[0];
+            heap[base + i * 4 + 1] = plane.normal[1];
+            heap[base + i * 4 + 2] = plane.normal[2];
+            heap[base + i * 4 + 3] = plane.constant;
         }
+        this.renderer.setClipPlanes(p, used.length);
         this.invalidate();
     }
 
@@ -1601,7 +1652,10 @@ export class NativeScene {
      *  box. Measured before loading, so the renderer applies the offset in double precision before
      *  positions become 32-bit. */
     private place(bytes: number, length: number, reuse: boolean): Vec3 {
-        const box = this.module.glbBounds?.(bytes, length, false);
+        const frame = useSceneFrameStore.getState();
+        const willReuse = (reuse || frame.pins.size > 0) && frame.offset !== null;
+        // Skip the extra WASM GLB parse when the scene frame already has a fixed offset to reuse.
+        const box = willReuse ? null : this.module.glbBounds?.(bytes, length, false);
         const known = box && box[0] <= box[3] ? (box as unknown as Box6) : null;
         return placeInSceneFrame(known, {zIsUp: true, locked: useOptionsStore.getState().lockTranslation, reuse});
     }
@@ -1747,7 +1801,7 @@ export class NativeScene {
     /** Every segment's state from the two sets, and the selection's listeners told: hidden wins
      *  over selected. */
     private pushStates(): void {
-        this.writeStates();
+        this.markStatesDirty();
         this.selectionVersion = {};
         for (const listener of this.onSelection) listener();
         // What draws visibility (the Scene tree's rows) re-reads on this; a selection alone is not one.
@@ -1756,6 +1810,20 @@ export class NativeScene {
             useVisibilityStore.getState().bump();
         }
         this.onChange?.();
+    }
+
+    /** Defer segment-state upload until the next frame (or pick/capture), coalescing bursts of
+     *  colour/visibility/fade calls in the same tick into a single pass over the segments. */
+    private markStatesDirty(): void {
+        this.statesDirty = true;
+        this.invalidate();
+    }
+
+    /** Flush any deferred segment-state updates to the renderer right now. */
+    flushStates(): void {
+        if (!this.statesDirty || this.disposed) return;
+        this.statesDirty = false;
+        this.writeStates();
     }
 
     /** Objects a tool marks for a while (ViewportApi.setObjectMarks), by key: a segment's colour as
@@ -1767,7 +1835,7 @@ export class NativeScene {
     setObjectMarks(marks: ReadonlyMap<string, readonly [number, number, number]>): void {
         if (!marks.size && !this.marks.size) return;
         this.marks = new Map(Array.from(marks, ([key, rgb]) => [key, packSegmentColor(rgb[0], rgb[1], rgb[2])]));
-        this.writeStates();
+        this.markStatesDirty();
     }
 
     /** Objects a tool fades for a while (ViewportApi.setObjectFade): by source, the ids that stay
@@ -1785,7 +1853,7 @@ export class NativeScene {
         const next = fade && fade.keep.size ? {keep: new Map(fade.keep), opacity: Math.max(0, Math.min(1, fade.opacity || 0))} : null;
         if (!next && !this.fade) return;
         this.fade = next;
-        this.writeStates();
+        this.markStatesDirty();
     }
 
     /** The renderer dropped every instance (`clear()`): the ghosts went with it, and the fade with
@@ -1819,13 +1887,9 @@ export class NativeScene {
         this.module.HEAPF32.set(matrix && matrix.length >= 16 ? matrix.subarray(0, 16) : IDENTITY, p >>> 2);
         const flags = InstanceFlag.Transparent | InstanceFlag.DoubleSided | InstanceFlag.NoPick | InstanceFlag.Clipped;
         this.renderer.setInstance(ghost, p, FADE_RGB[0], FADE_RGB[1], FADE_RGB[2], opacity, flags, 0, 0, 1, false, 1, 0, 0);
-        const s = this.module._malloc(states.byteLength);
+        const s = this.stageScratch(states.byteLength);
         this.module.HEAPU32.set(states, s >>> 2);
-        try {
-            this.renderer.setSegmentStates(ghost, s, states.length / 2);
-        } finally {
-            this.module._free(s);
-        }
+        this.renderer.setSegmentStates(ghost, s, states.length / 2);
     }
 
     // --- Topology Output's Transparent view ------------------------------------------------------
@@ -1856,7 +1920,7 @@ export class NativeScene {
         const next = view && view.keep.size ? {keep: new Map(view.keep), opacity: Math.max(0, Math.min(1, view.opacity || 0))} : null;
         if (!next && !this.transparentView) return;
         this.transparentView = next;
-        this.writeStates();
+        this.markStatesDirty();
     }
 
     /** The renderer dropped every instance (`clear()`): the transparent ghosts went with it, and
@@ -1889,13 +1953,9 @@ export class NativeScene {
         this.module.HEAPF32.set(matrix && matrix.length >= 16 ? matrix.subarray(0, 16) : IDENTITY, p >>> 2);
         const flags = InstanceFlag.Transparent | InstanceFlag.DoubleSided | InstanceFlag.NoPick | InstanceFlag.Clipped;
         this.renderer.setInstance(ghost, p, 1, 1, 1, opacity, flags, 0, 0, 1, false, 1, 0, 0);
-        const s = this.module._malloc(states.byteLength);
+        const s = this.stageScratch(states.byteLength);
         this.module.HEAPU32.set(states, s >>> 2);
-        try {
-            this.renderer.setSegmentStates(ghost, s, states.length / 2);
-        } finally {
-            this.module._free(s);
-        }
+        this.renderer.setSegmentStates(ghost, s, states.length / 2);
     }
 
     /** Every segment's state as the renderer takes it: hidden, else faded (drawn by the instance's
@@ -1975,19 +2035,14 @@ export class NativeScene {
                 } else if (colors && colors[object]) states[i * 2] = colors[object];
                 else if (uncoloured && uncoloured[object] && (greyToo || uncoloured[object] === UNCOLOURED_BLACK)) states[i * 2] = fallback;
             }
-            const p = this.module._malloc(states.byteLength);
+            const p = this.stageScratch(states.byteLength);
             this.module.HEAPU32.set(states, p >>> 2);
-            try {
-                this.renderer.setSegmentStates(instance, p, segments.length);
-            } finally {
-                this.module._free(p);
-            }
+            this.renderer.setSegmentStates(instance, p, segments.length);
             if (ghost && ghosted) this.writeGhost(model, instance, ghost, fade!.opacity);
             else this.dropGhost(instance);
             if (tGhost && tGhosted) this.writeTransparentGhost(model, instance, tGhost, transparent!.opacity);
             else this.dropTransparentGhost(instance);
         }
-        this.invalidate();
     }
 
     // Colours the user gave objects (ViewportApi.setObjectColors): a colour per object, drawn as
@@ -2045,7 +2100,7 @@ export class NativeScene {
         }
         if (changed) {
             this.colorsVersion++;
-            this.writeStates();
+            this.markStatesDirty();
         }
         return changed;
     }
@@ -2091,7 +2146,7 @@ export class NativeScene {
         this.colorsVersion++;
         // The state handed in is the state now: asked again, the history sees no change.
         this.colorState = {version: this.colorsVersion, state};
-        this.writeStates();
+        this.markStatesDirty();
     }
 
     /** Sees a click (client position, and whether it adds to the selection) before an object is
@@ -2110,6 +2165,7 @@ export class NativeScene {
     /** What is under a client position in the frame last drawn: the object (null for a surface
      *  that is no object) and the point of it in the world. Null for empty space. */
     async pickHit(clientX: number, clientY: number): Promise<{id: string | null; world: [number, number, number]} | null> {
+        this.flushStates();
         const rect = this.canvas.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) return null;
         const x = Math.floor(((clientX - rect.left) / rect.width) * this.canvas.width);
@@ -2117,7 +2173,8 @@ export class NativeScene {
         if (x < 0 || y < 0 || x >= this.canvas.width || y >= this.canvas.height) return null;
         const raw = await new Promise<RawPick | null>((resolve) => {
             try {
-                this.renderer.pick(x, y, this.canvas.width, this.canvas.height, (r) => resolve(r.hit ? r : null));
+                const pick = "pickFast" in this.renderer && typeof this.renderer.pickFast === "function" ? this.renderer.pickFast : this.renderer.pick;
+                pick.call(this.renderer, x, y, this.canvas.width, this.canvas.height, (r) => resolve(r.hit ? r : null));
             } catch (err) {
                 console.warn("[adacpp-native] pick failed:", err);
                 resolve(null);
@@ -2131,7 +2188,12 @@ export class NativeScene {
 
     invalidate(): void {
         this.dirty = true;
-        if (!this.raf && !this.disposed) this.raf = requestAnimationFrame((frameTime) => this.tick(frameTime));
+        if (this.disposed) return;
+        if (flushingFrame) {
+            sameFrameQueue.add(this);
+            return;
+        }
+        if (!this.raf) this.raf = requestAnimationFrame((frameTime) => this.tick(frameTime));
     }
 
     /** CSS pixels to the drawing buffer's, which is what the camera and pick count in. Capped as the
@@ -2205,8 +2267,8 @@ export class NativeScene {
             return;
         }
         const ratio = this.pixelRatio();
-        const w = Math.max(1, Math.floor(this.container.clientWidth * ratio));
-        const h = Math.max(1, Math.floor(this.container.clientHeight * ratio));
+        const w = Math.max(1, Math.floor(this.cssWidth * ratio));
+        const h = Math.max(1, Math.floor(this.cssHeight * ratio));
         if (this.canvas.width !== w || this.canvas.height !== h) {
             this.canvas.width = w;
             this.canvas.height = h;
@@ -2230,16 +2292,71 @@ export class NativeScene {
         return this.dragHeld || performance.now() < this.lingerUntil;
     }
 
+    /** Hidden panes (e.g. collapsed / display:none) skip rendering until ResizeObserver reports a
+     *  non-zero size (unless an explicit capture is active). */
+    private isHiddenView(): boolean {
+        return !this.captureSize && (this.cssWidth <= 0 || this.cssHeight <= 0);
+    }
+
     private tick(frameTime = 0): void {
         this.raf = 0;
+        if (flushingFrame) {
+            const p = this._prepareFrame(frameTime);
+            if (p) this._drawPreparedFrame(p.now, p.keepMoving);
+            return;
+        }
+        flushingFrame = true;
+        const prepared: {scene: NativeScene; now: number; keepMoving: boolean}[] = [];
+        const preparedSet = new Set<NativeScene>();
+        try {
+            const first = this._prepareFrame(frameTime);
+            if (first) {
+                preparedSet.add(this);
+                prepared.push({scene: this, now: first.now, keepMoving: first.keepMoving});
+            }
+            // Drain any linked sibling panes dirtied during `onBeforeDraw` so they render in the same frame.
+            for (let pass = 0; pass < 2 && sameFrameQueue.size > 0; pass++) {
+                const siblings = [...sameFrameQueue];
+                sameFrameQueue.clear();
+                for (const sibling of siblings) {
+                    if (preparedSet.has(sibling) || sibling.disposed) continue;
+                    if (sibling.raf) {
+                        cancelAnimationFrame(sibling.raf);
+                        sibling.raf = 0;
+                    }
+                    const p = sibling._prepareFrame(frameTime);
+                    if (p) {
+                        preparedSet.add(sibling);
+                        prepared.push({scene: sibling, now: p.now, keepMoving: p.keepMoving});
+                    }
+                }
+            }
+        } finally {
+            flushingFrame = false;
+            // Any scenes still queued after the pass cap schedule normally for the next frame.
+            if (sameFrameQueue.size > 0) {
+                const leftover = [...sameFrameQueue];
+                sameFrameQueue.clear();
+                for (const s of leftover) if (!s.disposed && !s.raf) s.raf = requestAnimationFrame((t) => s.tick(t));
+            }
+        }
+        for (const item of prepared) {
+            item.scene._drawPreparedFrame(item.now, item.keepMoving);
+        }
+    }
+
+    /** Phase 1 of a frame: update camera, run `beforeFrame` and `onBeforeDraw`. */
+    _prepareFrame(frameTime = 0): {now: number; keepMoving: boolean} | null {
         this.frameCounters.callbacks++;
         this.frameCounters.lastFrameTime = frameTime;
-        if (this.disposed) return;
+        if (this.disposed) return null;
+        if (this.isHiddenView()) {
+            this.lastFrame = 0;
+            return null;
+        }
         if (!this.dirty) {
-            // While a drag is held, or shortly after the last drawn frame, the loop keeps asking for
-            // frames: see keepAlive.
-            if (this.keepAlive()) this.raf = requestAnimationFrame((t) => this.tick(t));
-            return;
+            if (this.keepAlive() && !this.raf) this.raf = requestAnimationFrame((t) => this.tick(t));
+            return null;
         }
         this.dirty = false;
         const now = performance.now();
@@ -2255,14 +2372,26 @@ export class NativeScene {
             const dirty = this.dirty;
             for (const listener of this.onBeforeDraw) listener();
             this.dirty = dirty;
+            return {now, keepMoving: moving || playing};
+        } catch (err) {
+            this.fail(err instanceof Error ? err.message : String(err));
+            return null;
+        }
+    }
+
+    /** Phase 2 of a frame: flush deferred segment states, render, notify `onFrame`. */
+    _drawPreparedFrame(now: number, keepMoving: boolean): void {
+        if (this.disposed) return;
+        try {
+            this.flushStates();
             const effectsMoving = this.advanceEffects(now);
             this.renderer.render();
             this.frameCounters.drawn++;
             this.lingerUntil = now + LINGER_MS;
             if (this.measureFrames) this.timeFrame(now);
             for (const listener of this.onFrame) listener();
-            if (moving || playing || effectsMoving) this.invalidate();
-            else if (this.keepAlive()) this.raf = requestAnimationFrame((t) => this.tick(t));
+            if (keepMoving || effectsMoving) this.invalidate();
+            else if (this.keepAlive() && !this.raf) this.raf = requestAnimationFrame((t) => this.tick(t));
             else this.lastFrame = 0;
         } catch (err) {
             this.fail(err instanceof Error ? err.message : String(err));
@@ -2508,16 +2637,21 @@ export class NativeScene {
     }
 
     /** Place a quad: `matrix` (column-major 4x4) takes the unit square to the world, `opacity` is
-     *  times each pixel's own alpha, `flags` are InstanceFlag bits. Untinted. */
-    setQuad(quad: number, texture: number, matrix: ArrayLike<number>, opacity: number, flags: number): void {
+     *  times each pixel's own alpha, `flags` are InstanceFlag bits. Optional `color` (linear rgb)
+     *  tints the texture (or fills the quad when `texture === NO_TEXTURE`). */
+    setQuad(
+        quad: number,
+        texture: number,
+        matrix: ArrayLike<number>,
+        opacity: number,
+        flags: number,
+        color: readonly [number, number, number] = [1, 1, 1],
+        renderOrder = 0,
+    ): void {
         if (this.disposed) return;
-        const p = this.module._malloc(64);
+        const p = (this.matrixRoom ||= this.module._malloc(64));
         this.module.HEAPF32.set(matrix, p >>> 2);
-        try {
-            this.renderer.setQuad(quad, texture, p, 1, 1, 1, opacity, flags, 0);
-        } finally {
-            this.module._free(p);
-        }
+        this.renderer.setQuad(quad, texture, p, color[0], color[1], color[2], opacity, flags, renderOrder);
         this.invalidate();
     }
 
@@ -2627,14 +2761,19 @@ export class NativeScene {
     dispose(): void {
         if (this.disposed) return;
         this.disposed = true;
-        if (this.raf) cancelAnimationFrame(this.raf);
+        sameFrameQueue.delete(this);
+        if (this.raf) {
+            cancelAnimationFrame(this.raf);
+            this.raf = 0;
+        }
         for (const c of this.cleanups) c();
         this.detachResultLayers();
         if (this.matrixRoom) this.module._free(this.matrixRoom);
+        if (this.scratchRoom.ptr) this.module._free(this.scratchRoom.ptr);
         if (this.pixelRoom.ptr) this.module._free(this.pixelRoom.ptr);
         try {
             this.renderer.delete();
-            this.device.destroy();
+            if (this.ownsDevice) this.device.destroy();
         } catch (err) {
             console.warn("[adacpp-native] dispose:", err);
         }

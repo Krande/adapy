@@ -1096,7 +1096,11 @@ def mesh_cells(
                     and 0.0 < o.sharp_corner_min_sj < o.min_scaled_jacobian
                     and "swept elements distorted" in str(last_exc)
                 ):
-                    sharp_vars = [None, (sa_, ra_, 1.0, "repair"), (sa_, ra_, 1.0, "tri")] if M.last_fresh else [None]
+                    sharp_vars = (
+                        [(sa_, ra_, 1.0, "repair"), (5, 2, 1.0, "repair"), (sa_, ra_, 1.0, "tri"), None]
+                        if M.last_fresh
+                        else [None]
+                    )
                     for svar in sharp_vars:
                         M.cap_variant = svar
                         try:
