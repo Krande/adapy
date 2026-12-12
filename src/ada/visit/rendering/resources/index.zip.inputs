@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 59a0282577a7678659ead8e7ca0ad399c3f0971fa2c1ee9a892dd9410c695954
-bundle-sha256 412b05b26bc161bd755c164167707a725dd5da7ff8bbea93c35a7c16952c88c3
+inputs-sha256 675599ce927026189e428a3c0d7a1b4b52b3a5369b5eef4f4095e03364df22b1
+bundle-sha256 b0ec9eda555eb53a87faa7e51c6a1abbe573db29166c98e957d7e4a6ea352074
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -702,7 +702,7 @@ src/frontend/src/layout/MarkingMenu.tsx 8956dbf555823e0711aebdfc917871052e2dcb65
 src/frontend/src/layout/MassOverlay.tsx 6e7638f64cc174cd06b1b97674d54cd93a3a8aad
 src/frontend/src/layout/MassOverlayController.tsx 6279ae12cf9207c16461eee2840a94c867f58d98
 src/frontend/src/layout/ModeSceneScope.tsx bb240880913ca9c9c024bec2c3b89419e03d3092
-src/frontend/src/layout/ModeToolbarRegion.tsx d4d15487ffc0dce6aa2ed4243ce222890c17be48
+src/frontend/src/layout/ModeToolbarRegion.tsx 725f19c4d69e1f0e02fff57567132c22b18ff070
 src/frontend/src/layout/ModeToolbars.tsx 9aa1adb8a2332e5d4280b24c5e1a07bf8ceb0229
 src/frontend/src/layout/NumberLabels.tsx bdf2358146dc07bd3635694c5ba373963bcc5ad7
 src/frontend/src/layout/OverflowRow.tsx f4a98f8c22767d0d9850394723091dc482822303
@@ -712,7 +712,7 @@ src/frontend/src/layout/PluginPanelBody.tsx 803bbd6f20fc45f3fe590c2bc97a0d807c89
 src/frontend/src/layout/PopoutPage.tsx 7e3274b82ed7b392ace309940ef0371672b29f91
 src/frontend/src/layout/SectionPositionInput.tsx 37e565c0a2bc6b050130050161a2b166117b16ea
 src/frontend/src/layout/SharedAppRoot.tsx a855301e2eb4f1a1d9f2dc40215800f8bee2cdfe
-src/frontend/src/layout/ShellModeSwitcher.tsx 961776fa175c119568b915f26b4df929776bdae5
+src/frontend/src/layout/ShellModeSwitcher.tsx ff529ad0bf6af177fe8b4fa4919560104c797283
 src/frontend/src/layout/ShortcutKeys.tsx 01bcdd71bc217b2320bfb1a6e95d369e3137d7cc
 src/frontend/src/layout/SplitButton.tsx 1302e13d96ff1459b4fa8d2270fc68c63faad599
 src/frontend/src/layout/StatusBar.tsx cab90aee270d8d7dec9c311e4545f4512c67def5
@@ -735,7 +735,7 @@ src/frontend/src/layout/corePanelIds.ts cafe67e1a0e75f81115768fdc7ad90cf83d266ac
 src/frontend/src/layout/corePanels.ts 831efc8eab8775350e780bce9771c9664e36780f
 src/frontend/src/layout/coreShortcutTable.ts d5c6fb097b4b12f6167098a8007bd21e03b4c76e
 src/frontend/src/layout/customisable.ts 7252d406eddf475b3a2c3e95d5cfc18eb933ab40
-src/frontend/src/layout/desktop/DesktopHeader.tsx 6141b1927482b8bcb2d762280c0b056433b1f084
+src/frontend/src/layout/desktop/DesktopHeader.tsx 24b265341df9df305386bd506fdb02cba4adec65
 src/frontend/src/layout/desktop/DesktopPageHeader.tsx b574ba66a222b228510cd61a67346503031e7326
 src/frontend/src/layout/desktop/desktopMenus.ts bc777cb1525ad458eab049e766e4935deb8acee5
 src/frontend/src/layout/desktop/desktopShell.ts 037d7d187580ba2f5c391ea6558dd5902f9ace8b
