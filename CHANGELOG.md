@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.202.1 (2026-12-13)
+
+### Bug Fixes
+
+- **frontend**: Preserve shell mode toolbars in ModeToolbarRegion and preload engines before opening
+  new models ([#664](https://github.com/Krande/adapy/pull/664),
+  [`6c5facd`](https://github.com/Krande/adapy/commit/6c5facd85dc09f0995eab6d2f168046aba2c78ca))
+
+
 ## v0.202.0 (2026-12-13)
 
 ### Features
