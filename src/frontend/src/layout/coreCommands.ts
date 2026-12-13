@@ -59,6 +59,7 @@ import {useTableNavStore} from "@/state/tableNavStore";
 import {clearMeasurements, useMeasureStore} from "@/state/measureStore";
 import {feModelLoaded, hasFemConcepts} from "@/components/simulation/simPanelTabs";
 import {beamSolidsToggleState} from "@/utils/scene/fea/streaming/beamSolidsToggle";
+import {getActiveFeaViewportController} from "@/utils/scene/fea/feaViewportRegistry";
 import {feaControlActions} from "@/utils/scene/fea/feaControls";
 import {useLabelsStore} from "@/state/labelsStore";
 import {useTypeIconsStore} from "@/state/typeIconsStore";
@@ -756,35 +757,47 @@ export function coreCommandSpecs(): CommandSpec[] {
       when: () => activeRail()?.config.customisable === true,
       run: () => openRailCustomise(),
     },
-    // Results playback (the transport's actions, shared with the Simulation panel).
+    // Results playback (the transport's actions, shared with the Simulation panel — routed through
+    // feaControlActions so the last-clicked viewport is governed and linked viewports stay in sync).
     {
       id: ID.playPause,
       label: "Play / pause results",
       group: "Results",
       disabledReason: noResults,
-      checked: () => useFeaAnimationStore.getState().isPlaying,
-      run: () => void playback().then((m) => m.togglePlayResults()),
+      checked: () => {
+        const ctrl = getActiveFeaViewportController();
+        return ctrl ? ctrl.getSnapshot().isPlaying : useFeaAnimationStore.getState().isPlaying;
+      },
+      run: () => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) {
+          if (ctrl.getSnapshot().isPlaying) ctrl.pause();
+          else ctrl.play();
+          return;
+        }
+        void playback().then((m) => m.togglePlayResults());
+      },
     },
     {
       id: ID.stopResults,
       label: "Stop results",
       group: "Results",
       disabledReason: noResults,
-      run: () => void playback().then((m) => m.stopResults()),
+      run: () => feaControlActions().stop(),
     },
     {
       id: ID.stepBack,
       label: "Previous result step",
       group: "Results",
       disabledReason: noResults,
-      run: () => void playback().then((m) => m.stepResults(-1)),
+      run: () => feaControlActions().step(-1),
     },
     {
       id: ID.stepForward,
       label: "Next result step",
       group: "Results",
       disabledReason: noResults,
-      run: () => void playback().then((m) => m.stepResults(1)),
+      run: () => feaControlActions().step(1),
     },
     // Scene cameras and their animation on the playback clock (the Timeline panel).
     {

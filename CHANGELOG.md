@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.202.2 (2026-12-13)
+
+### Bug Fixes
+
+- **frontend**: Sync FEA multi-viewport cameras, edges, settings, steps/fields, and active controls
+  ([#665](https://github.com/Krande/adapy/pull/665),
+  [`e05dd83`](https://github.com/Krande/adapy/commit/e05dd8349ea625fd6974f59b027ed49e5dcde2cc))
+
+
 ## v0.202.1 (2026-12-13)
 
 ### Bug Fixes

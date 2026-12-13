@@ -391,6 +391,7 @@ export function suggestedSameSceneOffset(index: number): [number, number, number
 export interface FeaResultTarget {
   readonly viewport: import("@/viewport/api/viewportApi").ViewportApi;
   readonly objects: { readonly model: string; readonly ids: readonly string[] } | null;
+  readonly onVisibilityChanged?: () => void;
 }
 
 /** Resolve picked human-readable cell name(s) (`cell:42`) or plate/body name(s) from Input /
@@ -514,7 +515,10 @@ export function hideFeaElementsForGeometry(
   }
   for (const r of extraResults) {
     const refs = matchObjectRefs(elemIds, r.objects);
-    if (refs.length) r.viewport.hide(refs);
+    if (refs.length) {
+      r.viewport.hide(refs);
+      r.onVisibilityChanged?.();
+    }
   }
   return count;
 }
@@ -539,7 +543,10 @@ export function isolateFeaElementsForGeometry(
   }
   for (const r of extraResults) {
     const refs = matchObjectRefs(elemIds, r.objects);
-    if (refs.length) r.viewport.isolate(refs);
+    if (refs.length) {
+      r.viewport.isolate(refs);
+      r.onVisibilityChanged?.();
+    }
   }
   return count;
 }

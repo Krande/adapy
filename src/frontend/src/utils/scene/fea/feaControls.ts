@@ -32,6 +32,11 @@ import {useColorStore} from "@/state/colorLegendStore";
 import {useFeaAnimationStore, type FeaAnimationState} from "@/state/feaAnimationStore";
 import {requestRender, usePerfStore} from "@/state/perfStore";
 import type {ContourSettings} from "@/utils/scene/fea/contourScale";
+import {
+    broadcastFeaSync,
+    getActiveFeaViewportController,
+    primarySyncHint,
+} from "@/utils/scene/fea/feaViewportRegistry";
 
 export const FEA_CONTROLS_TOPIC = "core:fea-controls";
 
@@ -287,37 +292,110 @@ function reload(over: {reduction?: string; colormap?: string} = {}): void {
 
 const logged = (p: Promise<unknown>) => void p.catch((err) => console.error("result control failed", err));
 
-/** The actions, run on this window's scene. */
+/** The actions, run on this window's scene (routed to the active comparison viewport when one was
+ *  last clicked, and broadcast across linked result viewports when `syncResults` is on). */
 export const localFeaControlActions: FeaControlActions = {
-    play: () => void playback().then((m) => m.playResults()),
-    pause: () => void playback().then((m) => m.pauseResults()),
-    stop: () => void playback().then((m) => m.stopResults()),
-    step: (delta) => void playback().then((m) => m.stepResults(delta)),
-    setStep: (index) => void playback().then((m) => m.setResultStep(index)),
-    setFactor: (factor) => void playback().then((m) => m.setResultFactor(factor)),
-    setScale: (scale) => void playback().then((m) => m.setResultScale(scale)),
-    setPeriod: (seconds) => {
-        if (isFinite(seconds)) store().setPeriod(seconds);
+    play: () => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.play();
+        void playback().then((m) => m.playResults());
     },
-    selectField: (name) => logged(selection().then((m) => m.selectFeaResultComponent(name))),
-    setReduction: (reduction) => reload({reduction}),
-    setLayer: (layer) => logged(selection().then((m) => m.selectFeaResultLayer(layer))),
+    pause: () => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.pause();
+        void playback().then((m) => m.pauseResults());
+    },
+    stop: () => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.stop();
+        void playback().then((m) => m.stopResults());
+        broadcastFeaSync(null, {factor: 0});
+    },
+    step: (delta) => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.step(delta);
+        void playback().then((m) => {
+            m.stepResults(delta);
+            const s = store();
+            broadcastFeaSync(null, {step: primarySyncHint({stepIndex: s.stepIndex}).step});
+        });
+    },
+    setStep: (index) => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.setStep(index);
+        void playback().then((m) => m.setResultStep(index));
+        broadcastFeaSync(null, {step: primarySyncHint({stepIndex: index}).step});
+    },
+    setFactor: (factor) => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.setFactor(factor);
+        void playback().then((m) => m.setResultFactor(factor));
+        broadcastFeaSync(null, {factor});
+    },
+    setScale: (scale) => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.setScale(scale);
+        void playback().then((m) => m.setResultScale(scale));
+        broadcastFeaSync(null, {scaleFactor: scale});
+    },
+    setPeriod: (seconds) => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.setPeriod(seconds);
+        if (isFinite(seconds)) {
+            store().setPeriod(seconds);
+            broadcastFeaSync(null, {period: seconds});
+        }
+    },
+    selectField: (name) => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.selectField(name);
+        logged(
+            selection().then(async (m) => {
+                await m.selectFeaResultComponent(name);
+                broadcastFeaSync(null, {...primarySyncHint(), resetContourBounds: true});
+            }),
+        );
+    },
+    setReduction: (reduction) => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.setReduction(reduction);
+        reload({reduction});
+        broadcastFeaSync(null, {reduction});
+    },
+    setLayer: (layer) => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.setLayer(layer);
+        logged(selection().then((m) => m.selectFeaResultLayer(layer)));
+        broadcastFeaSync(null, {layer});
+    },
     setIpReduction: (reduction) => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.setIpReduction(reduction);
         store().setIpReduction(reduction);
         reload({colormap: store().colormap});
+        broadcastFeaSync(null, {ipReduction: reduction});
     },
     setColormap: (name) => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.setColormap(name);
         // The store first: the step closure reads the colormap off it when it runs.
         store().setColormap(name);
         reload({colormap: name});
+        broadcastFeaSync(null, {colormap: name});
     },
     setWarp: (on) => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.setWarp(on);
         store().setWarpEnabled(on);
         reload();
+        broadcastFeaSync(null, {warpEnabled: on});
     },
     setNodalAverage: (on) => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.setNodalAverage(on);
         store().setNodalAverage(on);
         reload({colormap: store().colormap});
+        broadcastFeaSync(null, {nodalAverage: on});
     },
     setEnvelope: (on) => {
         store().setEnvelopeMode(on);
@@ -344,8 +422,18 @@ export const localFeaControlActions: FeaControlActions = {
         perf.setEdgeFadeFullPx(fullPx);
         requestRender();
     },
-    setContour: (next) => logged(selection().then((m) => m.applyContourSettings(next))),
-    resetContourRange: () => logged(selection().then((m) => m.resetContourBounds())),
+    setContour: (next) => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.setContour(next);
+        logged(selection().then((m) => m.applyContourSettings(next)));
+        broadcastFeaSync(null, {contour: next});
+    },
+    resetContourRange: () => {
+        const ctrl = getActiveFeaViewportController();
+        if (ctrl) return ctrl.resetContourRange();
+        logged(selection().then((m) => m.resetContourBounds()));
+        broadcastFeaSync(null, {resetContourBounds: true});
+    },
 };
 
 /** The actions, sent to the main window over `bus`. */
