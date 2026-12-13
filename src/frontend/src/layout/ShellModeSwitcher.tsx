@@ -180,17 +180,24 @@ export function ShellModeToolbar({region = true, end: withEnd = true}: {region?:
     </>
   );
   if (region) {
-    const items: ModeToolbarItem[] = [];
-    for (const id of mode.toolbars ?? []) {
-      if ((CORE_MODE_TOOLBAR_IDS as readonly string[]).includes(id)) {
-        const Toolbar = CORE_MODE_TOOLBARS[id as CoreModeToolbarId];
-        items.push({id: `core:${id}`, content: <Toolbar />});
+    // Only split into discrete prefix + overflow popover when the mode is composed strictly of
+    // discrete core toolbars (`tools.length === 0`). When a shell or plugin provides its own
+    // monolithic toolbar strip (e.g. a 20-button custom mode toolbar after `section`), evicting
+    // that entire strip into the closed popover on a few pixels of overflow would hide all of the
+    // mode's primary tools and leave most of the bar empty.
+    if (tools.length === 0) {
+      const items: ModeToolbarItem[] = [];
+      for (const id of mode.toolbars ?? []) {
+        if ((CORE_MODE_TOOLBAR_IDS as readonly string[]).includes(id)) {
+          const Toolbar = CORE_MODE_TOOLBARS[id as CoreModeToolbarId];
+          items.push({id: `core:${id}`, content: <Toolbar />});
+        }
+      }
+      if (items.length > 1) {
+        return <ModeToolbarRegion items={items} end={end} />;
       }
     }
-    tools.forEach((node, idx) => {
-      items.push({id: `own:${idx}`, content: node});
-    });
-    return <ModeToolbarRegion items={items} end={end} />;
+    return <ModeToolbarRegion end={end}>{content}</ModeToolbarRegion>;
   }
   // Bare: the end controls follow the toolbars, and the shell lays them out itself.
   return (
