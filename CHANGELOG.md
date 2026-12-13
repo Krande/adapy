@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.202.0 (2026-12-13)
+
+### Features
+
+- **frontend**: UI responsiveness, BVH mesh picking, O(|hidden|), numeric skin hashing & bundle
+  splitting ([#663](https://github.com/Krande/adapy/pull/663),
+  [`a519dc2`](https://github.com/Krande/adapy/commit/a519dc28b8f52f33e6284255eb6a79c0e830eab3))
+
+
 ## v0.201.0 (2026-12-12)
 
 ### Features
