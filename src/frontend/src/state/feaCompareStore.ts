@@ -49,6 +49,10 @@ export interface FeaCompareState {
   splitPanes: readonly FeaSplitPaneEntry[];
   splitRatio: number;
   linkCamera: boolean;
+  /** Sync analysis step, field variable, component, and display settings across result viewports. */
+  syncResults: boolean;
+  /** Last clicked viewport (`null` = primary Studio viewport, or a `FeaSplitPaneEntry.id`). */
+  activeViewportId: string | null;
 
   addOverlayRun: (run: Omit<FeaOverlayRunEntry, "loading" | "error">) => void;
   updateOverlayRun: (id: string, patch: Partial<FeaOverlayRunEntry>) => void;
@@ -62,6 +66,8 @@ export interface FeaCompareState {
 
   setSplitRatio: (ratio: number) => void;
   setLinkCamera: (linked: boolean) => void;
+  setSyncResults: (synced: boolean) => void;
+  setActiveViewportId: (id: string | null) => void;
 }
 
 export const useFeaCompareStore = create<FeaCompareState>((set) => ({
@@ -69,6 +75,8 @@ export const useFeaCompareStore = create<FeaCompareState>((set) => ({
   splitPanes: [],
   splitRatio: 0.5,
   linkCamera: true,
+  syncResults: true,
+  activeViewportId: null,
 
   addOverlayRun: (run) =>
     set((s) => {
@@ -104,10 +112,13 @@ export const useFeaCompareStore = create<FeaCompareState>((set) => ({
   removeSplitPane: (id) =>
     set((s) => ({
       splitPanes: s.splitPanes.filter((p) => p.id !== id),
+      activeViewportId: s.activeViewportId === id ? null : s.activeViewportId,
     })),
 
-  clearSplitPanes: () => set({ splitPanes: [] }),
+  clearSplitPanes: () => set({ splitPanes: [], activeViewportId: null }),
 
   setSplitRatio: (ratio) => set({ splitRatio: Math.max(0.2, Math.min(0.8, ratio)) }),
   setLinkCamera: (linked) => set({ linkCamera: linked }),
+  setSyncResults: (synced) => set({ syncResults: synced }),
+  setActiveViewportId: (id) => set({ activeViewportId: id }),
 }));

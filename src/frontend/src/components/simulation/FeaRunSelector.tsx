@@ -49,7 +49,11 @@ export const FeaRunSelector: React.FC = () => {
   const overlayRuns = useFeaCompareStore((s) => s.overlayRuns);
   const splitPanes = useFeaCompareStore((s) => s.splitPanes);
   const linkCamera = useFeaCompareStore((s) => s.linkCamera);
+  const syncResults = useFeaCompareStore((s) => s.syncResults);
+  const activeViewportId = useFeaCompareStore((s) => s.activeViewportId);
   const setLinkCamera = useFeaCompareStore((s) => s.setLinkCamera);
+  const setSyncResults = useFeaCompareStore((s) => s.setSyncResults);
+  const setActiveViewportId = useFeaCompareStore((s) => s.setActiveViewportId);
 
   const [objects, setObjects] = useState<FeaObjectSummary[]>([]);
   const [selectedObjKey, setSelectedObjKey] = useState<string>(activeObjKey ?? "");
@@ -489,6 +493,31 @@ export const FeaRunSelector: React.FC = () => {
             <input type="checkbox" checked={linkCamera} onChange={(e) => setLinkCamera(e.target.checked)} />
             Link cameras
           </label>
+          <label
+            className="flex items-center gap-1 text-gray-300 cursor-pointer"
+            title="Sync analysis step, field variable, component, and display settings across FEA result viewports"
+          >
+            <input
+              type="checkbox"
+              checked={syncResults}
+              onChange={(e) => setSyncResults(e.target.checked)}
+              data-testid="fea-sync-results-toggle"
+            />
+            {"Sync step & field"}
+          </label>
+          <button
+            type="button"
+            className={`rounded border px-1.5 py-0.5 text-[10px] ${
+              activeViewportId === null
+                ? "border-cyan-400 bg-cyan-950/70 text-cyan-200"
+                : "border-gray-600 bg-gray-800/80 text-gray-300 hover:border-cyan-500"
+            }`}
+            onClick={() => setActiveViewportId(null)}
+            title="Active viewport governing the surrounding FEA Results panels (click any viewport to switch)"
+            data-testid="fea-active-viewport-badge"
+          >
+            Active: {activeViewportId === null ? "Primary" : (splitPanes.find((p) => p.id === activeViewportId)?.label ?? "Primary")}
+          </button>
           <button
             type="button"
             className={btn}

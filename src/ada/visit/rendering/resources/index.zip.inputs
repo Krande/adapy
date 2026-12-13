@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 0b5f4062c20b158e6501a8ffb13d4da7f54247291e44a18c428af1b7ebe4b718
-bundle-sha256 b8169796646a4335b0bee9a58c67432794f80e01587e98ac39ca621a27fb7682
+inputs-sha256 9813a01930bb37d5e71d6d6665ad65258ded3db4c57b46e4e4eb0f06fe12caf1
+bundle-sha256 2d46d638d82c6cbc75b49efcdaa9166590b42f8eba5b497f19e32a97832c4b51
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.1
 pin:ADACPP_RENDER_REF d749ada91298f257c7add3c7309ef2bcf01565a9
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -435,18 +435,18 @@ src/frontend/src/components/settings/SettingsPanel.tsx 205875473ae568933cb93c015
 src/frontend/src/components/settings/settingsSections.tsx 50f582bb31f08d2887c2af766d8f2045c5167f77
 src/frontend/src/components/settings/settingsTab.ts 8477229218c37ab00020f6137ffde3ffcb6cf2c9
 src/frontend/src/components/simulation/AnimationExportButton.tsx 439871b93af8e802b97da670185eb8dc53ba1b99
-src/frontend/src/components/simulation/FeaCompareStage.tsx ed390e130ca7c94fd3a3ee2b10152928c0c468bd
+src/frontend/src/components/simulation/FeaCompareStage.tsx fd4cea894b99dd0f7ee5975e864fa75c821d3496
 src/frontend/src/components/simulation/FeaResultTimeline.tsx fcb42c8dac6cb9a313bf97a3c11a9d6113dca028
-src/frontend/src/components/simulation/FeaRunSelector.tsx fdc7933fd15df1d896adc3da222bc765be5b33f2
+src/frontend/src/components/simulation/FeaRunSelector.tsx 09937b2748754207a15386aab12c3fdc47a5acf7
 src/frontend/src/components/simulation/FemConceptsPanel.tsx e19718ccad4ba40f24c23e0917582ecd95b308cd
-src/frontend/src/components/simulation/ResultScaleSettings.tsx be2e74035aec77c6ff38cd841c6d9b54cffacb02
+src/frontend/src/components/simulation/ResultScaleSettings.tsx 237a1ae38fc555acf31e5b66f53c00dd0a35c786
 src/frontend/src/components/simulation/SimFollowerPage.tsx 72755c89b2dee2e87a2f846adac81d7ba659eea7
 src/frontend/src/components/simulation/SimWindowFrame.tsx 76d3f2260247ba0e669ff104264a5804370c62ac
 src/frontend/src/components/simulation/SimulationControls.tsx 83bc81f063af4bcd33021c7ed3784ad7366c8051
 src/frontend/src/components/simulation/SimulationDataInfoPanel.tsx 0604db36a2ef93812a47b9b923fa7ed6ace0d73e
 src/frontend/src/components/simulation/controlStyles.ts 303df62cd364488d67ef031ba9c2e618c8bec41a
 src/frontend/src/components/simulation/simPanelTabs.ts 2cfd4196116792f18152c71a3947f53d2cf04091
-src/frontend/src/components/simulation/simulationControls/FeaModeControls.tsx f5a66c10654cb4f5e2f60cb6b6b7fcc0e90b1e93
+src/frontend/src/components/simulation/simulationControls/FeaModeControls.tsx f09ae86d7fb821698938d813923eccfcc5525e41
 src/frontend/src/components/simulation/simulationControls/GltfClipControls.tsx b8c6aea1dafc47820d20fd22767ba2baf575a0d4
 src/frontend/src/components/simulation/simulationControls/tabs.tsx ec730558d7cc5f9fbda34290ba7112c5c6682d93
 src/frontend/src/components/simulation/simulationControls/types.ts 3f4bc3af1ede3d9798fb1bd9495dfede43bce0e5
@@ -703,7 +703,7 @@ src/frontend/src/layout/MassOverlay.tsx 6e7638f64cc174cd06b1b97674d54cd93a3a8aad
 src/frontend/src/layout/MassOverlayController.tsx 6279ae12cf9207c16461eee2840a94c867f58d98
 src/frontend/src/layout/ModeSceneScope.tsx bb240880913ca9c9c024bec2c3b89419e03d3092
 src/frontend/src/layout/ModeToolbarRegion.tsx 6edc6381f97262cfa50c24d27fb4628c87f896ce
-src/frontend/src/layout/ModeToolbars.tsx 27971e38bf25083bfeed0bd785f72915cda81158
+src/frontend/src/layout/ModeToolbars.tsx 12b625bbb237149392f67be62c5dea65f00d1f99
 src/frontend/src/layout/NumberLabels.tsx bdf2358146dc07bd3635694c5ba373963bcc5ad7
 src/frontend/src/layout/OverflowRow.tsx f4a98f8c22767d0d9850394723091dc482822303
 src/frontend/src/layout/PageHeader.tsx 600545bcb98af345e818c3655ae94832db26d611
@@ -729,7 +729,7 @@ src/frontend/src/layout/connectionsTabActions.ts 275800809774b2f370d8bfc7d1f0498
 src/frontend/src/layout/controller.ts 2cc17aac57a2408dfc3cf7d8398bead42f4a6951
 src/frontend/src/layout/coreCommandIds.ts ec3577c06b31d0df8f553d49c5158de58c185bec
 src/frontend/src/layout/coreCommandModes.ts 0eb37fc5139c40b67da102545543bec67999be36
-src/frontend/src/layout/coreCommands.ts 6949f22b5c04f0aa5792c8c32d90eaca09d5297f
+src/frontend/src/layout/coreCommands.ts 73b97754dbb6f3f530ad41be361961fb3152d120
 src/frontend/src/layout/coreDialogs.ts 3309b392f2856127ba9221cb1d7d6cd502ef36a2
 src/frontend/src/layout/corePanelIds.ts cafe67e1a0e75f81115768fdc7ad90cf83d266ac
 src/frontend/src/layout/corePanels.ts 831efc8eab8775350e780bce9771c9664e36780f
@@ -1105,7 +1105,7 @@ src/frontend/src/state/exportOptionsStore.ts 5f9b31077f5e21b1d1ced24d12ca117a6e2
 src/frontend/src/state/externalControlsStore.ts b343f94240de4268600be52b07d339f1887cf7f7
 src/frontend/src/state/externalModelsStore.ts 2350435a9d9a1cc99be55f413f3df16cc12ae9b0
 src/frontend/src/state/feaAnimationStore.ts 00d2e2f42dbfcb2de172139f2ddaa1d4dc74b57b
-src/frontend/src/state/feaCompareStore.ts 361e45e0fcad4a649f55bf1f3c2db100ec1e0575
+src/frontend/src/state/feaCompareStore.ts 377c3a577c88245dc553e01989ef74e9936f4a5d
 src/frontend/src/state/feaIsolationStore.ts f841a2d7420109456e5ad81fc082d62fb43b2400
 src/frontend/src/state/feaSetup/feaSetupPanelStore.ts 9a7116541fe1b8eee208ee2fc7ebee3acfbe747b
 src/frontend/src/state/feaSetup/feaSetupStore.ts a52003e77dd2269593ea1111f0657697dea40992
@@ -1478,17 +1478,19 @@ src/frontend/src/utils/scene/fea/elementValueTable.ts 0aca0d24367862570f8549dddf
 src/frontend/src/utils/scene/fea/elementValues.ts 1be20e555d0c72fcf8dfc861d5bb02aeb4bc2ccd
 src/frontend/src/utils/scene/fea/embedBeamSolids.ts 59bf3c2b8721c6126edaf22e9b64a36df446eb2e
 src/frontend/src/utils/scene/fea/feaAnimationDriver.ts 58448eb0b5cd4dd41be1e0fca878607ca3657cf6
-src/frontend/src/utils/scene/fea/feaControls.ts 8680d8ee6bdd2feb3390cc357e59d71bd931c558
+src/frontend/src/utils/scene/fea/feaControls.ts 4fe37ffee156dbda261b50e41511c419e48569ed
+src/frontend/src/utils/scene/fea/feaCrossSolverMatch.ts 53b924af6ae19e5fd83438138810380f698256a1
 src/frontend/src/utils/scene/fea/feaEdgeFilter.ts 5cb9aeea29fccb6ee4d1d8ad920525f5c4f43188
 src/frontend/src/utils/scene/fea/feaIsolation.ts 5a7d191a41ce62b0cee015cc0c3d925cb4228120
 src/frontend/src/utils/scene/fea/feaModePick.ts d0e2c0602aec083cf8be72feddcab3e892b361e9
-src/frontend/src/utils/scene/fea/feaOverlayRuns.ts 46c2e61a68a86b155ffad0724c74374f3175e485
+src/frontend/src/utils/scene/fea/feaOverlayRuns.ts 97d9e1b87ff4c28a3833fba145b5c001ec6698eb
 src/frontend/src/utils/scene/fea/feaPropertyMembership.ts e1a0195ab59f56a2e13d408d9803d66cf4713697
 src/frontend/src/utils/scene/fea/feaSets.ts ddc4f559b218d235fe7127be4893e583c0bc49a5
 src/frontend/src/utils/scene/fea/feaTableMirror.ts 44cd27386174108dc7f362f7488d695e67c12f96
 src/frontend/src/utils/scene/fea/feaTableRows.ts d3c4f55cba224645dc1b7036d9e93ef870ea61a0
 src/frontend/src/utils/scene/fea/feaTree.ts 0fc880500ee716aa80a8a260498de55a6a30933a
 src/frontend/src/utils/scene/fea/feaTreeRows.ts da9bb766d05113a6c478f388488fa76e399fb0c4
+src/frontend/src/utils/scene/fea/feaViewportRegistry.ts 1d187a19f207de20cc1da35fa8717c32582ea8ce
 src/frontend/src/utils/scene/fea/goToNode.ts b6bcd03582944779097cf2d9a3fa48d4117232d7
 src/frontend/src/utils/scene/fea/gpuRefresh.ts 7c7263b8f84dbca5596633db7c31cf50913fbc73
 src/frontend/src/utils/scene/fea/groupVisibility.ts 5fead689b7c72c36cc8e2165fc42ccc07a08ee40
