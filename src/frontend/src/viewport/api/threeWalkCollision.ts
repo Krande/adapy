@@ -21,6 +21,45 @@ type Point3 = readonly [number, number, number];
 
 const EPS = 1e-8;
 
+export const MAX_WALK_CUT_HOLES = 32;
+
+export interface WalkCutHole {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  bornAt: number;
+}
+
+const walkCutHoles: WalkCutHole[] = [];
+
+export function getWalkCutHoles(): readonly WalkCutHole[] {
+  return walkCutHoles;
+}
+
+export function addWalkCutHole(point: Point3, radius: number, bornAt: number): number {
+  if (walkCutHoles.length >= MAX_WALK_CUT_HOLES) {
+    walkCutHoles.shift();
+  }
+  walkCutHoles.push({ x: point[0], y: point[1], z: point[2], radius, bornAt });
+  return walkCutHoles.length;
+}
+
+export function clearWalkCutHoles(): void {
+  walkCutHoles.length = 0;
+}
+
+function isCutByWalkHoles(x: number, y: number, z: number): boolean {
+  for (let i = 0; i < walkCutHoles.length; i++) {
+    const h = walkCutHoles[i];
+    const dx = x - h.x;
+    const dy = y - h.y;
+    const dz = z - h.z;
+    if (dx * dx + dy * dy + dz * dz < h.radius * h.radius) return true;
+  }
+  return false;
+}
+
 /** Slab-method ray vs axis-aligned bounding box test. Returns entry t >= 0 (or 0 if inside), or -1 on miss. */
 function rayIntersectsAabb(
   ox: number,
@@ -240,7 +279,13 @@ export function raycastThreeWorld(
     const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
     if (t < 1e-5 || t >= bestT) return;
 
-    if (planes.length > 0 && isClippedByPlanes(ox + dx * t, oy + dy * t, oz + dz * t, planes)) {
+    const hx = ox + dx * t;
+    const hy = oy + dy * t;
+    const hz = oz + dz * t;
+    if (planes.length > 0 && isClippedByPlanes(hx, hy, hz, planes)) {
+      return;
+    }
+    if (walkCutHoles.length > 0 && isCutByWalkHoles(hx, hy, hz)) {
       return;
     }
 

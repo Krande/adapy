@@ -37,7 +37,7 @@ export const WALK_EYE_HEIGHT = 1.7;
 export const WALK_CROUCH_EYE_HEIGHT = 1.05;
 /** Unreal-Engine-style character physics constants (SI units: metres, seconds). */
 export const WALK_GRAVITY = 9.81;
-export const WALK_JUMP_VELOCITY = 5.2;
+export const WALK_JUMP_VELOCITY = 4.6;
 export const WALK_STEP_HEIGHT = 0.55;
 export const WALK_STEP_DOWN = 0.35;
 export const WALK_CAPSULE_RADIUS = 0.3;
@@ -489,7 +489,11 @@ export function stepCharacterWalk(
     let remY = vy * clampedDt;
     let remZ = vz * clampedDt;
 
-    const wallProbeHeights = wantCrouch ? [0.58, 1.05] : [0.58, 1.05, 1.65];
+    const wallProbeHeights = wantCrouch
+      ? [0.58, 1.05]
+      : state.grounded
+        ? [0.58, 1.05, 1.65]
+        : [0.58, 1.05, 1.45];
     for (let pass = 0; pass < 2; pass++) {
       const remDist = Math.hypot(remX, remY, remZ);
       if (remDist < 1e-5) break;

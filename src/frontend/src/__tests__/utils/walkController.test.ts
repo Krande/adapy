@@ -23,6 +23,11 @@ import {
   type WalkRaycastFn,
 } from "@/utils/camera/walkController";
 import { weldCoolingColor } from "@/viewport/api/threeWalkTools";
+import {
+  addWalkCutHole,
+  clearWalkCutHoles,
+  getWalkCutHoles,
+} from "@/viewport/api/threeWalkCollision";
 import { useWalkModeStore } from "@/state/walkModeStore";
 import { useProjectionStore } from "@/state/projectionStore";
 import { downloadBasename } from "@/services/compute/proceduralIo";
@@ -387,4 +392,51 @@ test("stepCharacterWalk carries horizontal walking momentum while jumping and fa
   }
   assert.equal(st.grounded, true);
   assert.ok(Math.abs(st.feet[2] - 4) < 1e-3, `expected fall onto lower deck z=4, got ${st.feet[2]}`);
+});
+
+test("stepCharacterWalk keeps moving forward continuously while holding W across an entire jump and landing", () => {
+  const raycast = makeWorldRaycast({
+    decks: [{ minX: -10, maxX: 10, minY: -5, maxY: 50, z: 0 }],
+  });
+  const o = poseToWalkOrientation([0, 0, WALK_EYE_HEIGHT], [0, 10, WALK_EYE_HEIGHT], [0, 0, 1]);
+  let st = createCharacterState([0, 0, WALK_EYE_HEIGHT], [0, 0, 1], true);
+
+  let prevY = st.feet[1];
+  let sawAirborne = false;
+  let landedAfterJump = false;
+  for (let i = 0; i < 90; i++) {
+    const jumpNow = i === 10;
+    const res = stepCharacterWalk(st, o, { forward: true }, jumpNow, 1 / 60, 5.0, raycast);
+    st = res.state;
+    // Must advance forward on EVERY single frame while holding W — takeoff, airborne, and landing!
+    assert.ok(st.feet[1] > prevY + 0.05, `stalled at frame ${i}: dy=${st.feet[1] - prevY}`);
+    prevY = st.feet[1];
+    if (i > 10 && !st.grounded) sawAirborne = true;
+    if (sawAirborne && st.grounded) landedAfterJump = true;
+  }
+  assert.equal(sawAirborne, true);
+  assert.equal(landedAfterJump, true);
+});
+
+test("walk cut holes and welding mask / grinder store state manage lifecycle cleanly", () => {
+  clearWalkCutHoles();
+  assert.equal(getWalkCutHoles().length, 0);
+  addWalkCutHole([1, 2, 3], 0.58, 10.0);
+  assert.equal(getWalkCutHoles().length, 1);
+  assert.equal(getWalkCutHoles()[0].radius, 0.58);
+  clearWalkCutHoles();
+  assert.equal(getWalkCutHoles().length, 0);
+
+  const st = useWalkModeStore.getState();
+  st.enter();
+  st.setActiveTool("grind");
+  st.toggleWeldingMask();
+  st.setArcActive(true);
+  assert.equal(useWalkModeStore.getState().activeTool, "grind");
+  assert.equal(useWalkModeStore.getState().weldingMaskOn, true);
+  assert.equal(useWalkModeStore.getState().arcActive, true);
+  st.exit();
+  assert.equal(useWalkModeStore.getState().weldingMaskOn, false);
+  assert.equal(useWalkModeStore.getState().arcActive, false);
+  assert.equal(useWalkModeStore.getState().activeTool, "none");
 });

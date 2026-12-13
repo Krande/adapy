@@ -13,13 +13,155 @@ import * as THREE from "three";
 
 import { requestRender } from "@/state/perfStore";
 import { useLineageStore } from "@/state/lineageStore";
+import { loadedSourceGroups } from "@/state/modelState";
 import { useTreeViewStore } from "@/state/treeViewStore";
 import { getViewerRuntime } from "@/state/viewerRuntime";
 import type { WalkTargetInfo, WalkTool } from "@/state/walkModeStore";
 import type { Vec3 } from "@/utils/camera/walkController";
+import {
+  addWalkCutHole,
+  clearWalkCutHoles,
+  getWalkCutHoles,
+  MAX_WALK_CUT_HOLES,
+} from "./threeWalkCollision";
 import type { WorldRayHit } from "./viewportApi";
 
 export const WELD_REACH_METERS = 3.5;
+export const GRIND_REACH_METERS = 3.2;
+export const GRIND_CUT_RADIUS = 0.58;
+const GRIND_CUT_HOLD_S = 0.2;
+const GRIND_MIN_SPACING = 0.36;
+const CUT_EDGE_COOL_S = 5.5;
+
+// Shared uniforms for real-time non-destructive Angle Grinder cut openings across all patched model materials.
+const sharedCutUniforms = {
+  uAdaWalkCutCount: { value: 0 },
+  uAdaWalkCutHoles: {
+    value: Array.from({ length: MAX_WALK_CUT_HOLES }, () => new THREE.Vector4(0, 0, 0, 0)),
+  },
+  uAdaWalkCutHeat: {
+    value: new Float32Array(MAX_WALK_CUT_HOLES),
+  },
+};
+
+function patchMaterialForWalkCuts(mat: THREE.Material): void {
+  if (!mat || !mat.visible || mat.userData?.__adaWalkCutPatched) return;
+  // Only patch standard Three.js mesh materials that include the standard shader chunks.
+  if (
+    !(mat instanceof THREE.MeshStandardMaterial) &&
+    !(mat instanceof THREE.MeshLambertMaterial) &&
+    !(mat instanceof THREE.MeshBasicMaterial) &&
+    !(mat instanceof THREE.MeshPhongMaterial)
+  ) {
+    return;
+  }
+  mat.userData.__adaWalkCutPatched = true;
+  const prevCompile = mat.onBeforeCompile?.bind(mat);
+  const prevCacheKey = mat.customProgramCacheKey?.bind(mat);
+  mat.customProgramCacheKey = () => `${prevCacheKey ? prevCacheKey() : mat.type}|adaWalkCutV1`;
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (prevCompile) prevCompile(shader, renderer);
+    shader.uniforms.uAdaWalkCutCount = sharedCutUniforms.uAdaWalkCutCount;
+    shader.uniforms.uAdaWalkCutHoles = sharedCutUniforms.uAdaWalkCutHoles;
+    shader.uniforms.uAdaWalkCutHeat = sharedCutUniforms.uAdaWalkCutHeat;
+
+    if (!shader.vertexShader.includes("vAdaWalkWorldPos")) {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          "#include <common>",
+          "#include <common>\nvarying vec3 vAdaWalkWorldPos;",
+        )
+        .replace(
+          "#include <worldpos_vertex>",
+          "#include <worldpos_vertex>\nvAdaWalkWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;",
+        );
+    }
+
+    if (!shader.fragmentShader.includes("uAdaWalkCutCount")) {
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+varying vec3 vAdaWalkWorldPos;
+uniform int uAdaWalkCutCount;
+uniform vec4 uAdaWalkCutHoles[${MAX_WALK_CUT_HOLES}];
+uniform float uAdaWalkCutHeat[${MAX_WALK_CUT_HOLES}];`,
+        )
+        .replace(
+          "#include <clipping_planes_fragment>",
+          `#include <clipping_planes_fragment>
+float adaWalkCutGlow = 0.0;
+for (int i = 0; i < ${MAX_WALK_CUT_HOLES}; i++) {
+  if (i >= uAdaWalkCutCount) break;
+  vec4 ch = uAdaWalkCutHoles[i];
+  float d = length(vAdaWalkWorldPos - ch.xyz) - ch.w;
+  if (d < 0.0) discard;
+  if (d < 0.05) {
+    float edge = 1.0 - (d / 0.05);
+    adaWalkCutGlow = max(adaWalkCutGlow, edge * (0.22 + 0.78 * uAdaWalkCutHeat[i]));
+  }
+}`,
+        )
+        .replace(
+          "#include <dithering_fragment>",
+          `if (adaWalkCutGlow > 0.001) {
+  vec3 cutCol = mix(vec3(0.42, 0.12, 0.03), vec3(1.0, 0.65, 0.14), adaWalkCutGlow);
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, cutCol, clamp(adaWalkCutGlow * 1.15, 0.0, 0.96));
+}
+#include <dithering_fragment>`,
+        );
+    }
+  };
+  mat.needsUpdate = true;
+}
+
+function patchSceneModelsForWalkCuts(): void {
+  const visit = (root: THREE.Object3D) => {
+    root.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const m = obj as THREE.Mesh;
+      if (m.userData?.isOverlay || m.userData?.isHelper || m.userData?.isGizmo) return;
+      if (Array.isArray(m.material)) {
+        for (const mat of m.material) patchMaterialForWalkCuts(mat);
+      } else if (m.material) {
+        patchMaterialForWalkCuts(m.material);
+      }
+    });
+  };
+  for (const grp of loadedSourceGroups.values()) visit(grp);
+  const modelMap = getViewerRuntime().modelKeyMap.current;
+  if (modelMap) {
+    for (const root of modelMap.values()) {
+      if (root) visit(root);
+    }
+  }
+  const scene = getViewerRuntime().scene.current;
+  if (scene) {
+    scene.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh && obj.userData?.__cellId !== undefined) {
+        visit(obj);
+      }
+    });
+  }
+}
+
+function syncCutUniforms(nowS: number): boolean {
+  const holes = getWalkCutHoles();
+  const n = Math.min(holes.length, MAX_WALK_CUT_HOLES);
+  sharedCutUniforms.uAdaWalkCutCount.value = n;
+  const holeArr = sharedCutUniforms.uAdaWalkCutHoles.value;
+  const heatArr = sharedCutUniforms.uAdaWalkCutHeat.value;
+  let anyCooling = false;
+  for (let i = 0; i < n; i++) {
+    const h = holes[i];
+    holeArr[i].set(h.x, h.y, h.z, h.radius);
+    const age = Math.max(0, nowS - h.bornAt);
+    const heat = Math.max(0, 1 - age / CUT_EDGE_COOL_S);
+    heatArr[i] = heat;
+    if (heat > 0) anyCooling = true;
+  }
+  return anyCooling;
+}
 
 const MAX_SPARKS = 260;
 const MAX_SMOKE = 80;
@@ -180,25 +322,33 @@ export interface WalkToolsUpdateInput {
   activeTool: WalkTool;
   headlampOn: boolean;
   welding: boolean;
-  weldHit: WorldRayHit | null;
+  grinding: boolean;
+  aimHit: WorldRayHit | null;
 }
 
 export interface WalkToolsFx {
-  update: (input: WalkToolsUpdateInput) => { beadCount: number; needsRender: boolean };
+  update: (input: WalkToolsUpdateInput) => {
+    beadCount: number;
+    cutCount: number;
+    arcActive: boolean;
+    needsRender: boolean;
+  };
   clearWelds: () => void;
+  clearCuts: () => void;
   dispose: () => void;
 }
 
 /**
- * Create the Three.js scene effects for First-Person engineer tools (Welding Torch + Headlamp).
+ * Create the Three.js scene effects for First-Person engineer tools (Welding Torch, Angle Grinder & Headlamp).
  * Safe no-op when no Three.js scene is mounted (e.g. unit tests or Native WebGPU viewport).
  */
 export function createThreeWalkToolsFx(): WalkToolsFx {
   const scene = getViewerRuntime().scene.current;
   if (!scene) {
     return {
-      update: () => ({ beadCount: 0, needsRender: false }),
+      update: () => ({ beadCount: 0, cutCount: 0, arcActive: false, needsRender: false }),
       clearWelds: () => {},
+      clearCuts: () => {},
       dispose: () => {},
     };
   }
@@ -269,6 +419,60 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
   disposables.push(handleGeo, collarGeo, neckGeo, shroudGeo, tipGeo);
   markOverlayRecursive(torchGroup);
   root.add(torchGroup);
+
+  // ── 2b) Handheld 3D Angle Grinder model (Tool 5) ───────────────────────────
+  const grinderGroup = new THREE.Group();
+  grinderGroup.visible = false;
+  const grinderBodyMat = new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.55, metalness: 0.35 });
+  const grinderGuardMat = new THREE.MeshStandardMaterial({ color: 0x374151, roughness: 0.4, metalness: 0.75 });
+  const grinderDiscMat = new THREE.MeshStandardMaterial({
+    color: 0x7c2d12,
+    roughness: 0.7,
+    metalness: 0.25,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+  });
+  disposables.push(grinderBodyMat, grinderGuardMat, grinderDiscMat);
+
+  const motorGeo = new THREE.CylinderGeometry(0.028, 0.025, 0.2, 14);
+  motorGeo.rotateX(Math.PI / 2);
+  const motorMesh = new THREE.Mesh(motorGeo, grinderBodyMat);
+  motorMesh.position.set(0, 0, -0.02);
+  grinderGroup.add(motorMesh);
+
+  const gearGeo = new THREE.CylinderGeometry(0.032, 0.028, 0.045, 14);
+  const gearMesh = new THREE.Mesh(gearGeo, steelMat);
+  gearMesh.position.set(0, 0.005, -0.13);
+  grinderGroup.add(gearMesh);
+
+  const sideHandleGeo = new THREE.CylinderGeometry(0.011, 0.013, 0.11, 10);
+  sideHandleGeo.rotateZ(Math.PI / 2);
+  const sideHandleMesh = new THREE.Mesh(sideHandleGeo, gripMat);
+  sideHandleMesh.position.set(-0.075, 0.005, -0.12);
+  grinderGroup.add(sideHandleMesh);
+
+  const guardGeo = new THREE.CylinderGeometry(0.076, 0.076, 0.018, 18, 1, false, Math.PI * 0.15, Math.PI * 1.15);
+  const guardMesh = new THREE.Mesh(guardGeo, grinderGuardMat);
+  guardMesh.position.set(0, -0.012, -0.145);
+  grinderGroup.add(guardMesh);
+
+  const discGeo = new THREE.CylinderGeometry(0.07, 0.07, 0.004, 24);
+  const discMesh = new THREE.Mesh(discGeo, grinderDiscMat);
+  discMesh.position.set(0, -0.02, -0.155);
+  grinderGroup.add(discMesh);
+
+  // Visual notch on disc so spinning is unmistakably visible
+  const notchGeo = new THREE.BoxGeometry(0.13, 0.005, 0.008);
+  const notchMesh = new THREE.Mesh(notchGeo, steelMat);
+  discMesh.add(notchMesh);
+
+  disposables.push(motorGeo, gearGeo, sideHandleGeo, guardGeo, discGeo, notchGeo);
+  markOverlayRecursive(grinderGroup);
+  root.add(grinderGroup);
+
+  let grindHoldAccum = 0;
+  let lastCutPos: Vec3 | null = null;
+  let materialsPatched = false;
 
   // ── 3) Welding Arc PointLight + glowing core sprite ────────────────────────
   const arcLight = new THREE.PointLight(0x88ccff, 0, 8.5, 2.0);
@@ -510,8 +714,18 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
     requestRender();
   };
 
-  const update = (input: WalkToolsUpdateInput): { beadCount: number; needsRender: boolean } => {
-    const { dt, nowS, eye, forward, right, up, activeTool, headlampOn, welding, weldHit } = input;
+  const clearCuts = () => {
+    clearWalkCutHoles();
+    sharedCutUniforms.uAdaWalkCutCount.value = 0;
+    lastCutPos = null;
+    grindHoldAccum = 0;
+    requestRender();
+  };
+
+  const update = (
+    input: WalkToolsUpdateInput,
+  ): { beadCount: number; cutCount: number; arcActive: boolean; needsRender: boolean } => {
+    const { dt, nowS, eye, forward, right, up, activeTool, headlampOn, welding, grinding, aimHit } = input;
     let needsRender = false;
 
     // 1) Headlamp
@@ -538,7 +752,12 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
     // 2) Handheld Welding Torch positioning
     const showTorch = activeTool === "weld";
     const activeWeldHit =
-      showTorch && welding && weldHit && weldHit.distance <= WELD_REACH_METERS ? weldHit : null;
+      showTorch && welding && aimHit && aimHit.distance <= WELD_REACH_METERS ? aimHit : null;
+
+    // 2b) Handheld Angle Grinder positioning
+    const showGrinder = activeTool === "grind";
+    const activeGrindHit =
+      showGrinder && grinding && aimHit && aimHit.distance <= GRIND_REACH_METERS ? aimHit : null;
 
     if (showTorch) {
       torchGroup.visible = true;
@@ -564,7 +783,6 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
           eye[2] + forward[2] * 3.0,
         );
       }
-      // Three.js Object3D.lookAt aims +Z toward target, so look opposite to aim our -Z nozzle at target!
       _vLook.set(
         2 * _vPos.x - _vLook.x,
         2 * _vPos.y - _vLook.y,
@@ -578,13 +796,60 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
       needsRender = true;
     }
 
-    // 3) Active welding arc, sparks, smoke & bead deposition
+    if (showGrinder) {
+      grinderGroup.visible = true;
+      const vib = activeGrindHit ? (Math.random() - 0.5) * 0.005 : 0;
+      const swayX = Math.sin(nowS * 2.3) * 0.004 + vib;
+      const swayY = Math.cos(nowS * 3.1) * 0.003 + vib;
+      const fwdOff = activeGrindHit ? 0.42 : 0.35;
+      const rightOff = 0.22 + swayX;
+      const downOff = -0.18 + swayY;
+      _vPos.set(
+        eye[0] + forward[0] * fwdOff + right[0] * rightOff + up[0] * downOff,
+        eye[1] + forward[1] * fwdOff + right[1] * rightOff + up[1] * downOff,
+        eye[2] + forward[2] * fwdOff + right[2] * rightOff + up[2] * downOff,
+      );
+      grinderGroup.position.copy(_vPos);
+      _vUp.set(up[0], up[1], up[2]);
+      grinderGroup.up.copy(_vUp);
+      if (activeGrindHit) {
+        _vLook.set(activeGrindHit.point[0], activeGrindHit.point[1], activeGrindHit.point[2]);
+      } else {
+        _vLook.set(
+          eye[0] + forward[0] * 3.0,
+          eye[1] + forward[1] * 3.0,
+          eye[2] + forward[2] * 3.0,
+        );
+      }
+      _vLook.set(
+        2 * _vPos.x - _vLook.x,
+        2 * _vPos.y - _vLook.y,
+        2 * _vPos.z - _vLook.z,
+      );
+      grinderGroup.lookAt(_vLook);
+      discMesh.rotation.y += dt * (activeGrindHit ? 52 : 7);
+      if (activeGrindHit) {
+        grinderDiscMat.emissive.setRGB(0.95, 0.35, 0.05);
+        grinderDiscMat.emissiveIntensity = 1.2;
+      } else {
+        grinderDiscMat.emissive.setRGB(0, 0, 0);
+        grinderDiscMat.emissiveIntensity = 0;
+      }
+      grinderGroup.updateMatrixWorld(true);
+      needsRender = true;
+    } else if (grinderGroup.visible) {
+      grinderGroup.visible = false;
+      needsRender = true;
+    }
+
+    // 3) Active welding arc OR angle grinder cutting sparks + real-time cut opening
     if (activeWeldHit) {
       const flick = arcFlicker(nowS);
       const px = activeWeldHit.point[0] + activeWeldHit.normal[0] * 0.012;
       const py = activeWeldHit.point[1] + activeWeldHit.normal[1] * 0.012;
       const pz = activeWeldHit.point[2] + activeWeldHit.normal[2] * 0.012;
 
+      arcLight.color.setHex(0x88ccff);
       arcLight.visible = true;
       arcLight.position.set(
         activeWeldHit.point[0] + activeWeldHit.normal[0] * 0.08,
@@ -593,16 +858,15 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
       );
       arcLight.intensity = 4.0 + flick * 7.5;
 
+      arcSpriteMat.color.setHex(0xd8f0ff);
       arcSprite.visible = true;
       arcSprite.position.set(px, py, pz);
       const s = 0.14 + flick * 0.14;
       arcSprite.scale.set(s, s, 1);
 
-      // Tip hot copper glow
       copperMat.emissive.setRGB(0.6 * flick, 0.28 * flick, 0.08 * flick);
       copperMat.emissiveIntensity = 1.4;
 
-      // Subtle plasma line from nozzle tip to contact point when close
       _vTipWorld.set(0, 0, -0.235).applyMatrix4(torchGroup.matrixWorld);
       arcBeamPos[0] = _vTipWorld.x;
       arcBeamPos[1] = _vTipWorld.y;
@@ -613,7 +877,6 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
       (arcBeamGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
       arcBeam.visible = activeWeldHit.distance <= 1.25;
 
-      // Spawn ballistic sparks (~220 / sec)
       sparkSpawnAccum += dt * 220;
       const nSparks = Math.min(18, Math.floor(sparkSpawnAccum));
       sparkSpawnAccum -= nSparks;
@@ -629,7 +892,6 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
         );
       }
 
-      // Spawn rising smoke wisps (~28 / sec)
       smokeSpawnAccum += dt * 28;
       const nSmoke = Math.min(4, Math.floor(smokeSpawnAccum));
       smokeSpawnAccum -= nSmoke;
@@ -637,7 +899,6 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
         spawnSmoke(px, py, pz, up);
       }
 
-      // Deposit continuous cooling weld bead along the steel surface
       const curPt: Vec3 = [
         activeWeldHit.point[0] + activeWeldHit.normal[0] * 0.008,
         activeWeldHit.point[1] + activeWeldHit.normal[1] * 0.008,
@@ -664,11 +925,77 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
           });
           lastBeadPt = curPt;
         } else if (d > 0.45) {
-          // Jumped across a gap to another member -> start a fresh weld seam
           lastBeadPt = curPt;
         }
       }
       wasWelding = true;
+      grindHoldAccum = 0;
+      needsRender = true;
+    } else if (activeGrindHit) {
+      const flick = arcFlicker(nowS * 1.4);
+      const px = activeGrindHit.point[0] + activeGrindHit.normal[0] * 0.015;
+      const py = activeGrindHit.point[1] + activeGrindHit.normal[1] * 0.015;
+      const pz = activeGrindHit.point[2] + activeGrindHit.normal[2] * 0.015;
+
+      // Bright warm orange grinder contact flash
+      arcLight.color.setHex(0xff9c38);
+      arcLight.visible = true;
+      arcLight.position.set(
+        activeGrindHit.point[0] + activeGrindHit.normal[0] * 0.1,
+        activeGrindHit.point[1] + activeGrindHit.normal[1] * 0.1,
+        activeGrindHit.point[2] + activeGrindHit.normal[2] * 0.1,
+      );
+      arcLight.intensity = 3.2 + flick * 5.0;
+
+      arcSpriteMat.color.setHex(0xffbb55);
+      arcSprite.visible = true;
+      arcSprite.position.set(px, py, pz);
+      const s = 0.16 + flick * 0.12;
+      arcSprite.scale.set(s, s, 1);
+      arcBeam.visible = false;
+
+      // Intense spray of grinder sparks (320/sec)
+      sparkSpawnAccum += dt * 320;
+      const nSparks = Math.min(24, Math.floor(sparkSpawnAccum));
+      sparkSpawnAccum -= nSparks;
+      for (let i = 0; i < nSparks; i++) {
+        spawnSpark(
+          px,
+          py,
+          pz,
+          activeGrindHit.normal[0],
+          activeGrindHit.normal[1],
+          activeGrindHit.normal[2],
+          up,
+        );
+      }
+
+      smokeSpawnAccum += dt * 16;
+      const nSmoke = Math.min(3, Math.floor(smokeSpawnAccum));
+      smokeSpawnAccum -= nSmoke;
+      for (let i = 0; i < nSmoke; i++) {
+        spawnSmoke(px, py, pz, up);
+      }
+
+      // Carve a real-time visible + walkable cut opening after holding briefly (~0.2 s)
+      grindHoldAccum += dt;
+      const pt: Vec3 = [activeGrindHit.point[0], activeGrindHit.point[1], activeGrindHit.point[2]];
+      const farEnough =
+        !lastCutPos ||
+        Math.hypot(pt[0] - lastCutPos[0], pt[1] - lastCutPos[1], pt[2] - lastCutPos[2]) >=
+          GRIND_MIN_SPACING;
+      if (grindHoldAccum >= GRIND_CUT_HOLD_S && farEnough) {
+        if (!materialsPatched) {
+          patchSceneModelsForWalkCuts();
+          materialsPatched = true;
+        }
+        addWalkCutHole(pt, GRIND_CUT_RADIUS, nowS);
+        lastCutPos = pt;
+        grindHoldAccum = 0;
+        syncCutUniforms(nowS);
+      }
+      wasWelding = false;
+      lastBeadPt = null;
       needsRender = true;
     } else {
       if (arcLight.visible || arcSprite.visible || arcBeam.visible) {
@@ -682,6 +1009,13 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
       }
       wasWelding = false;
       lastBeadPt = null;
+      grindHoldAccum = 0;
+      if (!grinding) lastCutPos = null;
+    }
+
+    // Update cooling glow on cut-opening rims
+    if (getWalkCutHoles().length > 0 && syncCutUniforms(nowS)) {
+      needsRender = true;
     }
 
     // 4) Step sparks
@@ -823,14 +1157,20 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
     }
 
     if (needsRender) requestRender();
-    return { beadCount: nBeads, needsRender };
+    return {
+      beadCount: nBeads,
+      cutCount: getWalkCutHoles().length,
+      arcActive: !!activeWeldHit,
+      needsRender,
+    };
   };
 
   const dispose = () => {
+    clearCuts();
     scene.remove(root);
     for (const d of disposables) d.dispose();
     requestRender();
   };
 
-  return { update, clearWelds, dispose };
+  return { update, clearWelds, clearCuts, dispose };
 }

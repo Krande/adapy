@@ -36,6 +36,7 @@ import {
 } from "@/utils/camera/walkController";
 import {
   createThreeWalkToolsFx,
+  GRIND_REACH_METERS,
   resolveWalkTargetInfo,
   WELD_REACH_METERS,
 } from "@/viewport/api/threeWalkTools";
@@ -76,10 +77,31 @@ function resolveInputElement(vp: ViewportApi | null): HTMLElement | null {
   return els?.view ?? null;
 }
 
+function resolveViewportContainer(vp: ViewportApi | null): HTMLElement | null {
+  const input = resolveInputElement(vp);
+  return input?.parentElement ?? null;
+}
+
 function blurFocusedButton(): void {
   if (typeof document === "undefined") return;
   const active = document.activeElement as HTMLElement | null;
   if (active && active.tagName === "BUTTON") active.blur();
+}
+
+function focusViewportInput(vp: ViewportApi | null): void {
+  blurFocusedButton();
+  const input = resolveInputElement(vp);
+  if (!input) return;
+  if (input.tabIndex < 0) {
+    // Keep non-tabbable (`-1`) but programmatically focusable so Space never triggers toolbar buttons.
+    input.tabIndex = -1;
+  }
+  input.style.outline = "none";
+  try {
+    input.focus({ preventScroll: true });
+  } catch {
+    // ignore
+  }
 }
 
 function requestPointerLockSafe(el: HTMLElement | null): void {
@@ -195,56 +217,203 @@ const PegmanDragOverlay: React.FC = () => {
   );
 };
 
-/** Center FPS crosshair rendered over the 3D viewport while Walk mode is active. */
-const WalkReticleOverlay: React.FC = () => {
+/**
+ * Center FPS crosshair + optional Auto-Darkening Welding Helmet overlay.
+ * Portaled directly into the 3D viewport's own container (`absolute inset-0`) so the reticle
+ * always aligns pixel-for-pixel with the 3D camera center regardless of docked side panels.
+ */
+const WalkViewportOverlays: React.FC = () => {
   const active = useWalkModeStore((s) => s.active);
-  const pointerLocked = useWalkModeStore((s) => s.pointerLocked);
   const activeTool = useWalkModeStore((s) => s.activeTool);
   const hudTarget = useWalkModeStore((s) => s.hudTarget);
-  if (!active || typeof document === "undefined") return null;
+  const weldingMaskOn = useWalkModeStore((s) => s.weldingMaskOn);
+  const arcActive = useWalkModeStore((s) => s.arcActive);
+  const [mountEl, setMountEl] = React.useState<HTMLElement | null>(null);
+
+  React.useEffect(() => {
+    if (!active) {
+      setMountEl(null);
+      return;
+    }
+    const updateMount = () => setMountEl(resolveViewportContainer(activeViewport()));
+    updateMount();
+    return followActiveViewport(() => {
+      updateMount();
+      return () => {};
+    });
+  }, [active]);
+
+  if (!active || !mountEl) return null;
 
   const inWeldReach =
     activeTool === "weld" && hudTarget !== null && hudTarget.distance <= WELD_REACH_METERS;
+  const inGrindReach =
+    activeTool === "grind" && hudTarget !== null && hudTarget.distance <= GRIND_REACH_METERS;
+
+  const visorShadeBg = arcActive
+    ? "rgba(4, 30, 18, 0.62)"
+    : activeTool === "grind"
+      ? "rgba(24, 42, 48, 0.14)"
+      : "rgba(12, 54, 34, 0.19)";
 
   return createPortal(
-    <div
-      className="pointer-events-none fixed inset-0 z-[9990] flex items-center justify-center select-none"
-      data-walk-reticle=""
-    >
-      {activeTool === "none" && (
-        <div className="h-1.5 w-1.5 rounded-full bg-white/90 ring-1 ring-black/60 shadow-sm" />
-      )}
-      {activeTool === "inspect" && (
-        <div className="relative h-5 w-5 flex items-center justify-center">
-          <div className="h-1.5 w-1.5 rounded-full bg-sky-300 ring-1 ring-black/70" />
-          <div className="absolute inset-0 rounded-full border border-sky-300/70" />
-        </div>
-      )}
-      {activeTool === "measure" && (
-        <div className="relative h-5 w-5 flex items-center justify-center">
-          <div className="h-2 w-2 rounded-full bg-rose-500 ring-1 ring-white/80 shadow-[0_0_6px_rgba(244,63,94,0.9)]" />
-        </div>
-      )}
-      {activeTool === "weld" && (
-        <div className="relative h-6 w-6 flex items-center justify-center">
+    <>
+      {/* Optional Auto-Darkening Offshore Welding Helmet Visor (toggle with V) */}
+      {weldingMaskOn && (
+        <div
+          className="pointer-events-none absolute inset-0 z-[45] overflow-hidden select-none"
+          data-walk-welding-mask=""
+          data-arc-active={arcActive ? "true" : "false"}
+        >
+          {/* Matte helmet shell framing the auto-darkening visor window */}
+          <svg
+            className="absolute inset-0 h-full w-full"
+            viewBox="0 0 1000 600"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <defs>
+              <mask id="ada-weld-visor-cutout">
+                <rect x="0" y="0" width="1000" height="600" fill="white" />
+                <rect x="115" y="75" width="770" height="420" rx="52" ry="52" fill="black" />
+              </mask>
+              <linearGradient id="ada-helmet-shell" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#14171c" stopOpacity="0.96" />
+                <stop offset="50%" stopColor="#0c0e12" stopOpacity="0.98" />
+                <stop offset="100%" stopColor="#07080a" stopOpacity="0.99" />
+              </linearGradient>
+            </defs>
+            <rect
+              x="0"
+              y="0"
+              width="1000"
+              height="600"
+              fill="url(#ada-helmet-shell)"
+              mask="url(#ada-weld-visor-cutout)"
+            />
+            {/* Metallic inner visor bezel + sensor pods */}
+            <rect
+              x="115"
+              y="75"
+              width="770"
+              height="420"
+              rx="52"
+              ry="52"
+              fill="none"
+              stroke="#334155"
+              strokeWidth="6"
+            />
+            <rect
+              x="120"
+              y="80"
+              width="760"
+              height="410"
+              rx="48"
+              ry="48"
+              fill="none"
+              stroke="#0f172a"
+              strokeWidth="3"
+            />
+            {/* Optical arc sensor windows on top bezel */}
+            <circle cx="380" cy="54" r="7" fill="#1e293b" stroke="#475569" strokeWidth="1.5" />
+            <circle cx="500" cy="50" r="8" fill="#1e293b" stroke="#475569" strokeWidth="1.5" />
+            <circle cx="620" cy="54" r="7" fill="#1e293b" stroke="#475569" strokeWidth="1.5" />
+          </svg>
+
+          {/* Auto-darkening LCD optical filter tint */}
           <div
-            className={
-              "h-1.5 w-1.5 rounded-full ring-1 ring-black/70 " +
-              (inWeldReach
-                ? "bg-amber-300 shadow-[0_0_8px_rgba(251,191,36,0.95)]"
-                : "bg-slate-300/70")
-            }
-          />
-          <div
-            className={
-              "absolute inset-0 rounded-full border " +
-              (inWeldReach ? "border-amber-400/90" : "border-slate-400/50 border-dashed")
-            }
-          />
+            style={{
+              left: "11.5%",
+              right: "11.5%",
+              top: "12.5%",
+              bottom: "17.5%",
+              borderRadius: "28px",
+              background: arcActive
+                ? `radial-gradient(circle at center, rgba(160, 235, 210, 0.08) 0%, ${visorShadeBg} 48%, rgba(2, 16, 10, 0.78) 100%)`
+                : `linear-gradient(155deg, rgba(180,255,220,0.07) 0%, ${visorShadeBg} 38%, rgba(8,36,22,0.26) 100%)`,
+              transition: arcActive ? "background 45ms ease-out" : "background 260ms ease-in",
+              boxShadow: "inset 0 0 42px rgba(0,0,0,0.55)",
+            }}
+            className="absolute border border-emerald-400/15"
+          >
+            {/* Subtle digital auto-darkening visor readout */}
+            <div className="absolute right-4 bottom-3 flex items-center gap-2 rounded-sm bg-black/55 px-2 py-0.5 font-mono text-[10px] tracking-wider text-emerald-300/90 border border-emerald-500/30">
+              <span
+                className={
+                  "inline-block h-1.5 w-1.5 rounded-full " +
+                  (arcActive ? "bg-amber-400 shadow-[0_0_6px_#fbbf24]" : "bg-emerald-400")
+                }
+              />
+              <span>
+                {arcActive
+                  ? "SHADE 11 · ARC"
+                  : activeTool === "grind"
+                    ? "SHADE 3 · GRIND"
+                    : "SHADE 3 · READY"}
+              </span>
+            </div>
+          </div>
         </div>
       )}
-    </div>,
-    document.body,
+
+      {/* Exact 3D-viewport-centered crosshair reticle */}
+      <div
+        className="pointer-events-none absolute inset-0 z-[46] flex items-center justify-center select-none"
+        data-walk-reticle=""
+      >
+        {activeTool === "none" && (
+          <div className="h-1.5 w-1.5 rounded-full bg-white/90 ring-1 ring-black/60 shadow-sm" />
+        )}
+        {activeTool === "inspect" && (
+          <div className="relative h-5 w-5 flex items-center justify-center">
+            <div className="h-1.5 w-1.5 rounded-full bg-sky-300 ring-1 ring-black/70" />
+            <div className="absolute inset-0 rounded-full border border-sky-300/75" />
+          </div>
+        )}
+        {activeTool === "measure" && (
+          <div className="relative h-5 w-5 flex items-center justify-center">
+            <div className="h-2 w-2 rounded-full bg-rose-500 ring-1 ring-white/80 shadow-[0_0_6px_rgba(244,63,94,0.9)]" />
+          </div>
+        )}
+        {activeTool === "weld" && (
+          <div className="relative h-6 w-6 flex items-center justify-center">
+            <div
+              className={
+                "h-1.5 w-1.5 rounded-full ring-1 ring-black/70 " +
+                (inWeldReach
+                  ? "bg-amber-300 shadow-[0_0_8px_rgba(251,191,36,0.95)]"
+                  : "bg-slate-300/70")
+              }
+            />
+            <div
+              className={
+                "absolute inset-0 rounded-full border " +
+                (inWeldReach ? "border-amber-400/90" : "border-slate-400/50 border-dashed")
+              }
+            />
+          </div>
+        )}
+        {activeTool === "grind" && (
+          <div className="relative h-7 w-7 flex items-center justify-center">
+            <div
+              className={
+                "h-1.5 w-1.5 rounded-full ring-1 ring-black/70 " +
+                (inGrindReach
+                  ? "bg-orange-400 shadow-[0_0_8px_rgba(251,146,60,0.95)]"
+                  : "bg-slate-300/70")
+              }
+            />
+            <div
+              className={
+                "absolute inset-0 rounded-full border-2 " +
+                (inGrindReach ? "border-orange-400/90" : "border-teal-300/45 border-dashed")
+              }
+            />
+          </div>
+        )}
+      </div>
+    </>,
+    mountEl,
   );
 };
 
@@ -253,6 +422,7 @@ const TOOL_BUTTONS: readonly { id: WalkTool; keyHint: string; label: string; tit
   { id: "inspect", keyHint: "2", label: "Inspect", title: "Inspect member name, section, material & mass (2)" },
   { id: "measure", keyHint: "3", label: "Measure", title: "2-point laser tape measure & clearance (3)" },
   { id: "weld", keyHint: "4", label: "Weld", title: "Welding torch — hold LMB on steel within 3.5 m (4)" },
+  { id: "grind", keyHint: "5", label: "Grind", title: "Angle grinder — hold LMB on walls/beams to cut walk-through openings (5)" },
 ];
 
 const WalkModeHud: React.FC = () => {
@@ -260,6 +430,7 @@ const WalkModeHud: React.FC = () => {
   const navigationMode = useWalkModeStore((s) => s.navigationMode);
   const activeTool = useWalkModeStore((s) => s.activeTool);
   const headlampOn = useWalkModeStore((s) => s.headlampOn);
+  const weldingMaskOn = useWalkModeStore((s) => s.weldingMaskOn);
   const freeLook = useWalkModeStore((s) => s.freeLook);
   const crouching = useWalkModeStore((s) => s.crouching);
   const headroom = useWalkModeStore((s) => s.headroom);
@@ -268,6 +439,7 @@ const WalkModeHud: React.FC = () => {
   const hudTarget = useWalkModeStore((s) => s.hudTarget);
   const measure = useWalkModeStore((s) => s.measure);
   const weldBeadCount = useWalkModeStore((s) => s.weldBeadCount);
+  const cutHoleCount = useWalkModeStore((s) => s.cutHoleCount);
 
   if (!active) return null;
 
@@ -376,9 +548,40 @@ const WalkModeHud: React.FC = () => {
                 <button
                   type="button"
                   className="rounded-sm border border-[var(--ada-panel-border)] px-1.5 py-0.5 text-[10px] hover:opacity-100 opacity-85"
-                  onClick={() => useWalkModeStore.getState().requestClearWelds()}
+                  onClick={() => {
+                    focusViewportInput(activeViewport());
+                    useWalkModeStore.getState().requestClearWelds();
+                  }}
                 >
                   Clear welds (X)
+                </button>
+              )}
+            </span>
+          )}
+
+          {activeTool === "grind" && (
+            <span className="flex items-center gap-2">
+              <span className="font-semibold text-orange-300">Angle Grinder</span>
+              {hudTarget && hudTarget.distance <= GRIND_REACH_METERS ? (
+                <span className="text-emerald-300">
+                  Hold LMB to cut opening / beam ({hudTarget.distance.toFixed(2)} m
+                  {hudTarget.name ? ` · ${hudTarget.name}` : ""})
+                </span>
+              ) : (
+                <span className="opacity-75">
+                  Move closer to wall or beam (≤ {GRIND_REACH_METERS.toFixed(1)} m reach)
+                </span>
+              )}
+              {cutHoleCount > 0 && (
+                <button
+                  type="button"
+                  className="rounded-sm border border-[var(--ada-panel-border)] px-1.5 py-0.5 text-[10px] hover:opacity-100 opacity-85"
+                  onClick={() => {
+                    focusViewportInput(activeViewport());
+                    useWalkModeStore.getState().requestClearCuts();
+                  }}
+                >
+                  Restore cuts ({cutHoleCount}) (X)
                 </button>
               )}
             </span>
@@ -396,7 +599,10 @@ const WalkModeHud: React.FC = () => {
               "px-1.5 py-0.5 transition-colors " +
               (isWalk ? "bg-sky-500/25 text-[var(--ada-panel-text)]" : "opacity-60 hover:opacity-90")
             }
-            onClick={() => useWalkModeStore.getState().setNavigationMode("walk")}
+            onClick={() => {
+              focusViewportInput(activeViewport());
+              useWalkModeStore.getState().setNavigationMode("walk");
+            }}
             title="Walk with gravity, collision & jumping (F to toggle)"
           >
             Walk
@@ -407,14 +613,17 @@ const WalkModeHud: React.FC = () => {
               "px-1.5 py-0.5 transition-colors " +
               (!isWalk ? "bg-sky-500/25 text-[var(--ada-panel-text)]" : "opacity-60 hover:opacity-90")
             }
-            onClick={() => useWalkModeStore.getState().setNavigationMode("fly")}
-            title="Free 3D fly mode (F to toggle)"
+            onClick={() => {
+              focusViewportInput(activeViewport());
+              useWalkModeStore.getState().setNavigationMode("fly");
+            }}
+            title="Free 3D fly mode (F to toggle; Space drops back to Walk)"
           >
             Fly
           </button>
         </div>
 
-        {/* Toolbelt: 1-4 */}
+        {/* Toolbelt: 1-5 */}
         <div className="flex items-center gap-0.5 rounded-sm border border-[var(--ada-panel-border)] p-0.5 text-[10px]">
           {TOOL_BUTTONS.map((t) => {
             const selected = activeTool === t.id;
@@ -427,13 +636,15 @@ const WalkModeHud: React.FC = () => {
                   (selected
                     ? t.id === "weld"
                       ? "bg-amber-500/30 text-amber-200 font-semibold"
-                      : t.id === "measure"
-                        ? "bg-rose-500/30 text-rose-200 font-semibold"
-                        : "bg-sky-500/30 text-[var(--ada-panel-text)] font-semibold"
+                      : t.id === "grind"
+                        ? "bg-orange-500/30 text-orange-200 font-semibold"
+                        : t.id === "measure"
+                          ? "bg-rose-500/30 text-rose-200 font-semibold"
+                          : "bg-sky-500/30 text-[var(--ada-panel-text)] font-semibold"
                     : "opacity-75 hover:opacity-100")
                 }
                 onClick={() => {
-                  blurFocusedButton();
+                  focusViewportInput(activeViewport());
                   useWalkModeStore.getState().setActiveTool(t.id);
                 }}
                 title={t.title}
@@ -445,6 +656,24 @@ const WalkModeHud: React.FC = () => {
           })}
         </div>
 
+        {/* Welding Helmet Mask */}
+        <button
+          type="button"
+          className={
+            "rounded-sm border px-1.5 py-0.5 text-[10px] transition-colors " +
+            (weldingMaskOn
+              ? "border-emerald-400/70 bg-emerald-500/25 text-emerald-200 font-semibold"
+              : "border-[var(--ada-panel-border)] opacity-75 hover:opacity-100")
+          }
+          onClick={() => {
+            focusViewportInput(activeViewport());
+            useWalkModeStore.getState().toggleWeldingMask();
+          }}
+          title="Put on / lift auto-darkening welding helmet (V)"
+        >
+          Mask (V)
+        </button>
+
         {/* Hard-hat headlamp */}
         <button
           type="button"
@@ -455,7 +684,7 @@ const WalkModeHud: React.FC = () => {
               : "border-[var(--ada-panel-border)] opacity-75 hover:opacity-100")
           }
           onClick={() => {
-            blurFocusedButton();
+            focusViewportInput(activeViewport());
             useWalkModeStore.getState().toggleHeadlamp();
           }}
           title="Toggle hard-hat headlamp spotlight (H)"
@@ -464,7 +693,7 @@ const WalkModeHud: React.FC = () => {
         </button>
 
         <span className="opacity-75 text-[10px]">
-          WASD · {isWalk ? "Space jump · C crouch" : "Space/E up · Q/C down"} · Shift sprint ·{" "}
+          WASD · {isWalk ? "Space jump · C crouch" : "E/Q up/down · Space walk"} · Shift sprint ·{" "}
           {speed.toFixed(1)} m/s · {freeLook ? "Mouse look (Alt pause)" : "Drag look"}
         </span>
 
@@ -551,8 +780,8 @@ function drawLaserMeasureOverlay(
 function bindWalkSession(vp: ViewportApi): () => void {
   const initialPose = vp.cameraPose();
   if (!initialPose) return () => {};
-  // Ensure any toolbar/HUD button loses focus so pressing Space always jumps instead of re-clicking.
-  blurFocusedButton();
+  // Focus the viewport input surface so pressing Space never triggers a focused toolbar button.
+  focusViewportInput(vp);
 
   const store = useWalkModeStore.getState();
   const bounds = vp.modelBounds();
@@ -608,6 +837,23 @@ function bindWalkSession(vp: ViewportApi): () => void {
   let edgeTurnRate = 0; // -1..+1 when cursor sits in outer 7% of canvas while unlocked
   let lastCrosshairHit: WorldRayHit | null = null;
   let lastHudSyncAt = 0;
+
+  const inputEl = resolveInputElement(vp);
+
+  // Match mouse look sensitivity 1:1 to camera angular FOV so cursor and view turn in lockstep,
+  // and hide the distracting OS cursor while free-looking inside the 3D viewport (Alt reveals it).
+  const lookSensitivity = (): number => {
+    const pose = vp.cameraPose();
+    const fovRad = ((pose?.fovDeg ?? 50) * Math.PI) / 180;
+    const h = Math.max(300, inputEl?.clientHeight ?? 650);
+    return (fovRad / h) * 1.15;
+  };
+  const syncCursorStyle = () => {
+    if (!inputEl) return;
+    const st = useWalkModeStore.getState();
+    const hideCursor = st.active && st.freeLook && pointerInsideCanvas && !keys.slow;
+    inputEl.style.cursor = hideCursor ? "none" : "";
+  };
 
   const writePose = (force = false) => {
     const moved =
@@ -758,17 +1004,18 @@ function bindWalkSession(vp: ViewportApi): () => void {
       if (step.moved) writePose(true);
     }
 
-    // Crosshair raycast for Inspect / Measure / Weld tools
+    // Crosshair raycast for Inspect / Measure / Weld / Grind tools
     const { forward, right, up } = walkBasis(orientation);
     const needAimRay = st.activeTool !== "none" && vp.raycastWorld;
     let aimHit: WorldRayHit | null = null;
     if (needAimRay) {
-      const maxRange = st.activeTool === "weld" ? 6.0 : 80.0;
+      const maxRange =
+        st.activeTool === "weld" || st.activeTool === "grind" ? 6.0 : 80.0;
       aimHit = vp.raycastWorld!(eye, forward, maxRange);
     }
     lastCrosshairHit = aimHit;
 
-    // Update Three.js Welding Torch + Headlamp FX
+    // Update Three.js Welding Torch, Angle Grinder & Headlamp FX
     const fxRes = toolsFx.update({
       dt,
       nowS: now / 1000,
@@ -779,10 +1026,17 @@ function bindWalkSession(vp: ViewportApi): () => void {
       activeTool: st.activeTool,
       headlampOn: st.headlampOn,
       welding: st.activeTool === "weld" && lmbDown,
-      weldHit: st.activeTool === "weld" ? aimHit : null,
+      grinding: st.activeTool === "grind" && lmbDown,
+      aimHit,
     });
     if (fxRes.beadCount !== st.weldBeadCount) {
       st.setWeldBeadCount(fxRes.beadCount);
+    }
+    if (fxRes.cutCount !== st.cutHoleCount) {
+      st.setCutHoleCount(fxRes.cutCount);
+    }
+    if (fxRes.arcActive !== st.arcActive) {
+      st.setArcActive(fxRes.arcActive);
     }
 
     // Live Measure preview overlay
@@ -853,10 +1107,16 @@ function bindWalkSession(vp: ViewportApi): () => void {
   let prevNavMode = useWalkModeStore.getState().navigationMode;
   let prevRespawnVersion = useWalkModeStore.getState().respawnVersion;
   let prevClearWeldsVersion = useWalkModeStore.getState().clearWeldsVersion;
+  let prevClearCutsVersion = useWalkModeStore.getState().clearCutsVersion;
   let prevTool = useWalkModeStore.getState().activeTool;
   let prevMeasure = useWalkModeStore.getState().measure;
+  let prevFreeLook = useWalkModeStore.getState().freeLook;
   const unsubSessionStore = useWalkModeStore.subscribe((s) => {
     if (!s.active) return;
+    if (s.freeLook !== prevFreeLook) {
+      prevFreeLook = s.freeLook;
+      syncCursorStyle();
+    }
     if (s.navigationMode !== prevNavMode) {
       prevNavMode = s.navigationMode;
       if (s.navigationMode === "walk") {
@@ -877,6 +1137,10 @@ function bindWalkSession(vp: ViewportApi): () => void {
     if (s.clearWeldsVersion !== prevClearWeldsVersion) {
       prevClearWeldsVersion = s.clearWeldsVersion;
       toolsFx.clearWelds();
+    }
+    if (s.clearCutsVersion !== prevClearCutsVersion) {
+      prevClearCutsVersion = s.clearCutsVersion;
+      toolsFx.clearCuts();
     }
     if (s.activeTool !== prevTool) {
       if (prevTool === "measure" && s.activeTool !== "measure") {
@@ -918,8 +1182,10 @@ function bindWalkSession(vp: ViewportApi): () => void {
       case "Space":
         if (isWalkMode) {
           if (down && !ev.repeat) jumpBuffer = JUMP_BUFFER_SECONDS;
-        } else {
-          keys.up = down;
+        } else if (down && !ev.repeat && raycast) {
+          // Pressing Jump while in Fly mode switches directly back to Walk mode (gravity on!).
+          keys.up = false;
+          useWalkModeStore.getState().setNavigationMode("walk");
         }
         return true;
       case "KeyE":
@@ -959,92 +1225,97 @@ function bindWalkSession(vp: ViewportApi): () => void {
     // Allow plain Ctrl to crouch in walk mode, while letting Ctrl+combo shortcuts pass through.
     if (ev.ctrlKey && ev.code !== "ControlLeft" && ev.code !== "ControlRight") return;
 
+    const consumeKey = () => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation();
+    };
+
     if (ev.key === "Escape") {
       if (document.pointerLockElement) {
         document.exitPointerLock?.();
       } else {
         useWalkModeStore.getState().exit();
       }
-      ev.preventDefault();
-      ev.stopPropagation();
+      consumeKey();
       return;
     }
     if (!ev.repeat) {
       if (ev.code === "Digit1") {
         useWalkModeStore.getState().setActiveTool("none");
-        ev.preventDefault();
-        ev.stopPropagation();
+        consumeKey();
         return;
       }
       if (ev.code === "Digit2") {
         useWalkModeStore.getState().setActiveTool("inspect");
-        ev.preventDefault();
-        ev.stopPropagation();
+        consumeKey();
         return;
       }
       if (ev.code === "Digit3") {
         useWalkModeStore.getState().setActiveTool("measure");
-        ev.preventDefault();
-        ev.stopPropagation();
+        consumeKey();
         return;
       }
       if (ev.code === "Digit4") {
         useWalkModeStore.getState().setActiveTool("weld");
-        ev.preventDefault();
-        ev.stopPropagation();
+        consumeKey();
+        return;
+      }
+      if (ev.code === "Digit5") {
+        useWalkModeStore.getState().setActiveTool("grind");
+        consumeKey();
+        return;
+      }
+      if (ev.code === "KeyV") {
+        useWalkModeStore.getState().toggleWeldingMask();
+        consumeKey();
         return;
       }
       if (ev.code === "KeyH") {
         useWalkModeStore.getState().toggleHeadlamp();
-        ev.preventDefault();
-        ev.stopPropagation();
+        consumeKey();
         return;
       }
       if (ev.code === "KeyM") {
         const cur = useWalkModeStore.getState().freeLook;
         useWalkModeStore.getState().setFreeLook(!cur);
-        ev.preventDefault();
-        ev.stopPropagation();
+        consumeKey();
         return;
       }
       if (ev.code === "KeyX") {
         const st = useWalkModeStore.getState();
         if (st.activeTool === "measure") st.clearMeasure();
         else if (st.activeTool === "weld") st.requestClearWelds();
-        ev.preventDefault();
-        ev.stopPropagation();
+        else if (st.activeTool === "grind") st.requestClearCuts();
+        consumeKey();
         return;
       }
       if (ev.code === "KeyF") {
         if (raycast) useWalkModeStore.getState().toggleNavigationMode();
-        ev.preventDefault();
-        ev.stopPropagation();
+        consumeKey();
         return;
       }
       if (ev.code === "KeyR") {
         if (raycast) respawnToSafe();
-        ev.preventDefault();
-        ev.stopPropagation();
+        consumeKey();
         return;
       }
     }
     if (ev.key === "=" || ev.key === "+") {
       useWalkModeStore.getState().setSpeed(useWalkModeStore.getState().speed * WHEEL_SPEED_FACTOR);
-      ev.preventDefault();
-      ev.stopPropagation();
+      consumeKey();
       return;
     }
     if (ev.key === "-" || ev.key === "_") {
       useWalkModeStore.getState().setSpeed(useWalkModeStore.getState().speed / WHEEL_SPEED_FACTOR);
-      ev.preventDefault();
-      ev.stopPropagation();
+      consumeKey();
       return;
     }
     keys.sprint = ev.shiftKey;
     keys.slow = ev.altKey;
+    syncCursorStyle();
     if (setKey(ev, true)) {
-      ev.preventDefault();
-      ev.stopPropagation();
+      consumeKey();
       cancelSwoop();
       ensureLoop();
     }
@@ -1053,9 +1324,11 @@ function bindWalkSession(vp: ViewportApi): () => void {
   const onKeyUp = (ev: KeyboardEvent) => {
     keys.sprint = ev.shiftKey;
     keys.slow = ev.altKey;
+    syncCursorStyle();
     if (setKey(ev, false)) {
       ev.preventDefault();
       ev.stopPropagation();
+      ev.stopImmediatePropagation();
     }
   };
 
@@ -1067,8 +1340,6 @@ function bindWalkSession(vp: ViewportApi): () => void {
     pointerInsideCanvas = false;
     edgeTurnRate = 0;
   };
-
-  const inputEl = resolveInputElement(vp);
 
   const controls = getViewerRuntime().controls.current;
   const prevControlsEnabled = controls ? controls.enabled : true;
@@ -1113,12 +1384,14 @@ function bindWalkSession(vp: ViewportApi): () => void {
       hoverLastX = ev.clientX;
       hoverLastY = ev.clientY;
       edgeTurnRate = 0;
+      syncCursorStyle();
     };
     const onPointerLeave = () => {
       pointerInsideCanvas = false;
       hoverLastX = null;
       hoverLastY = null;
       edgeTurnRate = 0;
+      syncCursorStyle();
     };
 
     const onCanvasHoverMove = (ev: PointerEvent) => {
@@ -1129,14 +1402,16 @@ function bindWalkSession(vp: ViewportApi): () => void {
         hoverLastX = ev.clientX;
         hoverLastY = ev.clientY;
         edgeTurnRate = 0;
+        syncCursorStyle();
         return;
       }
       pointerInsideCanvas = true;
+      syncCursorStyle();
       if (hoverLastX !== null && hoverLastY !== null) {
         const dx = ev.clientX - hoverLastX;
         const dy = ev.clientY - hoverLastY;
         if (Math.abs(dx) < 250 && Math.abs(dy) < 250 && (dx !== 0 || dy !== 0)) {
-          orientation = applyLookDelta(orientation, dx, dy);
+          orientation = applyLookDelta(orientation, dx, dy, lookSensitivity());
           applyPoseNow();
         }
       }
@@ -1162,6 +1437,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
       const st = useWalkModeStore.getState();
       ev.stopPropagation();
       ev.stopImmediatePropagation();
+      focusViewportInput(vp);
 
       if (ev.button === 2 && st.activeTool === "measure") {
         st.clearMeasure();
@@ -1169,7 +1445,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
       }
 
       if (ev.button === 0) {
-        if (st.activeTool === "weld") {
+        if (st.activeTool === "weld" || st.activeTool === "grind") {
           lmbDown = true;
         } else if (st.activeTool === "measure") {
           handleMeasureClick(lastCrosshairHit);
@@ -1200,7 +1476,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
         dragged = true;
       }
       if (dx !== 0 || dy !== 0) {
-        orientation = applyLookDelta(orientation, dx, dy);
+        orientation = applyLookDelta(orientation, dx, dy, lookSensitivity());
         applyPoseNow();
       }
     };
@@ -1273,7 +1549,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
     if (!inputEl || document.pointerLockElement !== inputEl) return;
     if (Math.abs(ev.movementX) > 350 || Math.abs(ev.movementY) > 350) return;
     if (ev.movementX === 0 && ev.movementY === 0) return;
-    orientation = applyLookDelta(orientation, ev.movementX, ev.movementY);
+    orientation = applyLookDelta(orientation, ev.movementX, ev.movementY, lookSensitivity());
     applyPoseNow();
   };
 
@@ -1308,6 +1584,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
     document.removeEventListener("pointerlockchange", onPointerLockChange);
     document.removeEventListener("mousemove", onMouseMove);
     inputEl?.removeEventListener("wheel", onWheel, true);
+    if (inputEl) inputEl.style.cursor = "";
     if (inputEl && document.pointerLockElement === inputEl) {
       document.exitPointerLock?.();
     }
@@ -1360,7 +1637,7 @@ const WalkModeController: React.FC = () => {
   return (
     <>
       <PegmanDragOverlay />
-      <WalkReticleOverlay />
+      <WalkViewportOverlays />
     </>
   );
 };
