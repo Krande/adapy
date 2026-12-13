@@ -13,8 +13,11 @@
 import React, {useEffect, useMemo, useRef, useState, useSyncExternalStore} from "react";
 
 import {OverlayPortal} from "@/components/ui/OverlayPortal";
-import {subscribeSelection} from "@/viewport/api/viewportApi";
+import {onActiveViewportChange, subscribeSelection} from "@/viewport/api/viewportApi";
+import {useMeasureStore} from "@/state/measureStore";
+import {useOptionsStore} from "@/state/optionsStore";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
+import {useVisibilityStore} from "@/state/visibilityStore";
 
 import {MenuList, type MenuItemDef} from "./CommandPalette";
 import {CommandGlyph, CustomiseIcon} from "./commandIcons";
@@ -41,45 +44,111 @@ const safe = <T,>(f: (() => T) | undefined, fallback: T): T => {
   }
 };
 
+type ToolState = {reason: string | null; checked: boolean | undefined};
+
 /** What a tool shows now: greyed (and why) or not, pressed or not. */
-function toolState(c: RegisteredCommand): {reason: string | null; checked: boolean | undefined} {
+function toolState(c: RegisteredCommand): ToolState {
   return {reason: safe(c.disabledReason, null), checked: safe(c.checked, undefined)};
 }
 
+function computeToolSnapshot(
+  ids: readonly string[],
+  byId: ReadonlyMap<string, RegisteredCommand>,
+): {sig: string; states: Map<string, ToolState>} {
+  const states = new Map<string, ToolState>();
+  const parts: string[] = new Array(ids.length);
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    const c = byId.get(id);
+    if (!c) {
+      parts[i] = "";
+      continue;
+    }
+    const s = toolState(c);
+    states.set(id, s);
+    parts[i] = `${s.reason ?? ""}|${s.checked ?? ""}`;
+  }
+  return {sig: parts.join("\u0000"), states};
+}
+
 /**
- * Re-render when the state the tools show may have changed: what greys a
- * command or ticks a toggle lives in stores of every kind, so the rail asks
- * its tools again after a click or a key anywhere, when the selection, the
- * history or the layout changes, and once a second, and re-renders only when
- * an answer changed.
+ * Re-render when the state the tools show may have changed: subscribes to each
+ * shown command's `watch` hook plus the core UI stores (layout, selection,
+ * history, visibility, active viewport, options, measure), coalescing dirty
+ * checks into a single RAF with no permanent polling timer or global
+ * pointer/key listeners. Returns the computed per-tool state map and a manual
+ * `nudge` trigger (called after running a tool) so render never evaluates
+ * `toolState(c)` a second time.
  */
-function useToolStates(ids: readonly string[], byId: ReadonlyMap<string, RegisteredCommand>): void {
+function useToolStates(
+  ids: readonly string[],
+  byId: ReadonlyMap<string, RegisteredCommand>,
+): {states: ReadonlyMap<string, ToolState>; nudge: () => void} {
   const [, setSig] = useState("");
+  const snapRef = useRef<{
+    ids: readonly string[];
+    byId: ReadonlyMap<string, RegisteredCommand>;
+    sig: string;
+    states: Map<string, ToolState>;
+  } | null>(null);
   const read = useRef<() => string>(() => "");
-  read.current = () =>
-    ids
-      .map((id) => {
-        const c = byId.get(id);
-        if (!c) return "";
-        const s = toolState(c);
-        return `${s.reason ?? ""}|${s.checked ?? ""}`;
-      })
-      .join("\u0000");
+  read.current = () => {
+    const snap = computeToolSnapshot(ids, byId);
+    snapRef.current = {ids, byId, sig: snap.sig, states: snap.states};
+    return snap.sig;
+  };
+  const scheduleRef = useRef<() => void>(() => {});
   useEffect(() => {
-    const check = () => setSig(read.current());
-    check();
-    const later = () => window.setTimeout(check, 0);
-    window.addEventListener("pointerup", later, true);
-    window.addEventListener("keyup", later, true);
-    const subs = [layoutStore.subscribe(check), subscribeSelection(check), useViewerHistoryStore.subscribe(check)];
-    const tick = window.setInterval(check, 1000);
-    return () => {
-      window.removeEventListener("pointerup", later, true);
-      window.removeEventListener("keyup", later, true);
-      for (const off of subs) off();
-      window.clearInterval(tick);
+    let raf = 0;
+    let dead = false;
+    const check = () => {
+      if (dead) return;
+      setSig(read.current());
     };
-  }, []);
+    const schedule = () => {
+      if (dead || raf) return;
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        raf = window.requestAnimationFrame(() => {
+          raf = 0;
+          check();
+        });
+      } else {
+        check();
+      }
+    };
+    scheduleRef.current = schedule;
+    check();
+    const subs: (() => void)[] = [
+      layoutStore.subscribe(schedule),
+      subscribeSelection(schedule),
+      useViewerHistoryStore.subscribe(schedule),
+      useVisibilityStore.subscribe(schedule),
+      onActiveViewportChange(schedule),
+      useOptionsStore.subscribe(schedule),
+      useMeasureStore.subscribe(schedule),
+    ];
+    for (const id of ids) {
+      const c = byId.get(id);
+      if (c?.watch) {
+        try {
+          subs.push(c.watch(schedule));
+        } catch {
+          // ignore faulty plugin watch hook
+        }
+      }
+    }
+    return () => {
+      dead = true;
+      if (raf) window.cancelAnimationFrame(raf);
+      for (const off of subs) off();
+    };
+  }, [ids, byId]);
+
+  if (!snapRef.current || snapRef.current.ids !== ids || snapRef.current.byId !== byId) {
+    const snap = computeToolSnapshot(ids, byId);
+    snapRef.current = {ids, byId, sig: snap.sig, states: snap.states};
+  }
+  return {states: snapRef.current.states, nudge: () => scheduleRef.current()};
 }
 
 /** Run a command offered now: a registered one through `runCommand`, core's panel and mode commands directly. */
@@ -108,7 +177,7 @@ export function ToolRail({shell, config}: ToolRailProps) {
   const byId = useCommandMap();
   // Only the tools the active mode offers (`CommandSpec.modes`), in the user's order; the rail keeps its width.
   const shown = useMemo(() => tidyRail(list, (id) => byId.has(id) && inActiveMode(byId.get(id)!)), [list, byId]);
-  useToolStates(shown, byId);
+  const {states, nudge} = useToolStates(shown, byId);
   const [menuAt, setMenuAt] = useState<{x: number; y: number; tool: string | null} | null>(null);
   const customisable = config.customisable !== false;
 
@@ -127,7 +196,7 @@ export function ToolRail({shell, config}: ToolRailProps) {
       {shown.map((id, i) => {
         if (isRailSeparator(id)) return <span key={`sep${i}`} role="separator" className="my-1 h-px w-6 shrink-0 bg-[var(--ada-window-border,#374151)]" />;
         const c = byId.get(id)!;
-        const {reason, checked} = toolState(c);
+        const {reason, checked} = states.get(id) ?? toolState(c);
         const chord = commandChord(c);
         return (
           <button
@@ -140,7 +209,10 @@ export function ToolRail({shell, config}: ToolRailProps) {
             title={reason ? `${c.label}: ${reason}` : chord ? `${c.label} (${chord})` : c.label}
             className={toolButton(!!checked, !!reason)}
             onClick={() => {
-              if (!reason) runTool(c);
+              if (!reason) {
+                runTool(c);
+                nudge();
+              }
             }}
           >
             <CommandGlyph icon={c.icon} label={c.label} />

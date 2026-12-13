@@ -16,8 +16,9 @@
 // row each kills frame budget. ``@tanstack/react-virtual`` windows the
 // scroll, keeping the header sticky and only mounting visible rows.
 
-import React, {useEffect, useMemo, useRef, useState, useSyncExternalStore} from "react";
+import React, {useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore} from "react";
 import {useVirtualizer} from "@tanstack/react-virtual";
+import {useShallow} from "zustand/react/shallow";
 
 import {isMirroredWindow} from "@/layout/sceneActions";
 import {useMainWindowLive, windowBus} from "@/layout/windows";
@@ -51,8 +52,15 @@ export default function SimulationDataInfoPanel() {
 // ── Streaming-FEA: nodal table ────────────────────────────────────────
 
 const FeaNodalDataPanel: React.FC = () => {
-    const {manifest, sourceName, fieldName, reduction, stepIndex} =
-        useFeaAnimationStore();
+    const {manifest, sourceName, fieldName, reduction, stepIndex} = useFeaAnimationStore(
+        useShallow((s) => ({
+            manifest: s.manifest,
+            sourceName: s.sourceName,
+            fieldName: s.fieldName,
+            reduction: s.reduction,
+            stepIndex: s.stepIndex,
+        })),
+    );
     const scope = useScopeStore((s) => s.current);
 
     const activeField = useMemo<FeaManifestField | null>(() => {
@@ -255,6 +263,7 @@ const FeaNodalTable: React.FC<{
     // to asc on that column. Filter is a substring match on the
     // 1-based node id rendered as a decimal string.
     const [filter, setFilter] = useState("");
+    const deferredFilter = useDeferredValue(filter);
     const [sort, setSort] = useState<{col: number; dir: "asc" | "desc"} | null>(null);
 
     // Sort/filter pipeline. Both produce a list of source-row
@@ -263,8 +272,8 @@ const FeaNodalTable: React.FC<{
     // a step change (which swaps stepValues) re-sorts but a filter
     // keystroke doesn't re-fetch.
     const visibleRowIndices = useMemo<Int32Array>(
-        () => tableRowIndices(n_points, filter, sort, stepValues, n_components, isVector),
-        [n_points, filter, sort, stepValues, n_components, isVector],
+        () => tableRowIndices(n_points, deferredFilter, sort, stepValues, n_components, isVector),
+        [n_points, deferredFilter, sort, stepValues, n_components, isVector],
     );
 
     const parentRef = useRef<HTMLDivElement | null>(null);
@@ -301,6 +310,8 @@ const FeaNodalTable: React.FC<{
             }
         }
         if (pos < 0) {
+            // Wait for a deferred filter update before deciding the target is hidden.
+            if (filter !== deferredFilter) return;
             // Filter hides the target. Drop it and re-run on the
             // next render — the cleared filter will produce a fresh
             // visibleRowIndices that contains the row.
@@ -311,7 +322,7 @@ const FeaNodalTable: React.FC<{
         rowVirtualizer.scrollToIndex(pos, {align: "center"});
         setActiveNodeId(goToTarget.id);
         setGoToTarget(null);
-    }, [goToTarget, visibleRowIndices, n_points, filter,
+    }, [goToTarget, visibleRowIndices, n_points, filter, deferredFilter,
         rowVirtualizer, setActiveNodeId, setGoToTarget]);
 
     const onHeaderClick = (col: number) => {
@@ -819,11 +830,16 @@ const FeaHistoryTable: React.FC<{
     times: number[];
     values: number[];
 }> = ({times, values}) => {
-    // The series array is short by construction (a few hundred frames
-    // at most for typical analyses), so no virtualization — a plain
-    // overflow-y-auto with a capped height keeps it light.
+    const parentRef = useRef<HTMLDivElement | null>(null);
+    const rowVirtualizer = useVirtualizer({
+        count: times.length,
+        getScrollElement: () => parentRef.current,
+        estimateSize: () => ROW_HEIGHT_PX,
+        overscan: 16,
+    });
     return (
         <div
+            ref={parentRef}
             className="border border-gray-200 rounded-sm bg-white overflow-auto"
             style={{maxHeight: 160}}
         >
@@ -834,20 +850,29 @@ const FeaHistoryTable: React.FC<{
                 <div className="px-2 py-1 border-r border-gray-300">Time</div>
                 <div className="px-2 py-1">Value</div>
             </div>
-            {times.map((t, i) => (
-                <div
-                    key={i}
-                    className="grid text-xs font-mono text-gray-800 odd:bg-white even:bg-gray-50"
-                    style={{gridTemplateColumns: "minmax(80px, 1fr) minmax(120px, 2fr)"}}
-                >
-                    <div className="px-2 py-0.5 border-b border-r border-gray-200 truncate">
-                        {fmt(t)}
-                    </div>
-                    <div className="px-2 py-0.5 border-b border-gray-200 truncate">
-                        {fmt(values[i])}
-                    </div>
-                </div>
-            ))}
+            <div style={{height: rowVirtualizer.getTotalSize(), position: "relative"}}>
+                {rowVirtualizer.getVirtualItems().map((vRow) => {
+                    const i = vRow.index;
+                    return (
+                        <div
+                            key={i}
+                            className={`absolute left-0 right-0 grid text-xs font-mono text-gray-800 ${i % 2 === 0 ? "bg-white" : "bg-gray-50"}`}
+                            style={{
+                                top: vRow.start,
+                                height: vRow.size,
+                                gridTemplateColumns: "minmax(80px, 1fr) minmax(120px, 2fr)",
+                            }}
+                        >
+                            <div className="px-2 py-0.5 border-b border-r border-gray-200 truncate">
+                                {fmt(times[i])}
+                            </div>
+                            <div className="px-2 py-0.5 border-b border-gray-200 truncate">
+                                {fmt(values[i])}
+                            </div>
+                        </div>
+                    );
+                })}
+            </div>
         </div>
     );
 };

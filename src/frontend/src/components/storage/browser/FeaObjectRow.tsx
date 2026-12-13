@@ -28,7 +28,7 @@ export interface FeaObjectRowProps {
   indentLevel: number;
   isSelected: boolean;
   onSelectToggle: (name: string, shiftKey?: boolean) => void;
-  menuItems: KebabMenuItem[];
+  menuItems: KebabMenuItem[] | (() => KebabMenuItem[]);
   onOpenContextMenu?: (e: { clientX: number; clientY: number; preventDefault?: () => void; stopPropagation?: () => void }) => void;
   rowKey?: string;
   focused?: boolean;
@@ -205,7 +205,7 @@ const FeaObjectRow: React.FC<FeaObjectRowProps> = ({
               {formatRelative(f.lastModified)}
             </span>
           )}
-          {menuItems.length > 0 && (
+          {(typeof menuItems === "function" || menuItems.length > 0) && (
             <span onClick={(e) => e.stopPropagation()}>
               <RowKebabMenu
                 ariaLabel={`Actions for ${displayName}`}

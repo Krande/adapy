@@ -10,8 +10,6 @@ import "./app.css";
 import "./utils/openedByRunLink";
 import { createRoot } from "react-dom/client";
 import React from "react";
-import { initWebSocket } from "./utils/websocket/initWebSocket";
-import { load_base64_model } from "./utils/scene/handlers/update_scene_from_message";
 import { runtime } from "@/runtime/config";
 import ErrorBoundary from "./components/common/ErrorBoundary";
 import { UiShellHost, loadPlugins } from "@/plugins";
@@ -40,11 +38,13 @@ window.addEventListener("vite:preloadError", (event) => {
 // This also registers the built-in UI shell that `UiShellHost` mounts below.
 loadPlugins();
 
-// start websocket here
-initWebSocket();
+// Start websocket / REST transport lazily so flatbuffer/message handlers stay off the critical startup path.
+if (!runtime.websocketDeactivated()) {
+  void import("./utils/websocket/initWebSocket").then((m) => m.initWebSocket());
+}
 
 if (runtime.b64Gltf()) {
-  load_base64_model();
+  void import("./utils/scene/handlers/update_scene_from_message").then((m) => m.load_base64_model());
 } else {
   console.log("B64GLTF not attached.");
 }

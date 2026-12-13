@@ -414,9 +414,14 @@ export const FeaRunSelector: React.FC = () => {
                 type="checkbox"
                 checked={ov.visible}
                 onChange={(e) => {
-                  const next = { ...ov, visible: e.target.checked };
-                  useFeaCompareStore.getState().updateOverlayRun(ov.id, { visible: e.target.checked });
-                  void loadOverlayHelpers().then((m) => m.mountOrUpdateOverlayRun(next));
+                  const visible = e.target.checked;
+                  const next = { ...ov, visible };
+                  useFeaCompareStore.getState().updateOverlayRun(ov.id, { visible });
+                  void loadOverlayHelpers().then((m) => {
+                    if (!m.setOverlayRunAppearance(ov.id, { visible })) {
+                      void m.mountOrUpdateOverlayRun(next);
+                    }
+                  });
                 }}
                 title="Show / hide in scene"
               />
@@ -433,7 +438,11 @@ export const FeaRunSelector: React.FC = () => {
                   const opacity = Number(e.target.value);
                   const next = { ...ov, opacity };
                   useFeaCompareStore.getState().updateOverlayRun(ov.id, { opacity });
-                  void loadOverlayHelpers().then((m) => m.mountOrUpdateOverlayRun(next));
+                  void loadOverlayHelpers().then((m) => {
+                    if (!m.setOverlayRunAppearance(ov.id, { opacity })) {
+                      void m.mountOrUpdateOverlayRun(next);
+                    }
+                  });
                 }}
                 className="w-12 accent-cyan-400"
                 title={`Opacity: ${Math.round(ov.opacity * 100)}%`}

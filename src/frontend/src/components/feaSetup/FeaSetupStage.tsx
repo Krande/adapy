@@ -41,9 +41,25 @@ export default function FeaSetupStage() {
 
   useEffect(() => {
     let stage: HTMLDivElement | null = null;
-    const place = () => {
+    let timer: number | null = null;
+    let observer: MutationObserver | null = null;
+    const stopWatching = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+    };
+    const place = (): boolean => {
       const area = studioViewArea();
-      if (!area || stage?.parentElement === area) return;
+      if (!area) return false;
+      if (stage?.parentElement === area) {
+        stopWatching();
+        return true;
+      }
       stage?.remove();
       stage = document.createElement("div");
       stage.dataset.feaSetupStage = "true";
@@ -51,11 +67,21 @@ export default function FeaSetupStage() {
       if (getComputedStyle(area).position === "static") area.style.position = "relative";
       area.appendChild(stage);
       setHost(stage);
+      stopWatching();
+      return true;
     };
-    place();
-    const timer = window.setInterval(place, 400);
+    if (!place()) {
+      if (typeof MutationObserver !== "undefined" && document.body) {
+        observer = new MutationObserver(() => {
+          place();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+      } else {
+        timer = window.setInterval(place, 400);
+      }
+    }
     return () => {
-      window.clearInterval(timer);
+      stopWatching();
       stage?.remove();
       setHost(null);
     };

@@ -28,13 +28,9 @@ import SceneInfoBox from "@/components/info_box_scene/SceneInfoBox";
 import SceneBody from "@/components/info_box_scene/SceneBody";
 import { WebsocketStatusBody, WebsocketStatusBox } from "@/components/WebsocketStatusMenu";
 import SimulationControls, { CORE_TAB_LAYOUT, SimulationBody } from "@/components/simulation/SimulationControls";
-import SimulationDataInfoPanel from "@/components/simulation/SimulationDataInfoPanel";
-import ConnectionBuilderPanel, { ConnectionBuilderPanelContent } from "@/components/component_view/ConnectionBuilderPanel";
 import ConsolePanel, { ConsoleBody } from "@/components/console/ConsolePanel";
 import CompileLogPanel, { CompileLogBody } from "@/components/compile/CompileLogPanel";
 import RunConsole, { RunConsoleBody } from "@/components/simulations/RunConsole";
-import CellBuilderPanel, { CellBuilderBody } from "@/components/viewer/CellBuilderPanel";
-import { ComponentListBody, ComponentListPanel } from "@/components/viewer/cellbuilder/panel/ComponentList";
 
 import { CORE_PANEL_IDS } from "./corePanels";
 import type { PanelId, PanelProps } from "./panel";
@@ -77,12 +73,8 @@ export const CLASSIC_PANEL_COMPONENTS: Readonly<Record<PanelId, React.ComponentT
   [CORE_PANEL_IDS.scene]: asBody(SceneInfoBox),
   [CORE_PANEL_IDS.wsStatus]: asBody(WebsocketStatusBox),
   [CORE_PANEL_IDS.simulation]: asBody(SimulationControls),
-  [CORE_PANEL_IDS.feaTable]: asBody(SimulationDataInfoPanel),
-  [CORE_PANEL_IDS.componentControls]: asBody(ConnectionBuilderPanel),
   [CORE_PANEL_IDS.console]: asBody(ConsolePanel),
   [CORE_PANEL_IDS.compileLog]: asBody(CompileLogPanel),
-  [CORE_PANEL_IDS.cellbuilder]: asBody(CellBuilderPanel),
-  [CORE_PANEL_IDS.componentList]: asBody(ComponentListPanel),
   [CORE_PANEL_IDS.runConsole]: asBody(RunConsole),
 };
 
@@ -95,12 +87,8 @@ export const CLASSIC_PANEL_CONTENTS: Readonly<Record<PanelId, React.ComponentTyp
   [CORE_PANEL_IDS.scene]: withOptions(SceneBody),
   [CORE_PANEL_IDS.wsStatus]: withOptions(WebsocketStatusBody),
   [CORE_PANEL_IDS.simulation]: withOptions(SimulationBody),
-  [CORE_PANEL_IDS.feaTable]: withOptions(SimulationDataInfoPanel),
-  [CORE_PANEL_IDS.componentControls]: asBody(ConnectionBuilderPanelContent),
   [CORE_PANEL_IDS.console]: asBody(ConsoleBody),
   [CORE_PANEL_IDS.compileLog]: asBody(CompileLogBody),
-  [CORE_PANEL_IDS.cellbuilder]: withOptions(CellBuilderBody),
-  [CORE_PANEL_IDS.componentList]: asBody(ComponentListBody),
   [CORE_PANEL_IDS.runConsole]: asBody(RunConsoleBody),
 };
 
@@ -142,6 +130,10 @@ const LAZY_BODIES: Readonly<Record<PanelId, Loader>> = {
   [CORE_PANEL_IDS.partition]: () => import("@/components/partition/PartitionPanel").then((m) => asBody(m.default)),
   [CORE_PANEL_IDS.partitionQuery]: () => import("@/components/partition/QueryPanel").then((m) => asBody(m.default)),
   [CORE_PANEL_IDS.feaSetup]: () => import("@/components/feaSetup/FeaSetupPanel").then((m) => asBody(m.default)),
+  [CORE_PANEL_IDS.feaTable]: () => import("@/components/simulation/SimulationDataInfoPanel").then((m) => asBody(m.default)),
+  [CORE_PANEL_IDS.componentControls]: () => import("@/components/component_view/ConnectionBuilderPanel").then((m) => asBody(m.default)),
+  [CORE_PANEL_IDS.cellbuilder]: () => import("@/components/viewer/CellBuilderPanel").then((m) => asBody(m.default)),
+  [CORE_PANEL_IDS.componentList]: () => import("@/components/viewer/cellbuilder/panel/ComponentList").then((m) => asBody(m.ComponentListPanel)),
 };
 
 const LAZY_CONTENTS: Readonly<Record<PanelId, Loader>> = {
@@ -163,6 +155,10 @@ const LAZY_CONTENTS: Readonly<Record<PanelId, Loader>> = {
   [CORE_PANEL_IDS.partition]: () => import("@/components/partition/PartitionPanel").then((m) => asBody(m.default)),
   [CORE_PANEL_IDS.partitionQuery]: () => import("@/components/partition/QueryPanel").then((m) => asBody(m.default)),
   [CORE_PANEL_IDS.feaSetup]: () => import("@/components/feaSetup/FeaSetupPanel").then((m) => asBody(m.default)),
+  [CORE_PANEL_IDS.feaTable]: () => import("@/components/simulation/SimulationDataInfoPanel").then((m) => withOptions(m.default)),
+  [CORE_PANEL_IDS.componentControls]: () => import("@/components/component_view/ConnectionBuilderPanel").then((m) => asBody(m.ConnectionBuilderPanelContent)),
+  [CORE_PANEL_IDS.cellbuilder]: () => import("@/components/viewer/CellBuilderPanel").then((m) => withOptions(m.CellBuilderBody)),
+  [CORE_PANEL_IDS.componentList]: () => import("@/components/viewer/cellbuilder/panel/ComponentList").then((m) => asBody(m.ComponentListBody)),
 };
 
 /**
