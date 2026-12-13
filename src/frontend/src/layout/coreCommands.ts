@@ -532,7 +532,7 @@ export function coreCommandSpecs(): CommandSpec[] {
       id: ID.walkMode,
       label: "Walk mode (first person)",
       group: "View",
-      keywords: ["first person", "fps", "walk", "fly", "wasd", "navigate"],
+      keywords: ["first person", "first-person", "fps", "walk", "fly", "pegman", "street view", "wasd", "navigate"],
       checked: () => useWalkModeStore.getState().active,
       watch: (onChange) => useWalkModeStore.subscribe(onChange),
       disabledReason: noViewport,

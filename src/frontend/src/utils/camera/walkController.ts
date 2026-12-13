@@ -29,8 +29,58 @@ export const MAX_PITCH = (89 * Math.PI) / 180;
 export const LOOK_DISTANCE = 1.0;
 export const SPRINT_FACTOR = 3.0;
 export const SLOW_FACTOR = 0.25;
-/** Default standing eye height above a dropped-on surface (metres). */
+/** Default standing eye height above a surface (metres). */
 export const WALK_EYE_HEIGHT = 1.7;
+/** Unreal-Engine-style character physics constants (SI units: metres, seconds). */
+export const WALK_GRAVITY = 9.81;
+export const WALK_JUMP_VELOCITY = 5.2;
+export const WALK_STEP_HEIGHT = 0.55;
+export const WALK_STEP_DOWN = 0.35;
+export const WALK_CAPSULE_RADIUS = 0.3;
+export const WALK_COYOTE_TIME = 0.12;
+export const WALK_MAX_FALL_SPEED = 45.0;
+export const WALK_MIN_FLOOR_DOT = 0.45;
+export const WALK_FOOT_SAMPLE_RADIUS = 0.14;
+
+export interface WalkRayHit {
+  distance: number;
+  point: readonly [number, number, number];
+  normal: readonly [number, number, number];
+}
+
+export type WalkRaycastFn = (
+  origin: Vec3,
+  direction: Vec3,
+  maxDistance: number,
+) => WalkRayHit | null;
+
+export interface CharacterState {
+  feet: Vec3;
+  verticalVel: number;
+  grounded: boolean;
+  coyoteTimer: number;
+  lastSafeFeet: Vec3;
+}
+
+export function createCharacterState(
+  eye: readonly [number, number, number],
+  upVec: readonly [number, number, number],
+  grounded = false,
+): CharacterState {
+  const up = normalize(upVec);
+  const feet: Vec3 = [
+    eye[0] - up[0] * WALK_EYE_HEIGHT,
+    eye[1] - up[1] * WALK_EYE_HEIGHT,
+    eye[2] - up[2] * WALK_EYE_HEIGHT,
+  ];
+  return {
+    feet,
+    verticalVel: 0,
+    grounded,
+    coyoteTimer: grounded ? WALK_COYOTE_TIME : 0,
+    lastSafeFeet: [...feet],
+  };
+}
 
 function normalize(v: readonly [number, number, number]): Vec3 {
   const len = Math.hypot(v[0], v[1], v[2]);
@@ -181,10 +231,10 @@ export function stepWalkPose(
 export function defaultWalkSpeedForBounds(
   bounds: readonly [number, number, number, number, number, number] | null,
 ): number {
-  if (!bounds) return 3.0;
+  if (!bounds) return 5.0;
   const diag = Math.hypot(bounds[3] - bounds[0], bounds[4] - bounds[1], bounds[5] - bounds[2]);
-  if (!Number.isFinite(diag) || diag <= 0) return 3.0;
-  return clampWalkSpeed(Math.min(12.0, Math.max(1.5, Math.round(diag * 0.08 * 10) / 10)));
+  if (!Number.isFinite(diag) || diag <= 0) return 5.0;
+  return clampWalkSpeed(Math.min(15.0, Math.max(5.0, Math.round(diag * 0.08 * 10) / 10)));
 }
 
 /** Project `v` onto the horizontal plane perpendicular to unit `up`, normalized, or null if degenerate. */
@@ -213,12 +263,28 @@ export function pegmanDropPose(
   upVec: readonly [number, number, number],
   modelBounds: readonly [number, number, number, number, number, number] | null = null,
   eyeHeight: number = WALK_EYE_HEIGHT,
+  hitNormal: readonly [number, number, number] | null = null,
 ): { eye: Vec3; target: Vec3 } {
   const up = normalize(upVec);
+  // If dropped onto a steep/vertical wall, nudge feet slightly off the wall so the camera never clips inside it.
+  let baseX = hitWorld[0];
+  let baseY = hitWorld[1];
+  let baseZ = hitWorld[2];
+  if (hitNormal) {
+    const n = normalize(hitNormal);
+    if (dot(n, up) < WALK_MIN_FLOOR_DOT) {
+      const push = horizontalDirection(n, up);
+      if (push) {
+        baseX += push[0] * (WALK_CAPSULE_RADIUS + 0.05);
+        baseY += push[1] * (WALK_CAPSULE_RADIUS + 0.05);
+        baseZ += push[2] * (WALK_CAPSULE_RADIUS + 0.05);
+      }
+    }
+  }
   const eye: Vec3 = [
-    hitWorld[0] + up[0] * eyeHeight,
-    hitWorld[1] + up[1] * eyeHeight,
-    hitWorld[2] + up[2] * eyeHeight,
+    baseX + up[0] * eyeHeight,
+    baseY + up[1] * eyeHeight,
+    baseZ + up[2] * eyeHeight,
   ];
 
   // 1) Horizontal direction from overview camera to the dropped surface point
@@ -318,4 +384,342 @@ export function pegmanDropOverlayGeometry(
   const stemSegments = new Float32Array([cx, cy, cz, ex, ey, ez]);
   const eyePoint = new Float32Array([ex, ey, ez]);
   return { ringSegments: ring, stemSegments, eyePoint };
+}
+
+/**
+ * Step Unreal-Engine-style first-person character physics for one frame `dt`:
+ * - Horizontal WASD/Arrow movement with multi-height wall collision & smooth wall sliding
+ *   (clears low stiffeners/curbs up to `WALK_STEP_HEIGHT`, passes cleanly through door openings).
+ * - Jumping with Space (includes brief coyote time right after stepping off an edge).
+ * - Gravity & falling when walking off deck edges, landing cleanly on lower decks via a swept
+ *   anti-tunneling downward cast + foot-perimeter fallback across thin plate seams.
+ * - Overhead ceiling collision when jumping under a deck.
+ */
+export function stepCharacterWalk(
+  state: CharacterState,
+  orientation: WalkOrientation,
+  keys: WalkKeys,
+  jumpRequested: boolean,
+  dt: number,
+  speed: number,
+  raycast: WalkRaycastFn,
+): { state: CharacterState; eye: Vec3; target: Vec3; jumped: boolean } {
+  const clampedDt = Math.min(Math.max(dt, 0), 0.05);
+  const { forward, horizForward, right, up } = walkBasis(orientation);
+
+  let fx = state.feet[0];
+  let fy = state.feet[1];
+  let fz = state.feet[2];
+
+  // 1) Horizontal movement + wall collision / sliding (2 passes handle interior corners smoothly).
+  const fInput = (keys.forward ? 1 : 0) - (keys.backward ? 1 : 0);
+  const rInput = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+  let hx = horizForward[0] * fInput + right[0] * rInput;
+  let hy = horizForward[1] * fInput + right[1] * rInput;
+  let hz = horizForward[2] * fInput + right[2] * rInput;
+  const hMag = Math.hypot(hx, hy, hz);
+
+  if (hMag > 1e-9 && clampedDt > 0) {
+    const mult = keys.sprint ? SPRINT_FACTOR : keys.slow ? SLOW_FACTOR : 1.0;
+    const totalDist = speed * mult * clampedDt;
+    let remX = (hx / hMag) * totalDist;
+    let remY = (hy / hMag) * totalDist;
+    let remZ = (hz / hMag) * totalDist;
+
+    const wallProbeHeights = [0.75, 1.35];
+    for (let pass = 0; pass < 2; pass++) {
+      const remDist = Math.hypot(remX, remY, remZ);
+      if (remDist < 1e-5) break;
+      const dirX = remX / remDist;
+      const dirY = remY / remDist;
+      const dirZ = remZ / remDist;
+      // Cast slightly further than the capsule radius so grazing-angle walls are still detected
+      // before our perpendicular distance drops below `WALK_CAPSULE_RADIUS`.
+      const probeDist = remDist + WALK_CAPSULE_RADIUS * 2.5;
+
+      let closestWall: { hit: WalkRayHit; wn: Vec3; cosInto: number; perpDist: number; safeDist: number } | null = null;
+      for (let hIdx = 0; hIdx < wallProbeHeights.length; hIdx++) {
+        const h = wallProbeHeights[hIdx];
+        const hit = raycast(
+          [fx + up[0] * h, fy + up[1] * h, fz + up[2] * h],
+          [dirX, dirY, dirZ],
+          probeDist,
+        );
+        if (!hit) continue;
+        // Steep surface (bulkhead / wall / equipment side): treat as solid blocker.
+        if (Math.abs(dot(hit.normal, up)) < WALK_MIN_FLOOR_DOT) {
+          const wn = horizontalDirection(hit.normal, up);
+          if (!wn) continue;
+          const cosInto = -(dirX * wn[0] + dirY * wn[1] + dirZ * wn[2]);
+          if (cosInto <= 1e-4) continue;
+          const perpDist = hit.distance * cosInto;
+          const perpAfter = perpDist - remDist * cosInto;
+          if (perpAfter >= WALK_CAPSULE_RADIUS) continue;
+          const safeDist = Math.max(0, (perpDist - WALK_CAPSULE_RADIUS - 1e-3) / cosInto);
+          if (!closestWall || safeDist < closestWall.safeDist) {
+            closestWall = { hit, wn, cosInto, perpDist, safeDist };
+          }
+        }
+      }
+
+      if (!closestWall) {
+        fx += remX;
+        fy += remY;
+        fz += remZ;
+        break;
+      }
+
+      // Advance up to perpendicular capsule clearance in front of the wall, then slide along it.
+      const { wn, safeDist } = closestWall;
+      fx += dirX * safeDist;
+      fy += dirY * safeDist;
+      fz += dirZ * safeDist;
+
+      const leftDist = Math.max(0, remDist - safeDist);
+      if (leftDist < 1e-5) break;
+
+      const lx = dirX * leftDist;
+      const ly = dirY * leftDist;
+      const lz = dirZ * leftDist;
+      const intoWall = lx * wn[0] + ly * wn[1] + lz * wn[2];
+      if (intoWall < 0) {
+        remX = lx - wn[0] * intoWall;
+        remY = ly - wn[1] * intoWall;
+        remZ = lz - wn[2] * intoWall;
+      } else {
+        break;
+      }
+    }
+  }
+
+  // 2) Jump & coyote time
+  const wasGrounded = state.grounded;
+  let verticalVel = state.verticalVel;
+  let grounded = wasGrounded;
+  let coyoteTimer = wasGrounded ? WALK_COYOTE_TIME : Math.max(0, state.coyoteTimer - clampedDt);
+  let lastSafeFeet: Vec3 = [...state.lastSafeFeet];
+  let jumped = false;
+
+  if (jumpRequested && (wasGrounded || coyoteTimer > 0)) {
+    verticalVel = WALK_JUMP_VELOCITY;
+    grounded = false;
+    coyoteTimer = 0;
+    jumped = true;
+  }
+
+  // 3) Gravity
+  if (clampedDt > 0) {
+    verticalVel = Math.max(-WALK_MAX_FALL_SPEED, verticalVel - WALK_GRAVITY * clampedDt);
+  }
+  const dyUp = verticalVel * clampedDt;
+
+  // 4) Vertical travel: ceiling bump when rising, swept ground cast when standing/falling.
+  if (dyUp > 0) {
+    const headBase: Vec3 = [
+      fx + up[0] * (WALK_EYE_HEIGHT - 0.1),
+      fy + up[1] * (WALK_EYE_HEIGHT - 0.1),
+      fz + up[2] * (WALK_EYE_HEIGHT - 0.1),
+    ];
+    const ceilHit = raycast(headBase, up, dyUp + 0.25);
+    if (ceilHit) {
+      const clear = Math.max(0, ceilHit.distance - 0.25);
+      fx += up[0] * clear;
+      fy += up[1] * clear;
+      fz += up[2] * clear;
+      verticalVel = 0;
+    } else {
+      fx += up[0] * dyUp;
+      fy += up[1] * dyUp;
+      fz += up[2] * dyUp;
+    }
+    grounded = false;
+  } else {
+    const downDir: Vec3 = [-up[0], -up[1], -up[2]];
+    const castDist =
+      wasGrounded && !jumped
+        ? WALK_STEP_HEIGHT + WALK_STEP_DOWN
+        : WALK_STEP_HEIGHT + -dyUp + 0.08;
+
+    const probeGround = (ox: number, oy: number, oz: number): WalkRayHit | null => {
+      const h = raycast(
+        [ox + up[0] * WALK_STEP_HEIGHT, oy + up[1] * WALK_STEP_HEIGHT, oz + up[2] * WALK_STEP_HEIGHT],
+        downDir,
+        castDist,
+      );
+      return h && dot(h.normal, up) >= WALK_MIN_FLOOR_DOT ? h : null;
+    };
+
+    let groundHit = probeGround(fx, fy, fz);
+    // If the center foot ray slips into a narrow seam between deck plates, probe a small foot circle.
+    if (!groundHit) {
+      const r = WALK_FOOT_SAMPLE_RADIUS;
+      const offsets: readonly [number, number][] = [
+        [r, 0],
+        [-r, 0],
+        [0, r],
+        [0, -r],
+      ];
+      for (let i = 0; i < offsets.length; i++) {
+        const [of, or] = offsets[i];
+        const cand = probeGround(
+          fx + horizForward[0] * of + right[0] * or,
+          fy + horizForward[1] * of + right[1] * or,
+          fz + horizForward[2] * of + right[2] * or,
+        );
+        if (cand && (!groundHit || cand.distance < groundHit.distance)) {
+          groundHit = cand;
+        }
+      }
+    }
+
+    if (groundHit) {
+      const elevDelta = WALK_STEP_HEIGHT - groundHit.distance;
+      if ((wasGrounded && !jumped) || elevDelta >= dyUp - 0.05) {
+        fx += up[0] * elevDelta;
+        fy += up[1] * elevDelta;
+        fz += up[2] * elevDelta;
+        verticalVel = 0;
+        grounded = true;
+        coyoteTimer = WALK_COYOTE_TIME;
+        lastSafeFeet = [fx, fy, fz];
+      } else {
+        fx += up[0] * dyUp;
+        fy += up[1] * dyUp;
+        fz += up[2] * dyUp;
+        grounded = false;
+      }
+    } else {
+      fx += up[0] * dyUp;
+      fy += up[1] * dyUp;
+      fz += up[2] * dyUp;
+      grounded = false;
+    }
+  }
+
+  const nextFeet: Vec3 = [fx, fy, fz];
+  const eye: Vec3 = [
+    fx + up[0] * WALK_EYE_HEIGHT,
+    fy + up[1] * WALK_EYE_HEIGHT,
+    fz + up[2] * WALK_EYE_HEIGHT,
+  ];
+  const target: Vec3 = [
+    eye[0] + forward[0] * LOOK_DISTANCE,
+    eye[1] + forward[1] * LOOK_DISTANCE,
+    eye[2] + forward[2] * LOOK_DISTANCE,
+  ];
+
+  return {
+    state: {
+      feet: nextFeet,
+      verticalVel,
+      grounded,
+      coyoteTimer,
+      lastSafeFeet,
+    },
+    eye,
+    target,
+    jumped,
+  };
+}
+
+/**
+ * Pick a standing spawn pose when the user clicks the Walk button directly (without dragging Pegman):
+ * 1) If already hovering just above a walkable deck (< 3.5 m below the camera), drop straight onto it.
+ * 2) Else cast along the camera center view ray — if it hits a walkable deck, land there.
+ * 3) Else cast straight down from the camera.
+ * 4) Else cast straight down from above the model's bounding-box center (plus small offsets in case
+ *    there is a central hatch) so the user lands right on top of the structure.
+ * Returns `null` if no walkable surface is found (e.g. an empty scene), so the caller can fall back to Fly.
+ */
+export function pickWalkSpawnPose(
+  cameraEye: readonly [number, number, number],
+  cameraTarget: readonly [number, number, number],
+  upVec: readonly [number, number, number],
+  modelBounds: readonly [number, number, number, number, number, number] | null,
+  raycast: WalkRaycastFn,
+): { eye: Vec3; target: Vec3 } | null {
+  const up = normalize(upVec);
+  const downDir: Vec3 = [-up[0], -up[1], -up[2]];
+
+  // 1) Close deck directly below the current camera
+  const closeBelow = raycast([cameraEye[0], cameraEye[1], cameraEye[2]], downDir, 3.5);
+  if (closeBelow && dot(closeBelow.normal, up) >= WALK_MIN_FLOOR_DOT) {
+    return pegmanDropPose(closeBelow.point, cameraEye, cameraTarget, up, modelBounds, WALK_EYE_HEIGHT);
+  }
+
+  // 2) Center-screen view ray onto a walkable deck
+  const viewDir: Vec3 = [
+    cameraTarget[0] - cameraEye[0],
+    cameraTarget[1] - cameraEye[1],
+    cameraTarget[2] - cameraEye[2],
+  ];
+  const viewLen = Math.hypot(viewDir[0], viewDir[1], viewDir[2]);
+  if (viewLen > 1e-6) {
+    const viewHit = raycast(
+      [cameraEye[0], cameraEye[1], cameraEye[2]],
+      [viewDir[0] / viewLen, viewDir[1] / viewLen, viewDir[2] / viewLen],
+      1e5,
+    );
+    if (viewHit && dot(viewHit.normal, up) >= WALK_MIN_FLOOR_DOT) {
+      return pegmanDropPose(viewHit.point, cameraEye, cameraTarget, up, modelBounds, WALK_EYE_HEIGHT);
+    }
+  }
+
+  // 3) Directly below the camera at any distance
+  const below = raycast([cameraEye[0], cameraEye[1], cameraEye[2]], downDir, 1e5);
+  if (below && dot(below.normal, up) >= WALK_MIN_FLOOR_DOT) {
+    return pegmanDropPose(below.point, cameraEye, cameraTarget, up, modelBounds, WALK_EYE_HEIGHT);
+  }
+
+  // 4) Drop from above the model bounding-box center onto the top deck
+  if (modelBounds) {
+    const cx = 0.5 * (modelBounds[0] + modelBounds[3]);
+    const cy = 0.5 * (modelBounds[1] + modelBounds[4]);
+    const cz = 0.5 * (modelBounds[2] + modelBounds[5]);
+    const sx = modelBounds[3] - modelBounds[0];
+    const sy = modelBounds[4] - modelBounds[1];
+    const sz = modelBounds[5] - modelBounds[2];
+    const span = Math.hypot(sx, sy, sz);
+    const startHeight = span * 0.6 + 10;
+    const castLen = span * 1.5 + 25;
+    const { refForward, refRight } = referenceAxes(up);
+    const step = Math.min(3.0, Math.max(0.5, span * 0.08));
+    const offsets: readonly [number, number][] = [
+      [0, 0],
+      [step, 0],
+      [-step, 0],
+      [0, step],
+      [0, -step],
+    ];
+    for (let i = 0; i < offsets.length; i++) {
+      const [of, or] = offsets[i];
+      const ox = cx + up[0] * startHeight + refForward[0] * of + refRight[0] * or;
+      const oy = cy + up[1] * startHeight + refForward[1] * of + refRight[1] * or;
+      const oz = cz + up[2] * startHeight + refForward[2] * of + refRight[2] * or;
+      const topHit = raycast([ox, oy, oz], downDir, castLen);
+      if (topHit && dot(topHit.normal, up) >= WALK_MIN_FLOOR_DOT) {
+        return pegmanDropPose(topHit.point, cameraEye, cameraTarget, up, modelBounds, WALK_EYE_HEIGHT);
+      }
+    }
+  }
+
+  return null;
+}
+
+/** True when `feet` has fallen more than `margin` metres below the lowest point of `bounds` along `up`. */
+export function isFellBelowBounds(
+  feet: readonly [number, number, number],
+  upVec: readonly [number, number, number],
+  bounds: readonly [number, number, number, number, number, number] | null,
+  margin = 20,
+): boolean {
+  if (!bounds) return false;
+  const up = normalize(upVec);
+  // Project all 8 corners (equivalently, min along up using component signs).
+  const minX = up[0] >= 0 ? bounds[0] : bounds[3];
+  const minY = up[1] >= 0 ? bounds[1] : bounds[4];
+  const minZ = up[2] >= 0 ? bounds[2] : bounds[5];
+  const minElev = minX * up[0] + minY * up[1] + minZ * up[2];
+  const curElev = feet[0] * up[0] + feet[1] * up[1] + feet[2] * up[2];
+  return curElev < minElev - margin;
 }

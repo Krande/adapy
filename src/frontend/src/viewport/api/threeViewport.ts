@@ -39,6 +39,7 @@ import {rangeBounds} from "@/utils/bboxSelection/rangeBounds";
 import {ancestorChain, buildTreeIndices, type TreeIndices} from "@/utils/tree_view/treeGraph";
 import type {TreeNodeData} from "@/components/tree_view/CustomNode";
 import {modelBox, type ObjectRef, type ObjectVisibilityReader, type SelectedObjectBox, type SetSelectionOptions, type ViewportApi} from "./viewportApi";
+import {raycastThreeScreen, raycastThreeWorld} from "./threeWalkCollision";
 
 /** The GLB node that draws `ref`: the caller's, or the Scene tree row's. */
 const nodeOf = (ref: ObjectRef): string | null | undefined =>
@@ -466,5 +467,11 @@ export function createThreeViewport(h: ThreeViewportHandles): ViewportApi {
                 return m.threeSurfaceAt(x, y);
             }),
         featureEdges: (ref) => threeMeasure?.threeFeatureEdges(ref) ?? null,
+        raycastWorld: (origin, direction, maxDistance) => raycastThreeWorld(origin, direction, maxDistance),
+        raycastScreen: (x, y) => raycastThreeScreen(x, y),
+        elements: () => {
+            const el = getViewerRuntime().renderer.current?.domElement;
+            return el ? {view: el, input: el} : undefined!;
+        },
     };
 }

@@ -13,6 +13,7 @@
 // Renderer-agnostic — never imports three.js.
 
 import { requestRender } from "@/state/perfStore";
+import { getViewerRuntime } from "@/state/viewerRuntime";
 import { useWalkModeStore } from "@/state/walkModeStore";
 import { activeViewport, type ViewportApi } from "@/viewport/api/viewportApi";
 import {
@@ -45,7 +46,11 @@ function viewportLocalCoords(
   clientX: number,
   clientY: number,
 ): { x: number; y: number } | null {
-  const el = vp.elements?.()?.view ?? vp.elements?.()?.input ?? null;
+  const el =
+    vp.elements?.()?.view ??
+    vp.elements?.()?.input ??
+    getViewerRuntime().renderer.current?.domElement ??
+    null;
   if (!el) return null;
   const rect = el.getBoundingClientRect();
   if (
@@ -110,10 +115,11 @@ export function beginPegmanPointerDown(
   let lastClientX = startX;
   let lastClientY = startY;
   let lastHit: Vec3 | null = null;
+  let lastHitNormal: Vec3 | null = null;
   let lastOver = false;
   let markerVp: ViewportApi | null = null;
 
-  // Single-in-flight throttled surface pick (same cadence pattern as measureController.ts).
+  // Single-in-flight throttled async surface pick (used only when synchronous `raycastScreen` is unavailable).
   let picking = false;
   let queued: { clientX: number; clientY: number } | null = null;
   let lastPickAt = 0;
@@ -126,6 +132,7 @@ export function beginPegmanPointerDown(
     if (!vp || !local) {
       lastOver = false;
       lastHit = null;
+      lastHitNormal = null;
       drawLandingMarker(markerVp, null);
       markerVp = null;
       useWalkModeStore.getState().setPegmanDrag({
@@ -139,8 +146,27 @@ export function beginPegmanPointerDown(
 
     lastOver = true;
     markerVp = vp;
+
+    // Fast synchronous screen-space raycast (Three.js viewport): zero lag, respects section planes.
+    if (vp.raycastScreen) {
+      const hit = vp.raycastScreen(local.x, local.y);
+      const w = hit ? ([hit.point[0], hit.point[1], hit.point[2]] as Vec3) : null;
+      const n = hit ? ([hit.normal[0], hit.normal[1], hit.normal[2]] as Vec3) : null;
+      lastHit = w;
+      lastHitNormal = n;
+      drawLandingMarker(vp, w);
+      useWalkModeStore.getState().setPegmanDrag({
+        clientX: lastClientX,
+        clientY: lastClientY,
+        overViewport: true,
+        hitWorld: w,
+      });
+      return;
+    }
+
     if (!vp.surfaceAt) {
       lastHit = null;
+      lastHitNormal = null;
       useWalkModeStore.getState().setPegmanDrag({
         clientX: lastClientX,
         clientY: lastClientY,
@@ -177,6 +203,7 @@ export function beginPegmanPointerDown(
         if (cancelled || !dragging) return;
         const w = hit ? ([hit.world[0], hit.world[1], hit.world[2]] as Vec3) : null;
         lastHit = w;
+        lastHitNormal = null;
         drawLandingMarker(vp, w);
         useWalkModeStore.getState().setPegmanDrag({
           clientX: lastClientX,
@@ -222,7 +249,7 @@ export function beginPegmanPointerDown(
   };
   activeCancel = cancel;
 
-  const commitDrop = (vp: ViewportApi, hitWorld: Vec3) => {
+  const commitDrop = (vp: ViewportApi, hitWorld: Vec3, hitNormal: Vec3 | null = null) => {
     const pose = vp.cameraPose();
     if (!pose) return;
     const { eye, target } = pegmanDropPose(
@@ -232,8 +259,12 @@ export function beginPegmanPointerDown(
       pose.up,
       vp.modelBounds(),
       WALK_EYE_HEIGHT,
+      hitNormal,
     );
-    useWalkModeStore.getState().enterAt(eye, target, { animateMs: DROP_SWOOP_MS });
+    useWalkModeStore.getState().enterAt(eye, target, {
+      animateMs: DROP_SWOOP_MS,
+      navigationMode: "walk",
+    });
     requestRender();
   };
 
@@ -270,23 +301,35 @@ export function beginPegmanPointerDown(
     const vp = activeViewport();
     const local = vp ? viewportLocalCoords(vp, dropX, dropY) : null;
     const cachedHit = lastHit;
+    const cachedNormal = lastHitNormal;
     // Clear drag visuals immediately on release.
     cleanup();
 
     if (!vp || !local) return;
     // Do a fresh exact pick at the drop coordinates when available so rapid drops land accurately.
-    if (vp.surfaceAt) {
+    if (vp.raycastScreen) {
+      const hit = vp.raycastScreen(local.x, local.y);
+      if (hit) {
+        commitDrop(
+          vp,
+          [hit.point[0], hit.point[1], hit.point[2]],
+          [hit.normal[0], hit.normal[1], hit.normal[2]],
+        );
+      } else if (cachedHit) {
+        commitDrop(vp, cachedHit, cachedNormal);
+      }
+    } else if (vp.surfaceAt) {
       void vp
         .surfaceAt(local.x, local.y)
         .then((hit) => {
           const w = hit ? ([hit.world[0], hit.world[1], hit.world[2]] as Vec3) : cachedHit;
-          if (w) commitDrop(vp, w);
+          if (w) commitDrop(vp, w, null);
         })
         .catch(() => {
-          if (cachedHit) commitDrop(vp, cachedHit);
+          if (cachedHit) commitDrop(vp, cachedHit, cachedNormal);
         });
     } else if (cachedHit) {
-      commitDrop(vp, cachedHit);
+      commitDrop(vp, cachedHit, cachedNormal);
     }
   };
 

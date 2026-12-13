@@ -1,8 +1,10 @@
-// Headless controller + bottom-center HUD for first-person Walk mode.
+// Headless controller + bottom-center HUD for Unreal-Engine-style First-Person Walk/Fly mode.
 // Works on BOTH the Three.js viewport and the Native WebGPU viewport through `ViewportApi`:
-//   - WASD / Arrow keys move horizontally; Q/C down, E/Space up; Shift sprint, Alt slow
-//   - Click-and-drag on the 3D canvas looks around immediately (also supports Pointer Lock via
-//     the HUD button or pressing L); wheel adjusts speed; Escape exits Pointer Lock or Walk mode.
+//   - Walk mode (default): stand on plates/decks, step over stiffeners, slide along walls,
+//     jump with Space, fall with gravity off edges, press R to respawn, F to toggle Fly mode.
+//   - Fly mode: WASD / Arrow keys + Space/E up, Q/C down.
+//   - Mouse look: click the 3D canvas to lock the cursor and look freely (Esc unlocks; Esc again
+//     exits), or hold-and-drag at any time; scroll wheel or +/- adjusts speed; Shift sprints.
 
 import React from "react";
 import { createPortal } from "react-dom";
@@ -12,20 +14,47 @@ import { getViewerRuntime } from "@/state/viewerRuntime";
 import { isTextEntry } from "@/utils/gizmo/transformKeys";
 import {
   applyLookDelta,
+  createCharacterState,
   defaultWalkSpeedForBounds,
+  isFellBelowBounds,
   LOOK_DISTANCE,
+  pickWalkSpawnPose,
   poseToWalkOrientation,
+  stepCharacterWalk,
   stepWalkPose,
+  WALK_EYE_HEIGHT,
   walkBasis,
+  type CharacterState,
   type Vec3,
   type WalkKeys,
   type WalkOrientation,
+  type WalkRaycastFn,
 } from "@/utils/camera/walkController";
 import { activeViewport, followActiveViewport, type ViewportApi } from "@/viewport/api/viewportApi";
 import { registerViewportOverlay, unregisterViewportOverlay } from "./viewportOverlays";
 
 const WALK_HUD_ID = "core:walk-mode-hud";
 const WHEEL_SPEED_FACTOR = 1.18;
+const CLICK_DRAG_EPSILON_PX = 4;
+const JUMP_BUFFER_SECONDS = 0.12;
+const SPAWN_SWOOP_MS = 260;
+
+function resolveInputElement(vp: ViewportApi | null): HTMLElement | null {
+  const els = vp?.elements?.();
+  return els?.input ?? els?.view ?? getViewerRuntime().renderer.current?.domElement ?? null;
+}
+
+function requestPointerLockSafe(el: HTMLElement | null): void {
+  if (!el || typeof el.requestPointerLock !== "function") return;
+  try {
+    const maybePromise = el.requestPointerLock() as unknown as Promise<void> | undefined;
+    if (maybePromise && typeof maybePromise.catch === "function") {
+      void maybePromise.catch(() => {});
+    }
+  } catch {
+    // Pointer lock can be rejected in sandboxed frames or before a user gesture; drag-look remains active.
+  }
+}
 
 const PEGMAN_KEYFRAMES = `
 @keyframes ada-pegman-swing {
@@ -140,37 +169,83 @@ const PegmanDragOverlay: React.FC = () => {
   );
 };
 
+/** Subtle center reticle shown only while Pointer Lock is active in First-Person Walk mode. */
+const WalkReticleOverlay: React.FC = () => {
+  const active = useWalkModeStore((s) => s.active);
+  const pointerLocked = useWalkModeStore((s) => s.pointerLocked);
+  if (!active || !pointerLocked || typeof document === "undefined") return null;
+
+  return createPortal(
+    <div
+      className="pointer-events-none fixed inset-0 z-[9990] flex items-center justify-center select-none"
+      data-walk-reticle=""
+    >
+      <div className="h-1.5 w-1.5 rounded-full bg-white/90 ring-1 ring-black/60 shadow-sm" />
+    </div>,
+    document.body,
+  );
+};
+
 const WalkModeHud: React.FC = () => {
   const active = useWalkModeStore((s) => s.active);
+  const navigationMode = useWalkModeStore((s) => s.navigationMode);
+  const fellOff = useWalkModeStore((s) => s.fellOff);
   const speed = useWalkModeStore((s) => s.speed);
   const pointerLocked = useWalkModeStore((s) => s.pointerLocked);
   if (!active) return null;
 
-  const lockPointer = () => {
-    const els = activeViewport()?.elements?.();
-    const el = els?.input ?? els?.view;
-    el?.requestPointerLock?.();
-  };
+  const isWalk = navigationMode === "walk";
 
   return (
     <div
-      className="pointer-events-auto flex items-center gap-3 rounded-sm border border-[var(--ada-panel-border)] bg-[var(--ada-panel-bg)] px-3 py-1.5 text-[11px] text-[var(--ada-panel-text)] shadow-lg backdrop-blur-sm select-none"
+      className="pointer-events-auto flex items-center gap-2.5 rounded-sm border border-[var(--ada-panel-border)] bg-[var(--ada-panel-bg)] px-3 py-1.5 text-[11px] text-[var(--ada-panel-text)] shadow-lg backdrop-blur-sm select-none"
       data-walk-mode-hud=""
     >
-      <span className="font-semibold">Walk</span>
-      <span className="opacity-80">
-        WASD move · Q/E up/down · {pointerLocked ? "Mouse look (Esc unlock)" : "Drag to look"} · Scroll {speed.toFixed(1)} m/s · Shift fast
-      </span>
-      {!pointerLocked && (
+      <div className="flex items-center rounded-sm border border-[var(--ada-panel-border)] overflow-hidden text-[10px] font-semibold">
         <button
           type="button"
-          className="rounded-sm border border-[var(--ada-panel-border)] px-1.5 py-0.5 text-[10px] hover:opacity-100 opacity-85"
-          onClick={lockPointer}
-          title="Lock mouse cursor for free look (Esc to unlock)"
+          className={
+            "px-1.5 py-0.5 transition-colors " +
+            (isWalk ? "bg-sky-500/25 text-[var(--ada-panel-text)]" : "opacity-60 hover:opacity-90")
+          }
+          onClick={() => useWalkModeStore.getState().setNavigationMode("walk")}
+          title="Walk with gravity & jumping (F to toggle)"
         >
-          Lock mouse
+          Walk
         </button>
+        <button
+          type="button"
+          className={
+            "px-1.5 py-0.5 transition-colors " +
+            (!isWalk ? "bg-sky-500/25 text-[var(--ada-panel-text)]" : "opacity-60 hover:opacity-90")
+          }
+          onClick={() => useWalkModeStore.getState().setNavigationMode("fly")}
+          title="Free 3D fly mode (F to toggle)"
+        >
+          Fly
+        </button>
+      </div>
+
+      {fellOff && isWalk ? (
+        <span className="flex items-center gap-2 text-amber-300 font-medium">
+          <span>Fell off structure</span>
+          <button
+            type="button"
+            className="rounded-sm border border-amber-400/60 bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-500/30"
+            onClick={() => useWalkModeStore.getState().requestRespawn()}
+            title="Return to last deck position (R)"
+          >
+            Respawn (R)
+          </button>
+        </span>
+      ) : (
+        <span className="opacity-80">
+          {isWalk
+            ? `WASD move · Space jump · Shift sprint · ${pointerLocked ? "Mouse look (Esc unlock)" : "Click/drag to look"} · Scroll ${speed.toFixed(1)} m/s · F fly · R respawn`
+            : `WASD move · Space/E up · Q/C down · Shift fast · ${pointerLocked ? "Mouse look (Esc unlock)" : "Click/drag to look"} · Scroll ${speed.toFixed(1)} m/s · F walk`}
+        </span>
       )}
+
       <button
         type="button"
         className="rounded-sm border border-[var(--ada-panel-border)] px-1.5 py-0.5 text-[10px] font-medium hover:opacity-100 opacity-90"
@@ -188,19 +263,74 @@ function bindWalkSession(vp: ViewportApi): () => void {
   if (!initialPose) return () => {};
 
   const store = useWalkModeStore.getState();
-  // Seed a sensible default speed on entry based on the model's size.
   const bounds = vp.modelBounds();
-  if (bounds) store.setSpeed(defaultWalkSpeedForBounds(bounds));
+  store.setSpeed(defaultWalkSpeedForBounds(bounds));
+
+  const raycast: WalkRaycastFn | null = vp.raycastWorld
+    ? (o, d, m) => vp.raycastWorld!(o, d, m)
+    : null;
 
   const droppedPose = store.consumePendingPose();
-  let eye: Vec3 = droppedPose ? [...droppedPose.eye] : [...initialPose.eye];
-  let orientation: WalkOrientation = droppedPose
-    ? poseToWalkOrientation(droppedPose.eye, droppedPose.target, initialPose.up)
+  let startPose: { eye: Vec3; target: Vec3; animateMs?: number } | null = droppedPose
+    ? { eye: [...droppedPose.eye], target: [...droppedPose.target], animateMs: droppedPose.animateMs }
+    : null;
+
+  // Plain-click on the Walk button: automatically land on the structure so you start standing on a
+  // deck with gravity instead of floating in mid-air. If the scene has no walkable geometry, fall back to Fly.
+  if (!startPose && store.navigationMode === "walk") {
+    if (raycast) {
+      const autoSpawn = pickWalkSpawnPose(
+        initialPose.eye,
+        initialPose.target,
+        initialPose.up,
+        bounds,
+        raycast,
+      );
+      if (autoSpawn) {
+        startPose = { eye: autoSpawn.eye, target: autoSpawn.target, animateMs: SPAWN_SWOOP_MS };
+      } else {
+        store.setNavigationMode("fly");
+      }
+    } else {
+      store.setNavigationMode("fly");
+    }
+  }
+
+  let eye: Vec3 = startPose ? [...startPose.eye] : [...initialPose.eye];
+  let orientation: WalkOrientation = startPose
+    ? poseToWalkOrientation(startPose.eye, startPose.target, initialPose.up)
     : poseToWalkOrientation(initialPose.eye, initialPose.target, initialPose.up);
+  let character: CharacterState = createCharacterState(eye, orientation.up, !!startPose);
+
   const keys: WalkKeys = {};
+  let jumpBuffer = 0;
   let rafId: number | null = null;
   let swoopRafId: number | null = null;
   let lastTime = 0;
+  let lastWrittenEye: Vec3 = [NaN, NaN, NaN];
+  let lastWrittenYaw = NaN;
+  let lastWrittenPitch = NaN;
+
+  const writePose = (force = false) => {
+    const moved =
+      force ||
+      Math.abs(eye[0] - lastWrittenEye[0]) > 1e-5 ||
+      Math.abs(eye[1] - lastWrittenEye[1]) > 1e-5 ||
+      Math.abs(eye[2] - lastWrittenEye[2]) > 1e-5 ||
+      Math.abs(orientation.yaw - lastWrittenYaw) > 1e-5 ||
+      Math.abs(orientation.pitch - lastWrittenPitch) > 1e-5;
+    if (!moved) return;
+    const { forward } = walkBasis(orientation);
+    const target: Vec3 = [
+      eye[0] + forward[0] * LOOK_DISTANCE,
+      eye[1] + forward[1] * LOOK_DISTANCE,
+      eye[2] + forward[2] * LOOK_DISTANCE,
+    ];
+    vp.setCameraPose(eye, target, 0);
+    lastWrittenEye = [eye[0], eye[1], eye[2]];
+    lastWrittenYaw = orientation.yaw;
+    lastWrittenPitch = orientation.pitch;
+  };
 
   const cancelSwoop = () => {
     if (swoopRafId !== null) {
@@ -209,31 +339,101 @@ function bindWalkSession(vp: ViewportApi): () => void {
     }
   };
 
-  const applyPose = () => {
+  const applyPoseNow = () => {
     cancelSwoop();
-    const { forward } = walkBasis(orientation);
-    const target: Vec3 = [
-      eye[0] + forward[0] * LOOK_DISTANCE,
-      eye[1] + forward[1] * LOOK_DISTANCE,
-      eye[2] + forward[2] * LOOK_DISTANCE,
-    ];
-    vp.setCameraPose(eye, target, 0);
+    writePose(true);
+    ensureLoop();
   };
 
-  // When dropped via Pegman with an animation duration, swoop smoothly from the overview camera
-  // into the standing pose; otherwise snap the look target to LOOK_DISTANCE ahead immediately.
-  if (droppedPose && droppedPose.animateMs && droppedPose.animateMs > 0) {
+  const respawnToSafe = () => {
+    cancelSwoop();
+    const up = orientation.up;
+    const safe = character.lastSafeFeet;
+    character = {
+      feet: [safe[0], safe[1], safe[2]],
+      verticalVel: 0,
+      grounded: true,
+      coyoteTimer: 0.12,
+      lastSafeFeet: [safe[0], safe[1], safe[2]],
+    };
+    eye = [
+      safe[0] + up[0] * WALK_EYE_HEIGHT,
+      safe[1] + up[1] * WALK_EYE_HEIGHT,
+      safe[2] + up[2] * WALK_EYE_HEIGHT,
+    ];
+    jumpBuffer = 0;
+    const st = useWalkModeStore.getState();
+    if (st.navigationMode !== "walk") st.setNavigationMode("walk");
+    st.setPhysicsStatus(true, false);
+    writePose(true);
+    ensureLoop();
+  };
+
+  const tick = (now: number) => {
+    rafId = null;
+    const st = useWalkModeStore.getState();
+    if (!st.active) return;
+
+    const dt = lastTime > 0 ? Math.min(0.05, Math.max(0, (now - lastTime) / 1000)) : 1 / 60;
+    lastTime = now;
+
+    if (st.navigationMode === "walk" && raycast) {
+      const step = stepCharacterWalk(
+        character,
+        orientation,
+        keys,
+        jumpBuffer > 0,
+        dt,
+        st.speed,
+        raycast,
+      );
+      character = step.state;
+      eye = step.eye;
+      if (step.jumped) {
+        jumpBuffer = 0;
+      } else if (jumpBuffer > 0) {
+        jumpBuffer = Math.max(0, jumpBuffer - dt);
+      }
+      const fell = !character.grounded && isFellBelowBounds(character.feet, orientation.up, vp.modelBounds(), 25);
+      st.setPhysicsStatus(character.grounded, fell);
+      writePose();
+    } else {
+      const step = stepWalkPose(eye, orientation, keys, dt, st.speed);
+      eye = step.eye;
+      const up = orientation.up;
+      character.feet = [
+        eye[0] - up[0] * WALK_EYE_HEIGHT,
+        eye[1] - up[1] * WALK_EYE_HEIGHT,
+        eye[2] - up[2] * WALK_EYE_HEIGHT,
+      ];
+      character.verticalVel = 0;
+      character.grounded = false;
+      if (step.moved) writePose(true);
+    }
+
+    rafId = requestAnimationFrame(tick);
+  };
+
+  const ensureLoop = () => {
+    if (rafId === null && swoopRafId === null && useWalkModeStore.getState().active) {
+      lastTime = performance.now();
+      rafId = requestAnimationFrame(tick);
+    }
+  };
+
+  // Swoop smoothly into the standing pose when dropped via Pegman or auto-spawned on click,
+  // then immediately hand off to the continuous physics loop.
+  if (startPose && startPose.animateMs && startPose.animateMs > 0) {
     const startEye: Vec3 = [...initialPose.eye];
     const startTarget: Vec3 = [...initialPose.target];
-    const endEye: Vec3 = [...droppedPose.eye];
-    const endTarget: Vec3 = [...droppedPose.target];
-    const duration = droppedPose.animateMs;
+    const endEye: Vec3 = [...startPose.eye];
+    const endTarget: Vec3 = [...startPose.target];
+    const duration = startPose.animateMs;
     const t0 = performance.now();
     const stepSwoop = (now: number) => {
       swoopRafId = null;
       if (!useWalkModeStore.getState().active) return;
       const rawT = Math.min(1, (now - t0) / duration);
-      // Cubic ease-out for a crisp Street-View-like landing.
       const t = 1 - (1 - rawT) ** 3;
       const curEye: Vec3 = [
         startEye[0] + (endEye[0] - startEye[0]) * t,
@@ -248,38 +448,40 @@ function bindWalkSession(vp: ViewportApi): () => void {
       vp.setCameraPose(curEye, curTarget, 0);
       if (rawT < 1) {
         swoopRafId = requestAnimationFrame(stepSwoop);
+      } else {
+        writePose(true);
+        ensureLoop();
       }
     };
     swoopRafId = requestAnimationFrame(stepSwoop);
   } else {
-    applyPose();
+    writePose(true);
+    ensureLoop();
   }
 
-  const anyMoveKey = () =>
-    !!(keys.forward || keys.backward || keys.left || keys.right || keys.up || keys.down);
-
-  const tick = (now: number) => {
-    rafId = null;
-    if (!useWalkModeStore.getState().active) return;
-    const dt = lastTime > 0 ? (now - lastTime) / 1000 : 1 / 60;
-    lastTime = now;
-    const step = stepWalkPose(eye, orientation, keys, dt, useWalkModeStore.getState().speed);
-    eye = step.eye;
-    if (step.moved) vp.setCameraPose(step.eye, step.target, 0);
-    if (anyMoveKey()) {
-      rafId = requestAnimationFrame(tick);
-    } else {
-      lastTime = 0;
+  // Subscribe to mode toggle (sync feet when switching Fly -> Walk) and HUD Respawn button.
+  let prevNavMode = useWalkModeStore.getState().navigationMode;
+  let prevRespawnVersion = useWalkModeStore.getState().respawnVersion;
+  const unsubSessionStore = useWalkModeStore.subscribe((s) => {
+    if (!s.active) return;
+    if (s.navigationMode !== prevNavMode) {
+      prevNavMode = s.navigationMode;
+      if (s.navigationMode === "walk") {
+        const up = orientation.up;
+        character.feet = [
+          eye[0] - up[0] * WALK_EYE_HEIGHT,
+          eye[1] - up[1] * WALK_EYE_HEIGHT,
+          eye[2] - up[2] * WALK_EYE_HEIGHT,
+        ];
+        character.verticalVel = 0;
+        character.grounded = false;
+      }
     }
-  };
-
-  const ensureLoop = () => {
-    cancelSwoop();
-    if (rafId === null && anyMoveKey()) {
-      lastTime = performance.now();
-      rafId = requestAnimationFrame(tick);
+    if (s.respawnVersion !== prevRespawnVersion) {
+      prevRespawnVersion = s.respawnVersion;
+      respawnToSafe();
     }
-  };
+  });
 
   const setKey = (ev: KeyboardEvent, down: boolean): boolean => {
     const code = ev.code;
@@ -300,8 +502,14 @@ function bindWalkSession(vp: ViewportApi): () => void {
       case "ArrowRight":
         keys.right = down;
         return true;
-      case "KeyE":
       case "Space":
+        if (useWalkModeStore.getState().navigationMode === "walk" && raycast) {
+          if (down && !ev.repeat) jumpBuffer = JUMP_BUFFER_SECONDS;
+        } else {
+          keys.up = down;
+        }
+        return true;
+      case "KeyE":
         keys.up = down;
         return true;
       case "KeyQ":
@@ -311,7 +519,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
       case "ShiftLeft":
       case "ShiftRight":
         keys.sprint = down;
-        return false; // keep modifier flag updated without blocking other combos
+        return false;
       case "AltLeft":
       case "AltRight":
         keys.slow = down;
@@ -335,6 +543,22 @@ function bindWalkSession(vp: ViewportApi): () => void {
       ev.stopPropagation();
       return;
     }
+    if (ev.code === "KeyF" && !ev.repeat) {
+      if (raycast) {
+        useWalkModeStore.getState().toggleNavigationMode();
+      }
+      ev.preventDefault();
+      ev.stopPropagation();
+      return;
+    }
+    if (ev.code === "KeyR" && !ev.repeat) {
+      if (raycast) {
+        respawnToSafe();
+      }
+      ev.preventDefault();
+      ev.stopPropagation();
+      return;
+    }
     if (ev.key === "=" || ev.key === "+") {
       useWalkModeStore.getState().setSpeed(useWalkModeStore.getState().speed * WHEEL_SPEED_FACTOR);
       ev.preventDefault();
@@ -352,6 +576,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
     if (setKey(ev, true)) {
       ev.preventDefault();
       ev.stopPropagation();
+      cancelSwoop();
       ensureLoop();
     }
   };
@@ -368,42 +593,59 @@ function bindWalkSession(vp: ViewportApi): () => void {
   const onBlur = () => {
     keys.forward = keys.backward = keys.left = keys.right = keys.up = keys.down = false;
     keys.sprint = keys.slow = false;
+    jumpBuffer = 0;
   };
 
-  const els = vp.elements?.();
-  const inputEl = els?.input ?? els?.view ?? null;
+  const inputEl = resolveInputElement(vp);
 
   // Pause Three.js Orbit/CameraControls while Walk mode owns the camera (restored on exit).
   const controls = getViewerRuntime().controls.current;
   const prevControlsEnabled = controls ? controls.enabled : true;
   if (controls) controls.enabled = false;
 
-  // Intercept pointer drags on the viewport: use `takePresses` on the native WebGPU viewport
-  // (where it blocks the native camera), and capture-phase pointer events on the Three.js canvas.
+  // Intercept pointer input on the viewport:
+  // - Click (left button, < 4 px travel) locks the mouse cursor for Unreal-style free mouse look.
+  // - Hold-and-drag (left or right button) looks around immediately even if pointer lock is unavailable.
   let releasePresses: () => void;
   if (vp.takePresses) {
     releasePresses = vp.takePresses((ev) => {
       if (ev.button !== 0 && ev.button !== 2) return null;
-      let lastX = ev.clientX;
-      let lastY = ev.clientY;
+      const startX = ev.clientX;
+      const startY = ev.clientY;
+      let lastX = startX;
+      let lastY = startY;
+      let dragged = false;
       return (me) => {
         const dx = me.clientX - lastX;
         const dy = me.clientY - lastY;
         lastX = me.clientX;
         lastY = me.clientY;
+        if (!dragged && Math.hypot(me.clientX - startX, me.clientY - startY) >= CLICK_DRAG_EPSILON_PX) {
+          dragged = true;
+        }
         orientation = applyLookDelta(orientation, dx, dy);
-        applyPose();
+        applyPoseNow();
       };
     });
   } else if (inputEl) {
     let dragId: number | null = null;
+    let downButton = -1;
+    let startX = 0;
+    let startY = 0;
     let lastX = 0;
     let lastY = 0;
+    let dragged = false;
     const onPointerDown = (ev: PointerEvent) => {
       if (ev.button !== 0 && ev.button !== 2) return;
+      if (document.pointerLockElement === inputEl) {
+        ev.stopPropagation();
+        return;
+      }
       dragId = ev.pointerId;
-      lastX = ev.clientX;
-      lastY = ev.clientY;
+      downButton = ev.button;
+      startX = lastX = ev.clientX;
+      startY = lastY = ev.clientY;
+      dragged = false;
       inputEl.setPointerCapture?.(ev.pointerId);
       ev.stopPropagation();
     };
@@ -413,40 +655,60 @@ function bindWalkSession(vp: ViewportApi): () => void {
       const dy = ev.clientY - lastY;
       lastX = ev.clientX;
       lastY = ev.clientY;
-      orientation = applyLookDelta(orientation, dx, dy);
-      applyPose();
+      if (!dragged && Math.hypot(ev.clientX - startX, ev.clientY - startY) >= CLICK_DRAG_EPSILON_PX) {
+        dragged = true;
+      }
+      if (dx !== 0 || dy !== 0) {
+        orientation = applyLookDelta(orientation, dx, dy);
+        applyPoseNow();
+      }
     };
     const endDrag = (ev: PointerEvent) => {
       if (dragId !== ev.pointerId) return;
+      const wasCleanLeftClick = downButton === 0 && !dragged;
       dragId = null;
+      downButton = -1;
       inputEl.releasePointerCapture?.(ev.pointerId);
+      ev.stopPropagation();
+      if (wasCleanLeftClick && document.pointerLockElement !== inputEl) {
+        requestPointerLockSafe(inputEl);
+      }
     };
     const onContextMenu = (ev: MouseEvent) => ev.preventDefault();
+    const onClickCapture = (ev: MouseEvent) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+    };
     inputEl.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", endDrag);
-    window.addEventListener("pointercancel", endDrag);
+    inputEl.addEventListener("click", onClickCapture, true);
+    window.addEventListener("pointermove", onPointerMove, true);
+    window.addEventListener("pointerup", endDrag, true);
+    window.addEventListener("pointercancel", endDrag, true);
     inputEl.addEventListener("contextmenu", onContextMenu);
     releasePresses = () => {
       inputEl.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", endDrag);
-      window.removeEventListener("pointercancel", endDrag);
+      inputEl.removeEventListener("click", onClickCapture, true);
+      window.removeEventListener("pointermove", onPointerMove, true);
+      window.removeEventListener("pointerup", endDrag, true);
+      window.removeEventListener("pointercancel", endDrag, true);
       inputEl.removeEventListener("contextmenu", onContextMenu);
     };
   } else {
     releasePresses = () => {};
   }
 
-  // Mouse-look while Pointer Lock is active.
+  // Mouse-look while Pointer Lock is active (free 360-degree look like Unreal Engine).
   const onPointerLockChange = () => {
     const locked = !!inputEl && document.pointerLockElement === inputEl;
     useWalkModeStore.getState().setPointerLocked(locked);
   };
   const onMouseMove = (ev: MouseEvent) => {
     if (!inputEl || document.pointerLockElement !== inputEl) return;
+    // Ignore transient Chromium/WebView2 first-frame jump spikes on pointer lock acquisition.
+    if (Math.abs(ev.movementX) > 350 || Math.abs(ev.movementY) > 350) return;
+    if (ev.movementX === 0 && ev.movementY === 0) return;
     orientation = applyLookDelta(orientation, ev.movementX, ev.movementY);
-    applyPose();
+    applyPoseNow();
   };
 
   // Mouse wheel adjusts walk speed instead of zooming the orbit camera.
@@ -470,6 +732,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
   return () => {
     cancelSwoop();
     if (rafId !== null) cancelAnimationFrame(rafId);
+    unsubSessionStore();
     releasePresses();
     window.removeEventListener("keydown", onKeyDown, true);
     window.removeEventListener("keyup", onKeyUp, true);
@@ -528,7 +791,12 @@ const WalkModeController: React.FC = () => {
       unregisterViewportOverlay(WALK_HUD_ID);
     };
   }, []);
-  return <PegmanDragOverlay />;
+  return (
+    <>
+      <PegmanDragOverlay />
+      <WalkReticleOverlay />
+    </>
+  );
 };
 
 export default WalkModeController;

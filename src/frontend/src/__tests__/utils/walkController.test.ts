@@ -3,15 +3,22 @@ import { test } from "node:test";
 
 import {
   applyLookDelta,
+  createCharacterState,
   defaultWalkSpeedForBounds,
+  isFellBelowBounds,
   LOOK_DISTANCE,
   MAX_PITCH,
   pegmanDropOverlayGeometry,
   pegmanDropPose,
+  pickWalkSpawnPose,
   poseToWalkOrientation,
+  stepCharacterWalk,
   stepWalkPose,
+  WALK_CAPSULE_RADIUS,
   WALK_EYE_HEIGHT,
   walkBasis,
+  type WalkRayHit,
+  type WalkRaycastFn,
 } from "@/utils/camera/walkController";
 import { useWalkModeStore } from "@/state/walkModeStore";
 import { useProjectionStore } from "@/state/projectionStore";
@@ -44,9 +51,9 @@ test("stepWalkPose advances forward, strafes right, moves vertically, and clamps
 });
 
 test("defaultWalkSpeedForBounds scales sensibly with model diagonal", () => {
-  assert.equal(defaultWalkSpeedForBounds(null), 3.0);
-  assert.equal(defaultWalkSpeedForBounds([0, 0, 0, 1, 1, 1]), 1.5);
-  assert.equal(defaultWalkSpeedForBounds([0, 0, 0, 500, 500, 500]), 12.0);
+  assert.equal(defaultWalkSpeedForBounds(null), 5.0);
+  assert.equal(defaultWalkSpeedForBounds([0, 0, 0, 1, 1, 1]), 5.0);
+  assert.equal(defaultWalkSpeedForBounds([0, 0, 0, 500, 500, 500]), 15.0);
 });
 
 test("downloadBasename strips folder prefixes so browser downloads never double the name", () => {
@@ -97,9 +104,14 @@ test("useWalkModeStore.enterAt switches from ortho, stores pendingPose, and bump
   assert.equal(s1.active, true);
   assert.equal(useProjectionStore.getState().orthographic, false);
   assert.equal(s1.restoreOrthoOnExit, true);
-  assert.deepEqual(s1.pendingPose, { eye: [1, 2, 3], target: [2, 2, 3], animateMs: 250 });
+  assert.deepEqual(s1.pendingPose, { eye: [1, 2, 3], target: [2, 2, 3], animateMs: 250, navigationMode: "walk" });
   const v1 = s1.poseVersion;
-  assert.deepEqual(useWalkModeStore.getState().consumePendingPose(), { eye: [1, 2, 3], target: [2, 2, 3], animateMs: 250 });
+  assert.deepEqual(useWalkModeStore.getState().consumePendingPose(), {
+    eye: [1, 2, 3],
+    target: [2, 2, 3],
+    animateMs: 250,
+    navigationMode: "walk",
+  });
   assert.equal(useWalkModeStore.getState().pendingPose, null);
 
   // Re-dropping while already walking bumps poseVersion and keeps restoreOrthoOnExit
@@ -111,4 +123,164 @@ test("useWalkModeStore.enterAt switches from ortho, stores pendingPose, and bump
 
   useWalkModeStore.getState().exit();
   assert.equal(useProjectionStore.getState().orthographic, true);
+});
+
+/** Helper: build a Z-up synthetic raycaster over horizontal deck rectangles and vertical walls. */
+function makeWorldRaycast(spec: {
+  decks?: readonly { minX: number; maxX: number; minY: number; maxY: number; z: number }[];
+  wallsX?: readonly { x: number; minY: number; maxY: number; minZ: number; maxZ: number }[];
+}): WalkRaycastFn {
+  const decks = spec.decks ?? [];
+  const wallsX = spec.wallsX ?? [];
+  return (origin, dir, maxDist) => {
+    const len = Math.hypot(dir[0], dir[1], dir[2]);
+    if (!(len > 1e-9)) return null;
+    const dx = dir[0] / len;
+    const dy = dir[1] / len;
+    const dz = dir[2] / len;
+    let best: WalkRayHit | null = null;
+
+    for (const d of decks) {
+      if (Math.abs(dz) < 1e-9) continue;
+      const t = (d.z - origin[2]) / dz;
+      if (t < 1e-5 || t > maxDist) continue;
+      const hx = origin[0] + dx * t;
+      const hy = origin[1] + dy * t;
+      if (hx >= d.minX && hx <= d.maxX && hy >= d.minY && hy <= d.maxY) {
+        if (!best || t < best.distance) {
+          best = { distance: t, point: [hx, hy, d.z], normal: [0, 0, dz < 0 ? 1 : -1] };
+        }
+      }
+    }
+    for (const w of wallsX) {
+      if (Math.abs(dx) < 1e-9) continue;
+      const t = (w.x - origin[0]) / dx;
+      if (t < 1e-5 || t > maxDist) continue;
+      const hy = origin[1] + dy * t;
+      const hz = origin[2] + dz * t;
+      if (hy >= w.minY && hy <= w.maxY && hz >= w.minZ && hz <= w.maxZ) {
+        if (!best || t < best.distance) {
+          best = { distance: t, point: [w.x, hy, hz], normal: [dx > 0 ? -1 : 1, 0, 0] };
+        }
+      }
+    }
+    return best;
+  };
+}
+
+test("stepCharacterWalk stands on deck, falls off edge under gravity, and lands on lower deck", () => {
+  const raycast = makeWorldRaycast({
+    decks: [
+      { minX: -5, maxX: 5, minY: -5, maxY: 2, z: 10 }, // upper deck ends at y = 2
+      { minX: -5, maxX: 5, minY: -5, maxY: 15, z: 4 }, // lower deck 6 m below
+    ],
+  });
+  const o = poseToWalkOrientation([0, 0, 10 + WALK_EYE_HEIGHT], [0, 5, 10 + WALK_EYE_HEIGHT], [0, 0, 1]);
+  let st = createCharacterState([0, 0, 10 + WALK_EYE_HEIGHT], [0, 0, 1], true);
+
+  // Stand still on upper deck -> stays grounded at z = 10
+  let res = stepCharacterWalk(st, o, {}, false, 1 / 60, 5.0, raycast);
+  st = res.state;
+  assert.equal(st.grounded, true);
+  assert.ok(Math.abs(st.feet[2] - 10) < 1e-4);
+
+  // Walk forward past y = 2 until airborne (beyond foot sample radius)
+  for (let i = 0; i < 40; i++) {
+    res = stepCharacterWalk(st, o, { forward: true }, false, 1 / 60, 5.0, raycast);
+    st = res.state;
+  }
+  assert.ok(st.feet[1] > 2.2);
+  assert.equal(st.grounded, false);
+  assert.ok(st.feet[2] < 10);
+  assert.ok(st.verticalVel < 0);
+
+  // Continue falling with no keys held -> lands cleanly on lower deck at z = 4 without tunneling
+  for (let i = 0; i < 120; i++) {
+    res = stepCharacterWalk(st, o, {}, false, 1 / 60, 5.0, raycast);
+    st = res.state;
+    if (st.grounded) break;
+  }
+  assert.equal(st.grounded, true);
+  assert.ok(Math.abs(st.feet[2] - 4) < 1e-3);
+  assert.equal(st.verticalVel, 0);
+});
+
+test("stepCharacterWalk jumps with Space, bumps overhead ceiling, and steps over low stiffener", () => {
+  const raycast = makeWorldRaycast({
+    decks: [
+      { minX: -10, maxX: 10, minY: -10, maxY: 10, z: 0 },
+      { minX: -10, maxX: 10, minY: 1.0, maxY: 3.0, z: 0.4 }, // 0.4 m tall stiffener / curb
+      { minX: -10, maxX: 10, minY: -10, maxY: 0.5, z: 2.4 }, // low ceiling above y <= 0.5
+    ],
+  });
+  const o = poseToWalkOrientation([0, -2, WALK_EYE_HEIGHT], [0, 5, WALK_EYE_HEIGHT], [0, 0, 1]);
+  let st = createCharacterState([0, -2, WALK_EYE_HEIGHT], [0, 0, 1], true);
+
+  // Jump under low ceiling -> rises then gets capped below ceiling and lands back on z = 0
+  let res = stepCharacterWalk(st, o, {}, true, 1 / 60, 5.0, raycast);
+  assert.equal(res.jumped, true);
+  st = res.state;
+  let peakZ = st.feet[2];
+  for (let i = 0; i < 90; i++) {
+    res = stepCharacterWalk(st, o, {}, false, 1 / 60, 5.0, raycast);
+    st = res.state;
+    if (st.feet[2] > peakZ) peakZ = st.feet[2];
+    if (st.grounded && i > 5) break;
+  }
+  assert.ok(peakZ > 0.25 && peakZ < 0.9, `expected ceiling-capped apex, got ${peakZ}`);
+  assert.equal(st.grounded, true);
+
+  // Walk forward onto the 0.4 m stiffener -> smoothly steps up to z = 0.4
+  st = createCharacterState([0, 0.7, WALK_EYE_HEIGHT], [0, 0, 1], true);
+  for (let i = 0; i < 15; i++) {
+    res = stepCharacterWalk(st, o, { forward: true }, false, 1 / 60, 5.0, raycast);
+    st = res.state;
+  }
+  assert.equal(st.grounded, true);
+  assert.ok(Math.abs(st.feet[2] - 0.4) < 1e-3, `expected step onto z=0.4, got ${st.feet[2]}`);
+});
+
+test("stepCharacterWalk blocks and slides along a vertical wall without clipping through", () => {
+  const raycast = makeWorldRaycast({
+    decks: [{ minX: -10, maxX: 10, minY: -10, maxY: 10, z: 0 }],
+    wallsX: [{ x: 2.0, minY: -10, maxY: 10, minZ: 0, maxZ: 5 }],
+  });
+  // Looking diagonally toward +X and +Y into the wall at x = 2
+  const o = poseToWalkOrientation([1.0, 0, WALK_EYE_HEIGHT], [3.0, 2.0, WALK_EYE_HEIGHT], [0, 0, 1]);
+  let st = createCharacterState([1.0, 0, WALK_EYE_HEIGHT], [0, 0, 1], true);
+  for (let i = 0; i < 60; i++) {
+    st = stepCharacterWalk(st, o, { forward: true }, false, 1 / 60, 5.0, raycast).state;
+  }
+  assert.ok(st.feet[0] <= 2.0 - WALK_CAPSULE_RADIUS + 1e-2, `clipped into wall: x=${st.feet[0]}`);
+  assert.ok(st.feet[1] > 1.5, `expected sliding along +Y, got y=${st.feet[1]}`);
+});
+
+test("pickWalkSpawnPose lands on deck via view ray or model bounds, and returns null on empty scene", () => {
+  const raycast = makeWorldRaycast({
+    decks: [{ minX: 0, maxX: 10, minY: 0, maxY: 10, z: 5 }],
+  });
+  const bounds = [0, 0, 0, 10, 10, 5] as const;
+
+  // Overview camera looking at deck center (5, 5, 5)
+  const hitView = pickWalkSpawnPose([-10, -10, 20], [5, 5, 5], [0, 0, 1], bounds, raycast);
+  assert.ok(hitView);
+  assert.ok(Math.abs(hitView.eye[2] - (5 + WALK_EYE_HEIGHT)) < 1e-4);
+
+  // Camera looking away into open sky -> falls back to dropping onto top deck above model center
+  const hitFallback = pickWalkSpawnPose([-50, -50, 20], [-60, -60, 30], [0, 0, 1], bounds, raycast);
+  assert.ok(hitFallback);
+  assert.ok(Math.abs(hitFallback.eye[0] - 5) < 1e-4);
+  assert.ok(Math.abs(hitFallback.eye[2] - (5 + WALK_EYE_HEIGHT)) < 1e-4);
+
+  // Empty scene -> returns null so controller falls back to Fly mode
+  const empty = pickWalkSpawnPose([0, 0, 10], [10, 0, 10], [0, 0, 1], null, () => null);
+  assert.equal(empty, null);
+});
+
+test("pegmanDropPose nudges feet off a vertical wall normal and isFellBelowBounds detects falling off", () => {
+  const wallDrop = pegmanDropPose([2, 0, 5], [0, 0, 8], [2, 0, 5], [0, 0, 1], null, WALK_EYE_HEIGHT, [-1, 0, 0]);
+  assert.ok(wallDrop.eye[0] < 2 - WALK_CAPSULE_RADIUS);
+
+  assert.equal(isFellBelowBounds([0, 0, -5], [0, 0, 1], [0, 0, 0, 10, 10, 10], 20), false);
+  assert.equal(isFellBelowBounds([0, 0, -25], [0, 0, 1], [0, 0, 0, 10, 10, 10], 20), true);
 });
