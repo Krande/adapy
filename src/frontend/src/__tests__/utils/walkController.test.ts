@@ -344,3 +344,47 @@ test("weldCoolingColor transitions smoothly from white-hot molten through orange
   assert.ok(red[0] > 0.5 && red[1] < 0.2 && red[2] < 0.1); // cherry red
   assert.ok(cool[0] < 0.35 && cool[1] < 0.35 && cool[2] < 0.35); // dark cooled weld slag
 });
+
+test("stepCharacterWalk carries horizontal walking momentum while jumping and falls through a hidden deck plate", () => {
+  let plateVisible = true;
+  const raycast: WalkRaycastFn = (origin, dir, maxDist) => {
+    const base = makeWorldRaycast({
+      decks: [
+        ...(plateVisible ? [{ minX: -5, maxX: 5, minY: -5, maxY: 15, z: 10 }] : []),
+        { minX: -5, maxX: 5, minY: -5, maxY: 15, z: 4 },
+      ],
+    });
+    return base(origin, dir, maxDist);
+  };
+
+  const o = poseToWalkOrientation([0, 0, 10 + WALK_EYE_HEIGHT], [0, 5, 10 + WALK_EYE_HEIGHT], [0, 0, 1]);
+  let st = createCharacterState([0, 0, 10 + WALK_EYE_HEIGHT], [0, 0, 1], true);
+
+  // Walk forward for 10 frames then jump (releasing W on takeoff) -> still travels forward while airborne!
+  for (let i = 0; i < 10; i++) {
+    st = stepCharacterWalk(st, o, { forward: true }, false, 1 / 60, 5.0, raycast).state;
+  }
+  const yAtTakeoff = st.feet[1];
+  const jumpStep = stepCharacterWalk(st, o, { forward: true }, true, 1 / 60, 5.0, raycast);
+  assert.equal(jumpStep.jumped, true);
+  st = jumpStep.state;
+  for (let i = 0; i < 30; i++) {
+    st = stepCharacterWalk(st, o, {}, false, 1 / 60, 5.0, raycast).state;
+  }
+  assert.ok(st.feet[1] > yAtTakeoff + 1.5, `expected forward momentum during jump, got dy=${st.feet[1] - yAtTakeoff}`);
+
+  // Hide the deck plate underneath -> character immediately falls down to the lower deck at z = 4
+  for (let i = 0; i < 60 && !st.grounded; i++) {
+    st = stepCharacterWalk(st, o, {}, false, 1 / 60, 5.0, raycast).state;
+  }
+  assert.equal(st.grounded, true);
+  assert.ok(Math.abs(st.feet[2] - 10) < 1e-3);
+
+  plateVisible = false;
+  for (let i = 0; i < 120; i++) {
+    st = stepCharacterWalk(st, o, {}, false, 1 / 60, 5.0, raycast).state;
+    if (st.grounded && st.feet[2] < 6) break;
+  }
+  assert.equal(st.grounded, true);
+  assert.ok(Math.abs(st.feet[2] - 4) < 1e-3, `expected fall onto lower deck z=4, got ${st.feet[2]}`);
+});

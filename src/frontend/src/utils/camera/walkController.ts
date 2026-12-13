@@ -44,7 +44,7 @@ export const WALK_CAPSULE_RADIUS = 0.3;
 export const WALK_COYOTE_TIME = 0.12;
 export const WALK_MAX_FALL_SPEED = 45.0;
 export const WALK_MIN_FLOOR_DOT = 0.45;
-export const WALK_FOOT_SAMPLE_RADIUS = 0.14;
+export const WALK_FOOT_SAMPLE_RADIUS = 0.06;
 
 export interface WalkRayHit {
   distance: number;
@@ -64,6 +64,8 @@ export interface CharacterState {
   grounded: boolean;
   coyoteTimer: number;
   lastSafeFeet: Vec3;
+  /** Horizontal world velocity (m/s) — preserves walking momentum across jumps. */
+  horizVel?: Vec3;
   /** Current smoothed eye height above feet (interpolates between standing 1.7 m and crouched 1.05 m). */
   eyeHeight?: number;
   /** True while actively crouched or kept crouched by a low overhead girder. */
@@ -87,6 +89,7 @@ export function createCharacterState(
     grounded,
     coyoteTimer: grounded ? WALK_COYOTE_TIME : 0,
     lastSafeFeet: [...feet],
+    horizVel: [0, 0, 0],
     eyeHeight: WALK_EYE_HEIGHT,
     crouching: false,
   };
@@ -443,6 +446,8 @@ export function stepCharacterWalk(
   // 1) Horizontal movement + wall/girder collision / sliding (2 passes handle interior corners smoothly).
   //    Probes at 0.58 m (just above step-up height -> catches 0.60+ m deck girders),
   //    1.05 m (waist/crouch head), and 1.65 m (standing head -> catches low overhead girders).
+  //    On ground: snappy direct velocity; while airborne (jumping): carries takeoff horizontal
+  //    momentum if keys are released and allows full WASD air control while held.
   const fInput = (keys.forward ? 1 : 0) - (keys.backward ? 1 : 0);
   const rInput = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
   let hx = horizForward[0] * fInput + right[0] * rInput;
@@ -450,7 +455,11 @@ export function stepCharacterWalk(
   let hz = horizForward[2] * fInput + right[2] * rInput;
   const hMag = Math.hypot(hx, hy, hz);
 
-  if (hMag > 1e-9 && clampedDt > 0) {
+  let vx = state.horizVel ? state.horizVel[0] : 0;
+  let vy = state.horizVel ? state.horizVel[1] : 0;
+  let vz = state.horizVel ? state.horizVel[2] : 0;
+
+  if (hMag > 1e-9) {
     const mult = wantCrouch
       ? CROUCH_SPEED_FACTOR
       : keys.sprint
@@ -458,10 +467,27 @@ export function stepCharacterWalk(
         : keys.slow
           ? SLOW_FACTOR
           : 1.0;
-    const totalDist = speed * mult * clampedDt;
-    let remX = (hx / hMag) * totalDist;
-    let remY = (hy / hMag) * totalDist;
-    let remZ = (hz / hMag) * totalDist;
+    const targetSpeed = speed * mult;
+    vx = (hx / hMag) * targetSpeed;
+    vy = (hy / hMag) * targetSpeed;
+    vz = (hz / hMag) * targetSpeed;
+  } else if (state.grounded) {
+    vx = 0;
+    vy = 0;
+    vz = 0;
+  } else if (clampedDt > 0) {
+    // Gentle air drag while preserving forward jump momentum across the arc
+    const airKeep = Math.max(0, 1 - clampedDt * 0.6);
+    vx *= airKeep;
+    vy *= airKeep;
+    vz *= airKeep;
+  }
+
+  const velMag = Math.hypot(vx, vy, vz);
+  if (velMag > 1e-5 && clampedDt > 0) {
+    let remX = vx * clampedDt;
+    let remY = vy * clampedDt;
+    let remZ = vz * clampedDt;
 
     const wallProbeHeights = wantCrouch ? [0.58, 1.05] : [0.58, 1.05, 1.65];
     for (let pass = 0; pass < 2; pass++) {
@@ -511,6 +537,14 @@ export function stepCharacterWalk(
       fx += dirX * safeDist;
       fy += dirY * safeDist;
       fz += dirZ * safeDist;
+
+      // Remove inward component of carried horizontal velocity as well
+      const vInto = vx * wn[0] + vy * wn[1] + vz * wn[2];
+      if (vInto < 0) {
+        vx -= wn[0] * vInto;
+        vy -= wn[1] * vInto;
+        vz -= wn[2] * vInto;
+      }
 
       const leftDist = Math.max(0, remDist - safeDist);
       if (leftDist < 1e-5) break;
@@ -652,6 +686,7 @@ export function stepCharacterWalk(
       grounded,
       coyoteTimer,
       lastSafeFeet,
+      horizVel: [vx, vy, vz],
       eyeHeight,
       crouching: wantCrouch,
     },

@@ -95,6 +95,15 @@ function isObjectVisibleInChain(obj: THREE.Object3D): boolean {
   return true;
 }
 
+function hasBatchedAncestor(obj: THREE.Object3D): boolean {
+  let cur = obj.parent;
+  while (cur) {
+    if (isBatched(cur)) return true;
+    cur = cur.parent;
+  }
+  return false;
+}
+
 function collectModelMeshes(): THREE.Mesh[] {
   const meshes: THREE.Mesh[] = [];
   const seen = new Set<THREE.Object3D>();
@@ -104,8 +113,12 @@ function collectModelMeshes(): THREE.Mesh[] {
       if (seen.has(obj) || !obj.visible) return;
       if (!(obj as THREE.Mesh).isMesh) return;
       const m = obj as THREE.Mesh;
-      // Ignore helper/gizmo/overlay/sky meshes that aren't physical model surfaces.
+      // Ignore helper/gizmo/overlay/sky meshes, non-layer-0 meshes, and child overlays hung on a
+      // CustomBatchedMesh (_selectionOverlay, _faceOverlay, _markOverlay, aligned color overlays)
+      // so hidden plates/beams never leave phantom collision geometry behind.
       if (m.userData?.isHelper || m.userData?.isOverlay || m.userData?.isGizmo) return;
+      if ((m.layers.mask & 1) === 0) return;
+      if (hasBatchedAncestor(m)) return;
       if (!isObjectVisibleInChain(m)) return;
       seen.add(m);
       meshes.push(m);

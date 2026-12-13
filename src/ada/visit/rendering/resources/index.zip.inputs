@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 c7e8f8eae771bd5abe18c22b8e628b4568d65ddd18da527e8fe7755b7665d921
-bundle-sha256 f28be4d83323b766eee4275122bf3a0353e7ea5670069addcfb94c7db243aba1
+inputs-sha256 74b20e83e51cca229d92ee1d021cf4dd394fdf65061f44e09bd47a0256c972d2
+bundle-sha256 ce47db97527f2dc3c85429a38da796b6dedb79fb7c8fe110ce317c55784dfdd0
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -711,7 +711,7 @@ src/frontend/src/layout/SplitButton.tsx 1302e13d96ff1459b4fa8d2270fc68c63faad599
 src/frontend/src/layout/StatusBar.tsx cab90aee270d8d7dec9c311e4545f4512c67def5
 src/frontend/src/layout/ToolRail.tsx 6d9e99c84230b5a25a79b5f38dc188f6f1a21a34
 src/frontend/src/layout/ViewportOverlayLayer.tsx 81e77f0c860a2168fca317b43ffb24a93804b479
-src/frontend/src/layout/WalkModeController.tsx 5293dbb5845461efd1741de08b566bcbb65ba5ab
+src/frontend/src/layout/WalkModeController.tsx 80e6a4a4c9d9799db26b31c77830dafe0bc763eb
 src/frontend/src/layout/bindings.ts bfb1c3d02d4973f91c64abbb1e129df7b59cfad8
 src/frontend/src/layout/bodyPalette.ts ecf7aab328f9e7e56f5a9048445094f59fde2276
 src/frontend/src/layout/breakpoints.ts 417d9f694c9e606c3f50552e3686d3ca418e7860
@@ -1217,7 +1217,7 @@ src/frontend/src/utils/camera/controlProfiles.ts 90c38ebfc57e3b4fcaf578eb39b141b
 src/frontend/src/utils/camera/namedViewDirection.ts ba50aa63787c8744d39383c4a65404f2bb94d3b9
 src/frontend/src/utils/camera/pegmanDrag.ts 4814bcd0863f4bb7478c8cd925500ae1f259b282
 src/frontend/src/utils/camera/roll.ts 7487cc19905fc378e91ced828e3c83ab8be16e1e
-src/frontend/src/utils/camera/walkController.ts 6d98f72ee2e6907dad7fcef6101ba8cb46c4f489
+src/frontend/src/utils/camera/walkController.ts 2189b2e3959b5802d5e8d4ffebd31940c49e2857
 src/frontend/src/utils/cellbuilder/blueprintColours.ts cbb52c4535bb698f3accbfd5b7c323ccdf980813
 src/frontend/src/utils/cellbuilder/blueprints.ts a6122ff0f058ff45f9cbfa950f426717c2af593e
 src/frontend/src/utils/cellbuilder/boxTarget.ts 951d067ba63ca8d7a9c6f925f3f41a85bed3b7b4
@@ -1706,8 +1706,9 @@ src/frontend/src/viewport/api/threeFrameCapture.ts e5913df417dc6737fb7f6acdc94f7
 src/frontend/src/viewport/api/threeImages.ts acb56a870d9a60c6594aef3f4207ce18b23927b8
 src/frontend/src/viewport/api/threeModelPose.ts c08ec143022b25b6f40a31ce2b20d03664cf726a
 src/frontend/src/viewport/api/threeOverlays.ts c0895d9c2e100235f9a675fb53be3529e0c77693
-src/frontend/src/viewport/api/threeViewport.ts 5c4cb6c1454393dfbf71f132c380e956e7bc21d2
-src/frontend/src/viewport/api/threeWalkCollision.ts 4f275947f73e9a9936d7704735ad8bfb30754abf
+src/frontend/src/viewport/api/threeViewport.ts 73308876a2c755f0bc3014d2e175be27f716c497
+src/frontend/src/viewport/api/threeWalkCollision.ts b4b7d71f9de4d25b6190fa384d32b7f1d3b14c24
+src/frontend/src/viewport/api/threeWalkTools.ts ddf6c9173fd12fe07c85d34202940a87f4d8ed4d
 src/frontend/src/viewport/api/transparentView.ts 434c696351f7b0997fa7aa963f4d6a5589e6c765
 src/frontend/src/viewport/api/useViewportSelection.ts ecbaae7600fd2c09960278146491bf372643275a
 src/frontend/src/viewport/api/viewportApi.ts 102c8772e52d78d6921890b1ac38fe465d54a6b4

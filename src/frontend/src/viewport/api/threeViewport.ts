@@ -39,6 +39,7 @@ import {rangeBounds} from "@/utils/bboxSelection/rangeBounds";
 import {ancestorChain, buildTreeIndices, type TreeIndices} from "@/utils/tree_view/treeGraph";
 import type {TreeNodeData} from "@/components/tree_view/CustomNode";
 import {modelBox, type ObjectRef, type ObjectVisibilityReader, type SelectedObjectBox, type SetSelectionOptions, type ViewportApi} from "./viewportApi";
+import {viewportInputElement} from "@/viewport/input";
 import {raycastThreeScreen, raycastThreeWorld} from "./threeWalkCollision";
 
 /** The GLB node that draws `ref`: the caller's, or the Scene tree row's. */
@@ -467,11 +468,15 @@ export function createThreeViewport(h: ThreeViewportHandles): ViewportApi {
                 return m.threeSurfaceAt(x, y);
             }),
         featureEdges: (ref) => threeMeasure?.threeFeatureEdges(ref) ?? null,
-        raycastWorld: (origin, direction, maxDistance) => raycastThreeWorld(origin, direction, maxDistance),
+        raycastWorld: (origin, direction, maxDistance) =>
+            raycastThreeWorld(origin, direction, maxDistance, {respectSectionPlanes: true}),
         raycastScreen: (x, y) => raycastThreeScreen(x, y),
         elements: () => {
-            const el = getViewerRuntime().renderer.current?.domElement;
-            return el ? {view: el, input: el} : undefined!;
+            const r = getViewerRuntime().renderer.current;
+            if (!r) return undefined!;
+            // The renderer canvas has `pointer-events: none`; all pointer, mouse-move, click,
+            // contextmenu and wheel events arrive on `viewportInputElement(r)` (viewport/input.ts).
+            return {view: r.domElement, input: viewportInputElement(r)};
         },
     };
 }

@@ -45,6 +45,7 @@ import {
   type ViewportApi,
   type WorldRayHit,
 } from "@/viewport/api/viewportApi";
+import { viewportInputElement } from "@/viewport/input";
 import { registerViewportOverlay, unregisterViewportOverlay } from "./viewportOverlays";
 
 const WALK_HUD_ID = "core:walk-mode-hud";
@@ -69,7 +70,16 @@ const PEGMAN_KEYFRAMES = `
 
 function resolveInputElement(vp: ViewportApi | null): HTMLElement | null {
   const els = vp?.elements?.();
-  return els?.input ?? els?.view ?? getViewerRuntime().renderer.current?.domElement ?? null;
+  if (els?.input) return els.input;
+  const renderer = getViewerRuntime().renderer.current;
+  if (renderer) return viewportInputElement(renderer);
+  return els?.view ?? null;
+}
+
+function blurFocusedButton(): void {
+  if (typeof document === "undefined") return;
+  const active = document.activeElement as HTMLElement | null;
+  if (active && active.tagName === "BUTTON") active.blur();
 }
 
 function requestPointerLockSafe(el: HTMLElement | null): void {
@@ -422,7 +432,10 @@ const WalkModeHud: React.FC = () => {
                         : "bg-sky-500/30 text-[var(--ada-panel-text)] font-semibold"
                     : "opacity-75 hover:opacity-100")
                 }
-                onClick={() => useWalkModeStore.getState().setActiveTool(t.id)}
+                onClick={() => {
+                  blurFocusedButton();
+                  useWalkModeStore.getState().setActiveTool(t.id);
+                }}
                 title={t.title}
               >
                 <span className="opacity-60 mr-0.5">{t.keyHint}</span>
@@ -441,7 +454,10 @@ const WalkModeHud: React.FC = () => {
               ? "border-amber-400/70 bg-amber-500/25 text-amber-200 font-semibold"
               : "border-[var(--ada-panel-border)] opacity-75 hover:opacity-100")
           }
-          onClick={() => useWalkModeStore.getState().toggleHeadlamp()}
+          onClick={() => {
+            blurFocusedButton();
+            useWalkModeStore.getState().toggleHeadlamp();
+          }}
           title="Toggle hard-hat headlamp spotlight (H)"
         >
           Lamp (H)
@@ -535,6 +551,8 @@ function drawLaserMeasureOverlay(
 function bindWalkSession(vp: ViewportApi): () => void {
   const initialPose = vp.cameraPose();
   if (!initialPose) return () => {};
+  // Ensure any toolbar/HUD button loses focus so pressing Space always jumps instead of re-clicking.
+  blurFocusedButton();
 
   const store = useWalkModeStore.getState();
   const bounds = vp.modelBounds();
@@ -1143,6 +1161,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
       if (ev.button !== 0 && ev.button !== 2) return;
       const st = useWalkModeStore.getState();
       ev.stopPropagation();
+      ev.stopImmediatePropagation();
 
       if (ev.button === 2 && st.activeTool === "measure") {
         st.clearMeasure();
@@ -1207,9 +1226,14 @@ function bindWalkSession(vp: ViewportApi): () => void {
       if (ev.button === 0) lmbDown = false;
     };
 
-    const onContextMenu = (ev: MouseEvent) => ev.preventDefault();
+    const onContextMenu = (ev: MouseEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation();
+    };
     const onClickCapture = (ev: MouseEvent) => {
       ev.stopPropagation();
+      ev.stopImmediatePropagation();
       ev.preventDefault();
     };
 
@@ -1218,22 +1242,22 @@ function bindWalkSession(vp: ViewportApi): () => void {
     inputEl.addEventListener("pointermove", onCanvasHoverMove);
     inputEl.addEventListener("pointerdown", onPointerDown, true);
     inputEl.addEventListener("click", onClickCapture, true);
+    inputEl.addEventListener("contextmenu", onContextMenu, true);
     window.addEventListener("pointermove", onPointerMove, true);
     window.addEventListener("pointerup", endDrag, true);
     window.addEventListener("pointercancel", endDrag, true);
     window.addEventListener("mouseup", onLockedMouseUp, true);
-    inputEl.addEventListener("contextmenu", onContextMenu);
     releasePresses = () => {
       inputEl.removeEventListener("pointerenter", onPointerEnter);
       inputEl.removeEventListener("pointerleave", onPointerLeave);
       inputEl.removeEventListener("pointermove", onCanvasHoverMove);
       inputEl.removeEventListener("pointerdown", onPointerDown, true);
       inputEl.removeEventListener("click", onClickCapture, true);
+      inputEl.removeEventListener("contextmenu", onContextMenu, true);
       window.removeEventListener("pointermove", onPointerMove, true);
       window.removeEventListener("pointerup", endDrag, true);
       window.removeEventListener("pointercancel", endDrag, true);
       window.removeEventListener("mouseup", onLockedMouseUp, true);
-      inputEl.removeEventListener("contextmenu", onContextMenu);
     };
   } else {
     releasePresses = () => {};
