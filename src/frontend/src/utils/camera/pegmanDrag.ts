@@ -265,6 +265,16 @@ export function beginPegmanPointerDown(
       animateMs: DROP_SWOOP_MS,
       navigationMode: "walk",
     });
+    // Lock cursor inside the drop user-gesture so FPS mouse-look locks immediately on landing.
+    const lockTarget = vp.elements?.()?.input;
+    if (lockTarget && typeof lockTarget.requestPointerLock === "function") {
+      try {
+        const res = lockTarget.requestPointerLock() as unknown as Promise<void> | undefined;
+        if (res && typeof res.catch === "function") void res.catch(() => {});
+      } catch {
+        // Ignore if Pointer Lock is blocked in this host; free-hover fallback stays active.
+      }
+    }
     requestRender();
   };
 

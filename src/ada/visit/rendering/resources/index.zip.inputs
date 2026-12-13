@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 404801c524f6f1f6bc27d9d01aea94c87424213caaa34265c424c41f6f0051b2
-bundle-sha256 808fe7912402dfb237e2d610b90524e813ccb3230ea40fbdedfeab758a95088f
+inputs-sha256 307a85e41f766f10f7b155ee8ddf2b3197d917cb0b9c31b8b6dec39c13de6625
+bundle-sha256 4424ddb301389eff9da649dbe540c87050149f51687f4da18b38afe7a6967ca7
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -712,7 +712,7 @@ src/frontend/src/layout/StatusBar.tsx cab90aee270d8d7dec9c311e4545f4512c67def5
 src/frontend/src/layout/ToolRail.tsx 6d9e99c84230b5a25a79b5f38dc188f6f1a21a34
 src/frontend/src/layout/ViewportOverlayLayer.tsx 81e77f0c860a2168fca317b43ffb24a93804b479
 src/frontend/src/layout/WalkMinimap.tsx d06d7b99e75f9a5f20edf48435dcdbb420637480
-src/frontend/src/layout/WalkModeController.tsx 316011c4b7f0ade0aa70a123b0183adc39f41f54
+src/frontend/src/layout/WalkModeController.tsx 89a79e3ecd2fc546410081ff5db244d787af55a1
 src/frontend/src/layout/bindings.ts bfb1c3d02d4973f91c64abbb1e129df7b59cfad8
 src/frontend/src/layout/bodyPalette.ts ecf7aab328f9e7e56f5a9048445094f59fde2276
 src/frontend/src/layout/breakpoints.ts 417d9f694c9e606c3f50552e3686d3ca418e7860
@@ -1216,7 +1216,7 @@ src/frontend/src/utils/buildLabel.ts 6bb8933689264d5465f4b9b8c471fbcb444ff362
 src/frontend/src/utils/camera/cameraMapping.ts 29ed7dc52891890286f1db4d0afe141bba0db0b9
 src/frontend/src/utils/camera/controlProfiles.ts 90c38ebfc57e3b4fcaf578eb39b141b3de948994
 src/frontend/src/utils/camera/namedViewDirection.ts ba50aa63787c8744d39383c4a65404f2bb94d3b9
-src/frontend/src/utils/camera/pegmanDrag.ts 4814bcd0863f4bb7478c8cd925500ae1f259b282
+src/frontend/src/utils/camera/pegmanDrag.ts 2dba3c04c4e6be85c625f7cd0204eb32e0b48993
 src/frontend/src/utils/camera/roll.ts 7487cc19905fc378e91ced828e3c83ab8be16e1e
 src/frontend/src/utils/camera/walkController.ts 802824b797f0d6d0ee6d7fc2f1f59a0ccfb42b9a
 src/frontend/src/utils/cellbuilder/blueprintColours.ts cbb52c4535bb698f3accbfd5b7c323ccdf980813

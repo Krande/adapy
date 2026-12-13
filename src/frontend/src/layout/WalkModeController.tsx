@@ -440,6 +440,7 @@ const WalkModeHud: React.FC = () => {
   const activeTool = useWalkModeStore((s) => s.activeTool);
   const headlampOn = useWalkModeStore((s) => s.headlampOn);
   const weldingMaskOn = useWalkModeStore((s) => s.weldingMaskOn);
+  const pointerLocked = useWalkModeStore((s) => s.pointerLocked);
   const freeLook = useWalkModeStore((s) => s.freeLook);
   const crouching = useWalkModeStore((s) => s.crouching);
   const crouchToggled = useWalkModeStore((s) => s.crouchToggled);
@@ -741,26 +742,32 @@ const WalkModeHud: React.FC = () => {
           </button>
         )}
 
-        {/* Clickable Mouse-look / Drag-look toggle so user never gets stuck in Drag mode */}
+        {/* Clickable Mouse-look / Drag-look toggle + Pointer Lock status */}
         <button
           type="button"
           className={
             "rounded-sm border px-1.5 py-0.5 text-[10px] transition-colors " +
-            (freeLook
-              ? "border-sky-400/60 bg-sky-500/20 text-sky-200 font-medium"
-              : "border-amber-400/60 bg-amber-500/20 text-amber-200 font-medium")
+            (pointerLocked
+              ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-200 font-medium"
+              : freeLook
+                ? "border-sky-400/60 bg-sky-500/20 text-sky-200 font-medium"
+                : "border-amber-400/60 bg-amber-500/20 text-amber-200 font-medium")
           }
           onClick={() => {
-            focusViewportInput(activeViewport());
-            useWalkModeStore.getState().setFreeLook(!freeLook);
+            const vp = activeViewport();
+            focusViewportInput(vp);
+            if (!freeLook) {
+              useWalkModeStore.getState().setFreeLook(true);
+            }
+            requestPointerLockSafe(resolveInputElement(vp));
           }}
-          title="Toggle Mouse look vs Drag look (M) — hold Alt anytime to pause Mouse look"
+          title="Click 3D view to lock cursor to center dot (Esc unlocks) · Press M to toggle Drag look"
         >
-          {freeLook ? "Mouse look (M)" : "Drag look (M)"}
+          {pointerLocked ? "Locked (Esc free)" : freeLook ? "Click view to lock" : "Drag look (M)"}
         </button>
 
         <span className="opacity-75 text-[10px]">
-          WASD · {isWalk ? "Space jump" : "E/Q up/down · Space walk"} · {speed.toFixed(1)} m/s
+          WASD · {isWalk ? "Space jump" : "E/Q up/down · Space walk"} · Scroll tool · +/- {speed.toFixed(1)} m/s
         </span>
 
         <button
@@ -846,8 +853,10 @@ function drawLaserMeasureOverlay(
 function bindWalkSession(vp: ViewportApi): () => void {
   const initialPose = vp.cameraPose();
   if (!initialPose) return () => {};
-  // Focus the viewport input surface so pressing Space never triggers a focused toolbar button.
+  // Focus the viewport input surface and request Pointer Lock immediately if we're inside a
+  // user gesture (Walk button click or Pegman drop) so the cursor locks to the center dot.
   focusViewportInput(vp);
+  requestPointerLockSafe(resolveInputElement(vp));
 
   const store = useWalkModeStore.getState();
   const bounds = vp.modelBounds();
@@ -1508,6 +1517,12 @@ function bindWalkSession(vp: ViewportApi): () => void {
       ev.stopImmediatePropagation();
       focusViewportInput(vp);
 
+      // Lock the cursor to the center dot immediately on any left-click in the 3D view so the
+      // cursor cannot escape the viewport and every mouse move rotates the first-person view.
+      if (ev.button === 0 && st.freeLook && document.pointerLockElement !== inputEl) {
+        requestPointerLockSafe(inputEl);
+      }
+
       if (ev.button === 2 && st.activeTool === "measure") {
         st.clearMeasure();
         return;
@@ -1534,6 +1549,10 @@ function bindWalkSession(vp: ViewportApi): () => void {
     };
 
     const onPointerMove = (ev: PointerEvent) => {
+      if (document.pointerLockElement === inputEl) {
+        dragId = null;
+        return;
+      }
       if (dragId === null || ev.pointerId !== dragId) return;
       const dx = ev.clientX - lastDragX;
       const dy = ev.clientY - lastDragY;
@@ -1553,18 +1572,10 @@ function bindWalkSession(vp: ViewportApi): () => void {
     const endDrag = (ev: PointerEvent) => {
       if (ev.button === 0) lmbDown = false;
       if (dragId !== ev.pointerId) return;
-      const wasCleanLeftClick = downButton === 0 && !dragged;
       dragId = null;
       downButton = -1;
       inputEl.releasePointerCapture?.(ev.pointerId);
       ev.stopPropagation();
-      if (
-        wasCleanLeftClick &&
-        useWalkModeStore.getState().activeTool === "none" &&
-        document.pointerLockElement !== inputEl
-      ) {
-        requestPointerLockSafe(inputEl);
-      }
     };
 
     const onLockedMouseUp = (ev: MouseEvent) => {
@@ -1613,6 +1624,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
     const locked = !!inputEl && document.pointerLockElement === inputEl;
     useWalkModeStore.getState().setPointerLocked(locked);
   };
+  onPointerLockChange();
   const onMouseMove = (ev: MouseEvent) => {
     if (!inputEl || document.pointerLockElement !== inputEl) return;
     if (Math.abs(ev.movementX) > 350 || Math.abs(ev.movementY) > 350) return;
@@ -1621,15 +1633,27 @@ function bindWalkSession(vp: ViewportApi): () => void {
     applyPoseNow();
   };
 
-  // Mouse wheel adjusts walk speed instead of zooming the orbit camera.
+  // Middle mouse wheel cycles through the active first-person engineer tools (Shift+Wheel adjusts speed).
+  const TOOL_ORDER: readonly WalkTool[] = ["none", "inspect", "measure", "weld", "grind"];
+  let lastWheelToolAt = 0;
   const onWheel = (ev: WheelEvent) => {
-    if (!useWalkModeStore.getState().active) return;
+    const st = useWalkModeStore.getState();
+    if (!st.active) return;
     ev.preventDefault();
     ev.stopPropagation();
-    const cur = useWalkModeStore.getState().speed;
-    useWalkModeStore
-      .getState()
-      .setSpeed(ev.deltaY < 0 ? cur * WHEEL_SPEED_FACTOR : cur / WHEEL_SPEED_FACTOR);
+    ev.stopImmediatePropagation();
+    if (ev.shiftKey) {
+      st.setSpeed(ev.deltaY < 0 ? st.speed * WHEEL_SPEED_FACTOR : st.speed / WHEEL_SPEED_FACTOR);
+      return;
+    }
+    const now = performance.now();
+    if (now - lastWheelToolAt < 80) return;
+    if (Math.abs(ev.deltaY) < 1) return;
+    lastWheelToolAt = now;
+    const idx = TOOL_ORDER.indexOf(st.activeTool);
+    const dir = ev.deltaY > 0 ? 1 : -1;
+    const nextIdx = (idx + dir + TOOL_ORDER.length) % TOOL_ORDER.length;
+    st.setActiveTool(TOOL_ORDER[nextIdx]);
   };
 
   window.addEventListener("keydown", onKeyDown, true);
@@ -1637,7 +1661,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
   window.addEventListener("blur", onBlur);
   document.addEventListener("pointerlockchange", onPointerLockChange);
   document.addEventListener("mousemove", onMouseMove);
-  inputEl?.addEventListener("wheel", onWheel, { passive: false, capture: true });
+  window.addEventListener("wheel", onWheel, { passive: false, capture: true });
 
   return () => {
     cancelSwoop();
@@ -1652,7 +1676,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
     window.removeEventListener("blur", onBlur);
     document.removeEventListener("pointerlockchange", onPointerLockChange);
     document.removeEventListener("mousemove", onMouseMove);
-    inputEl?.removeEventListener("wheel", onWheel, true);
+    window.removeEventListener("wheel", onWheel, true);
     if (inputEl) inputEl.style.cursor = "";
     if (inputEl && document.pointerLockElement === inputEl) {
       document.exitPointerLock?.();
