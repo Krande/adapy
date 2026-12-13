@@ -2,9 +2,8 @@
 // period knobs, and the options (colormap, layer, IP reduction, warp, edge fade, scale).
 
 import React, { useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { useShallow } from "zustand/react/shallow";
-import { useFeaAnimationStore } from "@/state/feaAnimationStore";
 import { edgeFadeSnapshot, subscribeEdgeFade, useFeaControlActions } from "@/utils/scene/fea/feaControls";
+import { useActiveFeaResultState } from "@/utils/scene/fea/feaViewportRegistry";
 import { isMirroredWindow } from "@/layout/sceneActions";
 import { COLORMAP_NAMES } from "@/utils/scene/fea/colormaps";
 import ResultScaleSettings from "../ResultScaleSettings";
@@ -32,7 +31,7 @@ const FeaFactorControl: React.FC<{
     factorStep: number;
     onFactorChange: (v: number) => void;
 }> = ({inline, lo, hi, factorStep, onFactorChange}) => {
-    const factor = useFeaAnimationStore((s) => s.factor);
+    const {factor} = useActiveFeaResultState();
     return (
         <div className={inline ? "flex items-center gap-2 w-40 shrink-0" : "flex items-center gap-2 flex-1 min-w-0"}>
             <input
@@ -55,6 +54,8 @@ export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultCont
     const {layout = "panel", showWarpToggle = true, showBeamSolids = true, showColorToggle = false} = display;
     const inline = layout === "inline";
     const {
+        activeLabel,
+        isSecondary,
         range,
         period,
         isPlaying,
@@ -78,33 +79,7 @@ export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultCont
         envelopeMode,
         framePreload,
         resultColorsVisible,
-    } = useFeaAnimationStore(
-        useShallow((s) => ({
-            range: s.range,
-            period: s.period,
-            isPlaying: s.isPlaying,
-            stepIndex: s.stepIndex,
-            nSteps: s.nSteps,
-            sourceName: s.sourceName,
-            manifest: s.manifest,
-            fieldName: s.fieldName,
-            reduction: s.reduction,
-            colormap: s.colormap,
-            warpEnabled: s.warpEnabled,
-            scaleFactor: s.scaleFactor,
-            layer: s.layer,
-            ipReduction: s.ipReduction,
-            nodalAverage: s.nodalAverage,
-            beamSolidsVisible: s.beamSolidsVisible,
-            beamSolidsUnavailable: s.beamSolidsUnavailable,
-            beamSolidEdgesVisible: s.beamSolidEdgesVisible,
-            resultPointMarkersVisible: s.resultPointMarkersVisible,
-            timeHistory: s.timeHistory,
-            envelopeMode: s.envelopeMode,
-            framePreload: s.framePreload,
-            resultColorsVisible: s.resultColorsVisible,
-        })),
-    );
+    } = useActiveFeaResultState();
     // What the controls do: on this window's scene, or sent to the main window from a pop-out.
     const actions = useFeaControlActions();
     // The window of a pop-out has no canvas to export from.
@@ -204,6 +179,19 @@ export const FeaModeControls: React.FC<ControlPanelProps & {display?: ResultCont
                 with ``justify-between``, which on a wide panel left wide gaps between them.) */}
             {manifest && (
                 <div className={inline ? "flex flex-row flex-nowrap items-center gap-x-3 min-w-0 shrink-0" : "flex flex-row flex-wrap items-center gap-x-3 gap-y-1 w-full min-w-0 text-xs text-white"}>
+                    {activeLabel && (
+                        <span
+                            className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                                isSecondary
+                                    ? "border-cyan-400/80 bg-cyan-950/70 text-cyan-200"
+                                    : "border-gray-600 bg-gray-800/80 text-gray-300"
+                            }`}
+                            title="Controls govern the last-clicked viewport"
+                            data-testid="fea-controls-active-viewport"
+                        >
+                            {activeLabel}
+                        </span>
+                    )}
                     <label className={inline ? "flex items-center gap-1 shrink-0" : "flex items-center gap-1 min-w-0 flex-1"}>
                         <span className="text-gray-300 shrink-0">Field</span>
                         <select

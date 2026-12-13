@@ -42,7 +42,8 @@ import {
   resetColorBy,
   subscribeColorBySources,
 } from "@/utils/scene/colorBy";
-import {setResultScale, setResultStep} from "@/utils/scene/fea/playbackActions";
+import {useFeaControlActions} from "@/utils/scene/fea/feaControls";
+import {useActiveFeaResultState} from "@/utils/scene/fea/feaViewportRegistry";
 import {setTopologyViewMode} from "@/utils/scene/topologyTransparentView";
 import {useTopologyViewStore, type TopologyViewMode} from "@/state/topologyViewStore";
 import {useKindVisibilityStore} from "@/state/kindVisibilityStore";
@@ -69,15 +70,17 @@ const DIVIDER = <span aria-hidden="true" className="mx-1 h-4 w-px bg-white/20" /
 
 /** Play / pause, stop, step back and forward, the step slider, the period and the deformation scale of a result. */
 export function PlaybackToolbar({className = BAR}: {className?: string}) {
-  const playing = useFeaAnimationStore((s) => s.isPlaying);
-  const active = useFeaAnimationStore((s) => s.sessionActive);
-  const stepIndex = useFeaAnimationStore((s) => s.stepIndex);
-  const nSteps = useFeaAnimationStore((s) => s.nSteps);
-  const manifest = useFeaAnimationStore((s) => s.manifest);
-  const timeHistory = useFeaAnimationStore((s) => s.timeHistory);
-  const period = useFeaAnimationStore((s) => s.period);
-  const setPeriod = useFeaAnimationStore((s) => s.setPeriod);
-  const scale = useFeaAnimationStore((s) => s.scaleFactor);
+  const {
+    isPlaying: playing,
+    sessionActive: active,
+    stepIndex,
+    nSteps,
+    manifest,
+    timeHistory,
+    period,
+    scaleFactor: scale,
+  } = useActiveFeaResultState();
+  const actions = useFeaControlActions();
   // Shown while an active session's RESULT has more than one step, whatever "Colour by" is
   // currently painted -- never hidden just because a property field (material/section/
   // thickness, always a single step) happens to be the one on screen. The slider's own
@@ -101,7 +104,7 @@ export function PlaybackToolbar({className = BAR}: {className?: string}) {
             value={Math.min(stepIndex, Math.max(0, nSteps - 1))}
             disabled={nSteps <= 1}
             aria-label="Result step"
-            onChange={(e) => setResultStep(Number(e.target.value))}
+            onChange={(e) => actions.setStep(Number(e.target.value))}
           />
           <span className="min-w-12 tabular-nums" data-playback-step="">
             {Math.min(stepIndex, Math.max(0, nSteps - 1)) + 1} / {nSteps}
@@ -119,7 +122,7 @@ export function PlaybackToolbar({className = BAR}: {className?: string}) {
             step={0.5}
             value={period}
             aria-label="Oscillation period in seconds"
-            onChange={(e) => setPeriod(parseFloat(e.target.value))}
+            onChange={(e) => actions.setPeriod(parseFloat(e.target.value))}
           />
         </label>
       )}
@@ -133,7 +136,7 @@ export function PlaybackToolbar({className = BAR}: {className?: string}) {
             step="any"
             value={scale}
             aria-label="Deformation scale"
-            onChange={(e) => setResultScale(parseFloat(e.target.value))}
+            onChange={(e) => actions.setScale(parseFloat(e.target.value))}
           />
         </label>
       )}

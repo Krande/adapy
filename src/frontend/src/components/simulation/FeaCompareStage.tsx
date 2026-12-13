@@ -1,12 +1,13 @@
 // Side-by-side FEA & geometry/mesh comparison viewports in Results mode:
 // Splits `studioViewArea()` so the primary Studio viewport stays fully interactive on the left,
 // while one or more independent WebGPU comparison viewports sit next to it on the right:
-//   - Solver runs (`kind === "result"`): Field / Component / Colormap / Warp / Legend + element picking
+//   - Solver runs (`kind === "result"`): full nodal & element fields, analysis step selector,
+//     component / colormap / contour / warp / undeformed / edge-fade / element-edge masking,
+//     plus cross-solver step & field synchronization and active-viewport control routing!
 //   - Model & Geometry (`input | adjusted | partition | mesh`): full per-body / per-cell WebGPU
 //     rendering with linked cameras AND automatic click-to-select & Shift+H/I/U hide/isolate/show
-//     of the associated FEA elements across the primary and comparison FEA viewports!
-//   - Full viewport controls in EVERY viewport: section planes (+ caps), linked camera, focus-routed
-//     keyboard & Tool Rail actions (Shift+H, Shift+I, Shift+U, Alt+Q, F, Escape, named views, Measure).
+//     of the associated FEA elements (faces AND edges!) across primary and all result viewports.
+//   - Active viewport (last clicked inside) governs the surrounding FEA Results UI panels.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -14,10 +15,13 @@ import { createPortal } from "react-dom";
 import { studioViewArea } from "@/components/partition/PaneStage";
 import { modelPoint } from "@/plugins/scenePicks";
 import { capabilities } from "@/services/capabilities";
+import { withFieldDetail } from "@/services/fea/feaFieldDetail";
+import { fetchElemFieldStep } from "@/services/feaElemFieldBlob";
 import { fetchFieldStep } from "@/services/feaFieldBlob";
 import { fetchMeshEdges } from "@/services/feaMeshEdges";
 import { fetchMeshElements } from "@/services/feaMeshElements";
 import type { FeaManifest, FeaManifestField, ScopeUrl } from "@/services/viewerApi";
+import { useFeaAnimationStore } from "@/state/feaAnimationStore";
 import { useFeaCompareStore, type CompareOption, type FeaSplitPaneEntry } from "@/state/feaCompareStore";
 import { useFeaSetupStore } from "@/state/feaSetup/feaSetupStore";
 import { usePartitionStore } from "@/state/partition/partitionStore";
@@ -26,13 +30,26 @@ import { useSectionStore } from "@/state/sectionStore";
 import { parseGlb } from "@/topo/glb";
 import { encodeStudioGlb, type StudioBody } from "@/topo/studioGlb";
 import { openFeaObjectInStudio } from "@/utils/feaSetup/openFeaObject";
-import { readGlbMesh } from "@/utils/glb/glbMesh";
+import { readGlbMesh, type GlbMesh } from "@/utils/glb/glbMesh";
 import { registerMeasureViewports } from "@/utils/measure/measureController";
 import { cachedMeshPaneCells, meshPaneBodies } from "@/utils/partition/meshPane";
 import { cellBodies, inputBodies, meshBodies } from "@/utils/partition/studioPanes";
+import { mergeCaseSteps } from "@/utils/scene/fea/caseSteps";
 import { COLORMAP_NAMES, getColormap } from "@/utils/scene/fea/colormaps";
-import { FEA_EDGE_COLOR } from "@/utils/scene/fea/edgeColors";
+import { DEFAULT_CONTOUR, normaliseLevels, resolveContourRange, type ContourSettings } from "@/utils/scene/fea/contourScale";
+import { FEA_EDGE_COLOR, FEA_UNDEFORMED_COLOR } from "@/utils/scene/fea/edgeColors";
+import { edgeFadeOpacity, pixelsPerUnitAtFocus, typicalEdgeLength } from "@/utils/scene/fea/edgeFade";
 import { feaEdgeLinear, onFeaEdgeLookChange } from "@/utils/scene/fea/edgeLook";
+import { elementLocalVertices, expandTriplesInto, paintElemField } from "@/utils/scene/fea/elemFieldPaint";
+import {
+  defaultReductionForField,
+  matchFieldForManifest,
+  matchReductionForField,
+  matchStepForField,
+  renderableFeaFields,
+  stepHintFor,
+} from "@/utils/scene/fea/feaCrossSolverMatch";
+import { edgeOwners, maskHiddenEdges, type EdgeOwners } from "@/utils/scene/fea/feaEdgeFilter";
 import {
   hideFeaElementsForGeometry,
   isolateFeaElementsForGeometry,
@@ -41,7 +58,20 @@ import {
   selectFeaElementsForGeometry,
   type FeaResultTarget,
 } from "@/utils/scene/fea/feaOverlayRuns";
+import {
+  broadcastFeaSync,
+  getFeaViewportController,
+  notifyFeaViewportControllerChanged,
+  registerFeaViewportController,
+  type FeaSyncPayload,
+  type FeaViewportController,
+  type FeaViewportSnapshot,
+} from "@/utils/scene/fea/feaViewportRegistry";
 import { fieldScalarRange, paintNodalField } from "@/utils/scene/fea/nodalFieldPaint";
+import { isPropertyField } from "@/utils/scene/fea/propertyColors";
+import { layerResultObjects, placeResultMesh } from "@/utils/scene/fea/streaming/layerSession";
+import { isTimeHistory } from "@/utils/scene/fea/timeHistory";
+import { feaUnpaintedColor, onFeaUnpaintedColorChange } from "@/utils/scene/fea/unpaintedColor";
 import { linearHex, linearHexText } from "@/utils/scene/sceneColor";
 import { setVisibilityHost, hideSelection, hideOthers, showAll } from "@/utils/scene/visibilityActions";
 import { setSpaceMouseTarget } from "@/utils/spacemouse/spaceMouseTarget";
@@ -55,6 +85,8 @@ import { createNativeViewportApi } from "@/viewport/native/nativeViewportApi";
 export type { CompareOption };
 
 let compareLoadSeq = 0;
+const NO_POINTS = new Float32Array(0);
+const UNDEFORMED_OPACITY = 0.45;
 
 interface RegisteredPane {
   readonly id: string;
@@ -64,11 +96,12 @@ interface RegisteredPane {
   readonly host: HTMLElement;
   readonly getSelectedNames: () => string[];
   readonly getResultObjects: () => { readonly model: string; readonly ids: readonly string[] } | null;
+  readonly refreshHiddenEdges: () => void;
 }
 
 function posesClose(
-  a: { eye: readonly [number, number, number]; target: readonly [number, number, number] },
-  b: { eye: readonly [number, number, number]; target: readonly [number, number, number] },
+  a: { eye: readonly [number, number, number]; target: readonly [number, number, number]; roll?: number; fovDeg?: number },
+  b: { eye: readonly [number, number, number]; target: readonly [number, number, number]; roll?: number; fovDeg?: number },
 ): boolean {
   const eps = 1e-5;
   return (
@@ -77,7 +110,9 @@ function posesClose(
     Math.abs(a.eye[2] - b.eye[2]) < eps &&
     Math.abs(a.target[0] - b.target[0]) < eps &&
     Math.abs(a.target[1] - b.target[1]) < eps &&
-    Math.abs(a.target[2] - b.target[2]) < eps
+    Math.abs(a.target[2] - b.target[2]) < eps &&
+    Math.abs((a.roll ?? 0) - (b.roll ?? 0)) < 1e-4 &&
+    Math.abs((a.fovDeg ?? 45) - (b.fovDeg ?? 45)) < 1e-3
   );
 }
 
@@ -126,10 +161,12 @@ function FeaComparePane({
   pane,
   options,
   linkCamera,
-  cameraSyncingRef,
+  active,
   focused,
-  onFocus,
+  onActivate,
+  onHoverFocus,
   onRegister,
+  onBroadcastCamera,
   getExtraResultTargets,
   onClose,
   onSelectOption,
@@ -137,10 +174,12 @@ function FeaComparePane({
   pane: FeaSplitPaneEntry;
   options: readonly CompareOption[];
   linkCamera: boolean;
-  cameraSyncingRef: React.MutableRefObject<boolean>;
+  active: boolean;
   focused: boolean;
-  onFocus: () => void;
+  onActivate: () => void;
+  onHoverFocus: () => void;
   onRegister: (id: string, entry: RegisteredPane | null) => void;
+  onBroadcastCamera: (sourceId: string) => void;
   getExtraResultTargets: () => FeaResultTarget[];
   onClose: () => void;
   onSelectOption: (opt: CompareOption) => void;
@@ -148,22 +187,51 @@ function FeaComparePane({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const apiRef = useRef<ViewportApi | null>(null);
   const sceneRef = useRef<NativeScene | null>(null);
+
+  // Result mesh + edge + ghost layers & geometry buffers (for element fields + hidden-edge masking)
+  const meshRef = useRef<GlbMesh | null>(null);
   const meshLayerRef = useRef<ResultMeshLayer | null>(null);
   const edgeLayerRef = useRef<ResultMeshLayer | null>(null);
-  const meshPositionsRef = useRef<Float32Array | null>(null);
+  const ghostLayerRef = useRef<ResultMeshLayer | null>(null);
+  const objectsRef = useRef<ResultMeshObjects | null>(null);
+  const drawRangesRef = useRef<Map<string, [number, number]> | null>(null);
+  const rawEdgeIndicesRef = useRef<Uint32Array | null>(null);
+  const edgeOwnersRef = useRef<EdgeOwners | null>(null);
+  const edgeMaskedRef = useRef<boolean>(false);
+  const edgeSpacingRef = useRef<number>(0);
+  const edgeOpacityRef = useRef<number>(1);
+  const lastDispRef = useRef<Float32Array | null>(null);
+  const localFacesRef = useRef<{
+    renderToSource: Uint32Array;
+    indices: Uint32Array;
+    colors: Float32Array;
+    displacement: Float32Array;
+  } | null>(null);
+
   const autoScaleRef = useRef<number>(1);
   const nidToNameRef = useRef<Map<string, string>>(new Map());
   const resultObjectsRef = useRef<{ readonly model: string; readonly ids: readonly string[] } | null>(null);
   const loadedSourceRef = useRef<string | null>(null);
+  const playPhaseRef = useRef<number>(0);
 
+  // Initialize solver display defaults from the primary FEA store so every viewport shares the same
+  // renderer look (colormap, warp, contour bands, layer, IP reduction, smooth shading).
+  const initialAnim = useRef(useFeaAnimationStore.getState());
   const [manifest, setManifest] = useState<FeaManifest | null>(null);
   const [fieldName, setFieldName] = useState<string>("");
   const [reduction, setReduction] = useState<string>("magnitude");
-  const [colormap, setColormap] = useState<string>("viridis");
-  const [warpOn, setWarpOn] = useState<boolean>(true);
-  const [warpScale, setWarpScale] = useState<number>(1.0);
-  const warpRef = useRef({ warpOn, warpScale });
-  warpRef.current = { warpOn, warpScale };
+  const [stepIndex, setStepIndex] = useState<number>(0);
+  const [colormap, setColormap] = useState<string>(initialAnim.current.colormap || "abaqus");
+  const [contour, setContour] = useState<ContourSettings>({ ...initialAnim.current.contour });
+  const [warpOn, setWarpOn] = useState<boolean>(initialAnim.current.warpEnabled);
+  const [scaleFactor, setScaleFactor] = useState<number>(initialAnim.current.scaleFactor);
+  const [factor, setFactor] = useState<number>(initialAnim.current.factor);
+  const [period, setPeriod] = useState<number>(initialAnim.current.period);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [layer, setLayer] = useState<string>(initialAnim.current.layer);
+  const [ipReduction, setIpReduction] = useState<string>(initialAnim.current.ipReduction);
+  const [nodalAverage, setNodalAverage] = useState<boolean>(initialAnim.current.nodalAverage);
+  const [autoRange, setAutoRange] = useState<[number, number] | null>(null);
   const [legendRange, setLegendRange] = useState<[number, number] | null>(null);
   const [geoOpacity, setGeoOpacity] = useState<number>(1.0);
   const [syncSelectionNote, setSyncSelectionNote] = useState<string | null>(null);
@@ -172,22 +240,179 @@ function FeaComparePane({
   const [error, setError] = useState<string | null>(null);
   const [readySeq, setReadySeq] = useState(0);
 
-  const nodalFields = useMemo(
-    () => (manifest?.fields ?? []).filter((f) => !!f.blob && f.support === "nodal"),
-    [manifest],
-  );
+  const fields = useMemo(() => renderableFeaFields(manifest), [manifest]);
   const activeField: FeaManifestField | null = useMemo(
-    () => nodalFields.find((f) => f.name_canonical === fieldName) ?? nodalFields[0] ?? null,
-    [nodalFields, fieldName],
+    () => fields.find((f) => f.name_canonical === fieldName) ?? fields[0] ?? null,
+    [fields, fieldName],
+  );
+  const stepSlots = useMemo(() => mergeCaseSteps(manifest, activeField), [manifest, activeField]);
+  const nSteps = stepSlots.length || activeField?.n_steps || activeField?.steps?.length || 0;
+  const timeHistory = useMemo(() => (activeField ? isTimeHistory(activeField) : false), [activeField]);
+  const range: [number, number] = useMemo(
+    () => (activeField?.analysis_kind === "eigen" ? [-1, 1] : [0, 1]),
+    [activeField],
   );
 
-  // 1. Mount independent WebGPU viewport with section planes + pick reporting + focus registration
+  // Live ref mirror for synchronous controller snapshots, RAF animation, and edge refresh
+  const stateRef = useRef({
+    manifest,
+    activeField,
+    fieldName,
+    reduction,
+    stepIndex,
+    nSteps,
+    colormap,
+    contour,
+    warpOn,
+    scaleFactor,
+    factor,
+    period,
+    isPlaying,
+    layer,
+    ipReduction,
+    nodalAverage,
+    timeHistory,
+    range,
+    autoRange,
+    legendRange,
+  });
+  stateRef.current = {
+    manifest,
+    activeField,
+    fieldName,
+    reduction,
+    stepIndex,
+    nSteps,
+    colormap,
+    contour,
+    warpOn,
+    scaleFactor,
+    factor,
+    period,
+    isPlaying,
+    layer,
+    ipReduction,
+    nodalAverage,
+    timeHistory,
+    range,
+    autoRange,
+    legendRange,
+  };
+
+  const currentInfluence = useCallback((): number => {
+    const { warpOn: w, scaleFactor: sf, factor: f } = stateRef.current;
+    return w ? f * sf * autoScaleRef.current : 0;
+  }, []);
+
+  /** Recompute zoom-dependent edge opacity (identical formula to `layerSession.ts:fadeEdges`). */
+  const refreshEdgeFade = useCallback(() => {
+    const api = apiRef.current;
+    const edgeLayer = edgeLayerRef.current;
+    if (!api || !edgeLayer) return;
+    const { edgeFade, edgeFadeFullPx } = usePerfStore.getState();
+    let opacity = 1;
+    if (edgeFade && edgeSpacingRef.current > 0) {
+      const pose = api.cameraPose();
+      const box = api.modelBounds();
+      if (pose && box) {
+        const { height } = api.projectToScreen(NO_POINTS, 0, NO_POINTS);
+        opacity = edgeFadeOpacity(
+          edgeSpacingRef.current * pixelsPerUnitAtFocus(pose.eye, pose.target, box, pose.fovDeg, height),
+          edgeFadeFullPx,
+        );
+      }
+    }
+    edgeOpacityRef.current = opacity;
+    edgeLayer.setOpacity(opacity);
+  }, []);
+
+  /** Apply shared renderer view toggles (`elementEdgesVisible`, `resultColorsVisible`, `showUndeformed`). */
+  const applySharedViewSettings = useCallback(() => {
+    if (pane.kind !== "result") return;
+    const api = apiRef.current;
+    const mesh = meshRef.current;
+    const view = useFeaAnimationStore.getState();
+    meshLayerRef.current?.setColorsVisible(view.resultColorsVisible);
+    edgeLayerRef.current?.setVisible(view.elementEdgesVisible && !usePerfStore.getState().hideElementEdges);
+    if (view.showUndeformed && !ghostLayerRef.current && api && mesh && rawEdgeIndicesRef.current) {
+      ghostLayerRef.current = api.results.createResultMesh(
+        {
+          positions: mesh.positions,
+          indices: rawEdgeIndicesRef.current,
+          topology: "lines",
+          matrix: mesh.matrix,
+          color: linearHex(FEA_UNDEFORMED_COLOR),
+          opacity: UNDEFORMED_OPACITY,
+        },
+        { replaceModel: false },
+      );
+    } else if (!view.showUndeformed && ghostLayerRef.current) {
+      ghostLayerRef.current.remove();
+      ghostLayerRef.current = null;
+    }
+  }, [pane.kind]);
+
+  /** Mask element edges whenever elements are hidden/isolated/shown in this result viewport
+   *  (mirrors `layerSession.ts:redrawShellEdges` so hiding a plate never leaves ghost edges). */
+  const refreshHiddenEdges = useCallback(() => {
+    if (pane.kind !== "result") return;
+    const api = apiRef.current;
+    const mesh = meshRef.current;
+    const rawEdges = rawEdgeIndicesRef.current;
+    const objs = objectsRef.current;
+    const drawRanges = drawRangesRef.current;
+    if (!api || !mesh || !rawEdges || !objs || !drawRanges || !mesh.indices) return;
+
+    let hidden: Set<string>;
+    if (api.hiddenIdsForModel) {
+      hidden = new Set(api.hiddenIdsForModel(objs.model));
+    } else {
+      hidden = new Set<string>();
+      const vis = api.objectVisibility();
+      if (vis) {
+        for (const id of objs.ids) {
+          if (vis(objs.model, id) === "hidden") hidden.add(id);
+        }
+      }
+    }
+
+    const masked = hidden.size > 0;
+    if (!masked && !edgeMaskedRef.current) return;
+
+    let indices = rawEdges;
+    if (masked) {
+      edgeOwnersRef.current ??= edgeOwners(drawRanges, mesh.indices, mesh.positions.length / 3, rawEdges);
+      indices = new Uint32Array(rawEdges.length);
+      maskHiddenEdges(rawEdges, edgeOwnersRef.current, (id) => hidden.has(id), indices);
+    }
+
+    edgeMaskedRef.current = masked;
+    edgeLayerRef.current?.remove();
+    const nextEdge = api.results.createResultMesh(
+      {
+        positions: mesh.positions,
+        indices,
+        topology: "lines",
+        matrix: mesh.matrix,
+        color: feaEdgeLinear(FEA_EDGE_COLOR),
+        sizePx: 1,
+        opacity: edgeOpacityRef.current,
+      },
+      { replaceModel: false },
+    );
+    if (lastDispRef.current) nextEdge.setDisplacement(lastDispRef.current);
+    nextEdge.setInfluence(currentInfluence());
+    nextEdge.setVisible(useFeaAnimationStore.getState().elementEdgesVisible && !usePerfStore.getState().hideElementEdges);
+    edgeLayerRef.current = nextEdge;
+  }, [pane.kind, currentInfluence]);
+
+  // 1. Mount independent WebGPU viewport with section planes, shared renderer settings, and pick reporting
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
     let dead = false;
     let scene: NativeScene | null = null;
-    let unsubSection: (() => void) | null = null;
+    let cleanups: (() => void)[] = [];
 
     void (async () => {
       try {
@@ -205,6 +430,22 @@ function FeaComparePane({
             ref: key ? splitObjectKey(key) : null,
             point: world ? modelPoint(world, created.sceneOffset) : null,
           });
+
+        // Drive local deformation oscillation when this secondary viewport is playing
+        created.beforeFrame = (dt) => {
+          const st = stateRef.current;
+          if (!st.isPlaying || pane.kind !== "result") return false;
+          const periodSec = Math.max(0.1, st.period);
+          playPhaseRef.current = (playPhaseRef.current + dt / periodSec) % 1;
+          const [lo, hi] = st.range;
+          const t = 0.5 - 0.5 * Math.cos(playPhaseRef.current * Math.PI * 2);
+          const nextFactor = lo + (hi - lo) * t;
+          const inf = st.warpOn ? nextFactor * st.scaleFactor * autoScaleRef.current : 0;
+          meshLayerRef.current?.setInfluence(inf);
+          edgeLayerRef.current?.setInfluence(inf);
+          return true;
+        };
+
         const applySection = () => {
           const { planes, capColor, capsVisible, capUseGeometryColor } = useSectionStore.getState();
           created.setSectionPlanes(
@@ -214,18 +455,39 @@ function FeaComparePane({
           );
         };
         applySection();
-        const offSec = useSectionStore.subscribe(applySection);
-        const unsubEdgeLook = onFeaEdgeLookChange(() => {
-          edgeLayerRef.current?.setColor(feaEdgeLinear(FEA_EDGE_COLOR));
-        });
-        unsubSection = () => {
-          offSec();
-          unsubEdgeLook();
-        };
+        const api = createNativeViewportApi(created);
+
+        cleanups = [
+          useSectionStore.subscribe(applySection),
+          onFeaEdgeLookChange(() => {
+            edgeLayerRef.current?.setColor(feaEdgeLinear(FEA_EDGE_COLOR));
+          }),
+          onFeaUnpaintedColorChange(() => {
+            meshLayerRef.current?.setColor(feaUnpaintedColor());
+          }),
+          useFeaAnimationStore.subscribe((now, before) => {
+            if (
+              now.elementEdgesVisible !== before.elementEdgesVisible ||
+              now.resultColorsVisible !== before.resultColorsVisible ||
+              now.showUndeformed !== before.showUndeformed
+            ) {
+              applySharedViewSettings();
+            }
+          }),
+          usePerfStore.subscribe((now, before) => {
+            if (now.edgeFade !== before.edgeFade || now.edgeFadeFullPx !== before.edgeFadeFullPx) {
+              refreshEdgeFade();
+            }
+            if (now.hideElementEdges !== before.hideElementEdges) {
+              applySharedViewSettings();
+            }
+          }),
+          api.onCameraChange(refreshEdgeFade),
+        ];
 
         scene = created;
         sceneRef.current = created;
-        apiRef.current = createNativeViewportApi(created);
+        apiRef.current = api;
         setReadySeq((n) => n + 1);
       } catch (e) {
         if (!dead) setError(e instanceof Error ? e.message : String(e));
@@ -235,19 +497,28 @@ function FeaComparePane({
     return () => {
       dead = true;
       onRegister(pane.id, null);
-      unsubSection?.();
+      for (const fn of cleanups) fn();
+      cleanups = [];
       meshLayerRef.current?.remove();
       edgeLayerRef.current?.remove();
+      ghostLayerRef.current?.remove();
       meshLayerRef.current = null;
       edgeLayerRef.current = null;
+      ghostLayerRef.current = null;
+      meshRef.current = null;
+      objectsRef.current = null;
+      drawRangesRef.current = null;
+      rawEdgeIndicesRef.current = null;
+      edgeOwnersRef.current = null;
+      localFacesRef.current = null;
       loadedSourceRef.current = null;
       scene?.dispose();
       apiRef.current = null;
       sceneRef.current = null;
     };
-  }, [pane.id, onRegister]);
+  }, [pane.id, pane.kind, onRegister, applySharedViewSettings, refreshEdgeFade]);
 
-  // Register this pane with the stage coordinator (for focus, visibility, measure, and cross-pane sync)
+  // Register this pane with the stage coordinator (for focus, camera hub, visibility, measure, and edge masking)
   useEffect(() => {
     const api = apiRef.current;
     const scene = sceneRef.current;
@@ -261,9 +532,10 @@ function FeaComparePane({
       host,
       getSelectedNames: () => api.selection().map((r) => nidToNameRef.current.get(r.id) ?? r.id),
       getResultObjects: () => resultObjectsRef.current,
+      refreshHiddenEdges,
     });
     return () => onRegister(pane.id, null);
-  }, [pane.id, pane.kind, onRegister, readySeq]);
+  }, [pane.id, pane.kind, onRegister, refreshHiddenEdges, readySeq]);
 
   // 2. Load either an FEA result OR a Geometry / Mesh model into the comparison viewport
   useEffect(() => {
@@ -277,13 +549,24 @@ function FeaComparePane({
       setSyncSelectionNote(null);
       setHasPaneSelection(false);
       setLegendRange(null);
+      setAutoRange(null);
+      setIsPlaying(false);
       setStatus(`Loading ${pane.label}…`);
       try {
         meshLayerRef.current?.remove();
         edgeLayerRef.current?.remove();
+        ghostLayerRef.current?.remove();
         meshLayerRef.current = null;
         edgeLayerRef.current = null;
-        meshPositionsRef.current = null;
+        ghostLayerRef.current = null;
+        meshRef.current = null;
+        objectsRef.current = null;
+        drawRangesRef.current = null;
+        rawEdgeIndicesRef.current = null;
+        edgeOwnersRef.current = null;
+        edgeMaskedRef.current = false;
+        lastDispRef.current = null;
+        localFacesRef.current = null;
         resultObjectsRef.current = null;
         nidToNameRef.current = new Map();
         setManifest(null);
@@ -295,8 +578,6 @@ function FeaComparePane({
         const scope = pane.scope as ScopeUrl;
 
         if (pane.kind !== "result") {
-          // Ensure partition topology + volume mesh are hydrated so clicking ANY plate or cell
-          // immediately resolves to its exact FEA elements!
           let pState = usePartitionStore.getState();
           const activeObjKey = useFeaSetupStore.getState().activeFeaObjectKey;
           if ((!pState.index || !pState.meshVol) && activeObjKey) {
@@ -350,7 +631,6 @@ function FeaComparePane({
           }
           if (cancelled) return;
 
-          // Map draw-range numeric ids (`"1"`, `"2"`, …) back to plate/cell names!
           if (bodies.length) {
             const m = new Map<string, string>();
             for (let i = 0; i < bodies.length; i++) m.set(String(i + 1), bodies[i].name);
@@ -378,7 +658,8 @@ function FeaComparePane({
           return;
         }
 
-        // Solver Result pane: fetch manifest, mesh GLB, element table (for picking & Shift+H!), and edges
+        // Solver Result pane: fetch manifest, mesh GLB (placed in the SAME scene frame as primary!),
+        // element table (for picking, element fields & hidden-edge masking), and mesh edges.
         const mf = await capabilities.fea.fetchManifest(scope, pane.resultKey);
         if (cancelled) return;
         const { fetcher } = capabilities.fea.fieldFetchers(scope, pane.resultKey);
@@ -388,16 +669,24 @@ function FeaComparePane({
           mf.mesh.elements_url ? fetchMeshElements(fetcher, mf.mesh.elements_url).catch(() => null) : Promise.resolve(null),
         ]);
         if (cancelled) return;
-        const glb = readGlbMesh(new Uint8Array(glbBuf));
+        // CRITICAL: place in the shared sceneFrameStore coordinate frame so linked cameras align
+        // 1:1 with the primary FEA viewport and any geometry/mesh comparison viewports!
+        const glb = placeResultMesh(readGlbMesh(new Uint8Array(glbBuf)));
 
         let objects: ResultMeshObjects | undefined;
+        let drawRanges: Map<string, [number, number]> | null = null;
         if (elemEntries && elemEntries.length > 0) {
+          drawRanges = new Map<string, [number, number]>();
           const ids: string[] = new Array(elemEntries.length);
           const drawing: number[] = [];
           for (let i = 0; i < elemEntries.length; i++) {
             const e = elemEntries[i];
-            ids[i] = `E${e.label}`;
-            if (e.triCount > 0) drawing.push(i);
+            const id = `E${e.label}`;
+            ids[i] = id;
+            if (e.triCount > 0) {
+              drawRanges.set(id, [e.triStart * 3, e.triCount * 3]);
+              drawing.push(i);
+            }
           }
           drawing.sort((a, b) => elemEntries[a].triStart - elemEntries[b].triStart);
           const segments = new Uint32Array(drawing.length * 2);
@@ -415,7 +704,15 @@ function FeaComparePane({
           resultObjectsRef.current = { model: objects.model, ids };
         }
 
-        meshLayerRef.current = api.results.createResultMesh(
+        meshRef.current = glb;
+        objectsRef.current = objects ?? null;
+        drawRangesRef.current = drawRanges;
+        rawEdgeIndicesRef.current = edgeIndices && edgeIndices.length > 0 ? edgeIndices : null;
+        edgeSpacingRef.current = rawEdgeIndicesRef.current
+          ? typicalEdgeLength(glb.positions, rawEdgeIndicesRef.current)
+          : 0;
+
+        const faces = api.results.createResultMesh(
           {
             positions: glb.positions,
             indices: glb.indices,
@@ -425,44 +722,90 @@ function FeaComparePane({
           },
           { replaceModel: true },
         );
-        if (edgeIndices && edgeIndices.length > 0) {
+        faces.setColor(feaUnpaintedColor());
+        meshLayerRef.current = faces;
+
+        if (rawEdgeIndicesRef.current) {
           edgeLayerRef.current = api.results.createResultMesh(
             {
               positions: glb.positions,
-              indices: edgeIndices,
+              indices: rawEdgeIndicesRef.current,
               topology: "lines",
               matrix: glb.matrix,
               color: feaEdgeLinear(FEA_EDGE_COLOR),
               sizePx: 1,
-              opacity: 0.55,
+              opacity: 1,
             },
             { replaceModel: false },
           );
         }
-        meshPositionsRef.current = glb.positions;
-        setManifest(mf);
 
-        const defField = pickDefaultNodalField(mf);
-        if (defField) {
-          setFieldName(defField.name_canonical);
-          const defRed = defField.default_view?.reduction;
-          setReduction(
-            defRed && (defRed === "magnitude" || defField.components.includes(defRed))
-              ? defRed
-              : defField.components.includes("ALL")
-                ? "ALL"
-                : defField.components.length >= 3
-                  ? "magnitude"
-                  : (defField.components[0] ?? "magnitude"),
-          );
+        // Mirror any elements ALREADY hidden on the primary FEA viewport so a newly added
+        // solver pane immediately matches the current cut/visibility state!
+        const primaryVp = activeViewport();
+        const primaryResObjs = layerResultObjects();
+        if (objects && primaryVp?.hiddenIdsForModel && primaryResObjs) {
+          const hiddenOnPrimary = primaryVp.hiddenIdsForModel(primaryResObjs.model);
+          if (hiddenOnPrimary.size > 0) {
+            const validIds = new Set(objects.ids);
+            const toHide: { model: string; id: string }[] = [];
+            for (const id of hiddenOnPrimary) {
+              if (validIds.has(id)) toHide.push({ model: objects.model, id });
+            }
+            if (toHide.length > 0) {
+              api.hide(toHide);
+              refreshHiddenEdges();
+            }
+          }
         }
-        const primaryPose = activeViewport()?.cameraPose();
+
+        // Match initial field, component, step, and display settings to the active / primary viewport
+        const primaryAnim = useFeaAnimationStore.getState();
+        const activeCtrl = getFeaViewportController(useFeaCompareStore.getState().activeViewportId);
+        const refSnap = activeCtrl && activeCtrl.id !== pane.id ? activeCtrl.getSnapshot() : null;
+        const refManifest = refSnap ? refSnap.manifest : primaryAnim.manifest;
+        const refFieldName = refSnap ? refSnap.fieldName : primaryAnim.fieldName;
+        const refField = refManifest?.fields.find((f) => f.name_canonical === refFieldName) ?? null;
+        const refReduction = refSnap ? refSnap.reduction : primaryAnim.reduction;
+        const refStepIdx = refSnap ? refSnap.stepIndex : primaryAnim.stepIndex;
+
+        const syncOn = useFeaCompareStore.getState().syncResults;
+        const pickedField =
+          (syncOn ? matchFieldForManifest(mf, refField, refFieldName) : null) ??
+          pickDefaultNodalField(mf) ??
+          renderableFeaFields(mf)[0] ??
+          null;
+
+        setManifest(mf);
+        setColormap(refSnap?.colormap ?? primaryAnim.colormap ?? "abaqus");
+        setContour({ ...(refSnap?.contour ?? primaryAnim.contour ?? DEFAULT_CONTOUR) });
+        setWarpOn(refSnap?.warpEnabled ?? primaryAnim.warpEnabled);
+        setScaleFactor(refSnap?.scaleFactor ?? primaryAnim.scaleFactor);
+        setFactor(refSnap?.factor ?? primaryAnim.factor);
+        setLayer(refSnap?.layer ?? primaryAnim.layer);
+        setIpReduction(refSnap?.ipReduction ?? primaryAnim.ipReduction);
+        setNodalAverage(refSnap?.nodalAverage ?? primaryAnim.nodalAverage);
+
+        if (pickedField) {
+          setFieldName(pickedField.name_canonical);
+          setReduction(
+            syncOn ? matchReductionForField(pickedField, refReduction) : defaultReductionForField(pickedField),
+          );
+          const matchedStep = syncOn
+            ? matchStepForField(mf, pickedField, stepHintFor(refManifest, refField, refStepIdx))
+            : 0;
+          setStepIndex(matchedStep ?? 0);
+        }
+
+        applySharedViewSettings();
+        const primaryPose = primaryVp?.cameraPose();
         if (primaryPose && linkCamera) {
           api.setCameraPose(primaryPose.eye, primaryPose.target, primaryPose.roll ?? 0);
           if (primaryPose.fovDeg) api.setCameraFov?.(primaryPose.fovDeg);
         } else {
           api.fitAll();
         }
+        refreshEdgeFade();
         setStatus("");
       } catch (e) {
         if (!cancelled) {
@@ -475,7 +818,7 @@ function FeaComparePane({
     return () => {
       cancelled = true;
     };
-  }, [pane.kind, pane.resultKey, pane.scope, pane.label, pane.id, readySeq]);
+  }, [pane.kind, pane.resultKey, pane.scope, pane.label, pane.id, readySeq, applySharedViewSettings, refreshEdgeFade, refreshHiddenEdges]);
 
   // 2b. Geometry pane opacity / translucency
   useEffect(() => {
@@ -486,7 +829,7 @@ function FeaComparePane({
 
   // 2c. Cross-viewport selection sync: clicking a cell or plate in Input / Adjusted / Partition / Mesh
   // resolves draw-range nid -> plate/cell name and selects ALL associated FEA elements in primary
-  // (and any secondary) FEA Results viewports!
+  // and all secondary FEA Results viewports!
   useEffect(() => {
     const api = apiRef.current;
     if (!api) return;
@@ -508,65 +851,161 @@ function FeaComparePane({
     });
   }, [pane.kind, readySeq, getExtraResultTargets]);
 
-  // 3. Paint field & displacement whenever field / component / colormap changes (result panes).
-  //    `warpOn` / `warpScale` are split into effect 3b so dragging the warp slider never re-fetches or repaints.
+  // 3. Paint nodal OR element field & displacement whenever field / step / component / colormap / contour / layer changes.
   useEffect(() => {
+    const api = apiRef.current;
+    const mesh = meshRef.current;
     const meshLayer = meshLayerRef.current;
-    const positions = meshPositionsRef.current;
-    if (pane.kind !== "result" || !manifest || !activeField || !meshLayer || !positions) return;
+    if (pane.kind !== "result" || !api || !manifest || !activeField || !meshLayer || !mesh) return;
     let cancelled = false;
 
     void (async () => {
       try {
         const scope = pane.scope as ScopeUrl;
         const { fetcher, rangeFetcher, cacheKey } = capabilities.fea.fieldFetchers(scope, pane.resultKey);
-        const colorStepValues = await fetchFieldStep(rangeFetcher, fetcher, activeField, 0, cacheKey);
-        if (cancelled) return;
-        const warpField = pickWarpField(manifest);
-        const warpStepValues = warpField
-          ? warpField.name_canonical === activeField.name_canonical
-            ? colorStepValues
-            : await fetchFieldStep(rangeFetcher, fetcher, warpField, 0, cacheKey)
-          : undefined;
-        if (cancelled) return;
-
-        const nPoints = Math.floor(positions.length / 3);
-        const disp = new Float32Array(nPoints * 3);
-        const colors = new Float32Array(nPoints * 3);
+        const effStep = Math.max(0, Math.min(stepIndex, Math.max(0, (activeField.n_steps || activeField.steps.length || 1) - 1)));
         const effRed =
           reduction === "magnitude" || activeField.components.includes(reduction)
             ? reduction
-            : (activeField.components[0] ?? "magnitude");
-        paintNodalField(
-          {
-            nPoints,
-            colorField: activeField,
-            colorStepValues,
-            reduction: effRed,
-            warpField: warpField ?? undefined,
-            warpStepValues,
-            colormap,
-          },
-          disp,
-          colors,
-        );
+            : defaultReductionForField(activeField);
 
-        const diag = positionsDiagonal(positions) || 1;
+        const warpField = pickWarpField(manifest);
+        const warpStep = warpField
+          ? Math.max(0, Math.min(effStep, Math.max(0, (warpField.n_steps || warpField.steps.length || 1) - 1)))
+          : 0;
+
+        const isElemField = !!(activeField.per_type && activeField.per_type.length > 0);
+        const nPoints = Math.floor(mesh.positions.length / 3);
+        let disp: Float32Array;
+        let fieldAutoRange: [number, number] = fieldScalarRange(activeField, effRed);
+
+        if (isElemField) {
+          const detailed = await withFieldDetail(activeField, fetcher, cacheKey);
+          const buckets = detailed.per_type ?? [];
+          const [perTypeStepValues, warpStepValues] = await Promise.all([
+            Promise.all(buckets.map((b) => fetchElemFieldStep(rangeFetcher, fetcher, b, effStep, cacheKey))),
+            warpField ? fetchFieldStep(rangeFetcher, fetcher, warpField, warpStep, cacheKey) : Promise.resolve(undefined),
+          ]);
+          if (cancelled) return;
+
+          const faces = mesh.topology === "triangles" && !!mesh.indices && !!drawRangesRef.current;
+          const averaged = nodalAverage && !isPropertyField(detailed);
+
+          // Switch to element-local faces the first time a non-averaged element field is painted
+          if (faces && !averaged && !localFacesRef.current && mesh.indices) {
+            const { renderToSource, indices } = elementLocalVertices(mesh.indices);
+            const positions = new Float32Array(renderToSource.length * 3);
+            expandTriplesInto(mesh.positions, renderToSource, positions);
+            const nextFaces = api.results.createResultMesh(
+              {
+                positions,
+                indices,
+                topology: mesh.topology,
+                matrix: mesh.matrix,
+                objects: objectsRef.current ?? undefined,
+              },
+              { replaceModel: false },
+            );
+            nextFaces.setColor(feaUnpaintedColor());
+            meshLayerRef.current?.remove();
+            meshLayerRef.current = nextFaces;
+            localFacesRef.current = {
+              renderToSource,
+              indices,
+              colors: new Float32Array(positions.length),
+              displacement: new Float32Array(positions.length),
+            };
+          }
+
+          const lf = localFacesRef.current;
+          const renderToSource = lf
+            ? lf.renderToSource
+            : Uint32Array.from({ length: nPoints }, (_, i) => i);
+          const outColors = lf ? lf.colors : new Float32Array(nPoints * 3);
+          const painted = paintElemField(
+            {
+              basePositions: mesh.positions,
+              renderToSource,
+              indices: lf ? lf.indices : (mesh.indices ?? []),
+              drawRanges: drawRangesRef.current ?? new Map(),
+              colorField: detailed,
+              perTypeStepValues,
+              layer,
+              ipReduction,
+              reduction: effRed,
+              warpField: warpField ?? undefined,
+              warpStepValues,
+              colormap,
+              contour,
+              nodalAverage,
+            },
+            outColors,
+          );
+          disp = painted.sourceDisplacement;
+          const targetFaces = meshLayerRef.current!;
+          targetFaces.setColors(outColors);
+          if (lf) {
+            expandTriplesInto(disp, lf.renderToSource, lf.displacement);
+            targetFaces.setDisplacement(lf.displacement);
+          } else {
+            targetFaces.setDisplacement(disp);
+          }
+          fieldAutoRange = fieldScalarRange(detailed, effRed);
+        } else {
+          const colorStepValues = await fetchFieldStep(rangeFetcher, fetcher, activeField, effStep, cacheKey);
+          if (cancelled) return;
+          const warpStepValues = warpField
+            ? warpField.name_canonical === activeField.name_canonical && warpStep === effStep
+              ? colorStepValues
+              : await fetchFieldStep(rangeFetcher, fetcher, warpField, warpStep, cacheKey)
+            : undefined;
+          if (cancelled) return;
+
+          disp = new Float32Array(nPoints * 3);
+          const colors = new Float32Array(nPoints * 3);
+          paintNodalField(
+            {
+              nPoints,
+              colorField: activeField,
+              colorStepValues,
+              reduction: effRed,
+              warpField: warpField ?? undefined,
+              warpStepValues,
+              colormap,
+              contour,
+            },
+            disp,
+            colors,
+          );
+
+          const lf = localFacesRef.current;
+          const targetFaces = meshLayerRef.current!;
+          if (lf) {
+            expandTriplesInto(colors, lf.renderToSource, lf.colors);
+            expandTriplesInto(disp, lf.renderToSource, lf.displacement);
+            targetFaces.setColors(lf.colors);
+            targetFaces.setDisplacement(lf.displacement);
+          } else {
+            targetFaces.setColors(colors);
+            targetFaces.setDisplacement(disp);
+          }
+        }
+
+        const diag = positionsDiagonal(mesh.positions) || 1;
         const maxU = warpField?.scalar_range?.magnitude?.[1] ?? warpField?.scalar_range?.ALL?.[1] ?? 1;
-        const autoScale = maxU > 1e-12 ? (0.08 * diag) / maxU : 1;
-        autoScaleRef.current = autoScale;
-        const { warpOn: curWarpOn, warpScale: curWarpScale } = warpRef.current;
-        const influence = curWarpOn ? curWarpScale * autoScale : 0;
+        autoScaleRef.current = maxU > 1e-12 ? (0.08 * diag) / maxU : 1;
+        lastDispRef.current = disp;
 
-        meshLayer.setColors(colors);
-        meshLayer.setColorsVisible(true);
-        meshLayer.setDisplacement(disp);
-        meshLayer.setInfluence(influence);
+        const influence = currentInfluence();
+        const targetFaces = meshLayerRef.current!;
+        targetFaces.setColorsVisible(useFeaAnimationStore.getState().resultColorsVisible);
+        targetFaces.setInfluence(influence);
         if (edgeLayerRef.current) {
           edgeLayerRef.current.setDisplacement(disp);
           edgeLayerRef.current.setInfluence(influence);
         }
-        setLegendRange(fieldScalarRange(activeField, effRed));
+        setAutoRange(fieldAutoRange);
+        setLegendRange(resolveContourRange(fieldAutoRange, contour));
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
       }
@@ -575,63 +1014,243 @@ function FeaComparePane({
     return () => {
       cancelled = true;
     };
-  }, [pane.kind, manifest, activeField, reduction, colormap, pane.resultKey, pane.scope]);
+  }, [
+    pane.kind,
+    pane.resultKey,
+    pane.scope,
+    manifest,
+    activeField,
+    reduction,
+    stepIndex,
+    colormap,
+    contour,
+    layer,
+    ipReduction,
+    nodalAverage,
+    currentInfluence,
+  ]);
 
-  // 3b. Lightweight morph influence update when toggling warp or dragging warp scale.
+  // 3b. Lightweight morph influence update when toggling warp, scale, or factor.
   useEffect(() => {
     if (pane.kind !== "result") return;
     const meshLayer = meshLayerRef.current;
     if (!meshLayer) return;
-    const influence = warpOn ? warpScale * autoScaleRef.current : 0;
+    const influence = warpOn ? factor * scaleFactor * autoScaleRef.current : 0;
     meshLayer.setInfluence(influence);
     edgeLayerRef.current?.setInfluence(influence);
-  }, [pane.kind, warpOn, warpScale]);
+  }, [pane.kind, warpOn, scaleFactor, factor]);
 
-  // 4. Bidirectional camera link with the primary Studio viewport (shared stage-level syncing guard).
+  // 3c. Wake the WebGPU frame loop while this secondary pane is playing
   useEffect(() => {
-    const paneApi = apiRef.current;
-    const primary = activeViewport();
-    if (!linkCamera || !paneApi || !primary || paneApi === primary) return;
+    if (isPlaying) sceneRef.current?.invalidate();
+  }, [isPlaying]);
 
-    const syncToPane = () => {
-      if (cameraSyncingRef.current) return;
-      const p = primary.cameraPose();
-      const q = paneApi.cameraPose();
-      if (!p || (q && posesClose(p, q))) return;
-      cameraSyncingRef.current = true;
-      try {
-        paneApi.setCameraPose(p.eye, p.target, p.roll ?? 0);
-        if (p.fovDeg) paneApi.setCameraFov?.(p.fovDeg);
-      } finally {
-        cameraSyncingRef.current = false;
+  // 3d. Register this result pane's controller so surrounding UI panels can read & govern it
+  //     when active, and so cross-viewport step/field/display sync can broadcast into it.
+  useEffect(() => {
+    if (pane.kind !== "result") return;
+
+    const applySyncedUpdate = (payload: FeaSyncPayload) => {
+      const st = stateRef.current;
+      const mf = st.manifest;
+
+      let targetField = st.activeField;
+      if (mf && (payload.field !== undefined || payload.fieldName !== undefined)) {
+        const matched = matchFieldForManifest(mf, payload.field ?? null, payload.fieldName);
+        if (matched) {
+          targetField = matched;
+          setFieldName(matched.name_canonical);
+          setReduction(
+            payload.reduction !== undefined
+              ? matchReductionForField(matched, payload.reduction)
+              : defaultReductionForField(matched),
+          );
+        }
+      } else if (targetField && payload.reduction !== undefined) {
+        setReduction(matchReductionForField(targetField, payload.reduction));
+      }
+
+      if (mf && targetField && payload.step !== undefined) {
+        const matchedStep = matchStepForField(mf, targetField, payload.step);
+        if (matchedStep !== null) setStepIndex(matchedStep);
+      }
+
+      if (payload.colormap !== undefined) setColormap(payload.colormap);
+      if (payload.warpEnabled !== undefined) setWarpOn(payload.warpEnabled);
+      if (payload.scaleFactor !== undefined && isFinite(payload.scaleFactor)) setScaleFactor(payload.scaleFactor);
+      if (payload.factor !== undefined && isFinite(payload.factor)) setFactor(payload.factor);
+      if (payload.period !== undefined && isFinite(payload.period)) setPeriod(Math.max(0.1, payload.period));
+      if (payload.layer !== undefined) setLayer(payload.layer);
+      if (payload.ipReduction !== undefined) setIpReduction(payload.ipReduction);
+      if (payload.nodalAverage !== undefined) setNodalAverage(payload.nodalAverage);
+      if (payload.resetContourBounds) {
+        setContour((c) => ({ ...c, min: null, max: null }));
+      } else if (payload.contour) {
+        setContour((c) => ({
+          levels: "levels" in payload.contour! ? normaliseLevels(payload.contour!.levels ?? null) : c.levels,
+          min: "min" in payload.contour! ? (payload.contour!.min ?? null) : c.min,
+          max: "max" in payload.contour! ? (payload.contour!.max ?? null) : c.max,
+        }));
       }
     };
-    const syncToPrimary = () => {
-      if (cameraSyncingRef.current) return;
-      const p = paneApi.cameraPose();
-      const q = primary.cameraPose();
-      if (!p || (q && posesClose(p, q))) return;
-      cameraSyncingRef.current = true;
-      try {
-        primary.setCameraPose(p.eye, p.target, p.roll ?? 0);
-        if (p.fovDeg) primary.setCameraFov?.(p.fovDeg);
-      } finally {
-        cameraSyncingRef.current = false;
-      }
+
+    const controller: FeaViewportController = {
+      id: pane.id,
+      getSnapshot: (): FeaViewportSnapshot => {
+        const st = stateRef.current;
+        return {
+          id: pane.id,
+          label: pane.label,
+          solver: pane.solver,
+          sourceName: pane.resultKey,
+          manifest: st.manifest,
+          fieldName: st.activeField?.name_canonical ?? (st.fieldName || null),
+          reduction: st.reduction,
+          stepIndex: st.stepIndex,
+          nSteps: st.nSteps,
+          range: st.range,
+          factor: st.factor,
+          period: st.period,
+          isPlaying: st.isPlaying,
+          colormap: st.colormap,
+          contour: st.contour,
+          warpEnabled: st.warpOn,
+          scaleFactor: st.scaleFactor,
+          layer: st.layer,
+          ipReduction: st.ipReduction,
+          nodalAverage: st.nodalAverage,
+          timeHistory: st.timeHistory,
+          autoRange: st.autoRange,
+          legendRange: st.legendRange,
+        };
+      },
+      selectField: (name) => {
+        const st = stateRef.current;
+        const field = st.manifest?.fields.find((f) => f.name_canonical === name) ?? null;
+        const nextRed = field ? defaultReductionForField(field) : st.reduction;
+        setFieldName(name);
+        setReduction(nextRed);
+        setContour((c) => ({ ...c, min: null, max: null }));
+        broadcastFeaSync(pane.id, {
+          field,
+          fieldName: name,
+          reduction: nextRed,
+          step: stepHintFor(st.manifest, field, st.stepIndex),
+          resetContourBounds: true,
+        });
+      },
+      setReduction: (nextRed) => {
+        setReduction(nextRed);
+        broadcastFeaSync(pane.id, { reduction: nextRed });
+      },
+      setStep: (index) => {
+        const st = stateRef.current;
+        const clamped = Math.max(0, Math.min(index, Math.max(0, st.nSteps - 1)));
+        setStepIndex(clamped);
+        broadcastFeaSync(pane.id, { step: stepHintFor(st.manifest, st.activeField, clamped) });
+      },
+      step: (delta) => {
+        const st = stateRef.current;
+        if (st.nSteps <= 0) return;
+        const next = ((st.stepIndex + delta) % st.nSteps + st.nSteps) % st.nSteps;
+        setStepIndex(next);
+        broadcastFeaSync(pane.id, { step: stepHintFor(st.manifest, st.activeField, next) });
+      },
+      setFactor: (f) => {
+        if (!isFinite(f)) return;
+        setIsPlaying(false);
+        setFactor(f);
+        broadcastFeaSync(pane.id, { factor: f });
+      },
+      setScale: (s) => {
+        if (!isFinite(s)) return;
+        setScaleFactor(s);
+        broadcastFeaSync(pane.id, { scaleFactor: s });
+      },
+      setPeriod: (s) => {
+        if (!isFinite(s)) return;
+        const p = Math.max(0.1, s);
+        setPeriod(p);
+        broadcastFeaSync(pane.id, { period: p });
+      },
+      play: () => {
+        setIsPlaying(true);
+        sceneRef.current?.invalidate();
+      },
+      pause: () => setIsPlaying(false),
+      stop: () => {
+        setIsPlaying(false);
+        setFactor(0);
+        broadcastFeaSync(pane.id, { factor: 0 });
+      },
+      setColormap: (cm) => {
+        setColormap(cm);
+        broadcastFeaSync(pane.id, { colormap: cm });
+      },
+      setWarp: (on) => {
+        setWarpOn(on);
+        broadcastFeaSync(pane.id, { warpEnabled: on });
+      },
+      setLayer: (l) => {
+        setLayer(l);
+        broadcastFeaSync(pane.id, { layer: l });
+      },
+      setIpReduction: (r) => {
+        setIpReduction(r);
+        broadcastFeaSync(pane.id, { ipReduction: r });
+      },
+      setNodalAverage: (on) => {
+        setNodalAverage(on);
+        broadcastFeaSync(pane.id, { nodalAverage: on });
+      },
+      setContour: (next) => {
+        setContour((c) => ({
+          levels: "levels" in next ? normaliseLevels(next.levels ?? null) : c.levels,
+          min: "min" in next ? (next.min ?? null) : c.min,
+          max: "max" in next ? (next.max ?? null) : c.max,
+        }));
+        broadcastFeaSync(pane.id, { contour: next });
+      },
+      resetContourRange: () => {
+        setContour((c) => ({ ...c, min: null, max: null }));
+        broadcastFeaSync(pane.id, { resetContourBounds: true });
+      },
+      applySyncedUpdate,
     };
 
-    const unsub1 = (primary.onCameraStep ?? primary.onCameraChange).call(primary, syncToPane);
-    const unsub2 = (paneApi.onCameraStep ?? paneApi.onCameraChange).call(paneApi, syncToPrimary);
-    return () => {
-      unsub1();
-      unsub2();
-    };
-  }, [linkCamera, readySeq, cameraSyncingRef]);
+    registerFeaViewportController(pane.id, controller);
+    return () => registerFeaViewportController(pane.id, null);
+  }, [pane.id, pane.kind, pane.label, pane.solver, pane.resultKey]);
+
+  // Notify surrounding UI panels whenever this pane's snapshot changes
+  useEffect(() => {
+    if (pane.kind === "result") notifyFeaViewportControllerChanged();
+  }, [
+    pane.kind,
+    manifest,
+    fieldName,
+    reduction,
+    stepIndex,
+    nSteps,
+    colormap,
+    contour,
+    warpOn,
+    scaleFactor,
+    factor,
+    period,
+    isPlaying,
+    layer,
+    ipReduction,
+    nodalAverage,
+    autoRange,
+    legendRange,
+  ]);
 
   const compOptions = useMemo(() => {
     if (!activeField) return [];
-    const list = [...activeField.components];
-    if (list.length >= 3 && !list.includes("magnitude")) list.unshift("magnitude");
+    const list: string[] = [];
+    if (!activeField.group_path && activeField.kind.startsWith("vector")) list.push("magnitude");
+    for (const c of activeField.components) if (!list.includes(c)) list.push(c);
     return list;
   }, [activeField]);
 
@@ -639,17 +1258,74 @@ function FeaComparePane({
   const modelOpts = options.filter((o) => o.kind !== "result");
   const curOptValue = `${pane.kind}::${pane.resultKey}`;
 
+  const onPaneFieldChange = (name: string) => {
+    const field = manifest?.fields.find((f) => f.name_canonical === name) ?? null;
+    const nextRed = field ? defaultReductionForField(field) : reduction;
+    setFieldName(name);
+    setReduction(nextRed);
+    setContour((c) => ({ ...c, min: null, max: null }));
+    broadcastFeaSync(pane.id, {
+      field,
+      fieldName: name,
+      reduction: nextRed,
+      step: stepHintFor(manifest, field, stepIndex),
+      resetContourBounds: true,
+    });
+  };
+
+  const onPaneReductionChange = (nextRed: string) => {
+    setReduction(nextRed);
+    broadcastFeaSync(pane.id, { reduction: nextRed });
+  };
+
+  const onPaneStepChange = (idx: number) => {
+    setStepIndex(idx);
+    broadcastFeaSync(pane.id, { step: stepHintFor(manifest, activeField, idx) });
+  };
+
+  const onPaneColormapChange = (cm: string) => {
+    setColormap(cm);
+    broadcastFeaSync(pane.id, { colormap: cm });
+  };
+
+  const onPaneWarpChange = (on: boolean) => {
+    setWarpOn(on);
+    broadcastFeaSync(pane.id, { warpEnabled: on });
+  };
+
+  const onPaneScaleChange = (s: number) => {
+    setScaleFactor(s);
+    broadcastFeaSync(pane.id, { scaleFactor: s });
+  };
+
   return (
     <div
       className={`relative flex flex-col flex-1 min-w-0 min-h-0 bg-gray-950 border-l ${
-        focused ? "border-cyan-400" : "border-cyan-800/70"
+        active
+          ? "border-cyan-400 ring-1 ring-inset ring-cyan-400/80"
+          : focused
+            ? "border-cyan-600/80"
+            : "border-cyan-800/70"
       }`}
       data-testid={`fea-compare-pane-${pane.id}`}
-      onPointerEnter={onFocus}
-      onPointerDown={onFocus}
+      data-active-viewport={active ? "true" : "false"}
+      onPointerEnter={onHoverFocus}
+      onPointerDown={onActivate}
     >
       {/* Comparison Viewport Header */}
-      <div className="flex flex-wrap items-center gap-1 px-2 py-1 bg-gray-900/95 border-b border-gray-700 text-[11px] text-white shrink-0">
+      <div
+        className={`flex flex-wrap items-center gap-1 px-2 py-1 border-b text-[11px] text-white shrink-0 ${
+          active ? "bg-cyan-950/70 border-cyan-500/80" : "bg-gray-900/95 border-gray-700"
+        }`}
+      >
+        {active && (
+          <span
+            className="rounded bg-cyan-500/25 border border-cyan-400/80 px-1 py-0.2 text-[9px] font-semibold uppercase tracking-wide text-cyan-200"
+            title="Active viewport — surrounding FEA Results panels govern this viewport"
+          >
+            Active
+          </span>
+        )}
         {options.length > 0 ? (
           <select
             className="bg-gray-800 border border-cyan-700/80 rounded px-1.5 py-0.5 text-[11px] text-cyan-200 font-medium max-w-[13rem] truncate"
@@ -685,14 +1361,14 @@ function FeaComparePane({
 
         {pane.kind === "result" ? (
           <>
-            {nodalFields.length > 0 && (
+            {fields.length > 0 && (
               <select
                 className="bg-gray-800 border border-gray-600 rounded px-1 py-0.5 text-[11px] text-white max-w-[9rem] truncate"
                 value={activeField?.name_canonical ?? ""}
-                onChange={(e) => setFieldName(e.target.value)}
+                onChange={(e) => onPaneFieldChange(e.target.value)}
                 aria-label="Comparison field"
               >
-                {nodalFields.map((f) => (
+                {fields.map((f) => (
                   <option key={f.name_canonical} value={f.name_canonical}>
                     {f.name_native || f.name_canonical}
                   </option>
@@ -704,7 +1380,7 @@ function FeaComparePane({
               <select
                 className="bg-gray-800 border border-gray-600 rounded px-1 py-0.5 text-[11px] text-white"
                 value={reduction}
-                onChange={(e) => setReduction(e.target.value)}
+                onChange={(e) => onPaneReductionChange(e.target.value)}
                 aria-label="Comparison component"
               >
                 {compOptions.map((c) => (
@@ -715,10 +1391,26 @@ function FeaComparePane({
               </select>
             )}
 
+            {nSteps > 1 && (
+              <select
+                className="bg-gray-800 border border-gray-600 rounded px-1 py-0.5 text-[11px] text-white max-w-[9rem] truncate"
+                value={stepIndex}
+                onChange={(e) => onPaneStepChange(parseInt(e.target.value, 10))}
+                aria-label="Comparison step"
+                title={`Step ${stepIndex + 1} of ${nSteps}`}
+              >
+                {stepSlots.map((s) => (
+                  <option key={s.slot} value={s.slot}>
+                    {s.slot + 1}/{nSteps} · {s.name ?? s.label}
+                  </option>
+                ))}
+              </select>
+            )}
+
             <select
               className="bg-gray-800 border border-gray-600 rounded px-1 py-0.5 text-[10px] text-gray-200"
               value={colormap}
-              onChange={(e) => setColormap(e.target.value)}
+              onChange={(e) => onPaneColormapChange(e.target.value)}
               aria-label="Comparison colormap"
               title="Colormap"
             >
@@ -730,7 +1422,7 @@ function FeaComparePane({
             </select>
 
             <label className="flex items-center gap-1 text-[10px] text-gray-300 cursor-pointer ml-1">
-              <input type="checkbox" checked={warpOn} onChange={(e) => setWarpOn(e.target.checked)} />
+              <input type="checkbox" checked={warpOn} onChange={(e) => onPaneWarpChange(e.target.checked)} />
               Warp
             </label>
             {warpOn && (
@@ -739,10 +1431,10 @@ function FeaComparePane({
                 min={0}
                 max={3}
                 step={0.1}
-                value={warpScale}
-                onChange={(e) => setWarpScale(Number(e.target.value))}
+                value={Math.min(3, Math.max(0, scaleFactor))}
+                onChange={(e) => onPaneScaleChange(Number(e.target.value))}
                 className="w-12 accent-cyan-400"
-                title={`Deformation scale: ${warpScale.toFixed(1)}×`}
+                title={`Deformation scale: ${scaleFactor.toFixed(1)}×`}
               />
             )}
           </>
@@ -779,7 +1471,7 @@ function FeaComparePane({
             className="px-1.5 py-0.5 rounded border border-gray-600 hover:bg-gray-700 disabled:opacity-40 text-[10px]"
             disabled={!hasPaneSelection}
             onClick={() => {
-              onFocus();
+              onActivate();
               hideSelection();
             }}
             title="Hide selected (Shift+H) — also hides matching FEA elements"
@@ -791,7 +1483,7 @@ function FeaComparePane({
             className="px-1.5 py-0.5 rounded border border-gray-600 hover:bg-gray-700 disabled:opacity-40 text-[10px]"
             disabled={!hasPaneSelection}
             onClick={() => {
-              onFocus();
+              onActivate();
               hideOthers();
             }}
             title="Isolate selected (Shift+I) — also isolates matching FEA elements"
@@ -809,7 +1501,10 @@ function FeaComparePane({
           <button
             type="button"
             className="px-1.5 py-0.5 rounded border border-gray-600 hover:bg-gray-700 text-[10px]"
-            onClick={() => apiRef.current?.fitAll()}
+            onClick={() => {
+              apiRef.current?.fitAll();
+              if (linkCamera) onBroadcastCamera(pane.id);
+            }}
             title="Fit model (F)"
           >
             Fit
@@ -857,13 +1552,16 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
   const splitPanes = useFeaCompareStore((s) => s.splitPanes);
   const splitRatio = useFeaCompareStore((s) => s.splitRatio);
   const linkCamera = useFeaCompareStore((s) => s.linkCamera);
+  const activeViewportId = useFeaCompareStore((s) => s.activeViewportId);
   const setSplitRatio = useFeaCompareStore((s) => s.setSplitRatio);
+  const setActiveViewportId = useFeaCompareStore((s) => s.setActiveViewportId);
   const removeSplitPane = useFeaCompareStore((s) => s.removeSplitPane);
   const updateSplitPane = useFeaCompareStore((s) => s.updateSplitPane);
   const backend = usePerfStore((s) => s.renderBackend);
 
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const [focusedPaneId, setFocusedPaneId] = useState<string | null>(null);
+  const [panesVersion, setPanesVersion] = useState(0);
   const focusedIdRef = useRef<string | null>(null);
   const panesMapRef = useRef<Map<string, RegisteredPane>>(new Map());
   const draggingRef = useRef(false);
@@ -871,16 +1569,29 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
   const dragRafRef = useRef(0);
   const cameraSyncingRef = useRef(false);
 
-  const setFocus = useCallback((id: string | null) => {
+  const setHoverFocus = useCallback((id: string | null) => {
     focusedIdRef.current = id;
     setFocusedPaneId(id);
   }, []);
+
+  const activateViewport = useCallback(
+    (id: string | null) => {
+      focusedIdRef.current = id;
+      setFocusedPaneId(id);
+      setActiveViewportId(id);
+    },
+    [setActiveViewportId],
+  );
 
   const getExtraResultTargets = useCallback((): FeaResultTarget[] => {
     const out: FeaResultTarget[] = [];
     for (const p of panesMapRef.current.values()) {
       if (p.kind === "result") {
-        out.push({ viewport: p.api, objects: p.getResultObjects() });
+        out.push({
+          viewport: p.api,
+          objects: p.getResultObjects(),
+          onVisibilityChanged: p.refreshHiddenEdges,
+        });
       }
     }
     return out;
@@ -909,11 +1620,65 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
       if (entry) panesMapRef.current.set(id, entry);
       else panesMapRef.current.delete(id);
       refreshMeasureViewports();
+      setPanesVersion((v) => v + 1);
     },
     [refreshMeasureViewports],
   );
 
-  // Wire focus tracking (`setInputTarget`, `setSpaceMouseTarget`) and synchronized `VisibilityHost`
+  /** Broadcast one viewport's camera pose (`sourceId === null` for primary, or a pane id) to EVERY
+   *  other viewport (primary + all comparison panes) under one shared re-entrancy guard. */
+  const broadcastCamera = useCallback((sourceId: string | null) => {
+    if (cameraSyncingRef.current || !useFeaCompareStore.getState().linkCamera) return;
+    const primary = activeViewport();
+    const sourceApi = sourceId === null ? primary : (panesMapRef.current.get(sourceId)?.api ?? null);
+    if (!sourceApi) return;
+    const pose = sourceApi.cameraPose();
+    if (!pose) return;
+
+    cameraSyncingRef.current = true;
+    try {
+      if (sourceId !== null && primary && primary !== sourceApi) {
+        const q = primary.cameraPose();
+        if (!q || !posesClose(pose, q)) {
+          primary.setCameraPose(pose.eye, pose.target, pose.roll ?? 0);
+          if (pose.fovDeg) primary.setCameraFov?.(pose.fovDeg);
+        }
+      }
+      for (const p of panesMapRef.current.values()) {
+        if (p.id === sourceId || p.api === sourceApi) continue;
+        const q = p.api.cameraPose();
+        if (!q || !posesClose(pose, q)) {
+          p.api.setCameraPose(pose.eye, pose.target, pose.roll ?? 0);
+          if (pose.fovDeg) p.api.setCameraFov?.(pose.fovDeg);
+        }
+      }
+    } finally {
+      cameraSyncingRef.current = false;
+    }
+  }, []);
+
+  // Stage-level camera link hub: handles Primary + ANY number of comparison panes (N-way sync)
+  useEffect(() => {
+    if (!linkCamera || !splitPanes.length) return;
+    const primary = activeViewport();
+    const unsubs: (() => void)[] = [];
+
+    if (primary) {
+      unsubs.push((primary.onCameraStep ?? primary.onCameraChange).call(primary, () => broadcastCamera(null)));
+    }
+    for (const p of panesMapRef.current.values()) {
+      const id = p.id;
+      unsubs.push((p.api.onCameraStep ?? p.api.onCameraChange).call(p.api, () => broadcastCamera(id)));
+    }
+    // Snap all viewports to the active (or primary) camera whenever linkCamera turns on or a pane mounts
+    broadcastCamera(useFeaCompareStore.getState().activeViewportId);
+
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [linkCamera, splitPanes.length, panesVersion, broadcastCamera]);
+
+  // Wire focus/active tracking (`setInputTarget`, `setSpaceMouseTarget`) and synchronized `VisibilityHost`
   // (`Shift+H`, `Shift+I`, `Shift+U`, `Alt+Q`, Tool Rail buttons) across primary + all comparison panes!
   useEffect(() => {
     if (!splitPanes.length) return;
@@ -922,12 +1687,13 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
       area?.querySelector<HTMLElement>('[data-native-viewport-host="true"]') ??
       document.getElementById("canvasParent");
 
-    const focusPrimary = () => setFocus(null);
-    primaryEl?.addEventListener("pointerenter", focusPrimary);
-    primaryEl?.addEventListener("pointerdown", focusPrimary);
+    const hoverPrimary = () => setHoverFocus(null);
+    const clickPrimary = () => activateViewport(null);
+    primaryEl?.addEventListener("pointerenter", hoverPrimary);
+    primaryEl?.addEventListener("pointerdown", clickPrimary);
 
     const focusedApi = (): ViewportApi | null => {
-      const id = focusedIdRef.current;
+      const id = focusedIdRef.current ?? useFeaCompareStore.getState().activeViewportId;
       if (id) {
         const reg = panesMapRef.current.get(id);
         if (reg) return reg.api;
@@ -935,11 +1701,16 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
       return activeViewport();
     };
 
+    const focusedPane = (): RegisteredPane | null => {
+      const id = focusedIdRef.current ?? useFeaCompareStore.getState().activeViewportId;
+      return id ? (panesMapRef.current.get(id) ?? null) : null;
+    };
+
     const releaseInput = setInputTarget(focusedApi);
     const releaseSpaceMouse = setSpaceMouseTarget(focusedApi);
 
     const pickActiveGeoPane = (): RegisteredPane | null => {
-      const id = focusedIdRef.current;
+      const id = focusedIdRef.current ?? useFeaCompareStore.getState().activeViewportId;
       if (id) {
         const reg = panesMapRef.current.get(id);
         if (reg && reg.kind !== "result" && reg.api.selectionCount() > 0) return reg;
@@ -948,6 +1719,12 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
         if (p.kind !== "result" && p.api.selectionCount() > 0) return p;
       }
       return null;
+    };
+
+    const refreshAllResultEdges = () => {
+      for (const p of panesMapRef.current.values()) {
+        if (p.kind === "result") p.refreshHiddenEdges();
+      }
     };
 
     const releaseVisibility = setVisibilityHost({
@@ -961,11 +1738,13 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
           if (hiddenFea === 0 && primary && primary.selectionCount() > 0) {
             primary.hideSelected();
           }
+          refreshAllResultEdges();
           return true;
         }
         const target = focusedApi();
         if (target && target.selectionCount() > 0) {
           target.hideSelected();
+          focusedPane()?.refreshHiddenEdges();
           return true;
         }
         return false;
@@ -980,11 +1759,13 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
           if (isoFea === 0 && primary && primary.selectionCount() > 0) {
             primary.hideOthers();
           }
+          refreshAllResultEdges();
           return true;
         }
         const target = focusedApi();
         if (target && target.selectionCount() > 0) {
           target.hideOthers();
+          focusedPane()?.refreshHiddenEdges();
           return true;
         }
         return false;
@@ -994,6 +1775,7 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
         for (const p of panesMapRef.current.values()) {
           p.api.showAll();
         }
+        refreshAllResultEdges();
         return true;
       },
       showSelection: () => {
@@ -1002,6 +1784,7 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
         const sel = target.selection();
         if (!sel.length) return false;
         target.show(sel);
+        focusedPane()?.refreshHiddenEdges();
         return true;
       },
       showComplement: () => {
@@ -1017,6 +1800,7 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
             did = true;
           }
         }
+        if (did) refreshAllResultEdges();
         return did;
       },
       hasSelection: () => {
@@ -1036,14 +1820,37 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
     });
 
     return () => {
-      primaryEl?.removeEventListener("pointerenter", focusPrimary);
-      primaryEl?.removeEventListener("pointerdown", focusPrimary);
+      primaryEl?.removeEventListener("pointerenter", hoverPrimary);
+      primaryEl?.removeEventListener("pointerdown", clickPrimary);
       releaseVisibility();
       releaseSpaceMouse();
       releaseInput();
       registerMeasureViewports(null);
     };
-  }, [splitPanes.length > 0, getExtraResultTargets, setFocus]);
+  }, [splitPanes.length > 0, getExtraResultTargets, setHoverFocus, activateViewport]);
+
+  // Subtle active border indicator on the primary Studio viewport when it is the active viewport
+  useEffect(() => {
+    if (!splitPanes.length) return;
+    const area = studioViewArea();
+    const primaryEl =
+      area?.querySelector<HTMLElement>('[data-native-viewport-host="true"]') ??
+      document.getElementById("canvasParent");
+    if (!primaryEl) return;
+    const prevOutline = primaryEl.style.outline;
+    const prevOutlineOffset = primaryEl.style.outlineOffset;
+    if (activeViewportId === null) {
+      primaryEl.style.outline = "2px solid rgba(34, 211, 238, 0.75)";
+      primaryEl.style.outlineOffset = "-2px";
+    } else {
+      primaryEl.style.outline = "";
+      primaryEl.style.outlineOffset = "";
+    }
+    return () => {
+      primaryEl.style.outline = prevOutline;
+      primaryEl.style.outlineOffset = prevOutlineOffset;
+    };
+  }, [splitPanes.length, activeViewportId, backend]);
 
   useEffect(() => {
     if (!splitPanes.length) {
@@ -1168,10 +1975,12 @@ export default function FeaCompareStage({ options }: { options: readonly Compare
             pane={pane}
             options={options}
             linkCamera={linkCamera}
-            cameraSyncingRef={cameraSyncingRef}
+            active={activeViewportId === pane.id}
             focused={focusedPaneId === pane.id}
-            onFocus={() => setFocus(pane.id)}
+            onActivate={() => activateViewport(pane.id)}
+            onHoverFocus={() => setHoverFocus(pane.id)}
             onRegister={registerPane}
+            onBroadcastCamera={broadcastCamera}
             getExtraResultTargets={getExtraResultTargets}
             onClose={() => removeSplitPane(pane.id)}
             onSelectOption={(opt) => {

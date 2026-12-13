@@ -1,10 +1,10 @@
 import React, {useEffect, useState} from "react";
 
 import {useColorStore} from "@/state/colorLegendStore";
-import {useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {COLORMAP_NAMES} from "@/utils/scene/fea/colormaps";
 import {MAX_LEVELS, MIN_LEVELS, contourBands} from "@/utils/scene/fea/contourScale";
 import {useFeaControlActions} from "@/utils/scene/fea/feaControls";
+import {useActiveFeaResultState} from "@/utils/scene/fea/feaViewportRegistry";
 import {selectedResultRange} from "@/utils/scene/fea/resultUnits";
 
 // How the colour scale is drawn: the range it spans, how many bands it is cut
@@ -33,15 +33,21 @@ function boundText(value: number | null): string {
 }
 
 const ResultScaleSettings: React.FC<{onClose?: () => void}> = ({onClose}) => {
-    const contour = useFeaAnimationStore((s) => s.contour);
-    const colormap = useFeaAnimationStore((s) => s.colormap);
+    const {
+        contour,
+        colormap,
+        manifest,
+        fieldName,
+        reduction,
+        autoRange: shownRange,
+        legendRange,
+    } = useActiveFeaResultState();
     // Run here, or sent to the main window from a pop-out.
     const actions = useFeaControlActions();
-    const manifest = useFeaAnimationStore((s) => s.manifest);
-    const fieldName = useFeaAnimationStore((s) => s.fieldName);
-    const reduction = useFeaAnimationStore((s) => s.reduction);
-    const legendMin = useColorStore((s) => s.min);
-    const legendMax = useColorStore((s) => s.max);
+    const storeMin = useColorStore((s) => s.min);
+    const storeMax = useColorStore((s) => s.max);
+    const legendMin = legendRange ? legendRange[0] : storeMin;
+    const legendMax = legendRange ? legendRange[1] : storeMax;
 
     // Local text state so a half-typed "-1e" does not repaint the model on every
     // keystroke, and so clearing a box does not immediately snap back to the
@@ -54,7 +60,6 @@ const ResultScaleSettings: React.FC<{onClose?: () => void}> = ({onClose}) => {
     const field = manifest?.fields.find((f) => f.name_canonical === fieldName) ?? null;
     // An unpinned end follows what is shown (the last paint's measured range), or
     // the field's own range where the scale was not measured over the drawing.
-    const shownRange = useFeaAnimationStore((s) => s.autoRange);
     const auto = shownRange ?? (field ? selectedResultRange(field, reduction) : ([0, 1] as [number, number]));
     const banded = contour.levels !== null;
 
