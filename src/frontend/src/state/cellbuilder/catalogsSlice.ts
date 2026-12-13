@@ -274,33 +274,34 @@ export const createCatalogsSlice: CellBuilderSlice<CatalogsSlice> = (set, get) =
 
     refreshAdvertisedCatalogs: async (opts) => {
       const refresh = opts?.refresh;
-      // Read before the lists, never after: a list fetched after its revision is at least as new
-      // as the revision says, so a change between the two is still seen by the next poll.
-      let revision = opts?.revision;
-      if (revision === undefined) {
-        try {
-          revision = await capabilities.procedural.advertisementRevision();
-        } catch {
-          revision = null; // not known: the lists are fetched anyway, and the next poll catches up
-        }
-      }
-      set({ advertisementRevision: revision });
+      // Read before the lists, never after: start the revision request first so a change between
+      // the two is still seen by the next poll, without stalling `fetchEngines` behind an extra
+      // sequential round-trip.
+      const revisionPromise: Promise<string | null> =
+        opts?.revision !== undefined
+          ? Promise.resolve(opts.revision)
+          : capabilities.procedural.advertisementRevision().catch(() => null);
       const g = get();
-      const results = await Promise.allSettled([
-        g.fetchEquipmentTypes({ refresh }),
-        g.fetchCellTypes({ refresh }),
-        g.fetchOpeningTypes({ refresh }),
-        g.fetchSystemTypes({ refresh }),
-        g.fetchDesignRulesets({ refresh }),
-        g.fetchEngines({ refresh }),
-        // Concurrently with the engines: should they switch a defaulted model's engine, that
-        // fetches its own blueprints and this answer, for the old engine, is dropped.
-        g.fetchBlueprints({ refresh }),
+      const [revision, results] = await Promise.all([
+        revisionPromise,
+        Promise.allSettled([
+          g.fetchEquipmentTypes({ refresh }),
+          g.fetchCellTypes({ refresh }),
+          g.fetchOpeningTypes({ refresh }),
+          g.fetchSystemTypes({ refresh }),
+          g.fetchDesignRulesets({ refresh }),
+          g.fetchEngines({ refresh }),
+          // Concurrently with the engines: should they switch a defaulted model's engine, that
+          // fetches its own blueprints and this answer, for the old engine, is dropped.
+          g.fetchBlueprints({ refresh }),
+        ]),
       ]);
       // A refresh that did not get through is tried again by the next poll, which a revision
       // recorded as current would stop.
-      if (results.some((r) => r.status === "rejected") && get().advertisementRevision === revision) {
+      if (results.some((r) => r.status === "rejected")) {
         set({ advertisementRevision: null });
+      } else {
+        set({ advertisementRevision: revision });
       }
     },
 

@@ -29,6 +29,12 @@ export async function createAndOpenProceduralModel(scopeKey?: string, beforeOpen
     if (!name || !name.trim()) return false;
     try {
         const key = scopeKey ?? scopeUrlPart(useScopeStore.getState().current);
+        // Ensure the advertised engine list (carrying `supports_grouping`, `loft_profile`, etc.)
+        // is already loaded before the newly created model opens, in parallel with creation so it
+        // adds zero latency and never leaves engine-gated actions ("New structure") missing on the
+        // first menu open.
+        const store = useCellBuilderStore.getState();
+        const enginesReady = store.engines.length === 0 ? store.fetchEngines().catch(() => undefined) : null;
         const seed = await newModelSeed();
         // No seed: created and opened exactly as before this feature existed -- no engine named,
         // so the deployment's default decides (CompileSettingsBody/deploymentDefaultEngine.test.ts
@@ -36,6 +42,7 @@ export async function createAndOpenProceduralModel(scopeKey?: string, beforeOpen
         if (!seed) {
             const detail = await viewerApi.createProceduralModel(key, name.trim());
             await beforeOpen?.();
+            await enginesReady;
             useCellBuilderStore.getState().open(detail.id, detail.name, detail.revision, detail.doc);
             return true;
         }
@@ -44,6 +51,7 @@ export async function createAndOpenProceduralModel(scopeKey?: string, beforeOpen
         const {revision} = await viewerApi.commitProceduralModel(key, detail.id, doc, detail.revision);
         const fresh = await viewerApi.getProceduralModel(key, detail.id);
         await beforeOpen?.();
+        await enginesReady;
         useCellBuilderStore.getState().open(fresh.id, fresh.name, revision, fresh.doc);
         return true;
     } catch (e) {

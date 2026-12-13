@@ -22,7 +22,9 @@ export interface ModeToolbarItem {
 
 /** How many leading toolbar items fit completely inside `availableWidth` (px). When all items fit,
  *  returns `widths.length` (no "»" button needed); otherwise reserves `moreWidth` px so the "»"
- *  button never clips, and every item from the returned index onward moves into the popover. */
+ *  button never clips, and every item from the returned index onward moves into the popover.
+ *  Always keeps at least 1 item visible when `widths` is non-empty so a monolithic toolbar never
+ *  unmounts or collapses a shrink-to-fit host container to zero width. */
 export function fitToolbarPrefix(
   widths: readonly number[],
   availableWidth: number,
@@ -30,6 +32,7 @@ export function fitToolbarPrefix(
   moreWidth = 28,
 ): number {
   if (!widths.length) return 0;
+  if (widths.length === 1) return 1;
   let total = 0;
   for (let i = 0; i < widths.length; i++) total += widths[i] + (i > 0 ? gap : 0);
   if (total <= availableWidth + 1) return widths.length;
@@ -42,7 +45,7 @@ export function fitToolbarPrefix(
     used += need;
     count++;
   }
-  return count;
+  return Math.max(1, count);
 }
 
 const DIVIDER = <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-white/20" />;
@@ -74,11 +77,14 @@ export const ModeToolbarRegion: React.FC<{
     if (items) setVisibleCount(items.length);
   }, [itemKey]);
 
+  const useItems = !!(items && items.length > 1);
+  const fallbackContent = items && items.length === 1 ? items[0].content : children;
+
   const measureRef = React.useRef<() => void>(() => {});
   measureRef.current = () => {
     const el = clip.current;
     if (!el) return;
-    if (items && items.length > 0 && rowRef.current) {
+    if (useItems && rowRef.current) {
       for (const node of rowRef.current.querySelectorAll<HTMLElement>(":scope > [data-toolbar-item-id]")) {
         const id = node.getAttribute("data-toolbar-item-id");
         if (id && node.offsetWidth > 0) widthsRef.current.set(id, node.offsetWidth);
@@ -89,13 +95,12 @@ export const ModeToolbarRegion: React.FC<{
           if (id && node.offsetWidth > 0) widthsRef.current.set(id, node.offsetWidth);
         }
       }
-      if (el.clientWidth > 0) {
-        const widths = items.map((it) => widthsRef.current.get(it.id) ?? 0);
-        const fit = fitToolbarPrefix(widths, el.clientWidth, 14, 28);
-        setVisibleCount((prev) => (prev === fit ? prev : fit));
-        setOver(fit < items.length);
-        return;
-      }
+      if (el.clientWidth <= 0) return;
+      const widths = items!.map((it) => widthsRef.current.get(it.id) ?? 0);
+      const fit = fitToolbarPrefix(widths, el.clientWidth, 14, 28);
+      setVisibleCount((prev) => (prev === fit ? prev : fit));
+      setOver(fit < items!.length);
+      return;
     }
     setOver(overflows(el));
   };
@@ -139,7 +144,6 @@ export const ModeToolbarRegion: React.FC<{
     };
   }, [open]);
 
-  const useItems = !!(items && items.length > 0);
   const clampedCount = useItems ? Math.min(visibleCount, items!.length) : 0;
   const shownItems = useItems ? items!.slice(0, clampedCount) : null;
   const hiddenItems = useItems ? items!.slice(clampedCount) : null;
@@ -159,7 +163,7 @@ export const ModeToolbarRegion: React.FC<{
             ))}
           </div>
         ) : (
-          <div className="flex shrink-0 items-center gap-2">{children}</div>
+          <div className="flex shrink-0 items-center gap-2">{fallbackContent}</div>
         )}
       </div>
 
@@ -187,7 +191,7 @@ export const ModeToolbarRegion: React.FC<{
                   </div>
                 </React.Fragment>
               ))
-            : children}
+            : fallbackContent}
         </div>
       )}
       {end != null && end !== false && (

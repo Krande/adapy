@@ -300,6 +300,8 @@ export function useProceduralModels(p: {
         });
         if (!name || !name.trim()) return;
         try {
+            const store = useCellBuilderStore.getState();
+            const enginesReady = store.engines.length === 0 ? store.fetchEngines().catch(() => undefined) : null;
             // A template belongs to its engine: the model is created for it and its doc names
             // it, whatever the deployment's default engine is.
             const detail = await viewerApi.createProceduralModel(scopeKey, name.trim(), {engine: tpl.engine});
@@ -307,6 +309,7 @@ export function useProceduralModels(p: {
             const {revision} = await viewerApi.commitProceduralModel(scopeKey, detail.id, doc, detail.revision);
             const fresh = await viewerApi.getProceduralModel(scopeKey, detail.id);
             await refreshProceduralModels();
+            await enginesReady;
             useCellBuilderStore.getState().open(fresh.id, fresh.name, revision, fresh.doc);
         } catch (e) {
             void alertDialog({title: "Failed to create from template", body: errorText(e), tone: "danger"});

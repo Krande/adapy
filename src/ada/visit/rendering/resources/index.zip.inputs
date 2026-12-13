@@ -1,10 +1,10 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 305e21e8a8109a8858b5de6b44e99534f8f1aecb852dde2db1b9277f5030dc94
-bundle-sha256 fb2f381c42760fa56b7a11be05676bea43b62135fb9cc84364f57c5e5e30f255
-pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.0
-pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
+inputs-sha256 0b5f4062c20b158e6501a8ffb13d4da7f54247291e44a18c428af1b7ebe4b718
+bundle-sha256 b8169796646a4335b0bee9a58c67432794f80e01587e98ac39ca621a27fb7682
+pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.1
+pin:ADACPP_RENDER_REF d749ada91298f257c7add3c7309ef2bcf01565a9
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
 src/frontend/embed-script.cjs 1685f9c36e13c27adc7576ed6c84970dad32cdfb
 src/frontend/package-lock.json e3202a347877404297b9cf382c77913c4ae9fcb0
@@ -482,7 +482,7 @@ src/frontend/src/components/storage/browser/useDragAndMenus.ts 8d993f5928d39c6ed
 src/frontend/src/components/storage/browser/useFileOps.ts e56095bcacf5c3e2a0c4b677e3a8cc13629e55d6
 src/frontend/src/components/storage/browser/useFolderTree.ts d1adbd4298a6b942c839a45da15de764860ba8ed
 src/frontend/src/components/storage/browser/useListKeyboardNav.ts fd7a56cd92784bb81466e12d938bd0dbf73b95ca
-src/frontend/src/components/storage/browser/useProceduralModels.ts 02b29081d690b5c6e70bb42719b305222443f07c
+src/frontend/src/components/storage/browser/useProceduralModels.ts c0797e36a93ba8059a9dda5e2f4650af7487b6f1
 src/frontend/src/components/storage/browser/useRowLoads.ts bbf726d9d7a666234f663e0897c47f29f422d6f7
 src/frontend/src/components/storage/browser/useUploads.ts 5210ca3358f5fdd8a77fdf01cad630f218d32204
 src/frontend/src/components/storage/storageMenuItems.tsx 8748f23dce5502b61628597c2facd7874206ed17
@@ -702,7 +702,7 @@ src/frontend/src/layout/MarkingMenu.tsx 8956dbf555823e0711aebdfc917871052e2dcb65
 src/frontend/src/layout/MassOverlay.tsx 6e7638f64cc174cd06b1b97674d54cd93a3a8aad
 src/frontend/src/layout/MassOverlayController.tsx 6279ae12cf9207c16461eee2840a94c867f58d98
 src/frontend/src/layout/ModeSceneScope.tsx bb240880913ca9c9c024bec2c3b89419e03d3092
-src/frontend/src/layout/ModeToolbarRegion.tsx 725f19c4d69e1f0e02fff57567132c22b18ff070
+src/frontend/src/layout/ModeToolbarRegion.tsx 6edc6381f97262cfa50c24d27fb4628c87f896ce
 src/frontend/src/layout/ModeToolbars.tsx 27971e38bf25083bfeed0bd785f72915cda81158
 src/frontend/src/layout/NumberLabels.tsx bdf2358146dc07bd3635694c5ba373963bcc5ad7
 src/frontend/src/layout/OverflowRow.tsx f4a98f8c22767d0d9850394723091dc482822303
@@ -712,7 +712,7 @@ src/frontend/src/layout/PluginPanelBody.tsx 803bbd6f20fc45f3fe590c2bc97a0d807c89
 src/frontend/src/layout/PopoutPage.tsx 7e3274b82ed7b392ace309940ef0371672b29f91
 src/frontend/src/layout/SectionPositionInput.tsx 37e565c0a2bc6b050130050161a2b166117b16ea
 src/frontend/src/layout/SharedAppRoot.tsx a855301e2eb4f1a1d9f2dc40215800f8bee2cdfe
-src/frontend/src/layout/ShellModeSwitcher.tsx e0089287f0f7905d75cc37357d94c9ff68fc403d
+src/frontend/src/layout/ShellModeSwitcher.tsx 8cf83552db3bedc66282842bca2345fd80fad4d3
 src/frontend/src/layout/ShortcutKeys.tsx 01bcdd71bc217b2320bfb1a6e95d369e3137d7cc
 src/frontend/src/layout/SplitButton.tsx 1302e13d96ff1459b4fa8d2270fc68c63faad599
 src/frontend/src/layout/StatusBar.tsx cab90aee270d8d7dec9c311e4545f4512c67def5
@@ -1033,7 +1033,7 @@ src/frontend/src/state/cellbuilder/bounds.ts a6fea44b90c665cdb521a9e1ac9b47e5d75
 src/frontend/src/state/cellbuilder/builderDefaults.ts a046b95b68e70e5ca2641494b7ee1466937368f8
 src/frontend/src/state/cellbuilder/builderVisibility.ts 8f3f5a14134af7b84832e3b7408a2f45440d7891
 src/frontend/src/state/cellbuilder/cascadeDeleteToast.ts 361bf9f3f8010bf596c91faf87af5b15ae9e0683
-src/frontend/src/state/cellbuilder/catalogsSlice.ts 4eeb530b938fec4d0f500db5e390eeac891fdc3c
+src/frontend/src/state/cellbuilder/catalogsSlice.ts b896c2486c62d66b6b8d4d4d2c1ea666b442850e
 src/frontend/src/state/cellbuilder/cellFrame.ts 25ddd8ba8c6611dfd198c710008553079715b49a
 src/frontend/src/state/cellbuilder/cellsSlice.ts 4ec6767574fe8d7b021a9a5d488438d995a68832
 src/frontend/src/state/cellbuilder/compileFailures.ts 3e7f66bb03877ae41eac30a4a662443f8ec4e3ff
@@ -1245,7 +1245,7 @@ src/frontend/src/utils/cellbuilder/mirror.ts d6a1e3f1f5efb248cb1f480280ad16fbdff
 src/frontend/src/utils/cellbuilder/modelPlacement.ts d069155f92ba4a2d8907d85f2da5b54c972f04c2
 src/frontend/src/utils/cellbuilder/modelTree.ts 6677832d7c5cc7e472894be4fc4da6bcafcc6a45
 src/frontend/src/utils/cellbuilder/names.ts 49f21fdd17dcd1e2514c816b0939a787c420937e
-src/frontend/src/utils/cellbuilder/newModel.ts df3ad90a5185c0f6c4b8c9e89c943dd45d5125bd
+src/frontend/src/utils/cellbuilder/newModel.ts 99e17d7165a4d2891c6d927521061fd005e7834b
 src/frontend/src/utils/cellbuilder/ports.ts 84627ee8c45b1f6579f16fe213e9f22823555c0a
 src/frontend/src/utils/cellbuilder/proceduralChannel.ts d9f564eed60bcf2b37203a9811592fa2867e415a
 src/frontend/src/utils/cellbuilder/refColour.ts 9aeb79f3a470e59125977f92765bf2f1998a3c59
