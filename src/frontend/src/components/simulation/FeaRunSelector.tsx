@@ -503,7 +503,7 @@ export const FeaRunSelector: React.FC = () => {
               onChange={(e) => setSyncResults(e.target.checked)}
               data-testid="fea-sync-results-toggle"
             />
-            Sync step &amp; field
+            {"Sync step & field"}
           </label>
           <button
             type="button"

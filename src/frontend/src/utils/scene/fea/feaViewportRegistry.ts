@@ -17,6 +17,22 @@ import type { FeaManifest, FeaManifestField } from "@/services/viewerApi";
 import { useFeaAnimationStore, type FeaAnimationState } from "@/state/feaAnimationStore";
 import { useFeaCompareStore } from "@/state/feaCompareStore";
 import type { ContourSettings } from "@/utils/scene/fea/contourScale";
+import { normaliseLevels } from "@/utils/scene/fea/contourScale";
+
+/** Merge a partial `ContourSettings` update into `prev`, distinguishing explicit `null` (unpin)
+ *  from omitted keys (keep previous value). */
+export function mergeContourPatch(prev: ContourSettings, patch: Partial<ContourSettings>): ContourSettings {
+  const keys = Object.keys(patch) as (keyof ContourSettings)[];
+  let levels = prev.levels;
+  let min = prev.min;
+  let max = prev.max;
+  for (const key of keys) {
+    if (key === "levels") levels = normaliseLevels(patch.levels ?? null);
+    else if (key === "min") min = patch.min ?? null;
+    else if (key === "max") max = patch.max ?? null;
+  }
+  return { levels, min, max };
+}
 import {
   matchFieldForManifest,
   matchReductionForField,
@@ -187,14 +203,9 @@ async function applySyncedToPrimary(payload: FeaSyncPayload): Promise<void> {
     anim.resetContourBounds();
     needsReload = true;
   } else if (payload.contour) {
-    if ("levels" in payload.contour) anim.setContourLevels(payload.contour.levels ?? null);
-    if ("min" in payload.contour || "max" in payload.contour) {
-      const cur = useFeaAnimationStore.getState().contour;
-      anim.setContourBounds(
-        "min" in payload.contour ? (payload.contour.min ?? null) : cur.min,
-        "max" in payload.contour ? (payload.contour.max ?? null) : cur.max,
-      );
-    }
+    const merged = mergeContourPatch(useFeaAnimationStore.getState().contour, payload.contour);
+    anim.setContourLevels(merged.levels);
+    anim.setContourBounds(merged.min, merged.max);
     needsReload = true;
   }
   if (payload.period !== undefined && isFinite(payload.period)) {

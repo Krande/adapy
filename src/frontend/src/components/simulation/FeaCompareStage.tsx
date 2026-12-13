@@ -36,7 +36,7 @@ import { cachedMeshPaneCells, meshPaneBodies } from "@/utils/partition/meshPane"
 import { cellBodies, inputBodies, meshBodies } from "@/utils/partition/studioPanes";
 import { mergeCaseSteps } from "@/utils/scene/fea/caseSteps";
 import { COLORMAP_NAMES, getColormap } from "@/utils/scene/fea/colormaps";
-import { DEFAULT_CONTOUR, normaliseLevels, resolveContourRange, type ContourSettings } from "@/utils/scene/fea/contourScale";
+import { DEFAULT_CONTOUR, resolveContourRange, type ContourSettings } from "@/utils/scene/fea/contourScale";
 import { FEA_EDGE_COLOR, FEA_UNDEFORMED_COLOR } from "@/utils/scene/fea/edgeColors";
 import { edgeFadeOpacity, pixelsPerUnitAtFocus, typicalEdgeLength } from "@/utils/scene/fea/edgeFade";
 import { feaEdgeLinear, onFeaEdgeLookChange } from "@/utils/scene/fea/edgeLook";
@@ -61,6 +61,7 @@ import {
 import {
   broadcastFeaSync,
   getFeaViewportController,
+  mergeContourPatch,
   notifyFeaViewportControllerChanged,
   registerFeaViewportController,
   type FeaSyncPayload,
@@ -1086,11 +1087,8 @@ function FeaComparePane({
       if (payload.resetContourBounds) {
         setContour((c) => ({ ...c, min: null, max: null }));
       } else if (payload.contour) {
-        setContour((c) => ({
-          levels: "levels" in payload.contour! ? normaliseLevels(payload.contour!.levels ?? null) : c.levels,
-          min: "min" in payload.contour! ? (payload.contour!.min ?? null) : c.min,
-          max: "max" in payload.contour! ? (payload.contour!.max ?? null) : c.max,
-        }));
+        const patch = payload.contour;
+        setContour((c) => mergeContourPatch(c, patch));
       }
     };
 
@@ -1204,11 +1202,7 @@ function FeaComparePane({
         broadcastFeaSync(pane.id, { nodalAverage: on });
       },
       setContour: (next) => {
-        setContour((c) => ({
-          levels: "levels" in next ? normaliseLevels(next.levels ?? null) : c.levels,
-          min: "min" in next ? (next.min ?? null) : c.min,
-          max: "max" in next ? (next.max ?? null) : c.max,
-        }));
+        setContour((c) => mergeContourPatch(c, next));
         broadcastFeaSync(pane.id, { contour: next });
       },
       resetContourRange: () => {
