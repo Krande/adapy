@@ -6,7 +6,9 @@ import type {KebabMenuItem} from "@/components/common/PositionedMenu";
 import InlineNameInput from "@/components/common/InlineNameInput";
 import FolderClosedIcon from "../../icons/FolderClosedIcon";
 import FileRow, {type RowLoadProgress} from "./FileRow";
+import FeaObjectRow from "./FeaObjectRow";
 import FolderRow from "./FolderRow";
+import {isFeaObjectKey} from "@/services/simulations/feaObject";
 import ProceduralModelRow from "./ProceduralModelRow";
 import VersionsTree from "./VersionsTree";
 import {BranchGroup, KEYS_MIME, FOLDER_MIME, ServerFileTreeNode, countFiles, dirnameOf} from "./helpers";
@@ -189,7 +191,7 @@ const FileTreeList: React.FC<FileTreeListProps> = (props) => {
                                                     rowKey={`file:${model.name}`}
                                                     focused={focusedKey === `file:${model.name}`}
                                                     source={sourceByModel?.get(model.name) ?? null}
-                                                    menuItems={proceduralMenuItems(model, node.displayName)}
+                                                    menuItems={() => proceduralMenuItems(model, node.displayName)}
                                                     onOpenContextMenu={(e) =>
                                                         openCtxMenu(
                                                             e,
@@ -202,8 +204,54 @@ const FileTreeList: React.FC<FileTreeListProps> = (props) => {
                                                 />
                                             );
                                         }
-                                        const items = fileMenuItems(node.file, node.displayName);
+                                        const getFileMenuItems = () => fileMenuItems(node.file, node.displayName);
                                         const fileDir = dirnameOf(node.file.name);
+                                        if (isFeaObjectKey(node.file.name)) {
+                                            return (
+                                                <FeaObjectRow
+                                                    key={node.file.name}
+                                                    file={node.file}
+                                                    displayName={node.displayName}
+                                                    indentLevel={depth}
+                                                    isSelected={selection.has(node.file.name)}
+                                                    onSelectToggle={onRowSelectToggle}
+                                                    rowKey={`file:${node.file.name}`}
+                                                    focused={focusedKey === `file:${node.file.name}`}
+                                                    menuItems={getFileMenuItems}
+                                                    onOpenContextMenu={(e) =>
+                                                        openCtxMenu(
+                                                            e,
+                                                            getFileMenuItems(),
+                                                            <span className="font-mono" title={node.file.name}>
+                                                                {node.file.name}
+                                                            </span>,
+                                                        )
+                                                    }
+                                                    draggable={canMutate}
+                                                    onDragStartRow={onDragStartFile(node.file)}
+                                                    onDragEndRow={onDragEndFile}
+                                                    onDropAt={(e) => {
+                                                        if (e.dataTransfer.getData(KEYS_MIME)) return;
+                                                        if (e.dataTransfer.files?.length) {
+                                                            void uploadFilesTo(
+                                                                Array.from(e.dataTransfer.files),
+                                                                fileDir,
+                                                            );
+                                                        }
+                                                    }}
+                                                    dimmed={!!draggingKeys?.includes(node.file.name)}
+                                                    renaming={
+                                                        renaming?.kind === "file" &&
+                                                        renaming.path === node.file.name
+                                                    }
+                                                    onRenameCommit={(v) =>
+                                                        void onRenameFileCommit(node.file, v)
+                                                    }
+                                                    onRenameCancel={() => setRenaming(null)}
+                                                    showModified={showModified}
+                                                />
+                                            );
+                                        }
                                         return (
                                             <FileRow
                                                 key={node.file.name}
@@ -222,11 +270,11 @@ const FileTreeList: React.FC<FileTreeListProps> = (props) => {
                                                 onSelectToggle={onRowSelectToggle}
                                                 rowKey={`file:${node.file.name}`}
                                                 focused={focusedKey === `file:${node.file.name}`}
-                                                menuItems={items}
+                                                menuItems={getFileMenuItems}
                                                 onOpenContextMenu={(e) =>
                                                     openCtxMenu(
                                                         e,
-                                                        items,
+                                                        getFileMenuItems(),
                                                         <span className="font-mono" title={node.file.name}>
                                                             {node.file.name}
                                                         </span>,
@@ -259,7 +307,7 @@ const FileTreeList: React.FC<FileTreeListProps> = (props) => {
                                     const expanded = expandedFolders.has(node.path);
                                     const total = countFiles(node);
                                     const isPending = total === 0;
-                                    const items = folderMenuItems(node.path, total, isPending);
+                                    const getFolderMenuItems = () => folderMenuItems(node.path, total, isPending);
                                     const loadedCount = Array.from(loadedSourceNames)
                                         .filter((n) => n.startsWith(node.path + "/")).length;
                                     return (
@@ -277,11 +325,11 @@ const FileTreeList: React.FC<FileTreeListProps> = (props) => {
                                                 }}
                                                 rowKey={`folder:${node.path}`}
                                                 focused={focusedKey === `folder:${node.path}`}
-                                                menuItems={items}
+                                                menuItems={getFolderMenuItems}
                                                 onOpenContextMenu={(e) =>
                                                     openCtxMenu(
                                                         e,
-                                                        items,
+                                                        getFolderMenuItems(),
                                                         <span className="font-mono" title={node.path}>
                                                             {node.path}/
                                                         </span>,

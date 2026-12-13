@@ -124,7 +124,7 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
     const queueEnqueue = useLoadQueueStore((s) => s.enqueue);
     const removeQueuedLoad = useLoadQueueStore((s) => s.removeQueued);
     const viewingName = loadCurrent?.name ?? null;
-    const queuedLoadNames = new Set(loadQueued.map((t) => t.name));
+    const queuedLoadNames = useMemo(() => new Set(loadQueued.map((t) => t.name)), [loadQueued]);
     const scopeKey = scopeUrlPart(currentScope);
     const rowLoads = useRowLoads({enabled: rowLoadProgress, scopeKey, viewingName, queuedLoadNames});
     const enqueueLoad: typeof queueEnqueue = rowLoadProgress
@@ -247,7 +247,10 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
     // ── Keyboard navigation over the visible (regular) tree ────────
     // Flattened render order of the rows currently on screen; versions
     // subtree is excluded (its own collapsing structure).
-    const {regular: classifiedRegular, branches: versionBranches} = classifyFiles(files, sidecars);
+    const {regular: classifiedRegular, branches: versionBranches} = useMemo(
+        () => classifyFiles(files, sidecars),
+        [files, sidecars],
+    );
 
     // Procedural models are database rows, not blobs — but an operator files
     // them beside real sources and reasonably wants them in the same folders.
@@ -277,7 +280,10 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
         return [...classifiedRegular.filter((f) => !sources.has(f.name)), ...synthetic];
     }, [classifiedRegular, proceduralModels, sourceByModel]);
     const regular = regularFiles;
-    const visibleTree = buildFileTree(regularFiles, (f) => f.name, pendingFolders);
+    const visibleTree = useMemo(
+        () => buildFileTree(regularFiles, (f) => f.name, pendingFolders),
+        [regularFiles, pendingFolders],
+    );
 
     const bulk = useBulkActions({
         files, scopeKey, selection, clearSelection, loadedSourceNames, enqueueLoad, removeQueuedLoad,
@@ -376,9 +382,13 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
     // and, where it can be added to, an entry of the "+" menu.
     const assetTypes = useStorageAssetTypes(scopeKey);
 
-    const existingFolderPaths = Array.from(
-        new Set([...collectFolderPaths(files, (f) => f.name), ...pendingFolders]),
-    ).sort((a, b) => a.localeCompare(b));
+    const existingFolderPaths = useMemo(
+        () =>
+            Array.from(
+                new Set([...collectFolderPaths(files, (f) => f.name), ...pendingFolders]),
+            ).sort((a, b) => a.localeCompare(b)),
+        [files, pendingFolders],
+    );
 
     return (
         <>

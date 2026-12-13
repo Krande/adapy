@@ -1,6 +1,6 @@
 // The partition mode's left dock: Journal | Cells | Faces | Groups | Quality | Crevices | Micro (when the run reports them).
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 
 import { ASSIGNABLE_TECHNIQUES, techniqueCounts, TECHNIQUE_COLORS, TECHNIQUE_LABELS, TECHNIQUE_ORDER, type DisplayTechnique } from "@/utils/partition/technique";
 import { describeFeature, type JournalFeature } from "@/utils/partition/journal";
@@ -40,16 +40,23 @@ const fmt = (v: number | null | undefined, digits = 3) => (v === null || v === u
 const btn = "px-2 py-0.5 rounded border border-gray-600 hover:border-gray-400 hover:bg-gray-700 disabled:opacity-40 disabled:hover:bg-transparent";
 const input = "bg-gray-800 border border-gray-600 rounded px-1 py-0.5 w-16";
 
+const EMPTY_CELL_OVERRIDES = new Map();
+
 function useEffective() {
   const index = usePartitionStore((s) => s.index);
   const replay = usePartitionStore((s) => s.replay);
-  const doc = usePartitionStore((s) => s.doc);
-  const fallback = doc?.options.mesh?.fallback;
-  const overrides = replay?.cells ?? new Map();
+  const fallback = usePartitionStore((s) => s.doc?.options.mesh?.fallback);
+  const overrides = replay?.cells ?? EMPTY_CELL_OVERRIDES;
   // The one source every pane and list colours by: the mesh's outcome, else the partition's.
   const ctx = usePartitionStore((s) => outcomeContextOf(s));
-  const outcome = (id: number) => (index ? cellOutcome(index, overrides, fallback, ctx, id) : null);
-  const tech = (id: number): DisplayTechnique => outcome(id)?.display ?? "none";
+  const outcome = useCallback(
+    (id: number) => (index ? cellOutcome(index, overrides, fallback, ctx, id) : null),
+    [index, overrides, fallback, ctx],
+  );
+  const tech = useCallback(
+    (id: number): DisplayTechnique => outcome(id)?.display ?? "none",
+    [outcome],
+  );
   return { index, replay, tech, outcome };
 }
 
@@ -87,17 +94,20 @@ export function CellsTab() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [index, only, text, usePartitionStore.getState().replay],
   );
-  const columns: EntityColumn<TopoCell>[] = [
-    { key: "id", label: "Id", width: "3.2rem", render: (c) => `C${c.id}`, sort: (c) => c.id },
-    { key: "sources", label: "Plate", width: "minmax(4rem,1fr)", render: (c) => sourcesOf(c.attrs).join(", "), sort: (c) => sourcesOf(c.attrs).join(",") },
-    { key: "tech", label: "Technique", width: "7.5rem", render: (c) => <TechniqueChip t={tech(c.id)} />, sort: (c) => tech(c.id) },
-    { key: "reason", label: "Reason", width: "minmax(5rem,1.4fr)", render: (c) => <span title={String(c.attrs.reason ?? "")}>{String(c.attrs.reason ?? "")}</span> },
-    { key: "vol", label: "Volume", width: "4.2rem", align: "right", render: (c) => fmt(c.volume), sort: (c) => c.volume },
-    { key: "layers", label: "Lay.", width: "2.4rem", align: "right", render: (c) => String(c.attrs.n_layers ?? ""), sort: (c) => Number(c.attrs.n_layers ?? 0) },
-    { key: "sliver", label: "Sl.", width: "1.8rem", render: (c) => (c.attrs.sliver === true ? "yes" : "") },
-  ];
+  const columns = useMemo<EntityColumn<TopoCell>[]>(
+    () => [
+      { key: "id", label: "Id", width: "3.2rem", render: (c) => `C${c.id}`, sort: (c) => c.id },
+      { key: "sources", label: "Plate", width: "minmax(4rem,1fr)", render: (c) => sourcesOf(c.attrs).join(", "), sort: (c) => sourcesOf(c.attrs).join(",") },
+      { key: "tech", label: "Technique", width: "7.5rem", render: (c) => <TechniqueChip t={tech(c.id)} />, sort: (c) => tech(c.id) },
+      { key: "reason", label: "Reason", width: "minmax(5rem,1.4fr)", render: (c) => <span title={String(c.attrs.reason ?? "")}>{String(c.attrs.reason ?? "")}</span> },
+      { key: "vol", label: "Volume", width: "4.2rem", align: "right", render: (c) => fmt(c.volume), sort: (c) => c.volume },
+      { key: "layers", label: "Lay.", width: "2.4rem", align: "right", render: (c) => String(c.attrs.n_layers ?? ""), sort: (c) => Number(c.attrs.n_layers ?? 0) },
+      { key: "sliver", label: "Sl.", width: "1.8rem", render: (c) => (c.attrs.sliver === true ? "yes" : "") },
+    ],
+    [tech],
+  );
+  const selected = useMemo(() => new Set(items.filter((r) => r.owner === owner).map(refKey)), [items, owner]);
   if (!index) return null;
-  const selected = new Set(items.filter((r) => r.owner === owner).map(refKey));
   return (
     <div className="flex flex-col gap-1 min-h-0">
       <div className="flex items-center gap-2 px-2 pt-1 text-xs">
@@ -123,6 +133,15 @@ export function CellsTab() {
 }
 
 // --- Faces ---------------------------------------------------------------------------------------
+
+const FACE_COLUMNS: EntityColumn<TopoFace>[] = [
+  { key: "id", label: "Id", width: "3.4rem", render: (f) => `F${f.id}`, sort: (f) => f.id },
+  { key: "cells", label: "Cells", width: "5rem", render: (f) => f.cells.map((c) => `C${c}`).join(" | ") },
+  { key: "kind", label: "Kind", width: "4rem", render: (f) => f.kind },
+  { key: "plates", label: "Plates", width: "minmax(4rem,1fr)", render: (f) => f.plates.join(", ") },
+  { key: "role", label: "Role", width: "2.6rem", render: (f) => (f.sweepRole === "other" ? "" : f.sweepRole) },
+  { key: "area", label: "Area", width: "4.2rem", align: "right", render: (f) => fmt(f.area), sort: (f) => f.area },
+];
 
 export function FacesTab() {
   const index = usePartitionStore((s) => s.index);
@@ -154,16 +173,9 @@ export function FacesTab() {
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index, cellText, plate, internal, boundary, role, useSelection, items]);
+  const plates = useMemo(() => (index ? platesOf(index.model) : []), [index]);
+  const selected = useMemo(() => new Set(items.filter((r) => r.owner === owner).map(refKey)), [items, owner]);
   if (!index) return null;
-  const columns: EntityColumn<TopoFace>[] = [
-    { key: "id", label: "Id", width: "3.4rem", render: (f) => `F${f.id}`, sort: (f) => f.id },
-    { key: "cells", label: "Cells", width: "5rem", render: (f) => f.cells.map((c) => `C${c}`).join(" | ") },
-    { key: "kind", label: "Kind", width: "4rem", render: (f) => f.kind },
-    { key: "plates", label: "Plates", width: "minmax(4rem,1fr)", render: (f) => f.plates.join(", ") },
-    { key: "role", label: "Role", width: "2.6rem", render: (f) => (f.sweepRole === "other" ? "" : f.sweepRole) },
-    { key: "area", label: "Area", width: "4.2rem", align: "right", render: (f) => fmt(f.area), sort: (f) => f.area },
-  ];
-  const selected = new Set(items.filter((r) => r.owner === owner).map(refKey));
   return (
     <div className="flex flex-col gap-1 min-h-0">
       <div className="flex flex-wrap items-center gap-2 px-2 pt-1 text-xs">
@@ -173,7 +185,7 @@ export function FacesTab() {
         </label>
         <select className={`${input} w-24`} value={plate} onChange={(e) => setPlate(e.target.value)}>
           <option value="">Any plate</option>
-          {platesOf(index.model).map((p) => (
+          {plates.map((p) => (
             <option key={p}>{p}</option>
           ))}
         </select>
@@ -193,7 +205,7 @@ export function FacesTab() {
       <EntityTable
         testId="partition-faces"
         rows={rows}
-        columns={columns}
+        columns={FACE_COLUMNS}
         rowKey={(f) => refKey({ owner, kind: "face", id: f.id })}
         selected={selected}
         onHover={(f) => useTopoSelection.getState().setHover(f ? { owner, kind: "face", id: f.id } : null)}
@@ -435,19 +447,25 @@ export function QualityTab() {
   const { index, tech } = useEffective();
   const key = usePartitionStore((s) => s.key);
   const doc = usePartitionStore((s) => s.doc);
+  const unmeshed = useMemo(
+    () => (index ? index.model.cells.filter((c) => ["unmeshable", "free"].includes(tech(c.id))) : []),
+    [index, tech],
+  );
+  const columns = useMemo<EntityColumn<TopoCell>[]>(
+    () => [
+      { key: "id", label: "Id", width: "3.2rem", render: (c) => `C${c.id}`, sort: (c) => c.id },
+      { key: "tech", label: "Technique", width: "7.5rem", render: (c) => <TechniqueChip t={tech(c.id)} /> },
+      { key: "reason", label: "Reason", width: "1fr", render: (c) => <span title={String(c.attrs.reason ?? "")}>{String(c.attrs.reason ?? "—")}</span>, sort: (c) => String(c.attrs.reason ?? "") },
+    ],
+    [tech],
+  );
   if (!index) return null;
   const owner = index.model.owner;
   const Inspector = meshQualityInspector();
-  const unmeshed = index.model.cells.filter((c) => ["unmeshable", "free"].includes(tech(c.id)));
   const pick = (id: number) => {
     useTopoSelection.getState().select([{ owner, kind: "solid", id }]);
     usePartitionStore.getState().frameRefs([{ owner, kind: "solid", id }]);
   };
-  const columns: EntityColumn<TopoCell>[] = [
-    { key: "id", label: "Id", width: "3.2rem", render: (c) => `C${c.id}`, sort: (c) => c.id },
-    { key: "tech", label: "Technique", width: "7.5rem", render: (c) => <TechniqueChip t={tech(c.id)} /> },
-    { key: "reason", label: "Reason", width: "1fr", render: (c) => <span title={String(c.attrs.reason ?? "")}>{String(c.attrs.reason ?? "—")}</span>, sort: (c) => String(c.attrs.reason ?? "") },
-  ];
   return (
     <div className="flex flex-col gap-2 text-xs" data-testid="partition-quality">
       {Inspector ? (

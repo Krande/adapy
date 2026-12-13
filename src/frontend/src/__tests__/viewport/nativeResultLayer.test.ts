@@ -34,7 +34,7 @@ function fakeRenderer() {
     } as unknown as AdacppModule;
     const calls: string[] = [];
     const state = {
-        geometry: null as null | {topology: number; positions: number[]; colors: number[]; morph: number[]; indices: number[]; normals: number},
+        geometry: null as null | {topology: number; positions: number[]; colorsPtr: number; morphPtr: number; indices: number[]; normals: number},
         colors: [] as number[],
         morph: [] as number[],
         instance: null as null | {matrix: number[]; rgba: number[]; flags: number; influence: number},
@@ -44,7 +44,7 @@ function fakeRenderer() {
     const renderer = {
         addGeometry: (topology: number, positions: number, n: number, normals: number, colors: number, morph: number, indices: number, indexCount: number) => {
             calls.push("addGeometry");
-            state.geometry = {topology, positions: f32(positions, n * 3), colors: u32(colors, n), morph: f32(morph, n * 3), indices: u32(indices, indexCount), normals};
+            state.geometry = {topology, positions: f32(positions, n * 3), colorsPtr: colors, morphPtr: morph, indices: u32(indices, indexCount), normals};
             return 11;
         },
         addInstance: (geometry: number) => {
@@ -77,7 +77,8 @@ test("the mesh is one geometry with colours and a morph, and one instance", () =
     assert.equal(state.geometry?.topology, Topology.Triangles);
     assert.deepEqual(state.geometry?.positions, [...TRIANGLE.positions]);
     assert.deepEqual(state.geometry?.indices, [0, 1, 2]);
-    assert.deepEqual(state.geometry?.morph, new Array(9).fill(0), "undeformed until a step is set");
+    assert.equal(state.geometry?.colorsPtr, 0, "colours allocated lazily on first setColors");
+    assert.equal(state.geometry?.morphPtr, 0, "morph allocated lazily on first setDisplacement");
     assert.equal(state.geometry?.normals, 0, "the renderer shades by the deformed faces");
     const flags = state.instance!.flags;
     assert.ok(flags & InstanceFlag.MorphRelative, "drawn at base + influence * displacement");
@@ -173,7 +174,14 @@ test("a removed layer, or one whose renderer was cleared, does nothing more", ()
     const removed = new NativeResultLayer(a.module, a.renderer, TRIANGLE, () => {});
     removed.remove();
     assert.deepEqual(a.calls.slice(-2), ["removeInstance(22)", "removeGeometry(11)"]);
-    assert.equal(a.freed.length, 5, "its heap buffers are given back");
+    assert.equal(a.freed.length, 3, "only positions, indices and matrix were allocated");
+
+    const c = fakeRenderer();
+    const painted = new NativeResultLayer(c.module, c.renderer, TRIANGLE, () => {});
+    painted.setColors(RGB);
+    painted.setDisplacement(MOVE);
+    painted.remove();
+    assert.equal(c.freed.length, 5, "lazy colours and morph heap buffers are also given back");
 
     const b = fakeRenderer();
     const cleared = new NativeResultLayer(b.module, b.renderer, TRIANGLE, () => {});

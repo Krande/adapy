@@ -896,11 +896,22 @@ export function setLayerHiddenEdgesKept(kept: boolean): void {
 /** Read which elements are hidden on the viewport. When that changed: an edge is drawn while an
  *  element it borders is, and a scale measured over what is drawn is measured again. */
 function refreshHidden(s: LayerSession): void {
-    const visibility = activeViewport()?.objectVisibility();
-    if (!visibility || !s.objects) return;
+    const vp = activeViewport();
+    if (!vp || !s.objects) return;
+    // O(1) fast-path when nothing is hidden on the viewport and nothing was hidden before.
+    if (vp.hasHidden && !vp.hasHidden() && s.hidden.size === 0) return;
     const {model, ids} = s.objects;
-    const hidden = new Set<string>();
-    for (const id of ids) if (visibility(model, id) === "hidden") hidden.add(id);
+    let hidden: Set<string>;
+    if (vp.hiddenIdsForModel) {
+        const modelHidden = vp.hiddenIdsForModel(model);
+        if (modelHidden.size === 0 && s.hidden.size === 0) return;
+        hidden = new Set(modelHidden);
+    } else {
+        const visibility = vp.objectVisibility();
+        if (!visibility) return;
+        hidden = new Set<string>();
+        for (const id of ids) if (visibility(model, id) === "hidden") hidden.add(id);
+    }
     let same = hidden.size === s.hidden.size;
     if (same) for (const id of hidden) if (!s.hidden.has(id)) { same = false; break; }
     if (same) return;

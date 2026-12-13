@@ -2,15 +2,16 @@
 // own toolbar (a plugin mode's `toolbar`). Each mode keeps its own arrangement of
 // panels, which the layout switches to with the mode (`./shellModes`).
 
-import React, {useSyncExternalStore} from "react";
+import React, {useMemo, useSyncExternalStore} from "react";
 
 import {disablePlugin, type AdaPluginContext} from "@/plugins/registry";
 import {makePluginContext} from "@/plugins/context";
 import {useViewerStores} from "@/state/AdaViewerContext";
 import {usePluginTheme} from "@/state/themeStore";
 
-import {ModeToolbarRegion} from "./ModeToolbarRegion";
-import {CoreModeToolbars} from "./ModeToolbars";
+import {ModeToolbarRegion, type ModeToolbarItem} from "./ModeToolbarRegion";
+import {CORE_MODE_TOOLBARS, CoreModeToolbars} from "./ModeToolbars";
+import {CORE_MODE_TOOLBAR_IDS, type CoreModeToolbarId} from "./shellModes";
 import {modeAvailable, modeRequirementsVersion, subscribeModeAvailability} from "./modeRequirements";
 
 import {
@@ -25,9 +26,11 @@ import {
 
 /** The modes on offer (those whose `requires` holds), the active one and the switch, re-rendering on change. */
 export function useShellMode(): {modes: readonly ShellMode[]; active: string | null; setMode: (id: string) => boolean} {
-  useSyncExternalStore(subscribeShellModes, shellModesVersion, shellModesVersion);
-  useSyncExternalStore(subscribeModeAvailability, modeRequirementsVersion, modeRequirementsVersion);
-  return {modes: listShellModes().filter(modeAvailable), active: activeShellMode(), setMode: setShellMode};
+  const modesVer = useSyncExternalStore(subscribeShellModes, shellModesVersion, shellModesVersion);
+  const availVer = useSyncExternalStore(subscribeModeAvailability, modeRequirementsVersion, modeRequirementsVersion);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const modes = useMemo(() => listShellModes().filter(modeAvailable), [modesVer, availVer]);
+  return {modes, active: activeShellMode(), setMode: setShellMode};
 }
 
 export interface ShellModeSwitcherProps {
@@ -176,7 +179,26 @@ export function ShellModeToolbar({region = true, end: withEnd = true}: {region?:
       {own}
     </>
   );
-  if (region) return <ModeToolbarRegion end={end}>{content}</ModeToolbarRegion>;
+  if (region) {
+    // Only split into discrete prefix + overflow popover when the mode is composed strictly of
+    // discrete core toolbars (`tools.length === 0`). When a shell or plugin provides its own
+    // monolithic toolbar strip (e.g. a 20-button custom mode toolbar after `section`), evicting
+    // that entire strip into the closed popover on a few pixels of overflow would hide all of the
+    // mode's primary tools and leave most of the bar empty.
+    if (tools.length === 0) {
+      const items: ModeToolbarItem[] = [];
+      for (const id of mode.toolbars ?? []) {
+        if ((CORE_MODE_TOOLBAR_IDS as readonly string[]).includes(id)) {
+          const Toolbar = CORE_MODE_TOOLBARS[id as CoreModeToolbarId];
+          items.push({id: `core:${id}`, content: <Toolbar />});
+        }
+      }
+      if (items.length > 1) {
+        return <ModeToolbarRegion items={items} end={end} />;
+      }
+    }
+    return <ModeToolbarRegion end={end}>{content}</ModeToolbarRegion>;
+  }
   // Bare: the end controls follow the toolbars, and the shell lays them out itself.
   return (
     <>

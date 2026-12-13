@@ -20,7 +20,10 @@ SAMPLES = 16  # inside samples per face
 
 
 def _mesh(kernel: Kernel, face):
-    m = kernel.backend.tessellate(face)
+    try:
+        m = kernel.backend.tessellate(face)
+    except Exception:  # noqa: BLE001 - degenerate/zero-bbox face cannot be tessellated
+        return np.zeros((0, 3), float), np.zeros((0, 3), np.int64)
     P = np.asarray(m.positions, float).reshape(-1, 3)
     idx = getattr(m, "indices", None)
     T = np.asarray(idx if idx is not None else m.faces, np.int64).reshape(-1, 3)
@@ -121,8 +124,10 @@ def check_interfaces(kernel: Kernel, cells: dict, tol: float, match_tol: float =
         shapes = kernel.cells_from_brep(cs) if isinstance(cs, str) else list(cs)
         for c in shapes:
             for f, fi in zip(bk.faces(c), bk.face_infos(c)):
-                if fi.kind == "plane":
-                    recs.append(_Face(kernel, s, f, tol))
+                if fi.kind == "plane" and fi.area > 1e-12:
+                    rec = _Face(kernel, s, f, tol)
+                    if len(rec.T):
+                        recs.append(rec)
     by_plane = defaultdict(list)
     for r in recs:
         by_plane[r.key].append(r)

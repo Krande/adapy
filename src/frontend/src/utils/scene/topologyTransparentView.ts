@@ -93,6 +93,7 @@ export function applyTopologyTransparentView(on: boolean): void {
                 if (!design) {
                     // A design mesh this source's own lineage entry does not cover (should not
                     // happen -- every design source has one): leave it opaque rather than guess.
+                    for (const rangeId of o.drawRanges.keys()) keep!.add(rangeId);
                     return;
                 }
                 const translucent = new Set<string>();

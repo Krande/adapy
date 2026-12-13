@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ada-py"
-version = "0.199.0"
+version = "0.202.1"
 license = "GPL-3.0-or-later"
 authors = [
     { name = "Kristoffer H. Andersen", email = "kristoffer_andersen@outlook.com" },
@@ -42,6 +42,9 @@ ada = "ada_cli.main:main"
 # ThreeDData rows, and emits the static + interactive figure pair.
 [project.entry-points."paradoc.figure_sources"]
 fea_artefact_bundle = "ada.fem.results.docs:register_paradoc_block_sugar"
+
+[project.entry-points."ada.local_actions"]
+"ada.fea.solve" = "ada.comms.local_bridge.fea_solve:FEA_SOLVE_ACTION"
 
 [project.urls]
 "Homepage" = "https://github.com/Krande/adapy"

@@ -7,10 +7,11 @@ import React, {useSyncExternalStore} from "react";
 import type {SelectionSnapshot} from "@/plugins/propertyProviders";
 import {useViewerStores} from "@/state/AdaViewerContext";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
+import {usePartitionStore} from "@/state/partition/partitionStore";
 import {useSceneMirrorStore} from "@/state/sceneMirrorStore";
 import {isMirroredWindow} from "@/layout/sceneActions";
 import {activeShellMode, builderPresence, shellModesVersion, subscribeShellModes} from "@/layout/shellModes";
-import {builderCellsShown} from "@/state/cellbuilder/builderVisibility";
+import {builderCellsShown, onBuilderVisibilityHostChange} from "@/state/cellbuilder/builderVisibility";
 import {onBeforeDraw} from "@/viewport/api/beforeDraw";
 import {useSelectionCount} from "@/viewport/api/useViewportSelection";
 import {snapshotFrom} from "./selectionSnapshot";
@@ -34,16 +35,23 @@ export function builderPickShownNow(): boolean {
 export function useBuilderPickShown(): boolean {
   useSyncExternalStore(subscribeShellModes, shellModesVersion, shellModesVersion);
   const [, redraw] = React.useReducer((n: number) => n + 1, 0);
+  const presence = builderPresence();
   const shown = builderPickShownNow();
   const seen = React.useRef(shown);
   seen.current = shown;
-  React.useEffect(
-    () =>
-      onBeforeDraw(() => {
-        if (builderPickShownNow() !== seen.current) redraw();
-      }),
-    [],
-  );
+  React.useEffect(() => {
+    const check = () => {
+      if (builderPickShownNow() !== seen.current) redraw();
+    };
+    const offHost = onBuilderVisibilityHostChange(check);
+    // Only poll per-frame in "compare" mode, where the builder layer can hide/show outside store events.
+    // In "edit" and "away" modes (including FEA Results / Partition / Inspect), zero onBeforeDraw work runs.
+    const offDraw = presence === "compare" ? onBeforeDraw(check) : null;
+    return () => {
+      offHost();
+      offDraw?.();
+    };
+  }, [presence]);
   return shown;
 }
 
@@ -53,10 +61,11 @@ export function useBuilderPickShown(): boolean {
  * (`core:selection`).
  */
 export function useSelectedRangeCount(): number {
-  // On the viewport on screen, whichever it is.
+  // On the viewport on screen, whichever it is (plus Partition mode's input/adjusted solid selection).
   const selected = useSelectionCount();
+  const inputSel = usePartitionStore((s) => s.inputSelection.length);
   const mirrored = useSceneMirrorStore((s) => s.rangeCount);
-  return isMirroredWindow() ? mirrored : selected;
+  return isMirroredWindow() ? mirrored : Math.max(selected, inputSel);
 }
 
 /** The selection's snapshot for the providers' `match` (see `snapshotFrom` for the decisions). */

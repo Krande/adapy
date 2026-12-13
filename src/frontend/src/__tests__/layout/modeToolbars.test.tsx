@@ -40,7 +40,7 @@ function setup(): void {
 
 const NEW_COMMANDS = [
   ID.playPause, ID.stopResults, ID.stepBack, ID.stepForward,
-  ID.sectionX, ID.sectionY, ID.sectionZ, ID.sectionToggle, ID.sectionFlip, ID.sectionGizmo, ID.sectionClear,
+  ID.sectionX, ID.sectionY, ID.sectionZ, ID.sectionToggle, ID.sectionFlip, ID.sectionGizmo, ID.sectionCaps, ID.sectionClear,
   ID.feaToggleUndeformed, ID.feaToggleElementEdges, ID.feaToggleResultColors,
 ];
 
@@ -169,9 +169,19 @@ test("section commands add, switch, flip and clear the plane the toolbar edits",
   assert.equal(planes()[0].enabled, true);
   run(ID.sectionGizmo);
   assert.equal(useSectionStore.getState().gizmoVisible, true);
+  // Section cut cap fill defaults ON and toggles cleanly.
+  const caps = C.getCommand(ID.sectionCaps)!;
+  assert.equal(caps.disabledReason?.(), null);
+  assert.equal(caps.checked?.(), true);
+  run(ID.sectionCaps);
+  assert.equal(useSectionStore.getState().capsVisible, false);
+  assert.equal(caps.checked?.(), false);
+  run(ID.sectionCaps);
+  assert.equal(useSectionStore.getState().capsVisible, true);
   run(ID.sectionClear);
   assert.equal(planes().length, 0);
   assert.equal(C.getCommand(ID.sectionGizmo)!.disabledReason?.(), "No section plane");
+  assert.equal(C.getCommand(ID.sectionCaps)!.disabledReason?.(), "No section plane");
   run(ID.sectionToggle); // with none, the first press adds a Z plane
   assert.deepEqual(planes()[0].normal, [0, 0, 1]);
   useSectionStore.getState().clearAll();

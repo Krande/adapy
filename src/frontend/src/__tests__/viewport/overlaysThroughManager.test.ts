@@ -36,6 +36,12 @@ const ALLOWED: Record<string, string> = {
     // partition store whenever its models load, on the pane viewports the mode owns (or the Studio
     // view in the WebGL fallback), and taken down with the panes.
     "components/partition/studioBinding.ts": "the partition panes' own overlays, tied to their models",
+    // The FEA > Setup standalone viewport: BC/load highlight markers and face overlays owned by its
+    // own NativeScene instance, torn down when Setup unmounts.
+    "components/feaSetup/FeaSetupViewport.tsx": "the FEA setup pane's own viewport overlays",
+    // The FEA > Results comparison panes: per-pane geometry opacity fade on each comparison pane's
+    // own standalone NativeScene instance, torn down when the pane closes.
+    "components/simulation/FeaCompareStage.tsx": "the FEA comparison panes' own viewport fade",
 };
 
 const LAYER = /(?:viewport|Viewport\(\))\s*[!?]?\.\s*(?:overlays|billboards|images)\(/;

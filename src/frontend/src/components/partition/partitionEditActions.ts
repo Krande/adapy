@@ -99,18 +99,20 @@ export function deleteSelectedFaces(): boolean {
 /** Clear every pane's selection -- cells, faces, edges, vertices (partition and input ids) and the
  *  picked input bodies -- as ONE step of the viewer's undo history. Whether anything was selected. */
 export function clearPaneSelection(): boolean {
-  const had = useTopoSelection.getState().items.length > 0 || usePartitionStore.getState().inputSelection.length > 0;
+  const s = usePartitionStore.getState();
+  const had = useTopoSelection.getState().items.length > 0 || s.inputSelection.length > 0 || s.selectedElement !== null;
   if (!had) return false;
   recordViewerAction(
     "topo-select",
     () => {
       useTopoSelection.getState().select([], "replace");
-      usePartitionStore.getState().set({ inputSelection: [] });
+      usePartitionStore.setState({ inputSelection: [], selectedElement: null });
     },
     {
       slices: [
         ...topoSelectionSlices,
-        { get: () => usePartitionStore.getState().inputSelection, set: (v) => usePartitionStore.getState().set({ inputSelection: v as readonly string[] }) },
+        { get: () => usePartitionStore.getState().inputSelection, set: (v) => usePartitionStore.setState({ inputSelection: v as readonly string[] }) },
+        { get: () => usePartitionStore.getState().selectedElement, set: (v) => usePartitionStore.setState({ selectedElement: v as typeof s.selectedElement }) },
       ],
     },
   );

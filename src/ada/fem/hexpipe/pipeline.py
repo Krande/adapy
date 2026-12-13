@@ -555,10 +555,20 @@ def run(
         kept_round = 0
 
         if mesh and best_part.cells:
-            # Run intermediate refine rounds at linear order (order=1) and defer second-order
-            # elevation + .inp export to the kept final mesh so refine iterations stay fast.
+            # Run intermediate refine rounds at linear order (order=1) with pure-hex fallback
+            # (sharp-corner SJ acceptance + bevel fallback directions, never tet_fallback) so
+            # refine only proposes cuts for cells that genuinely cannot be hex/wedge meshed, and
+            # defer second-order elevation + .inp export to the kept final mesh.
             defer_order2 = cfg.mesh.order == 2 and int(cfg.refine.rounds) > 0
-            mesh_cfg_iter = cfg.replace(mesh={"order": 1}) if defer_order2 else cfg
+            iter_mesh_ov: dict[str, Any] = {}
+            if defer_order2:
+                iter_mesh_ov["order"] = 1
+            if cfg.mesh.tet_fallback and int(cfg.refine.rounds) > 0:
+                iter_mesh_ov["tet_fallback"] = False
+            mesh_cfg_iter = cfg.replace(mesh=iter_mesh_ov) if iter_mesh_ov else cfg
+            iter_hex_fb = int(cfg.refine.rounds) > 0 and (
+                0.0 < cfg.mesh.sharp_corner_min_sj < cfg.mesh.min_scaled_jacobian
+            )
             t0 = time.perf_counter()
             mesh_dirs = {n: d for n, d in dirs.items() if d is not None}
             best_mesh = mesh_cells(
@@ -569,6 +579,7 @@ def run(
                 thickness=thickness,
                 vetoed=vetoed_locs,
                 inp_path=None if defer_order2 else inp_path,
+                final_fallback=iter_hex_fb,
             )
             t_mesh0 = time.perf_counter() - t0
             timings["mesh"] = round(t_mesh0, 3)
@@ -633,6 +644,7 @@ def run(
                         dirs=mesh_dirs,
                         thickness=thickness,
                         vetoed=vetoed_locs,
+                        final_fallback=iter_hex_fb,
                     )
                     tm = time.perf_counter() - tm_start
                 except Exception as exc:  # noqa: BLE001 - refine failure keeps the best round

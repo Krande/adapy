@@ -1,4 +1,5 @@
-import React, {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import React, {useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import {useShallow} from "zustand/react/shallow";
 import {useViewerStores} from '@/state/AdaViewerContext';
 import {NodeApi, Tree} from "react-arborist";
 import {CustomNode, SceneTreeRowContext, TreeNodeData, type SceneTreeRowOptions} from './CustomNode';
@@ -64,7 +65,19 @@ const TreeViewComponent: React.FC<SceneTreeProps> = ({rootFilter, rootFilterLabe
     const actions = useSceneActions();
     const mirrored = isMirroredWindow();
     const {useTreeViewStore} = useViewerStores();
-    const {treeData, setTree, searchTerm, scopeNodeId, scopeNodeName, setScope, rootLabelMode, setRootLabelMode} = useTreeViewStore();
+    const {treeData, setTree, searchTerm, scopeNodeId, scopeNodeName, setScope, rootLabelMode, setRootLabelMode} = useTreeViewStore(
+        useShallow((s) => ({
+            treeData: s.treeData,
+            setTree: s.setTree,
+            searchTerm: s.searchTerm,
+            scopeNodeId: s.scopeNodeId,
+            scopeNodeName: s.scopeNodeName,
+            setScope: s.setScope,
+            rootLabelMode: s.rootLabelMode,
+            setRootLabelMode: s.setRootLabelMode,
+        })),
+    );
+    const deferredSearchTerm = useDeferredValue(searchTerm);
     const {useModelState} = useViewerStores();
     const loadedCount = useModelState((s) => s.loadedSourceNames.size);
     const [clearing, setClearing] = useState(false);
@@ -308,7 +321,7 @@ const TreeViewComponent: React.FC<SceneTreeProps> = ({rootFilter, rootFilterLabe
                     // Ctrl-click adds or removes a row, as Cmd-click does; right-click opens the row
                     // menu (see SceneTreeRow).
                     renderRow={Row}
-                    searchTerm={searchTerm}
+                    searchTerm={deferredSearchTerm}
                     searchMatch={
                         (node, term) => {
                             // Scope to the selected node's subtree when one is

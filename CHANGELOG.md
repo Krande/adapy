@@ -1,6 +1,42 @@
 # CHANGELOG
 
 
+## v0.202.1 (2026-12-13)
+
+### Bug Fixes
+
+- **frontend**: Preserve shell mode toolbars in ModeToolbarRegion and preload engines before opening
+  new models ([#664](https://github.com/Krande/adapy/pull/664),
+  [`6c5facd`](https://github.com/Krande/adapy/commit/6c5facd85dc09f0995eab6d2f168046aba2c78ca))
+
+
+## v0.202.0 (2026-12-13)
+
+### Features
+
+- **frontend**: UI responsiveness, BVH mesh picking, O(|hidden|), numeric skin hashing & bundle
+  splitting ([#663](https://github.com/Krande/adapy/pull/663),
+  [`a519dc2`](https://github.com/Krande/adapy/commit/a519dc28b8f52f33e6284255eb6a79c0e830eab3))
+
+
+## v0.201.0 (2026-12-12)
+
+### Features
+
+- **partition,viewport,hexpipe**: Element pick mode, quality edges, WebGPU perf, and cusp quality
+  fixes ([#662](https://github.com/Krande/adapy/pull/662),
+  [`7b5de01`](https://github.com/Krande/adapy/commit/7b5de019067e49662364eb90f22c52fb32245425))
+
+
+## v0.200.0 (2026-12-12)
+
+### Features
+
+- **hexpipe,frontend,occ**: Partition opacity slider, sliver fixes, coplanar snap & OCC
+  replace_face_planes ([#661](https://github.com/Krande/adapy/pull/661),
+  [`ed47813`](https://github.com/Krande/adapy/commit/ed478133f20fabdcb2d9bccf2b91fa2980b7e2f1))
+
+
 ## v0.199.0 (2026-12-11)
 
 ### Features

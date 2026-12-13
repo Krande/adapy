@@ -117,6 +117,18 @@ test("setPickExcluded bumps hiddenChangeCounter so GpuMeshPicker's cheap early-o
     assert.ok(m.hiddenChangeCounter > mid, "clearing it again also counts as a change");
 });
 
+test("setTransparentView(ids, opacity) applies custom opacity and bumps renderStateVersion", () => {
+    const m = mesh();
+    const v0 = m.renderStateVersion;
+    m.setTransparentView(new Set(["r0", "r1"]), 0.55);
+    assert.ok(m.renderStateVersion > v0);
+    assert.equal(m.getTransparentViewOpacity(), 0.55);
+    const mats = m.material as THREE.MeshStandardMaterial[];
+    assert.ok(Math.abs(mats[3].opacity - 0.55) < 1e-6);
+    m.setTransparentView(new Set(["r0", "r1"]), 0.2);
+    assert.ok(Math.abs(mats[3].opacity - 0.2) < 1e-6);
+});
+
 test("dispose() frees the 4th material without throwing", () => {
     const m = mesh();
     m.setTransparentView(new Set(["r0"]));

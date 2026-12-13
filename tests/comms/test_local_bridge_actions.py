@@ -113,7 +113,7 @@ def test_discover_loads_actions_mappings_and_factories_and_skips_broken(monkeypa
     monkeypatch.setattr(actions_mod, "entry_points", lambda group: eps if group == "ada.local_actions" else [])
     warnings: list[str] = []
     found = discover_actions(warnings.append)
-    assert sorted(found) == ["test.b", "test.c", "test.cae.open_partition"]
+    assert sorted(found) == ["ada.fea.solve", "test.b", "test.c", "test.cae.open_partition"]
     assert found["test.b"].params_schema == {"type": "object"}
     assert len(warnings) == 3 and any("no such module" in w for w in warnings)
     assert found["test.cae.open_partition"].public()["params_schema"] == CAE_SCHEMA

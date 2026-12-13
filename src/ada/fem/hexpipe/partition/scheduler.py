@@ -413,6 +413,9 @@ def partition(
                 used = rd + 1
                 n1 = (st.get("sweep_loop") or {}).get("cuts", 0)
                 if n1 == n0:
+                    if cut:
+                        imprint(f"sweep round {rd}", changed=set(cut))
+                        cut.clear()
                     break
                 need = set(cut)
                 need |= set(imprint(f"sweep round {rd}", changed=set(cut)))

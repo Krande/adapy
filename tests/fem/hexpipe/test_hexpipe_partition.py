@@ -70,6 +70,23 @@ def test_sharp_cap_corner_is_cut_off(kernel):
     assert r.volume_out == pytest.approx(r.volume_in, rel=1e-6)
 
 
+def test_cap_corner_skips_curved_arc_corners(kernel):
+    """corner_candidates only cuts straight line-line wedges, never curved-arc tangent corners."""
+    from ada.fem.hexpipe.partition.features import CellGeom
+    from ada.fem.hexpipe.partition.rules.mesher_loop import corner_candidates
+    from ada.geom.booleans import BoolOpEnum
+
+    bk = kernel.backend
+    # Quarter-circle fillet grazed tangentially by x = 0 at (0, 0)
+    box = _box(bk, 0.4, 0.4, 0.04)
+    cyl = bk.transform(
+        bk.make_cylinder(0.4, 0.2), np.array([[1, 0, 0, 0.4], [0, 1, 0, 0.0], [0, 0, 1, -0.08], [0, 0, 0, 1]], float)
+    )
+    cusp = bk.boolean(BoolOpEnum.DIFFERENCE, box, cyl)
+    cs = corner_candidates(kernel, CellGeom(kernel, cusp), (0, 0, 1), deg=8.0, width=5e-3)
+    assert cs == []
+
+
 def test_solid_level_cut(kernel):
     """A solid without a sweep direction, a block with a corner pocket (a prism along no axis): one
     level cut at the pocket floor (all axes need one level; the largest faces' axis wins)."""

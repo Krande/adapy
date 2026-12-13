@@ -26,6 +26,9 @@ __all__ = [
     "FeaAnalysis",
     "FeaAnalysisError",
     "FeaMeshRef",
+    "FeaPartitionRef",
+    "FeaSolverRunRecord",
+    "FeaSourceCadRef",
     "check_setup",
     "file_sha256",
     "is_fea_object_key",
@@ -43,8 +46,14 @@ KIND = "fea_object_export"
 ONE_ANALYSIS_SOLVERS = frozenset({"sestra", "sesam"})
 #: Export formats, by the name adapy's writers take (``Assembly.to_fem``).
 EXPORT_FORMATS = ("abaqus", "sesam", "code_aster", "calculix")
-#: What ``ada.from_fem`` reads, by suffix.
-MESH_FORMATS = {".fem": "sesam", ".inp": "abaqus", ".med": "code_aster"}
+#: What ``ada.from_fem`` and hexpipe volume-mesh loaders read, by suffix.
+MESH_FORMATS = {
+    ".fem": "sesam",
+    ".inp": "abaqus",
+    ".med": "code_aster",
+    ".bin": "hexpipe-vol",
+    ".npz": "hexpipe-npz",
+}
 STEP_TYPES = ("static", "eigen", "buckling")
 _SETUP_KEYS = {
     "steps",
@@ -99,9 +108,173 @@ class FeaMeshRef:
     sha256: str | None = None
     size: int | None = None
     format: str | None = None
+    glb_key: str | None = None
+    npz_key: str | None = None
 
     def to_dict(self) -> dict:
         return {k: v for k, v in self.__dict__.items() if v is not None}
+
+
+@dataclass
+class FeaPartitionRef:
+    """Self-contained partitioning artefacts and reproducibility metadata for an FEA object.
+
+    Stores references to the full partition document (``partition.json`` with journal, options,
+    and cell techniques), partitioned B-rep topology (``topo.glb``), run diagnostics report
+    (``report.json``), and ignored-body exclusions (``excludes.json``) so both Partition mode
+    and FEA Setup mode reopen with full fidelity independently of any dev feed.
+    """
+
+    partition_doc_key: str | None = None
+    topo_key: str | None = None
+    report_key: str | None = None
+    excludes_key: str | None = None
+    build: str | None = None
+    coverage: float | None = None
+    cell_count: int | None = None
+    run_id: str | None = None
+    sha256: str | None = None
+
+    def to_dict(self) -> dict:
+        return {k: v for k, v in self.__dict__.items() if v is not None}
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> FeaPartitionRef:
+        if not isinstance(raw, Mapping):
+            raise FeaAnalysisError("partition: must be an object")
+        return cls(
+            partition_doc_key=str(raw["partition_doc_key"]) if raw.get("partition_doc_key") else None,
+            topo_key=str(raw["topo_key"]) if raw.get("topo_key") else None,
+            report_key=str(raw["report_key"]) if raw.get("report_key") else None,
+            excludes_key=str(raw["excludes_key"]) if raw.get("excludes_key") else None,
+            build=str(raw["build"]) if raw.get("build") else None,
+            coverage=float(raw["coverage"]) if raw.get("coverage") is not None else None,
+            cell_count=int(raw["cell_count"]) if raw.get("cell_count") is not None else None,
+            run_id=str(raw["run_id"]) if raw.get("run_id") else None,
+            sha256=str(raw["sha256"]) if raw.get("sha256") else None,
+        )
+
+
+@dataclass
+class FeaSourceCadRef:
+    """Provenance of the raw CAD model that an FEA object was built from.
+
+    ``kind`` is ``"file"`` (a raw CAD file stored in Studio) or ``"provider"`` (geometry fetched
+    from an external provider, recording ``provider`` / ``collection`` / ``subject`` / ``revision``
+    / ``url`` so the source stays visible on the FEA object). Optional input/adjusted geometry
+    artefacts keep the full raw -> adjusted CAD trail self-contained on the FEA object.
+    """
+
+    kind: str = "file"
+    key: str | None = None
+    sha256: str | None = None
+    size: int | None = None
+    format: str | None = None
+    label: str | None = None
+    provider: str | None = None
+    collection: str | None = None
+    subject: str | None = None
+    revision: str | None = None
+    url: str | None = None
+    input_glb_key: str | None = None
+    input_topo_key: str | None = None
+    input_manifest_key: str | None = None
+    adjusted_step_key: str | None = None
+    adjusted_glb_key: str | None = None
+    adjusted_key: str | None = None
+    partition_key: str | None = None
+    run_id: str | None = None
+
+    def to_dict(self) -> dict:
+        return {k: v for k, v in self.__dict__.items() if v is not None}
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> FeaSourceCadRef:
+        if not isinstance(raw, Mapping):
+            raise FeaAnalysisError("source_cad: must be an object")
+        kind = str(raw.get("kind") or ("provider" if raw.get("provider") else "file"))
+        if kind not in ("file", "provider"):
+            raise FeaAnalysisError(f"source_cad.kind: expected 'file' or 'provider', got {kind!r}")
+        return cls(
+            kind=kind,
+            key=str(raw["key"]) if raw.get("key") else None,
+            sha256=str(raw["sha256"]) if raw.get("sha256") else None,
+            size=int(raw["size"]) if raw.get("size") is not None else None,
+            format=str(raw["format"]) if raw.get("format") else None,
+            label=str(raw["label"]) if raw.get("label") else None,
+            provider=str(raw["provider"]) if raw.get("provider") else None,
+            collection=str(raw["collection"]) if raw.get("collection") else None,
+            subject=str(raw["subject"]) if raw.get("subject") else None,
+            revision=str(raw["revision"]) if raw.get("revision") else None,
+            url=str(raw["url"]) if raw.get("url") else None,
+            input_glb_key=str(raw["input_glb_key"]) if raw.get("input_glb_key") else None,
+            input_topo_key=str(raw["input_topo_key"]) if raw.get("input_topo_key") else None,
+            input_manifest_key=str(raw["input_manifest_key"]) if raw.get("input_manifest_key") else None,
+            adjusted_step_key=str(raw["adjusted_step_key"]) if raw.get("adjusted_step_key") else None,
+            adjusted_glb_key=str(raw["adjusted_glb_key"]) if raw.get("adjusted_glb_key") else None,
+            adjusted_key=str(raw["adjusted_key"]) if raw.get("adjusted_key") else None,
+            partition_key=str(raw["partition_key"]) if raw.get("partition_key") else None,
+            run_id=str(raw["run_id"]) if raw.get("run_id") else None,
+        )
+
+
+@dataclass
+class FeaSolverRunRecord:
+    """An FEA solver execution associated with this object and its result output file(s)."""
+
+    id: str
+    solver: str
+    status: str = "done"
+    revision: int = 1
+    created_at: str = field(default_factory=_now)
+    result_key: str | None = None
+    result_format: str | None = None
+    scope: str | None = None
+    size_bytes: int | None = None
+    deck_key: str | None = None
+    solve_s: float | None = None
+    summary: dict[str, Any] = field(default_factory=dict)
+    error: str | None = None
+
+    def to_dict(self) -> dict:
+        out: dict[str, Any] = {
+            "id": self.id,
+            "solver": self.solver,
+            "status": self.status,
+            "revision": self.revision,
+            "created_at": self.created_at,
+        }
+        for k in ("result_key", "result_format", "scope", "size_bytes", "deck_key", "solve_s", "error"):
+            v = getattr(self, k)
+            if v is not None:
+                out[k] = v
+        if self.summary:
+            out["summary"] = self.summary
+        return out
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> FeaSolverRunRecord:
+        if not isinstance(raw, Mapping):
+            raise FeaAnalysisError("runs[]: must be an object")
+        rid = str(raw.get("id") or uuid.uuid4().hex[:12])
+        solver = str(raw.get("solver") or "").strip()
+        if not solver:
+            raise FeaAnalysisError("runs[].solver: required")
+        return cls(
+            id=rid,
+            solver=solver,
+            status=str(raw.get("status") or "done"),
+            revision=int(raw.get("revision") or 1),
+            created_at=str(raw.get("created_at") or _now()),
+            result_key=str(raw["result_key"]) if raw.get("result_key") else None,
+            result_format=str(raw["result_format"]) if raw.get("result_format") else None,
+            scope=str(raw["scope"]) if raw.get("scope") else None,
+            size_bytes=int(raw["size_bytes"]) if raw.get("size_bytes") is not None else None,
+            deck_key=str(raw["deck_key"]) if raw.get("deck_key") else None,
+            solve_s=float(raw["solve_s"]) if raw.get("solve_s") is not None else None,
+            summary=copy.deepcopy(dict(raw.get("summary") or {})),
+            error=str(raw["error"]) if raw.get("error") else None,
+        )
 
 
 @dataclass
@@ -114,6 +287,10 @@ class FeaAnalysis:
     created_at: str = field(default_factory=_now)
     updated_at: str = field(default_factory=_now)
     schema: str = SCHEMA
+    source_cad: FeaSourceCadRef | None = None
+    partition: FeaPartitionRef | None = None
+    fea_setup: dict[str, Any] | None = None
+    runs: list[FeaSolverRunRecord] = field(default_factory=list)
 
     # -- the link to its runs -------------------------------------------------------------------
     @property
@@ -142,9 +319,33 @@ class FeaAnalysis:
             new.updated_at = _now()
         return new
 
+    def with_fea_setup(self, fea_setup: Mapping[str, Any] | None) -> FeaAnalysis:
+        """A copy with an updated interactive FEA setup document (``ada.hexpipe/fea-setup@1``)."""
+        new = copy.deepcopy(self)
+        clean = json.loads(json.dumps(dict(fea_setup))) if fea_setup is not None else None
+        if clean != self.fea_setup:
+            new.fea_setup = clean
+            new.revision = self.revision + 1
+            new.updated_at = _now()
+        return new
+
+    def with_run(self, run: FeaSolverRunRecord) -> FeaAnalysis:
+        """A copy with ``run`` recorded (upserted by ``run.id``); does not bump model revision."""
+        new = copy.deepcopy(self)
+        replaced = False
+        for i, existing in enumerate(new.runs):
+            if existing.id == run.id:
+                new.runs[i] = copy.deepcopy(run)
+                replaced = True
+                break
+        if not replaced:
+            new.runs.append(copy.deepcopy(run))
+        new.updated_at = _now()
+        return new
+
     # -- storage --------------------------------------------------------------------------------
     def to_dict(self) -> dict:
-        return {
+        out: dict[str, Any] = {
             "schema": self.schema,
             "id": self.id,
             "name": self.name,
@@ -154,6 +355,15 @@ class FeaAnalysis:
             "mesh": self.mesh.to_dict(),
             "setup": self.setup,
         }
+        if self.source_cad is not None:
+            out["source_cad"] = self.source_cad.to_dict()
+        if self.partition is not None:
+            out["partition"] = self.partition.to_dict()
+        if self.fea_setup is not None:
+            out["fea_setup"] = self.fea_setup
+        if self.runs:
+            out["runs"] = [r.to_dict() for r in self.runs]
+        return out
 
     def dumps(self) -> str:
         return json.dumps(self.to_dict(), indent=2, sort_keys=False)
@@ -180,6 +390,34 @@ class FeaAnalysis:
             setup = check_setup(setup)
         except FeaAnalysisError as exc:
             problems += [f"setup.{p}" for p in exc.problems]
+        source_cad = None
+        if raw.get("source_cad") is not None:
+            try:
+                source_cad = FeaSourceCadRef.from_dict(raw["source_cad"])
+            except FeaAnalysisError as exc:
+                problems += exc.problems
+        partition = None
+        if raw.get("partition") is not None:
+            try:
+                partition = FeaPartitionRef.from_dict(raw["partition"])
+            except FeaAnalysisError as exc:
+                problems += exc.problems
+        fea_setup = None
+        if raw.get("fea_setup") is not None:
+            if not isinstance(raw["fea_setup"], Mapping):
+                problems.append("fea_setup: an object")
+            else:
+                fea_setup = json.loads(json.dumps(dict(raw["fea_setup"])))
+        runs: list[FeaSolverRunRecord] = []
+        if raw.get("runs") is not None:
+            if not isinstance(raw["runs"], list):
+                problems.append("runs: a list")
+            else:
+                for item in raw["runs"]:
+                    try:
+                        runs.append(FeaSolverRunRecord.from_dict(item))
+                    except FeaAnalysisError as exc:
+                        problems += exc.problems
         if problems:
             raise FeaAnalysisError(problems)
         return cls(
@@ -189,12 +427,18 @@ class FeaAnalysis:
                 sha256=mesh.get("sha256"),
                 size=mesh.get("size"),
                 format=mesh.get("format"),
+                glb_key=mesh.get("glb_key"),
+                npz_key=mesh.get("npz_key"),
             ),
             setup=setup,
             id=raw["id"],
             revision=rev,
             created_at=raw.get("created_at") or _now(),
             updated_at=raw.get("updated_at") or raw.get("created_at") or _now(),
+            source_cad=source_cad,
+            partition=partition,
+            fea_setup=fea_setup,
+            runs=runs,
         )
 
     @classmethod

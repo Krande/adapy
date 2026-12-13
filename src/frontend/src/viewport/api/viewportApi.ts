@@ -128,6 +128,8 @@ export interface ViewportApi {
      *  for `core:show-complement`. Paired with `showComplement`; absent on a viewport that does
      *  not implement it. */
     hasHidden?(): boolean;
+    /** Optional O(|hidden|) lookup of hidden object IDs belonging to `model` (avoids scanning every object). */
+    hiddenIdsForModel?(model: string): ReadonlySet<string>;
     /** Hide `refs` (one undo step where the viewport has undo); the selection is cleared, as its
      *  highlight would keep drawing what was hidden. */
     hide(refs: Iterable<ObjectRef>): void;
@@ -246,6 +248,9 @@ export interface ViewportApi {
      *  of date. A viewport that draws only when something changed may call it for every frame it
      *  draws. Returns the unsubscribe function. */
     onCameraChange(listener: () => void): () => void;
+    /** Optional pre-draw camera step notification (fires after camera update and before rendering,
+     *  so linked viewports can sync poses and draw in the same frame without 1-frame lag). */
+    onCameraStep?(listener: () => void): () => void;
 
     // Pointing at the model: what the Measure tab snaps to (utils/measure). Optional: a viewport
     // without them measures nothing.

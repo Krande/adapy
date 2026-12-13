@@ -416,3 +416,103 @@ def remove_micro_cells(kernel: Kernel, state, cur: list, body: str, phase: str, 
                 state.remove(t)
         return normal
     return list(cur)
+
+
+def merge_wafer_cells(
+    kernel: Kernel,
+    state,
+    body: str,
+    d,
+    cfg,
+    st: dict | None = None,
+    *,
+    wafer_thickness: float = 1.0e-3,
+    capless_thickness: float = 3.0e-3,
+    capless_max_vol: float = 1.0e-5,
+) -> int:
+    """Merge razor-thin grazing wafers (``vol / max_shared_area < wafer_thickness``) and tiny
+    capless wedges along ``d`` back into their largest-shared-face same-body neighbour whenever
+    ``fuse_unify`` preserves volume and yields a valid sweepable cell. Returns the number merged."""
+    from ..classify.prism import analyse
+    from ..classify.topology import from_shapes
+
+    pc = cfg.partition
+    if not pc.sliver_merge or len(state.ids()) < 2:
+        return 0
+    bk = kernel.backend
+    st = {} if st is None else st
+    m2o = int(getattr(pc, "many_to_one_cap", 0))
+    du = None if d is None else np.asarray(d, float)
+    if du is not None:
+        dn = float(np.linalg.norm(du))
+        du = du / dn if dn > 1e-12 else None
+
+    merged = 0
+    for _pass in range(4):
+        ids = sorted(state.ids(), key=lambda c: state.volume(c))
+        if len(ids) < 2:
+            break
+        progress = False
+        for cid in ids:
+            if not state.has(cid):
+                continue
+            vol = float(state.volume(cid))
+            areas = state.shared_face_area(cid)
+            if not areas:
+                continue
+            nb = max(areas, key=areas.get)
+            max_a = float(areas[nb])
+            if max_a <= 1e-12 or not state.has(nb):
+                continue
+            mean_t = vol / max_a
+            is_wafer = mean_t < wafer_thickness
+            is_capless = False
+            if not is_wafer and du is not None and mean_t < capless_thickness and vol < capless_max_vol:
+                try:
+                    pr = analyse(from_shapes(kernel, [state.shape(cid)], [0]), 0, du, many_to_one_cap=m2o)
+                    is_capless = not pr.bottom or not pr.top
+                except Exception:  # noqa: BLE001
+                    is_capless = False
+            if not is_wafer and not is_capless:
+                continue
+            vnb = float(state.volume(nb))
+            try:
+                fu = bk.fuse_unify(state.shape(nb), state.shape(cid))
+            except Exception:  # noqa: BLE001
+                continue
+            if fu is None:
+                continue
+            try:
+                vfu = float(bk.volume(fu))
+                if not bk.is_valid(fu) or abs(vfu - vnb - vol) > 1e-6 * max(vnb, vol) + 1e-12:
+                    continue
+                if du is not None:
+                    pr_fu = analyse(from_shapes(kernel, [fu], [0]), 0, du, many_to_one_cap=m2o)
+                    if not pr_fu.caps_match:
+                        continue
+            except Exception:  # noqa: BLE001
+                continue
+            loc = [round(float(x), 6) for x in state.centroid(cid)]
+            state.add(fu)
+            state.remove(cid)
+            state.remove(nb)
+            merged += 1
+            progress = True
+            st.setdefault("sliver_cells", []).append(
+                {
+                    "bodies": [body],
+                    "locator": loc,
+                    "volume": vol,
+                    "phase": "sweep",
+                    "kind": "sliver_cell_merged",
+                    ALGORITHM_FIELD: ALGORITHMS["sliver_cell_merged"],
+                    "volume_delta": 0.0,
+                    "max_move": round(float(mean_t), 7),
+                    "status": "applied",
+                    "reason": "wafer" if is_wafer else "capless_wedge",
+                }
+            )
+            break
+        if not progress:
+            break
+    return merged

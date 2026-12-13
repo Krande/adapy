@@ -29,6 +29,11 @@ export const Mode = {
    * partition journal (Abaqus CAE's Mesh module), before the FE model is meshed.
    */
   FemPartition: "fem-partition",
+  /**
+   * FEA preprocessing / setup: assign boundary conditions, loads, and couplings directly on mesh
+   * nodes/elements/faces or on the partitioned/adjusted geometry, and export solver inputs.
+   */
+  FemSetup: "fem-setup",
   /** The FE model, meshed: elements, groups, properties -- no results. */
   FemModel: "fem-model",
   /** FEA results: fields, deformation, playback, the data table. */
@@ -109,6 +114,14 @@ export const CORE_MODES: readonly CoreModeDef[] = [
     // The partition panes are models of their own (`partition/...` sources) in the view: only they
     // are drawn here; the builder is put away, no FEA colouring or warp.
     behaviour: { builder: "away", sceneColor: "own", deformation: false, scene: { draws: (m) => m.name.startsWith("partition/") } },
+  },
+  {
+    id: Mode.FemSetup,
+    group: ModeGroup.Fem,
+    label: "FEA Setup",
+    order: 28,
+    hint: "Assign loads, boundary conditions and couplings on mesh nodes/elements or partitioned/adjusted geometry",
+    behaviour: { builder: "away", sceneColor: "own", deformation: false, scene: { draws: (m) => m.name.startsWith("fea-setup/") } },
   },
   { id: Mode.FemModel, group: ModeGroup.Fem, label: "Model", order: 30, hint: "The FE model, meshed: elements, groups, properties — no results" },
   { id: Mode.FemResults, group: ModeGroup.Fem, label: "Results", order: 40, hint: "Post-process FEA results — fields, deformation, playback, data table" },

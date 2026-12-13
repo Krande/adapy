@@ -246,3 +246,41 @@ test("a look is changed in place and kept for when the overlay is made again", (
     assert.deepEqual(drawn[1].color, [0, 1, 0]);
     assert.deepEqual(drawn[1].data.matrix, matrix);
 });
+
+test("depthWrite: false lines join the blended render-order pass so element edges draw after quality triangles", () => {
+    const heap = new ArrayBuffer(1 << 12);
+    let top = 8;
+    const module = {
+        HEAPU8: new Uint8Array(heap), HEAPU32: new Uint32Array(heap), HEAPF32: new Float32Array(heap),
+        _malloc: (bytes: number) => ((top += Math.ceil(bytes / 8) * 8), top - Math.ceil(bytes / 8) * 8),
+        _free: () => {},
+    } as unknown as AdacppModule;
+    const calls: {flags: number; order: number | null}[] = [];
+    let nextInst = 1;
+    const renderer = {
+        addGeometry: () => 1,
+        addInstance: () => nextInst++,
+        setInstance: (...args: number[]) => void calls.push({flags: args[6], order: null}),
+        setInstanceRenderOrder: (_inst: number, order: number) => {
+            calls[calls.length - 1].order = order;
+        },
+    } as unknown as WebRendererApi;
+    new NativeResultLayer(module, renderer, {
+        positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+        indices: new Uint32Array([0, 1, 2]),
+        topology: "triangles",
+        overlay: {depthWrite: false, renderOrder: 20},
+    }, () => {});
+    new NativeResultLayer(module, renderer, {
+        positions: new Float32Array([0, 0, 0, 1, 0, 0]),
+        indices: null,
+        topology: "lines",
+        overlay: {depthWrite: false, renderOrder: 60},
+    }, () => {});
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].flags & InstanceFlag.Transparent, "quality triangles are in the blended pass");
+    assert.ok(calls[1].flags & InstanceFlag.Transparent, "element edges are in the blended pass");
+    assert.equal(calls[0].order, 20);
+    assert.equal(calls[1].order, 60);
+    assert.ok(calls[1].order! > calls[0].order!);
+});

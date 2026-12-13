@@ -409,6 +409,7 @@ async def api_scope_blob_put(
     from ..converter import (
         is_animated_sequence_key,
         is_derived_key,
+        is_fea_object_asset_key,
         is_image_asset_key,
         is_published_asset_key,
         is_scope_state_key,
@@ -456,6 +457,7 @@ async def api_scope_blob_put(
         and not is_image_asset_key(clean)
         and not is_scope_state_key(clean)
         and not is_subject_key(clean)
+        and not is_fea_object_asset_key(clean)
         and not is_animated_sequence_key(clean)
         and not await is_accepted_source(ctx.queue, ctx.worker_registry, clean)
     ):
@@ -853,6 +855,7 @@ async def api_scope_upload_url(
     """
     from ..converter import (
         is_derived_key,
+        is_fea_object_asset_key,
         is_image_asset_key,
         is_published_asset_key,
         is_simulation_key,
@@ -884,6 +887,7 @@ async def api_scope_upload_url(
         not is_versions_artefact_key(key)
         and not is_published_asset_key(key)
         and not is_image_asset_key(key)
+        and not is_fea_object_asset_key(key)
         and not await is_accepted_source(ctx.queue, ctx.worker_registry, key)
     ):
         raise HTTPException(status_code=415, detail=f"unsupported file type: {key}")
@@ -938,6 +942,7 @@ async def api_scope_upload_complete(
     """
     from ..converter import (
         is_derived_key,
+        is_fea_object_asset_key,
         is_image_asset_key,
         is_published_asset_key,
         is_simulation_key,
@@ -962,6 +967,7 @@ async def api_scope_upload_complete(
         not is_versions_artefact_key(key)
         and not is_published_asset_key(key)
         and not is_image_asset_key(key)
+        and not is_fea_object_asset_key(key)
         and not await is_accepted_source(ctx.queue, ctx.worker_registry, key)
     ):
         raise HTTPException(status_code=415, detail=f"unsupported file type: {key}")

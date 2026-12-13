@@ -14,7 +14,7 @@ import * as THREE from "three";
 import {create} from "zustand";
 import {useOptionsStore} from "@/state/optionsStore";
 import {adacppHandover} from "@/state/perfStore";
-import {describeAdapter, startOnCanvas, startRenderer} from "./rendererModule";
+import {acquireSharedRenderer, describeAdapter, startOnSharedCanvas} from "./rendererModule";
 import {SceneSync, SPRITE_LAYER} from "./sceneSync";
 
 export {startRendererModule} from "./rendererModule";
@@ -74,6 +74,7 @@ export class AdacppViewport {
         private readonly renderer: WebRendererApi,
         canvas: HTMLCanvasElement,
         private readonly device: GpuDeviceLike,
+        private readonly ownsDevice = true,
     ) {
         this.canvas = canvas;
         this.sync = new SceneSync(module, renderer);
@@ -98,8 +99,7 @@ export class AdacppViewport {
     static async create(container: HTMLElement): Promise<AdacppViewport> {
         useAdacppRenderStatus.setState({state: "starting", error: null, stats: null});
         try {
-            const {gpu, adapter, device, module} = await startRenderer("adacpp.render");
-            device.onuncapturederror = (ev) => console.error("[adacpp-webgpu]", ev.error.message);
+            const {gpu, adapter, device, module} = await acquireSharedRenderer("adacpp.render");
 
             const canvas = document.createElement("canvas");
             canvas.id = `adacpp-webgpu-canvas-${++canvasSerial}`;
@@ -112,11 +112,11 @@ export class AdacppViewport {
                 pointerEvents: "none", // input goes to the transparent WebGL canvas above it
                 display: "block",
             });
-            // First child so overlays appended later (gizmo, stats) stay on top; gone again, with the
-            // device, when the renderer does not start.
-            const renderer = startOnCanvas(container, canvas, device, () => new module.WebRenderer(`#${canvas.id}`, gpu.getPreferredCanvasFormat()));
+            // First child so overlays appended later (gizmo, stats) stay on top; gone again when
+            // the renderer does not start (leaving the shared device intact for other viewports).
+            const renderer = startOnSharedCanvas(container, canvas, () => new module.WebRenderer(`#${canvas.id}`, gpu.getPreferredCanvasFormat()));
             useAdacppRenderStatus.setState({state: "active", adapter: describeAdapter(adapter.info).label});
-            return new AdacppViewport(module, renderer, canvas, device);
+            return new AdacppViewport(module, renderer, canvas, device, false);
         } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             useAdacppRenderStatus.setState({state: "failed", error: message});
@@ -258,7 +258,8 @@ export class AdacppViewport {
         if (x < 0 || y < 0 || x >= this.canvas.width || y >= this.canvas.height) return Promise.resolve(null);
         return new Promise((resolve) => {
             try {
-                this.renderer.pick(x, y, this.canvas.width, this.canvas.height, (r) => resolve(r.hit ? r : null));
+                const pick = "pickFast" in this.renderer && typeof this.renderer.pickFast === "function" ? this.renderer.pickFast : this.renderer.pick;
+                pick.call(this.renderer, x, y, this.canvas.width, this.canvas.height, (r) => resolve(r.hit ? r : null));
             } catch (err) {
                 console.warn("[adacpp-webgpu] pick failed:", err);
                 resolve(null);
@@ -279,7 +280,7 @@ export class AdacppViewport {
         this.canvas.remove();
         this.spriteRenderer?.dispose();
         this.spriteRenderer?.domElement.remove();
-        this.device.destroy();
+        if (this.ownsDevice) this.device.destroy();
         useAdacppRenderStatus.setState({state: "off", stats: null});
     }
 }

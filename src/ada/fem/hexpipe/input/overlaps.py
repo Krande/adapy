@@ -78,6 +78,11 @@ def layer_split(
             c = float(np.dot(ma[0], mb[0]))
             if 1.0 - abs(c) > rc.par or ma[1] <= mb[1] + 1e-6 or abs(ma[2] - mb[2] * float(np.sign(c))) > 1e-7:
                 continue
+            # Do not slice a thicker plate into razor-thin (< 4.5 mm) outer skins across its entire
+            # body; small thickness steps (e.g. 25 mm vs 20 mm = 2.5 mm skin) are better handled
+            # locally at the joint transition than by propagating sliver layers into neighbours.
+            if 0.5 * (ma[1] - mb[1]) < 4.5e-3:
+                continue
             sa = [s for s, n in zip(out_s, out_n) if n == a]
             sb = [s for s, n in zip(out_s, out_n) if n == b]
             if not sa or not sb or min(float(bk.distance(x, y)) for x in sa for y in sb) > 1e-6:

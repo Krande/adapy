@@ -12,9 +12,12 @@ import { requestRender } from "@/state/perfStore";
 import type { CustomBatchedMesh } from "@/utils/mesh_select/CustomBatchedMesh";
 import { isBatched } from "@/utils/scene/meshLookup";
 import { fadeOpacity, type ObjectFade } from "@/viewport/api/objectFade";
+import type { TransparentView } from "@/viewport/api/transparentView";
 
 /** The meshes faded now, each with the hidden set it had before. */
 let faded: { mesh: CustomBatchedMesh; wasHidden: ReadonlySet<string> }[] = [];
+/** The meshes currently drawn via `setThreeTransparentView`. */
+let transparentMeshes: CustomBatchedMesh[] = [];
 
 /** Put every faded mesh back as it was. One that is gone (its model cleared) is passed over. */
 function restore(): void {
@@ -57,4 +60,37 @@ export function setThreeObjectFade(fade: ObjectFade | null): void {
 /** The models were taken off the screen: nothing faded is left to put back. */
 export function forgetThreeObjectFade(): void {
   faded = [];
+  transparentMeshes = [];
+}
+
+/** `ViewportApi.setTransparentView` of the three.js viewport: draws every range of each named
+ *  source (except `keep`) translucent in its own colour at `view.opacity`, with `depthWrite: false`
+ *  so internal B-rep edges shine through. */
+export function setThreeTransparentView(view: TransparentView | null): void {
+  const prev = transparentMeshes;
+  transparentMeshes = [];
+  for (const mesh of prev) {
+    try {
+      mesh.setTransparentView(null);
+    } catch {
+      /* model unloaded */
+    }
+  }
+  if (view && view.keep.size) {
+    const opacity = fadeOpacity(view.opacity);
+    for (const [source, keep] of view.keep) {
+      const group = loadedSourceGroups.get(source);
+      if (!group) continue;
+      group.traverse((obj) => {
+        if (!isBatched(obj)) return;
+        const translucent = new Set<string>();
+        for (const rangeId of obj.drawRanges.keys()) {
+          if (!keep.has(rangeId)) translucent.add(rangeId);
+        }
+        obj.setTransparentView(translucent, opacity);
+        transparentMeshes.push(obj);
+      });
+    }
+  }
+  if (prev.length || transparentMeshes.length) requestRender();
 }

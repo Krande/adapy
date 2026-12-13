@@ -136,10 +136,10 @@ export default function MeshQualityInspector({ owner, onPickCell }: MeshQualityI
       const bins = COLOUR_BINS[metric];
       m.setQualityOverlay(
         [
-          ...(colour ? draw.bins.map((tris, i) => ({ tris, color: bins[i].color, opacity: filter === null ? 1 : 0.25 })) : []),
+          ...(colour ? draw.bins.map((tris, i) => ({ tris, color: bins[i].color, opacity: filter === null ? 1 : 0.25, ...(filter === null ? { depthWrite: false } : {}) })) : []),
           ...(draw.failing ? [{ tris: draw.failing, color: [0.86, 0.1, 0.11] as const, opacity: 0.9, onTop: true }] : []),
         ],
-        colour || filter !== null,
+        filter !== null,
       );
     })();
     return () => {
@@ -170,6 +170,7 @@ export default function MeshQualityInspector({ owner, onPickCell }: MeshQualityI
    *  drawing added to an empty window may fit that window's camera, so never after a zoom). */
   const highlight = async (row: ElementRow | null) => {
     setPicked(row);
+    usePartitionStore.getState().selectElement(row ? row.element : null);
     const tris = row ? await backend.current?.triangles([row.element]) : null;
     (await qualityView()).setQualityHighlight(tris ?? null);
   };

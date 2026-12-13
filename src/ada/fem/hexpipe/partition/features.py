@@ -8,9 +8,12 @@ is ``(point, normal, anchor)``: a cut plane and a point on the cell the cut must
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from ..classify.prism import analyse, apply, shear_map
+from ..classify.topo_sweep import SIDE_TILT_DEG
 from ..classify.topology import from_shapes
 
 ARC_SAMPLES = 33  # points per arc for its extreme points
@@ -115,8 +118,23 @@ def cap_features(cg: CellGeom, pr, d, tol: float, keys: list | None = None) -> l
     faces that are neither ends nor sides. ``keys``: filled with each plane's tie key (candidates of
     equal score and edge length tie)."""
     d = np.asarray(d, float)
+    du = d / max(1e-12, float(np.linalg.norm(d)))
+    sin_strict = math.sin(math.radians(1.0))
+    sin_tilt = math.sin(math.radians(SIDE_TILT_DEG))
     topo = cg.topo
     faces = cg.faces()
+    # Planar side faces with mild bevels (<= SIDE_TILT_DEG) are valid swept sides under topo_sweep.
+    # Never slice through their rim edges along d (that creates capless razor-thin triangular wedges).
+    tilted_sides: set[int] = set()
+    tilted_edges: set[int] = set()
+    for fi, fd in enumerate(faces):
+        if fd["kind"] == "plane" and fd["normal"] is not None:
+            nd = abs(float(np.asarray(fd["normal"], float) @ du))
+            if sin_strict < nd <= sin_tilt:
+                tilted_sides.add(fi)
+                for e in fd["edges"]:
+                    if e["id"] is not None:
+                        tilted_edges.add(e["id"])
     cands = []
     if pr.bottom and pr.top:
         vb = np.vstack([topo.face_vertices(f) for f in pr.bottom] or [np.zeros((0, 3))])
@@ -137,6 +155,8 @@ def cap_features(cg: CellGeom, pr, d, tol: float, keys: list | None = None) -> l
             for e in faces[f]["edges"]:
                 if e["kind"] != "line":
                     continue
+                if e["id"] is not None and e["id"] in tilted_edges:
+                    continue
                 ends = _ends(e)
                 v = ends[1] - ends[0]
                 n = np.cross(v, d)
@@ -149,6 +169,8 @@ def cap_features(cg: CellGeom, pr, d, tol: float, keys: list | None = None) -> l
                 score = int(np.sum(np.abs((un_all - ends[0]) @ n) <= tl)) if len(un_all) else 0
                 cands.append((score, float(np.linalg.norm(v)), ends[0], n, 0.5 * (ends[0] + ends[1])))
     for f in pr.bad:
+        if f in tilted_sides:
+            continue
         for e in faces[f]["edges"]:
             if e["kind"] != "line":
                 continue

@@ -553,7 +553,7 @@ def _storey(vt, loop, labels, scnt, d, seam_cos):
         return None
     for r in (ch[1], ch[3]):  # the rails must rise: each from the lower chain's end to the upper chain's
         lo_, hi_ = sorted((float(vt.rep[vt.start(r[0])] @ d), float(vt.rep[vt.end(r[-1])] @ d)))
-        if hi_ - lo_ <= 4 * vt.tol:
+        if hi_ - lo_ <= 2.5 * vt.tol:
             return None
     return tuple(ch)
 
@@ -787,6 +787,29 @@ def topo_prism(vt: VT, vol: int, d, angle_tol_deg=1.0, max_shear_deg=60.0, vetoe
                             )
             return tp
         ch = [[loop[i] for i in r[1]] for r in runs]
+        # Reject a multi-edge rail chain that detours horizontally (perpendicular to d) into a
+        # deep notch/step on the side face: it is not a monotonic rail and would unbalance seeds.
+        step_tol = 0.25 * max(float(tp.extent), 1e-6)
+        has_step_rail = False
+        for r_ch in (ch[1], ch[3]):
+            if len(r_ch) < 2:
+                continue
+            for e_r, _ in r_ch:
+                pa_r, pb_r = vt.rep[vt.ve_a[e_r]], vt.rep[vt.ve_b[e_r]]
+                l_r = float(vt.ve_len[e_r])
+                if l_r > step_tol and abs(float((pb_r - pa_r) @ d)) < 0.25 * l_r:
+                    has_step_rail = True
+                    break
+            if has_step_rail:
+                break
+        if has_step_rail:
+            at = vt.rep[[vt.ve_a[e] for e, _ in loop]].mean(0)
+            tp.fail(
+                "side face not mappable (stepped rail) at " + ",".join(f"{x:.3f}" for x in at),
+                "non-quad side face",
+            )
+            tp.defect = ("side", side_key(f))
+            return tp
         tp.sides[side_key(f)] = tuple(ch)
         covered.update(e for e, _ in ch[0] + ch[2])
         for r in (ch[1], ch[3]):
@@ -1097,19 +1120,28 @@ def classify_rounds(
                     for loop in vt.loops[f]:
                         for e, _ in loop:
                             if (
-                                vt.ve_curve[e] is None
-                                and vt.ve_len[e] < short_rel * size
-                                and (min(vt.ve_a[e], vt.ve_b[e]), max(vt.ve_a[e], vt.ve_b[e])) not in rail_pairs
+                                vt.ve_a[e] == vt.ve_b[e]
+                                or vt.ve_len[e] >= short_rel * size - 1e-6
+                                or (min(vt.ve_a[e], vt.ve_b[e]), max(vt.ve_a[e], vt.ve_b[e])) in rail_pairs
                             ):
-                                new.append(
-                                    (
-                                        vt.ctag[vt.ve_a[e]],
-                                        vt.ctag[vt.ve_b[e]],
-                                        float(vt.ve_len[e]),
-                                        "short_edge_collapse",
-                                        cid,
-                                    )
+                                continue
+                            if vt.ve_curve[e] is not None:
+                                # Allow collapsing a tiny, nearly-straight curved stub (e.g. a
+                                # 1-5 mm fillet fragment with negligible sagitta).
+                                pa, pb = vt.rep[vt.ve_a[e]], vt.rep[vt.ve_b[e]]
+                                mid = np.asarray(vt.ve_curve[e][1], float)
+                                sag = float(np.linalg.norm(mid - 0.5 * (pa + pb)))
+                                if sag >= 0.05 * max(float(vt.ve_len[e]), 1e-12):
+                                    continue
+                            new.append(
+                                (
+                                    vt.ctag[vt.ve_a[e]],
+                                    vt.ctag[vt.ve_b[e]],
+                                    float(vt.ve_len[e]),
+                                    "short_edge_collapse",
+                                    cid,
                                 )
+                            )
             else:
                 why_not[v] = tp.reason
                 fails[v] = tp
@@ -1130,10 +1162,58 @@ def classify_rounds(
         rails = {
             frozenset((vt.ctag[vt.ve_a[e]], vt.ctag[vt.ve_b[e]])) for tp in tps.values() for r in tp.rails for e in r
         }
-        add = []
+        # Guard against short_edge_collapse pinching ONE end of a rectangular/parallelogram strip
+        # face into a degenerate acute triangle (e.g. a 5 mm x 250 mm flange overhang or a chain of
+        # collinear rectangular strips along a wall where one end is protected as a rail or by a
+        # thinner neighbour's threshold). Iterate to a fixed point on the actually admitted pairs so
+        # protecting one end propagates cleanly along the entire rectangular strip chain.
+        ve_by_pair: dict[frozenset[int], int] = {}
+        for e_i in range(len(vt.ve_a)):
+            ve_by_pair[frozenset((vt.ve_a[e_i], vt.ve_b[e_i]))] = e_i
+        # Group consecutive collinear edges of each single-loop planar/straight face into logical
+        # sides so a 4-sided rectangular strip whose long side is split by an imprint vertex (5+
+        # edges) is still recognized as a 4-sided strip.
+        rect_sides: dict[int, list[tuple[list[int], np.ndarray, float]]] = {}
+        ve_faces: dict[int, list[int]] = defaultdict(list)
+        for rf_, lps_ in vt.loops.items():
+            if len(lps_) != 1 or len(lps_[0]) < 4:
+                continue
+            lp_ = lps_[0]
+            sides_: list[tuple[list[int], np.ndarray, float]] = []
+            valid_lp = True
+            for e_i, sgn_ in lp_:
+                pa = vt.rep[vt.ve_a[e_i]]
+                pb = vt.rep[vt.ve_b[e_i]]
+                dv_ = (pb - pa) if sgn_ > 0 else (pa - pb)
+                ln_ = float(np.linalg.norm(dv_))
+                if ln_ <= 1e-9:
+                    valid_lp = False
+                    break
+                u_ = dv_ / ln_
+                if sides_ and float(sides_[-1][1] @ u_) > 0.98:
+                    prev_es, prev_u, prev_l = sides_[-1]
+                    prev_es.append(e_i)
+                    sides_[-1] = (prev_es, prev_u, prev_l + float(vt.ve_len[e_i]))
+                else:
+                    sides_.append(([e_i], u_, float(vt.ve_len[e_i])))
+            if not valid_lp or len(sides_) < 4:
+                continue
+            if len(sides_) > 4 and float(sides_[-1][1] @ sides_[0][1]) > 0.98:
+                sides_[0] = (sides_[-1][0] + sides_[0][0], sides_[0][1], sides_[-1][2] + sides_[0][2])
+                sides_.pop()
+            if len(sides_) == 4:
+                rect_sides[rf_] = sides_
+                for es_, _u, _l in sides_:
+                    if len(es_) == 1:
+                        ve_faces[es_[0]].append(rf_)
+
         V = topo.vertices
+        admitted = []
+        seen_new: set[tuple[int, int]] = set()
         for a, b, L, kind, cid in new:
-            if (a, b) in done or a == b or (kind == "short_edge_collapse" and frozenset((a, b)) in rails):
+            if (a, b) in done or (a, b) in seen_new or a == b:
+                continue
+            if kind == "short_edge_collapse" and frozenset((a, b)) in rails:
                 continue  # (never a through-thickness edge of any cell)
             mid = 0.5 * (np.asarray(V[a]) + np.asarray(V[b]))
             if any(np.linalg.norm(mid - x) < 2e-3 for x in vetoed):
@@ -1151,6 +1231,68 @@ def classify_rounds(
                 )
                 done.add((a, b))
                 continue
+            seen_new.add((a, b))
+            admitted.append((a, b, L, kind, cid, mid))
+
+        active_short_pairs: set[frozenset[int]] = {
+            frozenset((vt.vcl[a], vt.vcl[b]))
+            for a, b, _L, kind, _cid, _mid in admitted
+            if kind in ("short_edge_collapse", "short_chain_collapse") and a in vt.vcl and b in vt.vcl
+        }
+
+        def _pinches_rect_strip(a_tag: int, b_tag: int) -> bool:
+            ca, cb = vt.vcl.get(a_tag), vt.vcl.get(b_tag)
+            if ca is None or cb is None or ca == cb:
+                return False
+            ei = ve_by_pair.get(frozenset((ca, cb)))
+            if ei is None:
+                return False
+            le = float(vt.ve_len[ei])
+            if le <= 1e-9:
+                return False
+            ve_dir = vt.rep[vt.ve_b[ei]] - vt.rep[vt.ve_a[ei]]
+            ne_ = float(np.linalg.norm(ve_dir))
+            if ne_ <= 1e-9:
+                return False
+            ve_u = ve_dir / ne_
+            for rf_ in ve_faces.get(ei, ()):
+                sides_ = rect_sides[rf_]
+                idx_s = next((k_ for k_, (es_, _, _) in enumerate(sides_) if len(es_) == 1 and es_[0] == ei), -1)
+                if idx_s < 0:
+                    continue
+                _ep, u_prev, l_p = sides_[(idx_s - 1) % 4]
+                opp_es, u_opp, _lo = sides_[(idx_s + 2) % 4]
+                _en, u_next, l_n = sides_[(idx_s + 1) % 4]
+                if all(frozenset((vt.ve_a[eo], vt.ve_b[eo])) in active_short_pairs for eo in opp_es):
+                    continue
+                if abs(float(u_prev @ u_next)) <= 0.92:
+                    continue
+                # Adjacent sides are parallel: collapsing only ei turns a rectangular/parallelogram
+                # face (opposite side parallel to ei) or any long strip (min side >= 2.5 * le) into a triangle.
+                if min(l_p, l_n) >= 2.5 * le:
+                    return True
+                if abs(float(ve_u @ u_opp)) > 0.92:
+                    return True
+            return False
+
+        while True:
+            kept = []
+            removed_any = False
+            for item in admitted:
+                a, b, L, kind, cid, mid = item
+                if kind in ("short_edge_collapse", "short_chain_collapse") and _pinches_rect_strip(a, b):
+                    ca, cb = vt.vcl.get(a), vt.vcl.get(b)
+                    if ca is not None and cb is not None:
+                        active_short_pairs.discard(frozenset((ca, cb)))
+                    removed_any = True
+                    continue
+                kept.append(item)
+            admitted = kept
+            if not removed_any:
+                break
+
+        add = []
+        for a, b, L, kind, cid, mid in admitted:
             done.add((a, b))
             add.append((a, b))
             forced_info.append(

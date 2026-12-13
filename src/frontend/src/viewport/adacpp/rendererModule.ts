@@ -156,3 +156,68 @@ export function startOnCanvas<T>(container: HTMLElement, canvas: HTMLCanvasEleme
         throw err;
     }
 }
+
+export interface SharedRenderer {
+    readonly gpu: GpuLike;
+    readonly adapter: GpuAdapterLike;
+    readonly device: GpuDeviceLike;
+    readonly module: AdacppModule;
+}
+
+let sharedPromise: Promise<SharedRenderer> | null = null;
+let sharedActive: SharedRenderer | null = null;
+
+/** One shared WebGPU device + WASM renderer module across every viewport and partition pane on the
+ *  page. Concurrent callers share the in-flight startup; a lost device clears the cache so the next
+ *  start creates a fresh one. Callers must NOT destroy the shared device on dispose -- each
+ *  `WebRenderer` instance adds and releases its own Dawn device reference. */
+export function acquireSharedRenderer(
+    label: string,
+    load: typeof loadRendererModule = loadRendererModule,
+): Promise<SharedRenderer> {
+    if (sharedPromise) return sharedPromise;
+    const pending = startRenderer(label, load).then(
+        (started) => {
+            if (sharedPromise !== pending) {
+                destroyQuietly(started.device);
+                return started;
+            }
+            sharedActive = started;
+            started.device.onuncapturederror = (ev) => console.error("[adacpp-webgpu]", ev.error.message);
+            void started.device.lost.then(() => {
+                if (sharedActive?.device === started.device) {
+                    sharedActive = null;
+                    sharedPromise = null;
+                }
+            });
+            return started;
+        },
+        (err) => {
+            if (sharedPromise === pending) sharedPromise = null;
+            throw err;
+        },
+    );
+    sharedPromise = pending;
+    return pending;
+}
+
+/** Mount `canvas` as `container`'s first child and start a renderer on the shared device. When
+ *  `start` throws, removes `canvas` without destroying the shared device (other viewports may still
+ *  be rendering on it). */
+export function startOnSharedCanvas<T>(container: HTMLElement, canvas: HTMLCanvasElement, start: () => T): T {
+    container.insertBefore(canvas, container.firstChild);
+    try {
+        return start();
+    } catch (err) {
+        canvas.remove();
+        throw err;
+    }
+}
+
+/** Forget any cached shared renderer (tests). Does not destroy the device unless `destroy` is true. */
+export function resetSharedRenderer(destroy = false): void {
+    const active = sharedActive;
+    sharedActive = null;
+    sharedPromise = null;
+    if (destroy && active) destroyQuietly(active.device);
+}

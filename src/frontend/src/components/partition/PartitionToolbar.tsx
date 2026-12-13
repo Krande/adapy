@@ -2,7 +2,7 @@
 // ids and Save / Send feedback; the rest (neighbours, snap / flip / clear, all ids, which panes,
 // recompute, mesh) in a "More" menu. Everything stays reachable.
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 
 import { filesApi } from "@/services/api/files";
 import type { ScopeUrl } from "@/services/api/client";
@@ -136,6 +136,47 @@ export function IgnoreButton() {
   );
 }
 
+/** Pick filter buttons: B-rep Cell / Face / Edge / Vertex plus Mesh Element mode. */
+export function PickFilterButtons({
+  filter,
+  pickElement,
+  hasMeshVol,
+  onFilter,
+  onPickElement,
+}: {
+  filter: TopoKind;
+  pickElement: boolean;
+  hasMeshVol: boolean;
+  onFilter: (k: TopoKind) => void;
+  onPickElement: () => void;
+}) {
+  return (
+    <span className="flex items-center gap-0.5">
+      {TOPO_KINDS.map((k) => (
+        <button
+          key={k}
+          className={`${btn} ${!pickElement && filter === k ? on : ""}`}
+          aria-pressed={!pickElement && filter === k}
+          onClick={() => onFilter(k)}
+          title={`Pick ${KIND_LABELS[k].toLowerCase()}s (Tab cycles)`}
+        >
+          {KIND_LABELS[k]}
+        </button>
+      ))}
+      <button
+        className={`${btn} ${pickElement ? on : ""}`}
+        disabled={!hasMeshVol}
+        aria-pressed={pickElement}
+        data-testid="pick-element-mode"
+        onClick={onPickElement}
+        title={hasMeshVol ? "Pick individual mesh elements in the Mesh pane (Tab cycles)" : "No volume mesh loaded (mesh.vol.bin)"}
+      >
+        Element
+      </button>
+    </span>
+  );
+}
+
 /** The pane windows' toggles: primary controls, always on the toolbar. */
 const PANE_LABELS: Record<PaneId, string> = { input: "Input", adjusted: "Adjusted", partition: "Partition", mesh: "Mesh" };
 export function PaneToggles({ panes, onToggle }: { panes: Readonly<Record<PaneId, boolean>>; onToggle: (p: PaneId) => void }) {
@@ -146,6 +187,49 @@ export function PaneToggles({ panes, onToggle }: { panes: Readonly<Record<PaneId
           {PANE_LABELS[p]}
         </button>
       ))}
+    </span>
+  );
+}
+
+/** 3D geometry opacity toggle + inline level slider so internal cell partition edges stay readable. */
+export function OpacityControl({
+  translucent,
+  opacity,
+  onToggle,
+  onOpacity,
+}: {
+  translucent: boolean;
+  opacity: number;
+  onToggle: () => void;
+  onOpacity: (value: number) => void;
+}) {
+  const pct = Math.round(opacity * 100);
+  return (
+    <span className="flex items-center gap-1" data-keep-open>
+      <button
+        className={`${btn} ${translucent ? on : ""}`}
+        aria-pressed={translucent}
+        onClick={onToggle}
+        title="Toggle translucent 3D geometry to inspect internal cell-partition edges"
+        data-testid="opacity-toggle"
+      >
+        Opacity
+      </button>
+      <input
+        type="range"
+        min={0.05}
+        max={1}
+        step={0.05}
+        value={opacity}
+        onChange={(e) => onOpacity(Number(e.target.value))}
+        className="w-16 accent-cyan-400 cursor-pointer"
+        aria-label="3D geometry opacity"
+        title={`3D geometry opacity (${pct}%)`}
+        data-testid="opacity-slider"
+      />
+      <span className="text-gray-300 tabular-nums w-7 text-right" data-testid="opacity-value">
+        {translucent ? `${pct}%` : "100%"}
+      </span>
     </span>
   );
 }
@@ -229,15 +313,20 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
   const panes = usePartitionStore((s) => s.panes);
   const labels = usePartitionStore((s) => s.labels);
   const labelsAll = usePartitionStore((s) => s.labelsAll);
+  const translucent = usePartitionStore((s) => s.translucent);
+  const opacity = usePartitionStore((s) => s.opacity);
   const show = usePartitionStore((s) => s.show);
   const selectIgnored = usePartitionStore((s) => s.selectIgnored);
   const inputSelection = usePartitionStore((s) => s.inputSelection);
   const excludes = usePartitionStore((s) => s.excludes);
+  const pickElement = usePartitionStore((s) => s.pickElement);
+  const hasMeshVol = usePartitionStore((s) => !!s.meshVol);
   const planes = useSectionStore((s) => s.planes);
   // The display modes of the run's modelling changes: one per algorithm, then the user's edits.
-  usePartitionStore((s) => s.feed?.report);
-  usePartitionStore((s) => s.doc?.journal);
-  const groups = traceGroups(openChanges());
+  const feedReport = usePartitionStore((s) => s.feed?.report);
+  const docJournal = usePartitionStore((s) => s.doc?.journal);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const groups = useMemo(() => traceGroups(openChanges()), [feedReport, docJournal]);
   const st = usePartitionStore.getState();
   if (!index) return null;
   const owner = index.model.owner;
@@ -265,13 +354,16 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
       id: "pick",
       priority: 95,
       render: () => (
-        <span className="flex items-center gap-0.5">
-          {TOPO_KINDS.map((k) => (
-            <button key={k} className={`${btn} ${filter === k ? on : ""}`} onClick={() => useTopoSelection.getState().setFilter(k)} title={`Pick ${KIND_LABELS[k].toLowerCase()}s (Tab cycles)`}>
-              {KIND_LABELS[k]}
-            </button>
-          ))}
-        </span>
+        <PickFilterButtons
+          filter={filter}
+          pickElement={pickElement}
+          hasMeshVol={hasMeshVol}
+          onFilter={(k) => {
+            st.setPickElement(false);
+            useTopoSelection.getState().setFilter(k);
+          }}
+          onPickElement={() => st.setPickElement(true)}
+        />
       ),
     },
     {
@@ -288,6 +380,18 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
       ),
     },
     { id: "clip", priority: 35, render: () => <button className={btn} onClick={() => addClipPlane(centre, [0, 0, -1], "Z")} title="Add a clip plane through the model centre">+Clip</button> },
+    {
+      id: "opacity",
+      priority: 75,
+      render: () => (
+        <OpacityControl
+          translucent={translucent}
+          opacity={opacity}
+          onToggle={() => st.set({ translucent: !translucent })}
+          onOpacity={(value) => st.set({ translucent: value < 0.995, opacity: value })}
+        />
+      ),
+    },
     {
       id: "colour",
       priority: 70,
