@@ -37,8 +37,8 @@ export const CROUCH_SPRINT_FACTOR = 1.15;
 const JUMP_MOMENTUM_MEMORY_S = 0.18;
 /** Default standing eye height above a surface (metres). */
 export const WALK_EYE_HEIGHT = 1.7;
-/** Crouched eye height (lets engineers duck under low overhead girders/piping). */
-export const WALK_CROUCH_EYE_HEIGHT = 1.05;
+/** Crouched eye height (0.80 m lower than standing — unmistakable duck under low overhead girders). */
+export const WALK_CROUCH_EYE_HEIGHT = 0.9;
 /** Unreal-Engine-style character physics constants (SI units: metres, seconds). */
 export const WALK_GRAVITY = 9.81;
 export const WALK_JUMP_VELOCITY = 4.6;

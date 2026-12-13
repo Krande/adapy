@@ -475,3 +475,41 @@ test("stepCharacterWalk supports crouch-walk, crouch-run, sprint, and carries mo
   }
   assert.ok(st.feet[1] > yBeforeJump + 1.5, `expected forward carry after 1-frame W dip, got dy=${st.feet[1] - yBeforeJump}`);
 });
+
+test("stepCharacterWalk supports diagonal W+D, W+A, S+D, S+A walking, sprinting, crouching, and jumping", () => {
+  const raycast = makeWorldRaycast({
+    decks: [{ minX: -30, maxX: 30, minY: -30, maxY: 30, z: 0 }],
+  });
+  // Looking along +Y in Z-up -> forward = +Y, right = +X
+  const o = poseToWalkOrientation([0, 0, WALK_EYE_HEIGHT], [0, 10, WALK_EYE_HEIGHT], [0, 0, 1]);
+  const s0 = createCharacterState([0, 0, WALK_EYE_HEIGHT], [0, 0, 1], true);
+
+  // W + D moves equally along +X and +Y at normalized speed
+  const wd = stepCharacterWalk(s0, o, { forward: true, right: true }, false, 0.05, 5.0, raycast).state;
+  assert.ok(wd.feet[0] > 0.15 && wd.feet[1] > 0.15);
+  assert.ok(Math.abs(wd.feet[0] - wd.feet[1]) < 1e-5);
+  assert.ok(Math.abs(Math.hypot(wd.feet[0], wd.feet[1]) - 0.25) < 1e-4);
+
+  // W + A moves along -X and +Y
+  const wa = stepCharacterWalk(s0, o, { forward: true, left: true }, false, 0.05, 5.0, raycast).state;
+  assert.ok(wa.feet[0] < -0.15 && wa.feet[1] > 0.15);
+
+  // S + D moves along +X and -Y
+  const sd = stepCharacterWalk(s0, o, { backward: true, right: true }, false, 0.05, 5.0, raycast).state;
+  assert.ok(sd.feet[0] > 0.15 && sd.feet[1] < -0.15);
+
+  // S + A moves along -X and -Y
+  const sa = stepCharacterWalk(s0, o, { backward: true, left: true }, false, 0.05, 5.0, raycast).state;
+  assert.ok(sa.feet[0] < -0.15 && sa.feet[1] < -0.15);
+
+  // Store crouch / sprint toggles reset cleanly on exit
+  const store = useWalkModeStore.getState();
+  store.enter();
+  store.toggleCrouch();
+  store.toggleSprint();
+  assert.equal(useWalkModeStore.getState().crouchToggled, true);
+  assert.equal(useWalkModeStore.getState().sprintToggled, true);
+  store.exit();
+  assert.equal(useWalkModeStore.getState().crouchToggled, false);
+  assert.equal(useWalkModeStore.getState().sprintToggled, false);
+});

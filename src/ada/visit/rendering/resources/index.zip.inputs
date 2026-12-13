@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 8cfcbad6b94f80eb11e1fa776e2cee14b32c1ba848404b9708b0d0667844d706
-bundle-sha256 b2044ab462d6172c1c0b7aab7b0c453f04f0a0bc4105dc72ba41b67350b506fc
+inputs-sha256 404801c524f6f1f6bc27d9d01aea94c87424213caaa34265c424c41f6f0051b2
+bundle-sha256 808fe7912402dfb237e2d610b90524e813ccb3230ea40fbdedfeab758a95088f
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.0
 pin:ADACPP_RENDER_REF fc135684251247c31b26800476305f2338cae68d
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -711,7 +711,8 @@ src/frontend/src/layout/SplitButton.tsx 1302e13d96ff1459b4fa8d2270fc68c63faad599
 src/frontend/src/layout/StatusBar.tsx cab90aee270d8d7dec9c311e4545f4512c67def5
 src/frontend/src/layout/ToolRail.tsx 6d9e99c84230b5a25a79b5f38dc188f6f1a21a34
 src/frontend/src/layout/ViewportOverlayLayer.tsx 81e77f0c860a2168fca317b43ffb24a93804b479
-src/frontend/src/layout/WalkModeController.tsx e86ad6574e0e8d55af2b0bdd23abc8c59ce16b6d
+src/frontend/src/layout/WalkMinimap.tsx d06d7b99e75f9a5f20edf48435dcdbb420637480
+src/frontend/src/layout/WalkModeController.tsx 316011c4b7f0ade0aa70a123b0183adc39f41f54
 src/frontend/src/layout/bindings.ts bfb1c3d02d4973f91c64abbb1e129df7b59cfad8
 src/frontend/src/layout/bodyPalette.ts ecf7aab328f9e7e56f5a9048445094f59fde2276
 src/frontend/src/layout/breakpoints.ts 417d9f694c9e606c3f50552e3686d3ca418e7860
@@ -1181,7 +1182,7 @@ src/frontend/src/state/viewerHistoryStore.ts 83c02b737a7d838ace5d4416d9c0a90077a
 src/frontend/src/state/viewerPanelStore.ts 8917d2332a78635bd082d1c919e364eb6efd00fa
 src/frontend/src/state/viewerRuntime.ts bc510eb2aa7fe7ec0d6b2a63c3da1f53ae669e55
 src/frontend/src/state/visibilityStore.ts ece09c2d672575845daaf07d2c05cb17f335387a
-src/frontend/src/state/walkModeStore.ts 5b418f5d2d358b8fcfabb7a5d4e2863ea569b6fd
+src/frontend/src/state/walkModeStore.ts 98c6f183a77e85cbb41e57c2b2833ff67fe37679
 src/frontend/src/state/webSocketStore.ts c681e30f05016a2a0b1aa99599d19c0db4d2b05c
 src/frontend/src/state/websocketStatusStore.ts 680524768aa1b0c1fd132c41917ab44f7c4d535b
 src/frontend/src/topo/EntityTable.tsx e23ec3eec5979d547f96dec544c13f9a311f7bd3
@@ -1217,7 +1218,7 @@ src/frontend/src/utils/camera/controlProfiles.ts 90c38ebfc57e3b4fcaf578eb39b141b
 src/frontend/src/utils/camera/namedViewDirection.ts ba50aa63787c8744d39383c4a65404f2bb94d3b9
 src/frontend/src/utils/camera/pegmanDrag.ts 4814bcd0863f4bb7478c8cd925500ae1f259b282
 src/frontend/src/utils/camera/roll.ts 7487cc19905fc378e91ced828e3c83ab8be16e1e
-src/frontend/src/utils/camera/walkController.ts 5d1749a09aa76ed2413c33af5849414490318ee2
+src/frontend/src/utils/camera/walkController.ts 802824b797f0d6d0ee6d7fc2f1f59a0ccfb42b9a
 src/frontend/src/utils/cellbuilder/blueprintColours.ts cbb52c4535bb698f3accbfd5b7c323ccdf980813
 src/frontend/src/utils/cellbuilder/blueprints.ts a6122ff0f058ff45f9cbfa950f426717c2af593e
 src/frontend/src/utils/cellbuilder/boxTarget.ts 951d067ba63ca8d7a9c6f925f3f41a85bed3b7b4

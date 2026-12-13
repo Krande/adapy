@@ -74,8 +74,14 @@ export interface WalkModeState {
   arcActive: boolean;
   /** True when the mouse automatically steers the camera over the 3D view even without Pointer Lock. */
   freeLook: boolean;
-  /** True while the character is crouched (C / Ctrl or ducking under a low girder). */
+  /** True while the character is crouched (C toggle or ducking under a low girder). */
   crouching: boolean;
+  /** User-toggled crouch state (press C or click Crouch in HUD). */
+  crouchToggled: boolean;
+  /** User-toggled sprint/run state (hold Shift, press CapsLock, or click Run in HUD). */
+  sprintToggled: boolean;
+  /** True while actively sprinting (Shift held or sprintToggled). */
+  running: boolean;
   /** Vertical headroom clearance (metres) directly above the engineer's feet, or null if open sky. */
   headroom: number | null;
   /** Live member/surface under the crosshair when Inspect/Measure/Weld/Grind is active. */
@@ -124,6 +130,10 @@ export interface WalkModeState {
   setActiveTool: (tool: WalkTool) => void;
   toggleHeadlamp: () => void;
   toggleWeldingMask: () => void;
+  toggleCrouch: () => void;
+  setCrouchToggled: (v: boolean) => void;
+  toggleSprint: () => void;
+  setRunning: (running: boolean) => void;
   setArcActive: (active: boolean) => void;
   setFreeLook: (freeLook: boolean) => void;
   setPhysicsStatus: (grounded: boolean, fellOff: boolean, crouching?: boolean, headroom?: number | null) => void;
@@ -155,6 +165,9 @@ export const useWalkModeStore = create<WalkModeState>((set, get) => ({
   arcActive: false,
   freeLook: true,
   crouching: false,
+  crouchToggled: false,
+  sprintToggled: false,
+  running: false,
   headroom: null,
   hudTarget: null,
   measure: EMPTY_MEASURE,
@@ -182,6 +195,9 @@ export const useWalkModeStore = create<WalkModeState>((set, get) => ({
       grounded: false,
       fellOff: false,
       crouching: false,
+      crouchToggled: false,
+      sprintToggled: false,
+      running: false,
       headroom: null,
       hudTarget: null,
       measure: EMPTY_MEASURE,
@@ -209,6 +225,7 @@ export const useWalkModeStore = create<WalkModeState>((set, get) => ({
       grounded: false,
       fellOff: false,
       crouching: false,
+      crouchToggled: false,
       headroom: null,
       speed: options?.initialSpeed !== undefined ? clampWalkSpeed(options.initialSpeed) : s.speed,
       pointerLocked: false,
@@ -240,6 +257,9 @@ export const useWalkModeStore = create<WalkModeState>((set, get) => ({
       grounded: false,
       fellOff: false,
       crouching: false,
+      crouchToggled: false,
+      sprintToggled: false,
+      running: false,
       headroom: null,
       hudTarget: null,
       measure: EMPTY_MEASURE,
@@ -274,6 +294,11 @@ export const useWalkModeStore = create<WalkModeState>((set, get) => ({
     })),
   toggleHeadlamp: () => set((s) => ({ headlampOn: !s.headlampOn })),
   toggleWeldingMask: () => set((s) => ({ weldingMaskOn: !s.weldingMaskOn })),
+  toggleCrouch: () => set((s) => ({ crouchToggled: !s.crouchToggled })),
+  setCrouchToggled: (crouchToggled) =>
+    set((s) => (s.crouchToggled === crouchToggled ? s : { crouchToggled })),
+  toggleSprint: () => set((s) => ({ sprintToggled: !s.sprintToggled })),
+  setRunning: (running) => set((s) => (s.running === running ? s : { running })),
   setArcActive: (arcActive) => set((s) => (s.arcActive === arcActive ? s : { arcActive })),
   setFreeLook: (freeLook) => set({ freeLook }),
   setPhysicsStatus: (grounded, fellOff, crouching = false, headroom = null) =>

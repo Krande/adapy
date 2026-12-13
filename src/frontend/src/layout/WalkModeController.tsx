@@ -56,8 +56,8 @@ const WHEEL_SPEED_FACTOR = 1.18;
 const CLICK_DRAG_EPSILON_PX = 4;
 const JUMP_BUFFER_SECONDS = 0.12;
 const SPAWN_SWOOP_MS = 260;
-const EDGE_TURN_BAND = 0.07; // outer 7% of canvas width triggers gentle edge turn when unlocked
-const EDGE_TURN_RAD_PER_S = 1.55;
+/** Responsive FPS mouse sensitivity multiplier relative to vertical FOV (180° in ~40% viewport sweep). */
+const MOUSE_LOOK_GAIN = 2.6;
 
 const PEGMAN_KEYFRAMES = `
 @keyframes ada-pegman-swing {
@@ -442,6 +442,9 @@ const WalkModeHud: React.FC = () => {
   const weldingMaskOn = useWalkModeStore((s) => s.weldingMaskOn);
   const freeLook = useWalkModeStore((s) => s.freeLook);
   const crouching = useWalkModeStore((s) => s.crouching);
+  const crouchToggled = useWalkModeStore((s) => s.crouchToggled);
+  const sprintToggled = useWalkModeStore((s) => s.sprintToggled);
+  const running = useWalkModeStore((s) => s.running);
   const headroom = useWalkModeStore((s) => s.headroom);
   const fellOff = useWalkModeStore((s) => s.fellOff);
   const speed = useWalkModeStore((s) => s.speed);
@@ -475,7 +478,7 @@ const WalkModeHud: React.FC = () => {
 
           {lowHeadroom && headroom !== null && (
             <span className="text-amber-300 font-medium">
-              Low headroom {headroom.toFixed(2)} m {crouching ? "(crouching)" : "(hold C to crouch)"}
+              Low headroom {headroom.toFixed(2)} m {crouching ? "(crouching)" : "(press C to crouch)"}
             </span>
           )}
 
@@ -701,6 +704,43 @@ const WalkModeHud: React.FC = () => {
           Lamp (H)
         </button>
 
+        {/* Clickable Run / Crouch posture pills (work both by keyboard AND single click!) */}
+        <button
+          type="button"
+          className={
+            "rounded-sm border px-1.5 py-0.5 text-[10px] transition-colors " +
+            (running || sprintToggled
+              ? "border-emerald-400/70 bg-emerald-500/25 text-emerald-200 font-semibold"
+              : "border-[var(--ada-panel-border)] opacity-75 hover:opacity-100")
+          }
+          onClick={() => {
+            focusViewportInput(activeViewport());
+            useWalkModeStore.getState().toggleSprint();
+          }}
+          title="Run 3x faster — hold Shift, press CapsLock, or click to toggle Run"
+        >
+          {running || sprintToggled ? "Run ON" : "Run (Shift)"}
+        </button>
+
+        {isWalk && (
+          <button
+            type="button"
+            className={
+              "rounded-sm border px-1.5 py-0.5 text-[10px] transition-colors " +
+              (crouching || crouchToggled
+                ? "border-sky-400/70 bg-sky-500/25 text-sky-200 font-semibold"
+                : "border-[var(--ada-panel-border)] opacity-75 hover:opacity-100")
+            }
+            onClick={() => {
+              focusViewportInput(activeViewport());
+              useWalkModeStore.getState().toggleCrouch();
+            }}
+            title="Toggle crouch to duck under low beams/girders (C)"
+          >
+            {crouching || crouchToggled ? "Crouch ON" : "Crouch (C)"}
+          </button>
+        )}
+
         {/* Clickable Mouse-look / Drag-look toggle so user never gets stuck in Drag mode */}
         <button
           type="button"
@@ -720,8 +760,7 @@ const WalkModeHud: React.FC = () => {
         </button>
 
         <span className="opacity-75 text-[10px]">
-          WASD · {isWalk ? "Space jump · C/Ctrl crouch" : "E/Q up/down · Space walk"} · Shift run ·{" "}
-          {speed.toFixed(1)} m/s
+          WASD · {isWalk ? "Space jump" : "E/Q up/down · Space walk"} · {speed.toFixed(1)} m/s
         </span>
 
         <button
@@ -860,20 +899,19 @@ function bindWalkSession(vp: ViewportApi): () => void {
 
   // Live tool / mouse states
   let lmbDown = false;
+  let shiftHeld = false;
   let pointerInsideCanvas = false;
-  let edgeTurnRate = 0; // -1..+1 when cursor sits in outer 7% of canvas while unlocked
   let lastCrosshairHit: WorldRayHit | null = null;
   let lastHudSyncAt = 0;
 
   const inputEl = resolveInputElement(vp);
 
-  // Match mouse look sensitivity 1:1 to camera angular FOV so cursor and view turn in lockstep,
-  // and hide the distracting OS cursor while free-looking inside the 3D viewport (Alt reveals it).
+  // Responsive mouse sensitivity (~180° turn in ~40% of viewport width — no auto edge-spin needed).
   const lookSensitivity = (): number => {
     const pose = vp.cameraPose();
     const fovRad = ((pose?.fovDeg ?? 50) * Math.PI) / 180;
     const h = Math.max(300, inputEl?.clientHeight ?? 650);
-    return fovRad / h;
+    return (fovRad / h) * MOUSE_LOOK_GAIN;
   };
   const syncCursorStyle = () => {
     if (!inputEl) return;
@@ -977,19 +1015,11 @@ function bindWalkSession(vp: ViewportApi): () => void {
     const dt = lastTime > 0 ? Math.min(0.05, Math.max(0, (now - lastTime) / 1000)) : 1 / 60;
     lastTime = now;
 
-    // Gentle edge-turn when unlocked and cursor sits near the left/right border of the 3D view
-    if (
-      st.freeLook &&
-      pointerInsideCanvas &&
-      edgeTurnRate !== 0 &&
-      !keys.slow &&
-      (!inputEl || document.pointerLockElement !== inputEl)
-    ) {
-      orientation = {
-        ...orientation,
-        yaw: orientation.yaw + edgeTurnRate * EDGE_TURN_RAD_PER_S * dt,
-      };
-    }
+    // Combine held Shift / toggle Run and toggle Crouch cleanly every frame.
+    const effectiveSprint = shiftHeld || st.sprintToggled;
+    keys.sprint = effectiveSprint;
+    keys.crouch = st.navigationMode === "walk" ? st.crouchToggled : false;
+    if (st.running !== effectiveSprint) st.setRunning(effectiveSprint);
 
     if (st.navigationMode === "walk" && raycast) {
       const step = stepCharacterWalk(
@@ -1198,87 +1228,82 @@ function bindWalkSession(vp: ViewportApi): () => void {
 
   const setKey = (ev: KeyboardEvent, down: boolean): boolean => {
     const code = ev.code;
+    const k = ev.key.toLowerCase();
     const isWalkMode = useWalkModeStore.getState().navigationMode === "walk" && !!raycast;
-    switch (code) {
-      case "KeyW":
-      case "ArrowUp":
-        keys.forward = down;
-        return true;
-      case "KeyS":
-      case "ArrowDown":
-        keys.backward = down;
-        return true;
-      case "KeyA":
-      case "ArrowLeft":
-        keys.left = down;
-        return true;
-      case "KeyD":
-      case "ArrowRight":
-        keys.right = down;
-        return true;
-      case "Space":
-        if (isWalkMode) {
-          if (down && !ev.repeat) jumpBuffer = JUMP_BUFFER_SECONDS;
-        } else if (down && !ev.repeat && raycast) {
-          // Pressing Jump while in Fly mode switches directly back to Walk mode (gravity on!).
-          keys.up = false;
-          useWalkModeStore.getState().setNavigationMode("walk");
-        }
-        return true;
-      case "KeyE":
-        keys.up = down;
-        return true;
-      case "KeyQ":
-        keys.down = down;
-        return true;
-      case "KeyC":
-        if (isWalkMode) keys.crouch = down;
-        else keys.down = down;
-        return true;
-      case "ControlLeft":
-      case "ControlRight":
-        if (isWalkMode) {
-          keys.crouch = down;
-          return true;
-        }
-        return false;
-      case "ShiftLeft":
-      case "ShiftRight":
-        keys.sprint = down;
-        return false;
-      case "AltLeft":
-      case "AltRight":
-        keys.slow = down;
-        return false;
-      default:
-        return false;
-    }
-  };
 
-  const WALK_CTRL_ALLOWED_CODES = new Set([
-    "KeyW",
-    "KeyA",
-    "KeyS",
-    "KeyD",
-    "ArrowUp",
-    "ArrowDown",
-    "ArrowLeft",
-    "ArrowRight",
-    "Space",
-    "KeyC",
-    "ShiftLeft",
-    "ShiftRight",
-    "ControlLeft",
-    "ControlRight",
-  ]);
+    if (code === "KeyW" || code === "ArrowUp" || k === "w" || k === "arrowup") {
+      keys.forward = down;
+      return true;
+    }
+    if (code === "KeyS" || code === "ArrowDown" || k === "s" || k === "arrowdown") {
+      keys.backward = down;
+      return true;
+    }
+    if (code === "KeyA" || code === "ArrowLeft" || k === "a" || k === "arrowleft") {
+      keys.left = down;
+      return true;
+    }
+    if (code === "KeyD" || code === "ArrowRight" || k === "d" || k === "arrowright") {
+      keys.right = down;
+      return true;
+    }
+    if (code === "Space" || k === " ") {
+      if (isWalkMode) {
+        if (down && !ev.repeat) {
+          // Jumping from crouch automatically stands you up (unless overhead girder blocks it).
+          if (useWalkModeStore.getState().crouchToggled) {
+            useWalkModeStore.getState().setCrouchToggled(false);
+          }
+          jumpBuffer = JUMP_BUFFER_SECONDS;
+        }
+      } else if (down && !ev.repeat && raycast) {
+        // Pressing Jump while in Fly mode switches directly back to Walk mode (gravity on!).
+        keys.up = false;
+        useWalkModeStore.getState().setNavigationMode("walk");
+      }
+      return true;
+    }
+    if (code === "KeyE" || k === "e") {
+      keys.up = down;
+      return true;
+    }
+    if (code === "KeyQ" || k === "q") {
+      keys.down = down;
+      return true;
+    }
+    if (code === "KeyC" || k === "c") {
+      if (isWalkMode) {
+        // Clean toggle crouch on C press (never needs simultaneous hold with W, works over TeamViewer!).
+        if (down && !ev.repeat) {
+          useWalkModeStore.getState().toggleCrouch();
+        }
+      } else {
+        keys.down = down;
+      }
+      return true;
+    }
+    if (code === "CapsLock") {
+      if (down && !ev.repeat) {
+        useWalkModeStore.getState().toggleSprint();
+      }
+      return true;
+    }
+    if (code === "ShiftLeft" || code === "ShiftRight" || k === "shift") {
+      shiftHeld = down;
+      keys.sprint = shiftHeld || useWalkModeStore.getState().sprintToggled;
+      return true;
+    }
+    if (code === "AltLeft" || code === "AltRight" || k === "alt") {
+      keys.slow = down;
+      return false;
+    }
+    return false;
+  };
 
   const onKeyDown = (ev: KeyboardEvent) => {
     if (!useWalkModeStore.getState().active) return;
     if (isTextEntry(ev.target)) return;
-    if (ev.metaKey) return;
-    // Allow Ctrl-crouch + WASD/Space/Shift (and block browser Ctrl+W!), while letting unrelated
-    // Ctrl shortcuts (e.g. Ctrl+Z) pass through.
-    if (ev.ctrlKey && !WALK_CTRL_ALLOWED_CODES.has(ev.code)) return;
+    if (ev.ctrlKey || ev.metaKey) return;
 
     const consumeKey = () => {
       ev.preventDefault();
@@ -1366,7 +1391,8 @@ function bindWalkSession(vp: ViewportApi): () => void {
       consumeKey();
       return;
     }
-    keys.sprint = ev.shiftKey;
+    shiftHeld = ev.shiftKey;
+    keys.sprint = shiftHeld || useWalkModeStore.getState().sprintToggled;
     keys.slow = ev.altKey;
     syncCursorStyle();
     if (setKey(ev, true)) {
@@ -1377,7 +1403,8 @@ function bindWalkSession(vp: ViewportApi): () => void {
   };
 
   const onKeyUp = (ev: KeyboardEvent) => {
-    keys.sprint = ev.shiftKey;
+    shiftHeld = ev.shiftKey;
+    keys.sprint = shiftHeld || useWalkModeStore.getState().sprintToggled;
     keys.slow = ev.altKey;
     syncCursorStyle();
     if (setKey(ev, false)) {
@@ -1389,11 +1416,12 @@ function bindWalkSession(vp: ViewportApi): () => void {
 
   const onBlur = () => {
     keys.forward = keys.backward = keys.left = keys.right = keys.up = keys.down = false;
-    keys.sprint = keys.slow = keys.crouch = false;
+    shiftHeld = false;
+    keys.sprint = useWalkModeStore.getState().sprintToggled;
+    keys.slow = false;
     jumpBuffer = 0;
     lmbDown = false;
     pointerInsideCanvas = false;
-    edgeTurnRate = 0;
   };
 
   const controls = getViewerRuntime().controls.current;
@@ -1439,14 +1467,12 @@ function bindWalkSession(vp: ViewportApi): () => void {
       keys.slow = ev.altKey;
       hoverLastX = ev.clientX;
       hoverLastY = ev.clientY;
-      edgeTurnRate = 0;
       syncCursorStyle();
     };
     const onPointerLeave = () => {
       pointerInsideCanvas = false;
       hoverLastX = null;
       hoverLastY = null;
-      edgeTurnRate = 0;
       syncCursorStyle();
     };
 
@@ -1458,7 +1484,6 @@ function bindWalkSession(vp: ViewportApi): () => void {
       if (!st.active || !st.freeLook || ev.altKey) {
         hoverLastX = ev.clientX;
         hoverLastY = ev.clientY;
-        edgeTurnRate = 0;
         syncCursorStyle();
         return;
       }
@@ -1474,19 +1499,6 @@ function bindWalkSession(vp: ViewportApi): () => void {
       }
       hoverLastX = ev.clientX;
       hoverLastY = ev.clientY;
-
-      // Gentle edge-turn near outer 7% of viewport width so 360° turning works even without pointer lock
-      const rect = inputEl.getBoundingClientRect();
-      if (rect.width > 0) {
-        const u = (ev.clientX - rect.left) / rect.width;
-        if (u < EDGE_TURN_BAND) {
-          edgeTurnRate = -(EDGE_TURN_BAND - u) / EDGE_TURN_BAND;
-        } else if (u > 1 - EDGE_TURN_BAND) {
-          edgeTurnRate = (u - (1 - EDGE_TURN_BAND)) / EDGE_TURN_BAND;
-        } else {
-          edgeTurnRate = 0;
-        }
-      }
     };
 
     const onPointerDown = (ev: PointerEvent) => {
@@ -1600,7 +1612,6 @@ function bindWalkSession(vp: ViewportApi): () => void {
   const onPointerLockChange = () => {
     const locked = !!inputEl && document.pointerLockElement === inputEl;
     useWalkModeStore.getState().setPointerLocked(locked);
-    if (locked) edgeTurnRate = 0;
   };
   const onMouseMove = (ev: MouseEvent) => {
     if (!inputEl || document.pointerLockElement !== inputEl) return;

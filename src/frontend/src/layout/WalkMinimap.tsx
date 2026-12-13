@@ -248,7 +248,7 @@ function drawElevCanvas(
   ctx.setLineDash([]);
 
   // Standing height tick above feet dot
-  const headY = Math.max(padTop - 2, py - (pose.crouching ? 1.05 : 1.7) * scale);
+  const headY = Math.max(padTop - 2, py - (pose.crouching ? 0.9 : 1.7) * scale);
   ctx.strokeStyle = pose.flying ? "#38bdf8" : "#fbbf24";
   ctx.lineWidth = 2;
   ctx.beginPath();
