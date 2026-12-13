@@ -1,16 +1,19 @@
-// Headless controller + bottom-center HUD for Unreal-Engine-style First-Person Walk/Fly mode.
+// Headless controller + engineer toolbelt HUD for Unreal-Engine-style First-Person Walk/Fly mode.
 // Works on BOTH the Three.js viewport and the Native WebGPU viewport through `ViewportApi`:
-//   - Walk mode (default): stand on plates/decks, step over stiffeners, slide along walls,
-//     jump with Space, fall with gravity off edges, press R to respawn, F to toggle Fly mode.
-//   - Fly mode: WASD / Arrow keys + Space/E up, Q/C down.
-//   - Mouse look: click the 3D canvas to lock the cursor and look freely (Esc unlocks; Esc again
-//     exits), or hold-and-drag at any time; scroll wheel or +/- adjusts speed; Shift sprints.
+//   - Walk mode (default): stand on plates/decks, step over stiffeners (<= 0.55 m), collide and
+//     slide along walls & girders (0.58 m / 1.05 m / 1.65 m probes), crouch under low overhead
+//     beams (C / Ctrl), jump with Space, fall with gravity off edges, R to respawn, F for Fly.
+//   - Mouse-follows-view: uses Pointer Lock when granted AND seamless free-hover mouse look
+//     (plus gentle edge-turn) over the 3D canvas even when Pointer Lock is blocked (e.g. WebView2).
+//   - Engineer Toolbelt:
+//       [1] Walk (Hands)  [2] Member Inspector  [3] Laser Measure  [4] Welding Torch  [H] Headlamp
 
 import React from "react";
 import { createPortal } from "react-dom";
 
-import { useWalkModeStore } from "@/state/walkModeStore";
+import { requestRender } from "@/state/perfStore";
 import { getViewerRuntime } from "@/state/viewerRuntime";
+import { useWalkModeStore, type WalkTool } from "@/state/walkModeStore";
 import { isTextEntry } from "@/utils/gizmo/transformKeys";
 import {
   applyLookDelta,
@@ -18,6 +21,7 @@ import {
   defaultWalkSpeedForBounds,
   isFellBelowBounds,
   LOOK_DISTANCE,
+  measureHeadroom,
   pickWalkSpawnPose,
   poseToWalkOrientation,
   stepCharacterWalk,
@@ -30,14 +34,38 @@ import {
   type WalkOrientation,
   type WalkRaycastFn,
 } from "@/utils/camera/walkController";
-import { activeViewport, followActiveViewport, type ViewportApi } from "@/viewport/api/viewportApi";
+import {
+  createThreeWalkToolsFx,
+  resolveWalkTargetInfo,
+  WELD_REACH_METERS,
+} from "@/viewport/api/threeWalkTools";
+import {
+  activeViewport,
+  followActiveViewport,
+  type ViewportApi,
+  type WorldRayHit,
+} from "@/viewport/api/viewportApi";
 import { registerViewportOverlay, unregisterViewportOverlay } from "./viewportOverlays";
 
 const WALK_HUD_ID = "core:walk-mode-hud";
+const WALK_MEASURE_OVERLAY = "core:walk-measure";
 const WHEEL_SPEED_FACTOR = 1.18;
 const CLICK_DRAG_EPSILON_PX = 4;
 const JUMP_BUFFER_SECONDS = 0.12;
 const SPAWN_SWOOP_MS = 260;
+const EDGE_TURN_BAND = 0.07; // outer 7% of canvas width triggers gentle edge turn when unlocked
+const EDGE_TURN_RAD_PER_S = 1.55;
+
+const PEGMAN_KEYFRAMES = `
+@keyframes ada-pegman-swing {
+  0%, 100% { transform: rotate(-11deg); }
+  50% { transform: rotate(11deg); }
+}
+@keyframes ada-pegman-pulse {
+  0%, 100% { transform: scale(0.92); opacity: 0.9; }
+  50% { transform: scale(1.12); opacity: 0.45; }
+}
+`;
 
 function resolveInputElement(vp: ViewportApi | null): HTMLElement | null {
   const els = vp?.elements?.();
@@ -52,20 +80,13 @@ function requestPointerLockSafe(el: HTMLElement | null): void {
       void maybePromise.catch(() => {});
     }
   } catch {
-    // Pointer lock can be rejected in sandboxed frames or before a user gesture; drag-look remains active.
+    // Pointer lock can be rejected in WebView2/iframes; free-hover mouse look remains active.
   }
 }
 
-const PEGMAN_KEYFRAMES = `
-@keyframes ada-pegman-swing {
-  0%, 100% { transform: rotate(-11deg); }
-  50% { transform: rotate(11deg); }
+function formatMass(kg: number): string {
+  return kg >= 1000 ? `${(kg / 1000).toFixed(2)} t` : `${kg.toFixed(1)} kg`;
 }
-@keyframes ada-pegman-pulse {
-  0%, 100% { transform: scale(0.92); opacity: 0.9; }
-  50% { transform: scale(1.12); opacity: 0.45; }
-}
-`;
 
 /** Floating Street-View-style Pegman cursor rendered while dragging the Walk button onto the 3D model. */
 const PegmanDragOverlay: React.FC = () => {
@@ -107,16 +128,13 @@ const PegmanDragOverlay: React.FC = () => {
             xmlns="http://www.w3.org/2000/svg"
             aria-hidden="true"
           >
-            {/* Head */}
             <circle cx="17" cy="7.5" r="5" fill="#FBBF24" stroke="#78350F" strokeWidth="1.6" />
-            {/* Torso */}
             <path
               d="M11 15.5C11 13.8 12.4 13 17 13C21.6 13 23 13.8 23 15.5V24.5C23 25.8 22 26.8 20.6 26.8H13.4C12 26.8 11 25.8 11 24.5V15.5Z"
               fill="#F59E0B"
               stroke="#78350F"
               strokeWidth="1.6"
             />
-            {/* Arms: slightly raised while dangling, relaxed when over a valid surface */}
             <path
               d={landed ? "M11 16.5L7.5 23.5M23 16.5L26.5 23.5" : "M11 16L6 11.5M23 16L28 11.5"}
               stroke="#FBBF24"
@@ -129,7 +147,6 @@ const PegmanDragOverlay: React.FC = () => {
               strokeWidth="1.1"
               strokeLinecap="round"
             />
-            {/* Legs */}
             <path
               d={landed ? "M14.2 26.8L13.8 37M19.8 26.8L20.2 37" : "M14.2 26.8L11.5 36.5M19.8 26.8L22.5 36.5"}
               stroke="#F59E0B"
@@ -145,7 +162,6 @@ const PegmanDragOverlay: React.FC = () => {
           </svg>
         </div>
 
-        {/* Foot halo when hovering a valid surface */}
         {landed && (
           <div
             style={{ animation: "ada-pegman-pulse 0.9s ease-in-out infinite" }}
@@ -169,94 +185,352 @@ const PegmanDragOverlay: React.FC = () => {
   );
 };
 
-/** Subtle center reticle shown only while Pointer Lock is active in First-Person Walk mode. */
+/** Center FPS crosshair rendered over the 3D viewport while Walk mode is active. */
 const WalkReticleOverlay: React.FC = () => {
   const active = useWalkModeStore((s) => s.active);
   const pointerLocked = useWalkModeStore((s) => s.pointerLocked);
-  if (!active || !pointerLocked || typeof document === "undefined") return null;
+  const activeTool = useWalkModeStore((s) => s.activeTool);
+  const hudTarget = useWalkModeStore((s) => s.hudTarget);
+  if (!active || typeof document === "undefined") return null;
+
+  const inWeldReach =
+    activeTool === "weld" && hudTarget !== null && hudTarget.distance <= WELD_REACH_METERS;
 
   return createPortal(
     <div
       className="pointer-events-none fixed inset-0 z-[9990] flex items-center justify-center select-none"
       data-walk-reticle=""
     >
-      <div className="h-1.5 w-1.5 rounded-full bg-white/90 ring-1 ring-black/60 shadow-sm" />
+      {activeTool === "none" && (
+        <div className="h-1.5 w-1.5 rounded-full bg-white/90 ring-1 ring-black/60 shadow-sm" />
+      )}
+      {activeTool === "inspect" && (
+        <div className="relative h-5 w-5 flex items-center justify-center">
+          <div className="h-1.5 w-1.5 rounded-full bg-sky-300 ring-1 ring-black/70" />
+          <div className="absolute inset-0 rounded-full border border-sky-300/70" />
+        </div>
+      )}
+      {activeTool === "measure" && (
+        <div className="relative h-5 w-5 flex items-center justify-center">
+          <div className="h-2 w-2 rounded-full bg-rose-500 ring-1 ring-white/80 shadow-[0_0_6px_rgba(244,63,94,0.9)]" />
+        </div>
+      )}
+      {activeTool === "weld" && (
+        <div className="relative h-6 w-6 flex items-center justify-center">
+          <div
+            className={
+              "h-1.5 w-1.5 rounded-full ring-1 ring-black/70 " +
+              (inWeldReach
+                ? "bg-amber-300 shadow-[0_0_8px_rgba(251,191,36,0.95)]"
+                : "bg-slate-300/70")
+            }
+          />
+          <div
+            className={
+              "absolute inset-0 rounded-full border " +
+              (inWeldReach ? "border-amber-400/90" : "border-slate-400/50 border-dashed")
+            }
+          />
+        </div>
+      )}
     </div>,
     document.body,
   );
 };
 
+const TOOL_BUTTONS: readonly { id: WalkTool; keyHint: string; label: string; title: string }[] = [
+  { id: "none", keyHint: "1", label: "Walk", title: "Free walk (1)" },
+  { id: "inspect", keyHint: "2", label: "Inspect", title: "Inspect member name, section, material & mass (2)" },
+  { id: "measure", keyHint: "3", label: "Measure", title: "2-point laser tape measure & clearance (3)" },
+  { id: "weld", keyHint: "4", label: "Weld", title: "Welding torch — hold LMB on steel within 3.5 m (4)" },
+];
+
 const WalkModeHud: React.FC = () => {
   const active = useWalkModeStore((s) => s.active);
   const navigationMode = useWalkModeStore((s) => s.navigationMode);
+  const activeTool = useWalkModeStore((s) => s.activeTool);
+  const headlampOn = useWalkModeStore((s) => s.headlampOn);
+  const freeLook = useWalkModeStore((s) => s.freeLook);
+  const crouching = useWalkModeStore((s) => s.crouching);
+  const headroom = useWalkModeStore((s) => s.headroom);
   const fellOff = useWalkModeStore((s) => s.fellOff);
   const speed = useWalkModeStore((s) => s.speed);
-  const pointerLocked = useWalkModeStore((s) => s.pointerLocked);
+  const hudTarget = useWalkModeStore((s) => s.hudTarget);
+  const measure = useWalkModeStore((s) => s.measure);
+  const weldBeadCount = useWalkModeStore((s) => s.weldBeadCount);
+
   if (!active) return null;
 
   const isWalk = navigationMode === "walk";
+  const lowHeadroom = isWalk && headroom !== null && headroom < 2.05;
 
   return (
-    <div
-      className="pointer-events-auto flex items-center gap-2.5 rounded-sm border border-[var(--ada-panel-border)] bg-[var(--ada-panel-bg)] px-3 py-1.5 text-[11px] text-[var(--ada-panel-text)] shadow-lg backdrop-blur-sm select-none"
-      data-walk-mode-hud=""
-    >
-      <div className="flex items-center rounded-sm border border-[var(--ada-panel-border)] overflow-hidden text-[10px] font-semibold">
-        <button
-          type="button"
-          className={
-            "px-1.5 py-0.5 transition-colors " +
-            (isWalk ? "bg-sky-500/25 text-[var(--ada-panel-text)]" : "opacity-60 hover:opacity-90")
-          }
-          onClick={() => useWalkModeStore.getState().setNavigationMode("walk")}
-          title="Walk with gravity & jumping (F to toggle)"
-        >
-          Walk
-        </button>
-        <button
-          type="button"
-          className={
-            "px-1.5 py-0.5 transition-colors " +
-            (!isWalk ? "bg-sky-500/25 text-[var(--ada-panel-text)]" : "opacity-60 hover:opacity-90")
-          }
-          onClick={() => useWalkModeStore.getState().setNavigationMode("fly")}
-          title="Free 3D fly mode (F to toggle)"
-        >
-          Fly
-        </button>
-      </div>
+    <div className="pointer-events-none flex flex-col items-center gap-1.5 select-none" data-walk-mode-hud="">
+      {/* Context readout card above toolbelt (headroom warning / inspector / laser measure / weld status) */}
+      {(lowHeadroom || activeTool !== "none" || fellOff) && (
+        <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2.5 rounded-sm border border-[var(--ada-panel-border)] bg-[var(--ada-panel-bg)]/95 px-2.5 py-1 text-[11px] text-[var(--ada-panel-text)] shadow-md backdrop-blur-sm">
+          {fellOff && isWalk && (
+            <span className="flex items-center gap-2 text-amber-300 font-medium">
+              <span>Fell off structure</span>
+              <button
+                type="button"
+                className="rounded-sm border border-amber-400/60 bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-500/30"
+                onClick={() => useWalkModeStore.getState().requestRespawn()}
+              >
+                Respawn (R)
+              </button>
+            </span>
+          )}
 
-      {fellOff && isWalk ? (
-        <span className="flex items-center gap-2 text-amber-300 font-medium">
-          <span>Fell off structure</span>
-          <button
-            type="button"
-            className="rounded-sm border border-amber-400/60 bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-500/30"
-            onClick={() => useWalkModeStore.getState().requestRespawn()}
-            title="Return to last deck position (R)"
-          >
-            Respawn (R)
-          </button>
-        </span>
-      ) : (
-        <span className="opacity-80">
-          {isWalk
-            ? `WASD move · Space jump · Shift sprint · ${pointerLocked ? "Mouse look (Esc unlock)" : "Click/drag to look"} · Scroll ${speed.toFixed(1)} m/s · F fly · R respawn`
-            : `WASD move · Space/E up · Q/C down · Shift fast · ${pointerLocked ? "Mouse look (Esc unlock)" : "Click/drag to look"} · Scroll ${speed.toFixed(1)} m/s · F walk`}
-        </span>
+          {lowHeadroom && headroom !== null && (
+            <span className="text-amber-300 font-medium">
+              Low headroom {headroom.toFixed(2)} m {crouching ? "(crouching)" : "(hold C to crouch)"}
+            </span>
+          )}
+
+          {activeTool === "inspect" && (
+            <span className="flex items-center gap-2">
+              {hudTarget ? (
+                <>
+                  <span className="font-semibold text-sky-300">
+                    {hudTarget.name ?? "Surface"}
+                  </span>
+                  {hudTarget.section && <span className="opacity-90">{hudTarget.section}</span>}
+                  {hudTarget.thickness && <span className="opacity-85">t={hudTarget.thickness}</span>}
+                  {hudTarget.material && <span className="opacity-80">{hudTarget.material}</span>}
+                  {hudTarget.massKg !== null && (
+                    <span className="opacity-85">{formatMass(hudTarget.massKg)}</span>
+                  )}
+                  <span className="opacity-70">{hudTarget.distance.toFixed(2)} m</span>
+                  {headroom !== null && !lowHeadroom && (
+                    <span className="opacity-70">· Headroom {headroom.toFixed(2)} m</span>
+                  )}
+                  <span className="opacity-60">· Click to select</span>
+                </>
+              ) : (
+                <span className="opacity-70">Aim at a beam, stiffener, girder or plate to inspect</span>
+              )}
+            </span>
+          )}
+
+          {activeTool === "measure" && (
+            <span className="flex items-center gap-2">
+              {measure.distance !== null ? (
+                <>
+                  <span className="font-semibold text-rose-300">
+                    Dist {measure.distance.toFixed(3)} m
+                  </span>
+                  {measure.horizontal !== null && (
+                    <span className="opacity-85">Horiz {measure.horizontal.toFixed(3)} m</span>
+                  )}
+                  {measure.vertical !== null && (
+                    <span className="opacity-85">ΔZ {measure.vertical.toFixed(3)} m</span>
+                  )}
+                  <button
+                    type="button"
+                    className="rounded-sm border border-[var(--ada-panel-border)] px-1.5 py-0.5 text-[10px] hover:opacity-100 opacity-85"
+                    onClick={() => useWalkModeStore.getState().clearMeasure()}
+                  >
+                    Clear (X)
+                  </button>
+                </>
+              ) : measure.pointA ? (
+                <span className="text-rose-300">
+                  Point A set — click Point B
+                  {hudTarget ? ` (${hudTarget.distance.toFixed(2)} m away)` : ""}
+                </span>
+              ) : (
+                <span className="opacity-80">
+                  Laser Measure — click Point A
+                  {hudTarget ? ` · Target ${hudTarget.distance.toFixed(2)} m` : ""}
+                  {headroom !== null ? ` · Headroom ${headroom.toFixed(2)} m` : ""}
+                </span>
+              )}
+            </span>
+          )}
+
+          {activeTool === "weld" && (
+            <span className="flex items-center gap-2">
+              <span className="font-semibold text-amber-300">Welding Torch</span>
+              {hudTarget && hudTarget.distance <= WELD_REACH_METERS ? (
+                <span className="text-emerald-300">
+                  Hold LMB to weld ({hudTarget.distance.toFixed(2)} m
+                  {hudTarget.name ? ` · ${hudTarget.name}` : ""})
+                </span>
+              ) : (
+                <span className="opacity-75">
+                  Move closer to steel (≤ {WELD_REACH_METERS.toFixed(1)} m reach)
+                </span>
+              )}
+              {weldBeadCount > 0 && (
+                <button
+                  type="button"
+                  className="rounded-sm border border-[var(--ada-panel-border)] px-1.5 py-0.5 text-[10px] hover:opacity-100 opacity-85"
+                  onClick={() => useWalkModeStore.getState().requestClearWelds()}
+                >
+                  Clear welds (X)
+                </button>
+              )}
+            </span>
+          )}
+        </div>
       )}
 
-      <button
-        type="button"
-        className="rounded-sm border border-[var(--ada-panel-border)] px-1.5 py-0.5 text-[10px] font-medium hover:opacity-100 opacity-90"
-        onClick={() => useWalkModeStore.getState().exit()}
-        title="Exit Walk mode (Esc)"
-      >
-        Exit
-      </button>
+      {/* Main bottom engineer toolbelt + navigation bar */}
+      <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-sm border border-[var(--ada-panel-border)] bg-[var(--ada-panel-bg)] px-2.5 py-1.5 text-[11px] text-[var(--ada-panel-text)] shadow-lg backdrop-blur-sm">
+        {/* Walk / Fly toggle */}
+        <div className="flex items-center rounded-sm border border-[var(--ada-panel-border)] overflow-hidden text-[10px] font-semibold">
+          <button
+            type="button"
+            className={
+              "px-1.5 py-0.5 transition-colors " +
+              (isWalk ? "bg-sky-500/25 text-[var(--ada-panel-text)]" : "opacity-60 hover:opacity-90")
+            }
+            onClick={() => useWalkModeStore.getState().setNavigationMode("walk")}
+            title="Walk with gravity, collision & jumping (F to toggle)"
+          >
+            Walk
+          </button>
+          <button
+            type="button"
+            className={
+              "px-1.5 py-0.5 transition-colors " +
+              (!isWalk ? "bg-sky-500/25 text-[var(--ada-panel-text)]" : "opacity-60 hover:opacity-90")
+            }
+            onClick={() => useWalkModeStore.getState().setNavigationMode("fly")}
+            title="Free 3D fly mode (F to toggle)"
+          >
+            Fly
+          </button>
+        </div>
+
+        {/* Toolbelt: 1-4 */}
+        <div className="flex items-center gap-0.5 rounded-sm border border-[var(--ada-panel-border)] p-0.5 text-[10px]">
+          {TOOL_BUTTONS.map((t) => {
+            const selected = activeTool === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                className={
+                  "rounded-sm px-1.5 py-0.5 transition-colors " +
+                  (selected
+                    ? t.id === "weld"
+                      ? "bg-amber-500/30 text-amber-200 font-semibold"
+                      : t.id === "measure"
+                        ? "bg-rose-500/30 text-rose-200 font-semibold"
+                        : "bg-sky-500/30 text-[var(--ada-panel-text)] font-semibold"
+                    : "opacity-75 hover:opacity-100")
+                }
+                onClick={() => useWalkModeStore.getState().setActiveTool(t.id)}
+                title={t.title}
+              >
+                <span className="opacity-60 mr-0.5">{t.keyHint}</span>
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Hard-hat headlamp */}
+        <button
+          type="button"
+          className={
+            "rounded-sm border px-1.5 py-0.5 text-[10px] transition-colors " +
+            (headlampOn
+              ? "border-amber-400/70 bg-amber-500/25 text-amber-200 font-semibold"
+              : "border-[var(--ada-panel-border)] opacity-75 hover:opacity-100")
+          }
+          onClick={() => useWalkModeStore.getState().toggleHeadlamp()}
+          title="Toggle hard-hat headlamp spotlight (H)"
+        >
+          Lamp (H)
+        </button>
+
+        <span className="opacity-75 text-[10px]">
+          WASD · {isWalk ? "Space jump · C crouch" : "Space/E up · Q/C down"} · Shift sprint ·{" "}
+          {speed.toFixed(1)} m/s · {freeLook ? "Mouse look (Alt pause)" : "Drag look"}
+        </span>
+
+        <button
+          type="button"
+          className="rounded-sm border border-[var(--ada-panel-border)] px-1.5 py-0.5 text-[10px] font-medium hover:opacity-100 opacity-90"
+          onClick={() => useWalkModeStore.getState().exit()}
+          title="Exit Walk mode (Esc)"
+        >
+          Exit
+        </button>
+      </div>
     </div>
   );
 };
+
+function drawLaserMeasureOverlay(
+  vp: ViewportApi,
+  pointA: Vec3 | null,
+  pointB: Vec3 | null,
+  previewPoint: Vec3 | null,
+  up: Vec3,
+): void {
+  const layer = vp.overlays(WALK_MEASURE_OVERLAY);
+  layer.clear();
+
+  const pts: number[] = [];
+  if (pointA) pts.push(pointA[0], pointA[1], pointA[2]);
+  if (pointB) pts.push(pointB[0], pointB[1], pointB[2]);
+  else if (previewPoint) pts.push(previewPoint[0], previewPoint[1], previewPoint[2]);
+
+  if (pts.length > 0) {
+    layer.addPoints({
+      positions: new Float32Array(pts),
+      color: [0.98, 0.25, 0.38],
+      sizePx: 9,
+      onTop: true,
+      fitted: false,
+    });
+  }
+
+  const endPt = pointB ?? previewPoint;
+  if (pointA && endPt) {
+    // Direct 3D laser line
+    layer.addLines({
+      segments: new Float32Array([
+        pointA[0], pointA[1], pointA[2],
+        endPt[0], endPt[1], endPt[2],
+      ]),
+      color: pointB ? [0.98, 0.25, 0.38] : [0.98, 0.55, 0.62],
+      widthPx: 2.5,
+      onTop: true,
+      fitted: false,
+    });
+
+    // Vertical ΔZ / horizontal helper triangle
+    const dx = endPt[0] - pointA[0];
+    const dy = endPt[1] - pointA[1];
+    const dz = endPt[2] - pointA[2];
+    const alongUp = dx * up[0] + dy * up[1] + dz * up[2];
+    if (Math.abs(alongUp) > 0.02) {
+      const corner: Vec3 = [
+        endPt[0] - up[0] * alongUp,
+        endPt[1] - up[1] * alongUp,
+        endPt[2] - up[2] * alongUp,
+      ];
+      layer.addLines({
+        segments: new Float32Array([
+          pointA[0], pointA[1], pointA[2],
+          corner[0], corner[1], corner[2],
+          corner[0], corner[1], corner[2],
+          endPt[0], endPt[1], endPt[2],
+        ]),
+        color: [0.35, 0.85, 1.0],
+        widthPx: 1.5,
+        onTop: true,
+        fitted: false,
+      });
+    }
+  }
+  requestRender();
+}
 
 function bindWalkSession(vp: ViewportApi): () => void {
   const initialPose = vp.cameraPose();
@@ -269,14 +543,13 @@ function bindWalkSession(vp: ViewportApi): () => void {
   const raycast: WalkRaycastFn | null = vp.raycastWorld
     ? (o, d, m) => vp.raycastWorld!(o, d, m)
     : null;
+  const toolsFx = createThreeWalkToolsFx();
 
   const droppedPose = store.consumePendingPose();
   let startPose: { eye: Vec3; target: Vec3; animateMs?: number } | null = droppedPose
     ? { eye: [...droppedPose.eye], target: [...droppedPose.target], animateMs: droppedPose.animateMs }
     : null;
 
-  // Plain-click on the Walk button: automatically land on the structure so you start standing on a
-  // deck with gravity instead of floating in mid-air. If the scene has no walkable geometry, fall back to Fly.
   if (!startPose && store.navigationMode === "walk") {
     if (raycast) {
       const autoSpawn = pickWalkSpawnPose(
@@ -310,6 +583,13 @@ function bindWalkSession(vp: ViewportApi): () => void {
   let lastWrittenEye: Vec3 = [NaN, NaN, NaN];
   let lastWrittenYaw = NaN;
   let lastWrittenPitch = NaN;
+
+  // Live tool / mouse states
+  let lmbDown = false;
+  let pointerInsideCanvas = false;
+  let edgeTurnRate = 0; // -1..+1 when cursor sits in outer 7% of canvas while unlocked
+  let lastCrosshairHit: WorldRayHit | null = null;
+  let lastHudSyncAt = 0;
 
   const writePose = (force = false) => {
     const moved =
@@ -355,6 +635,8 @@ function bindWalkSession(vp: ViewportApi): () => void {
       grounded: true,
       coyoteTimer: 0.12,
       lastSafeFeet: [safe[0], safe[1], safe[2]],
+      eyeHeight: WALK_EYE_HEIGHT,
+      crouching: false,
     };
     eye = [
       safe[0] + up[0] * WALK_EYE_HEIGHT,
@@ -364,9 +646,36 @@ function bindWalkSession(vp: ViewportApi): () => void {
     jumpBuffer = 0;
     const st = useWalkModeStore.getState();
     if (st.navigationMode !== "walk") st.setNavigationMode("walk");
-    st.setPhysicsStatus(true, false);
+    st.setPhysicsStatus(true, false, false, null);
     writePose(true);
     ensureLoop();
+  };
+
+  const handleMeasureClick = (hit: WorldRayHit | null) => {
+    if (!hit) return;
+    const pt: Vec3 = [hit.point[0], hit.point[1], hit.point[2]];
+    const st = useWalkModeStore.getState();
+    const cur = st.measure;
+    if (!cur.pointA || cur.pointB) {
+      st.setMeasure({ pointA: pt, pointB: null, distance: null, horizontal: null, vertical: null });
+      drawLaserMeasureOverlay(vp, pt, null, null, orientation.up);
+    } else {
+      const a = cur.pointA;
+      const dx = pt[0] - a[0];
+      const dy = pt[1] - a[1];
+      const dz = pt[2] - a[2];
+      const dist = Math.hypot(dx, dy, dz);
+      const up = orientation.up;
+      const vert = dx * up[0] + dy * up[1] + dz * up[2];
+      const horiz = Math.sqrt(Math.max(0, dist * dist - vert * vert));
+      st.setMeasure({ pointA: a, pointB: pt, distance: dist, horizontal: horiz, vertical: vert });
+      drawLaserMeasureOverlay(vp, a, pt, null, up);
+    }
+  };
+
+  const handleInspectClick = (hit: WorldRayHit | null) => {
+    if (!hit?.ref) return;
+    vp.setSelection([hit.ref]);
   };
 
   const tick = (now: number) => {
@@ -376,6 +685,20 @@ function bindWalkSession(vp: ViewportApi): () => void {
 
     const dt = lastTime > 0 ? Math.min(0.05, Math.max(0, (now - lastTime) / 1000)) : 1 / 60;
     lastTime = now;
+
+    // Gentle edge-turn when unlocked and cursor sits near the left/right border of the 3D view
+    if (
+      st.freeLook &&
+      pointerInsideCanvas &&
+      edgeTurnRate !== 0 &&
+      !keys.slow &&
+      (!inputEl || document.pointerLockElement !== inputEl)
+    ) {
+      orientation = {
+        ...orientation,
+        yaw: orientation.yaw + edgeTurnRate * EDGE_TURN_RAD_PER_S * dt,
+      };
+    }
 
     if (st.navigationMode === "walk" && raycast) {
       const step = stepCharacterWalk(
@@ -394,8 +717,13 @@ function bindWalkSession(vp: ViewportApi): () => void {
       } else if (jumpBuffer > 0) {
         jumpBuffer = Math.max(0, jumpBuffer - dt);
       }
-      const fell = !character.grounded && isFellBelowBounds(character.feet, orientation.up, vp.modelBounds(), 25);
-      st.setPhysicsStatus(character.grounded, fell);
+      const fell =
+        !character.grounded && isFellBelowBounds(character.feet, orientation.up, vp.modelBounds(), 25);
+      const hr =
+        now - lastHudSyncAt > 120
+          ? measureHeadroom(character.feet, orientation.up, raycast, 12)
+          : st.headroom;
+      st.setPhysicsStatus(character.grounded, fell, !!character.crouching, hr);
       writePose();
     } else {
       const step = stepWalkPose(eye, orientation, keys, dt, st.speed);
@@ -408,7 +736,54 @@ function bindWalkSession(vp: ViewportApi): () => void {
       ];
       character.verticalVel = 0;
       character.grounded = false;
+      character.crouching = false;
       if (step.moved) writePose(true);
+    }
+
+    // Crosshair raycast for Inspect / Measure / Weld tools
+    const { forward, right, up } = walkBasis(orientation);
+    const needAimRay = st.activeTool !== "none" && vp.raycastWorld;
+    let aimHit: WorldRayHit | null = null;
+    if (needAimRay) {
+      const maxRange = st.activeTool === "weld" ? 6.0 : 80.0;
+      aimHit = vp.raycastWorld!(eye, forward, maxRange);
+    }
+    lastCrosshairHit = aimHit;
+
+    // Update Three.js Welding Torch + Headlamp FX
+    const fxRes = toolsFx.update({
+      dt,
+      nowS: now / 1000,
+      eye,
+      forward,
+      right,
+      up,
+      activeTool: st.activeTool,
+      headlampOn: st.headlampOn,
+      welding: st.activeTool === "weld" && lmbDown,
+      weldHit: st.activeTool === "weld" ? aimHit : null,
+    });
+    if (fxRes.beadCount !== st.weldBeadCount) {
+      st.setWeldBeadCount(fxRes.beadCount);
+    }
+
+    // Live Measure preview overlay
+    if (st.activeTool === "measure") {
+      const m = st.measure;
+      if (!m.pointB) {
+        const preview = aimHit ? ([aimHit.point[0], aimHit.point[1], aimHit.point[2]] as Vec3) : null;
+        drawLaserMeasureOverlay(vp, m.pointA, null, preview, up);
+      }
+    }
+
+    // Throttled HUD target metadata update (~12 Hz keeps React overhead negligible)
+    if (now - lastHudSyncAt > 85) {
+      lastHudSyncAt = now;
+      if (st.activeTool !== "none") {
+        st.setHudTarget(aimHit ? resolveWalkTargetInfo(aimHit) : null);
+      } else if (st.hudTarget !== null) {
+        st.setHudTarget(null);
+      }
     }
 
     rafId = requestAnimationFrame(tick);
@@ -421,8 +796,6 @@ function bindWalkSession(vp: ViewportApi): () => void {
     }
   };
 
-  // Swoop smoothly into the standing pose when dropped via Pegman or auto-spawned on click,
-  // then immediately hand off to the continuous physics loop.
   if (startPose && startPose.animateMs && startPose.animateMs > 0) {
     const startEye: Vec3 = [...initialPose.eye];
     const startTarget: Vec3 = [...initialPose.target];
@@ -459,9 +832,11 @@ function bindWalkSession(vp: ViewportApi): () => void {
     ensureLoop();
   }
 
-  // Subscribe to mode toggle (sync feet when switching Fly -> Walk) and HUD Respawn button.
   let prevNavMode = useWalkModeStore.getState().navigationMode;
   let prevRespawnVersion = useWalkModeStore.getState().respawnVersion;
+  let prevClearWeldsVersion = useWalkModeStore.getState().clearWeldsVersion;
+  let prevTool = useWalkModeStore.getState().activeTool;
+  let prevMeasure = useWalkModeStore.getState().measure;
   const unsubSessionStore = useWalkModeStore.subscribe((s) => {
     if (!s.active) return;
     if (s.navigationMode !== prevNavMode) {
@@ -481,10 +856,30 @@ function bindWalkSession(vp: ViewportApi): () => void {
       prevRespawnVersion = s.respawnVersion;
       respawnToSafe();
     }
+    if (s.clearWeldsVersion !== prevClearWeldsVersion) {
+      prevClearWeldsVersion = s.clearWeldsVersion;
+      toolsFx.clearWelds();
+    }
+    if (s.activeTool !== prevTool) {
+      if (prevTool === "measure" && s.activeTool !== "measure") {
+        vp.overlays(WALK_MEASURE_OVERLAY).clear();
+        requestRender();
+      }
+      prevTool = s.activeTool;
+      lmbDown = false;
+    }
+    if (s.measure !== prevMeasure) {
+      prevMeasure = s.measure;
+      if (!s.measure.pointA && !s.measure.pointB) {
+        vp.overlays(WALK_MEASURE_OVERLAY).clear();
+        requestRender();
+      }
+    }
   });
 
   const setKey = (ev: KeyboardEvent, down: boolean): boolean => {
     const code = ev.code;
+    const isWalkMode = useWalkModeStore.getState().navigationMode === "walk" && !!raycast;
     switch (code) {
       case "KeyW":
       case "ArrowUp":
@@ -503,7 +898,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
         keys.right = down;
         return true;
       case "Space":
-        if (useWalkModeStore.getState().navigationMode === "walk" && raycast) {
+        if (isWalkMode) {
           if (down && !ev.repeat) jumpBuffer = JUMP_BUFFER_SECONDS;
         } else {
           keys.up = down;
@@ -513,9 +908,19 @@ function bindWalkSession(vp: ViewportApi): () => void {
         keys.up = down;
         return true;
       case "KeyQ":
-      case "KeyC":
         keys.down = down;
         return true;
+      case "KeyC":
+        if (isWalkMode) keys.crouch = down;
+        else keys.down = down;
+        return true;
+      case "ControlLeft":
+      case "ControlRight":
+        if (isWalkMode) {
+          keys.crouch = down;
+          return true;
+        }
+        return false;
       case "ShiftLeft":
       case "ShiftRight":
         keys.sprint = down;
@@ -532,7 +937,10 @@ function bindWalkSession(vp: ViewportApi): () => void {
   const onKeyDown = (ev: KeyboardEvent) => {
     if (!useWalkModeStore.getState().active) return;
     if (isTextEntry(ev.target)) return;
-    if (ev.ctrlKey || ev.metaKey) return;
+    if (ev.metaKey) return;
+    // Allow plain Ctrl to crouch in walk mode, while letting Ctrl+combo shortcuts pass through.
+    if (ev.ctrlKey && ev.code !== "ControlLeft" && ev.code !== "ControlRight") return;
+
     if (ev.key === "Escape") {
       if (document.pointerLockElement) {
         document.exitPointerLock?.();
@@ -543,21 +951,64 @@ function bindWalkSession(vp: ViewportApi): () => void {
       ev.stopPropagation();
       return;
     }
-    if (ev.code === "KeyF" && !ev.repeat) {
-      if (raycast) {
-        useWalkModeStore.getState().toggleNavigationMode();
+    if (!ev.repeat) {
+      if (ev.code === "Digit1") {
+        useWalkModeStore.getState().setActiveTool("none");
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
       }
-      ev.preventDefault();
-      ev.stopPropagation();
-      return;
-    }
-    if (ev.code === "KeyR" && !ev.repeat) {
-      if (raycast) {
-        respawnToSafe();
+      if (ev.code === "Digit2") {
+        useWalkModeStore.getState().setActiveTool("inspect");
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
       }
-      ev.preventDefault();
-      ev.stopPropagation();
-      return;
+      if (ev.code === "Digit3") {
+        useWalkModeStore.getState().setActiveTool("measure");
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+      if (ev.code === "Digit4") {
+        useWalkModeStore.getState().setActiveTool("weld");
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+      if (ev.code === "KeyH") {
+        useWalkModeStore.getState().toggleHeadlamp();
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+      if (ev.code === "KeyM") {
+        const cur = useWalkModeStore.getState().freeLook;
+        useWalkModeStore.getState().setFreeLook(!cur);
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+      if (ev.code === "KeyX") {
+        const st = useWalkModeStore.getState();
+        if (st.activeTool === "measure") st.clearMeasure();
+        else if (st.activeTool === "weld") st.requestClearWelds();
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+      if (ev.code === "KeyF") {
+        if (raycast) useWalkModeStore.getState().toggleNavigationMode();
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+      if (ev.code === "KeyR") {
+        if (raycast) respawnToSafe();
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
     }
     if (ev.key === "=" || ev.key === "+") {
       useWalkModeStore.getState().setSpeed(useWalkModeStore.getState().speed * WHEEL_SPEED_FACTOR);
@@ -592,37 +1043,37 @@ function bindWalkSession(vp: ViewportApi): () => void {
 
   const onBlur = () => {
     keys.forward = keys.backward = keys.left = keys.right = keys.up = keys.down = false;
-    keys.sprint = keys.slow = false;
+    keys.sprint = keys.slow = keys.crouch = false;
     jumpBuffer = 0;
+    lmbDown = false;
+    pointerInsideCanvas = false;
+    edgeTurnRate = 0;
   };
 
   const inputEl = resolveInputElement(vp);
 
-  // Pause Three.js Orbit/CameraControls while Walk mode owns the camera (restored on exit).
   const controls = getViewerRuntime().controls.current;
   const prevControlsEnabled = controls ? controls.enabled : true;
   if (controls) controls.enabled = false;
 
-  // Intercept pointer input on the viewport:
-  // - Click (left button, < 4 px travel) locks the mouse cursor for Unreal-style free mouse look.
-  // - Hold-and-drag (left or right button) looks around immediately even if pointer lock is unavailable.
+  // Pointer & mouse-follows-view input:
+  // 1) Pointer Lock (when available): free 360° Unreal Engine mouse look.
+  // 2) Free-hover mouse look (when unlocked, e.g. Excel WebView2): simply moving the mouse
+  //    across the 3D canvas steers the view smoothly, with gentle edge-turn near borders.
+  //    Holding Alt or moving onto HUD/toolbar pauses mouse-look cleanly.
+  // 3) Left-click fires the active tool (Weld Torch hold / Measure point / Inspect select)
+  //    or requests Pointer Lock in Walk mode.
   let releasePresses: () => void;
   if (vp.takePresses) {
     releasePresses = vp.takePresses((ev) => {
       if (ev.button !== 0 && ev.button !== 2) return null;
-      const startX = ev.clientX;
-      const startY = ev.clientY;
-      let lastX = startX;
-      let lastY = startY;
-      let dragged = false;
+      let lastX = ev.clientX;
+      let lastY = ev.clientY;
       return (me) => {
         const dx = me.clientX - lastX;
         const dy = me.clientY - lastY;
         lastX = me.clientX;
         lastY = me.clientY;
-        if (!dragged && Math.hypot(me.clientX - startX, me.clientY - startY) >= CLICK_DRAG_EPSILON_PX) {
-          dragged = true;
-        }
         orientation = applyLookDelta(orientation, dx, dy);
         applyPoseNow();
       };
@@ -632,29 +1083,100 @@ function bindWalkSession(vp: ViewportApi): () => void {
     let downButton = -1;
     let startX = 0;
     let startY = 0;
-    let lastX = 0;
-    let lastY = 0;
+    let lastDragX = 0;
+    let lastDragY = 0;
     let dragged = false;
-    const onPointerDown = (ev: PointerEvent) => {
-      if (ev.button !== 0 && ev.button !== 2) return;
-      if (document.pointerLockElement === inputEl) {
-        ev.stopPropagation();
+
+    let hoverLastX: number | null = null;
+    let hoverLastY: number | null = null;
+
+    const onPointerEnter = (ev: PointerEvent) => {
+      pointerInsideCanvas = true;
+      hoverLastX = ev.clientX;
+      hoverLastY = ev.clientY;
+      edgeTurnRate = 0;
+    };
+    const onPointerLeave = () => {
+      pointerInsideCanvas = false;
+      hoverLastX = null;
+      hoverLastY = null;
+      edgeTurnRate = 0;
+    };
+
+    const onCanvasHoverMove = (ev: PointerEvent) => {
+      if (document.pointerLockElement === inputEl) return;
+      if (dragId !== null) return; // drag handler handles look while dragging
+      const st = useWalkModeStore.getState();
+      if (!st.active || !st.freeLook || ev.altKey) {
+        hoverLastX = ev.clientX;
+        hoverLastY = ev.clientY;
+        edgeTurnRate = 0;
         return;
       }
+      pointerInsideCanvas = true;
+      if (hoverLastX !== null && hoverLastY !== null) {
+        const dx = ev.clientX - hoverLastX;
+        const dy = ev.clientY - hoverLastY;
+        if (Math.abs(dx) < 250 && Math.abs(dy) < 250 && (dx !== 0 || dy !== 0)) {
+          orientation = applyLookDelta(orientation, dx, dy);
+          applyPoseNow();
+        }
+      }
+      hoverLastX = ev.clientX;
+      hoverLastY = ev.clientY;
+
+      // Gentle edge-turn near outer 7% of viewport width so 360° turning works even without pointer lock
+      const rect = inputEl.getBoundingClientRect();
+      if (rect.width > 0) {
+        const u = (ev.clientX - rect.left) / rect.width;
+        if (u < EDGE_TURN_BAND) {
+          edgeTurnRate = -(EDGE_TURN_BAND - u) / EDGE_TURN_BAND;
+        } else if (u > 1 - EDGE_TURN_BAND) {
+          edgeTurnRate = (u - (1 - EDGE_TURN_BAND)) / EDGE_TURN_BAND;
+        } else {
+          edgeTurnRate = 0;
+        }
+      }
+    };
+
+    const onPointerDown = (ev: PointerEvent) => {
+      if (ev.button !== 0 && ev.button !== 2) return;
+      const st = useWalkModeStore.getState();
+      ev.stopPropagation();
+
+      if (ev.button === 2 && st.activeTool === "measure") {
+        st.clearMeasure();
+        return;
+      }
+
+      if (ev.button === 0) {
+        if (st.activeTool === "weld") {
+          lmbDown = true;
+        } else if (st.activeTool === "measure") {
+          handleMeasureClick(lastCrosshairHit);
+        } else if (st.activeTool === "inspect") {
+          handleInspectClick(lastCrosshairHit);
+        }
+      }
+
+      if (document.pointerLockElement === inputEl) return;
+
       dragId = ev.pointerId;
       downButton = ev.button;
-      startX = lastX = ev.clientX;
-      startY = lastY = ev.clientY;
+      startX = lastDragX = ev.clientX;
+      startY = lastDragY = ev.clientY;
       dragged = false;
       inputEl.setPointerCapture?.(ev.pointerId);
-      ev.stopPropagation();
     };
+
     const onPointerMove = (ev: PointerEvent) => {
       if (dragId === null || ev.pointerId !== dragId) return;
-      const dx = ev.clientX - lastX;
-      const dy = ev.clientY - lastY;
-      lastX = ev.clientX;
-      lastY = ev.clientY;
+      const dx = ev.clientX - lastDragX;
+      const dy = ev.clientY - lastDragY;
+      lastDragX = ev.clientX;
+      lastDragY = ev.clientY;
+      hoverLastX = ev.clientX;
+      hoverLastY = ev.clientY;
       if (!dragged && Math.hypot(ev.clientX - startX, ev.clientY - startY) >= CLICK_DRAG_EPSILON_PX) {
         dragged = true;
       }
@@ -663,34 +1185,54 @@ function bindWalkSession(vp: ViewportApi): () => void {
         applyPoseNow();
       }
     };
+
     const endDrag = (ev: PointerEvent) => {
+      if (ev.button === 0) lmbDown = false;
       if (dragId !== ev.pointerId) return;
       const wasCleanLeftClick = downButton === 0 && !dragged;
       dragId = null;
       downButton = -1;
       inputEl.releasePointerCapture?.(ev.pointerId);
       ev.stopPropagation();
-      if (wasCleanLeftClick && document.pointerLockElement !== inputEl) {
+      if (
+        wasCleanLeftClick &&
+        useWalkModeStore.getState().activeTool === "none" &&
+        document.pointerLockElement !== inputEl
+      ) {
         requestPointerLockSafe(inputEl);
       }
     };
+
+    const onLockedMouseUp = (ev: MouseEvent) => {
+      if (ev.button === 0) lmbDown = false;
+    };
+
     const onContextMenu = (ev: MouseEvent) => ev.preventDefault();
     const onClickCapture = (ev: MouseEvent) => {
       ev.stopPropagation();
       ev.preventDefault();
     };
+
+    inputEl.addEventListener("pointerenter", onPointerEnter);
+    inputEl.addEventListener("pointerleave", onPointerLeave);
+    inputEl.addEventListener("pointermove", onCanvasHoverMove);
     inputEl.addEventListener("pointerdown", onPointerDown, true);
     inputEl.addEventListener("click", onClickCapture, true);
     window.addEventListener("pointermove", onPointerMove, true);
     window.addEventListener("pointerup", endDrag, true);
     window.addEventListener("pointercancel", endDrag, true);
+    window.addEventListener("mouseup", onLockedMouseUp, true);
     inputEl.addEventListener("contextmenu", onContextMenu);
     releasePresses = () => {
+      inputEl.removeEventListener("pointerenter", onPointerEnter);
+      inputEl.removeEventListener("pointerleave", onPointerLeave);
+      inputEl.removeEventListener("pointermove", onCanvasHoverMove);
       inputEl.removeEventListener("pointerdown", onPointerDown, true);
       inputEl.removeEventListener("click", onClickCapture, true);
       window.removeEventListener("pointermove", onPointerMove, true);
       window.removeEventListener("pointerup", endDrag, true);
       window.removeEventListener("pointercancel", endDrag, true);
+      window.removeEventListener("mouseup", onLockedMouseUp, true);
       inputEl.removeEventListener("contextmenu", onContextMenu);
     };
   } else {
@@ -701,10 +1243,10 @@ function bindWalkSession(vp: ViewportApi): () => void {
   const onPointerLockChange = () => {
     const locked = !!inputEl && document.pointerLockElement === inputEl;
     useWalkModeStore.getState().setPointerLocked(locked);
+    if (locked) edgeTurnRate = 0;
   };
   const onMouseMove = (ev: MouseEvent) => {
     if (!inputEl || document.pointerLockElement !== inputEl) return;
-    // Ignore transient Chromium/WebView2 first-frame jump spikes on pointer lock acquisition.
     if (Math.abs(ev.movementX) > 350 || Math.abs(ev.movementY) > 350) return;
     if (ev.movementX === 0 && ev.movementY === 0) return;
     orientation = applyLookDelta(orientation, ev.movementX, ev.movementY);
@@ -734,6 +1276,8 @@ function bindWalkSession(vp: ViewportApi): () => void {
     if (rafId !== null) cancelAnimationFrame(rafId);
     unsubSessionStore();
     releasePresses();
+    toolsFx.dispose();
+    vp.overlays(WALK_MEASURE_OVERLAY).clear();
     window.removeEventListener("keydown", onKeyDown, true);
     window.removeEventListener("keyup", onKeyUp, true);
     window.removeEventListener("blur", onBlur);
@@ -744,8 +1288,6 @@ function bindWalkSession(vp: ViewportApi): () => void {
       document.exitPointerLock?.();
     }
     if (controls) controls.enabled = prevControlsEnabled;
-    // Restore a sensible orbit pivot ahead of the camera so orbiting immediately after exiting
-    // Walk mode doesn't spin around a 1 m-away point.
     const { forward } = walkBasis(orientation);
     const b = vp.modelBounds();
     const diag = b ? Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) : 10;

@@ -23,14 +23,18 @@ export interface WalkKeys {
   down?: boolean;
   sprint?: boolean;
   slow?: boolean;
+  crouch?: boolean;
 }
 
 export const MAX_PITCH = (89 * Math.PI) / 180;
 export const LOOK_DISTANCE = 1.0;
 export const SPRINT_FACTOR = 3.0;
 export const SLOW_FACTOR = 0.25;
+export const CROUCH_SPEED_FACTOR = 0.55;
 /** Default standing eye height above a surface (metres). */
 export const WALK_EYE_HEIGHT = 1.7;
+/** Crouched eye height (lets engineers duck under low overhead girders/piping). */
+export const WALK_CROUCH_EYE_HEIGHT = 1.05;
 /** Unreal-Engine-style character physics constants (SI units: metres, seconds). */
 export const WALK_GRAVITY = 9.81;
 export const WALK_JUMP_VELOCITY = 5.2;
@@ -60,6 +64,10 @@ export interface CharacterState {
   grounded: boolean;
   coyoteTimer: number;
   lastSafeFeet: Vec3;
+  /** Current smoothed eye height above feet (interpolates between standing 1.7 m and crouched 1.05 m). */
+  eyeHeight?: number;
+  /** True while actively crouched or kept crouched by a low overhead girder. */
+  crouching?: boolean;
 }
 
 export function createCharacterState(
@@ -79,6 +87,8 @@ export function createCharacterState(
     grounded,
     coyoteTimer: grounded ? WALK_COYOTE_TIME : 0,
     lastSafeFeet: [...feet],
+    eyeHeight: WALK_EYE_HEIGHT,
+    crouching: false,
   };
 }
 
@@ -411,7 +421,28 @@ export function stepCharacterWalk(
   let fy = state.feet[1];
   let fz = state.feet[2];
 
-  // 1) Horizontal movement + wall collision / sliding (2 passes handle interior corners smoothly).
+  // 0) Crouch state: stay crouched if the user holds crouch OR if a low overhead girder blocks standing up.
+  let wantCrouch = !!keys.crouch;
+  if (!wantCrouch && state.crouching) {
+    const standCheck = raycast(
+      [
+        fx + up[0] * (WALK_CROUCH_EYE_HEIGHT - 0.05),
+        fy + up[1] * (WALK_CROUCH_EYE_HEIGHT - 0.05),
+        fz + up[2] * (WALK_CROUCH_EYE_HEIGHT - 0.05),
+      ],
+      up,
+      WALK_EYE_HEIGHT - WALK_CROUCH_EYE_HEIGHT + 0.2,
+    );
+    if (standCheck) wantCrouch = true;
+  }
+  const prevEyeHeight = state.eyeHeight ?? WALK_EYE_HEIGHT;
+  const targetEyeHeight = wantCrouch ? WALK_CROUCH_EYE_HEIGHT : WALK_EYE_HEIGHT;
+  const blend = clampedDt > 0 ? Math.min(1, clampedDt * 14) : 1;
+  const eyeHeight = prevEyeHeight + (targetEyeHeight - prevEyeHeight) * blend;
+
+  // 1) Horizontal movement + wall/girder collision / sliding (2 passes handle interior corners smoothly).
+  //    Probes at 0.58 m (just above step-up height -> catches 0.60+ m deck girders),
+  //    1.05 m (waist/crouch head), and 1.65 m (standing head -> catches low overhead girders).
   const fInput = (keys.forward ? 1 : 0) - (keys.backward ? 1 : 0);
   const rInput = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
   let hx = horizForward[0] * fInput + right[0] * rInput;
@@ -420,13 +451,19 @@ export function stepCharacterWalk(
   const hMag = Math.hypot(hx, hy, hz);
 
   if (hMag > 1e-9 && clampedDt > 0) {
-    const mult = keys.sprint ? SPRINT_FACTOR : keys.slow ? SLOW_FACTOR : 1.0;
+    const mult = wantCrouch
+      ? CROUCH_SPEED_FACTOR
+      : keys.sprint
+        ? SPRINT_FACTOR
+        : keys.slow
+          ? SLOW_FACTOR
+          : 1.0;
     const totalDist = speed * mult * clampedDt;
     let remX = (hx / hMag) * totalDist;
     let remY = (hy / hMag) * totalDist;
     let remZ = (hz / hMag) * totalDist;
 
-    const wallProbeHeights = [0.75, 1.35];
+    const wallProbeHeights = wantCrouch ? [0.58, 1.05] : [0.58, 1.05, 1.65];
     for (let pass = 0; pass < 2; pass++) {
       const remDist = Math.hypot(remX, remY, remZ);
       if (remDist < 1e-5) break;
@@ -516,9 +553,9 @@ export function stepCharacterWalk(
   // 4) Vertical travel: ceiling bump when rising, swept ground cast when standing/falling.
   if (dyUp > 0) {
     const headBase: Vec3 = [
-      fx + up[0] * (WALK_EYE_HEIGHT - 0.1),
-      fy + up[1] * (WALK_EYE_HEIGHT - 0.1),
-      fz + up[2] * (WALK_EYE_HEIGHT - 0.1),
+      fx + up[0] * (eyeHeight - 0.1),
+      fy + up[1] * (eyeHeight - 0.1),
+      fz + up[2] * (eyeHeight - 0.1),
     ];
     const ceilHit = raycast(headBase, up, dyUp + 0.25);
     if (ceilHit) {
@@ -598,9 +635,9 @@ export function stepCharacterWalk(
 
   const nextFeet: Vec3 = [fx, fy, fz];
   const eye: Vec3 = [
-    fx + up[0] * WALK_EYE_HEIGHT,
-    fy + up[1] * WALK_EYE_HEIGHT,
-    fz + up[2] * WALK_EYE_HEIGHT,
+    fx + up[0] * eyeHeight,
+    fy + up[1] * eyeHeight,
+    fz + up[2] * eyeHeight,
   ];
   const target: Vec3 = [
     eye[0] + forward[0] * LOOK_DISTANCE,
@@ -615,11 +652,30 @@ export function stepCharacterWalk(
       grounded,
       coyoteTimer,
       lastSafeFeet,
+      eyeHeight,
+      crouching: wantCrouch,
     },
     eye,
     target,
     jumped,
   };
+}
+
+/** Measure vertical headroom (metres) directly above `feet` up to `maxDist`, or null if open sky. */
+export function measureHeadroom(
+  feet: readonly [number, number, number],
+  upVec: readonly [number, number, number],
+  raycast: WalkRaycastFn,
+  maxDist = 15,
+): number | null {
+  const up = normalize(upVec);
+  const startOffset = 0.25;
+  const hit = raycast(
+    [feet[0] + up[0] * startOffset, feet[1] + up[1] * startOffset, feet[2] + up[2] * startOffset],
+    up,
+    Math.max(0.1, maxDist - startOffset),
+  );
+  return hit ? hit.distance + startOffset : null;
 }
 
 /**

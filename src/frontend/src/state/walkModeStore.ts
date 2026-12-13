@@ -13,6 +13,30 @@ export const MAX_WALK_SPEED = 100.0;
 
 export type WalkNavigationMode = "walk" | "fly";
 
+/** First-person engineer toolbelt selection while in Walk mode. */
+export type WalkTool = "none" | "inspect" | "measure" | "weld";
+
+/** Live member/surface info under the first-person crosshair. */
+export interface WalkTargetInfo {
+  distance: number;
+  point: [number, number, number];
+  name: string | null;
+  type: string | null;
+  section: string | null;
+  material: string | null;
+  thickness: string | null;
+  massKg: number | null;
+}
+
+/** 2-point laser tape measure readout in Walk mode. */
+export interface WalkMeasureState {
+  pointA: [number, number, number] | null;
+  pointB: [number, number, number] | null;
+  distance: number | null;
+  horizontal: number | null;
+  vertical: number | null;
+}
+
 export function clampWalkSpeed(speed: number): number {
   if (!Number.isFinite(speed)) return DEFAULT_WALK_SPEED;
   return Math.min(MAX_WALK_SPEED, Math.max(MIN_WALK_SPEED, speed));
@@ -40,6 +64,24 @@ export interface WalkModeState {
   active: boolean;
   /** Physics navigation mode: "walk" (gravity, floor standing, jump, wall slide) or "fly" (free 3D). */
   navigationMode: WalkNavigationMode;
+  /** Active first-person engineer tool (1=none/walk, 2=inspect, 3=measure, 4=weld torch). */
+  activeTool: WalkTool;
+  /** True while the first-person hard-hat headlamp spotlight is on (toggle with H). */
+  headlampOn: boolean;
+  /** True when the mouse automatically steers the camera over the 3D view even without Pointer Lock. */
+  freeLook: boolean;
+  /** True while the character is crouched (C / Ctrl or ducking under a low girder). */
+  crouching: boolean;
+  /** Vertical headroom clearance (metres) directly above the engineer's feet, or null if open sky. */
+  headroom: number | null;
+  /** Live member/surface under the crosshair when Inspect/Measure/Weld is active. */
+  hudTarget: WalkTargetInfo | null;
+  /** Active 2-point laser measurement state. */
+  measure: WalkMeasureState;
+  /** Number of weld bead strokes laid in the current walk session. */
+  weldBeadCount: number;
+  /** Monotonic counter bumped when the user clicks Clear Welds. */
+  clearWeldsVersion: number;
   /** True while the character is standing on a walkable surface in "walk" mode. */
   grounded: boolean;
   /** True when the character has fallen well below the model bounds (prompts R to respawn / F to fly). */
@@ -71,14 +113,39 @@ export interface WalkModeState {
   setSpeed: (speed: number) => void;
   setNavigationMode: (mode: WalkNavigationMode) => void;
   toggleNavigationMode: () => void;
-  setPhysicsStatus: (grounded: boolean, fellOff: boolean) => void;
+  setActiveTool: (tool: WalkTool) => void;
+  toggleHeadlamp: () => void;
+  setFreeLook: (freeLook: boolean) => void;
+  setPhysicsStatus: (grounded: boolean, fellOff: boolean, crouching?: boolean, headroom?: number | null) => void;
+  setHudTarget: (target: WalkTargetInfo | null) => void;
+  setMeasure: (measure: WalkMeasureState) => void;
+  clearMeasure: () => void;
+  setWeldBeadCount: (count: number) => void;
+  requestClearWelds: () => void;
   setPointerLocked: (locked: boolean) => void;
   setPegmanDrag: (drag: PegmanDragState | null) => void;
 }
 
+const EMPTY_MEASURE: WalkMeasureState = {
+  pointA: null,
+  pointB: null,
+  distance: null,
+  horizontal: null,
+  vertical: null,
+};
+
 export const useWalkModeStore = create<WalkModeState>((set, get) => ({
   active: false,
   navigationMode: "walk",
+  activeTool: "none",
+  headlampOn: false,
+  freeLook: true,
+  crouching: false,
+  headroom: null,
+  hudTarget: null,
+  measure: EMPTY_MEASURE,
+  weldBeadCount: 0,
+  clearWeldsVersion: 0,
   grounded: false,
   fellOff: false,
   speed: DEFAULT_WALK_SPEED,
@@ -98,6 +165,11 @@ export const useWalkModeStore = create<WalkModeState>((set, get) => ({
       navigationMode,
       grounded: false,
       fellOff: false,
+      crouching: false,
+      headroom: null,
+      hudTarget: null,
+      measure: EMPTY_MEASURE,
+      weldBeadCount: 0,
       speed: initialSpeed !== undefined ? clampWalkSpeed(initialSpeed) : get().speed,
       pointerLocked: false,
       restoreOrthoOnExit: wasOrtho,
@@ -118,6 +190,8 @@ export const useWalkModeStore = create<WalkModeState>((set, get) => ({
       navigationMode: mode,
       grounded: false,
       fellOff: false,
+      crouching: false,
+      headroom: null,
       speed: options?.initialSpeed !== undefined ? clampWalkSpeed(options.initialSpeed) : s.speed,
       pointerLocked: false,
       restoreOrthoOnExit,
@@ -141,8 +215,15 @@ export const useWalkModeStore = create<WalkModeState>((set, get) => ({
     if (!s.active) return;
     set({
       active: false,
+      activeTool: "none",
+      headlampOn: false,
       grounded: false,
       fellOff: false,
+      crouching: false,
+      headroom: null,
+      hudTarget: null,
+      measure: EMPTY_MEASURE,
+      weldBeadCount: 0,
       pointerLocked: false,
       restoreOrthoOnExit: false,
       pendingPose: null,
@@ -165,8 +246,28 @@ export const useWalkModeStore = create<WalkModeState>((set, get) => ({
     const cur = get().navigationMode;
     get().setNavigationMode(cur === "walk" ? "fly" : "walk");
   },
-  setPhysicsStatus: (grounded, fellOff) =>
-    set((s) => (s.grounded === grounded && s.fellOff === fellOff ? s : { grounded, fellOff })),
+  setActiveTool: (activeTool) =>
+    set((s) => ({
+      activeTool,
+      hudTarget: activeTool === "none" ? null : s.hudTarget,
+    })),
+  toggleHeadlamp: () => set((s) => ({ headlampOn: !s.headlampOn })),
+  setFreeLook: (freeLook) => set({ freeLook }),
+  setPhysicsStatus: (grounded, fellOff, crouching = false, headroom = null) =>
+    set((s) =>
+      s.grounded === grounded &&
+      s.fellOff === fellOff &&
+      s.crouching === crouching &&
+      s.headroom === headroom
+        ? s
+        : { grounded, fellOff, crouching, headroom },
+    ),
+  setHudTarget: (hudTarget) => set({ hudTarget }),
+  setMeasure: (measure) => set({ measure }),
+  clearMeasure: () => set({ measure: EMPTY_MEASURE }),
+  setWeldBeadCount: (weldBeadCount) =>
+    set((s) => (s.weldBeadCount === weldBeadCount ? s : { weldBeadCount })),
+  requestClearWelds: () => set((s) => ({ clearWeldsVersion: s.clearWeldsVersion + 1, weldBeadCount: 0 })),
   setPointerLocked: (pointerLocked) => set({ pointerLocked }),
   setPegmanDrag: (pegmanDrag) => set({ pegmanDrag }),
 }));

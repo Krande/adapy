@@ -15,7 +15,7 @@ import { getViewerRuntime } from "@/state/viewerRuntime";
 import { rangeBounds } from "@/utils/bboxSelection/rangeBounds";
 import type { CustomBatchedMesh } from "@/utils/mesh_select/CustomBatchedMesh";
 import { isBatched } from "@/utils/scene/meshLookup";
-import type { WorldRayHit } from "./viewportApi";
+import type { ObjectRef, WorldRayHit } from "./viewportApi";
 
 type Point3 = readonly [number, number, number];
 
@@ -179,7 +179,11 @@ export function raycastThreeWorld(
   let hitNx = 0;
   let hitNy = 0;
   let hitNz = 1;
+  let hitRef: ObjectRef | undefined = undefined;
   let found = false;
+
+  let curModelKey: string | undefined = undefined;
+  let curRangeId: string | undefined = undefined;
 
   const testTriangle = (
     ax: number,
@@ -246,6 +250,8 @@ export function raycastThreeWorld(
     hitNx = nx;
     hitNy = ny;
     hitNz = nz;
+    hitRef =
+      curModelKey && curRangeId ? { model: curModelKey, id: curRangeId } : undefined;
     found = true;
   };
 
@@ -268,9 +274,12 @@ export function raycastThreeWorld(
       const idx = index.array;
       const nRanges = rb.ids.length;
       const bounds = rb.bounds;
+      curModelKey =
+        bm.unique_key ?? (bm.userData?.unique_hash as string | undefined);
 
       for (let r = 0; r < nRanges; r++) {
-        if (hidden.size > 0 && hidden.has(rb.ids[r])) continue;
+        const rid = rb.ids[r];
+        if (hidden.size > 0 && hidden.has(rid)) continue;
         const bo = r * 6;
         const bMinX = bounds[bo];
         if (!Number.isFinite(bMinX)) continue;
@@ -291,6 +300,7 @@ export function raycastThreeWorld(
         );
         if (hitBox < 0 || hitBox >= bestT) continue;
 
+        curRangeId = rid;
         const start = rb.starts[r];
         const end = start + rb.counts[r];
         for (let i = start; i + 2 < end; i += 3) {
@@ -309,8 +319,13 @@ export function raycastThreeWorld(
           testTriangle(ax, ay, az, bx, by, bz, cx, cy, cz);
         }
       }
+      curModelKey = undefined;
+      curRangeId = undefined;
       continue;
     }
+
+    curModelKey = undefined;
+    curRangeId = undefined;
 
     // Plain THREE.Mesh (non-batched GLB meshes or cell-builder boxes)
     if (!geom.boundingBox) geom.computeBoundingBox();
@@ -404,6 +419,7 @@ export function raycastThreeWorld(
     distance: bestT,
     point: [ox + dx * bestT, oy + dy * bestT, oz + dz * bestT],
     normal: [hitNx, hitNy, hitNz],
+    ...(hitRef ? { ref: hitRef } : {}),
   };
 }
 

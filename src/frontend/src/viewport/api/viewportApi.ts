@@ -302,6 +302,8 @@ export interface WorldRayHit {
     distance: number;
     point: Point3;
     normal: Point3;
+    /** Owning model/object draw-range when the hit landed on a batched model mesh. */
+    ref?: ObjectRef;
 }
 
 let active: ViewportApi | null = null;

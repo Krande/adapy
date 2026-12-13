@@ -8,6 +8,7 @@ import {
   isFellBelowBounds,
   LOOK_DISTANCE,
   MAX_PITCH,
+  measureHeadroom,
   pegmanDropOverlayGeometry,
   pegmanDropPose,
   pickWalkSpawnPose,
@@ -15,11 +16,13 @@ import {
   stepCharacterWalk,
   stepWalkPose,
   WALK_CAPSULE_RADIUS,
+  WALK_CROUCH_EYE_HEIGHT,
   WALK_EYE_HEIGHT,
   walkBasis,
   type WalkRayHit,
   type WalkRaycastFn,
 } from "@/utils/camera/walkController";
+import { weldCoolingColor } from "@/viewport/api/threeWalkTools";
 import { useWalkModeStore } from "@/state/walkModeStore";
 import { useProjectionStore } from "@/state/projectionStore";
 import { downloadBasename } from "@/services/compute/proceduralIo";
@@ -283,4 +286,61 @@ test("pegmanDropPose nudges feet off a vertical wall normal and isFellBelowBound
 
   assert.equal(isFellBelowBounds([0, 0, -5], [0, 0, 1], [0, 0, 0, 10, 10, 10], 20), false);
   assert.equal(isFellBelowBounds([0, 0, -25], [0, 0, 1], [0, 0, 0, 10, 10, 10], 20), true);
+});
+
+test("stepCharacterWalk blocks 0.65 m deck girder, blocks standing under 1.55 m overhead beam, and allows crouching underneath", () => {
+  // Deck at z = 0; 0.65 m tall girder at x = 2.0 (z in [0, 0.65]); low overhead beam at x = -2.0 (z in [1.45, 2.2])
+  const raycast = makeWorldRaycast({
+    decks: [
+      { minX: -10, maxX: 10, minY: -10, maxY: 10, z: 0 },
+      { minX: -3.5, maxX: -1.5, minY: -10, maxY: 10, z: 1.45 }, // soffit of overhead girder
+    ],
+    wallsX: [
+      { x: 2.0, minY: -10, maxY: 10, minZ: 0, maxZ: 0.65 },
+      { x: -2.0, minY: -10, maxY: 10, minZ: 1.45, maxZ: 2.2 },
+    ],
+  });
+
+  // 1) Walking toward the 0.65 m deck girder at x = 2.0 -> blocked at 0.58 m probe
+  const oPlusX = poseToWalkOrientation([0.5, 0, WALK_EYE_HEIGHT], [3.0, 0, WALK_EYE_HEIGHT], [0, 0, 1]);
+  let st = createCharacterState([0.5, 0, WALK_EYE_HEIGHT], [0, 0, 1], true);
+  for (let i = 0; i < 40; i++) {
+    st = stepCharacterWalk(st, oPlusX, { forward: true }, false, 1 / 60, 5.0, raycast).state;
+  }
+  assert.ok(st.feet[0] <= 2.0 - WALK_CAPSULE_RADIUS + 1e-2, `walked through 0.65 m girder: x=${st.feet[0]}`);
+
+  // 2) Walking standing toward the 1.45 m overhead beam at x = -2.0 -> blocked at 1.65 m head probe
+  const oMinusX = poseToWalkOrientation([-0.5, 0, WALK_EYE_HEIGHT], [-4.0, 0, WALK_EYE_HEIGHT], [0, 0, 1]);
+  st = createCharacterState([-0.5, 0, WALK_EYE_HEIGHT], [0, 0, 1], true);
+  for (let i = 0; i < 40; i++) {
+    st = stepCharacterWalk(st, oMinusX, { forward: true }, false, 1 / 60, 5.0, raycast).state;
+  }
+  assert.ok(st.feet[0] >= -2.0 + WALK_CAPSULE_RADIUS - 1e-2, `walked standing through 1.45 m overhead beam: x=${st.feet[0]}`);
+
+  // 3) Crouching passes cleanly underneath the 1.45 m overhead beam and stays crouched beneath its soffit
+  for (let i = 0; i < 25; i++) {
+    st = stepCharacterWalk(st, oMinusX, { forward: true, crouch: true }, false, 1 / 60, 5.0, raycast).state;
+  }
+  assert.ok(st.feet[0] < -2.3, `expected to duck under overhead beam, got x=${st.feet[0]}`);
+  assert.ok((st.eyeHeight ?? WALK_EYE_HEIGHT) < WALK_CROUCH_EYE_HEIGHT + 0.05);
+
+  // Releasing crouch while directly under the 1.45 m soffit keeps crouching automatically!
+  const underSoffit = stepCharacterWalk(st, oMinusX, { crouch: false }, false, 1 / 60, 5.0, raycast).state;
+  assert.equal(underSoffit.crouching, true);
+
+  // measureHeadroom reports 1.45 m under the soffit and null in open sky
+  const hrUnder = measureHeadroom([-2.5, 0, 0], [0, 0, 1], raycast);
+  assert.ok(hrUnder !== null && Math.abs(hrUnder - 1.45) < 1e-4);
+  assert.equal(measureHeadroom([0, 0, 0], [0, 0, 1], raycast), null);
+});
+
+test("weldCoolingColor transitions smoothly from white-hot molten through orange/red to dark cooled weld metal", () => {
+  const hot = weldCoolingColor(0);
+  const orange = weldCoolingColor(0.2);
+  const red = weldCoolingColor(0.5);
+  const cool = weldCoolingColor(1.0);
+  assert.ok(hot[0] > 0.95 && hot[1] > 0.9 && hot[2] > 0.7); // incandescent white-yellow
+  assert.ok(orange[0] > 0.95 && orange[1] < 0.7 && orange[2] < 0.2); // molten orange
+  assert.ok(red[0] > 0.5 && red[1] < 0.2 && red[2] < 0.1); // cherry red
+  assert.ok(cool[0] < 0.35 && cool[1] < 0.35 && cool[2] < 0.35); // dark cooled weld slag
 });
