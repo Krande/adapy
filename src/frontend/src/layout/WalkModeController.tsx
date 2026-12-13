@@ -48,6 +48,7 @@ import {
 } from "@/viewport/api/viewportApi";
 import { viewportInputElement } from "@/viewport/input";
 import { registerViewportOverlay, unregisterViewportOverlay } from "./viewportOverlays";
+import { setWalkMinimapPose, WalkMinimap } from "./WalkMinimap";
 
 const WALK_HUD_ID = "core:walk-mode-hud";
 const WALK_MEASURE_OVERLAY = "core:walk-measure";
@@ -320,7 +321,10 @@ const WalkViewportOverlays: React.FC = () => {
             <circle cx="620" cy="54" r="7" fill="#1e293b" stroke="#475569" strokeWidth="1.5" />
           </svg>
 
-          {/* Auto-darkening LCD optical filter tint */}
+          {/* Auto-darkening LCD optical filter tint:
+              Idle: Shade 3 light optical green so you can line up the torch.
+              Arc struck: Shade 11-12 deep dark surround (~91% dark) with a crisp optical window
+              right around the bright weld puddle so fine bead/joint details pop clearly! */}
           <div
             style={{
               left: "11.5%",
@@ -329,15 +333,17 @@ const WalkViewportOverlays: React.FC = () => {
               bottom: "17.5%",
               borderRadius: "28px",
               background: arcActive
-                ? `radial-gradient(circle at center, rgba(160, 235, 210, 0.08) 0%, ${visorShadeBg} 48%, rgba(2, 16, 10, 0.78) 100%)`
-                : `linear-gradient(155deg, rgba(180,255,220,0.07) 0%, ${visorShadeBg} 38%, rgba(8,36,22,0.26) 100%)`,
-              transition: arcActive ? "background 45ms ease-out" : "background 260ms ease-in",
-              boxShadow: "inset 0 0 42px rgba(0,0,0,0.55)",
+                ? "radial-gradient(circle at center, rgba(12, 46, 26, 0.14) 0%, rgba(4, 24, 13, 0.42) 13%, rgba(1, 14, 7, 0.86) 28%, rgba(1, 9, 4, 0.93) 55%, rgba(0, 5, 2, 0.96) 100%)"
+                : `linear-gradient(155deg, rgba(180,255,220,0.06) 0%, ${visorShadeBg} 38%, rgba(8,36,22,0.28) 100%)`,
+              transition: arcActive ? "background 40ms ease-out" : "background 280ms ease-in",
+              boxShadow: arcActive
+                ? "inset 0 0 90px rgba(0,0,0,0.92)"
+                : "inset 0 0 42px rgba(0,0,0,0.55)",
             }}
             className="absolute border border-emerald-400/15"
           >
             {/* Subtle digital auto-darkening visor readout */}
-            <div className="absolute right-4 bottom-3 flex items-center gap-2 rounded-sm bg-black/55 px-2 py-0.5 font-mono text-[10px] tracking-wider text-emerald-300/90 border border-emerald-500/30">
+            <div className="absolute right-4 bottom-3 flex items-center gap-2 rounded-sm bg-black/70 px-2 py-0.5 font-mono text-[10px] tracking-wider text-emerald-300/95 border border-emerald-500/35">
               <span
                 className={
                   "inline-block h-1.5 w-1.5 rounded-full " +
@@ -346,7 +352,7 @@ const WalkViewportOverlays: React.FC = () => {
               />
               <span>
                 {arcActive
-                  ? "SHADE 11 · ARC"
+                  ? "SHADE 12 · ARC DETAIL"
                   : activeTool === "grind"
                     ? "SHADE 3 · GRIND"
                     : "SHADE 3 · READY"}
@@ -355,6 +361,9 @@ const WalkViewportOverlays: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Lower-left 2D Street-View Plan & Elevation Minimap */}
+      <WalkMinimap />
 
       {/* Exact 3D-viewport-centered crosshair reticle */}
       <div
@@ -692,9 +701,27 @@ const WalkModeHud: React.FC = () => {
           Lamp (H)
         </button>
 
+        {/* Clickable Mouse-look / Drag-look toggle so user never gets stuck in Drag mode */}
+        <button
+          type="button"
+          className={
+            "rounded-sm border px-1.5 py-0.5 text-[10px] transition-colors " +
+            (freeLook
+              ? "border-sky-400/60 bg-sky-500/20 text-sky-200 font-medium"
+              : "border-amber-400/60 bg-amber-500/20 text-amber-200 font-medium")
+          }
+          onClick={() => {
+            focusViewportInput(activeViewport());
+            useWalkModeStore.getState().setFreeLook(!freeLook);
+          }}
+          title="Toggle Mouse look vs Drag look (M) — hold Alt anytime to pause Mouse look"
+        >
+          {freeLook ? "Mouse look (M)" : "Drag look (M)"}
+        </button>
+
         <span className="opacity-75 text-[10px]">
-          WASD · {isWalk ? "Space jump · C crouch" : "E/Q up/down · Space walk"} · Shift sprint ·{" "}
-          {speed.toFixed(1)} m/s · {freeLook ? "Mouse look (Alt pause)" : "Drag look"}
+          WASD · {isWalk ? "Space jump · C/Ctrl crouch" : "E/Q up/down · Space walk"} · Shift run ·{" "}
+          {speed.toFixed(1)} m/s
         </span>
 
         <button
@@ -846,7 +873,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
     const pose = vp.cameraPose();
     const fovRad = ((pose?.fovDeg ?? 50) * Math.PI) / 180;
     const h = Math.max(300, inputEl?.clientHeight ?? 650);
-    return (fovRad / h) * 1.15;
+    return fovRad / h;
   };
   const syncCursorStyle = () => {
     if (!inputEl) return;
@@ -1006,6 +1033,15 @@ function bindWalkSession(vp: ViewportApi): () => void {
 
     // Crosshair raycast for Inspect / Measure / Weld / Grind tools
     const { forward, right, up } = walkBasis(orientation);
+    // Keep the lower-left 2D Street-View minimap in lockstep without React re-renders
+    setWalkMinimapPose({
+      feet: [character.feet[0], character.feet[1], character.feet[2]],
+      forward,
+      up,
+      crouching: !!character.crouching,
+      flying: st.navigationMode === "fly",
+    });
+
     const needAimRay = st.activeTool !== "none" && vp.raycastWorld;
     let aimHit: WorldRayHit | null = null;
     if (needAimRay) {
@@ -1025,6 +1061,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
       up,
       activeTool: st.activeTool,
       headlampOn: st.headlampOn,
+      weldingMaskOn: st.weldingMaskOn,
       welding: st.activeTool === "weld" && lmbDown,
       grinding: st.activeTool === "grind" && lmbDown,
       aimHit,
@@ -1218,12 +1255,30 @@ function bindWalkSession(vp: ViewportApi): () => void {
     }
   };
 
+  const WALK_CTRL_ALLOWED_CODES = new Set([
+    "KeyW",
+    "KeyA",
+    "KeyS",
+    "KeyD",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "Space",
+    "KeyC",
+    "ShiftLeft",
+    "ShiftRight",
+    "ControlLeft",
+    "ControlRight",
+  ]);
+
   const onKeyDown = (ev: KeyboardEvent) => {
     if (!useWalkModeStore.getState().active) return;
     if (isTextEntry(ev.target)) return;
     if (ev.metaKey) return;
-    // Allow plain Ctrl to crouch in walk mode, while letting Ctrl+combo shortcuts pass through.
-    if (ev.ctrlKey && ev.code !== "ControlLeft" && ev.code !== "ControlRight") return;
+    // Allow Ctrl-crouch + WASD/Space/Shift (and block browser Ctrl+W!), while letting unrelated
+    // Ctrl shortcuts (e.g. Ctrl+Z) pass through.
+    if (ev.ctrlKey && !WALK_CTRL_ALLOWED_CODES.has(ev.code)) return;
 
     const consumeKey = () => {
       ev.preventDefault();
@@ -1381,6 +1436,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
 
     const onPointerEnter = (ev: PointerEvent) => {
       pointerInsideCanvas = true;
+      keys.slow = ev.altKey;
       hoverLastX = ev.clientX;
       hoverLastY = ev.clientY;
       edgeTurnRate = 0;
@@ -1397,6 +1453,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
     const onCanvasHoverMove = (ev: PointerEvent) => {
       if (document.pointerLockElement === inputEl) return;
       if (dragId !== null) return; // drag handler handles look while dragging
+      keys.slow = ev.altKey;
       const st = useWalkModeStore.getState();
       if (!st.active || !st.freeLook || ev.altKey) {
         hoverLastX = ev.clientX;
@@ -1577,6 +1634,7 @@ function bindWalkSession(vp: ViewportApi): () => void {
     unsubSessionStore();
     releasePresses();
     toolsFx.dispose();
+    setWalkMinimapPose(null);
     vp.overlays(WALK_MEASURE_OVERLAY).clear();
     window.removeEventListener("keydown", onKeyDown, true);
     window.removeEventListener("keyup", onKeyUp, true);

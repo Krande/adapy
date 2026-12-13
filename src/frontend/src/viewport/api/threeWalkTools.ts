@@ -19,51 +19,150 @@ import { getViewerRuntime } from "@/state/viewerRuntime";
 import type { WalkTargetInfo, WalkTool } from "@/state/walkModeStore";
 import type { Vec3 } from "@/utils/camera/walkController";
 import {
-  addWalkCutHole,
-  clearWalkCutHoles,
-  getWalkCutHoles,
+  addWalkCutBox,
+  clearWalkCutBoxes,
+  getWalkCutBoxes,
   MAX_WALK_CUT_HOLES,
 } from "./threeWalkCollision";
 import type { WorldRayHit } from "./viewportApi";
 
 export const WELD_REACH_METERS = 3.5;
 export const GRIND_REACH_METERS = 3.2;
-export const GRIND_CUT_RADIUS = 0.58;
+/** Half-extents (width/2, height/2, depth/2) of each straight rectangular grinder cut (metres). */
+export const GRIND_CUT_HALF_EXTENTS: readonly [number, number, number] = [0.48, 0.58, 0.35];
 const GRIND_CUT_HOLD_S = 0.2;
-const GRIND_MIN_SPACING = 0.36;
+const GRIND_MIN_SPACING = 0.38;
 const CUT_EDGE_COOL_S = 5.5;
 
-// Shared uniforms for real-time non-destructive Angle Grinder cut openings across all patched model materials.
+// Shared uniforms for real-time non-destructive straight rectangular Angle Grinder cuts
+// across all patched model solid materials AND black edge-line ShaderMaterials.
 const sharedCutUniforms = {
   uAdaWalkCutCount: { value: 0 },
-  uAdaWalkCutHoles: {
-    value: Array.from({ length: MAX_WALK_CUT_HOLES }, () => new THREE.Vector4(0, 0, 0, 0)),
+  uAdaWalkCutCenter: {
+    value: Array.from({ length: MAX_WALK_CUT_HOLES }, () => new THREE.Vector3()),
+  },
+  uAdaWalkCutU: {
+    value: Array.from({ length: MAX_WALK_CUT_HOLES }, () => new THREE.Vector3(1, 0, 0)),
+  },
+  uAdaWalkCutV: {
+    value: Array.from({ length: MAX_WALK_CUT_HOLES }, () => new THREE.Vector3(0, 0, 1)),
+  },
+  uAdaWalkCutN: {
+    value: Array.from({ length: MAX_WALK_CUT_HOLES }, () => new THREE.Vector3(0, 1, 0)),
+  },
+  uAdaWalkCutHalf: {
+    value: Array.from({ length: MAX_WALK_CUT_HOLES }, () => new THREE.Vector3()),
   },
   uAdaWalkCutHeat: {
     value: new Float32Array(MAX_WALK_CUT_HOLES),
   },
 };
 
-function patchMaterialForWalkCuts(mat: THREE.Material): void {
-  if (!mat || !mat.visible || mat.userData?.__adaWalkCutPatched) return;
-  // Only patch standard Three.js mesh materials that include the standard shader chunks.
+const CUT_BOX_UNIFORM_DECLS = `
+varying vec3 vAdaWalkWorldPos;
+uniform int uAdaWalkCutCount;
+uniform vec3 uAdaWalkCutCenter[${MAX_WALK_CUT_HOLES}];
+uniform vec3 uAdaWalkCutU[${MAX_WALK_CUT_HOLES}];
+uniform vec3 uAdaWalkCutV[${MAX_WALK_CUT_HOLES}];
+uniform vec3 uAdaWalkCutN[${MAX_WALK_CUT_HOLES}];
+uniform vec3 uAdaWalkCutHalf[${MAX_WALK_CUT_HOLES}];
+uniform float uAdaWalkCutHeat[${MAX_WALK_CUT_HOLES}];`;
+
+const CUT_BOX_SDF_FRAG = `
+float adaWalkCutGlow = 0.0;
+for (int i = 0; i < ${MAX_WALK_CUT_HOLES}; i++) {
+  if (i >= uAdaWalkCutCount) break;
+  vec3 rel = vAdaWalkWorldPos - uAdaWalkCutCenter[i];
+  vec3 h = uAdaWalkCutHalf[i];
+  float du = abs(dot(rel, uAdaWalkCutU[i])) - h.x;
+  float dv = abs(dot(rel, uAdaWalkCutV[i])) - h.y;
+  float dn = abs(dot(rel, uAdaWalkCutN[i])) - h.z;
+  float d = max(max(du, dv), dn);
+  if (d < 0.0) discard;
+  if (d < 0.045) {
+    float edge = 1.0 - (d / 0.045);
+    adaWalkCutGlow = max(adaWalkCutGlow, edge * (0.24 + 0.76 * uAdaWalkCutHeat[i]));
+  }
+}`;
+
+const CUT_BOX_DISCARD_ONLY_FRAG = `
+for (int i = 0; i < ${MAX_WALK_CUT_HOLES}; i++) {
+  if (i >= uAdaWalkCutCount) break;
+  vec3 rel = vAdaWalkWorldPos - uAdaWalkCutCenter[i];
+  vec3 h = uAdaWalkCutHalf[i];
+  float du = abs(dot(rel, uAdaWalkCutU[i])) - h.x;
+  float dv = abs(dot(rel, uAdaWalkCutV[i])) - h.y;
+  float dn = abs(dot(rel, uAdaWalkCutN[i])) - h.z;
+  if (max(max(du, dv), dn) < 0.012) discard;
+}`;
+
+function attachCutUniforms(target: Record<string, THREE.IUniform>): void {
+  target.uAdaWalkCutCount = sharedCutUniforms.uAdaWalkCutCount;
+  target.uAdaWalkCutCenter = sharedCutUniforms.uAdaWalkCutCenter;
+  target.uAdaWalkCutU = sharedCutUniforms.uAdaWalkCutU;
+  target.uAdaWalkCutV = sharedCutUniforms.uAdaWalkCutV;
+  target.uAdaWalkCutN = sharedCutUniforms.uAdaWalkCutN;
+  target.uAdaWalkCutHalf = sharedCutUniforms.uAdaWalkCutHalf;
+  target.uAdaWalkCutHeat = sharedCutUniforms.uAdaWalkCutHeat;
+}
+
+function patchMaterialForWalkCuts(mat: THREE.Material, isLine = false): void {
+  if (!mat || !mat.visible || mat.userData?.__adaWalkCutBoxPatched) return;
+
+  // Custom ShaderMaterial (e.g. CustomBatchedMesh black edge-line overlay in EdgeShaderHelper.ts)
+  if (mat instanceof THREE.ShaderMaterial) {
+    if (
+      typeof mat.vertexShader === "string" &&
+      typeof mat.fragmentShader === "string" &&
+      mat.fragmentShader.includes("#include <clipping_planes_fragment>") &&
+      mat.vertexShader.includes("void main()")
+    ) {
+      mat.userData.__adaWalkCutBoxPatched = true;
+      attachCutUniforms(mat.uniforms);
+      if (!mat.vertexShader.includes("vAdaWalkWorldPos")) {
+        mat.vertexShader = mat.vertexShader
+          .replace(
+            "#include <clipping_planes_pars_vertex>",
+            "#include <clipping_planes_pars_vertex>\nvarying vec3 vAdaWalkWorldPos;",
+          )
+          .replace(
+            "#include <clipping_planes_vertex>",
+            "#include <clipping_planes_vertex>\nvAdaWalkWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;",
+          );
+      }
+      if (!mat.fragmentShader.includes("uAdaWalkCutCount")) {
+        mat.fragmentShader = mat.fragmentShader
+          .replace(
+            "#include <clipping_planes_pars_fragment>",
+            `#include <clipping_planes_pars_fragment>${CUT_BOX_UNIFORM_DECLS}`,
+          )
+          .replace(
+            "#include <clipping_planes_fragment>",
+            `#include <clipping_planes_fragment>${CUT_BOX_DISCARD_ONLY_FRAG}`,
+          );
+      }
+      mat.needsUpdate = true;
+    }
+    return;
+  }
+
+  // Standard Three.js mesh & line materials
   if (
     !(mat instanceof THREE.MeshStandardMaterial) &&
     !(mat instanceof THREE.MeshLambertMaterial) &&
     !(mat instanceof THREE.MeshBasicMaterial) &&
-    !(mat instanceof THREE.MeshPhongMaterial)
+    !(mat instanceof THREE.MeshPhongMaterial) &&
+    !(mat instanceof THREE.LineBasicMaterial)
   ) {
     return;
   }
-  mat.userData.__adaWalkCutPatched = true;
+  mat.userData.__adaWalkCutBoxPatched = true;
   const prevCompile = mat.onBeforeCompile?.bind(mat);
   const prevCacheKey = mat.customProgramCacheKey?.bind(mat);
-  mat.customProgramCacheKey = () => `${prevCacheKey ? prevCacheKey() : mat.type}|adaWalkCutV1`;
+  mat.customProgramCacheKey = () => `${prevCacheKey ? prevCacheKey() : mat.type}|adaWalkCutBoxV2`;
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) prevCompile(shader, renderer);
-    shader.uniforms.uAdaWalkCutCount = sharedCutUniforms.uAdaWalkCutCount;
-    shader.uniforms.uAdaWalkCutHoles = sharedCutUniforms.uAdaWalkCutHoles;
-    shader.uniforms.uAdaWalkCutHeat = sharedCutUniforms.uAdaWalkCutHeat;
+    attachCutUniforms(shader.uniforms);
 
     if (!shader.vertexShader.includes("vAdaWalkWorldPos")) {
       shader.vertexShader = shader.vertexShader
@@ -79,30 +178,13 @@ function patchMaterialForWalkCuts(mat: THREE.Material): void {
 
     if (!shader.fragmentShader.includes("uAdaWalkCutCount")) {
       shader.fragmentShader = shader.fragmentShader
-        .replace(
-          "#include <common>",
-          `#include <common>
-varying vec3 vAdaWalkWorldPos;
-uniform int uAdaWalkCutCount;
-uniform vec4 uAdaWalkCutHoles[${MAX_WALK_CUT_HOLES}];
-uniform float uAdaWalkCutHeat[${MAX_WALK_CUT_HOLES}];`,
-        )
+        .replace("#include <common>", `#include <common>${CUT_BOX_UNIFORM_DECLS}`)
         .replace(
           "#include <clipping_planes_fragment>",
-          `#include <clipping_planes_fragment>
-float adaWalkCutGlow = 0.0;
-for (int i = 0; i < ${MAX_WALK_CUT_HOLES}; i++) {
-  if (i >= uAdaWalkCutCount) break;
-  vec4 ch = uAdaWalkCutHoles[i];
-  float d = length(vAdaWalkWorldPos - ch.xyz) - ch.w;
-  if (d < 0.0) discard;
-  if (d < 0.05) {
-    float edge = 1.0 - (d / 0.05);
-    adaWalkCutGlow = max(adaWalkCutGlow, edge * (0.22 + 0.78 * uAdaWalkCutHeat[i]));
-  }
-}`,
-        )
-        .replace(
+          `#include <clipping_planes_fragment>${isLine ? CUT_BOX_DISCARD_ONLY_FRAG : CUT_BOX_SDF_FRAG}`,
+        );
+      if (!isLine) {
+        shader.fragmentShader = shader.fragmentShader.replace(
           "#include <dithering_fragment>",
           `if (adaWalkCutGlow > 0.001) {
   vec3 cutCol = mix(vec3(0.42, 0.12, 0.03), vec3(1.0, 0.65, 0.14), adaWalkCutGlow);
@@ -110,6 +192,7 @@ for (int i = 0; i < ${MAX_WALK_CUT_HOLES}; i++) {
 }
 #include <dithering_fragment>`,
         );
+      }
     }
   };
   mat.needsUpdate = true;
@@ -118,13 +201,15 @@ for (int i = 0; i < ${MAX_WALK_CUT_HOLES}; i++) {
 function patchSceneModelsForWalkCuts(): void {
   const visit = (root: THREE.Object3D) => {
     root.traverse((obj) => {
-      if (!(obj as THREE.Mesh).isMesh) return;
-      const m = obj as THREE.Mesh;
-      if (m.userData?.isOverlay || m.userData?.isHelper || m.userData?.isGizmo) return;
-      if (Array.isArray(m.material)) {
-        for (const mat of m.material) patchMaterialForWalkCuts(mat);
-      } else if (m.material) {
-        patchMaterialForWalkCuts(m.material);
+      const isMesh = !!(obj as THREE.Mesh).isMesh;
+      const isLine = !!(obj as THREE.LineSegments).isLineSegments || !!(obj as THREE.Line).isLine;
+      if (!isMesh && !isLine) return;
+      if (obj.userData?.isOverlay || obj.userData?.isHelper || obj.userData?.isGizmo) return;
+      const mat = (obj as THREE.Mesh | THREE.LineSegments).material;
+      if (Array.isArray(mat)) {
+        for (const m of mat) patchMaterialForWalkCuts(m, isLine);
+      } else if (mat) {
+        patchMaterialForWalkCuts(mat, isLine);
       }
     });
   };
@@ -138,7 +223,11 @@ function patchSceneModelsForWalkCuts(): void {
   const scene = getViewerRuntime().scene.current;
   if (scene) {
     scene.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh && obj.userData?.__cellId !== undefined) {
+      if (obj.userData?.isOverlay || obj.userData?.isHelper || obj.userData?.isGizmo) return;
+      if (
+        ((obj as THREE.Mesh).isMesh && obj.userData?.__cellId !== undefined) ||
+        (obj as THREE.LineSegments).isLineSegments
+      ) {
         visit(obj);
       }
     });
@@ -146,16 +235,24 @@ function patchSceneModelsForWalkCuts(): void {
 }
 
 function syncCutUniforms(nowS: number): boolean {
-  const holes = getWalkCutHoles();
-  const n = Math.min(holes.length, MAX_WALK_CUT_HOLES);
+  const boxes = getWalkCutBoxes();
+  const n = Math.min(boxes.length, MAX_WALK_CUT_HOLES);
   sharedCutUniforms.uAdaWalkCutCount.value = n;
-  const holeArr = sharedCutUniforms.uAdaWalkCutHoles.value;
+  const cArr = sharedCutUniforms.uAdaWalkCutCenter.value;
+  const uArr = sharedCutUniforms.uAdaWalkCutU.value;
+  const vArr = sharedCutUniforms.uAdaWalkCutV.value;
+  const nArr = sharedCutUniforms.uAdaWalkCutN.value;
+  const hArr = sharedCutUniforms.uAdaWalkCutHalf.value;
   const heatArr = sharedCutUniforms.uAdaWalkCutHeat.value;
   let anyCooling = false;
   for (let i = 0; i < n; i++) {
-    const h = holes[i];
-    holeArr[i].set(h.x, h.y, h.z, h.radius);
-    const age = Math.max(0, nowS - h.bornAt);
+    const b = boxes[i];
+    cArr[i].set(b.center[0], b.center[1], b.center[2]);
+    uArr[i].set(b.uAxis[0], b.uAxis[1], b.uAxis[2]);
+    vArr[i].set(b.vAxis[0], b.vAxis[1], b.vAxis[2]);
+    nArr[i].set(b.nAxis[0], b.nAxis[1], b.nAxis[2]);
+    hArr[i].set(b.half[0], b.half[1], b.half[2]);
+    const age = Math.max(0, nowS - b.bornAt);
     const heat = Math.max(0, 1 - age / CUT_EDGE_COOL_S);
     heatArr[i] = heat;
     if (heat > 0) anyCooling = true;
@@ -321,6 +418,7 @@ export interface WalkToolsUpdateInput {
   up: Vec3;
   activeTool: WalkTool;
   headlampOn: boolean;
+  weldingMaskOn: boolean;
   welding: boolean;
   grinding: boolean;
   aimHit: WorldRayHit | null;
@@ -715,7 +813,7 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
   };
 
   const clearCuts = () => {
-    clearWalkCutHoles();
+    clearWalkCutBoxes();
     sharedCutUniforms.uAdaWalkCutCount.value = 0;
     lastCutPos = null;
     grindHoldAccum = 0;
@@ -725,7 +823,20 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
   const update = (
     input: WalkToolsUpdateInput,
   ): { beadCount: number; cutCount: number; arcActive: boolean; needsRender: boolean } => {
-    const { dt, nowS, eye, forward, right, up, activeTool, headlampOn, welding, grinding, aimHit } = input;
+    const {
+      dt,
+      nowS,
+      eye,
+      forward,
+      right,
+      up,
+      activeTool,
+      headlampOn,
+      weldingMaskOn,
+      welding,
+      grinding,
+      aimHit,
+    } = input;
     let needsRender = false;
 
     // 1) Headlamp
@@ -858,10 +969,13 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
       );
       arcLight.intensity = 4.0 + flick * 7.5;
 
-      arcSpriteMat.color.setHex(0xd8f0ff);
+      arcSpriteMat.color.setHex(weldingMaskOn ? 0xffe4b5 : 0xd8f0ff);
+      arcSpriteMat.opacity = weldingMaskOn ? 0.48 : 0.95;
       arcSprite.visible = true;
       arcSprite.position.set(px, py, pz);
-      const s = 0.14 + flick * 0.14;
+      // Through the auto-darkening welding helmet, suppress the blinding white flare so fine
+      // molten puddle and weld bead details stay crisp and legible.
+      const s = weldingMaskOn ? 0.055 + flick * 0.035 : 0.14 + flick * 0.14;
       arcSprite.scale.set(s, s, 1);
 
       copperMat.emissive.setRGB(0.6 * flick, 0.28 * flick, 0.08 * flick);
@@ -948,6 +1062,7 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
       arcLight.intensity = 3.2 + flick * 5.0;
 
       arcSpriteMat.color.setHex(0xffbb55);
+      arcSpriteMat.opacity = 0.92;
       arcSprite.visible = true;
       arcSprite.position.set(px, py, pz);
       const s = 0.16 + flick * 0.12;
@@ -977,7 +1092,7 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
         spawnSmoke(px, py, pz, up);
       }
 
-      // Carve a real-time visible + walkable cut opening after holding briefly (~0.2 s)
+      // Carve a real-time straight rectangular visible + walkable cut opening after holding briefly (~0.2 s)
       grindHoldAccum += dt;
       const pt: Vec3 = [activeGrindHit.point[0], activeGrindHit.point[1], activeGrindHit.point[2]];
       const farEnough =
@@ -989,7 +1104,7 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
           patchSceneModelsForWalkCuts();
           materialsPatched = true;
         }
-        addWalkCutHole(pt, GRIND_CUT_RADIUS, nowS);
+        addWalkCutBox(pt, activeGrindHit.normal, up, GRIND_CUT_HALF_EXTENTS, nowS);
         lastCutPos = pt;
         grindHoldAccum = 0;
         syncCutUniforms(nowS);
@@ -1014,7 +1129,7 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
     }
 
     // Update cooling glow on cut-opening rims
-    if (getWalkCutHoles().length > 0 && syncCutUniforms(nowS)) {
+    if (getWalkCutBoxes().length > 0 && syncCutUniforms(nowS)) {
       needsRender = true;
     }
 
@@ -1159,7 +1274,7 @@ export function createThreeWalkToolsFx(): WalkToolsFx {
     if (needsRender) requestRender();
     return {
       beadCount: nBeads,
-      cutCount: getWalkCutHoles().length,
+      cutCount: getWalkCutBoxes().length,
       arcActive: !!activeWeldHit,
       needsRender,
     };

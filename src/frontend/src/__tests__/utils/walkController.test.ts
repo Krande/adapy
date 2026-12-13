@@ -24,9 +24,10 @@ import {
 } from "@/utils/camera/walkController";
 import { weldCoolingColor } from "@/viewport/api/threeWalkTools";
 import {
-  addWalkCutHole,
-  clearWalkCutHoles,
-  getWalkCutHoles,
+  addWalkCutBox,
+  clearWalkCutBoxes,
+  getWalkCutBoxes,
+  signedDistanceToCutBox,
 } from "@/viewport/api/threeWalkCollision";
 import { useWalkModeStore } from "@/state/walkModeStore";
 import { useProjectionStore } from "@/state/projectionStore";
@@ -418,14 +419,19 @@ test("stepCharacterWalk keeps moving forward continuously while holding W across
   assert.equal(landedAfterJump, true);
 });
 
-test("walk cut holes and welding mask / grinder store state manage lifecycle cleanly", () => {
-  clearWalkCutHoles();
-  assert.equal(getWalkCutHoles().length, 0);
-  addWalkCutHole([1, 2, 3], 0.58, 10.0);
-  assert.equal(getWalkCutHoles().length, 1);
-  assert.equal(getWalkCutHoles()[0].radius, 0.58);
-  clearWalkCutHoles();
-  assert.equal(getWalkCutHoles().length, 0);
+test("straight rectangular walk cut boxes have sharp 90-degree edges and store state cleans up on exit", () => {
+  clearWalkCutBoxes();
+  assert.equal(getWalkCutBoxes().length, 0);
+  // Straight vertical wall cut at (5, 0, 1) facing -X, Z-up, half extents 0.5 x 0.6 x 0.3
+  addWalkCutBox([5, 0, 1], [-1, 0, 0], [0, 0, 1], [0.5, 0.6, 0.3], 10.0);
+  assert.equal(getWalkCutBoxes().length, 1);
+  const box = getWalkCutBoxes()[0];
+  // Corner at (+0.45 along wall Y, +0.55 along Z) is INSIDE a rectangle (would be OUTSIDE a 0.5 radius circle!)
+  assert.ok(signedDistanceToCutBox(5, 0.45, 1.55, box) < 0);
+  // Just outside the straight vertical edge (+0.52 along Y) is OUTSIDE
+  assert.ok(signedDistanceToCutBox(5, 0.52, 1.0, box) > 0);
+  clearWalkCutBoxes();
+  assert.equal(getWalkCutBoxes().length, 0);
 
   const st = useWalkModeStore.getState();
   st.enter();
@@ -439,4 +445,33 @@ test("walk cut holes and welding mask / grinder store state manage lifecycle cle
   assert.equal(useWalkModeStore.getState().weldingMaskOn, false);
   assert.equal(useWalkModeStore.getState().arcActive, false);
   assert.equal(useWalkModeStore.getState().activeTool, "none");
+});
+
+test("stepCharacterWalk supports crouch-walk, crouch-run, sprint, and carries momentum when W dips on jump takeoff", () => {
+  const raycast = makeWorldRaycast({
+    decks: [{ minX: -10, maxX: 10, minY: -5, maxY: 60, z: 0 }],
+  });
+  const o = poseToWalkOrientation([0, 0, WALK_EYE_HEIGHT], [0, 10, WALK_EYE_HEIGHT], [0, 0, 1]);
+
+  // Crouch-walk vs crouch-run vs full sprint speeds
+  const sBase = createCharacterState([0, 0, WALK_EYE_HEIGHT], [0, 0, 1], true);
+  const cw = stepCharacterWalk(sBase, o, { forward: true, crouch: true }, false, 0.05, 5.0, raycast).state;
+  const cr = stepCharacterWalk(sBase, o, { forward: true, crouch: true, sprint: true }, false, 0.05, 5.0, raycast).state;
+  const sp = stepCharacterWalk(sBase, o, { forward: true, sprint: true }, false, 0.05, 5.0, raycast).state;
+  assert.ok(cw.feet[1] > 0.1 && cr.feet[1] > cw.feet[1] * 1.8 && sp.feet[1] > cr.feet[1] * 2.0);
+
+  // TeamViewer-style key dip: walk forward, W drops for 1 frame, then Space pressed -> still jumps forward!
+  let st = createCharacterState([0, 0, WALK_EYE_HEIGHT], [0, 0, 1], true);
+  for (let i = 0; i < 6; i++) {
+    st = stepCharacterWalk(st, o, { forward: true }, false, 1 / 60, 5.0, raycast).state;
+  }
+  st = stepCharacterWalk(st, o, {}, false, 1 / 60, 5.0, raycast).state; // brief 1-frame dip
+  const yBeforeJump = st.feet[1];
+  const j = stepCharacterWalk(st, o, {}, true, 1 / 60, 5.0, raycast);
+  assert.equal(j.jumped, true);
+  st = j.state;
+  for (let i = 0; i < 25; i++) {
+    st = stepCharacterWalk(st, o, {}, false, 1 / 60, 5.0, raycast).state;
+  }
+  assert.ok(st.feet[1] > yBeforeJump + 1.5, `expected forward carry after 1-frame W dip, got dy=${st.feet[1] - yBeforeJump}`);
 });

@@ -21,43 +21,277 @@ type Point3 = readonly [number, number, number];
 
 const EPS = 1e-8;
 
-export const MAX_WALK_CUT_HOLES = 32;
+export const MAX_WALK_CUT_HOLES = 24;
 
-export interface WalkCutHole {
-  x: number;
-  y: number;
-  z: number;
-  radius: number;
+/** Straight oriented rectangular cut box carved by the Angle Grinder (zero round corners). */
+export interface WalkCutBox {
+  center: [number, number, number];
+  /** Unit horizontal axis along the cut face. */
+  uAxis: [number, number, number];
+  /** Unit vertical (or second in-plane) axis along the cut face. */
+  vAxis: [number, number, number];
+  /** Unit through-thickness axis perpendicular to the cut face. */
+  nAxis: [number, number, number];
+  /** Half-extents along (uAxis, vAxis, nAxis) in metres. */
+  half: [number, number, number];
   bornAt: number;
 }
 
-const walkCutHoles: WalkCutHole[] = [];
+const walkCutBoxes: WalkCutBox[] = [];
 
-export function getWalkCutHoles(): readonly WalkCutHole[] {
-  return walkCutHoles;
+export function getWalkCutBoxes(): readonly WalkCutBox[] {
+  return walkCutBoxes;
 }
 
-export function addWalkCutHole(point: Point3, radius: number, bornAt: number): number {
-  if (walkCutHoles.length >= MAX_WALK_CUT_HOLES) {
-    walkCutHoles.shift();
+/** Build an orthonormal frame `(uAxis, vAxis, nAxis)` aligned straight with `surfaceNormal` and world `up`. */
+export function buildStraightCutFrame(
+  surfaceNormal: Point3,
+  upVec: Point3,
+): {
+  uAxis: [number, number, number];
+  vAxis: [number, number, number];
+  nAxis: [number, number, number];
+} {
+  const uLen = Math.hypot(upVec[0], upVec[1], upVec[2]) || 1;
+  const ux = upVec[0] / uLen;
+  const uy = upVec[1] / uLen;
+  const uz = upVec[2] / uLen;
+
+  const nLen = Math.hypot(surfaceNormal[0], surfaceNormal[1], surfaceNormal[2]) || 1;
+  let nx = surfaceNormal[0] / nLen;
+  let ny = surfaceNormal[1] / nLen;
+  let nz = surfaceNormal[2] / nLen;
+
+  // Horizontal deck/floor cut: align straight with world axes
+  if (Math.abs(nx * ux + ny * uy + nz * uz) > 0.72) {
+    // Pick stable horizontal axes perpendicular to up
+    const seedX = Math.abs(ux) < 0.9 ? 1 : 0;
+    const seedY = Math.abs(ux) < 0.9 ? 0 : 1;
+    const d = seedX * ux + seedY * uy;
+    let rx = seedX - d * ux;
+    let ry = seedY - d * uy;
+    let rz = -d * uz;
+    const rLen = Math.hypot(rx, ry, rz) || 1;
+    rx /= rLen;
+    ry /= rLen;
+    rz /= rLen;
+    const fx = uy * rz - uz * ry;
+    const fy = uz * rx - ux * rz;
+    const fz = ux * ry - uy * rx;
+    return {
+      uAxis: [rx, ry, rz],
+      vAxis: [fx, fy, fz],
+      nAxis: [ux, uy, uz],
+    };
   }
-  walkCutHoles.push({ x: point[0], y: point[1], z: point[2], radius, bornAt });
-  return walkCutHoles.length;
+
+  // Vertical/sloped wall or beam cut: keep vAxis plumb along world up and uAxis straight horizontal!
+  const alongUp = nx * ux + ny * uy + nz * uz;
+  nx -= alongUp * ux;
+  ny -= alongUp * uy;
+  nz -= alongUp * uz;
+  const hnLen = Math.hypot(nx, ny, nz) || 1;
+  nx /= hnLen;
+  ny /= hnLen;
+  nz /= hnLen;
+
+  // uAxis = vAxis x nAxis (horizontal along the wall)
+  const tx = uy * nz - uz * ny;
+  const ty = uz * nx - ux * nz;
+  const tz = ux * ny - uy * nx;
+  const tLen = Math.hypot(tx, ty, tz) || 1;
+  return {
+    uAxis: [tx / tLen, ty / tLen, tz / tLen],
+    vAxis: [ux, uy, uz],
+    nAxis: [nx, ny, nz],
+  };
 }
 
-export function clearWalkCutHoles(): void {
-  walkCutHoles.length = 0;
+export function addWalkCutBox(
+  center: Point3,
+  surfaceNormal: Point3,
+  upVec: Point3,
+  halfExtents: Point3,
+  bornAt: number,
+): number {
+  const { uAxis, vAxis, nAxis } = buildStraightCutFrame(surfaceNormal, upVec);
+  if (walkCutBoxes.length >= MAX_WALK_CUT_HOLES) {
+    walkCutBoxes.shift();
+  }
+  walkCutBoxes.push({
+    center: [center[0], center[1], center[2]],
+    uAxis,
+    vAxis,
+    nAxis,
+    half: [halfExtents[0], halfExtents[1], halfExtents[2]],
+    bornAt,
+  });
+  return walkCutBoxes.length;
 }
 
-function isCutByWalkHoles(x: number, y: number, z: number): boolean {
-  for (let i = 0; i < walkCutHoles.length; i++) {
-    const h = walkCutHoles[i];
-    const dx = x - h.x;
-    const dy = y - h.y;
-    const dz = z - h.z;
-    if (dx * dx + dy * dy + dz * dz < h.radius * h.radius) return true;
+export function clearWalkCutBoxes(): void {
+  walkCutBoxes.length = 0;
+}
+
+/** Signed distance to a straight oriented cut box (< 0 means inside the cut opening). */
+export function signedDistanceToCutBox(x: number, y: number, z: number, b: WalkCutBox): number {
+  const rx = x - b.center[0];
+  const ry = y - b.center[1];
+  const rz = z - b.center[2];
+  const du = Math.abs(rx * b.uAxis[0] + ry * b.uAxis[1] + rz * b.uAxis[2]) - b.half[0];
+  const dv = Math.abs(rx * b.vAxis[0] + ry * b.vAxis[1] + rz * b.vAxis[2]) - b.half[1];
+  const dn = Math.abs(rx * b.nAxis[0] + ry * b.nAxis[1] + rz * b.nAxis[2]) - b.half[2];
+  return Math.max(du, dv, dn);
+}
+
+function isCutByWalkBoxes(x: number, y: number, z: number): boolean {
+  for (let i = 0; i < walkCutBoxes.length; i++) {
+    if (signedDistanceToCutBox(x, y, z, walkCutBoxes[i]) < 0) return true;
   }
   return false;
+}
+
+/** Lightweight element footprint for the 2D Street-View minimap (plan + side elevation). */
+export interface WalkMinimapBox {
+  minU: number;
+  maxU: number;
+  minV: number;
+  maxV: number;
+  minZ: number;
+  maxZ: number;
+  kind: "deck" | "wall" | "beam";
+}
+
+export interface WalkMinimapSnapshot {
+  boxes: WalkMinimapBox[];
+  minU: number;
+  maxU: number;
+  minV: number;
+  maxV: number;
+  minZ: number;
+  maxZ: number;
+  uAxis: [number, number, number];
+  vAxis: [number, number, number];
+  upAxis: [number, number, number];
+}
+
+/**
+ * Collect visible structural element AABBs projected into the horizontal `(U, V)` + elevation `Z`
+ * frame for the 2D minimap (respecting hidden ranges and skipping overlays). Fast (~0.2 ms).
+ */
+export function collectWalkMinimapSnapshot(upVec: Point3): WalkMinimapSnapshot {
+  const uLen = Math.hypot(upVec[0], upVec[1], upVec[2]) || 1;
+  const upAxis: [number, number, number] = [upVec[0] / uLen, upVec[1] / uLen, upVec[2] / uLen];
+  // Canonical horizontal axes matching walkController.referenceAxes
+  const seed: [number, number, number] = [1, 0, 0];
+  const d = seed[0] * upAxis[0] + seed[1] * upAxis[1] + seed[2] * upAxis[2];
+  let ux = seed[0] - d * upAxis[0];
+  let uy = seed[1] - d * upAxis[1];
+  let uz = seed[2] - d * upAxis[2];
+  const rLen = Math.hypot(ux, uy, uz);
+  if (rLen < 1e-6) {
+    ux = 0;
+    uy = 1;
+    uz = 0;
+  } else {
+    ux /= rLen;
+    uy /= rLen;
+    uz /= rLen;
+  }
+  const uAxis: [number, number, number] = [ux, uy, uz];
+  const vx = upAxis[1] * uAxis[2] - upAxis[2] * uAxis[1];
+  const vy = upAxis[2] * uAxis[0] - upAxis[0] * uAxis[2];
+  const vz = upAxis[0] * uAxis[1] - upAxis[1] * uAxis[0];
+  const vLen = Math.hypot(vx, vy, vz) || 1;
+  const vAxis: [number, number, number] = [vx / vLen, vy / vLen, vz / vLen];
+
+  const boxes: WalkMinimapBox[] = [];
+  let gMinU = Infinity, gMaxU = -Infinity;
+  let gMinV = Infinity, gMaxV = -Infinity;
+  let gMinZ = Infinity, gMaxZ = -Infinity;
+
+  const pushWorldAabb = (
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number,
+  ) => {
+    if (!Number.isFinite(x0) || !Number.isFinite(x1)) return;
+    // Project axis-aligned box onto (uAxis, vAxis, upAxis)
+    const projMin = (ax: number, ay: number, az: number) =>
+      (ax >= 0 ? x0 : x1) * ax + (ay >= 0 ? y0 : y1) * ay + (az >= 0 ? z0 : z1) * az;
+    const projMax = (ax: number, ay: number, az: number) =>
+      (ax >= 0 ? x1 : x0) * ax + (ay >= 0 ? y1 : y0) * ay + (az >= 0 ? z1 : z0) * az;
+
+    const minU = projMin(uAxis[0], uAxis[1], uAxis[2]);
+    const maxU = projMax(uAxis[0], uAxis[1], uAxis[2]);
+    const minV = projMin(vAxis[0], vAxis[1], vAxis[2]);
+    const maxV = projMax(vAxis[0], vAxis[1], vAxis[2]);
+    const minZ = projMin(upAxis[0], upAxis[1], upAxis[2]);
+    const maxZ = projMax(upAxis[0], upAxis[1], upAxis[2]);
+
+    const du = maxU - minU;
+    const dv = maxV - minV;
+    const dz = maxZ - minZ;
+    if (du < 0.03 && dv < 0.03 && dz < 0.03) return;
+
+    let kind: "deck" | "wall" | "beam";
+    if (dz <= 0.45 && du >= 0.8 && dv >= 0.8) {
+      kind = "deck";
+    } else if (dz >= 1.1 && (du >= 0.6 || dv >= 0.6)) {
+      kind = "wall";
+    } else {
+      kind = "beam";
+    }
+    boxes.push({ minU, maxU, minV, maxV, minZ, maxZ, kind });
+    if (minU < gMinU) gMinU = minU;
+    if (maxU > gMaxU) gMaxU = maxU;
+    if (minV < gMinV) gMinV = minV;
+    if (maxV > gMaxV) gMaxV = maxV;
+    if (minZ < gMinZ) gMinZ = minZ;
+    if (maxZ > gMaxZ) gMaxZ = maxZ;
+  };
+
+  const meshes = collectModelMeshes();
+  for (let mIdx = 0; mIdx < meshes.length; mIdx++) {
+    const mesh = meshes[mIdx];
+    const geom = mesh.geometry as THREE.BufferGeometry | undefined;
+    if (!geom) continue;
+    mesh.updateWorldMatrix(true, false);
+    if (isBatched(mesh) && geom.index) {
+      const bm = mesh as CustomBatchedMesh;
+      const rb = rangeBounds(bm);
+      if (!rb) continue;
+      const hidden = bm.getHiddenRanges();
+      const b = rb.bounds;
+      for (let r = 0; r < rb.ids.length; r++) {
+        if (hidden.size > 0 && hidden.has(rb.ids[r])) continue;
+        const o = r * 6;
+        pushWorldAabb(b[o], b[o + 1], b[o + 2], b[o + 3], b[o + 4], b[o + 5]);
+      }
+    } else {
+      if (!geom.boundingBox) geom.computeBoundingBox();
+      if (geom.boundingBox) {
+        const wb = geom.boundingBox.clone().applyMatrix4(mesh.matrixWorld);
+        pushWorldAabb(wb.min.x, wb.min.y, wb.min.z, wb.max.x, wb.max.y, wb.max.z);
+      }
+    }
+  }
+
+  return {
+    boxes,
+    minU: Number.isFinite(gMinU) ? gMinU : -5,
+    maxU: Number.isFinite(gMaxU) ? gMaxU : 5,
+    minV: Number.isFinite(gMinV) ? gMinV : -5,
+    maxV: Number.isFinite(gMaxV) ? gMaxV : 5,
+    minZ: Number.isFinite(gMinZ) ? gMinZ : 0,
+    maxZ: Number.isFinite(gMaxZ) ? gMaxZ : 10,
+    uAxis,
+    vAxis,
+    upAxis,
+  };
 }
 
 /** Slab-method ray vs axis-aligned bounding box test. Returns entry t >= 0 (or 0 if inside), or -1 on miss. */
@@ -285,7 +519,7 @@ export function raycastThreeWorld(
     if (planes.length > 0 && isClippedByPlanes(hx, hy, hz, planes)) {
       return;
     }
-    if (walkCutHoles.length > 0 && isCutByWalkHoles(hx, hy, hz)) {
+    if (walkCutBoxes.length > 0 && isCutByWalkBoxes(hx, hy, hz)) {
       return;
     }
 

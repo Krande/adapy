@@ -31,6 +31,10 @@ export const LOOK_DISTANCE = 1.0;
 export const SPRINT_FACTOR = 3.0;
 export const SLOW_FACTOR = 0.25;
 export const CROUCH_SPEED_FACTOR = 0.55;
+export const CROUCH_SPRINT_FACTOR = 1.15;
+/** How long recent ground horizontal velocity is remembered so jumping right after a brief key dip
+ *  (e.g. remote desktop / TeamViewer key drop) still jumps cleanly forward. */
+const JUMP_MOMENTUM_MEMORY_S = 0.18;
 /** Default standing eye height above a surface (metres). */
 export const WALK_EYE_HEIGHT = 1.7;
 /** Crouched eye height (lets engineers duck under low overhead girders/piping). */
@@ -66,6 +70,9 @@ export interface CharacterState {
   lastSafeFeet: Vec3;
   /** Horizontal world velocity (m/s) — preserves walking momentum across jumps. */
   horizVel?: Vec3;
+  /** Most recent non-zero ground horizontal velocity (m/s) + remaining memory timer (s). */
+  recentMoveVel?: Vec3;
+  recentMoveTimer?: number;
   /** Current smoothed eye height above feet (interpolates between standing 1.7 m and crouched 1.05 m). */
   eyeHeight?: number;
   /** True while actively crouched or kept crouched by a low overhead girder. */
@@ -90,6 +97,8 @@ export function createCharacterState(
     coyoteTimer: grounded ? WALK_COYOTE_TIME : 0,
     lastSafeFeet: [...feet],
     horizVel: [0, 0, 0],
+    recentMoveVel: [0, 0, 0],
+    recentMoveTimer: 0,
     eyeHeight: WALK_EYE_HEIGHT,
     crouching: false,
   };
@@ -443,11 +452,27 @@ export function stepCharacterWalk(
   const blend = clampedDt > 0 ? Math.min(1, clampedDt * 14) : 1;
   const eyeHeight = prevEyeHeight + (targetEyeHeight - prevEyeHeight) * blend;
 
-  // 1) Horizontal movement + wall/girder collision / sliding (2 passes handle interior corners smoothly).
+  // 1) Jump & coyote time FIRST so takeoff immediately enters airborne momentum state
+  //    (prevents zeroing horizontal speed if W dipped on the exact frame Space was pressed).
+  const wasGrounded = state.grounded;
+  let verticalVel = state.verticalVel;
+  let grounded = wasGrounded;
+  let coyoteTimer = wasGrounded ? WALK_COYOTE_TIME : Math.max(0, state.coyoteTimer - clampedDt);
+  let lastSafeFeet: Vec3 = [...state.lastSafeFeet];
+  let jumped = false;
+
+  if (jumpRequested && (wasGrounded || coyoteTimer > 0)) {
+    verticalVel = WALK_JUMP_VELOCITY;
+    grounded = false;
+    coyoteTimer = 0;
+    jumped = true;
+  }
+
+  // 2) Horizontal movement + wall/girder collision / sliding (2 passes handle interior corners smoothly).
   //    Probes at 0.58 m (just above step-up height -> catches 0.60+ m deck girders),
   //    1.05 m (waist/crouch head), and 1.65 m (standing head -> catches low overhead girders).
-  //    On ground: snappy direct velocity; while airborne (jumping): carries takeoff horizontal
-  //    momentum if keys are released and allows full WASD air control while held.
+  //    On ground: snappy direct velocity (supports crouch-walk & crouch-run); while airborne:
+  //    carries takeoff horizontal momentum cleanly across the jump arc + full WASD air control.
   const fInput = (keys.forward ? 1 : 0) - (keys.backward ? 1 : 0);
   const rInput = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
   let hx = horizForward[0] * fInput + right[0] * rInput;
@@ -458,10 +483,14 @@ export function stepCharacterWalk(
   let vx = state.horizVel ? state.horizVel[0] : 0;
   let vy = state.horizVel ? state.horizVel[1] : 0;
   let vz = state.horizVel ? state.horizVel[2] : 0;
+  let recentMoveVel: Vec3 = state.recentMoveVel ? [...state.recentMoveVel] : [0, 0, 0];
+  let recentMoveTimer = Math.max(0, (state.recentMoveTimer ?? 0) - clampedDt);
 
   if (hMag > 1e-9) {
     const mult = wantCrouch
-      ? CROUCH_SPEED_FACTOR
+      ? keys.sprint
+        ? CROUCH_SPRINT_FACTOR
+        : CROUCH_SPEED_FACTOR
       : keys.sprint
         ? SPRINT_FACTOR
         : keys.slow
@@ -471,13 +500,20 @@ export function stepCharacterWalk(
     vx = (hx / hMag) * targetSpeed;
     vy = (hy / hMag) * targetSpeed;
     vz = (hz / hMag) * targetSpeed;
-  } else if (state.grounded) {
+    recentMoveVel = [vx, vy, vz];
+    recentMoveTimer = JUMP_MOMENTUM_MEMORY_S;
+  } else if (jumped && recentMoveTimer > 0) {
+    // Carry recent walking/running momentum across jump takeoff even if W dipped for a frame.
+    vx = recentMoveVel[0];
+    vy = recentMoveVel[1];
+    vz = recentMoveVel[2];
+  } else if (grounded) {
     vx = 0;
     vy = 0;
     vz = 0;
   } else if (clampedDt > 0) {
-    // Gentle air drag while preserving forward jump momentum across the arc
-    const airKeep = Math.max(0, 1 - clampedDt * 0.6);
+    // Very light air drag so a running jump sails smoothly forward across the full arc.
+    const airKeep = Math.max(0, 1 - clampedDt * 0.15);
     vx *= airKeep;
     vy *= airKeep;
     vz *= airKeep;
@@ -491,7 +527,7 @@ export function stepCharacterWalk(
 
     const wallProbeHeights = wantCrouch
       ? [0.58, 1.05]
-      : state.grounded
+      : grounded
         ? [0.58, 1.05, 1.65]
         : [0.58, 1.05, 1.45];
     for (let pass = 0; pass < 2; pass++) {
@@ -565,21 +601,6 @@ export function stepCharacterWalk(
         break;
       }
     }
-  }
-
-  // 2) Jump & coyote time
-  const wasGrounded = state.grounded;
-  let verticalVel = state.verticalVel;
-  let grounded = wasGrounded;
-  let coyoteTimer = wasGrounded ? WALK_COYOTE_TIME : Math.max(0, state.coyoteTimer - clampedDt);
-  let lastSafeFeet: Vec3 = [...state.lastSafeFeet];
-  let jumped = false;
-
-  if (jumpRequested && (wasGrounded || coyoteTimer > 0)) {
-    verticalVel = WALK_JUMP_VELOCITY;
-    grounded = false;
-    coyoteTimer = 0;
-    jumped = true;
   }
 
   // 3) Gravity
@@ -691,6 +712,8 @@ export function stepCharacterWalk(
       coyoteTimer,
       lastSafeFeet,
       horizVel: [vx, vy, vz],
+      recentMoveVel,
+      recentMoveTimer,
       eyeHeight,
       crouching: wantCrouch,
     },
