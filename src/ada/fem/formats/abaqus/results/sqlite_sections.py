@@ -8,7 +8,7 @@ and each element's local z, which both the FEAResult reader and the streaming ba
 
 A database written before these tables were filled (or by an exporter that leaves them empty)
 has no sections, and its beams stay lines. So does one whose exporter writes only the profile's
-NAME in ``Profile`` (aba-cpp's ``OdbDump`` today): with no dimensions there is no solid to draw,
+NAME in ``Profile`` (what a proprietary ODB exporter writes today): with no dimensions there is no solid to draw,
 and its line elements are counted under ``profile-without-dimensions``.
 """
 
@@ -170,7 +170,7 @@ def read_line_section_tables(
         "SELECT Name, MaterialName, Profile FROM Sections WHERE Profile <> ''"
     ):
         if not profile_json.lstrip().startswith("{"):
-            # A profile's name, not its definition (aba-cpp writes ``Profile-<name>``).
+            # A profile's name, not its definition (the proprietary exporter writes ``Profile-<name>``).
             sections_by_name[name] = (None, "profile-without-dimensions", material_name)
             continue
         try:

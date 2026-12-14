@@ -42,7 +42,7 @@ def _base_env() -> dict[str, str | None]:
     return {
         "ADA_VIEWER_STORAGE_KIND": "s3",
         "ADA_VIEWER_S3_BUCKET": "test-bucket",
-        "ADA_VIEWER_S3_ENDPOINT": "http://garage.svc.cluster.local:3900",
+        "ADA_VIEWER_S3_ENDPOINT": "http://s3.example.internal:3900",
         "ADA_VIEWER_S3_ENDPOINT_PUBLIC": None,
         "ADA_VIEWER_S3_ACCESS_KEY_ID": "k",
         "ADA_VIEWER_S3_SECRET_ACCESS_KEY": "s",
@@ -54,7 +54,7 @@ def test_endpoint_public_defaults_to_none_when_unset():
     with _env(**_base_env()):
         s = load_settings()
         assert s.s3 is not None
-        assert s.s3.endpoint == "http://garage.svc.cluster.local:3900"
+        assert s.s3.endpoint == "http://s3.example.internal:3900"
         assert s.s3.endpoint_public is None
 
 
@@ -64,7 +64,7 @@ def test_endpoint_public_picked_up_from_env():
     with _env(**env):
         s = load_settings()
         assert s.s3 is not None
-        assert s.s3.endpoint == "http://garage.svc.cluster.local:3900"
+        assert s.s3.endpoint == "http://s3.example.internal:3900"
         assert s.s3.endpoint_public == "https://garage.example.com"
 
 
