@@ -190,7 +190,7 @@ def test_a_failed_upload_fails_the_bake(tmp_path, monkeypatch):
 
 
 def test_the_bake_runs_in_a_child_process_and_its_artefacts_are_relayed(tmp_path, monkeypatch):
-    """The bake runs in a forked child: a reader holding the GIL for minutes (aba-cpp's ODB export)
+    """The bake runs in a forked child: a reader holding the GIL for minutes (a proprietary ODB exporter's export)
     starved the worker's event loop on the executor thread, the job lease lapsed and the job was
     redelivered mid-bake. What the child writes is relayed to this process and uploaded here."""
     import ada.fem.results.artefacts as artefacts
