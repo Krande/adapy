@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 7531175f2479afd0aef2e464b9fe47c86541b477d7c002f068eed4ec306290a8
-bundle-sha256 e98e9fe1ef965334fdeca8892bc49ff0fa49214905bc2950e4f9f519de442723
+inputs-sha256 d25581cc4a389905130cc598c6f43f3b799f7244e9ebc52e492b468ee738abbb
+bundle-sha256 95f3367caff9cfd72539a209e1cdeecca0324411df05b7129e3916767eff4ee3
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.1
 pin:ADACPP_RENDER_REF d749ada91298f257c7add3c7309ef2bcf01565a9
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -1147,7 +1147,7 @@ src/frontend/src/state/partition/partitionPanelStore.ts 9fe6d3fe866b5a49190657a5
 src/frontend/src/state/partition/partitionStore.ts 6a601d02646f14bdc2b08a859010def1027833a7
 src/frontend/src/state/partition/planeCutStore.ts 29a176481e92500b0694390a20e04650b1335b05
 src/frontend/src/state/partition/traceStore.ts ef1c089f946d1b052bb017df05c0a70d0bc0a6e3
-src/frontend/src/state/partition/verifyStore.ts f9d74da33a39b2a1144ac2220c3bf66eeedaaee3
+src/frontend/src/state/partition/verifyStore.ts acfd6969ae38c2e0afd974c2586735d30de94e88
 src/frontend/src/state/perfStore.ts 7d7480618bfeb8ef33daaae80c3e66b6b87d8e5b
 src/frontend/src/state/playbackClock.ts 7bb2145610e3c347d07943e4b50e794b67723c10
 src/frontend/src/state/playbackSettle.ts bff6e1f5193e0b6a2fb168bf9501edd5035bb52e
