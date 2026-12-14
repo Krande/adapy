@@ -149,6 +149,14 @@ export const EdgesIcon = glyph(
   </>,
   "Edges",
 );
+/** Perspective view: a box whose far face is the smaller. */
+export const PerspectiveIcon = glyph(
+  <>
+    <rect x="3" y="9" width="12" height="12" />
+    <path d="M3 9l8-5h8l-4 5M19 4v8l-4 9" />
+  </>,
+  "Perspective",
+);
 /** Orthographic view: a box drawn with parallel edges (no vanishing point). */
 export const OrthographicIcon = glyph(
   <>
@@ -434,6 +442,7 @@ export const CORE_COMMAND_ICONS: Readonly<Record<string, React.FC>> = {
   [cameraViewCommandId("right")]: SideViewIcon,
   [cameraViewCommandId("isometric")]: ViewIcon,
   [C.edges]: EdgesIcon,
+  [C.perspective]: PerspectiveIcon,
   [C.orthographic]: OrthographicIcon,
   [C.groundGrid]: GroundGridIcon,
   [C.stats]: StatsIcon,

@@ -85,7 +85,7 @@ export function desktopMenus({ modes, workspaces, shells, themes }: DesktopMenuI
           ],
         },
         SEP,
-        { label: "Camera", items: [C.fitAll, C.fitSelection, C.resetCamera, SEP, ...CAMERA_VIEWS.map(cameraViewCommandId), SEP, C.orthographic] },
+        { label: "Camera", items: [C.fitAll, C.fitSelection, C.resetCamera, SEP, ...CAMERA_VIEWS.map(cameraViewCommandId), SEP, C.perspective, C.orthographic] },
         {
           label: "Display",
           items: [C.edges, C.groundGrid, C.feaToggleResultColors, C.feaToggleElementEdges, C.feaToggleUndeformed, C.warp, C.beamSections, SEP, C.stats, C.gallery, SEP, C.toggleMarkingMenu],

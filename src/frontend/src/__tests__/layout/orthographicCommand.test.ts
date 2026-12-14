@@ -35,6 +35,23 @@ test("the command toggles the projection and shows it as checked", () => {
   }
 });
 
+test("Perspective view is a command of its own: it switches back, and stays put when already there", () => {
+  const release = setActiveViewport({ kind: "three", unavailable: () => null } as unknown as Api);
+  try {
+    const spec = coreCommandSpecs().find((s) => s.id === ID.perspective)!;
+    assert.equal(spec.label, "Perspective view");
+    assert.equal(spec.checked?.(), true);
+    useProjectionStore.getState().setOrthographic(true);
+    assert.equal(spec.checked?.(), false);
+    spec.run();
+    assert.equal(useProjectionStore.getState().orthographic, false);
+    spec.run();
+    assert.equal(useProjectionStore.getState().orthographic, false, "not a toggle");
+  } finally {
+    release();
+  }
+});
+
 test("the command carries a viewport's reason when it has no orthographic view", () => {
   const reason = "no orthographic view here";
   const release = setActiveViewport({ kind: "three", unavailable: (f: string) => (f === "orthographic" ? reason : null) } as unknown as Api);
