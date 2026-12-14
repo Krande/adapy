@@ -503,10 +503,11 @@ class QueueJobTransport(_BaseTransport):
         the only record of the cancel there is. With a database the audit row is the source of
         truth for what the user is shown."""
         try:
-            await self._queue.update(job_id, status="cancelled", error="cancelled by user")
+            job = await self._queue.update_unless_terminal(job_id, status="cancelled", error="cancelled by user")
         except Exception:
             return False
-        return True
+        # None: no such job, or it had already ended -- a finished job is not cancelled.
+        return job is not None
 
     async def capabilities(self) -> list[dict]:
         return list(self._registry["workers"])

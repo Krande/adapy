@@ -306,3 +306,74 @@ def test_a_damaged_settings_file_reads_as_unset(tmp_path, restore_limits):
     assert asyncio.run(read_stored(store, None)) == {}
     asyncio.run(store.put_bytes(Scope.shared(), SETTINGS_FILE_KEY, b"{not json"))
     assert asyncio.run(read_stored(store, None)) == {}
+
+
+# --------------------------------------------------------------------------
+# acquire_async: a waiting loop job does not hold a thread of the default executor
+# --------------------------------------------------------------------------
+
+
+def test_queued_loop_jobs_do_not_starve_the_default_executor():
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    q = LocalJobQueue(limits_from(1))
+    q.POLL_S = 0.01
+    names = ["run", "w1", "w2", "w3", "w4"]
+    jobs = {n: _job(n) for n in names}
+    started: list[str] = []
+    in_pool: list[str] = []
+
+    async def _job_task(n: str):
+        if not await q.acquire_async(jobs[n]):
+            return
+        try:
+            started.append(n)
+            # The running build's own need of the default executor.
+            await asyncio.get_running_loop().run_in_executor(None, lambda: in_pool.append(n))
+            jobs[n].status = STATUS_DONE
+        finally:
+            q.release(jobs[n])
+
+    async def main():
+        loop = asyncio.get_running_loop()
+        pool = ThreadPoolExecutor(2)
+        loop.set_default_executor(pool)
+        tasks = []
+        for n in names:  # more waiting jobs than the pool has threads
+            tasks.append(asyncio.create_task(_job_task(n)))
+            await asyncio.sleep(0.02)  # arrival order
+        await asyncio.wait_for(asyncio.gather(*tasks), timeout=15)
+        pool.shutdown()
+
+    asyncio.run(main())
+    assert started == names
+    assert in_pool == names
+
+
+def test_cancelling_a_waiting_async_job_removes_its_ticket():
+    import asyncio
+
+    q = LocalJobQueue(limits_from(1))
+    q.POLL_S = 0.01
+    first, second, third = _job("first"), _job("second"), _job("third")
+
+    async def main():
+        assert await q.acquire_async(first)
+        cancelled = asyncio.create_task(q.acquire_async(second))
+        by_event = asyncio.create_task(q.acquire_async(third))
+        await asyncio.sleep(0.1)
+        assert [w.job.job_id for w in q._waiting] == ["second", "third"]
+        # The job's own cancel: the waiter ends False, status final, ticket gone.
+        third.cancel_event.set()
+        assert await asyncio.wait_for(by_event, 5) is False
+        assert third.status == STATUS_CANCELLED
+        assert [w.job.job_id for w in q._waiting] == ["second"]
+        # The waiting task itself cancelled: it leaves the line too.
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        assert q._waiting == []
+        q.release(first)
+
+    asyncio.run(main())
