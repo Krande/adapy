@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   feaObjectBatch,
   feaObjectKeyFor,
+  feaObjectManagedAssetKeys,
+  feaObjectMeshBoundConditions,
   isFeaObjectKey,
   resultArtefacts,
   runRevision,
@@ -61,4 +63,59 @@ test("runs are grouped by solver, newest first, a run of an older revision marke
   assert.equal(runRevision(runs[3]), null);
   // a run split by analysis has a result per analysis, each opened on its own
   assert.deepEqual(resultArtefacts(runs[1]).map((a) => a.name), ["grav/feaR1.SIN", "modes/feaR1.SIN"]);
+});
+
+test("detects enabled FEA conditions applied directly to mesh nodes, elements, faces, or sets", () => {
+  const bound = feaObjectMeshBoundConditions({
+    setup: {
+      boundary_conditions: [{ name: "Set Support", target: { set: "N_BASE" } }],
+      loads: [{ name: "Plane Force", target: { axis: "z", at: "max" } }],
+    },
+    fea_setup: {
+      bcs: [
+        { id: "b1", name: "Fixed Nodes", enabled: true, target: { kind: "mesh-node", nodeIds: [1, 2] } },
+        { id: "b2", name: "Geo Pin", enabled: true, target: { kind: "geo-face", source: "partition", ids: [1], locators: [] } },
+        { id: "b3", name: "Off BC", enabled: false, target: { kind: "mesh-node", nodeIds: [3] } },
+      ],
+      loads: [
+        { id: "l1", name: "Elem Load", enabled: true, target: { kind: "mesh-element", elementIds: [10, 11, 12] } },
+      ],
+      couplings: [
+        {
+          id: "c1",
+          name: "Master Node Link",
+          enabled: true,
+          master: { kind: "mesh-node", nodeId: 99 },
+          slave: { kind: "geo-face", source: "adjusted", ids: [4], locators: [] },
+        },
+      ],
+    },
+  });
+  assert.deepEqual(
+    bound.map((b) => [b.category, b.name, b.target_kind]),
+    [
+      ["BC", "Fixed Nodes", "mesh-node"],
+      ["Load", "Elem Load", "mesh-element"],
+      ["Coupling", "Master Node Link", "mesh-node"],
+      ["BC", "Set Support", "mesh-set"],
+    ],
+  );
+  const assets = feaObjectManagedAssetKeys({
+    schema: "ada.fea/analysis@1",
+    id: "id123456",
+    name: "n",
+    revision: 1,
+    created_at: "",
+    updated_at: "",
+    mesh: { key: "_fea_objects/n/mesh.vol.bin", npz_key: "_fea_objects/n/mesh.npz" },
+    setup: {},
+    partition: {
+      partition_doc_key: "_fea_objects/n/partition.json",
+      partition_step_key: "_fea_objects/n/partition.step",
+      excludes_key: "_fea_objects/n/excludes.json",
+    },
+  });
+  assert.ok(assets.includes("_fea_objects/n/partition.step"));
+  assert.ok(assets.includes("_fea_objects/n/excludes.json"));
+  assert.ok(assets.includes("_fea_objects/n/mesh.npz"));
 });

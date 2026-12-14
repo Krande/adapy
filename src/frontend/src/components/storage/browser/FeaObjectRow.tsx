@@ -20,6 +20,7 @@ import { localDateTime } from "@/utils/time";
 import { currentScope } from "@/utils/systems/systems";
 
 import FileTypeIcon from "../../icons/FileTypeIcon";
+import DownloadFeaObjectDialog from "./DownloadFeaObjectDialog";
 import { Spinner, formatRelative, parseLastModifiedMs } from "./helpers";
 
 export interface FeaObjectRowProps {
@@ -78,6 +79,7 @@ const FeaObjectRow: React.FC<FeaObjectRowProps> = ({
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [showDownloadModal, setShowDownloadModal] = useState(false);
 
   const scope = (currentScope() || "shared") as ScopeUrl;
   const indentPx = indentLevel * 12;
@@ -263,6 +265,16 @@ const FeaObjectRow: React.FC<FeaObjectRowProps> = ({
                 >
                   {busyKey === "open-setup" ? "Opening…" : "Open in FEA Setup"}
                 </button>
+                <button
+                  type="button"
+                  className={childBtn}
+                  disabled={busyKey !== null}
+                  title="Download self-contained .adafea archive (choose mesh & results options)"
+                  onClick={() => setShowDownloadModal(true)}
+                  data-testid={`fea-object-download-${f.name}`}
+                >
+                  ↓ .adafea
+                </button>
               </div>
 
               {/* 1. Raw CAD & Provider Provenance */}
@@ -403,6 +415,14 @@ const FeaObjectRow: React.FC<FeaObjectRowProps> = ({
             </>
           )}
         </div>
+      )}
+      {showDownloadModal && (
+        <DownloadFeaObjectDialog
+          scope={scope}
+          objectKey={f.name}
+          initialObject={obj}
+          onClose={() => setShowDownloadModal(false)}
+        />
       )}
     </li>
   );

@@ -9,15 +9,19 @@ from __future__ import annotations
 import copy
 import datetime as _dt
 import hashlib
+import io
 import json
 import pathlib
 import re
 import uuid
-from collections.abc import Mapping
+import zipfile
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 __all__ = [
+    "BUNDLE_MANIFEST_NAME",
+    "BUNDLE_SCHEMA",
     "KIND",
     "MEDIA_TYPE",
     "ONE_ANALYSIS_SOLVERS",
@@ -29,15 +33,19 @@ __all__ = [
     "FeaPartitionRef",
     "FeaSolverRunRecord",
     "FeaSourceCadRef",
+    "build_adafea_bundle",
     "check_setup",
     "file_sha256",
     "is_fea_object_key",
+    "mesh_bound_conditions",
     "needs_split",
     "safe_name",
     "split_by_analysis",
 ]
 
 SCHEMA = "ada.fea/analysis@1"
+BUNDLE_SCHEMA = "ada.fea/bundle@1"
+BUNDLE_MANIFEST_NAME = "manifest.json"
 SUFFIX = ".adafea"
 MEDIA_TYPE = "application/vnd.ada.fea+json"
 #: The job kind of an FEA object's export: the API submits it, a worker's format handler runs it.
@@ -126,9 +134,11 @@ class FeaPartitionRef:
     """
 
     partition_doc_key: str | None = None
+    partition_step_key: str | None = None
     topo_key: str | None = None
     report_key: str | None = None
     excludes_key: str | None = None
+    journal_key: str | None = None
     build: str | None = None
     coverage: float | None = None
     cell_count: int | None = None
@@ -144,9 +154,11 @@ class FeaPartitionRef:
             raise FeaAnalysisError("partition: must be an object")
         return cls(
             partition_doc_key=str(raw["partition_doc_key"]) if raw.get("partition_doc_key") else None,
+            partition_step_key=str(raw["partition_step_key"]) if raw.get("partition_step_key") else None,
             topo_key=str(raw["topo_key"]) if raw.get("topo_key") else None,
             report_key=str(raw["report_key"]) if raw.get("report_key") else None,
             excludes_key=str(raw["excludes_key"]) if raw.get("excludes_key") else None,
+            journal_key=str(raw["journal_key"]) if raw.get("journal_key") else None,
             build=str(raw["build"]) if raw.get("build") else None,
             coverage=float(raw["coverage"]) if raw.get("coverage") is not None else None,
             cell_count=int(raw["cell_count"]) if raw.get("cell_count") is not None else None,
@@ -443,6 +455,15 @@ class FeaAnalysis:
 
     @classmethod
     def loads(cls, text: str | bytes) -> FeaAnalysis:
+        if isinstance(text, (bytes, bytearray, memoryview)):
+            raw_bytes = bytes(text)
+            if raw_bytes[:4] == b"PK\x03\x04":
+                try:
+                    with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
+                        manifest_bytes = zf.read(BUNDLE_MANIFEST_NAME)
+                except (zipfile.BadZipFile, KeyError) as exc:
+                    raise FeaAnalysisError(f"invalid .adafea bundle: {exc}") from None
+                text = manifest_bytes
         try:
             raw = json.loads(text)
         except ValueError as exc:
@@ -538,3 +559,218 @@ def split_by_analysis(setup: Mapping[str, Any]) -> list[tuple[str, dict[str, Any
 
 def needs_split(solver: str, setup: Mapping[str, Any]) -> bool:
     return solver in ONE_ANALYSIS_SOLVERS and len(split_by_analysis(setup)) > 1
+
+
+# -- mesh-bound condition detection & self-contained .adafea bundle -----------------------------
+_MESH_TARGET_KINDS = frozenset({"mesh-node", "mesh-element", "mesh-face"})
+
+
+def _mesh_target_detail(target: Mapping[str, Any]) -> str | None:
+    kind = str(target.get("kind") or "")
+    if kind == "mesh-node":
+        n = len(target.get("nodeIds") or ())
+        return f"{n} mesh node(s)" if n else "mesh nodes"
+    if kind == "mesh-element":
+        n = len(target.get("elementIds") or ())
+        return f"{n} mesh element(s)" if n else "mesh elements"
+    if kind == "mesh-face":
+        n = len(target.get("faces") or ())
+        return f"{n} element face(s)" if n else "element faces"
+    if kind in _MESH_TARGET_KINDS:
+        return kind
+    return None
+
+
+def mesh_bound_conditions(obj: FeaAnalysis | Mapping[str, Any]) -> list[dict[str, str]]:
+    """Return every enabled FEA condition (BC, load, coupling) assigned directly to mesh nodes,
+    elements, element faces, or mesh node sets (as opposed to CAD/partition geometry).
+
+    Used to warn the user before downloading an ``.adafea`` bundle without its mesh.
+    """
+    raw = obj.to_dict() if isinstance(obj, FeaAnalysis) else obj
+    out: list[dict[str, str]] = []
+
+    fea_setup = raw.get("fea_setup")
+    if isinstance(fea_setup, Mapping):
+        for bc in fea_setup.get("bcs") or ():
+            if not isinstance(bc, Mapping) or bc.get("enabled") is False:
+                continue
+            target = bc.get("target")
+            if isinstance(target, Mapping):
+                detail = _mesh_target_detail(target)
+                if detail:
+                    out.append(
+                        {
+                            "category": "BC",
+                            "name": str(bc.get("name") or bc.get("id") or "BC"),
+                            "target_kind": str(target.get("kind") or "mesh"),
+                            "detail": detail,
+                        }
+                    )
+        for ld in fea_setup.get("loads") or ():
+            if not isinstance(ld, Mapping) or ld.get("enabled") is False:
+                continue
+            target = ld.get("target")
+            if isinstance(target, Mapping):
+                detail = _mesh_target_detail(target)
+                if detail:
+                    out.append(
+                        {
+                            "category": "Load",
+                            "name": str(ld.get("name") or ld.get("id") or ld.get("kind") or "Load"),
+                            "target_kind": str(target.get("kind") or "mesh"),
+                            "detail": detail,
+                        }
+                    )
+        for cp in fea_setup.get("couplings") or ():
+            if not isinstance(cp, Mapping) or cp.get("enabled") is False:
+                continue
+            cname = str(cp.get("name") or cp.get("id") or "Coupling")
+            master = cp.get("master")
+            if isinstance(master, Mapping) and master.get("kind") == "mesh-node":
+                out.append(
+                    {
+                        "category": "Coupling",
+                        "name": cname,
+                        "target_kind": "mesh-node",
+                        "detail": f"master node {master.get('nodeId', '')}".strip(),
+                    }
+                )
+            slave = cp.get("slave")
+            if isinstance(slave, Mapping):
+                detail = _mesh_target_detail(slave)
+                if detail:
+                    out.append(
+                        {
+                            "category": "Coupling",
+                            "name": cname,
+                            "target_kind": str(slave.get("kind") or "mesh"),
+                            "detail": f"slave {detail}",
+                        }
+                    )
+
+    setup = raw.get("setup")
+    if isinstance(setup, Mapping):
+        for bc in setup.get("boundary_conditions") or ():
+            if isinstance(bc, Mapping) and isinstance(bc.get("target"), Mapping) and bc["target"].get("set"):
+                out.append(
+                    {
+                        "category": "BC",
+                        "name": str(bc.get("name") or "BC"),
+                        "target_kind": "mesh-set",
+                        "detail": f"node set {bc['target']['set']}",
+                    }
+                )
+        for ld in setup.get("loads") or ():
+            if isinstance(ld, Mapping) and isinstance(ld.get("target"), Mapping) and ld["target"].get("set"):
+                out.append(
+                    {
+                        "category": "Load",
+                        "name": str(ld.get("name") or ld.get("type") or "Load"),
+                        "target_kind": "mesh-set",
+                        "detail": f"node set {ld['target']['set']}",
+                    }
+                )
+
+    return out
+
+
+def _archive_leaf(key: str, fallback: str) -> str:
+    leaf = pathlib.PurePosixPath(key).name
+    clean = re.sub(r"[^A-Za-z0-9_.-]+", "_", leaf).strip(".")
+    return clean or fallback
+
+
+def build_adafea_bundle(
+    obj: FeaAnalysis,
+    read_blob: Callable[[str, str | None], bytes | None],
+    *,
+    include_mesh: bool = True,
+    include_results: bool = True,
+) -> bytes:
+    """Package ``obj`` into a self-contained ``.adafea`` ZIP archive.
+
+    Always includes ``manifest.json`` (with all FEA loads, BCs, couplings, steps, and materials),
+    original & regularised CAD, and full partition settings/artefacts (``partition.json``,
+    ``partition.step``, ``excludes.json``, ``journal.json``, ``report.json``, ``topo.glb``).
+    Optionally includes the volume mesh (``include_mesh=True``) and solver run outputs
+    (``include_results=True``).
+    """
+    buf = io.BytesIO()
+    manifest = obj.to_dict()
+    bundled_files: dict[str, str] = {}
+    missing_files: list[str] = []
+    mesh_bound = mesh_bound_conditions(obj)
+
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+
+        def _add_blob(role: str, arc_dir: str, key: str | None, fallback: str, scope: str | None = None) -> None:
+            if not key:
+                return
+            data = read_blob(key, scope)
+            if data is None:
+                missing_files.append(key)
+                return
+            arc_path = f"{arc_dir}/{_archive_leaf(key, fallback)}"
+            # Avoid archive path collisions when two roles share a filename
+            if arc_path in bundled_files.values():
+                stem, dot, ext = arc_path.rpartition(".")
+                arc_path = f"{stem}_{role}.{ext}" if dot else f"{arc_path}_{role}"
+            zf.writestr(arc_path, data)
+            bundled_files[role] = arc_path
+
+        # 1. Source & adjusted CAD
+        if obj.source_cad is not None:
+            sc = obj.source_cad
+            _add_blob("raw_cad", "cad", sc.key, "raw_input.step")
+            _add_blob("input_manifest", "cad", sc.input_manifest_key, "input_all.json")
+            _add_blob("adjusted_step", "cad", sc.adjusted_step_key, "input_regularised.step")
+            _add_blob("input_glb", "cad", sc.input_glb_key, "input.glb")
+            _add_blob("input_topo_glb", "cad", sc.input_topo_key, "input_topo.glb")
+            _add_blob("adjusted_glb", "cad", sc.adjusted_glb_key, "input_adjusted.glb")
+            _add_blob("adjusted_topo_glb", "cad", sc.adjusted_key, "input_adjusted_topo.glb")
+
+        # 2. Partition settings, topology, excludes, journal, report, and pre-split STEP
+        if obj.partition is not None:
+            pt = obj.partition
+            _add_blob("partition_doc", "partition", pt.partition_doc_key, "partition.json")
+            _add_blob("partition_step", "partition", pt.partition_step_key, "partition.step")
+            _add_blob("excludes", "partition", pt.excludes_key, "excludes.json")
+            _add_blob("journal", "partition", pt.journal_key, "journal.json")
+            _add_blob("report", "partition", pt.report_key, "report.json")
+            _add_blob("partition_topo_glb", "partition", pt.topo_key, "topo.glb")
+        elif obj.source_cad is not None and obj.source_cad.partition_key:
+            _add_blob("partition_topo_glb", "partition", obj.source_cad.partition_key, "topo.glb")
+
+        # 3. FEA setup, loads, boundary conditions, couplings, materials
+        if obj.fea_setup is not None:
+            zf.writestr("fea/fea_setup.json", json.dumps(obj.fea_setup, indent=2).encode("utf-8"))
+            bundled_files["fea_setup"] = "fea/fea_setup.json"
+        if obj.setup:
+            zf.writestr("fea/setup.json", json.dumps(obj.setup, indent=2).encode("utf-8"))
+            bundled_files["setup"] = "fea/setup.json"
+
+        # 4. Volume / FEA mesh (included by default)
+        if include_mesh:
+            _add_blob("mesh", "mesh", obj.mesh.key, "mesh.vol.bin")
+            _add_blob("mesh_npz", "mesh", obj.mesh.npz_key, "mesh.npz")
+            _add_blob("mesh_glb", "mesh", obj.mesh.glb_key, "mesh.glb")
+
+        # 5. Solver runs & result files (included by default)
+        if include_results:
+            for r in obj.runs:
+                rdir = f"results/{safe_name(r.id)}"
+                _add_blob(f"run_{r.id}_result", rdir, r.result_key, f"{r.solver}.{r.result_format or 'out'}", r.scope)
+                _add_blob(f"run_{r.id}_deck", rdir, r.deck_key, f"{r.solver}_deck.zip", r.scope)
+
+        manifest["bundle"] = {
+            "schema": BUNDLE_SCHEMA,
+            "include_mesh": bool(include_mesh),
+            "include_results": bool(include_results),
+            "mesh_bound_conditions": mesh_bound,
+            "files": bundled_files,
+            **({"missing": missing_files} if missing_files else {}),
+        }
+        zf.writestr(BUNDLE_MANIFEST_NAME, json.dumps(manifest, indent=2).encode("utf-8"))
+
+    return buf.getvalue()

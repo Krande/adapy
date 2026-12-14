@@ -29,14 +29,23 @@ export const FEA_EXPORT_FORMATS: readonly { id: string; label: string }[] = [
 
 export interface FeaPartitionRef {
   readonly partition_doc_key?: string;
+  readonly partition_step_key?: string;
   readonly topo_key?: string;
   readonly report_key?: string;
   readonly excludes_key?: string;
+  readonly journal_key?: string;
   readonly build?: string;
   readonly coverage?: number;
   readonly cell_count?: number;
   readonly run_id?: string;
   readonly sha256?: string;
+}
+
+export interface MeshBoundCondition {
+  readonly category: "BC" | "Load" | "Coupling";
+  readonly name: string;
+  readonly target_kind: string;
+  readonly detail: string;
 }
 
 export interface FeaSourceCadRef {
@@ -148,9 +157,11 @@ export function feaObjectManagedAssetKeys(obj: FeaObject): string[] {
   }
   if (obj.partition) {
     add(obj.partition.partition_doc_key);
+    add(obj.partition.partition_step_key);
     add(obj.partition.topo_key);
     add(obj.partition.report_key);
     add(obj.partition.excludes_key);
+    add(obj.partition.journal_key);
   }
   for (const r of obj.runs ?? []) {
     add(r.result_key);
@@ -183,14 +194,177 @@ export async function listFeaObjects(scope: ScopeUrl): Promise<FeaObjectSummary[
   return data.objects ?? [];
 }
 
-export async function getFeaObject(scope: ScopeUrl, key: string): Promise<{ key: string; object: FeaObject }> {
+/** Inspect `obj` for any enabled FEA condition (BC, load, or coupling) applied directly to mesh
+ *  nodes, elements, element faces, or mesh node sets (mirrors Python's `mesh_bound_conditions`). */
+export function feaObjectMeshBoundConditions(obj: Pick<FeaObject, "fea_setup" | "setup">): MeshBoundCondition[] {
+  const out: MeshBoundCondition[] = [];
+  const meshTargetDetail = (target: unknown): { kind: string; detail: string } | null => {
+    if (!target || typeof target !== "object") return null;
+    const t = target as Record<string, unknown>;
+    const kind = typeof t.kind === "string" ? t.kind : "";
+    if (kind === "mesh-node") {
+      const n = Array.isArray(t.nodeIds) ? t.nodeIds.length : 0;
+      return { kind, detail: n ? `${n} mesh node(s)` : "mesh nodes" };
+    }
+    if (kind === "mesh-element") {
+      const n = Array.isArray(t.elementIds) ? t.elementIds.length : 0;
+      return { kind, detail: n ? `${n} mesh element(s)` : "mesh elements" };
+    }
+    if (kind === "mesh-face") {
+      const n = Array.isArray(t.faces) ? t.faces.length : 0;
+      return { kind, detail: n ? `${n} element face(s)` : "element faces" };
+    }
+    return null;
+  };
+
+  const fs = obj.fea_setup as Record<string, unknown> | undefined;
+  if (fs && typeof fs === "object") {
+    if (Array.isArray(fs.bcs)) {
+      for (const raw of fs.bcs) {
+        if (!raw || typeof raw !== "object") continue;
+        const bc = raw as Record<string, unknown>;
+        if (bc.enabled === false) continue;
+        const hit = meshTargetDetail(bc.target);
+        if (hit) {
+          out.push({
+            category: "BC",
+            name: String(bc.name || bc.id || "BC"),
+            target_kind: hit.kind,
+            detail: hit.detail,
+          });
+        }
+      }
+    }
+    if (Array.isArray(fs.loads)) {
+      for (const raw of fs.loads) {
+        if (!raw || typeof raw !== "object") continue;
+        const ld = raw as Record<string, unknown>;
+        if (ld.enabled === false) continue;
+        const hit = meshTargetDetail(ld.target);
+        if (hit) {
+          out.push({
+            category: "Load",
+            name: String(ld.name || ld.id || ld.kind || "Load"),
+            target_kind: hit.kind,
+            detail: hit.detail,
+          });
+        }
+      }
+    }
+    if (Array.isArray(fs.couplings)) {
+      for (const raw of fs.couplings) {
+        if (!raw || typeof raw !== "object") continue;
+        const cp = raw as Record<string, unknown>;
+        if (cp.enabled === false) continue;
+        const cname = String(cp.name || cp.id || "Coupling");
+        const master = cp.master as Record<string, unknown> | undefined;
+        if (master && master.kind === "mesh-node") {
+          out.push({
+            category: "Coupling",
+            name: cname,
+            target_kind: "mesh-node",
+            detail: `master node ${master.nodeId ?? ""}`.trim(),
+          });
+        }
+        const hit = meshTargetDetail(cp.slave);
+        if (hit) {
+          out.push({
+            category: "Coupling",
+            name: cname,
+            target_kind: hit.kind,
+            detail: `slave ${hit.detail}`,
+          });
+        }
+      }
+    }
+  }
+
+  const setup = obj.setup as Record<string, unknown> | undefined;
+  if (setup && typeof setup === "object") {
+    if (Array.isArray(setup.boundary_conditions)) {
+      for (const raw of setup.boundary_conditions) {
+        if (!raw || typeof raw !== "object") continue;
+        const bc = raw as Record<string, unknown>;
+        const target = bc.target as Record<string, unknown> | undefined;
+        if (target && typeof target.set === "string" && target.set) {
+          out.push({
+            category: "BC",
+            name: String(bc.name || "BC"),
+            target_kind: "mesh-set",
+            detail: `node set ${target.set}`,
+          });
+        }
+      }
+    }
+    if (Array.isArray(setup.loads)) {
+      for (const raw of setup.loads) {
+        if (!raw || typeof raw !== "object") continue;
+        const ld = raw as Record<string, unknown>;
+        const target = ld.target as Record<string, unknown> | undefined;
+        if (target && typeof target.set === "string" && target.set) {
+          out.push({
+            category: "Load",
+            name: String(ld.name || ld.type || "Load"),
+            target_kind: "mesh-set",
+            detail: `node set ${target.set}`,
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+export async function getFeaObject(
+  scope: ScopeUrl,
+  key: string,
+): Promise<{ key: string; object: FeaObject; mesh_bound_conditions?: MeshBoundCondition[] }> {
   const encoded = key
     .replace(/^\/+/, "")
     .split("/")
     .map(encodeURIComponent)
     .join("/");
   const r = await authedFetch(`${base(scope)}/${encoded}`);
-  return jsonOrThrow<{ key: string; object: FeaObject }>(r, "getFeaObject");
+  return jsonOrThrow<{ key: string; object: FeaObject; mesh_bound_conditions?: MeshBoundCondition[] }>(
+    r,
+    "getFeaObject",
+  );
+}
+
+/** Download a self-contained `.adafea` ZIP bundle (CAD + partition settings + FEA setup/loads/BCs,
+ *  plus optional mesh and solver results, both included by default). */
+export async function downloadFeaObjectBundle(
+  scope: ScopeUrl,
+  key: string,
+  opts: { includeMesh?: boolean; includeResults?: boolean } = {},
+): Promise<void> {
+  const includeMesh = opts.includeMesh ?? true;
+  const includeResults = opts.includeResults ?? true;
+  const encoded = key
+    .replace(/^\/+/, "")
+    .split("/")
+    .map(encodeURIComponent)
+    .join("/");
+  const qs = `include_mesh=${includeMesh ? "true" : "false"}&include_results=${includeResults ? "true" : "false"}`;
+  const r = await authedFetch(`${base(scope)}/download/${encoded}?${qs}`);
+  if (!r.ok) {
+    const detail = await r.text().catch(() => r.statusText);
+    throw new Error(`Download .adafea failed (${r.status}): ${detail}`);
+  }
+  const blob = await r.blob();
+  const baseName = key.split("/").pop() || "analysis.adafea";
+  const filename = baseName.toLowerCase().endsWith(FEA_OBJECT_SUFFIX) ? baseName : `${baseName}${FEA_OBJECT_SUFFIX}`;
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 export async function readFeaObject(scope: ScopeUrl, key: string): Promise<FeaObject> {

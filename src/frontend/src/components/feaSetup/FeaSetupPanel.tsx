@@ -14,7 +14,8 @@ import type { ScopeUrl } from "@/services/api/client";
 import { filesApi } from "@/services/api/files";
 import { localBridgeApi, type BridgeRequest } from "@/services/api/localBridge";
 import { actionEnablement, findAction, lastFraction, statusText } from "@/services/localBridge/logic";
-import { feedFile, feedRunOf, getFeaSetup, getFeaSolveSummary, putFeaSetup } from "@/services/partitionFeed";
+import { feedFile, feedRunOf, getExcludes, getFeaSetup, getFeaSolveSummary, putFeaSetup } from "@/services/partitionFeed";
+import DownloadFeaObjectDialog from "@/components/storage/browser/DownloadFeaObjectDialog";
 import {
   FEA_OBJECT_ASSETS_PREFIX,
   getFeaObject,
@@ -1143,6 +1144,7 @@ function FeaObjectBar() {
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [showSave, setShowSave] = useState(false);
+  const [showDownload, setShowDownload] = useState(false);
 
   const [saveName, setSaveName] = useState("");
   const [sourceKind, setSourceKind] = useState<"file" | "provider">("file");
@@ -1202,6 +1204,7 @@ function FeaObjectBar() {
 
       let meshKey = activeObj?.mesh.key ?? "";
       let meshGlbKey = activeObj?.mesh.glb_key;
+      let meshNpzKey = activeObj?.mesh.npz_key;
       let cadKey = activeObj?.source_cad?.key;
       let inputGlbKey = activeObj?.source_cad?.input_glb_key;
       let inputTopoKey = activeObj?.source_cad?.input_topo_key;
@@ -1211,6 +1214,8 @@ function FeaObjectBar() {
       let adjKey = activeObj?.source_cad?.adjusted_key;
       let partKey = activeObj?.partition?.topo_key ?? activeObj?.source_cad?.partition_key;
       let partDocKey = activeObj?.partition?.partition_doc_key;
+      let partStepKey = activeObj?.partition?.partition_step_key;
+      let excludesKey = activeObj?.partition?.excludes_key;
       let reportKey = activeObj?.partition?.report_key;
       let coverage = activeObj?.partition?.coverage;
       let cellCount = activeObj?.partition?.cell_count;
@@ -1233,6 +1238,7 @@ function FeaObjectBar() {
           meshKey = uploaded;
         }
         meshGlbKey = await copyFeed("mesh.glb", "mesh.glb", meshGlbKey);
+        meshNpzKey = await copyFeed("mesh.npz", "mesh.npz", meshNpzKey);
         cadKey = (await copyFeed("input_all.step", "raw_input.step", cadKey)) ?? (await copyFeed("input.step", "raw_input.step", cadKey));
         inputGlbKey = await copyFeed("input.glb", "input.glb", inputGlbKey);
         inputTopoKey = await copyFeed("input_topo.glb", "input_topo.glb", inputTopoKey);
@@ -1242,6 +1248,14 @@ function FeaObjectBar() {
         adjKey = await copyFeed("input_adjusted_topo.glb", "input_adjusted_topo.glb", adjKey);
         partKey = await copyFeed("topo.glb", "topo.glb", partKey);
         partDocKey = await copyFeed("partition.json", "partition.json", partDocKey);
+        partStepKey = await copyFeed("partition.step", "partition.step", partStepKey);
+        if (!excludesKey) {
+          const exDoc = await getExcludes().catch(() => null);
+          if (exDoc) {
+            excludesKey = `${assetFolder}/excludes.json`;
+            await filesApi.putBlob(scope, excludesKey, new TextEncoder().encode(JSON.stringify(exDoc, null, 2)));
+          }
+        }
         if (!reportKey) {
           const repBuf = await feedFile(runId, "report.json");
           if (repBuf) {
@@ -1304,11 +1318,13 @@ function FeaObjectBar() {
       };
 
       const partition: FeaPartitionRef | null =
-        partDocKey || partKey || reportKey
+        partDocKey || partStepKey || partKey || reportKey || excludesKey
           ? {
               ...(partDocKey ? { partition_doc_key: partDocKey } : {}),
+              ...(partStepKey ? { partition_step_key: partStepKey } : {}),
               ...(partKey ? { topo_key: partKey } : {}),
               ...(reportKey ? { report_key: reportKey } : {}),
+              ...(excludesKey ? { excludes_key: excludesKey } : {}),
               ...(build ? { build } : {}),
               ...(coverage !== undefined ? { coverage } : {}),
               ...(cellCount !== undefined ? { cell_count: cellCount } : {}),
@@ -1322,6 +1338,7 @@ function FeaObjectBar() {
         name,
         mesh_key: meshKey,
         ...(meshGlbKey ? { mesh_glb_key: meshGlbKey } : {}),
+        ...(meshNpzKey ? { mesh_npz_key: meshNpzKey } : {}),
         setup: activeObj?.setup ?? {},
         fea_setup: setupPayload,
         source_cad: sourceCad,
@@ -1374,6 +1391,18 @@ function FeaObjectBar() {
         >
           {activeKey ? "Update" : "Save .adafea"}
         </button>
+        {activeKey ? (
+          <button
+            type="button"
+            className={btn}
+            disabled={busy !== null}
+            onClick={() => setShowDownload(true)}
+            title="Download self-contained .adafea bundle (CAD, partition settings, FEA conditions, optional mesh & results)"
+            data-testid="fea-object-download-btn"
+          >
+            ↓
+          </button>
+        ) : null}
       </div>
 
       {activeObj?.source_cad ? (
@@ -1448,6 +1477,14 @@ function FeaObjectBar() {
 
       {busy && !showSave ? <div className="text-cyan-300">{busy}</div> : null}
       {err ? <div className="text-red-300">{err}</div> : null}
+      {showDownload && activeKey ? (
+        <DownloadFeaObjectDialog
+          scope={scope}
+          objectKey={activeKey}
+          initialObject={activeObj}
+          onClose={() => setShowDownload(false)}
+        />
+      ) : null}
     </div>
   );
 }

@@ -270,3 +270,159 @@ def test_full_pipeline_source_cad_provider_runs_and_listing(client, store):
     assert items[0]["run_count"] == 3
     assert items[0]["solvers"] == ["abaqus", "code_aster", "sestra"]
     assert items[0]["source_cad"]["provider"] == "cad-vault"
+
+
+def test_self_contained_adafea_bundle_download_and_mesh_bound_warnings(client, store):
+    """Downloading an .adafea returns a self-contained ZIP bundle with toggles for mesh and results,
+    and reports mesh-bound FEA conditions (node/element/face targets) so the UI warns when excluding mesh."""
+    import io
+    import json
+    import zipfile
+
+    from ada.simulation.fea_object import BUNDLE_MANIFEST_NAME, BUNDLE_SCHEMA, FeaAnalysis, mesh_bound_conditions
+
+    base = store / SCOPE_DIR / "_fea_objects" / "node"
+    base.mkdir(parents=True)
+    (base / "raw_input.step").write_bytes(b"ISO-10303-21;\nRAW\nEND-ISO-10303-21;\n")
+    (base / "input_regularised.step").write_bytes(b"ISO-10303-21;\nADJ\nEND-ISO-10303-21;\n")
+    (base / "partition.json").write_bytes(b'{"schema":"ada.hexpipe/partition@1","options":{"target_size":0.05}}')
+    (base / "partition.step").write_bytes(b"ISO-10303-21;\nPART\nEND-ISO-10303-21;\n")
+    (base / "excludes.json").write_bytes(b'{"schema":"ada.hexpipe/excludes@1","entries":[{"body":"99PL01"}]}')
+    (base / "report.json").write_bytes(b'{"coverage":1.0}')
+    (base / "mesh.vol.bin").write_bytes(b"ADAMVOL1MESHBYTES")
+    (base / "mesh.npz").write_bytes(b"NPZBYTES")
+    (base / "node_abq.odb").write_bytes(b"ODBRESULTBYTES")
+
+    key = "fea-objects/node.adafea"
+    fea_setup = {
+        "schema": "ada.hexpipe/fea-setup@1",
+        "name": "node",
+        "bcs": [
+            {
+                "id": "bc1",
+                "name": "Base Fixed",
+                "enabled": True,
+                "target": {"kind": "mesh-node", "nodeIds": [1, 2, 3]},
+            },
+            {
+                "id": "bc_geo",
+                "name": "Geo Face Pin",
+                "enabled": True,
+                "target": {"kind": "geo-face", "source": "partition", "ids": [7], "locators": []},
+            },
+            {
+                "id": "bc_disabled",
+                "name": "Disabled Node BC",
+                "enabled": False,
+                "target": {"kind": "mesh-node", "nodeIds": [9]},
+            },
+        ],
+        "loads": [
+            {
+                "id": "ld1",
+                "name": "Tip Pressure",
+                "kind": "surface-pressure",
+                "enabled": True,
+                "target": {"kind": "mesh-face", "faces": [{"element": 10, "localFace": 0}]},
+            }
+        ],
+        "couplings": [
+            {
+                "id": "cp1",
+                "name": "Rigid Link",
+                "enabled": True,
+                "master": {"kind": "mesh-node", "nodeId": 42},
+                "slave": {"kind": "geo-face", "source": "adjusted", "ids": [2], "locators": []},
+            }
+        ],
+    }
+
+    r = _save(
+        client,
+        key=key,
+        name="Node Self Contained",
+        mesh_key="_fea_objects/node/mesh.vol.bin",
+        mesh_npz_key="_fea_objects/node/mesh.npz",
+        setup={},
+        source_cad={
+            "kind": "file",
+            "key": "_fea_objects/node/raw_input.step",
+            "adjusted_step_key": "_fea_objects/node/input_regularised.step",
+        },
+        partition={
+            "partition_doc_key": "_fea_objects/node/partition.json",
+            "partition_step_key": "_fea_objects/node/partition.step",
+            "excludes_key": "_fea_objects/node/excludes.json",
+            "report_key": "_fea_objects/node/report.json",
+            "coverage": 1.0,
+            "cell_count": 346,
+        },
+        fea_setup=fea_setup,
+        runs=[
+            {
+                "id": "abaqus-1",
+                "solver": "abaqus",
+                "status": "done",
+                "revision": 1,
+                "result_key": "_fea_objects/node/node_abq.odb",
+                "result_format": "odb",
+            }
+        ],
+    )
+    assert r.status_code == 200, r.text
+
+    # GET reports the 3 enabled mesh-bound conditions (ignoring geo-face and disabled BC)
+    got = client.get(f"/api/scopes/{SCOPE}/fea/objects/{key}")
+    assert got.status_code == 200, got.text
+    bound = got.json()["mesh_bound_conditions"]
+    assert [(b["category"], b["name"], b["target_kind"]) for b in bound] == [
+        ("BC", "Base Fixed", "mesh-node"),
+        ("Load", "Tip Pressure", "mesh-face"),
+        ("Coupling", "Rigid Link", "mesh-node"),
+    ]
+
+    # 1. Default download (include_mesh=true, include_results=true): full self-contained ZIP
+    dl_full = client.get(f"/api/scopes/{SCOPE}/fea/objects/download/{key}")
+    assert dl_full.status_code == 200, dl_full.text
+    assert dl_full.headers["content-type"] == "application/zip"
+    assert dl_full.headers["x-adafea-mesh-bound-count"] == "3"
+    with zipfile.ZipFile(io.BytesIO(dl_full.content), "r") as zf:
+        names = set(zf.namelist())
+        assert {
+            BUNDLE_MANIFEST_NAME,
+            "cad/raw_input.step",
+            "cad/input_regularised.step",
+            "partition/partition.json",
+            "partition/partition.step",
+            "partition/excludes.json",
+            "partition/report.json",
+            "fea/fea_setup.json",
+            "mesh/mesh.vol.bin",
+            "mesh/mesh.npz",
+            "results/abaqus_1/node_abq.odb",
+        } <= names
+        manifest = json.loads(zf.read(BUNDLE_MANIFEST_NAME))
+        assert manifest["bundle"]["schema"] == BUNDLE_SCHEMA
+        assert manifest["bundle"]["include_mesh"] is True
+        assert manifest["bundle"]["include_results"] is True
+        assert len(manifest["bundle"]["mesh_bound_conditions"]) == 3
+
+    # FeaAnalysis.loads() transparently reads the downloaded ZIP bundle too
+    reloaded = FeaAnalysis.loads(dl_full.content)
+    assert reloaded.name == "Node Self Contained"
+    assert len(mesh_bound_conditions(reloaded)) == 3
+
+    # 2. Download with mesh & results toggled OFF: CAD + partition + FEA conditions remain; mesh & results omitted
+    dl_light = client.get(f"/api/scopes/{SCOPE}/fea/objects/download/{key}?include_mesh=false&include_results=false")
+    assert dl_light.status_code == 200, dl_light.text
+    with zipfile.ZipFile(io.BytesIO(dl_light.content), "r") as zf:
+        names = set(zf.namelist())
+        assert "cad/raw_input.step" in names
+        assert "partition/partition.json" in names
+        assert "partition/excludes.json" in names
+        assert "fea/fea_setup.json" in names
+        assert not any(n.startswith("mesh/") for n in names)
+        assert not any(n.startswith("results/") for n in names)
+        manifest = json.loads(zf.read(BUNDLE_MANIFEST_NAME))
+        assert manifest["bundle"]["include_mesh"] is False
+        assert manifest["bundle"]["include_results"] is False

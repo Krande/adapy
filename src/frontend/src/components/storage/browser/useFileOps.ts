@@ -5,6 +5,7 @@ import {previewKeyList} from "@/utils/storage/fileTree";
 import {request_list_of_files_from_server} from "@/utils/server_info/handlers/request_list_of_files_from_server";
 import {unload_any_source} from "@/utils/scene/handlers/unload_any_source";
 import {alertDialog, confirmDialog, errorText} from "@/plugins/dialogs";
+import {isFeaObjectKey} from "@/services/simulations/feaObject";
 import type {useStorageMutations} from "../useStorageMutations";
 import {basenameOf, dirnameOf} from "./helpers";
 import type {FolderPicker} from "./useUploads";
@@ -30,10 +31,16 @@ export function useFileOps(p: {
     } = p;
     // Inline rename target (replaces the old window.prompt flow).
     const [renaming, setRenaming] = useState<{kind: "file" | "folder"; path: string} | null>(null);
+    // `.adafea` self-contained bundle download modal target (lets user toggle mesh / results).
+    const [feaDownloadKey, setFeaDownloadKey] = useState<string | null>(null);
 
-    // Download a stored blob with auth (REST mode). The suggested filename is the
-    // key's basename so nested keys don't save as "a/b/c.ifc".
+    // Download a stored blob with auth (REST mode). `.adafea` files open the self-contained
+    // bundle dialog so the user can choose whether to include mesh and solver results.
     const onDownloadFile = (key: string) => {
+        if (isFeaObjectKey(key)) {
+            setFeaDownloadKey(key);
+            return;
+        }
         void viewerApi.downloadBlob(scopeKey, key, basenameOf(key));
     };
 
@@ -265,6 +272,8 @@ export function useFileOps(p: {
     return {
         renaming,
         setRenaming,
+        feaDownloadKey,
+        setFeaDownloadKey,
         onDownloadFile,
         alertError,
         opNote,
