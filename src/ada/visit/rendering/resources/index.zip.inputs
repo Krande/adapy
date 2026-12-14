@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 9813a01930bb37d5e71d6d6665ad65258ded3db4c57b46e4e4eb0f06fe12caf1
-bundle-sha256 2d46d638d82c6cbc75b49efcdaa9166590b42f8eba5b497f19e32a97832c4b51
+inputs-sha256 e32516464e4a693fae2c9659a93b13412a2591693688b262daad29113d3011df
+bundle-sha256 d7b2ecbf5e876aaa18fc8ca5bc8258506170bf386fb4f838b08420e1339136fe
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.1
 pin:ADACPP_RENDER_REF d749ada91298f257c7add3c7309ef2bcf01565a9
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -251,7 +251,7 @@ src/frontend/src/components/convert/ExistingFilesPanel.tsx d0836f87ee418b6de1f2f
 src/frontend/src/components/convert/SerializerTessellatorSelect.tsx ec2153d51e47ba806dee23767bdc73929b68f9de
 src/frontend/src/components/convert/WorkerStatusBadge.tsx 1b5385edd529d443f296ea9de881d98c7870b493
 src/frontend/src/components/export/ExportDialog.tsx 028ede513a7fcfebb0cd566013005d0dd84da15b
-src/frontend/src/components/feaSetup/FeaSetupPanel.tsx b8fe19224251ae6dad59ffa21ab892b1b0980a47
+src/frontend/src/components/feaSetup/FeaSetupPanel.tsx 0714761481739bc8b7316279f94337290c494090
 src/frontend/src/components/feaSetup/FeaSetupStage.tsx 7370f8a744575fb3fff2275c68c2a4dc2b61be4d
 src/frontend/src/components/feaSetup/FeaSetupToolbar.tsx e005e409a650bee641c6318fc85f89ccfcb02118
 src/frontend/src/components/feaSetup/FeaSetupViewport.tsx b016b9503d3cb1af0c713b53206e5fc0d1413541
@@ -461,11 +461,12 @@ src/frontend/src/components/simulations/fea/FeaObjectCard.tsx dc8a0ad4ccf9ef52eb
 src/frontend/src/components/simulations/fea/FeaRunForm.tsx 9384bab1973dca2cd6944fa798c89d1bc8dc0c57
 src/frontend/src/components/storage/FieldPickerModal.tsx cc5f8723119c49a5a7b4a78a106fc4bf7da7bb5e
 src/frontend/src/components/storage/GitHistoryPanel.tsx 5dd173dd9870939b23b2707d41c40c873857979a
-src/frontend/src/components/storage/StorageBrowser.tsx 100978403641c52fff56a5bf1f6759413cccc7f3
+src/frontend/src/components/storage/StorageBrowser.tsx 48efb7a39581e2a68e643f79a061e55c1816022c
 src/frontend/src/components/storage/browser/AssetTypeSections.tsx c3e4d89a9f60c1674d7b848b97efb2c5875c38ae
 src/frontend/src/components/storage/browser/BrowserDialogs.tsx 4ff4c47c7837f8bf28e2f4178c4d3fd077dc3861
 src/frontend/src/components/storage/browser/BrowserHeader.tsx 7696fa437a2862279c760f7f854d0c1e7295f63b
-src/frontend/src/components/storage/browser/FeaObjectRow.tsx d9a293dc2049dd4d3ab36e083d417e1766c12ff8
+src/frontend/src/components/storage/browser/DownloadFeaObjectDialog.tsx cd4435af012fb18a5f1105bbcc1e24c204bd7223
+src/frontend/src/components/storage/browser/FeaObjectRow.tsx 30dc3466842e0ce4493eb65c00dd3b34a0d19217
 src/frontend/src/components/storage/browser/FileRow.tsx 98485dfc28b2fa9d918889a741f4dc04e8bc8dec
 src/frontend/src/components/storage/browser/FileTreeList.tsx 822263b17f0e74f49067d50f095a03bc537ffe9d
 src/frontend/src/components/storage/browser/FolderRow.tsx 2deba964be09368fadb1069c432074cabe530f59
@@ -479,7 +480,7 @@ src/frontend/src/components/storage/browser/listEmpty.ts a5133ccb58444fd0d90b2de
 src/frontend/src/components/storage/browser/rowLoadProgress.ts 0a4b00560abe145a7f7d9e9a92dd932404b0d41c
 src/frontend/src/components/storage/browser/useBulkActions.ts 80fb25e573c407ed9e371a97a0ebb749df67a53e
 src/frontend/src/components/storage/browser/useDragAndMenus.ts 8d993f5928d39c6ed03d53d99311791e1050f0e6
-src/frontend/src/components/storage/browser/useFileOps.ts e56095bcacf5c3e2a0c4b677e3a8cc13629e55d6
+src/frontend/src/components/storage/browser/useFileOps.ts 9ed0f41f1c3b045efbf2416cc694faa3bed1a568
 src/frontend/src/components/storage/browser/useFolderTree.ts d1adbd4298a6b942c839a45da15de764860ba8ed
 src/frontend/src/components/storage/browser/useListKeyboardNav.ts fd7a56cd92784bb81466e12d938bd0dbf73b95ca
 src/frontend/src/components/storage/browser/useProceduralModels.ts c0797e36a93ba8059a9dda5e2f4650af7487b6f1
@@ -973,7 +974,7 @@ src/frontend/src/services/savedSceneStates.ts 7180fe20efb2431735192aa27e12bda972
 src/frontend/src/services/sidecarElementField.ts b75889874015cdf691dd9b0a976c5c065bb2ed6f
 src/frontend/src/services/simulations/activityFeed.ts a744288f87881747c3b87a27af25774ae4985845
 src/frontend/src/services/simulations/batchRows.ts 18c105107f4ca88e4970a804894258cea39f0c7b
-src/frontend/src/services/simulations/feaObject.ts aa2994b36ba239348a65f99c335a453a8ed22d64
+src/frontend/src/services/simulations/feaObject.ts 3dbb63f299e9e363373209e61eb0112773981343
 src/frontend/src/services/simulations/feaRunSetup.ts 380a52de5c7cb1f5f6c3a7fd649b8ab0a9518d85
 src/frontend/src/services/simulations/modeScope.ts 5af879d77169ffd1ca7ebfc26045f90e7ab417f6
 src/frontend/src/services/simulations/runFeaOn.ts 359a7fc53a463fa0c6d795ec072f5712fe82d389
