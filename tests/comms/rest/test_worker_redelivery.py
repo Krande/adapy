@@ -19,8 +19,8 @@ os.environ.setdefault("ADA_VIEWER_LOCAL_PATH", tempfile.mkdtemp(prefix="ada-test
 import pytest
 from nats.js.errors import KeyNotFoundError, KeyWrongLastSequenceError, NotFoundError
 
-from ada.comms.rest.config import QueueConfig
 from ada.comms.rest import queue as queue_module
+from ada.comms.rest.config import QueueConfig
 from ada.comms.rest.queue import Job, JobQueue
 from ada.comms.rest.worker import pools
 from ada.comms.rest.worker import process as process_module
