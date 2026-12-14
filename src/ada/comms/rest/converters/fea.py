@@ -261,13 +261,11 @@ def _via_fea_to_fem(
       single self-contained deck — running Abaqus on the download
       doesn't need the sibling files.
     * **.fem** (Sesam) — single-file deck; bytes are returned as-is.
-    * **.med** (Code_Aster) — the writer emits ``name.med`` (mesh +
-      groups) plus ``name.comm`` (analysis-spec template) and a
-      ``.adapy_fem.json`` sidecar. We return only the ``.med`` here;
-      the ``.comm`` is template-driven and would round-trip a stub
-      analysis the user didn't ask for. Honest mesh-export
-      semantics; full multi-file deck packaging would be a separate
-      zip-output target.
+    * **.med** (Code_Aster) — the mesh and its groups only. The
+      ``.comm`` beside it (the analysis) is not written: the user
+      didn't ask for one, and it refuses steps Code_Aster can't run.
+      Honest mesh-export semantics; full multi-file deck packaging
+      would be a separate zip-output target.
     """
 
     # Shared with the WASM path (ada.cadit.wasm_convert) — the deck-rewrite
@@ -365,9 +363,8 @@ def _fea_to_fea(src, on_progress, *, source_ext, target_ext, **_):
     failure mode is informative and silently degrading would hide
     real adapy regressions.
 
-    Code_Aster output is the ``.med`` (mesh + groups) only; the
-    matching ``.comm`` analysis-spec template is dropped (see
-    :func:`_via_fea_to_fem` for the rationale).
+    Code_Aster output is the ``.med`` (mesh + groups) only, without
+    the ``.comm`` (see :func:`_via_fea_to_fem` for the rationale).
     """
 
     return _via_fea_to_fem(src, source_ext, target_ext, on_progress)
