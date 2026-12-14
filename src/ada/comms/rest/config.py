@@ -12,7 +12,7 @@ class S3Config:
     endpoint: str | None
     # Optional public-facing endpoint used ONLY for presigned URL minting.
     # When the API process talks to the object store over an in-cluster
-    # hostname (e.g. ``http://garage.garage.svc.cluster.local:3900``) but
+    # hostname (e.g. ``http://s3.example.internal:3900``) but
     # the browser must reach the same store over a public HTTPS URL,
     # the presigned URL needs the public hostname or two things break:
     # (1) Mixed Content blocks the HTTPS page from PUTting to http://;

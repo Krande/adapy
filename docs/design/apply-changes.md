@@ -1,6 +1,6 @@
 # Apply changes: keep provider data current, one element at a time
 
-Status: design, being built on `feat/provider-store` (core) and `feat/apply-changes` (asa-e3d-connect).
+Status: design, being built on the `feat/provider-store` branch (core) and a matching branch in the E3D provider plugin.
 
 ## Goal
 
@@ -10,7 +10,7 @@ change happened**. If one GENSEC changed, exactly that GENSEC's rows and blobs a
 geometry, its attribute rows, its bounds, its relations -- nothing at its level, its SITE or its
 project. Same for every element kind.
 
-It is aimed at the E3D provider (asa-e3d-connect) and its sharded worker pool, which can answer
+It is aimed at an E3D provider plugin and its sharded worker pool, which can answer
 "what changed since a cursor" per element. A provider that cannot (a mesh provider that serves one GLB per SITE) simply
 does not declare it.
 

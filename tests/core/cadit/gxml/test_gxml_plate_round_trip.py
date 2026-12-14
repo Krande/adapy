@@ -207,7 +207,7 @@ def test_every_box_the_sat_states_holds_what_it_bounds(genie93, model):
     """An arc bulges past its two ends: its edge's box, its loop's and the body's must hold the bulge.
 
     They were the vertices' boxes: on the swept arc, y in +-1.7e-16 where the shell reaches
-    y = 0.5. Abaqus/CAE trusts them -- measured by the aispy agent with CAE 2025: ``findAt``
+    y = 0.5. Abaqus/CAE trusts them -- measured with Abaqus/CAE 2025: ``findAt``
     at the shell's apex (1, 0.5, 1) found no face in adapy's SAT, one in GeniE's (which states
     no boxes) and one in adapy's with the boxes taken out.
     """
