@@ -408,8 +408,8 @@ async def _bake_in_child(
 ) -> None:
     """Run the bake in a forked child, relaying what it needs from this process.
 
-    In-process, on an executor thread, a reader holding the GIL for minutes (aba-cpp's export of
-    a multi-GB Abaqus ODB) starved this event loop: the JetStream lease refresh stopped, and the
+    In-process, on an executor thread, a reader holding the GIL for minutes (a proprietary ODB exporter
+    writing a multi-GB Abaqus ODB) starved this event loop: the JetStream lease refresh stopped, and the
     job was redelivered to a second worker while the first was still on it. The child relays
     instead of calling in:
 

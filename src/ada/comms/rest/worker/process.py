@@ -290,7 +290,7 @@ async def _process_one(
     # benefit from skipping the bytes/path round-trip.
     #
     # In a directory of its own, removed whole afterwards: readers write beside the source (an Abaqus
-    # ODB leaves its export ``.sqlite`` and aba-cpp's ``.upgraded.odb`` copy there, GBs each), and
+    # ODB leaves its export ``.sqlite`` and the proprietary exporter's ``.upgraded.odb`` copy there, GBs each), and
     # deleting only the source left those in /tmp after every bake.
     src_suffix = pathlib.PurePosixPath(job.source_key).suffix or ""
     src_dir = pathlib.Path(tempfile.mkdtemp(prefix="ada-src-"))
