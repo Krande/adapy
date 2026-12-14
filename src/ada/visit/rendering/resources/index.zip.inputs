@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 9813a01930bb37d5e71d6d6665ad65258ded3db4c57b46e4e4eb0f06fe12caf1
-bundle-sha256 2d46d638d82c6cbc75b49efcdaa9166590b42f8eba5b497f19e32a97832c4b51
+inputs-sha256 8b77d57520e450740d7abd944dc5eb5b389a91c6bd490d5ed64a4ab594307030
+bundle-sha256 9d826800351ead9d8719ac0db9e1f76476e75a08432e322768d9afdfb5c7521d
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.1
 pin:ADACPP_RENDER_REF d749ada91298f257c7add3c7309ef2bcf01565a9
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -723,13 +723,13 @@ src/frontend/src/layout/bodyPalette.ts ecf7aab328f9e7e56f5a9048445094f59fde2276
 src/frontend/src/layout/breakpoints.ts 417d9f694c9e606c3f50552e3686d3ca418e7860
 src/frontend/src/layout/classicBodies.ts e3a4945883e9c0c0839f69337807d8ca5ddadafd
 src/frontend/src/layout/cleanPanels.ts 7421acb6f340e3011e130914e5bfe1c72af98474
-src/frontend/src/layout/commandIcons.tsx d9d4762c93d85bfa3c6d901e15784864ba075da7
+src/frontend/src/layout/commandIcons.tsx 4d7d03832c99e5156a186611c7c0f8c4aa772666
 src/frontend/src/layout/commands.ts 643ef0eded3f66c786b1c6b5d56467abf7c59a72
 src/frontend/src/layout/connectionsTabActions.ts 275800809774b2f370d8bfc7d1f049830e71c2df
 src/frontend/src/layout/controller.ts 2cc17aac57a2408dfc3cf7d8398bead42f4a6951
-src/frontend/src/layout/coreCommandIds.ts ec3577c06b31d0df8f553d49c5158de58c185bec
+src/frontend/src/layout/coreCommandIds.ts 8050e9804f3d8a67a576c4d0a519493017d14deb
 src/frontend/src/layout/coreCommandModes.ts 0eb37fc5139c40b67da102545543bec67999be36
-src/frontend/src/layout/coreCommands.ts 73b97754dbb6f3f530ad41be361961fb3152d120
+src/frontend/src/layout/coreCommands.ts aa240c5c5c5f3f129052969efe43249d18643998
 src/frontend/src/layout/coreDialogs.ts 3309b392f2856127ba9221cb1d7d6cd502ef36a2
 src/frontend/src/layout/corePanelIds.ts cafe67e1a0e75f81115768fdc7ad90cf83d266ac
 src/frontend/src/layout/corePanels.ts 831efc8eab8775350e780bce9771c9664e36780f
@@ -737,7 +737,7 @@ src/frontend/src/layout/coreShortcutTable.ts d5c6fb097b4b12f6167098a8007bd21e03b
 src/frontend/src/layout/customisable.ts 7252d406eddf475b3a2c3e95d5cfc18eb933ab40
 src/frontend/src/layout/desktop/DesktopHeader.tsx 24b265341df9df305386bd506fdb02cba4adec65
 src/frontend/src/layout/desktop/DesktopPageHeader.tsx b574ba66a222b228510cd61a67346503031e7326
-src/frontend/src/layout/desktop/desktopMenus.ts bc777cb1525ad458eab049e766e4935deb8acee5
+src/frontend/src/layout/desktop/desktopMenus.ts 605596d55631f58a39c7195aaf3f50389dacca2a
 src/frontend/src/layout/desktop/desktopShell.ts 037d7d187580ba2f5c391ea6558dd5902f9ace8b
 src/frontend/src/layout/dockDrag.ts 99200d430336e28c58ab55ae4a2526023288c31d
 src/frontend/src/layout/flag.ts 181edab25b2e870fca06be132ceba7961f49a05f
@@ -1740,14 +1740,14 @@ src/frontend/src/viewport/native/nativeBoxSelection.ts a1ae736a54aaeb3b976c6d12a
 src/frontend/src/viewport/native/nativeImages.ts 56dd94125cf9034aa41504da4cdcc8430cea6a5e
 src/frontend/src/viewport/native/nativeModel.ts 8154df1239dc26603797c12fa052f1d575ac4d83
 src/frontend/src/viewport/native/nativeOverlays.ts b6ee6fd7336b3ff177a13b98bf7e498d2e370423
-src/frontend/src/viewport/native/nativeResultLayer.ts 34357fc9fc09aafa7dd4d758107c61dc3c2fd213
+src/frontend/src/viewport/native/nativeResultLayer.ts 95d5e93a76f6c518df185a3e3faa0ac5eef2e66f
 src/frontend/src/viewport/native/nativeScene.ts 2751d2d634a216c46da881c4f8e76f6331e4b786
 src/frontend/src/viewport/native/nativeViewportApi.ts c709b4f05e2c73d615ca6d19ebf48bc01cd9d19a
 src/frontend/src/viewport/native/nativeViewportHistory.ts 84f53000bb879c6929042bf82461a94e432323a5
 src/frontend/src/viewport/native/nodePlacement.ts c41034464a0fd19af49620b4317e8274b730210c
 src/frontend/src/viewport/native/orientationGizmo.ts b4de3350f4d4c3de540c559ac2143f910676487b
 src/frontend/src/viewport/native/resultObjects.ts 20f35c7825afcf93211935b40343c166d63c0f47
-src/frontend/src/viewport/native/sectionGizmo.ts b8cb282334e114c079c64fd78af3f52284850734
+src/frontend/src/viewport/native/sectionGizmo.ts 4dc28c6f0c52195fb7211ca26cd26d25195c2fde
 src/frontend/src/viewport/native/viewPose.ts 72050c821844215f43d875180dee9cd424e2bd3a
 src/frontend/src/viewport/nullRenderer.ts f000d1ceac7645e6992b39f1b37497053beb3eeb
 src/frontend/src/viewport/pickThroughTransparency.ts d2c4c2cb211084e87c0dc5c8445fdce65d1134dc
