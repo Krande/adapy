@@ -290,4 +290,47 @@ describe("useVerifyStore integration", () => {
     assert.equal(useVerifyStore.getState().status, "idle");
     assert.equal(useVerifyStore.getState().data, null);
   });
+
+  it("excludes ignored input bodies (via excludes and report.bodies) so they are not reported as missing", async () => {
+    const keptBox = boxSoup([0, 0, 0, 1, 1, 1]);
+    const ignoredBox = boxSoup([5, 0, 0, 6, 1, 1]);
+    const cellGlb = cellsGlb([{ name: "j/0/sweep", positions: keptBox }]);
+    const inputGlb = cellsGlb([
+      { name: "PLATE_KEPT", positions: keptBox },
+      { name: "PLATE_IGNORED_BY_EXCLUDES", positions: ignoredBox },
+      { name: "PLATE_IGNORED_BY_REPORT", positions: boxSoup([10, 0, 0, 11, 1, 1]) },
+    ]);
+    const volBytes = encodeMeshVol({
+      nodes: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1],
+      blocks: [{ type: "hex8", cell: 0, conn: [0, 1, 2, 3, 4, 5, 6, 7] }],
+    });
+
+    usePartitionPanelStore.setState({ panes: { input: true, adjusted: true, partition: true, mesh: true, verify: false } });
+    usePartitionStore.getState().open({
+      key: "feed:verify-ignored-test",
+      glb: cellGlb,
+      inputGlb,
+      meshVol: volBytes,
+      feed: {
+        runId: "verify-ignored-test",
+        report: {
+          bodies: [
+            { name: "PLATE_KEPT", status: "kept" },
+            { name: "PLATE_IGNORED_BY_REPORT", status: "excluded" },
+          ],
+        },
+      },
+    });
+    usePartitionStore.getState().set({
+      excludes: [{ match: "name", value: "PLATE_IGNORED_BY_EXCLUDES", reason: "ignored" }],
+    });
+
+    await useVerifyStore.getState().runVerify({ openPane: true });
+    const data = useVerifyStore.getState().data;
+    assert.ok(data);
+    assert.deepEqual(data.bodies.map((b) => b.name), ["PLATE_KEPT"]);
+    assert.ok(data.missingVolume < 1e-4, `expected no missing volume for ignored bodies, got ${data.missingVolume}`);
+    assert.ok(data.hausdorffMm < 1e-2, `expected ~0 deviation, got ${data.hausdorffMm}`);
+    assert.ok(data.iou > 0.99);
+  });
 });

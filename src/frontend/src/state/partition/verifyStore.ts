@@ -111,7 +111,8 @@ export const useVerifyStore = create<VerifyState>((set, get) => ({
     }
 
     const meshSig = meshVol ? `vol:${meshVol.elementCount}:${meshVol.nodes.length}` : `glb:${meshGlb!.byteLength}`;
-    const nextKey = `${key}|${meshSig}|ex:${includeExcluded ? 1 : 0}`;
+    const exSig = excludes ? excludes.map((e) => `${e.match}:${String(e.value)}`).join(",") : "";
+    const nextKey = `${key}|${meshSig}|ex:${includeExcluded ? 1 : 0}:${exSig}`;
     if (get().status === "running" && get().runKey === nextKey && inFlight?.key === nextKey) {
       if (opts?.openPane !== false) usePartitionPanelStore.getState().setPane("verify", true);
       return inFlight.promise;
@@ -126,9 +127,27 @@ export const useVerifyStore = create<VerifyState>((set, get) => ({
     const task = (async () => {
       try {
         const allBodies = inputBodies(inputGlb, index, result, feed?.report?.bodies);
+        const reportExcluded = new Set<string>();
+        for (const rb of feed?.report?.bodies ?? []) {
+          if (rb.status === "excluded" || rb.status === "ignored") reportExcluded.add(rb.name);
+        }
+        const reportExRules = (feed?.report as { excludes?: readonly { resolved?: readonly unknown[] }[] } | null | undefined)?.excludes;
+        if (Array.isArray(reportExRules)) {
+          for (const rule of reportExRules) {
+            if (Array.isArray(rule?.resolved)) {
+              for (const n of rule.resolved) reportExcluded.add(String(n));
+            }
+          }
+        }
         const bodies = includeExcluded
           ? allBodies
-          : allBodies.filter((b) => b.metadata?.run_status !== "excluded" && !(excludes && isIgnored(b.name, excludes)));
+          : allBodies.filter(
+              (b) =>
+                b.metadata?.run_status !== "excluded" &&
+                b.metadata?.run_status !== "ignored" &&
+                !reportExcluded.has(b.name) &&
+                !(excludes && isIgnored(excludes, b.name)),
+            );
         const origBodies = (bodies.length ? bodies : allBodies).map((b) => ({ name: b.name, positions: b.positions }));
         const meshPositions = meshVol
           ? extractMeshExteriorSoup(meshVol)
@@ -180,7 +199,14 @@ export const useVerifyStore = create<VerifyState>((set, get) => ({
 // Keep verify results synchronized with the open partition document and mesh: reset when switching
 // partitions, and auto-run if the verify viewport pane is currently open.
 usePartitionStore.subscribe((s, prev) => {
-  if (s.key !== prev.key || s.meshVol !== prev.meshVol || s.meshGlb !== prev.meshGlb || s.inputGlb !== prev.inputGlb) {
+  if (
+    s.key !== prev.key ||
+    s.meshVol !== prev.meshVol ||
+    s.meshGlb !== prev.meshGlb ||
+    s.inputGlb !== prev.inputGlb ||
+    s.excludes !== prev.excludes ||
+    s.feed?.report !== prev.feed?.report
+  ) {
     useVerifyStore.getState().reset();
     if (s.key && s.index && (s.meshVol || s.meshGlb) && usePartitionPanelStore.getState().panes.verify) {
       void useVerifyStore.getState().runVerify({ openPane: false });
