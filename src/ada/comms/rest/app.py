@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import pathlib
+import random
 from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from ada.config import logger
 
@@ -87,12 +88,86 @@ from .storage import Storage
 #: How long a job -> worker binding is kept. Longer than any job runs; a binding outliving its job
 #: holds nothing (a finished job gets no grant), it only keeps the audit trail's answer.
 _GRANT_BINDING_TTL_S = 7 * 86400
+#: The wait before the second attempt to connect the queue at startup, doubled per failure up to
+#: the cap (each wait is then jittered down by up to half).
+QUEUE_CONNECT_BACKOFF_START_S = 1.0
+QUEUE_CONNECT_BACKOFF_MAX_S = 30.0
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
     storage = Storage.from_settings(settings)
     queue = JobQueue(settings.queue)
+
+    async def _bring_queue_up(app: FastAPI) -> None:
+        """Connect the queue (retrying with capped exponential backoff and jitter until it
+        works or this task is cancelled at shutdown), then do what needs a live bus: the KV
+        mirrors, the job grants responder, the capability requirements and the first worker
+        registry snapshot. Sets ``app.state.queue_ready`` when done."""
+        delay = QUEUE_CONNECT_BACKOFF_START_S
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                # manage=True: the API owns the JetStream topology
+                # (stream + KV bucket) and brings it forward on deploy.
+                # Workers connect with manage=False so their credentials
+                # need no stream-admin rights.
+                await queue.connect(manage=True, name="adapy-viewer-api")
+                # One long-lived watcher per bucket instead of a scan per
+                # question — routing alone used to scan once per enqueued job.
+                await queue.start_mirrors()
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                wait = delay * random.uniform(0.5, 1.0)
+                logger.warning(
+                    "queue connect failed (%s); attempt %d, retrying in %.1fs, convert endpoints return 503",
+                    exc,
+                    attempt,
+                    wait,
+                )
+                try:
+                    # Drop a half-made connection so the next attempt starts clean.
+                    await queue.close()
+                except Exception:
+                    logger.debug("queue close after a failed connect failed", exc_info=True)
+                await asyncio.sleep(wait)
+                delay = min(delay * 2, QUEUE_CONNECT_BACKOFF_MAX_S)
+        logger.info("queue connected to %s", settings.queue.url)
+        if settings.worker_grants.enabled:
+            # Job grants for remote workers (job_grants.py): the responder joins a queue group on
+            # this connection and the bindings get a bucket of their own. Only with a secret AND
+            # a queue -- a remote worker reaches the API's grants through the bus or not at all.
+            try:
+                kv = await queue.ensure_bucket(settings.worker_grants.kv_bucket, ttl_s=_GRANT_BINDING_TTL_S)
+                grant_service.bindings = KvGrantBindings(kv)
+                await grant_service.start(queue)
+                app.state.job_grants = grant_service
+            except Exception:
+                logger.exception("job grants: could not start the responder; remote workers get no grants")
+        db_pool = getattr(app.state, "db_pool", None)
+        # Reconcile the capability requirements from the database into KV. The admin write
+        # publishes directly, but best-effort; doing it again here means a restart repairs a
+        # publish that failed, rather than leaving workers gating against a document older than
+        # the one an admin sees.
+        if db_pool is not None:
+            try:
+                await publish_capability_requirements(
+                    queue, await db_module.get_setting(db_pool, CAPABILITY_REQUIREMENTS_SETTING)
+                )
+            except Exception:
+                logger.exception("could not reconcile capability requirements at startup")
+        # Prime the worker-registry snapshot (a single ~1s NATS scan), and remember the
+        # plugin-access gates the workers advertise (migration 063), so they keep applying
+        # while no worker of a gated provider is online.
+        try:
+            await refresh_worker_registry(queue, _worker_registry)
+            await background_tasks.remember_advertised_gates(queue, _worker_registry, db_pool)
+        except Exception:
+            logger.exception("could not take the first worker registry snapshot")
+        app.state.queue_ready.set()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -117,35 +192,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # endpoint rather than as an API that will not start.
         load_local_plugins("api")
 
-        # Connect to NATS lazily; a missing URL just disables the queue.
-        if queue.enabled:
-            try:
-                # manage=True: the API owns the JetStream topology
-                # (stream + KV bucket) and brings it forward on deploy.
-                # Workers connect with manage=False so their credentials
-                # need no stream-admin rights.
-                await queue.connect(manage=True, name="adapy-viewer-api")
-                logger.info("queue connected to %s", settings.queue.url)
-                # One long-lived watcher per bucket instead of a scan per
-                # question — routing alone used to scan once per enqueued job.
-                await queue.start_mirrors()
-            except Exception as exc:
-                logger.warning("queue connect failed (%s); convert endpoints will return 503", exc)
         # Job grants for remote workers (job_grants.py): the responder joins a queue group on this
         # connection and the bindings get a bucket of their own. Only with a secret AND a queue --
         # a remote worker reaches the API's grants through the bus or not at all.
         app.state.job_grants = None
-        if settings.worker_grants.enabled:
-            if not queue.enabled:
-                logger.warning("job grants: ADA_VIEWER_WORKER_GRANT_SECRET is set but there is no queue; not answering")
-            else:
-                try:
-                    kv = await queue.ensure_bucket(settings.worker_grants.kv_bucket, ttl_s=_GRANT_BINDING_TTL_S)
-                    grant_service.bindings = KvGrantBindings(kv)
-                    await grant_service.start(queue)
-                    app.state.job_grants = grant_service
-                except Exception:
-                    logger.exception("job grants: could not start the responder; remote workers get no grants")
+        if settings.worker_grants.enabled and not queue.enabled:
+            logger.warning("job grants: ADA_VIEWER_WORKER_GRANT_SECRET is set but there is no queue; not answering")
         # Postgres pool — ``None`` when DATABASE_URL is empty. We don't
         # let DB connect failures abort startup: the API can still
         # serve the shared bucket, and a failed pool surfaces as 503s
@@ -155,6 +207,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception:
             logger.exception("db: pool init failed; running shared-only")
             app.state.db_pool = None
+
+        # Connect to NATS in the background, retrying until it is up: a bus that is not there
+        # yet when the API starts must not leave it without a queue until the next restart. A
+        # missing URL just disables the queue. /readyz answers 503 meanwhile.
+        app.state.queue_ready = asyncio.Event()
+        app.state.queue_connect_task = None
+        if queue.enabled:
+            app.state.queue_connect_task = asyncio.create_task(_bring_queue_up(app), name="queue-connect")
+        else:
+            app.state.queue_ready.set()
 
         # A queue-less server runs its jobs itself, through one local queue: its limits come from
         # the settings store, over the environment (routes/local_jobs.py).
@@ -171,18 +233,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await migrate_legacy_access(app.state.db_pool)
             except Exception:
                 logger.exception("provider grants: could not migrate the legacy access rules; retried on next start")
-
-        # Reconcile the capability requirements from the database into KV. The
-        # admin write publishes directly, but best-effort; doing it again here
-        # means a restart repairs a publish that failed, rather than leaving
-        # workers gating against a document older than the one an admin sees.
-        if app.state.db_pool is not None and queue.enabled:
-            try:
-                await publish_capability_requirements(
-                    queue, await db_module.get_setting(app.state.db_pool, CAPABILITY_REQUIREMENTS_SETTING)
-                )
-            except Exception:
-                logger.exception("could not reconcile capability requirements at startup")
 
         # Built-in audit scheduler (M4). Skip when the DB pool failed
         # or when the queue is disabled — without either we have no
@@ -263,16 +313,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 background_tasks.worker_prune_loop(queue),
                 name="worker-prune",
             )
-        # Worker-registry snapshot refresher. Prime it once now (a single
-        # ~1s NATS scan at boot) so the very first /config.js is warm, then
-        # keep it fresh in the background — the config endpoints read the
-        # cached snapshot instead of hitting NATS on the request path.
+        # Worker-registry snapshot refresher. The first snapshot is taken once the queue is up
+        # (`_bring_queue_up`), so the very first /config.js is warm; this keeps it fresh in the
+        # background -- the config endpoints read the cached snapshot instead of hitting NATS on
+        # the request path.
         app.state.worker_registry_task = None
         if queue.enabled:
-            await refresh_worker_registry(queue, _worker_registry)
-            # And remember the plugin-access gates the workers advertise (migration 063), so they
-            # keep applying while no worker of a gated provider is online.
-            await background_tasks.remember_advertised_gates(queue, _worker_registry, app.state.db_pool)
             app.state.worker_registry_task = asyncio.create_task(
                 background_tasks.worker_registry_refresh_loop(queue, _worker_registry, app.state.db_pool),
                 name="worker-registry-refresh",
@@ -321,6 +367,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # doesn't try to use a pool / queue that's about to be torn
         # down.
         for attr in (
+            "queue_connect_task",
             "scheduler_task",
             "plugin_scheduler_task",
             "issue_bot_task",
@@ -461,6 +508,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def healthz() -> Response:
         # Public — load balancers + readiness probes hit this.
         return Response(status_code=200)
+
+    @app.get("/readyz")
+    async def readyz() -> Response:
+        # Public, like /healthz. Readiness, not liveness: a queue that is configured but not
+        # connected (yet) is not something a restart fixes, but the pod cannot serve jobs, so it
+        # stays out of the service until the connect succeeds. No queue configured is ready.
+        ready = getattr(app.state, "queue_ready", None)
+        if queue.enabled and (ready is None or not ready.is_set() or not queue.connected):
+            return JSONResponse(status_code=503, content={"ready": False, "reason": "queue not connected"})
+        return JSONResponse(status_code=200, content={"ready": True})
 
     # /api/config is *almost* public (the SPA fetches it before it has
     # a token, to learn whether auth is enabled and what the issuer is)
