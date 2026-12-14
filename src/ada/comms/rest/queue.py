@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import random
 import time
 import uuid
 from dataclasses import asdict, dataclass
@@ -315,6 +316,10 @@ def _worker_advertises_engine(w: dict, ext: str, engine: str) -> bool:
             if isinstance(opt, dict) and opt.get("name") == "step_glb_pipeline":
                 return engine in (opt.get("enum") or [])
     return False
+
+
+class _CasExhausted(Exception):
+    """Every try of a compare-and-set write lost its race."""
 
 
 class JobQueue:
@@ -1090,16 +1095,54 @@ class JobQueue:
             return None
         return Job.from_json(entry.value)
 
+    #: How long a plain :meth:`update` keeps retrying a record others keep changing, and the
+    #: jittered pause between tries, before it writes unconditionally.
+    _UPDATE_BUDGET_S = 10.0
+    _UPDATE_BACKOFF_S = (0.005, 0.05)
+
     async def update(self, job_id: str, **fields) -> Job | None:
+        """Merge ``fields`` into the job, as a compare-and-set (:meth:`update_if`) so a write racing
+        another writer (a lease refresh, a deferred-delivery count) re-reads instead of putting back
+        stale values. None when there is no such job.
+
+        Unlike :meth:`update_if`, this never silently loses its write. Its ~170 callers ignore the
+        return value and many write a final state (``done`` / ``error`` with the result); a dropped
+        one leaves the job running for ever. So a lost race is retried with a short jittered
+        backoff for up to ``_UPDATE_BUDGET_S``, and if the record is still contended by then the
+        fields are written unconditionally (a WARNING says so): a stale ``lease_at`` is a lesser
+        harm than a lost outcome. An exception was not chosen because the worker's own error path
+        records its failure through this same method, so raising here would only lose that write
+        one level up."""
+
+        def apply(job: Job) -> None:
+            changes = fields
+            if (
+                job.status == JOB_STATUS_CANCELLED
+                and changes.get("status", JOB_STATUS_CANCELLED) != JOB_STATUS_CANCELLED
+            ):
+                # A cancel stays a cancel: a worker that had not seen it yet must not report the job
+                # done (or failed) over it. Its progress still lands.
+                changes = {k: v for k, v in changes.items() if k not in ("status", "error")}
+            for k, v in changes.items():
+                setattr(job, k, v)
+
+        deadline = time.monotonic() + self._UPDATE_BUDGET_S
+        while True:
+            try:
+                return await self._cas(job_id, lambda j: True, apply, {}, self._CAS_ATTEMPTS)
+            except _CasExhausted:
+                if time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(random.uniform(*self._UPDATE_BACKOFF_S))
+        logger.warning(
+            "queue: update of job %s still conflicting after %.0fs; writing it unconditionally",
+            job_id,
+            self._UPDATE_BUDGET_S,
+        )
         job = await self.get(job_id)
         if job is None:
             return None
-        if job.status == JOB_STATUS_CANCELLED and fields.get("status", JOB_STATUS_CANCELLED) != JOB_STATUS_CANCELLED:
-            # A cancel stays a cancel: a worker that had not seen it yet must not report the job
-            # done (or failed) over it. Its progress still lands.
-            fields = {k: v for k, v in fields.items() if k not in ("status", "error")}
-        for k, v in fields.items():
-            setattr(job, k, v)
+        apply(job)
         job.updated_at = time.time()
         await self._put(job)
         return job
@@ -1125,7 +1168,24 @@ class JobQueue:
         redelivery's "give up on this job" -- can never land over a newer state (a ``done``).
         ``apply(job)`` changes the record from what it holds (a counter), after ``fields``.
         Returns the written job, or None when there is no such job or ``when`` said no."""
-        for _ in range(self._CAS_ATTEMPTS):
+        try:
+            return await self._cas(job_id, when, apply, fields, self._CAS_ATTEMPTS)
+        except _CasExhausted:
+            logger.warning(
+                "queue: gave up a compare-and-set write of job %s after %d tries", job_id, self._CAS_ATTEMPTS
+            )
+            return None
+
+    async def _cas(
+        self,
+        job_id: str,
+        when: Callable[[Job], bool],
+        apply: Callable[[Job], None] | None,
+        fields: dict,
+        attempts: int,
+    ) -> Job | None:
+        """The compare-and-set loop. Raises ``_CasExhausted`` when every try lost its race."""
+        for _ in range(attempts):
             try:
                 entry = await self._kv.get(job_id)
             except (KeyNotFoundError, BucketNotFoundError):
@@ -1146,8 +1206,7 @@ class JobQueue:
             except KeyWrongLastSequenceError:
                 continue  # someone wrote in between: look again
             return job
-        logger.warning("queue: gave up a compare-and-set write of job %s after %d tries", job_id, self._CAS_ATTEMPTS)
-        return None
+        raise _CasExhausted
 
     async def update_unless_terminal(self, job_id: str, **fields) -> Job | None:
         """``update`` unless the job already ended (``done`` / ``error`` / ``cancelled``), as a

@@ -14,15 +14,23 @@ from ada.comms.rest.worker.cancel import is_cancelled
 class _Kv:
     def __init__(self):
         self.store: dict[str, bytes] = {}
+        self.rev = 0
 
     async def get(self, key):
+        rev = self.rev
+
         class _Entry:
             value = self.store[key]
+            revision = rev
 
         return _Entry()
 
     async def put(self, key, value):
         self.store[key] = value if isinstance(value, bytes) else value.encode()
+        self.rev += 1
+
+    async def update(self, key, value, last=None):
+        await self.put(key, value)
 
 
 def _queue_with(job: Job) -> JobQueue:
