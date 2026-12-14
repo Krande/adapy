@@ -30,9 +30,10 @@ import { dragSplitter, loadPaneLayout, normaliseSizes, savePaneLayout, type Pane
 
 import { paneViewport, setPaneTargets, showAllInPanes, type PaneTarget, type StudioPane } from "./studioBinding";
 import MeshPaneHeader from "./MeshPaneHeader";
+import VerifyPaneHeader from "./VerifyPaneHeader";
 
-const ORDER: StudioPane[] = ["input", "adjusted", "partition", "mesh"];
-const TITLES: Record<StudioPane, string> = { input: "Input solids", adjusted: "Adjusted solids", partition: "Partitioned solid", mesh: "Hex mesh" };
+const ORDER: StudioPane[] = ["input", "adjusted", "partition", "mesh", "verify"];
+const TITLES: Record<StudioPane, string> = { input: "Input solids", adjusted: "Adjusted solids", partition: "Partitioned solid", mesh: "Hex mesh", verify: "Verify" };
 
 /** Whether the main viewer draws with WebGPU (and this browser has it). */
 export function viewerDrawsWebGpu(backend: string): boolean {
@@ -311,9 +312,12 @@ function PaneWindows({
                 <span>{TITLES[p]}</span>
                 {p === "adjusted" && !hasAdjusted ? <span className="text-amber-300">(not in this run)</span> : null}
                 {p === "mesh" ? <MeshPaneHeader /> : null}
-                <button className="px-1 rounded hover:bg-gray-700" title="Show what is hidden in this window" data-testid={`unhide-${p}`} onClick={() => recordViewerAction("show-all", () => showAllInPanes(p), { slices: partitionViewSlices, viewports: [paneViewport(p)] })}>
-                  show all
-                </button>
+                {p === "verify" ? <VerifyPaneHeader /> : null}
+                {p !== "verify" ? (
+                  <button className="px-1 rounded hover:bg-gray-700" title="Show what is hidden in this window" data-testid={`unhide-${p}`} onClick={() => recordViewerAction("show-all", () => showAllInPanes(p), { slices: partitionViewSlices, viewports: [paneViewport(p)] })}>
+                    show all
+                  </button>
+                ) : null}
                 <button
                   className="px-1 rounded hover:bg-gray-700"
                   title={maximised === p ? "Show all windows" : "Maximise this window"}

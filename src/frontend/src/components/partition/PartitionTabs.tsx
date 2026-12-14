@@ -22,8 +22,18 @@ import { creviceFeature, creviceOverride, parseCrevices, WELD_FILL_HEX, type Cre
 import { useCreviceStore } from "@/state/partition/creviceStore";
 import { outcomeContextOf } from "@/state/partition/cellOutcomeContext";
 import { cellOutcome, legendSource, OUTCOME_SOURCE_LABELS, type CellOutcome } from "@/utils/partition/cellOutcome";
+import { useVerifyStore } from "@/state/partition/verifyStore";
+import { usePartitionPanelStore } from "@/state/partition/partitionPanelStore";
+import {
+  effectiveMaxScaleMm,
+  VERIFY_FILLED_HEX,
+  VERIFY_MISSING_HEX,
+  VERIFY_MODE_LABELS,
+  verifyLegendLabels,
+  type VerifyVisMode,
+} from "@/utils/partition/verifyDiff";
 
-export type TabId = "journal" | "cells" | "faces" | "groups" | "quality" | "crevices" | "micro" | "trace";
+export type TabId = "journal" | "cells" | "faces" | "groups" | "quality" | "verify" | "crevices" | "micro" | "trace";
 export const TABS: readonly { id: TabId; label: string }[] = [
   // The list of the display mode's contacts / crevices / algorithm changes (TracePanel), while one is picked.
   { id: "trace", label: "Trace" },
@@ -32,6 +42,7 @@ export const TABS: readonly { id: TabId; label: string }[] = [
   { id: "faces", label: "Faces" },
   { id: "groups", label: "Groups" },
   { id: "quality", label: "Quality" },
+  { id: "verify", label: "Verify" },
   { id: "crevices", label: "Crevices" },
   { id: "micro", label: "Micro" },
 ];
@@ -601,6 +612,283 @@ export function CrevicesTab({ editable }: { editable: boolean }) {
           })}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+// --- Verify --------------------------------------------------------------------------------------
+
+const VERIFY_MODES: readonly VerifyVisMode[] = [
+  "filled-missing",
+  "dev-on-original",
+  "dev-on-mesh",
+  "signed-on-original",
+  "signed-on-mesh",
+];
+const VERIFY_TOLS = [0.25, 0.5, 1, 2, 5, 10] as const;
+const VERIFY_MAX_SCALES = [2, 5, 10, 25, 50, 100] as const;
+
+const zoomToVerifyPoint = (p: readonly [number, number, number], radius?: number) =>
+  void import("./studioBinding").then((m) => m.frameVerifyPoint(p, radius));
+
+function fmtVol(v: number): string {
+  if (!Number.isFinite(v)) return "—";
+  if (Math.abs(v) < 1e-9) return "0 m³";
+  if (Math.abs(v) < 1e-3) return `${(v * 1e6).toFixed(2)} cm³`;
+  return `${v.toPrecision(4)} m³`;
+}
+
+function fmtDevMm(v: number): string {
+  if (!Number.isFinite(v)) return "—";
+  return `${v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)} mm`;
+}
+
+export function VerifyTab() {
+  const hasMesh = usePartitionStore((s) => !!s.meshVol || !!s.meshGlb);
+  const verifyPaneOpen = usePartitionStore((s) => s.panes.verify);
+  const status = useVerifyStore((s) => s.status);
+  const error = useVerifyStore((s) => s.error);
+  const data = useVerifyStore((s) => s.data);
+  const mode = useVerifyStore((s) => s.mode);
+  const tolMm = useVerifyStore((s) => s.tolMm);
+  const maxScaleMm = useVerifyStore((s) => s.maxScaleMm);
+  const showFilled = useVerifyStore((s) => s.showFilled);
+  const showMissing = useVerifyStore((s) => s.showMissing);
+  const showGhost = useVerifyStore((s) => s.showGhost);
+
+  const vs = useVerifyStore.getState();
+  const sortedBodies = useMemo(
+    () => (data ? [...data.bodies].sort((a, b) => b.maxDeviationMm - a.maxDeviationMm) : []),
+    [data],
+  );
+  const legend = useMemo(
+    () => (data && mode !== "filled-missing" ? verifyLegendLabels(data, { mode, tolMm, maxScaleMm }) : null),
+    [data, mode, tolMm, maxScaleMm],
+  );
+  const effMax = data ? effectiveMaxScaleMm(data, { mode, tolMm, maxScaleMm }) : 5;
+
+  return (
+    <div className="flex flex-col gap-2 px-2 py-1 text-xs" data-testid="partition-verify">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          className={`${btn} border-cyan-600 text-cyan-200`}
+          disabled={!hasMesh || status === "running"}
+          onClick={() => void vs.runVerify({ openPane: true })}
+          data-testid="verify-tab-run"
+        >
+          {status === "running" ? "Verifying…" : data ? "Re-run Verify" : "Run Verify"}
+        </button>
+        {!verifyPaneOpen ? (
+          <button
+            className={btn}
+            onClick={() => usePartitionPanelStore.getState().setPane("verify", true)}
+            title="Show the Verify viewport window"
+          >
+            Open Verify viewport
+          </button>
+        ) : null}
+        {!hasMesh ? <span className="text-amber-300">No meshed model in this run.</span> : null}
+        {status === "error" && error ? <span className="text-red-300">{error}</span> : null}
+      </div>
+
+      {data ? (
+        <>
+          {/* Visualization mode & controls (also mirrors Verify pane header for WebGL fallback). */}
+          <div className="flex flex-wrap items-center gap-1.5 rounded bg-gray-800/70 p-1.5">
+            <select
+              className="bg-gray-900 border border-gray-600 rounded px-1 py-0.5"
+              value={mode}
+              onChange={(e) => vs.setMode(e.target.value as VerifyVisMode)}
+              data-testid="verify-tab-mode"
+            >
+              {VERIFY_MODES.map((m) => (
+                <option key={m} value={m}>
+                  {VERIFY_MODE_LABELS[m]}
+                </option>
+              ))}
+            </select>
+            <label className="flex items-center gap-1 text-gray-300">
+              Tol
+              <select
+                className="bg-gray-900 border border-gray-600 rounded px-1 py-0.5"
+                value={tolMm}
+                onChange={(e) => vs.setTolMm(Number(e.target.value))}
+              >
+                {VERIFY_TOLS.map((t) => (
+                  <option key={t} value={t}>
+                    {t} mm
+                  </option>
+                ))}
+              </select>
+            </label>
+            {mode === "filled-missing" ? (
+              <>
+                <label className="flex items-center gap-1">
+                  <input type="checkbox" checked={showFilled} onChange={(e) => vs.setShowFilled(e.target.checked)} />
+                  <span className="inline-block w-2 h-2 rounded-sm" style={{ background: VERIFY_FILLED_HEX }} />
+                  Filled
+                </label>
+                <label className="flex items-center gap-1">
+                  <input type="checkbox" checked={showMissing} onChange={(e) => vs.setShowMissing(e.target.checked)} />
+                  <span className="inline-block w-2 h-2 rounded-sm" style={{ background: VERIFY_MISSING_HEX }} />
+                  Missing
+                </label>
+                <label className="flex items-center gap-1">
+                  <input type="checkbox" checked={showGhost} onChange={(e) => vs.setShowGhost(e.target.checked)} />
+                  Ghost
+                </label>
+              </>
+            ) : (
+              <label className="flex items-center gap-1 text-gray-300">
+                Max
+                <select
+                  className="bg-gray-900 border border-gray-600 rounded px-1 py-0.5"
+                  value={maxScaleMm === null ? "auto" : String(maxScaleMm)}
+                  onChange={(e) => vs.setMaxScaleMm(e.target.value === "auto" ? null : Number(e.target.value))}
+                >
+                  <option value="auto">Auto ({fmtDevMm(effMax)})</option>
+                  {VERIFY_MAX_SCALES.map((m) => (
+                    <option key={m} value={String(m)}>
+                      {m} mm
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {legend ? (
+              <div className="flex flex-wrap items-center gap-1 w-full pt-0.5">
+                {legend.map((b, i) => (
+                  <span key={i} className="inline-flex items-center gap-1 text-[10px] text-gray-300" title={b.label}>
+                    <span className="inline-block w-2.5 h-2.5 rounded-sm border border-black/30" style={{ background: b.hex }} />
+                    {b.label}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </div>
+
+          {/* Volume diff & surface deviation summary table */}
+          <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 rounded bg-gray-800/50 p-1.5 tabular-nums">
+            <span className="text-gray-400">Original union volume</span>
+            <span className="text-right">{fmtVol(data.originalUnionVolume)}</span>
+            {Math.abs(data.originalBodiesVolume - data.originalUnionVolume) > 1e-7 ? (
+              <>
+                <span className="text-gray-400">Original bodies sum</span>
+                <span className="text-right text-gray-300">{fmtVol(data.originalBodiesVolume)}</span>
+              </>
+            ) : null}
+            <span className="text-gray-400">Meshed volume</span>
+            <span className="text-right">{fmtVol(data.meshVolume)}</span>
+            <span className="text-gray-400">Net ΔV (mesh − orig)</span>
+            <span className="text-right">{data.netDeltaVolume >= 0 ? "+" : ""}{fmtVol(data.netDeltaVolume)}</span>
+            <span className="text-gray-400 flex items-center gap-1">
+              <span className="inline-block w-2 h-2 rounded-sm" style={{ background: VERIFY_FILLED_HEX }} />
+              Filled-in (mesh \ orig)
+            </span>
+            <span className="text-right text-orange-300">
+              +{fmtVol(data.addedVolume)} ({data.addedPct.toFixed(2)}%)
+            </span>
+            <span className="text-gray-400 flex items-center gap-1">
+              <span className="inline-block w-2 h-2 rounded-sm" style={{ background: VERIFY_MISSING_HEX }} />
+              Missing (orig \ mesh)
+            </span>
+            <span className="text-right text-sky-300">
+              -{fmtVol(data.missingVolume)} ({data.missingPct.toFixed(2)}%)
+            </span>
+            <span className="text-gray-400">Volume IoU</span>
+            <span className="text-right">{(data.iou * 100).toFixed(2)}%</span>
+            <span className="text-gray-400">Hausdorff max dev.</span>
+            <span className="text-right font-semibold">{fmtDevMm(data.hausdorffMm)}</span>
+            <span className="text-gray-400">Orig → Mesh (mean / p99 / max)</span>
+            <span className="text-right">
+              {fmtDevMm(data.meanOrigToMeshMm)} / {fmtDevMm(data.p99OrigToMeshMm)} / {fmtDevMm(data.maxOrigToMeshMm)}
+            </span>
+            <span className="text-gray-400">Mesh → Orig (mean / p99 / max)</span>
+            <span className="text-right">
+              {fmtDevMm(data.meanMeshToOrigMm)} / {fmtDevMm(data.p99MeshToOrigMm)} / {fmtDevMm(data.maxMeshToOrigMm)}
+            </span>
+          </div>
+
+          {/* Per-body diff table */}
+          <div>
+            <div className="font-semibold text-gray-300 mb-0.5">Per-body diff ({sortedBodies.length})</div>
+            <table className="w-full [&_td]:px-1 [&_th]:px-1 [&_td]:py-0.5 tabular-nums">
+              <thead className="text-gray-400 text-left border-b border-gray-700">
+                <tr>
+                  <th>Body</th>
+                  <th className="text-right">Orig vol</th>
+                  <th className="text-right">Missing</th>
+                  <th className="text-right">Max dev</th>
+                  <th className="text-right">Mean</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sortedBodies.map((b) => (
+                  <tr
+                    key={b.name}
+                    className="cursor-pointer hover:bg-gray-700"
+                    onClick={() => zoomToVerifyPoint(b.centroid)}
+                    title={`Zoom to ${b.name}`}
+                  >
+                    <td className="truncate max-w-[8rem]" title={b.name}>{b.name}</td>
+                    <td className="text-right">{fmtVol(b.originalVolume)}</td>
+                    <td className="text-right text-sky-300">{fmtVol(b.missingVolume)}</td>
+                    <td className="text-right">{fmtDevMm(b.maxDeviationMm)}</td>
+                    <td className="text-right text-gray-300">{fmtDevMm(b.meanDeviationMm)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Top deviation hotspots */}
+          <div>
+            <div className="font-semibold text-gray-300 mb-0.5">Top deviation hotspots ({data.hotspots.length})</div>
+            {data.hotspots.length === 0 ? (
+              <div className="text-gray-400">No deviations above 0.01 mm detected.</div>
+            ) : (
+              <table className="w-full [&_td]:px-1 [&_th]:px-1 [&_td]:py-0.5 tabular-nums">
+                <thead className="text-gray-400 text-left border-b border-gray-700">
+                  <tr>
+                    <th>#</th>
+                    <th>Kind</th>
+                    <th className="text-right">Dev</th>
+                    <th>Body</th>
+                    <th className="text-right">Location</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.hotspots.map((h, i) => (
+                    <tr
+                      key={i}
+                      className="cursor-pointer hover:bg-gray-700"
+                      onClick={() => zoomToVerifyPoint(h.point)}
+                      title={`Zoom to ${h.kind} hotspot (${fmtDevMm(h.deviationMm)})`}
+                      data-testid={`verify-hotspot-${i}`}
+                    >
+                      <td className="text-gray-500">{i + 1}</td>
+                      <td>
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            className="inline-block w-2 h-2 rounded-sm"
+                            style={{ background: h.kind === "filled" ? VERIFY_FILLED_HEX : VERIFY_MISSING_HEX }}
+                          />
+                          {h.kind}
+                        </span>
+                      </td>
+                      <td className="text-right font-medium">{fmtDevMm(h.deviationMm)}</td>
+                      <td className="truncate max-w-[6rem]" title={h.body ?? ""}>{h.body ?? "—"}</td>
+                      <td className="text-right text-gray-400">
+                        {h.point.map((c) => c.toFixed(2)).join(", ")}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }

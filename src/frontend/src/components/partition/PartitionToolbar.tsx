@@ -9,6 +9,7 @@ import type { ScopeUrl } from "@/services/api/client";
 import { feedRunOf, postFeedback } from "@/services/partitionFeed";
 import { useMeStore } from "@/state/meStore";
 import { usePartitionStore, type ColourBy, type PaneId } from "@/state/partition/partitionStore";
+import { useVerifyStore } from "@/state/partition/verifyStore";
 import { traceGroups } from "@/utils/partition/algorithmTrace";
 import { ALGO_PREFIX } from "@/utils/partition/traceView";
 import { openChanges } from "./traceContext";
@@ -178,16 +179,46 @@ export function PickFilterButtons({
 }
 
 /** The pane windows' toggles: primary controls, always on the toolbar. */
-const PANE_LABELS: Record<PaneId, string> = { input: "Input", adjusted: "Adjusted", partition: "Partition", mesh: "Mesh" };
+const PANE_LABELS: Record<PaneId, string> = { input: "Input", adjusted: "Adjusted", partition: "Partition", mesh: "Mesh", verify: "Verify" };
 export function PaneToggles({ panes, onToggle }: { panes: Readonly<Record<PaneId, boolean>>; onToggle: (p: PaneId) => void }) {
   return (
     <span className="flex items-center gap-0.5" title="The pane windows (also in Window > Partition panes)">
-      {(["input", "adjusted", "partition", "mesh"] as PaneId[]).map((p) => (
+      {(["input", "adjusted", "partition", "mesh", "verify"] as PaneId[]).map((p) => (
         <button key={p} className={`${btn} ${panes[p] ? on : ""}`} onClick={() => onToggle(p)} aria-pressed={panes[p]} data-testid={`pane-toggle-${p}`}>
           {PANE_LABELS[p]}
         </button>
       ))}
     </span>
+  );
+}
+
+/** Prominent Verify action button: activates the Verify final viewport pane and runs the volume diff. */
+export function VerifyButton({
+  hasMesh,
+  active,
+  running,
+  onVerify,
+}: {
+  hasMesh: boolean;
+  active: boolean;
+  running: boolean;
+  onVerify: () => void;
+}) {
+  return (
+    <button
+      className={`${btn} ${active ? on : "border-cyan-600 text-cyan-200"}`}
+      disabled={!hasMesh || running}
+      aria-pressed={active}
+      onClick={onVerify}
+      data-testid="verify-mesh"
+      title={
+        hasMesh
+          ? "Verify final meshed model against original input solids (volume diff & surface deviation)"
+          : "No meshed model (mesh.vol.bin or mesh.glb) available to verify"
+      }
+    >
+      {running ? "Verifying…" : "Verify"}
+    </button>
   );
 }
 
@@ -321,6 +352,8 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
   const excludes = usePartitionStore((s) => s.excludes);
   const pickElement = usePartitionStore((s) => s.pickElement);
   const hasMeshVol = usePartitionStore((s) => !!s.meshVol);
+  const hasAnyMesh = usePartitionStore((s) => !!s.meshVol || !!s.meshGlb);
+  const verifyStatus = useVerifyStore((s) => s.status);
   const planes = useSectionStore((s) => s.planes);
   // The display modes of the run's modelling changes: one per algorithm, then the user's edits.
   const feedReport = usePartitionStore((s) => s.feed?.report);
@@ -426,6 +459,18 @@ export default function PartitionToolbar({ editable }: { editable: boolean }) {
         <button className={btn} onClick={() => st.checkCells()} title="Check every cell's mesh technique (structured / sweep / free / no hex) and colour by it" data-testid="check-cells">
           Check cells
         </button>
+      ),
+    },
+    {
+      id: "verify",
+      priority: 89,
+      render: () => (
+        <VerifyButton
+          hasMesh={hasAnyMesh}
+          active={panes.verify && verifyStatus === "ready"}
+          running={verifyStatus === "running"}
+          onVerify={() => void useVerifyStore.getState().runVerify({ openPane: true })}
+        />
       ),
     },
     {

@@ -55,6 +55,8 @@ import { createSelectionLink } from "@/utils/partition/selectionLink";
 import { boxOf, creviceBox, creviceFrame, creviceOverride, markerSize, parseCrevices, WELD_FILL_COLOR, type Box } from "@/utils/partition/crevices";
 import { useCreviceStore } from "@/state/partition/creviceStore";
 import { useTraceStore } from "@/state/partition/traceStore";
+import { useVerifyStore } from "@/state/partition/verifyStore";
+import { buildVerifyLayers, type VerifyOverlayLayer } from "@/utils/partition/verifyDiff";
 import { ensureTraceRun, traceContext } from "./traceContext";
 import { cellsToHide } from "@/utils/partition/hideSelection";
 import { EMPTY_VIEW, hideCells as hideCellsView, isolateCells, showCells } from "@/topo/displayGroups";
@@ -75,9 +77,9 @@ import { measureClick, registerMeasureViewports } from "@/utils/measure/measureC
 import { activeViewport, notifyModelLoaded, notifyViewportPick, type ObjectRef, type ViewportApi } from "@/viewport/api/viewportApi";
 import type { NativeScene } from "@/viewport/native/nativeScene";
 
-export type StudioPane = "input" | "adjusted" | "partition" | "mesh";
-const ORDER: StudioPane[] = ["input", "adjusted", "partition", "mesh"];
-const TITLES: Record<StudioPane, string> = { input: "Input solids", adjusted: "Adjusted solids", partition: "Partitioned solid", mesh: "Hex mesh" };
+export type StudioPane = "input" | "adjusted" | "partition" | "mesh" | "verify";
+const ORDER: StudioPane[] = ["input", "adjusted", "partition", "mesh", "verify"];
+const TITLES: Record<StudioPane, string> = { input: "Input solids", adjusted: "Adjusted solids", partition: "Partitioned solid", mesh: "Hex mesh", verify: "Verify" };
 const LINK = "#0000ff";
 const SEL: readonly [number, number, number] = [0, 0, 1];
 const HOVER: readonly [number, number, number] = [0.99, 0.88, 0.28];
@@ -230,7 +232,35 @@ const slug = (key: string) => key.replace(/[^A-Za-z0-9._-]+/g, "_").slice(-80);
 /** The source names the panes of `key` load under. */
 export function paneSources(key: string): Record<StudioPane, string> {
   const s = slug(key);
-  return { input: `partition/${s}/input.glb`, adjusted: `partition/${s}/adjusted.glb`, partition: `partition/${s}/cells.glb`, mesh: `partition/${s}/mesh.glb` };
+  return {
+    input: `partition/${s}/input.glb`,
+    adjusted: `partition/${s}/adjusted.glb`,
+    partition: `partition/${s}/cells.glb`,
+    mesh: `partition/${s}/mesh.glb`,
+    verify: `partition/${s}/verify.glb`,
+  };
+}
+
+/** A 12-triangle axis-aligned box for the verify pane's hidden bounds anchor (camera fit & sync). */
+function boundsBoxSoup(b: readonly [number, number, number, number, number, number]): Float32Array {
+  const [x0, y0, z0, x1, y1, z1] = b;
+  const v: [number, number, number][] = [
+    [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+    [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+  ];
+  const tris = [
+    [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7],
+    [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5],
+    [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7],
+  ];
+  const out = new Float32Array(tris.length * 9);
+  for (let i = 0; i < tris.length; i++) {
+    const [a, c, d] = tris[i];
+    out.set(v[a], i * 9);
+    out.set(v[c], i * 9 + 3);
+    out.set(v[d], i * 9 + 6);
+  }
+  return out;
 }
 
 async function waitForRows(sourceName: string, names: string[], tries = 40): Promise<ObjectRef[]> {
@@ -300,6 +330,21 @@ export async function showInStudio(): Promise<void> {
     }
   }
 
+  // The Verify pane in WebGPU pane mode: load a tiny hidden bounding-box anchor so `fitAll`,
+  // `resetCamera`, orbit speed, and `linkCameras` align seamlessly with sibling panes without
+  // cluttering the Scene tree or drawing over the verify diff layers.
+  const verifyTarget = paneTargets?.verify;
+  if (s.panes.verify && verifyTarget?.scene) {
+    const anchorKey = `partition-verify-${++loadSeq}`;
+    const anchorGlb = encodeStudioGlb(
+      [{ name: "verify:bounds", positions: boundsBoxSoup(index.bounds), color: [0.5, 0.5, 0.5] }],
+      { rootName: `${TITLES.verify} - ${name}`, assemblyGuid: `partition-${slug(s.key)}-verify` },
+    );
+    dropTreeRoots(sources.verify);
+    verifyTarget.scene.load(anchorGlb, anchorKey, { sourceName: sources.verify, translate: true, featureEdgeAngleDeg: 0 });
+    quietly(() => verifyTarget.api.hide([{ model: anchorKey, id: "1" }]));
+  }
+
   // In the one Studio viewport: side by side along X, in pane order.
   const b = index.bounds;
   const step = (b[3] - b[0]) * 1.25 || 1;
@@ -318,7 +363,7 @@ export async function showInStudio(): Promise<void> {
       const target = p === "input" ? inputRefs : adjustedRefs;
       await waitForRows(sources[p], list.slice(0, 1).map((x) => x.name));
       for (const f of findObjectsByName(list.map((x) => x.name), { sourceName: sources[p] })) target.set(f.name, { model: f.model, id: f.id });
-    } else {
+    } else if (p === "mesh" || p === "partition") {
       const names = p === "mesh" ? meshList.map((m) => m.name) : cellNames;
       await waitForRows(sources[p], names.slice(0, 1));
       for (const f of findObjectsByName(names, { sourceName: sources[p] })) {
@@ -361,11 +406,16 @@ export async function showInStudio(): Promise<void> {
     void ref;
     void model;
   }
+  if (s.panes.verify && apiOf("verify")) {
+    const own = paneTargets?.verify?.scene;
+    offsets.verify = own ? paneOffset(own.sceneOffset) : paneOffset(sceneOffset(), placed.length * step);
+  }
 
   shown = { key: s.key, index, sources, offsets, cellRefs, meshRefs, inputRefs, adjustedRefs };
   meshPaneDrawn = null;
   applyStyle();
   applyOverlays();
+  applyVerifyOverlays();
   for (const api of apis()) api.fitAll();
 }
 
@@ -389,6 +439,7 @@ export function hideFromStudio(): void {
       vp.overlays("element-pick").clear();
       vp.overlays("element-hover").clear();
       vp.overlays("mesh-pane").clear();
+      vp.overlays("verify").clear();
       labelLayers.get(vp)?.remove();
       labelLayers.delete(vp);
       baseLabelSets.delete(vp);
@@ -462,6 +513,7 @@ function applyTransparentView(): void {
   if (s.translucent && s.opacity < 0.995) {
     const tViews = new Map<ViewportApi, Map<string, Set<string>>>();
     for (const pane of ORDER) {
+      if (pane === "verify") continue;
       const vp = apiOf(pane);
       const src = shown.sources[pane];
       if (!vp || !src) continue;
@@ -1489,7 +1541,7 @@ function hookHover(vp: ViewportApi): () => void {
       ps.setHoveredElement(null);
       mineElem = false;
     }
-    if (paneTargets && apiOf("mesh") === vp) return;
+    if (paneTargets && (apiOf("mesh") === vp || apiOf("verify") === vp)) return;
     if (e.buttons !== 0 || sel.filter === "solid" || !shown) {
       if (mine) sel.setHover(null);
       mine = false;
@@ -1691,7 +1743,7 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
       const pane = ORDER.find((p) => apiOf(p) === vp)!;
       attached.push(hookClicks(vp, paneTargets?.[pane]?.scene));
       attached.push(hookHover(vp));
-      if (pane !== "mesh" || !paneTargets) {
+      if ((pane !== "mesh" && pane !== "verify") || !paneTargets) {
         attached.push(hookBoxSelect(vp));
       }
     }
@@ -1756,6 +1808,19 @@ function hookPresses(vp: ViewportApi, taker: (e: PointerEvent) => ((move: Pointe
       if (t.contacts !== prev.contacts || t.crevices !== prev.crevices || t.selected !== prev.selected) {
         applyStyle();
         applyOverlays();
+      }
+    }),
+    useVerifyStore.subscribe((v, prev) => {
+      if (
+        v.data !== prev.data ||
+        v.mode !== prev.mode ||
+        v.tolMm !== prev.tolMm ||
+        v.maxScaleMm !== prev.maxScaleMm ||
+        v.showFilled !== prev.showFilled ||
+        v.showMissing !== prev.showMissing ||
+        v.showGhost !== prev.showGhost
+      ) {
+        applyVerifyOverlays();
       }
     }),
     useTopoSelection.subscribe((s, prev) => {
@@ -1981,6 +2046,77 @@ export function frameQualityBox(lo: readonly number[], hi: readonly number[]): v
   const { vp, offset: o } = t;
   const pad = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 0.4 + 1e-3;
   vp.fitBox([lo[0] + o[0] - pad, lo[1] + o[1] - pad, lo[2] + o[2] - pad], [hi[0] + o[0] + pad, hi[1] + o[1] + pad, hi[2] + o[2] + pad]);
+}
+
+// --- the Verify pane's volume-diff & deviation overlay -------------------------------------------
+
+/** Draw the binned verify diff layers onto the "verify" pane's overlay layer (null clears). */
+export function setVerifyOverlay(layers: readonly VerifyOverlayLayer[] | null): void {
+  for (const vp of apis()) vp.overlays("verify").clear();
+  const vp = apiOf("verify");
+  const off = shown?.offsets.verify;
+  if (!vp || !off || !layers?.length) return;
+  const layer = vp.overlays("verify");
+  const matrix = translate(off);
+  for (const l of layers) {
+    if (!l.positions.length) continue;
+    layer.addMesh({
+      positions: l.positions,
+      indices: Uint32Array.from({ length: l.positions.length / 3 }, (_, k) => k),
+      color: l.color,
+      opacity: l.opacity,
+      lit: { metalness: 0.08, roughness: 0.65 },
+      clipped: true,
+      matrix,
+      fitted: true,
+      renderOrder: l.renderOrder,
+      ...(l.depthWrite === false ? { depthWrite: false } : {}),
+    });
+  }
+}
+
+/** Rebuild and draw the Verify pane's overlay from `useVerifyStore`. */
+export function applyVerifyOverlays(): void {
+  const ps = usePartitionStore.getState();
+  const vs = useVerifyStore.getState();
+  if (!ps.panes.verify || !vs.data) {
+    setVerifyOverlay(null);
+    return;
+  }
+  const layers = buildVerifyLayers(vs.data, {
+    mode: vs.mode,
+    tolMm: vs.tolMm,
+    maxScaleMm: vs.maxScaleMm,
+    showFilled: vs.showFilled,
+    showMissing: vs.showMissing,
+    showGhost: vs.showGhost,
+  });
+  setVerifyOverlay(layers);
+}
+
+/** Frame the verify pane (and all camera-linked sibling panes) on a point in model coordinates. */
+export function frameVerifyPoint(point: Vec3, radius?: number): void {
+  const s = usePartitionStore.getState();
+  if (!shown || !s.index) return;
+  const pane: StudioPane | null =
+    shown.offsets.verify && apiOf("verify")
+      ? "verify"
+      : shown.offsets.partition && apiOf("partition")
+        ? "partition"
+        : shown.offsets.input && apiOf("input")
+          ? "input"
+          : null;
+  if (!pane) return;
+  const vp = apiOf(pane);
+  const o = shown.offsets[pane];
+  if (!vp || !o) return;
+  const b = s.index.bounds;
+  const diag = Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]);
+  const r = radius !== undefined && radius > 0 ? radius : Math.max(diag * 0.04, 0.02);
+  vp.fitBox(
+    [point[0] + o[0] - r, point[1] + o[1] - r, point[2] + o[2] - r],
+    [point[0] + o[0] + r, point[1] + o[1] + r, point[2] + o[2] + r],
+  );
 }
 
 /** A right-click: select what is under the pointer (in the pane window it lands in, or the one

@@ -3,7 +3,7 @@
 // partition code. The partition store keeps its own copy in step (`partitionStore.ts`).
 import { create } from "zustand";
 
-export type PartitionPaneId = "input" | "adjusted" | "partition" | "mesh";
+export type PartitionPaneId = "input" | "adjusted" | "partition" | "mesh" | "verify";
 
 export interface PartitionPanelState {
   panelOpen: boolean;
@@ -15,6 +15,8 @@ export interface PartitionPanelState {
   panes: Readonly<Record<PartitionPaneId, boolean>>;
   /** Show or hide one window (at least one stays shown). */
   togglePane: (p: PartitionPaneId) => void;
+  /** Explicitly show or hide one window (at least one stays shown). */
+  setPane: (p: PartitionPaneId, open: boolean) => void;
 }
 
 export const usePartitionPanelStore = create<PartitionPanelState>((set) => ({
@@ -22,10 +24,16 @@ export const usePartitionPanelStore = create<PartitionPanelState>((set) => ({
   setPanelOpen: (panelOpen) => set({ panelOpen }),
   queryOpen: false,
   setQueryOpen: (queryOpen) => set({ queryOpen }),
-  panes: { input: true, adjusted: true, partition: true, mesh: true },
+  panes: { input: true, adjusted: true, partition: true, mesh: true, verify: false },
   togglePane: (p) =>
     set((s) => {
       const panes = { ...s.panes, [p]: !s.panes[p] };
+      return Object.values(panes).some(Boolean) ? { panes } : {};
+    }),
+  setPane: (p, open) =>
+    set((s) => {
+      if (s.panes[p] === open) return {};
+      const panes = { ...s.panes, [p]: open };
       return Object.values(panes).some(Boolean) ? { panes } : {};
     }),
 }));

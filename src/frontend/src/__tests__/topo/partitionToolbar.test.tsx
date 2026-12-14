@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { OpacityControl, PaneToggles, PickFilterButtons } from "@/components/partition/PartitionToolbar";
+import { OpacityControl, PaneToggles, PickFilterButtons, VerifyButton } from "@/components/partition/PartitionToolbar";
 import { encodeMeshVol } from "@/utils/partition/meshVol";
 import { CORE_COMMAND_IDS } from "@/layout/coreCommandIds";
 import { CORE_PANEL_IDS } from "@/layout/corePanelIds";
@@ -21,17 +21,18 @@ describe("the pane toggles", () => {
     usePartitionStore.getState().open({ key: "feed:r1", glb: cellsGlb(TWO_CELLS.map((b, i) => ({ name: `j/${i}/sweep`, positions: boxSoup(b) }))), feed: { runId: "r1", report: null } });
     assert.equal(usePartitionStore.getState().error, null);
     assert.ok(usePartitionStore.getState().index, "opened");
-    usePartitionPanelStore.setState({ panes: { input: true, adjusted: false, partition: true, mesh: false } });
+    usePartitionPanelStore.setState({ panes: { input: true, adjusted: false, partition: true, mesh: false, verify: false } });
     // The toolbar renders the toggles from these flags (PartitionToolbar -> PaneToggles).
     const html = renderToStaticMarkup(React.createElement(PaneToggles, { panes: usePartitionPanelStore.getState().panes, onToggle: () => {} }));
-    for (const p of ["input", "adjusted", "partition", "mesh"]) assert.match(html, new RegExp(`data-testid="pane-toggle-${p}"`));
+    for (const p of ["input", "adjusted", "partition", "mesh", "verify"]) assert.match(html, new RegExp(`data-testid="pane-toggle-${p}"`));
     assert.match(html, /aria-pressed="false" data-testid="pane-toggle-mesh"/);
+    assert.match(html, /aria-pressed="false" data-testid="pane-toggle-verify"/);
     assert.match(html, /aria-pressed="true" data-testid="pane-toggle-input"/);
     // The partition store follows the panel store (the Window menu drives the same flags).
     usePartitionPanelStore.getState().togglePane("mesh");
     assert.equal(usePartitionStore.getState().panes.mesh, true);
     // At least one window stays shown.
-    usePartitionPanelStore.setState({ panes: { input: true, adjusted: false, partition: false, mesh: false } });
+    usePartitionPanelStore.setState({ panes: { input: true, adjusted: false, partition: false, mesh: false, verify: false } });
     usePartitionPanelStore.getState().togglePane("input");
     assert.equal(usePartitionPanelStore.getState().panes.input, true);
   });
@@ -39,7 +40,7 @@ describe("the pane toggles", () => {
   it("are in the Window menu with Object info and Query, where the Partition mode is offered", () => {
     const menus = desktopMenus({ modes: [{ id: Mode.FemPartition }], workspaces: [], shells: [], themes: [] });
     const ids = menuCommandIds(menus);
-    for (const id of [CORE_COMMAND_IDS.partitionPaneInput, CORE_COMMAND_IDS.partitionPaneAdjusted, CORE_COMMAND_IDS.partitionPanePartition, CORE_COMMAND_IDS.partitionPaneMesh, `panel:${CORE_PANEL_IDS.objectInfo}`, `panel:${CORE_PANEL_IDS.partitionQuery}`]) {
+    for (const id of [CORE_COMMAND_IDS.partitionPaneInput, CORE_COMMAND_IDS.partitionPaneAdjusted, CORE_COMMAND_IDS.partitionPanePartition, CORE_COMMAND_IDS.partitionPaneMesh, CORE_COMMAND_IDS.partitionPaneVerify, `panel:${CORE_PANEL_IDS.objectInfo}`, `panel:${CORE_PANEL_IDS.partitionQuery}`]) {
       assert.ok(ids.includes(id), id);
     }
     const without = menuCommandIds(desktopMenus({ modes: [{ id: Mode.TopologyOutput }], workspaces: [], shells: [], themes: [] }));
@@ -103,5 +104,26 @@ describe("the Element pick mode", () => {
     assert.equal(el!.inverted, false);
     usePartitionStore.getState().setPickElement(false);
     assert.equal(usePartitionStore.getState().pickElement, false);
+  });
+});
+
+describe("the Verify toolbar button", () => {
+  it("disables without a mesh and reflects active / running states", () => {
+    const disabledHtml = renderToStaticMarkup(
+      React.createElement(VerifyButton, { hasMesh: false, active: false, running: false, onVerify: () => {} }),
+    );
+    assert.match(disabledHtml, /disabled=""[^>]*data-testid="verify-mesh"/);
+    assert.match(disabledHtml, />Verify<\/button>/);
+
+    const runningHtml = renderToStaticMarkup(
+      React.createElement(VerifyButton, { hasMesh: true, active: false, running: true, onVerify: () => {} }),
+    );
+    assert.match(runningHtml, /disabled=""[^>]*data-testid="verify-mesh"/);
+    assert.match(runningHtml, />Verifying…<\/button>/);
+
+    const activeHtml = renderToStaticMarkup(
+      React.createElement(VerifyButton, { hasMesh: true, active: true, running: false, onVerify: () => {} }),
+    );
+    assert.match(activeHtml, /aria-pressed="true"[^>]*data-testid="verify-mesh"/);
   });
 });

@@ -56,6 +56,7 @@ export const CORE_COMMAND_IDS = {
   partitionPaneAdjusted: "core:partition.pane-adjusted",
   partitionPanePartition: "core:partition.pane-partition",
   partitionPaneMesh: "core:partition.pane-mesh",
+  partitionPaneVerify: "core:partition.pane-verify",
   stats: "core:stats",
   gallery: "core:gallery",
   fullscreen: "core:fullscreen",

@@ -35,7 +35,8 @@ import IgnorePanel, { ignoreTargets, toggleIgnoreSelected, useExcludesLoader } f
 import { deleteSelectedFaces } from "./partitionEditActions";
 import { isSideToggleKey, savedSideHidden, setSideHidden, toggleSide, useSideHidden } from "./sidePanel";
 import { copySelectionReference } from "./QueryPanel";
-import { CellsTab, CrevicesTab, FacesTab, GroupsTab, JournalTab, QualityTab, TABS, type TabId } from "./PartitionTabs";
+import { CellsTab, CrevicesTab, FacesTab, GroupsTab, JournalTab, QualityTab, TABS, VerifyTab, type TabId } from "./PartitionTabs";
+import { useVerifyStore } from "@/state/partition/verifyStore";
 import MicroTab from "./MicroTab";
 import TracePanel from "./TracePanel";
 import { traceModeOf } from "@/utils/partition/traceView";
@@ -202,6 +203,14 @@ export default function PartitionPanel() {
     if (tracing) setTab("trace");
     else setTab((t) => (t === "trace" ? "cells" : t));
   }, [colourBy, tracing]);
+  const verifyStatus = useVerifyStore((s) => s.status);
+  const prevVerifyStatus = useRef(verifyStatus);
+  useEffect(() => {
+    if (prevVerifyStatus.current !== "running" && verifyStatus === "running") {
+      setTab("verify");
+    }
+    prevVerifyStatus.current = verifyStatus;
+  }, [verifyStatus]);
   const index = usePartitionStore((s) => s.index);
   const doc = usePartitionStore((s) => s.doc);
   const isAdmin = useIsAdmin();
@@ -320,7 +329,7 @@ export default function PartitionPanel() {
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto">
           {index ? (
-            tab === "trace" && tracing ? <TracePanel /> : tab === "journal" ? <JournalTab editable={editable} /> : tab === "cells" ? <CellsTab /> : tab === "faces" ? <FacesTab /> : tab === "groups" ? <GroupsTab /> : tab === "crevices" && hasCrevices ? <CrevicesTab editable={editable} /> : tab === "micro" && micro !== null ? <MicroTab editable={editable} /> : <QualityTab />
+            tab === "trace" && tracing ? <TracePanel /> : tab === "journal" ? <JournalTab editable={editable} /> : tab === "cells" ? <CellsTab /> : tab === "faces" ? <FacesTab /> : tab === "groups" ? <GroupsTab /> : tab === "verify" ? <VerifyTab /> : tab === "crevices" && hasCrevices ? <CrevicesTab editable={editable} /> : tab === "micro" && micro !== null ? <MicroTab editable={editable} /> : <QualityTab />
           ) : (
             <div className="p-2 text-xs text-gray-400">Open a partition: its .partition.json and cells (or topology) GLB.</div>
           )}

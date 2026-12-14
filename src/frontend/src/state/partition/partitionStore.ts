@@ -56,7 +56,7 @@ export interface FeedRunState {
   readonly diff: ReadonlyMap<number, CellChange> | null;
   readonly against: string | null;
 }
-export type PaneId = "input" | "adjusted" | "partition" | "mesh";
+export type PaneId = "input" | "adjusted" | "partition" | "mesh" | "verify";
 
 const JOURNAL_LIMIT = 200;
 const COMPACT_REFS_KEY = "ada.partition.compactRefs";
@@ -219,7 +219,7 @@ const initial = {
   error: null,
   view: EMPTY_VIEW,
   colourBy: "technique" as ColourBy,
-  panes: { input: true, adjusted: true, partition: true, mesh: true },
+  panes: { input: true, adjusted: true, partition: true, mesh: true, verify: false },
   linkCamera: true,
   linkSelection: true,
   labels: true,
