@@ -426,3 +426,32 @@ def test_self_contained_adafea_bundle_download_and_mesh_bound_warnings(client, s
         manifest = json.loads(zf.read(BUNDLE_MANIFEST_NAME))
         assert manifest["bundle"]["include_mesh"] is False
         assert manifest["bundle"]["include_results"] is False
+
+    # 3. Re-import the downloaded full ZIP bundle under a new key: unpacks assets into an isolated _fea_objects/ prefix
+    up_full = client.put(f"/api/scopes/{SCOPE}/blobs/reimported_full.adafea", content=dl_full.content)
+    assert up_full.status_code == 201, up_full.text
+    assert up_full.json()["unpacked_assets"] >= 8
+    imp_full = client.get(f"/api/scopes/{SCOPE}/fea/objects/reimported_full.adafea")
+    assert imp_full.status_code == 200, imp_full.text
+    imp_obj = imp_full.json()["object"]
+    assert imp_obj["source_cad"]["key"].startswith("_fea_objects/reimported_full_")
+    assert imp_obj["partition"]["partition_step_key"].startswith("_fea_objects/reimported_full_")
+    assert imp_obj["mesh"]["key"].startswith("_fea_objects/reimported_full_")
+    assert imp_obj["runs"][0]["result_key"].startswith("_fea_objects/reimported_full_")
+    # Unpacked assets are genuinely stored and readable independently of the original object
+    assert client.get(f"/api/scopes/{SCOPE}/blobs/{imp_obj['source_cad']['key']}").status_code == 200
+    assert client.get(f"/api/scopes/{SCOPE}/blobs/{imp_obj['partition']['partition_step_key']}").status_code == 200
+    assert client.get(f"/api/scopes/{SCOPE}/blobs/{imp_obj['mesh']['key']}").status_code == 200
+    assert client.get(f"/api/scopes/{SCOPE}/blobs/{imp_obj['runs'][0]['result_key']}").status_code == 200
+
+    # 4. Re-import the light ZIP bundle (mesh & results OFF): CAD/partition unpacked, runs cleared, mesh isolated
+    up_light = client.put(f"/api/scopes/{SCOPE}/blobs/reimported_light.adafea", content=dl_light.content)
+    assert up_light.status_code == 201, up_light.text
+    imp_light = client.get(f"/api/scopes/{SCOPE}/fea/objects/reimported_light.adafea")
+    assert imp_light.status_code == 200, imp_light.text
+    imp_light_obj = imp_light.json()["object"]
+    assert imp_light_obj["source_cad"]["key"].startswith("_fea_objects/reimported_light_")
+    assert imp_light_obj["partition"]["partition_doc_key"].startswith("_fea_objects/reimported_light_")
+    assert imp_light_obj.get("runs", []) == []
+    assert imp_light_obj["mesh"]["key"].startswith("_fea_objects/reimported_light_")
+    assert imp_light_obj["mesh"]["size"] == 0

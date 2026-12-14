@@ -450,6 +450,8 @@ async def api_scope_blob_put(
     # is_published_asset_key. The is_derived_key guard above applies to both. ``images/`` takes
     # image files only (is_image_asset_key). Viewer-written
     # scope state (``_groups/``) is exempt for the same reason: it is never converted.
+    from ada.simulation.fea_object import is_fea_object_key
+
     if (
         not plugin_upload
         and not is_versions_artefact_key(clean)
@@ -458,6 +460,7 @@ async def api_scope_blob_put(
         and not is_scope_state_key(clean)
         and not is_subject_key(clean)
         and not is_fea_object_asset_key(clean)
+        and not is_fea_object_key(clean)
         and not is_animated_sequence_key(clean)
         and not await is_accepted_source(ctx.queue, ctx.worker_registry, clean)
     ):
@@ -492,6 +495,10 @@ async def api_scope_blob_put(
     data = await request.body()
     if not data:
         raise HTTPException(status_code=400, detail="empty body")
+    if is_fea_object_key(clean) and not is_fea_object_asset_key(clean):
+        stored_bytes, unpacked_count = await _import_fea_object_upload(storage, scope_obj, clean, data)
+        await ctx.audit(request, user, scope_obj, "upload", key=clean, status="ok")
+        return JSONResponse({"key": clean, "size": stored_bytes, "unpacked_assets": unpacked_count}, status_code=201)
     try:
         await storage.put_bytes(
             scope_obj,
@@ -505,6 +512,44 @@ async def api_scope_blob_put(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     await ctx.audit(request, user, scope_obj, "upload", key=clean, status="ok")
     return JSONResponse({"key": clean, "size": len(data)}, status_code=201)
+
+
+async def _import_fea_object_upload(
+    storage: Storage,
+    scope_obj: Scope,
+    clean: str,
+    data: bytes,
+) -> tuple[int, int]:
+    """Validate and store an uploaded ``.adafea`` object (plain JSON or self-contained ZIP bundle).
+
+    When ``data`` is a ZIP bundle produced by ``build_adafea_bundle``, its embedded CAD,
+    partition, mesh, and solver result assets are unpacked into an isolated ``_fea_objects/``
+    prefix and the manifest is rewritten to point at those unpacked keys.
+    """
+    from ada.simulation.fea_object import FeaAnalysis, FeaAnalysisError, unpack_adafea_bundle
+
+    if data[:4] == b"PK\x03\x04":
+        try:
+            obj, extra_blobs = unpack_adafea_bundle(data, clean)
+        except FeaAnalysisError as exc:
+            raise HTTPException(status_code=400, detail=f"invalid .adafea bundle: {exc}") from None
+        for blob_key, blob_bytes in extra_blobs.items():
+            await storage.put_bytes(
+                scope_obj,
+                blob_key,
+                blob_bytes,
+                content_encoding=content_encoding_for(blob_key),
+            )
+        manifest_bytes = obj.dumps().encode("utf-8")
+        await storage.put_bytes(scope_obj, clean, manifest_bytes, content_encoding=None)
+        return len(manifest_bytes), len(extra_blobs)
+
+    try:
+        FeaAnalysis.loads(data)
+    except FeaAnalysisError as exc:
+        raise HTTPException(status_code=400, detail=f"invalid .adafea object: {exc}") from None
+    await storage.put_bytes(scope_obj, clean, data, content_encoding=None)
+    return len(data), 0
 
 
 # ── User-level file management (personal scope only) ────────────
@@ -883,11 +928,14 @@ async def api_scope_upload_url(
     # to them. Two predicates rather than one because they part company on deletability — see
     # is_published_asset_key. The is_derived_key guard above applies to both. ``images/`` takes
     # image files only (is_image_asset_key).
+    from ada.simulation.fea_object import is_fea_object_key
+
     if (
         not is_versions_artefact_key(key)
         and not is_published_asset_key(key)
         and not is_image_asset_key(key)
         and not is_fea_object_asset_key(key)
+        and not is_fea_object_key(key)
         and not await is_accepted_source(ctx.queue, ctx.worker_registry, key)
     ):
         raise HTTPException(status_code=415, detail=f"unsupported file type: {key}")
@@ -963,11 +1011,14 @@ async def api_scope_upload_complete(
     # to them. Two predicates rather than one because they part company on deletability — see
     # is_published_asset_key. The is_derived_key guard above applies to both. ``images/`` takes
     # image files only (is_image_asset_key).
+    from ada.simulation.fea_object import is_fea_object_key
+
     if (
         not is_versions_artefact_key(key)
         and not is_published_asset_key(key)
         and not is_image_asset_key(key)
         and not is_fea_object_asset_key(key)
+        and not is_fea_object_key(key)
         and not await is_accepted_source(ctx.queue, ctx.worker_registry, key)
     ):
         raise HTTPException(status_code=415, detail=f"unsupported file type: {key}")
@@ -980,8 +1031,12 @@ async def api_scope_upload_complete(
     # blocking jobs against this key, not clear the gate on the strength of
     # a failed finalise call.
     pending_uploads.mark_complete(scope_obj, key)
+    size = meta["size"]
+    if is_fea_object_key(key) and not is_fea_object_asset_key(key):
+        raw_bytes = await ctx.storage.get_bytes(scope_obj, key)
+        size, _ = await _import_fea_object_upload(ctx.storage, scope_obj, key, raw_bytes)
     await ctx.audit(request, user, scope_obj, "upload", key=key, status="ok")
-    return JSONResponse({"key": key, "size": meta["size"]}, status_code=201)
+    return JSONResponse({"key": key, "size": size}, status_code=201)
 
 
 @router.post("/scopes/{scope}/upload-progress")

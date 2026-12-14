@@ -41,6 +41,7 @@ __all__ = [
     "needs_split",
     "safe_name",
     "split_by_analysis",
+    "unpack_adafea_bundle",
 ]
 
 SCHEMA = "ada.fea/analysis@1"
@@ -774,3 +775,125 @@ def build_adafea_bundle(
         zf.writestr(BUNDLE_MANIFEST_NAME, json.dumps(manifest, indent=2).encode("utf-8"))
 
     return buf.getvalue()
+
+
+def _safe_arc_path(arc_path: str) -> str | None:
+    clean = str(arc_path or "").replace("\\", "/").lstrip("/")
+    if not clean or ".." in pathlib.PurePosixPath(clean).parts:
+        return None
+    return clean
+
+
+def unpack_adafea_bundle(
+    data: bytes,
+    target_key: str,
+    *,
+    asset_prefix: str | None = None,
+) -> tuple[FeaAnalysis, dict[str, bytes]]:
+    """Unpack a self-contained ``.adafea`` ZIP bundle into a rewritten :class:`FeaAnalysis`
+    and a mapping of ``_fea_objects/<prefix>/...`` storage blobs to persist alongside it.
+
+    Every bundled asset (raw & adjusted CAD, partition docs/STEP/excludes/journal/report/topo,
+    optional volume mesh, and optional solver results/decks) is rewritten to its own isolated
+    ``_fea_objects/`` subtree so re-importing into any scope — including the same scope under a
+    new filename — never collides with or leaks references to another FEA object's files.
+    """
+    if not data[:4] == b"PK\x03\x04":
+        raise FeaAnalysisError("expected a .adafea ZIP archive")
+    try:
+        zf_ctx = zipfile.ZipFile(io.BytesIO(data), "r")
+    except zipfile.BadZipFile as exc:
+        raise FeaAnalysisError(f"corrupt .adafea ZIP archive: {exc}") from None
+
+    with zf_ctx as zf:
+        try:
+            raw = json.loads(zf.read(BUNDLE_MANIFEST_NAME).decode("utf-8"))
+        except KeyError:
+            raise FeaAnalysisError(f"missing {BUNDLE_MANIFEST_NAME} in .adafea archive") from None
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise FeaAnalysisError(f"invalid {BUNDLE_MANIFEST_NAME}: {exc}") from None
+
+        obj = FeaAnalysis.from_dict(raw)
+        bundle = raw.get("bundle") if isinstance(raw, Mapping) else None
+        files_map = bundle.get("files") if isinstance(bundle, Mapping) and isinstance(bundle.get("files"), Mapping) else {}
+        include_mesh = bool(bundle.get("include_mesh", True)) if isinstance(bundle, Mapping) else True
+        include_results = bool(bundle.get("include_results", True)) if isinstance(bundle, Mapping) else True
+
+        stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", pathlib.PurePosixPath(target_key).stem).strip("._") or "imported"
+        root = (asset_prefix or f"_fea_objects/{stem}_{uuid.uuid4().hex[:8]}").strip("/")
+        blobs: dict[str, bytes] = {}
+        arc_to_key: dict[str, str] = {}
+
+        def _extract(role: str) -> str | None:
+            arc_raw = files_map.get(role)
+            if not isinstance(arc_raw, str):
+                return None
+            arc = _safe_arc_path(arc_raw)
+            if not arc:
+                return None
+            if arc in arc_to_key:
+                return arc_to_key[arc]
+            try:
+                blob = zf.read(arc)
+            except KeyError:
+                return None
+            dest_key = f"{root}/{arc}"
+            blobs[dest_key] = blob
+            arc_to_key[arc] = dest_key
+            return dest_key
+
+        # 1. Source & adjusted CAD
+        extracted_part_topo = _extract("partition_topo_glb")
+        if obj.source_cad is not None:
+            sc = obj.source_cad
+            sc.key = _extract("raw_cad")
+            sc.input_manifest_key = _extract("input_manifest")
+            sc.adjusted_step_key = _extract("adjusted_step")
+            sc.input_glb_key = _extract("input_glb")
+            sc.input_topo_key = _extract("input_topo_glb")
+            sc.adjusted_glb_key = _extract("adjusted_glb")
+            sc.adjusted_key = _extract("adjusted_topo_glb")
+            sc.partition_key = extracted_part_topo
+
+        # 2. Partition artefacts
+        if obj.partition is not None:
+            pt = obj.partition
+            pt.partition_doc_key = _extract("partition_doc")
+            pt.partition_step_key = _extract("partition_step")
+            pt.excludes_key = _extract("excludes")
+            pt.journal_key = _extract("journal")
+            pt.report_key = _extract("report")
+            pt.topo_key = extracted_part_topo
+
+        # 3. Mesh
+        extracted_mesh = _extract("mesh") if include_mesh else None
+        extracted_mesh_npz = _extract("mesh_npz") if include_mesh else None
+        extracted_mesh_glb = _extract("mesh_glb") if include_mesh else None
+        if extracted_mesh:
+            obj.mesh.key = extracted_mesh
+            obj.mesh.npz_key = extracted_mesh_npz
+            obj.mesh.glb_key = extracted_mesh_glb
+            obj.mesh.size = len(blobs[extracted_mesh])
+            obj.mesh.sha256 = file_sha256(blobs[extracted_mesh])
+        else:
+            # Mesh was intentionally excluded (or absent): keep an isolated non-existent key
+            # under this import's prefix so opening it never silently reads another object's mesh.
+            obj.mesh.key = f"{root}/mesh/{_archive_leaf(obj.mesh.key, 'mesh.vol.bin')}"
+            obj.mesh.npz_key = None
+            obj.mesh.glb_key = None
+            obj.mesh.size = 0
+            obj.mesh.sha256 = None
+
+        # 4. Solver runs & results
+        if not include_results:
+            obj.runs = []
+        else:
+            for r in obj.runs:
+                r.result_key = _extract(f"run_{r.id}_result")
+                r.deck_key = _extract(f"run_{r.id}_deck")
+                r.scope = None
+                if r.result_key and r.result_key in blobs:
+                    r.size_bytes = len(blobs[r.result_key])
+
+        obj.updated_at = _now()
+        return obj, blobs
