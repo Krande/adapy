@@ -15,6 +15,15 @@ import pytest
 REPO = pathlib.Path(__file__).resolve().parents[1]
 WORKFLOW = REPO / ".github" / "workflows" / "pr-tests.yml"
 
+# Skipped at module level, before anything reads the workflow: the conda package's test run ships
+# tests/ without .github/, and collection fails before any mark is read. Keyed on pyproject.toml, not
+# on the workflow, so a checkout with a missing pr-tests.yml still fails loudly.
+if not (REPO / "pyproject.toml").is_file():
+    pytest.skip(
+        "checks the repository's .github/ workflows; a packaged test run has no checkout",
+        allow_module_level=True,
+    )
+
 # One scope regex per line: grep -qE '^(...)' ; the group body runs to the last ')' before the quote.
 _SCOPE_LINE = re.compile(r"grep -qE '\^\((.*)\)'")
 
