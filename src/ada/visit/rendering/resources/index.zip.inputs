@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 e32516464e4a693fae2c9659a93b13412a2591693688b262daad29113d3011df
-bundle-sha256 d7b2ecbf5e876aaa18fc8ca5bc8258506170bf386fb4f838b08420e1339136fe
+inputs-sha256 a0f5f4d6684fb552c6a274a57c865457b76abb911ac9e2c119dc463df847f1e2
+bundle-sha256 2439136f473e0802275f16c11aab442abe25107de7f245ba54c313e05f99abb8
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.1
 pin:ADACPP_RENDER_REF d749ada91298f257c7add3c7309ef2bcf01565a9
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -1581,11 +1581,11 @@ src/frontend/src/utils/scene/handlers/open_fea_source_from_message.ts 2d245ee564
 src/frontend/src/utils/scene/handlers/open_local_file.ts ca73876eb0a393dea0d9d46b0799ac73e8f19bb1
 src/frontend/src/utils/scene/handlers/overlay_file_in_scene.ts f3b32fd3d2ad5566479c27c8d40a312818ad1f60
 src/frontend/src/utils/scene/handlers/side_by_side.ts 1113f1594cd13640698e65400a32a45151d53cc1
-src/frontend/src/utils/scene/handlers/sourceExts.ts a0791f537c80a475c5b5fe3e30296e5e4e3a873c
+src/frontend/src/utils/scene/handlers/sourceExts.ts 9a61f21f218f5e0b5c0359126e44df95dc66c6ca
 src/frontend/src/utils/scene/handlers/unload_any_source.ts 32dca27f401995c744b660bb1243ffeb204d924a
 src/frontend/src/utils/scene/handlers/unload_source_from_scene.ts 9fdef2fcdfed9f6f2ed895db4df5ce80021b686c
 src/frontend/src/utils/scene/handlers/update_scene_from_message.ts 6a333ef04e702b71f975755e1015d97fffa7c53a
-src/frontend/src/utils/scene/handlers/upload_source_file.ts a4f10df9f5b6ff37a962cc9aa06ce05ee5514d80
+src/frontend/src/utils/scene/handlers/upload_source_file.ts de28111a311694ce19e195a4d30d2f6b13a7e264
 src/frontend/src/utils/scene/handlers/view_file_object_from_server.ts 524150c769cd24876c7954cc4b4eabb171dfe0ad
 src/frontend/src/utils/scene/handlers/view_in_3d.ts 925ca276ecee735d9f816f40519e23cb4076cfc3
 src/frontend/src/utils/scene/handlers/view_picked_fea_render.ts 9d94e78c0f053c9701761c3cf194563fcf3986ff

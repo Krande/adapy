@@ -350,7 +350,7 @@ jobs:
             BASE_SHA: ${{ github.event.pull_request.base.sha }}
           run: |
             CHANGED="$(git diff --name-only "$BASE_SHA"...HEAD || true)"
-            if echo "$CHANGED" | grep -qE '^(src/frontend/|src/ada/visit/rendering/resources/index\.zip$|scripts/(check_bundle_provenance\.py|bundle_provenance_baseline\.txt)$)'; then
+            if echo "$CHANGED" | grep -qE '^(src/frontend/|src/ada/visit/rendering/resources/index\.zip$|scripts/packaging/(check_bundle_provenance\.py|bundle_provenance_baseline\.txt)$)'; then
               echo "run=true" >> "$GITHUB_OUTPUT"
             else
               echo "run=false" >> "$GITHUB_OUTPUT"
@@ -632,7 +632,7 @@ jobs:
             BASE_SHA: ${{ github.event.pull_request.base.sha }}
           run: |
             CHANGED="$(git diff --name-only "$BASE_SHA"...HEAD || true)"
-            if printf '%s\n' "$CHANGED" | grep -qE '^(src/ada/|src/frontend/|deploy/Dockerfile\.viewer(-fast)?$|deploy/viewer-(ada-init|smoke)\.py$|pixi\.(toml|lock)$|pyproject\.toml$|\.github/workflows/pr-tests\.yml$)'; then
+            if printf '%s\n' "$CHANGED" | grep -qE '^(src/ada/|src/frontend/|deploy/Dockerfile\.viewer(-fast)?$|deploy/viewer-(ada-init|smoke)\.py$|scripts/packaging/build_pyodide_adapy_wheel\.py$|pixi\.(toml|lock)$|pyproject\.toml$|\.github/workflows/pr-tests\.yml$)'; then
               echo "build=true" >> "$GITHUB_OUTPUT"
             else
               echo "build=false" >> "$GITHUB_OUTPUT"
