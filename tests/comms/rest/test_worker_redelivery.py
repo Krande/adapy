@@ -19,6 +19,7 @@ os.environ.setdefault("ADA_VIEWER_LOCAL_PATH", tempfile.mkdtemp(prefix="ada-test
 import pytest
 from nats.js.errors import KeyNotFoundError, KeyWrongLastSequenceError, NotFoundError
 
+from ada.comms.rest import queue as queue_module
 from ada.comms.rest.config import QueueConfig
 from ada.comms.rest.queue import Job, JobQueue
 from ada.comms.rest.worker import pools
@@ -412,3 +413,101 @@ async def test_the_delivery_number_reaches_the_handler_from_the_worker(audited, 
     monkeypatch.setattr(process_module, "_report_job_status_over_api", _noop)
     await process_module._process_one("job-1", q, None, None, None, delivery_count=3, lease_owner="w#1")
     assert got == [3]
+
+
+# --- plain updates are compare-and-set; a queue-mode cancel never rewrites a finished job --------
+
+
+@pytest.mark.asyncio
+async def test_an_update_racing_a_lease_refresh_keeps_the_refreshed_lease():
+    q, kv = _queue()
+    await _job(q)
+    await q.update("job-1", status="running", lease_owner="w#1", lease_at=1.0)
+
+    async def refresh():  # the worker's heartbeat lands between update's read and its write
+        assert await q.refresh_lease("job-1", "w#1")
+
+    kv.before_update = refresh
+    await q.update("job-1", stage="meshing")
+    job = await q.get("job-1")
+    assert job.stage == "meshing"
+    assert job.lease_at > 1.0
+
+
+@pytest.mark.asyncio
+async def test_update_keeps_the_cancel_guard_and_a_missing_job_answers_none():
+    q, _ = _queue()
+    assert await q.update("nope", stage="x") is None
+    await _job(q)
+    await q.update("job-1", status="cancelled", error="cancelled by user")
+    job = await q.update("job-1", status="done", error=None, progress=0.5)
+    assert (job.status, job.error, job.progress) == ("cancelled", "cancelled by user", 0.5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["done", "error"])
+async def test_queue_cancel_leaves_a_finished_job_alone(status):
+    from ada.comms.rest.job_transport import QueueJobTransport
+
+    q, _ = _queue()
+    await _job(q)
+    await q.update("job-1", status=status, error="boom" if status == "error" else None)
+    transport = QueueJobTransport.__new__(QueueJobTransport)
+    transport._queue = q
+    assert await transport.cancel("job-1") is False
+    assert (await q.get("job-1")).status == status
+
+
+@pytest.mark.asyncio
+async def test_queue_cancel_cancels_a_live_job_and_false_for_a_missing_one():
+    from ada.comms.rest.job_transport import QueueJobTransport
+
+    q, _ = _queue()
+    await _job(q)
+    transport = QueueJobTransport.__new__(QueueJobTransport)
+    transport._queue = q
+    assert await transport.cancel("job-1") is True
+    assert (await q.get("job-1")).status == "cancelled"
+    assert await transport.cancel("nope") is False
+
+
+@pytest.mark.asyncio
+async def test_an_update_that_keeps_losing_its_race_is_still_written(monkeypatch):
+    """A terminal state must never be silently dropped under contention: after the retry budget the
+    plain update writes unconditionally, with a warning."""
+    q, kv = _queue()
+    monkeypatch.setattr(JobQueue, "_UPDATE_BUDGET_S", 0.05)
+    monkeypatch.setattr(JobQueue, "_UPDATE_BACKOFF_S", (0.001, 0.002))
+    await _job(q)
+    await q.update("job-1", status="running", lease_owner="w#1", lease_at=1.0)
+
+    real_update = kv.update
+
+    async def always_raced(key, value, last=None):
+        await q._kv.put(key, kv.store[key][0])  # another writer lands first, every time
+        return await real_update(key, value, last=last)
+
+    kv.update = always_raced
+    warnings: list[str] = []
+    monkeypatch.setattr(queue_module.logger, "warning", lambda msg, *a: warnings.append(msg % a))
+    job = await q.update("job-1", status="done", stage="done", progress=1.0)
+    kv.update = real_update
+    assert job is not None and job.status == "done"
+    stored = await q.get("job-1")
+    assert (stored.status, stored.progress) == ("done", 1.0)
+    assert any("unconditionally" in w for w in warnings)
+
+
+@pytest.mark.asyncio
+async def test_update_if_still_answers_none_when_it_gives_up():
+    q, kv = _queue()
+    await _job(q)
+    real_update = kv.update
+
+    async def always_raced(key, value, last=None):
+        await q._kv.put(key, kv.store[key][0])
+        return await real_update(key, value, last=last)
+
+    kv.update = always_raced
+    assert await q.update_if("job-1", lambda j: True, status="running") is None
+    assert (await q.get("job-1")).status == "queued"

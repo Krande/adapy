@@ -90,7 +90,7 @@ async def retry_message_sending(
 ):
     """Retry sending the message to the clients."""
     while num_retries > 0:
-        for client in server.connected_clients:
+        for client in list(server.connected_clients):
             if client.group_type == msg.target_group:
                 if await server.forward_message(message, sender, msg):
                     return
@@ -236,7 +236,7 @@ class WebSocketAsyncServer:
             existing_client = self.get_web_client_by_instance_id(client.instance_id)
             if existing_client:
                 # Most likely a edited frontend instance id. Will remove the old client which has a slightly different hash
-                self.connected_web_clients.remove(existing_client)
+                self.connected_web_clients.discard(existing_client)
                 logger.debug(f"Removing old web client from heartbeat tracking: {existing_client.instance_id}")
             self.connected_web_clients.add(client)
 
@@ -267,9 +267,11 @@ class WebSocketAsyncServer:
             logger.debug(f"Client disconnected: {websocket.remote_address}")
 
         finally:
-            self.connected_clients.remove(client)
+            # forward_message may have dropped the client already: removing twice must not raise
+            # and skip the rest of the cleanup (on_disconnect).
+            self.connected_clients.discard(client)
             if client in self.connected_web_clients:
-                self.connected_web_clients.remove(client)
+                self.connected_web_clients.discard(client)
                 logger.debug(f"Removing web client from heartbeat tracking: {client.instance_id}")
             # If the number of web clients changed, reset the idle timer
             current_web_count = len(self.connected_web_clients)
@@ -334,7 +336,8 @@ class WebSocketAsyncServer:
                 from ada.visit.rendering.renderer_react import RendererReact
 
                 RendererReact().show(target_id=target_id)
-        for client in self.connected_clients:
+        # A snapshot: the sends below await, and handlers add and drop clients meanwhile.
+        for client in list(self.connected_clients):
             if client == sender:
                 continue
             # check if client is still connected
@@ -351,11 +354,17 @@ class WebSocketAsyncServer:
 
             logger.debug(f"Forwarding message to {client.instance_id}")
 
-            await client.websocket.send(message)
+            try:
+                await client.websocket.send(message)
+            except websockets.ConnectionClosed:
+                logger.debug(f"Client closed while forwarding: {client}")
+                clients_to_remove.append(client)
+                continue
             message_sent = True
 
         for client in clients_to_remove:
-            self.connected_clients.remove(client)
+            self.connected_clients.discard(client)
+            self.connected_web_clients.discard(client)
 
         if not message_sent and msg.command_type == CommandTypeDC.UPDATE_SCENE:
             logger.debug(f"No clients to forward message {msg} to. Starting retry mechanism.")

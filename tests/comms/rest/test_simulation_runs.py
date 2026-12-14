@@ -678,6 +678,12 @@ def _queue_app(monkeypatch, tmp_path, workers: list[dict]):
             setattr(job, key, value)
         return job
 
+    async def fake_update_unless_terminal(self, job_id, **fields):
+        job = jobs.get(job_id)
+        if job is None or job.status in ("done", "error", "cancelled"):
+            return None
+        return await fake_update(self, job_id, **fields)
+
     for name, fn in (
         ("connect", fake_connect),
         ("list_workers", fake_list_workers),
@@ -685,6 +691,7 @@ def _queue_app(monkeypatch, tmp_path, workers: list[dict]):
         ("publish", fake_publish),
         ("get", fake_get),
         ("update", fake_update),
+        ("update_unless_terminal", fake_update_unless_terminal),
     ):
         monkeypatch.setattr(JobQueue, name, fn)
     app = create_app(_settings(tmp_path, queue_url="nats://test-not-dialled"))

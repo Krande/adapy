@@ -824,7 +824,7 @@ def start_procedural_build(
     )
 
     async def _run() -> None:
-        if not await asyncio.to_thread(local_queue.queue.acquire, job):
+        if not await local_queue.queue.acquire_async(job):
             return
         try:
             await _queued_build()
@@ -907,7 +907,7 @@ def _start_procedural_handler(
     )
 
     async def _run() -> None:
-        if not await asyncio.to_thread(local_queue.queue.acquire, job):
+        if not await local_queue.queue.acquire_async(job):
             return
         try:
             await handler(
