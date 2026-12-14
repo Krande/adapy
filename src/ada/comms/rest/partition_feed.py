@@ -97,11 +97,12 @@ RUN_FILES: dict[str, str] = {
     "input_topo.glb": "model/gltf-binary",
     # The adjusted input bodies' topology with stable face / edge / vertex ids (``attrs.sid``).
     "input_adjusted_topo.glb": "model/gltf-binary",
-    # The input as STEP, and the regularised input (what the engine partitioned, with the record
-    # of what was changed): read by the CAE bridge.
+    # The input as STEP, the regularised input (what the engine partitioned), and the finished
+    # non-manifold partitioned cells compound as STEP: read by the CAE bridge.
     "input.step": "model/step",
     "input_regularised.step": "model/step",
     "input_regularised.json": "application/json",
+    "partition.step": "model/step",
     # Every input body, the ignored ones too (exact B-reps, one solid per body) and their names
     # (``{"bodies": [{"index", "name"}]}``): what "Download input as STEP / IFC" exports when the
     # ignored bodies are included (:mod:`.partition_export`).

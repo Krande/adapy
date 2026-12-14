@@ -82,11 +82,14 @@ def test_the_step_inputs_and_the_regularised_input_are_run_files(tmp_path):
         ("input.step", "model/step"),
         ("input_regularised.step", "model/step"),
         ("input_regularised.json", "application/json"),
+        ("partition.step", "model/step"),
     ):
         (run_dir / name).write_text("x")
         path, got = run_file(tmp_path, "run-a", name)
         assert path.name == name and got == media
-    assert {"input.step", "input_regularised.step", "input_regularised.json"} <= set(list_runs(tmp_path)[0]["files"])
+    assert {"input.step", "input_regularised.step", "input_regularised.json", "partition.step"} <= set(
+        list_runs(tmp_path)[0]["files"]
+    )
 
 
 def test_a_subset_run_lists_its_scope(tmp_path):

@@ -31,7 +31,7 @@ from .glb import (
     mesh_npz_bytes,
     mesh_vol_bytes,
 )
-from .step import bodies_step_bytes, product_bases
+from .step import bodies_step_bytes, export_nonmanifold_partition, product_bases
 from .validity import validate_run_steps
 
 TOPOLOGY_DOC_SCHEMA = "ada.hexpipe/topology@1"
@@ -596,6 +596,20 @@ def publish_run(
                 }
             except Exception as exc:  # noqa: BLE001
                 step_files_log["input_regularised.step"] = {"writer": k.name, "error": str(exc)[:200]}
+
+        # partition.step (glued non-manifold compound of all finished partitioned cells)
+        if output.partition.cells:
+            try:
+                with tempfile.TemporaryDirectory(prefix="hexpipe_part_step_") as tmpdir:
+                    p_step = Path(tmpdir) / "partition.step"
+                    rec = export_nonmanifold_partition(k, output.partition.cells, step_path=p_step, unit=step_unit)
+                    if p_step.is_file():
+                        _put("partition.step", p_step.read_bytes())
+                    step_files_log["partition.step"] = {
+                        kk: vv for kk, vv in rec.items() if kk not in ("brep", "ok")
+                    }
+            except Exception as exc:  # noqa: BLE001
+                step_files_log["partition.step"] = {"writer": k.name, "error": str(exc)[:200]}
 
         # input_all.step + input_all.json
         if output.raw_bodies:
