@@ -214,13 +214,14 @@ def _download_via_api(
 
 
 def cmd_upload(args: argparse.Namespace) -> int:
-    import httpx
-
     base_url, token, scope = _config(args)
     src = pathlib.Path(args.src)
     if not src.is_file():
         print(f"not a file: {src}", file=sys.stderr)
         return 2
+    # Only once there is something to send: a wrong command line needs no HTTP client installed.
+    import httpx
+
     key = (args.key or src.name).strip().lstrip("/")
     size = src.stat().st_size
 
