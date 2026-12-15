@@ -222,7 +222,8 @@ def test_importing_the_package_does_not_auto_register():
 # --- the provider registry (the wrapper half) -------------------------------
 
 
-def test_register_installs_the_builtin_provider():
+def test_register_installs_the_builtin_provider(monkeypatch):
+    monkeypatch.setenv("ADA_EXTERNAL_MODELS_CATALOG", "stub")
     register()
     # ONE built-in. Core ships the object store and the registry; anything
     # wrapping a third-party catalogue registers from out of tree.
@@ -230,7 +231,8 @@ def test_register_installs_the_builtin_provider():
     assert isinstance(get_external_model_provider(OBJECT_STORE_PROVIDER_ID), StubExternalModelCatalog)
 
 
-def test_unknown_provider_error_names_what_is_registered():
+def test_unknown_provider_error_names_what_is_registered(monkeypatch):
+    monkeypatch.setenv("ADA_EXTERNAL_MODELS_CATALOG", "stub")
     register()
     with pytest.raises(KeyError, match="object-store"):
         get_external_model_provider("not-installed")
@@ -260,7 +262,7 @@ def test_replacing_a_provider_drops_its_cached_instance():
     assert get_external_model_provider("p") is second
 
 
-def test_a_third_party_provider_registers_exactly_like_the_builtin():
+def test_a_third_party_provider_registers_exactly_like_the_builtin(monkeypatch):
     """An out-of-tree plugin plugs in through the same public call with no core
     change. This is the property the whole abstraction exists for."""
 
@@ -274,6 +276,7 @@ def test_a_third_party_provider_registers_exactly_like_the_builtin():
         def model_download_url(self, collection, model_id, *, expires_in_seconds=900):
             return "https://example.invalid/unit-1.glb"
 
+    monkeypatch.setenv("ADA_EXTERNAL_MODELS_CATALOG", "stub")
     register()
     register_external_model_provider("third-party", _ThirdPartyCatalog, label="Third party")
     assert {p["id"] for p in external_model_providers()} == {OBJECT_STORE_PROVIDER_ID, "third-party"}
@@ -285,13 +288,38 @@ def test_a_third_party_provider_registers_exactly_like_the_builtin():
         assert expected in [c["id"] for c in out["collections"]]
 
 
-def test_run_job_lists_providers():
+def test_run_job_lists_providers(monkeypatch):
+    monkeypatch.setenv("ADA_EXTERNAL_MODELS_CATALOG", "stub")
     register()
     out = run_job({"action": "list_providers"})
     assert out["providers"] == [{"id": "object-store", "label": "Object store (this deployment)"}]
 
 
-def test_run_job_defaults_to_the_object_store_provider():
+def test_without_the_catalog_variable_register_adds_no_provider_and_nothing_errors():
+    """A plain install: the plugin is registered, no fixture catalogue is offered, and the
+    job answers with an empty provider list / a clear error rather than failing obscurely."""
+    reset_registry()
+    try:
+        register()
+        assert plugin_backend_spec(PLUGIN_ID) is not None
+        assert external_model_providers() == []
+        assert run_job({"action": "list_providers"}) == {"action": "list_providers", "providers": []}
+        with pytest.raises(KeyError, match="<none registered>"):
+            run_job({"action": "list_collections"})
+    finally:
+        reset_registry()
+
+
+def test_register_demo_provider_called_directly_still_registers():
+    from ada.plugins.external_models import register_demo_provider
+
+    register_demo_provider()
+    assert [p["id"] for p in external_model_providers()] == [OBJECT_STORE_PROVIDER_ID]
+    assert isinstance(get_external_model_provider(OBJECT_STORE_PROVIDER_ID), StubExternalModelCatalog)
+
+
+def test_run_job_defaults_to_the_object_store_provider(monkeypatch):
+    monkeypatch.setenv("ADA_EXTERNAL_MODELS_CATALOG", "stub")
     register()
     out = run_job({"action": "list_collections"})
     assert out["provider"] == OBJECT_STORE_PROVIDER_ID

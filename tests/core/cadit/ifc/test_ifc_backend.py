@@ -154,3 +154,76 @@ def test_query_native_matches_ifcopenshell_on_names_and_guids(no_env, tmp_path):
     ios = {r.guid: r.name for r in ib.get_ifc_backend("ifcopenshell").query(src) if r.ifc_class == "IfcBeam"}
     nat = {r.guid: r.name for r in ib.get_ifc_backend("native").query(src)}
     assert nat == ios
+
+
+def test_ifcopenshell_glb_counts_and_logs_products_it_could_not_mesh(no_env, tmp_path, monkeypatch):
+    """A product the geometry iterator throws on is left out of the GLB, but counted in the stats
+    and logged at WARNING -- not dropped with ``except: pass`` and reported as ``skipped: None``."""
+    pytest.importorskip("ifcopenshell")
+    pytest.importorskip("trimesh")
+    import ifcopenshell.geom
+
+    a = ada.Assembly("a") / (ada.Part("p") / [ada.PrimBox(f"b{i}", (i * 2, 0, 0), (i * 2 + 1, 1, 1)) for i in range(3)])
+    src = tmp_path / "m.ifc"
+    a.to_ifc(src, writer="ifcopenshell")
+
+    real_iterator = ifcopenshell.geom.iterator
+
+    class _Iterator:
+        """The real iterator, except that reading the second product's shape fails."""
+
+        def __init__(self, *args, **kwargs):
+            self._it = real_iterator(*args, **kwargs)
+            self._k = 0
+
+        def initialize(self):
+            return self._it.initialize()
+
+        def get(self):
+            self._k += 1
+            if self._k == 2:
+                raise RuntimeError("bad shape")
+            return self._it.get()
+
+        def next(self):
+            return self._it.next()
+
+    warned = []
+    monkeypatch.setattr(ifcopenshell.geom, "iterator", _Iterator)
+    monkeypatch.setattr(ib.logger, "warning", lambda msg, *a: warned.append(msg % a))
+    stats = ib.get_ifc_backend("ifcopenshell").tessellate(src, tmp_path / "m.glb")
+
+    assert (stats["solids"], stats["total"], stats["skipped"]) == (2, 3, 1)
+    assert "bad shape" in stats["skipped_names"][0]
+    assert len(warned) == 1 and "1 of 3 product(s)" in warned[0]
+    assert (tmp_path / "m.glb").stat().st_size > 0
+
+
+@pytest.mark.skipif(not _native_ok(), reason="adacpp without IfcNgeomStream")
+def test_env_writer_without_a_required_capability_is_not_used_silently(no_env, monkeypatch):
+    """ADAPY_IFC_BACKEND=native must not make to_ifc drop the FEM model, a representation override
+    or the IFC2X3 schema the native writer cannot write: it warns and picks a writer that can."""
+    if not ib.IfcOpenShellBackend().available():
+        pytest.skip("needs ifcopenshell as the writer that can")
+    monkeypatch.setenv(ib.ENV_VAR, "native")
+    warned = []
+    monkeypatch.setattr(ib.logger, "warning", lambda msg, *a: warned.append(msg % a if a else msg))
+    for cap in (ib.CAP_WRITE_FEM, ib.CAP_WRITE_GEOM_OVERRIDE, ib.CAP_WRITE_IFC2X3):
+        assert cap not in ib.NativeIfcBackend().capabilities()
+        assert ib.select_ifc_backend(operation=ib.OP_WRITE, require={cap}).name == "ifcopenshell"
+        assert cap in warned[-1] and "ADAPY_IFC_BACKEND='native'" in warned[-1]
+    # what the native writer can do, it still does
+    assert ib.select_ifc_backend(operation=ib.OP_WRITE, require={ib.CAP_WRITE_SHAPES}).name == "native"
+
+
+@pytest.mark.skipif(not _native_ok(), reason="adacpp without IfcNgeomStream")
+def test_to_ifc_with_fem_under_env_native_writes_the_fem(no_env, monkeypatch, tmp_path):
+    pytest.importorskip("ifcopenshell")
+    import ifcopenshell
+
+    monkeypatch.setenv(ib.ENV_VAR, "native")
+    p = ada.Part("p") / ada.Beam("bm0", (0, 0, 0), (1, 0, 0), "IPE300")
+    p.fem = p.to_fem_obj(0.5, "line")
+    dst = tmp_path / "fem.ifc"
+    (ada.Assembly("a") / p).to_ifc(dst, include_fem=True)
+    assert ifcopenshell.open(str(dst)).by_type("IfcStructuralAnalysisModel")

@@ -18,8 +18,10 @@ import json
 import logging
 import pathlib
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +200,8 @@ def upload_output_dir(
     if not pairs:
         logger.info("no artefacts to upload under %s", output_dir)
         return 0
+
+    import httpx
 
     count = 0
     with httpx.Client(timeout=_UPLOAD_TIMEOUT_SECONDS) as client:

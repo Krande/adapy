@@ -53,8 +53,8 @@ test("ungrouped tabs still resolve unchanged", () => {
 });
 
 test("a plugin id survives, and is never split on its colon", () => {
-  const plugins: ReadonlySet<string> = new Set(["capacity-manager:panel"]);
-  assert.deepEqual(parseTabId("capacity-manager:panel", plugins), { tab: "capacity-manager:panel" });
+  const plugins: ReadonlySet<string> = new Set(["example-plugin:panel"]);
+  assert.deepEqual(parseTabId("example-plugin:panel", plugins), { tab: "example-plugin:panel" });
 });
 
 test("an unknown hash falls back to audit", () => {

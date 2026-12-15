@@ -421,6 +421,16 @@ _HIERARCHY_BLOCK = "HIERARCH"
 _TRANSFORM_BLOCK = "HSUPTRAN"
 
 
+@dataclass(frozen=True)
+class OmittedBlock:
+    """A type-block of a SIN that could not be decoded, and so is missing from every read."""
+
+    name: str
+    offset: int  # byte offset of the block's preamble
+    iref: int | None  # the super-element it belongs to, when known
+    reason: str
+
+
 class SuperElementError(ValueError):
     """A superelement selection that names nothing this SIN can read.
 
@@ -1308,6 +1318,26 @@ class SinFile:
     #: read that case (the browser's bake of the first case, or of one case on request)
     #: then finds it read already, instead of fetching its pages a second time.
     prefetch_case: Any = field(default=None, repr=False)
+    #: Type-blocks that could not be decoded and so are left out of every read, in the order
+    #: they were met. Each is also logged at WARNING and recorded as an omission in the
+    #: conversion report being collected (``ada.fem.formats.conversion_report``).
+    omitted_blocks: list[OmittedBlock] = field(default_factory=list, repr=False)
+
+    def _omit_block(self, offset: int, exc: BaseException, iref: int | None = None) -> None:
+        if any(o.offset == offset for o in self.omitted_blocks):
+            return  # the header walk and the full decode met the same block
+        try:
+            name = bytes(self.source.read(offset + 4, NAME_LEN)).decode("ascii", "replace").strip()
+        except Exception:  # noqa: BLE001 - the name is for the report only
+            name = "?"
+        reason = f"{type(exc).__name__}: {exc}"
+        self.omitted_blocks.append(OmittedBlock(name=name or "?", offset=offset, iref=iref, reason=reason))
+        from ada.fem.formats import conversion_report
+
+        where = f"type block at byte {offset}" + (f" (super-element IREF {iref})" if iref is not None else "")
+        conversion_report.current().omitted(
+            "sin reader", name or "?", where, f"could not be decoded ({reason}); its records are not read"
+        )
 
     def close(self) -> None:
         """Release the byte source + file handle.
@@ -1432,7 +1462,8 @@ class SinFile:
                 continue
             try:
                 headers.append(_decode_type_block(src, preamble_off, None, _header_only=True))
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 - a corrupt block is left out, and recorded
+                self._omit_block(preamble_off, exc, iref)
                 continue
         return headers
 
@@ -1618,7 +1649,8 @@ class SinFile:
             return None
         try:
             block = _decode_type_block(self.source, off, None)
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 - a corrupt block is left out, and recorded
+            self._omit_block(off, exc, iref)
             return None
         self._release_block_pages(block)
         return block
@@ -1777,12 +1809,13 @@ class SinFile:
             if merged:
                 try:
                     headers.append(_decode_type_block(src, preamble_off, None, _header_only=True))
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - a corrupt block is left out, and recorded
+                    self._omit_block(preamble_off, exc, iref)
                 continue
             try:
                 block = _decode_type_block(src, preamble_off, None)
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 - a corrupt block is left out, and recorded
+                self._omit_block(preamble_off, exc, iref)
                 continue
             # PTAB-sourced blocks are authoritative — skip the
             # post-decode NFIELD/type_flag sanity check that the
@@ -1802,7 +1835,8 @@ class SinFile:
                 for h in headers:
                     try:
                         blocks.append(_decode_type_block(src, h.preamble_offset, None))
-                    except Exception:
+                    except Exception as exc:  # noqa: BLE001 - a corrupt block is left out, and recorded
+                        self._omit_block(h.preamble_offset, exc, iref)
                         continue
             for block in blocks:
                 out[block.name] = block
@@ -2557,6 +2591,7 @@ __all__ = [
     "SinFile",
     "SuperElementError",
     "SuperElementInfo",
+    "OmittedBlock",
     "iter_named_blocks",
     "open_sin",
 ]
