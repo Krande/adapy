@@ -5,7 +5,9 @@
 import React from "react";
 
 import {CORE_COMMAND_ICONS} from "./commandIcons";
+import {CORE_COMMAND_IDS} from "./coreCommandIds";
 import {commandsVersion, getCommand, runCommand, subscribeCommands, type CommandSpec} from "./commands";
+import {beginPegmanPointerDown, consumeSuppressedWalkClick} from "@/utils/camera/pegmanDrag";
 
 /** The button's look: a compact icon button, filled while the command is checked. */
 export const COMMAND_BUTTON =
@@ -61,16 +63,27 @@ export function CommandButton({id, label, icon, pressed, onPress, className, chi
   const checked = pressed ?? c.checked?.();
   const Icon = icon ?? c.icon ?? CORE_COMMAND_ICONS[id];
   const name = label ?? c.label;
+  const isWalkButton = id === CORE_COMMAND_IDS.walkMode && !onPress;
+  const tooltip = reason
+    ? `${name} (${reason})`
+    : isWalkButton
+      ? `${name} — click to toggle, or drag onto model`
+      : name;
   return (
     <button
       type="button"
-      className={`${COMMAND_BUTTON} ${checked ? COMMAND_BUTTON_ON : ""} ${className ?? ""}`}
-      title={reason ? `${name} (${reason})` : name}
+      className={`${COMMAND_BUTTON} ${checked ? COMMAND_BUTTON_ON : ""} ${isWalkButton && !reason ? "cursor-grab active:cursor-grabbing" : ""} ${className ?? ""}`}
+      title={tooltip}
       aria-label={name}
       aria-pressed={checked === undefined ? undefined : checked}
       disabled={!!reason}
       data-command={id}
-      onClick={() => (onPress ? onPress() : void runCommand(id))}
+      onPointerDown={isWalkButton ? (e) => beginPegmanPointerDown(e, !!reason) : undefined}
+      onClick={() => {
+        if (isWalkButton && consumeSuppressedWalkClick()) return;
+        if (onPress) onPress();
+        else void runCommand(id);
+      }}
     >
       {Icon && <Icon />}
       {children}

@@ -210,19 +210,21 @@ class OffsetHelper:
         up = self.beam.up
 
         if self.beam.placement is not None:
-            if ident_place is None:
-                ident_place = Placement()
             if place_abs is None:
                 place_abs = self.beam.placement.get_absolute_placement(include_rotations=True)
 
-            # Only transform if rotation differs
-            if not is_identity_rot_matrix(place_abs.rot_matrix):
-                ori_vectors = place_abs.transform_array_from_other_place(
-                    np.asarray([xvec, yvec, up]), ident_place, ignore_translation=True
-                )
-                xvec = ori_vectors[0]
-                yvec = ori_vectors[1]
-                up = ori_vectors[2]
+            # Fast-path unrotated placements (the overwhelming majority of beams): no Placement()
+            # allocation or rot_matrix math needed when axes are unchanged.
+            if not (place_abs._xdir is None and place_abs._ydir is None and place_abs._zdir is None):
+                if not is_identity_rot_matrix(place_abs.rot_matrix):
+                    if ident_place is None:
+                        ident_place = Placement()
+                    ori_vectors = place_abs.transform_array_from_other_place(
+                        np.asarray([xvec, yvec, up]), ident_place, ignore_translation=True
+                    )
+                    xvec = ori_vectors[0]
+                    yvec = ori_vectors[1]
+                    up = ori_vectors[2]
 
         return xvec, yvec, up
 
@@ -242,10 +244,19 @@ class OffsetHelper:
         if self.beam.placement is None:
             return p
 
-        if ident_place is None:
-            ident_place = Placement()
         if place_abs is None:
             place_abs = self.beam.placement.get_absolute_placement(include_rotations=True)
+
+        if place_abs._is_local_identity():
+            return p
+
+        if (place_abs._xdir is None and place_abs._ydir is None and place_abs._zdir is None) or is_identity_rot_matrix(
+            place_abs.rot_matrix
+        ):
+            return np.asarray(p, dtype=float) + np.asarray(place_abs.origin, dtype=float)
+
+        if ident_place is None:
+            ident_place = Placement()
 
         # include translation
         return place_abs.transform_array_from_other_place(np.asarray([p]), ident_place, ignore_translation=False)[0]
@@ -293,7 +304,6 @@ class OffsetHelper:
         # Fallback: derive numeric e from justification intent (if no e1/e2)
         # ------------------------------------------------------------------
         if self.beam.e1 is None and self.beam.e2 is None:
-
             just = self.beam.justification
             sec0 = self.beam.section
             zv_abs = np.asarray(self.beam.up, dtype=float)  # beam.up is "top" in absolute coords
@@ -349,7 +359,7 @@ class OffsetHelper:
 
                 e1_abs = np.array(e_abs, dtype=float)
                 e2_abs = np.array(e_abs, dtype=float)
-            elif just in (Justification.CUSTOM):
+            elif just == Justification.CUSTOM:
                 e1_abs = np.array(zv_abs * (-self.beam.e1), dtype=float)
                 e2_abs = np.array(zv_abs * (-self.beam.e2), dtype=float)
             else:
@@ -447,23 +457,38 @@ class OffsetHelper:
         beam's absolute placement is resolved a single time here and threaded
         into the helpers rather than re-walking the ancestry in each.
         """
-        from ada import Placement
-
         place_abs = None
-        ident_place = Placement()
         if self.beam.placement is not None:
             place_abs = self.beam.placement.get_absolute_placement(include_rotations=True)
 
-        # Endpoints of the *beam line* in absolute/global coordinates
-        p1_abs = np.asarray(
-            self._point_to_absolute(self.beam.n1.p.copy(), place_abs=place_abs, ident_place=ident_place), dtype=float
-        )
-        p2_abs = np.asarray(
-            self._point_to_absolute(self.beam.n2.p.copy(), place_abs=place_abs, ident_place=ident_place), dtype=float
-        )
+        # Fast-path identity or pure-translation absolute placements: avoids allocating
+        # Placement() or running 3x3 matrix transforms for the 99% of beams with no rotation.
+        if place_abs is None or place_abs._is_local_identity():
+            p1_abs = np.asarray(self.beam.n1.p, dtype=float)
+            p2_abs = np.asarray(self.beam.n2.p, dtype=float)
+            axes = (self.beam.xvec, self.beam.yvec, self.beam.up)
+        elif (
+            place_abs._xdir is None and place_abs._ydir is None and place_abs._zdir is None
+        ) or is_identity_rot_matrix(place_abs.rot_matrix):
+            orig = np.asarray(place_abs.origin, dtype=float)
+            p1_abs = np.asarray(self.beam.n1.p, dtype=float) + orig
+            p2_abs = np.asarray(self.beam.n2.p, dtype=float) + orig
+            axes = (self.beam.xvec, self.beam.yvec, self.beam.up)
+        else:
+            from ada import Placement
 
-        # Local beam basis expressed in absolute/global coords (placement rotation applied)
-        axes = self._local_axes_in_absolute(place_abs=place_abs, ident_place=ident_place)
+            ident_place = Placement()
+            # Endpoints of the *beam line* in absolute/global coordinates
+            p1_abs = np.asarray(
+                self._point_to_absolute(self.beam.n1.p.copy(), place_abs=place_abs, ident_place=ident_place),
+                dtype=float,
+            )
+            p2_abs = np.asarray(
+                self._point_to_absolute(self.beam.n2.p.copy(), place_abs=place_abs, ident_place=ident_place),
+                dtype=float,
+            )
+            # Local beam basis expressed in absolute/global coords (placement rotation applied)
+            axes = self._local_axes_in_absolute(place_abs=place_abs, ident_place=ident_place)
         x_abs = np.asarray(axes[0], dtype=float)
         y_abs = np.asarray(axes[1], dtype=float)
         up_abs = np.asarray(axes[2], dtype=float)

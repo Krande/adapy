@@ -254,9 +254,15 @@ export interface ViewportApi {
 
     // Pointing at the model: what the Measure tab snaps to (utils/measure). Optional: a viewport
     // without them measures nothing.
-    /** What is drawn at a point of the view (CSS pixels from its top-left corner): the object hit,
+    /** What is drawn at a point of the view (CSS pixels from its corner): the object hit,
      *  when it is one, and the point of its surface in the world. Null for empty space. */
     surfaceAt?(x: number, y: number): Promise<SurfaceHit | null>;
+    /** Synchronous world-space raycast against visible model geometry, for real-time first-person
+     *  gravity/floor/wall collision. Returns the nearest hit within `maxDistance`, or null. */
+    raycastWorld?(origin: Point3, direction: Point3, maxDistance: number): WorldRayHit | null;
+    /** Synchronous screen-space raycast at `(x, y)` CSS pixels from the viewport's top-left corner,
+     *  respecting active section planes so Pegman can drop onto interior decks. */
+    raycastScreen?(x: number, y: number): WorldRayHit | null;
     /** The feature edges of one object -- its outline as the viewport draws it: the boundary, and the
      *  folds sharper than 30 degrees -- in the world, six numbers per segment. Null when the viewport
      *  cannot say (an object it does not draw, a part that moves). */
@@ -294,6 +300,15 @@ export interface ViewportApi {
 export interface SurfaceHit {
     ref: ObjectRef | null;
     world: Point3;
+}
+
+/** Nearest surface hit from a synchronous 3D raycast (used by Walk physics and Pegman drop). */
+export interface WorldRayHit {
+    distance: number;
+    point: Point3;
+    normal: Point3;
+    /** Owning model/object draw-range when the hit landed on a batched model mesh. */
+    ref?: ObjectRef;
 }
 
 let active: ViewportApi | null = null;

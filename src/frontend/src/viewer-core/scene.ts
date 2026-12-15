@@ -244,3 +244,12 @@ export { massIncluded, massTakeoffNow, useMassOverlayStore } from "@/state/massS
 export { MASS_CATEGORY_DEFS } from "@/utils/scene/massTakeoff";
 export type { MassCategoryKey, MassCategoryResult, MassTakeoffResult } from "@/utils/scene/massTakeoff";
 export { formatLength } from "@/components/viewer/cellbuilder/cellDimensions";
+// Topology View (Default / Transparent) defaults and imperative sync for composed shells.
+export {
+  applyTopologyTransparentView,
+  reapplyTopologyTransparentView,
+  setDefaultTopologyViewModes,
+  setTopologyViewMode,
+} from "@/utils/scene/topologyTransparentView";
+export { useTopologyViewStore } from "@/state/topologyViewStore";
+export type { TopologyViewMode } from "@/state/topologyViewStore";

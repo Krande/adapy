@@ -151,6 +151,13 @@ export async function catalogEquipmentDocs(
     return out;
 }
 
+/** Strip any leading folder path (`a/b/name` -> `name`) so browser downloads never turn
+ *  folder separators into underscores (e.g. `foo/foo.xlsx` -> `foo_foo.xlsx`). */
+export function downloadBasename(name: string, fallback = "procedural-model"): string {
+    const base = name.replace(/\\/g, "/").split("/").filter(Boolean).pop()?.trim();
+    return base || fallback;
+}
+
 /** Hand bytes to the user as a file download. */
 export function downloadBytes(bytes: Uint8Array, filename: string, mime = "application/octet-stream"): void {
     const blob = new Blob([bytes as BlobPart], {type: mime});
@@ -158,7 +165,7 @@ export function downloadBytes(bytes: Uint8Array, filename: string, mime = "appli
     try {
         const a = document.createElement("a");
         a.href = url;
-        a.download = filename;
+        a.download = downloadBasename(filename, "download");
         a.style.display = "none";
         document.body.appendChild(a);
         a.click();

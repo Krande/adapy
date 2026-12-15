@@ -9,6 +9,7 @@ import CellBuilderPortMenu from "@/components/viewer/CellBuilderPortMenu";
 import CellBuilderInsertMenu from "@/components/viewer/CellBuilderInsertMenu";
 import CellBuilderGizmoHud from "@/components/viewer/CellBuilderGizmoHud";
 import CellBuilderMirrorPanel from "@/components/viewer/CellBuilderMirrorPanel";
+import CellBuilderDuplicatePanel from "@/components/viewer/CellBuilderDuplicatePanel";
 
 /** The cellbuilder's canvas menus and gizmo HUD, mounted while a procedural model is loaded. */
 export const CellBuilderOverlays: React.FC = () => (
@@ -19,5 +20,6 @@ export const CellBuilderOverlays: React.FC = () => (
     <CellBuilderInsertMenu />
     <CellBuilderGizmoHud />
     <CellBuilderMirrorPanel />
+    <CellBuilderDuplicatePanel />
   </>
 );

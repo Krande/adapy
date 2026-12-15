@@ -55,14 +55,16 @@ export function isKindVisible(kindVisibility: Readonly<Record<string, boolean>>,
   return key === null || kindVisibility[key] !== false;
 }
 
-/** Every kind toggle the builder's own cells and refs actually call for right now, in a stable
- *  order (Spaces, Equipment, Openings, then each ref provider's own, in the order its refs were
- *  first seen) -- "include each only if the builder draws that kind": a model with no equipment
- *  placed at all offers no "Equipment" toggle, and a Docked UI with no Loads registered offers no
- *  "Loads" toggle either, even though the KEY would otherwise be known. De-duplicated by key (two
- *  providers sharing one key, or Spaces/Equipment/Openings showing only once each regardless of
- *  how many cells of that kind there are). */
-export function kindToggles(cells: Readonly<Record<string, BuilderCell>>, refs: readonly BuilderRef[]): KindToggle[] {
+/** Every kind toggle the builder offers: always all three built-in cell kinds (Spaces, Equipment,
+ *  Openings) in that fixed order, followed by any declared ref kinds (`extraKinds`, e.g. from
+ *  registered `BuilderRefProvider.visibilityKind`s) and any `visibilityKind` carried by `refs`,
+ *  de-duplicated by key. Showing every kind regardless of whether the current model has any items
+ *  of it lets a user toggle a kind off/on before or after placing items of that kind. */
+export function kindToggles(
+  _cells: Readonly<Record<string, BuilderCell>>,
+  refs: readonly BuilderRef[],
+  extraKinds: readonly KindToggle[] = [],
+): KindToggle[] {
   const seen = new Set<string>();
   const out: KindToggle[] = [];
   const add = (key: string | null, label: string | undefined) => {
@@ -70,11 +72,10 @@ export function kindToggles(cells: Readonly<Record<string, BuilderCell>>, refs: 
     seen.add(key);
     out.push({key, label});
   };
-  // Spaces/Equipment/Openings first, in that fixed order, each only once (CELL_KIND_LABELS'
-  // own key order -- Object.keys on a literal object is insertion order, which is this one).
   for (const key of Object.keys(CELL_KIND_LABELS) as (keyof typeof CELL_KIND_LABELS)[]) {
-    if (Object.values(cells).some((c) => cellKindKey(c) === key)) add(key, CELL_KIND_LABELS[key]);
+    add(key, CELL_KIND_LABELS[key]);
   }
+  for (const kind of extraKinds) add(kind.key, kind.label);
   for (const ref of refs) add(refKindKey(ref), ref.visibilityKind?.label);
   return out;
 }

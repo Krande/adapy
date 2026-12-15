@@ -500,6 +500,9 @@ async function loadAndRegisterInFrame(source: LoadModelSource, ticket?: ReplaceT
     else if (!group && sourceName && isNativeViewportActive()) ms.registerLoadedSourceName(sourceName);
     // Whoever places this model's nodes places them in the model that is here now.
     refreshModelPoses();
+    // Apply Transparent view if the active mode currently has it on (e.g. Topology Output
+    // opening a directly loaded GLB from Excel or storage, not only in-viewer compiles).
+    void import("@/utils/scene/topologyTransparentView").then((m) => m.reapplyTopologyTransparentView());
     // The take-off the conversion wrote beside this model's GLB, for the model that is now the
     // ACTIVE one -- which is the question the Stats and Take-off panels answer. Keyed on that
     // rather than on `placement`: the storage browser loads every file as an "overlay" (it keeps

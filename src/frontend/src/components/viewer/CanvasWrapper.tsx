@@ -5,6 +5,7 @@ import ThreeCanvas from "./ThreeCanvas";
 import SectionPlanesController from "./SectionPlanesController";
 import FemConceptsController from "./FemConceptsController";
 import MassOverlayController from "@/layout/MassOverlayController";
+import WalkModeController from "@/layout/WalkModeController";
 import CellBuilderController from "./CellBuilderController";
 import TypeIconController from "./TypeIconController";
 import NameLabelController from "./NameLabelController";
@@ -173,6 +174,7 @@ const CanvasWrapper: React.FC<CanvasWrapperProps> = ({legend = true}) => {
         <NameLabelController />
         <FemConceptsController />
         <MassOverlayController />
+        <WalkModeController />
         {/* The procedural cellbuilder: its scene drawn through this viewport's overlays. */}
         <CellBuilderController native />
       </div>
@@ -207,6 +209,8 @@ const CanvasWrapper: React.FC<CanvasWrapperProps> = ({legend = true}) => {
       <FemConceptsController />
       {/* Headless: the mass-and-COG overview's top-right HUD + COG marker. */}
       <MassOverlayController />
+      {/* Headless: first-person Walk mode (WASD + look) HUD and camera loop. */}
+      <WalkModeController />
       {/* Headless: procedural cellbuilder box meshes + snapping/face-drag. */}
       <CellBuilderController />
       {/* Headless: Factorio-style type-icon overlay (equipment / media / missing inputs). */}

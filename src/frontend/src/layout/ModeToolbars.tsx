@@ -47,6 +47,7 @@ import {useActiveFeaResultState} from "@/utils/scene/fea/feaViewportRegistry";
 import {setTopologyViewMode} from "@/utils/scene/topologyTransparentView";
 import {useTopologyViewStore, type TopologyViewMode} from "@/state/topologyViewStore";
 import {useKindVisibilityStore} from "@/state/kindVisibilityStore";
+import {registeredVisibilityKinds} from "@/state/cellbuilder/refsSlice";
 import {isKindVisible, kindToggles} from "@/utils/cellbuilder/kindVisibility";
 // The eye glyphs (components/icons), not commandIcons.tsx's own `ViewIcon` (a camera-view cube):
 // renamed on import so the two never get confused at a call site.
@@ -429,7 +430,10 @@ export function BuilderViewTools() {
 export function BuilderShowTools() {
   const {cells, refs} = useCellBuilderStore(useShallow((s) => ({cells: s.cells, refs: s.refs})));
   const kindVisibility = useKindVisibilityStore((s) => s.kindVisibility);
-  const toggles = React.useMemo(() => kindToggles(cells, Object.values(refs)), [cells, refs]);
+  const toggles = React.useMemo(
+    () => kindToggles(cells, Object.values(refs), registeredVisibilityKinds()),
+    [cells, refs],
+  );
   if (!toggles.length) return null;
   return (
     <div className={BAR} role="group" aria-label="Show" data-builder-tools="show">

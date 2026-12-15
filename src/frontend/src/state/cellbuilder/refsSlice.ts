@@ -98,12 +98,13 @@ export interface BuilderRefProvider {
   write?(ref: BuilderRef, box: {origin: Vec3; size: Vec3}): boolean;
   /** Copy these refs (all this provider's own -- duplicateSlice.ts groups by owner, one call
    *  each), returning the COPIES' keys (not ids): `duplicateSelection` builds their ids as
-   *  `${owner}:${key}` and calls `refreshRefs()` itself once every owner has run. A provider
-   *  with no verb here is simply skipped -- Shift+D copies nothing of its rows, same as an
-   *  older core talking to a provider that predates this. Called inside the duplicate's own
+   *  `${owner}:${key}` and calls `refreshRefs()` itself once every owner has run. When one or
+   *  more spaces were duplicated in the same batch, `context.spaceNameMap` maps each original
+   *  space's name to its copy's new name so the provider can retarget `SPACE_NAME` on the copied
+   *  rows. A provider with no verb here is simply skipped. Called inside the duplicate's own
    *  transaction: a provider writes its own doc key(s) (`setDocExtra`) and must not change the
    *  selection itself. */
-  duplicate?(refs: BuilderRef[]): string[];
+  duplicate?(refs: BuilderRef[], context?: {spaceNameMap?: ReadonlyMap<string, string>}): string[];
   /** A space cell is being renamed from `from` to `to`: the doc keys of the provider's own rows
    *  that name it, rewritten (`{key: value}`), or null when none does. Applied in the rename's own
    *  undo step (cellsSlice `renameCell`), so one undo takes back both. Keys the builder owns are
@@ -221,6 +222,21 @@ export function extrasForSpaceRename(
 /** The provider that projected `ref`. */
 export function builderRefProvider(ref: Pick<BuilderRef, "owner">): BuilderRefProvider | undefined {
   return providers.get(ref.owner)?.provider;
+}
+
+/** Every registered provider's declared `visibilityKind`, in registration order, deduplicated by
+ *  key -- so the "Show" toggles stay displayed and usable even when a model currently has zero
+ *  items of that kind. */
+export function registeredVisibilityKinds(): {key: string; label: string}[] {
+  const seen = new Set<string>();
+  const out: {key: string; label: string}[] = [];
+  for (const {provider} of providers.values()) {
+    const vk = provider.visibilityKind;
+    if (!vk || !vk.key || !vk.label || seen.has(vk.key)) continue;
+    seen.add(vk.key);
+    out.push(vk);
+  }
+  return out;
 }
 
 export interface RefsSlice {

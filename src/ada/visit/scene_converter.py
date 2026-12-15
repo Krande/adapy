@@ -439,7 +439,7 @@ class SceneConverter:
             self._procedural_doc = safe
         return self._procedural_doc
 
-    def build_model_stats(self) -> dict | None:
+    def build_model_stats(self, *, mass_cache: dict | None = None) -> dict | None:
         """Discipline-organised quantity take-off for a Part/Assembly source.
 
         The GLB carries only triangles, so per-discipline mass / centre-of-
@@ -465,7 +465,7 @@ class SceneConverter:
         try:
             from ada.topo_model.takeoff import model_takeoff
 
-            self._model_stats = model_takeoff(self.source, source_name=self.source.name)
+            self._model_stats = model_takeoff(self.source, source_name=self.source.name, mass_cache=mass_cache)
         except Exception as e:
             logger.warning(f"Unable to compute model take-off for {self.source!r}: {e}")
             self._model_stats = None

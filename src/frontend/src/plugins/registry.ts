@@ -889,7 +889,12 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          re-installed). `registerJobFinisher(kind, fn, owner?)` takes an owner for that; one
 //          registered without an owner is replaced by nothing. A plugin that needs to know asks
 //          for the return value (`undefined` on an older core).
-export const PLUGIN_API_VERSION = "1.49.0";
+//   1.50.0 Additive: builder Duplicate panel riders (`registerBuilderDuplicateRiders` /
+//          `releaseBuilderDuplicateRiders` and `BuilderDuplicateRider` /
+//          `BuilderDuplicateRiderContext` on `@/viewer-core`), optional `context?.spaceNameMap`
+//          passed to `BuilderRefProvider.duplicate`, and always-present `kindToggles` with
+//          optional `extraKinds`.
+export const PLUGIN_API_VERSION = "1.50.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(

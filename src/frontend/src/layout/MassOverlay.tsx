@@ -46,6 +46,21 @@ export function MassOverlay() {
     // than let the table below quietly read "0.000 t everywhere", which looks identical to (and
     // is easy to misread as) an empty model.
     const emptySelection = takeoff.scoped && takeoff.categories.every((c) => c.count === 0);
+    // Detect a loaded CAD model whose GLB predates per-object mass/cog metadata (e.g. an older
+    // server compile where only point masses from fem_concepts appear, while beams/plates have
+    // metadata entries without mass/cog).
+    const hasCadWithoutMass = (() => {
+        const entries = useLineageStore.getState().entries.values();
+        let anyMeta = false;
+        for (const entry of entries) {
+            if (!entry.cad) continue;
+            for (const meta of entry.cad.metadataByName.values()) {
+                anyMeta = true;
+                if (typeof (meta as {mass?: unknown})?.mass === "number") return false;
+            }
+        }
+        return anyMeta;
+    })();
 
     return (
         <div
@@ -57,7 +72,11 @@ export function MassOverlay() {
                 <span>{fmtTonne(takeoff.totalMass)} t</span>
             </div>
             {emptySelection ? (
-                <p className="italic opacity-70">Selection has no mass data.</p>
+                <p className="italic opacity-70">
+                    {hasCadWithoutMass
+                        ? "Selection has no mass data — recompile the model to populate beam/plate mass metadata."
+                        : "Selection has no mass data."}
+                </p>
             ) : (
                 <>
                     <div className="mb-2 grid grid-cols-3 gap-1 text-[10px] opacity-80">
@@ -98,6 +117,11 @@ export function MassOverlay() {
                             })}
                         </tbody>
                     </table>
+                    {hasCadWithoutMass && (
+                        <p className="mt-1.5 text-[10px] italic opacity-70">
+                            Model GLB has no beam/plate mass metadata — recompile to update.
+                        </p>
+                    )}
                 </>
             )}
         </div>

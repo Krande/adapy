@@ -25,9 +25,9 @@
 // looking along (`detectViewAxis`, with hysteresis) -- `gridOverlay.ts`'s own view-plane mode.
 
 /** The pixel height `sceneAnnotations.ts` draws a label with when its own `SceneAnnotationLine`
- *  never set one (an older plugin, or a direct call in a test) -- a grid LINE's own name, the
- *  bigger of the two `gridOverlay.ts` actually asks for (12 px lines, 11 px spacing figures). */
-export const DEFAULT_LABEL_PIXEL_HEIGHT = 12;
+ *  never set one (an older plugin, or a direct call in a test) -- legible at a glance on both
+ *  standard and high-DPI screens. */
+export const DEFAULT_LABEL_PIXEL_HEIGHT = 20;
 
 /** A plain, frame-agnostic 3D vector -- `detectViewAxis`'s own input, never a `THREE.Vector3`:
  *  the one place that owns a real camera (`sceneAnnotations.ts`) hands in its forward direction

@@ -157,7 +157,7 @@ const CellBuilderContextMenu: React.FC = () => {
       shortcut: "Shift+D",
       onClick: () => {
         pick();
-        st().duplicateSelection();
+        st().startDuplicate();
       },
     },
     {
