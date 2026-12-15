@@ -92,13 +92,14 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 def cmd_delete(args: argparse.Namespace) -> int:
-    import httpx
-
-    base_url, token, scope = _config(args)
     keys = [k.strip().lstrip("/") for k in (args.keys or []) if k.strip()]
     if not keys and not args.prefix:
         print("nothing to delete (give one or more keys and/or --prefix)", file=sys.stderr)
         return 2
+
+    import httpx
+
+    base_url, token, scope = _config(args)
     with httpx.Client(timeout=120) as client:
         if args.prefix:
             resp = client.get(f"{base_url}/api/scopes/{scope}/files", headers=_auth(token))
@@ -214,14 +215,14 @@ def _download_via_api(
 
 
 def cmd_upload(args: argparse.Namespace) -> int:
-    base_url, token, scope = _config(args)
     src = pathlib.Path(args.src)
     if not src.is_file():
         print(f"not a file: {src}", file=sys.stderr)
         return 2
-    # Only once there is something to send: a wrong command line needs no HTTP client installed.
+
     import httpx
 
+    base_url, token, scope = _config(args)
     key = (args.key or src.name).strip().lstrip("/")
     size = src.stat().st_size
 

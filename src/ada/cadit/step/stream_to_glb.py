@@ -25,6 +25,7 @@ from ada.config import logger
 
 if TYPE_CHECKING:
     from ada.cad import CadConfig
+    from ada.cad.tess_settings import TessSettings
 
 
 def stream_step_to_glb(
@@ -35,6 +36,7 @@ def stream_step_to_glb(
     on_progress=None,
     cad_config: "CadConfig | None" = None,
     merge_same_name_siblings: bool = False,
+    settings: "TessSettings | None" = None,
 ) -> dict:
     """Stream-convert a STEP file to a GLB without holding the whole model in memory.
 
@@ -47,8 +49,12 @@ def stream_step_to_glb(
     (the slow part) so a caller can show real progress.
 
     ``cad_config`` (``ada.cad.CadConfig``) selects the tessellation path (e.g.
-    ``TessellationPath.ADACPP_LIBTESS2``) + tolerances; its env vars are applied for the
-    conversion (and inherited by the tessellation subprocess pool) and restored afterwards.
+    ``TessellationPath.ADACPP_LIBTESS2``) + tolerances. ``settings``
+    (``ada.cad.tess_settings.TessSettings``) pins every tessellation knob at once; a
+    ``cad_config`` given with it is applied on top. Either way they are resolved once (the
+    ``ADA_STREAM_TESS_*`` environment supplies the defaults) and handed down to the
+    tessellation workers explicitly -- the process environment is neither read later nor
+    written, so concurrent conversions can't see each other's settings.
 
     ``merge_same_name_siblings`` (default OFF) merges a product's redundant same-name
     nesting (a product instanced N times, or a lone solid under a same-named group) into one
@@ -57,19 +63,16 @@ def stream_step_to_glb(
 
     Returns ``{"meshed", "total", "skipped", "materials", "reasons"}``.
     """
-    import os
-
+    from ada.cad.tess_settings import TessSettings
     from ada.visit.scene_handling.scene_from_step_stream import (
         StepStreamSource,
         convert_step_stream_to_glb,
     )
 
-    _saved: dict | None = None
-    if cad_config is not None:
-        cad_config.validate()
-        _env = cad_config.env()
-        _saved = {k: os.environ.get(k) for k in _env}
-        os.environ.update(_env)
+    if settings is None:
+        settings = TessSettings.resolve(cad_config)
+    elif cad_config is not None:
+        settings = settings.with_cad_config(cad_config)
 
     source = StepStreamSource(
         step_path, tolerant=tolerant, on_progress=on_progress, merge_same_name_siblings=merge_same_name_siblings
@@ -77,15 +80,7 @@ def stream_step_to_glb(
     # Spills the per-material merge to disk and streams the GLB straight to ``glb_path``
     # (no in-RAM scene / GLB bytes), so peak memory stays a few hundred MB on assemblies
     # that OOM'd the 2-3x in-memory ``scene.export`` path.
-    try:
-        stats = convert_step_stream_to_glb(source, glb_path)
-    finally:
-        if _saved is not None:
-            for _k, _v in _saved.items():
-                if _v is None:
-                    os.environ.pop(_k, None)
-                else:
-                    os.environ[_k] = _v
+    stats = convert_step_stream_to_glb(source, glb_path, settings=settings)
 
     if stats.get("meshed", 0) == 0:
         raise ValueError(f"stream_step_to_glb: no solids tessellated from {step_path} (all skipped)")

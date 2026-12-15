@@ -138,11 +138,13 @@ def native_ifc_to_glb(
             )
         raise RuntimeError(f"adacpp native stream_ifc_to_glb failed for {ifc_path}")
 
-    logger.info("adacpp-native IFC->GLB: %s products -> %s", n, glb_path)
-    print(
-        f"[adacpp-native-ifc] {n} products -> {glb_path} "
-        f"(deflection={deflection}, angular={angular_deg}, meshopt={meshopt})",
-        flush=True,
+    logger.info(
+        "adacpp-native IFC->GLB: %s products -> %s (deflection=%s, angular=%s, meshopt=%s)",
+        n,
+        glb_path,
+        deflection,
+        angular_deg,
+        meshopt,
     )
     if on_progress is not None:
         on_progress("ready", 1.0)

@@ -51,13 +51,18 @@ def register_external_model_provider(
 ) -> None:
     """Register (or replace) an external-model provider.
 
-    ``factory`` is called at most once, the first time the provider is used.
+    ``factory`` is called at most once, the first time the provider is used. Registering the
+    same factory and label again is a no-op (the built client is kept), so a plugin whose
+    register() runs twice -- from a preload and from its entry point -- builds its client once.
     """
     if not provider_id or not isinstance(provider_id, str):
         raise ValueError("provider_id must be a non-empty string")
     if not callable(factory):
         raise TypeError("factory must be callable")
-    _PROVIDERS[provider_id] = (label or provider_id, factory)
+    entry = (label or provider_id, factory)
+    if _PROVIDERS.get(provider_id) == entry:
+        return
+    _PROVIDERS[provider_id] = entry
     # A replaced provider must not keep serving its old instance.
     _INSTANCES.pop(provider_id, None)
 

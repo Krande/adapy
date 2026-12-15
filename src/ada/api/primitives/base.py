@@ -327,19 +327,33 @@ class Shape(BackendGeom):
         if isinstance(value, str):
             value = Units.from_str(value)
         if value != self._units:
-            scale_factor = Units.get_scale_factor(self._units, value)
-            if self._geom is not None or self._occ_cache is not None:
-                from ada.occ.utils import transform_shape
-
-                # ``transform_shape`` returns an OCC body; cache it
-                # transiently so a subsequent pickle / fork doesn't
-                # try to serialise an OCC object.
-                self._occ_cache = transform_shape(self.solid_occ(), scale_factor)
-
             if self.metadata.get("ifc_source") is True:
                 raise NotImplementedError()
 
+            scale_factor = Units.get_scale_factor(self._units, value)
+            if self._geom is not None:
+                from ada.geom.scaling import scale_geometry
+
+                # Scale the kernel-free geometry itself, so every consumer of
+                # solid_geom() (native exporters, tessellation) sees the new unit,
+                # and drop any kernel body built from the old one.
+                self._geom = scale_geometry(self._geom, scale_factor)
+                self._drop_cad_bodies()
+            elif self._occ_cache is not None:
+                # Only a raw CAD body (no ada.geom tree): scale it with the backend
+                # that owns it.
+                self._occ_cache = _scale_cad_body(self._occ_cache, scale_factor)
+
+            self._bbox = None
             self._units = value
+
+    def _drop_cad_bodies(self) -> None:
+        """Forget kernel bodies built from the current geometry (the transient slot and
+        the process-wide guid-keyed cache)."""
+        from ada.cad.shape_cache import invalidate
+
+        self._occ_cache = None
+        invalidate(self.guid)
 
     def __getstate__(self):
         """Drop transient OCC state when pickling.
@@ -378,3 +392,16 @@ class Shape(BackendGeom):
 
     def __repr__(self):
         return f'{self.__class__.__name__}("{self.name}")'
+
+
+def _scale_cad_body(body, scale_factor: float):
+    """``body`` uniformly scaled by the CAD backend that owns it."""
+    import numpy as np
+
+    from ada.cad import backend_for_body
+
+    backend = backend_for_body(body)
+    if backend is None:
+        raise TypeError(f"cannot change the units of a {type(body).__name__}: no CAD backend owns it")
+    matrix = np.diag([scale_factor, scale_factor, scale_factor, 1.0])
+    return backend.transform(body, matrix)

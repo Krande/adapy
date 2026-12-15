@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.202.5 (2026-12-15)
+
+### Bug Fixes
+
+- Report or refuse silently dropped geometry and results, and keep tessellation settings out of
+  os.environ ([#672](https://github.com/Krande/adapy/pull/672),
+  [`b8e73ca`](https://github.com/Krande/adapy/commit/b8e73ca6b9142afbfc5a0a3a651a3e9dcbaa4930))
+
+
 ## v0.202.4 (2026-12-14)
 
 ### Bug Fixes

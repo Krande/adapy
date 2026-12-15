@@ -20,7 +20,7 @@ import pathlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:  # imported where an upload runs: a wrong command line needs no HTTP client installed
+if TYPE_CHECKING:
     import httpx
 
 logger = logging.getLogger(__name__)

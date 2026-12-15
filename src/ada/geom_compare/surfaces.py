@@ -112,30 +112,18 @@ def _profile_by_name(name: str) -> TessProfile:
     raise ValueError(f"tessellation profile {name!r} is not available here: {[p.name for p in available_profiles()]}")
 
 
-_PROFILE_ENV = ("ADAPY_CAD_BACKEND", "ADA_STREAM_TESS_PIPELINE")
-
-
 @contextmanager
 def use_profile(profile: TessProfile) -> Iterator[TessProfile]:
-    """Select ``profile``'s backend and pipeline for the block, restoring the environment after."""
-    from ada.cad import reset_active_backend
+    """Select ``profile``'s backend and pipeline for the block.
 
-    saved = {k: os.environ.get(k) for k in _PROFILE_ENV}
-    os.environ["ADAPY_CAD_BACKEND"] = profile.backend
-    if profile.pipeline:
-        os.environ["ADA_STREAM_TESS_PIPELINE"] = profile.pipeline
-    else:
-        os.environ.pop("ADA_STREAM_TESS_PIPELINE", None)
-    reset_active_backend()
-    try:
+    Scoped to the running thread / task (``ada.cad.tess_settings.tess_settings_scope``): the
+    process environment is not touched, so a comparison can't change what a concurrent job
+    tessellates with."""
+    from ada.cad.tess_settings import TessSettings, tess_settings_scope
+
+    settings = TessSettings.current().replace(backend=profile.backend, pipeline=profile.pipeline or None)
+    with tess_settings_scope(settings):
         yield profile
-    finally:
-        for k, v in saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-        reset_active_backend()
 
 
 # --- tolerances ----------------------------------------------------------------------------------
