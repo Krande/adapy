@@ -468,6 +468,8 @@ def test_sync_run_issues_handles_no_failures():
         "held_back": {},
         "errors": [],
         "unique_failures": 0,
+        "bundles": 0,
+        "bundle_errors": [],
     }
 
 

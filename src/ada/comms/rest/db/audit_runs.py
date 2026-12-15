@@ -489,7 +489,8 @@ async def list_failed_audit_run_jobs(
     rows = await pool.fetch(
         """
         SELECT id, key, scope_kind, scope_id, target_format,
-               status, error, traceback, log_key
+               status, error, traceback, log_key, failure_key,
+               worker_image_tag, ts, action, convert_meta
         FROM audit_log
         WHERE audit_run_id = $1
           AND status IN ('error', 'failed')
@@ -508,6 +509,13 @@ async def list_failed_audit_run_jobs(
             "error": r["error"],
             "traceback": r["traceback"],
             "log_key": r["log_key"],
+            # For the issue bot's debug bundle: the preserved copy of the failing input,
+            # and when / on which worker image it failed.
+            "failure_key": r["failure_key"],
+            "worker_image_tag": r["worker_image_tag"],
+            "ts": r["ts"].isoformat() if r["ts"] else None,
+            "action": r["action"],
+            "convert_meta": _loads_jsonb(r["convert_meta"]),
         }
         for r in rows
     ]

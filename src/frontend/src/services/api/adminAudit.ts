@@ -94,6 +94,14 @@ export interface IssueTargetConfig {
   public_url?: string;
   /** ``ADA_VIEWER_PUBLIC_URL`` as this API replica sees it. */
   public_url_env?: string;
+  /** Attach a debug bundle (failing input, traces, logs, lead-up) to each issue opened or
+   *  reopened. Built and uploaded by a worker; private repositories only. */
+  attach_bundle?: boolean;
+  /** The cap on the failing input file a bundle carries, in MB. */
+  bundle_max_mb?: number;
+  /** Whether the forge reports the repository private; asked only while bundles are on. */
+  repo_visibility?: "private" | "public" | "unknown" | null;
+  repo_visibility_error?: string | null;
 }
 
 /** One recheck of an audit issue: a ``trigger='issue-recheck'`` run re-running the cells
@@ -516,6 +524,8 @@ export const adminAuditApi = {
     base_url?: string;
     token_env_name?: string;
     public_url?: string;
+    attach_bundle?: boolean;
+    bundle_max_mb?: number;
   }): Promise<IssueTargetConfig> {
     const r = await authedFetch(
       `${runtime.apiBase()}/admin/audit/issue-target`,

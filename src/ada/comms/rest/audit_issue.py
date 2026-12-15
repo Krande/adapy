@@ -29,7 +29,7 @@ import asyncio
 import hashlib
 import re
 from contextlib import asynccontextmanager
-from typing import AsyncContextManager, AsyncIterator, Protocol
+from typing import AsyncContextManager, AsyncIterator, Awaitable, Callable, Protocol
 
 from .issue_client import IssueClientError
 from .issue_report import redact
@@ -710,6 +710,10 @@ class LocalIssueClaims:
 # The fallback shared by every sync in this process that was not handed a store.
 _LOCAL_CLAIMS = LocalIssueClaims()
 
+#: ``attach_bundle(client, issue_number, fp, ctx, run)``: upload a debug bundle for an issue the
+#: sync just opened or reopened (``routes.admin_audit_perf.bundle_attacher`` builds one).
+AttachBundle = Callable[[object, int, str, dict, dict], Awaitable[None]]
+
 
 async def _issue_by_number(client, number: int, label: str):
     """The claimed issue, or ``None`` when it is gone (deleted, transferred) or no longer
@@ -749,8 +753,13 @@ async def sync_run_issues(
     claims: IssueClaims | None = None,
     admin_link: str | None = None,
     public_url: str | None = None,
+    attach_bundle: AttachBundle | None = None,
 ) -> dict:
     """Sync one audit-run's failures against the configured forge.
+
+    ``attach_bundle`` (when debug bundles are on) is called for each issue this sync opens or
+    reopens, with the fingerprint's context, whose ``jobs`` are its failing rows. A bundle that
+    fails is counted in ``bundle_errors`` and never fails the sync.
 
     Environment and input failures (:func:`classify_failure`) are not posted: they are counted in
     ``held_back`` and stay in the audit log. A recurrence is counted in the issue body's occurrence
@@ -811,6 +820,7 @@ async def sync_run_issues(
         if fp in seen_fps:
             if what not in seen_fps[fp]["occurrences"]:
                 seen_fps[fp]["occurrences"].append(what)
+            seen_fps[fp]["jobs"].append(job)
             continue
         root_cause = None
         if reason_missing(job.get("error")):
@@ -829,14 +839,28 @@ async def sync_run_issues(
             "root_cause": root_cause,
             "log_link": log_link,
             "occurrences": [what],
+            # Every failing row of this fingerprint in the sync, for a debug bundle.
+            "jobs": [job],
         }
 
     store = claims if claims is not None else _LOCAL_CLAIMS
+    bundles = 0
+    bundle_errors: list[str] = []
     for fp, ctx in seen_fps.items():
         label = fp_label(fp)
         try:
             async with store.hold(fp) as held:
                 outcome = await _sync_one(client, held, store, fp, label, ctx, run, source_label, admin_link)
+                # A debug bundle goes with a new or reopened issue only: a recurrence on an open
+                # issue is a count in its body, and the issue already has the bundle it opened with.
+                if attach_bundle is not None and outcome in ("opened", "reopened"):
+                    number = await held.get()
+                    if number is not None:
+                        try:
+                            await attach_bundle(client, number, fp, ctx, run)
+                            bundles += 1
+                        except Exception as exc:  # noqa: BLE001 - the issue stands without it
+                            bundle_errors.append(f"bundle {fp}: {exc}")
         except Exception as exc:  # IssueClientError, transport, or the claim store
             errors.append(f"sync {fp}: {exc}")
             continue
@@ -857,6 +881,8 @@ async def sync_run_issues(
         "held_back": held_back,
         "errors": errors,
         "unique_failures": len(seen_fps),
+        "bundles": bundles,
+        "bundle_errors": bundle_errors,
     }
 
 

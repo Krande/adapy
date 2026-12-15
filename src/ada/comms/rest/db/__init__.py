@@ -208,6 +208,8 @@ from .geometry_compare import (
 from .issue_bot import (
     PgIssueClaims,
     audit_log_history_for_cell,
+    audit_log_steps_before,
+    audit_rows_for_bundle,
     backfill_audit_log_issue_fps,
     claim_audit_run_for_auto_validate,
     claim_audit_run_for_issue_bot,
@@ -515,6 +517,8 @@ __all__ = [
     "claim_audit_run_for_auto_validate",
     "claim_run_for_validation",
     "audit_log_history_for_cell",
+    "audit_log_steps_before",
+    "audit_rows_for_bundle",
     "mark_audit_run_issue_bot",
     "reset_audit_run_issue_bot",
     "claim_failed_conversion_for_issue_bot",
