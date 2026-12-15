@@ -11,7 +11,7 @@ import {LineSegmentsGeometry} from "three/examples/jsm/lines/LineSegmentsGeometr
 import {LineMaterial} from "three/examples/jsm/lines/LineMaterial";
 import type {Billboard, BillboardLayer} from "@/viewport/api/billboards";
 import type {OverlayLayer, OverlayLines, OverlayLookChange, OverlayMesh} from "@/viewport/api/overlayLayer";
-import {createSceneMirror, lineSegmentsOf, meshParts, spriteHeight} from "@/viewport/sceneMirror";
+import {DEPTH_REACH_KEY, createSceneMirror, lineSegmentsOf, meshParts, spriteHeight} from "@/viewport/sceneMirror";
 
 /** An overlay layer and a billboard layer that record what they are asked. */
 function recordingTarget(viewHeight = 800, fovDeg = 50) {
@@ -234,6 +234,21 @@ test("depthWrite off is handed on, for meshes and lines: a grid drawn under a se
     (grid.material as THREE.Material).depthWrite = true;
     mirror.sync();
     assert.equal([...rec.lines.values()].filter((l) => l.depthWrite === false).length, 0);
+});
+
+test("a mesh's depth reach (userData) is handed on, and a change of it draws the mesh again", () => {
+    const scene = new THREE.Scene();
+    const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({transparent: true, opacity: 0.3}));
+    const plain = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+    box.userData[DEPTH_REACH_KEY] = 0.04;
+    scene.add(box, plain);
+    const rec = recordingTarget();
+    const mirror = createSceneMirror(scene, camera, rec.target);
+    mirror.sync();
+    assert.deepEqual([...rec.meshes.values()].map((m) => m.depthReach), [0.04, undefined]);
+    box.userData[DEPTH_REACH_KEY] = 0.1;
+    mirror.sync();
+    assert.deepEqual([...rec.meshes.values()].map((m) => m.depthReach).sort(), [0.1, undefined]);
 });
 
 test("a lit material is drawn with its light baked into its colours", () => {

@@ -135,6 +135,7 @@ export class NativeResultLayer implements ResultMeshLayer {
         // it draws them in the order they were made).
         this.order = overlay?.renderOrder ?? 0;
         if (this.order) renderer.setInstanceRenderOrder?.(this.instance, this.order);
+        if (triangles && overlay?.depthReach) renderer.setInstanceDepthReach?.(this.instance, overlay.depthReach);
     }
 
     /** The instance's state: its matrix, colour, flags and the morph influence. */

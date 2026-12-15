@@ -19,6 +19,9 @@ export interface OverlayLook {
     matrix?: ArrayLike<number> | null;
     /** three.js' renderOrder: where a see-through or on-top overlay comes among the others. */
     renderOrder?: number;
+    /** Faces: how far in front of them, in world units, what lies on them may be and they still show over it
+     *  (`ResultOverlayLook.depthReach`). The three.js-free viewport only. */
+    depthReach?: number;
     /** False: it leaves the depth as it found it (three.js' `depthWrite: false`), so what is drawn
      *  after it still shows where it is -- the edges of a see-through box that lie on a grid drawn
      *  under them. The three.js viewport's overlays never write depth; the three.js-free one's do
