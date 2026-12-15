@@ -740,6 +740,35 @@ def detect_step_length_unit_scale(filepath) -> float:
     assembly), so an ``mmap.find`` would fault the entire file into RSS — a ~700 MB+
     transient spike right in the middle of the streaming reader's setup. pread keeps the
     pages in the reclaimable OS page cache, off this process's VmRSS."""
+    stmt = _length_unit_statement(filepath)
+    if stmt is None:
+        return 1.0
+    m = _SI_LEN_RE.search(stmt)
+    if m is not None:
+        prefix = m.group(1)
+        if prefix is None or prefix == "$":
+            return 1.0
+        return _SI_PREFIX_SCALE.get(prefix.strip("."), 1.0)
+    m = _CONV_NAME_RE.search(stmt)
+    if m is not None:
+        scale = _CONV_UNIT_SCALE.get(m.group(1).strip().upper())
+        if scale is not None:
+            return scale
+    logger.warning("detect_step_length_unit_scale: unrecognised LENGTH_UNIT record %r — assuming metres", stmt[:120])
+    return 1.0
+
+
+def step_length_unit_is_conversion_based(filepath) -> bool:
+    """True when the file's first ``LENGTH_UNIT`` record is a ``CONVERSION_BASED_UNIT``
+    (inch, foot, or a named millimetre defined through a ``LENGTH_MEASURE_WITH_UNIT``)
+    rather than a plain ``SI_UNIT``."""
+    stmt = _length_unit_statement(filepath)
+    return stmt is not None and _SI_LEN_RE.search(stmt) is None and _CONV_NAME_RE.search(stmt) is not None
+
+
+def _length_unit_statement(filepath):
+    """The text of the first ``LENGTH_UNIT`` record in the file, or None (no record, or
+    unreadable). See :func:`detect_step_length_unit_scale` for why this preads."""
     import os
 
     needle = b"LENGTH_UNIT"
@@ -748,7 +777,7 @@ def detect_step_length_unit_scale(filepath) -> float:
     try:
         fd = os.open(str(filepath), os.O_RDONLY | getattr(os, "O_BINARY", 0))
     except OSError:
-        return 1.0
+        return None
     try:
         size = os.fstat(fd).st_size
         pos = 0
@@ -767,7 +796,7 @@ def detect_step_length_unit_scale(filepath) -> float:
             tail = window[-overlap:] if len(window) >= overlap else window
             pos += len(buf)
         if hit < 0:
-            return 1.0
+            return None
         # Statement start = just past the prior ';'. Read a bounded window ending at the
         # match, then the full statement forward via the shared pread helper.
         bstart = max(0, hit - (1 << 16))
@@ -776,22 +805,10 @@ def detect_step_length_unit_scale(filepath) -> float:
         start = bstart + k + 1 if k >= 0 else bstart
         stmt = _read_statement_pread(fd, start, size)
     except (OSError, ValueError):
-        return 1.0
+        return None
     finally:
         os.close(fd)
-    m = _SI_LEN_RE.search(stmt)
-    if m is not None:
-        prefix = m.group(1)
-        if prefix is None or prefix == "$":
-            return 1.0
-        return _SI_PREFIX_SCALE.get(prefix.strip("."), 1.0)
-    m = _CONV_NAME_RE.search(stmt)
-    if m is not None:
-        scale = _CONV_UNIT_SCALE.get(m.group(1).strip().upper())
-        if scale is not None:
-            return scale
-    logger.warning("detect_step_length_unit_scale: unrecognised LENGTH_UNIT record %r — assuming metres", stmt[:120])
-    return 1.0
+    return stmt
 
 
 def _si_unit_length_scale(args) -> float | None:

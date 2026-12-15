@@ -71,7 +71,7 @@ def from_ifc(
 
 def from_step(
     step_file: str | pathlib.Path,
-    source_units=Units.M,
+    source_units: Units | Literal["m", "mm"] | None = None,
     cad_config: "CadConfig | None" = None,
     name: str | None = None,
     scale: float | None = None,
@@ -90,6 +90,11 @@ def from_step(
     memory-efficient + robust choice). Pass a ``cad_config`` with a different ``step_reader`` to
     override, or set ``reader=`` to force one for this call. ``product_tree=True`` reconstructs the
     STEP assembly tree as nested Parts (default: a flat list of Shapes).
+
+    Lengths come out in the Assembly's units (metres): ``source_units=None`` (default) reads the
+    file's declared ``LENGTH_UNIT`` (metre, millimetre, inch, ...) on every ``reader`` path. An
+    explicit ``source_units`` overrides the file -- its coordinates are taken to be in that unit
+    whatever the file declares.
     """
     a = Assembly(cad_config=cad_config)
     a.read_step_file(
@@ -112,6 +117,7 @@ def iter_from_step(
     step_file: str | pathlib.Path,
     *,
     reader: Literal["auto", "native", "stream", "tolerant"] = "auto",
+    to_metres: bool = False,
 ) -> Iterator[Geometry]:
     """Stream a STEP file solid-by-solid as ``ada.geom.Geometry`` — bounded memory,
     one solid resident at a time. The streaming counterpart to :func:`from_step`
@@ -133,7 +139,26 @@ def iter_from_step(
 
     An unknown ``reader``, or ``"native"`` without the adacpp entry point, raises here, at the
     call, not on the first ``next()``.
+
+    Units: by default each ``Geometry`` (body and ``transforms``) is in the file's OWN length unit,
+    as written -- the streaming exporters scale it themselves (by
+    ``ada.cadit.step.read.stream_reader.detect_step_length_unit_scale``, metres per file unit).
+    ``to_metres=True`` yields every solid scaled to metres instead (costs a tree copy per solid).
     """
+    solids = _iter_from_step(step_file, reader)
+    if not to_metres:
+        return solids
+    from ada.cadit.step.read.stream_reader import detect_step_length_unit_scale
+
+    scale = float(detect_step_length_unit_scale(step_file))
+    if scale == 1.0:
+        return solids
+    from ada.geom.scaling import scale_geometry
+
+    return (scale_geometry(g, scale) for g in solids)
+
+
+def _iter_from_step(step_file, reader) -> Iterator[Geometry]:
     if reader == "auto":
         from ada.cadit.step.write._solid_source import read_solids
 
