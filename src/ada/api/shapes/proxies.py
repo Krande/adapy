@@ -79,6 +79,7 @@ class ShapeProxy(Shape):
             from ada.geom.scaling import scale_geometry
 
             scale_factor = Units.get_scale_factor(self._units, value)
+            self.placement = self.placement.with_scaled_origin(scale_factor)
             if self._pinned_geom is None and self._shape_store.record(self._store_index).kind == "ngeom":
                 # An NGEOM shape rescales lazily: a new entry sharing the buffer, scaled at
                 # hydration -- no decode now (a millimetre STEP read into a metre model

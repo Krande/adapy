@@ -1850,6 +1850,10 @@ class Part(BackendGeom):
         from ada.occ.store import OCCStore
 
         step_writer = active_doc_backend().step_writer(schema)
+        # The shapes are in this Part's units; the writer declares (and treats its in-memory
+        # model as) ``step_writer.units``, which defaults to metres -- a millimetre model would
+        # otherwise be written as millimetre numbers under a METRE unit (1000x on re-read).
+        step_writer.units = self.units
 
         num_shapes = len(list(self.get_all_physical_objects()))
         shape_iter = OCCStore.shape_iterator(self, geom_repr=geom_repr, render_override=geom_repr_override)
@@ -2074,6 +2078,10 @@ class Part(BackendGeom):
             value = Units.from_str(value)
 
         if value != self._units:
+            # The Part's own placement is a length in its parent's frame: convert it with the
+            # contents, or every consumer (STEP/IFC/GLB writers, world matrices) places the
+            # converted geometry at the old-unit offset.
+            self._placement = self._placement.with_scaled_origin(Units.get_scale_factor(self._units, value))
             for bm in self.beams:
                 bm.units = value
 

@@ -584,6 +584,18 @@ class Placement:
     def __ne__(self, other: Placement):
         return not self.__eq__(other)
 
+    def with_scaled_origin(self, factor: float) -> Placement:
+        """This placement with its origin (a length) multiplied by ``factor``, for a change of
+        length unit. The axes, ``scale`` and ``parent`` carry over. A new object rather than an
+        in-place edit, so a placement shared by several owners is not scaled once per owner;
+        a zero origin (or ``factor == 1``) returns ``self``."""
+        origin = np.asarray(self.origin, dtype=float)
+        if factor == 1.0 or not origin.any():
+            return self
+        scaled = Placement(origin=origin * factor, xdir=self.xdir, ydir=self.ydir, zdir=self.zdir, scale=self.scale)
+        scaled.parent = self.parent
+        return scaled
+
     def copy_to(self) -> Placement:
         """Make a copy of this placement"""
 
