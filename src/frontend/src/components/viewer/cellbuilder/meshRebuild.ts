@@ -18,7 +18,8 @@ import {cellKindKey, isKindVisible} from "@/utils/cellbuilder/kindVisibility";
 import {includeLook, itemIncludeState} from "@/utils/cellbuilder/include";
 import {useIncludeViewStore} from "@/state/includeViewStore";
 import {BOX_FACE_SIDES} from "@/utils/cellbuilder/snap";
-import {BASE_OPACITY, EXCLUDED_DASH, EXCLUDED_GAP, LOFT_COLOR, LOFT_OPACITY, colorForKind} from "./sceneConstants";
+import {DEPTH_REACH_KEY} from "@/viewport/sceneMirror";
+import {BASE_OPACITY, CELL_DEPTH_REACH, EXCLUDED_DASH, EXCLUDED_GAP, LOFT_COLOR, LOFT_OPACITY, colorForKind} from "./sceneConstants";
 import type {CellBuilderScene} from "./sceneContext";
 import {ringsEdgesGeometry, sweptBandGeometry, sweptBandGroupedGeometry} from "./geometryHelpers";
 import {baseColourFor, disposeMesh, refreshFaceStyles} from "./overlays";
@@ -136,6 +137,7 @@ export const rebuild = (ctx: CellBuilderScene) => {
                 }
                 mesh.userData.__cellId = cell.id;
                 mesh.userData.__includeLook = look;
+                mesh.userData[DEPTH_REACH_KEY] = CELL_DEPTH_REACH;
                 const ringEdges = edgeLines(ringsEdgesGeometry(lo, hi), LOFT_COLOR, look.dimmed);
                 mesh.add(ringEdges);
                 frame.add(mesh);
@@ -167,6 +169,8 @@ export const rebuild = (ctx: CellBuilderScene) => {
                     }),
             );
             const mesh = new THREE.Mesh(geo, mats);
+            // Superimposed on the compiled model, whose plates lie a little outside the box: the box still shows.
+            mesh.userData[DEPTH_REACH_KEY] = CELL_DEPTH_REACH;
             mesh.position.set(
                 dbox.origin[0] + dbox.size[0] / 2,
                 dbox.origin[1] + dbox.size[1] / 2,

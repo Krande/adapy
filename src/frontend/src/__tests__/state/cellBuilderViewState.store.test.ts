@@ -58,3 +58,23 @@ test("close() resets a result-view-tainted state to a clean topology view", asyn
   assert.equal(st.superimpose, false);
   assert.equal(st.sideBySide, false);
 });
+
+test("a model opens side by side in a UI without modes, and on its own in one with modes", async () => {
+  const { openViewState } = await import("@/state/cellbuilder/documentSlice");
+  const { setShellModes } = await import("@/layout/shellModes");
+  const { useBuilderOpenViewStore } = await import("@/state/builderOpenViewStore");
+  try {
+    setShellModes([]);
+    assert.deepEqual(openViewState(), { repMode: "topology", cellsVisible: true, superimpose: false, sideBySide: true });
+    // Turned off, a model opens on its own, as it always did.
+    useBuilderOpenViewStore.getState().setSideBySide(false);
+    assert.equal(openViewState().sideBySide, false);
+    useBuilderOpenViewStore.getState().setSideBySide(true);
+    setShellModes([{ id: "topology-input", group: "topology", label: "Input", order: 10 }] as never);
+    assert.equal(openViewState().sideBySide, false);
+    assert.equal(openViewState().repMode, "topology");
+  } finally {
+    setShellModes([]);
+    useBuilderOpenViewStore.getState().setSideBySide(true);
+  }
+});

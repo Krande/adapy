@@ -505,10 +505,26 @@ export function coreCommandSpecs(): CommandSpec[] {
         run: () => activeViewport()?.setView(view),
       }),
     ),
+    // The projection has a command for each side, so either is found by name in the palette.
+    // Perspective only switches to it; Orthographic is the toggle.
+    {
+      id: ID.perspective,
+      label: "Perspective view",
+      group: "View",
+      keywords: ["projection", "camera"],
+      checked: () => !useProjectionStore.getState().orthographic,
+      watch: (onChange) => useProjectionStore.subscribe(onChange),
+      disabledReason: noViewport,
+      run: () => {
+        useProjectionStore.getState().setOrthographic(false);
+        requestRender();
+      },
+    },
     {
       id: ID.orthographic,
       label: "Orthographic view",
       group: "View",
+      keywords: ["projection", "camera", "parallel"],
       checked: () => useProjectionStore.getState().orthographic,
       watch: (onChange) => useProjectionStore.subscribe(onChange),
       // Every viewport draws it: the three.js one on either renderer (utils/scene/orthographicProjection.ts),

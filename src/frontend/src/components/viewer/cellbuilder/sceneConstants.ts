@@ -61,6 +61,11 @@ export const colorForKind = (kind: BuilderCell["kind"]): number =>
             ? LOFT_COLOR
             : EQUIPMENT_COLOR;
 export const BASE_OPACITY = 0.3;
+/** How far in front of a cell's faces (metres) the compiled model may lie and the faces still show over it, on
+ *  the WebGPU viewport: a plate modelled on a cell face sticks out of the box by half its thickness. Measured
+ *  along the line of sight, so a 15 mm gap is crossed up to about 68 degrees from square on; more would let
+ *  the walls between cells show through a deck over them in wider bands along its edges. */
+export const CELL_DEPTH_REACH = 0.04;
 /** What the build leaves out (utils/cellbuilder/include), in the include view that dims it: its
  * faces at this share of their opacity, its edges dashed (m). */
 export const EXCLUDED_DIM = 0.3;

@@ -116,6 +116,7 @@ from .audit_log import (
     insert_audit,
     mark_audit_running,
     reset_audit_cell_for_rerun,
+    set_audit_failure_key,
     update_audit_by_job,
 )
 from .audit_queries import _RELATIVE_BOUND as _RELATIVE_BOUND  # noqa: F401
@@ -208,6 +209,8 @@ from .geometry_compare import (
 from .issue_bot import (
     PgIssueClaims,
     audit_log_history_for_cell,
+    audit_log_steps_before,
+    audit_rows_for_bundle,
     backfill_audit_log_issue_fps,
     claim_audit_run_for_auto_validate,
     claim_audit_run_for_issue_bot,
@@ -364,6 +367,7 @@ __all__ = [
     "extend_audit_by_job",
     "get_audit_owner_by_job",
     "mark_audit_running",
+    "set_audit_failure_key",
     "update_audit_by_job",
     "reset_audit_cell_for_rerun",
     "active_audit_summary",
@@ -515,6 +519,8 @@ __all__ = [
     "claim_audit_run_for_auto_validate",
     "claim_run_for_validation",
     "audit_log_history_for_cell",
+    "audit_log_steps_before",
+    "audit_rows_for_bundle",
     "mark_audit_run_issue_bot",
     "reset_audit_run_issue_bot",
     "claim_failed_conversion_for_issue_bot",

@@ -36,6 +36,7 @@ import {useObjectInfoStore} from "@/state/objectInfoStore";
 import {useTreeViewStore} from "@/state/treeViewStore";
 import {useViewerPanelStore, type ViewerPanel} from "@/state/viewerPanelStore";
 import {isToolbarButtonShown, useToolbarButtonsStore} from "@/state/toolbarButtonsStore";
+import {TOOLBAR_BUTTON_ATTR, ToolbarButtonMenu, toolbarButtonAt} from "./toolbarButtonMenu";
 import {useIsWide} from "@/utils/useIsMobile";
 
 import {PanelFrame, PanelHeaderActionsProvider} from "@/components/ui/PanelFrame";
@@ -122,7 +123,7 @@ export function ToolbarButton({
   if (toolbarPresence(panel, state, env) === "omit") return null;
   if (recipe.statusMenu) {
     return (
-      <div className={navBtnClass(state.open)}>
+      <div className={navBtnClass(state.open)} {...{[TOOLBAR_BUTTON_ATTR]: panel.id}}>
         <WebsocketStatusMenu />
       </div>
     );
@@ -135,6 +136,7 @@ export function ToolbarButton({
       title={recipe.title(state.open)}
       aria-label={recipe.ariaLabel?.(state.open)}
       aria-pressed={state.open}
+      {...{[TOOLBAR_BUTTON_ATTR]: panel.id}}
       {...(customisable ? {[PANEL_TOGGLE_ATTR]: panel.id} : {})}
     >
       {recipe.content}
@@ -163,8 +165,14 @@ function ClassicToolbar() {
   const button = (p: RegisteredPanel) => <ToolbarButton key={p.id} panel={p} state={states.get(p.id)!} env={env} customisable={customisable} />;
   const start = panels.filter(pinStart);
   const end = panels.filter(pinEnd);
+  // Right-click on the row: hide the button under the pointer, or put back one that was hidden.
+  const [menuAt, setMenuAt] = React.useState<{x: number; y: number; panelId: string | null} | null>(null);
   return (
     <div
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setMenuAt({x: e.clientX, y: e.clientY, panelId: toolbarButtonAt(e.target)});
+      }}
       className={"flex flex-row items-center gap-2 px-2 max-w-full min-w-0 shrink-0 pointer-events-auto [&>*]:shrink-0"}
       {...(customisable ? {[ZONE_ATTR]: "toolbar"} : {})}
     >
@@ -178,6 +186,7 @@ function ClassicToolbar() {
       {end.map(button)}
       {/* No palette button: Ctrl+K opens it, and the shortcuts dialog lists it. */}
       {customisable && <MinimisedTray />}
+      {menuAt && <ToolbarButtonMenu at={menuAt} close={() => setMenuAt(null)} />}
     </div>
   );
 }

@@ -1,6 +1,24 @@
 # CHANGELOG
 
 
+## v0.203.0 (2026-12-15)
+
+### Features
+
+- **viewer**: Parallel browser asset builds for bulk loads; progress for browser model exports;
+  audit issue debug bundles ([#673](https://github.com/Krande/adapy/pull/673),
+  [`982fac9`](https://github.com/Krande/adapy/commit/982fac95a87b0e3f4296953ec17786c3f9afbb0a))
+
+
+## v0.202.7 (2026-12-15)
+
+### Bug Fixes
+
+- **viewer**: A solid-looking section plane gizmo, and a Perspective view command
+  ([#671](https://github.com/Krande/adapy/pull/671),
+  [`86aca7f`](https://github.com/Krande/adapy/commit/86aca7f6df74cbe3a16a2deefd1d6a16ee9e9e1e))
+
+
 ## v0.202.6 (2026-12-15)
 
 ### Bug Fixes

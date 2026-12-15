@@ -885,6 +885,7 @@ def build_procedural_assembly(
     lod: Literal["sim", "detail"] = "sim",
     detailing: str | None = None,
     detailing_options: dict | None = None,
+    on_progress=None,
 ) -> "ada.Assembly":
     """Build the procedural model to an :class:`~ada.Assembly` WITHOUT tessellating
     to GLB — for the IFC/Genie export path, which serializes the live model and has
@@ -909,10 +910,19 @@ def build_procedural_assembly(
         cad_as_objects=cad_as_objects,
         design_rules=design_rules,
     )
-    builder.build_structure()
-    builder.build_lofts()
-    builder.build_equipment()
-    builder.build_systems()
+    # ``on_progress(stage, fraction)``: told as each build phase starts, for a host that cannot
+    # otherwise tell a long synchronous build from a hang (the browser's job watchdog).
+    for i, (label, build) in enumerate(
+        (
+            ("Building structure", builder.build_structure),
+            ("Building lofts", builder.build_lofts),
+            ("Building equipment", builder.build_equipment),
+            ("Building systems", builder.build_systems),
+        )
+    ):
+        if on_progress is not None:
+            on_progress(label, 0.4 * i / 4)
+        build()
 
     # Keep the document that produced this assembly on it. The compiled model is triangles and
     # named objects; which equipment a body came from, what space it stands in, its masses, and

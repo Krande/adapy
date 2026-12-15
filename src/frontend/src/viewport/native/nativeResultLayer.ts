@@ -52,6 +52,7 @@ export class NativeResultLayer implements ResultMeshLayer {
     private colorsVisible = true;
     private visible = true;
     private influence = 0;
+    private order: number;
 
     constructor(
         private readonly module: AdacppModule,
@@ -132,8 +133,9 @@ export class NativeResultLayer implements ResultMeshLayer {
         this.push();
         // Sorted among the see-through and on-top annotations as three.js sorts them (a module without
         // it draws them in the order they were made).
-        const order = overlay?.renderOrder ?? 0;
-        if (order) renderer.setInstanceRenderOrder?.(this.instance, order);
+        this.order = overlay?.renderOrder ?? 0;
+        if (this.order) renderer.setInstanceRenderOrder?.(this.instance, this.order);
+        if (triangles && overlay?.depthReach) renderer.setInstanceDepthReach?.(this.instance, overlay.depthReach);
     }
 
     /** The instance's state: its matrix, colour, flags and the morph influence. */
@@ -255,6 +257,14 @@ export class NativeResultLayer implements ResultMeshLayer {
         if (visible === this.visible) return;
         this.visible = visible;
         this.push();
+    }
+
+    /** Where the layer comes among the see-through and on-top annotations from now on (`renderOrder`). */
+    setRenderOrder(order: number): void {
+        if (!this.alive || order === this.order) return;
+        this.order = order;
+        this.renderer.setInstanceRenderOrder?.(this.instance, order);
+        this.changed();
     }
 
     /** The renderer's instance of the layer: what a pick names. */

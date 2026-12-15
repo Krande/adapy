@@ -48,6 +48,7 @@ class FakeDb:
         self.corpus = corpus
         self.created: list[str] = []
         self.rows: dict[str, dict] = {}
+        self.persisted: dict[int, str] = {}
 
     async def get_corpus_by_slug(self, pool, slug):
         return self.corpus
@@ -59,6 +60,10 @@ class FakeDb:
 
     async def get_audit_by_job(self, pool, job_id):
         return self.rows.get(job_id)
+
+    async def set_audit_failure_key(self, pool, audit_id, failure_key):
+        self.persisted[audit_id] = failure_key
+        return True
 
 
 def _head(etag="etag-1", size=1234, last_modified="2026-01-01T00:00:00+00:00"):
@@ -246,3 +251,142 @@ def test_capture_for_job_ignores_a_corpus_row(on):
 
 def test_capture_for_job_tolerates_a_missing_row(on):
     assert asyncio.run(failure_capture.capture_for_job(FakeStorage({}), object(), FakeDb(), "nope")) is None
+
+
+# ── one hook for every patch-by-job funnel ────────────────────────────────
+
+
+@pytest.mark.parametrize("status", ["error", "failed", "ERROR"])
+def test_capture_if_failed_captures_every_failing_status(on, status):
+    """The worker once checked ``== "error"`` only; ``failed`` rows lost their copy."""
+    storage = FakeStorage({(USER.prefix(), "m.sin"): _head()})
+    db = FakeDb()
+    db.rows["job-1"] = {"scope_kind": "user", "scope_id": "sub-abc", "key": "m.sin", "action": "convert"}
+    key = asyncio.run(failure_capture.capture_if_failed(storage, object(), db, "job-1", status))
+    assert key is not None and key.endswith(".sin")
+
+
+@pytest.mark.parametrize("status", ["done", "ok", "cancelled", None])
+def test_capture_if_failed_ignores_non_failures(on, status):
+    storage = FakeStorage({(USER.prefix(), "m.sin"): _head()})
+    db = FakeDb()
+    db.rows["job-1"] = {"scope_kind": "user", "scope_id": "sub-abc", "key": "m.sin", "action": "convert"}
+    assert asyncio.run(failure_capture.capture_if_failed(storage, object(), db, "job-1", status)) is None
+    assert storage.copies == []
+
+
+def test_capture_if_failed_without_storage_or_pool_is_a_no_op(on):
+    assert asyncio.run(failure_capture.capture_if_failed(None, object(), FakeDb(), "j", "error")) is None
+    assert asyncio.run(failure_capture.capture_if_failed(FakeStorage(), None, FakeDb(), "j", "error")) is None
+
+
+# ── on demand, at issue recheck ───────────────────────────────────────────
+
+
+def _fp_row(audit_id, kind="user", scope_id="sub-abc", key="m.sin", **kw):
+    row = {
+        "id": audit_id,
+        "action": "convert",
+        "status": "error",
+        "scope_kind": kind,
+        "scope_id": scope_id,
+        "key": key,
+        "target_format": "fea_artefacts",
+        "failure_key": None,
+        "worker_pool": None,
+    }
+    row.update(kw)
+    return row
+
+
+def _recapture(storage, db, rows, **kw):
+    return asyncio.run(failure_capture.capture_missing_for_recheck(storage, object(), db, rows, **kw))
+
+
+def test_recheck_captures_a_missing_copy_and_records_it(on):
+    storage = FakeStorage({(USER.prefix(), "m.sin"): _head()})
+    db = FakeDb()
+    rows = [_fp_row(7), _fp_row(8)]
+    assert _recapture(storage, db, rows) == 2
+    # One copy for the two rows naming the same source, read from the user's scope.
+    assert len(storage.copies) == 1
+    assert storage.copies[0][:2] == (USER.prefix(), "m.sin")
+    assert storage.copies[0][2] == failure_capture.failure_scope().prefix()
+    key = rows[0]["failure_key"]
+    assert key and rows[1]["failure_key"] == key
+    assert db.persisted == {7: key, 8: key}
+
+
+def test_recheck_flags_a_source_that_is_gone(on):
+    rows = [_fp_row(7, key="deleted.sin")]
+    assert _recapture(FakeStorage({}), FakeDb(), rows) == 0
+    assert rows[0][failure_capture.SOURCE_GONE] is True
+    assert rows[0]["failure_key"] is None
+
+
+def test_recheck_leaves_shared_corpus_wasm_and_preserved_rows_alone(on):
+    storage = FakeStorage(
+        {
+            (Scope.shared().prefix(), "s.sin"): _head(),
+            (Scope.corpus("c").prefix(), "c.sin"): _head(),
+            (USER.prefix(), "w.sin"): _head(),
+            (USER.prefix(), "p.sin"): _head(),
+        }
+    )
+    db = FakeDb()
+    rows = [
+        _fp_row(1, kind="shared", scope_id=None, key="s.sin"),
+        _fp_row(2, kind="corpus", scope_id="c", key="c.sin"),
+        _fp_row(3, key="w.sin", worker_pool="wasm"),
+        _fp_row(4, key="p.sin", failure_key="already.sin"),
+    ]
+    assert _recapture(storage, db, rows) == 0
+    assert storage.copies == [] and db.persisted == {}
+    assert rows[3]["failure_key"] == "already.sin"
+
+
+def test_recheck_respects_the_derived_key_rule(on):
+    storage = FakeStorage({(USER.prefix(), DERIVED): _head()})
+    rows = [_fp_row(1, key=DERIVED, action="convert"), _fp_row(2, key=DERIVED, action="render")]
+    assert _recapture(storage, FakeDb(), rows) == 1
+    assert rows[0]["failure_key"] is None and rows[1]["failure_key"]
+
+
+def test_recheck_capture_is_off_when_capture_is_off(monkeypatch):
+    monkeypatch.delenv(failure_capture.ENABLED_ENV, raising=False)
+    storage = FakeStorage({(USER.prefix(), "m.sin"): _head()})
+    rows = [_fp_row(1)]
+    assert _recapture(storage, FakeDb(), rows) == 0
+    assert storage.copies == []
+
+
+def test_recheck_capture_budget_is_shared_and_defers_the_rest(on):
+    storage = FakeStorage({(USER.prefix(), f"{i}.sin"): _head(etag=f"e{i}") for i in range(3)})
+    budget = failure_capture.RecheckCaptureBudget(limit=2)
+    first = [_fp_row(0, key="0.sin"), _fp_row(1, key="1.sin")]
+    second = [_fp_row(2, key="2.sin")]
+    assert _recapture(storage, FakeDb(), first, budget=budget) == 2
+    assert _recapture(storage, FakeDb(), second, budget=budget) == 0
+    assert second[0][failure_capture.CAPTURE_DEFERRED] is True
+    assert len(storage.copies) == 2
+
+
+def test_recheck_capture_is_bounded_and_never_raises(on, monkeypatch):
+    monkeypatch.setenv(failure_capture.TIMEOUT_ENV, "0.05")
+    storage = FakeStorage({(USER.prefix(), "m.sin"): _head()})
+    storage.copy_delay = 5.0
+    rows = [_fp_row(1)]
+    assert _recapture(storage, FakeDb(), rows) == 0
+    assert rows[0]["failure_key"] is None
+    assert not rows[0].get(failure_capture.SOURCE_GONE)
+
+
+def test_recheck_on_demand_copy_feeds_recheck_cells(on):
+    from ada.comms.rest.audit_issue import recheck_cells
+
+    storage = FakeStorage({(USER.prefix(), "m.sin"): _head()})
+    rows = [_fp_row(1), _fp_row(2, kind="project", scope_id="p1", key="gone.sin")]
+    _recapture(storage, FakeDb(), rows)
+    groups, skipped = recheck_cells(rows, failure_slug=failure_capture.slug())
+    assert groups == {(f"corpus:{failure_capture.slug()}", None): [(rows[0]["failure_key"], "fea_artefacts")]}
+    assert len(skipped) == 1 and "source no longer exists in its project scope" in skipped[0]

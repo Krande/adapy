@@ -91,7 +91,14 @@ const materialsOf = (obj: THREE.Object3D): AnyMaterial[] => {
 };
 
 const rgbOf = (m: AnyMaterial | undefined): Rgb => (m?.color instanceof THREE.Color ? [m.color.r, m.color.g, m.color.b] : [1, 1, 1]);
-const opacityOf = (m: AnyMaterial | undefined): number => (m && m.transparent ? Math.max(0, Math.min(1, m.opacity)) : 1);
+/** `userData.depthReach` on a mesh: how far in front of its faces, in world units, what lies on them may be and
+ *  they still show over it (`OverlayLook.depthReach`). The three.js viewport has no such thing. */
+export const DEPTH_REACH_KEY = "depthReach";
+const depthReachOf = (mesh: THREE.Object3D): number | undefined => {
+    const reach = mesh.userData?.[DEPTH_REACH_KEY];
+    return typeof reach === "number" && reach > 0 ? reach : undefined;
+};
+const opacityOf =(m: AnyMaterial | undefined): number => (m && m.transparent ? Math.max(0, Math.min(1, m.opacity)) : 1);
 const sameRgb = (a: Rgb, b: Rgb): boolean => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
 const isLit = (m: AnyMaterial | undefined): boolean =>
     !!m && !flag(m, "isMeshBasicMaterial") && (flag(m, "isMeshStandardMaterial") || flag(m, "isMeshPhongMaterial") || flag(m, "isMeshLambertMaterial") || flag(m, "isMeshPhysicalMaterial"));
@@ -303,7 +310,7 @@ export function createSceneMirror(scene: THREE.Scene, camera: THREE.Camera, targ
         const g = mesh.geometry as THREE.BufferGeometry;
         const groups = g.groups.map((x) => `${x.start},${x.count},${x.materialIndex}`).join(";");
         const looks = materials.map((m) => `${m.depthTest ? 1 : 0}${m.depthWrite ? 1 : 0}${clipTagged(mesh, m) ? 1 : 0}${isLit(m) ? 1 : 0}${m.side}`).join("");
-        return `m|${g.uuid}|${attrVersion(g.getAttribute("position"))}|${attrVersion(g.index)}|${groups}|${looks}|${mesh.renderOrder}`;
+        return `m|${g.uuid}|${attrVersion(g.getAttribute("position"))}|${attrVersion(g.index)}|${groups}|${looks}|${mesh.renderOrder}|${depthReachOf(mesh) ?? ""}`;
     };
 
     const syncMesh = (mesh: THREE.Mesh, visible: boolean, entry: Entry | undefined): Entry | null => {
@@ -346,6 +353,7 @@ export function createSceneMirror(scene: THREE.Scene, camera: THREE.Camera, targ
                     frontOnly: m.side === THREE.FrontSide,
                     renderOrder: mesh.renderOrder,
                     depthWrite: m.depthWrite,
+                    depthReach: depthReachOf(mesh),
                     matrix,
                     fitted: false,
                 });

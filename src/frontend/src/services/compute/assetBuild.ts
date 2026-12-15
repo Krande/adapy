@@ -29,7 +29,7 @@ import { refreshAccessIfStale } from "./workerAccess";
 /** `ada.assets.wasm_build.BROWSER_ENTRYPOINT`. */
 export const BROWSER_BUILD_ENTRYPOINT = "ada.assets.wasm_build:run_job";
 
-type RunPluginJob = typeof import("@/utils/pyodide/pyodide_converter").runPluginJobViaPyodide;
+type RunPluginJob = typeof import("@/utils/pyodide/pyodide_converter").runAssetBuildViaPyodide;
 
 export interface BrowserAssetBuildOptions {
   /** Injectable for tests: does this viewer bake a wheel registering `capability`? */
@@ -50,8 +50,9 @@ async function wheelFor(capability: string): Promise<boolean> {
 }
 
 async function defaultRunner(): Promise<RunPluginJob> {
-  // Lazily: the Pyodide converter stays out of the bundles that never build in the browser.
-  return (await import("@/utils/pyodide/pyodide_converter")).runPluginJobViaPyodide;
+  // Lazily: the Pyodide converter stays out of the bundles that never build in the browser. The
+  // asset-build pool, so the builds of a bulk load run side by side, not one after another.
+  return (await import("@/utils/pyodide/pyodide_converter")).runAssetBuildViaPyodide;
 }
 
 export function browserAssetBuild(opts: BrowserAssetBuildOptions = {}): BrowserAssetBuild {

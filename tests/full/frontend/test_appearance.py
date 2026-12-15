@@ -139,8 +139,20 @@ def _assert_agree(a: Image.Image, b: Image.Image, mask, levels: int, what: str) 
     )
 
 
-def _grey_mask(x: np.ndarray) -> np.ndarray:  # a lit grey model surface, not its black edges
-    return (x.min(axis=2) > 120) & ((x.max(axis=2) - x.min(axis=2)) < 12)
+def _grey_mask(x: np.ndarray) -> np.ndarray:
+    """A lit grey model surface, not its black edges nor the pixels beside them. Each renderer lays a
+    one-pixel outline its own way: three.js centres it on the edge, the native renderer keeps it on the
+    face it outlines (so it cannot come through a plate in front), and the row of face next to it is
+    edge in one picture and face in the other."""
+    grey = (x.min(axis=2) > 120) & ((x.max(axis=2) - x.min(axis=2)) < 12)
+    inside = grey.copy()
+    inside[1:, :] &= grey[:-1, :]
+    inside[:-1, :] &= grey[1:, :]
+    inside[:, 1:] &= grey[:, :-1]
+    inside[:, :-1] &= grey[:, 1:]
+    inside[0, :] = inside[-1, :] = False
+    inside[:, 0] = inside[:, -1] = False
+    return inside
 
 
 def _coloured_mask(x: np.ndarray) -> np.ndarray:  # a result colour: clearly not grey

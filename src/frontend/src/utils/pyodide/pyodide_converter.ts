@@ -25,11 +25,42 @@ import {
 import {startJobWatchdog, type JobPhase, type JobWatchdog, type JobWatchdogOptions} from "./jobWatchdog";
 import {JobCancelledError} from "@/services/compute/browserJobs";
 
-let workerPromise: Promise<Worker> | null = null;
-// The live worker's Pyodide interrupt buffer (`pyodide.setInterruptBuffer`), when the page is
-// cross-origin isolated and can share memory with it: writing 2 (SIGINT) raises KeyboardInterrupt
-// in Python between two bytecodes, so a Kill stops a job without losing the warm worker.
-let interruptView: Int32Array | null = null;
+import {assetBuildPoolSize} from "./assetBuildPool";
+
+// A LANE is one Pyodide worker and everything kept about it: the worker, its interrupt buffer,
+// the heap it last reported, the plugins it was asked to prewarm, and its job slot. Every job
+// runs on ONE lane, one job at a time per lane (acquireJobSlot). The MAIN lane is the worker
+// every conversion, bake, compile and plugin job has always used; asset builds (the Sources
+// tab's loads) may also run on extra lanes of their own -- see runAssetBuildViaPyodide.
+class PyodideLane {
+    workerPromise: Promise<Worker> | null = null;
+    // The live worker's Pyodide interrupt buffer (`pyodide.setInterruptBuffer`), when the page is
+    // cross-origin isolated and can share memory with it: writing 2 (SIGINT) raises
+    // KeyboardInterrupt in Python between two bytecodes, so a Kill stops a job without losing the
+    // warm worker.
+    interruptView: Int32Array | null = null;
+    // Peak wasm linear-memory the live worker last reported. Pyodide never frees heap back to the
+    // OS, so once a worker has grown near the wasm32 ceiling it is recycled (terminate + respawn)
+    // before the NEXT job rather than risk an OOM abort mid-conversion.
+    lastHeapBytes = 0;
+    // Plugins whose install the live worker was already asked to prewarm.
+    prewarmedPlugins = new Set<string>();
+    slotBusy = false;
+    readonly slotWaiters: Array<() => void> = [];
+    // The signal of the job in its turn on this lane (inJobSlot).
+    currentSignal: AbortSignal | undefined;
+    // An extra build lane's retirement, armed while it sits idle (retireWhenIdle).
+    idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    constructor(readonly name: string) {}
+
+    /** Jobs running or waiting their turn on this lane. */
+    get load(): number {
+        return (this.slotBusy ? 1 : 0) + this.slotWaiters.length;
+    }
+}
+
+const MAIN = new PyodideLane("main");
 
 // KILL (services/compute/browserJobs.ts). A job given an AbortSignal stops when it aborts:
 //   1. Python is interrupted (the interrupt buffer, where there is one) and the worker is told
@@ -38,74 +69,74 @@ let interruptView: Int32Array | null = null;
 //      (the "subprocess", never the page), as a hung or out-of-memory one is, and the next job
 //      gets a fresh worker whose stacks install again on first use.
 // Either way the job's promise rejects with JobCancelledError and whatever it answers late is
-// dropped. ONE JOB AT A TIME runs on the worker (acquireJobSlot): a job waits its turn before
+// dropped. ONE JOB AT A TIME runs on a lane's worker (acquireJobSlot): a job waits its turn before
 // anything is posted, so a hard kill takes down only the job that was killed, and the jobs
 // queued behind it run on the fresh worker.
 const CANCEL_GRACE_INTERRUPT_MS = 3000;
 const CANCEL_GRACE_NO_INTERRUPT_MS = 750;
 
-let slotBusy = false;
-const slotWaiters: Array<() => void> = [];
-
-/** Wait for this job's turn on the worker (FIFO). Resolves with the release, called once the job
- *  is over; rejects with JobCancelledError when `signal` aborts while the job still waits (it
- *  then never reaches the worker). */
-async function acquireJobSlot(signal?: AbortSignal): Promise<() => void> {
+/** Wait for this job's turn on the lane's worker (FIFO). Resolves with the release, called once
+ *  the job is over; rejects with JobCancelledError when `signal` aborts while the job still waits
+ *  (it then never reaches the worker). */
+async function acquireJobSlot(lane: PyodideLane, signal?: AbortSignal): Promise<() => void> {
     if (signal?.aborted) throw new JobCancelledError();
-    if (slotBusy) {
+    if (lane.slotBusy) {
         await new Promise<void>((resolve, reject) => {
             const onAbort = () => {
-                const i = slotWaiters.indexOf(go);
-                if (i >= 0) slotWaiters.splice(i, 1);
+                const i = lane.slotWaiters.indexOf(go);
+                if (i >= 0) lane.slotWaiters.splice(i, 1);
                 reject(new JobCancelledError());
             };
             const go = () => {
                 signal?.removeEventListener("abort", onAbort);
                 resolve();
             };
-            slotWaiters.push(go);
+            lane.slotWaiters.push(go);
             signal?.addEventListener("abort", onAbort, {once: true});
         });
     } else {
-        slotBusy = true;
+        lane.slotBusy = true;
     }
     let released = false;
     return () => {
         if (released) return;
         released = true;
-        const next = slotWaiters.shift();
+        const next = lane.slotWaiters.shift();
         if (next) next();
-        else slotBusy = false;
+        else lane.slotBusy = false;
     };
 }
 
-/** Run `body` in this job's turn on the worker (see acquireJobSlot). */
-async function inJobSlot<T>(signal: AbortSignal | undefined, body: () => Promise<T>): Promise<T> {
-    const release = await acquireJobSlot(signal);
+/** Run `body` in this job's turn on the lane's worker (see acquireJobSlot). */
+async function inJobSlot<T>(lane: PyodideLane, signal: AbortSignal | undefined, body: () => Promise<T>): Promise<T> {
+    const release = await acquireJobSlot(lane, signal);
     try {
         if (signal?.aborted) throw new JobCancelledError();
-        clearInterrupt();
-        // One job at a time, so the job in its turn is THE job: its await loop reads its signal here.
-        currentSignal = signal;
+        clearInterrupt(lane);
+        // One job at a time per lane, so the job in its turn is THE job: its await loop reads its
+        // signal here.
+        lane.currentSignal = signal;
         return await body();
     } finally {
-        currentSignal = undefined;
+        lane.currentSignal = undefined;
         release();
     }
 }
 
-/** The signal of the job in its turn on the worker (inJobSlot). */
-let currentSignal: AbortSignal | undefined;
-
-function clearInterrupt(): void {
-    if (interruptView) Atomics.store(interruptView, 0, 0);
+function clearInterrupt(lane: PyodideLane): void {
+    if (lane.interruptView) Atomics.store(lane.interruptView, 0, 0);
 }
 
 /** Ask Python to stop (SIGINT through the interrupt buffer). False when there is no buffer. */
-function requestInterrupt(): boolean {
-    if (!interruptView) return false;
-    Atomics.store(interruptView, 0, 2);
+function requestInterrupt(lane: PyodideLane): boolean {
+    if (!lane.interruptView) return false;
+    Atomics.store(lane.interruptView, 0, 2);
     return true;
+}
+
+/** Recycle the lane's worker before the next job when its heap has grown past `limit`. */
+function recycleIfLarge(lane: PyodideLane, limit: number = RECYCLE_HEAP_BYTES): void {
+    if (lane.workerPromise && lane.lastHeapBytes > limit) killWorker(lane);
 }
 
 /** An interrupt buffer to share with a new worker, when the page may share memory with it. */
@@ -123,6 +154,7 @@ function newInterruptBuffer(): SharedArrayBuffer | null {
  *  `stopHard` if the job has not settled within the grace. `cancelling()` says whether the job is
  *  being killed (its late answer is then dropped). `dispose()` once the job has settled. */
 function watchCancel(
+    lane: PyodideLane,
     worker: Worker,
     reqId: number,
     signal: AbortSignal | undefined,
@@ -133,7 +165,7 @@ function watchCancel(
     const onAbort = () => {
         if (cancelling) return;
         cancelling = true;
-        const interrupted = requestInterrupt();
+        const interrupted = requestInterrupt(lane);
         try {
             worker.postMessage({type: "cancel", reqId});
         } catch {
@@ -148,7 +180,7 @@ function watchCancel(
         dispose() {
             signal?.removeEventListener("abort", onAbort);
             if (timer !== null) clearTimeout(timer);
-            if (cancelling) clearInterrupt();
+            if (cancelling) clearInterrupt(lane);
         },
     };
 }
@@ -161,12 +193,29 @@ export const __pyodideTesting = {
         workerFactory = f;
     },
     reset(): void {
-        killWorker();
-        slotBusy = false;
-        slotWaiters.length = 0;
+        for (const lane of [MAIN, ...buildLanes]) {
+            if (lane.idleTimer !== null) clearTimeout(lane.idleTimer);
+            lane.idleTimer = null;
+            killWorker(lane);
+            lane.slotBusy = false;
+            lane.slotWaiters.length = 0;
+        }
+        buildLanes.length = 0;
+        buildPoolSizeOverride = null;
+        buildLaneIdleMsOverride = null;
+    },
+    setBuildPoolSize(n: number | null): void {
+        buildPoolSizeOverride = n;
+    },
+    setBuildLaneIdleMs(ms: number | null): void {
+        buildLaneIdleMsOverride = ms;
     },
     get interruptView(): Int32Array | null {
-        return interruptView;
+        return MAIN.interruptView;
+    },
+    /** Workers the asset-build pool has (the main lane included). */
+    get buildLaneCount(): number {
+        return 1 + buildLanes.length;
     },
 };
 // Who hears the boot's log lines (loading Pyodide, numpy, ...): every caller waiting on the
@@ -174,13 +223,6 @@ export const __pyodideTesting = {
 // prewarm's boot under way still shows the boot's stages instead of a frozen bar.
 const bootLogListeners = new Set<(msg: string) => void>();
 let nextReqId = 1;
-// Plugins whose install the live worker was already asked to prewarm.
-let prewarmedPlugins = new Set<string>();
-// Peak wasm linear-memory the live worker last reported. Pyodide never frees
-// heap back to the OS, so once a worker has grown near the wasm32 ceiling we
-// recycle it (terminate + respawn) before the NEXT job rather than risk an OOM
-// abort mid-conversion.
-let lastHeapBytes = 0;
 
 // A job that says nothing for JOB_INACTIVITY_MS (or runs past JOB_MAX_MS however much
 // it reports) is treated as hung, or thrashing against the memory limit, and its worker
@@ -249,12 +291,12 @@ function watchJob(worker: Worker, onExpire: (message: string) => void, opts: Job
 
 /** Terminate the live worker (the "subprocess") and reset state so the next
  * call spawns a fresh one. Never touches the page/main thread. */
-function killWorker(): void {
-    const p = workerPromise;
-    workerPromise = null;
-    interruptView = null;
-    lastHeapBytes = 0;
-    prewarmedPlugins = new Set();
+function killWorker(lane: PyodideLane): void {
+    const p = lane.workerPromise;
+    lane.workerPromise = null;
+    lane.interruptView = null;
+    lane.lastHeapBytes = 0;
+    lane.prewarmedPlugins = new Set();
     if (p) p.then((w) => w.terminate()).catch(() => {});
 }
 
@@ -302,7 +344,7 @@ async function resolveBootConfig(onLog?: (msg: string) => void): Promise<Pyodide
     return config;
 }
 
-function spawnWorker(): Promise<Worker> {
+function spawnWorker(lane: PyodideLane): Promise<Worker> {
     const onLog = (msg: string) => {
         for (const listener of bootLogListeners) {
             try {
@@ -322,7 +364,7 @@ function spawnWorker(): Promise<Worker> {
               );
         trackWorkerPhase(worker);
         const interruptBuffer = newInterruptBuffer();
-        interruptView = interruptBuffer ? new Int32Array(interruptBuffer) : null;
+        lane.interruptView = interruptBuffer ? new Int32Array(interruptBuffer) : null;
         const onMessage = (e: MessageEvent<WorkerMessage>) => {
             const data = e.data;
             if (data.type === "log") {
@@ -334,13 +376,13 @@ function spawnWorker(): Promise<Worker> {
                 // Pre-ready bootstrap error — the worker won't recover.
                 worker.removeEventListener("message", onMessage);
                 worker.terminate();
-                workerPromise = null;
+                lane.workerPromise = null;
                 reject(new Error(data.message));
             }
         };
         worker.addEventListener("message", onMessage);
         worker.addEventListener("error", (e) => {
-            workerPromise = null;
+            lane.workerPromise = null;
             reject(new Error(e.message || "worker spawn error"));
         });
         // Boot is implicit on the first message, which must carry the boot config
@@ -363,16 +405,20 @@ async function pluginPlans(pluginId: string): Promise<PluginInstallPlan[] | null
 }
 
 export function isPyodideWorkerReady(): boolean {
-    return workerPromise !== null;
+    return MAIN.workerPromise !== null;
 }
 
 export async function ensurePyodideWorker(onLog?: (msg: string) => void): Promise<Worker> {
+    return ensureLaneWorker(MAIN, onLog);
+}
+
+async function ensureLaneWorker(lane: PyodideLane, onLog?: (msg: string) => void): Promise<Worker> {
     if (onLog) bootLogListeners.add(onLog);
-    if (!workerPromise) {
-        workerPromise = spawnWorker();
+    if (!lane.workerPromise) {
+        lane.workerPromise = spawnWorker(lane);
     }
     try {
-        return await workerPromise;
+        return await lane.workerPromise;
     } finally {
         if (onLog) bootLogListeners.delete(onLog);
     }
@@ -400,12 +446,12 @@ export function prewarmPyodide(
         if (opts?.plugins) {
             // A plugins-only call with nothing new to install does not boot the worker.
             const manifest = await loadPluginWheelsManifest();
-            ids = opts.plugins.filter((id) => !prewarmedPlugins.has(id) && id in manifest.plugins);
+            ids = opts.plugins.filter((id) => !MAIN.prewarmedPlugins.has(id) && id in manifest.plugins);
             plans = planPluginsInstall(manifest, ids);
         }
         if (ids.length === 0 && stacks.length === 0) return;
         const w = await ensurePyodideWorker(onLog);
-        for (const id of ids) prewarmedPlugins.add(id);
+        for (const id of ids) MAIN.prewarmedPlugins.add(id);
         w.postMessage({type: "prewarm", plugins: plans, stacks});
     })().catch((err) => {
         onLog?.(`prewarm not started: ${err instanceof Error ? err.message : String(err)}`);
@@ -464,13 +510,14 @@ export function onPyodideJobsChange(listener: () => void): () => void {
 // Caller posts the request message after calling this. ``onManifest``: each FEA
 // manifest the job uploads (a bake's preliminary ones, then the final one).
 function awaitWorkerResult(
+    lane: PyodideLane,
     worker: Worker,
     reqId: number,
     onLog?: (msg: string) => void,
     onProgress?: (stage: string, fraction: number) => void,
     onManifest?: (bytes: Uint8Array) => void,
 ): Promise<Uint8Array> {
-    const signal = currentSignal;
+    const signal = lane.currentSignal;
     return trackJob(new Promise<Uint8Array>((resolve, reject) => {
         let settled = false;
         const cleanup = () => {
@@ -487,10 +534,10 @@ function awaitWorkerResult(
             settled = true;
             const cancelled = cancel.cancelling();
             cleanup();
-            if (kill) killWorker();
+            if (kill) killWorker(lane);
             reject(cancelled ? new JobCancelledError() : new Error(message));
         };
-        const cancel = watchCancel(worker, reqId, signal, () => fail("cancelled", true));
+        const cancel = watchCancel(lane, worker, reqId, signal, () => fail("cancelled", true));
         const onMessage = (e: MessageEvent<WorkerMessage>) => {
             const data = e.data;
             // Anything the worker says while this job waits shows it is alive (a heartbeat:
@@ -523,7 +570,7 @@ function awaitWorkerResult(
             } else if (data.type === "result") {
                 settled = true;
                 cleanup();
-                if (typeof data.heap === "number") lastHeapBytes = data.heap;
+                if (typeof data.heap === "number") lane.lastHeapBytes = data.heap;
                 resolve(data.bytes);
             } else if (data.type === "error") {
                 // Handled Python-side failure (incl. MemoryError) — worker is
@@ -556,15 +603,13 @@ export async function convertViaPyodide(
         srcKey?: string;
     } & Cancellable,
 ): Promise<Uint8Array> {
-    return inJobSlot(opts?.signal, async () => {
+    return inJobSlot(MAIN, opts?.signal, async () => {
     // Proactively recycle a worker whose heap has grown near the ceiling, so
     // this job starts with reclaimed memory instead of risking an OOM abort.
-    if (workerPromise && lastHeapBytes > RECYCLE_HEAP_BYTES) {
-        killWorker();
-    }
+    recycleIfLarge(MAIN);
     const worker = await ensurePyodideWorker(opts?.onLog);
     const reqId = nextReqId++;
-    const result = awaitWorkerResult(worker, reqId, opts?.onLog, opts?.onProgress);
+    const result = awaitWorkerResult(MAIN, worker, reqId, opts?.onLog, opts?.onProgress);
     worker.postMessage(
         {type: "convert", reqId, format, ext: opts?.ext, target: opts?.target ?? "glb", srcKey: opts?.srcKey, bytes},
         [bytes],
@@ -598,13 +643,11 @@ export async function compileProceduralViaPyodide(
         wheel?: PyodideEngineWheel | null;
     } & Cancellable,
 ): Promise<Uint8Array> {
-    return inJobSlot(opts?.signal, async () => {
-    if (workerPromise && lastHeapBytes > RECYCLE_HEAP_BYTES) {
-        killWorker();
-    }
+    return inJobSlot(MAIN, opts?.signal, async () => {
+    recycleIfLarge(MAIN);
     const worker = await ensurePyodideWorker(opts?.onLog);
     const reqId = nextReqId++;
-    const result = awaitWorkerResult(worker, reqId, opts?.onLog);
+    const result = awaitWorkerResult(MAIN, worker, reqId, opts?.onLog);
     // engine = a non-default slug dispatched directly; wheel = an external
     // engine the worker micropip-installs, then dispatches via its entrypoint.
     const engine = opts?.engine && opts.engine !== "adapy-default" ? opts.engine : null;
@@ -632,13 +675,11 @@ export async function convertViaPyodideStream(
         headers?: Record<string, string>;
     } & Cancellable,
 ): Promise<Uint8Array> {
-    return inJobSlot(opts?.signal, async () => {
-    if (workerPromise && lastHeapBytes > RECYCLE_HEAP_BYTES) {
-        killWorker();
-    }
+    return inJobSlot(MAIN, opts?.signal, async () => {
+    recycleIfLarge(MAIN);
     const worker = await ensurePyodideWorker(opts?.onLog);
     const reqId = nextReqId++;
-    const result = awaitWorkerResult(worker, reqId, opts?.onLog, opts?.onProgress);
+    const result = awaitWorkerResult(MAIN, worker, reqId, opts?.onLog, opts?.onProgress);
     worker.postMessage({
         type: "convert",
         reqId,
@@ -712,8 +753,8 @@ const SESSION_RECYCLE_HEAP_BYTES = 3_200_000_000;
 
 /** Tell the worker to close the FEA source it keeps open (the scene moved on). */
 export function closePyodideFeaSession(): void {
-    if (!workerPromise) return;
-    workerPromise.then((w) => w.postMessage({type: "fea-close-session"})).catch(() => {});
+    if (!MAIN.workerPromise) return;
+    MAIN.workerPromise.then((w) => w.postMessage({type: "fea-close-session"})).catch(() => {});
 }
 
 async function runFeaUploadJob(
@@ -722,7 +763,7 @@ async function runFeaUploadJob(
     opts: FeaUploadBakeOptions,
     job: {format: "fea" | "fea_case"; manifest?: string; caseN?: number},
 ): Promise<unknown> {
-    return inJobSlot(opts.signal, () => runFeaUploadJobInSlot(source, uploadUrl, opts, job));
+    return inJobSlot(MAIN, opts.signal, () => runFeaUploadJobInSlot(source, uploadUrl, opts, job));
 }
 
 async function runFeaUploadJobInSlot(
@@ -731,12 +772,10 @@ async function runFeaUploadJobInSlot(
     opts: FeaUploadBakeOptions,
     job: {format: "fea" | "fea_case"; manifest?: string; caseN?: number},
 ): Promise<unknown> {
-    if (workerPromise && lastHeapBytes > (opts.session ? SESSION_RECYCLE_HEAP_BYTES : RECYCLE_HEAP_BYTES)) {
-        killWorker();
-    }
+    recycleIfLarge(MAIN, opts.session ? SESSION_RECYCLE_HEAP_BYTES : RECYCLE_HEAP_BYTES);
     const worker = await ensurePyodideWorker(opts.onLog);
     const reqId = nextReqId++;
-    const result = awaitWorkerResult(worker, reqId, opts.onLog, opts.onProgress, opts.onManifest);
+    const result = awaitWorkerResult(MAIN, worker, reqId, opts.onLog, opts.onProgress, opts.onManifest);
     if (opts.onSourceCache) {
         const onCache = (e: MessageEvent<WorkerMessage>) => {
             const d = e.data as unknown as {type?: string; reqId?: number} & Partial<SourceCacheStats>;
@@ -862,18 +901,80 @@ export interface PluginJobRunOptions extends Cancellable {
 }
 
 export async function runPluginJobViaPyodide(opts: PluginJobRunOptions): Promise<PluginJobResult> {
-    return inJobSlot(opts.signal, () => runPluginJobInSlot(opts));
+    return inJobSlot(MAIN, opts.signal, () => runPluginJobInSlot(MAIN, opts));
 }
 
-async function runPluginJobInSlot(opts: PluginJobRunOptions): Promise<PluginJobResult> {
-    if (workerPromise && lastHeapBytes > RECYCLE_HEAP_BYTES) {
-        killWorker();
+// THE ASSET-BUILD POOL. A Sources-tab bulk load asks for several node builds at once (a site, or
+// any element inside one: a build is per node either way), and on the main lane alone they would
+// run one after another. Asset builds instead take whichever lane is free: the main lane first --
+// it is the one the plugin prewarm (pluginPrewarm.ts) has warmed -- then extra workers, spawned
+// only when every lane is busy and the pool has room (assetBuildPoolSize). An extra lane boots
+// Pyodide and installs the builder's wheels on its first job and stays warm for the next.
+// Nothing but asset builds ever runs on an extra lane.
+const buildLanes: PyodideLane[] = [];
+/** Tests only: the pool size, instead of this machine's (assetBuildPoolSize). */
+let buildPoolSizeOverride: number | null = null;
+
+/** How long an extra build lane may sit idle before its worker is terminated and the lane removed:
+ *  long enough to stay warm between the batches of one session's loads, short enough that a whole
+ *  Pyodide runtime is not held for the rest of the session after a bulk load. The main lane is
+ *  never retired. */
+export const BUILD_LANE_IDLE_MS = 120_000;
+/** Tests only: the idle time, instead of BUILD_LANE_IDLE_MS. */
+let buildLaneIdleMsOverride: number | null = null;
+
+/** The lane an asset build should wait on: an idle lane that already has a worker (warm), else an
+ *  idle cold one, else a new lane while the pool has room, else the shortest queue. */
+function pickBuildLane(): PyodideLane {
+    const lanes = [MAIN, ...buildLanes];
+    const idle = lanes.filter((l) => l.load === 0);
+    const warm = idle.find((l) => l.workerPromise !== null);
+    let lane: PyodideLane;
+    if (warm) lane = warm;
+    else if (idle.length) lane = idle[0];
+    else if (lanes.length < (buildPoolSizeOverride ?? assetBuildPoolSize())) {
+        lane = new PyodideLane(`build-${buildLanes.length + 1}`);
+        buildLanes.push(lane);
+    } else lane = lanes.reduce((best, l) => (l.load < best.load ? l : best));
+    if (lane.idleTimer !== null) {
+        clearTimeout(lane.idleTimer);
+        lane.idleTimer = null;
     }
+    return lane;
+}
+
+/** Arm an idle extra lane's retirement (BUILD_LANE_IDLE_MS). */
+function retireWhenIdle(lane: PyodideLane): void {
+    if (lane === MAIN || lane.load > 0 || lane.idleTimer !== null) return;
+    lane.idleTimer = setTimeout(() => {
+        lane.idleTimer = null;
+        if (lane.load > 0) return;
+        const i = buildLanes.indexOf(lane);
+        if (i >= 0) buildLanes.splice(i, 1);
+        killWorker(lane);
+    }, buildLaneIdleMsOverride ?? BUILD_LANE_IDLE_MS);
+    // Node (tests): an armed retirement must not keep the process alive.
+    (lane.idleTimer as {unref?: () => void}).unref?.();
+}
+
+/** An asset node build (entrypoint `ada.assets.wasm_build:run_job`) on the asset-build pool:
+ *  `runPluginJobViaPyodide`, but several of them run side by side (see `buildLanes`). */
+export async function runAssetBuildViaPyodide(opts: PluginJobRunOptions): Promise<PluginJobResult> {
+    const lane = pickBuildLane();
+    try {
+        return await inJobSlot(lane, opts.signal, () => runPluginJobInSlot(lane, opts));
+    } finally {
+        retireWhenIdle(lane);
+    }
+}
+
+async function runPluginJobInSlot(lane: PyodideLane, opts: PluginJobRunOptions): Promise<PluginJobResult> {
+    recycleIfLarge(lane);
     const plans = await pluginPlans(opts.pluginId);
     if (!plans) throw new Error(`No browser wheel registered in plugin-wheels-manifest.json for "${opts.pluginId}"`);
-    const worker = await ensurePyodideWorker(opts.onLog);
+    const worker = await ensureLaneWorker(lane, opts.onLog);
     const reqId = nextReqId++;
-    const signal = currentSignal;
+    const signal = lane.currentSignal;
     const resultPromise = trackJob(new Promise<PluginJobResult>((resolve, reject) => {
         let settled = false;
         const cleanup = () => {
@@ -887,10 +988,10 @@ async function runPluginJobInSlot(opts: PluginJobRunOptions): Promise<PluginJobR
             settled = true;
             const cancelled = cancel.cancelling();
             cleanup();
-            if (kill) killWorker();
+            if (kill) killWorker(lane);
             reject(cancelled ? new JobCancelledError() : new Error(message));
         };
-        const cancel = watchCancel(worker, reqId, signal, () => fail("cancelled", true));
+        const cancel = watchCancel(lane, worker, reqId, signal, () => fail("cancelled", true));
         const onMessage = (e: MessageEvent<WorkerMessage>) => {
             const data = e.data;
             watchdog.hear(data);
@@ -911,7 +1012,7 @@ async function runPluginJobInSlot(opts: PluginJobRunOptions): Promise<PluginJobR
             } else if (data.type === "plugin-result") {
                 settled = true;
                 cleanup();
-                if (typeof data.heap === "number") lastHeapBytes = data.heap;
+                if (typeof data.heap === "number") lane.lastHeapBytes = data.heap;
                 resolve({
                     summary: data.summary,
                     localArtefacts: data.localArtefacts,
@@ -967,19 +1068,18 @@ export interface CoreJobRunOptions extends Cancellable {
 export type CoreJobRunResult = {status: "done" | "error"; error: string | null; traceback?: string | null; outputs: Record<string, Uint8Array>};
 
 export async function runCoreJobViaPyodide(claim: CoreJobClaimMessage, opts: CoreJobRunOptions = {}): Promise<CoreJobRunResult> {
-    return inJobSlot(opts.signal, () => runCoreJobInSlot(claim, opts));
+    return inJobSlot(MAIN, opts.signal, () => runCoreJobInSlot(claim, opts));
 }
 
 async function runCoreJobInSlot(claim: CoreJobClaimMessage, opts: CoreJobRunOptions): Promise<CoreJobRunResult> {
-    if (workerPromise && lastHeapBytes > RECYCLE_HEAP_BYTES) {
-        killWorker();
-    }
+    const lane = MAIN;
+    recycleIfLarge(lane);
     const manifest = await loadPluginWheelsManifest();
     const plugins = pluginsForCapability(manifest, claim.target_capability);
     const plans = plugins.length ? planPluginsInstall(manifest, plugins) : [];
-    const worker = await ensurePyodideWorker(opts.onLog);
+    const worker = await ensureLaneWorker(lane, opts.onLog);
     const reqId = nextReqId++;
-    const signal = currentSignal;
+    const signal = lane.currentSignal;
     const result = trackJob(new Promise<{status: string; outputs: Array<{name: string; bytes: Uint8Array}>}>((resolve, reject) => {
         let settled = false;
         const cleanup = () => {
@@ -993,10 +1093,10 @@ async function runCoreJobInSlot(claim: CoreJobClaimMessage, opts: CoreJobRunOpti
             settled = true;
             const cancelled = cancel.cancelling();
             cleanup();
-            if (kill) killWorker();
+            if (kill) killWorker(lane);
             reject(cancelled ? new JobCancelledError() : new Error(message));
         };
-        const cancel = watchCancel(worker, reqId, signal, () => fail("cancelled", true));
+        const cancel = watchCancel(lane, worker, reqId, signal, () => fail("cancelled", true));
         const onMessage = (e: MessageEvent<WorkerMessage>) => {
             const data = e.data;
             watchdog.hear(data);
@@ -1015,7 +1115,7 @@ async function runCoreJobInSlot(claim: CoreJobClaimMessage, opts: CoreJobRunOpti
             } else if (data.type === "core-result") {
                 settled = true;
                 cleanup();
-                if (typeof data.heap === "number") lastHeapBytes = data.heap;
+                if (typeof data.heap === "number") lane.lastHeapBytes = data.heap;
                 resolve({status: data.status, outputs: data.outputs});
             } else if (data.type === "error") {
                 fail(data.message, false);
@@ -1047,14 +1147,12 @@ export async function runProceduralEngineViaPyodide(
     doc: unknown,
     opts?: {onLog?: (msg: string) => void; lod?: "sim" | "detail"} & Cancellable,
 ): Promise<Uint8Array> {
-    return inJobSlot(opts?.signal, async () => {
-    if (workerPromise && lastHeapBytes > RECYCLE_HEAP_BYTES) {
-        killWorker();
-    }
+    return inJobSlot(MAIN, opts?.signal, async () => {
+    recycleIfLarge(MAIN);
     const plans = await pluginPlans(engineId);
     const worker = await ensurePyodideWorker(opts?.onLog);
     const reqId = nextReqId++;
-    const result = awaitWorkerResult(worker, reqId, opts?.onLog);
+    const result = awaitWorkerResult(MAIN, worker, reqId, opts?.onLog);
     worker.postMessage({
         type: "run-procedural-engine",
         reqId,
@@ -1081,16 +1179,14 @@ export async function runProceduralIoViaPyodide(
     payload: Record<string, unknown>,
     opts?: {onLog?: (msg: string) => void; engineId?: string | null; data?: Uint8Array | null} & Cancellable,
 ): Promise<Uint8Array> {
-    return inJobSlot(opts?.signal, async () => {
-    if (workerPromise && lastHeapBytes > RECYCLE_HEAP_BYTES) {
-        killWorker();
-    }
+    return inJobSlot(MAIN, opts?.signal, async () => {
+    recycleIfLarge(MAIN);
     const engineId = opts?.engineId ?? null;
     const plans = engineId ? await pluginPlans(engineId) : null;
     if (engineId && !plans) throw new Error(`No browser wheel registered in plugin-wheels-manifest.json for "${engineId}"`);
     const worker = await ensurePyodideWorker(opts?.onLog);
     const reqId = nextReqId++;
-    const result = awaitWorkerResult(worker, reqId, opts?.onLog);
+    const result = awaitWorkerResult(MAIN, worker, reqId, opts?.onLog);
     const data = opts?.data ?? null;
     worker.postMessage(
         {type: "run-procedural-io", reqId, action, payload: JSON.stringify(payload), engineId, plans, data},
@@ -1110,8 +1206,10 @@ export async function convertIfcViaPyodide(
 
 /** Tear down the worker. Useful for hot-reload during development. */
 export function shutdownPyodideWorker(): void {
-    if (!workerPromise) return;
-    workerPromise.then((w) => w.terminate()).catch(() => {});
-    workerPromise = null;
-    interruptView = null;
+    for (const lane of [MAIN, ...buildLanes]) {
+        if (!lane.workerPromise) continue;
+        lane.workerPromise.then((w) => w.terminate()).catch(() => {});
+        lane.workerPromise = null;
+        lane.interruptView = null;
+    }
 }

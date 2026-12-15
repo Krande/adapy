@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -47,6 +48,25 @@ _ISSUE_TOKEN_ENV_KEY = "audit.issue_target.token_env_name"
 #: The instance's public URL, for the deep links issues carry (``issue_report.PUBLIC_URL_SETTING``).
 _ISSUE_PUBLIC_URL_KEY = issue_report.PUBLIC_URL_SETTING
 _ISSUE_TARGET_KINDS: frozenset[str] = frozenset({"disabled", "github", "forgejo"})
+#: Debug bundles (``audit_bundle``): attach a zip with the failing input, the traces, the logs and
+#: the lead-up to each issue the bot opens or reopens. Off unless switched on; private repos only.
+_ISSUE_BUNDLE_KEY = "audit.issue_target.attach_bundle"
+_ISSUE_BUNDLE_MAX_MB_KEY = "audit.issue_target.bundle_max_mb"
+_BUNDLE_MAX_MB_LIMIT = 2000
+_TRUE = ("1", "true", "yes", "on")
+
+
+async def _bundle_settings(pool) -> tuple[bool, int]:
+    """``(attach bundles?, source cap in MB)`` from app_settings."""
+    from .. import audit_bundle
+
+    on = (await db_module.get_setting(pool, _ISSUE_BUNDLE_KEY) or "").strip().lower() in _TRUE
+    raw = (await db_module.get_setting(pool, _ISSUE_BUNDLE_MAX_MB_KEY) or "").strip()
+    try:
+        max_mb = int(raw) if raw else audit_bundle.DEFAULT_MAX_SOURCE_MB
+    except ValueError:
+        max_mb = audit_bundle.DEFAULT_MAX_SOURCE_MB
+    return on, min(max(max_mb, 1), _BUNDLE_MAX_MB_LIMIT)
 
 
 async def load_issue_target_config(pool) -> dict | None:
@@ -72,13 +92,70 @@ async def load_issue_target_config(pool) -> dict | None:
         )
         return None
     base_url = await db_module.get_setting(pool, _ISSUE_BASE_URL_KEY)
+    attach_bundle, bundle_max_mb = await _bundle_settings(pool)
     return {
         "kind": kind.strip().lower(),
         "repo": repo.strip(),
         "base_url": (base_url or "").strip() or None,
         "token": token,
         "token_env": token_env.strip(),
+        "attach_bundle": attach_bundle,
+        "bundle_max_mb": bundle_max_mb,
     }
+
+
+#: The transport feature a bundle job is submitted under: it is audit work, and needs a queue.
+_BUNDLE_FEATURE = "audit_conversion"
+
+
+async def bundle_attacher(cfg: dict, client, jobs):
+    """The sync's ``attach_bundle`` hook, or ``None`` with the reason: ``(hook, note)``.
+
+    The hook does no bundle work on this process: it submits an ``issue_bundle`` job
+    (``formats.issue_bundle``) and a worker builds the zip and uploads it. ``None`` when bundles
+    are off, when there is no job queue to hand them to, and whenever the forge does not confirm
+    the repository is private: a bundle carries the failing input file, which may be proprietary,
+    so an unknown answer counts as public (the worker asks again before it uploads)."""
+    from .. import audit_bundle, failure_capture
+    from ..job_transport import JobRequest
+
+    if not cfg.get("attach_bundle"):
+        return None, None
+    if jobs is None or not jobs.supports(_BUNDLE_FEATURE):
+        return None, "debug bundles skipped: no job queue to build them on"
+    try:
+        private = await client.repo_is_private()
+    except Exception as exc:  # noqa: BLE001 - the issues still go up, without bundles
+        return None, f"debug bundles skipped: could not tell whether {cfg['repo']} is private ({exc})"
+    if not private:
+        return None, f"debug bundles skipped: {cfg['repo']} is not a private repository"
+
+    async def attach(_forge, number: int, fp: str, ctx: dict, run: dict) -> None:
+        opts = audit_bundle.job_options(cfg=cfg, number=number, fp=fp, ctx=ctx, run=run)
+        submitted = await jobs.submit(
+            JobRequest(
+                source_key=f"_issue_bundles/{fp}",
+                target_format=audit_bundle.JOB_KIND,
+                scope=failure_capture.failure_scope(),
+                feature=_BUNDLE_FEATURE,
+                conversion_options=opts,
+                # Unique per job: a bundle job has no derived blob, and must never be served one.
+                derived_key=f"_derived/_issue_bundles/{fp}/{number}-{secrets.token_hex(6)}.json",
+            )
+        )
+        logger.info("issue-bot: bundle job %s queued for issue #%s (%s)", submitted.job_id, number, fp)
+
+    return attach, None
+
+
+def _bundle_note(summary: dict, skipped: str | None) -> str | None:
+    """What went wrong with debug bundles in a sync, for ``issue_bot_last_error``; ``None`` when
+    nothing did. Bundle trouble never fails a sync: the issues are what matter."""
+    parts = [skipped] if skipped else []
+    errs = summary.get("bundle_errors") or []
+    if errs:
+        parts.append(f"{len(errs)} bundle(s) failed: " + "; ".join(errs[:3]))
+    return " | ".join(parts) or None
 
 
 async def _public_base(pool) -> str | None:
@@ -103,6 +180,12 @@ def _storage_of(request: Request):
     """The app's storage, or ``None`` (a test app without one)."""
     rest = getattr(request.app.state, "rest", None)
     return getattr(rest, "storage", None)
+
+
+def _jobs_of(request: Request):
+    """The app's job transport, or ``None`` (a test app without one)."""
+    rest = getattr(request.app.state, "rest", None)
+    return getattr(rest, "jobs", None)
 
 
 #: How much of a job log is read for the root cause: its end, where the reason is.
@@ -141,9 +224,10 @@ def _issue_claims(pool, cfg: dict):
     return db_module.PgIssueClaims(pool, target=f"{cfg['kind']}:{base}:{cfg['repo']}")
 
 
-async def run_issue_bot_for(pool, run: dict, storage=None) -> None:
+async def run_issue_bot_for(pool, run: dict, storage=None, jobs=None) -> None:
     """Sync one finished audit run against the configured forge. ``storage`` lets the bot quote a
-    job log's tail where a failure's message names no reason.
+    job log's tail where a failure's message names no reason; ``jobs`` (the job transport) is where
+    a debug bundle job is submitted when bundles are on (:func:`bundle_attacher`).
 
     Stamps the run's ``issue_bot_status`` to a terminal value
     ('done' / 'skipped' / 'failed'). Catches and records every
@@ -204,8 +288,10 @@ async def run_issue_bot_for(pool, run: dict, storage=None) -> None:
         return
 
     summary: dict
+    bundle_skipped: str | None = None
     if failed:
         try:
+            attach, bundle_skipped = await bundle_attacher(cfg, client, jobs)
             summary = await audit_issue.sync_run_issues(
                 client,
                 run=run,
@@ -214,6 +300,7 @@ async def run_issue_bot_for(pool, run: dict, storage=None) -> None:
                 claims=_issue_claims(pool, cfg),
                 admin_link=await _admin_issues_link(pool),
                 public_url=await _public_base(pool),
+                attach_bundle=attach,
             )
         except Exception as exc:
             logger.exception("issue-bot: sync_run_issues failed")
@@ -266,19 +353,19 @@ async def run_issue_bot_for(pool, run: dict, storage=None) -> None:
         f"opened={summary['opened']} commented={summary['commented']} "
         f"reopened={summary.get('reopened', 0)} unique={summary['unique_failures']} "
         f"rechecked={len(rechecks)} suppressed={summary.get('suppressed', 0)} "
-        f"held_back={summary.get('held_back') or {}}"
+        f"held_back={summary.get('held_back') or {}} bundles={summary.get('bundles', 0)}"
     )
     acted = bool(failed or rechecks)
     await db_module.mark_audit_run_issue_bot(
         pool,
         run_id,
         status="done" if acted else "skipped",
-        error=None if acted else "no failures to report",
+        error=_bundle_note(summary, bundle_skipped) if acted else "no failures to report",
     )
     logger.info("issue-bot: synced run %s — %s", run_id, note)
 
 
-async def run_issue_bot_for_conversion(pool, row: dict, storage=None) -> None:
+async def run_issue_bot_for_conversion(pool, row: dict, storage=None, jobs=None) -> None:
     """Sync ONE user-driven failed conversion against the forge.
 
     Reuses :func:`sync_run_issues` with a 1-job list and a
@@ -330,7 +417,9 @@ async def run_issue_bot_for_conversion(pool, row: dict, storage=None) -> None:
         "id": f"audit-row-{audit_id}",
         "started_at": row.get("ts"),
     }
+    bundle_skipped: str | None = None
     try:
+        attach, bundle_skipped = await bundle_attacher(cfg, client, jobs)
         summary = await audit_issue.sync_run_issues(
             client,
             run=run_wrapper,
@@ -339,6 +428,7 @@ async def run_issue_bot_for_conversion(pool, row: dict, storage=None) -> None:
             claims=_issue_claims(pool, cfg),
             admin_link=await _admin_issues_link(pool),
             public_url=await _public_base(pool),
+            attach_bundle=attach,
         )
     except Exception as exc:
         logger.exception(
@@ -366,7 +456,7 @@ async def run_issue_bot_for_conversion(pool, row: dict, storage=None) -> None:
         pool,
         audit_id,
         status="done",
-        error=None,
+        error=_bundle_note(summary, bundle_skipped),
     )
     logger.info(
         "issue-bot: synced user conversion %s — opened=%d commented=%d",
@@ -389,6 +479,7 @@ async def admin_issue_target_get(request: Request) -> JSONResponse:
     # would disagree here — that's fine, the UI label is "as
     # seen by this API process".
     token_present = bool(token_env and os.environ.get(token_env))
+    attach_bundle, bundle_max_mb = await _bundle_settings(pool)
     return JSONResponse(
         {
             "kind": kind,
@@ -398,8 +489,28 @@ async def admin_issue_target_get(request: Request) -> JSONResponse:
             "token_present": token_present,
             "public_url": public_url,
             "public_url_env": issue_report.env_public_url(),
+            "attach_bundle": attach_bundle,
+            "bundle_max_mb": bundle_max_mb,
+            **await _repo_privacy(kind, repo, base_url, token_env, attach_bundle),
         }
     )
+
+
+async def _repo_privacy(kind: str, repo: str, base_url: str, token_env: str, attach_bundle: bool) -> dict:
+    """``{"repo_visibility": "private" | "public" | "unknown" | None, "repo_visibility_error"}``
+    for the panel: debug bundles upload only to a private repository, so the admin sees up front
+    whether they will. Asked only when bundles are on and the token is set (``None`` otherwise)."""
+    from .. import issue_client
+
+    token = os.environ.get(token_env) if token_env else None
+    if not attach_bundle or kind in ("", "disabled") or not repo or not token:
+        return {"repo_visibility": None, "repo_visibility_error": None}
+    try:
+        client = issue_client.build_client(kind, repo=repo, token=token, base_url=base_url or None)
+        private = await client.repo_is_private()
+    except Exception as exc:  # noqa: BLE001 - shown to the admin, never fatal
+        return {"repo_visibility": "unknown", "repo_visibility_error": str(exc)[:300]}
+    return {"repo_visibility": "private" if private else "public", "repo_visibility_error": None}
 
 
 @router.put("/audit/issue-target")
@@ -452,7 +563,21 @@ async def admin_issue_target_set(
     await db_module.set_setting(pool, _ISSUE_BASE_URL_KEY, base_url, updated_by=user.sub)
     await db_module.set_setting(pool, _ISSUE_TOKEN_ENV_KEY, token_env, updated_by=user.sub)
     await db_module.set_setting(pool, _ISSUE_PUBLIC_URL_KEY, public_url, updated_by=user.sub)
+    # Debug-bundle settings: only written when the body carries them, so an older client that
+    # does not know them leaves them as they were.
+    if "attach_bundle" in body:
+        on = bool(body.get("attach_bundle"))
+        await db_module.set_setting(pool, _ISSUE_BUNDLE_KEY, "true" if on else "false", updated_by=user.sub)
+    if body.get("bundle_max_mb") is not None:
+        try:
+            max_mb = int(body["bundle_max_mb"])
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="bundle_max_mb must be a whole number of MB")
+        if not 1 <= max_mb <= _BUNDLE_MAX_MB_LIMIT:
+            raise HTTPException(status_code=400, detail=f"bundle_max_mb must be 1 to {_BUNDLE_MAX_MB_LIMIT}")
+        await db_module.set_setting(pool, _ISSUE_BUNDLE_MAX_MB_KEY, str(max_mb), updated_by=user.sub)
     token_present = bool(token_env and os.environ.get(token_env))
+    attach_bundle, bundle_max_mb = await _bundle_settings(pool)
     return JSONResponse(
         {
             "kind": kind,
@@ -462,6 +587,9 @@ async def admin_issue_target_set(
             "token_present": token_present,
             "public_url": public_url,
             "public_url_env": issue_report.env_public_url(),
+            "attach_bundle": attach_bundle,
+            "bundle_max_mb": bundle_max_mb,
+            **await _repo_privacy(kind, repo, base_url, token_env, attach_bundle),
         }
     )
 
@@ -495,7 +623,7 @@ async def admin_audit_run_sync_issues(
     async def _kick() -> None:
         claimed = await db_module.claim_audit_run_for_issue_bot(pool)
         if claimed is not None:
-            await run_issue_bot_for(pool, claimed, _storage_of(request))
+            await run_issue_bot_for(pool, claimed, _storage_of(request), _jobs_of(request))
 
     background_tasks.add_task(_kick)
     return JSONResponse({"id": run_id, "status": "queued"}, status_code=202)
@@ -527,7 +655,7 @@ async def admin_audit_log_sync_issue(
     async def _kick() -> None:
         claimed = await db_module.claim_failed_conversion_for_issue_bot(pool)
         if claimed is not None:
-            await run_issue_bot_for_conversion(pool, claimed, _storage_of(request))
+            await run_issue_bot_for_conversion(pool, claimed, _storage_of(request), _jobs_of(request))
 
     background_tasks.add_task(_kick)
     return JSONResponse({"id": audit_id, "status": "queued"}, status_code=202)
@@ -581,6 +709,10 @@ async def start_issue_recheck(
     fingerprints' cells resolve to (``audit_issue.recheck_cells``), shared by every
     fingerprint with cells there, each fingerprint's cells recorded against its run.
 
+    A failing user/project row with no failure-corpus copy gets one first
+    (``failure_capture.capture_missing_for_recheck``, bounded per request), so a row that
+    failed before capture covered its path is re-run from the corpus rather than skipped.
+
     A fingerprint already being rechecked is left alone (``busy``); one with no cell that
     can be re-run is reported (``no_cells``) without a run. The returned ``skipped`` lists,
     per fingerprint, the cells that cannot be re-run and why."""
@@ -591,6 +723,9 @@ async def start_issue_recheck(
     while await db_module.backfill_audit_log_issue_fps(pool) > 0:
         pass
     busy = await db_module.pending_recheck_fps(pool, fps)
+    # Rows whose failure-time capture never happened get their copy now, shared budget for
+    # the whole request; the re-run still reads only the failure corpus.
+    capture_budget = failure_capture.RecheckCaptureBudget()
     runs: dict[tuple[str, str | None], dict] = {}
     skipped: dict[str, list[str]] = {}
     no_cells: list[str] = []
@@ -598,6 +733,7 @@ async def start_issue_recheck(
         if fp in busy:
             continue
         rows = await db_module.list_issue_fp_rows(pool, fp)
+        await failure_capture.capture_missing_for_recheck(ctx.storage, pool, db_module, rows, budget=capture_budget)
         groups, why = audit_issue.recheck_cells(rows, failure_slug=failure_capture.slug())
         if why:
             skipped[fp] = why
