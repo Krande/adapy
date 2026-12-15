@@ -28,6 +28,9 @@ from ada.plugins.external_models import (
 
 PYPROJECT = pathlib.Path(__file__).resolve().parents[2] / "pyproject.toml"
 
+#: The distribution names the package may be installed under.
+DIST_NAMES = ("ada-py", "ada-py-core")
+
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
@@ -41,10 +44,21 @@ def _clean(monkeypatch):
 
 
 def _declared_entry_points() -> list[importlib.metadata.EntryPoint]:
-    """The ``ada.plugins`` entry points pyproject.toml declares, as importlib.metadata would list
-    them for an installed dist (the checkout is on PYTHONPATH here, not installed)."""
-    group = tomllib.loads(PYPROJECT.read_text())["project"]["entry-points"][PLUGIN_ENTRY_POINT_GROUP]
-    return [importlib.metadata.EntryPoint(name, value, PLUGIN_ENTRY_POINT_GROUP) for name, value in group.items()]
+    """The ``ada.plugins`` entry points the package declares, as importlib.metadata lists them.
+
+    In a checkout they are read from pyproject.toml (the checkout is on PYTHONPATH, not
+    installed). Where the suite runs against the installed package, with no pyproject.toml beside
+    the tests, they are read from the installed distribution's metadata."""
+    if PYPROJECT.is_file():
+        group = tomllib.loads(PYPROJECT.read_text())["project"]["entry-points"][PLUGIN_ENTRY_POINT_GROUP]
+        return [importlib.metadata.EntryPoint(name, value, PLUGIN_ENTRY_POINT_GROUP) for name, value in group.items()]
+    for dist_name in DIST_NAMES:
+        try:
+            dist = importlib.metadata.distribution(dist_name)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        return [ep for ep in dist.entry_points if ep.group == PLUGIN_ENTRY_POINT_GROUP]
+    pytest.skip(f"no pyproject.toml at {PYPROJECT} and no installed distribution named any of {DIST_NAMES}")
 
 
 def _patch_entry_points(monkeypatch):
