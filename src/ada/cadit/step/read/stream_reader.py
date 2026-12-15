@@ -1998,6 +1998,11 @@ def stream_read_step(
         _log_skips(filepath, skipped)
         return
 
+    # The assembly records (NAUO / CDSR / ITEM_DEFINED_TRANSFORMATION) usually FOLLOW the
+    # solids they place, so the per-instance world transforms + product names come from a
+    # cheap structure-only pre-scan (see _scan_assembly_structure) rather than the pool.
+    tmap, prod_names = _scan_assembly_structure(filepath)
+
     pool: dict[int, _Rec] = {}
     resolver = _Resolver(pool)
     n_solids = 0
@@ -2013,11 +2018,11 @@ def stream_read_step(
 
             root = _ROOT_BUILDERS.get(etype)
             if root is not None:
-                name = _solid_name(args, n_solids)
+                name = _solid_name(args, n_solids, prod_names.get(inst_id))
                 geom = _try_resolve_root(resolver, name, root, args, tolerant=tolerant, skipped=skipped)
                 if geom is not None:
                     n_solids += 1
-                    yield Geometry(id=name, geometry=geom)
+                    yield from _yield_instances(name, geom, None, tmap.get(inst_id))
                 pool.clear()  # per-root clear: constant memory, bottom-up only
                 resolver.reset_cache()
                 continue
@@ -2655,3 +2660,156 @@ def _read_two_pass_lazy(filepath: Path, *, tolerant: bool, skipped, on_total=Non
     finally:
         pool.close()
         idx.close()
+
+
+# --------------------------------------------------------------------------- #
+# Assembly-structure pre-scan for the bounded-memory ``local_pool`` reader.
+#
+# The single-pass reader clears its entity pool at every solid, and the records that
+# place a solid in the world (NAUO / CONTEXT_DEPENDENT_SHAPE_REPRESENTATION /
+# ITEM_DEFINED_TRANSFORMATION, plus the representation contexts that carry per-rep length
+# units) are normally written AFTER the solids. So, before the main pass, a byte-level
+# scan collects just those records -- O(products + placed instances), never the B-rep
+# geometry -- and the very same ``_build_transform_map`` the two-pass readers use turns
+# them into per-solid world matrices + product names.
+#
+# Scan 1 finds the seed records by type (ABSR / SRR / CDSR / SDR) and the root solid ids.
+# Then closure scans pull in exactly what the seeds reference (rep_rel complexes, IDTs,
+# AXIS2_PLACEMENT_3D + their points, contexts + units, the product chain), following refs
+# selectively so the walk never descends into a solid's geometry. A record usually
+# references ids written after it (top-down writers) or just before it (bottom-up), so the
+# closure settles in one or two extra scans. Each scan reads the file in fixed chunks via
+# pread with C-level regex matching: no per-character Python loop, no mmap residency.
+# --------------------------------------------------------------------------- #
+_ASM_SEED_TYPES = (
+    "ADVANCED_BREP_SHAPE_REPRESENTATION",
+    "SHAPE_REPRESENTATION_RELATIONSHIP",
+    "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION",
+    "SHAPE_DEFINITION_REPRESENTATION",
+)
+_ASM_SCAN_CHUNK = 8 << 20
+_ASM_SCAN_OVERLAP = 4096  # > the longest statement head the regexes match
+_ASM_HEAD_RE = re.compile(rb"#(\d+)[ \t\r\n]*=")
+# Geometry builders the closure must not descend through (a placement only needs its
+# AXIS2_PLACEMENT_3D -> CARTESIAN_POINT / DIRECTION chain).
+_ASM_NO_FOLLOW = frozenset(_ROOT_BUILDERS) | (frozenset(_BUILDERS) - {"AXIS2_PLACEMENT_3D"})
+
+
+def _asm_seed_re():
+    kws = sorted(set(_ASM_SEED_TYPES) | set(_ROOT_BUILDERS), key=len, reverse=True)
+    alt = b"|".join(k.encode("ascii") for k in kws)
+    return re.compile(rb"#(\d+)[ \t\r\n]*=[ \t\r\n]*(" + alt + rb")[ \t\r\n]*\(")
+
+
+def _iter_chunk_matches(fd: int, file_size: int, pattern, chunk: int | None = None):
+    """Yield ``(match, absolute_offset_of_match)`` for every ``pattern`` match in the file,
+    reading fixed-size chunks with a small overlap so a statement head straddling a chunk
+    boundary is matched exactly once (in the window where it starts)."""
+    chunk = chunk or _ASM_SCAN_CHUNK
+    pos = 0
+    while pos < file_size:
+        buf = _pread(fd, chunk + _ASM_SCAN_OVERLAP, pos)
+        if not buf:
+            break
+        limit = chunk if len(buf) > chunk else len(buf)
+        for m in pattern.finditer(buf):
+            if m.start() >= limit:
+                break
+            yield m, pos + m.start()
+        pos += limit
+
+
+def _asm_follow_refs(rec: _Rec):
+    """The refs of a structure record the closure needs to resolve.
+
+    Representations (``NAME(name, (items...), context)``) contribute only their context:
+    their items are the solids themselves (or placements that the IDTs reference
+    directly). Geometry records are never followed, except a placement's points."""
+    if rec.type in _ASM_NO_FOLLOW:
+        return ()
+    args = rec.args
+    if rec.type != _COMPLEX and isinstance(args, list) and len(args) >= 3 and isinstance(args[1], (list, tuple)):
+        if rec.type.endswith("REPRESENTATION"):
+            for v in reversed(args):
+                if isinstance(v, _Ref):
+                    return (v.id,)
+            return ()
+    if rec.type == _COMPLEX and isinstance(args, dict):
+        return tuple(_iter_refs(list(args.values())))
+    return tuple(_iter_refs(args))
+
+
+def _scan_assembly_structure(filepath: Path):
+    """``(tmap, prod_names)`` for the bounded-memory reader -- identical to what the
+    two-pass readers compute with the full entity table (see ``_build_transform_map``),
+    but holding only the assembly-structure records. Never raises: an unreadable file or
+    structure just yields no transforms (every solid at its representation position)."""
+    try:
+        return _scan_assembly_structure_impl(filepath)
+    except Exception as ex:  # noqa: BLE001 - placement metadata must never break a read
+        logger.warning(f"stream_read_step: assembly-structure scan of {filepath.name} failed ({ex}); no transforms")
+        return {}, {}
+
+
+def _scan_assembly_structure_impl(filepath: Path):
+    import os
+
+    fd = os.open(str(filepath), os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    try:
+        file_size = os.fstat(fd).st_size
+        recs: dict[int, _Rec] = {}
+        root_ids: list[int] = []
+        by_type: dict[str, list[int]] = {t: [] for t in _ASM_SEED_TYPES}
+
+        def _take(rid: int, off: int) -> _Rec | None:
+            parsed = _parse_statement(_read_statement_pread(fd, off, file_size))
+            if parsed is None or parsed[0] != rid:
+                return None
+            rec = _Rec(parsed[1], parsed[2])
+            recs[rid] = rec
+            return rec
+
+        for m, off in _iter_chunk_matches(fd, file_size, _asm_seed_re()):
+            rid, kw = int(m.group(1)), m.group(2).decode("ascii")
+            if kw in _ROOT_BUILDERS:
+                root_ids.append(rid)
+            elif _take(rid, off) is not None:
+                by_type[kw].append(rid)
+
+        if not by_type["ADVANCED_BREP_SHAPE_REPRESENTATION"] or not root_ids:
+            return {}, {}  # no solid -> representation linkage: nothing to place or name
+
+        root_set = set(root_ids)
+        done = set(recs) | root_set
+        pending: set[int] = set()
+        for rec in recs.values():
+            pending.update(r for r in _asm_follow_refs(rec) if r not in done)
+        while pending:
+            found = 0
+            for m, off in _iter_chunk_matches(fd, file_size, _ASM_HEAD_RE):
+                rid = int(m.group(1))
+                if rid not in pending:
+                    continue
+                pending.discard(rid)
+                done.add(rid)
+                rec = _take(rid, off)
+                if rec is None:
+                    continue
+                found += 1
+                pending.update(r for r in _asm_follow_refs(rec) if r not in done)
+                if not pending:
+                    break
+            if not found:
+                break  # the rest are dangling references
+    finally:
+        os.close(fd)
+
+    return _build_transform_map(
+        recs.get,
+        root_ids,
+        by_type["CONTEXT_DEPENDENT_SHAPE_REPRESENTATION"],
+        by_type["SHAPE_REPRESENTATION_RELATIONSHIP"],
+        by_type["ADVANCED_BREP_SHAPE_REPRESENTATION"],
+        by_type["SHAPE_DEFINITION_REPRESENTATION"],
+        global_scale=detect_step_length_unit_scale(filepath),
+    )

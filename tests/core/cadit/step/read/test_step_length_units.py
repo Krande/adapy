@@ -65,8 +65,7 @@ def test_file_unit_read_to_metres(unit_files, reader, unit, shape_store_mode):
     ref = _bounds(ada.from_step(unit_files["m"], reader=reader))
     got = _bounds(ada.from_step(unit_files[unit], reader=reader))
     assert np.allclose(got, ref, rtol=1e-6, atol=1e-9), f"{reader}/{unit}: {got.tolist()} != {ref.tolist()}"
-    if reader != "stream":  # the bottom-up "stream" reader does not resolve assembly transforms
-        assert np.allclose(got, EXPECTED_BOUNDS, rtol=1e-6, atol=1e-9)
+    assert np.allclose(got, EXPECTED_BOUNDS, rtol=1e-6, atol=1e-9)
 
 
 @pytest.mark.parametrize("reader", READERS)
@@ -74,8 +73,7 @@ def test_metre_file_unchanged(unit_files, reader):
     _skip_unavailable(reader)
     a = ada.from_step(unit_files["m"], reader=reader)
     assert all(o.units == Units.M for o in a.get_all_physical_objects())
-    if reader != "stream":
-        assert np.allclose(_bounds(a), EXPECTED_BOUNDS, rtol=1e-6, atol=1e-9)
+    assert np.allclose(_bounds(a), EXPECTED_BOUNDS, rtol=1e-6, atol=1e-9)
 
 
 @pytest.mark.parametrize("reader", READERS)
@@ -215,3 +213,84 @@ def test_glb_conversions_in_metres(unit_files, unit, tmp_path):
     for label, glb in (("worker", worker), ("browser", browser)):
         got = _glb_bounds(glb, tmp_path)
         assert np.allclose(got, EXPECTED_BOUNDS, rtol=1e-5, atol=1e-6), f"{label}/{unit}: {got.tolist()}"
+
+
+# --------------------------------------------------------------------------- #
+# reader="stream" (the bottom-up, constant-memory local_pool reader) places each
+# solid through the assembly structure, like the two-pass and native readers.
+# --------------------------------------------------------------------------- #
+NESTED_FILE = "step_nested_asm_mm.stp"
+# The nested fixture is the millimetre model with its sub-assembly rotated (local z onto
+# world x, local x onto world z) and translated by (0.5, -0.25, 1.0) m: two levels of
+# non-identity ITEM_DEFINED_TRANSFORMATIONs above each placed box2 instance.
+NESTED_BOUNDS = np.array([[0.0, -4.55, -1.1], [3.4, 2.0, 4.0]])
+
+
+def _solid_bounds(a: ada.Assembly) -> list[np.ndarray]:
+    """World bounds (metres) of every solid (all its placed instances), sorted."""
+    bounds = [np.asarray(a.to_trimesh_scene(filter_by_guids=[o.guid]).bounds) for o in a.get_all_physical_objects()]
+    return sorted(bounds, key=lambda b: tuple(np.round(b.ravel(), 6)))
+
+
+@pytest.mark.parametrize("fname", [*UNIT_FILES.values(), NESTED_FILE])
+@pytest.mark.parametrize("other", ["auto", "native", "occ"])
+def test_stream_reader_applies_assembly_transforms(example_files, fname, other):
+    _skip_unavailable(other)
+    path = example_files / "step_files" / "length_units" / fname
+    stream, ref_asm = ada.from_step(path, reader="stream"), ada.from_step(path, reader=other)
+    assert np.allclose(_bounds(stream), _bounds(ref_asm), rtol=1e-6, atol=1e-6)
+    if other == "occ":
+        return  # OCAF yields one shape per placed instance; the whole-model bounds above suffice
+    got, ref = _solid_bounds(stream), _solid_bounds(ref_asm)
+    assert len(got) == len(ref) == 3  # box, extrusion, box2 (placed twice)
+    for g, r in zip(got, ref):
+        assert np.allclose(g, r, rtol=1e-6, atol=1e-6), f"{fname}: {g.tolist()} != {r.tolist()} ({other})"
+
+
+def test_stream_reader_nested_assembly_bounds(example_files):
+    path = example_files / "step_files" / "length_units" / NESTED_FILE
+    assert np.allclose(_bounds(ada.from_step(path, reader="stream")), NESTED_BOUNDS, rtol=1e-6, atol=1e-9)
+
+
+@pytest.mark.parametrize("fname", [*UNIT_FILES.values(), NESTED_FILE])
+def test_iter_from_step_stream_transforms(example_files, fname):
+    """``iter_from_step(reader="stream")`` yields the same per-solid names, instance transforms
+    and assembly paths as the two-pass pure-Python reader."""
+    path = example_files / "step_files" / "length_units" / fname
+    stream = list(ada.iter_from_step(path, reader="stream"))
+    two_pass = list(ada.iter_from_step(path, reader="tolerant"))
+    assert [g.id for g in stream] == [g.id for g in two_pass]
+    assert any(g.transforms for g in stream)
+    for s, t in zip(stream, two_pass):
+        assert (s.transforms is None) == (t.transforms is None), s.id
+        if s.transforms is not None:
+            assert len(s.transforms) == len(t.transforms), s.id
+            assert all(np.allclose(a, b, atol=1e-12) for a, b in zip(s.transforms, t.transforms)), s.id
+        assert s.instance_paths == t.instance_paths, s.id
+    box2 = [g for g in stream if g.id == "box2"]
+    assert len(box2) == 1 and len(box2[0].transforms) == 2  # one solid, two placed instances
+
+
+def test_stream_structure_scan_never_descends_into_geometry(example_files):
+    """The pre-scan holds only the assembly-structure records, never B-rep entities."""
+    from ada.cadit.step.read import stream_reader
+
+    taken = []
+    real = stream_reader._parse_statement
+
+    def spy(stmt):
+        parsed = real(stmt)
+        if parsed is not None:
+            taken.append(parsed[1])
+        return parsed
+
+    path = example_files / "step_files" / "length_units" / NESTED_FILE
+    stream_reader._parse_statement = spy
+    try:
+        tmap, names = stream_reader._scan_assembly_structure(path)
+    finally:
+        stream_reader._parse_statement = real
+    ((mats, _paths),) = tmap.values()  # only box2 is placed off-identity: twice
+    assert len(mats) == 2 and names
+    geometry = {"ADVANCED_FACE", "CLOSED_SHELL", "EDGE_CURVE", "VERTEX_POINT", "MANIFOLD_SOLID_BREP", "PLANE"}
+    assert taken and not geometry.intersection(taken)
