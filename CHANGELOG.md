@@ -1,6 +1,29 @@
 # CHANGELOG
 
 
+## v0.202.4 (2026-12-14)
+
+### Bug Fixes
+
+- **rest**: Apply the job gates in local mode, and retry the queue connect with a readiness endpoint
+  ([#669](https://github.com/Krande/adapy/pull/669),
+  [`8c8396b`](https://github.com/Krande/adapy/commit/8c8396baa5992296fc29f8bf2098d68a23b282ee))
+
+
+## v0.202.3 (2026-12-14)
+
+### Bug Fixes
+
+- **rest**: Compare-and-set job updates, non-blocking local queue waits, and safe wsock client
+  removal ([#668](https://github.com/Krande/adapy/pull/668),
+  [`216e832`](https://github.com/Krande/adapy/commit/216e8325f4fccef266c5a0bbe03f5fb39dca8e8a))
+
+### Chores
+
+- Tidy comment wording and fix CI scope paths ([#667](https://github.com/Krande/adapy/pull/667),
+  [`4884806`](https://github.com/Krande/adapy/commit/48848064575951c79b4e3610d31f038267d22258))
+
+
 ## v0.202.2 (2026-12-13)
 
 ### Bug Fixes
