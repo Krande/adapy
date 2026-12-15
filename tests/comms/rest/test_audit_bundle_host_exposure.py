@@ -12,7 +12,9 @@ import types
 import httpx
 import pytest
 
-from ada.comms.rest import audit_bundle, audit_issue, host_exposure, issue_client
+from ada.comms.rest import audit_bundle, audit_issue
+from ada.comms.rest import db as db_module
+from ada.comms.rest import host_exposure, issue_client
 from ada.comms.rest.audit_issue import LocalIssueClaims, issue_body, sync_run_issues
 from ada.comms.rest.host_exposure import (
     INTERNAL,
@@ -465,3 +467,70 @@ def test_panel_reports_whether_bundles_will_upload(monkeypatch, exposure, answer
     assert "split-horizon" in out["host_exposure_caveat"]
     if exposure == INTERNAL:
         assert out["host_addresses"] == answer and out["host_internal"] is allowed
+
+
+def test_panel_visibility_error_is_a_fixed_message_with_an_error_id(monkeypatch):
+    """A failing visibility check shows a message chosen by HTTP status plus an error id; the
+    exception's text (URLs, response bodies) goes to the log only."""
+
+    class _Failing:
+        base_url = f"https://{HOST}/api/v1"
+
+        async def repo_is_private(self):
+            raise issue_client.IssueClientError(
+                f"GET https://{HOST}/api/v1/repos/o/r → 401", status=401, body="secret body"
+            )
+
+    monkeypatch.setattr(issue_client, "build_client", lambda *a, **k: _Failing())
+    monkeypatch.setenv("ADA_TEST_ISSUE_TOKEN", "t")
+    out = asyncio.run(
+        admin_audit_perf._repo_privacy(
+            "forgejo", REPO, f"https://{HOST}/api/v1", "ADA_TEST_ISSUE_TOKEN", True, INTERNET
+        )
+    )
+    assert out["repo_visibility"] == "unknown" and out["bundle_allowed"] is False
+    assert out["repo_visibility_error"].startswith("the forge refused the token (HTTP 401) (error id ")
+    assert HOST not in out["repo_visibility_error"] and "secret" not in out["repo_visibility_error"]
+
+
+@pytest.mark.parametrize(
+    "body,detail",
+    [
+        ({"base_url": "https://user:pw@git.example.internal/api/v1"}, "base_url must be scheme://host"),
+        ({"base_url": "http://forge.example.com/api/v1"}, "base_url must use https"),
+        ({"base_url": "https://git.example.internal/api/v1#x"}, "base_url must be scheme://host"),
+        ({"repo": "o/r/../x"}, "repo must be 'owner/name'"),
+    ],
+)
+def test_issue_target_put_refuses_what_the_client_would_refuse(monkeypatch, body, detail):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    written = []
+
+    async def set_setting(pool, key, value, updated_by=None):
+        written.append(key)
+
+    monkeypatch.setattr(db_module, "set_setting", set_setting)
+    payload = {
+        "kind": "forgejo",
+        "repo": REPO,
+        "base_url": f"https://{HOST}/api/v1",
+        "token_env_name": "ADA_TEST_ISSUE_TOKEN",
+        **body,
+    }
+
+    class _Req:
+        app = SimpleNamespace(state=SimpleNamespace(db_pool=object()))
+
+        async def body(self):
+            return b"x"
+
+        async def json(self):
+            return payload
+
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(admin_audit_perf.admin_issue_target_set(_Req(), SimpleNamespace(sub="admin")))
+    assert e.value.status_code == 400 and e.value.detail.startswith(detail)
+    assert written == [], "nothing is saved"

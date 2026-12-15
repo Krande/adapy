@@ -26,7 +26,7 @@ from ada.core.file_system import new_temp_path
 
 from .. import auth as auth_module
 from .. import db as db_module
-from .. import failure_capture, host_exposure, issue_report
+from .. import failure_capture, host_exposure, issue_client, issue_report
 from ..auth import User
 from ..scope import Scope
 from .deps import RestContext, require_pool, rest_context
@@ -250,7 +250,7 @@ async def run_issue_bot_for(pool, run: dict, storage=None, jobs=None) -> None:
     ('done' / 'skipped' / 'failed'). Catches and records every
     exception so a single bad run can't kill the poller.
     """
-    from .. import audit_issue, issue_client
+    from .. import audit_issue
 
     run_id = run["id"]
     # An issue recheck run (``trigger='issue-recheck'``) also carries the fingerprints it
@@ -394,7 +394,7 @@ async def run_issue_bot_for_conversion(pool, row: dict, storage=None, jobs=None)
 
     An environment or input failure is held back: marked ``skipped`` with the class, never posted.
     """
-    from .. import audit_issue, issue_client
+    from .. import audit_issue
 
     audit_id = int(row["id"])
     cls, why = audit_issue.classify_failure(row)
@@ -525,7 +525,6 @@ async def _repo_privacy(
     ``host_internal`` / ``host_addresses`` / ``host_check_error`` (the DNS check, run only for a
     public repository whose host is marked internal-only). Asked only when bundles are on and the
     token is set (all ``None`` otherwise)."""
-    from .. import issue_client
 
     out: dict = {
         "repo_visibility": None,
@@ -545,7 +544,17 @@ async def _repo_privacy(
         client = issue_client.build_client(kind, repo=repo, token=token, base_url=base_url or None)
         private = await client.repo_is_private()
     except Exception as exc:  # noqa: BLE001 - shown to the admin, never fatal
-        out.update(repo_visibility="unknown", repo_visibility_error=str(exc)[:300], bundle_allowed=False)
+        # The panel gets a fixed message (by HTTP status) and an error id; the exception's text is
+        # logged under that id, never returned.
+        error_id = secrets.token_hex(6)
+        logger.warning("issue-target: repository visibility check failed (error id %s): %s", error_id, exc)
+        status = exc.status if isinstance(exc, issue_client.IssueClientError) else None
+        message = _VISIBILITY_ERRORS.get(status, "the forge could not be asked")
+        out.update(
+            repo_visibility="unknown",
+            repo_visibility_error=f"{message} (error id {error_id})",
+            bundle_allowed=False,
+        )
         out["bundle_reason"] = f"could not tell whether {repo} is private"
         return out
     out["repo_visibility"] = "private" if private else "public"
@@ -565,6 +574,15 @@ async def _repo_privacy(
             host_check_error=dest.host_check.reason or None,
         )
     return out
+
+
+#: What the panel says when the repository visibility check fails, by the forge's HTTP status.
+_VISIBILITY_ERRORS = {
+    401: "the forge refused the token (HTTP 401)",
+    403: "the token may not read the repository (HTTP 403)",
+    404: "the repository was not found (HTTP 404)",
+    None: "the forge could not be asked (configuration or network error)",
+}
 
 
 @router.put("/audit/issue-target")
@@ -600,11 +618,16 @@ async def admin_issue_target_set(
     if public_url and not public_url.startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="public_url must be an http(s) URL")
     if kind != "disabled":
-        if not repo or "/" not in repo:
+        if not repo or issue_client.repo_problem(repo):
             raise HTTPException(
                 status_code=400,
-                detail="repo must be 'owner/name' when kind is not disabled",
+                detail="repo must be 'owner/name' (letters, digits, '_', '.', '-') when kind is not disabled",
             )
+        # The forge base URL is where the server sends requests (with the token): checked here,
+        # and again by the client before any request (see ``issue_client.base_url_problem``).
+        problem = issue_client.base_url_problem(base_url) if base_url else None
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
         if kind == "forgejo" and not base_url:
             raise HTTPException(
                 status_code=400,
@@ -737,7 +760,6 @@ _FP_RE = re.compile(r"^[0-9a-f]{16}$")
 
 
 def _forge_client(cfg: dict):
-    from .. import issue_client
 
     return issue_client.build_client(cfg["kind"], repo=cfg["repo"], token=cfg["token"], base_url=cfg["base_url"])
 

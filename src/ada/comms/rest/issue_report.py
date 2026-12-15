@@ -63,6 +63,22 @@ ASSET_NAMES = (SCREENSHOT_NAME, SEQUENCE_NAME, RECORD_NAME)
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
+#: Every field a report may be refused for, in the dialog's order. The route answers a refusal with
+#: names from this list only, never with the exception's own text.
+REPORT_FIELDS = (
+    "summary",
+    "what_happened",
+    "expected",
+    "steps",
+    "trail",
+    "console_errors",
+    "env",
+    "model",
+    "screenshot",
+    "sequence",
+)
+
+
 class ReportRejected(ValueError):
     """A report that does not carry the minimum information, or carries something malformed.
     ``fields`` names what is missing, for the dialog to point at."""
@@ -253,9 +269,12 @@ def _sequence_meta(text: str) -> dict:
 
 # ── Redaction ────────────────────────────────────────────────────────────────────────────────────
 
-# A URL's query string: where presigned object-store links carry their credential id, signature and
-# expiry. The URL's path stays (it says which file), the query does not.
-_URL_QUERY = re.compile(r"(https?://[^\s?#'\"<>]+)\?[^\s'\"<>)]*")
+#: The longest text :func:`redact` reads; the rest is dropped, marked. Error texts and tracebacks
+#: are far shorter: the cap only bounds the work on a hostile one.
+REDACT_MAX_CHARS = 200_000
+_URL_SCHEMES = ("https://", "http://")
+#: Characters that end a URL in running text (and so its host + path part).
+_URL_END = frozenset(" \t\r\n\f\v'\"<>")
 # Credentials in any other shape: bearer tokens, ``token=``/``signature=`` pairs, AWS-style keys.
 _SECRET_PAIRS = re.compile(
     r"(?i)\b(x-amz-[a-z-]+|signature|token|access[_-]?token|api[_-]?key|password|secret|credential)=([^\s&'\"<>]+)"
@@ -269,9 +288,49 @@ def redact(text: str | None) -> str:
     link it failed on, signature included."""
     if not text:
         return ""
-    out = _URL_QUERY.sub(r"\1?<redacted>", text)
+    if len(text) > REDACT_MAX_CHARS:
+        text = text[:REDACT_MAX_CHARS] + "\n[... truncated]"
+    out = _redact_url_queries(text)
     out = _SECRET_PAIRS.sub(lambda m: f"{m.group(1)}=<redacted>", out)
     return _BEARER.sub("Bearer <redacted>", out)
+
+
+def _redact_url_queries(text: str) -> str:
+    """``text`` with the query string of every ``http(s)://`` URL replaced by ``<redacted>``: where
+    presigned object-store links carry their credential id, signature and expiry. The URL's path
+    stays (it says which file), the query does not.
+
+    A single left-to-right scan (no regular expression): each character is looked at a bounded
+    number of times, whatever the input."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    lower = text.lower()
+    # The next match of each scheme, found again only once the scan has passed it: every search
+    # moves forward, so the whole text is searched about once per scheme.
+    nxt = [lower.find(s) for s in _URL_SCHEMES]
+    while i < n:
+        for k, scheme in enumerate(_URL_SCHEMES):
+            if 0 <= nxt[k] < i:
+                nxt[k] = lower.find(scheme, i)
+        found = [(p, len(_URL_SCHEMES[k])) for k, p in enumerate(nxt) if p >= 0]
+        if not found:
+            out.append(text[i:])
+            break
+        start, scheme_len = min(found)
+        j = start + scheme_len
+        # Host + path: up to whitespace, a quote, ``<``/``>``, ``?`` or ``#``.
+        while j < n and text[j] not in _URL_END and text[j] not in "?#":
+            j += 1
+        if j < n and text[j] == "?" and j > start + scheme_len:
+            out.append(text[i:j] + "?<redacted>")
+            # The query: up to whitespace, a quote, ``<``/``>`` or ``)``.
+            j += 1
+            while j < n and text[j] not in _URL_END and text[j] != ")":
+                j += 1
+        else:
+            out.append(text[i:j])
+        i = j
+    return "".join(out)
 
 
 # ── The forge issue ──────────────────────────────────────────────────────────────────────────────
@@ -426,6 +485,7 @@ __all__ = [
     "ASSET_NAMES",
     "REPORT_LABEL",
     "ReportFacts",
+    "REPORT_FIELDS",
     "ReportRejected",
     "ValidReport",
     "asset_key",

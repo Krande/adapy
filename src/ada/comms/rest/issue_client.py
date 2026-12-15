@@ -32,8 +32,11 @@ can log a single line and mark the run ``issue_bot_status='failed'``.
 
 from __future__ import annotations
 
+import ipaddress
+import re
 from dataclasses import dataclass
 from typing import AsyncIterator, Iterable, Protocol
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -106,6 +109,95 @@ class GitForgeClient(Protocol):
     async def upload_bundle(self, number: int, *, name: str, data: bytes) -> str: ...
 
 
+# ── URL validation ─────────────────────────────────────────────────
+#
+# The forge base URL and the repository come from the admin's settings, and every request URL is
+# built from them, so both are checked before any client is made (and when the admin saves them):
+# a base URL is ``scheme://host[:port][/path]`` and nothing else, a repository is ``owner/name``.
+# Request URLs are the checked base joined with fixed path templates whose variable segments are
+# URL-quoted; an absolute URL taken from a forge response is only followed on the base's own origin
+# (or, for api.github.com, its uploads host).
+
+#: ``scheme://host[:port][/path]``: no user info, query or fragment; the host a DNS name, an IPv4
+#: literal or a bracketed IPv6 literal. Every quantifier is over a character class that the next
+#: token cannot start with, so the match is linear.
+_BASE_URL_RE = re.compile(
+    r"(?i)https?://(?:[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){0,30}|\[[0-9a-f:.]{2,45}\])(?::[0-9]{1,5})?"
+    r"(?:/[a-z0-9._~-]{0,100}){0,20}/?"
+)
+#: ``owner/name`` as both forges allow them.
+_REPO_RE = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
+#: Host suffixes of names that only resolve inside a private network: plain ``http://`` is accepted
+#: for these (and for single-label names and non-public IP literals), ``https://`` everywhere else.
+_INTERNAL_SUFFIXES = (".internal", ".local", ".lan", ".home.arpa", ".localdomain")
+#: Hosts a forge response may point an upload at besides the base URL's own host.
+_UPLOAD_HOSTS = {"api.github.com": ("uploads.github.com",)}
+
+
+def _is_internal_host(host: str) -> bool:
+    """A host plain ``http`` may be used for: loopback, a private / link-local / CGNAT IP literal,
+    ``localhost``, a single-label name or a name under a private-use suffix."""
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:
+        pass
+    return host == "localhost" or "." not in host or host.endswith(_INTERNAL_SUFFIXES)
+
+
+def base_url_problem(base_url: str) -> str | None:
+    """What is wrong with ``base_url`` (a forge API root), or ``None`` when it is acceptable:
+    ``scheme://host[:port][/path]``, ``https`` unless the host is internal
+    (see :func:`_is_internal_host`)."""
+    raw = (base_url or "").strip()
+    if not _BASE_URL_RE.fullmatch(raw):
+        return "base_url must be scheme://host[:port][/path] (http or https; no user info, query or fragment)"
+    try:
+        parts = urlsplit(raw)
+        host = (parts.hostname or "").lower()
+        port = parts.port
+    except ValueError:
+        return "base_url has an invalid host or port"
+    if not host:
+        return "base_url has no host"
+    if port is not None and not 0 < port < 65536:
+        return "base_url has an invalid port"
+    if any(seg in (".", "..") for seg in parts.path.split("/")):
+        return "base_url path must not contain '.' or '..' segments"
+    if parts.scheme.lower() != "https" and not _is_internal_host(host):
+        return "base_url must use https (plain http only for internal hosts)"
+    return None
+
+
+def validate_base_url(base_url: str) -> str:
+    """``base_url`` checked (:func:`base_url_problem`) and without a trailing ``/``, or
+    :class:`ValueError`."""
+    problem = base_url_problem(base_url)
+    if problem:
+        raise ValueError(problem)
+    return base_url.strip().rstrip("/")
+
+
+def repo_problem(repo: str) -> str | None:
+    """What is wrong with ``repo`` as ``owner/name``, or ``None``."""
+    raw = (repo or "").strip()
+    if not _REPO_RE.fullmatch(raw) or any(p in (".", "..") for p in raw.split("/")):
+        return "repo must be 'owner/name' (letters, digits, '_', '.', '-')"
+    return None
+
+
+def validate_repo(repo: str) -> str:
+    """``repo`` checked as ``owner/name`` (:func:`repo_problem`), or :class:`ValueError`."""
+    problem = repo_problem(repo)
+    if problem:
+        raise ValueError(f"{problem}: {repo!r}")
+    return repo.strip()
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parts = urlsplit(url)
+    return parts.scheme.lower(), (parts.hostname or "").lower(), parts.port
+
+
 # ── Base implementation (shared by GitHub + Forgejo) ───────────────
 
 
@@ -121,12 +213,18 @@ class _BaseClient:
         token: str,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
-        if "/" not in repo:
-            raise ValueError(
-                f"repo {repo!r} must be 'owner/name'",
-            )
-        self._base = base_url.rstrip("/")
+        base = validate_base_url(base_url)
+        repo = validate_repo(repo)
+        # The checks again, in the shape CodeQL recognises as a request-forgery barrier: the URL
+        # and the repository every request is built from are the values that matched.
+        if not _BASE_URL_RE.fullmatch(base):
+            raise ValueError("invalid forge base_url")
+        if not _REPO_RE.fullmatch(repo):
+            raise ValueError(f"invalid repo {repo!r}")
+        self._base = base
         self._repo = repo
+        scheme, host, port = _origin(self._base)
+        self._origins = {(scheme, h, port) for h in (host, *_UPLOAD_HOSTS.get(host, ()))}
         self._token = token
         # 15 s is generous enough that a slow forge doesn't trip us,
         # tight enough that a stalled call doesn't pin the poller.
@@ -142,12 +240,32 @@ class _BaseClient:
     def _headers(self) -> dict[str, str]:
         raise NotImplementedError
 
-    def _issues_url(self, *suffix: str) -> str:
+    def _issues_url(self, *suffix: str | int) -> str:
         return self._repo_url("issues", *suffix)
 
-    def _repo_url(self, *suffix: str) -> str:
-        parts = (self._base, "repos", self._repo, *suffix)
-        return "/".join(p.strip("/") for p in parts)
+    def _repo_url(self, *suffix: str | int) -> str:
+        """``{base}/repos/{owner}/{name}/{suffix...}``: every variable segment URL-quoted (a ``/``
+        in one cannot add a path level), an issue number formatted as an integer."""
+        owner, name = self._repo.split("/", 1)
+        segments = [quote(owner, safe=""), quote(name, safe="")]
+        for part in suffix:
+            if isinstance(part, int) and not isinstance(part, bool):
+                segments.append(str(int(part)))
+            else:
+                segments.append(quote(str(part), safe=""))
+        return f"{self._base}/repos/" + "/".join(segments)
+
+    def _same_origin(self, url: str) -> str:
+        """``url`` (taken from a forge response) if it is on the base URL's origin (or a known
+        upload host of it), else :class:`IssueClientError`: a response never points the client at
+        another server."""
+        try:
+            origin = _origin(url)
+        except ValueError as exc:
+            raise IssueClientError(f"refusing malformed URL from the forge: {url[:200]!r}") from exc
+        if origin not in self._origins:
+            raise IssueClientError(f"refusing URL from the forge on another origin: {url[:200]!r}")
+        return url
 
     async def _request(
         self,
@@ -214,7 +332,7 @@ class _BaseClient:
         """One issue by number -- unlike the label search, never behind a fresh write.
         A missing issue raises :class:`IssueClientError` with ``status`` 404 (410 on a
         forge that reports deletions as gone)."""
-        r = await self._request("GET", self._issues_url(str(number)))
+        r = await self._request("GET", self._issues_url(int(number)))
         return _parse_issue(r.json())
 
     async def create_issue(
@@ -235,14 +353,14 @@ class _BaseClient:
     async def comment_issue(self, number: int, *, body: str) -> None:
         await self._request(
             "POST",
-            self._issues_url(str(number), "comments"),
+            self._issues_url(int(number), "comments"),
             json={"body": body},
         )
 
     async def update_issue_body(self, number: int, *, body: str) -> None:
         await self._request(
             "PATCH",
-            self._issues_url(str(number)),
+            self._issues_url(int(number)),
             json={"body": body},
         )
 
@@ -254,7 +372,7 @@ class _BaseClient:
             raise ValueError(f"issue state must be 'open' or 'closed', not {state!r}")
         await self._request(
             "PATCH",
-            self._issues_url(str(number)),
+            self._issues_url(int(number)),
             json={"state": state},
         )
 
@@ -263,7 +381,7 @@ class _BaseClient:
         forges): how an issue opened under an older fingerprint takes the current one's label."""
         await self._request(
             "POST",
-            self._issues_url(str(number), "labels"),
+            self._issues_url(int(number), "labels"),
             json={"labels": list(labels)},
         )
 
@@ -364,6 +482,7 @@ class GitHubClient(_BaseClient):
         upload_url = (release.get("upload_url") or "").split("{", 1)[0]
         if not upload_url:
             raise IssueClientError("bundle release has no upload_url")
+        upload_url = self._same_origin(upload_url)
         r = await self._request(
             "POST",
             upload_url,
@@ -531,7 +650,7 @@ class ForgejoClient(_BaseClient):
         """``POST .../issues/{n}/labels`` with label ids (older Forgejo/Gitea reject names)."""
         await self._request(
             "POST",
-            self._issues_url(str(number), "labels"),
+            self._issues_url(int(number), "labels"),
             json={"labels": await self._label_ids_for(labels)},
         )
 
@@ -542,7 +661,7 @@ class ForgejoClient(_BaseClient):
         size (Forgejo allows zips by default)."""
         r = await self._request(
             "POST",
-            self._issues_url(str(number), "assets"),
+            self._issues_url(int(number), "assets"),
             params={"name": name},
             files={"attachment": (name, data, "application/zip")},
             timeout=_UPLOAD_TIMEOUT,
@@ -569,6 +688,7 @@ def build_client(
     sees a useful diagnostic in the UI.
     """
     k = kind.strip().lower()
+    repo = validate_repo(repo)
     if k == "github":
         return GitHubClient(
             repo=repo,
@@ -593,6 +713,10 @@ __all__ = [
     "IssueRef",
     "IssueClientError",
     "build_client",
+    "base_url_problem",
+    "repo_problem",
+    "validate_base_url",
+    "validate_repo",
 ]
 
 
