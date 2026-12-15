@@ -2241,7 +2241,14 @@ class AdacppBackend:
             raise ValueError("extrude: the profile is not a planar face")
         if abs(abs(float(np.dot(n, v))) / length - 1.0) < 1e-9:
             fn = self._native("extrude", "extrude_face_along_normal")
-            c0 = np.asarray([float(c) for c in self.center_of_mass(profile)])
+            # the face's level along v from a vertex: adacpp's centre of mass of some holed planar
+            # faces comes back as the origin, which picked the wrong side (and raised)
+            vp = self.vertex_points(profile)
+            c0 = (
+                np.asarray([float(c) for c in vp[0]])
+                if len(vp)
+                else np.asarray([float(c) for c in self.center_of_mass(profile)])
+            )
             for t in (length, -length):
                 solid = fn(profile, t)
                 if self.solids(solid):
