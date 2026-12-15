@@ -9,6 +9,7 @@
  * not inherit the last one's history, selection or view.
  */
 
+import {useBuilderOpenViewStore} from "@/state/builderOpenViewStore";
 import {ProceduralCommitConflictError, capabilities} from "@/services/capabilities";
 import type {ProceduralDoc} from "@/services/viewerApi";
 import {activeShellMode} from "@/layout/shellModes";
@@ -128,6 +129,20 @@ export interface DocumentSlice {
   commit: () => Promise<boolean>;
 }
 
+
+/**
+ * The view a freshly opened model starts in: its topology, cells shown. In a UI without modes (the
+ * classic one) side by side as well, so a compile shows the simulation model beside the topology
+ * it came from; a UI with modes has a mode of its own for the compiled model.
+ */
+export function openViewState() {
+  return {
+    repMode: "topology" as const,
+    cellsVisible: true,
+    superimpose: false,
+    sideBySide: activeShellMode() === null && useBuilderOpenViewStore.getState().sideBySide,
+  };
+}
 export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) => {
   const withHistory = makeWithHistory(set);
   return {
@@ -220,10 +235,7 @@ export const createDocumentSlice: CellBuilderSlice<DocumentSlice> = (set, get) =
         // = superimpose||sideBySide, i.e. false) taints the next open: the reopened
         // model shows repMode "topology" but with its cells still hidden (empty
         // view) until a repMode toggle re-runs setCellsVisible(true).
-        repMode: "topology",
-        cellsVisible: true,
-        superimpose: false,
-        sideBySide: false,
+        ...openViewState(),
       });
       // Center the new model from its own cells — resets any translation left
       // over from a previously-open model, so fit-all (Shift+A) and empty-space

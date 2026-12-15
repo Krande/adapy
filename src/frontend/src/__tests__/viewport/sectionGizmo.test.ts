@@ -13,6 +13,7 @@ import {
     gizmoAxisColors,
     gizmoGeometry,
     gizmoHandleMatrix,
+    nearestPlaneBorder,
     handleDrawOrder,
     handleView,
 } from "@/viewport/native/sectionGizmo";
@@ -213,4 +214,45 @@ test("useSectionStore defaults section cut caps to enabled with geometry colour"
     assert.equal(useSectionStore.getState().capUseGeometryColor, false);
     s.setCapsVisible(true);
     s.setCapUseGeometryColor(true);
+});
+
+test("a click picks the plane whose border is nearest, within reach, and skips sides behind the camera", () => {
+    const square = (x: number, y: number, s: number) => [{x, y}, {x: x + s, y}, {x: x + s, y: y + s}, {x, y: y + s}];
+    const planes = [
+        {id: "a", corners: square(0, 0, 100)},
+        {id: "b", corners: square(50, 50, 100)},
+    ];
+    assert.equal(nearestPlaneBorder({x: 100, y: 20}, planes, 10), "a");
+    assert.equal(nearestPlaneBorder({x: 148, y: 120}, planes, 10), "b");
+    // Inside both, far from any border: nothing.
+    assert.equal(nearestPlaneBorder({x: 75, y: 75}, planes, 10), null);
+    // A corner behind the camera leaves out its two sides.
+    const behind = [{id: "c", corners: [null, {x: 100, y: 0}, {x: 100, y: 100}, {x: 0, y: 100}]}];
+    assert.equal(nearestPlaneBorder({x: 50, y: 2}, behind, 10), null);
+    assert.equal(nearestPlaneBorder({x: 99, y: 50}, behind, 10), "c");
+});
+
+test("turning a plane on gives it the gizmo; turning the active one off or removing it hands it to the newest plane still on", () => {
+    const s = useSectionStore;
+    s.getState().clearAll();
+    try {
+        s.getState().addPlane("x");
+        s.getState().addPlane("y");
+        const [x, y] = s.getState().planes.map((p) => p.id);
+        assert.equal(s.getState().activeId, y);
+        s.getState().toggle(y);
+        assert.equal(s.getState().activeId, x);
+        s.getState().toggle(y);
+        assert.equal(s.getState().activeId, y);
+        s.getState().setActive(x);
+        s.getState().toggle(y);
+        assert.equal(s.getState().activeId, x, "turning another plane off leaves the gizmo where it is");
+        s.getState().toggle(y);
+        s.getState().removePlane(y);
+        assert.equal(s.getState().activeId, x);
+        s.getState().toggle(x);
+        assert.equal(s.getState().activeId, null);
+    } finally {
+        s.getState().clearAll();
+    }
 });

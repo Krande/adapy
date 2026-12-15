@@ -33,6 +33,10 @@ export const sectionPlaneSlices: {get: () => unknown; set: (value: unknown) => v
 const recorded = (kind: ViewerActionKind, fn: () => void, coalesce?: string): void =>
     recordViewerAction(kind, fn, {slices: sectionPlaneSlices, coalesce});
 
+/** The newest plane that is on: where the gizmo goes when the plane it was on is turned off or removed. */
+const lastEnabled = (planes: SectionPlane[]): string | null =>
+    [...planes].reverse().find((p) => p.enabled)?.id ?? null;
+
 let _seq = 0;
 const nextId = () => `sp_${++_seq}`;
 
@@ -79,12 +83,18 @@ export const useSectionStore = create<SectionState>((set) => ({
             };
         })),
     removePlane: (id) => recorded("plane-remove", () =>
-        set((s) => ({
-            planes: s.planes.filter((p) => p.id !== id),
-            activeId: s.activeId === id ? null : s.activeId,
-        }))),
+        set((s) => {
+            const planes = s.planes.filter((p) => p.id !== id);
+            return {planes, activeId: s.activeId === id ? lastEnabled(planes) : s.activeId};
+        })),
+    // A plane turned on takes the gizmo; the active one turned off hands it to the newest plane still on,
+    // so the gizmo is never left on a plane that is not drawn while another is.
     toggle: (id) => recorded("plane-edit", () =>
-        set((s) => ({planes: s.planes.map((p) => (p.id === id ? {...p, enabled: !p.enabled} : p))}))),
+        set((s) => {
+            const planes = s.planes.map((p) => (p.id === id ? {...p, enabled: !p.enabled} : p));
+            const on = planes.find((p) => p.id === id)?.enabled ?? false;
+            return {planes, activeId: on ? id : s.activeId === id ? lastEnabled(planes) : s.activeId};
+        })),
     setConstant: (id, constant) => recorded("plane-edit", () =>
         set((s) => ({planes: s.planes.map((p) => (p.id === id ? {...p, constant} : p))})), `plane-move:${id}`),
     flip: (id) => recorded("plane-edit", () =>

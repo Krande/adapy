@@ -19,6 +19,8 @@ const unit = (a: V3): V3 => {
 // Linear RGB. The plane is a neutral slate, so that only the handle carries the axis colour.
 const PLANE: V3 = [0.16, 0.30, 0.48];
 const PLANE_INACTIVE: V3 = [0.20, 0.24, 0.30];
+/** An inactive plane under the pointer: a click on its border makes it the one the handle is on. */
+const PLANE_PICK: V3 = [0.42, 0.62, 0.92];
 const DRAG: V3 = [0.95, 0.50, 0.04];
 const HUB: V3 = [0.72, 0.75, 0.79];
 const HALO: V3 = [0.012, 0.016, 0.024];
@@ -26,6 +28,7 @@ const HALO: V3 = [0.012, 0.016, 0.024];
 const FILL_OPACITY = 0.05;
 const FILL_OPACITY_HOT = 0.09;
 const FILL_OPACITY_INACTIVE = 0.025;
+const FILL_OPACITY_PICK = 0.07;
 
 /** The handle in CSS pixels, along its axis and across it. */
 const HANDLE = {reach: 62, head: 17, headRadius: 5.5, shaftRadius: 1.5, hub: 2.5, hubRadius: 7, halo: 1} as const;
@@ -239,6 +242,30 @@ export function dragAlongArrow(dx: number, dy: number, base: {x: number; y: numb
     return squared < 1 ? 0 : ((dx * ax + dy * ay) / squared) * length;
 }
 
+type Px = {x: number; y: number};
+
+/**
+ * The plane whose border on screen is nearest to `p`, if one is within `maxPx`: what a click there makes
+ * active. Each plane's corners go round its border; a null corner (behind the camera) leaves out the
+ * two sides that meet at it.
+ */
+export function nearestPlaneBorder(p: Px, planes: readonly {id: string; corners: readonly (Px | null)[]}[], maxPx: number): string | null {
+    let best: string | null = null;
+    let bestDistance = maxPx;
+    for (const {id, corners} of planes) {
+        for (let i = 0; i < corners.length; i++) {
+            const a = corners[i], b = corners[(i + 1) % corners.length];
+            if (!a || !b) continue;
+            const d = distanceToSegment(p, a, b);
+            if (d <= bestDistance) {
+                bestDistance = d;
+                best = id;
+            }
+        }
+    }
+    return best;
+}
+
 function distanceToSegment(p: {x: number; y: number}, a: {x: number; y: number}, b: {x: number; y: number}): number {
     const abx = b.x - a.x, aby = b.y - a.y;
     const t = Math.max(0, Math.min(1, ((p.x - a.x) * abx + (p.y - a.y) * aby) / (abx * abx + aby * aby || 1)));
@@ -265,14 +292,20 @@ export function bindSectionGizmo(scene: NativeScene): () => void {
     /** The active plane, and the arrow's length in the world as it is drawn now (0 while out of sight). */
     let shown: {plane: SectionPlane; geometry: GizmoGeometry; length: number} | null = null;
     let hovered = false;
+    /** The inactive plane whose border the pointer is on, which a click makes active. */
+    let pickable: string | null = null;
+    /** Where each drawn plane's border is, for finding the one under the pointer. */
+    const borders = new Map<string, GizmoGeometry>();
     let dragging = false;
+    /** A frame that sets the cursor again after other tools have set theirs for a move. */
+    let reassert = 0;
     let epoch = scene.sceneEpoch;
     let prevCursor = "";
     let cursorApplied = false;
 
     const input = scene.elements?.input ?? null;
 
-    const setCursor = (value: "" | "grab" | "grabbing"): void => {
+    const setCursor = (value: "" | "grab" | "grabbing" | "pointer"): void => {
         if (!input) return;
         if (value) {
             if (!cursorApplied) {
@@ -299,6 +332,8 @@ export function bindSectionGizmo(scene: NativeScene): () => void {
     const dropAll = (releaseQuads: boolean): void => {
         for (const v of visuals.values()) dropVisual(v, releaseQuads);
         visuals.clear();
+        borders.clear();
+        pickable = null;
         if (handle) {
             for (const layer of [...handle.parts, ...handle.halos]) layer.remove();
             handle = null;
@@ -407,6 +442,8 @@ export function bindSectionGizmo(scene: NativeScene): () => void {
         }
 
         shown = null;
+        borders.clear();
+        if (pickable !== null && (pickable === activeId || !keepIds.has(pickable))) pickable = null;
         const hot = dragging || hovered;
         for (const plane of enabled) {
             const active = plane.id === activeId;
@@ -418,8 +455,9 @@ export function bindSectionGizmo(scene: NativeScene): () => void {
                 visuals.set(plane.id, v);
             }
 
-            const color = !active ? PLANE_INACTIVE : dragging ? DRAG : PLANE;
-            const opacity = !active ? FILL_OPACITY_INACTIVE : hot ? FILL_OPACITY_HOT : FILL_OPACITY;
+            const picking = plane.id === pickable;
+            const color = !active ? (picking ? PLANE_PICK : PLANE_INACTIVE) : dragging ? DRAG : PLANE;
+            const opacity = !active ? (picking ? FILL_OPACITY_PICK : FILL_OPACITY_INACTIVE) : hot ? FILL_OPACITY_HOT : FILL_OPACITY;
             if (v.quad !== null) {
                 scene.setQuad(v.quad, NO_TEXTURE, g.planeMatrix, opacity, InstanceFlag.DepthOffset, color, active ? 11 : 10);
             } else if (v.fillFallback) {
@@ -431,6 +469,7 @@ export function bindSectionGizmo(scene: NativeScene): () => void {
             v.border.setColor(color);
 
             if (active) shown = {plane, geometry: g, length: 0};
+            else borders.set(plane.id, g);
         }
 
         if (shown) {
@@ -455,18 +494,40 @@ export function bindSectionGizmo(scene: NativeScene): () => void {
         return distanceToSegment({x: clientX, y: clientY}, tail, tip) <= GRAB_PX ? {base, tip} : null;
     };
 
+    /** The inactive plane whose border is under the pointer, if the handle is not. */
+    const hitBorder = (clientX: number, clientY: number): string | null => {
+        if (!borders.size) return null;
+        const planes = [...borders].map(([id, g]) => ({
+            id,
+            corners: ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as const).map(([a, b]) =>
+                scene.worldToClient(add(add(g.base, g.u, a * g.halfU), g.v, b * g.halfV))),
+        }));
+        return nearestPlaneBorder({x: clientX, y: clientY}, planes, GRAB_PX);
+    };
+
     const onPointerMove = (e: PointerEvent): void => {
         if (dragging || e.buttons !== 0) return;
         const nextHover = hitHandle(e.clientX, e.clientY) !== null;
-        if (nextHover !== hovered) {
+        const nextPickable = nextHover ? null : hitBorder(e.clientX, e.clientY);
+        if (nextHover !== hovered || nextPickable !== pickable) {
             hovered = nextHover;
-            setCursor(hovered ? "grab" : "");
+            pickable = nextPickable;
+            setCursor(hovered ? "grab" : pickable ? "pointer" : "");
             sync();
+        }
+        // Other tools on the viewport set the cursor on every move too (the cell builder clears it where it
+        // has nothing under the pointer), after this listener: put it back once they are done.
+        if ((hovered || pickable) && !reassert) {
+            reassert = requestAnimationFrame(() => {
+                reassert = 0;
+                if (!dragging && (hovered || pickable)) setCursor(hovered ? "grab" : "pointer");
+            });
         }
     };
     const onPointerLeave = (): void => {
-        if (!dragging && hovered) {
+        if (!dragging && (hovered || pickable)) {
             hovered = false;
+            pickable = null;
             setCursor("");
             sync();
         }
@@ -487,9 +548,18 @@ export function bindSectionGizmo(scene: NativeScene): () => void {
     // A press on the handle takes the drag; any other press passes through to earlier interceptors or the camera.
     const before = scene.dragInterceptor;
     const intercept = (e: PointerEvent): ((move: PointerEvent) => void) | null => {
-        if (!shown || e.button !== 0) return before?.(e) ?? null;
+        if (e.button !== 0) return before?.(e) ?? null;
         const hit = hitHandle(e.clientX, e.clientY);
-        if (!hit) return before?.(e) ?? null;
+        if (!hit || !shown) {
+            // A press on another plane's border makes that plane the one the handle is on, and is taken:
+            // it does not also pick or turn the view.
+            const picked = hitBorder(e.clientX, e.clientY);
+            if (!picked) return before?.(e) ?? null;
+            pickable = null;
+            setCursor("");
+            useSectionStore.getState().setActive(picked);
+            return () => {};
+        }
         const {plane, length} = shown;
         const from = {x: e.clientX, y: e.clientY};
         dragging = true;
@@ -517,6 +587,7 @@ export function bindSectionGizmo(scene: NativeScene): () => void {
             input.removeEventListener("pointerup", onPointerUp);
             input.removeEventListener("pointercancel", onPointerUp);
         }
+        if (reassert) cancelAnimationFrame(reassert);
         setCursor("");
         if (scene.dragInterceptor === intercept) scene.dragInterceptor = before;
         dropAll(true);
