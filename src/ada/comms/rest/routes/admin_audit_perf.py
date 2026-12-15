@@ -709,6 +709,10 @@ async def start_issue_recheck(
     fingerprints' cells resolve to (``audit_issue.recheck_cells``), shared by every
     fingerprint with cells there, each fingerprint's cells recorded against its run.
 
+    A failing user/project row with no failure-corpus copy gets one first
+    (``failure_capture.capture_missing_for_recheck``, bounded per request), so a row that
+    failed before capture covered its path is re-run from the corpus rather than skipped.
+
     A fingerprint already being rechecked is left alone (``busy``); one with no cell that
     can be re-run is reported (``no_cells``) without a run. The returned ``skipped`` lists,
     per fingerprint, the cells that cannot be re-run and why."""
@@ -719,6 +723,9 @@ async def start_issue_recheck(
     while await db_module.backfill_audit_log_issue_fps(pool) > 0:
         pass
     busy = await db_module.pending_recheck_fps(pool, fps)
+    # Rows whose failure-time capture never happened get their copy now, shared budget for
+    # the whole request; the re-run still reads only the failure corpus.
+    capture_budget = failure_capture.RecheckCaptureBudget()
     runs: dict[tuple[str, str | None], dict] = {}
     skipped: dict[str, list[str]] = {}
     no_cells: list[str] = []
@@ -726,6 +733,7 @@ async def start_issue_recheck(
         if fp in busy:
             continue
         rows = await db_module.list_issue_fp_rows(pool, fp)
+        await failure_capture.capture_missing_for_recheck(ctx.storage, pool, db_module, rows, budget=capture_budget)
         groups, why = audit_issue.recheck_cells(rows, failure_slug=failure_capture.slug())
         if why:
             skipped[fp] = why

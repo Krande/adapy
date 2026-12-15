@@ -11,6 +11,21 @@ already in the admin scope picker, so this adds no authorization surface.
 Keys are content-addressed on the source's storage identity, so identical bytes
 are stored once however many rows point at them — ``failure_key`` is a pointer,
 and nothing here may delete a blob another row still references.
+
+Two entry points take a copy:
+
+* **at failure time** -- every funnel that writes a failed terminal status calls
+  :func:`capture` (an insert that already knows scope/key) or
+  :func:`capture_if_failed` (a patch by job id: the queue worker, the in-process
+  local runner, browser claims, in-browser conversions and the job status-report
+  route) and stores the returned key as the row's ``failure_key``;
+* **on demand, at recheck** -- a row that predates capture, or that failed while
+  capture was off or through a funnel that once skipped it, has no copy. Before
+  the issue recheck resolves its cells, :func:`capture_missing_for_recheck` tries
+  the same copy now, from the row's original scope/key, and persists the key on
+  the row. The user's scope is only read (head + server-side copy), exactly as at
+  failure time; the re-run itself still runs from the corpus copy. A source that
+  is gone by then is flagged so the recheck can say so instead of "no copy".
 """
 
 from __future__ import annotations
@@ -151,29 +166,41 @@ async def _ensure_corpus_row(pool, db_module) -> None:
     _ensured_slugs.add(name)
 
 
+class _SourceGone(Exception):
+    """The source was not there to copy -- distinct from a copy that failed."""
+
+
 async def capture(storage, pool, db_module, *, scope: Scope, key: str, action: str | None = None) -> str | None:
     """Copy ``scope/key`` into the failure corpus; return the destination key.
 
     ``None`` when disabled, ineligible, already gone, or on any error. Never
     raises — losing the copy beats losing the audit row it belongs to.
     """
-    if not should_capture(scope.kind, key, action):
-        return None
+    dst_key, _gone = await _attempt(storage, pool, db_module, scope=scope, key=key, action=action)
+    return dst_key
+
+
+async def _attempt(storage, pool, db_module, *, scope: Scope, key: str, action: str | None) -> tuple[str | None, bool]:
+    """:func:`capture`, also saying whether a ``None`` means the source is gone."""
+    if storage is None or not should_capture(scope.kind, key, action):
+        return None, False
     try:
-        return await asyncio.wait_for(_capture(storage, pool, db_module, scope, key), timeout=timeout_s())
+        return await asyncio.wait_for(_capture(storage, pool, db_module, scope, key), timeout=timeout_s()), False
+    except _SourceGone:
+        return None, True
     except asyncio.TimeoutError:
         logger.warning("failure capture: timed out copying %s from %s", key, scope.prefix())
-        return None
+        return None, False
     except Exception:
         logger.exception("failure capture: could not preserve %s from %s", key, scope.prefix())
-        return None
+        return None, False
 
 
-async def _capture(storage, pool, db_module, scope: Scope, key: str) -> str | None:
+async def _capture(storage, pool, db_module, scope: Scope, key: str) -> str:
     head = await storage.head(scope, key)
     if head is None:
         logger.info("failure capture: %s in %s is already gone", key, scope.prefix())
-        return None
+        raise _SourceGone(key)
 
     dst_scope = failure_scope()
     dst_key = destination_key(head, scope, key)
@@ -207,5 +234,137 @@ async def capture_for_job(storage, pool, db_module, job_id: str) -> str | None:
     kind, key, action = row.get("scope_kind"), row.get("key"), row.get("action")
     if not should_capture(kind, key, action):
         return None
-    scope = Scope.shared() if kind == "shared" else Scope(kind=kind, id=row.get("scope_id"))
-    return await capture(storage, pool, db_module, scope=scope, key=key, action=action)
+    return await capture(storage, pool, db_module, scope=_row_scope(row), key=key, action=action)
+
+
+def _row_scope(row: dict) -> Scope:
+    kind = row.get("scope_kind")
+    return Scope.shared() if kind == "shared" else Scope(kind=kind, id=row.get("scope_id"))
+
+
+async def capture_if_failed(storage, pool, db_module, job_id: str, status: str | None) -> str | None:
+    """The one hook for every funnel that patches a job's row with its terminal status.
+
+    Returns the ``failure_key`` to pass to ``update_audit_by_job``: ``None`` unless
+    ``status`` is a failure (:func:`is_failure` -- ``error`` and ``failed`` alike) and
+    the copy was taken. Never raises.
+    """
+    if not is_failure(status) or storage is None or pool is None:
+        return None
+    try:
+        return await capture_for_job(storage, pool, db_module, job_id)
+    except Exception:  # noqa: BLE001 -- capture_for_job does not raise; this keeps the promise if it ever does
+        logger.exception("failure capture: unexpected error for job %s", job_id)
+        return None
+
+
+# ── on demand, at issue recheck ───────────────────────────────────────────
+
+#: Most copies one recheck request attempts. Each is bounded by :func:`timeout_s`,
+#: and they run a few at a time under one overall deadline, so a recheck of a
+#: fingerprint with hundreds of copy-less rows cannot hold the request for ever.
+RECHECK_CAPTURE_LIMIT = 25
+_RECHECK_CAPTURE_CONCURRENCY = 4
+
+#: Row flags :func:`capture_missing_for_recheck` sets for ``audit_issue.recheck_cells``.
+SOURCE_GONE = "source_gone"
+CAPTURE_DEFERRED = "capture_deferred"
+
+
+class RecheckCaptureBudget:
+    """How many on-demand copies one recheck request may still attempt (shared by its fingerprints)."""
+
+    def __init__(self, limit: int = RECHECK_CAPTURE_LIMIT) -> None:
+        self.remaining = limit
+
+
+def _needs_recheck_capture(row: dict) -> bool:
+    kind = (row.get("scope_kind") or "").strip()
+    pool = row.get("worker_pool")
+    if row.get("failure_key") or kind == "shared" or kind not in CAPTURED_SCOPE_KINDS:
+        return False  # already preserved, re-run in place, or frozen (corpus)
+    if isinstance(pool, str) and pool.strip().lower() == "wasm":
+        return False  # the server cannot re-run a browser-engine failure, copy or not
+    if row.get("status") is not None and not is_failure(row.get("status")):
+        return False
+    return should_capture(kind, row.get("key"), row.get("action"))
+
+
+async def capture_missing_for_recheck(
+    storage, pool, db_module, rows: list[dict], *, budget: RecheckCaptureBudget | None = None
+) -> int:
+    """Take, now, the copy failure-time capture never took, for the rows a recheck resolves.
+
+    For each failing row in a user/project scope with no ``failure_key`` (shared rows are
+    re-run in place and are left alone), copy its source from the row's original
+    scope/key exactly as :func:`capture` would have at failure time, persist the key on
+    the row (``db.set_audit_failure_key``) and set ``row["failure_key"]`` so
+    ``recheck_cells`` re-runs the corpus copy. A source that is no longer there marks the
+    row ``SOURCE_GONE``; a row the budget or deadline did not reach marks
+    ``CAPTURE_DEFERRED``. Rows are mutated in place; returns the number of rows that
+    gained a key. Never raises.
+    """
+    if not enabled() or storage is None:
+        return 0
+    budget = budget or RecheckCaptureBudget()
+    # One attempt per distinct source: a systematic failure has many rows per file.
+    by_source: dict[tuple, list[dict]] = {}
+    for r in rows:
+        if _needs_recheck_capture(r):
+            by_source.setdefault((r.get("scope_kind"), r.get("scope_id"), r.get("key"), r.get("action")), []).append(r)
+    if not by_source:
+        return 0
+
+    sources = list(by_source)
+    attempt, deferred = sources[: max(0, budget.remaining)], sources[max(0, budget.remaining) :]
+    budget.remaining -= len(attempt)
+    sem = asyncio.Semaphore(_RECHECK_CAPTURE_CONCURRENCY)
+
+    async def _one(source: tuple) -> tuple[str | None, bool]:
+        kind, scope_id, key, action = source
+        async with sem:
+            return await _attempt(
+                storage,
+                pool,
+                db_module,
+                scope=_row_scope({"scope_kind": kind, "scope_id": scope_id}),
+                key=key,
+                action=action,
+            )
+
+    tasks = {asyncio.ensure_future(_one(src)): src for src in attempt}
+    gained = 0
+    if tasks:
+        # Every copy is bounded already; this bounds the batch, queueing included.
+        rounds = -(-len(tasks) // _RECHECK_CAPTURE_CONCURRENCY)
+        done, pending = await asyncio.wait(tasks, timeout=timeout_s() * rounds + 1.0)
+        for t in pending:
+            t.cancel()
+            deferred.append(tasks[t])
+        for t in done:
+            src = tasks[t]
+            try:
+                dst_key, gone = t.result()
+            except Exception:  # noqa: BLE001 -- _attempt does not raise; belt and braces
+                dst_key, gone = None, False
+            for r in by_source[src]:
+                if dst_key:
+                    r["failure_key"] = dst_key
+                    gained += 1
+                    await _persist_failure_key(pool, db_module, r, dst_key)
+                elif gone:
+                    r[SOURCE_GONE] = True
+    for src in deferred:
+        for r in by_source[src]:
+            r[CAPTURE_DEFERRED] = True
+    return gained
+
+
+async def _persist_failure_key(pool, db_module, row: dict, dst_key: str) -> None:
+    audit_id = row.get("id")
+    if pool is None or audit_id is None:
+        return
+    try:
+        await db_module.set_audit_failure_key(pool, audit_id, dst_key)
+    except Exception:  # noqa: BLE001 -- the recheck can still use the key it holds
+        logger.exception("failure capture: could not record failure_key on audit row %s", audit_id)

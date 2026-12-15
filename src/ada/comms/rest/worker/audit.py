@@ -217,9 +217,7 @@ async def _audit_done(
     # the blob, and a user-scope source can be deleted at any time. Resolved from
     # the row rather than the call site so every error path is covered by this one
     # hook. Best-effort and deduplicated; None when disabled or ineligible.
-    failure_key = None
-    if status == "error" and state._WORKER_STORAGE is not None:
-        failure_key = await failure_capture.capture_for_job(state._WORKER_STORAGE, db_pool, db_module, job_id)
+    failure_key = await failure_capture.capture_if_failed(state._WORKER_STORAGE, db_pool, db_module, job_id, status)
     try:
         await db_module.update_audit_by_job(
             db_pool,

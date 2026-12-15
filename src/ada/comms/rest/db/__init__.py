@@ -116,6 +116,7 @@ from .audit_log import (
     insert_audit,
     mark_audit_running,
     reset_audit_cell_for_rerun,
+    set_audit_failure_key,
     update_audit_by_job,
 )
 from .audit_queries import _RELATIVE_BOUND as _RELATIVE_BOUND  # noqa: F401
@@ -366,6 +367,7 @@ __all__ = [
     "extend_audit_by_job",
     "get_audit_owner_by_job",
     "mark_audit_running",
+    "set_audit_failure_key",
     "update_audit_by_job",
     "reset_audit_cell_for_rerun",
     "active_audit_summary",

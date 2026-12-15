@@ -923,3 +923,15 @@ def test_issue_client_rejects_an_unknown_state():
 
 # Touch the module so unused-import lint passes don't drop it.
 _ = audit_issue
+
+
+def test_recheck_cells_says_when_the_source_is_gone_rather_than_uncopied():
+    gone = _row("user", "u1", "deleted.sin", target="fea_artefacts")
+    gone["source_gone"] = True
+    deferred = _row("user", "u1", "later.sin", target="fea_artefacts")
+    deferred["capture_deferred"] = True
+    groups, skipped = recheck_cells([gone, deferred, _row("user", "u1", "plain.sin")], failure_slug="failures")
+    assert groups == {}
+    assert sum("source no longer exists in its user scope" in s for s in skipped) == 1
+    assert sum("capture limit hit" in s for s in skipped) == 1
+    assert sum(s.endswith("no preserved copy of its user-scope source") for s in skipped) == 1
