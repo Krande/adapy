@@ -134,6 +134,11 @@ class _BaseClient:
         # Tests hand in an ``httpx.MockTransport``; production uses the default one.
         self._transport = transport
 
+    @property
+    def base_url(self) -> str:
+        """The forge API root this client talks to (``host_exposure`` checks its host)."""
+        return self._base
+
     def _headers(self) -> dict[str, str]:
         raise NotImplementedError
 
