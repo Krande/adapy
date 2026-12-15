@@ -1153,7 +1153,13 @@ async function ensureOpenpyxl() {
 // export (ada.topo_model.wasm_io.run): the procedural stack, the engine's plugin when
 // a baked wheel registers it (plans), openpyxl for a workbook, ifcopenshell for IFC.
 // Returns bytes: the file, or the UTF-8 JSON answer of import_xlsx / propose_relocations.
-async function runProceduralIo(action, payloadJson, data, engineId, plans) {
+//
+// The Python call is one synchronous run (building the model, writing the XML, packing the
+// workspace) that holds the event loop, so no heartbeat can speak for it: wasm_io.run reports
+// each stage through _pio_progress (a "progress" message for the request), and the page's
+// watchdog hears those. Without them a large model's export was silent for the whole run and
+// was killed as hung after JOB_INACTIVITY_MS.
+async function runProceduralIo(reqId, action, payloadJson, data, engineId, plans) {
     await ensureProceduralStack();
     if (Array.isArray(plans) && plans.length > 0) {
         await ensurePluginPlans(engineId, plans);
@@ -1174,18 +1180,22 @@ async function runProceduralIo(action, payloadJson, data, engineId, plans) {
     pyodide.globals.set("_pio_payload", payloadJson);
     pyodide.globals.set("_pio_in_path", inPath);
     pyodide.globals.set("_pio_out_path", outPath);
+    pyodide.globals.set("_pio_progress", conversionProgress(reqId));
     try {
-        await pyodide.runPythonAsync(`${BLOB_OUT_PY}
+        await pyodide.runPythonAsync(`${PROGRESS_KW_PY}${BLOB_OUT_PY}
 import ada.topo_model.wasm_io as _pio
 with open(_pio_in_path, "rb") as _pio_f:
     _pio_bytes = _pio_f.read()
-_blob_out(_pio.run(_pio_action, _pio_payload, _pio_bytes or None), _pio_out_path)
+_blob_out(
+    _pio.run(_pio_action, _pio_payload, _pio_bytes or None, **_wc_progress_kw(_pio.run, _pio_progress)),
+    _pio_out_path,
+)
 `);
         return takeStagedBlob(pyodide.FS, outPath);
     } finally {
         try { pyodide.FS.unlink(inPath); } catch (_) { /* fine */ }
         try { pyodide.FS.unlink(outPath); } catch (_) { /* fine */ }
-        for (const g of ["_pio_action", "_pio_payload", "_pio_in_path", "_pio_out_path", "_pio_bytes", "_pio_f"]) {
+        for (const g of ["_pio_action", "_pio_payload", "_pio_in_path", "_pio_out_path", "_pio_progress", "_pio_bytes", "_pio_f"]) {
             try { pyodide.globals.delete(g); } catch (_) { /* fine */ }
         }
     }
@@ -2795,7 +2805,7 @@ async function handleMessage(e) {
         const reqId = data.reqId;
         try {
             const bytes = await withRuntimeDeps(
-                () => runProceduralIo(data.action, data.payload, data.data, data.engineId, data.plans),
+                () => runProceduralIo(reqId, data.action, data.payload, data.data, data.engineId, data.plans),
                 onDemandFor(reqId),
             );
             let heap = 0;

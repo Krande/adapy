@@ -154,6 +154,90 @@ async def audit_log_history_for_cell(
     ]
 
 
+async def audit_rows_for_bundle(pool: asyncpg.Pool, ids: list[int]) -> list[dict]:
+    """The failing audit rows a debug bundle is built from, in ``ids`` order: everything
+    ``audit_bundle.build_bundle`` reads. The issue bot hands a bundle job only the ids (a queue
+    message is no place for tracebacks); the worker reads the rows back here."""
+    if not ids:
+        return []
+    rows = await pool.fetch(
+        """
+        SELECT id, ts, scope_kind, scope_id, action, key, target_format, status, error,
+               traceback, log_key, failure_key, worker_image_tag, convert_meta
+        FROM audit_log
+        WHERE id = ANY($1::bigint[])
+        """,
+        [int(i) for i in ids],
+    )
+    by_id = {
+        r["id"]: {
+            "id": r["id"],
+            "ts": r["ts"].isoformat() if r["ts"] else None,
+            "scope_kind": r["scope_kind"],
+            "scope_id": r["scope_id"],
+            "action": r["action"],
+            "key": r["key"],
+            "target_format": r["target_format"],
+            "status": r["status"],
+            "error": r["error"],
+            "traceback": r["traceback"],
+            "log_key": r["log_key"],
+            "failure_key": r["failure_key"],
+            "worker_image_tag": r["worker_image_tag"],
+            "convert_meta": _loads_jsonb(r["convert_meta"]),
+        }
+        for r in rows
+    }
+    return [by_id[int(i)] for i in ids if int(i) in by_id]
+
+
+async def audit_log_steps_before(
+    pool: asyncpg.Pool,
+    *,
+    scope_kind: str | None,
+    scope_id: str | None,
+    key: str,
+    before_id: int,
+    limit: int = 20,
+) -> list[dict]:
+    """What happened to one input before audit row ``before_id`` failed on it: the earlier
+    ``audit_log`` rows on the same scope + key (uploads, conversions, the conversion that made the
+    derived file a view then failed on, retries), oldest first. For the issue bot's debug bundle."""
+    rows = await pool.fetch(
+        """
+        SELECT id, ts, action, target_format, status, error, duration_ms,
+               worker_image_tag, audit_run_id, convert_meta
+        FROM audit_log
+        WHERE key = $1
+          AND scope_kind IS NOT DISTINCT FROM $2
+          AND scope_id IS NOT DISTINCT FROM $3
+          AND id < $4
+        ORDER BY id DESC
+        LIMIT $5
+        """,
+        key,
+        scope_kind,
+        scope_id,
+        before_id,
+        min(max(limit, 1), 200),
+    )
+    return [
+        {
+            "id": r["id"],
+            "ts": r["ts"].isoformat() if r["ts"] else None,
+            "action": r["action"],
+            "target_format": r["target_format"],
+            "status": r["status"],
+            "error": r["error"],
+            "duration_ms": r["duration_ms"],
+            "worker_image_tag": r["worker_image_tag"],
+            "audit_run_id": str(r["audit_run_id"]) if r["audit_run_id"] else None,
+            "convert_meta": _loads_jsonb(r["convert_meta"]),
+        }
+        for r in reversed(rows)
+    ]
+
+
 async def mark_audit_run_issue_bot(
     pool: asyncpg.Pool,
     run_id: str,
@@ -229,7 +313,8 @@ async def claim_failed_conversion_for_issue_bot(
             FOR UPDATE SKIP LOCKED
         )
         RETURNING id, ts, user_sub, scope_kind, scope_id, action,
-                  key, target_format, status, error, traceback, log_key
+                  key, target_format, status, error, traceback, log_key,
+                  failure_key, worker_image_tag, convert_meta
         """,
     )
     if row is None:
@@ -247,6 +332,9 @@ async def claim_failed_conversion_for_issue_bot(
         "error": row["error"],
         "traceback": row["traceback"],
         "log_key": row["log_key"],
+        "failure_key": row["failure_key"],
+        "worker_image_tag": row["worker_image_tag"],
+        "convert_meta": _loads_jsonb(row["convert_meta"]),
     }
 
 
@@ -328,11 +416,13 @@ async def list_issue_fp_rows(pool: asyncpg.Pool, fp: str, *, limit: int = 1000) 
     """The failing rows behind fingerprint ``fp``, newest first, with what a recheck needs to
     re-run each: scope, key, target, the preserved ``failure_key`` (the failure-corpus copy,
     when capture took one) and the worker pool of the run it failed in (NULL for a user
-    conversion). ``audit_issue.recheck_cells`` turns these into the cells to re-run."""
+    conversion); plus ``id``, ``action`` and ``status``, which on-demand capture
+    (``failure_capture.capture_missing_for_recheck``) needs to take a missing copy and record
+    it. ``audit_issue.recheck_cells`` turns these into the cells to re-run."""
     rows = await pool.fetch(
         """
-        SELECT al.scope_kind, al.scope_id, al.key, al.target_format, al.failure_key,
-               ar.worker_pool
+        SELECT al.id, al.action, al.status, al.scope_kind, al.scope_id, al.key, al.target_format,
+               al.failure_key, ar.worker_pool
         FROM audit_log al
         LEFT JOIN audit_runs ar ON ar.id = al.audit_run_id
         WHERE al.issue_fp = $1

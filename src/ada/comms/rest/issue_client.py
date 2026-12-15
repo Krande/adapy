@@ -15,6 +15,12 @@ Endpoints we exercise:
 * ``PATCH  /repos/{repo}/issues/{number}`` — update the body (used to
   rebuild the dashboard issue without spawning duplicates), and the
   state (a passing recheck closes an issue, a reproduction reopens it).
+* ``GET    /repos/{repo}`` — is the repository private? A debug bundle is
+  only ever uploaded to a private one.
+* Debug-bundle upload: Forgejo attaches the zip to the issue
+  (``POST /repos/{repo}/issues/{number}/assets``); GitHub has no issue
+  attachment API, so the zip goes on one draft release kept for the purpose
+  (:data:`BUNDLE_RELEASE_TAG`) and the issue links it.
 
 The client is intentionally minimal — we don't wrap the full forge
 APIs, just the verbs the bot uses. Errors propagate as
@@ -93,6 +99,10 @@ class GitForgeClient(Protocol):
 
     async def add_labels(self, number: int, *, labels: Iterable[str]) -> None: ...
 
+    async def repo_is_private(self) -> bool: ...
+
+    async def upload_bundle(self, number: int, *, name: str, data: bytes) -> str: ...
+
 
 # ── Base implementation (shared by GitHub + Forgejo) ───────────────
 
@@ -117,21 +127,27 @@ class _BaseClient:
         raise NotImplementedError
 
     def _issues_url(self, *suffix: str) -> str:
-        parts = (self._base, "repos", self._repo, "issues", *suffix)
+        return self._repo_url("issues", *suffix)
+
+    def _repo_url(self, *suffix: str) -> str:
+        parts = (self._base, "repos", self._repo, *suffix)
         return "/".join(p.strip("/") for p in parts)
 
     async def _request(
         self,
         method: str,
         url: str,
+        *,
+        timeout: httpx.Timeout | None = None,
+        headers: dict[str, str] | None = None,
         **kwargs,
     ) -> httpx.Response:
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout or self._timeout) as client:
             try:
                 r = await client.request(
                     method,
                     url,
-                    headers=self._headers(),
+                    headers={**self._headers(), **(headers or {})},
                     **kwargs,
                 )
             except httpx.HTTPError as exc:
@@ -235,6 +251,26 @@ class _BaseClient:
             json={"labels": list(labels)},
         )
 
+    async def repo_is_private(self) -> bool:
+        """Whether the repository is private (``GET /repos/{repo}``, ``private`` on both forges).
+        A debug bundle carries the failing input file, so the bot uploads one only when this is
+        True."""
+        r = await self._request("GET", self._repo_url())
+        return bool(r.json().get("private"))
+
+    async def upload_bundle(self, number: int, *, name: str, data: bytes) -> str:
+        """Upload a debug bundle for issue ``number`` and return its download URL."""
+        raise NotImplementedError
+
+
+#: Uploads are bigger than the issue calls: allow a slow link a few minutes.
+_UPLOAD_TIMEOUT = httpx.Timeout(300.0, connect=15.0)
+
+#: GitHub: the tag of the draft release that holds the debug bundles. A draft has no git tag, so
+#: nothing appears in the repository's tags, and only people with write access see it.
+BUNDLE_RELEASE_TAG = "audit-debug-bundles"
+_BUNDLE_RELEASE_NAME = "Audit debug bundles"
+
 
 def _parse_issue(d: dict) -> IssueRef:
     return IssueRef(
@@ -274,6 +310,54 @@ class GitHubClient(_BaseClient):
             "X-GitHub-Api-Version": "2022-11-28",
         }
 
+    async def _bundle_release(self) -> dict:
+        """The draft release that holds the debug bundles, created on first use. Drafts are listed
+        only to tokens with write access, which the upload needs anyway."""
+        cached = getattr(self, "_bundle_release_cache", None)
+        if cached is not None:
+            return cached
+        r = await self._request("GET", self._repo_url("releases"), params={"per_page": 100})
+        release = next(
+            (d for d in r.json() if d.get("tag_name") == BUNDLE_RELEASE_TAG and d.get("draft")),
+            None,
+        )
+        if release is None:
+            r = await self._request(
+                "POST",
+                self._repo_url("releases"),
+                json={
+                    "tag_name": BUNDLE_RELEASE_TAG,
+                    "name": _BUNDLE_RELEASE_NAME,
+                    "draft": True,
+                    "body": (
+                        "Debug bundles the audit issue bot attaches to its issues: the failing input "
+                        "file, the stack traces and the job logs of one failure fingerprint. Kept as a "
+                        "draft so it never becomes a tag or a public release. Delete old assets freely."
+                    ),
+                },
+            )
+            release = r.json()
+        self._bundle_release_cache = release
+        return release
+
+    async def upload_bundle(self, number: int, *, name: str, data: bytes) -> str:
+        """GitHub has no API for issue attachments: upload the zip as an asset of the bundle draft
+        release and return its download URL, for the issue comment to link."""
+        release = await self._bundle_release()
+        upload_url = (release.get("upload_url") or "").split("{", 1)[0]
+        if not upload_url:
+            raise IssueClientError("bundle release has no upload_url")
+        r = await self._request(
+            "POST",
+            upload_url,
+            params={"name": name},
+            content=data,
+            headers={"Content-Type": "application/zip"},
+            timeout=_UPLOAD_TIMEOUT,
+        )
+        asset = r.json()
+        return asset.get("browser_download_url") or asset.get("url") or ""
+
 
 # ── Forgejo ────────────────────────────────────────────────────────
 
@@ -296,6 +380,20 @@ class ForgejoClient(_BaseClient):
             "Authorization": f"token {self._token}",
             "Accept": "application/json",
         }
+
+    async def upload_bundle(self, number: int, *, name: str, data: bytes) -> str:
+        """Attach the zip to the issue itself (``POST .../issues/{n}/assets``, multipart field
+        ``attachment``) and return its download URL. Needs the same ``write:issue`` scope as the
+        rest of the bot; the instance's ``[attachment]`` settings must allow ``.zip`` files of this
+        size (Forgejo allows zips by default)."""
+        r = await self._request(
+            "POST",
+            self._issues_url(str(number), "assets"),
+            params={"name": name},
+            files={"attachment": (name, data, "application/zip")},
+            timeout=_UPLOAD_TIMEOUT,
+        )
+        return r.json().get("browser_download_url") or ""
 
 
 # ── Factory ────────────────────────────────────────────────────────

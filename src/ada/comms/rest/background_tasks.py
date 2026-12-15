@@ -545,13 +545,13 @@ async def issue_bot_loop(ctx: RestContext, pool) -> None:
                     run = await db_module.claim_audit_run_for_issue_bot(pool)
                     if run is None:
                         break
-                    await run_issue_bot_for(pool, run, ctx.storage)
+                    await run_issue_bot_for(pool, run, ctx.storage, ctx.jobs)
                 # Then user-conversion failures, capped per tick.
                 for _ in range(USER_BATCH_PER_TICK):
                     conv = await db_module.claim_failed_conversion_for_issue_bot(pool)
                     if conv is None:
                         break
-                    await run_issue_bot_for_conversion(pool, conv, ctx.storage)
+                    await run_issue_bot_for_conversion(pool, conv, ctx.storage, ctx.jobs)
                 # Link failed rows to their issue fingerprint (audit_log.issue_fp) so a
                 # recheck can find the cells behind an issue. One batch per tick: old
                 # rows are caught up gradually, new ones within a tick of failing.

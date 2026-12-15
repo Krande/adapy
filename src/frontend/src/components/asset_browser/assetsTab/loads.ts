@@ -15,6 +15,7 @@ import { beginOperation, type Operation } from "@/services/operationTracking";
 import { providerName } from "@/state/providerNamesStore";
 import { useViewerStores } from "@/state/AdaViewerContext";
 import { requestRender } from "@/state/perfStore";
+import { loadAsPrepared, prepareWindow } from "./bulkLoad";
 import { selectTreeNode } from "@/utils/tree_view/treeNavigation";
 import { OWNER, loadedTreeRoot, realDeliveryDeps, refForBadge } from "./delivery";
 
@@ -395,9 +396,9 @@ export function loadGroups(controls: readonly AssetLoadControl[]): LoadGroup[] {
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** Load a selection's models as ONE bulk load of the collection: the camera goes to its loading
- *  view (or frames the first model) and stays there, and the models load one at a time -- several
- *  parsed at once was the main thread held for all of them together. A single model is an
- *  ordinary load, fitted as before. */
+ *  view (or frames the first model) and stays there, and the models go into the scene one at a
+ *  time -- several parsed at once was the main thread held for all of them together -- in the
+ *  order their builds finish. A single model is an ordinary load, fitted as before. */
 export async function loadSelection(
     scope: string,
     collection: string,
@@ -425,29 +426,10 @@ async function loadEach(scope: string, collection: string, controls: readonly As
         return;
     }
     const session = beginBulkLoad(scope, `assets:${collection}`);
-    // THE NEXT NODES ARE PREPARED WHILE ONE LOADS. Preparing a node is network and server work --
-    // its delivery claim, and for a node not built yet a build job that can take minutes -- and
-    // nothing in it touches the scene, so a few run ahead of the loads, which stay one at a time.
-    const PREPARE_AHEAD = 3;
-    const prepared = new Map<AssetLoadControl, Promise<PreparedNode>>();
-    const prepareAhead = (from: number) => {
-        for (let j = from; j < Math.min(controls.length, from + 1 + PREPARE_AHEAD); j++) {
-            if (op.signal.aborted) return;
-            if (prepared.has(controls[j])) continue;
-            const p = controls[j].prepare(op);
-            // Settled even if nobody awaits it: its error, if any, surfaces in that node's own load.
-            p.catch(() => undefined);
-            prepared.set(controls[j], p);
-        }
-    };
     try {
-        for (let i = 0; i < controls.length; i++) {
-            // Cancelled from the toast: the rest of the batch is never asked for.
-            if (op.signal.aborted) break;
-            prepareAhead(i);
-            await controls[i].load(prepared.get(controls[i]), op);
-            prepared.delete(controls[i]);
-        }
+        // Prepared side by side, as many as the build workers can take, and put into the scene
+        // one at a time in the order they are ready (bulkLoad.ts).
+        await loadAsPrepared<PreparedNode, AssetLoadControl, Operation>(controls, op, prepareWindow());
     } finally {
         endBulkLoad(session);
     }

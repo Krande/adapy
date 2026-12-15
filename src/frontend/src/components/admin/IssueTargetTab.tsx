@@ -102,9 +102,34 @@ const API_CALLS_NOTE = (
                 Close an issue when a recheck finds every failing cell passing, and reopen it when the
                 same failure comes back. Same permission as editing the body.
             </li>
+            <li>
+                With debug bundles on: read whether the repository is private, and upload each bundle.
+                Forgejo attaches it to the issue (<code>write:issue</code>, already granted). GitHub has
+                no issue attachments, so the zip goes on a draft release named “Audit debug bundles”:
+                the token also needs <code>Contents: Read and write</code>.
+            </li>
         </ul>
     </>
 );
+
+/** The visibility line under the debug-bundle toggle: bundles upload only to a private repository. */
+function bundleVisibilityNote(cfg: IssueTargetConfig): {tone: "ok" | "warn"; text: string} | null {
+    if (!cfg.attach_bundle) return null;
+    switch (cfg.repo_visibility) {
+        case "private":
+            return {tone: "ok", text: `${cfg.repo} is private: bundles will be uploaded.`};
+        case "public":
+            return {tone: "warn", text: `${cfg.repo} is PUBLIC: no bundle is ever uploaded to it.`};
+        case "unknown":
+            return {
+                tone: "warn",
+                text: `Could not tell whether ${cfg.repo} is private, so no bundle will be uploaded` +
+                    (cfg.repo_visibility_error ? ` (${cfg.repo_visibility_error})` : "") + ".",
+            };
+        default:
+            return {tone: "warn", text: "Save with a token set to check the repository's visibility."};
+    }
+}
 
 const IssueTargetTab: React.FC = () => {
     const [cfg, setCfg] = useState<IssueTargetConfig | null>(null);
@@ -142,6 +167,8 @@ const IssueTargetTab: React.FC = () => {
                 base_url: draft.base_url.trim() || undefined,
                 token_env_name: draft.token_env_name.trim() || undefined,
                 public_url: (draft.public_url ?? "").trim() || undefined,
+                attach_bundle: !!draft.attach_bundle,
+                bundle_max_mb: draft.bundle_max_mb,
             });
             setCfg(next);
             setDraft(next);
@@ -275,6 +302,53 @@ const IssueTargetTab: React.FC = () => {
                         Blank: ADA_VIEWER_PUBLIC_URL{cfg.public_url_env ? ` (${cfg.public_url_env})` : " (not set: issues get no link)"}.
                     </div>
                 </label>
+
+                {!isDisabled && (
+                    <div className="block text-xs text-gray-300 space-y-1 border border-gray-700 rounded-sm px-3 py-2">
+                        <label className="flex items-center gap-2">
+                            <input
+                                type="checkbox"
+                                checked={!!draft.attach_bundle}
+                                onChange={(e) => setDraft({...draft, attach_bundle: e.target.checked})}
+                            />
+                            <span>Attach a debug bundle to new and reopened issues</span>
+                        </label>
+                        <div className="text-[11px] text-gray-500">
+                            A zip with the failing input file, every failing row's full stack trace, the job
+                            logs, the converter settings, and what happened to the input before it failed. A
+                            worker builds and uploads it, and the issue links it. Uploaded only to a private
+                            repository: the input may be proprietary. Workers need the token env var too.
+                        </div>
+                        {draft.attach_bundle && (
+                            <label className="flex items-center gap-2 pt-1">
+                                <span>Leave the input file out above</span>
+                                <input
+                                    type="number"
+                                    min={1}
+                                    max={2000}
+                                    value={draft.bundle_max_mb ?? 25}
+                                    onChange={(e) => setDraft({
+                                        ...draft,
+                                        bundle_max_mb: Math.max(1, Math.min(2000, Number(e.target.value) || 1)),
+                                    })}
+                                    className="bg-gray-900 border border-gray-600 rounded-sm px-2 py-0.5 text-sm text-gray-100 font-mono w-20"
+                                />
+                                <span>MB</span>
+                            </label>
+                        )}
+                        {(() => {
+                            const note = bundleVisibilityNote(cfg);
+                            if (!note || !draft.attach_bundle) return null;
+                            return (
+                                <div className={
+                                    "text-[11px] " + (note.tone === "ok" ? "text-emerald-300" : "text-amber-300")
+                                }>
+                                    {note.text}
+                                </div>
+                            );
+                        })()}
+                    </div>
+                )}
 
                 <label className="block text-xs text-gray-300 space-y-1">
                     <span className="block">

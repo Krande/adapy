@@ -228,10 +228,34 @@ def test_procedural_io_takes_its_input_and_answers_through_files(monkeypatch, tm
             _pio_payload="{}",
             _pio_in_path=str(src),
             _pio_out_path=str(out),
+            _pio_progress=lambda stage_, fraction: None,
         )
         assert out.read_bytes() == expected
     # An empty input reaches the engine as None, as before.
     assert calls == [("import_xlsx", "{}", workbook), ("export_xlsx", "{}", None)]
+
+
+def test_procedural_io_hands_the_engine_the_progress_callback_when_it_takes_one(monkeypatch, tmp_path):
+    # A long export is one synchronous call: the page's watchdog hears the job only through this.
+    told: list[tuple[str, float]] = []
+
+    def run(action, payload, data, on_progress=None):
+        on_progress("Writing Genie XML", 0.5)
+        return b"PK"
+
+    _stub(monkeypatch, "ada.topo_model.wasm_io", run=run)
+    src, out = tmp_path / "in", tmp_path / "out"
+    src.write_bytes(b"")
+    _exec(
+        _cell("import ada.topo_model.wasm_io as _pio"),
+        "runProceduralIo",
+        _pio_action="export_model",
+        _pio_payload="{}",
+        _pio_in_path=str(src),
+        _pio_out_path=str(out),
+        _pio_progress=lambda stage_, fraction: told.append((stage_, fraction)),
+    )
+    assert told == [("Writing Genie XML", 0.5)]
 
 
 def test_procedural_compile_answers_its_glb_through_a_file(monkeypatch, tmp_path):

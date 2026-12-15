@@ -23,6 +23,7 @@ from . import (
     fea,
     fea_object,
     geometry_compare,
+    issue_bundle,
     parity,
     plugin,
     procedural_build,
@@ -81,6 +82,8 @@ register(geometry_compare.GeometryCompareHandler())
 # Synthetic: a simulation provider's run. Its inputs are named by the run record and read
 # through the provider's context (see the module docstring).
 register(simulation.SimulationRunHandler())
+# Synthetic: an audit issue's debug bundle, built from audit rows and uploaded to the forge.
+register(issue_bundle.IssueBundleHandler())
 # Source-backed kinds that are not registry conversions.
 register(utility.UtilityHandler())
 register(fea.FeaArtefactsHandler())

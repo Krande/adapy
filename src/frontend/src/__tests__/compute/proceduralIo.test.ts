@@ -285,4 +285,17 @@ describe("the builder's call sites go through the router", () => {
     assert.match(worker, /import ada\.topo_model\.wasm_io as _pio/);
     assert.match(worker, /ensurePluginPlans\(engineId, plans\)/);
   });
+
+  it("the worker bridges the export's progress to the page, so the job watchdog hears a long run", () => {
+    // The export is one synchronous Python call (no heartbeat can beat during it); without its
+    // stage reports the watchdog saw silence and killed a large Genie workspace export after 120 s.
+    const worker = read("utils/pyodide/pyodide_worker.js");
+    const start = worker.indexOf("async function runProceduralIo(");
+    assert.ok(start >= 0);
+    const body = worker.slice(start, worker.indexOf("\n}\n", start));
+    assert.match(body, /runProceduralIo\(reqId, /);
+    assert.match(body, /"_pio_progress", conversionProgress\(reqId\)/);
+    assert.match(body, /\*\*_wc_progress_kw\(_pio\.run, _pio_progress\)/);
+    assert.match(worker, /runProceduralIo\(reqId, data\.action/);
+  });
 });

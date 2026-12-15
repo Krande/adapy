@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 3288e94e28811241498096e545aa4fa6e883612842ba54b04b55c1fd34968922
-bundle-sha256 119444ad8ebc79cc208349d9d0eda86db354fc4f2493342f03fd863222efa63b
+inputs-sha256 510d21a7b2dcae1b6556d9e326b8efd1c6f769fbc0f57adccd0b65b70700705f
+bundle-sha256 bd5e202e8e46b74ca13285d640d7edd5d3f51b89754109beff1ac6df60f89f61
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.4
 pin:ADACPP_RENDER_REF e4e732e13061a445932a4c5b902a1f8b98fc0b6e
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -88,7 +88,7 @@ src/frontend/src/components/admin/FileTreeView.tsx 689e90726a7cca1153b6737043e53
 src/frontend/src/components/admin/FrontendLoadsTab.tsx 8e1cf5e460276a15c088790592518f4749f02ae9
 src/frontend/src/components/admin/GeometryCompareGallery.tsx 97b6fa5a181b114b126720d0ec5536eafab3e443
 src/frontend/src/components/admin/IssueReportsTab.tsx 9d764127dc8d0998c9cbabcbc4431823974fbf97
-src/frontend/src/components/admin/IssueTargetTab.tsx a1384da7acdea2895649865893d8159645fd5939
+src/frontend/src/components/admin/IssueTargetTab.tsx 07e0c605399f8ba20a74abfdd73791eafc51eac7
 src/frontend/src/components/admin/PerformanceTab.tsx c1eabffedb806f09303295fc7df7dc2576c0ac04
 src/frontend/src/components/admin/PluginAccessTab.tsx 8bd46e7d4c3a9347e2f4100b2a801717be6b806e
 src/frontend/src/components/admin/PluginOptionsForm.tsx 7360c8c4104c2d5594a2aa0f33dceaf31aeaed20
@@ -203,9 +203,10 @@ src/frontend/src/components/asset_browser/assetsTab/ChangedByFilter.tsx 7bb0bee8
 src/frontend/src/components/asset_browser/assetsTab/Detail.tsx 19f973862c87efea4e7ddb9ad7209d837611be14
 src/frontend/src/components/asset_browser/assetsTab/LoadControls.tsx 50aee6b23c7e7cce7b58d0a05b4af66a624cba56
 src/frontend/src/components/asset_browser/assetsTab/RequestControls.tsx eaf5ca9ff41931179ecdf4c90380c74f9f25424d
+src/frontend/src/components/asset_browser/assetsTab/bulkLoad.ts a59a1e4f3445c548a295a4bbe702538cf85d12de
 src/frontend/src/components/asset_browser/assetsTab/chrome.tsx be5ac1869a73817b350ce233a291c2b7ecc5cbc4
 src/frontend/src/components/asset_browser/assetsTab/delivery.ts aa741e5d6a3995a98df17541e1d50746b68108b9
-src/frontend/src/components/asset_browser/assetsTab/loads.ts 64588fd45700ab581cdf6ad9f1da18c926d70cce
+src/frontend/src/components/asset_browser/assetsTab/loads.ts 4b292f4ac3a5122938dfbf6e7e09204e88d4a1c2
 src/frontend/src/components/asset_browser/assetsTab/useJointsCheck.ts 5fb536648d4455a97c02686898f7a108d46b68e1
 src/frontend/src/components/asset_browser/assetsTab/useNodeRequests.ts 3014a1b6a79d2c6c0b7fa85ded02fb52bd383210
 src/frontend/src/components/asset_browser/assetsTab/useSavedTreeView.ts e214fb51519e1cd126a7bfa5f1a6ea7d068efdb3
@@ -846,7 +847,7 @@ src/frontend/src/plugins/urlParams.ts 6ce1057ed16b5b6197e66321ff5a96ffc875a10f
 src/frontend/src/register.tsx e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 src/frontend/src/runtime/config.ts 5ee15ee9ed8c110bd4ae258b0b5f4fa26a8b257e
 src/frontend/src/runtime/embedBuild.ts 758922ca736eb6fd788427d63975a7b8c985458b
-src/frontend/src/services/api/adminAudit.ts e8e987bd08f8b87f700f95449038320a52bba8b3
+src/frontend/src/services/api/adminAudit.ts c1e890f3728f75cd740baefd4d96f4078f97f2d2
 src/frontend/src/services/api/adminCorpus.ts e7cc208203c431713f308f9c7b51b9d7db2cef0a
 src/frontend/src/services/api/adminDb.ts a3f17a907ab8db6647fac717741869982748b9dd
 src/frontend/src/services/api/adminProjects.ts 9b17e65014ad038a75bf4146d78dc1873679dd56
@@ -905,7 +906,7 @@ src/frontend/src/services/clash/contactRuns.ts 23c81d8f4cd4aad43868fa66106447061
 src/frontend/src/services/clashSpecProviders.ts 7b03e19f9fec35fcd8e8b2929969fff72400cb3c
 src/frontend/src/services/collectionSplits.ts 6ee7423dd5152e03590786a0332d705239793289
 src/frontend/src/services/components/componentBuildPipeline.ts 2472d8f2e213aa55242222ee04b158757652497a
-src/frontend/src/services/compute/assetBuild.ts 809b1a2772ffafbab23cec45e672d58fb88a04e3
+src/frontend/src/services/compute/assetBuild.ts 10dfaff9a88b9c81c5956077f6adb0051f9238a9
 src/frontend/src/services/compute/browserBeamSolids.ts 7c1002ad36deb0e5be941a862fd5d6e8b9882391
 src/frontend/src/services/compute/browserJobs.ts 6da5bef1408050129890c6687e268250f80e9512
 src/frontend/src/services/compute/coreJobs.ts 4b3a9d8ecbed8a9ad7f2ed473c7bd6d300fbdf79
@@ -1411,10 +1412,11 @@ src/frontend/src/utils/partition/studioPanes.ts 520afafec919e5346c377026c759d873
 src/frontend/src/utils/partition/technique.ts 71f9bc1c0169425ac4a948211485c89e24086d4d
 src/frontend/src/utils/partition/traceView.ts fe20c3cc8400f0ffc9c0b639b21cb462076549dd
 src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
+src/frontend/src/utils/pyodide/assetBuildPool.ts df3393bc54014afbf8a71672e2849ad160518310
 src/frontend/src/utils/pyodide/jobWatchdog.ts c5aecca68bc33a7fbf757e74dc3321a009e3ec1a
 src/frontend/src/utils/pyodide/pluginWheels.ts e7d5937e8bfbc9ef79c1837aa114f55bf5006876
-src/frontend/src/utils/pyodide/pyodide_converter.ts cadd8223aada65e8abbfe19e49c4c97d173c5d94
-src/frontend/src/utils/pyodide/pyodide_worker.js 2a9b05e360ad8f6f7770c328ca14055911389901
+src/frontend/src/utils/pyodide/pyodide_converter.ts 592bab1fd109e4e3f51060e4d702e0a375763a7b
+src/frontend/src/utils/pyodide/pyodide_worker.js eb9f6b6cc04100ae397d900013620cd2be6eb554
 src/frontend/src/utils/reports/adaReport.ts 4b92869b2728516471d1a7c5e71a9d9e202aa847
 src/frontend/src/utils/robots.ts fcfba20891e067065a9d668fe9b04ceb7cc8de2d
 src/frontend/src/utils/scene/analysis/colorize_vector_data.ts 920799c2eaf55682d540d0a402db876d11b11e5c
