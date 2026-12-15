@@ -109,15 +109,15 @@ def test_fuses_only_for_cpp_step_to_glb(tmp_path):
 
 @pytest.mark.adacpp  # needs the adacpp kernel; deselected where it is absent
 @pytest.mark.skipif(_neutral_track() is None, reason="no neutral adacpp track available")
-def test_tess_env_does_not_leak_between_plans(tmp_path):
-    """adaptive/face_regions travel only by env and are inherited by the Python path's pool, so a
-    plan that pins them must not colour the next conversion in the same process."""
-    from ada.cad.plan import _tess_env
-
-    before = os.environ.get("ADA_STREAM_TESS_ADAPTIVE")
-    with _tess_env(Tessellator(_neutral_track().name, adaptive=True)):
-        assert os.environ["ADA_STREAM_TESS_ADAPTIVE"] == "1"
-    assert os.environ.get("ADA_STREAM_TESS_ADAPTIVE") == before, "env must be restored on exit"
+def test_plan_settings_travel_as_a_value_not_env(monkeypatch):
+    """A plan's adaptive/face_regions choices are carried by its TessSettings value and never
+    written to the process environment, so they can't colour another conversion."""
+    monkeypatch.delenv("ADA_STREAM_TESS_ADAPTIVE", raising=False)
+    plan = Serializer.python() | Tessellator(_neutral_track().name, adaptive=True)
+    settings = plan.tess_settings()
+    assert settings.adaptive is True
+    assert settings.pipeline == _neutral_track().pipeline
+    assert "ADA_STREAM_TESS_ADAPTIVE" not in os.environ
 
 
 def test_default_tessellator_is_the_declared_default():

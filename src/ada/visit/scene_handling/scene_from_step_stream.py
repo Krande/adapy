@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Callable
 if TYPE_CHECKING:
     import trimesh
 
+    from ada.cad.tess_settings import TessSettings
     from ada.visit.scene_converter import SceneConverter
 
 
@@ -252,7 +253,7 @@ def _maybe_capture_timeout_solid(geom) -> None:
         pass
 
 
-def _tessellate_geom_worker(geom):
+def _tessellate_geom_worker(geom, settings: "TessSettings | None" = None):
     """Pool subprocess entry: build + tessellate ONE solid and return raw mesh arrays
     plus the solid's colour — the parent assigns a consistent material id (each
     subprocess has its own material store). Returns
@@ -262,8 +263,16 @@ def _tessellate_geom_worker(geom):
     places per matrix — ``paths`` the matching per-instance assembly paths, and
     ``rebuilds`` the per-solid face-repair counters (param-extent rebuilds, dropped
     holes, area-gate drops) so the conversion summary can quantify fidelity loss.
-    OCC isn't thread-safe, so the unit of parallelism is a process."""
+    OCC isn't thread-safe, so the unit of parallelism is a process.
+
+    ``settings`` (``ada.cad.tess_settings.TessSettings``) is the conversion's tessellation
+    track and density, handed over by the parent; ``None`` reads the current ones."""
     import numpy as np
+
+    if settings is None:
+        from ada.cad.tess_settings import TessSettings
+
+        settings = TessSettings.current()
 
     gid = None
     occ = None
@@ -283,30 +292,22 @@ def _tessellate_geom_worker(geom):
 
             time.sleep(float(_hang))
 
-        from ada.cad import active_backend
-
-        be = active_backend()
+        be = settings.cad_backend()
         gid = str(geom.id) if geom.id not in (None, "") else None
 
-        # OCC-free libtess2 path (ADA_STREAM_TESS_PIPELINE=libtess2|occ|cgal|hybrid): serialize the
+        # OCC-free libtess2 path (settings.pipeline = libtess2|occ|cgal|hybrid): serialize the
         # ada.geom to the NGEOM buffer and tessellate in one adacpp call — no per-solid OCC
         # build/ShapeHandle round-trip. The rest of the streaming export (spill + merge-by-colour +
         # ADA_EXT_data + picking) is unchanged, so it stays memory-bounded and contract-compliant.
-        _pipeline = os.environ.get("ADA_STREAM_TESS_PIPELINE")
+        _pipeline = settings.pipeline
         if _pipeline and hasattr(be, "tessellate_stream"):
-            from ada.cad.registry import (
-                stream_tess_defaults,
-                stream_tess_model_scale_env,
-            )
-
-            defl, ang = stream_tess_defaults()
+            defl, ang = settings.deflection, settings.angular_deg
             # Adaptive coarsening: relax the angular ceiling on features small vs the whole model, so a
             # large assembly (e.g. the boiler's asm_22) doesn't over-tessellate every small pipe/torus
             # into a slivery "crows nest". model_scale (the model bbox diagonal) is estimated once by
-            # the parent and passed via env; 0 => off (fixed angular), matching native_step_to_glb.
-            # _env (ungated): the parent already made the adaptive decision before exporting the scale,
-            # and this runs in a pool worker that may not have inherited ADA_STREAM_TESS_ADAPTIVE.
-            mscale = stream_tess_model_scale_env()
+            # the parent for THIS model and handed over in ``settings``; 0 => off (fixed angular),
+            # matching native_step_to_glb. Not re-gated here: the parent already made the decision.
+            mscale = settings.model_scale or 0.0
             gi = geom.geometry.geometry if hasattr(geom.geometry, "geometry") else geom.geometry
             bm = be.tessellate_stream(
                 [(gid or "0", gi)], pipeline=_pipeline, deflection=defl, angular_deg=ang, model_scale=mscale
@@ -320,15 +321,15 @@ def _tessellate_geom_worker(geom):
             idx = np.ascontiguousarray(_idx, dtype=np.uint32)
             # Optional step2glb merge cleanup (ADA_STREAM_SIMPLIFY=1): meshopt_simplify each unique
             # mesh once, border-locked, lossless at target-error 0 (coplanar collapse).
-            if os.environ.get("ADA_STREAM_SIMPLIFY") and len(idx) >= 3:
+            if settings.simplify and len(idx) >= 3:
                 try:
                     import adacpp.cad as _cad
 
                     sp, si = _cad.meshopt_simplify_mesh(
                         pos.reshape(-1),
                         idx.reshape(-1),
-                        float(os.environ.get("ADA_STREAM_SIMPLIFY_THRESHOLD", "0.75")),
-                        float(os.environ.get("ADA_STREAM_SIMPLIFY_TARGET_ERROR", "0.0")),
+                        float(settings.simplify_threshold),
+                        float(settings.simplify_target_error),
                     )
                     pos = np.ascontiguousarray(sp, dtype=np.float32)
                     idx = np.ascontiguousarray(si, dtype=np.uint32)
@@ -377,7 +378,7 @@ def _tessellate_geom_worker(geom):
         del occ, mesh
 
 
-def _pool_worker_loop(task_q, result_conn, stream_index) -> None:
+def _pool_worker_loop(task_q, result_conn, stream_index, settings: "TessSettings | None" = None) -> None:
     """Long-lived pool worker: open the per-process pread pool ONCE from the shared
     (pickled) ``StreamIndex``, then for each ``(seq, rid)`` build the solid's ada.geom AND
     tessellate it — the parse+build now happens HERE, in parallel, not serially in the
@@ -390,7 +391,10 @@ def _pool_worker_loop(task_q, result_conn, stream_index) -> None:
     kills workers (soft/hard memory cap, per-solid timeout), and a shared
     ``multiprocessing.Queue`` guards its pipe with a cross-process write lock that a
     worker killed mid-send leaves held forever — every other worker's result then blocks
-    and each remaining solid times out. A private pipe dies with its worker."""
+    and each remaining solid times out. A private pipe dies with its worker.
+
+    ``settings`` arrives as a Process argument (a spawned worker shares no state with the
+    parent, and must not depend on what the parent's environment held at spawn time)."""
     import collections
 
     from ada.cadit.step.read.stream_reader import build_one_solid
@@ -406,7 +410,7 @@ def _pool_worker_loop(task_q, result_conn, stream_index) -> None:
                 return
             seq, rid = task
             geom = build_one_solid(stream_index, pool, resolver, rid, seq, skipped=skipped)
-            result_conn.send(_DROP if geom is None else _tessellate_geom_worker(geom))
+            result_conn.send(_DROP if geom is None else _tessellate_geom_worker(geom, settings))
             n += 1
             if n % _TRIM_EVERY == 0:  # return the per-solid build+tess heap to the OS periodically
                 _maybe_trim()
@@ -616,29 +620,28 @@ def _tessellate_stream(source: StepStreamSource, graph, bt, sink) -> dict:
     if unit_scale != 1.0:
         logger.info("scene_from_step_stream: scaling length unit to metres (factor %g)", unit_scale)
 
-    # Adaptive tessellation coarsening (matches native_step_to_glb): estimate the model bbox diagonal
-    # once and expose it to the pool workers via env (they inherit it), so the libtess2 path relaxes
-    # density on features small vs the whole model instead of over-tessellating every small pipe/torus
-    # into a slivery crows-nest. Only when the libtess2 stream path is active and not already set;
-    # gated by ADA_STREAM_TESS_ADAPTIVE (default on, "0/false/off" disables). unit_scale-corrected.
-    import os
+    # Adaptive tessellation coarsening (matches native_step_to_glb): estimate THIS model's bbox
+    # diagonal once and hand it to the workers in the settings, so the libtess2 path relaxes density
+    # on features small vs the whole model instead of over-tessellating every small pipe/torus into a
+    # slivery crows-nest. Only when a stream pipeline is active and no scale was pinned; adaptive
+    # defaults on here ("0/false/off" in ADA_STREAM_TESS_ADAPTIVE disables). unit_scale-corrected.
+    from ada.cad.registry import DEFAULT_STREAM_TESS_ADAPTIVE_NATIVE
 
-    if os.environ.get("ADA_STREAM_TESS_PIPELINE") and "ADA_STREAM_TESS_MODEL_SCALE" not in os.environ:
-        from ada.cad.registry import (
-            DEFAULT_STREAM_TESS_ADAPTIVE_NATIVE,
-            stream_tess_adaptive,
-        )
-
-        if stream_tess_adaptive(default=DEFAULT_STREAM_TESS_ADAPTIVE_NATIVE):
+    settings = bt.settings
+    if settings.pipeline and settings.model_scale is None:
+        _ms = 0.0
+        if settings.is_adaptive(DEFAULT_STREAM_TESS_ADAPTIVE_NATIVE):
             try:
                 from ada.cadit.step.model_scale import estimate_step_model_scale
 
                 _ms = estimate_step_model_scale(source.path) * unit_scale
                 if _ms > 0.0:
-                    os.environ["ADA_STREAM_TESS_MODEL_SCALE"] = repr(_ms)
                     logger.info("scene_from_step_stream: adaptive tessellation model_scale=%.1f", _ms)
             except Exception as exc:  # noqa: BLE001 - estimation is best-effort; fall back to fixed angular
                 logger.debug("model_scale estimate failed (%s); fixed-angular tessellation", exc)
+        settings = settings.replace(model_scale=max(_ms, 0.0))
+    elif not settings.is_adaptive(DEFAULT_STREAM_TESS_ADAPTIVE_NATIVE):
+        settings = settings.replace(model_scale=0.0)
 
     root = graph.top_level
     on_progress = source.on_progress
@@ -796,7 +799,7 @@ def _tessellate_stream(source: StepStreamSource, graph, bt, sink) -> dict:
                 geom = build_one_solid(idx, pool, resolver, _rid, _seq, skipped=skipped)
                 if geom is None:
                     continue
-                _handle(_tessellate_geom_worker(geom))
+                _handle(_tessellate_geom_worker(geom, settings))
                 if (_seq + 1) % _TRIM_EVERY == 0:  # in-process build+tess — trim here too
                     _maybe_trim()
         finally:
@@ -823,7 +826,7 @@ def _tessellate_stream(source: StepStreamSource, graph, bt, sink) -> dict:
             conn, child_conn = ctx.Pipe(duplex=False)
             # The StreamIndex (maps + spilled-index paths) is pickled to the worker ONCE
             # here at spawn; per-solid dispatch then ships only a (seq, rid) int pair.
-            proc = ctx.Process(target=_pool_worker_loop, args=(task_q, child_conn, idx), daemon=True)
+            proc = ctx.Process(target=_pool_worker_loop, args=(task_q, child_conn, idx, settings), daemon=True)
             proc.start()
             child_conn.close()  # only the worker holds the write end -> its death reads as EOF
             return {
@@ -878,7 +881,7 @@ def _tessellate_stream(source: StepStreamSource, graph, bt, sink) -> dict:
                     geom = build_one_solid(idx, pool, resolver, _rid, _seq, skipped=skipped)
                     if geom is None:
                         continue
-                    _handle(_tessellate_geom_worker(geom))
+                    _handle(_tessellate_geom_worker(geom, settings))
                     if (_seq + 1) % _TRIM_EVERY == 0:
                         _maybe_trim()
             finally:
@@ -1185,7 +1188,9 @@ def _tessellate_stream(source: StepStreamSource, graph, bt, sink) -> dict:
     }
 
 
-def scene_from_step_stream(source: StepStreamSource, converter: SceneConverter) -> trimesh.Scene:
+def scene_from_step_stream(
+    source: StepStreamSource, converter: SceneConverter, settings: "TessSettings | None" = None
+) -> trimesh.Scene:
     """Build a merged-by-colour ``trimesh.Scene`` by streaming a STEP file solid-by-solid
     (used by ``SceneConverter.build_scene`` / interactive rendering). For the worker's
     GLB conversion use :func:`convert_step_stream_to_glb`, which spills the merge to disk
@@ -1199,7 +1204,7 @@ def scene_from_step_stream(source: StepStreamSource, converter: SceneConverter) 
     from ada.visit.gltf.store import merged_mesh_to_trimesh_scene
     from ada.visit.tessellate import BatchTessellator
 
-    bt = BatchTessellator()  # parent-side material store + material lookup for the merge
+    bt = BatchTessellator(settings=settings)  # parent-side material store + material lookup for the merge
     params = converter.params
     graph = converter.graph
     root = graph.top_level
@@ -1237,7 +1242,9 @@ def scene_from_step_stream(source: StepStreamSource, converter: SceneConverter) 
     return scene
 
 
-def convert_step_stream_to_glb(source: StepStreamSource, glb_path: str | Path) -> dict:
+def convert_step_stream_to_glb(
+    source: StepStreamSource, glb_path: str | Path, settings: "TessSettings | None" = None
+) -> dict:
     """Stream-convert a STEP file straight to a GLB on disk with bounded memory.
 
     Replaces the trimesh-scene merge + ``scene.export`` of the default path: each solid's
@@ -1247,6 +1254,9 @@ def convert_step_stream_to_glb(source: StepStreamSource, glb_path: str | Path) -
 
     Produces the same merge-by-colour materials + ``ADA_EXT_data`` extension + picking
     metadata (``scenes[0].extras``) as :func:`scene_from_step_stream` + trimesh export.
+    ``settings`` (``ada.cad.tess_settings.TessSettings``) pins the tessellation track and
+    density for this conversion; ``None`` resolves the current ones (env defaults) once.
+
     Returns ``{"meshed", "total", "skipped", "materials", "reasons"}``."""
     import numpy as np
 
@@ -1259,7 +1269,7 @@ def convert_step_stream_to_glb(source: StepStreamSource, glb_path: str | Path) -
     from ada.visit.gltf.meshes import MergedMesh, MeshType
     from ada.visit.tessellate import BatchTessellator
 
-    bt = BatchTessellator()
+    bt = BatchTessellator(settings=settings)
     root = GraphNode("root", 0, hash=create_guid())
     graph = GraphStore(root, {0: root})
     ada_ext = AdaDesignAndAnalysisExtension()

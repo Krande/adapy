@@ -43,6 +43,13 @@ ada = "ada_cli.main:main"
 [project.entry-points."paradoc.figure_sources"]
 fea_artefact_bundle = "ada.fem.results.docs:register_paradoc_block_sugar"
 
+# adapy's own backend plugins register the way any plugin does: through the ``ada.plugins``
+# group that ``ada.plugins.discover_plugins`` walks at worker / API startup. Their register()
+# is idempotent, so a deployment that also lists the module in ADA_WORKER_PRELOAD (or calls
+# register() from its own preload) registers it once.
+[project.entry-points."ada.plugins"]
+external-models = "ada.plugins.external_models:register"
+
 [project.entry-points."ada.local_actions"]
 "ada.fea.solve" = "ada.comms.local_bridge.fea_solve:FEA_SOLVE_ACTION"
 

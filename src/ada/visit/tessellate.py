@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from OCC.Core.TopoDS import TopoDS_Edge, TopoDS_Shape
 
     from ada.api.spatial import Part
+    from ada.cad.tess_settings import TessSettings
     from ada.cadit.ifc.store import IfcStore
 
 
@@ -785,6 +786,15 @@ class BatchTessellator:
     parallel: bool = False
     material_store: dict[Color, int] = field(default_factory=dict)
     _geom_id: int = 0
+    # Resolved once, at construction: the settings in scope (ada.cad.tess_settings), else the
+    # ADA_STREAM_TESS_* environment. Pass them explicitly to pin a run's track and density.
+    settings: TessSettings | None = None
+
+    def __post_init__(self):
+        if self.settings is None:
+            from ada.cad.tess_settings import TessSettings
+
+            self.settings = TessSettings.current()
 
     def add_color(self, color: Color) -> int:
         mat_id = self.material_store.get(color, None)
@@ -1052,8 +1062,7 @@ class BatchTessellator:
 
         return self.tessellate_occ_geom(occ_geom, node_ref, geom.color, mesh_type)
 
-    @staticmethod
-    def _log_tess_fallback(node_ref, pipeline: str, reason: str, geom: Geometry | None = None) -> None:
+    def _log_tess_fallback(self, node_ref, pipeline: str, reason: str, geom: Geometry | None = None) -> None:
         """Audit a silent NGEOM->OCC tessellation fallback. Normally DEBUG; set
         ADA_TESS_FALLBACK_DEBUG=1 to surface every fallback as a WARNING (so a
         coarse/odd object that quietly dropped off the selected kernel is caught)."""
@@ -1065,9 +1074,7 @@ class BatchTessellator:
         _record_tess_fallback(reason, gt)
         # Strict mode: a fall back to OCC is a hard failure, so a conversion can enforce/measure
         # 100% stream-kernel (libtess2/adacpp-*) coverage rather than silently completing on OCC.
-        from ada.cad.registry import stream_tess_strict
-
-        if stream_tess_strict():
+        if self.settings.strict:
             logger.warning(msg)
             raise TessellationFallbackError(msg)
         if os.environ.get("ADA_TESS_FALLBACK_DEBUG"):
@@ -1130,10 +1137,8 @@ class BatchTessellator:
             geom = None
         if geom is not None:
             try:
-                from ada.cad.registry import stream_tess_fallback_angular
-
                 ms = self._tessellate_geom_via_stream(
-                    geom, node_ref, force_pipeline="libtess2", angular_deg=stream_tess_fallback_angular()
+                    geom, node_ref, force_pipeline="libtess2", angular_deg=self.settings.fallback_angular()
                 )
             except Exception as err:
                 last_err, ms = err, None
@@ -1148,7 +1153,7 @@ class BatchTessellator:
     ) -> MeshStore | None:
         # ``force_pipeline`` runs the stream kernel even without the env opt-in — used as a
         # last-resort fallback for geometry kinds the interactive builder can't express.
-        pipeline = os.environ.get("ADA_STREAM_TESS_PIPELINE") or force_pipeline
+        pipeline = self.settings.pipeline or force_pipeline
         if not pipeline:
             return None
         # A pre-triangulated / polygonal face set is already a mesh — emit it directly (3D
@@ -1157,16 +1162,14 @@ class BatchTessellator:
         direct = self._direct_triangulated_meshstore(geom, node_ref)
         if direct is not None:
             return direct
-        be = active_backend()
+        be = self.settings.cad_backend()
         if not hasattr(be, "tessellate_stream"):
             self._log_tess_fallback(node_ref, pipeline, "active backend has no tessellate_stream", geom)
             return None
         # Pass the Geometry wrapper through: the serializer unwraps it and folds any
         # bool_operations into a BOOLEAN_RESULT chain, so IFC clipping cuts and API
         # booleans reach the stream kernel instead of being dropped with the wrapper.
-        from ada.cad.registry import stream_tess_defaults, stream_tess_model_scale
-
-        defl, ang = stream_tess_defaults()
+        defl, ang = self.settings.deflection, self.settings.angular_deg
         if angular_deg is not None:
             ang = angular_deg
         try:
@@ -1175,7 +1178,7 @@ class BatchTessellator:
                 pipeline=pipeline,
                 deflection=defl,
                 angular_deg=ang,
-                model_scale=stream_tess_model_scale(),
+                model_scale=self._model_scale(),
             )
         except Exception as e:  # noqa: BLE001 - fall back to the OCC build path on any stream failure
             self._log_tess_fallback(node_ref, pipeline, f"tessellate_stream raised {type(e).__name__}: {e}", geom)
@@ -1185,21 +1188,28 @@ class BatchTessellator:
             self._log_tess_fallback(node_ref, pipeline, "empty mesh (geom type not NGEOM-serializable)", geom)
         return ms
 
+    def _model_scale(self) -> float:
+        # Adaptive density is OFF by default on this per-object path (see DEFAULT_STREAM_TESS_ADAPTIVE).
+        from ada.cad.registry import DEFAULT_STREAM_TESS_ADAPTIVE
+
+        return self.settings.adaptive_model_scale(DEFAULT_STREAM_TESS_ADAPTIVE)
+
     def _tessellate_blob_via_stream(self, blob, node_ref, color) -> MeshStore | None:
         """Tessellate a lazy shape's stored NGEOM buffer directly — no hydration, no
         re-serialization: the ShapeStore blob goes straight to the C++ kernel."""
-        pipeline = os.environ.get("ADA_STREAM_TESS_PIPELINE")
+        pipeline = self.settings.pipeline
         if not pipeline:
             return None
-        be = active_backend()
+        be = self.settings.cad_backend()
         if not hasattr(be, "tessellate_stream_buffer"):
             return None
-        from ada.cad.registry import stream_tess_defaults, stream_tess_model_scale
-
-        defl, ang = stream_tess_defaults()
         try:
             bm = be.tessellate_stream_buffer(
-                blob, pipeline=pipeline, deflection=defl, angular_deg=ang, model_scale=stream_tess_model_scale()
+                blob,
+                pipeline=pipeline,
+                deflection=self.settings.deflection,
+                angular_deg=self.settings.angular_deg,
+                model_scale=self._model_scale(),
             )
         except Exception as e:  # noqa: BLE001 - fall back to the hydrate path on any stream failure
             self._log_tess_fallback(
@@ -1310,7 +1320,7 @@ class BatchTessellator:
                     # use the OCC prism-extrude path below — routed through _log_tess_fallback so it
                     # is logged and strict mode fails instead of silently completing on OCC. (This
                     # path previously always used OCC, so curved plates never reached libtess2.)
-                    if os.environ.get("ADA_STREAM_TESS_PIPELINE"):
+                    if self.settings.pipeline:
                         cng = None
                         try:
                             cng = obj.solid_geom()
@@ -1346,7 +1356,7 @@ class BatchTessellator:
                         else:
                             self._log_tess_fallback(
                                 node_ref,
-                                os.environ["ADA_STREAM_TESS_PIPELINE"],
+                                self.settings.pipeline,
                                 "PlateCurved has no parametric solid_geom for the stream kernel",
                                 None,
                             )
@@ -1529,7 +1539,7 @@ class BatchTessellator:
                     # set by primitives + raw-OCC imports) alone can't drive a non-OCC kernel.
                     # Objects with no parametric solid_geom (raw-OCC imports) fall back to the
                     # direct OCC tessellation below.
-                    if os.environ.get("ADA_STREAM_TESS_PIPELINE"):
+                    if self.settings.pipeline:
                         ng = None
                         try:
                             ng = obj.solid_geom()
@@ -1547,7 +1557,7 @@ class BatchTessellator:
                             # and strict mode fails instead of silently completing on OCC.
                             self._log_tess_fallback(
                                 node_ref,
-                                os.environ["ADA_STREAM_TESS_PIPELINE"],
+                                self.settings.pipeline,
                                 "raw-OCC body has no parametric solid_geom for the stream kernel",
                                 None,
                             )

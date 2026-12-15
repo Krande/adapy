@@ -394,3 +394,28 @@ def test_fused_shell_is_still_topologically_shared():
             for oe in fb.bound.edge_list:
                 use[id(oe.edge_element)] += 1
     assert use and all(v == 2 for v in use.values())
+
+
+def test_failed_thick_build_falls_back_visibly(monkeypatch):
+    """When the thick shell cannot be built the plate still yields its bare face, but the loss of
+    thickness is logged at WARNING and readable from ``thickness_fallback``."""
+    import ada.api.plates.base_pl as base_pl
+    from ada.cad import active_backend
+
+    _, pl = _thick_assembly()
+    be = active_backend()
+    assert pl.thickness_fallback is None
+    real_build = type(be).build
+
+    def _build(self, geom, *a, **k):
+        if isinstance(getattr(geom, "geometry", None), su.ClosedShell):
+            raise RuntimeError("shell build failed")
+        return real_build(self, geom, *a, **k)
+
+    warned = []
+    monkeypatch.setattr(type(be), "build", _build)
+    monkeypatch.setattr(base_pl.logger, "warning", lambda msg, *a: warned.append(msg % a))
+    body = pl.solid_occ()
+    assert body is not None and len(be.faces(body)) >= 1  # the bare face, still rendered
+    assert "shell build failed" in pl.thickness_fallback
+    assert len(warned) == 1 and "zero thickness" in warned[0]

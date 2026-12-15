@@ -22,6 +22,10 @@ import os
 from dataclasses import dataclass, field
 from enum import Enum
 from functools import lru_cache
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ada.cad.tess_settings import TessSettings
 
 # Corpus-wide defaults for the NGEOM stream (libtess2/adacpp) tessellator. angular_deg caps
 # the arc-segment span for any curved geometry (revolves, pipes, cylinders, B-splines) — the
@@ -54,23 +58,16 @@ DEFAULT_STREAM_TESS_ADAPTIVE_NATIVE = True
 _TESS_ENV_FALSY = frozenset({"0", "false", "no", "off", ""})
 
 
-def _tess_env_flag(name: str, default: bool) -> bool:
-    """Read an ADA_STREAM_TESS_* boolean: unset => ``default``, else any non-falsy spelling => True."""
-    v = os.environ.get(name)
-    if v is None:
-        return default
-    return v.strip().lower() not in _TESS_ENV_FALSY
-
-
 def stream_tess_defaults() -> tuple[float, float]:
     """(deflection, angular_deg) for the NGEOM stream path: env override else the corpus default.
 
     The single source of these two numbers — every stream/native tessellation entry point reads them
     through here so one nominal config can't mean different densities on different call paths.
     """
-    defl = float(os.environ.get("ADA_STREAM_TESS_DEFLECTION", str(DEFAULT_STREAM_TESS_DEFLECTION)))
-    ang = float(os.environ.get("ADA_STREAM_TESS_ANGULAR", str(DEFAULT_STREAM_TESS_ANGULAR_DEG)))
-    return defl, ang
+    from ada.cad.tess_settings import TessSettings
+
+    s = TessSettings.current()
+    return s.deflection, s.angular_deg
 
 
 def stream_tess_fallback_angular() -> float:
@@ -89,11 +86,9 @@ def stream_tess_fallback_angular() -> float:
     pathological model therefore needs a grid/decimation limit in the kernel,
     which is not exposed here.
     """
-    _, ang = stream_tess_defaults()
-    try:
-        return float(os.environ.get("ADA_STREAM_TESS_FALLBACK_ANGULAR", "") or ang)
-    except ValueError:
-        return ang
+    from ada.cad.tess_settings import TessSettings
+
+    return TessSettings.current().fallback_angular()
 
 
 def stream_tess_adaptive(default: bool = DEFAULT_STREAM_TESS_ADAPTIVE) -> bool:
@@ -103,7 +98,9 @@ def stream_tess_adaptive(default: bool = DEFAULT_STREAM_TESS_ADAPTIVE) -> bool:
     path on purpose (see DEFAULT_STREAM_TESS_ADAPTIVE / _NATIVE), so state it rather than relying on
     this signature's default.
     """
-    return _tess_env_flag("ADA_STREAM_TESS_ADAPTIVE", default)
+    from ada.cad.tess_settings import TessSettings
+
+    return TessSettings.current().is_adaptive(default)
 
 
 def stream_tess_face_regions() -> bool:
@@ -111,13 +108,17 @@ def stream_tess_face_regions() -> bool:
 
     Opt-in (ADA_STREAM_TESS_FACE_REGIONS=1): it bloats the GLB and forces serial face tessellation.
     """
-    return _tess_env_flag("ADA_STREAM_TESS_FACE_REGIONS", False)
+    from ada.cad.tess_settings import TessSettings
+
+    return TessSettings.current().face_regions
 
 
 def stream_tess_strict() -> bool:
     """Whether a NGEOM->OCC tessellation fallback should raise instead of silently degrading
     (ADA_STREAM_TESS_STRICT=1) — enforces 100% stream-kernel coverage."""
-    return _tess_env_flag("ADA_STREAM_TESS_STRICT", False)
+    from ada.cad.tess_settings import TessSettings
+
+    return TessSettings.current().strict
 
 
 def stream_tess_model_scale_env() -> float:
@@ -129,10 +130,9 @@ def stream_tess_model_scale_env() -> float:
     return 0.0 (fixed-angle) in every worker while the parent believed adaptive was on.
     Use ``stream_tess_model_scale`` when *you* are the one deciding.
     """
-    try:
-        return float(os.environ.get("ADA_STREAM_TESS_MODEL_SCALE", "0") or 0.0)
-    except ValueError:
-        return 0.0
+    from ada.cad.tess_settings import TessSettings
+
+    return TessSettings.current().model_scale or 0.0
 
 
 def stream_tess_model_scale(default: bool = DEFAULT_STREAM_TESS_ADAPTIVE) -> float:
@@ -434,7 +434,8 @@ class CadConfig:
         StepReader(self.step_reader)
 
     def env(self) -> dict[str, str]:
-        """The streaming-export env vars this config maps to (read by the conversion worker)."""
+        """The streaming-export env vars this config maps to, for a process that takes its settings
+        from the environment (a subprocess). In-process conversions take :meth:`tess_settings`."""
         track = self.track
         if track is None:  # unavailable/unknown: fall back to the legacy enum's own view
             backend = self.path.backend if isinstance(self.path, TessellationPath) else CadBackendName.OCC
@@ -451,6 +452,19 @@ class CadConfig:
         return e
 
     def apply_env(self) -> None:
-        """Set this config's env vars on ``os.environ`` (inherited by the conversion subprocess
-        pool). Returns nothing; pair with a try/finally or use ``stream_step_to_glb(cad_config=)``."""
-        os.environ.update(self.env())
+        """Set this config's env vars on ``os.environ`` as process-wide defaults. A track with no
+        stream pipeline (the OCC mesher) clears the stream keys rather than inheriting them.
+
+        Prefer passing the config (``stream_step_to_glb(cad_config=)``) or its
+        :meth:`tess_settings`: those never touch the process environment."""
+        env = self.env()
+        if "ADA_STREAM_TESS_PIPELINE" not in env:
+            for k in ("ADA_STREAM_TESS_PIPELINE", "ADA_STREAM_SIMPLIFY"):
+                os.environ.pop(k, None)
+        os.environ.update(env)
+
+    def tess_settings(self) -> "TessSettings":
+        """This config resolved into one ``TessSettings`` value (environment defaults beneath)."""
+        from ada.cad.tess_settings import TessSettings
+
+        return TessSettings.resolve(self)

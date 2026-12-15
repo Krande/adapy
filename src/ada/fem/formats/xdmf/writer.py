@@ -33,6 +33,9 @@ class XdmfWriter:
     :param data_format:
     :param compression:
     :param compression_opts:
+
+    Call :meth:`write` once everything is added; it also closes the HDF5 data file. Usable as a
+    context manager, which closes the data file on exit even when :meth:`write` was not reached.
     """
 
     def __init__(self, filename, data_format="HDF", compression="gzip", compression_opts=4):
@@ -58,9 +61,26 @@ class XdmfWriter:
         self.grid = ET.SubElement(domain, "Grid", Name="Grid")
 
     def write(self):
+        """Write the XDMF file and close the HDF5 file holding its data (when ``data_format`` is
+        ``"HDF"``), so the data is flushed to disk and readable as soon as this returns."""
         ET.register_namespace("xi", "https://www.w3.org/2001/XInclude/")
         tree = ET.ElementTree(self.xdmf_file)
         tree.write(self.filename)
+        self.close()
+
+    def close(self):
+        """Close the HDF5 data file. Idempotent; :meth:`write` calls it."""
+        h5_file = getattr(self, "h5_file", None)
+        if h5_file is not None:
+            h5_file.close()
+            self.h5_file = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
 
     def add_points(self, points):
         if points.shape[1] == 1:
