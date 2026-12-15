@@ -377,6 +377,37 @@ class _BaseTransport:
         if not self.supports(feature):
             self.unavailable(feature)
 
+    async def _gate(self, req: JobRequest, db_pool: Any, *, resolve_capability: Callable | None = None) -> str | None:
+        """The checks every submission that runs on a worker passes before it is dispatched: an
+        explicit worker choice must be one the execution policy offers for this operation
+        (execution_policy.py); then the user must have worker access (worker_access.py). Both
+        transports call this, so the two cannot drift apart. Returns the capability the job is
+        judged (and dispatched) against.
+
+        ``resolve_capability`` (the queue's) maps a source extension to the pool a job without a
+        capability will land on, so the gate judges that pool (an ``abaqus``-only grant must admit
+        an ``.odb`` bake). Without a pool, or without a user, both checks pass, as before."""
+        effective_user = req.user if req.user is not None else get_request_user()
+        await require_execution_policy(
+            db_pool,
+            effective_user,
+            explicit=explicit_worker_choice(),
+            feature=req.feature,
+            source_key=req.source_key,
+            conversion_options=req.conversion_options,
+            plugin_id=req.plugin_id,
+            requested=current_requested_operation(),
+        )
+        target_capability = req.target_capability
+        if (
+            target_capability is None
+            and resolve_capability is not None
+            and worker_access_applies(db_pool, effective_user)
+        ):
+            target_capability = await resolve_capability(req.source_key, req.target_format, req.conversion_options)
+        await require_worker_access(db_pool, effective_user, target_capability)
+        return target_capability
+
 
 class QueueJobTransport(_BaseTransport):
     """Jobs go to a worker pool over NATS. Everything is supported."""
@@ -408,30 +439,9 @@ class QueueJobTransport(_BaseTransport):
     async def submit(self, req: JobRequest, *, before_dispatch: BeforeDispatch | None = None) -> SubmittedJob:
         if browser_choice() and claimable(req.target_format, req.conversion_options):
             return await self._claim_for_browser(req, before_dispatch)
-        effective_user = req.user if req.user is not None else get_request_user()
         db_pool = self._pool() if callable(self._pool) else self._pool
-        # An explicit worker choice must be one the execution policy offers for this
-        # operation (execution_policy.py); then the user must have worker access.
-        await require_execution_policy(
-            db_pool,
-            effective_user,
-            explicit=explicit_worker_choice(),
-            feature=req.feature,
-            source_key=req.source_key,
-            conversion_options=req.conversion_options,
-            plugin_id=req.plugin_id,
-            requested=current_requested_operation(),
-        )
-        target_capability = req.target_capability
-        if target_capability is None and worker_access_applies(db_pool, effective_user):
-            # Conversions and bakes carry no capability: the queue routes them by
-            # source extension. Resolve that pool now and hand it to enqueue, so
-            # the gate judges the pool the job will actually land on (an
-            # ``abaqus``-only grant must admit an ``.odb`` bake).
-            resolve = getattr(self._queue, "resolve_capability", None)
-            if resolve is not None:
-                target_capability = await resolve(req.source_key, req.target_format, req.conversion_options)
-        await require_worker_access(db_pool, effective_user, target_capability)
+        resolve = getattr(self._queue, "resolve_capability", None)
+        target_capability = await self._gate(req, db_pool, resolve_capability=resolve)
         # The publish is held back ONLY when there is a hook to run in the
         # gap. A caller with nothing to sequence takes the single-call form,
         # so the common path stays one round trip and one code path in the
@@ -555,13 +565,21 @@ class LocalJobTransport(_BaseTransport):
     kind: Literal["queue", "local"] = "local"
     _features = LOCAL_FEATURES
 
-    def __init__(self, storage: Storage) -> None:
+    def __init__(self, storage: Storage, *, pool: Callable[[], Any] | Any = None) -> None:
         self._storage = storage
+        #: The database pool (or a getter for it) the gates read policies from; None without one.
+        self._pool = pool
 
     async def submit(self, req: JobRequest, *, before_dispatch: BeforeDispatch | None = None) -> SubmittedJob:
         # `before_dispatch` is deliberately never called -- see the Protocol.
         if not self.supports(req.feature):
             self.unavailable(req.feature)
+        # This process (or the job process it starts) is the worker side, so the same gate the
+        # queue applies runs here. `X-Ada-Run-On: browser` is NOT honoured as a claim: a browser
+        # claim is a record in the job queue's KV (routes/browser_jobs.py answers 404 without a
+        # queue), so a claimable job still runs here and the answer carries a `job_id`, not a
+        # `browser_job`. Only an explicit `worker` choice is judged by the gate.
+        await self._gate(req, self._pool() if callable(self._pool) else self._pool)
         if req.feature == "asset_build":
             return self._submit_asset_build(req)
         if req.feature == "asset_publish":
@@ -1013,4 +1031,4 @@ def build_transport(
     if queue.enabled:
         return QueueJobTransport(queue, worker_registry, pool=pool)
     logger.info("no job queue configured — jobs run in this environment (see ada.comms.rest.local_jobs)")
-    return LocalJobTransport(storage)
+    return LocalJobTransport(storage, pool=pool)
