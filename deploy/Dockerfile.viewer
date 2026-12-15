@@ -58,13 +58,14 @@
 # state, face/edge sampling, and BREP utilities used by hexpipe (adacpp#103-#105). 0.58.0 adds
 # batch `replace_face_planes`, `balance_sweep_seeds`, and `unify_coplanar_faces` (adacpp#106).
 # 0.58.1 adds Tier 3 WebGPU renderer, WGSL shader, GLB, and WASM optimizations (adacpp#107).
-# 0.58.3 draws feature edges at their faces' depth and caps double-sided solids (adacpp#111).
+# 0.58.3 draws feature edges at their faces' depth and caps double-sided solids (adacpp#111);
+# 0.58.4 brings overlay faces in front of the faces they lie on (adacpp#112).
 #
 # KEEP IN STEP WITH `ada-cpp` in pixi.toml, so the module running in the browser
 # and the package in the conda envs are the same adacpp release. They drifted
 # once already (this said 0.25.3 while pixi.toml had moved to 0.29), which is
 # survivable only until the browser needs a verb the older base lacks.
-ARG ADACPP_BASE_IMAGE=ghcr.io/krande/adacpp-wasm-base:0.58.3
+ARG ADACPP_BASE_IMAGE=ghcr.io/krande/adacpp-wasm-base:0.58.4
 FROM ${ADACPP_BASE_IMAGE} AS adacpp-wheel
 
 # Stage 0b: build the pure-python adapy wheel for pyodide. The browser
@@ -85,7 +86,7 @@ RUN python scripts/packaging/build_pyodide_adapy_wheel.py /out
 # here from adacpp source at a pinned commit (about a minute: no OCCT, no pyodide). The viewer loads
 # /wasm/adacpp_render.js only when the renderer is selected and falls back to three.js without it.
 FROM emscripten/emsdk:6.0.11 AS adacpp-render
-ARG ADACPP_RENDER_REF=5c16735d1689452b46211ca46db15bb5a3550748
+ARG ADACPP_RENDER_REF=e4e732e13061a445932a4c5b902a1f8b98fc0b6e
 ARG ADACPP_GIT_URL=https://github.com/Krande/adacpp.git
 RUN git init -q /src && cd /src && \
     git remote add origin "$ADACPP_GIT_URL" && \
