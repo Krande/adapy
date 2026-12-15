@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.202.6 (2026-12-15)
+
+### Bug Fixes
+
+- A deck converts to MED whatever its analysis steps are
+  ([#670](https://github.com/Krande/adapy/pull/670),
+  [`729fa7c`](https://github.com/Krande/adapy/commit/729fa7cfe62ec115dc12609a62223b678c81692c))
+
+
 ## v0.202.5 (2026-12-15)
 
 ### Bug Fixes
