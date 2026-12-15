@@ -330,6 +330,7 @@ class JobQueue:
         self._nc = None
         self._js = None
         self._kv = None
+        self._up = False
         # The bucket holding worker registry rows. Aliases ``_kv`` unless
         # ``registry_kv_bucket`` names a different one, so every registry method
         # below has exactly one code path whichever mode the deployment is in.
@@ -390,6 +391,12 @@ class JobQueue:
     @property
     def enabled(self) -> bool:
         return self._cfg.url is not None
+
+    @property
+    def connected(self) -> bool:
+        """Whether :meth:`connect` has completed (and :meth:`close` has not been called since).
+        A bus that drops afterwards is nats-py's to reconnect, so this stays True through that."""
+        return self._up
 
     # Default capability tag for jobs with no explicit ``target_capability``.
     # Maps to the per-pool subject suffix the base worker subscribes to,
@@ -570,6 +577,7 @@ class JobQueue:
 
         if not manage:
             await self._bind_existing()
+            self._up = True
             return
 
         # Stream — idempotent. Carries both the legacy bare subject
@@ -633,6 +641,7 @@ class JobQueue:
                 self._registry_kv = await self._js.create_key_value(bucket=self._cfg.registry_kv_bucket, history=1)
             except BadRequestError:
                 self._registry_kv = await self._js.key_value(self._cfg.registry_kv_bucket)
+        self._up = True
 
     async def _bind_existing(self) -> None:
         """Bind to the API-created KV bucket without creating anything.
@@ -823,6 +832,7 @@ class JobQueue:
         return removed
 
     async def close(self) -> None:
+        self._up = False
         for mirror in self._mirrors.values():
             await mirror.stop()
         self._mirrors = {}

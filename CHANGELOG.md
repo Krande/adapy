@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.202.4 (2026-12-14)
+
+### Bug Fixes
+
+- **rest**: Apply the job gates in local mode, and retry the queue connect with a readiness endpoint
+  ([#669](https://github.com/Krande/adapy/pull/669),
+  [`8c8396b`](https://github.com/Krande/adapy/commit/8c8396baa5992296fc29f8bf2098d68a23b282ee))
+
+
 ## v0.202.3 (2026-12-14)
 
 ### Bug Fixes
