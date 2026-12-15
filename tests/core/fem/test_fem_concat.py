@@ -612,3 +612,17 @@ def test_a_line_load_on_an_element_of_no_merged_part_is_refused_by_name():
     step.add_load(_edge_load_on_part_b(elsewhere))
     with pytest.raises(DoesNotSupportMultiPart, match=r"edge_q.*loads element \d+, which belongs to no part"):
         single_part_assembly(a)
+
+
+def test_what_the_merge_does_not_carry_is_reported_when_asked_to_leave_it_out():
+    """A model conversion asks the merge to leave out what it can't carry: each item is an omission in the report."""
+    a = _two_plates()
+    pb = a.get_part("PartB")
+    pb.fem.add_predefined_field(_velocity(pb.fem))
+    a.fem.add_interaction(_contact(a))
+    with conversion_report.collect() as report:
+        merged = _merged_part(single_part_assembly(a, omit_unmerged=True))
+    assert len(merged.fem.nodes) == 18
+    assert not merged.fem.predefined_fields and not merged.fem.interactions
+    left_out = {(f.keyword, f.subject) for f in report.of_kind(conversion_report.OMITTED)}
+    assert {("predefined field", "PartB/vel"), ("interaction", "A/contact")} <= left_out

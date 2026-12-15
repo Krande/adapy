@@ -100,8 +100,9 @@ _NO_GEOMETRY_MSG = (
 
 
 def _is_empty_scene(exc: Exception) -> bool:
-    # trimesh raises ValueError("Can't export empty scenes!") when the
-    # tessellated scene has zero geometry (the source had no faces/solids).
+    # trimesh raises ValueError("Can't export empty scenes!") when the tessellated scene has zero geometry (the
+    # source had no faces/solids) and is exported straight through trimesh (OBJ/STL). The GLB path does not raise:
+    # see ada.visit.glb_export.is_empty_glb.
     return isinstance(exc, ValueError) and "empty scene" in str(exc).lower()
 
 
@@ -141,7 +142,7 @@ def _assembly_glb(asm, prog: ConversionProgress | None = None, meshopt: bool = T
     tessellation when the export takes that leg instead.
     """
     from ada.cadit.ngeom.export import report_record_progress
-    from ada.visit.glb_export import export_glb
+    from ada.visit.glb_export import export_glb, is_empty_glb
     from ada.visit.render_params import RenderParams
     from ada.visit.tessellate import report_tessellation_progress
 
@@ -155,13 +156,12 @@ def _assembly_glb(asm, prog: ConversionProgress | None = None, meshopt: bool = T
         else:
             counted(done, total)
 
-    try:
-        with report_tessellation_progress(_tessellation_reporter(prog)), report_record_progress(records):
-            out = export_glb(asm, None, params=RenderParams(stream_from_ifc_store=False), meshopt=meshopt)
-    except ValueError as exc:
-        if _is_empty_scene(exc):
-            raise RuntimeError(_NO_GEOMETRY_MSG) from exc
-        raise
+    with report_tessellation_progress(_tessellation_reporter(prog)), report_record_progress(records):
+        out = export_glb(asm, None, params=RenderParams(stream_from_ifc_store=False), meshopt=meshopt)
+    # export_glb writes a model with nothing to draw as an empty GLB. A FILE conversion of such a source is refused
+    # instead: an empty file handed back, with only a log line to say why, is a silent loss.
+    if is_empty_glb(out):
+        raise RuntimeError(_NO_GEOMETRY_MSG)
     prog("writing GLB", _TESS_END)
     return out
 

@@ -104,7 +104,10 @@ def fem_deck_to_bytes(
     on_progress: Callable[[str, float], None] | None = None,
 ) -> bytes:
     """Convert an FEA input deck to ``target_ext`` (``.inp``/``.fem``/``.med``)
-    and return a single bytes blob. Raises ValueError for an unknown target."""
+    and return a single bytes blob. Raises ValueError for an unknown target.
+
+    What the target cannot hold is left out and recorded in the conversion report: open
+    ``ada.fem.formats.conversion_report.collect()`` around the call to receive it."""
 
     def _progress(stage: str, frac: float) -> None:
         if on_progress is not None:
@@ -119,6 +122,14 @@ def fem_deck_to_bytes(
 
     _progress("parsing", 0.15)
     assembly = ada.from_fem(str(src_path))
+    if fmt != "abaqus":
+        # MED and Sesam hold one part, so a multi-part deck is merged into one. What the merge cannot carry
+        # (a predefined field, a contact interaction, ...) is left out and recorded as omitted in the conversion
+        # report (ada.fem.formats.conversion_report), not refused as it is when an analysis is written: the model
+        # is converted, not its analysis. Merged here, the writer gets one part and does not merge again.
+        from ada.fem.concat import single_part_assembly
+
+        assembly = single_part_assembly(assembly, omit_unmerged=True)
     _progress("writing", 0.6)
 
     out_dir = pathlib.Path(tempfile.mkdtemp(prefix="ada-deck-"))

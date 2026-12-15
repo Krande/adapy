@@ -320,13 +320,13 @@ def _measure_cad_scene(path: Path) -> "_GeomMeasure":
     # measure it as empty instead of letting to_gltf raise on an empty scene.
     if not any(True for _ in asm.get_all_physical_objects()):
         return _GeomMeasure(0.0, 0.0, 0, True)
+    from ada.visit.glb_export import is_empty_glb
+
     buf = _io.BytesIO()
-    try:
-        asm.to_gltf(buf, merge_meshes=True)
-    except ValueError as ex:  # trimesh: "Can't export empty scenes!"
-        if "empty scen" in str(ex).lower():
-            return _GeomMeasure(0.0, 0.0, 0, True)
-        raise
+    asm.to_gltf(buf, merge_meshes=True)
+    # Nothing to draw: to_gltf writes an empty GLB, which is "no renderable geometry" here.
+    if is_empty_glb(buf.getvalue()):
+        return _GeomMeasure(0.0, 0.0, 0, True)
     buf.seek(0)
     scene = trimesh.load(buf, file_type="glb", process=False)
     return _measure_scene(scene)

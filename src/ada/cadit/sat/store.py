@@ -4,6 +4,7 @@ import traceback
 from typing import Iterable
 
 import ada.geom.surfaces as geo_su
+from ada.cadit.sat.bodies import iter_sat_bodies
 from ada.cadit.sat.exceptions import ACISReferenceDataError, ACISUnsupportedCurveType
 from ada.cadit.sat.read.advanced_face import (
     create_advanced_face_from_sat,
@@ -18,40 +19,14 @@ from ada.visit.colors import Color, color_dict
 
 
 class SatReader:
+    """The bodies of a SAT file, as :func:`iter_sat_bodies` gives them."""
+
     def __init__(self, sat_file):
-        self.f = open(sat_file, "r")
-        self.lineno = 0
-        self.header = ""
+        self.sat_file = sat_file
 
-    def _read_line(self):
-        try:
-            self.lineno += 1
-            return next(self.f)
-        except StopIteration:
-            self.f.close()
-            raise StopIteration
-
-    def __next__(self):
-        line = self._read_line()
-
-        if self.lineno == 1:
-            header = line
-            while self.lineno <= 2:
-                header += self._read_line()
-            return header
-
-        if "#" in line:
-            return line
-
-        while True:
-            line += self._read_line()
-            if "#" in line:
-                break
-
-        return line
-
-    def __iter__(self):
-        return self
+    def __iter__(self) -> Iterable[tuple[str, list[str]]]:
+        with open(self.sat_file, "r") as f:
+            yield from iter_sat_bodies(f)
 
 
 class SatStore:
@@ -186,11 +161,17 @@ class SatStore:
 
 
 class SatReaderFactory:
+    """Reads the ACIS bodies of a SAT file, each into a :class:`SatStore` of its own (:attr:`sat_stores`): record
+    numbers restart in every body, so one store keyed on them would let a later body overwrite an earlier one's
+    records. Faces, plates and names are taken from all of them."""
+
     def __init__(self, sat_file):
         self.sat_file = sat_file
-        self.sat_store = SatStore()
-        self.plate_factory = PlateFactory(self.sat_store)
+        self.sat_stores: list[SatStore] = []
+        self._plate_factories: list[PlateFactory] = []
+        self._loaded = False
         self.header = ""
+        self.headers: list[str] = []
         self.failed_faces = []
         # name (``EDGE00001234``) -> edge AcisRecord, built lazily. A curved
         # beam's XML guide carries only its two endpoints; the arc it swept
@@ -201,6 +182,40 @@ class SatReaderFactory:
         # under a sense-flag local system has no stated normal — its normal IS
         # the face's — so resolving the name is how the reader orients it.
         self._face_name_map: dict[str, AcisRecord] | None = None
+
+    @property
+    def sat_store(self) -> SatStore:
+        """The first body's store (an empty one before loading or for a file without a body). A file of several
+        bodies has one store each: :attr:`sat_stores`."""
+        return self.sat_stores[0] if self.sat_stores else SatStore()
+
+    @property
+    def plate_factory(self) -> PlateFactory:
+        self._ensure_loaded()
+        return self._plate_factories[0] if self._plate_factories else PlateFactory(SatStore())
+
+    def _ensure_loaded(self) -> None:
+        if not self._loaded:
+            self.load_sat_data_from_file()
+
+    def iter_records(self) -> Iterable[AcisRecord]:
+        """Every record of every body (each record's ``sat_store`` is its body's)."""
+        self._ensure_loaded()
+        for store in self.sat_stores:
+            yield from store.iter()
+
+    def _named(self, record_type: str) -> dict[str, AcisRecord]:
+        name_map: dict[str, AcisRecord] = {}
+        for rec in self.iter_records():
+            if rec.type != record_type:
+                continue
+            try:
+                nm = rec.get_name()
+            except Exception:  # noqa: BLE001 - a malformed name attr is not this record's problem
+                nm = ""
+            if nm:
+                name_map[nm] = rec
+        return name_map
 
     def get_named_edge_curve(self, edge_name: str):
         """The geometry of a named SAT edge, or ``None``.
@@ -215,28 +230,15 @@ class SatReaderFactory:
         from ada.cadit.sat.read.bsplinecurves import create_bspline_curve_from_sat
         from ada.cadit.sat.read.curves import create_line_from_sat, get_ellipse_curve
 
-        if len(self.sat_store.sat_records) == 0:
-            self.load_sat_data_from_file()
-
         if self._edge_name_map is None:
-            name_map: dict[str, AcisRecord] = {}
-            for rec in self.sat_store.iter():
-                if rec.type != "edge":
-                    continue
-                try:
-                    nm = rec.get_name()
-                except Exception:
-                    nm = ""
-                if nm:
-                    name_map[nm] = rec
-            self._edge_name_map = name_map
+            self._edge_name_map = self._named("edge")
 
         edge_rec = self._edge_name_map.get(edge_name)
         if edge_rec is None:
             return None
         # Edge record layout: ``-id edge $attrib -1 -1 $-1 $vstart t $vend t
         # $coedge $curve ...`` — the curve pointer sits at index 11.
-        curve_rec = self.sat_store.get(edge_rec.chunks[11])
+        curve_rec = edge_rec.sat_store.get(edge_rec.chunks[11])
         if curve_rec is None:
             return None
         try:
@@ -260,26 +262,13 @@ class SatReaderFactory:
         ``None`` (those plates go out as ``curved_shell`` and carry the flag
         itself, so no vector is needed).
         """
-        if len(self.sat_store.sat_records) == 0:
-            self.load_sat_data_from_file()
-
         if self._face_name_map is None:
-            name_map: dict[str, AcisRecord] = {}
-            for rec in self.sat_store.iter():
-                if rec.type != "face":
-                    continue
-                try:
-                    nm = rec.get_name()
-                except Exception:  # noqa: BLE001 - a malformed name attr is not this face's problem
-                    nm = ""
-                if nm:
-                    name_map[nm] = rec
-            self._face_name_map = name_map
+            self._face_name_map = self._named("face")
 
         face_rec = self._face_name_map.get(face_ref)
         if face_rec is None:
             return None
-        surf_rec = self.sat_store.get(face_rec.chunks[10])
+        surf_rec = face_rec.sat_store.get(face_rec.chunks[10])
         if surf_rec is None or surf_rec.type != "plane-surface":
             return None
         try:
@@ -292,28 +281,22 @@ class SatReaderFactory:
         return normal
 
     def load_sat_data_from_file(self):
-        # Always reset store before loading
-        # self.sat_store.clear()
-
-        sat_reader = SatReader(self.sat_file)
-
-        try:
-            self.header = next(sat_reader)
-        except StopIteration:
-            # Empty SAT file → no header, no records
-            self.header = None
-            return
-
-        for sat_object_str in sat_reader:
-            if sat_object_str.startswith("T @"):
-                continue
-            self.sat_store.add(sat_object_str)
+        """Read every body of the file into its own store (again, from scratch, when called twice)."""
+        self.sat_stores, self._plate_factories, self.headers = [], [], []
+        self._edge_name_map = self._face_name_map = None
+        for header, records in SatReader(self.sat_file):
+            store = SatStore()
+            for sat_object_str in records:
+                store.add(sat_object_str)
+            self.sat_stores.append(store)
+            self._plate_factories.append(PlateFactory(store))
+            self.headers.append(header)
+        # an empty SAT file has no header and no records
+        self.header = self.headers[0] if self.headers else None
+        self._loaded = True
 
     def iter_faces(self) -> Iterable[AcisRecord]:
-        if len(self.sat_store.sat_records) == 0:
-            self.load_sat_data_from_file()
-
-        for sat_record in self.sat_store.iter():
+        for sat_record in self.iter_records():
             if sat_record.type == "face":
                 yield sat_record
 
@@ -329,23 +312,24 @@ class SatReaderFactory:
         Walks loop -> coedge ring -> edge -> curve. Chunk indices are the record
         body offset by the leading id and type tokens.
         """
-        loop = self.sat_store.get(face_record.chunks[7])
+        store = face_record.sat_store
+        loop = store.get(face_record.chunks[7])
         seen_loops = set()
         while loop is not None and loop.type == "loop" and id(loop) not in seen_loops:
             seen_loops.add(id(loop))
-            first = self.sat_store.get(loop.chunks[7])
+            first = store.get(loop.chunks[7])
             coedge, seen = first, set()
             while coedge is not None and coedge.type == "coedge" and id(coedge) not in seen:
                 seen.add(id(coedge))
-                edge = self.sat_store.get(coedge.chunks[9])
+                edge = store.get(coedge.chunks[9])
                 if edge is not None and edge.type == "edge":
-                    curve = self.sat_store.get(edge.chunks[11])
+                    curve = store.get(edge.chunks[11])
                     if curve is not None and curve.type != "straight-curve":
                         return True
-                coedge = self.sat_store.get(coedge.chunks[6])
+                coedge = store.get(coedge.chunks[6])
                 if coedge is first:
                     break
-            loop = self.sat_store.get(loop.chunks[6])
+            loop = store.get(loop.chunks[6])
         return False
 
     def face_has_hole(self, face_record: AcisRecord) -> bool:
@@ -358,33 +342,36 @@ class SatReaderFactory:
         workspace), which bound nothing.
         """
         n_real = 0
-        loop = self.sat_store.get(face_record.chunks[7])
+        store = face_record.sat_store
+        loop = store.get(face_record.chunks[7])
         seen_loops = set()
         while loop is not None and loop.type == "loop" and id(loop) not in seen_loops:
             seen_loops.add(id(loop))
-            first = self.sat_store.get(loop.chunks[7])
+            first = store.get(loop.chunks[7])
             coedge, seen = first, set()
             while coedge is not None and coedge.type == "coedge" and id(coedge) not in seen:
                 seen.add(id(coedge))
-                edge = self.sat_store.get(coedge.chunks[9])
+                edge = store.get(coedge.chunks[9])
                 if edge is not None and edge.type == "edge" and edge.chunks[11] not in ("$-1", ""):
                     n_real += 1
                     break
-                coedge = self.sat_store.get(coedge.chunks[6])
+                coedge = store.get(coedge.chunks[6])
                 if coedge is first:
                     break
-            loop = self.sat_store.get(loop.chunks[6])
+            loop = store.get(loop.chunks[6])
         return n_real > 1
+
+    def _plate_factory_of(self, record: AcisRecord) -> PlateFactory:
+        """The plate factory of ``record``'s body."""
+        if len(self._plate_factories) == 1:
+            return self._plate_factories[0]
+        by_store = {id(st): pf for st, pf in zip(self.sat_stores, self._plate_factories)}
+        return by_store[id(record.sat_store)]
 
     def iter_flat_plates(self) -> Iterable[tuple[str, list[tuple[float, float, float]], list]]:
         for face_record in self.iter_faces():
-            # face_surface = self.sat_store.get(face_record.chunks[10])
-            # if face_surface.type == "spline-surface":
-            #     continue
-
-            # face_bound = create_planar_face_from_sat(face_record)
-            # todo: add support for face_bound
-            pl = self.plate_factory.get_face_name_and_points(face_record)
+            # todo: add support for face_bound (create_planar_face_from_sat)
+            pl = self._plate_factory_of(face_record).get_face_name_and_points(face_record)
             if pl is None:
                 continue
             yield pl
@@ -443,7 +430,7 @@ class SatReaderFactory:
 
         try:
             for face_record in self.iter_faces():
-                face_surface = self.sat_store.get(face_record.chunks[10])
+                face_surface = face_record.sat_store.get(face_record.chunks[10])
                 if face_surface.type == "plane-surface":
                     # A flat face is not necessarily a polygon. Take it as an
                     # advanced face when any edge is curved, so the boundary
@@ -524,7 +511,7 @@ class SatReaderFactory:
         for i, (record, advanced_face) in enumerate(self.iter_advanced_faces()):
             if advanced_face is None:
                 continue
-            face_name = self.sat_store.get_name(record.chunks[2])
+            face_name = record.sat_store.get_name(record.chunks[2])
             yield face_name, Geometry(create_guid(), advanced_face, Color(*color_dict["light-gray"]))
 
     def iter_all_faces(self) -> Iterable[tuple[AcisRecord, geo_su.SURFACE_GEOM_TYPES]]:
@@ -532,7 +519,7 @@ class SatReaderFactory:
         failed_faces = []
         for face_record in self.iter_faces():
             name = face_record.get_name()
-            face_surface = self.sat_store.get(face_record.chunks[10])
+            face_surface = face_record.sat_store.get(face_record.chunks[10])
             if face_surface.type == "spline-surface":
                 try:
                     yield face_record, create_advanced_face_from_sat(face_record)

@@ -419,6 +419,9 @@ def native_writer_gaps(assembly) -> list[str]:
             _curve_kinds(geo.directrix, kinds)
             if {"GradientCurve", "SegmentedReferenceCurve"} & kinds:
                 add("a sweep along an alignment")
+            if isinstance(geo.directrix, geo_cu.BSplineCurveWithKnots):
+                # the native records sample it, and the solid is written as a faceted body
+                add("a sweep along a B-spline")
         area = getattr(geo, "swept_area", None)
         for c in [getattr(area, "outer_curve", None), *(getattr(area, "inner_curves", None) or [])]:
             if c is not None:

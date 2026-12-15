@@ -490,11 +490,9 @@ def _genie_assembly(
     name = name if name is not None else p.name
     a = Assembly(name=name, schema=ifc_schema, cad_config=cad_config) / p
     if build_topology_store:
-        from ada.cadit.sat.read.to_brep import sat_store_to_brep
+        from ada.cadit.sat.read.to_brep import sat_factory_to_brep
 
-        if len(gxml.sat_factory.sat_store.sat_records) == 0:
-            gxml.sat_factory.load_sat_data_from_file()
-        store = sat_store_to_brep(gxml.sat_factory.sat_store)
+        store = sat_factory_to_brep(gxml.sat_factory)
         a._topology_store = store
         p._topology_store = store
     return a
