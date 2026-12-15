@@ -9,6 +9,8 @@ protocol so the issue-bot dispatch loop in
 Endpoints we exercise:
 
 * ``GET    /repos/{repo}/issues?labels=...&state=...`` — find by label.
+* ``GET/POST /repos/{repo}/labels`` — Forgejo only: labels are written by id there,
+  so names are resolved (and missing labels created) first.
 * ``GET    /repos/{repo}/issues/{number}`` — read back a claimed issue.
 * ``POST   /repos/{repo}/issues`` — open a new issue with body + labels.
 * ``POST   /repos/{repo}/issues/{number}/comments`` — comment on existing.
@@ -31,7 +33,7 @@ can log a single line and mark the run ``issue_bot_status='failed'``.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, Protocol
+from typing import AsyncIterator, Iterable, Protocol
 
 import httpx
 
@@ -111,7 +113,14 @@ class _BaseClient:
     """Common request plumbing. Subclasses provide the auth header
     shape + the base URL."""
 
-    def __init__(self, *, base_url: str, repo: str, token: str):
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        repo: str,
+        token: str,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
         if "/" not in repo:
             raise ValueError(
                 f"repo {repo!r} must be 'owner/name'",
@@ -122,6 +131,8 @@ class _BaseClient:
         # 15 s is generous enough that a slow forge doesn't trip us,
         # tight enough that a stalled call doesn't pin the poller.
         self._timeout = httpx.Timeout(15.0)
+        # Tests hand in an ``httpx.MockTransport``; production uses the default one.
+        self._transport = transport
 
     def _headers(self) -> dict[str, str]:
         raise NotImplementedError
@@ -142,7 +153,7 @@ class _BaseClient:
         headers: dict[str, str] | None = None,
         **kwargs,
     ) -> httpx.Response:
-        async with httpx.AsyncClient(timeout=timeout or self._timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout or self._timeout, transport=self._transport) as client:
             try:
                 r = await client.request(
                     method,
@@ -168,8 +179,8 @@ class _BaseClient:
         *,
         state: str = "open",
     ) -> list[IssueRef]:
-        # Both forges return a JSON array; pagination is per_page=100
-        # by default which suffices — the audit panel won't have
+        # GitHub returns a JSON array; one page of per_page=100
+        # suffices (Forgejo overrides this: it pages differently) — the audit panel won't have
         # thousands of open fingerprints (if it does, we have bigger
         # problems than pagination).
         r = await self._request(
@@ -300,8 +311,9 @@ class GitHubClient(_BaseClient):
         repo: str,
         token: str,
         base_url: str = "https://api.github.com",
+        transport: httpx.AsyncBaseTransport | None = None,
     ):
-        super().__init__(base_url=base_url, repo=repo, token=token)
+        super().__init__(base_url=base_url, repo=repo, token=token, transport=transport)
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -362,15 +374,48 @@ class GitHubClient(_BaseClient):
 # ── Forgejo ────────────────────────────────────────────────────────
 
 
+#: Forgejo pages with ``page``/``limit`` (``per_page`` is ignored). 50 is the default
+#: ``[api] MAX_RESPONSE_ITEMS``; an instance with a lower cap just returns shorter pages.
+_FORGEJO_PAGE_LIMIT = 50
+#: Stop paging after this many pages: a runaway listing must not pin the poller.
+_FORGEJO_MAX_PAGES = 200
+#: Colour of a label the bot creates on Forgejo (it must exist before an issue can carry it).
+_FORGEJO_LABEL_COLOR = "#ededed"
+
+
 class ForgejoClient(_BaseClient):
     """Forgejo (Gitea-compatible) issues API.
 
     base_url is the full host root including ``/api/v1``, e.g.
     ``https://git.example.com/api/v1``.
+
+    Where Forgejo differs from GitHub:
+
+    * Labels are written by **id**: ``CreateIssueOption.labels`` and ``IssueLabelsOption.labels``
+      are ``[]int64``, and a label must exist in the repository first (GitHub takes names and
+      creates missing labels itself). The client lists the repository's labels once, caches
+      ``name -> id``, and creates a missing label on first use.
+    * Listing pages with ``page``/``limit`` (``per_page`` is ignored, so the server default of
+      30 or so applies), and the issues listing includes pull requests unless ``type=issues``.
+      Every listing here walks all pages.
+    * The ``labels=`` filter is by name, but a name the repository does not have is dropped from
+      the filter rather than matching nothing, so the listing comes back unfiltered. Results are
+      therefore filtered by label on the client too.
+    * There is no ``state_reason``: a closed issue reads ``state_reason=None``, so the bot cannot
+      tell "closed as not planned" from "closed as completed" and reopens either on a recurrence.
     """
 
-    def __init__(self, *, repo: str, token: str, base_url: str):
-        super().__init__(base_url=base_url, repo=repo, token=token)
+    def __init__(
+        self,
+        *,
+        repo: str,
+        token: str,
+        base_url: str,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        super().__init__(base_url=base_url, repo=repo, token=token, transport=transport)
+        #: Repository label ``name -> id``; ``None`` until first needed.
+        self._label_ids: dict[str, int] | None = None
 
     def _headers(self) -> dict[str, str]:
         # Forgejo / Gitea accepts both ``token <T>`` and ``Bearer <T>``;
@@ -380,6 +425,110 @@ class ForgejoClient(_BaseClient):
             "Authorization": f"token {self._token}",
             "Accept": "application/json",
         }
+
+    async def _pages(self, url: str, params: dict) -> AsyncIterator[list[dict]]:
+        """Yield each page of a Forgejo listing until an empty page, or until ``X-Total-Count``
+        items have been seen."""
+        seen = 0
+        for page in range(1, _FORGEJO_MAX_PAGES + 1):
+            r = await self._request("GET", url, params={**params, "page": page, "limit": _FORGEJO_PAGE_LIMIT})
+            batch = r.json() or []
+            if not batch:
+                return
+            yield batch
+            seen += len(batch)
+            total = r.headers.get("X-Total-Count", "")
+            if total.isdigit() and seen >= int(total):
+                return
+        logger.warning("forgejo: stopped paging %s after %d pages", url, _FORGEJO_MAX_PAGES)
+
+    async def _issues(self, params: dict) -> AsyncIterator[dict]:
+        """Every issue (never a pull request) the listing ``params`` select, over all pages."""
+        async for batch in self._pages(self._issues_url(), {**params, "type": "issues"}):
+            for d in batch:
+                if not d.get("pull_request"):
+                    yield d
+
+    async def list_issues_by_label(
+        self,
+        label: str,
+        *,
+        state: str = "open",
+    ) -> list[IssueRef]:
+        out = []
+        async for d in self._issues({"labels": label, "state": state}):
+            issue = _parse_issue(d)
+            # An unknown label name is dropped from Forgejo's filter (the listing comes back
+            # unfiltered): keep only issues that really carry the label.
+            if label in issue.labels:
+                out.append(issue)
+        return out
+
+    async def find_issue_by_title(self, title: str) -> IssueRef | None:
+        async for d in self._issues({"state": "all"}):
+            if d.get("title") == title:
+                return _parse_issue(d)
+        return None
+
+    async def _load_labels(self) -> dict[str, int]:
+        ids: dict[str, int] = {}
+        async for batch in self._pages(self._repo_url("labels"), {}):
+            for d in batch:
+                if d.get("name") is not None and d.get("id") is not None:
+                    ids.setdefault(d["name"], int(d["id"]))
+        self._label_ids = ids
+        return ids
+
+    async def _label_ids_for(self, names: Iterable[str]) -> list[int]:
+        """The ids of the labels ``names``, creating any the repository lacks."""
+        ids = self._label_ids if self._label_ids is not None else await self._load_labels()
+        out: list[int] = []
+        for name in dict.fromkeys(names):
+            if name not in ids:
+                try:
+                    r = await self._request(
+                        "POST",
+                        self._repo_url("labels"),
+                        json={"name": name, "color": _FORGEJO_LABEL_COLOR},
+                    )
+                    ids[name] = int(r.json()["id"])
+                except IssueClientError as exc:
+                    # Someone else created it since we listed: list again.
+                    if exc.status not in (409, 422):
+                        raise
+                    ids = await self._load_labels()
+                    if name not in ids:
+                        raise
+            out.append(ids[name])
+        return out
+
+    async def create_issue(
+        self,
+        *,
+        title: str,
+        body: str,
+        labels: Iterable[str],
+    ) -> IssueRef:
+        names = list(labels)
+        payload = {"title": title, "body": body, "labels": await self._label_ids_for(names)}
+        try:
+            r = await self._request("POST", self._issues_url(), json=payload)
+        except IssueClientError as exc:
+            # A cached label deleted meanwhile makes its id invalid: refresh once and retry.
+            if exc.status != 422 or not names:
+                raise
+            self._label_ids = None
+            payload["labels"] = await self._label_ids_for(names)
+            r = await self._request("POST", self._issues_url(), json=payload)
+        return _parse_issue(r.json())
+
+    async def add_labels(self, number: int, *, labels: Iterable[str]) -> None:
+        """``POST .../issues/{n}/labels`` with label ids (older Forgejo/Gitea reject names)."""
+        await self._request(
+            "POST",
+            self._issues_url(str(number), "labels"),
+            json={"labels": await self._label_ids_for(labels)},
+        )
 
     async def upload_bundle(self, number: int, *, name: str, data: bytes) -> str:
         """Attach the zip to the issue itself (``POST .../issues/{n}/assets``, multipart field
