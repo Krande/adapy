@@ -160,6 +160,7 @@ export const PluginTopBarButtons: React.FC<{
             title={btn.label}
             aria-label={btn.label}
             aria-pressed={active}
+            data-toolbar-button={panel.id}
           >
             <Icon />
           </button>

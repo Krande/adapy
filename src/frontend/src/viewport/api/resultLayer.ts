@@ -73,6 +73,9 @@ export interface ResultOverlayLook {
     /** False: it leaves the depth as it found it (three.js' `depthWrite: false`), so what is drawn
      *  after it still shows where it is. True when left out. */
     depthWrite?: boolean;
+    /** Faces drawn over the model: how far in front of what lies on them they still win, in world units (a box
+     *  over plates modelled a few centimetres outside it, seen close up). Two pixels' worth when left out. */
+    depthReach?: number;
 }
 
 /** One mesh of a shown result. Each call replaces what the previous one of its kind set; the arrays

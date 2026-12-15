@@ -90,6 +90,7 @@ export function createNativeOverlayLayer(scene: NativeScene): OverlayLayer {
             normals: spec.lit && spec.normals ? new Float32Array(spec.normals) : null,
             renderOrder: spec.renderOrder,
             depthWrite: spec.depthWrite,
+            depthReach: spec.depthReach,
         },
     });
 
