@@ -171,9 +171,7 @@ async def api_scope_audit_local_update(
     # or the worker's _audit_done, so failure capture needs its own call: this
     # is the whole WASM pipeline, and without it every browser-side failure
     # would still lose its source the moment the user deletes the file.
-    failure_key = None
-    if failure_capture.is_failure(status):
-        failure_key = await failure_capture.capture_for_job(ctx.storage, pool, db_module, job_id)
+    failure_key = await failure_capture.capture_if_failed(ctx.storage, pool, db_module, job_id, status)
     try:
         await db_module.update_audit_by_job(
             pool,

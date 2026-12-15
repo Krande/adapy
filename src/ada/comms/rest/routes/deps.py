@@ -245,7 +245,9 @@ LOCAL_AUDIT_POLL_S = 1.0
 _LOCAL_AUDIT_TASKS: set[asyncio.Task] = set()
 
 
-def audit_local_job_outcome(request: Request | None, jobs: JobTransport, job_id: str, *, pool=None) -> None:
+def audit_local_job_outcome(
+    request: Request | None, jobs: JobTransport, job_id: str, *, pool=None, storage: Storage | None = None
+) -> None:
     """Move a local job's audit row off ``queued`` when the job ends, on a server with a database.
 
     Behind a queue the worker writes the outcome (``worker/audit.py``). A queue-less server runs
@@ -254,17 +256,23 @@ def audit_local_job_outcome(request: Request | None, jobs: JobTransport, job_id:
     a job nothing will run. The server holds the verdict, so the server writes it: the status,
     the error, and the run time from when the job left the local queue. No-op without a database
     or behind a queue.
+
+    A failed job's source is preserved in the failure corpus on the way (``failure_capture``),
+    as on every other failure funnel; ``storage`` defaults to the app's.
     """
     if pool is None and request is not None:
         pool = getattr(request.app.state, "db_pool", None)
     if pool is None or jobs.kind != "local":
         return
-    task = asyncio.get_running_loop().create_task(_finish_local_audit(pool, job_id))
+    if storage is None and request is not None:
+        rest = getattr(request.app.state, "rest", None)
+        storage = getattr(rest, "storage", None)
+    task = asyncio.get_running_loop().create_task(_finish_local_audit(pool, job_id, storage))
     _LOCAL_AUDIT_TASKS.add(task)
     task.add_done_callback(_LOCAL_AUDIT_TASKS.discard)
 
 
-async def _finish_local_audit(pool, job_id: str) -> None:
+async def _finish_local_audit(pool, job_id: str, storage: Storage | None = None) -> None:
     from .. import local_jobs
 
     job = local_jobs.registry.get(job_id)
@@ -276,13 +284,16 @@ async def _finish_local_audit(pool, job_id: str) -> None:
     if job.status in local_jobs.ACTIVE_STATUSES:
         return  # evicted while running: the registry has no verdict to give
     started = job.run_started_at if job.run_started_at is not None else job.started_at
+    duration_ms = int(max(0.0, time.time() - started) * 1000)
+    failure_key = await failure_capture.capture_if_failed(storage, pool, db_module, job_id, job.status)
     try:
         await db_module.update_audit_by_job(
             pool,
             job_id=job_id,
             status=job.status,
             error=job.error,
-            duration_ms=int(max(0.0, time.time() - started) * 1000),
+            duration_ms=duration_ms,
+            failure_key=failure_key,
         )
     except Exception:  # noqa: BLE001 -- best effort, as every audit write: the job itself is done
         logger.exception("audit: could not record the outcome of local job %s", job_id)

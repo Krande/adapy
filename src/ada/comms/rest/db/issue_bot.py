@@ -328,11 +328,13 @@ async def list_issue_fp_rows(pool: asyncpg.Pool, fp: str, *, limit: int = 1000) 
     """The failing rows behind fingerprint ``fp``, newest first, with what a recheck needs to
     re-run each: scope, key, target, the preserved ``failure_key`` (the failure-corpus copy,
     when capture took one) and the worker pool of the run it failed in (NULL for a user
-    conversion). ``audit_issue.recheck_cells`` turns these into the cells to re-run."""
+    conversion); plus ``id``, ``action`` and ``status``, which on-demand capture
+    (``failure_capture.capture_missing_for_recheck``) needs to take a missing copy and record
+    it. ``audit_issue.recheck_cells`` turns these into the cells to re-run."""
     rows = await pool.fetch(
         """
-        SELECT al.scope_kind, al.scope_id, al.key, al.target_format, al.failure_key,
-               ar.worker_pool
+        SELECT al.id, al.action, al.status, al.scope_kind, al.scope_id, al.key, al.target_format,
+               al.failure_key, ar.worker_pool
         FROM audit_log al
         LEFT JOIN audit_runs ar ON ar.id = al.audit_run_id
         WHERE al.issue_fp = $1

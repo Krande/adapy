@@ -124,12 +124,17 @@ async def api_browser_job_output(
     return JSONResponse({"name": name, "key": key, "size": len(data)})
 
 
-async def _finish_audit(request: Request, job: Job, status: str, error: str | None, traceback: str | None) -> None:
+async def _finish_audit(
+    request: Request, ctx: RestContext, job: Job, status: str, error: str | None, traceback: str | None
+) -> None:
     pool = optional_pool(request)
     if pool is None:
         return
     from .. import db as db_module
+    from .. import failure_capture
 
+    # A failed claim loses its source as soon as the user deletes the file; preserve it now.
+    failure_key = await failure_capture.capture_if_failed(ctx.storage, pool, db_module, job.job_id, status)
     try:
         await db_module.update_audit_by_job(
             pool,
@@ -139,6 +144,7 @@ async def _finish_audit(request: Request, job: Job, status: str, error: str | No
             duration_ms=int(max(0.0, time.time() - (job.created_at or time.time())) * 1000),
             traceback=traceback,
             worker_image_tag="browser",
+            failure_key=failure_key,
         )
     except Exception:  # noqa: BLE001 - the job's own status already says how it ended
         import logging
@@ -173,7 +179,7 @@ async def api_browser_job_complete(
         progress=1.0 if status == JOB_STATUS_DONE else job.progress,
         error=error,
     )
-    await _finish_audit(request, job, status, error, traceback)
+    await _finish_audit(request, ctx, job, status, error, traceback)
     # `id`, not `job_id`: ending a claim queued no job, and a client that reads a `job_id` in an
     # answer as "a worker job was queued" (a WASM-only check) must not count it as one.
     return JSONResponse({"id": job_id, "status": status, "derived_key": job.derived_key, "error": error})

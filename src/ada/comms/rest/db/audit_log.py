@@ -390,6 +390,18 @@ _AUDIT_RUN_COUNTER_FOR_STATUS = {
 }
 
 
+async def set_audit_failure_key(pool: asyncpg.Pool, audit_id: int, failure_key: str) -> bool:
+    """Record a failure-corpus copy taken after the fact (the issue recheck's on-demand capture)
+    on one audit row. Only fills an empty column: a copy taken at failure time is the bytes that
+    actually failed and is never replaced. Returns True when the row was updated."""
+    result = await pool.execute(
+        "UPDATE audit_log SET failure_key = $2 WHERE id = $1 AND failure_key IS NULL",
+        audit_id,
+        failure_key,
+    )
+    return result.endswith(" 1")
+
+
 async def _bump_audit_run_counter(
     conn: asyncpg.Connection,
     run_id,

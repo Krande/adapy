@@ -323,6 +323,40 @@ async def test_the_server_records_a_local_jobs_outcome_in_its_audit_row(fake_plu
     assert "the deck has no elements" in recorded[-1]["error"]
 
 
+async def test_a_failed_local_job_captures_its_source(fake_plugin, storage, monkeypatch):
+    """A queue-less server patches its own local jobs' rows; a failure there must preserve the
+    source like every other funnel does (every locally run FEA bake used to lose its copy)."""
+    import asyncio
+
+    from ada.comms.rest import db as db_module
+    from ada.comms.rest import failure_capture
+    from ada.comms.rest.routes import deps
+
+    recorded: list[dict] = []
+    captured: list[str] = []
+
+    async def _update(pool, **fields):
+        recorded.append(fields)
+
+    async def _capture_for_job(st, pool, dbm, job_id):
+        assert st is storage
+        captured.append(job_id)
+        return "preserved.sin"
+
+    monkeypatch.setattr(db_module, "update_audit_by_job", _update)
+    monkeypatch.setattr(failure_capture, "capture_for_job", _capture_for_job)
+    monkeypatch.setattr(deps, "LOCAL_AUDIT_POLL_S", 0.05)
+
+    ok, fail = _start("fake_ok", storage), _start("fake_fail", storage)
+    for job in (ok, fail):
+        deps.audit_local_job_outcome(None, LocalJobTransport(storage), job.job_id, pool=object(), storage=storage)
+    await asyncio.wait_for(asyncio.gather(*deps._LOCAL_AUDIT_TASKS), timeout=120)
+    by_job = {r["job_id"]: r for r in recorded}
+    assert captured == [fail.job_id]
+    assert by_job[fail.job_id]["failure_key"] == "preserved.sin"
+    assert by_job[ok.job_id]["failure_key"] is None
+
+
 async def test_no_audit_watcher_without_a_database_or_behind_a_queue(storage):
     from ada.comms.rest.routes import deps
 
