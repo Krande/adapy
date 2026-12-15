@@ -102,14 +102,17 @@ def default_engine() -> str:
 
 def resolve_stream_pipeline(glb_tess_engine: str | None = None) -> str | None:
     """The stream pipeline a GLB export tessellates with. A per-call engine wins, then the
-    ``ADAPY_GLB_TESS_ENGINE`` setting, then an explicit ``ADA_STREAM_TESS_PIPELINE``, then the
+    ``ADAPY_GLB_TESS_ENGINE`` setting, then the pipeline in scope (``ADA_STREAM_TESS_PIPELINE`` by
+    default), then the
     adacpp-aware default."""
     if glb_tess_engine:
         return engine_to_stream(glb_tess_engine)
     env_engine = (os.environ.get(ENGINE_ENV) or "").strip()
     if env_engine:
         return engine_to_stream(env_engine)
-    ambient = (os.environ.get(STREAM_ENV) or "").strip()
+    from ada.cad.tess_settings import TessSettings
+
+    ambient = (TessSettings.current().pipeline or "").strip()
     if ambient:
         return ambient
     return engine_to_stream(default_engine())
@@ -117,7 +120,11 @@ def resolve_stream_pipeline(glb_tess_engine: str | None = None) -> str | None:
 
 @contextlib.contextmanager
 def scoped_env(values: dict[str, str | None]):
-    """Set (or, for None, clear) environment variables for the duration of the block."""
+    """Set (or, for None, clear) environment variables for the duration of the block.
+
+    Only for knobs the native kernel reads from its own environment (``getenv`` in C++),
+    which no API argument reaches. Python-side tessellation settings travel in
+    ``ada.cad.tess_settings.TessSettings`` instead."""
     prev = {k: os.environ.get(k) for k in values}
     try:
         for k, v in values.items():
@@ -136,19 +143,22 @@ def scoped_env(values: dict[str, str | None]):
 
 @contextlib.contextmanager
 def export_env(model, *, glb_tess_engine: str | None = None, strict_tess: bool | None = None):
-    """The environment a GLB export of ``model`` tessellates under: the stream pipeline
-    (:func:`resolve_stream_pipeline`), strict coverage, and the thick-curved-shell CDT seam weld.
+    """The settings a GLB export of ``model`` tessellates under: the stream pipeline
+    (:func:`resolve_stream_pipeline`) and strict coverage, scoped to this thread / task
+    (``tess_settings_scope``) rather than written to the process environment. Plus the
+    thick-curved-shell CDT seam weld, which adacpp reads from its environment.
     :func:`export_glb` runs inside it; a caller that builds a scene writer's scene itself (the
     viewer's websocket path) wraps that in it too, so it tessellates as the export would."""
+    from ada.cad.tess_settings import TessSettings, tess_settings_scope
+
     pipeline = resolve_stream_pipeline(glb_tess_engine)
-    if strict_tess is None:
-        strict = os.environ.get(STRICT_ENV)  # the ambient setting stands
-    else:
-        strict = "1" if (strict_tess and pipeline) else None
-    env = {STREAM_ENV: pipeline, STRICT_ENV: strict}
+    base = TessSettings.current()
+    strict = base.strict if strict_tess is None else bool(strict_tess and pipeline)
+    settings = base.replace(pipeline=pipeline or None, strict=strict)
+    cdt: dict[str, str | None] = {}
     if os.environ.get(CDT_ENV) is None and _has_thick_curved_shells(model):
-        env[CDT_ENV] = "1"
-    with scoped_env(env):
+        cdt[CDT_ENV] = "1"
+    with tess_settings_scope(settings), scoped_env(cdt):
         yield pipeline
 
 
@@ -274,16 +284,20 @@ def _scene_mesh_record(obj):
 
 
 def _drew_nothing(rec, pipeline: str) -> bool:
-    from ada.cad import active_backend
-    from ada.cad.registry import stream_tess_defaults, stream_tess_model_scale
+    from ada.cad.registry import DEFAULT_STREAM_TESS_ADAPTIVE
+    from ada.cad.tess_settings import TessSettings
 
-    be = active_backend()
+    settings = TessSettings.current()
+    be = settings.cad_backend()
     if not hasattr(be, "tessellate_stream_buffer"):
         return False
-    defl, ang = stream_tess_defaults()
     try:
         bm = be.tessellate_stream_buffer(
-            rec[1], pipeline=pipeline, deflection=defl, angular_deg=ang, model_scale=stream_tess_model_scale()
+            rec[1],
+            pipeline=pipeline,
+            deflection=settings.deflection,
+            angular_deg=settings.angular_deg,
+            model_scale=settings.adaptive_model_scale(DEFAULT_STREAM_TESS_ADAPTIVE),
         )
     except Exception:  # noqa: BLE001 - a record the kernel throws on drew nothing
         return True

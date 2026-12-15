@@ -278,7 +278,9 @@ def _step_to_glb_native(src: str, meshopt: bool = True) -> bytes | None:
         with open(out_path, "rb") as fh:
             return fh.read()
     except Exception as exc:  # noqa: BLE001 - the OCAF path below is the fallback, as on the worker
-        print(f"wasm_convert: native STEP->GLB failed ({exc!r}); using the OCAF path")
+        from ada.config import logger
+
+        logger.warning("wasm_convert: native STEP->GLB failed (%r); using the OCAF path", exc)
         return None
     finally:
         try:
@@ -368,7 +370,9 @@ def _to_glb(
         try:
             return _export_assembly(_read_source("ifc", src, prog, ext), "glb", "ifc", prog, meshopt=meshopt)
         except Exception as exc:  # noqa: BLE001 -- any adapy failure falls back
-            print(f"wasm_convert: adapy IFC path failed ({exc!r}); using the ifcopenshell fast path")
+            from ada.config import logger
+
+            logger.warning("wasm_convert: adapy IFC path failed (%r); using the ifcopenshell fast path", exc)
             # The fallback starts over; its stages report on from where the bar is.
             return _ifc_to_glb(src, prog)
     if fmt in ("step", "stp"):

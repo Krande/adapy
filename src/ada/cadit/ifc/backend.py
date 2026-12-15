@@ -291,9 +291,10 @@ class IfcOpenShellBackend:
         return assembly.to_ifc(destination, writer="ifcopenshell", **kwargs)
 
     def tessellate(self, ifc_file, glb_path, **kwargs) -> dict:
-        glb = ifcopenshell_ifc_to_glb_bytes(str(ifc_file))
+        stats: dict = {}
+        glb = ifcopenshell_ifc_to_glb_bytes(str(ifc_file), stats=stats)
         pathlib.Path(glb_path).write_bytes(glb)
-        return {"solids": None, "total": None, "skipped": None}
+        return stats
 
     def query(self, ifc_file) -> Iterator[IfcProductRecord]:
         import ifcopenshell
@@ -326,8 +327,14 @@ class IfcOpenShellBackend:
         return assembly.ifc_store.f
 
 
-def ifcopenshell_ifc_to_glb_bytes(src: str) -> bytes:
-    """IFC -> GLB through ifcopenshell's geometry iterator and trimesh."""
+def ifcopenshell_ifc_to_glb_bytes(src: str, stats: dict | None = None) -> bytes:
+    """IFC -> GLB through ifcopenshell's geometry iterator and trimesh.
+
+    A product the iterator yields but that cannot be meshed (an exception reading its shape) is
+    left out, counted and logged at WARNING. ``stats``, when given, is filled with
+    ``{"solids", "total", "skipped", "empty", "skipped_names"}``: products drawn, products met,
+    products left out by an error, products with no triangles (curves / axes), and the names of
+    the first skipped ones."""
     import ifcopenshell
     import ifcopenshell.geom
     import numpy as np
@@ -344,8 +351,13 @@ def ifcopenshell_ifc_to_glb_bytes(src: str) -> bytes:
     iterator = ifcopenshell.geom.iterator(settings, ifc)
     scene = trimesh.Scene()
     n = 0
+    total = 0
+    empty = 0
+    skipped: list[str] = []
     if iterator.initialize():
         while True:
+            total += 1
+            shape = None
             try:
                 shape = iterator.get()
                 geom = shape.geometry
@@ -357,10 +369,23 @@ def ifcopenshell_ifc_to_glb_bytes(src: str) -> bytes:
                         node_name=(getattr(shape, "name", None) or shape.guid or f"m{n}"),
                     )
                     n += 1
-            except Exception:
-                pass
+                else:
+                    empty += 1
+            except Exception as exc:  # noqa: BLE001 - one bad product must not abort the file; counted
+                label = (getattr(shape, "name", None) or getattr(shape, "guid", None)) if shape is not None else None
+                skipped.append(f"{label or f'#{total}'} ({type(exc).__name__}: {exc})")
             if not iterator.next():
                 break
+    if skipped:
+        logger.warning(
+            "IFC->GLB (ifcopenshell): %d of %d product(s) could not be meshed and are NOT in the GLB: %s%s",
+            len(skipped),
+            total,
+            "; ".join(skipped[:10]),
+            f" (+{len(skipped) - 10} more)" if len(skipped) > 10 else "",
+        )
+    if stats is not None:
+        stats.update(solids=n, total=total, skipped=len(skipped), empty=empty, skipped_names=skipped[:50])
     if n == 0:
         raise RuntimeError("no meshable geometry produced from this IFC")
     buf = io.BytesIO()
@@ -428,7 +453,9 @@ def select_ifc_backend(
 
     ``prefer`` is returned as is (its own call raises if it cannot do the operation). The
     ``ADAPY_IFC_BACKEND`` environment variable is honoured when that backend is available and can do
-    the operation; then the backends are tried in auto order. See the module docstring."""
+    the operation -- for a write, only when it also has every capability in ``require`` (otherwise a
+    WARNING names what it lacks and selection goes on); then the backends are tried in auto order.
+    See the module docstring."""
     if operation not in OPERATIONS:
         raise ValueError(f"Unknown IFC operation {operation!r}")
     if prefer:
@@ -439,8 +466,16 @@ def select_ifc_backend(
     if env:
         backend = get_ifc_backend(env)
         if backend.available() and _operation_caps(backend.capabilities(), operation):
-            return backend
-        logger.debug(f"{ENV_VAR}={env!r} cannot {operation} here; selecting automatically")
+            # A write the env backend can't do as asked would silently lose what the call asks
+            # for (the FEM model, a representation override, the IFC2X3 schema, ...): the env is a
+            # preference, not a demand to drop those. A read keeps the env's choice -- forcing a
+            # reader that reads a subset is what the variable is for.
+            missing = sorted(required - backend.capabilities()) if operation == OP_WRITE else []
+            if not missing:
+                return backend
+            logger.warning(f"{ENV_VAR}={env!r} cannot {operation} with {missing}; selecting a backend that can")
+        else:
+            logger.debug(f"{ENV_VAR}={env!r} cannot {operation} here; selecting automatically")
 
     candidates = [get_ifc_backend(n) for n in _auto_order()]
     usable = [(b, b.capabilities()) for b in candidates if b.available()]

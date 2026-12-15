@@ -473,9 +473,25 @@ def active_backend() -> CadBackend:
     with the ``ADAPY_CAD_BACKEND`` env var, or call
     :func:`reset_active_backend` after changing it at runtime."""
     global _ACTIVE_BACKEND
+    from ada.cad.tess_settings import scoped_settings
+
+    scoped = scoped_settings()
+    if scoped is not None and scoped.backend is not None:
+        # A tess_settings_scope that names a backend selects it for this thread/task only.
+        return _scoped_backend(scoped.backend)
     if _ACTIVE_BACKEND is None:
         _ACTIVE_BACKEND = select_backend()
     return _ACTIVE_BACKEND
+
+
+_SCOPED_BACKENDS: dict[str, CadBackend] = {}
+
+
+def _scoped_backend(name: str) -> CadBackend:
+    be = _SCOPED_BACKENDS.get(name)
+    if be is None:
+        be = _SCOPED_BACKENDS[name] = select_backend(prefer=name)
+    return be
 
 
 def reset_active_backend() -> None:
@@ -599,17 +615,23 @@ def is_cad_body(obj: Any) -> bool:
     on a raw ``TopoDS_Compound`` → ``AttributeError``). ``is_shape_handle`` only checks the
     active backend, so it misclassifies a cross-backend body; this checks every importable one.
     """
+    return backend_for_body(obj) is not None
+
+
+def backend_for_body(obj: Any) -> "CadBackend | None":
+    """The available backend whose body type ``obj`` is (see :func:`is_cad_body`), or None."""
     from ada.cad.registry import CadBackendName, backend_available
 
     for name in (CadBackendName.OCC, CadBackendName.ADACPP):
         if not backend_available(name):
             continue
         try:
-            if select_backend(prefer=name.value).is_handle(obj):
-                return True
+            backend = select_backend(prefer=name.value)
+            if backend.is_handle(obj):
+                return backend
         except Exception:
             continue
-    return False
+    return None
 
 
 def __getattr__(name: str):

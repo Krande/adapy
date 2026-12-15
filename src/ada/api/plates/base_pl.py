@@ -627,8 +627,20 @@ class PlateCurved(BackendGeom):
 
                 return active_backend().build(thick)
             except Exception as e:  # noqa: BLE001 - backend can't build this shell
-                logger.debug("PlateCurved %r: thick-shell backend build failed (%s); using bare face", self.name, e)
+                self._fall_back_to_face(f"thick-shell build failed ({type(e).__name__}: {e})")
         return self._face_occ()
+
+    @property
+    def thickness_fallback(self) -> str | None:
+        """Why the last solid built for this plate is its bare, zero-thickness face instead of a
+        body with thickness ``t``; None when it was not (or none was built yet)."""
+        return getattr(self, "_thickness_fallback", None)
+
+    def _fall_back_to_face(self, reason: str) -> None:
+        self._thickness_fallback = reason
+        logger.warning(
+            "PlateCurved %r: %s; using the bare face (zero thickness instead of t=%s)", self.name, reason, self.t
+        )
 
     def extruded_solid_occ(self) -> ShapeHandle:
         """Prism-extrude the curved face by ``t`` along its normal so
@@ -647,11 +659,12 @@ class PlateCurved(BackendGeom):
             from ada.cad import active_backend
 
             return active_backend().extrude_face_along_normal(self._face_occ(), self.t)
-        except Exception:
+        except Exception as e:  # noqa: BLE001 - see below
             # Conversion failures (gxml flat-fallback faces, malformed
             # control-net data) — defer to the bare face so the caller at least
-            # sees the underlying surface. (Not solid_occ: that would recurse
-            # when _extrude_as_solid is set.)
+            # sees the underlying surface, and say so (thickness_fallback). (Not
+            # solid_occ: that would recurse when _extrude_as_solid is set.)
+            self._fall_back_to_face(f"extrusion along the normal failed ({type(e).__name__}: {e})")
             return self._face_occ()
 
 

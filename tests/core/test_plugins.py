@@ -80,19 +80,19 @@ def test_plugin_backend_spec_lookup_resolves_job_entrypoint():
     # The worker's generic plugin-job dispatch resolves a plugin's job_entrypoint
     # (advertised via **extra) through this lookup — core never names the plugin.
     register_plugin_backend(
-        "capacity-manager",
-        worker_capability="capacity",
+        "example-plugin",
+        worker_capability="example",
         job_entrypoint="example_plugin.adapy_plugin:run_job",
     )
-    spec = plugin_backend_spec("capacity-manager")
+    spec = plugin_backend_spec("example-plugin")
     assert spec is not None
-    assert spec["worker_capability"] == "capacity"
+    assert spec["worker_capability"] == "example"
     assert spec["job_entrypoint"] == "example_plugin.adapy_plugin:run_job"
     # Unknown id -> None (dispatch then errors the job with a helpful message).
     assert plugin_backend_spec("unknown") is None
     # Returned dict is a copy — mutating it must not corrupt the registry.
     spec["worker_capability"] = "mutated"
-    assert plugin_backend_spec("capacity-manager")["worker_capability"] == "capacity"
+    assert plugin_backend_spec("example-plugin")["worker_capability"] == "example"
 
 
 def test_artefact_contributor_registration_and_ordering():
