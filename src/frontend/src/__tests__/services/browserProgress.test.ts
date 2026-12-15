@@ -188,8 +188,9 @@ describe("Pyodide worker progress wiring", () => {
     const src = read("utils/pyodide/pyodide_worker.js");
     assert.match(src, /_wc\.run\([^)]*\*\*_wc_progress_kw\(_wc\.run, _wc_progress\)/);
     assert.equal((src.match(/_wc\.run_stream\([\s\S]*?\*\*_wc_progress_kw\(_wc\.run_stream, _wcs_progress\)/g) || []).length, 2);
-    // Each conversion cell defines the keyword helper first (an older adapy wheel takes none).
-    assert.equal((src.match(/runPythonAsync\(`\$\{PROGRESS_KW_PY\}/g) || []).length, 3);
+    // Each conversion cell, and the procedural-io export's, defines the keyword helper first (an
+    // older adapy wheel takes none).
+    assert.equal((src.match(/runPythonAsync\(`\$\{PROGRESS_KW_PY\}/g) || []).length, 4);
     assert.match(src, /"on_progress" in inspect\.signature\(fn\)\.parameters/);
     assert.match(src, /function conversionProgress\(reqId\)[\s\S]*?type: "progress",\s*reqId/);
     for (const fn of ["runConversion", "runConversionStream", "runFeaBakeStream"]) {

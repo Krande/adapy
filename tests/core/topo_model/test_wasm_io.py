@@ -113,7 +113,9 @@ def test_export_model_genie_xml_and_workspace():
 def test_export_model_gnx_reports_each_step_to_the_host():
     # The browser runs the export synchronously; only these reports keep its watchdog fed.
     told: list[tuple[str, float]] = []
-    wasm_io.run("export_model", {"doc": _doc(), "format": "gnx", "name": "m"}, on_progress=lambda s, f: told.append((s, f)))
+    wasm_io.run(
+        "export_model", {"doc": _doc(), "format": "gnx", "name": "m"}, on_progress=lambda s, f: told.append((s, f))
+    )
     stages = [s for s, _ in told]
     assert stages[0] == "Building structure"
     assert stages[-3:] == ["Writing Genie XML", "Packing Genie workspace", "Reading the file"]
