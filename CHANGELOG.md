@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.202.7 (2026-12-15)
+
+### Bug Fixes
+
+- **viewer**: A solid-looking section plane gizmo, and a Perspective view command
+  ([#671](https://github.com/Krande/adapy/pull/671),
+  [`86aca7f`](https://github.com/Krande/adapy/commit/86aca7f6df74cbe3a16a2deefd1d6a16ee9e9e1e))
+
+
 ## v0.202.6 (2026-12-15)
 
 ### Bug Fixes
