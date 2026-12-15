@@ -110,6 +110,17 @@ def test_export_model_genie_xml_and_workspace():
         assert "modelData.xml" in z.namelist() and "acisGeometry.sat" in z.namelist()
 
 
+def test_export_model_gnx_reports_each_step_to_the_host():
+    # The browser runs the export synchronously; only these reports keep its watchdog fed.
+    told: list[tuple[str, float]] = []
+    wasm_io.run("export_model", {"doc": _doc(), "format": "gnx", "name": "m"}, on_progress=lambda s, f: told.append((s, f)))
+    stages = [s for s, _ in told]
+    assert stages[0] == "Building structure"
+    assert stages[-3:] == ["Writing Genie XML", "Packing Genie workspace", "Reading the file"]
+    fractions = [f for _, f in told]
+    assert fractions == sorted(fractions) and 0.0 <= fractions[0] and fractions[-1] < 1.0
+
+
 def test_export_model_ifc():
     pytest.importorskip("ifcopenshell")
     data = wasm_io.run("export_model", {"doc": _doc(), "format": "ifc", "name": "m"})
