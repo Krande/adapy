@@ -602,14 +602,19 @@ def publish_run(
             except Exception as exc:  # noqa: BLE001
                 step_files_log["input_regularised.step"] = {"writer": k.name, "error": str(exc)[:200]}
 
-        # partition.step (glued non-manifold compound of all finished partitioned cells)
+        # partition.step + partition.sat (glued non-manifold compound / ACIS cellular topology of all partitioned cells)
         if output.partition.cells:
             try:
                 with tempfile.TemporaryDirectory(prefix="hexpipe_part_step_") as tmpdir:
                     p_step = Path(tmpdir) / "partition.step"
-                    rec = export_nonmanifold_partition(k, output.partition.cells, step_path=p_step, unit=step_unit)
+                    p_sat = Path(tmpdir) / "partition.sat"
+                    rec = export_nonmanifold_partition(
+                        k, output.partition.cells, step_path=p_step, sat_path=p_sat, unit=step_unit
+                    )
                     if p_step.is_file():
                         _put("partition.step", p_step.read_bytes())
+                    if p_sat.is_file():
+                        _put("partition.sat", p_sat.read_bytes())
                     step_files_log["partition.step"] = {kk: vv for kk, vv in rec.items() if kk not in ("brep", "ok")}
             except Exception as exc:  # noqa: BLE001
                 step_files_log["partition.step"] = {"writer": k.name, "error": str(exc)[:200]}

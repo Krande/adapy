@@ -22,10 +22,12 @@ export interface FeedRun {
   readonly bodies?: { readonly total: number; readonly excluded: number };
 }
 
-/** "Download input as STEP / IFC": the formats, and the file the export of every body (the
- *  ignored ones too) needs in the run. */
-export type InputExportFormat = "step" | "ifc";
+/** "Download input as STEP / IFC / ACIS (.sat)": the formats, and the file the export of every
+ *  body (the ignored ones too) needs in the run. */
+export type InputExportFormat = "step" | "ifc" | "sat";
 export const INPUT_ALL_FILE = "input_all.step";
+export const PARTITION_SAT_FILE = "partition.sat";
+export const PARTITION_STEP_FILE = "partition.step";
 
 /** The run's partition input and ignored bodies, counted (null when the run does not say). */
 export function inputCounts(run: Pick<FeedRun, "bodies" | "scope">): { plates: number | null; ignored: number | null } {
@@ -45,22 +47,36 @@ export function includeIgnoredBlocked(run: Pick<FeedRun, "files">): string | nul
   return run.files.includes(INPUT_ALL_FILE) ? null : `This run has no exact geometry for its ignored bodies (no ${INPUT_ALL_FILE})`;
 }
 
-/** "adjusted": the bodies after the algorithmic adjustments, as partitioned; "raw": as given. */
-export type InputExportGeometry = "adjusted" | "raw";
+/** Why the partitioned cellular ACIS export is unavailable, or null when it can be built. */
+export function partitionedExportBlocked(run: Pick<FeedRun, "files">): string | null {
+  return run.files.includes(PARTITION_SAT_FILE) || run.files.includes(PARTITION_STEP_FILE)
+    ? null
+    : `This run has no partitioned geometry (no ${PARTITION_SAT_FILE} or ${PARTITION_STEP_FILE})`;
+}
+
+/** "adjusted": the bodies after the algorithmic adjustments, as partitioned; "raw": as given;
+ *  "partitioned": non-manifold cellular ACIS (.sat) model with all cells intact for CAE. */
+export type InputExportGeometry = "adjusted" | "raw" | "partitioned";
 
 export function inputExportUrl(runId: string, format: InputExportFormat, includeIgnored: boolean, geometry: InputExportGeometry = "adjusted"): string {
-  const q = new URLSearchParams({ format, ignored: includeIgnored ? "include" : "exclude", geometry });
+  const effectiveFormat: InputExportFormat = geometry === "partitioned" ? "sat" : format;
+  const effectiveIgnored = geometry === "partitioned" ? "exclude" : includeIgnored ? "include" : "exclude";
+  const q = new URLSearchParams({ format: effectiveFormat, ignored: effectiveIgnored, geometry });
   return `${base()}/runs/${encodeURIComponent(runId)}/export?${q}`;
 }
 
 /** The export's file name, as the server names it. */
 export function inputExportName(runId: string, format: InputExportFormat, includeIgnored: boolean, geometry: InputExportGeometry = "adjusted"): string {
+  if (geometry === "partitioned" || format === "sat") return `${runId}_partitioned_cells.sat`;
   return `${runId}_input_${geometry}${includeIgnored ? "_with_ignored" : ""}.${format}`;
 }
 
 /** The exported bodies' health (`.../export/check`): the count, then body names per issue. */
 export interface InputExportCheck {
   readonly bodies: number;
+  readonly cells?: number;
+  readonly shared_internal_faces?: number;
+  readonly boundary_faces?: number;
   readonly faceted: readonly string[];
   readonly invalid: readonly string[];
   readonly surfaces: readonly string[];
@@ -94,9 +110,13 @@ export function adjustmentsText(c: Pick<InputExportCheck, "adjustments">): strin
 
 /** "N bodies; K faceted (names); J invalid (names)..." -- only the issues there are. */
 export function inputCheckText(c: InputExportCheck): string {
+  const size = c.extent_m ? `, ${c.extent_m < 0.1 ? `${(c.extent_m * 1000).toFixed(1)} mm` : `${c.extent_m.toFixed(1)} m`} across` : "";
+  if (c.geometry === "partitioned" && typeof c.cells === "number") {
+    const shared = typeof c.shared_internal_faces === "number" ? ` (${c.shared_internal_faces} shared internal faces)` : "";
+    return `${c.cells} cell${c.cells === 1 ? "" : "s"}${shared}${size} — ACIS cellular topology for CAE`;
+  }
   const list = (n: readonly string[]) => (n.length > 6 ? `${n.slice(0, 6).join(", ")}, +${n.length - 6}` : n.join(", "));
   const issue = (names: readonly string[] | undefined, what: string) => (names?.length ? `${names.length} ${what} (${list(names)})` : "");
-  const size = c.extent_m ? `, ${c.extent_m < 0.1 ? `${(c.extent_m * 1000).toFixed(1)} mm` : `${c.extent_m.toFixed(1)} m`} across` : "";
   const text = [
     `${c.bodies} bod${c.bodies === 1 ? "y" : "ies"}${size}`,
     issue(c.faceted, "faceted"),

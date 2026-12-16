@@ -3,8 +3,9 @@
 Mounted only when ``ADA_PARTITION_FEED_DIR`` names a folder when the app is created:
 
 * ``GET  /dev/partition-feed``                          -- ``{root_set, runs: [...]}``, newest first
-* ``GET  /dev/partition-feed/runs/{run_id}/export?format=step|ifc&ignored=include|exclude&geometry=adjusted|raw``
-  -- the run's input as one named STEP / IFC file (``<run>_input_<geometry>[_with_ignored].<ext>``)
+* ``GET  /dev/partition-feed/runs/{run_id}/export?format=step|ifc|sat&ignored=include|exclude&geometry=adjusted|raw|partitioned``
+  -- the run's input as one named STEP / IFC file, or the partitioned cellular ACIS ``.sat`` model
+  (``<run>_partitioned_cells.sat``) importable into CAE with all cells intact
 * ``GET  /dev/partition-feed/runs/{run_id}/export/check?ignored=...&geometry=...`` -- the
   exported bodies' health (faceted / invalid / surfaces-only ... by name)
 * ``GET  /dev/partition-feed/runs/{run_id}/{name}``     -- one of the run's contract files;

@@ -7,7 +7,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { DownloadInputPrompt } from "@/components/partition/DownloadInput";
-import { adjustmentsText, includeIgnoredBlocked, inputCheckText, inputCounts, inputCountsText, inputExportName, inputExportUrl, type FeedRun } from "@/services/partitionFeed";
+import { adjustmentsText, includeIgnoredBlocked, inputCheckText, inputCounts, inputCountsText, inputExportName, inputExportUrl, partitionedExportBlocked, type FeedRun } from "@/services/partitionFeed";
 
 const run = (files: string[], extra: Partial<FeedRun> = {}): FeedRun => ({ run_id: "r1", finished_at: "2026-01-01T00:00:00Z", files, ...extra });
 const noop = () => undefined;
@@ -104,4 +104,43 @@ test("the geometry: with adjustments by default, raw on request; the adjustments
   );
   assert.match(html, /text-red-300[^>]*>no raw input geometry</);
   assert.match(html, /<button[^>]*disabled=""[^>]*data-testid="download-input-go"/);
+});
+
+test("partitioned cellular ACIS (.sat) export option for CAE", () => {
+  const withPart = run(["input_regularised.step", "partition.step"]);
+  assert.equal(partitionedExportBlocked(withPart), null);
+  assert.equal(partitionedExportBlocked(run(["partition.sat"])), null);
+  assert.match(partitionedExportBlocked(run(["input.step"]))!, /no partitioned geometry/);
+
+  assert.match(inputExportUrl("r1", "sat", true, "partitioned"), /format=sat&ignored=exclude&geometry=partitioned$/);
+  assert.equal(inputExportName("r1", "sat", false, "partitioned"), "r1_partitioned_cells.sat");
+
+  const partCheck = {
+    bodies: 256,
+    cells: 256,
+    shared_internal_faces: 782,
+    boundary_faces: 835,
+    faceted: [],
+    invalid: [],
+    surfaces: [],
+    extent_m: 5.2,
+    geometry: "partitioned" as const,
+  };
+  assert.equal(inputCheckText(partCheck), "256 cells (782 shared internal faces), 5.2 m across — ACIS cellular topology for CAE");
+
+  const html = renderToStaticMarkup(
+    <DownloadInputPrompt run={withPart} format="sat" geometry="partitioned" includeIgnored={false} check={partCheck} onFormat={noop} onIncludeIgnored={noop} onDownload={noop} onClose={noop} />,
+  );
+  const input = (h: string, id: string) => h.match(new RegExp(`<input[^>]*data-testid="download-input-${id}"[^>]*>`))![0];
+  assert.match(input(html, "geometry-partitioned"), /checked=""/);
+  assert.match(input(html, "sat"), /checked=""/);
+  assert.match(input(html, "ignored"), /disabled=""/);
+  assert.match(html, />r1_partitioned_cells\.sat</);
+  assert.match(html, /256 cells \(782 shared internal faces\), 5\.2 m across — ACIS cellular topology for CAE/);
+
+  const noPartHtml = renderToStaticMarkup(
+    <DownloadInputPrompt run={run(["input.step"])} format="step" geometry="adjusted" includeIgnored={false} onFormat={noop} onIncludeIgnored={noop} onDownload={noop} onClose={noop} />,
+  );
+  assert.match(input(noPartHtml, "geometry-partitioned"), /disabled=""/);
+  assert.match(input(noPartHtml, "sat"), /disabled=""/);
 });

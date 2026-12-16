@@ -355,3 +355,59 @@ def test_header_rewrite_keeps_escaped_quotes_and_parentheses_in_strings():
     out = _header(text, "new.stp", "fresh")
     assert "FILE_DESCRIPTION(('fresh'),'2;1');" in out
     assert "FILE_NAME('new.stp','2020'" in out
+
+
+def test_partitioned_cellular_acis_sat_export_from_step_and_prepublished_sat(tmp_path, monkeypatch):
+    """``geometry=partitioned&format=sat`` builds a cellular ACIS 2000 .sat with shared internal
+    faces from ``partition.step`` (or serves ``partition.sat`` directly when published)."""
+    pytest.importorskip("adacpp")
+    run_step = tmp_path / "runs" / "p_step"
+    run_step.mkdir(parents=True)
+    # Two adjacent boxes sharing the x=1 face -> 2 cells, 1 shared internal face, 10 boundary faces.
+    b1 = ada.PrimBox("c1", (0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+    b2 = ada.PrimBox("c2", (1.0, 0.0, 0.0), (2.0, 1.0, 1.0))
+    (ada.Assembly("a") / (ada.Part("p") / [b1, b2])).to_stp(run_step / "partition.step")
+    (run_step / "DONE").write_text("")
+
+    chk = export_check(tmp_path, "p_step", "exclude", "partitioned")
+    assert chk["geometry"] == "partitioned"
+    assert chk["cells"] == 2
+    assert chk["shared_internal_faces"] == 1
+    assert chk["boundary_faces"] == 10
+    assert chk["source_files"] == ["partition.step"]
+
+    data, name, media = export_input(tmp_path, "p_step", "sat", "exclude", "partitioned")
+    assert name == "p_step_partitioned_cells.sat" and media == "text/plain"
+    sat_text = data.decode("utf-8")
+    assert sat_text.splitlines()[0] == "2000 0 1 0"
+    assert sat_text.count("cell3d-cell") >= 2
+    assert "double in" in sat_text
+    assert "End-of-ACIS-data" in sat_text
+
+    # Pre-published partition.sat is served directly and also over the FastAPI route.
+    run_sat = tmp_path / "runs" / "p_sat"
+    run_sat.mkdir(parents=True)
+    (run_sat / "partition.sat").write_bytes(data)
+    (run_sat / "DONE").write_text("")
+    monkeypatch.setenv(FEED_ENV, str(tmp_path))
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    client = TestClient(app)
+    r_chk = client.get("/api/dev/partition-feed/runs/p_sat/export/check?ignored=exclude&geometry=partitioned")
+    assert r_chk.status_code == 200, r_chk.text
+    chk_sat = r_chk.json()
+    assert chk_sat["cells"] == 2
+    assert chk_sat["shared_internal_faces"] == 1
+    assert chk_sat["boundary_faces"] == 10
+    assert chk_sat["source_files"] == ["partition.sat"]
+    r_dl = client.get("/api/dev/partition-feed/runs/p_sat/export?format=sat&ignored=exclude&geometry=partitioned")
+    assert r_dl.status_code == 200 and r_dl.content == data
+    assert 'filename="p_sat_partitioned_cells.sat"' in r_dl.headers["content-disposition"]
+
+    # Validation: sat requires partitioned geometry and partitioned requires sat format.
+    with pytest.raises(FeedError) as e1:
+        export_input(tmp_path, "p_step", "sat", "exclude", "adjusted")
+    assert e1.value.status == 400
+    with pytest.raises(FeedError) as e2:
+        export_input(tmp_path, "p_step", "ifc", "exclude", "partitioned")
+    assert e2.value.status == 400
