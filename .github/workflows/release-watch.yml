@@ -1,0 +1,55 @@
+name: Release watch
+
+# Keeps adacpp (the CAD kernel, conda env + the browser's wasm base image) on its latest release.
+# deputy (https://github.com/Krande/deputy) reads the `adacpp` [[release_watch]] target in
+# deputy.toml: when Krande/adacpp has a newer release that is on conda-forge AND has its
+# adacpp-wasm-base image on ghcr.io, it rewrites the pins, runs the target's `run` steps (upper
+# bound + `pixi lock`) and opens -- or updates in place -- ONE pull request on
+# `deputy/release-watch/adacpp`. A release not yet on both is reported as waiting. Merging stays
+# with a maintainer.
+#
+# Credentials. The bump branch is pushed over SSH with the SOURCE_KEY deploy key (the checkout
+# below), as tag-on-pr-merge.yaml and bundle-rebuild.yml do, so the push starts workflow runs.
+# The PR itself is opened through the API with RELEASE_WATCH_TOKEN when that secret is set (a
+# fine-grained PAT or GitHub App token with contents + pull-requests write on this repository).
+# Without it the default GITHUB_TOKEN opens the PR, and a PR opened by GITHUB_TOKEN starts no
+# `pull_request` workflows: pr-tests, pr-review and bundle-rebuild then do not run on it until
+# its branch is pushed again (a later release-watch run that finds a newer release, or a
+# maintainer closing and reopening the PR).
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release-watch
+  cancel-in-progress: false
+
+jobs:
+  adacpp:
+    name: Watch adacpp
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          ssh-key: ${{ secrets.SOURCE_KEY }}
+
+      # For the target's `run` steps (`pixi lock`); the same pixi as the rest of CI, so the lock is
+      # written in the format the other jobs read. Nothing is installed, only solved.
+      - uses: prefix-dev/setup-pixi@v0.11.3 # https://github.com/prefix-dev/setup-pixi
+        with:
+          pixi-version: v0.84.2
+          run-install: false
+
+      - name: Bump adacpp if a newer release is available
+        uses: Krande/deputy@v0.13.0
+        with:
+          command: release-watch
+          args: --target adacpp --summary "$GITHUB_STEP_SUMMARY"
+          github-token: ${{ secrets.RELEASE_WATCH_TOKEN || secrets.GITHUB_TOKEN }}
