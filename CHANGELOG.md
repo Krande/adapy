@@ -1,6 +1,16 @@
 # CHANGELOG
 
 
+## v0.203.3 (2026-12-16)
+
+### Bug Fixes
+
+- Conversions that stopped on multi-part decks, skewed placements, B-spline sweeps, ACIS bodies,
+  offset beams, primitive clashes and empty models; less SIN and FE GLB memory
+  ([#676](https://github.com/Krande/adapy/pull/676),
+  [`01974ae`](https://github.com/Krande/adapy/commit/01974ae529d108405313875241e37bc12169b6ae))
+
+
 ## v0.203.2 (2026-12-16)
 
 ### Bug Fixes
