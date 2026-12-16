@@ -435,7 +435,9 @@ test-compat = { cmd = "pytest tests -m pyocc --ignore=tests/profiling --ignore=t
 # 0.58.1 (adacpp#107): Tier 3 WebGPU renderer, WGSL shader, GLB, and WASM optimizations.
 # 0.58.3 (adacpp#111): feature edges drawn at their faces' depth, section caps on double-sided solids.
 # 0.58.4 (adacpp#112): overlay faces in front of the faces they lie on, with a world-space reach.
-ada-cpp = ">=0.58.4,<0.59"
+# 0.58.5 (adacpp#113): the native STEP reader resolves CONVERSION_BASED_UNIT length units (inch,
+# a millimetre defined through LENGTH_MEASURE_WITH_UNIT), so its GLB/STL/OBJ come out in metres.
+ada-cpp = ">=0.58.5,<0.59"  # release-watch: adacpp
 
 # ada-cpp CAD backend (AdacppBackend) with ADAPY_CAD_BACKEND=adacpp set explicitly --
 # native CPython build of the wasm-capable kernel. Brings its own occt (8.0.1 since the
@@ -541,7 +543,9 @@ ada-cpp = ">=0.58.4,<0.59"
 # 0.58.1 (adacpp#107): Tier 3 WebGPU renderer, WGSL shader, GLB, and WASM optimizations.
 # 0.58.3 (adacpp#111): feature edges drawn at their faces' depth, section caps on double-sided solids.
 # 0.58.4 (adacpp#112): overlay faces in front of the faces they lie on, with a world-space reach.
-ada-cpp = ">=0.58.4,<0.59"
+# 0.58.5 (adacpp#113): the native STEP reader resolves CONVERSION_BASED_UNIT length units (inch,
+# a millimetre defined through LENGTH_MEASURE_WITH_UNIT), so its GLB/STL/OBJ come out in metres.
+ada-cpp = ">=0.58.5,<0.59"  # release-watch: adacpp
 
 [feature.adacpp.activation.env]
 ADAPY_CAD_BACKEND = "adacpp"

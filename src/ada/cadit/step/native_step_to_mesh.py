@@ -45,8 +45,9 @@ def native_step_to_mesh(
     ``ADA_STREAM_TESS_ANGULAR`` env via ``ada.cad.registry.stream_tess_defaults``. ``num_threads``
     0 = the cgroup-aware streaming allotment.
     Returns the triangle count; raises if adacpp is unavailable or the conversion fails, and
-    ``NativeStepUnitUnsupported`` for a ``CONVERSION_BASED_UNIT`` length unit (the native writer
-    would not scale it to metres; the per-solid Python writer does)."""
+    ``NativeStepUnitUnsupported`` for a ``CONVERSION_BASED_UNIT`` length unit when the installed
+    adacpp predates 0.58.5 (that native writer would not scale it to metres; the per-solid Python
+    writer does)."""
     import adacpp
 
     from ada.cadit.step.native_step_to_glb import _refuse_conversion_based_length_unit

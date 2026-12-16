@@ -278,8 +278,9 @@ def _step_to_glb_native(src: str, meshopt: bool = True) -> bytes | None:
         try:
             native_step_to_glb(src, out_path, meshopt=meshopt)
         except NativeStepUnitUnsupported as exc:
-            # A length unit the native writer can't scale (inch, a conversion-based millimetre):
-            # the streaming pipeline -- the worker's fallback too -- reads it and keeps the same
+            # Only with an adacpp older than 0.58.5 (the browser's base image ships 0.58.5+): a
+            # length unit that native writer can't scale (inch, a conversion-based millimetre).
+            # The streaming pipeline -- the worker's fallback too -- reads it and keeps the same
             # viewer GLB structure (the OCAF path below has no id_hierarchy).
             from ada.cadit.step.stream_to_glb import stream_step_to_glb
             from ada.config import logger

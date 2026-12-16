@@ -31,3 +31,35 @@ version_toml = ["pyproject.toml:project.version"]
 # all. Both files are staged into the release commit, and a missing or
 # malformed file aborts the release instead of letting the lock drift.
 version_json = ["src/frontend/package.json", "src/frontend/package-lock.json"]
+
+# adacpp, the CAD kernel, runs in two places that must stay on one release: the conda envs
+# (`ada-cpp` in pixi.toml) and the browser (the wasm/Pyodide build in the adacpp-wasm-base image
+# deploy/Dockerfile.viewer starts from; ada_cli's audit default names the same image). This
+# target moves all of them in one PR, and only once the release is on conda-forge AND its image
+# is on ghcr.io -- a version released but not yet built is reported as waiting, not bumped.
+# The `run` steps move the pins' upper bound along (a new minor would otherwise leave
+# ">=0.59.0,<0.59") and re-lock, so the PR carries the lockfile too. The viewer bundle's stamp
+# names the base image, so the PR's "Viewer bundle is up to date" check then fails until
+# bundle-rebuild.yml pushes the rebuilt bundle to the branch. Workflow: release-watch.yml.
+[[release_watch]]
+name = "adacpp"
+repo = "Krande/adacpp"
+locations = [
+  { file = "deploy/Dockerfile.viewer", pattern = '(?m)^ARG ADACPP_BASE_IMAGE=ghcr\.io/krande/adacpp-wasm-base:([0-9][0-9A-Za-z.]*)$' },
+  { file = "pixi.toml", pattern = '(?m)^ada-cpp = ">=([0-9][0-9.]*),<[0-9.]+"  # release-watch: adacpp$' },
+  { file = "src/ada_cli/audit.py", pattern = '(?m)^ADACPP_DEFAULT_IMAGE = "ghcr\.io/krande/adacpp-wasm-base:([0-9][0-9A-Za-z.]*)"$' },
+]
+available = { conda = { channel = "conda-forge", package = "ada-cpp" }, image = "ghcr.io/krande/adacpp-wasm-base" }
+run = [
+  "sh scripts/packaging/adacpp_pin_upper_bound.sh",
+  "pixi lock",
+]
+pr_title = "fix(deps): adacpp {version}"
+branch_prefix = "deputy/release-watch"
+# A kernel bump ships to users (the browser's wasm module and the envs), so it cuts a patch release.
+labels = ["dependencies", "release-patch"]
+pr_body = """
+Merging stays with a maintainer: check CI (the adacpp-backed and STEP/IFC suites) and that the
+viewer bundle was rebuilt for the new base image. The version notes in the comments above the
+pins (pixi.toml, deploy/Dockerfile.viewer) are not touched by the bot; add a line there if the
+release brings something adapy relies on."""

@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.206.1 (2026-12-16)
+
+### Bug Fixes
+
+- Adacpp 0.58.5 (STEP length units in the browser) and a release-watch for adacpp
+  ([#685](https://github.com/Krande/adapy/pull/685),
+  [`c1ec21f`](https://github.com/Krande/adapy/commit/c1ec21fb83cef7980bf606e2c5dee2e6643e67bd))
+
+
 ## v0.206.0 (2026-12-16)
 
 ### Features
