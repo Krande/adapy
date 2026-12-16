@@ -13,9 +13,9 @@ name: Release watch
 # The PR itself is opened through the API with RELEASE_WATCH_TOKEN when that secret is set (a
 # fine-grained PAT or GitHub App token with contents + pull-requests write on this repository).
 # Without it the default GITHUB_TOKEN opens the PR, and a PR opened by GITHUB_TOKEN starts no
-# `pull_request` workflows: pr-tests, pr-review and bundle-rebuild then do not run on it until
-# its branch is pushed again (a later release-watch run that finds a newer release, or a
-# maintainer closing and reopening the PR).
+# `pull_request` workflows. The last step covers that: when the bump PR's head commit has no
+# check runs yet, it pushes one empty commit over the deploy key, and that push (not made with
+# GITHUB_TOKEN) starts pr-tests, pr-review and bundle-rebuild on the PR. Squash-merge drops it.
 
 on:
   schedule:
@@ -53,3 +53,21 @@ jobs:
           command: release-watch
           args: --target adacpp --summary "$GITHUB_STEP_SUMMARY"
           github-token: ${{ secrets.RELEASE_WATCH_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Start the pull request's checks
+        # A PR opened with GITHUB_TOKEN starts no pull_request workflows; a push over the deploy key does.
+        if: ${{ !env.RELEASE_WATCH_TOKEN }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_WATCH_TOKEN: ${{ secrets.RELEASE_WATCH_TOKEN }}
+          BRANCH: deputy/release-watch/adacpp
+        run: |
+          pr=$(gh pr list --head "$BRANCH" --state open --json number,headRefOid --jq '.[0] // empty')
+          [ -n "$pr" ] || { echo "No open bump PR."; exit 0; }
+          sha=$(echo "$pr" | jq -r .headRefOid)
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs" --jq .total_count)
+          [ "$runs" = "0" ] || { echo "Checks already ran on $sha."; exit 0; }
+          git fetch -q origin "$BRANCH"
+          git checkout -q -B "$BRANCH" "origin/$BRANCH"
+          git -c user.name=deputy-bot -c user.email=deputy-bot@users.noreply.github.com commit -q --allow-empty -m "ci: start the pull request's checks"
+          git push -q origin "$BRANCH"
