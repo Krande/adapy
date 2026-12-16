@@ -282,6 +282,9 @@ class MeshConfig:
         None,
         "raise one seed of a cap whose boundary count is odd (no all-quad mesh exists) when that leaves fewer odd caps",
     )
+    ladder_caps: bool = _f(True, None, "mesh a narrow free cap (no room for inner nodes) as a ladder of rungs, without gmsh")
+    ladder_caps_width: float = _f(1.2, None, "a cap is narrow when 2 x area / perimeter is at most this many boundary intervals")
+    ladder_caps_q: float = _f(0.7, None, "smallest corner sine of the ladder for it to be taken")
     even_caps_min: int = _f(8, None, "caps with this many boundary intervals or fewer keep an odd count")
     even_caps_max_added: int = _f(48, None, "largest number of intervals one parity change may add over all edges")
     close_gap: bool = _f(True, "TOPO_CLOSE_GAP")

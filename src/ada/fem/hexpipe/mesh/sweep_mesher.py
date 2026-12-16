@@ -227,6 +227,130 @@ def _solve_laplace(n_int, edges_ii, edges_ib, deg, rhs_b):
     return x
 
 
+def _q2d(P) -> np.ndarray:
+    """The smallest corner sine of planar elements ``P`` (..., k, 2), counter-clockwise, k = 3 or 4; a triangle's
+    is scaled to 1 for the equilateral one. Zero or less: a flat, reflex or inverted corner."""
+    a = P - np.roll(P, 1, axis=-2)
+    b = np.roll(P, -1, axis=-2) - P
+    cr = a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
+    den = np.maximum(np.hypot(a[..., 0], a[..., 1]) * np.hypot(b[..., 0], b[..., 1]), 1e-300)
+    q = (cr / den).min(axis=-1)
+    return np.minimum(q / 0.8660254037844386, 1.0) if P.shape[-2] == 3 else q
+
+
+def _ladder_cap(Q: np.ndarray, tri_cost: float = 0.15, q_floor: float = 0.05):
+    """A mesh without inner nodes of the narrow simple polygon ``Q`` (n, 2), counter-clockwise: rungs from one
+    side to the other, placed by dynamic programming. From a start node the boundary is walked both ways; a
+    step is a quad on a rung (one node on along each side), a triangle (one side only) or a quad around a
+    corner (two nodes on along one side). The sum of (1 - q)^2 over the elements (q: :func:`_q2d`) plus
+    ``tri_cost`` per triangle is minimised over the start nodes tried (the sharpest corners and the two nodes
+    furthest apart). Returns (elements as index tuples, their smallest q) or None."""
+    n = len(Q)
+    if n < 4 or n > 240:
+        return None
+    v1 = Q - np.roll(Q, 1, axis=0)
+    v2 = np.roll(Q, -1, axis=0) - Q
+    turn = np.abs(np.arctan2(v1[:, 0] * v2[:, 1] - v1[:, 1] * v2[:, 0], (v1 * v2).sum(axis=1)))
+    # (integer costs and a geometric order of the starts: two congruent caps get the same mesh, whatever the
+    # noise in their coordinates and wherever their loops begin)
+    Qk = np.round(Q - Q.min(axis=0), 7)
+    order = sorted(range(n), key=lambda i: (-round(float(turn[i]), 4), Qk[i, 0], Qk[i, 1]))
+    starts = [i for i in order[:6] if turn[i] > 0.35]
+    d2 = np.round(((Q[:, None, :] - Q[None, :, :]) ** 2).sum(axis=2), 10)
+    far = np.argwhere(d2 >= d2.max() - 1e-10)
+    starts += sorted({int(x) for x in far.ravel()}, key=lambda i: (Qk[i, 0], Qk[i, 1]))[:2]
+    area = 0.5 * float(np.sum(Q[:, 0] * np.roll(Q[:, 1], -1) - np.roll(Q[:, 0], -1) * Q[:, 1]))
+    band = 6 + n // 8
+    ii, jj = np.meshgrid(np.arange(n + 1), np.arange(n + 1), indexing="ij")
+    inf = 1 << 50
+    ext = Q.max(axis=0) - Q.min(axis=0)
+    t_dir = np.array([1.0, 0.37]) if ext[0] >= ext[1] else np.array([0.37, 1.0])
+    t_len = max(float(ext @ t_dir), 1e-12)
+    best = None
+    for s in dict.fromkeys(starts):
+        a0, a1, a2 = Q[(s + ii) % n], Q[(s + ii + 1) % n], Q[(s + ii + 2) % n]
+        b0, b1, b2 = Q[(s - jj) % n], Q[(s - jj - 1) % n], Q[(s - jj - 2) % n]
+        tot = ii + jj
+
+        def cost(P, tri, ok):
+            q = _q2d(P)
+            c = (1.0 - q) ** 2
+            if tri:  # (dearer along the polygon: where a triangle is as good in two places, the place is the same
+                # for two caps that differ by a little in their boundary nodes)
+                c = c + tri_cost * (1.0 + ((P.mean(axis=-2) - Q.min(axis=0)) @ t_dir) / t_len)
+            c = np.round(c * 1e5).astype(np.int64)
+            return np.where(ok & (q > q_floor), c, inf)
+
+        point = tot == 0
+        # (move, di, dj, cost grid); "q": the rung quad, a triangle where the two sides start or meet again
+        c_q = cost(np.stack([a0, a1, b1, b0], axis=-2), False, (tot + 2 < n) & ~point)
+        c_q = np.minimum(c_q, cost(np.stack([a0, a1, b1], axis=-2), True, point))
+        c_q = np.minimum(c_q, cost(np.stack([a0, a1, b0], axis=-2), True, (tot + 2 == n) & ~point))
+        c_ta = cost(np.stack([a0, a1, b0], axis=-2), True, (tot + 1 < n) & ~point)
+        c_tb = cost(np.stack([a0, b1, b0], axis=-2), True, (tot + 1 < n) & ~point)
+        c_qa = cost(np.stack([a0, a1, a2, b0], axis=-2), False, (tot + 2 < n) & ~point)
+        c_qb = cost(np.stack([a0, b2, b1, b0], axis=-2), False, (tot + 2 < n) & ~point)
+        moves = ((1, 1, c_q), (1, 0, c_ta), (0, 1, c_tb), (2, 0, c_qa), (0, 2, c_qb))
+        D = {(0, 0): (0, None), (0, 1): (0, None)}
+        end = None
+        for t in range(0, n + 1):
+            for i in range(max(0, (t - band) // 2), min(t, (t + band) // 2) + 1):
+                j = t - i
+                cur = D.get((i, j))
+                if cur is None:
+                    continue
+                if t >= n - 1:
+                    if t == n - 1 or (i, j) != (0, 0):
+                        if end is None or cur[0] < end[0]:
+                            end = (cur[0], (i, j))
+                    if t == n:
+                        continue
+                for k, (di, dj, cg) in enumerate(moves):
+                    c = int(cg[i, j])
+                    if c >= inf:
+                        continue
+                    key = (i + di, j + dj)
+                    if key[0] + key[1] > n:
+                        continue
+                    old = D.get(key)
+                    if old is None or cur[0] + c < old[0]:
+                        D[key] = (cur[0] + c, (i, j, k))
+        if end is None or (best is not None and end[0] >= best[0]):
+            continue
+        els = []
+        key = end[1]
+        while D[key][1] is not None:
+            i, j, k = D[key][1]
+            A = [(s + i + x) % n for x in range(3)]
+            B = [(s - j - x) % n for x in range(3)]
+            if k == 0:
+                el = (A[0], A[1], B[1], B[0])
+                if i + j == 0:
+                    el = (A[0], A[1], B[1])
+                elif i + j + 2 == n:
+                    el = (A[0], A[1], B[0])
+            elif k == 1:
+                el = (A[0], A[1], B[0])
+            elif k == 2:
+                el = (A[0], B[1], B[0])
+            elif k == 3:
+                el = (A[0], A[1], A[2], B[0])
+            else:
+                el = (A[0], B[2], B[1], B[0])
+            els.append(el)
+            key = (i, j)
+        got = 0.0
+        qmin = 1.0
+        for el in els:
+            P = Q[list(el)]
+            got += 0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]))
+            qmin = min(qmin, float(_q2d(P)))
+        if abs(got - area) > 1e-9 * max(abs(area), 1e-12) + 1e-14:
+            continue  # (the elements overlap or leave a gap: not a mesh of the polygon)
+        best = (end[0], els[::-1], qmin)
+    return None if best is None else (best[1], best[2])
+
+
 def _has_crossing(polys: list[np.ndarray]) -> bool:
     """True when any two non-adjacent segments of the 2D boundary loop(s) cross."""
     segs_a, segs_b, owners = [], [], []
@@ -494,6 +618,7 @@ class Mesher:
         self.cap_repairs = [0, 0]
         self.flat_splits = 0
         self.recombine_fallbacks = 0
+        self.ladder_caps = 0
         self.N = _Nodes()
         self.cnode = {}
         self.enodes = {}
@@ -1203,6 +1328,27 @@ class Mesher:
         tri_only = bool(self.cap_variant and len(self.cap_variant) > 3 and self.cap_variant[3] == "tri")
         if len(loops) == 1 and not tri_only and self._try_structured_cap(f, loops[0], org, e1, e2, uv):
             return
+        # a narrow cap (no room for inner nodes) is meshed as a ladder: rungs across, no gmsh
+        ladder = None
+        if len(loops) == 1 and not tri_only and getattr(self.opts, "ladder_caps", True):
+            ring = []
+            for e, d in loops[0]:
+                ns = self.en(e) if d > 0 else self.en(e)[::-1]
+                ring += ns[:-1]
+            if len(set(ring)) == len(ring):
+                Qr = np.array([uv[n] for n in ring], dtype=np.float64)
+                seg = np.linalg.norm(np.roll(Qr, -1, axis=0) - Qr, axis=1)
+                ar2 = 0.5 * abs(float(np.sum(Qr[:, 0] * np.roll(Qr[:, 1], -1) - np.roll(Qr[:, 0], -1) * Qr[:, 1])))
+                h_loc = max(float(np.median(seg)), 1e-12)
+                if 2.0 * ar2 / max(float(seg.sum()), 1e-12) <= float(getattr(self.opts, "ladder_caps_width", 0.8)) * h_loc:
+                    got = _ladder_cap(Qr)
+                    if got is not None:
+                        ladder = ([tuple(ring[i] for i in el) for el in got[0]], got[1])
+                        if got[1] >= float(getattr(self.opts, "ladder_caps_q", 0.7)):
+                            self.fmesh[f] = ladder[0]
+                            self.fkind[f] = "free"
+                            self.ladder_caps += 1
+                            return
         elems = []
         with scratch_model("fb_free") as gmsh:
             geo = gmsh.model.geo
@@ -1349,6 +1495,20 @@ class Mesher:
                     if nper:
                         for row in np.asarray(conn, dtype=np.int64).reshape(-1, nper):
                             elems.append(tuple(g2n[int(t)] for t in row))
+        if ladder is not None and elems:
+            # (gmsh's mesh and the ladder: the one with fewer corners under 45 degrees, then the better worst corner)
+            def _score(els):
+                qs = []
+                for el in els:
+                    P_ = np.array([((self.N.x[n] - org) @ e1, (self.N.x[n] - org) @ e2) for n in el])
+                    if float(np.sum(P_[:, 0] * np.roll(P_[:, 1], -1) - np.roll(P_[:, 0], -1) * P_[:, 1])) < 0.0:
+                        P_ = P_[::-1]
+                    qs.append(float(_q2d(P_)))
+                return (sum(1 for q_ in qs if q_ < 0.7071), -min(qs))
+
+            if _score(ladder[0]) < _score(elems):
+                elems = ladder[0]
+                self.ladder_caps += 1
         if not elems:
             raise RuntimeError("free cap mesh: no elements")
         if len(var_) > 3 and var_[3] == "repair" and len(elems) <= 2500:
