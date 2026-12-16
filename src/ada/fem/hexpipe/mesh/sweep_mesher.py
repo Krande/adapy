@@ -1059,79 +1059,110 @@ class Mesher:
             self.nl[v] = sum(ndiv[e] for e in tp.rails[0])
 
     def _build_eparam(self):
-        # a single cap edge facing a chain of several edges across a side face takes the chain's vertices as
-        # seed breakpoints (slid onto it), so the side face's columns stay close to the sweep direction
+        """Seed breakpoints: where the nodes of an edge sit when they are not at equal steps.
+
+        Across a side face the columns run from a node of the bottom chain to the node of the same
+        number on the top chain. When one of the chains is a single edge and the other one is several
+        edges (the side face is met by other cells on one cap only), the single edge takes the
+        positions of the other chain's nodes, slid onto it along the sweep direction, so the columns
+        stay along the sweep and the cap of the single edge gets the same shapes as the cap across.
+        A single edge facing a single edge that has breakpoints takes them as well, which carries
+        them through a stack of cells. Straight and curved edges alike; a closed edge keeps its equal
+        steps. ``eparam[e]``: the positions as fractions of the edge's length, from its a end."""
         vt = self.vt
         if getattr(self.opts, "even_caps", True):
             self._even_caps()
         self.eparam = {}
-        for v, tp in self.tps.items():
-            for ch in tp.sides.values():
-                for single, multi in ((ch[0], ch[2]), (ch[2], ch[0])):
-                    if len(single) != 1 or len(multi) < 2:
+        self._ecurve = {}
+        src: dict[int, tuple] = {}
+        jobs = []
+        for v in sorted(self.tps):
+            tp = self.tps[v]
+            d = np.asarray(tp.d, float)
+            nd = float(np.linalg.norm(d))
+            if nd <= 0:
+                continue
+            for f_ in sorted(tp.sides):
+                ch = tp.sides[f_]
+                for w, (single, multi) in enumerate(((ch[0], ch[2]), (ch[2], ch[0]))):
+                    if len(single) == 1 and multi and vt.ve_a[single[0][0]] != vt.ve_b[single[0][0]]:
+                        jobs.append(((v, f_, w), single[0][0], list(multi), d / nd))
+        for _ in range(8):
+            changed = False
+            for many in (True, False):
+                for key, e, multi, d in jobs:
+                    if (len(multi) >= 2) != many or src.get(e, key) != key:
                         continue
-                    e = single[0][0]
-                    if (
-                        e in self.eparam
-                        or vt.ve_curve[e] is not None
-                        or any(vt.ve_curve[x] is not None for x, _ in multi)
+                    if not many and (
+                        multi[0][0] not in self.eparam or src.get(multi[0][0]) == (key[0], key[1], 1 - key[2])
                     ):
+                        continue  # (nothing to take, or the other edge took its positions from this one)
+                    if sum(self.ndiv[x] for x, _ in multi) != self.ndiv[e] or self.ndiv[e] < 2:
                         continue
-                    a, b = vt.rep[vt.ve_a[e]], vt.rep[vt.ve_b[e]]
-                    u = b - a
-                    L2 = float(u @ u)
-                    pieces = []
-                    for x, _ in multi:
-                        t0_, t1_ = sorted(
-                            (
-                                float((vt.rep[vt.ve_a[x]] - a) @ u) / L2,
-                                float((vt.rep[vt.ve_b[x]] - a) @ u) / L2,
-                            )
-                        )
-                        pieces.append((t0_, t1_, self.ndiv[x]))
-                    pieces.sort()
-                    if sum(p[2] for p in pieces) != self.ndiv[e] or any(p[1] - p[0] <= 1e-6 for p in pieces):
+                    t = self._slid_positions(e, multi, d)
+                    if t is None or (e in self.eparam and np.allclose(self.eparam[e], t, atol=1e-9)):
                         continue
-                    ts = [
-                        np.linspace(
-                            max(p[0], 0.0) if i else 0.0,
-                            min(p[1], 1.0) if i < len(pieces) - 1 else 1.0,
-                            p[2] + 1,
-                        )
-                        for i, p in enumerate(pieces)
-                    ]
-                    t = np.concatenate([ts[0]] + [x[1:] for x in ts[1:]])
-                    if np.all(np.diff(t) > 1e-9):
-                        self.eparam[e] = t
-        # Propagate non-uniform edge parameterizations across adjacent 1:1 straight side-face
-        # pairs so opposing structured faces on thin/adjacent plates stay aligned node-for-node.
-        if self.eparam:
-            pairs: list[tuple[int, int]] = []
-            for tp in self.tps.values():
-                for ch in tp.sides.values():
-                    if len(ch[0]) == 1 and len(ch[2]) == 1:
-                        e1, e2 = ch[0][0][0], ch[2][0][0]
-                        if (
-                            e1 != e2
-                            and vt.ve_curve[e1] is None
-                            and vt.ve_curve[e2] is None
-                            and self.ndiv[e1] == self.ndiv[e2]
-                        ):
-                            pairs.append((e1, e2))
-            for _ in range(len(pairs) + 1):
-                changed = False
-                for e1, e2 in pairs:
-                    for src_e, dst_e in ((e1, e2), (e2, e1)):
-                        if src_e in self.eparam and dst_e not in self.eparam:
-                            u1 = vt.rep[vt.ve_b[src_e]] - vt.rep[vt.ve_a[src_e]]
-                            u2 = vt.rep[vt.ve_b[dst_e]] - vt.rep[vt.ve_a[dst_e]]
-                            if float(u1 @ u2) >= 0.0:
-                                self.eparam[dst_e] = self.eparam[src_e].copy()
-                            else:
-                                self.eparam[dst_e] = 1.0 - self.eparam[src_e][::-1]
-                            changed = True
-                if not changed:
-                    break
+                    self.eparam[e] = t
+                    src[e] = key
+                    changed = True
+            if not changed:
+                break
+
+    def _edge_curve(self, e):
+        """(points, fractions of the length) of a fine polyline along edge e, from a to b."""
+        if e not in self._ecurve:
+            vt = self.vt
+            if vt.ve_curve[e] is None:
+                X = np.array([vt.rep[vt.ve_a[e]], vt.rep[vt.ve_b[e]]], float)
+            else:
+                X = np.asarray(vt.points(e, 256), float)
+            s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(X, axis=0), axis=1))])
+            self._ecurve[e] = (X, s / s[-1] if s[-1] > 0 else s)
+        return self._ecurve[e]
+
+    def _edge_points(self, e):
+        """The node positions along edge e from a to b (no nodes are made)."""
+        vt = self.vt
+        n = self.ndiv[e]
+        if e in self.eparam:
+            X, s = self._edge_curve(e)
+            t = self.eparam[e]
+            return np.stack([np.interp(t, s, X[:, k]) for k in range(3)], axis=1)
+        if vt.ve_curve[e] is None:  # (straight: sampled from its canonically first end, so the node
+            # coordinates do not depend on which cell made the edge)
+            a, b = vt.rep[vt.ve_a[e]], vt.rep[vt.ve_b[e]]
+            t = np.linspace(0, 1, n + 1)[:, None]
+            rv = tuple(np.round(b, 7).tolist()) < tuple(np.round(a, 7).tolist())
+            return (b + t * (a - b))[::-1] if rv else a + t * (b - a)
+        return np.asarray(vt.points(e, n), float)
+
+    def _slid_positions(self, e, multi, d):
+        """The positions on edge e (fractions of its length) of the nodes of the chain ``multi``, slid
+        along ``d``; None when they do not come out in order."""
+        P = []
+        for x, dr in multi:
+            Q = self._edge_points(x)
+            Q = Q if dr > 0 else Q[::-1]
+            P += list(Q if not P else Q[1:])
+        P = np.asarray(P, float)
+        if len(P) != self.ndiv[e] + 1:
+            return None
+        X, s = self._edge_curve(e)
+        Xp = X - np.outer(X @ d, d)
+        Pp = P - np.outer(P @ d, d)
+        A, B = Xp[:-1], Xp[1:]
+        seg = B - A
+        L2 = np.maximum((seg * seg).sum(1), 1e-300)
+        u = np.clip(((Pp[:, None, :] - A[None]) * seg[None]).sum(2) / L2[None], 0.0, 1.0)
+        dist = np.linalg.norm(Pp[:, None, :] - (A[None] + u[:, :, None] * seg[None]), axis=2)
+        k = np.argmin(dist, axis=1)
+        i = np.arange(len(P))
+        t = s[k] + u[i, k] * (s[k + 1] - s[k])
+        if t[0] > t[-1]:
+            t = t[::-1]
+        t[0], t[-1] = 0.0, 1.0  # (the ends are the edge's own, also where a slanted side face ends beside them)
+
+        return t if np.all(np.diff(t) > 1e-6) else None
 
     # -- nodes
     def cn(self, c):
@@ -1142,18 +1173,8 @@ class Mesher:
     def en(self, e):
         """Node ids along virtual edge e, from a to b."""
         if e not in self.enodes:
-            n = self.ndiv[e]
-            if e in self.eparam:
-                a, b = self.vt.rep[self.vt.ve_a[e]], self.vt.rep[self.vt.ve_b[e]]
-                pts = a + self.eparam[e][:, None] * (b - a)
-            elif self.vt.ve_curve[e] is None:  # (straight: sampled from its canonically first end, so the
-                # node coordinates do not depend on which cell made the edge)
-                a, b = self.vt.rep[self.vt.ve_a[e]], self.vt.rep[self.vt.ve_b[e]]
-                t = np.linspace(0, 1, n + 1)[:, None]
-                rv = tuple(np.round(b, 7).tolist()) < tuple(np.round(a, 7).tolist())
-                pts = (b + t * (a - b))[::-1] if rv else a + t * (b - a)
-            else:
-                pts = self.vt.points(e, n)
+            pts = self._edge_points(e)
+
             self.enodes[e] = (
                 [self.cn(self.vt.ve_a[e])] + [self.N.add(p) for p in pts[1:-1]] + [self.cn(self.vt.ve_b[e])]
             )
