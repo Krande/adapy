@@ -256,16 +256,103 @@ def test_produced_verdict_consistent_across_representations(monkeypatch):
 
 
 def test_produced_verdict_flags_shrunk_bbox(monkeypatch):
-    """A format that dropped a solid/region shrinks its bounding box — the strict,
-    representation-independent gate flags it (here the shipped glb, which the viewer
-    loads: a drop there is the worst case)."""
+    """A concept format that dropped a solid/region shrinks its bounding box — the
+    strict gate among step/ifc/xml flags it."""
     r = _run_verdict(
         monkeypatch,
-        {"ifc": _gm(10.0, 10.0), "step": _gm(10.0, 10.0), "glb": _gm(6.0, 8.0)},  # glb bbox -20%
+        {"ifc": _gm(10.0, 10.0), "step": _gm(8.0, 8.0), "glb": _gm(6.0, 10.0)},  # step bbox -20%
+    )
+    assert r.consistent is False
+    assert "step" in r.mismatches and "bbox" in r.mismatches["step"]
+    assert "ifc" not in r.mismatches and "glb" not in r.mismatches
+
+
+def test_produced_verdict_fem_glb_beam_lines_are_not_a_drop(monkeypatch):
+    """The FEM glb draws beams as lines at the node line, while step/ifc/xml sweep the
+    section and apply eccentricity offsets, so the mesh spans less than the concepts
+    (-2.5 % .. -18 % on the repo's beam decks) without anything being dropped."""
+    r = _run_verdict(
+        monkeypatch,
+        {"ifc": _gm(360.9, 16.41), "step": _gm(361.5, 16.41), "xml": _gm(461.7, 16.41), "glb": _gm(100.0, 15.0)},
+    )
+    assert r.consistent is True, r.mismatches
+
+
+def test_produced_verdict_fem_solids_in_mesh_only_are_not_a_drop(monkeypatch):
+    """A deck mixing shells/beams with solid elements: the glb carries the solid
+    region, the concept formats (shells/beams only) legitimately do not, so their
+    extent is far below the mesh's. Not a concept-format drop."""
+    r = _run_verdict(
+        monkeypatch,
+        {"ifc": _gm(12.75, 4.52), "step": _gm(12.83, 4.52), "xml": _gm(20.87, 4.52), "glb": _gm(3184.0, 16.76)},
+    )
+    assert r.consistent is True, r.mismatches
+
+
+def test_produced_verdict_flags_gross_glb_drop(monkeypatch):
+    """A glb spanning under half the concept extent lost most of the model."""
+    r = _run_verdict(
+        monkeypatch,
+        {"ifc": _gm(10.0, 10.0), "step": _gm(10.0, 10.0), "glb": _gm(2.0, 4.0)},
     )
     assert r.consistent is False
     assert "glb" in r.mismatches and "bbox" in r.mismatches["glb"]
-    assert "ifc" not in r.mismatches and "step" not in r.mismatches
+
+
+def _write_fem_glb_stub(path, solids):
+    """A minimal GLB whose JSON chunk carries the FEM element counts the FEM glb records."""
+    import json
+    import struct
+
+    j = {
+        "asset": {"version": "2.0"},
+        "extensions": {
+            "ADA_EXT_data": {
+                "simulation_objects": [{"stats": {"element_counts": {"beam": 4, "shell": 8, "solid": solids}}}]
+            }
+        },
+    }
+    b = json.dumps(j).encode()
+    b += b" " * (-len(b) % 4)
+    path.write_bytes(struct.pack("<III", 0x46546C67, 2, 20 + len(b)) + struct.pack("<II", len(b), 0x4E4F534A) + b)
+
+
+@pytest.mark.parametrize("solids, flagged", [(0, True), (12, False)])
+def test_produced_verdict_concepts_vs_solid_free_mesh(monkeypatch, tmp_path, solids, flagged):
+    """When the glb reports no solid elements, everything it draws should come back as
+    a concept, so concept formats spanning under half the mesh are flagged; with solids
+    in the mesh the same numbers are a legitimate representation gap."""
+    from ada.cadit import visual_parity as vp
+
+    glb = tmp_path / "produced.glb"
+    _write_fem_glb_stub(glb, solids)
+    measures = {"ifc": _gm(5.0, 4.0), "step": _gm(5.0, 4.0), "glb": _gm(50.0, 10.0)}
+    monkeypatch.setattr(vp, "_measure_produced_file", lambda fmt, path: measures[fmt])
+    produced = {"ifc": Path("produced.ifc"), "step": Path("produced.step"), "glb": glb}
+    r = vp.parity_from_produced_files("m.fem", produced)
+    assert r.consistent is (not flagged), r.mismatches
+    if flagged:
+        assert set(r.mismatches) == {"ifc", "step"} and "no solids" in r.mismatches["ifc"]
+
+
+def test_fem_beam_deck_parity_through_the_production_converters(tmp_path):
+    """A shell+beam Sesam deck converted to step/ifc/xml/glb by the same converters the
+    REST registry dispatches is consistent (it used to fail on the glb's beam lines
+    spanning less than the swept sections)."""
+    pytest.importorskip("ada.comms.rest.converter")
+    from ada.cadit.visual_parity import parity_from_produced_files
+    from ada.comms.rest.converter import convert
+
+    src = Path(__file__).resolve().parents[3] / "files" / "fem_files" / "sesam" / "beamMassT1.FEM"
+    produced = {}
+    for fmt in ("step", "ifc", "xml", "glb"):
+        out = tmp_path / f"produced.{fmt}"
+        res = convert(src, src.name, fmt)
+        out.write_bytes(res if isinstance(res, (bytes, bytearray)) else Path(res).read_bytes())
+        produced[fmt] = out
+    r = parity_from_produced_files(src.name, produced)
+    assert r.consistent is True, r.summary() + f" {r.mismatches} {r.errors}"
+    assert r.counts["glb"]["bbox"] < r.counts["ifc"]["bbox"]  # the representation gap is real
 
 
 def test_produced_verdict_area_floor_catches_gross_drop(monkeypatch):
@@ -411,3 +498,33 @@ def test_parity_of_a_genie_workspace_source(tmp_path):
     r = parity_for_source_file(gnx, ("ifc", "xml", "step"))
     assert r.errors == {} and r.mismatches == {}
     assert r.consistent is True and r.expected == 4
+
+
+def test_cross_format_parity_names_objects_that_failed_to_tessellate(monkeypatch, tmp_path):
+    """A read-back that counts short because objects raised while tessellating (skipped and
+    logged, never fatal) says which in ``errors``, so the mismatch can be diagnosed from the
+    parity record alone; a format that counts right carries no error."""
+    from ada.cadit import visual_parity as vp
+    from ada.visit.tessellate import record_tessellation_failure
+
+    source = ada.Assembly("src") / (ada.Part("p") / ada.Shape("s", None))
+    reloaded = {"ifc": ada.Assembly("ifc"), "xml": ada.Assembly("xml")}
+
+    def fake_count(asm):
+        if asm is source:
+            return 1
+        if asm is reloaded["ifc"]:
+            record_tessellation_failure(ada.Shape("shape0", None), "geometry", ValueError("bad brep"), log=False)
+            return 0
+        return 1
+
+    monkeypatch.setattr(
+        vp, "_FORMAT_IO", {f: (lambda a, p: p.write_text("x"), lambda p, f=f: reloaded[f], f".{f}") for f in reloaded}
+    )
+    monkeypatch.setattr(vp, "_unrepresentable_reason", lambda fmt, asm: None)
+    monkeypatch.setattr(vp, "assembly_element_count", fake_count)
+    r = vp.cross_format_parity(source, ("ifc", "xml"), work_dir=tmp_path)
+    assert r.counts == {"source": 1, "ifc": 0, "xml": 1}
+    assert r.mismatches == {"ifc": 0}
+    assert "1 object(s) failed to tessellate" in r.errors["ifc"] and "bad brep" in r.errors["ifc"]
+    assert "xml" not in r.errors

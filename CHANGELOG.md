@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.205.1 (2026-12-16)
+
+### Bug Fixes
+
+- **parity**: Judge the FEM mesh by its own extent and name objects a read-back failed to tessellate
+  ([#682](https://github.com/Krande/adapy/pull/682),
+  [`f57f514`](https://github.com/Krande/adapy/commit/f57f5143adb331ea96ce544b141420237a0cdaeb))
+
+
 ## v0.205.0 (2026-12-16)
 
 ### Features

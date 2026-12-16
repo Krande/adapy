@@ -221,12 +221,24 @@ def load_assembly_auto(path: str | Path) -> "Assembly":
 # different DIMENSIONAL representations of the same object: the STEP stream writer
 # emits a plate as a single mid-surface (area = one face) while Genie-XML/IFC can
 # emit it as a thin solid (area ~= both faces + edges = ~2x), and the shipped glb
-# renders FEM beams as zero-area *lines*. The bounding box is invariant to all of
-# that — a mid-surface, a thin solid and a line span the same extent — so a dropped
-# solid / region / empty output (the "geometry left behind" failure modes) shows as
-# a shrunk or zero bbox in every representation, with no false positive from the
-# solid-vs-surface split.
+# renders FEM beams as zero-area *lines*. Among the concept formats the bounding box
+# is invariant to that — a mid-surface and a thin solid span the same extent — so a
+# dropped solid / region / empty output (the "geometry left behind" failure modes)
+# shows as a shrunk or zero bbox, with no false positive from the solid-vs-surface
+# split. The FEM glb is NOT held to that strict gate: a beam line at the node line
+# spans less than the swept section (and nothing of an eccentricity offset), and the
+# mesh carries solid/mass/spring elements no concept format has — see
+# _MESH_BBOX_GROSS_FLOOR.
 _BBOX_REL_TOL = 0.02  # bbox diagonal extent within 2 % of the consensus (largest)
+# The shipped FEM glb is the ANALYSIS MESH (node cloud, element lines at the node
+# line, shell+solid element faces), not the concept geometry step/ifc/xml carry.
+# Its extent legitimately differs from theirs in both directions: concept beams
+# add their section depth and eccentricity offsets (glb smaller; -2.5 % .. -18 %
+# on the repo's beam decks), and solid / mass / spring elements have no concept
+# representation (glb larger, arbitrarily). So the glb is held to the concept
+# consensus only by a gross floor — it must span at least this fraction of it —
+# which still catches a glb that lost most of the model or a unit-scale error.
+_MESH_BBOX_GROSS_FLOOR = 0.5
 # Secondary floor: a CAD/structural format retaining less than this fraction of the
 # largest CAD area has grossly dropped geometry (near-empty). Set well below the
 # legitimate solid-vs-mid-surface ratio (~0.5) so that representation difference
@@ -434,6 +446,33 @@ def _glb_is_meshopt_packed(path: Path) -> bool:
         return False
 
 
+def _glb_fem_solid_count(path: "Path | str | None") -> "int | None":
+    """Number of solid elements a FEM glb reports in its simulation metadata
+    (``ADA_EXT_data.simulation_objects[*].stats.element_counts.solid``), summed over its
+    FEM objects; None when the file is not a GLB, is unreadable, or carries no FEM
+    element counts (a results glb, a CAD glb) — unknown, so no check relies on it."""
+    import struct
+
+    if path is None:
+        return None
+    try:
+        with open(path, "rb") as f:
+            magic, _ver, _total = struct.unpack("<III", f.read(12))
+            if magic != 0x46546C67:
+                return None
+            jlen, jtype = struct.unpack("<II", f.read(8))
+            if jtype != 0x4E4F534A:
+                return None
+            j = json.loads(f.read(jlen).decode("utf-8"))
+    except Exception:  # noqa: BLE001 - missing / malformed: unknown
+        return None
+    sims = ((j.get("extensions") or {}).get("ADA_EXT_data") or {}).get("simulation_objects") or []
+    counts = [((s.get("stats") or {}).get("element_counts") or None) for s in sims]
+    if not counts or any(c is None for c in counts):
+        return None
+    return sum(int(c.get("solid") or 0) for c in counts)
+
+
 def parity_from_produced_files(source_key: str, produced: dict[str, "Path | None"]) -> ParityResult:
     """Cross-format geometry-invariant parity over already-produced output blobs.
 
@@ -442,12 +481,17 @@ def parity_from_produced_files(source_key: str, produced: dict[str, "Path | None
     failed or was skipped (recorded, never re-derived). For each present format we
     measure bbox diagonal + surface area + triangle count, then flag divergence:
 
-    * BBOX (strict gate, all formats, ``_BBOX_REL_TOL``): reference = the largest
-      bbox diagonal. A format that dropped a solid / region / everything — including
-      the shipped glb — shrinks (or zeroes) its bbox and is flagged. This is the
-      representation-independent invariant (mid-surface, thin solid and line-beam of
-      one member all span the same extent), so it never false-positives on the
-      solid-vs-surface representation split the way absolute area would.
+    * BBOX (strict gate among step/ifc/xml, ``_BBOX_REL_TOL``): reference = the
+      largest concept-format bbox diagonal. A concept format that dropped a solid /
+      region / everything shrinks (or zeroes) its bbox and is flagged. Mid-surface and
+      thin-solid plates span the same extent, so this never false-positives on the
+      solid-vs-surface split the way absolute area would.
+    * BBOX (gross gate, mesh formats vs concepts, ``_MESH_BBOX_GROSS_FLOOR``): the
+      FEM glb is the analysis mesh — beams as lines at the node line, solid / mass /
+      spring elements that no concept format carries — so its extent differs from
+      the concepts' by section depth, eccentricities and solid regions. It must span
+      at least that fraction of the concept reference; and when its metadata reports
+      no solid elements, each concept format must span that fraction of the mesh.
     * AREA (coarse secondary floor, CAD/structural trio only): a format retaining
       less than ``_AREA_GROSS_FLOOR`` of the largest CAD area has grossly dropped
       geometry (near-empty) — a backstop for a gross loss that somehow preserved the
@@ -499,8 +543,13 @@ def parity_from_produced_files(source_key: str, produced: dict[str, "Path | None
     # agrees there is nothing to render — consistent, not a mismatch.
     live = {fmt: m for fmt, m in measures.items() if not m.empty and fmt not in skipped}
     if live:
-        bbox_ref_fmt = max(live, key=lambda f: live[f].bbox)
-        bbox_ref = live[bbox_ref_fmt].bbox
+        # Strict bbox reference: the largest CONCEPT-format extent (step/ifc/xml share
+        # one representation). Only when no concept format carries geometry does a
+        # mesh format become the reference (then it is compared with itself alone).
+        concept_live = {f: m for f, m in live.items() if f in _AREA_FLOOR_FORMATS}
+        ref_pool = concept_live or live
+        bbox_ref_fmt = max(ref_pool, key=lambda f: ref_pool[f].bbox)
+        bbox_ref = ref_pool[bbox_ref_fmt].bbox
         # Reference for the gross-loss area floor: the MEDIAN concept area, not the
         # max. One format legitimately carries several× the area of the others —
         # Genie-XML emits thick solids that tessellate to ~5× the mid-surface area
@@ -511,10 +560,26 @@ def parity_from_produced_files(source_key: str, produced: dict[str, "Path | None
         area_ref = statistics.median(_concept_areas) if _concept_areas else 0.0
         expected = int(live[bbox_ref_fmt].tris)
 
+        # Reverse gross check (concept formats vs the mesh): only meaningful when the
+        # mesh has nothing the concept formats cannot carry. The FEM glb records its
+        # element counts; with no solid elements, every shell/beam it draws should
+        # come back as a concept, so a concept extent far below the mesh's is a drop.
+        mesh_ref = 0.0
+        for f, m in live.items():
+            if f not in _AREA_FLOOR_FORMATS and concept_live and _glb_fem_solid_count(produced.get(f)) == 0:
+                mesh_ref = max(mesh_ref, m.bbox)
+
         for fmt, m in live.items():
             reasons: list[str] = []
-            if bbox_ref > 0 and m.bbox < (1.0 - _BBOX_REL_TOL) * bbox_ref:
+            is_concept = fmt in _AREA_FLOOR_FORMATS or not concept_live
+            floor = (1.0 - _BBOX_REL_TOL) if is_concept else _MESH_BBOX_GROSS_FLOOR
+            if bbox_ref > 0 and m.bbox < floor * bbox_ref:
                 reasons.append(f"bbox {m.bbox:.4g} vs ref {bbox_ref:.4g} ({(m.bbox / bbox_ref - 1) * 100:+.1f}%)")
+            if fmt in _AREA_FLOOR_FORMATS and mesh_ref > 0 and m.bbox < _MESH_BBOX_GROSS_FLOOR * mesh_ref:
+                reasons.append(
+                    f"bbox {m.bbox:.4g} vs mesh {mesh_ref:.4g} ({(m.bbox / mesh_ref - 1) * 100:+.1f}%, "
+                    "mesh has no solids)"
+                )
             if fmt in _AREA_FLOOR_FORMATS and area_ref > 0 and m.area < _AREA_GROSS_FLOOR * area_ref:
                 reasons.append(f"area {m.area:.4g} << ref {area_ref:.4g} (grossly dropped)")
             if reasons:
@@ -878,6 +943,8 @@ def cross_format_parity(
     """
     import tempfile
 
+    from ada.visit.tessellate import collect_tessellation_failures
+
     _register_default_formats()
 
     baseline = assembly_element_count(assembly)
@@ -922,7 +989,15 @@ def cross_format_parity(
                     # 0-count file is small by construction, so the exact reload
                     # count is affordable.
                     n = None
-                counts[fmt] = n if n is not None else assembly_element_count(reader(out))
+                if n is None:
+                    with collect_tessellation_failures() as failed:
+                        n = assembly_element_count(reader(out))
+                    if failed and n != baseline:
+                        # The count is short because objects raised while tessellating (they
+                        # are skipped and logged, not fatal): say which, so the mismatch is
+                        # diagnosable from the parity record alone.
+                        errors[fmt] = _describe_tess_failures(failed)
+                counts[fmt] = n
             except Exception as ex:  # noqa: BLE001 - record and continue with the other formats
                 errors[fmt] = f"{type(ex).__name__}: {ex}"
                 logger.warning(f"cross_format_parity: {fmt} round-trip failed: {ex}")
@@ -939,6 +1014,16 @@ def cross_format_parity(
         mismatches=mismatches,
         errors=errors,
         skipped=skipped,
+    )
+
+
+def _describe_tess_failures(failed) -> str:
+    """One line naming the objects a read-back count skipped because tessellating them raised."""
+    first = failed[0]
+    more = f" (+{len(failed) - 1} more)" if len(failed) > 1 else ""
+    return (
+        f"{len(failed)} object(s) failed to tessellate on read-back; first: {first.kind} "
+        f"{first.name!r} at {first.stage}: {first.error_type}: {first.error[:200]}{more}"
     )
 
 
