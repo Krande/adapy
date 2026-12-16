@@ -20,10 +20,34 @@ class SATEntity:
 class Body(SATEntity):
     lump: Lump
     bbox: list[float]
+    attrib: SATEntity = None
+    transform: Transform = None
 
     def to_string(self) -> str:
         bbox_str = " ".join(str(coord) for coord in self.bbox)
-        return f"-{self.id} body $-1 -1 -1 $-1 ${self.lump.id} $-1 $-1 T {bbox_str} #"
+        attrib = -1 if self.attrib is None else self.attrib.id
+        transform = -1 if self.transform is None else self.transform.id
+        return f"-{self.id} body ${attrib} -1 -1 $-1 ${self.lump.id} $-1 ${transform} T {bbox_str} #"
+
+
+@dataclass
+class Transform(SATEntity):
+    """ACIS rigid transform record (defaults to identity)."""
+
+    matrix: tuple[float, ...] = (1, 0, 0, 0, 1, 0, 0, 0, 1)
+    translation: tuple[float, float, float] = (0, 0, 0)
+    scale: float = 1
+    rotate: bool = False
+    reflect: bool = False
+    shear: bool = False
+
+    def to_string(self) -> str:
+        m_str = " ".join(_num(v) for v in self.matrix)
+        t_str = " ".join(_num(v) for v in self.translation)
+        r_flag = "rotate" if self.rotate else "no_rotate"
+        ref_flag = "reflect" if self.reflect else "no_reflect"
+        sh_flag = "shear" if self.shear else "no_shear"
+        return f"-{self.id} transform $-1 -1 {m_str} {t_str} {_num(self.scale)} {r_flag} {ref_flag} {sh_flag} #"
 
 
 @dataclass
@@ -32,11 +56,13 @@ class Lump(SATEntity):
     body: Body
     bbox: list[float]
     next_lump: Lump = None
+    attrib: SATEntity = None
 
     def to_string(self) -> str:
         bbox_str = " ".join(str(coord) for coord in self.bbox)
+        attrib = -1 if self.attrib is None else self.attrib.id
         next_lump = -1 if self.next_lump is None else self.next_lump.id
-        return f"-{self.id} lump $-1 -1 -1 $-1 ${next_lump} ${self.shell.id} ${self.body.id} T {bbox_str} #"
+        return f"-{self.id} lump ${attrib} -1 -1 $-1 ${next_lump} ${self.shell.id} ${self.body.id} T {bbox_str} #"
 
 
 @dataclass
@@ -82,7 +108,7 @@ class Wire(SATEntity):
 class Face(SATEntity):
     loop: Loop
     shell: Shell
-    name: StringAttribName
+    name: SATEntity | None
     surface: PlaneSurface
     next_face: Face = None
     # Whether the face's normal runs with its surface's or against it. A
@@ -96,15 +122,21 @@ class Face(SATEntity):
     # face cannot be determined or bad"), and states them on every one of its own.
     bbox3d: list = None
     param_box: list = None
+    # Single-sided (`single`) for solid boundary faces; double-sided (`double in`
+    # for shared internal cellular faces, `double out` for free sheet/plate faces).
+    sides: Literal["single", "double"] = "double"
+    containment: Literal["in", "out"] = "out"
 
     def to_string(self) -> str:
         # ACIS `face` record (SAT v4.0 spec, ch.6): after the common ENTITY prefix
         # ($attrib -1 -1 $owner) come next_face_in_shell, first_loop, shell,
         # subshell, surface. A shell holds ONE face pointer; the rest of its faces
         # are reached by following next_face, so the chain must be linked. The tail
-        # is `out T <3D box> <T <param box> | F>` when the boxes are known, else the
-        # legacy `out F F` (ACIS then recomputes them, which it cannot always do).
+        # is `T <3D box> <T <param box> | F>` when the boxes are known, else the
+        # legacy `F F` (ACIS then recomputes them, which it cannot always do).
+        attrib_ref = -1 if self.name is None else self.name.id
         next_face = -1 if self.next_face is None else self.next_face.id
+        sides_str = "single" if self.sides == "single" else f"double {self.containment}"
         if self.bbox3d:
             box = " ".join(str(x) for x in make_ints_if_possible(self.bbox3d))
             if self.param_box:
@@ -115,8 +147,8 @@ class Face(SATEntity):
         else:
             tail = "F F"
         return (
-            f"-{self.id} face ${self.name.id} -1 -1 $-1 ${next_face} ${self.loop.id} "
-            f"${self.shell.id} $-1 ${self.surface.id} {self.sense} double out {tail} #"
+            f"-{self.id} face ${attrib_ref} -1 -1 $-1 ${next_face} ${self.loop.id} "
+            f"${self.shell.id} $-1 ${self.surface.id} {self.sense} {sides_str} {tail} #"
         )
 
 
@@ -126,7 +158,8 @@ class Loop(SATEntity):
     bbox: list[float]
     face: Face = None
     next_loop: Loop = None
-    periphery_plane: PlaneSurface = None
+    periphery_plane: SATEntity = None
+    periphery_reversed: bool = False
 
     def to_string(self) -> str:
         # ACIS `loop` record: $next_loop $first_coedge $face — the last field is
@@ -137,7 +170,8 @@ class Loop(SATEntity):
         bbox_str = " ".join(str(coord) for coord in self.bbox)
         periphery = "unknown"
         if self.periphery_plane is not None:
-            periphery = f"periphery ${self.periphery_plane.id} F"
+            rev_flag = "T" if self.periphery_reversed else "F"
+            periphery = f"periphery ${self.periphery_plane.id} {rev_flag}"
         face_ref = -1 if self.face is None else self.face.id
         # A face points at its first loop only; any hole loops hang off
         # next_loop (an imprint can enclose a region and produce them).
@@ -317,30 +351,38 @@ def _num(x: float) -> str:
 
 @dataclass
 class ConeSurface(SATEntity):
-    """A circular cylinder -- ACIS ``cone-surface`` with a zero half angle.
+    """A circular cylinder or cone -- ACIS ``cone-surface``.
 
-    Written as GeniE writes its cylindrical shells: base circle centred on the axis, major
+    For a cylinder (``half_angle == 0``), written as base circle centred on the axis, major
     axis the reference direction scaled to the radius, ratio 1, unbounded curve range, sine 0,
-    cosine +-1, u scale the radius, u forward, unbounded subset. The cosine's sign is the
-    surface's sense (negative faces the axis), so a reversed face is stated on the surface and
-    the face record stays forward -- exactly the records GeniE V9.3 wrote for ``cylinder_shell``
-    (``0 0 0 0 0 1 1 0 0 1 I I 0 1 1 forward I I I I``) and for a swept arc (``... 0 -1 1.25
-    forward ...``).
+    cosine +-1, u scale the radius, u sense forward/reversed, unbounded subset. The cosine's
+    sign is the surface's sense (positive faces radially outward, negative faces the axis).
     """
 
-    surface: object  # CylindricalSurface
+    surface: object  # CylindricalSurface (or ConicalSurface with semi_angle)
     sense: Literal["forward", "reversed"] = "forward"
+    half_angle: float = 0.0
+    u_sense: Literal["forward", "reversed"] = "forward"
 
     def to_string(self) -> str:
+        import math
+
         pos = self.surface.position
         radius = float(self.surface.radius)
         centre = " ".join(_num(c) for c in pos.location)
         axis = " ".join(_num(c) for c in pos.axis.get_normalized())
-        major = " ".join(_num(c * radius) for c in pos.ref_direction.get_normalized())
-        cosine = 1 if self.sense == "forward" else -1
+        major_len = radius if radius > 0.0 else 1.0
+        major = " ".join(_num(c * major_len) for c in pos.ref_direction.get_normalized())
+        sign = 1.0 if self.sense == "forward" else -1.0
+        if self.half_angle == 0.0:
+            sin_s = "0"
+            cos_s = "1" if self.sense == "forward" else "-1"
+        else:
+            sin_s = _num(math.sin(self.half_angle) * sign)
+            cos_s = _num(math.cos(self.half_angle) * sign)
         return (
-            f"-{self.id} cone-surface $-1 -1 -1 $-1 {centre} {axis} {major} 1 I I 0 {cosine} {_num(radius)} "
-            f"forward I I I I #"
+            f"-{self.id} cone-surface $-1 -1 -1 $-1 {centre} {axis} {major} 1 I I {sin_s} {cos_s} {_num(major_len)} "
+            f"{self.u_sense} I I I I #"
         )
 
 
@@ -453,11 +495,11 @@ class EllipseCurve(SATEntity):
     """
 
     circle: object  # geom.curves.Circle | Ellipse
-    t_start: float
-    t_end: float
+    t_start: float | None = None
+    t_end: float | None = None
 
     def __post_init__(self):
-        if self.t_end < self.t_start:
+        if self.t_start is not None and self.t_end is not None and self.t_end < self.t_start:
             raise ValueError(
                 f"ellipse range must ascend, got ({self.t_start}, {self.t_end}) — "
                 "the coedge sense carries the direction, not the curve"
@@ -479,10 +521,11 @@ class EllipseCurve(SATEntity):
         centre = " ".join(_num(x) for x in pos.location)
         normal = " ".join(_num(x) for x in pos.axis)
         major_s = " ".join(_num(x) for x in major)
-        return (
-            f"-{self.id} ellipse-curve $-1 -1 -1 $-1 {centre} {normal} {major_s} "
-            f"{_num(ratio)} F {_num(self.t_start)} F {_num(self.t_end)} #"
-        )
+        if self.t_start is None or self.t_end is None:
+            trim = "I I"
+        else:
+            trim = f"F {_num(self.t_start)} F {_num(self.t_end)}"
+        return f"-{self.id} ellipse-curve $-1 -1 -1 $-1 {centre} {normal} {major_s} {_num(ratio)} {trim} #"
 
 
 @dataclass
@@ -686,3 +729,91 @@ class FusedEdgeAttribute(SATEntity):
         length = make_ints_if_possible([self.edge_length])[0]
         edge_spec = f"{self.edge_seq[0]} {self.edge_seq[1]} {self.edge_idx} 0 {length}"
         return f"-{self.id} FusedEdgeAttribute-DNV-attrib $-1 -1 $-1 ${self.name.id} ${self.entity.id} 1 1 1 1 1 1 1 1 1 1 1 1 0 1 0 1 1 1 1 {edge_spec} #"
+
+
+# --- ACIS Cellular Topology (CT) entities ---
+
+
+@dataclass
+class CellPtrAttrib(SATEntity):
+    """ACIS ``cell_ptr-ct-attrib``: attaches the linked list of 3D cells to a lump."""
+
+    lump: Lump
+    first_cell: Cell3d
+    mode: str = "auto"
+
+    def to_string(self) -> str:
+        cell_ref = -1 if self.first_cell is None else self.first_cell.id
+        return (
+            f"-{self.id} cell_ptr-ct-attrib $-1 -1 $-1 $-1 ${self.lump.id} "
+            f"1 1 1 1 1 1 1 1 1 1 1 1 0 1 0 1 1 1 ${cell_ref} $-1 {self.mode} #"
+        )
+
+
+@dataclass
+class Cell3d(SATEntity):
+    """ACIS ``cell3d-cell``: one 3D volumetric cell inside a cellular lump."""
+
+    lump: Lump
+    cshell: CShell
+    next_cell: Cell3d = None
+
+    def to_string(self) -> str:
+        nxt = -1 if self.next_cell is None else self.next_cell.id
+        cs = -1 if self.cshell is None else self.cshell.id
+        return f"-{self.id} cell3d-cell $-1 -1 ${nxt} ${self.lump.id} $-1 1 ${cs} #"
+
+
+@dataclass
+class CShell(SATEntity):
+    """ACIS ``cshell``: one closed boundary shell of a 3D cell."""
+
+    cface: CFace
+    cell: Cell3d
+    next_cshell: CShell = None
+
+    def to_string(self) -> str:
+        nxt = -1 if self.next_cshell is None else self.next_cshell.id
+        cf = -1 if self.cface is None else self.cface.id
+        return f"-{self.id} cshell $-1 -1 ${nxt} ${cf} ${self.cell.id} #"
+
+
+@dataclass
+class CFace(SATEntity):
+    """ACIS ``cface``: one oriented face use on a cell's ``cshell``.
+
+    ``sense == 0`` means the underlying ACIS ``face`` normal points outward from this cell;
+    ``sense == 1`` means the underlying ``face`` normal points inward into this cell.
+    """
+
+    cshell: CShell
+    face: Face
+    sense: Literal[0, 1] = 0
+    next_cface: CFace = None
+
+    def to_string(self) -> str:
+        nxt = -1 if self.next_cface is None else self.next_cface.id
+        return f"-{self.id} cface $-1 -1 ${nxt} ${self.cshell.id} ${self.face.id} {self.sense} #"
+
+
+@dataclass
+class CFacePtrAttrib(SATEntity):
+    """ACIS ``cface_ptr-ct-attrib``: links a ``face`` to its front (sense=1) and back (sense=0) ``cface``s.
+
+    On a boundary (``single``) face, ``front_cface`` is ``None`` (``$-1``) and ``back_cface`` is
+    the single cell's outward ``cface`` (``sense=0``). On a shared internal (``double in``) face,
+    ``front_cface`` is the adjacent cell on the ``+fnorm`` side (``sense=1``) and ``back_cface``
+    is the adjacent cell on the ``-fnorm`` side (``sense=0``).
+    """
+
+    face: Face
+    front_cface: CFace = None
+    back_cface: CFace = None
+
+    def to_string(self) -> str:
+        front = -1 if self.front_cface is None else self.front_cface.id
+        back = -1 if self.back_cface is None else self.back_cface.id
+        return (
+            f"-{self.id} cface_ptr-ct-attrib $-1 -1 $-1 $-1 ${self.face.id} "
+            f"1 1 1 1 1 1 1 1 1 1 1 1 0 1 0 1 1 1 ${front} ${back} #"
+        )

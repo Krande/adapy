@@ -190,7 +190,7 @@ export async function uploadFile(
     // the options panel (default false).
     const autoConvert = opts?.autoConvert ?? useOptionsStore.getState().autoConvertOnUpload;
     const convertEnabled = runtime.convertEnabled();
-    if (autoConvert && convertEnabled && ext !== ".glb") {
+    if (autoConvert && convertEnabled && ext !== ".glb" && ext !== ".adafea") {
         // Two pipelines, picked by extension:
         //   * streaming-view sources (.rmed, .sif, FEM meshes .inp/.fem/.med, ...) bake via
         //     /fea/manifest — the same path the viewer loads them through, so the upload

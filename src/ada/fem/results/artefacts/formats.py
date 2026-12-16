@@ -48,12 +48,16 @@ MANIFEST_VERSION = 2
 #      Abaqus result's static and modal steps are separate fields; a Sesam eigen
 #      result is tagged eigen from its modal load factors and labelled from the
 #      run's SESTRA.LIS, fetched beside it for the bake
+#   8  complete outward-wound solid visualization faces in ``fea.mesh.glb`` and
+#      ``fea.mesh.elements.bin``: WEDGE / WEDGE15 now emit all 5 faces (8
+#      triangles) instead of omitting the (1, 2, 5, 4) quad side face (6
+#      triangles), and all solid corner face tables use consistent outward winding
 #
 # The REST API compares this against ``bake_version`` in a cached manifest —
 # via its own pinned copy (EXPECTED_FEA_BAKE_VERSION in comms/rest/converter),
 # because the slim API container cannot import ada.fem. A test asserts the two
 # stay equal.
-FEA_BAKE_VERSION = 7
+FEA_BAKE_VERSION = 8
 
 
 # Element-field blob format (AFEL). Same fixed-header pattern as

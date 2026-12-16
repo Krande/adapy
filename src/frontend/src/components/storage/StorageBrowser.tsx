@@ -24,6 +24,8 @@ import {useFolderTree} from "./browser/useFolderTree";
 import {FolderPicker, useUploads} from "./browser/useUploads";
 import {useProceduralModels} from "./browser/useProceduralModels";
 import {useFileOps} from "./browser/useFileOps";
+import DownloadFeaObjectDialog from "./browser/DownloadFeaObjectDialog";
+import type {ScopeUrl} from "@/services/api/client";
 import {BulkBusy, useBulkActions} from "./browser/useBulkActions";
 import {useDragAndMenus} from "./browser/useDragAndMenus";
 import {useListKeyboardNav} from "./browser/useListKeyboardNav";
@@ -239,7 +241,7 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
         removePendingFoldersUnder, clearSelection, setPicker, setNewFolderAt,
     });
     const {
-        renaming, setRenaming, onDownloadFile, alertError, opNote, moveKeysWithProgress,
+        renaming, setRenaming, feaDownloadKey, setFeaDownloadKey, onDownloadFile, alertError, opNote, moveKeysWithProgress,
         onMoveSingleToFolder, runFolderMove, onMoveFolderInto, onRenameFolderCommit,
         onRenameFileCommit, unloadIfLoaded, onDeleteFile, onDeleteFolder, onCreateFolder,
     } = fileOps;
@@ -517,6 +519,13 @@ export const StorageBody: React.FC<StorageBodyProps> = ({
                 setPicker={setPicker}
                 existingFolderPaths={existingFolderPaths}
             />
+            {feaDownloadKey && (
+                <DownloadFeaObjectDialog
+                    scope={scopeKey as ScopeUrl}
+                    objectKey={feaDownloadKey}
+                    onClose={() => setFeaDownloadKey(null)}
+                />
+            )}
         </>
     );
 };

@@ -553,6 +553,7 @@ export function coreCommandSpecs(): CommandSpec[] {
       [ID.partitionPaneAdjusted, "adjusted", "Adjusted solids window"],
       [ID.partitionPanePartition, "partition", "Partitioned solid window"],
       [ID.partitionPaneMesh, "mesh", "Hex mesh window"],
+      [ID.partitionPaneVerify, "verify", "Verify window"],
     ] as const).map(([id, pane, label]) => ({
       id,
       label,

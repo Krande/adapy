@@ -253,15 +253,16 @@ def test_wedge_surface_is_named_with_an_abaqus_face_number():
 
 
 def test_wedge_never_gets_a_face_number_it_does_not_have():
-    """A wedge has five faces. The viz sequence has six entries, and its last one would
-    have been written as "S6"."""
+    """A wedge has five Abaqus faces (S1..S5) and ``solid_abaqus_face_index``
+    resolves against ``solid_abaqus_face_corners`` rather than the viz table."""
     from ada.fem.shapes.solids import solid_abaqus_faces
     from ada.fem.surfaces import solid_abaqus_face_index
 
     fem = _wedge_fem()
     el = fem.elements.from_id(1)
     assert len(solid_abaqus_faces[el.type]) == 5
-    assert len(el.shape.faces_seq) == 6, "the viz table still triangulates; that is why this matters"
+    assert len(el.shape.faces_seq) == 5
+    assert len(el.shape.get_faces()) == 24  # 2 triangle end caps + 3 quad sides = 8 triangles
     for nodes in ([el.nodes[s] for s in slots] for slots in solid_abaqus_faces[el.type]):
         assert solid_abaqus_face_index(el, nodes) < 5
 

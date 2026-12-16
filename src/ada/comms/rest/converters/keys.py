@@ -170,7 +170,7 @@ _FEA_ARTEFACT_SUFFIX = ".fea/"
 # labels, ...) instead of serving its old artefacts forever. A pinned copy of
 # ``ada.fem.results.artefacts.FEA_BAKE_VERSION`` — the slim API container
 # cannot import ada.fem — kept equal by a test.
-EXPECTED_FEA_BAKE_VERSION = 7
+EXPECTED_FEA_BAKE_VERSION = 8
 
 
 #: How much of a stored manifest's DECOMPRESSED head the API reads to find its

@@ -18,6 +18,7 @@ from ada.fem.hexpipe.input.solid_align import (
     flush_boundary_plane_trim,
     snap_plate_arcs_to_solids,
     snap_plate_edges_to_solids,
+    snap_plate_vertices_to_solids,
 )
 from ada.fem.hexpipe.mesh.sweep_mesher import (
     _has_crossing,
@@ -375,3 +376,228 @@ def test_project_tilted_concave_arc_to_cylindrical_solid(kernel):
     pts = np.vstack([np.asarray(bk.vertex_points(f), float).reshape(-1, 3) for f in cyl_faces])
     rad = np.hypot(pts[:, 0], pts[:, 2])
     assert float(np.abs(rad - r_cyl).max()) < 1e-4
+
+
+def test_snap_plate_vertices_to_solids_preserves_arc_endpoints(kernel):
+    """Sharp plate outline corners snap within tol onto a solid vertex, while circular-arc endpoints stay untouched."""
+    solid_breps = {"block": _box_brep(kernel, (0.0, 0.0, 0.0), (0.5, 0.2, 0.5))}
+    # Corner (0.50015, 0.50010) sits 0.18 mm from solid vertex (0.5, 0.2, 0.5) in XZ;
+    # corner (0.50015, 0.00010) is adjacent to a negative-radius arc and MUST stay untouched.
+    plate = PlateSpec(
+        name="cheek",
+        origin=(0.0, 0.20, 0.0),
+        xdir=X,
+        normal=(0.0, -1.0, 0.0),
+        thickness=0.02,
+        corners=(
+            (0.50015, 0.50010),
+            (0.9, 0.5),
+            (0.9, 0.0),
+            (0.7, 0.0, -0.2),
+            (0.50015, 0.00010),
+            (0.5, 0.25),
+        ),
+    )
+    recs: list[dict] = []
+    out = snap_plate_vertices_to_solids(kernel, [plate], solid_breps, HexPipeConfig(), recs)
+    assert any(r["kind"] == "solid_vertex_snap" for r in recs)
+    # Sharp corner 0 snapped onto (0.5, 0.5)
+    assert out[0].corners[0][:2] == pytest.approx((0.5, 0.5), abs=1e-6)
+    # Arc-adjacent corner 4 was NOT perturbed
+    assert out[0].corners[4][:2] == pytest.approx((0.50015, 0.00010), abs=1e-9)
+
+
+def test_flush_boundary_plane_trim_overhang_no_sliver(kernel):
+    """Overhanging tilted end face with inner vertex < 1.5 mm inside d_cut aligns flush without creating a sliver."""
+    bk = kernel.backend
+    if not hasattr(bk, "replace_face_planes"):
+        pytest.skip("backend has no replace_face_planes")
+    b1 = _box_brep(kernel, (0.0, 0.0, 0.0), (1.0001, 0.04, 0.5))
+    b2 = _box_brep(kernel, (0.0, 0.30, 0.0), (1.0003, 0.34, 0.5))
+    # Tilted plate overhanging x=1.0001 by ~2 mm with its inner end vertex ~0.3 mm inside d_cut (~1.00008)
+    ang = math.radians(7.0)
+    tilted = PlateSpec(
+        name="brace",
+        origin=(0.5, 0.04, 0.45),
+        xdir=(math.cos(ang), 0.0, math.sin(ang)),
+        normal=(-math.sin(ang), 0.0, math.cos(ang)),
+        thickness=0.02,
+        corners=((0.0, 0.0), (0.5056, 0.0), (0.5056, 0.26), (0.0, 0.26)),
+    )
+    b3 = build_bodies(kernel, [tilted], []).breps["brace"]
+    bodies_map = {"wall_a": b1, "wall_b": b2, "brace": b3}
+    recs: list[dict] = []
+    flush_boundary_plane_trim(kernel, bodies_map, recs)
+    assert any(r["kind"] == "boundary_plane_trim" and "brace" in r["bodies"] for r in recs)
+    sh3 = bk.deserialize_brep(bodies_map["brace"])
+    assert bk.is_valid(sh3) and bk.shell_closed(sh3)
+    assert len(bk.faces(sh3)) == 6
+    assert min(float(ei.length) for ei in bk.edge_infos(sh3)) > 5e-3
+
+
+def test_tiny_orientation_snap_and_resolved_breps_overlap_free(kernel):
+    """A 0.07 deg tilted web with a small design overlap snaps perpendicular and yields overlap-free resolved_body_breps."""
+    bk = kernel.backend
+    # Vertical flange in YZ at x in [0.0, 0.03]
+    flange = PlateSpec(
+        name="flange",
+        origin=(0.0, 0.0, 0.0),
+        xdir=Y,
+        normal=X,
+        thickness=0.03,
+        corners=((0.0, 0.0), (0.6, 0.0), (0.6, 0.6), (0.0, 0.6)),
+    )
+    # Web plate tilted 0.07 deg around Z, penetrating flange by 2 mm (overlap_cut removes the overlap)
+    ang = math.radians(0.07)
+    web = PlateSpec(
+        name="web",
+        origin=(0.028, 0.30, 0.0),
+        xdir=(math.cos(ang), math.sin(ang), 0.0),
+        normal=(-math.sin(ang), math.cos(ang), 0.0),
+        thickness=0.02,
+        corners=((0.0, 0.0), (0.5, 0.0), (0.5, 0.6), (0.0, 0.6)),
+    )
+    rc = reconstruct_input([flange, web], [], kernel, HexPipeConfig())
+    assert rc.checks.get("contacts_lost", []) == []
+    # Orientation snap rotated web to exact perpendicular (normal aligned with Y)
+    by = {p.name: p for p in rc.plates}
+    assert abs(float(np.dot(by["web"].normal, X))) < 1e-6
+    # resolved_body_breps is populated and overlap-free
+    assert set(rc.resolved_body_breps.keys()) == {"flange", "web"}
+    sh_f = bk.deserialize_brep(rc.resolved_body_breps["flange"])
+    sh_w = bk.deserialize_brep(rc.resolved_body_breps["web"])
+    from ada.geom.booleans import BoolOpEnum
+
+    inter = bk.boolean(BoolOpEnum.INTERSECTION, sh_f, sh_w)
+    assert float(bk.volume(inter)) < 1e-8
+
+
+def test_kink_seam_align_removes_micro_step(kernel):
+    """Two tilted plates meeting along a coplanar horizontal seam snap onto their exact inner kink line."""
+    bk = kernel.backend
+    if not hasattr(bk, "replace_face_planes"):
+        pytest.skip("backend has no replace_face_planes")
+    # Build two XZ-profile prisms extruded along Y in [0.0, 0.4] meeting at z = 0.000020
+    # while their inner faces intersect cleanly at (x = 0.0, z = 0.0):
+    #   lower plate: inner face vertical x = 0, outer face x = 0.035, z in [-0.4, 0.000020]
+    #   upper plate: inner face tilted 30 deg (x = -z * tan(30°)), z in [0.000020, 0.4]
+    # At z = 0.000020, lower inner face is at x = 0.0 while upper inner face is at x = -11.5 um!
+    z_seam = 2e-5
+    tan30 = math.tan(math.radians(30.0))
+    # Note: ydir = Y x X = -Z, so v = -z -> z = -v!
+    lower = PlateSpec(
+        name="lower",
+        origin=(0.0, 0.0, 0.0),
+        xdir=X,
+        normal=Y,
+        thickness=0.4,
+        corners=((0.0, 0.4), (0.035, 0.4), (0.035, -z_seam), (0.0, -z_seam)),
+    )
+    upper = PlateSpec(
+        name="upper",
+        origin=(0.0, 0.0, 0.0),
+        xdir=X,
+        normal=Y,
+        thickness=0.4,
+        corners=(
+            (-z_seam * tan30, -z_seam),
+            (0.035, -z_seam),
+            (0.035 - 0.4 * tan30, -0.4),
+            (-0.4 * tan30, -0.4),
+        ),
+    )
+    b_map = build_bodies(kernel, [lower, upper], []).breps
+    recs: list[dict] = []
+    align_end_faces_to_neighbors(kernel, b_map, recs)
+    assert any(r["kind"] == "kink_seam_align" for r in recs)
+    # Verify both bodies now meet at z == 0.0 (inner vertices identical to < 1e-6 m)
+    pts_l = np.asarray(bk.vertex_points(bk.deserialize_brep(b_map["lower"])), float)
+    pts_u = np.asarray(bk.vertex_points(bk.deserialize_brep(b_map["upper"])), float)
+    near_l = pts_l[(np.abs(pts_l[:, 0]) < 1e-3) & (np.abs(pts_l[:, 2]) < 1e-3)]
+    near_u = pts_u[(np.abs(pts_u[:, 0]) < 1e-3) & (np.abs(pts_u[:, 2]) < 1e-3)]
+    assert len(near_l) >= 2 and len(near_u) >= 2
+    assert float(np.abs(near_l[:, 0]).max()) < 1e-6
+    assert float(np.abs(near_u[:, 0]).max()) < 1e-6
+    assert float(np.abs(near_l[:, 2]).max()) < 1e-6
+    assert float(np.abs(near_u[:, 2]).max()) < 1e-6
+
+
+def test_butt_seam_triple_align_and_corner_sliver_align(kernel):
+    """Butt-seam triple alignment and corner-sliver alignment close sub-50 um planar offsets."""
+    bk = kernel.backend
+    if not hasattr(bk, "replace_face_planes"):
+        pytest.skip("backend has no replace_face_planes")
+    # 1. Two coplanar plates A & B meeting at butt seam x = 0.500015, while plate C's broad face
+    # intersects their shared z = 0.03 face cleanly at x = 0.500000 (15 um offset).
+    b_map = {
+        "left": _box_brep(kernel, (0.0, 0.0, 0.0), (0.500015, 0.3, 0.03)),
+        "right": _box_brep(kernel, (0.500015, 0.0, 0.0), (1.0, 0.3, 0.03)),
+        "riser": _box_brep(kernel, (0.5, 0.0, 0.03), (0.53, 0.3, 0.40)),
+    }
+    recs: list[dict] = []
+    align_end_faces_to_neighbors(kernel, b_map, recs)
+    assert any(r["kind"] == "butt_seam_triple_align" for r in recs)
+    xl_max = float(bk.bbox(bk.deserialize_brep(b_map["left"]))[3])
+    xr_min = float(bk.bbox(bk.deserialize_brep(b_map["right"]))[0])
+    assert xl_max == pytest.approx(0.5, abs=1e-6)
+    assert xr_min == pytest.approx(0.5, abs=1e-6)
+
+    # 2. Two plates mating on y = 0.0 where a rib end face (normal -X at x = 0.200025) grazes a
+    # non-parallel 30-deg bevelled end of cross-plate (meeting y = 0.0 at x = 0.200000).
+    cross_plate = PlateSpec(
+        name="cross",
+        origin=(0.0, 0.0, 0.0),
+        xdir=X,
+        normal=Z,
+        thickness=0.40,
+        corners=((0.0, -0.04), (0.22, -0.04), (0.20, 0.0), (0.0, 0.0)),
+    )
+    b_map2 = {
+        "rib": _box_brep(kernel, (0.200025, 0.0, 0.0), (0.60, 0.03, 0.40)),
+        "cross": build_bodies(kernel, [cross_plate], []).breps["cross"],
+    }
+    recs2: list[dict] = []
+    align_end_faces_to_neighbors(kernel, b_map2, recs2)
+    assert any(r["kind"] == "corner_sliver_align" for r in recs2)
+    rib_xmin = float(bk.bbox(bk.deserialize_brep(b_map2["rib"]))[0])
+    assert rib_xmin == pytest.approx(0.20, abs=1e-6)
+
+
+def test_trim_tangent_micro_facets_removes_sliver_facet(kernel):
+    """A 0.3 mm planar transition facet tilted 0.5 deg between a broad flat face and a cylinder is clipped cleanly."""
+    from ada.fem.hexpipe.input.solid_align import trim_tangent_micro_facets
+
+    bk = kernel.backend
+    # Extruded 2D profile: broad flat face from x=0 to x=0.40 at y=0, then a segment tilted 0.3 deg
+    # to a 90-deg corner filleted with r=0.05 so the fillet eats 0.0500 m and leaves an exact ~0.3 mm
+    # planar transition micro-facet tilted 0.3 deg directly between the broad plane and the cylinder.
+    ang = math.radians(1.0)
+    L_seg = 0.0511
+    cx = 0.40 + L_seg * math.cos(ang)
+    cy = L_seg * math.sin(ang)
+    plate = PlateSpec(
+        name="bracket",
+        origin=(0.0, 0.0, 0.0),
+        xdir=X,
+        normal=Y,
+        thickness=0.10,
+        corners=(
+            (0.0, 0.0),
+            (0.40, 0.0),
+            (cx, cy, 0.05),
+            (cx, -0.30),
+            (0.0, -0.30),
+        ),
+    )
+    brep0 = build_bodies(kernel, [plate], []).breps["bracket"]
+    sh0 = bk.deserialize_brep(brep0)
+    nf0 = len(bk.faces(sh0))
+    v0 = float(bk.volume(sh0))
+    solid_breps = {"bracket": brep0}
+    recs: list[dict] = []
+    trim_tangent_micro_facets(kernel, solid_breps, recs)
+    assert any(r["kind"] == "tangent_micro_facet_trim" for r in recs)
+    sh1 = bk.deserialize_brep(solid_breps["bracket"])
+    assert bk.is_valid(sh1) and bk.shell_closed(sh1)
+    assert len(bk.faces(sh1)) < nf0
+    assert float(bk.volume(sh1)) == pytest.approx(v0, rel=1e-4)

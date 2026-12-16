@@ -23,6 +23,8 @@ export const SUPPORTED_EXTS: readonly string[] = [
     //   .rmed Code_Aster / Salome result file (HDF5).
     ".sif",
     ".rmed",
+    // Self-contained ADA Studio FEA object bundles (CAD + partition + FEA setup + optional mesh/results).
+    ".adafea",
 ];
 
 /** What the browser opens itself, with no server: glTF, binary or with its buffers embedded. */

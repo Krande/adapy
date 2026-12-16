@@ -201,6 +201,7 @@ def test_publish_run_to_dir_feed_store(kernel, tmp_path: Path):
         "input.step",
         "input_regularised.step",
         "input_regularised.json",
+        "partition.step",
         "input_all.step",
         "input_all.json",
         "mesh.npz",

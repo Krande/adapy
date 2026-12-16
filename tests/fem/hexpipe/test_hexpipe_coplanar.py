@@ -253,3 +253,28 @@ def test_drift_blames_moved_body_not_unmoved_partner(kernel, path):
     assert "b" not in res.stats["bodies_reverted"]
     assert "c" not in res.stats["bodies_reverted"]
     assert sorted(res.changed) == ["a", "b", "c"], res.stats
+
+
+def test_partial_cluster_retargets_onto_refused_anchor(kernel):
+    """When part of a coplanar cluster is refused and stays on its original plane, the remaining
+    movable members re-target onto the refused anchor plane rather than stopping at the old mean."""
+    from ada.geom.booleans import BoolOpEnum
+
+    be = kernel.backend
+    # Body 'a' has a curved cylindrical hole through its z=0.2000 top face, so on the vertex path
+    # its top face is refused ('curved_neighbour') and remains fixed at z=0.2000.
+    m = np.eye(4)
+    m[:3, 3] = [0.5, 0.5, -0.5]
+    a = be.boolean(
+        BoolOpEnum.DIFFERENCE,
+        _box(kernel, (0.0, 0.0, 0.0), (1.0, 1.0, 0.2000)),
+        be.transform(be.make_cylinder(0.15, 1.0), m),
+    )
+    # Body 'b' sits alongside 'a' with its top face 0.4 mm higher at z=0.2004.
+    b = _box(kernel, (1.0, 0.0, 0.0), (2.0, 1.0, 0.2004))
+    res = snap_coplanar({"a": a, "b": b}, kernel, AdjustConfig(coplanar_native=False))
+    assert "a" not in res.changed
+    assert "b" in res.changed
+    # 'b' must land flush on 'a' at z=0.2000 (0 step), NOT halfway at the initial mean ~0.2002.
+    b_top_z = _top(kernel, res.shapes["b"], 0.2000, 1e-4)[0].centroid[2]
+    assert abs(b_top_z - 0.2000) < 1e-7

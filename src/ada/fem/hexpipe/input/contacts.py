@@ -208,6 +208,16 @@ def contact_check(
                 for X in _contact_sites(
                     bk, [s for s, _ in S0[a]], [s for s, _ in S0[b]], ends[a], ends[b], bx[a], bx[b], tol, sites
                 ):
+                    # If one body won an overlap_cut against the other and X lies inside the
+                    # winning body, the losing body was intentionally trimmed back there (no gap).
+                    if a in won.get(b, ()) and any(
+                        kernel.classify(s, np.asarray(X, float)[None], 1e-6)[0] == POINT_IN for s, _ in S1[a]
+                    ):
+                        continue
+                    if b in won.get(a, ()) and any(
+                        kernel.classify(s, np.asarray(X, float)[None], 1e-6)[0] == POINT_IN for s, _ in S1[b]
+                    ):
+                        continue
                     g1 = _local_gap(bk, sa1, sb1, X, r0)
                     if g1 is not None and g1 <= eps:
                         continue

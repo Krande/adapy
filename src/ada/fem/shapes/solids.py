@@ -102,19 +102,31 @@ solid_edges = {
 # silently dropped — one missing wedge at a hex/tet transition
 # corner was enough to leave a hole at the top flange in the
 # audit-#5256 CalculiX O2 mesh.
+# All four corner-face tables are wound consistently outward for right-handed
+# elements (bottom face normal pointing away from the interior, side faces
+# counter-clockwise viewed from outside) so triangulated meshes are closed
+# oriented manifolds with consistent vertex normals.
 _HEX_CORNER_FACES = [
-    [0, 1, 2, 3],
+    [0, 3, 2, 1],
     [4, 5, 6, 7],
     [0, 1, 5, 4],
     [1, 2, 6, 5],
     [2, 3, 7, 6],
-    [0, 3, 7, 4],
+    [3, 0, 4, 7],
 ]
-_TETRA_CORNER_FACES = [(0, 1, 2), (0, 3, 1), (1, 3, 2), (2, 3, 0)]
-_WEDGE_CORNER_FACES = [(0, 1, 2), (0, 2, 5), (0, 5, 3), (3, 4, 5), (0, 1, 4), (0, 4, 3)]
+_TETRA_CORNER_FACES = [(0, 2, 1), (0, 1, 3), (1, 2, 3), (2, 0, 3)]
+# Triangular prism (wedge): two triangular end caps + three quad sides.
+# ElemShape.get_faces() splits each quad into two triangles (8 triangles total).
+_WEDGE_CORNER_FACES = [
+    (0, 2, 1),
+    (3, 4, 5),
+    [0, 1, 4, 3],
+    [1, 2, 5, 4],
+    [2, 0, 3, 5],
+]
 # Square-base pyramid: one quad base + four triangular sides.
 _PYRAMID_CORNER_FACES = [
-    [0, 1, 2, 3],
+    [0, 3, 2, 1],
     (0, 1, 4),
     (1, 2, 4),
     (2, 3, 4),
@@ -138,10 +150,10 @@ solid_faces = {
 # Abaqus element faces, mid-side nodes included.
 #
 # The ``solid_faces`` tables above are *visualization* topology: corner nodes
-# only, and for the wedge the quad faces are already split into triangles, so
-# the list is longer than the element's face count. Neither is usable for
-# resolving ``*Surface, type=ELEMENT`` -- a surface names one physical face
-# (``S3``) and needs exactly the nodes on it, mid-side nodes and all.
+# only, wound outward for rendering rather than following Abaqus' face
+# numbering or winding. They are not usable for resolving
+# ``*Surface, type=ELEMENT`` -- a surface names one physical face (``S3``) and
+# needs Abaqus' face index and every node on it, mid-side nodes and all.
 #
 # Ordering authority: Abaqus Analysis User's Guide, "Three-dimensional solid
 # element library" -> the "Element faces" list published for each family
@@ -194,8 +206,7 @@ _HEX20_ABAQUS_FACES = (
 )
 
 # C3D6 / C3D15 faces: S1 = 1-2-3, S2 = 4-5-6, S3 = 1-2-5-4,
-# S4 = 2-3-6-5, S5 = 3-1-4-6. Note only five faces -- the viz table above
-# has six entries because it triangulates the three quads.
+# S4 = 2-3-6-5, S5 = 3-1-4-6.
 _WEDGE_ABAQUS_FACES = (
     (0, 1, 2),
     (3, 4, 5),

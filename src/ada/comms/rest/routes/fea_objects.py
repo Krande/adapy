@@ -25,8 +25,8 @@ from __future__ import annotations
 import hashlib
 import pathlib
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, Response
 
 from .. import auth as auth_module
 from ..auth import User
@@ -75,6 +75,7 @@ async def api_fea_object_list(
         FeaAnalysis,
         FeaAnalysisError,
         is_fea_object_key,
+        mesh_bound_conditions,
     )
 
     entries = await ctx.storage.list(scope_obj)
@@ -106,6 +107,7 @@ async def api_fea_object_list(
                 "source_cad": obj.source_cad.to_dict() if obj.source_cad else None,
                 "partition": obj.partition.to_dict() if obj.partition else None,
                 "has_fea_setup": obj.fea_setup is not None,
+                "mesh_bound_conditions": mesh_bound_conditions(obj),
                 "run_count": len(obj.runs),
                 "solvers": solvers,
                 "latest_runs": latest_by_solver,
@@ -115,6 +117,90 @@ async def api_fea_object_list(
     return JSONResponse({"objects": items})
 
 
+@router.get("/scopes/{scope}/fea/objects/download/{key:path}")
+async def api_fea_object_download(
+    key: str,
+    request: Request,
+    include_mesh: bool = Query(default=True),
+    include_results: bool = Query(default=True),
+    scope_obj: Scope = Depends(scope_from_path),
+    user: User = Depends(auth_module.current_user),
+    ctx: RestContext = Depends(rest_context),
+) -> Response:
+    """Download a self-contained ``.adafea`` ZIP bundle containing manifest + FEA setup/loads/BCs,
+    original & adjusted CAD, partition settings/topology/excludes, and (optionally) the volume mesh
+    and solver run results."""
+    from ada.simulation.fea_object import build_adafea_bundle, mesh_bound_conditions
+
+    clean = _check_key(key)
+    obj = await _read_object(ctx, scope_obj, clean)
+    if obj is None:
+        raise HTTPException(status_code=404, detail=f"no FEA object at {clean!r}")
+
+    keys_to_fetch: set[str] = set()
+    if obj.source_cad is not None:
+        sc = obj.source_cad
+        for k in (
+            sc.key,
+            sc.input_manifest_key,
+            sc.adjusted_step_key,
+            sc.input_glb_key,
+            sc.input_topo_key,
+            sc.adjusted_glb_key,
+            sc.adjusted_key,
+            sc.partition_key,
+        ):
+            if k:
+                keys_to_fetch.add(k.lstrip("/"))
+    if obj.partition is not None:
+        pt = obj.partition
+        for k in (
+            pt.partition_doc_key,
+            pt.partition_step_key,
+            pt.excludes_key,
+            pt.journal_key,
+            pt.report_key,
+            pt.topo_key,
+        ):
+            if k:
+                keys_to_fetch.add(k.lstrip("/"))
+    if include_mesh:
+        for k in (obj.mesh.key, obj.mesh.npz_key, obj.mesh.glb_key):
+            if k:
+                keys_to_fetch.add(k.lstrip("/"))
+    if include_results:
+        for r in obj.runs:
+            for k in (r.result_key, r.deck_key):
+                if k:
+                    keys_to_fetch.add(k.lstrip("/"))
+
+    blobs: dict[str, bytes] = {}
+    for blob_key in sorted(keys_to_fetch):
+        try:
+            blobs[blob_key] = await ctx.storage.get_bytes(scope_obj, blob_key)
+        except Exception:  # noqa: BLE001 - missing optional asset is recorded in bundle manifest
+            continue
+
+    bundle_bytes = build_adafea_bundle(
+        obj,
+        lambda k, _scope=None: blobs.get(k.lstrip("/")),
+        include_mesh=include_mesh,
+        include_results=include_results,
+    )
+    filename = pathlib.PurePosixPath(clean).name
+    if not filename.lower().endswith(".adafea"):
+        filename = f"{filename}.adafea"
+    bound = mesh_bound_conditions(obj)
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "X-AdaFea-Include-Mesh": "true" if include_mesh else "false",
+        "X-AdaFea-Include-Results": "true" if include_results else "false",
+        "X-AdaFea-Mesh-Bound-Count": str(len(bound)),
+    }
+    await ctx.audit(request, user, scope_obj, "fea_object_download", key=clean, status="ok")
+    return Response(content=bundle_bytes, media_type="application/zip", headers=headers)
+
+
 @router.get("/scopes/{scope}/fea/objects/{key:path}")
 async def api_fea_object_get(
     key: str,
@@ -122,11 +208,13 @@ async def api_fea_object_get(
     user: User = Depends(auth_module.current_user),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
+    from ada.simulation.fea_object import mesh_bound_conditions
+
     clean = _check_key(key)
     obj = await _read_object(ctx, scope_obj, clean)
     if obj is None:
         raise HTTPException(status_code=404, detail=f"no FEA object at {clean!r}")
-    return JSONResponse({"key": clean, "object": obj.to_dict()})
+    return JSONResponse({"key": clean, "object": obj.to_dict(), "mesh_bound_conditions": mesh_bound_conditions(obj)})
 
 
 @router.post("/scopes/{scope}/fea/objects")

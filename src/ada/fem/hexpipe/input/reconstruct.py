@@ -51,7 +51,9 @@ from .solid_align import (
     project_plates_to_solids,
     snap_plate_arcs_to_solids,
     snap_plate_edges_to_solids,
+    snap_plate_vertices_to_solids,
     trim_plates_against_solids,
+    trim_tangent_micro_facets,
 )
 
 
@@ -63,6 +65,7 @@ class ReconstructResult:
     bodies: list[Body]
     body_breps: dict[str, str]
     cell_breps: dict[str, str]
+    resolved_body_breps: dict[str, str] = field(default_factory=dict)
     adjustments: list[dict] = field(default_factory=list)
     checks: dict = field(default_factory=dict)
     geom_ops_records: list[dict] = field(default_factory=list)
@@ -270,9 +273,12 @@ def reconstruct_input(
                 solid_breps[sp.name] = nb_map[sp.name]
 
     solid_trim_pairs: list[tuple[str, str]] = []
+    if solid_breps:
+        trim_tangent_micro_facets(kernel, solid_breps, cond)
     if solid_breps and new_plates:
         new_plates = snap_plate_edges_to_solids(kernel, new_plates, solid_breps, cfg, cond)
         new_plates = snap_plate_arcs_to_solids(kernel, new_plates, solid_breps, cond)
+        new_plates = snap_plate_vertices_to_solids(kernel, new_plates, solid_breps, cfg, cond)
         new_plates, solid_trim_pairs = project_plates_to_solids(kernel, new_plates, solid_breps, cfg, state, cond)
 
     b1_p = build_bodies(
@@ -305,13 +311,6 @@ def reconstruct_input(
 
     if len(bodies_map) >= 2:
         flush_boundary_plane_trim(kernel, bodies_map, cond)
-        align_end_faces_to_neighbors(kernel, bodies_map, cond)
-
-    if cfg.conform.vcrevice_fill and len(bodies_map) >= 2:
-        fills = [tuple(float(x) for x in f) for f in plan.fills] if plan is not None else ()
-        vetoes_vc = [tuple(float(x) for x in v.locator) for v in plan.vetoes] if plan is not None else ()
-        bodies_map, vc_recs = fill_vcrevices(kernel, bodies_map, forced=fills, vetoed=vetoes_vc)
-        cond.extend(vc_recs)
 
     if cfg.adjust.coplanar_snap and len(bodies_map) >= 2:
         cop = snap_coplanar(bodies_map, kernel=kernel, cfg=cfg)
@@ -319,6 +318,15 @@ def reconstruct_input(
             bodies_map[nm] = bk.serialize(cop.shapes[nm])
         for adj in cop.adjustments:
             cond.append(adj.to_dict())
+
+    if len(bodies_map) >= 2:
+        align_end_faces_to_neighbors(kernel, bodies_map, cond)
+
+    if cfg.conform.vcrevice_fill and len(bodies_map) >= 2:
+        fills = [tuple(float(x) for x in f) for f in plan.fills] if plan is not None else ()
+        vetoes_vc = [tuple(float(x) for x in v.locator) for v in plan.vetoes] if plan is not None else ()
+        bodies_map, vc_recs = fill_vcrevices(kernel, bodies_map, forced=fills, vetoed=vetoes_vc)
+        cond.extend(vc_recs)
 
     v1 = {n: float(bk.volume(bk.deserialize_brep(br))) for n, br in bodies_map.items()}
     per: dict[str, dict] = {}
@@ -354,8 +362,9 @@ def reconstruct_input(
     except Exception as exc:  # noqa: BLE001
         chk0 = {"failed": f"{type(exc).__name__}: {exc}"[:200]}
 
+    resolved_breps: dict[str, str] = {}
     _cells, _by, cellbreps, chk, ovcut = single_part(
-        kernel, bodies_map, cfg, meta=meta, state=state, resolve=rc.resolve_overlaps
+        kernel, bodies_map, cfg, meta=meta, state=state, resolve=rc.resolve_overlaps, resolved_out=resolved_breps
     )
     chk["input_single_part"] = chk0
 
@@ -428,6 +437,7 @@ def reconstruct_input(
         bodies=out_bodies,
         body_breps=bodies_map,
         cell_breps=cellbreps,
+        resolved_body_breps=resolved_breps,
         adjustments=all_adj,
         checks=chk,
         geom_ops_records=list(state.journal_recs),

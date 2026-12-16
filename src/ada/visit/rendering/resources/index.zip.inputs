@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 c88b685935570dd5ec7fc2378156d7e1087bc08ef2d22c58870056d17cf10d96
-bundle-sha256 f4c4152a47483798da80b504c086d3bbdd3d1a87b7b8742883d506663a1d5e36
+inputs-sha256 eece22f0e76b443c06a90662bbff8b9667bf02c5eef25efad14207cf84d60f08
+bundle-sha256 ed87bcc49155ebf6107f454923df16c2ba928c2dc787e46ffa9e6e13791c0a32
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.4
 pin:ADACPP_RENDER_REF e4e732e13061a445932a4c5b902a1f8b98fc0b6e
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -252,7 +252,7 @@ src/frontend/src/components/convert/ExistingFilesPanel.tsx d0836f87ee418b6de1f2f
 src/frontend/src/components/convert/SerializerTessellatorSelect.tsx ec2153d51e47ba806dee23767bdc73929b68f9de
 src/frontend/src/components/convert/WorkerStatusBadge.tsx 1b5385edd529d443f296ea9de881d98c7870b493
 src/frontend/src/components/export/ExportDialog.tsx 028ede513a7fcfebb0cd566013005d0dd84da15b
-src/frontend/src/components/feaSetup/FeaSetupPanel.tsx b8fe19224251ae6dad59ffa21ab892b1b0980a47
+src/frontend/src/components/feaSetup/FeaSetupPanel.tsx 0714761481739bc8b7316279f94337290c494090
 src/frontend/src/components/feaSetup/FeaSetupStage.tsx 7370f8a744575fb3fff2275c68c2a4dc2b61be4d
 src/frontend/src/components/feaSetup/FeaSetupToolbar.tsx e005e409a650bee641c6318fc85f89ccfcb02118
 src/frontend/src/components/feaSetup/FeaSetupViewport.tsx b016b9503d3cb1af0c713b53206e5fc0d1413541
@@ -407,21 +407,22 @@ src/frontend/src/components/partition/MeshPaneHeader.tsx e51d19399df518a55837ebb
 src/frontend/src/components/partition/MeshQualityInspector.tsx c3d64acf7842196131db78e54409687055446f6f
 src/frontend/src/components/partition/MicroTab.tsx ee44fe6ef5ae58b970d7e48ffae3d337dcb94c17
 src/frontend/src/components/partition/PaneStage.tsx 1f4937f44767c6a6f190beb5549fe60a7c727a9a
-src/frontend/src/components/partition/PartitionPanel.tsx 6be7f96b1109b6bc535ebe1d1489e17e6b911e8b
-src/frontend/src/components/partition/PartitionPanes.tsx 98d7a55e1c355c798ca08d34efd632ce1789c546
-src/frontend/src/components/partition/PartitionTabs.tsx 1d972c9c6db9880e6e2d65e2840d22646d144bfd
-src/frontend/src/components/partition/PartitionToolbar.tsx 925b0a9e926c9fdad42b4335a82e8fe4db725449
+src/frontend/src/components/partition/PartitionPanel.tsx 5d149fbe327fb1ff81189d2ea903bb70dcbd313d
+src/frontend/src/components/partition/PartitionPanes.tsx 92578928ae86939c0aa914a144f808a572470e69
+src/frontend/src/components/partition/PartitionTabs.tsx 6a291a928159ae579aec7644cd0f7458f5094807
+src/frontend/src/components/partition/PartitionToolbar.tsx df1317b50dab00cad45f6988e76c59786cfe1076
 src/frontend/src/components/partition/PlaneCutPanel.tsx 8780134326f0cff00b820c7a15a99f4f53fe0403
 src/frontend/src/components/partition/QueryPanel.tsx b398190d28f69e9a5000e9cbaa95eae5a70a7c70
 src/frontend/src/components/partition/SavedTopoGroups.tsx ec03dac8590d3a0ddf733f46841d21ea0914a0d3
 src/frontend/src/components/partition/TracePanel.tsx 80c43615bdaba31ea9d2ddceb705b752035588d6
+src/frontend/src/components/partition/VerifyPaneHeader.tsx 6b5b40666eb8dca0be64fb031a8ce9dc8c4597cf
 src/frontend/src/components/partition/ignoreActions.ts 3a696b084085ad41b7563d0f1ed36a90e18465fb
 src/frontend/src/components/partition/meshQuality.worker.ts 1c3c6257a38f061427f27956d2922d65475b9e3b
 src/frontend/src/components/partition/meshQualityClient.ts e369e78acfd0141e5630883dc432f400d99b9bcc
 src/frontend/src/components/partition/partitionEditActions.ts 2d382471b7f24baebd3783eb23432a43865ad6f6
 src/frontend/src/components/partition/qualitySeam.ts ea9f6f3df550ba5b69e3dd13cf4baad651778b31
 src/frontend/src/components/partition/sidePanel.ts f4511c6d57bc3367950f4ea9df0dc98547a7ae55
-src/frontend/src/components/partition/studioBinding.ts 6318124ba6045cc25aa5b3d6cb66b2725cb2d1be
+src/frontend/src/components/partition/studioBinding.ts 7d42bb0df44fa89a45c7ba1e8174993c3a908770
 src/frontend/src/components/partition/traceContext.ts ceadc29c5df276c1efd9c87ae99585e00f5d3389
 src/frontend/src/components/playback/PlaybackTransport.tsx 312795770489207687ad54446dcce3caa03470c7
 src/frontend/src/components/playback/ScrubBar.tsx aefb2fc551a6d47cd7f8ac63faecc4f1de495667
@@ -462,11 +463,12 @@ src/frontend/src/components/simulations/fea/FeaObjectCard.tsx dc8a0ad4ccf9ef52eb
 src/frontend/src/components/simulations/fea/FeaRunForm.tsx 9384bab1973dca2cd6944fa798c89d1bc8dc0c57
 src/frontend/src/components/storage/FieldPickerModal.tsx cc5f8723119c49a5a7b4a78a106fc4bf7da7bb5e
 src/frontend/src/components/storage/GitHistoryPanel.tsx 5dd173dd9870939b23b2707d41c40c873857979a
-src/frontend/src/components/storage/StorageBrowser.tsx 100978403641c52fff56a5bf1f6759413cccc7f3
+src/frontend/src/components/storage/StorageBrowser.tsx 48efb7a39581e2a68e643f79a061e55c1816022c
 src/frontend/src/components/storage/browser/AssetTypeSections.tsx c3e4d89a9f60c1674d7b848b97efb2c5875c38ae
 src/frontend/src/components/storage/browser/BrowserDialogs.tsx 4ff4c47c7837f8bf28e2f4178c4d3fd077dc3861
 src/frontend/src/components/storage/browser/BrowserHeader.tsx 7696fa437a2862279c760f7f854d0c1e7295f63b
-src/frontend/src/components/storage/browser/FeaObjectRow.tsx d9a293dc2049dd4d3ab36e083d417e1766c12ff8
+src/frontend/src/components/storage/browser/DownloadFeaObjectDialog.tsx cd4435af012fb18a5f1105bbcc1e24c204bd7223
+src/frontend/src/components/storage/browser/FeaObjectRow.tsx 30dc3466842e0ce4493eb65c00dd3b34a0d19217
 src/frontend/src/components/storage/browser/FileRow.tsx 98485dfc28b2fa9d918889a741f4dc04e8bc8dec
 src/frontend/src/components/storage/browser/FileTreeList.tsx 822263b17f0e74f49067d50f095a03bc537ffe9d
 src/frontend/src/components/storage/browser/FolderRow.tsx 2deba964be09368fadb1069c432074cabe530f59
@@ -480,7 +482,7 @@ src/frontend/src/components/storage/browser/listEmpty.ts a5133ccb58444fd0d90b2de
 src/frontend/src/components/storage/browser/rowLoadProgress.ts 0a4b00560abe145a7f7d9e9a92dd932404b0d41c
 src/frontend/src/components/storage/browser/useBulkActions.ts 80fb25e573c407ed9e371a97a0ebb749df67a53e
 src/frontend/src/components/storage/browser/useDragAndMenus.ts 8d993f5928d39c6ed03d53d99311791e1050f0e6
-src/frontend/src/components/storage/browser/useFileOps.ts e56095bcacf5c3e2a0c4b677e3a8cc13629e55d6
+src/frontend/src/components/storage/browser/useFileOps.ts 9ed0f41f1c3b045efbf2416cc694faa3bed1a568
 src/frontend/src/components/storage/browser/useFolderTree.ts d1adbd4298a6b942c839a45da15de764860ba8ed
 src/frontend/src/components/storage/browser/useListKeyboardNav.ts fd7a56cd92784bb81466e12d938bd0dbf73b95ca
 src/frontend/src/components/storage/browser/useProceduralModels.ts c0797e36a93ba8059a9dda5e2f4650af7487b6f1
@@ -728,9 +730,9 @@ src/frontend/src/layout/commandIcons.tsx 4d7d03832c99e5156a186611c7c0f8c4aa77266
 src/frontend/src/layout/commands.ts 643ef0eded3f66c786b1c6b5d56467abf7c59a72
 src/frontend/src/layout/connectionsTabActions.ts 275800809774b2f370d8bfc7d1f049830e71c2df
 src/frontend/src/layout/controller.ts 2cc17aac57a2408dfc3cf7d8398bead42f4a6951
-src/frontend/src/layout/coreCommandIds.ts 8050e9804f3d8a67a576c4d0a519493017d14deb
+src/frontend/src/layout/coreCommandIds.ts de21cd295a3bd56f3ee3cec28ebab2aac212d1d6
 src/frontend/src/layout/coreCommandModes.ts 0eb37fc5139c40b67da102545543bec67999be36
-src/frontend/src/layout/coreCommands.ts aa240c5c5c5f3f129052969efe43249d18643998
+src/frontend/src/layout/coreCommands.ts f632bc332f32afd567660b2d23446a73ae2a30eb
 src/frontend/src/layout/coreDialogs.ts 3309b392f2856127ba9221cb1d7d6cd502ef36a2
 src/frontend/src/layout/corePanelIds.ts cafe67e1a0e75f81115768fdc7ad90cf83d266ac
 src/frontend/src/layout/corePanels.ts 831efc8eab8775350e780bce9771c9664e36780f
@@ -738,7 +740,7 @@ src/frontend/src/layout/coreShortcutTable.ts d5c6fb097b4b12f6167098a8007bd21e03b
 src/frontend/src/layout/customisable.ts 7252d406eddf475b3a2c3e95d5cfc18eb933ab40
 src/frontend/src/layout/desktop/DesktopHeader.tsx 24b265341df9df305386bd506fdb02cba4adec65
 src/frontend/src/layout/desktop/DesktopPageHeader.tsx b574ba66a222b228510cd61a67346503031e7326
-src/frontend/src/layout/desktop/desktopMenus.ts 605596d55631f58a39c7195aaf3f50389dacca2a
+src/frontend/src/layout/desktop/desktopMenus.ts 6784a8f799b7c981e427f1e048de341a7c86e54f
 src/frontend/src/layout/desktop/desktopShell.ts 037d7d187580ba2f5c391ea6558dd5902f9ace8b
 src/frontend/src/layout/dockDrag.ts 99200d430336e28c58ab55ae4a2526023288c31d
 src/frontend/src/layout/flag.ts 181edab25b2e870fca06be132ceba7961f49a05f
@@ -975,7 +977,7 @@ src/frontend/src/services/savedSceneStates.ts 7180fe20efb2431735192aa27e12bda972
 src/frontend/src/services/sidecarElementField.ts b75889874015cdf691dd9b0a976c5c065bb2ed6f
 src/frontend/src/services/simulations/activityFeed.ts a744288f87881747c3b87a27af25774ae4985845
 src/frontend/src/services/simulations/batchRows.ts 18c105107f4ca88e4970a804894258cea39f0c7b
-src/frontend/src/services/simulations/feaObject.ts aa2994b36ba239348a65f99c335a453a8ed22d64
+src/frontend/src/services/simulations/feaObject.ts 3dbb63f299e9e363373209e61eb0112773981343
 src/frontend/src/services/simulations/feaRunSetup.ts 380a52de5c7cb1f5f6c3a7fd649b8ab0a9518d85
 src/frontend/src/services/simulations/modeScope.ts 5af879d77169ffd1ca7ebfc26045f90e7ab417f6
 src/frontend/src/services/simulations/runFeaOn.ts 359a7fc53a463fa0c6d795ec072f5712fe82d389
@@ -1144,10 +1146,11 @@ src/frontend/src/state/overlayStore.ts 605a079ef3a83dc1efda165bfb1dfa22b85a0a99
 src/frontend/src/state/partition/cellOutcomeContext.ts 01a68438503848b59f1c93780b3545b7c04c039c
 src/frontend/src/state/partition/creviceStore.ts fb9e9adde51ff6c5da58f5b4ac105122db7aad3c
 src/frontend/src/state/partition/faceOpsStore.ts 4be8cc4b30323f9a8b73b6b3cf247bf053b5cb9d
-src/frontend/src/state/partition/partitionPanelStore.ts 876e95cfb8ab76ac2452714447171dba9931e1c5
-src/frontend/src/state/partition/partitionStore.ts 8e3b2a28ade3776ceecc754b30a99627c638eb45
+src/frontend/src/state/partition/partitionPanelStore.ts 9fe6d3fe866b5a49190657a5a64561704c5c70e8
+src/frontend/src/state/partition/partitionStore.ts 6a601d02646f14bdc2b08a859010def1027833a7
 src/frontend/src/state/partition/planeCutStore.ts 29a176481e92500b0694390a20e04650b1335b05
 src/frontend/src/state/partition/traceStore.ts ef1c089f946d1b052bb017df05c0a70d0bc0a6e3
+src/frontend/src/state/partition/verifyStore.ts acfd6969ae38c2e0afd974c2586735d30de94e88
 src/frontend/src/state/perfStore.ts 7d7480618bfeb8ef33daaae80c3e66b6b87d8e5b
 src/frontend/src/state/playbackClock.ts 7bb2145610e3c347d07943e4b50e794b67723c10
 src/frontend/src/state/playbackSettle.ts bff6e1f5193e0b6a2fb168bf9501edd5035bb52e
@@ -1411,6 +1414,8 @@ src/frontend/src/utils/partition/showLayers.ts 841c59bce8b105a8e9160b8dbf8ce78a5
 src/frontend/src/utils/partition/studioPanes.ts 520afafec919e5346c377026c759d87314395386
 src/frontend/src/utils/partition/technique.ts 71f9bc1c0169425ac4a948211485c89e24086d4d
 src/frontend/src/utils/partition/traceView.ts fe20c3cc8400f0ffc9c0b639b21cb462076549dd
+src/frontend/src/utils/partition/verifyDiff.ts 1f7c168c55c6c0aee781e6ec3142c80bd44e9539
+src/frontend/src/utils/partition/verifyDiff.worker.ts 482e87e0660b71c79a5eb0fee4ebdc23d8b1598f
 src/frontend/src/utils/portColor.ts 766b572d46af22aa1176a09cdb55301774ef08a5
 src/frontend/src/utils/pyodide/assetBuildPool.ts df3393bc54014afbf8a71672e2849ad160518310
 src/frontend/src/utils/pyodide/jobWatchdog.ts c5aecca68bc33a7fbf757e74dc3321a009e3ec1a
@@ -1584,11 +1589,11 @@ src/frontend/src/utils/scene/handlers/open_fea_source_from_message.ts 2d245ee564
 src/frontend/src/utils/scene/handlers/open_local_file.ts ca73876eb0a393dea0d9d46b0799ac73e8f19bb1
 src/frontend/src/utils/scene/handlers/overlay_file_in_scene.ts f3b32fd3d2ad5566479c27c8d40a312818ad1f60
 src/frontend/src/utils/scene/handlers/side_by_side.ts 1113f1594cd13640698e65400a32a45151d53cc1
-src/frontend/src/utils/scene/handlers/sourceExts.ts a0791f537c80a475c5b5fe3e30296e5e4e3a873c
+src/frontend/src/utils/scene/handlers/sourceExts.ts 9a61f21f218f5e0b5c0359126e44df95dc66c6ca
 src/frontend/src/utils/scene/handlers/unload_any_source.ts 32dca27f401995c744b660bb1243ffeb204d924a
 src/frontend/src/utils/scene/handlers/unload_source_from_scene.ts 9fdef2fcdfed9f6f2ed895db4df5ce80021b686c
 src/frontend/src/utils/scene/handlers/update_scene_from_message.ts 6a333ef04e702b71f975755e1015d97fffa7c53a
-src/frontend/src/utils/scene/handlers/upload_source_file.ts a4f10df9f5b6ff37a962cc9aa06ce05ee5514d80
+src/frontend/src/utils/scene/handlers/upload_source_file.ts de28111a311694ce19e195a4d30d2f6b13a7e264
 src/frontend/src/utils/scene/handlers/view_file_object_from_server.ts 524150c769cd24876c7954cc4b4eabb171dfe0ad
 src/frontend/src/utils/scene/handlers/view_in_3d.ts 925ca276ecee735d9f816f40519e23cb4076cfc3
 src/frontend/src/utils/scene/handlers/view_picked_fea_render.ts 9d94e78c0f053c9701761c3cf194563fcf3986ff
