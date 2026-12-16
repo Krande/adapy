@@ -103,6 +103,7 @@ RUN_FILES: dict[str, str] = {
     "input_regularised.step": "model/step",
     "input_regularised.json": "application/json",
     "partition.step": "model/step",
+    "partition.sat": "text/plain",
     # Every input body, the ignored ones too (exact B-reps, one solid per body) and their names
     # (``{"bodies": [{"index", "name"}]}``): what "Download input as STEP / IFC" exports when the
     # ignored bodies are included (:mod:`.partition_export`).

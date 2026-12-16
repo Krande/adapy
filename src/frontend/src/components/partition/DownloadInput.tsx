@@ -13,6 +13,7 @@ import {
   inputCheckText,
   inputCountsText,
   inputExportName,
+  partitionedExportBlocked,
   type FeedRun,
   type InputExportCheck,
   type InputExportFormat,
@@ -27,6 +28,13 @@ export type InputCheckState = InputExportCheck | "checking" | { readonly error: 
 const GEOMETRIES: readonly { readonly value: InputExportGeometry; readonly label: string; readonly title: string }[] = [
   { value: "adjusted", label: "With adjustments", title: "The bodies as the partition used them: after reconstruction, snapping, projection, refit, sketch fill..." },
   { value: "raw", label: "Raw input", title: "The input bodies as given, before any algorithmic adjustment" },
+  { value: "partitioned", label: "Partitioned (ACIS cells)", title: "Partitioned non-manifold cellular ACIS (.sat) model with all cells and shared faces intact, importable directly into CAE" },
+];
+
+const FORMAT_OPTIONS: readonly { readonly value: InputExportFormat; readonly label: string; readonly title: string }[] = [
+  { value: "step", label: "STEP", title: "AP214 STEP solid bodies (adjusted or raw input)" },
+  { value: "ifc", label: "IFC", title: "IFC advanced B-rep solid bodies (adjusted or raw input)" },
+  { value: "sat", label: "ACIS (.sat)", title: "ACIS 2000 cellular topology .sat of the partitioned model (importable into CAE with cells intact)" },
 ];
 
 export interface DownloadInputPromptProps {
@@ -59,9 +67,12 @@ export function DownloadInputPrompt({
   onDownload,
   onClose,
 }: DownloadInputPromptProps) {
-  const blocked = includeIgnoredBlocked(run);
+  const isPartitioned = geometry === "partitioned";
+  const partBlocked = partitionedExportBlocked(run);
+  const blocked = isPartitioned ? "Cellular ACIS exports the partitioned cells only" : includeIgnoredBlocked(run);
   const counts = inputCountsText(run);
   const withIgnored = includeIgnored && !blocked;
+  const effectiveFormat: InputExportFormat = isPartitioned ? "sat" : format === "sat" ? "step" : format;
   const result = check && check !== "checking" && !("error" in check) ? check : null;
   const flagged = result && (result.faceted.length || result.invalid.length || result.surfaces.length);
   const adjustments = geometry === "adjusted" && result ? adjustmentsText(result) : "";
@@ -75,31 +86,53 @@ export function DownloadInputPrompt({
       ) : null}
       <div className="flex items-center gap-3 flex-wrap">
         <span className="text-gray-400">Geometry:</span>
-        {GEOMETRIES.map((g) => (
-          <label key={g.value} className="flex items-center gap-1" title={g.title}>
-            <input
-              type="radio"
-              name="download-input-geometry"
-              checked={geometry === g.value}
-              onChange={() => onGeometry?.(g.value)}
-              data-testid={`download-input-geometry-${g.value}`}
-            />
-            {g.label}
-          </label>
-        ))}
+        {GEOMETRIES.map((g) => {
+          const disabled = g.value === "partitioned" && !!partBlocked;
+          return (
+            <label key={g.value} className={`flex items-center gap-1 ${disabled ? "text-gray-500" : ""}`} title={disabled ? partBlocked! : g.title}>
+              <input
+                type="radio"
+                name="download-input-geometry"
+                checked={geometry === g.value}
+                disabled={disabled}
+                onChange={() => {
+                  onGeometry?.(g.value);
+                  if (g.value === "partitioned") onFormat("sat");
+                  else if (format === "sat") onFormat("step");
+                }}
+                data-testid={`download-input-geometry-${g.value}`}
+              />
+              {g.label}
+            </label>
+          );
+        })}
       </div>
       {adjustments ? (
         <span className="text-gray-400" data-testid="download-input-adjustments">
           {adjustments}
         </span>
       ) : null}
-      <div className="flex items-center gap-3">
-        {(["step", "ifc"] as const).map((f) => (
-          <label key={f} className="flex items-center gap-1">
-            <input type="radio" name="download-input-format" checked={format === f} onChange={() => onFormat(f)} data-testid={`download-input-${f}`} />
-            {f.toUpperCase()}
-          </label>
-        ))}
+      <div className="flex items-center gap-3 flex-wrap">
+        {FORMAT_OPTIONS.map((f) => {
+          const disabled = f.value === "sat" && !!partBlocked;
+          return (
+            <label key={f.value} className={`flex items-center gap-1 ${disabled ? "text-gray-500" : ""}`} title={disabled ? partBlocked! : f.title}>
+              <input
+                type="radio"
+                name="download-input-format"
+                checked={effectiveFormat === f.value}
+                disabled={disabled}
+                onChange={() => {
+                  onFormat(f.value);
+                  if (f.value === "sat") onGeometry?.("partitioned");
+                  else if (geometry === "partitioned") onGeometry?.("adjusted");
+                }}
+                data-testid={`download-input-${f.value}`}
+              />
+              {f.label}
+            </label>
+          );
+        })}
       </div>
       <label className={`flex items-center gap-1 ${blocked ? "text-gray-500" : ""}`} title={blocked ?? "Every input body, the ignored ones too"}>
         <input type="checkbox" checked={withIgnored} disabled={!!blocked} onChange={(e) => onIncludeIgnored(e.target.checked)} data-testid="download-input-ignored" />
@@ -111,13 +144,19 @@ export function DownloadInputPrompt({
           The ignored bodies are never adjusted: they come as given.
         </span>
       ) : null}
-      <span className="text-gray-400 font-mono break-all">{inputExportName(run.run_id, format, withIgnored, geometry)}</span>
+      <span className="text-gray-400 font-mono break-all">{inputExportName(run.run_id, effectiveFormat, withIgnored, geometry)}</span>
       {check ? (
         <span
           className={check === "checking" ? "text-gray-500" : "error" in check ? "text-red-300" : flagged ? "text-amber-300" : "text-gray-400"}
           data-testid="download-input-check"
         >
-          {check === "checking" ? "Checking the bodies…" : "error" in check ? check.error : inputCheckText(check)}
+          {check === "checking"
+            ? isPartitioned
+              ? "Preparing cellular ACIS…"
+              : "Checking the bodies…"
+            : "error" in check
+              ? check.error
+              : inputCheckText(check)}
         </span>
       ) : null}
       {note ? <span className="text-red-300">{note}</span> : null}
@@ -142,10 +181,14 @@ export function DownloadInputButton({ run }: { run: FeedRun | undefined }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [check, setCheck] = useState<InputCheckState>(null);
-  const hasInput = !!run && run.files.some((f) => f === "input.step" || f === "input_regularised.step" || f === "input_all.step");
-  const withIgnored = !!run && includeIgnored && !includeIgnoredBlocked(run);
+  const hasInput =
+    !!run &&
+    run.files.some(
+      (f) => f === "input.step" || f === "input_regularised.step" || f === "input_all.step" || f === "partition.step" || f === "partition.sat",
+    );
+  const withIgnored = !!run && geometry !== "partitioned" && includeIgnored && !includeIgnoredBlocked(run);
   const runId = run?.run_id;
-  // The check also builds (and caches) the clean STEP, so the download after it is immediate.
+  // The check also builds (and caches) the clean STEP or cellular ACIS SAT, so the download after it is immediate.
   useEffect(() => {
     if (!open || !runId || !hasInput) return;
     let live = true;
@@ -162,7 +205,7 @@ export function DownloadInputButton({ run }: { run: FeedRun | undefined }) {
       <button
         className={btn}
         disabled={!hasInput}
-        title={!run ? "Open a partition run first" : hasInput ? "Download the run's input bodies as STEP or IFC" : "This run has no input STEP"}
+        title={!run ? "Open a partition run first" : hasInput ? "Download input bodies (STEP / IFC) or partitioned cellular ACIS (.sat) for CAE" : "This run has no input or partitioned geometry"}
         onClick={() => setOpen((v) => !v)}
         data-testid="download-input-open"
       >
