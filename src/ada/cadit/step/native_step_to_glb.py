@@ -36,31 +36,6 @@ if TYPE_CHECKING:
 _NATIVE_DEFAULT_TRACK = "libtess2"
 
 
-class NativeStepUnitUnsupported(RuntimeError):
-    """The file's length unit is one adacpp's native STEP->GLB does not convert to metres."""
-
-
-def _refuse_conversion_based_length_unit(step_path) -> None:
-    """adacpp's native STEP->GLB scales by the file's SI length unit only: a
-    ``CONVERSION_BASED_UNIT`` length (inch, foot, a named millimetre defined through a
-    ``LENGTH_MEASURE_WITH_UNIT``) is ignored or mis-read, so the GLB comes out in the wrong
-    size (glTF is metres). Refuse such a file so the callers' fallbacks (the streaming
-    pipeline, the OCAF reader) convert it -- they read the unit correctly."""
-    from ada.cadit.step.read.stream_reader import (
-        detect_step_length_unit_scale,
-        step_length_unit_is_conversion_based,
-    )
-
-    if not step_length_unit_is_conversion_based(step_path):
-        return
-    scale = detect_step_length_unit_scale(step_path)
-    if scale != 1.0:
-        raise NativeStepUnitUnsupported(
-            f"{pathlib.Path(step_path).name}: length unit is a CONVERSION_BASED_UNIT "
-            f"({scale:g} m), which the adacpp native STEP->GLB does not convert to metres"
-        )
-
-
 def native_adacpp_available() -> bool:
     """True if the adacpp native STEP->GLB entry point is importable."""
     try:
@@ -108,13 +83,8 @@ def native_step_to_glb(
     ``settings`` (``ada.cad.tess_settings.TessSettings``) supplies the defaults for the density,
     adaptive and face-region choices; ``None`` resolves the current ones (the environment) once.
     Explicit ``deflection`` / ``angular_deg`` / ``pipeline`` arguments win over it.
-
-    Raises :class:`NativeStepUnitUnsupported` for a file whose length unit is a
-    ``CONVERSION_BASED_UNIT``, which the native writer would not scale to metres.
     """
     import adacpp
-
-    _refuse_conversion_based_length_unit(step_path)
 
     from ada.cad.registry import DEFAULT_STREAM_TESS_ADAPTIVE_NATIVE
     from ada.cad.tess_settings import TessSettings

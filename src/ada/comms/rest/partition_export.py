@@ -461,11 +461,8 @@ def _header(text: str, file_name: str, description: str) -> str:
     """``text`` (a STEP / IFC part 21 file) with ``FILE_NAME``'s name and ``FILE_DESCRIPTION``'s
     description set."""
     text = re.sub(r"FILE_NAME\s*\(\s*'(?:[^']|'')*'", lambda m: f"FILE_NAME({_step_string(file_name)}", text, count=1)
-    # Inside the description's list a STEP string ``'it''s'`` is matched as the adjacent runs
-    # ``'it'`` ``'s'``, and a bare quote is not text: each input splits one way only, so a run of
-    # quotes cannot make the pattern backtrack exponentially.
     return re.sub(
-        r"FILE_DESCRIPTION\s*\(\s*\((?:[^()']|'[^']*')*\)",
+        r"FILE_DESCRIPTION\s*\(\s*\((?:[^()]|'[^']*')*\)",
         lambda m: f"FILE_DESCRIPTION(({_step_string(description)})",
         text,
         count=1,
@@ -505,7 +502,7 @@ def _cached(root: pathlib.Path, run_id: str, geometry: str, ignored: str) -> tup
     stamps = "|".join(f"{s.name}:{s.stat().st_size}-{s.stat().st_mtime_ns}" for s in srcs if s.is_file())
     stamps += "|" + "|".join(f"{p.file}:{p.keep[0] if p.keep else '*'}" for p in parts) + f"|v{_CACHE_VERSION}"
     key = f"{geometry}.{ignored}.{hashlib.sha1(stamps.encode()).hexdigest()[:16]}"
-    folder = root / "cache" / "export" / run_id
+    folder = root / "cache" / "export" / run_dir.name
     step_out, check_out = folder / f"{key}.step", folder / f"{key}.check.json"
     if step_out.is_file() and check_out.is_file():
         return step_out, check_out

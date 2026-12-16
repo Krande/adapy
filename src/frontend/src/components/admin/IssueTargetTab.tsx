@@ -112,29 +112,14 @@ const API_CALLS_NOTE = (
     </>
 );
 
-/** The visibility line under the debug-bundle toggle: bundles upload to a private repository, or
- *  to a public one on a forge host that is marked internal-only AND resolves to internal addresses. */
+/** The visibility line under the debug-bundle toggle: bundles upload only to a private repository. */
 function bundleVisibilityNote(cfg: IssueTargetConfig): {tone: "ok" | "warn"; text: string} | null {
     if (!cfg.attach_bundle) return null;
     switch (cfg.repo_visibility) {
         case "private":
             return {tone: "ok", text: `${cfg.repo} is private: bundles will be uploaded.`};
         case "public":
-            if (cfg.bundle_allowed && cfg.bundle_via === "internal_host") {
-                return {
-                    tone: "ok",
-                    text: `${cfg.repo} is public, but its host is internal-only ` +
-                        `(resolves to ${(cfg.host_addresses ?? []).join(", ")}): bundles will be uploaded.`,
-                };
-            }
-            if (cfg.host_exposure === "internal") {
-                return {
-                    tone: "warn",
-                    text: `${cfg.repo} is PUBLIC and the host check failed` +
-                        (cfg.host_check_error ? ` (${cfg.host_check_error})` : "") + ": no bundle is uploaded.",
-                };
-            }
-            return {tone: "warn", text: `${cfg.repo} is PUBLIC: no bundle is uploaded to it.`};
+            return {tone: "warn", text: `${cfg.repo} is PUBLIC: no bundle is ever uploaded to it.`};
         case "unknown":
             return {
                 tone: "warn",
@@ -184,7 +169,6 @@ const IssueTargetTab: React.FC = () => {
                 public_url: (draft.public_url ?? "").trim() || undefined,
                 attach_bundle: !!draft.attach_bundle,
                 bundle_max_mb: draft.bundle_max_mb,
-                host_exposure: draft.host_exposure ?? "internet",
             });
             setCfg(next);
             setDraft(next);
@@ -333,35 +317,8 @@ const IssueTargetTab: React.FC = () => {
                             A zip with the failing input file, every failing row's full stack trace, the job
                             logs, the converter settings, and what happened to the input before it failed. A
                             worker builds and uploads it, and the issue links it. Uploaded only to a private
-                            repository, or a public one on an internal-only forge host (below): the input
-                            may be proprietary. Workers need the token env var too.
+                            repository: the input may be proprietary. Workers need the token env var too.
                         </div>
-                        {draft.attach_bundle && (
-                            <div className="pt-1 space-y-1">
-                                <label className="flex items-center gap-2">
-                                    <span>Forge host is reachable from</span>
-                                    <select
-                                        value={draft.host_exposure ?? "internet"}
-                                        onChange={(e) => setDraft({
-                                            ...draft,
-                                            host_exposure: e.target.value as "internet" | "internal",
-                                        })}
-                                        className="bg-gray-900 border border-gray-600 rounded-sm px-2 py-0.5 text-sm text-gray-100"
-                                    >
-                                        <option value="internet">the internet (default)</option>
-                                        <option value="internal">internal network only (LAN / VPN)</option>
-                                    </select>
-                                </label>
-                                <div className="text-[11px] text-gray-500">
-                                    “Internal only” lets bundles go to a PUBLIC repository, but only while the
-                                    forge host also resolves, from this server, to private, loopback, link-local
-                                    or CGNAT/Tailscale addresses only; it is re-checked before every upload.
-                                    Limitation: {cfg.host_exposure_caveat ??
-                                        "the check only sees this server's DNS (split-horizon DNS is not detected)"}.
-                                    Choose it only if you know the forge is not exposed.
-                                </div>
-                            </div>
-                        )}
                         {draft.attach_bundle && (
                             <label className="flex items-center gap-2 pt-1">
                                 <span>Leave the input file out above</span>

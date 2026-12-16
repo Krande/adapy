@@ -197,35 +197,3 @@ def test_fea_setup_round_trip(tmp_path):
     assert loaded["bcs"][0]["name"] == "Base"
     with pytest.raises(FeedError):
         write_fea_setup(tmp_path, "run-fea", {"schema": "wrong"})
-
-
-def test_request_paths_cannot_leave_the_feed_folder(tmp_path):
-    """Run ids and file names from a request resolve inside the feed folder or are refused: no
-    ``..``, no absolute part, no symlink pointing out of it."""
-    from ada.comms.rest.partition_feed import _contained
-
-    root = tmp_path / "feed"
-    root.mkdir()
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "DONE").write_text("")
-    (outside / "topo.glb").write_bytes(b"secret")
-    for parts in (("..", "outside"), ("runs", "..", "..", "outside"), (str(outside),), ("",), ("a\x00b",)):
-        with pytest.raises(FeedError):
-            _contained(root, *parts)
-    assert _contained(root, "runs", "run-a") == root.resolve() / "runs" / "run-a"
-    # A run folder that is a symlink out of the feed is refused, though its name is a valid run id.
-    (root / "runs").mkdir()
-    os.symlink(outside, root / "runs" / "run-link")
-    with pytest.raises(FeedError):
-        run_file(root, "run-link", "topo.glb")
-    for run_id in ("..", "/etc", "run-a/../../outside"):
-        with pytest.raises(FeedError):
-            run_file(root, run_id, "topo.glb")
-
-
-def test_feedback_path_is_relative_to_the_feed(tmp_path):
-    _run(tmp_path, "run-a", [])
-    out = write_feedback(tmp_path, "run-a", {"journal": []})
-    assert out["path"] == "journal/run-a/0001.json"
-    assert (tmp_path / out["path"]).is_file()

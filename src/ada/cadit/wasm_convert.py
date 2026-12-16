@@ -265,7 +265,6 @@ def _step_to_glb_native(src: str, meshopt: bool = True) -> bytes | None:
     import os
 
     from ada.cadit.step.native_step_to_glb import (
-        NativeStepUnitUnsupported,
         native_adacpp_available,
         native_step_to_glb,
     )
@@ -275,17 +274,7 @@ def _step_to_glb_native(src: str, meshopt: bool = True) -> bytes | None:
         return None
     out_path = new_temp_path(suffix=".glb")
     try:
-        try:
-            native_step_to_glb(src, out_path, meshopt=meshopt)
-        except NativeStepUnitUnsupported as exc:
-            # A length unit the native writer can't scale (inch, a conversion-based millimetre):
-            # the streaming pipeline -- the worker's fallback too -- reads it and keeps the same
-            # viewer GLB structure (the OCAF path below has no id_hierarchy).
-            from ada.cadit.step.stream_to_glb import stream_step_to_glb
-            from ada.config import logger
-
-            logger.info("wasm_convert: %s; using the streaming STEP->GLB pipeline", exc)
-            stream_step_to_glb(src, out_path, tolerant=True)
+        native_step_to_glb(src, out_path, meshopt=meshopt)
         with open(out_path, "rb") as fh:
             return fh.read()
     except Exception as exc:  # noqa: BLE001 - the OCAF path below is the fallback, as on the worker

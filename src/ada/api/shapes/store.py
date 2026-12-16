@@ -25,11 +25,6 @@ Two blob kinds:
 The small per-shape metadata that must stay eagerly queryable (id, color, instance
 transforms/paths) lives in ``ShapeRecord`` next to the blob, not inside it — the
 same split the native stream readers already make (``StepRootMeta``).
-
-A record can carry a pending uniform ``scale`` (a length-unit change on an NGEOM
-shape, e.g. a millimetre STEP file read into a metre model): the blob stays as read
-and the scale is applied when the shape hydrates, so a unit change costs no decode.
-A scaled record hands out no raw blob -- its consumers take ``solid_geom()`` instead.
 """
 
 from __future__ import annotations
@@ -66,9 +61,6 @@ class ShapeRecord:
     # tripped through IFC) — consumers render it as line geometry. Recorded at
     # store time so the tessellator's curve sniff never has to hydrate.
     curve: bool = False
-    # Uniform scale applied at hydration (NGEOM kind only): the stored buffer is in
-    # the source unit, the hydrated geometry and ``transforms`` are in the target one.
-    scale: float = 1.0
 
 
 class ShapeStore:
@@ -165,37 +157,6 @@ class ShapeStore:
         )
         return len(self._records) - 1
 
-    def add_scaled(self, index: int, factor: float) -> int:
-        """A new entry: shape ``index`` uniformly scaled by ``factor`` about its local
-        origin, without decoding it. Shares the stored buffer (no copy); the record's
-        instance ``transforms`` ``M`` become ``S @ M @ S^-1`` now (matching
-        :func:`ada.geom.scaling.scale_geometry`) and the geometry is scaled when it
-        hydrates. NGEOM kind only -- a pickle record is scaled by re-storing its tree."""
-        import numpy as np
-
-        rec = self._records[index]
-        if rec.kind != "ngeom":
-            raise ValueError(f"add_scaled: only NGEOM records scale lazily (got {rec.kind!r} for {rec.gid!r})")
-        factor = float(factor)
-        transforms = rec.transforms
-        if transforms:
-            s, s_inv = np.diag([factor, factor, factor, 1.0]), np.diag([1 / factor, 1 / factor, 1 / factor, 1.0])
-            transforms = [s @ np.asarray(m, dtype=float) @ s_inv for m in transforms]
-        self._blobs.append(self._blobs[index])
-        self._records.append(
-            ShapeRecord(
-                gid=rec.gid,
-                kind=rec.kind,
-                color=rec.color,
-                transforms=transforms,
-                instance_paths=rec.instance_paths,
-                compressed=rec.compressed,
-                curve=rec.curve,
-                scale=getattr(rec, "scale", 1.0) * factor,
-            )
-        )
-        return len(self._records) - 1
-
     # --- access -------------------------------------------------------------------------
 
     def record(self, index: int) -> ShapeRecord:
@@ -204,16 +165,10 @@ class ShapeStore:
     def ngeom_blob(self, index: int):
         """The raw NGEOM buffer for adacpp fast-path consumers (tessellation, stream
         export) — no hydration. ``None`` for pickle-kind records (those consumers
-        hydrate via :meth:`geometry` and serialize with booleans on the fly), and for
-        a record with a pending ``scale`` (the buffer is in the source unit)."""
+        hydrate via :meth:`geometry` and serialize with booleans on the fly)."""
         rec = self._records[index]
-        if rec.kind != "ngeom" or getattr(rec, "scale", 1.0) != 1.0:
+        if rec.kind != "ngeom":
             return None
-        return self._raw_ngeom(index)
-
-    def _raw_ngeom(self, index: int):
-        """The stored NGEOM buffer as read (decompressed), ignoring any pending scale."""
-        rec = self._records[index]
         blob = self._blobs[index]
         if rec.compressed:
             return zlib.decompress(blob)
@@ -234,17 +189,12 @@ class ShapeStore:
                 promote_closed_shell,
             )
 
-            roots = deserialize_geometries(self._raw_ngeom(index))
+            roots = deserialize_geometries(self.ngeom_blob(index))
             if not roots:
                 raise ValueError(f"NGEOM blob for {rec.gid!r} decoded to zero roots")
             # NGEOM doesn't record shell closedness; restore ClosedShell for manifold
             # B-rep roots so hydration matches the Python stream reader's form.
             inner = promote_closed_shell(roots[0][1])
-            scale = getattr(rec, "scale", 1.0)
-            if scale != 1.0:
-                from ada.geom.scaling import scale_item
-
-                inner = scale_item(inner, scale)
         else:
             payload = self._blobs[index]
             if rec.compressed:

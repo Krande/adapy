@@ -712,222 +712,105 @@ _CONV_UNIT_SCALE = {
     "MILE": 1609.344,
 }
 
-# Chunk size of the ``os.pread`` scan for the unit records. Module-level so tests can shrink it
-# to exercise records straddling a chunk boundary.
+# Both arg forms occur in the wild: SI_UNIT(.MILLI.,.METRE.) and SI_UNIT(.METRE.).
+# The ``\s*`` before ``(`` matters: some exporters pretty-print the record as
+# ``SI_UNIT ( .MILLI., .METRE. )`` (space between the keyword and its arg list), and
+# without it an mm file falls through to the ``assuming metres`` default — a 1000x scale error.
+_SI_LEN_RE = re.compile(r"SI_UNIT\s*\(\s*(?:(\.\w+\.|\$)\s*,\s*)?\.METRE\.\s*\)")
+_CONV_NAME_RE = re.compile(r"CONVERSION_BASED_UNIT\s*\(\s*'([^']*)'")
+
+
+# Chunk size for the ``os.pread`` scan that locates the LENGTH_UNIT record. Module-level
+# so tests can shrink it to exercise needle-straddles-chunk-boundary stitching.
 _UNIT_SCAN_CHUNK = 1 << 20  # 1 MiB
 
 
 def detect_step_length_unit_scale(filepath) -> float:
-    """Factor converting the file's global length unit to METRES (e.g. 0.001 for a
-    millimetre file, 0.0254 for inch). 1.0 when the file is in metres or declares no unit.
+    """Factor converting the file's declared length unit to METRES, read from the
+    first ``LENGTH_UNIT`` record in the data section (e.g. the ubiquitous
+    ``( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )`` -> 0.001).
 
-    The global unit is the one the geometry is expressed in: the length unit in the
-    ``GLOBAL_UNIT_ASSIGNED_CONTEXT`` of the lowest-id ``ADVANCED_BREP_SHAPE_REPRESENTATION``
-    whose context declares one -- not merely the first unit record in the file (an inch file
-    also carries the SI millimetre its conversion factor is based on, often at a lower id).
-    Without a representation context, the lowest-id length unit that is not just the base of a
-    conversion-based unit wins. A ``CONVERSION_BASED_UNIT`` resolves to its
-    ``LENGTH_MEASURE_WITH_UNIT`` value times the scale of the referenced unit (recursively, so
-    foot -> inch -> millimetre works), its name only as a fallback. Mirrors adacpp's
-    ``StepReader::detect_unit_scale``.
+    glTF mandates metres, so the streaming GLB path multiplies positions by this;
+    the OCC reader does the same conversion internally via ``xstep.cascade.unit``.
+    Returns 1.0 when the file is already in metres or the unit is undetectable
+    (logged at warning in the latter case).
 
-    glTF mandates metres, so the streaming GLB path multiplies positions by this; the OCC
-    reader does the same conversion internally via ``xstep.cascade.unit``.
-
-    One bounded-memory scan: chunked ``os.pread`` + C-level regex over statement heads (the
-    unit records routinely sit at the very END of a multi-GB DATA section, so a whole-file
-    mmap would fault it all into RSS). Only the unit / context / measure records are parsed;
-    the representations are read back by offset, lowest id first, until one resolves."""
-    return _global_length_unit(filepath)[0]
-
-
-def step_length_unit_is_conversion_based(filepath) -> bool:
-    """True when the file's global length unit (see :func:`detect_step_length_unit_scale`) is
-    a ``CONVERSION_BASED_UNIT`` (inch, foot, or a named millimetre defined through a
-    ``LENGTH_MEASURE_WITH_UNIT``) rather than a plain ``SI_UNIT``."""
-    return _global_length_unit(filepath)[1]
-
-
-_UNIT_SIMPLE_TYPES = (
-    "ADVANCED_BREP_SHAPE_REPRESENTATION",
-    "GLOBAL_UNIT_ASSIGNED_CONTEXT",
-    "CONVERSION_BASED_UNIT",
-    "LENGTH_MEASURE_WITH_UNIT",
-    "MEASURE_WITH_UNIT",
-    "SI_UNIT",
-)
-# a simple record of one of the types above, or the first sub-record name of a complex one
-_UNIT_HEAD_RE = re.compile(
-    rb"#(\d+)[ \t\r\n]*=[ \t\r\n]*(?:("
-    + b"|".join(t.encode("ascii") for t in _UNIT_SIMPLE_TYPES)
-    + rb")[ \t\r\n]*\(|\([ \t\r\n]*([A-Z_0-9]+))"
-)
-
-
-# A whole-file scan per call is ~1 s per 100 MB; a STEP read asks several times (import units,
-# the transform map, the GLB writer), so results are memoised per file identity + mtime + size.
-_GLOBAL_UNIT_CACHE: dict[tuple, tuple[float, bool]] = {}
-_GLOBAL_UNIT_CACHE_MAX = 64
-
-
-def _global_length_unit(filepath) -> tuple[float, bool]:
-    """``(metres per global length unit, unit is conversion-based)``; ``(1.0, False)`` when the
-    file declares no length unit or can't be read."""
+    Scanned with chunked ``os.pread`` rather than a whole-file mmap: ``LENGTH_UNIT``
+    routinely sits at the very END of the DATA section (e.g. ~99.7% into a 778 MB reference
+    assembly), so an ``mmap.find`` would fault the entire file into RSS — a ~700 MB+
+    transient spike right in the middle of the streaming reader's setup. pread keeps the
+    pages in the reclaimable OS page cache, off this process's VmRSS."""
     import os
 
-    try:
-        st = os.stat(filepath)
-        key = (os.path.realpath(filepath), st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-    except OSError:
-        return 1.0, False
-    hit = _GLOBAL_UNIT_CACHE.get(key)
-    if hit is None:
-        hit = _scan_global_length_unit(filepath)
-        if len(_GLOBAL_UNIT_CACHE) >= _GLOBAL_UNIT_CACHE_MAX:
-            _GLOBAL_UNIT_CACHE.clear()
-        _GLOBAL_UNIT_CACHE[key] = hit
-    return hit
-
-
-def _scan_global_length_unit(filepath) -> tuple[float, bool]:
-    import os
-
+    needle = b"LENGTH_UNIT"
+    overlap = len(needle) - 1
+    chunk = _UNIT_SCAN_CHUNK
     try:
         fd = os.open(str(filepath), os.O_RDONLY | getattr(os, "O_BINARY", 0))
     except OSError:
-        return 1.0, False
+        return 1.0
     try:
         size = os.fstat(fd).st_size
-        recs: dict[int, _Rec] = {}
-        reps: list[tuple[int, int]] = []  # (id, offset) of each ADVANCED_BREP_SHAPE_REPRESENTATION
-        for m, off in _iter_chunk_matches(fd, size, _UNIT_HEAD_RE, chunk=_UNIT_SCAN_CHUNK):
-            rid = int(m.group(1))
-            simple = m.group(2)
-            if simple == b"ADVANCED_BREP_SHAPE_REPRESENTATION":
-                reps.append((rid, off))
-                continue
-            # complex records: every sub-record of a unit / measure-with-unit is a *_UNIT type,
-            # every sub-record of a representation context a *_CONTEXT type
-            if simple is None and not m.group(3).endswith((b"_UNIT", b"_CONTEXT")):
-                continue
-            parsed = _parse_statement(_read_statement_pread(fd, off, size))
-            if parsed is not None and parsed[0] == rid:
-                recs[rid] = _Rec(parsed[1], parsed[2])
-
-        rep_recs: dict[int, _Rec] = {}
-
-        def pool_get(rid):
-            rec = recs.get(rid)
-            return rec if rec is not None else rep_recs.get(rid)
-
-        seen_ctx: set[int] = set()
-        for rid, off in sorted(reps):
-            parsed = _parse_statement(_read_statement_pread(fd, off, size))
-            if parsed is None or parsed[0] != rid:
-                continue
-            rec = _Rec(parsed[1], parsed[2])
-            ctx_id = _representation_context_id(rec)
-            if ctx_id is None or ctx_id in seen_ctx:
-                continue
-            seen_ctx.add(ctx_id)
-            hit = _context_length_unit(pool_get, pool_get(ctx_id))
-            if hit is not None:
-                unit_id, scale = hit
-                return scale, _is_conversion_based_unit(pool_get(unit_id))
+        pos = 0
+        tail = b""  # trailing bytes of the previous chunk, so a needle straddling a
+        hit = -1  # chunk boundary is still found
+        while pos < size:
+            buf = _pread(fd, chunk, pos)
+            if not buf:
+                break
+            base = pos - len(tail)  # absolute file offset of window[0]
+            window = tail + buf
+            j = window.find(needle)
+            if j >= 0:
+                hit = base + j
+                break
+            tail = window[-overlap:] if len(window) >= overlap else window
+            pos += len(buf)
+        if hit < 0:
+            return 1.0
+        # Statement start = just past the prior ';'. Read a bounded window ending at the
+        # match, then the full statement forward via the shared pread helper.
+        bstart = max(0, hit - (1 << 16))
+        pre = _pread(fd, hit - bstart, bstart)
+        k = pre.rfind(b";")
+        start = bstart + k + 1 if k >= 0 else bstart
+        stmt = _read_statement_pread(fd, start, size)
     except (OSError, ValueError):
-        return 1.0, False
+        return 1.0
     finally:
         os.close(fd)
-
-    # No representation context resolved: pick among the unit records, skipping units that
-    # are only the base of a conversion-based unit's measure (the inch file's SI millimetre).
-    bases: set[int] = set()
-    for rec in recs.values():
-        cbu = _cbu_args(rec)
-        for v in cbu or ():
-            if isinstance(v, _Ref):
-                mwu = _measure_with_unit(recs.get(v.id))
-                if mwu is not None and mwu[1] is not None:
-                    bases.add(mwu[1])
-    best = base_best = None
-    for rid in sorted(recs):
-        s = _unit_length_scale(recs.get, rid)
-        if s is None:
-            continue
-        if rid in bases:
-            base_best = base_best or (s, _is_conversion_based_unit(recs[rid]))
-        elif best is None:
-            best = (s, _is_conversion_based_unit(recs[rid]))
-    if best is not None:
-        return best
-    if base_best is not None:
-        return base_best
-    if any(r.type == _COMPLEX and isinstance(r.args, dict) and "LENGTH_UNIT" in r.args for r in recs.values()):
-        logger.warning("detect_step_length_unit_scale: %s: unrecognised LENGTH_UNIT -- assuming metres", filepath)
-    return 1.0, False
+    m = _SI_LEN_RE.search(stmt)
+    if m is not None:
+        prefix = m.group(1)
+        if prefix is None or prefix == "$":
+            return 1.0
+        return _SI_PREFIX_SCALE.get(prefix.strip("."), 1.0)
+    m = _CONV_NAME_RE.search(stmt)
+    if m is not None:
+        scale = _CONV_UNIT_SCALE.get(m.group(1).strip().upper())
+        if scale is not None:
+            return scale
+    logger.warning("detect_step_length_unit_scale: unrecognised LENGTH_UNIT record %r — assuming metres", stmt[:120])
+    return 1.0
 
 
 def _si_unit_length_scale(args) -> float | None:
-    """Length scale to metres of an ``SI_UNIT`` arg list -- ``(prefix, .METRE.)`` as in the
-    complex sub-record, ``(*, prefix, .METRE.)`` as a simple instance, or a bare
-    ``(.METRE.)`` -- or None."""
-    if not args:
+    """Length scale to metres of an ``SI_UNIT(prefix, .METRE.)`` arg list, or None."""
+    if not args or len(args) < 2:
         return None
-    if _enum_name(args[-1]).strip(".").upper() not in ("METRE", "METER"):
+    if _enum_name(args[-1]).strip(".").upper() != "METRE":
         return None
-    prefix = args[-2] if len(args) >= 2 else None  # ``SI_UNIT(.METRE.)`` occurs too
+    prefix = args[0]
     if not isinstance(prefix, _Enum):  # ``$`` (no prefix) -> base metre
         return 1.0
     return _SI_PREFIX_SCALE.get(prefix.name.strip("."), 1.0)
 
 
-def _cbu_args(rec):
-    """The ``CONVERSION_BASED_UNIT(name, conversion_factor)`` args of a unit record, or None."""
-    if rec is None:
-        return None
-    if rec.type == _COMPLEX and isinstance(rec.args, dict):
-        return rec.args.get("CONVERSION_BASED_UNIT")
-    return rec.args if rec.type == "CONVERSION_BASED_UNIT" else None
-
-
-def _is_conversion_based_unit(rec) -> bool:
-    return _cbu_args(rec) is not None
-
-
-def _measure_with_unit(rec):
-    """``(value, unit id | None)`` of a length ``[LENGTH_]MEASURE_WITH_UNIT`` (simple, or the
-    complex ``( LENGTH_MEASURE_WITH_UNIT() MEASURE_WITH_UNIT(v, #u) )``), or None."""
-    if rec is None:
-        return None
-    if rec.type == _COMPLEX and isinstance(rec.args, dict):
-        if "LENGTH_MEASURE_WITH_UNIT" not in rec.args:
-            return None
-        args = rec.args.get("MEASURE_WITH_UNIT")
-    elif rec.type in ("LENGTH_MEASURE_WITH_UNIT", "MEASURE_WITH_UNIT"):
-        args = rec.args
-    else:
-        return None
-    value = unit = None
-    for v in args or ():
-        if value is None and isinstance(v, (int, float)) and not isinstance(v, bool):
-            value = float(v)
-        elif value is None and isinstance(v, (list, tuple)) and v and isinstance(v[0], (int, float)):
-            value = float(v[0])
-        elif isinstance(v, _Ref):
-            unit = v.id
-    return None if value is None else (value, unit)
-
-
-def _unit_length_scale(pool_get, unit_id: int, _depth: int = 0) -> float | None:
-    """Metres per one unit of entity ``unit_id``, or None if it isn't a length unit.
-
-    Handles a plain ``SI_UNIT``, the complex ``( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(...) )``
-    (sub-records in any order) and ``CONVERSION_BASED_UNIT`` -- resolved as its
-    ``LENGTH_MEASURE_WITH_UNIT`` value times the scale of the referenced unit, recursively (the
-    base may itself be conversion-based), with the unit's name as the fallback. Mirrors
-    adacpp's ``StepReader::length_unit_scale``."""
-    if _depth > 8:  # a malformed self-referencing unit chain
-        return None
+def _unit_length_scale(pool_get, unit_id: int) -> float | None:
+    """Scale to metres of a unit entity, or None if it isn't a length unit. Handles
+    a plain ``SI_UNIT`` and the common complex
+    ``( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )`` / inch-foot
+    ``CONVERSION_BASED_UNIT`` forms."""
     rec = pool_get(unit_id)
     if rec is None:
         return None
@@ -937,43 +820,32 @@ def _unit_length_scale(pool_get, unit_id: int, _depth: int = 0) -> float | None:
             s = _si_unit_length_scale(si)
             if s is not None:
                 return s
-        if rec.args.get("LENGTH_UNIT") is not None and rec.args.get("CONVERSION_BASED_UNIT") is not None:
-            return _conversion_based_length_scale(pool_get, rec.args["CONVERSION_BASED_UNIT"], _depth)
+        if rec.args.get("LENGTH_UNIT") is not None:
+            cbu = rec.args.get("CONVERSION_BASED_UNIT")
+            if cbu and isinstance(cbu[0], str):
+                return _CONV_UNIT_SCALE.get(cbu[0].strip().upper())
         return None
     if rec.type == "SI_UNIT":
         return _si_unit_length_scale(rec.args)
-    if rec.type == "CONVERSION_BASED_UNIT":
-        return _conversion_based_length_scale(pool_get, rec.args, _depth)
     return None
 
 
-def _conversion_based_length_scale(pool_get, cbu_args, depth: int) -> float | None:
-    name = next((v for v in cbu_args if isinstance(v, str)), "")
-    for v in cbu_args:
-        if not isinstance(v, _Ref):
-            continue
-        mwu = _measure_with_unit(pool_get(v.id))
-        if mwu is None or not mwu[0] > 0 or mwu[1] is None:
-            continue
-        base = _unit_length_scale(pool_get, mwu[1], depth + 1)
-        if base is not None:
-            return mwu[0] * base
-    return _CONV_UNIT_SCALE.get(name.strip().upper())
-
-
-def _representation_context_id(rec) -> int | None:
-    """The context of a representation record: its last ``_Ref`` arg (after the items)."""
+def _representation_length_scale(pool_get, rep_id: int) -> float | None:
+    """Length-unit scale (to metres) of a SHAPE_REPRESENTATION's own context, via its
+    ``GLOBAL_UNIT_ASSIGNED_CONTEXT`` unit list. None when the rep carries no length
+    unit. Some CAD systems mix mm/cm/metre contexts in one file, so geometry must be
+    scaled per representation rather than by a single global unit."""
+    rec = pool_get(rep_id)
     if rec is None or not isinstance(rec.args, list):
         return None
+    ctx_id = None  # the context is the last _Ref arg (after the items list)
     for v in reversed(rec.args):
         if isinstance(v, _Ref):
-            return v.id
-    return None
-
-
-def _context_length_unit(pool_get, ctx) -> tuple[int, float] | None:
-    """``(unit id, metres per unit)`` of the length unit a (possibly complex) context's
-    ``GLOBAL_UNIT_ASSIGNED_CONTEXT`` assigns, or None."""
+            ctx_id = v.id
+            break
+    if ctx_id is None:
+        return None
+    ctx = pool_get(ctx_id)
     if ctx is None:
         return None
     units = None
@@ -983,24 +855,14 @@ def _context_length_unit(pool_get, ctx) -> tuple[int, float] | None:
             units = gua[0]
     elif ctx.type == "GLOBAL_UNIT_ASSIGNED_CONTEXT" and ctx.args and isinstance(ctx.args[0], (list, tuple)):
         units = ctx.args[0]
-    for u in units or ():
+    if not units:
+        return None
+    for u in units:
         if isinstance(u, _Ref):
             s = _unit_length_scale(pool_get, u.id)
             if s is not None:
-                return u.id, s
+                return s
     return None
-
-
-def _representation_length_scale(pool_get, rep_id: int) -> float | None:
-    """Length-unit scale (to metres) of a SHAPE_REPRESENTATION's own context, via its
-    ``GLOBAL_UNIT_ASSIGNED_CONTEXT`` unit list. None when the rep carries no length
-    unit. Some CAD systems mix mm/cm/metre contexts in one file, so geometry must be
-    scaled per representation rather than by a single global unit."""
-    ctx_id = _representation_context_id(pool_get(rep_id))
-    if ctx_id is None:
-        return None
-    hit = _context_length_unit(pool_get, pool_get(ctx_id))
-    return None if hit is None else hit[1]
 
 
 # Radians per named plane-angle unit — the fallback when a CONVERSION_BASED_UNIT names its
@@ -2119,11 +1981,6 @@ def stream_read_step(
         _log_skips(filepath, skipped)
         return
 
-    # The assembly records (NAUO / CDSR / ITEM_DEFINED_TRANSFORMATION) usually FOLLOW the
-    # solids they place, so the per-instance world transforms + product names come from a
-    # cheap structure-only pre-scan (see _scan_assembly_structure) rather than the pool.
-    tmap, prod_names = _scan_assembly_structure(filepath)
-
     pool: dict[int, _Rec] = {}
     resolver = _Resolver(pool)
     n_solids = 0
@@ -2139,11 +1996,11 @@ def stream_read_step(
 
             root = _ROOT_BUILDERS.get(etype)
             if root is not None:
-                name = _solid_name(args, n_solids, prod_names.get(inst_id))
+                name = _solid_name(args, n_solids)
                 geom = _try_resolve_root(resolver, name, root, args, tolerant=tolerant, skipped=skipped)
                 if geom is not None:
                     n_solids += 1
-                    yield from _yield_instances(name, geom, None, tmap.get(inst_id))
+                    yield Geometry(id=name, geometry=geom)
                 pool.clear()  # per-root clear: constant memory, bottom-up only
                 resolver.reset_cache()
                 continue
@@ -2180,10 +2037,6 @@ def _parse_complex(s: str, i: int) -> dict:
         while j < n and (s[j].isalnum() or s[j] == "_"):
             j += 1
         name = s[i:j]
-        while j < n and s[j] in " \t\r\n":  # pretty-printed ``NAME ( args )``
-            j += 1
-        if j >= n or s[j] != "(":
-            break
         args, i = _parse_seq(s, j + 1, ")")  # s[j] == '('
         subs[name] = args
     return subs
@@ -2785,156 +2638,3 @@ def _read_two_pass_lazy(filepath: Path, *, tolerant: bool, skipped, on_total=Non
     finally:
         pool.close()
         idx.close()
-
-
-# --------------------------------------------------------------------------- #
-# Assembly-structure pre-scan for the bounded-memory ``local_pool`` reader.
-#
-# The single-pass reader clears its entity pool at every solid, and the records that
-# place a solid in the world (NAUO / CONTEXT_DEPENDENT_SHAPE_REPRESENTATION /
-# ITEM_DEFINED_TRANSFORMATION, plus the representation contexts that carry per-rep length
-# units) are normally written AFTER the solids. So, before the main pass, a byte-level
-# scan collects just those records -- O(products + placed instances), never the B-rep
-# geometry -- and the very same ``_build_transform_map`` the two-pass readers use turns
-# them into per-solid world matrices + product names.
-#
-# Scan 1 finds the seed records by type (ABSR / SRR / CDSR / SDR) and the root solid ids.
-# Then closure scans pull in exactly what the seeds reference (rep_rel complexes, IDTs,
-# AXIS2_PLACEMENT_3D + their points, contexts + units, the product chain), following refs
-# selectively so the walk never descends into a solid's geometry. A record usually
-# references ids written after it (top-down writers) or just before it (bottom-up), so the
-# closure settles in one or two extra scans. Each scan reads the file in fixed chunks via
-# pread with C-level regex matching: no per-character Python loop, no mmap residency.
-# --------------------------------------------------------------------------- #
-_ASM_SEED_TYPES = (
-    "ADVANCED_BREP_SHAPE_REPRESENTATION",
-    "SHAPE_REPRESENTATION_RELATIONSHIP",
-    "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION",
-    "SHAPE_DEFINITION_REPRESENTATION",
-)
-_ASM_SCAN_CHUNK = 8 << 20
-_ASM_SCAN_OVERLAP = 4096  # > the longest statement head the regexes match
-_ASM_HEAD_RE = re.compile(rb"#(\d+)[ \t\r\n]*=")
-# Geometry builders the closure must not descend through (a placement only needs its
-# AXIS2_PLACEMENT_3D -> CARTESIAN_POINT / DIRECTION chain).
-_ASM_NO_FOLLOW = frozenset(_ROOT_BUILDERS) | (frozenset(_BUILDERS) - {"AXIS2_PLACEMENT_3D"})
-
-
-def _asm_seed_re():
-    kws = sorted(set(_ASM_SEED_TYPES) | set(_ROOT_BUILDERS), key=len, reverse=True)
-    alt = b"|".join(k.encode("ascii") for k in kws)
-    return re.compile(rb"#(\d+)[ \t\r\n]*=[ \t\r\n]*(" + alt + rb")[ \t\r\n]*\(")
-
-
-def _iter_chunk_matches(fd: int, file_size: int, pattern, chunk: int | None = None):
-    """Yield ``(match, absolute_offset_of_match)`` for every ``pattern`` match in the file,
-    reading fixed-size chunks with a small overlap so a statement head straddling a chunk
-    boundary is matched exactly once (in the window where it starts)."""
-    chunk = chunk or _ASM_SCAN_CHUNK
-    pos = 0
-    while pos < file_size:
-        buf = _pread(fd, chunk + _ASM_SCAN_OVERLAP, pos)
-        if not buf:
-            break
-        limit = chunk if len(buf) > chunk else len(buf)
-        for m in pattern.finditer(buf):
-            if m.start() >= limit:
-                break
-            yield m, pos + m.start()
-        pos += limit
-
-
-def _asm_follow_refs(rec: _Rec):
-    """The refs of a structure record the closure needs to resolve.
-
-    Representations (``NAME(name, (items...), context)``) contribute only their context:
-    their items are the solids themselves (or placements that the IDTs reference
-    directly). Geometry records are never followed, except a placement's points."""
-    if rec.type in _ASM_NO_FOLLOW:
-        return ()
-    args = rec.args
-    if rec.type != _COMPLEX and isinstance(args, list) and len(args) >= 3 and isinstance(args[1], (list, tuple)):
-        if rec.type.endswith("REPRESENTATION"):
-            for v in reversed(args):
-                if isinstance(v, _Ref):
-                    return (v.id,)
-            return ()
-    if rec.type == _COMPLEX and isinstance(args, dict):
-        return tuple(_iter_refs(list(args.values())))
-    return tuple(_iter_refs(args))
-
-
-def _scan_assembly_structure(filepath: Path):
-    """``(tmap, prod_names)`` for the bounded-memory reader -- identical to what the
-    two-pass readers compute with the full entity table (see ``_build_transform_map``),
-    but holding only the assembly-structure records. Never raises: an unreadable file or
-    structure just yields no transforms (every solid at its representation position)."""
-    try:
-        return _scan_assembly_structure_impl(filepath)
-    except Exception as ex:  # noqa: BLE001 - placement metadata must never break a read
-        logger.warning(f"stream_read_step: assembly-structure scan of {filepath.name} failed ({ex}); no transforms")
-        return {}, {}
-
-
-def _scan_assembly_structure_impl(filepath: Path):
-    import os
-
-    fd = os.open(str(filepath), os.O_RDONLY | getattr(os, "O_BINARY", 0))
-    try:
-        file_size = os.fstat(fd).st_size
-        recs: dict[int, _Rec] = {}
-        root_ids: list[int] = []
-        by_type: dict[str, list[int]] = {t: [] for t in _ASM_SEED_TYPES}
-
-        def _take(rid: int, off: int) -> _Rec | None:
-            parsed = _parse_statement(_read_statement_pread(fd, off, file_size))
-            if parsed is None or parsed[0] != rid:
-                return None
-            rec = _Rec(parsed[1], parsed[2])
-            recs[rid] = rec
-            return rec
-
-        for m, off in _iter_chunk_matches(fd, file_size, _asm_seed_re()):
-            rid, kw = int(m.group(1)), m.group(2).decode("ascii")
-            if kw in _ROOT_BUILDERS:
-                root_ids.append(rid)
-            elif _take(rid, off) is not None:
-                by_type[kw].append(rid)
-
-        if not by_type["ADVANCED_BREP_SHAPE_REPRESENTATION"] or not root_ids:
-            return {}, {}  # no solid -> representation linkage: nothing to place or name
-
-        root_set = set(root_ids)
-        done = set(recs) | root_set
-        pending: set[int] = set()
-        for rec in recs.values():
-            pending.update(r for r in _asm_follow_refs(rec) if r not in done)
-        while pending:
-            found = 0
-            for m, off in _iter_chunk_matches(fd, file_size, _ASM_HEAD_RE):
-                rid = int(m.group(1))
-                if rid not in pending:
-                    continue
-                pending.discard(rid)
-                done.add(rid)
-                rec = _take(rid, off)
-                if rec is None:
-                    continue
-                found += 1
-                pending.update(r for r in _asm_follow_refs(rec) if r not in done)
-                if not pending:
-                    break
-            if not found:
-                break  # the rest are dangling references
-    finally:
-        os.close(fd)
-
-    return _build_transform_map(
-        recs.get,
-        root_ids,
-        by_type["CONTEXT_DEPENDENT_SHAPE_REPRESENTATION"],
-        by_type["SHAPE_REPRESENTATION_RELATIONSHIP"],
-        by_type["ADVANCED_BREP_SHAPE_REPRESENTATION"],
-        by_type["SHAPE_DEFINITION_REPRESENTATION"],
-        global_scale=detect_step_length_unit_scale(filepath),
-    )

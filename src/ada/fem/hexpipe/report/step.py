@@ -18,9 +18,7 @@ from ada.geom.booleans import BoolOpEnum
 
 from ..geom.facade import Kernel
 
-# A STEP string ``'it''s'`` is matched as the adjacent runs ``'it'`` ``'s'``: each text splits one
-# way only, so a long run of quotes cannot make the statement pattern backtrack exponentially.
-_STMT = re.compile(r"#(\d+)\s*=\s*((?:'[^']*'|[^;'])*);", re.S)
+_STMT = re.compile(r"#(\d+)\s*=\s*((?:'(?:[^']|'')*'|[^;'])*);", re.S)
 _STR = re.compile(r"'(?:[^']|'')*'")
 _REF = re.compile(r"#(\d+)")
 _PRODUCT = re.compile(r"#\d+\s*=\s*PRODUCT\s*\(\s*'((?:[^']|'')*)'")

@@ -389,6 +389,7 @@ def test_parity_of_a_genie_workspace_source(tmp_path):
     asm.to_genie_xml(xml)
 
     from_gnx, from_xml = load_assembly_auto(gnx), load_assembly_auto(xml)
+
     def objects(a) -> list[str]:
         return sorted(o.name for o in a.get_all_physical_objects())
 

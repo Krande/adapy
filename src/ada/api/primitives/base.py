@@ -331,7 +331,6 @@ class Shape(BackendGeom):
                 raise NotImplementedError()
 
             scale_factor = Units.get_scale_factor(self._units, value)
-            self.placement = self.placement.with_scaled_origin(scale_factor)
             if self._geom is not None:
                 from ada.geom.scaling import scale_geometry
 
