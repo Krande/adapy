@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from .. import local_shutdown
 from ..converter import legacy_convert_exts
+from ..local_runtime import local_runtime_info
 from .deps import (
     RestContext,
     convert_enabled,
@@ -106,6 +107,10 @@ async def api_config(request: Request, ctx: RestContext = Depends(rest_context))
             "apiBase": "/api",
             "convertEnabled": convert_enabled(queue, ctx.jobs, conversion_matrix),
             "localJobs": ctx.jobs.kind == "local",
+            # The python running this server, the viewer bundle it serves and its installed
+            # plugin packages -- a LOCAL (queue-less) deployment only, never the cloud's business
+            # to report (see ada.comms.rest.local_runtime).
+            "localRuntime": local_runtime_info(settings.static_path) if ctx.jobs.kind == "local" else None,
             "utilities": utilities,
             "auth": {
                 "enabled": settings.auth.enabled,

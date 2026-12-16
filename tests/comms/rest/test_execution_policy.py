@@ -59,6 +59,41 @@ def test_defaults_are_todays_routing():
     assert ep.DEFAULT_POLICY["convert"]["*"] == ["pyodide", "worker"]
 
 
+def test_local_defaults_put_the_worker_first_for_the_three_operations():
+    """A LOCAL deployment (no database, its own job transport -- see
+    ``load_effective_policy``) has no network hop to the worker: it is this process's own
+    Python, cheaper to reach than installing Pyodide for a procedural compile, an Excel
+    export/import/relocation or a plugin job. Every other operation, and the ``local=False``
+    (cloud/DB-backed) default, is unchanged."""
+    d = ep.default_policy(local=True)
+    for op in ("procedural_compile", "procedural_io", "plugin_job"):
+        assert d[op] == {"*": ["worker", "pyodide"]}
+    for op in ep.OPERATIONS:
+        if op in ("procedural_compile", "procedural_io", "plugin_job"):
+            continue
+        assert d[op] == ep.DEFAULT_POLICY[op], op
+    assert ep.default_policy() == ep.DEFAULT_POLICY
+    # A copy: mutating it leaves the module default alone.
+    d["plugin_job"]["*"].append("native")
+    assert ep.DEFAULT_POLICY["plugin_job"]["*"] == ["pyodide", "worker"]
+
+
+def test_complete_and_effective_policy_take_the_local_default():
+    # An operation the stored document does not name keeps the LOCAL default, not the
+    # cloud one, when asked for one.
+    full = ep.complete_policy({"read": {".ifc": ["worker"]}}, local=True)
+    assert full["procedural_compile"] == {"*": ["worker", "pyodide"]}
+    assert full["convert"] == ep.DEFAULT_POLICY["convert"]  # unaffected operation
+
+    # A stored "*" row still wins over the local default.
+    full = ep.complete_policy({"plugin_job": {"*": ["pyodide"]}}, local=True)
+    assert full["plugin_job"] == {"*": ["pyodide"]}
+
+    eff = ep.effective_policy({"procedural_io": {"wheel-engine": ["pyodide"]}}, None, local=True)
+    assert eff["procedural_io"] == {"*": ["worker", "pyodide"], "wheel-engine": ["pyodide"]}
+    assert ep.effective_policy(None, None, local=True) == ep.default_policy(local=True)
+
+
 def test_validate_normalises():
     doc = ep.validate_policy(
         {
@@ -380,6 +415,29 @@ async def test_an_unreadable_policy_falls_back_to_the_defaults(chose_worker, mon
     await ep.require_execution_policy(object(), _user(), explicit=True, feature="conversion", source_key="m.ifc")
 
 
+@pytest.mark.asyncio
+async def test_load_effective_policy_without_a_database():
+    # Local (no database, local jobs): the worker-first defaults.
+    local = await ep.load_effective_policy(None, "user-1", local=True)
+    assert local["procedural_compile"] == {"*": ["worker", "pyodide"]}
+    assert local["convert"] == ep.DEFAULT_POLICY["convert"]
+    # No database but NOT local (a dev / CI server with no queue and no local-jobs flag):
+    # today's browser-first defaults, unaffected by the new parameter's default.
+    non_local = await ep.load_effective_policy(None, "user-1")
+    assert non_local == ep.default_policy()
+    assert non_local["procedural_compile"] == {"*": ["pyodide", "worker"]}
+
+
+@pytest.mark.asyncio
+async def test_load_effective_policy_with_a_database_ignores_local(policy_db):
+    # A database-backed (cloud) deployment keeps the cloud defaults whatever `local` says --
+    # it is never both, but the parameter must not leak into that branch regardless.
+    policy_db["global"] = None
+    cloud_as_local = await ep.load_effective_policy(object(), "user-1", local=True)
+    cloud = await ep.load_effective_policy(object(), "user-1", local=False)
+    assert cloud_as_local == cloud == ep.default_policy()
+
+
 # ---------------------------------------------------------------------------
 # Routes: /api/admin/execution-policy, /api/admin/users/{sub}/execution-policy, /api/me
 # ---------------------------------------------------------------------------
@@ -498,6 +556,59 @@ def test_admin_execution_policy_routes(tmp_path, route_db):
         r = client.put("/api/admin/execution-policy", json={"policy": None})
         assert r.json()["stored"] is False
         assert r.json()["policy"] == ep.default_policy()
+
+
+def _local_settings(tmp_path):
+    """Like ``test_worker_access._settings``, but with the queue actually disabled
+    (``url=None``), so the app's job transport is ``LocalJobTransport``
+    (``jobs.kind == "local"``) -- the LOCAL deployment ``/api/me`` and the admin execution-
+    policy routes must report local-first defaults for, with no database either."""
+    from ada.comms.rest.config import AuthConfig, LocalConfig, QueueConfig, Settings
+
+    return Settings(
+        storage_kind="local",
+        s3=None,
+        local=LocalConfig(path=str(tmp_path), prefix=""),
+        host="127.0.0.1",
+        port=0,
+        static_path="",
+        queue=QueueConfig(
+            url=None,
+            stream="ada",
+            subject="ada.viewer.jobs.convert",
+            kv_bucket="ada-viewer-jobs",
+            durable="ada-viewer-worker",
+        ),
+        auth=AuthConfig(enabled=False, issuer="", client_id="", audience="", admin_group="", cli_token_secret=""),
+        database_url="",
+    )
+
+
+def test_admin_execution_policy_and_me_report_local_first_defaults_in_local_mode(tmp_path, route_db):
+    app = create_app(_local_settings(tmp_path))
+    assert app.state.rest.jobs.kind == "local"
+    with TestClient(app) as client:
+        r = client.get("/api/admin/execution-policy")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["stored"] is False
+        assert body["policy"] == ep.default_policy(local=True)
+        assert body["policy"]["procedural_compile"] == {"*": ["worker", "pyodide"]}
+        assert body["defaults"] == ep.default_policy(local=True)
+        # Unaffected operations still match the cloud defaults.
+        assert body["policy"]["convert"] == ep.DEFAULT_POLICY["convert"]
+
+        me = client.get("/api/me").json()
+        assert me["execution_policy"] == ep.default_policy(local=True)
+
+        # LOCAL mode needs BOTH no database AND a local job transport: a database appearing
+        # (whatever `jobs.kind` happens to be) switches both routes back to the cloud
+        # defaults -- "DB-backed (cloud) defaults unchanged" is not conditional on the queue.
+        app.state.db_pool = object()
+        r = client.get("/api/admin/execution-policy")
+        assert r.json()["policy"] == ep.default_policy()
+        assert r.json()["policy"]["procedural_compile"] == {"*": ["pyodide", "worker"]}
+        assert client.get("/api/me").json()["execution_policy"] == ep.default_policy()
 
 
 def test_the_local_audit_row_records_the_engine_and_its_fallbacks():

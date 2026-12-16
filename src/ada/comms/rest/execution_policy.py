@@ -107,6 +107,15 @@ _NAME_QUALIFIER = re.compile(r"^[a-z0-9][a-z0-9_.:@/+-]{0,127}$")
 
 _BROWSER_FIRST = ["pyodide", "worker"]
 _NATIVE_FIRST = ["native", "pyodide", "worker"]
+#: A LOCAL deployment (no database, its job transport is itself, see
+#: :func:`load_effective_policy`) has no network hop to a worker pool: "worker" is this
+#: same process's own Python (``local_jobs``), so it is cheaper than spinning up Pyodide
+#: for compiling and running plugin jobs. Used only for :data:`LOCAL_FIRST_OPERATIONS`.
+_LOCAL_FIRST = ["worker", "pyodide"]
+#: Operations whose LOCAL-mode default puts "worker" (this process's own Python) ahead of
+#: Pyodide: the three that run a server-side package (the procedural engine wheel, a
+#: plugin) rather than browser-portable geometry code.
+LOCAL_FIRST_OPERATIONS: frozenset[str] = frozenset({"procedural_compile", "procedural_io", "plugin_job"})
 
 #: Today's behaviour: the browser first (adacpp's native module first where one
 #: covers the input), the server worker pool after it.
@@ -132,9 +141,19 @@ class ExecutionPolicyError(ValueError):
     """A policy document that does not validate. The message says what is wrong."""
 
 
-def default_policy() -> dict[str, dict[str, list[str]]]:
-    """A fresh copy of :data:`DEFAULT_POLICY` (safe to mutate)."""
-    return copy.deepcopy(DEFAULT_POLICY)
+def default_policy(*, local: bool = False) -> dict[str, dict[str, list[str]]]:
+    """A fresh copy of :data:`DEFAULT_POLICY` (safe to mutate).
+
+    ``local=True`` (a deployment with no database whose job transport is itself, see
+    :func:`load_effective_policy`) puts "worker" first for :data:`LOCAL_FIRST_OPERATIONS`:
+    there, "worker" costs nothing to reach (no queue, no network hop) and runs a server-side
+    package Pyodide would have to install first. Every other row, and the cloud/DB-backed
+    default (``local=False``, the default), is unchanged."""
+    out = copy.deepcopy(DEFAULT_POLICY)
+    if local:
+        for op in LOCAL_FIRST_OPERATIONS:
+            out[op] = {"*": list(_LOCAL_FIRST)}
+    return out
 
 
 def normalise_qualifier(operation: str, qualifier: str) -> str:
@@ -225,23 +244,29 @@ def merge_policy(base: Mapping, override: Mapping | None) -> dict[str, dict[str,
     return out
 
 
-def complete_policy(doc: Mapping | None) -> dict[str, dict[str, list[str]]]:
+def complete_policy(doc: Mapping | None, *, local: bool = False) -> dict[str, dict[str, list[str]]]:
     """A stored global document made whole: an operation it does not name keeps its
     default table, and an operation without a ``"*"`` row gets the default one, so
     every lookup has an answer. Qualifier rows of a named operation are the
-    document's own (an administrator can remove a default ``.ifc`` row)."""
-    out = default_policy()
+    document's own (an administrator can remove a default ``.ifc`` row).
+
+    ``local`` picks which default fills those gaps (:func:`default_policy`); an
+    administrator who has stored a ``"*"`` row for an operation always wins over it,
+    local or not."""
+    out = default_policy(local=local)
     for op, rows in (doc or {}).items():
         table = {q: list(e) for q, e in rows.items()}
-        table.setdefault(WILDCARD, list(DEFAULT_POLICY[op][WILDCARD]))
+        table.setdefault(WILDCARD, list(out[op][WILDCARD]))
         out[op] = table
     return out
 
 
-def effective_policy(global_doc: Mapping | None, override: Mapping | None) -> dict[str, dict[str, list[str]]]:
+def effective_policy(
+    global_doc: Mapping | None, override: Mapping | None, *, local: bool = False
+) -> dict[str, dict[str, list[str]]]:
     """The policy one user runs under: the completed global document, overlaid per
     row by that user's override."""
-    return merge_policy(complete_policy(global_doc), override)
+    return merge_policy(complete_policy(global_doc, local=local), override)
 
 
 def lookup(policy: Mapping, operation: str, qualifier: str | None) -> list[str]:
@@ -332,10 +357,16 @@ def browser_permitted(policy: Mapping, operation: str, qualifier: str | None) ->
     return "pyodide" in lookup(policy, operation, qualifier)
 
 
-async def load_effective_policy(pool, user_sub: str | None) -> dict[str, dict[str, list[str]]]:
-    """The effective policy for ``user_sub``; the defaults without a database."""
+async def load_effective_policy(pool, user_sub: str | None, *, local: bool = False) -> dict[str, dict[str, list[str]]]:
+    """The effective policy for ``user_sub``; the defaults without a database.
+
+    ``local`` says whether THIS deployment's job transport is itself (no queue, no
+    database -- see ``ctx.jobs.kind == "local"`` / ``window.LOCAL_JOBS``): without a
+    database it picks the local-first defaults for :data:`LOCAL_FIRST_OPERATIONS`
+    (:func:`default_policy`). A database-backed (cloud) deployment keeps today's
+    defaults regardless of ``local`` -- it is never both."""
     if pool is None:
-        return default_policy()
+        return default_policy(local=local)
     global_row = await db_module.get_execution_policy(pool)
     override_row = await db_module.get_user_execution_policy(pool, user_sub) if user_sub else None
     return effective_policy(

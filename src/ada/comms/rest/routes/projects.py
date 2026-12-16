@@ -23,6 +23,7 @@ from ..auth import User
 from ..execution_policy import default_policy as default_execution_policy
 from ..execution_policy import load_effective_policy
 from ..worker_access import default_policy, policy_from_row, serialize_me_worker_access
+from .deps import RestContext, rest_context
 
 router = APIRouter()
 
@@ -31,6 +32,7 @@ router = APIRouter()
 async def api_me(
     request: Request,
     user: User = Depends(auth_module.current_user),
+    ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     # Lazy upsert on first authenticated hit so the `users` table
     # tracks who has actually signed in. No-op when DB is off. The admin
@@ -79,12 +81,16 @@ async def api_me(
             logger.exception("api_me: reading worker_access failed")
 
     # The engines each operation may run on, in order (execution_policy.py); the
-    # defaults without a database or when the stored policy cannot be read.
+    # defaults without a database or when the stored policy cannot be read. LOCAL mode
+    # (no database AND this server's job transport is itself, no queue) picks the
+    # local-first defaults for procedural_compile / procedural_io / plugin_job; a
+    # database-backed deployment's defaults are unaffected by it.
+    local = pool is None and ctx.jobs.kind == "local"
     try:
-        execution = await load_effective_policy(pool, user.sub)
+        execution = await load_effective_policy(pool, user.sub, local=local)
     except Exception:
         logger.exception("api_me: reading the execution policy failed")
-        execution = default_execution_policy()
+        execution = default_execution_policy(local=local)
 
     return JSONResponse(
         {
