@@ -152,7 +152,7 @@ test("a split button runs the picked type, opens the picker while none is picked
 test("the status bar composes core's items and the shell's own", () => {
   const items = resolveStatusItems(["connection", "nope" as never, "connection", { id: "mine", text: "Hello", end: true }]);
   assert.deepEqual(items.map((i) => i.id), ["connection", "mine"], "unknown dropped, repeated kept once");
-  assert.deepEqual([...CORE_STATUS_ITEM_IDS], ["connection", "models", "selection", "mode", "undo", "compile", "version"]);
+  assert.deepEqual([...CORE_STATUS_ITEM_IDS], ["connection", "models", "selection", "mode", "undo", "compile", "feedback", "version"]);
   const out = html(React.createElement(StatusBar, { items: ["models", "selection", { id: "mine", text: "Hello", end: true }] }));
   assert.match(out, /role="status"/);
   assert.match(out, /0 models loaded/);

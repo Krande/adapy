@@ -10,6 +10,7 @@ export type ExportScope = "selection" | "model";
 export type CoreDialogRequest =
     | {readonly kind: "about"}
     | {readonly kind: "report-issue"}
+    | {readonly kind: "feedback"; readonly tab?: "send" | "log"; readonly category?: "bug" | "feature" | "question" | "performance" | "docs"}
     | {readonly kind: "export"; readonly scope: ExportScope}
     | {readonly kind: "object-colour"};
 

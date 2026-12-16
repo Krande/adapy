@@ -5,7 +5,7 @@
 import type React from "react";
 
 /** Core's status items, by id: what a shell lists in `UiShellChrome.statusItems`. */
-export const CORE_STATUS_ITEM_IDS = ["connection", "models", "selection", "mode", "undo", "compile", "version"] as const;
+export const CORE_STATUS_ITEM_IDS = ["connection", "models", "selection", "mode", "undo", "compile", "feedback", "version"] as const;
 export type CoreStatusItemId = (typeof CORE_STATUS_ITEM_IDS)[number];
 
 /** One entry of the status bar: plain text, or content of the shell's own. */
