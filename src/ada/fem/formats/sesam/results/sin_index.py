@@ -108,8 +108,11 @@ def _narrow(ptrs):
     return ptrs
 
 
-def build_index(sin) -> bytes:
+def build_index(sin, *, identity: "dict | None" = None) -> bytes:
     """The index of an open :class:`~.sin_reader.SinFile`.
+
+    ``identity``: :func:`source_identity` of its source, taken already -- a caller that has let
+    go of the source's cached pages since passes it so the head and tail are not read again.
 
     Built by adacpp (``adacpp.fea.sin.build_index``, :func:`_build_native`) when the installed
     adacpp has it and the source holds its bytes as a buffer (a mapped file, bytes in memory),
@@ -129,7 +132,7 @@ def build_index(sin) -> bytes:
         )
         return data
     t0 = time.perf_counter()
-    data = _build_python(sin)
+    data = _build_python(sin, identity=identity)
     logger.info(
         "SIN record index: built in Python (%s), %d bytes in %.0f ms", why, len(data), 1e3 * (time.perf_counter() - t0)
     )
@@ -170,7 +173,7 @@ def _try_native(sin) -> "tuple[bytes | None, str]":
         return None, f"adacpp refused the file: {exc}"
 
 
-def _build_python(sin) -> bytes:
+def _build_python(sin, *, identity: "dict | None" = None) -> bytes:
     """The index of an open :class:`~.sin_reader.SinFile`, built from it: every superelement
     decoded (here, if it is not yet), each RV* table's records grouped by case, the static
     result tables' records read -- from what the range-source open kept where it did, from
@@ -241,7 +244,7 @@ def _build_python(sin) -> bytes:
     meta = {
         "format": INDEX_FORMAT,
         "version": INDEX_VERSION,
-        "identity": source_identity(sin.source),
+        "identity": identity if identity is not None else source_identity(sin.source),
         "header_blocks": [[int(o), str(n)] for o, n in sin.header_blocks],
         "super_element_refs": [[int(i), int(b)] for i, b in sin.super_element_refs],
         # From the decoded blocks, not a walk of each PTAB again (one page per block read).
@@ -363,6 +366,42 @@ def open_with_index(source, index: SinIndex, **kwargs):
     if default is not None and int(default) in supers:
         sin.use_super_element(int(default))
     return sin
+
+
+def open_sin_once(path, *, index: "SinIndex | None" = None, prefetch_case=None):
+    """Open the SIN at ``path`` (a local path or an ``s3://`` / ``http(s)://`` URI) for a
+    single read: ``(SinFile, opened from the index)``.
+
+    With ``index`` (this source's record index), it is opened from the index: no block header,
+    pointer table or record word is read. An index of another source, or one this reader does
+    not understand or cannot use, is logged and the file is scanned, as without one.
+
+    A scan is :func:`~.sin_reader.open_sin`'s, and the same blocks come of it, but
+    ``prefetch_case`` (a case number, or ``"first"``: see ``SinFile.prefetch_case``) keeps that
+    case's records as the pass over the pointer tables meets them: a caller that goes on to
+    read that case from the returned file finds it read already, instead of fetching its pages
+    a second time. The scanned file can then be indexed (:func:`build_index`) without reading
+    the source again.
+    """
+    from .sin_reader import SinFile, _open_sin_file
+
+    # The source alone (and the header records, a page): no pointer table is read yet.
+    shell = _open_sin_file(path, page_kib=1024, max_resident_mb=256, s3_client=None, decode_default=False)
+    owned = {"source": shell.source, "path": shell.path, "_fh": shell._fh}
+    try:
+        if index is not None:
+            try:
+                return open_with_index(shell.source, index, path=shell.path, _fh=shell._fh), True
+            except Exception as why:  # noqa: BLE001 - a damaged index is no index: scan, as without one
+                from ada.config import logger
+
+                if not isinstance(why, IndexMismatch):
+                    why = f"{type(why).__name__}: {why}"
+                logger.warning("SIN record index not used (%s); scanning the source", why)
+        return SinFile(**owned, prefetch_case=prefetch_case), False
+    except BaseException:
+        shell.close()
+        raise
 
 
 #: The page a prefetch plan is aligned to: the browser keeps its copy of a source in pages of
@@ -497,6 +536,7 @@ __all__ = [
     "build_index",
     "PREFETCH_PAGE",
     "index_manifest_entry",
+    "open_sin_once",
     "open_with_index",
     "prefetch_ranges",
     "stored_cases",

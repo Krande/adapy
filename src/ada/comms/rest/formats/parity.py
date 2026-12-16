@@ -12,6 +12,7 @@ from typing import Awaitable, Callable
 import asyncpg
 
 from ada.config import logger
+from ada.core.source_formats import GENIE_SOURCE_EXTS
 
 from .. import db as db_module
 from ..converter import ConverterRegistry
@@ -50,9 +51,9 @@ def _parity_child(src_path, source_key, target_format, on_progress, *, produced=
     on_progress("parity", 0.2)
     if produced:
         pmap = {fmt: (_pl.Path(p) if p else None) for fmt, p in produced.items()}
-        if str(source_key).lower().endswith(".xml"):
-            # Genie-XML: cheap per-format COUNT comparison over the produced blobs (the
-            # historical gxml invariant — catches a leg silently dropping N of M objects,
+        if _pl.PurePosixPath(str(source_key)).suffix.lower() in GENIE_SOURCE_EXTS:
+            # Genie-XML, or a GeniE workspace (.gnx, the same concept model): cheap per-format
+            # COUNT comparison over the produced blobs (the historical gxml invariant — catches a leg silently dropping N of M objects,
             # which a bbox gate can miss) — zero re-derivation, zero tessellation.
             res = parity_gxml_from_produced_files(source_key, pmap)
         else:
@@ -136,7 +137,7 @@ async def _run_parity_validation(
     # (no Beam/Plate concept), which parity_for_source_file correctly SKIPS rather than
     # flagging as dropped geometry.
     _FEM_PARITY_SUFFIXES = (".fem", ".inp", ".sif", ".sin")
-    _PRODUCED_PARITY_SUFFIXES = _FEM_PARITY_SUFFIXES + (".xml",)
+    _PRODUCED_PARITY_SUFFIXES = _FEM_PARITY_SUFFIXES + tuple(sorted(GENIE_SOURCE_EXTS))
     produced_dir = pathlib.Path(tempfile.mkdtemp(prefix="adapy-parity-"))
     produced: dict[str, str | None] = {}
     if suffix in _PRODUCED_PARITY_SUFFIXES:

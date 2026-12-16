@@ -229,6 +229,8 @@ def convert(
     field: str | None = None,
     options: dict | None = None,
     source_uri: str | None = None,
+    sin_index_path: str | pathlib.Path | None = None,
+    sin_index_out: str | pathlib.Path | None = None,
 ) -> bytes | pathlib.Path:
     """Convert a local source file to the requested target format.
 
@@ -259,6 +261,12 @@ def convert(
     straight from object storage and ``src_path`` may be an empty stub.
     Forwarded only when present so handlers without the kwarg are
     untouched.
+
+    ``sin_index_path`` / ``sin_index_out`` (``.sin`` → glb only): a local
+    copy of the source's stored record index to open it from, and where to
+    write the index when the SIN had to be scanned from ``source_uri`` (see
+    ``converters.fea._via_fea_result``). Forwarded only when present, like
+    ``source_uri``.
 
     ``options`` is a per-job knob dict — keys match option ``name``
     fields declared at the ``@converter(options=[...])`` site for the
@@ -293,7 +301,11 @@ def convert(
             f"viable targets: {ConverterRegistry.targets_for(src_ext) or 'none'}"
         )
     opts = options or {}
-    extra: dict = {"source_uri": source_uri} if source_uri is not None else {}
+    extra: dict = {
+        k: v
+        for k, v in (("source_uri", source_uri), ("sin_index_path", sin_index_path), ("sin_index_out", sin_index_out))
+        if v is not None
+    }
     return handler(src_path, progress, step=step, field=field, **extra, **opts)
 
 

@@ -969,11 +969,10 @@ def _read_pointer_tables(
     case_records: list[list] = [[] for _ in headers]
     case_word: list = [None if c in (None, "first") else int(c) for c in case_of]
 
-    def gather_records_of(ptrs, nf, keep):
-        with np.errstate(invalid="ignore"):
-            like = (nf == nf.astype(np.int32).astype(np.float32)) & (nf >= 1.0) & (nf <= 1024.0)
+    def gather_records_of(ptrs, nf, like):
+        # ``like``: the slots to read whose NFIELD is plausible (``real`` below, narrowed).
         n_data = np.where(like, nf, 1).astype(np.int64) - 1
-        ok = like & keep & (n_data > 0) & (ptrs * 4 + n_data * 4 <= file_end)
+        ok = like & (n_data > 0) & (ptrs * 4 + n_data * 4 <= file_end)
         if not ok.any():
             return None
         nd = n_data[ok].astype(np.intp)
@@ -1002,11 +1001,16 @@ def _read_pointer_tables(
                 nfields[ti][sel] = np.where(real, nf, 0).astype(np.uint16)
                 firsts[ti][sel] = fw
             if prefetch[ti]:
-                got = gather_records_of(ptrs, nf, np.ones(sel.size, dtype=bool))
+                got = gather_records_of(ptrs, nf, real)
                 if got is not None:
                     records[ti].append((sel[got[0]], got[1], got[2]))
             if case_of[ti] is not None:
-                if case_of[ti] == "first":
+                # (One reduction first: most steps hold no word below the case kept so far. A
+                # record at the file's end has no first word, NaN, which would make it NaN.)
+                if case_of[ti] == "first" and (
+                    case_word[ti] is None
+                    or float(np.min(fw, where=real & np.isfinite(fw), initial=np.inf)) < case_word[ti]
+                ):
                     # Only words of records (a plausible NFIELD): the in-file slots read past a
                     # table's cutoff are not records, and their "first word" is anything.
                     with np.errstate(invalid="ignore"):
@@ -1016,8 +1020,9 @@ def _read_pointer_tables(
                     if low is not None and (case_word[ti] is None or low < case_word[ti]):
                         case_word[ti] = low
                         case_records[ti] = []
-                if case_word[ti] is not None:
-                    got = gather_records_of(ptrs, nf, fw == case_word[ti])
+                in_case = real & (fw == case_word[ti]) if case_word[ti] is not None else None
+                if in_case is not None and in_case.any():
+                    got = gather_records_of(ptrs, nf, in_case)
                     if got is not None:
                         case_records[ti].append((sel[got[0]], got[1], got[2]))
         nxt = _next_step(tables[ti], end, hi, last_word) if end < cuts[ti] else None

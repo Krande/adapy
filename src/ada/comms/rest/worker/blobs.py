@@ -169,6 +169,62 @@ async def _try_sin_stream_uri(storage: Storage, scope: Scope, source_key: str) -
         return None
 
 
+#: Local names, in the job's source directory, of a SIN's stored record index (read) and of one
+#: the conversion writes after scanning the source (uploaded): see :func:`sin_index_files`.
+_SIN_INDEX_IN = "source.sin_index.bin"
+_SIN_INDEX_OUT = "scanned.sin_index.bin"
+
+
+def _sin_index_key(source_key: str) -> str:
+    from ada.fem.formats.sesam.results.sin_index import INDEX_NAME
+
+    from ..converters.keys import fea_artefact_prefix_for
+
+    return fea_artefact_prefix_for(source_key) + INDEX_NAME
+
+
+async def sin_index_files(
+    storage: Storage, scope: Scope, job: Job, src_path: pathlib.Path, sin_source_uri: str | None
+) -> tuple[pathlib.Path | None, pathlib.Path | None]:
+    """``(stored index, where to write one)`` for a ``.sin`` → glb conversion, as local paths
+    beside ``src_path``; ``(None, None)`` for any other job.
+
+    The record index (``_derived/<src>.fea/fea.sin_index.bin``, which a bake or the
+    source-index job writes) lets the reader open the SIN without walking its pointer tables --
+    over a range source, most of the file. The first is the stored index when there is one (the
+    reader checks it is this source's, and scans when it is not). The second is set when the
+    source is read remotely (``sin_source_uri``): a scan then writes the index there, and
+    :func:`store_sin_index` puts it where the bake's goes, so the next read skips the scan.
+    A failure to fetch the index is logged and the source is scanned."""
+    if src_path.suffix.lower() != ".sin" or job.target_format != "glb":
+        return None, None
+    index_in: pathlib.Path | None = src_path.parent / _SIN_INDEX_IN
+    try:
+        await storage.stream_to_path(scope, _sin_index_key(job.source_key), index_in)
+    except FileNotFoundError:
+        index_in = None
+    except Exception:  # noqa: BLE001 - an optimisation: the reader scans without it
+        logger.warning("worker: SIN record index of %s not fetched; scanning the source", job.source_key, exc_info=True)
+        index_in = None
+    index_out = src_path.parent / _SIN_INDEX_OUT if sin_source_uri is not None else None
+    if index_out is not None:
+        index_out.unlink(missing_ok=True)
+    return index_in, index_out
+
+
+async def store_sin_index(storage: Storage, scope: Scope, job: Job, index_out: pathlib.Path | None) -> None:
+    """Upload the record index the conversion wrote at ``index_out`` (it does when it scanned a
+    remote SIN, see :func:`sin_index_files`). Never fails the job: a later read just scans again."""
+    if index_out is None or not index_out.is_file():
+        return
+    key = _sin_index_key(job.source_key)
+    try:
+        await storage.put_path(scope, key, index_out)
+        logger.info("worker: stored the SIN record index of %s (%d bytes)", job.source_key, index_out.stat().st_size)
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.warning("worker: SIN record index of %s not stored", job.source_key, exc_info=True)
+
+
 async def _ensure_sif_index(storage: Storage, scope: Scope, source_key: str, src_path: pathlib.Path) -> None:
     """Build + upload the SIF byte-offset index sidecar if absent.
 
