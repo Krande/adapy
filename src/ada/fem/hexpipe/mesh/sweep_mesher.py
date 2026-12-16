@@ -1320,10 +1320,8 @@ class Mesher:
             gmsh.option.setNumber("Mesh.Smoothing", int(bool(self.opts.cap_smoothing)))
             try:
                 gmsh.model.mesh.generate(2)
-            except Exception as exc:  # (the recombination failed: gmsh's simple one; algorithm mesh.cap.recombine_fallback)
+            except Exception:  # (the recombination failed: gmsh's simple one; algorithm mesh.cap.recombine_fallback)
                 self.recombine_fallbacks += 1
-                self._dbg_fb = getattr(self, "_dbg_fb", [])
-                self._dbg_fb.append((n_bseg, [n - 1 for _, n in trans], str(exc)[:200], gmsh.logger.getLastError()))
                 gmsh.model.mesh.clear()
                 gmsh.option.setNumber("Mesh.RecombinationAlgorithm", 1)
                 gmsh.model.mesh.generate(2)

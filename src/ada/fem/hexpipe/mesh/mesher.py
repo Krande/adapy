@@ -1438,6 +1438,7 @@ def mesh_cells(
         for a in forced_info
     ]
     stats["cap_repairs"] = dict(zip(("nodes_moved", "quads_split"), M.cap_repairs))
+    stats["cap_parity"] = dict(getattr(M, "parity_info", None) or {})
     stats["cap_retries"] = cap_retries
     stats["sweep_info"] = per_cell
     stats["mesher"] = "toposweep"

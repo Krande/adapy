@@ -280,3 +280,27 @@ def test_short_nearly_straight_curved_stub_collapses(kernel):
     )
     assert 0 in tps and not why_not
     assert any(ev["kind"] == "short_edge_collapse" for ev in vt.evaluated)
+
+
+def test_odd_free_cap_gets_an_even_seed_count_and_no_wedges(kernel):
+    """An L-shaped cap whose seed counts add up to an odd number has no all-quad mesh; the seed
+    pass raises one chain by an interval (the sweep's equalities restored) and the cell is all hex."""
+    bk = kernel.backend
+    shape = bk.fuse_unify(_box(bk, 0.35, 0.15, 0.02), _box(bk, 0.15, 0.25, 0.02, at=(0.0, 0.15, 0.0)))
+    if shape is None:
+        pytest.skip("no fuse_unify in this backend")
+    out = {}
+    for even in (True, False):
+        cfg = HexPipeConfig().replace(mesh={"even_caps": even, "order": 1})
+        m = mesh_cells({"plate": [shape]}, kernel, cfg, dirs=Z, thickness=T)
+        assert m.meshed_fraction == pytest.approx(1.0)
+        out[even] = m.stats
+    assert out[False]["elements"].get("wedge6", 0) > 0 and out[False]["cap_parity"] == {}
+    assert set(out[True]["elements"]) == {"hex8"}
+    par = out[True]["cap_parity"]
+    assert par["odd_before"] > 0 and par["odd_after"] == 0 and par["raised"] >= 1
+
+
+def test_plate_envelope_cross_cuts_of_thick_solids_are_opt_in():
+    assert HexPipeConfig().partition.plate_envelope_beam_perp is False
+    assert MeshConfig().even_caps is True

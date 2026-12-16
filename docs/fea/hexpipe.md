@@ -122,6 +122,12 @@ The rules, in the order a sweep job runs them (`partition.rules`):
 | `mesher_loop` | the cells the mesher's own classification refuses: side-face islands and steps, unmatched cap imprints, sharp cap corners | `side_*`, `cap_*`, `MeshConfig` sizes |
 | `journal` | the journal's `extend_face` planes and `partition_cells_by_plane` cuts (phase `"journal"`) | `extend_min` |
 
+Before the sweep rounds the `plate_envelope` phase cuts a body along the front and back planes of
+the plates that land on it (`plate_envelope_*`: thickness transitions, collars, enclosing flats).
+Its cross cuts of thick extruded solids (`plate_envelope_beam_perp`) are off by default: they slice
+the whole solid at every landing plate, whether or not a cell needs it, and the sweep and mesher
+loops cut only the cells that do.
+
 Each cut is recorded in `stats["cuts"]` with its plane, the points of its section pieces (where a
 mirror twin finds its cells) and a stable algorithm id in the `algorithm` field
 (`partition.split.ALGORITHMS`, e.g. `partition.sweep_loop.arc_vertex`,
@@ -192,7 +198,16 @@ structured before any cap is meshed. A swept cell's source cap is meshed free by
 neighbour has meshed already is reused node for node. A cell whose swept elements fail the quality
 gate (`min_scaled_jacobian`, `max_aspect_ratio`) is tried again from the other cap and then, with
 `cell_retry`, with the cap's bad elements repaired, another algorithm and a triangle cap
-(`cell_retry_tri`).
+(`cell_retry_tri`). The retries of a cell follow that cell's own attempts only: a sharp cap corner
+found on an earlier cell does not send a later cell to the triangle cap.
+
+A cap has an all-quad mesh only when its boundary has an even number of intervals. After the seed
+counts are balanced, `MeshConfig.even_caps` raises single chains by one interval (and the chains
+the sweep ties to them: rails, storeys, bottom and top of a side face) wherever that leaves fewer
+caps with an odd count; caps of `even_caps_min` intervals or fewer are not targets, and one change
+adds at most `even_caps_max_added` intervals. The outcome is `stats["cap_parity"]` (`odd_before`,
+`raised`, `intervals_added`, `odd_after`, `odd_large_after`). Caps left odd keep a few triangles
+(wedge columns).
 
 gmsh's free cap mesh depends on how the cap is handed to it: the order in which the curves are
 made, their sense, where each loop starts and the plane's origin. These all follow the geometry,
