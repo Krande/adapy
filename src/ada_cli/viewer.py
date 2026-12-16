@@ -36,7 +36,8 @@ DEFAULT_WS_HOST = "localhost"
 DEFAULT_WS_PORT = 8765
 DEFAULT_WAIT_S = 10.0
 
-#: Replaced in tests: an ``httpx.Client``-like object for the remote transport.
+#: Replaced in tests: an object with ``request(method, url, *, headers, timeout, json=, params=)`` returning
+#: a response with ``status_code`` / ``json()`` / ``text`` (default: the stdlib ``ada_cli._http.Client``).
 HTTP_FACTORY: Callable[[], Any] | None = None
 #: Replaced in tests: builds the local websocket client from (host, port).
 WS_CLIENT_FACTORY: Callable[[str, int], Any] | None = None
@@ -213,9 +214,9 @@ def _remote(args: argparse.Namespace) -> tuple[RemoteViewer, str]:
     if HTTP_FACTORY is not None:
         http = HTTP_FACTORY()
     else:
-        import httpx
+        from ada_cli._http import Client
 
-        http = httpx.Client()
+        http = Client()
     return RemoteViewer(url, token, http), scope or "user:me"
 
 

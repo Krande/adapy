@@ -177,6 +177,47 @@ def both_backends():
     return select_backend(prefer="occ"), select_backend(prefer="adacpp")
 
 
+# The custom marks, registered here rather than in pyproject.toml because this file ships with the
+# tests: the conda-forge feedstock runs the packaged tests/ tree with no pyproject.toml beside it,
+# and a mark registered only there warns `PytestUnknownMarkWarning` once per use in that run.
+_MARKERS = (
+    # REST tests whose assertions specifically exercise the adacpp NGEOM streaming tessellator
+    # (tessellate_stream). Run under the viewer-api-tests-adacpp env (`test-rest-adacpp`); they
+    # also pass under OCC via the object-path fallback in the plain viewer-api-tests leg.
+    "adacpp_stream: REST test exercising the adacpp streaming tessellation path",
+    # Needs the pythonocc kernel: either as the subject under test, or as the other half of a
+    # cross-kernel comparison. Applied automatically from the fixtures a test asks for
+    # (`pytest_collection_modifyitems` below), so it cannot drift from reality.
+    # The default suite DESELECTS these (`-m "not pyocc"`); `pixi run test-compat` selects them
+    # in an env carrying both kernels, where a missing one fails rather than skips.
+    "pyocc: test requiring the pythonocc kernel (run by the compat leg, not the default suite)",
+    # medcoupling has no macOS build on conda-forge, so these are deselected there rather than
+    # skipped -- a skip would report a hole in every macOS run for a package that cannot exist.
+    "medcoupling: test requiring the medcoupling MED reader (linux/windows only)",
+    # The mirror of `pyocc`: a test whose subject is the adacpp kernel, deselected in the
+    # pythonocc-only envs rather than skipped there.
+    "adacpp: test requiring the adacpp kernel",
+    # Drives a real browser through Playwright (tests/full/frontend). Applied automatically to every
+    # test whose module imports Playwright, and deselected off Linux: the browser tests run on Linux only.
+    "browser: Playwright browser test (Linux only; deselected elsewhere)",
+    # Calls ifcopenshell's geometry kernel (ifcopenshell.geom.iterator / create_shape) directly.
+    # When the session probe below finds that kernel crashing the interpreter (the conda-forge
+    # 0.9.0 macOS build), these SKIP instead of killing the run; indirect callers are caught by
+    # the same probe's runtime guard. What FAILS in that case is
+    # tests/core/cadit/ifc/test_ifcopenshell_geometry_health.py.
+    "ifcgeom: test calling ifcopenshell's geometry kernel (skipped when the session probe finds it crashing)",
+)
+
+
+def pytest_configure(config):
+    for marker in _MARKERS:
+        config.addinivalue_line("markers", marker)
+    # `benchmark` belongs to pytest-benchmark, which registers it itself. Envs without that plugin
+    # (the feedstock's test run among them) still collect the marked tests, so name it there too.
+    if not config.pluginmanager.hasplugin("benchmark"):
+        config.addinivalue_line("markers", "benchmark: pytest-benchmark timing test (plugin not installed)")
+
+
 def pytest_collection_modifyitems(config, items):
     """Mark every test that needs pythonocc, so a run can select or deselect the whole set.
 
