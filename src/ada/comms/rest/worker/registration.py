@@ -16,6 +16,7 @@ from ada.config import logger
 
 from ..converter import ConverterRegistry
 from ..plugin_registry import (
+    local_plugin_registry,
     locally_registered_simulation_providers,
     locally_registered_specs,
 )
@@ -339,6 +340,83 @@ def _simulation_providers_for_heartbeat(capabilities: list[str]) -> list[dict]:
     return out
 
 
+#: The capability prefix of a simulation provider's pool (``ada.simulation.interfaces``:
+#: ``sim-<provider id>``); its handler is the provider registered in the process.
+_SIMULATION_POOL_PREFIX = "sim-"
+
+
+def _in_tree_plugin_pools() -> set[str]:
+    """Pools adapy's own plugins serve (their ``worker_capability``), known without registering."""
+    try:
+        from ada.plugins.external_models import WORKER_CAPABILITY
+    except Exception:  # noqa: BLE001 - a build without the plugin names no pool
+        return set()
+    return {capability_token(WORKER_CAPABILITY)}
+
+
+def _pool_matches(token: str, pool: str) -> bool:
+    """``token`` is ``pool`` or one of its shards (``<pool>-<value>``, see ``capability_option``)."""
+    return bool(pool) and (token == pool or token.startswith(pool + "-"))
+
+
+async def _fleet_plugin_pools(queue: JobQueue) -> set[str]:
+    """Pools that live workers advertise as a plugin's ``worker_capability``. Best effort: a bus
+    that cannot list workers (or a fleet's first worker) contributes nothing."""
+    try:
+        workers = await queue.list_workers()
+    except Exception as exc:  # noqa: BLE001 - evidence only; never blocks a start
+        logger.debug("worker: could not list workers for plugin pools (%s)", exc)
+        return set()
+    now = time.time()
+    stale_after = getattr(queue, "WORKER_STALE_AFTER_S", 60.0)
+    out: set[str] = set()
+    for w in workers or []:
+        hb = w.get("last_heartbeat") if isinstance(w, dict) else None
+        if not (isinstance(hb, (int, float)) and (now - hb) <= stale_after):
+            continue
+        for spec in w.get("plugin_specs") or []:
+            if isinstance(spec, dict) and (t := capability_token(spec.get("worker_capability"))):
+                out.add(t)
+    return out
+
+
+def unregistered_plugin_capabilities(capabilities: list[str], fleet_plugin_pools: set[str] = frozenset()) -> list[dict]:
+    """The capabilities among ``capabilities`` that are a plugin's pool while no plugin backend
+    registered in this process serves them, as ``{"capability", "reason"}`` (the shape of a
+    qualification-withheld entry).
+
+    A capability names a pool, not a handler, so a pool is only taken for a plugin's on
+    evidence: an in-tree plugin's ``worker_capability``, a simulation provider's ``sim-<id>``
+    pool, or a pool a live worker advertises a plugin spec for (``fleet_plugin_pools``). Any
+    other capability -- ``base``, the conversion pools, solver and licence pools -- is never
+    reported. A pool is served when a plugin spec registered here names it (or the pool it is a
+    shard of), or, for ``sim-*``, when a simulation provider registered here routes to it.
+
+    Nothing is reported when this process has no plugin registry to ask: absence of evidence
+    there is not evidence of a missing plugin.
+    """
+    if local_plugin_registry() is None:
+        return []
+    local_pools = {t for s in locally_registered_specs() if (t := capability_token(s.get("worker_capability")))}
+    sim_pools = {t for s in locally_registered_simulation_providers() if (t := capability_token(s.get("capability")))}
+    plugin_pools = (_in_tree_plugin_pools() | set(fleet_plugin_pools)) - {"base"}
+    out: list[dict] = []
+    for cap in capabilities:
+        token = capability_token(cap)
+        if not token or token == "base":
+            continue
+        if token.startswith(_SIMULATION_POOL_PREFIX):
+            if token not in sim_pools:
+                out.append({"capability": cap, "reason": "no simulation provider registered for this pool"})
+            continue
+        claimed = [p for p in plugin_pools if _pool_matches(token, p)]
+        if claimed and not any(_pool_matches(token, p) for p in local_pools):
+            out.append(
+                {"capability": cap, "reason": f"no plugin backend registered for plugin pool {sorted(claimed)[0]!r}"}
+            )
+    return out
+
+
 @dataclass
 class BaseAdvertisement:
     """What a process can convert and run itself: the base half of a worker's heartbeat.
@@ -558,6 +636,22 @@ async def build_registration(queue: JobQueue) -> Registration:
     # must see the extension: both close over this one list.
     capabilities = list(_verdict.kept)
     withheld = list(_verdict.withheld)
+
+    # A plugin's pool with no plugin registered here to run its jobs: subscribed, this worker
+    # would fetch that plugin's jobs (from a pool other workers serve properly) and fail them.
+    # Dropped from what is advertised AND subscribed, and reported as withheld so the API shows
+    # the reason. ERROR, not WARNING: the image or the preload is wrong, and nothing heals it.
+    _unserved = unregistered_plugin_capabilities(capabilities, await _fleet_plugin_pools(queue))
+    for _u in _unserved:
+        logger.error(
+            "worker: advertised capability %s has no registered plugin handler (%s); not serving it",
+            _u["capability"],
+            _u["reason"],
+        )
+    if _unserved:
+        _drop = {capability_token(u["capability"]) for u in _unserved}
+        capabilities = [c for c in capabilities if capability_token(c) not in _drop]
+        withheld.extend(_unserved)
 
     # Only the packages some requirement actually names. The full manifest is
     # ~24 kB (197 entries, mostly repeated channel URLs) and this row is

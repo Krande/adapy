@@ -559,7 +559,7 @@ class Part(BackendGeom):
         rotate=None,
         colour=None,
         opacity=1.0,
-        source_units=Units.M,
+        source_units: Units | Literal["m", "mm"] | None = None,
         include_shells=False,
         reader: Literal["occ", "stream", "auto", "tolerant", "native", "kernel_free"] | None = None,
         product_tree: bool = False,
@@ -574,7 +574,11 @@ class Part(BackendGeom):
             several are given they apply in the order scale, rotate, translate.
         :param colour: Assign a specific colour upon import
         :param opacity: Assign Opacity upon import
-        :param source_units: Unit of the imported STEP file. Default is 'm'
+        :param source_units: Length unit of the STEP file's coordinates. ``None`` (default)
+            reads it from the file's ``LENGTH_UNIT`` (metre, millimetre, inch, ...), so the
+            geometry lands in this Part's units on every ``reader`` path. An explicit value
+            OVERRIDES the file: its coordinates are taken to be in ``source_units`` whatever
+            the file declares (for files whose unit record is wrong or missing).
         :param include_shells: No effect; kept so existing calls keep working. The OCAF reader
             returns every labelled shape, solids and shells alike.
         :param reader: STEP read path. ``None`` (default) resolves from the active
@@ -591,6 +595,8 @@ class Part(BackendGeom):
             outside the streaming readers' scope raises ``StepStreamUnsupported`` instead.
             For runtimes where a whole-file OCC read must not happen (Pyodide/wasm).
         """
+        if isinstance(source_units, str):
+            source_units = Units.from_str(source_units)
         if reader is None:
             # Resolve the default read path from the active CAD config so it's configurable
             # via CadConfig.step_reader (default "auto": constant-memory streaming + OCC
@@ -633,16 +639,21 @@ class Part(BackendGeom):
         else:
             step_files = [step_path]
         doc_backend = active_doc_backend()
+        # The OCAF readers convert the file's declared length unit to metres themselves
+        # (cascade unit "M"), so the shapes are metre-tagged. An explicit ``source_units``
+        # overrides the file's unit: undo the reader's conversion and apply the override.
         shapes = [
             (s.shape, s.color, s.name)
             for f in step_files
-            for s in doc_backend.step_reader(f, matrix=matrix).iter_all_shapes(include_colors=True)
+            for s in doc_backend.step_reader(f, matrix=_with_unit_override(matrix, f, source_units)).iter_all_shapes(
+                include_colors=True
+            )
         ]
 
         if len(shapes) > 0:
             ada_name = name if name is not None else "CAD" + str(len(self.shapes) + 1)
             for i, (shp, shp_color, shp_name) in enumerate(shapes):
-                ada_shape = Shape(ada_name + "_" + str(i), shp, colour or shp_color, opacity, units=source_units)
+                ada_shape = Shape(ada_name + "_" + str(i), shp, colour or shp_color, opacity, units=Units.M)
                 self.add_shape(ada_shape)
 
     def _read_step_streaming(
@@ -691,6 +702,11 @@ class Part(BackendGeom):
         local_pool = reader == "stream"
         tolerant = reader == "tolerant"
 
+        # The streaming readers yield coordinates in the file's own length unit. Tag the
+        # shapes with it (add_shape converts to this Part's units); a unit adapy has no
+        # tag for (inch, foot, cm, ...) is scaled to metres here.
+        tag_units, unit_factor = _step_import_units(step_path, source_units)
+
         ada_name = name if name is not None else "CAD" + str(len(self.shapes) + 1)
         asm_parts: dict[tuple, Part] = {}  # name-path -> Part (merges same-name siblings)
 
@@ -730,12 +746,14 @@ class Part(BackendGeom):
             store = ShapeStore(compress=Config().cad_shape_store_compress)
 
         def _mint_shape(shp_name, geometry) -> Shape:
+            if unit_factor != 1.0:
+                from ada.geom.scaling import scale_geometry
+
+                geometry = scale_geometry(geometry, unit_factor)
             if store is None:
-                return Shape(
-                    shp_name, geom=geometry, color=colour or geometry.color, opacity=opacity, units=source_units
-                )
+                return Shape(shp_name, geom=geometry, color=colour or geometry.color, opacity=opacity, units=tag_units)
             idx = store.add_geometry(geometry)
-            return ShapeProxy(shp_name, store, idx, color=colour or geometry.color, opacity=opacity, units=source_units)
+            return ShapeProxy(shp_name, store, idx, color=colour or geometry.color, opacity=opacity, units=tag_units)
 
         new_shapes = []  # (parent_part, shape)
 
@@ -784,9 +802,9 @@ class Part(BackendGeom):
                         idx = store.add_blob(
                             blob, gid=shp_name, color=color, transforms=(mats or None), instance_paths=(paths or None)
                         )
-                        shp = ShapeProxy(
-                            shp_name, store, idx, color=colour or color, opacity=opacity, units=source_units
-                        )
+                        if unit_factor != 1.0:
+                            idx = store.add_scaled(idx, unit_factor)
+                        shp = ShapeProxy(shp_name, store, idx, color=colour or color, opacity=opacity, units=tag_units)
                     else:
                         # Eager Shapes get the ClosedShell promotion here (the lazy
                         # store applies it at hydration) — the streaming reader itself
@@ -1006,13 +1024,13 @@ class Part(BackendGeom):
         materials so the streamed plates share the exporter's material identity
         (else a post-consolidation ``materials.add`` would mint a fresh copy).
         """
-        from ada.fem.formats.utils import line_elem_to_beam
+        from ada.fem.formats.utils import iter_line_elems_as_beams
 
         if self.fem is None:
             return
         if beams:
-            for elem in self.fem.elements.lines:
-                yield line_elem_to_beam(elem, self)
+            # an element with no length is left out and reported, not left to stop the model's conversion
+            yield from iter_line_elems_as_beams(self.fem.elements.lines, self)
         if not plates:
             return
         if merge_strategy is None:
@@ -1832,6 +1850,10 @@ class Part(BackendGeom):
         from ada.occ.store import OCCStore
 
         step_writer = active_doc_backend().step_writer(schema)
+        # The shapes are in this Part's units; the writer declares (and treats its in-memory
+        # model as) ``step_writer.units``, which defaults to metres -- a millimetre model would
+        # otherwise be written as millimetre numbers under a METRE unit (1000x on re-read).
+        step_writer.units = self.units
 
         num_shapes = len(list(self.get_all_physical_objects()))
         shape_iter = OCCStore.shape_iterator(self, geom_repr=geom_repr, render_override=geom_repr_override)
@@ -2056,6 +2078,10 @@ class Part(BackendGeom):
             value = Units.from_str(value)
 
         if value != self._units:
+            # The Part's own placement is a length in its parent's frame: convert it with the
+            # contents, or every consumer (STEP/IFC/GLB writers, world matrices) places the
+            # converted geometry at the old-unit offset.
+            self._placement = self._placement.with_scaled_origin(Units.get_scale_factor(self._units, value))
             for bm in self.beams:
                 bm.units = value
 
@@ -2184,3 +2210,47 @@ def _support_points(constraints) -> list:
     return [
         to_global_points(pc.parent.parent_fem.parent_part, pc.position) for pc in constraints.point_constraints.values()
     ]
+
+
+def _step_file_length_scale(step_path) -> float:
+    """Metres per length unit declared by a STEP file (1.0 when undeclared)."""
+    from ada.cadit.step.read.stream_reader import detect_step_length_unit_scale
+
+    return float(detect_step_length_unit_scale(step_path))
+
+
+def _step_import_units(step_path, source_units: Units | None) -> tuple[Units, float]:
+    """``(units to tag the imported shapes with, uniform scale to apply first)`` for a
+    reader that yields coordinates as written in the file.
+
+    An explicit ``source_units`` is taken as the coordinates' unit (an override). Otherwise
+    the file's ``LENGTH_UNIT`` decides: metre and millimetre map to their ``Units`` tag
+    (no rescale at read; ``add_shape`` converts to the Part's units), any other unit
+    (inch, foot, centimetre, ...) is scaled to metres and tagged ``Units.M``."""
+    import math
+
+    if source_units is not None:
+        return source_units, 1.0
+    scale = _step_file_length_scale(step_path)
+    for units in (Units.M, Units.MM):
+        if math.isclose(scale, Units.get_scale_factor(units, Units.M), rel_tol=1e-9):
+            return units, 1.0
+    return Units.M, scale
+
+
+def _with_unit_override(matrix, step_path, source_units: Units | None):
+    """The OCAF read matrix for one file. The OCAF readers return metres converted from
+    the file's declared unit; an explicit ``source_units`` overrides that unit, so the
+    reader's conversion is replaced by ``source_units``-to-metres (applied before the
+    caller's scale/rotate/translate ``matrix``)."""
+    import math
+
+    import numpy as np
+
+    if source_units is None:
+        return matrix
+    factor = Units.get_scale_factor(source_units, Units.M) / _step_file_length_scale(step_path)
+    if math.isclose(factor, 1.0, rel_tol=1e-12):
+        return matrix
+    unit = np.diag([factor, factor, factor, 1.0])
+    return unit if matrix is None else np.asarray(matrix, dtype=float) @ unit

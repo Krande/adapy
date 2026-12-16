@@ -980,12 +980,10 @@ def _present_complex_ragged(card, rows: _RaggedRows, complex_steps, phase: float
 def read_sin_metadata(sin_file: str | pathlib.Path, *, super_element: SuperElementSpec | None = None) -> SinMetadata:
     """Enumerate steps + fields in a SIN without loading any values.
 
-    Walks each RV* type's pointer table reading only the first data
-    word per record (= IRES, the step index). For million-record-
-    scale eigen files this touches a few MB of mmap pages, not the
-    multi-GB record streams. The full record materialisation lives
-    in :func:`read_sin_file` and only runs when a caller asks for
-    actual values.
+    Opens ``sin_file``, describes it (:func:`sin_metadata`) and closes it. A caller that
+    goes on to read values from the same file should open it once and call
+    :func:`sin_metadata` on the open file instead: every open walks the pointer tables
+    again, which over a range source is most of the file.
 
     ``super_element``: on a superelement assembly SIN, which superelement to
     describe (see :func:`~.sin_reader.open_sin`). The result lists every
@@ -993,40 +991,54 @@ def read_sin_metadata(sin_file: str | pathlib.Path, *, super_element: SuperEleme
     """
     sin = open_sin(sin_file, super_element=super_element)
     try:
-        types = list(sin.types)
-        node_count = sin.get_count("GCOORD")
-        element_count = sin.get_count("GELMNT1")
-        field_steps: dict[str, list[int]] = {}
-        for rv_name in _RV_TYPE_NAMES:
-            if rv_name not in sin.type_blocks:
-                continue
-            # Bulk-read every record's IRES as a numpy float32 array,
-            # then np.unique → cast to int. On large RVFORCES blocks
-            # (tens of millions of records) the per-record Python
-            # yield path allocates ~600 MiB of transient float objects
-            # before GC catches up; the bulk gather caps that at
-            # ~80 MiB and runs in <1s.
-            ires_floats = sin.gather_first_words(rv_name)
-            if ires_floats.size == 0:
-                field_steps[rv_name] = []
-                continue
-            unique = np.unique(ires_floats.astype(np.int64))
-            field_steps[rv_name] = [int(x) for x in unique.tolist()]
-        terms = read_result_combination_terms(sin)
-        return SinMetadata(
-            types=types,
-            node_count=node_count,
-            element_count=element_count,
-            field_steps=field_steps,
-            combinations={ires: recipe.factors for ires, recipe in terms.items()},
-            result_names=read_result_names(sin),
-            combination_terms=terms,
-            complex_cases=read_complex_result_cases(sin),
-            super_elements=sin.hierarchy(),
-            super_element=selected.label if (selected := sin.selected) is not None else None,
-        )
+        return sin_metadata(sin)
     finally:
         sin.close()
+
+
+def sin_metadata(sin: SinFile) -> SinMetadata:
+    """Enumerate the steps + fields of an open SIN without loading any values; ``sin`` is
+    left open and as it was, so the values can then be read from it.
+
+    Walks each RV* type's pointer table reading only the first data
+    word per record (= IRES, the step index). For million-record-
+    scale eigen files this touches a few MB of mmap pages, not the
+    multi-GB record streams. The full record materialisation lives
+    in :func:`read_sin_file` and only runs when a caller asks for
+    actual values.
+    """
+    types = list(sin.types)
+    node_count = sin.get_count("GCOORD")
+    element_count = sin.get_count("GELMNT1")
+    field_steps: dict[str, list[int]] = {}
+    for rv_name in _RV_TYPE_NAMES:
+        if rv_name not in sin.type_blocks:
+            continue
+        # Bulk-read every record's IRES as a numpy float32 array,
+        # then np.unique → cast to int. On large RVFORCES blocks
+        # (tens of millions of records) the per-record Python
+        # yield path allocates ~600 MiB of transient float objects
+        # before GC catches up; the bulk gather caps that at
+        # ~80 MiB and runs in <1s.
+        ires_floats = sin.gather_first_words(rv_name)
+        if ires_floats.size == 0:
+            field_steps[rv_name] = []
+            continue
+        unique = np.unique(ires_floats.astype(np.int64))
+        field_steps[rv_name] = [int(x) for x in unique.tolist()]
+    terms = read_result_combination_terms(sin)
+    return SinMetadata(
+        types=types,
+        node_count=node_count,
+        element_count=element_count,
+        field_steps=field_steps,
+        combinations={ires: recipe.factors for ires, recipe in terms.items()},
+        result_names=read_result_names(sin),
+        combination_terms=terms,
+        complex_cases=read_complex_result_cases(sin),
+        super_elements=sin.hierarchy(),
+        super_element=selected.label if (selected := sin.selected) is not None else None,
+    )
 
 
 def read_sin_file(
@@ -1164,9 +1176,10 @@ def _read_through_cache(sin_file, step, complex_phase, super_element, directory)
         return _read_streamed(sin_file, step, complex_phase, super_element, cache.spill)
 
 
-def _read_streamed(sin_file, step, complex_phase, super_element, keep=None) -> "FEAResult":
+def _read_streamed(sin_file, step, complex_phase, super_element, keep=None, *, close: bool = True) -> "FEAResult":
     """Every field read one case and RV card at a time; ``keep(chunk)`` sees each chunk.
-    ``sin_file``: a path or URI, or an open :class:`SinFile` (closed on return)."""
+    ``sin_file``: a path or URI, or an open :class:`SinFile` -- closed on return unless
+    ``close`` is False (then its caller closes it, having read more from it)."""
     from ada.fem.formats.sesam.results.sin_field_stream import SinFieldStream
     from ada.fem.formats.sesam.results.sin_reader import SinFile
 
@@ -1174,9 +1187,13 @@ def _read_streamed(sin_file, step, complex_phase, super_element, keep=None) -> "
         opened = SinFieldStream.over(sin_file, super_element=super_element, complex_phase=complex_phase)
     else:
         opened = SinFieldStream.open(sin_file, super_element=super_element, complex_phase=complex_phase)
-    with opened as stream:
-        fields = _consume_fields(stream, step, keep)
-        result = stream.header
+    if not close and isinstance(sin_file, SinFile):
+        fields = _consume_fields(opened, step, keep)
+        result = opened.header
+    else:
+        with opened as stream:
+            fields = _consume_fields(stream, step, keep)
+            result = stream.header
     result.results = in_field_order(fields)
     return result
 
@@ -1184,12 +1201,23 @@ def _read_streamed(sin_file, step, complex_phase, super_element, keep=None) -> "
 def plan_sin_read(sin_file, super_element=None) -> "tuple[SinFile, list | None, list | None]":
     """``(open SinFile, hierarchy rows, superelements to merge)`` for ``super_element`` (see
     :func:`read_sin_file`). With one superelement to read, it is selected on the SinFile and
-    the rows and superelements are None."""
+    the rows and superelements are None.
+
+    ``sin_file``: a path or URI, or a :class:`SinFile` open already (as ``open_sin`` opens
+    it, with no superelement chosen), which is then the one returned."""
+
+    def _open(spec=None) -> SinFile:
+        if isinstance(sin_file, SinFile):
+            if spec is not None:
+                sin_file.select_super_element(spec)
+            return sin_file
+        return open_sin(sin_file, super_element=spec)
+
     selection = _super_element_selection(super_element)
     if selection is not None and len(selection) == 1:
         super_element, selection = selection[0], None
     if selection is not None:
-        sin = open_sin(sin_file)
+        sin = _open()
         rows = sin.hierarchy()
         parts, seen = [], set()
         for spec in selection:
@@ -1202,7 +1230,7 @@ def plan_sin_read(sin_file, super_element=None) -> "tuple[SinFile, list | None, 
         sin.select_super_element(parts[0])
         return sin, None, None
 
-    sin = open_sin(sin_file, super_element=super_element)
+    sin = _open(super_element)
     if super_element is None:
         rows, parts = assembly_parts(sin)
         if parts is not None:
@@ -1845,5 +1873,6 @@ __all__ = [
     "read_result_names",
     "read_sin_file",
     "read_sin_metadata",
+    "sin_metadata",
     "stored_result_cases",
 ]

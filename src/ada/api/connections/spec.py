@@ -18,14 +18,23 @@ class MemberKind(Enum):
     PLATE = auto()
 
     @staticmethod
-    def from_ada_type(elem: Beam | Plate) -> MemberKind:
+    def of(elem: Any) -> MemberKind | None:
+        """The kind of ``elem``, or None for anything that is no connection member (a primitive, a pipe, ...)."""
         from ada import Beam, Plate
 
         if isinstance(elem, Beam):
             return MemberKind.BEAM
         if isinstance(elem, Plate):
             return MemberKind.PLATE
-        raise TypeError(f"Unsupported member type: {type(elem)!r}")
+        return None
+
+    @staticmethod
+    def from_ada_type(elem: Beam | Plate) -> MemberKind:
+        """The kind of ``elem``; raises TypeError for anything that is not a beam or a plate (:meth:`of` does not)."""
+        kind = MemberKind.of(elem)
+        if kind is None:
+            raise TypeError(f"Unsupported member type: {type(elem)!r}")
+        return kind
 
 
 @dataclass(frozen=True)

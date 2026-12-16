@@ -20,16 +20,45 @@ streaming path on the large reference assembly (same products, placements, trian
 from __future__ import annotations
 
 import pathlib
+from typing import TYPE_CHECKING
 
 from ada.cad.registry import (
     native_track_selection_available as _native_track_selection_available,
 )
 from ada.config import logger
 
+if TYPE_CHECKING:
+    from ada.cad.tess_settings import TessSettings
+
 # The track the native binding runs when ``pipeline`` is left unset — adacpp's own default
 # ("" parses to libtess2). Named here only so the capability probe and the refusal below agree on
 # which single track an older, pipeline-less build can still be trusted to deliver.
 _NATIVE_DEFAULT_TRACK = "libtess2"
+
+
+class NativeStepUnitUnsupported(RuntimeError):
+    """The file's length unit is one adacpp's native STEP->GLB does not convert to metres."""
+
+
+def _refuse_conversion_based_length_unit(step_path) -> None:
+    """adacpp's native STEP->GLB scales by the file's SI length unit only: a
+    ``CONVERSION_BASED_UNIT`` length (inch, foot, a named millimetre defined through a
+    ``LENGTH_MEASURE_WITH_UNIT``) is ignored or mis-read, so the GLB comes out in the wrong
+    size (glTF is metres). Refuse such a file so the callers' fallbacks (the streaming
+    pipeline, the OCAF reader) convert it -- they read the unit correctly."""
+    from ada.cadit.step.read.stream_reader import (
+        detect_step_length_unit_scale,
+        step_length_unit_is_conversion_based,
+    )
+
+    if not step_length_unit_is_conversion_based(step_path):
+        return
+    scale = detect_step_length_unit_scale(step_path)
+    if scale != 1.0:
+        raise NativeStepUnitUnsupported(
+            f"{pathlib.Path(step_path).name}: length unit is a CONVERSION_BASED_UNIT "
+            f"({scale:g} m), which the adacpp native STEP->GLB does not convert to metres"
+        )
 
 
 def native_adacpp_available() -> bool:
@@ -58,6 +87,8 @@ def native_step_to_glb(
     meshopt: bool = True,
     on_progress=None,
     pipeline: str | None = None,
+    settings: "TessSettings | None" = None,
+    count_skipped: bool = True,
 ) -> dict:
     """Convert ``step_path`` to a GLB at ``glb_path`` with the native adacpp pipeline.
 
@@ -67,28 +98,38 @@ def native_step_to_glb(
     (hardware concurrency). ``meshopt`` (default on) bakes ``EXT_meshopt_compression`` inline in the
     C++ writer — no Python re-pack of the (potentially GB-scale) GLB, and the worker's compress_glb
     detects the already-packed GLB and skips it (gzip-at-rest still applies on upload). Returns a
-    stats dict ``{solids, total, skipped}``. Raises if adacpp is unavailable or the conversion fails
-    (the converter then falls back per its fallback chain).
+    stats dict ``{solids, total, skipped}``: solids written, solid roots in the file, and the
+    difference (logged at WARNING when non-zero). The binding reports only what it wrote, so the
+    total is counted with the same native reader after the GLB is written -- one extra parse, no
+    tessellation; ``count_skipped=False`` skips it and reports ``total`` / ``skipped`` as None
+    (unknown). Raises if adacpp is unavailable or the conversion fails (the converter then falls
+    back per its fallback chain).
+
+    ``settings`` (``ada.cad.tess_settings.TessSettings``) supplies the defaults for the density,
+    adaptive and face-region choices; ``None`` resolves the current ones (the environment) once.
+    Explicit ``deflection`` / ``angular_deg`` / ``pipeline`` arguments win over it.
+
+    Raises :class:`NativeStepUnitUnsupported` for a file whose length unit is a
+    ``CONVERSION_BASED_UNIT``, which the native writer would not scale to metres.
     """
     import adacpp
 
-    from ada.cad.registry import (
-        DEFAULT_STREAM_TESS_ADAPTIVE_NATIVE,
-        stream_tess_adaptive,
-        stream_tess_defaults,
-    )
+    _refuse_conversion_based_length_unit(step_path)
 
-    if deflection is None or angular_deg is None:
-        _defl, _ang = stream_tess_defaults()
-        deflection = _defl if deflection is None else deflection
-        angular_deg = _ang if angular_deg is None else angular_deg
+    from ada.cad.registry import DEFAULT_STREAM_TESS_ADAPTIVE_NATIVE
+    from ada.cad.tess_settings import TessSettings
+
+    if settings is None:
+        settings = TessSettings.current()
+    deflection = settings.deflection if deflection is None else deflection
+    angular_deg = settings.angular_deg if angular_deg is None else angular_deg
 
     # Adaptive per-surface angular density is ON BY DEFAULT for STEP->GLB: large curved CAD
     # assemblies (reference assembly: 7291 solids, thousands of sub-cm bolts/pins) over-tessellate at a fixed
     # fine angle, and the GLB is the transfer-size-sensitive product. We estimate a model reference
     # scale so adacpp coarsens tiny features while keeping large surfaces fine. ADA_STREAM_TESS_
     # ADAPTIVE=0/false forces the fixed-angle path (model_scale 0 => angular_deg governs everything).
-    adaptive = stream_tess_adaptive(default=DEFAULT_STREAM_TESS_ADAPTIVE_NATIVE)
+    adaptive = settings.is_adaptive(DEFAULT_STREAM_TESS_ADAPTIVE_NATIVE)
     model_scale = 0.0
     if adaptive:
         from ada.cadit.step.model_scale import estimate_step_model_scale
@@ -123,9 +164,7 @@ def native_step_to_glb(
     # Opt-in per-face clickable regions (scenes[0].extras face_ranges_node<m>): ADA_STREAM_TESS_FACE_REGIONS=1.
     # Off by default — it bloats the GLB and forces serial face tessellation. Only forward to an adacpp
     # build whose binding accepts it (older extensions would raise on the unknown kwarg).
-    from ada.cad.registry import stream_tess_face_regions
-
-    if stream_tess_face_regions() and "face_regions" in (adacpp.cad.stream_step_to_glb.__doc__ or ""):
+    if settings.face_regions and "face_regions" in (adacpp.cad.stream_step_to_glb.__doc__ or ""):
         glb_kwargs["face_regions"] = True
     # Tessellation track (adacpp's own vocabulary — see adacpp.cad.tess_tracks()). Same __doc__
     # capability probe as above. REFUSING is deliberate when the build predates the parameter: it
@@ -159,19 +198,38 @@ def native_step_to_glb(
     if n < 0:
         raise RuntimeError(f"adacpp native stream_step_to_glb failed for {step_path}")
 
-    logger.info("adacpp-native STEP->GLB: %s solids -> %s", n, glb_path)
-    # Always emit a one-line summary to stdout — captured at the fd level regardless of the ada log
-    # level — so a clean native run positively shows up in the audit Log tab instead of an empty
-    # capture (the worker adds wall-time + peak RSS to the row's metrics separately).
-    print(
-        f"[adacpp-native] {n} solids -> {glb_path} "
-        f"(threads={num_threads}, deflection={deflection}, angular={angular_deg}, meshopt={meshopt}, "
-        f"adaptive={'off' if model_scale <= 0 else f'model_scale={model_scale:.0f}'})",
-        flush=True,
+    logger.info(
+        "adacpp-native STEP->GLB: %s solids -> %s (threads=%s, deflection=%s, angular=%s, meshopt=%s, adaptive=%s)",
+        n,
+        glb_path,
+        num_threads,
+        deflection,
+        angular_deg,
+        meshopt,
+        "off" if model_scale <= 0 else f"model_scale={model_scale:.0f}",
     )
+    total = _count_solid_roots(step_path) if count_skipped else None
+    skipped = None if total is None else max(total - n, 0)
+    if skipped:
+        logger.warning(
+            "adacpp-native STEP->GLB: %d of %d solid(s) in %s were not written to %s",
+            skipped,
+            total,
+            step_path,
+            glb_path,
+        )
     if on_progress is not None:
         on_progress("ready", 1.0)
-    # Native coverage is 100% on the reference assembly (all surface types + BREP_WITH_VOIDS resolved); the binding
-    # returns solids actually written, so skipped is reported 0 here. (A future binding return of the
-    # total-root count would let this report exact skips.)
-    return {"solids": n, "total": n, "skipped": 0}
+    return {"solids": n, "total": total, "skipped": skipped}
+
+
+def _count_solid_roots(step_path) -> int | None:
+    """The solid roots the native reader finds in ``step_path`` (what stream_step_to_glb meshes),
+    or None when they cannot be counted."""
+    try:
+        import adacpp
+
+        return sum(1 for _ in adacpp.cad.StepNgeomStream(str(step_path)))
+    except Exception as exc:  # noqa: BLE001 - the GLB is written; only the audit count is lost
+        logger.warning("adacpp-native STEP->GLB: could not count the solids of %s (%s)", step_path, exc)
+        return None

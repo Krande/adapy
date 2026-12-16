@@ -339,15 +339,22 @@ def _shape_records(assembly, plan=None, schema: str = "IFC4X3_ADD2"):
 _NAMED_SKIPS = 10
 
 
-def native_write_ifc(assembly, out_path: str | pathlib.Path, schema: str = "IFC4X3_ADD2") -> dict:
+def native_write_ifc(
+    assembly, out_path: str | pathlib.Path, schema: str = "IFC4X3_ADD2", *, tolerant: bool = False
+) -> dict:
     """Write ``assembly`` to an IFC file natively. Returns the losslessness audit dict
     (solids_in/out, faces_in/out/dropped, drop_reasons).
 
-    Every product is written or nothing is: one this writer cannot encode, or a solid or face the
-    emitter leaves out, raises :class:`~ada.cadit.ngeom.export.NativeExportUnsupported` and leaves
-    no file at ``out_path`` (an existing one is kept); the ifcopenshell writer writes such a model.
-    It also raises when no shape yields an NGEOM blob and the installed adacpp cannot write a model
-    without products (writer records < 1)."""
+    Every product is written or nothing is: one this writer cannot encode, one the export plan
+    cannot describe, or a solid or face the emitter leaves out, raises
+    :class:`~ada.cadit.ngeom.export.NativeExportUnsupported` and leaves no file at ``out_path`` (an
+    existing one is kept); the ifcopenshell writer writes such a model. It also raises when no shape
+    yields an NGEOM blob and the installed adacpp cannot write a model without products (writer
+    records < 1).
+
+    ``tolerant=True`` writes the model without the products the export plan could not describe
+    instead of refusing it, and lists them in the audit dict's ``plan_skipped``
+    (``[{"name", "reason"}]``)."""
     import adacpp
 
     from ada.base.units import Units
@@ -365,10 +372,17 @@ def native_write_ifc(assembly, out_path: str | pathlib.Path, schema: str = "IFC4
     if not records and writer_records_version() < 1:
         raise NativeExportUnsupported("native IFC writer: no shape yields an NGEOM blob (stored or via solid_geom())")
     if plan.skipped:
+        named = "; ".join(f"{n}: {why}" for n, why in plan.skipped[:_NAMED_SKIPS])
+        more = f" (+{len(plan.skipped) - _NAMED_SKIPS} more)" if len(plan.skipped) > _NAMED_SKIPS else ""
+        if not tolerant:
+            raise NativeExportUnsupported(
+                f"native IFC writer: the export plan cannot describe {len(plan.skipped)} object(s): {named}{more}"
+            )
         logger.warning(
-            "native IFC writer: %d object(s) the export plan cannot describe are left out: %s",
+            "native IFC writer: %d object(s) the export plan cannot describe are left out: %s%s",
             len(plan.skipped),
-            "; ".join(f"{n}: {why}" for n, why in plan.skipped[:_NAMED_SKIPS]),
+            named,
+            more,
         )
 
     unit_scale = 0.001 if assembly.units == Units.MM else 1.0
@@ -401,4 +415,6 @@ def native_write_ifc(assembly, out_path: str | pathlib.Path, schema: str = "IFC4
                 raise NativeExportUnsupported(
                     f"native IFC writer: the emitter left out {stats[key]} {what}: {stats.get('drop_reasons')}"
                 )
+    if plan.skipped:
+        stats["plan_skipped"] = [{"name": n, "reason": why} for n, why in plan.skipped]
     return stats

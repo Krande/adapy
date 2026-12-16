@@ -133,10 +133,19 @@ def export_model(
     name: str = "procedural-model",
     equipment: dict | None = None,
     detailing: str | None = None,
+    on_progress=None,
 ) -> bytes:
     """``doc`` as an ``ifc`` / ``gxml`` / ``gnx`` file (bytes), built by the built-in
-    engine the way the server's export job builds it, minus CAD equipment."""
+    engine the way the server's export job builds it, minus CAD equipment.
+
+    ``on_progress(stage, fraction)`` is told as each step starts (building the model, writing
+    the file, packing the workspace): the browser runs this synchronously, and the page only
+    learns the worker is alive from what it posts."""
     from ada.topo_model.compile import build_procedural_assembly
+
+    def tell(stage: str, fraction: float) -> None:
+        if on_progress is not None:
+            on_progress(stage, fraction)
 
     fmt = (fmt or "").strip().lower()
     if fmt not in MODEL_FORMATS:
@@ -150,10 +159,12 @@ def export_model(
         lod="detail" if fmt == "ifc" else "sim",
         detailing=detailing if fmt == "ifc" else None,
         equipment_resolver=catalog.get,
+        on_progress=on_progress,
     )
     with tempfile.TemporaryDirectory() as d:
         if fmt == "ifc":
             p = os.path.join(d, "model.ifc")
+            tell("Writing IFC", 0.5)
             asm.to_ifc(p, file_obj_only=False)
         else:
             from ada.api.spatial.eq_types import EquipRepr
@@ -165,11 +176,14 @@ def export_model(
                 if isinstance(part, Equipment) and part.eq_repr == EquipRepr.AS_IS:
                     part.eq_repr = EquipRepr.FOOTPRINT_MASS
             p = os.path.join(d, "model.gxml")
+            tell("Writing Genie XML", 0.5)
             asm.to_genie_xml(p, embed_sat=False)
             if fmt == "gnx":
                 from ada.cadit.gxml.write.write_gnx import gnx_from_genie_xml
 
+                tell("Packing Genie workspace", 0.85)
                 p = str(gnx_from_genie_xml(p, os.path.join(d, "model.gnx")))
+        tell("Reading the file", 0.95)
         with open(p, "rb") as fh:
             return fh.read()
 
@@ -184,13 +198,16 @@ def bind_dexpi(dexpi_bytes: bytes, doc, mapping: dict | None = None, source_name
     return _plain({"doc": result.doc, "binding": result.doc["dexpi"]})
 
 
-def run(action: str, payload, data: bytes | None = None):
+def run(action: str, payload, data: bytes | None = None, on_progress=None):
     """One call for the Pyodide worker: ``action`` (one of :data:`ACTIONS`), ``payload``
     (a JSON string or dict: ``doc``, ``engine``, ``name``, ``format``, ``equipment``,
     ``detailing``) and, for ``import_xlsx``, the workbook bytes.
 
     Returns bytes for ``export_xlsx`` / ``export_model`` and a JSON string for
-    ``import_xlsx`` (the document) and ``propose_relocations`` (the proposals)."""
+    ``import_xlsx`` (the document) and ``propose_relocations`` (the proposals).
+
+    ``on_progress(stage, fraction)``: the host's progress callback, told by ``export_model``
+    as each step of a long export starts."""
     opts = json.loads(payload) if isinstance(payload, str) else dict(payload or {})
     name = opts.get("name") or "procedural-model"
     if action == "export_xlsx":
@@ -212,5 +229,6 @@ def run(action: str, payload, data: bytes | None = None):
             name=name,
             equipment=opts.get("equipment"),
             detailing=opts.get("detailing"),
+            on_progress=on_progress,
         )
     raise ValueError(f"unknown procedural io action {action!r} (expected one of {', '.join(ACTIONS)})")

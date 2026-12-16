@@ -29,7 +29,7 @@ from ..subprocess_convert import (
     run_isolated_convert,
 )
 from ..worker.audit import _attach_cpp_profiles, _audit_done, _convert_meta_for
-from ..worker.blobs import _ensure_sif_index
+from ..worker.blobs import _ensure_sif_index, sin_index_files, store_sin_index
 from ..worker.cancel import is_cancelled
 from ..worker.state import _touch_liveness
 from .registry import JobContext, SourceFormatHandler
@@ -198,6 +198,12 @@ async def _run_convert(*, job: Job, ctx: JobContext) -> None:
     async def _cancel_check() -> bool:
         return await is_cancelled(queue, db_pool, job_id)
 
+    # A .sin -> glb conversion opens the source from its stored record index when there is one,
+    # and writes one when it had to scan a remote source (uploaded after the GLB, below).
+    sin_index_in, sin_index_out = await sin_index_files(storage, scope, job, src_path, sin_source_uri)
+    if sin_index_in is not None:
+        convert_meta["sin_index"] = "fetched"
+
     # Run convert() in a forked child. Crash isolation + rusage on
     # exit + per-/proc heartbeat sampling all in one. See
     # subprocess_convert.run_isolated_convert for the rationale.
@@ -212,6 +218,8 @@ async def _run_convert(*, job: Job, ctx: JobContext) -> None:
                 "field": job.field,
                 "options": convert_options or None,
                 "source_uri": sin_source_uri,
+                "sin_index_path": sin_index_in,
+                "sin_index_out": sin_index_out,
             },
             on_progress=_on_progress,
             on_sample=_on_sample,
@@ -353,6 +361,7 @@ async def _run_convert(*, job: Job, ctx: JobContext) -> None:
             convert_meta["upload_ms"] = put_timing.get("upload_ms")
             convert_meta["stored_bytes"] = put_timing.get("stored_bytes")
         await _upload_takeoff_sidecar(storage, scope, job, iresult.out_path)
+        await store_sin_index(storage, scope, job, sin_index_out)
     except Exception as exc:
         logger.exception("worker: upload failed for %s", job.derived_key)
         trace = tb_module.format_exc()

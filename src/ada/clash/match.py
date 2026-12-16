@@ -106,7 +106,10 @@ def bindings_for_spec(
     # angles say: checking the kinds up front keeps the search from exploring a shape that can
     # never bind, which is the common case when many specs are registered.
     wanted_kinds = {c.kind for c in role_criteria if c.kind is not None}
-    present_kinds = {MemberKind.from_ada_type(m) for m in members}
+    present_kinds = {MemberKind.of(m) for m in members}
+    if None in present_kinds:
+        # A member that is no beam or plate (a primitive, a pipe, ...): no spec binds to it.
+        return []
     if wanted_kinds and not wanted_kinds.issubset(present_kinds):
         return []
 

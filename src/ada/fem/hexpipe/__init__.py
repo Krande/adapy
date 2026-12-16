@@ -9,7 +9,8 @@ adjustments (:mod:`.adjust`), case store (:mod:`.store`), geometry builders and 
 (:mod:`.geom`), input reconstruction (:mod:`.input`), cell classifiers (:mod:`.classify`),
 partition rules and scheduler (:mod:`.partition`), conformity (:mod:`.conform`), hex mesher
 (:mod:`.mesh`), end-to-end pipeline (:mod:`.pipeline`), feed/STEP reporting (:mod:`.report`),
-and CLI (:mod:`.cli`).
+CLI (:mod:`.cli`), and plate extraction -- the reverse of the input reconstruction, a solid back
+to PlateSpecs (:mod:`.extract`).
 """
 
 from .config import HexPipeConfig

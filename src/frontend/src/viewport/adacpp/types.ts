@@ -203,6 +203,9 @@ export interface WebRendererApi {
     /** three.js' renderOrder for a transparent or on-top instance; kept by setInstance. Absent on a
      *  module that predates it (it then draws transparent instances in the order they were added). */
     setInstanceRenderOrder?(instance: number, order: number): void;
+    /** Faces of a `DepthOffset` instance: how far, in world units, they come towards the camera at least. Kept by
+     *  setInstance. Absent from a module built before it. */
+    setInstanceDepthReach?(instance: number, reach: number): void;
     instanceMatrix(instance: number): Float32Array;
     // Node animations of a loaded GLB (`LoadGlbOptions.animations`), by the set `loadGlb` returned.
     // `clear()` forgets every set; a call with a set that is gone throws.

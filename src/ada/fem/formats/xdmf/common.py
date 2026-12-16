@@ -2,7 +2,8 @@ import numpy
 
 
 def cell_data_from_raw(cells, cell_data_raw):
-    cs = numpy.cumsum([len(c[1]) for c in cells])[:-1]
+    # meshio's CellBlock was a (type, data) tuple once and is a plain object now: read ``.data``.
+    cs = numpy.cumsum([len(c.data if hasattr(c, "data") else c[1]) for c in cells])[:-1]
     return {name: numpy.split(d, cs) for name, d in cell_data_raw.items()}
 
 

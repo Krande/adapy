@@ -18,8 +18,9 @@ point where the answer is knowable.
 WHAT IT DOES NOT DO. It does not own the track vocabulary — track names come from
 ``adacpp.cad.tess_tracks()`` via the registry, so adding a track stays a change in adacpp
 alone. It does not replace :class:`~ada.cad.registry.CadConfig`: a plan LOWERS to one
-(``to_cad_config``), which is what carries selection into the worker's subprocesses via
-``CadConfig.env()``. The plan is the front door; CadConfig remains the transport.
+(``to_cad_config``), and resolves its tessellation knobs into one ``TessSettings`` value
+(``tess_settings``) that is passed down to the converters and their worker processes. The
+plan is the front door; CadConfig remains the flat config.
 
 VALIDATION IS INTRINSIC. Every capability question is asked, never assumed, and an
 unanswerable plan raises instead of quietly becoming a different plan. This is not
@@ -48,6 +49,8 @@ from ada.cad.registry import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from ada.cad.tess_settings import TessSettings
 
 
 class PlanError(ValueError):
@@ -246,66 +249,34 @@ class ConversionPlan:
             return self._execute_native(source, target_path, on_progress=on_progress)
         return self._execute_python(source, target_path, on_progress=on_progress)
 
+    def tess_settings(self) -> TessSettings:
+        """The tessellation settings this plan runs under: its track, density and the
+        adaptive / face-region choices it pinned, over the environment's defaults."""
+        from ada.cad.tess_settings import TessSettings
+
+        settings = TessSettings.resolve(self.to_cad_config(), face_regions=bool(self.tessellator.face_regions))
+        if self.tessellator.adaptive is not None:
+            settings = settings.replace(adaptive=bool(self.tessellator.adaptive))
+        return settings
+
     def _execute_native(self, source, target_path, *, on_progress) -> dict:
         from ada.cadit.step.native_step_to_glb import native_step_to_glb
 
         track = self.tessellator.resolved
-        with _tess_env(self.tessellator):
-            return native_step_to_glb(
-                source,
-                target_path,
-                deflection=self.tessellator.deflection,
-                angular_deg=self.tessellator.angular_deg,
-                num_threads=self.serializer.threads,
-                meshopt=self.serializer.meshopt,
-                on_progress=on_progress,
-                # adacpp's own token ("cdt"), not the registry's namespaced name ("adacpp:cdt").
-                pipeline=track.pipeline if track else None,
-            )
+        return native_step_to_glb(
+            source,
+            target_path,
+            deflection=self.tessellator.deflection,
+            angular_deg=self.tessellator.angular_deg,
+            num_threads=self.serializer.threads,
+            meshopt=self.serializer.meshopt,
+            on_progress=on_progress,
+            # adacpp's own token ("cdt"), not the registry's namespaced name ("adacpp:cdt").
+            pipeline=track.pipeline if track else None,
+            settings=self.tess_settings(),
+        )
 
     def _execute_python(self, source, target_path, *, on_progress) -> dict:
         from ada.cadit.step.stream_to_glb import stream_step_to_glb
 
-        with _tess_env(self.tessellator):
-            return stream_step_to_glb(
-                source,
-                target_path,
-                on_progress=on_progress,
-                cad_config=self.to_cad_config(),
-            )
-
-
-class _tess_env:
-    """Apply the tessellator knobs that ONLY travel by environment, and restore them after.
-
-    ``adaptive`` and ``face_regions`` are read from env deep inside both paths (and inherited by
-    the Python path's subprocess pool) rather than passed down as arguments, so a plan that pinned
-    them has no other way to say so. Scoped rather than set-and-forget: a plan must not leak its
-    choices into the next conversion in the same process.
-    """
-
-    def __init__(self, tess: Tessellator):
-        self._tess = tess
-        self._saved: dict[str, str | None] = {}
-
-    def __enter__(self):
-        import os
-
-        env: dict[str, str] = {}
-        if self._tess.adaptive is not None:
-            env["ADA_STREAM_TESS_ADAPTIVE"] = "1" if self._tess.adaptive else "0"
-        if self._tess.face_regions:
-            env["ADA_STREAM_TESS_FACE_REGIONS"] = "1"
-        self._saved = {k: os.environ.get(k) for k in env}
-        os.environ.update(env)
-        return self
-
-    def __exit__(self, *exc):
-        import os
-
-        for k, v in self._saved.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-        return False
+        return stream_step_to_glb(source, target_path, on_progress=on_progress, settings=self.tess_settings())

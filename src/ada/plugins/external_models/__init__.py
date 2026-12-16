@@ -8,9 +8,11 @@ TWO THINGS LIVE HERE, and keeping them apart is the design:
    Any plugin — in-tree or out — registers with
    :func:`register_external_model_provider` and gets no special treatment.
 
-2. **The built-in ``demo`` provider** (:mod:`.catalog`). An object-store
+2. **The built-in ``object-store`` provider** (:mod:`.catalog`). An object-store
    catalogue, two levels deep: a bucket prefix is a collection, each object
-   under it is a loadable model. Defaults to a no-network stub.
+   under it is a loadable model. Opt-in: :func:`register` adds it only when
+   ``ADA_EXTERNAL_MODELS_CATALOG`` is set (``stub`` for the no-network fixture,
+   ``s3`` for a bucket), so a plain install lists no providers.
 
 Why the split matters: a consumer — a models dropdown, or another plugin's
 panel — asks for a provider by id and calls the same three methods either way.
@@ -18,13 +20,19 @@ Swapping one catalogue for another is a deployment change, not a code change at
 the call site. If a consumer ever needs to know which provider it is talking to
 in order to work, this abstraction has failed.
 
-Discovery: list ``ada.plugins.external_models`` in ``ADA_WORKER_PRELOAD``, or
-call :func:`register` directly. Importing this module does NOT auto-register —
-an import side effect that mutates a global registry is exactly the surprise
-the preload list exists to make explicit.
+Discovery: the package declares an ``ada.plugins`` entry point
+(``external-models = "ada.plugins.external_models:register"``), so
+:func:`ada.plugins.discover_plugins` registers the plugin backend at worker / API
+startup with nothing preloaded -- and the built-in provider only where
+``ADA_EXTERNAL_MODELS_CATALOG`` asks for it. Calling :func:`register` yourself (from a preload module) is
+still fine: it is idempotent. Importing this module does NOT auto-register — an
+import side effect that mutates a global registry is exactly the surprise the
+explicit register() exists to avoid.
 """
 
 from __future__ import annotations
+
+import os
 
 from ada.plugins import register_plugin_backend
 from ada.plugins.external_models.catalog import (
@@ -85,8 +93,19 @@ def register_demo_provider() -> None:
     """Register only the built-in object-store provider.
 
     Separate from :func:`register` so a deployment can host the vendor provider
-    alone — the API is useful with zero built-in providers.
+    alone — the API is useful with zero built-in providers. Calling it directly
+    registers the provider unconditionally (``ADA_EXTERNAL_MODELS_CATALOG``
+    unset then means the no-network stub catalogue).
+
+    Idempotent, and never replaces a provider a deployment registered under the
+    same id itself: :func:`register` runs from the ``ada.plugins`` entry point
+    after any preload, and must not undo what the preload chose.
     """
+    from ada.plugins.external_models.providers import _PROVIDERS
+
+    existing = _PROVIDERS.get(OBJECT_STORE_PROVIDER_ID)
+    if existing is not None and existing[1] is not demo_catalog_from_env:
+        return
     register_external_model_provider(
         OBJECT_STORE_PROVIDER_ID,
         demo_catalog_from_env,
@@ -95,11 +114,21 @@ def register_demo_provider() -> None:
 
 
 def register() -> None:
-    """Register the backend plugin spec and the built-in ``demo`` provider.
+    """Register the backend plugin spec, and the built-in object-store provider when
+    ``ADA_EXTERNAL_MODELS_CATALOG`` is set (any non-empty value, ``stub`` included).
+
+    The provider is opt-in so a plain install (a local ``ada serve`` with no
+    configuration) offers no fixture catalogue as if it were real models. With no
+    provider the plugin still works: ``list_providers`` returns ``[]`` and any
+    other action names the (empty) set of registered providers in its error.
 
     Registers through :func:`ada.plugins.register_plugin_backend` like any
     third-party plugin rather than being special-cased. If that ever stops being
     true, the plugin contract has grown a shortcut core should not have.
+
+    Idempotent: it is the ``ada.plugins`` entry point, and deployments also call
+    it from their preload, so it routinely runs twice in one process. The spec is
+    replaced by an identical one and the provider registration is a no-op.
     """
     register_plugin_backend(
         PLUGIN_ID,
@@ -109,4 +138,5 @@ def register() -> None:
         worker_capability=WORKER_CAPABILITY,
         job_entrypoint="ada.plugins.external_models.adapy_plugin:run_job",
     )
-    register_demo_provider()
+    if (os.environ.get("ADA_EXTERNAL_MODELS_CATALOG") or "").strip():
+        register_demo_provider()

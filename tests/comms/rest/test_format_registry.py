@@ -58,6 +58,8 @@ CHAIN_KINDS = [
     ("geometry_compare", True),
     # Synthetic: a simulation provider's run; its inputs are named by the run record.
     ("simulation_run", True),
+    # Synthetic: an audit issue's debug bundle, built from audit rows and uploaded to the forge.
+    ("issue_bundle", True),
     ("utility", False),
     ("fea_artefacts", False),
     ("fea_meta", False),
@@ -113,10 +115,10 @@ def test_every_chain_kind_resolves_to_its_own_handler(kind, synthetic):
     assert handler.needs_source is (not synthetic)
     # The cache-exempt kinds: equipment_bbox's output is a DB side-effect, not the blob, a
     # clash_contacts annotate job's derived key is the run it rewrites, and a simulation_run's is
-    # the run record, which exists before the run starts; an FEA object's export is asked for again
-    # when the object changes under the same key.
+    # the run record, which exists before the run starts; an issue bundle's output is a forge upload;
+    # an FEA object's export is asked for again when the object changes under the same key.
     assert handler.skip_cached_short_circuit is (
-        kind in ("equipment_bbox", "clash_contacts", "simulation_run", "fea_object_export")
+        kind in ("equipment_bbox", "clash_contacts", "simulation_run", "issue_bundle", "fea_object_export")
     )
 
 

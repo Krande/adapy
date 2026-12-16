@@ -23,7 +23,7 @@ from ada.config import logger
 
 from .. import auth as auth_module
 from .. import db as db_module
-from .. import pending_uploads
+from .. import failure_capture, pending_uploads
 from ..auth import User
 from ..job_transport import JobRequest, SubmittedJob
 from ..plugin_access import gates_for, read_bindings, require_plugin_access
@@ -332,6 +332,9 @@ async def api_job_status_report(
         )
         return JSONResponse({"job_id": job_id, "recorded": True, "status": status})
 
+    # A worker without a database reports here instead of patching the row itself, so its
+    # failures are captured here too -- the same hook as the worker's own path.
+    failure_key = await failure_capture.capture_if_failed(ctx.storage, pool, db_module, job_id, status)
     await db_module.update_audit_by_job(
         pool,
         job_id=job_id,
@@ -345,6 +348,7 @@ async def api_job_status_report(
         read_bytes=_int("read_bytes"),
         write_bytes=_int("write_bytes"),
         worker_image_tag=_text("worker_image_tag", 200),
+        failure_key=failure_key,
     )
     return JSONResponse({"job_id": job_id, "recorded": True, "status": status})
 

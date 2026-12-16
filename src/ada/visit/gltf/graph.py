@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ada.core.guid import create_guid
 from ada.visit.gltf.meshes import GroupReference, MergedMesh, MeshRef
@@ -22,6 +22,11 @@ class GraphStore:
     #: it is stored, emitted and compared, never parsed or interpreted (see
     #: :attr:`GraphNode.stable_key`).
     key_domain: str | None = None
+    #: Leaf nodes held as arrays, not as a :class:`GraphNode` each (see :class:`GraphNodeBlock`):
+    #: the elements and nodes of a FE mesh, which may number millions.
+    node_blocks: list[GraphNodeBlock] = field(default_factory=list, repr=False)
+    #: Node ids handed out by :meth:`reserve_node_ids` (for ``node_blocks``).
+    reserved_ids: int = field(default=0, repr=False)
 
     def __post_init__(self):
         self.num_meshes = sum(len(n.mesh_indices) for n in self.nodes.values())
@@ -48,28 +53,58 @@ class GraphStore:
         """
         from ada.visit.gltf.store import create_id_sequence
 
-        meta = dict()
         node_keys: dict[str | int, str] = {}
-        for n in self.nodes.values().__reversed__():
-            if n.parent is not None:
-                p_id = n.parent.node_id
-                n_name = n.name
-            else:
-                p_id = "*"
-                n_name = n.name + suffix
-            meta[n.node_id] = (n_name, p_id)
+        for n in self.nodes.values():
             if n.stable_key is not None:
                 node_keys[n.node_id] = n.stable_key
+        meta = self._hierarchy(suffix)
 
         data = {"id_hierarchy": meta}
         if node_keys:
-            data["node_keys"] = node_keys
+            data["node_keys"] = dict(reversed(node_keys.items()))
             if self.key_domain is not None:
                 data["node_key_domain"] = self.key_domain
         for buffer_id, merged_mesh in self.merged_meshes.items():
             data[f"draw_ranges_node{buffer_id}"] = create_id_sequence(self, merged_mesh)
 
         return data
+
+    def _hierarchy(self, suffix: str) -> dict[str, tuple[str, str]]:
+        """``{node_id: (name, parent_id)}``, last node first (by id when there are node blocks)."""
+        meta = dict()
+        if not self.node_blocks:
+            for n in self.nodes.values().__reversed__():
+                meta[n.node_id] = self._entry(n, suffix)
+            return meta
+
+        import numpy as np
+
+        # Every node, the GraphNodes and the blocks' alike, in falling id order: the order the
+        # GraphNodes alone are in when each one is added with the next id.
+        nodes = list(self.nodes.values())
+        ids = [np.asarray([int(n.node_id) for n in nodes], dtype=np.int64)]
+        ids += [b.node_ids for b in self.node_blocks]
+        sources = np.repeat(np.arange(len(ids)), [x.size for x in ids])
+        positions = np.concatenate([np.arange(x.size) for x in ids])
+        order = np.argsort(-np.concatenate(ids), kind="stable")
+        sources, positions = sources[order].tolist(), positions[order].tolist()
+        del ids, order
+        names = [None] + [b.names() for b in self.node_blocks]
+        parents = [None] + [b.parent.node_id for b in self.node_blocks]
+        block_ids = [None] + [b.node_ids for b in self.node_blocks]
+        for src, k in zip(sources, positions):
+            if src == 0:
+                n = nodes[k]
+                meta[n.node_id] = self._entry(n, suffix)
+            else:
+                meta[str(int(block_ids[src][k]))] = (names[src][k], parents[src])
+        return meta
+
+    @staticmethod
+    def _entry(n: GraphNode, suffix: str) -> tuple[str, str]:
+        if n.parent is not None:
+            return n.name, n.parent.node_id
+        return n.name + suffix, "*"
 
     def assign_stable_keys_from_hash(self, domain: str, overwrite: bool = False) -> int:
         """Opt in to using each node's ``hash`` (the object guid) as its stable key.
@@ -99,6 +134,18 @@ class GraphStore:
         self.hash_map[node.hash] = node
 
         return node
+
+    def reserve_node_ids(self, count: int) -> int:
+        """Hand out ``count`` node ids, the next ``count`` :meth:`next_node_id` would give, for
+        nodes of a :class:`GraphNodeBlock`; return the first."""
+        start = self.next_node_id()
+        self.reserved_ids += int(count)
+        return start
+
+    def add_node_block(self, block: GraphNodeBlock) -> GraphNodeBlock:
+        """Add leaf nodes held as arrays (their ids from :meth:`reserve_node_ids`)."""
+        self.node_blocks.append(block)
+        return block
 
     def add_merged_mesh(self, buffer_id: int, merged_mesh: MergedMesh):
         self.merged_meshes[buffer_id] = merged_mesh
@@ -150,7 +197,7 @@ class GraphStore:
         return n
 
     def next_node_id(self):
-        return len(self.nodes.keys())
+        return len(self.nodes.keys()) + self.reserved_ids
 
     def next_buffer_id(self):
         return len(self.merged_meshes.keys())
@@ -203,6 +250,46 @@ class GraphStore:
 
     def __repr__(self):
         return f"GraphStore({self.top_level}, nodes={len(self.nodes)}, meshes={self.num_meshes})"
+
+
+@dataclass
+class GraphNodeBlock:
+    """Leaf nodes under one parent, held as arrays rather than a :class:`GraphNode` each.
+
+    Node ``node_ids[k]`` is named ``f"{prefix}{labels[k]}"``. It has no children, no mesh,
+    no guid and no stable key -- what the elements and nodes of a FE mesh are in the scene
+    hierarchy, where a GraphNode (and a new guid) for each of millions of them cost more
+    than the mesh itself.
+    """
+
+    prefix: str
+    labels: Any
+    node_ids: Any
+    parent: GraphNode
+
+    def __len__(self) -> int:
+        return len(self.node_ids)
+
+    def names(self) -> list[str]:
+        import numpy as np
+
+        labels = np.asarray(self.labels)
+        values = labels.tolist() if labels.dtype.kind in "iub" else labels
+        return [f"{self.prefix}{x}" for x in values]
+
+
+@dataclass
+class GroupRanges:
+    """Draw ranges of many nodes as arrays: ``node_ids[k]`` draws ``lengths[k]`` indices from
+    ``starts[k]``. What a list of :class:`~ada.visit.gltf.meshes.GroupReference` says, for the
+    elements of a FE mesh, without an object each."""
+
+    node_ids: Any
+    starts: Any
+    lengths: Any
+
+    def __len__(self) -> int:
+        return len(self.node_ids)
 
 
 @dataclass

@@ -333,3 +333,25 @@ def test_check_and_export_off_the_main_thread(tmp_path, monkeypatch):
     assert not errors, errors
     assert results["export/check"].json()["bodies"] == 2 == results["direct"]["bodies"]
     assert len(_bodies(results["export?format=step"].content)) == 2
+
+
+def test_header_rewrite_is_linear_on_a_run_of_quotes():
+    """The ``FILE_DESCRIPTION`` pattern splits every input one way: a description opened and never
+    closed, full of quotes (the shape that backtracked exponentially), returns at once, unchanged."""
+    import time
+
+    from ada.comms.rest.partition_export import _header
+
+    hostile = "FILE_DESCRIPTION((" + "''" * 20_000 + "x"
+    t0 = time.perf_counter()
+    assert _header(hostile, "a.stp", "d") == hostile
+    assert time.perf_counter() - t0 < 1.0
+
+
+def test_header_rewrite_keeps_escaped_quotes_and_parentheses_in_strings():
+    from ada.comms.rest.partition_export import _header
+
+    text = "HEADER;\nFILE_DESCRIPTION(('it''s (a) test','x;y'),'2;1');\nFILE_NAME('old''name','2020',(''),(''),'','','');\n"
+    out = _header(text, "new.stp", "fresh")
+    assert "FILE_DESCRIPTION(('fresh'),'2;1');" in out
+    assert "FILE_NAME('new.stp','2020'" in out

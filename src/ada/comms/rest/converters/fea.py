@@ -82,6 +82,8 @@ def _via_fea_result(
     step: int | None = None,
     field: str | None = None,
     source_uri: str | None = None,
+    sin_index_path: str | pathlib.Path | None = None,
+    sin_index_out: str | pathlib.Path | None = None,
 ) -> bytes:
     """Sesam SIF / SIN result deck → GLB tessellated visualisation.
 
@@ -97,39 +99,22 @@ def _via_fea_result(
     ``open_sin`` reads pages of it straight from object storage, so a
     multi-GB deck is never downloaded in full and ``src_path`` may be an
     empty stub. The suffix routing still keys off ``src_path``.
+
+    The SIN is opened once: the step and field are picked from the open
+    file and the step is read from it. ``sin_index_path`` (SIN only): a
+    local copy of the source's record index (``fea.sin_index.bin``); the
+    file is opened from it without walking its pointer tables, or scanned
+    when it is not this source's. ``sin_index_out``: where to write the
+    index when the file was scanned from ``source_uri`` (a remote read),
+    so the next read can skip the scan; a failure to write it is logged,
+    never a failed conversion.
     """
     if target_format != "glb":
         raise UnsupportedFormat(f"Sesam results can only target glb, got {target_format!r}")
 
     on_progress("parsing", 0.10)
     is_sin = src_path.suffix.lower() == ".sin"
-    if is_sin:
-        from ada.fem.formats.sesam.results.read_sin import (
-            read_sin_file,
-            read_sin_metadata,
-        )
-
-        # ``open_sin`` routes by scheme, so a presigned URI reads pages of
-        # the deck straight from object storage instead of a local copy.
-        sin_src = source_uri or str(src_path)
-        # When the caller didn't pick a step, use the cheap metadata
-        # path to pick one — avoids materialising every step's records
-        # just to throw them away (a hundreds-of-modes eigen deck
-        # would blow the 4 GiB worker budget). Then load only that
-        # step.
-        if step is None or field is None:
-            meta = read_sin_metadata(sin_src)
-            if not meta.fields or not meta.steps:
-                raise UnsupportedFormat(f"SIN {src_path.name} has no RV* result fields")
-            if step is None:
-                step = meta.steps[0]
-            if field is None:
-                # Map SIN type name → FEAResult field name. read_sin
-                # exposes the SIN names verbatim; the downstream
-                # display layer remaps them.
-                field = meta.fields[0]
-        result = read_sin_file(sin_src, step=int(step))
-    else:
+    if not is_sin:
         from ada.fem.formats.sesam.results.read_sif import read_sif_file
 
         # Bound peak RSS to one step the way the SIN path does: load only the
@@ -138,7 +123,32 @@ def _via_fea_result(
         # render only colours one (step, field); a 20-mode eigen SIF that used
         # to hit multi-GB now stays at one step's footprint.
         result = read_sif_file(str(src_path), step=(int(step) if step is not None else "first"))
+        return _glb_of(result, step, field, False, on_progress)
 
+    # ``open_sin`` routes by scheme, so a presigned URI reads pages of
+    # the deck straight from object storage instead of a local copy.
+    sin_src = source_uri or str(src_path)
+    read = _read_sin_case(
+        sin_src,
+        src_path.name,
+        step,
+        field,
+        index_path=sin_index_path,
+        index_out=sin_index_out if source_uri else None,
+    )
+    try:
+        glb = _glb_of(read.result, read.step, read.field, True, on_progress)
+    except BaseException:
+        read.sin.close()
+        raise
+    # The index, when one is to be written, only once the result and its GLB are gone: the
+    # peak is the larger of the two, not their sum.
+    read.finish()
+    return glb
+
+
+def _glb_of(result: "FEAResult", step, field, is_sin: bool, on_progress: ProgressFn) -> bytes:
+    """The GLB of ``result``'s ``(step, field)`` -- the first pair when either is None."""
     on_progress("selecting-field", 0.50)
     if step is None or field is None:
         step, field = _pick_default_step_field(result)
@@ -168,6 +178,157 @@ def _via_fea_result(
     finally:
         try:
             out_path.unlink()
+        except OSError:
+            pass
+
+
+class _SinCaseRead:
+    """One step of a SIN read from an open file. The file is closed already, unless its record
+    index is still to be written (``index_out``): then it stays open until :meth:`finish`."""
+
+    def __init__(self, sin, result, step, field, index_out: "pathlib.Path | None", identity=None) -> None:
+        self.sin = sin
+        self.result = result
+        self.step = step
+        self.field = field
+        self._index_out = index_out
+        self._identity = identity
+
+    def finish(self) -> None:
+        """Drop the result, write the record index when one is to be written, close the file."""
+        self.result = None
+        try:
+            if self._index_out is not None:
+                import gc
+
+                gc.collect()  # the result's fields and mesh refer to one another
+                _write_sin_index(self.sin, self._index_out, identity=self._identity)
+        finally:
+            self.sin.close()
+
+
+def _drop_cached_pages(source, keep: "list[tuple[int, int]]") -> None:
+    """Let go of the pages a range source keeps (up to its resident cap) but those holding the
+    byte ranges ``keep``: an open file held on to for its index needs no others (the index is
+    built from what the read kept), and the GLB is made meanwhile."""
+    cache = getattr(source, "_cache", None)
+    bits = getattr(source, "page_bits", None)
+    if cache is None or bits is None:
+        return
+    wanted = {pg for lo, hi in keep for pg in range(lo >> bits, ((hi - 1) >> bits) + 1)}
+    for pg in [pg for pg in cache if pg not in wanted]:
+        del cache[pg]
+
+
+def _indexable(sin) -> bool:
+    """Whether ``sin``'s index can be built from what its read decoded. Indexing describes every
+    superelement: one this read did not decode would be decoded for the index alone -- on a range
+    source another pass over its pointer tables, fetched, and its tables held. A bake of the
+    source writes the index instead."""
+    from ada.config import logger
+
+    undecoded = [ir for ir, b in sin.super_element_refs if sin._is_ptab(b) and ir not in sin.super_elements]
+    if undecoded:
+        logger.info(
+            "SIN record index not written: superelement(s) %s were not read by this conversion; "
+            "a bake of the source writes it",
+            ", ".join(str(i) for i in undecoded),
+        )
+    return not undecoded
+
+
+def _read_sin_case(
+    sin_src: str,
+    name: str,
+    step: int | None,
+    field: str | None,
+    *,
+    index_path: "str | pathlib.Path | None" = None,
+    index_out: "str | pathlib.Path | None" = None,
+) -> _SinCaseRead:
+    """One step of a SIN, from ONE open of it, which is left open (see :class:`_SinCaseRead`).
+
+    When the caller didn't pick a step, the cheap metadata of the open file picks one --
+    avoids materialising every step's records just to throw them away (a hundreds-of-modes
+    eigen deck would blow the 4 GiB worker budget). Then only that step is read, from the same
+    open file: opening it again would walk its pointer tables again, which over a range source
+    is most of the file. The first case's records are kept as the open passes them, so the
+    usual pick (the first step) fetches nothing more.
+
+    ``index_out`` is kept for :meth:`_SinCaseRead.finish` only when the file was scanned (not
+    opened from an index)."""
+    from ada.fem.formats.sesam.results.read_sin import _read_streamed, sin_metadata
+    from ada.fem.formats.sesam.results.sin_index import (
+        IndexMismatch,
+        open_sin_once,
+        read_index,
+    )
+
+    index = None
+    if index_path is not None:
+        try:
+            index = read_index(pathlib.Path(index_path).read_bytes())
+        except (OSError, IndexMismatch) as why:
+            from ada.config import logger
+
+            logger.warning("SIN record index not used (%s); scanning the source", why)
+    sin, from_index = open_sin_once(sin_src, index=index, prefetch_case="first")
+    # The open file holds what it took from the index; the index's own bytes are not needed.
+    del index
+    try:
+        if step is None or field is None:
+            meta = sin_metadata(sin)
+            if not meta.fields or not meta.steps:
+                raise UnsupportedFormat(f"SIN {name} has no RV* result fields")
+            if step is None:
+                step = meta.steps[0]
+            if field is None:
+                # Map SIN type name → FEAResult field name. read_sin
+                # exposes the SIN names verbatim; the downstream
+                # display layer remaps them.
+                field = meta.fields[0]
+        out = pathlib.Path(index_out) if index_out is not None and not from_index else None
+        # Kept open past the read only to be indexed (after the GLB, see _SinCaseRead): a file
+        # held open keeps its tables and cached pages while the GLB is made.
+        result = _read_streamed(sin, int(step), 0.0, None, close=out is None)
+        identity = None
+        if out is not None:
+            if _indexable(sin):
+                from ada.fem.formats.sesam.results.sin_index import source_identity
+
+                identity = source_identity(sin.source)  # its first and last pages are cached now
+                # Indexing reads each superelement's PTAB preamble again: keep those pages only.
+                ptabs = [(b, b + 12 + 6 * 8 + 4) for _, b in sin.super_element_refs]
+                _drop_cached_pages(sin.source, ptabs)
+            else:
+                out = None
+                sin.close()
+    except BaseException:
+        sin.close()
+        raise
+    return _SinCaseRead(sin, result, step, field, out, identity)
+
+
+def _write_sin_index(sin, out: pathlib.Path, *, identity: "dict | None" = None) -> None:
+    """``sin``'s record index at ``out``, from what its open read (no byte of the source is
+    read again). An index is an optimisation for later reads: one that cannot be built or
+    written is logged and the conversion goes on."""
+    from ada.config import logger
+    from ada.fem.formats.sesam.results.sin_index import build_index
+
+    if not _indexable(sin):
+        return
+    # The first case's records, kept by the open for the read just done, are not in the index.
+    for blocks in sin.super_elements.values():
+        for block in blocks.values():
+            if getattr(block, "_case_cache", None) is not None:
+                block._case_cache = None
+    try:
+        out.write_bytes(build_index(sin, identity=identity))
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.warning("SIN record index not written", exc_info=True)
+        try:
+            out.unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -261,13 +422,11 @@ def _via_fea_to_fem(
       single self-contained deck — running Abaqus on the download
       doesn't need the sibling files.
     * **.fem** (Sesam) — single-file deck; bytes are returned as-is.
-    * **.med** (Code_Aster) — the writer emits ``name.med`` (mesh +
-      groups) plus ``name.comm`` (analysis-spec template) and a
-      ``.adapy_fem.json`` sidecar. We return only the ``.med`` here;
-      the ``.comm`` is template-driven and would round-trip a stub
-      analysis the user didn't ask for. Honest mesh-export
-      semantics; full multi-file deck packaging would be a separate
-      zip-output target.
+    * **.med** (Code_Aster) — the mesh and its groups only. The
+      ``.comm`` beside it (the analysis) is not written: the user
+      didn't ask for one, and it refuses steps Code_Aster can't run.
+      Honest mesh-export semantics; full multi-file deck packaging
+      would be a separate zip-output target.
     """
 
     # Shared with the WASM path (ada.cadit.wasm_convert) — the deck-rewrite
@@ -320,7 +479,18 @@ _FEM_TARGET_TO_FORMAT: dict[str, str] = {
 def _register_fea_result_to_glb() -> None:
     for ext in _FEA_RESULT_EXTS:
 
-        def _h(src, on_progress, *, _ext=ext, step=None, field=None, source_uri=None, **_kw):
+        def _h(
+            src,
+            on_progress,
+            *,
+            _ext=ext,
+            step=None,
+            field=None,
+            source_uri=None,
+            sin_index_path=None,
+            sin_index_out=None,
+            **_kw,
+        ):
             return _via_fea_result(
                 src,
                 "glb",
@@ -328,6 +498,8 @@ def _register_fea_result_to_glb() -> None:
                 step=step,
                 field=field,
                 source_uri=source_uri,
+                sin_index_path=sin_index_path,
+                sin_index_out=sin_index_out,
             )
 
         ConverterRegistry.register(ext, "glb", _h)
@@ -365,9 +537,8 @@ def _fea_to_fea(src, on_progress, *, source_ext, target_ext, **_):
     failure mode is informative and silently degrading would hide
     real adapy regressions.
 
-    Code_Aster output is the ``.med`` (mesh + groups) only; the
-    matching ``.comm`` analysis-spec template is dropped (see
-    :func:`_via_fea_to_fem` for the rationale).
+    Code_Aster output is the ``.med`` (mesh + groups) only, without
+    the ``.comm`` (see :func:`_via_fea_to_fem` for the rationale).
     """
 
     return _via_fea_to_fem(src, source_ext, target_ext, on_progress)

@@ -8,7 +8,9 @@
 
 import React from "react";
 
+import {activeShellMode} from "@/layout/shellModes";
 import {runtime} from "@/runtime/config";
+import {useBuilderOpenViewStore} from "@/state/builderOpenViewStore";
 import {useCellBuilderStore} from "@/state/cellBuilderStore";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {followerUrl} from "@/utils/cellbuilder/proceduralChannel";
@@ -18,6 +20,7 @@ import {IconOverlaySection} from "./IconOverlaySection";
 export const ViewTab: React.FC = () => {
   const s = useCellBuilderStore();
   const readOnly = isReadOnly(s);
+  const openSideBySide = useBuilderOpenViewStore((v) => v.sideBySide);
   const compileState = s.compileJob;
   const compileBusy =
     compileState != null &&
@@ -95,6 +98,20 @@ export const ViewTab: React.FC = () => {
         />
         Side-by-side (result beside topology)
       </label>
+      {activeShellMode() === null && (
+        <label
+          className="inline-flex items-center gap-1 text-gray-300 cursor-pointer"
+          title="Open a model side by side, so a compile shows the simulation model beside the topology it came from. Off: a model opens with its topology on its own and the compiled model takes its place."
+        >
+          <input
+            type="checkbox"
+            className="accent-blue-600"
+            checked={openSideBySide}
+            onChange={(e) => useBuilderOpenViewStore.getState().setSideBySide(e.target.checked)}
+          />
+          Open models side by side
+        </label>
+      )}
       {/* Needs `active.modelId` (the follower fetches that model's builds), so
           it is gated on `readOnly` as well as on the file:// origin -- the
           non-null assertion below is only safe because both keep it

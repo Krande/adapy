@@ -6,7 +6,7 @@ import numpy as np
 
 from ada.config import logger
 from ada.visit.colors import Color, color_dict
-from ada.visit.gltf.graph import GraphNode, GraphStore
+from ada.visit.gltf.graph import GraphNode, GraphStore, GroupRanges
 from ada.visit.gltf.meshes import MergedMesh, MeshStore, MeshType
 from ada.visit.utils import m4x4_z_up_rot
 
@@ -26,7 +26,6 @@ def merged_mesh_to_trimesh_scene(
     # never builds a trimesh scene.
     import trimesh
     import trimesh.visual
-    from trimesh.path.entities import Line
 
     vertices = merged_mesh.position.reshape(int(len(merged_mesh.position) / 3), 3)
     if merged_mesh.type == MeshType.TRIANGLES:
@@ -63,26 +62,19 @@ def merged_mesh_to_trimesh_scene(
             if len(nrm) > 0 and len(nrm) == len(mesh.vertices):
                 mesh.vertex_normals = nrm
     elif merged_mesh.type == MeshType.LINES:
-        entities = [Line(x) for x in merged_mesh.indices.reshape(int(len(merged_mesh.indices) / 2), 2)]
-        mesh = trimesh.path.Path3D(entities=entities, vertices=vertices, process=False)
+        segments = np.asarray(merged_mesh.indices).reshape(int(len(merged_mesh.indices) / 2), 2)
+        # The segments as one index array: a Line entity each (what trimesh's Path3D holds) is
+        # made only if something reads them -- see LineSegmentsPath3D.
+        mesh = line_segments_path_class()(segments, vertices)
         # Convert the tuple to a numpy array and reshape it to have one row and X columns
         t_array = np.array(pbr_mat.rgb255).reshape(1, -1)
         result = np.tile(t_array, (len(vertices), 1))
         mesh.visual = trimesh.visual.ColorVisuals(mesh=mesh, vertex_colors=result)
-        # Build expanded edge vertex mapping (per GL_LINES vertex order)
-        # For Line entities, each entity has two endpoints; the exported sequence
-        # is simply [i0, i1] per entity, stacked in order.
-        expanded = []
-        try:
-            edge_pairs = merged_mesh.indices.reshape(int(len(merged_mesh.indices) / 2), 2)
-            for i, j in edge_pairs:
-                expanded.append(int(i))
-                expanded.append(int(j))
-        except Exception:
-            expanded = []
-        if graph_store is not None and len(expanded) > 0:
+        # Expanded edge vertex mapping (per GL_LINES vertex order): each segment's two
+        # endpoints, stacked in order.
+        if graph_store is not None and segments.size > 0:
             # Store mapping keyed by buffer_id so the animation builder can retrieve it
-            graph_store.add_edge_mapping(buffer_id, expanded)
+            graph_store.add_edge_mapping(buffer_id, segments.reshape(-1).astype(np.int64))
     elif merged_mesh.type == MeshType.POINTS:
         mesh = trimesh.points.PointCloud(vertices=vertices)
     else:
@@ -111,10 +103,80 @@ def merged_mesh_to_trimesh_scene(
     )
 
 
+_LINE_SEGMENTS_CLASS = None
+
+
+def line_segments_path_class():
+    """:class:`LineSegmentsPath3D` (made on first use: trimesh is imported on use here)."""
+    global _LINE_SEGMENTS_CLASS, LineSegmentsPath3D
+    if _LINE_SEGMENTS_CLASS is not None:
+        return _LINE_SEGMENTS_CLASS
+
+    from trimesh import caching
+    from trimesh.path import Path3D
+    from trimesh.path.entities import Line
+
+    class LineSegmentsPath3D(Path3D):
+        """A trimesh ``Path3D`` of straight segments ``vertices[segments[k]]``, held as the
+        ``(n, 2)`` index array.
+
+        trimesh holds a path as one ``Line`` entity per segment: for the edges of a FE mesh,
+        millions of Python objects, more memory than the mesh. This makes them only when
+        something reads ``entities`` (an OBJ export, a copy), and is then the Path3D it was.
+        The GLB writer (:meth:`~ada.visit.scene_converter.SceneConverter.build_glb`) writes the
+        segments straight from the array, never asking.
+        """
+
+        def __init__(self, segments=None, vertices=None, **kwargs):
+            self._segments = None
+            kwargs.setdefault("process", False)
+            super().__init__(entities=None, vertices=vertices, **kwargs)
+            if segments is not None:
+                self._segments = np.asarray(segments).reshape(-1, 2)
+
+        @property
+        def segments(self) -> np.ndarray | None:
+            """The ``(n, 2)`` vertex indices of the segments, None once ``entities`` was read."""
+            return self._segments
+
+        @property
+        def entities(self):
+            if self._segments is not None:
+                segments, self._segments = self._segments, None
+                Path3D.entities.fset(self, [Line(x) for x in segments])
+            return Path3D.entities.fget(self)
+
+        @entities.setter
+        def entities(self, values):
+            self._segments = None
+            Path3D.entities.fset(self, values)
+
+        def __hash__(self):
+            if self._segments is None:
+                return super().__hash__()
+            vertices = hex(self.vertices.__hash__()).encode("utf-8")
+            return caching.hash_fast(vertices + np.ascontiguousarray(self._segments).tobytes())
+
+        def line_positions(self) -> np.ndarray:
+            """The float32 ``(2n, 3)`` positions trimesh's GLB writer gives these segments: both
+            ends of each, in order."""
+            return np.asarray(self.vertices)[self._segments.reshape(-1)].astype(np.float32)
+
+    LineSegmentsPath3D.__module__ = __name__
+    LineSegmentsPath3D.__qualname__ = "LineSegmentsPath3D"
+    _LINE_SEGMENTS_CLASS = LineSegmentsPath3D
+    return LineSegmentsPath3D
+
+
 def create_id_sequence(graph_store: GraphStore, merged_mesh: MergedMesh):
     id_sequence = dict()
     if isinstance(merged_mesh, MergedMesh):
         for group in merged_mesh.groups:
+            if isinstance(group, GroupRanges):
+                ids, starts, lengths = (group.node_ids.tolist(), group.starts.tolist(), group.lengths.tolist())
+                for node_id, start, length in zip(ids, starts, lengths):
+                    id_sequence[str(node_id)] = (start, length)
+                continue
             n = None
             if isinstance(group.node_ref, GraphNode):
                 n = group.node_ref

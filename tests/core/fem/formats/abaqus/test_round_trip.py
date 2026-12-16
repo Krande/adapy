@@ -90,7 +90,7 @@ def _zoo_cases():
         yield pytest.param(name, marks=marks, id=name)
 
 
-@pytest.mark.parametrize("name", _zoo_cases())
+@pytest.mark.parametrize("name", list(_zoo_cases()))
 def test_every_zoo_model_is_a_fixed_point_after_one_pass(name, tmp_path):
     """Whatever the first write -> read keeps, the second keeps exactly."""
     model = ZOO[name]()

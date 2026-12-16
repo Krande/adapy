@@ -18,8 +18,10 @@ import json
 import logging
 import pathlib
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-import httpx
+if TYPE_CHECKING:
+    from ada_cli._http import Client
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +33,8 @@ _DIRECT_PUT_THRESHOLD_BYTES = 150 * 1024 * 1024
 
 # Generous ceiling for the direct-PUT path and for the S3 PUT in the
 # presigned flow. CI runners often have modest upload bandwidth and a
-# multi-hundred-MB blob can take a few minutes; the default httpx
-# timeout (5 s) and the previous 120 s value are both too tight.
+# multi-hundred-MB blob can take a few minutes; a 5 s default timeout
+# and the previous 120 s value are both too tight.
 _UPLOAD_TIMEOUT_SECONDS = 30 * 60
 
 
@@ -66,7 +68,7 @@ def _relative_key(branch: str, commit: str, filename: str) -> str:
 
 
 def _put_blob_direct(
-    client: httpx.Client,
+    client: Client,
     cfg: UploadConfig,
     project_slug: str,
     rel_key: str,
@@ -76,9 +78,10 @@ def _put_blob_direct(
     url = f"{cfg.base_url}/api/scopes/project:{project_slug}/blobs/{rel_key}"
     size = file_path.stat().st_size
     with file_path.open("rb") as fh:
+        # Streamed from the file with an explicit Content-Length: never held in memory whole.
         resp = client.put(
             url,
-            content=fh.read(),
+            content=fh,
             headers={
                 "Authorization": f"Bearer {cfg.token}",
                 "Content-Type": content_type,
@@ -92,7 +95,7 @@ def _put_blob_direct(
 
 
 def _put_blob_presigned(
-    client: httpx.Client,
+    client: Client,
     cfg: UploadConfig,
     project_slug: str,
     rel_key: str,
@@ -126,14 +129,12 @@ def _put_blob_presigned(
 
     size = file_path.stat().st_size
     with file_path.open("rb") as fh:
-        # Read into memory once. Streaming would be tidier, but httpx
-        # over a file handle uses chunked transfer encoding which S3
-        # rejects in this signed-PUT mode; an explicit Content-Length
-        # is required. CI runners have enough RAM for the artefact
-        # sizes we ship (sub-GB GLBs).
+        # Streamed from the file object with an explicit Content-Length:
+        # S3 rejects chunked transfer encoding in this signed-PUT mode,
+        # and a multi-hundred-MB blob is never loaded into memory.
         put_resp = client.put(
             presigned_url,
-            content=fh.read(),
+            content=fh,
             headers={"Content-Length": str(size)},
         )
     if put_resp.status_code >= 400:
@@ -158,7 +159,7 @@ def _put_blob_presigned(
 
 
 def _put_blob(
-    client: httpx.Client,
+    client: Client,
     cfg: UploadConfig,
     project_slug: str,
     rel_key: str,
@@ -199,8 +200,10 @@ def upload_output_dir(
         logger.info("no artefacts to upload under %s", output_dir)
         return 0
 
+    from ada_cli._http import Client
+
     count = 0
-    with httpx.Client(timeout=_UPLOAD_TIMEOUT_SECONDS) as client:
+    with Client(timeout=_UPLOAD_TIMEOUT_SECONDS) as client:
         for artefact, sidecar, meta in pairs:
             artefact_name = meta["artefact"]
             branch = meta["git"]["branch"]

@@ -57,3 +57,26 @@ def test_parity_child_runs_in_isolated_fork(fem_files):
     for fmt in formats:
         assert payload["counts"].get(fmt) == payload["expected"]
     assert payload["summary"].startswith("[OK]")
+
+
+@pytest.mark.parametrize("suffix", [".xml", ".gnx", ".GNX"])
+def test_a_genie_source_counts_its_produced_files(monkeypatch, suffix):
+    """A GeniE workspace (``.gnx``) takes the produced-files count path, as a concept XML does,
+    not the geometry path for other CAD sources."""
+    from ada.cadit import visual_parity
+    from ada.cadit.visual_parity import ParityResult
+
+    taken = []
+
+    def counted(source_key, produced):
+        taken.append("count")
+        return ParityResult(counts={}, expected=0, consistent=True)
+
+    def geometry(source_key, produced):
+        taken.append("geometry")
+        return ParityResult(counts={}, expected=0, consistent=True)
+
+    monkeypatch.setattr(visual_parity, "parity_gxml_from_produced_files", counted)
+    monkeypatch.setattr(visual_parity, "parity_from_produced_files", geometry)
+    _parity_child(None, f"models/m{suffix}", "parity", lambda *a: None, produced={"xml": None})
+    assert taken == ["count"]

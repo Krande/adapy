@@ -31,6 +31,7 @@ to the next job that starts; a running job keeps what it was given.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import threading
@@ -256,44 +257,78 @@ class LocalJobQueue:
             chosen = free[: t.threads] if len(free) >= t.threads else pool[: t.threads]
             t.cpus = tuple(chosen)
 
+    def _enqueue_locked(self, job: Any, light: bool) -> _Ticket:
+        from .local_jobs import STATUS_QUEUED, STATUS_RUNNING
+
+        t = _Ticket(job=job, light=light)
+        if job.status == STATUS_RUNNING:
+            job.status = STATUS_QUEUED  # a job made before it was queued says it waits
+        self._waiting.append(t)
+        self._positions_locked()
+        return t
+
+    def _try_admit(self, t: _Ticket) -> bool | None:
+        """One admission check for a waiting ticket; the caller holds the lock. True: admitted, the
+        job now runs. False: cancelled (or ruled on) while it waited -- its ticket is gone and its
+        status final. None: not its turn yet."""
+        from .local_jobs import ACTIVE_STATUSES, STATUS_CANCELLED, STATUS_RUNNING
+
+        job = t.job
+        if job.cancel_event.is_set() or job.status not in ACTIVE_STATUSES:
+            if t in self._waiting:
+                self._waiting.remove(t)
+            if job.status in ACTIVE_STATUSES:
+                job.status, job.stage = STATUS_CANCELLED, "cancelled"
+            self._positions_locked()
+            self._cond.notify_all()
+            return False
+        if self._admissible_locked(t):
+            self._waiting.remove(t)
+            self._running[job.job_id] = t
+            job.status = STATUS_RUNNING  # before its share: a running job counts in the split
+            self._assign_locked(t)
+            job.threads = t.threads
+            job.cpus = t.cpus
+            job.run_started_at = time.time()
+            job.stage = "starting"
+            self._positions_locked()
+            self._cond.notify_all()
+            return True
+        return None
+
     def acquire(self, job: Any, *, light: bool = False) -> bool:
         """Wait for ``job``'s turn. True: it may start (call :meth:`release` when it ends).
         False: it was cancelled (or ruled on) while it waited, and must not start -- its status
-        is already final."""
-        from .local_jobs import (
-            ACTIVE_STATUSES,
-            STATUS_CANCELLED,
-            STATUS_QUEUED,
-            STATUS_RUNNING,
-        )
-
-        t = _Ticket(job=job, light=light)
+        is already final. Blocks the calling thread; a coroutine uses :meth:`acquire_async`."""
         with self._cond:
-            if job.status == STATUS_RUNNING:
-                job.status = STATUS_QUEUED  # a job made before it was queued says it waits
-            self._waiting.append(t)
-            self._positions_locked()
+            t = self._enqueue_locked(job, light)
             while True:
-                if job.cancel_event.is_set() or job.status not in ACTIVE_STATUSES:
-                    self._waiting.remove(t)
-                    if job.status in ACTIVE_STATUSES:
-                        job.status, job.stage = STATUS_CANCELLED, "cancelled"
-                    self._positions_locked()
-                    self._cond.notify_all()
-                    return False
-                if self._admissible_locked(t):
-                    self._waiting.remove(t)
-                    self._running[job.job_id] = t
-                    job.status = STATUS_RUNNING  # before its share: a running job counts in the split
-                    self._assign_locked(t)
-                    job.threads = t.threads
-                    job.cpus = t.cpus
-                    job.run_started_at = time.time()
-                    job.stage = "starting"
-                    self._positions_locked()
-                    self._cond.notify_all()
-                    return True
+                admitted = self._try_admit(t)
+                if admitted is not None:
+                    return admitted
                 self._cond.wait(self.POLL_S)
+
+    async def acquire_async(self, job: Any, *, light: bool = False) -> bool:
+        """:meth:`acquire` for a coroutine: the same ticket, order and outcome, but the wait polls
+        with ``asyncio.sleep`` instead of parking a thread of the loop's default executor (which
+        the running jobs need)."""
+        with self._cond:
+            t = self._enqueue_locked(job, light)
+        try:
+            while True:
+                with self._cond:
+                    admitted = self._try_admit(t)
+                if admitted is not None:
+                    return admitted
+                await asyncio.sleep(self.POLL_S)
+        except BaseException:
+            # The waiting task was cancelled: leave the line, as a cancelled job does.
+            with self._cond:
+                if t in self._waiting:
+                    self._waiting.remove(t)
+                    self._positions_locked()
+                    self._cond.notify_all()
+            raise
 
     def release(self, job: Any) -> None:
         """Free ``job``'s slot (however it ended) and let the next waiter in."""

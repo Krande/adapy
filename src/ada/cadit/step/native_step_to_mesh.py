@@ -44,8 +44,14 @@ def native_step_to_mesh(
     pipeline. ``deflection`` / ``angular_deg`` default to the ``ADA_STREAM_TESS_DEFLECTION`` /
     ``ADA_STREAM_TESS_ANGULAR`` env via ``ada.cad.registry.stream_tess_defaults``. ``num_threads``
     0 = the cgroup-aware streaming allotment.
-    Returns the triangle count; raises if adacpp is unavailable or the conversion fails."""
+    Returns the triangle count; raises if adacpp is unavailable or the conversion fails, and
+    ``NativeStepUnitUnsupported`` for a ``CONVERSION_BASED_UNIT`` length unit (the native writer
+    would not scale it to metres; the per-solid Python writer does)."""
     import adacpp
+
+    from ada.cadit.step.native_step_to_glb import _refuse_conversion_based_length_unit
+
+    _refuse_conversion_based_length_unit(step_path)
 
     fmt = fmt.lower().lstrip(".")
     if fmt not in ("stl", "obj"):
@@ -96,11 +102,14 @@ def native_step_to_mesh(
     from ada.cadit.step.tess_stats import record_tri_stats
 
     record_tri_stats(n_tris=n, engine="adacpp:libtess2")
-    logger.info("adacpp-native STEP->%s: %s triangles -> %s", fmt.upper(), n, out_path)
-    print(
-        f"[adacpp-native] {n} triangles -> {out_path} (fmt={fmt}, threads={num_threads}, "
-        f"deflection={deflection}, angular={angular_deg})",
-        flush=True,
+    logger.info(
+        "adacpp-native STEP->%s: %s triangles -> %s (threads=%s, deflection=%s, angular=%s)",
+        fmt.upper(),
+        n,
+        out_path,
+        num_threads,
+        deflection,
+        angular_deg,
     )
     if on_progress is not None:
         on_progress("ready", 1.0)

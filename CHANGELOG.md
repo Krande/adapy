@@ -1,6 +1,110 @@
 # CHANGELOG
 
 
+## v0.204.0 (2026-12-16)
+
+### Features
+
+- **hexpipe**: Plate extraction from solids ([#679](https://github.com/Krande/adapy/pull/679),
+  [`c409418`](https://github.com/Krande/adapy/commit/c4094183151e3f2a27ef0eeb5a07504582f3a07c))
+
+
+## v0.203.4 (2026-12-16)
+
+### Bug Fixes
+
+- Read a SIN once for its GLB, from its record index when stored; route clash details by spec;
+  parity-check .gnx sources ([#681](https://github.com/Krande/adapy/pull/681),
+  [`61167f0`](https://github.com/Krande/adapy/commit/61167f012824c396062ed84f2a3614135259ed48))
+
+
+## v0.203.3 (2026-12-16)
+
+### Bug Fixes
+
+- Conversions that stopped on multi-part decks, skewed placements, B-spline sweeps, ACIS bodies,
+  offset beams, primitive clashes and empty models; less SIN and FE GLB memory
+  ([#676](https://github.com/Krande/adapy/pull/676),
+  [`01974ae`](https://github.com/Krande/adapy/commit/01974ae529d108405313875241e37bc12169b6ae))
+
+
+## v0.203.2 (2026-12-16)
+
+### Bug Fixes
+
+- Packaged test-run mark warnings; CLI HTTP client (ada files, build upload, viewer remote) on the
+  standard library ([#675](https://github.com/Krande/adapy/pull/675),
+  [`765ec25`](https://github.com/Krande/adapy/commit/765ec25ba888a95950461dc30e1c240a4aa0d49c))
+
+
+## v0.203.1 (2026-12-15)
+
+### Bug Fixes
+
+- **audit**: Issue bot on Forgejo + bundles on internal hosts; STEP length units; code-scanning
+  fixes ([#677](https://github.com/Krande/adapy/pull/677),
+  [`7e92067`](https://github.com/Krande/adapy/commit/7e920673754358d67031a3fd5f7d79a3d02316c9))
+
+
+## v0.203.0 (2026-12-15)
+
+### Features
+
+- **viewer**: Parallel browser asset builds for bulk loads; progress for browser model exports;
+  audit issue debug bundles ([#673](https://github.com/Krande/adapy/pull/673),
+  [`982fac9`](https://github.com/Krande/adapy/commit/982fac95a87b0e3f4296953ec17786c3f9afbb0a))
+
+
+## v0.202.7 (2026-12-15)
+
+### Bug Fixes
+
+- **viewer**: A solid-looking section plane gizmo, and a Perspective view command
+  ([#671](https://github.com/Krande/adapy/pull/671),
+  [`86aca7f`](https://github.com/Krande/adapy/commit/86aca7f6df74cbe3a16a2deefd1d6a16ee9e9e1e))
+
+
+## v0.202.6 (2026-12-15)
+
+### Bug Fixes
+
+- A deck converts to MED whatever its analysis steps are
+  ([#670](https://github.com/Krande/adapy/pull/670),
+  [`729fa7c`](https://github.com/Krande/adapy/commit/729fa7cfe62ec115dc12609a62223b678c81692c))
+
+
+## v0.202.5 (2026-12-15)
+
+### Bug Fixes
+
+- Report or refuse silently dropped geometry and results, and keep tessellation settings out of
+  os.environ ([#672](https://github.com/Krande/adapy/pull/672),
+  [`b8e73ca`](https://github.com/Krande/adapy/commit/b8e73ca6b9142afbfc5a0a3a651a3e9dcbaa4930))
+
+
+## v0.202.4 (2026-12-14)
+
+### Bug Fixes
+
+- **rest**: Apply the job gates in local mode, and retry the queue connect with a readiness endpoint
+  ([#669](https://github.com/Krande/adapy/pull/669),
+  [`8c8396b`](https://github.com/Krande/adapy/commit/8c8396baa5992296fc29f8bf2098d68a23b282ee))
+
+
+## v0.202.3 (2026-12-14)
+
+### Bug Fixes
+
+- **rest**: Compare-and-set job updates, non-blocking local queue waits, and safe wsock client
+  removal ([#668](https://github.com/Krande/adapy/pull/668),
+  [`216e832`](https://github.com/Krande/adapy/commit/216e8325f4fccef266c5a0bbe03f5fb39dca8e8a))
+
+### Chores
+
+- Tidy comment wording and fix CI scope paths ([#667](https://github.com/Krande/adapy/pull/667),
+  [`4884806`](https://github.com/Krande/adapy/commit/48848064575951c79b4e3610d31f038267d22258))
+
+
 ## v0.202.2 (2026-12-13)
 
 ### Bug Fixes

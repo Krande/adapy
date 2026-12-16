@@ -16,7 +16,7 @@ import {
 // this setting (`PINNED_TOOLBAR_BUTTONS`).
 
 /** Would the classic top bar draw this panel's button here (core's rules; a plugin's while it is enabled). */
-function inTopBar(panel: RegisteredPanel): boolean {
+export function inTopBar(panel: RegisteredPanel): boolean {
     const env = corePanelEnv();
     const available = isPanelAvailable(panel, env);
     if (panel.owner !== CORE_PANEL_OWNER) return available;

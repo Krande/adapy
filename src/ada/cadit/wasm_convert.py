@@ -100,8 +100,9 @@ _NO_GEOMETRY_MSG = (
 
 
 def _is_empty_scene(exc: Exception) -> bool:
-    # trimesh raises ValueError("Can't export empty scenes!") when the
-    # tessellated scene has zero geometry (the source had no faces/solids).
+    # trimesh raises ValueError("Can't export empty scenes!") when the tessellated scene has zero geometry (the
+    # source had no faces/solids) and is exported straight through trimesh (OBJ/STL). The GLB path does not raise:
+    # see ada.visit.glb_export.is_empty_glb.
     return isinstance(exc, ValueError) and "empty scene" in str(exc).lower()
 
 
@@ -141,7 +142,7 @@ def _assembly_glb(asm, prog: ConversionProgress | None = None, meshopt: bool = T
     tessellation when the export takes that leg instead.
     """
     from ada.cadit.ngeom.export import report_record_progress
-    from ada.visit.glb_export import export_glb
+    from ada.visit.glb_export import export_glb, is_empty_glb
     from ada.visit.render_params import RenderParams
     from ada.visit.tessellate import report_tessellation_progress
 
@@ -155,13 +156,12 @@ def _assembly_glb(asm, prog: ConversionProgress | None = None, meshopt: bool = T
         else:
             counted(done, total)
 
-    try:
-        with report_tessellation_progress(_tessellation_reporter(prog)), report_record_progress(records):
-            out = export_glb(asm, None, params=RenderParams(stream_from_ifc_store=False), meshopt=meshopt)
-    except ValueError as exc:
-        if _is_empty_scene(exc):
-            raise RuntimeError(_NO_GEOMETRY_MSG) from exc
-        raise
+    with report_tessellation_progress(_tessellation_reporter(prog)), report_record_progress(records):
+        out = export_glb(asm, None, params=RenderParams(stream_from_ifc_store=False), meshopt=meshopt)
+    # export_glb writes a model with nothing to draw as an empty GLB. A FILE conversion of such a source is refused
+    # instead: an empty file handed back, with only a log line to say why, is a silent loss.
+    if is_empty_glb(out):
+        raise RuntimeError(_NO_GEOMETRY_MSG)
     prog("writing GLB", _TESS_END)
     return out
 
@@ -265,6 +265,7 @@ def _step_to_glb_native(src: str, meshopt: bool = True) -> bytes | None:
     import os
 
     from ada.cadit.step.native_step_to_glb import (
+        NativeStepUnitUnsupported,
         native_adacpp_available,
         native_step_to_glb,
     )
@@ -274,11 +275,23 @@ def _step_to_glb_native(src: str, meshopt: bool = True) -> bytes | None:
         return None
     out_path = new_temp_path(suffix=".glb")
     try:
-        native_step_to_glb(src, out_path, meshopt=meshopt)
+        try:
+            native_step_to_glb(src, out_path, meshopt=meshopt)
+        except NativeStepUnitUnsupported as exc:
+            # A length unit the native writer can't scale (inch, a conversion-based millimetre):
+            # the streaming pipeline -- the worker's fallback too -- reads it and keeps the same
+            # viewer GLB structure (the OCAF path below has no id_hierarchy).
+            from ada.cadit.step.stream_to_glb import stream_step_to_glb
+            from ada.config import logger
+
+            logger.info("wasm_convert: %s; using the streaming STEP->GLB pipeline", exc)
+            stream_step_to_glb(src, out_path, tolerant=True)
         with open(out_path, "rb") as fh:
             return fh.read()
     except Exception as exc:  # noqa: BLE001 - the OCAF path below is the fallback, as on the worker
-        print(f"wasm_convert: native STEP->GLB failed ({exc!r}); using the OCAF path")
+        from ada.config import logger
+
+        logger.warning("wasm_convert: native STEP->GLB failed (%r); using the OCAF path", exc)
         return None
     finally:
         try:
@@ -368,7 +381,9 @@ def _to_glb(
         try:
             return _export_assembly(_read_source("ifc", src, prog, ext), "glb", "ifc", prog, meshopt=meshopt)
         except Exception as exc:  # noqa: BLE001 -- any adapy failure falls back
-            print(f"wasm_convert: adapy IFC path failed ({exc!r}); using the ifcopenshell fast path")
+            from ada.config import logger
+
+            logger.warning("wasm_convert: adapy IFC path failed (%r); using the ifcopenshell fast path", exc)
             # The fallback starts over; its stages report on from where the bar is.
             return _ifc_to_glb(src, prog)
     if fmt in ("step", "stp"):
@@ -794,7 +809,9 @@ def fea_result_to_glb(src: str, on_progress=None) -> bytes:
 
     Mirrors the worker's default (step, field) pick so an auto-convert produces
     something viewable. SIN uses the cheap metadata path to choose a step
-    before loading, avoiding materialising every step of a many-mode deck.
+    before loading, avoiding materialising every step of a many-mode deck,
+    and reads that step from the same open file (keeping the first case's
+    records as the open passes them), so the file is walked once.
     """
     import os
 
@@ -802,15 +819,18 @@ def fea_result_to_glb(src: str, on_progress=None) -> bytes:
     prog("reading FEA result", 0.02)
     is_sin = os.path.splitext(src)[1].lower() == ".sin"
     if is_sin:
-        from ada.fem.formats.sesam.results.read_sin import (
-            read_sin_file,
-            read_sin_metadata,
-        )
+        from ada.fem.formats.sesam.results.read_sin import read_sin_file, sin_metadata
+        from ada.fem.formats.sesam.results.sin_index import open_sin_once
 
-        meta = read_sin_metadata(src)
-        if not meta.fields or not meta.steps:
-            raise RuntimeError("SIN result has no RV* result fields")
-        result = read_sin_file(src, step=int(meta.steps[0]))
+        sin, _ = open_sin_once(src, prefetch_case="first")
+        try:
+            meta = sin_metadata(sin)
+            if not meta.fields or not meta.steps:
+                raise RuntimeError("SIN result has no RV* result fields")
+        except BaseException:
+            sin.close()
+            raise
+        result = read_sin_file(sin, step=int(meta.steps[0]))  # closes sin
     else:
         from ada.fem.formats.sesam.results.read_sif import read_sif_file
 

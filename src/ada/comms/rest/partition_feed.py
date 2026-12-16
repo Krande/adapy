@@ -133,10 +133,26 @@ def feed_root(env: Mapping[str, str] | None = None) -> pathlib.Path | None:
     return pathlib.Path(value) if value else None
 
 
+def _contained(root: pathlib.Path, *parts: str) -> pathlib.Path:
+    """``root`` joined with ``parts``, refused unless the result stays inside ``root``.
+
+    Both sides are resolved (``os.path.realpath``: ``..`` collapsed, symlinks followed) before the
+    prefix check, so neither ``..``, an absolute part nor a symlink pointing out of the feed folder
+    can reach a file outside it. Every path built from a request value goes through here."""
+    base = os.path.realpath(root)
+    for part in parts:
+        if not part or "\x00" in part or os.path.isabs(part):
+            raise FeedError(f"not a feed path: {part!r}")
+    full = os.path.realpath(os.path.join(base, *parts))
+    if not full.startswith(base + os.sep):
+        raise FeedError(f"not a feed path: {'/'.join(parts)!r}")
+    return pathlib.Path(full)
+
+
 def _run_dir(root: pathlib.Path, run_id: str) -> pathlib.Path:
     if not _RUN_ID.match(run_id or ""):
         raise FeedError(f"not a run id: {run_id!r}")
-    d = root / "runs" / run_id
+    d = _contained(root, "runs", run_id)
     if not (d / DONE).is_file():
         raise FeedError(f"no finished run {run_id!r}", status=404)
     return d
@@ -235,7 +251,7 @@ def run_file(root: pathlib.Path, run_id: str, name: str) -> tuple[pathlib.Path, 
     """A finished run's file and its media type; only the contract's file names are served."""
     if name not in RUN_FILES:
         raise FeedError(f"not a run file: {name!r}", status=404)
-    path = _run_dir(root, run_id) / name
+    path = _contained(_run_dir(root, run_id), name)
     if not path.is_file():
         raise FeedError(f"run {run_id!r} has no {name}", status=404)
     return path, RUN_FILES[name]
@@ -260,7 +276,7 @@ def write_feedback(root: pathlib.Path, run_id: str, body: Mapping, user: str | N
     text = json.dumps(doc, indent=2)
     if len(text.encode()) > MAX_FEEDBACK_BYTES:
         raise FeedError("feedback too large", status=413)
-    out_dir = root / "journal" / run_id
+    out_dir = _contained(root, "journal", run_id)
     out_dir.mkdir(parents=True, exist_ok=True)
     taken = [int(p.stem) for p in out_dir.glob("*.json") if p.stem.isdigit()]
     seq = max(taken, default=0) + 1
@@ -268,7 +284,7 @@ def write_feedback(root: pathlib.Path, run_id: str, body: Mapping, user: str | N
     tmp = out_dir / f".{seq:04d}.json.tmp"
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
-    return {"seq": seq, "path": path.relative_to(root).as_posix()}
+    return {"seq": seq, "path": f"journal/{run_id}/{path.name}"}
 
 
 EXCLUDES_FILE = "excludes.json"
@@ -361,7 +377,7 @@ def write_fea_setup(root: pathlib.Path, run_id: str, body: Mapping, user: str | 
     tmp = run_dir / f".{FEA_SETUP_FILE}.tmp"
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
-    return {"path": path.relative_to(root).as_posix(), "doc": out}
+    return {"path": f"runs/{run_id}/{FEA_SETUP_FILE}", "doc": out}
 
 
 FEA_SOLVE_SUMMARY_FILE = "fea_solve_summary.json"
@@ -392,4 +408,4 @@ def write_fea_solve_summary(root: pathlib.Path, run_id: str, body: Mapping) -> d
     tmp = run_dir / f".{FEA_SOLVE_SUMMARY_FILE}.tmp"
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
-    return {"path": path.relative_to(root).as_posix(), "summary": out}
+    return {"path": f"runs/{run_id}/{FEA_SOLVE_SUMMARY_FILE}", "summary": out}

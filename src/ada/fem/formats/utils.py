@@ -774,11 +774,55 @@ def convert_part_shell_elements_to_plates(p: Part) -> Plates:
 
 
 def convert_part_elem_bm_to_beams(p: Part) -> Beams:
-    return Beams([line_elem_to_beam(bm, p) for bm in p.fem.elements.lines], parent=p)
+    return Beams(list(iter_line_elems_as_beams(p.fem.elements.lines, p)), parent=p)
+
+
+#: Below this distance (m) the two ends of a line element are one point: it has no axis to be a beam along.
+ZERO_LENGTH_TOL = 1e-9
+
+#: The conversion report keyword of a line element that is left out for having no length.
+ZERO_LENGTH_KEYWORD = "Zero-length beam element"
+
+
+class ZeroLengthBeamElement(ValueError):
+    """A line element whose ends are one point, its end offsets included: no direction to be a beam along."""
+
+    def __init__(self, elem_id):
+        self.elem_id = elem_id
+        super().__init__(
+            f"line element {elem_id} has both ends at the same point (its end offsets included): no beam axis"
+        )
+
+
+def iter_line_elems_as_beams(elems, parent: Part, prefix="bm"):
+    """:func:`line_elem_to_beam` of each element, leaving out those with no length (:class:`ZeroLengthBeamElement`):
+    one such element must not stop the conversion of a model. Each left out is recorded by id as omitted in the
+    conversion report, and the lot said in one warning."""
+    from ada.fem.formats import conversion_report
+
+    skipped = []
+    for elem in elems:
+        try:
+            yield line_elem_to_beam(elem, parent, prefix)
+        except ZeroLengthBeamElement as e:
+            skipped.append(e.elem_id)
+            conversion_report.current().omitted(
+                "fem to concepts", ZERO_LENGTH_KEYWORD, str(e.elem_id), "both ends at the same point: no beam axis"
+            )
+    if skipped:
+        shown = ", ".join(str(i) for i in skipped[:10]) + (", ..." if len(skipped) > 10 else "")
+        logger.warning(
+            f"{len(skipped)} line element(s) of {parent.name!r} have both ends at the same point (end offsets "
+            f"included) and are left out of the beams: {shown}"
+        )
 
 
 def line_elem_to_beam(elem: Elem, parent: Part, prefix="bm") -> Beam:
-    """Convert FEM line element to Beam"""
+    """Convert FEM line element to Beam.
+
+    An element whose nodes are one point but whose end offsets are not (its length is all offset) is the beam
+    between the offset ends, with no offset of its own. One whose ends are one point either way raises
+    :class:`ZeroLengthBeamElement` (:func:`iter_line_elems_as_beams` leaves it out and says so)."""
     from ada import Beam
 
     n1 = elem.nodes[0]
@@ -786,25 +830,28 @@ def line_elem_to_beam(elem: Elem, parent: Part, prefix="bm") -> Beam:
     e1 = None
     e2 = None
     elem.fem_sec.material.parent = parent
-    if Config().fem_convert_options_fem2concepts_include_ecc is True:
-        if elem.eccentricity is not None:
-            ecc = elem.eccentricity
-            # NEGATED, whole. Beam.e1/e2 are not applied as written: the geometry
-            # path runs them through BeamJustification.curve_offset_local, which
-            # does `off = -e` ("local offsets start from -e"). An eccentricity is
-            # a global offset from the node to the beam end and has to end up
-            # applied as given, so it goes in with its sign flipped.
-            #
-            # This used to negate only y and z, behind a comment admitting it had
-            # been tested on one case. That cancels the -e convention on those two
-            # axes and leaves x inverted: measured on four stiffeners with a known
-            # offset, the vector actually applied came back (-ex, +ey, +ez). Only
-            # an x-offset beam was placed on the wrong side of its plate, which is
-            # why it went unnoticed.
-            if ecc.end1 is not None and ecc.end1.node.id == n1.id:
-                e1 = tuple(-float(v) for v in ecc.end1.ecc_vector)
-            if ecc.end2 is not None and ecc.end2.node.id == n2.id:
-                e2 = tuple(-float(v) for v in ecc.end2.ecc_vector)
+    p1 = np.asarray(n1.p, dtype=float)
+    p2 = np.asarray(n2.p, dtype=float)
+    ecc = elem.eccentricity if Config().fem_convert_options_fem2concepts_include_ecc is True else None
+    if float(np.linalg.norm(p2 - p1)) <= ZERO_LENGTH_TOL:
+        return _beam_between_offset_ends(elem, parent, prefix, p1, p2, ecc)
+    if ecc is not None:
+        # NEGATED, whole. Beam.e1/e2 are not applied as written: the geometry
+        # path runs them through BeamJustification.curve_offset_local, which
+        # does `off = -e` ("local offsets start from -e"). An eccentricity is
+        # a global offset from the node to the beam end and has to end up
+        # applied as given, so it goes in with its sign flipped.
+        #
+        # This used to negate only y and z, behind a comment admitting it had
+        # been tested on one case. That cancels the -e convention on those two
+        # axes and leaves x inverted: measured on four stiffeners with a known
+        # offset, the vector actually applied came back (-ex, +ey, +ez). Only
+        # an x-offset beam was placed on the wrong side of its plate, which is
+        # why it went unnoticed.
+        if ecc.end1 is not None and ecc.end1.node.id == n1.id:
+            e1 = tuple(-float(v) for v in ecc.end1.ecc_vector)
+        if ecc.end2 is not None and ecc.end2.node.id == n2.id:
+            e2 = tuple(-float(v) for v in ecc.end2.ecc_vector)
 
     if elem.fem_sec.section.type == "GENBEAM":
         logger.error(f"Beam elem {elem.id}  uses a GENBEAM which might not represent an actual cross section")
@@ -833,16 +880,49 @@ def line_elem_to_beam(elem: Elem, parent: Part, prefix="bm") -> Beam:
             if e2 is not None:
                 bm.e2 = tuple(float(v) for v in shift + np.asarray(e2))
     else:
-        from ada.api.beams.justification import beam_no_offset_reference
+        _state_zero_offset_to_centroid(bm, elem)
+    return bm
 
-        if beam_no_offset_reference() == "origin":
-            # An element with no offset has its centroid on its nodes. A beam with none would have its profile
-            # ORIGIN there under ``geom_beam_no_offset_reference = "origin"``, so an angle or a T states the zero
-            # offset to its centroid instead: ``e = centroid_shift`` (the ``ecc = 0`` case of the rule above).
-            shift = centroid_shift_global(elem)
-            if np.any(shift):
-                bm.e1 = tuple(float(v) for v in shift)
-                bm.e2 = tuple(float(v) for v in shift)
+
+def _state_zero_offset_to_centroid(bm: Beam, elem: Elem, axis=None) -> None:
+    from ada.api.beams.justification import beam_no_offset_reference
+
+    if beam_no_offset_reference() == "origin":
+        # An element with no offset has its centroid on its nodes. A beam with none would have its profile
+        # ORIGIN there under ``geom_beam_no_offset_reference = "origin"``, so an angle or a T states the zero
+        # offset to its centroid instead: ``e = centroid_shift`` (the ``ecc = 0`` case of the rule above).
+        shift = centroid_shift_global(elem, axis)
+        if np.any(shift):
+            bm.e1 = tuple(float(v) for v in shift)
+            bm.e2 = tuple(float(v) for v in shift)
+
+
+def _beam_between_offset_ends(elem: Elem, parent: Part, prefix: str, p1, p2, ecc) -> Beam:
+    """The beam of an element whose nodes are one point: from node + offset to node + offset (an offset runs from
+    the node to the section centroid), with no offset of its own, so neither its length nor its offsets count
+    twice. Raises :class:`ZeroLengthBeamElement` when the ends are one point all the same."""
+    from ada import Beam
+
+    end1, end2 = p1.copy(), p2.copy()
+    if ecc is not None:
+        if ecc.end1 is not None and ecc.end1.node.id == elem.nodes[0].id:
+            end1 = end1 + np.asarray(ecc.end1.ecc_vector, dtype=float)
+        if ecc.end2 is not None and ecc.end2.node.id == elem.nodes[-1].id:
+            end2 = end2 + np.asarray(ecc.end2.ecc_vector, dtype=float)
+    if float(np.linalg.norm(end2 - end1)) <= ZERO_LENGTH_TOL:
+        raise ZeroLengthBeamElement(elem.id)
+    if elem.fem_sec.section.type == "GENBEAM":
+        logger.error(f"Beam elem {elem.id}  uses a GENBEAM which might not represent an actual cross section")
+    bm = Beam(
+        f"{prefix}{elem.id}",
+        tuple(float(v) for v in end1),
+        tuple(float(v) for v in end2),
+        sec=elem.fem_sec.section,
+        mat=elem.fem_sec.material,
+        up=elem.fem_sec.local_z,
+        parent=parent,
+    )
+    _state_zero_offset_to_centroid(bm, elem, axis=end2 - end1)
     return bm
 
 

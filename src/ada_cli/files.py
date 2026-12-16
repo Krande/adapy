@@ -67,11 +67,11 @@ def _auth(token: str) -> dict[str, str]:
 
 
 def cmd_list(args: argparse.Namespace) -> int:
-    import httpx
+    from ada_cli._http import Client
 
     base_url, token, scope = _config(args)
     url = f"{base_url}/api/scopes/{scope}/files"
-    with httpx.Client(timeout=60) as client:
+    with Client(timeout=60) as client:
         resp = client.get(url, headers=_auth(token))
     if resp.status_code >= 400:
         print(f"list failed: {resp.status_code} {resp.text}", file=sys.stderr)
@@ -92,14 +92,15 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 def cmd_delete(args: argparse.Namespace) -> int:
-    import httpx
-
-    base_url, token, scope = _config(args)
     keys = [k.strip().lstrip("/") for k in (args.keys or []) if k.strip()]
     if not keys and not args.prefix:
         print("nothing to delete (give one or more keys and/or --prefix)", file=sys.stderr)
         return 2
-    with httpx.Client(timeout=120) as client:
+
+    from ada_cli._http import Client
+
+    base_url, token, scope = _config(args)
+    with Client(timeout=120) as client:
         if args.prefix:
             resp = client.get(f"{base_url}/api/scopes/{scope}/files", headers=_auth(token))
             if resp.status_code >= 400:
@@ -129,7 +130,7 @@ def cmd_delete(args: argparse.Namespace) -> int:
 
 
 def cmd_download(args: argparse.Namespace) -> int:
-    import httpx
+    from ada_cli._http import Client
 
     base_url, token, scope = _config(args)
     key = args.key.strip().lstrip("/")
@@ -139,7 +140,7 @@ def cmd_download(args: argparse.Namespace) -> int:
     if dest.parent and str(dest.parent) not in ("", "."):
         dest.parent.mkdir(parents=True, exist_ok=True)
 
-    with httpx.Client(timeout=_TRANSFER_TIMEOUT_SECONDS) as client:
+    with Client(timeout=_TRANSFER_TIMEOUT_SECONDS) as client:
         if args.via_api:
             return _download_via_api(client, base_url, token, scope, key, dest)
 
@@ -214,17 +215,18 @@ def _download_via_api(
 
 
 def cmd_upload(args: argparse.Namespace) -> int:
-    import httpx
-
-    base_url, token, scope = _config(args)
     src = pathlib.Path(args.src)
     if not src.is_file():
         print(f"not a file: {src}", file=sys.stderr)
         return 2
+
+    from ada_cli._http import Client
+
+    base_url, token, scope = _config(args)
     key = (args.key or src.name).strip().lstrip("/")
     size = src.stat().st_size
 
-    with httpx.Client(timeout=_TRANSFER_TIMEOUT_SECONDS) as client:
+    with Client(timeout=_TRANSFER_TIMEOUT_SECONDS) as client:
         if not args.via_api:
             url_resp = client.post(
                 f"{base_url}/api/scopes/{scope}/upload-url",

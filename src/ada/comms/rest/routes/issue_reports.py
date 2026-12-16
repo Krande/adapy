@@ -82,6 +82,23 @@ async def public_url(pool) -> str:
     return (configured or "").strip() or ir.env_public_url()
 
 
+def _error_id() -> str:
+    """A short id that ties a generic error answer to its server log line."""
+    return uuid.uuid4().hex[:12]
+
+
+def _refused(exc: ir.ReportRejected) -> JSONResponse:
+    """The 422 for a refused report: the fields to fix (names from :data:`ir.REPORT_FIELDS` only)
+    and an error id. The exception's own text is logged, not returned."""
+    error_id = _error_id()
+    logger.info("issue reports: report refused (error id %s): %s", error_id, exc)
+    missing = [name for name in ir.REPORT_FIELDS if name in exc.fields]
+    detail = "the report is missing or has malformed: " + ", ".join(missing) if missing else "the report is malformed"
+    return JSONResponse(
+        {"detail": f"{detail} (error id {error_id})", "missing": missing, "error_id": error_id}, status_code=422
+    )
+
+
 async def post_report_issue(pool, row: dict, client=None) -> dict:
     """Open the tracker issue for the stored report ``row`` and record the outcome on it.
 
@@ -115,9 +132,13 @@ async def post_report_issue(pool, row: dict, client=None) -> dict:
             labels=[ir.REPORT_LABEL],
         )
     except Exception as exc:  # noqa: BLE001 - recorded on the row, shown in Admin > Reports
-        logger.warning("issue reports: posting %s failed: %s", report_id, exc)
-        await db_module.set_issue_report_post(pool, report_id, status="failed", error=str(exc)[:500])
-        return {"status": "failed", "error": str(exc)}
+        error_id = _error_id()
+        logger.warning("issue reports: posting %s failed (error id %s): %s", report_id, error_id, exc)
+        # The row keeps the (redacted) reason for Admin > Reports; the response names only the id.
+        await db_module.set_issue_report_post(
+            pool, report_id, status="failed", error=f"{ir.redact(str(exc))[:480]} (error id {error_id})"
+        )
+        return {"status": "failed", "error": f"posting the issue failed (error id {error_id})", "error_id": error_id}
     await db_module.set_issue_report_post(
         pool, report_id, status="posted", issue_number=created.number, issue_url=created.html_url
     )
@@ -142,7 +163,7 @@ async def file_issue_report(
     try:
         report = ir.validate_report(body)
     except ir.ReportRejected as exc:
-        return JSONResponse({"detail": str(exc), "missing": exc.fields}, status_code=422)
+        return _refused(exc)
 
     report_id = str(uuid.uuid4())
     env = dict(report.env)

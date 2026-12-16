@@ -94,6 +94,29 @@ export interface IssueTargetConfig {
   public_url?: string;
   /** ``ADA_VIEWER_PUBLIC_URL`` as this API replica sees it. */
   public_url_env?: string;
+  /** Attach a debug bundle (failing input, traces, logs, lead-up) to each issue opened or
+   *  reopened. Built and uploaded by a worker; private repositories, or a public one on an
+   *  internal-only forge host (``host_exposure``). */
+  attach_bundle?: boolean;
+  /** The cap on the failing input file a bundle carries, in MB. */
+  bundle_max_mb?: number;
+  /** Whether the forge reports the repository private; asked only while bundles are on. */
+  repo_visibility?: "private" | "public" | "unknown" | null;
+  repo_visibility_error?: string | null;
+  /** The admin's assertion: is the forge host reachable from the internet? A bundle goes to a
+   *  PUBLIC repository only when this is "internal" AND the host resolves (from the server) to
+   *  internal addresses only. */
+  host_exposure?: "internet" | "internal";
+  /** Whether a bundle would upload now, and why (null while bundles are off / no token). */
+  bundle_allowed?: boolean | null;
+  bundle_via?: "private" | "internal_host" | null;
+  bundle_reason?: string | null;
+  /** The server-side DNS check of the forge host (public repo + "internal" only). */
+  host_internal?: boolean | null;
+  host_addresses?: string[] | null;
+  host_check_error?: string | null;
+  /** What the DNS check cannot see (split-horizon DNS). */
+  host_exposure_caveat?: string;
 }
 
 /** One recheck of an audit issue: a ``trigger='issue-recheck'`` run re-running the cells
@@ -516,6 +539,9 @@ export const adminAuditApi = {
     base_url?: string;
     token_env_name?: string;
     public_url?: string;
+    attach_bundle?: boolean;
+    bundle_max_mb?: number;
+    host_exposure?: "internet" | "internal";
   }): Promise<IssueTargetConfig> {
     const r = await authedFetch(
       `${runtime.apiBase()}/admin/audit/issue-target`,

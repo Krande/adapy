@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -25,7 +26,7 @@ from ada.core.file_system import new_temp_path
 
 from .. import auth as auth_module
 from .. import db as db_module
-from .. import failure_capture, issue_report
+from .. import failure_capture, host_exposure, issue_client, issue_report
 from ..auth import User
 from ..scope import Scope
 from .deps import RestContext, require_pool, rest_context
@@ -47,6 +48,36 @@ _ISSUE_TOKEN_ENV_KEY = "audit.issue_target.token_env_name"
 #: The instance's public URL, for the deep links issues carry (``issue_report.PUBLIC_URL_SETTING``).
 _ISSUE_PUBLIC_URL_KEY = issue_report.PUBLIC_URL_SETTING
 _ISSUE_TARGET_KINDS: frozenset[str] = frozenset({"disabled", "github", "forgejo"})
+#: Debug bundles (``audit_bundle``): attach a zip with the failing input, the traces, the logs and
+#: the lead-up to each issue the bot opens or reopens. Off unless switched on; private repos, or a
+#: public repo on a forge host that is internal-only (``host_exposure``: asserted AND verified).
+_ISSUE_BUNDLE_KEY = "audit.issue_target.attach_bundle"
+_ISSUE_BUNDLE_MAX_MB_KEY = "audit.issue_target.bundle_max_mb"
+#: ``"internet"`` (default) | ``"internal"``: the admin's assertion that the forge host is not
+#: reachable from the internet (LAN / Tailscale only). Needed, together with an automatic DNS check
+#: of the host, before a bundle goes to a PUBLIC repository. Split-horizon DNS defeats the check
+#: (see ``host_exposure``), which is why the assertion is required too.
+_ISSUE_HOST_EXPOSURE_KEY = host_exposure.HOST_EXPOSURE_SETTING
+_BUNDLE_MAX_MB_LIMIT = 2000
+_TRUE = ("1", "true", "yes", "on")
+
+
+async def _bundle_settings(pool) -> tuple[bool, int]:
+    """``(attach bundles?, source cap in MB)`` from app_settings."""
+    from .. import audit_bundle
+
+    on = (await db_module.get_setting(pool, _ISSUE_BUNDLE_KEY) or "").strip().lower() in _TRUE
+    raw = (await db_module.get_setting(pool, _ISSUE_BUNDLE_MAX_MB_KEY) or "").strip()
+    try:
+        max_mb = int(raw) if raw else audit_bundle.DEFAULT_MAX_SOURCE_MB
+    except ValueError:
+        max_mb = audit_bundle.DEFAULT_MAX_SOURCE_MB
+    return on, min(max(max_mb, 1), _BUNDLE_MAX_MB_LIMIT)
+
+
+async def _host_exposure_setting(pool) -> str:
+    """The admin's host-exposure assertion; anything unset or unknown is ``"internet"``."""
+    return host_exposure.normalize_exposure(await db_module.get_setting(pool, _ISSUE_HOST_EXPOSURE_KEY))
 
 
 async def load_issue_target_config(pool) -> dict | None:
@@ -72,13 +103,76 @@ async def load_issue_target_config(pool) -> dict | None:
         )
         return None
     base_url = await db_module.get_setting(pool, _ISSUE_BASE_URL_KEY)
+    attach_bundle, bundle_max_mb = await _bundle_settings(pool)
     return {
         "kind": kind.strip().lower(),
         "repo": repo.strip(),
         "base_url": (base_url or "").strip() or None,
         "token": token,
         "token_env": token_env.strip(),
+        "attach_bundle": attach_bundle,
+        "bundle_max_mb": bundle_max_mb,
+        "host_exposure": await _host_exposure_setting(pool),
     }
+
+
+#: The transport feature a bundle job is submitted under: it is audit work, and needs a queue.
+_BUNDLE_FEATURE = "audit_conversion"
+
+
+async def bundle_attacher(cfg: dict, client, jobs):
+    """The sync's ``attach_bundle`` hook, or ``None`` with the reason: ``(hook, note)``.
+
+    The hook does no bundle work on this process: it submits an ``issue_bundle`` job
+    (``formats.issue_bundle``) and a worker builds the zip and uploads it. ``None`` when bundles
+    are off, when there is no job queue to hand them to, and whenever the destination is not
+    cleared by :func:`host_exposure.bundle_destination`: a bundle carries the failing input file,
+    which may be proprietary, so it goes only to a private repository, or to a public one whose
+    forge host the admin marked internal-only AND that resolves only to internal addresses now.
+    An unknown answer counts as public (the worker decides again before it uploads)."""
+    from .. import audit_bundle, failure_capture
+    from ..job_transport import JobRequest
+
+    if not cfg.get("attach_bundle"):
+        return None, None
+    if jobs is None or not jobs.supports(_BUNDLE_FEATURE):
+        return None, "debug bundles skipped: no job queue to build them on"
+    dest = await host_exposure.bundle_destination(
+        client,
+        repo=cfg["repo"],
+        base_url=cfg.get("base_url") or getattr(client, "base_url", None),
+        host_exposure=cfg.get("host_exposure"),
+    )
+    host_exposure.log_destination("sync", dest)
+    if not dest.allowed:
+        return None, f"debug bundles skipped: {dest.reason}"
+
+    async def attach(_forge, number: int, fp: str, ctx: dict, run: dict) -> None:
+        opts = audit_bundle.job_options(cfg=cfg, number=number, fp=fp, ctx=ctx, run=run)
+        submitted = await jobs.submit(
+            JobRequest(
+                source_key=f"_issue_bundles/{fp}",
+                target_format=audit_bundle.JOB_KIND,
+                scope=failure_capture.failure_scope(),
+                feature=_BUNDLE_FEATURE,
+                conversion_options=opts,
+                # Unique per job: a bundle job has no derived blob, and must never be served one.
+                derived_key=f"_derived/_issue_bundles/{fp}/{number}-{secrets.token_hex(6)}.json",
+            )
+        )
+        logger.info("issue-bot: bundle job %s queued for issue #%s (%s)", submitted.job_id, number, fp)
+
+    return attach, None
+
+
+def _bundle_note(summary: dict, skipped: str | None) -> str | None:
+    """What went wrong with debug bundles in a sync, for ``issue_bot_last_error``; ``None`` when
+    nothing did. Bundle trouble never fails a sync: the issues are what matter."""
+    parts = [skipped] if skipped else []
+    errs = summary.get("bundle_errors") or []
+    if errs:
+        parts.append(f"{len(errs)} bundle(s) failed: " + "; ".join(errs[:3]))
+    return " | ".join(parts) or None
 
 
 async def _public_base(pool) -> str | None:
@@ -103,6 +197,12 @@ def _storage_of(request: Request):
     """The app's storage, or ``None`` (a test app without one)."""
     rest = getattr(request.app.state, "rest", None)
     return getattr(rest, "storage", None)
+
+
+def _jobs_of(request: Request):
+    """The app's job transport, or ``None`` (a test app without one)."""
+    rest = getattr(request.app.state, "rest", None)
+    return getattr(rest, "jobs", None)
 
 
 #: How much of a job log is read for the root cause: its end, where the reason is.
@@ -141,15 +241,16 @@ def _issue_claims(pool, cfg: dict):
     return db_module.PgIssueClaims(pool, target=f"{cfg['kind']}:{base}:{cfg['repo']}")
 
 
-async def run_issue_bot_for(pool, run: dict, storage=None) -> None:
+async def run_issue_bot_for(pool, run: dict, storage=None, jobs=None) -> None:
     """Sync one finished audit run against the configured forge. ``storage`` lets the bot quote a
-    job log's tail where a failure's message names no reason.
+    job log's tail where a failure's message names no reason; ``jobs`` (the job transport) is where
+    a debug bundle job is submitted when bundles are on (:func:`bundle_attacher`).
 
     Stamps the run's ``issue_bot_status`` to a terminal value
     ('done' / 'skipped' / 'failed'). Catches and records every
     exception so a single bad run can't kill the poller.
     """
-    from .. import audit_issue, issue_client
+    from .. import audit_issue
 
     run_id = run["id"]
     # An issue recheck run (``trigger='issue-recheck'``) also carries the fingerprints it
@@ -204,8 +305,10 @@ async def run_issue_bot_for(pool, run: dict, storage=None) -> None:
         return
 
     summary: dict
+    bundle_skipped: str | None = None
     if failed:
         try:
+            attach, bundle_skipped = await bundle_attacher(cfg, client, jobs)
             summary = await audit_issue.sync_run_issues(
                 client,
                 run=run,
@@ -214,6 +317,7 @@ async def run_issue_bot_for(pool, run: dict, storage=None) -> None:
                 claims=_issue_claims(pool, cfg),
                 admin_link=await _admin_issues_link(pool),
                 public_url=await _public_base(pool),
+                attach_bundle=attach,
             )
         except Exception as exc:
             logger.exception("issue-bot: sync_run_issues failed")
@@ -266,19 +370,19 @@ async def run_issue_bot_for(pool, run: dict, storage=None) -> None:
         f"opened={summary['opened']} commented={summary['commented']} "
         f"reopened={summary.get('reopened', 0)} unique={summary['unique_failures']} "
         f"rechecked={len(rechecks)} suppressed={summary.get('suppressed', 0)} "
-        f"held_back={summary.get('held_back') or {}}"
+        f"held_back={summary.get('held_back') or {}} bundles={summary.get('bundles', 0)}"
     )
     acted = bool(failed or rechecks)
     await db_module.mark_audit_run_issue_bot(
         pool,
         run_id,
         status="done" if acted else "skipped",
-        error=None if acted else "no failures to report",
+        error=_bundle_note(summary, bundle_skipped) if acted else "no failures to report",
     )
     logger.info("issue-bot: synced run %s — %s", run_id, note)
 
 
-async def run_issue_bot_for_conversion(pool, row: dict, storage=None) -> None:
+async def run_issue_bot_for_conversion(pool, row: dict, storage=None, jobs=None) -> None:
     """Sync ONE user-driven failed conversion against the forge.
 
     Reuses :func:`sync_run_issues` with a 1-job list and a
@@ -290,7 +394,7 @@ async def run_issue_bot_for_conversion(pool, row: dict, storage=None) -> None:
 
     An environment or input failure is held back: marked ``skipped`` with the class, never posted.
     """
-    from .. import audit_issue, issue_client
+    from .. import audit_issue
 
     audit_id = int(row["id"])
     cls, why = audit_issue.classify_failure(row)
@@ -330,7 +434,9 @@ async def run_issue_bot_for_conversion(pool, row: dict, storage=None) -> None:
         "id": f"audit-row-{audit_id}",
         "started_at": row.get("ts"),
     }
+    bundle_skipped: str | None = None
     try:
+        attach, bundle_skipped = await bundle_attacher(cfg, client, jobs)
         summary = await audit_issue.sync_run_issues(
             client,
             run=run_wrapper,
@@ -339,6 +445,7 @@ async def run_issue_bot_for_conversion(pool, row: dict, storage=None) -> None:
             claims=_issue_claims(pool, cfg),
             admin_link=await _admin_issues_link(pool),
             public_url=await _public_base(pool),
+            attach_bundle=attach,
         )
     except Exception as exc:
         logger.exception(
@@ -366,7 +473,7 @@ async def run_issue_bot_for_conversion(pool, row: dict, storage=None) -> None:
         pool,
         audit_id,
         status="done",
-        error=None,
+        error=_bundle_note(summary, bundle_skipped),
     )
     logger.info(
         "issue-bot: synced user conversion %s — opened=%d commented=%d",
@@ -389,6 +496,8 @@ async def admin_issue_target_get(request: Request) -> JSONResponse:
     # would disagree here — that's fine, the UI label is "as
     # seen by this API process".
     token_present = bool(token_env and os.environ.get(token_env))
+    attach_bundle, bundle_max_mb = await _bundle_settings(pool)
+    exposure = await _host_exposure_setting(pool)
     return JSONResponse(
         {
             "kind": kind,
@@ -398,8 +507,82 @@ async def admin_issue_target_get(request: Request) -> JSONResponse:
             "token_present": token_present,
             "public_url": public_url,
             "public_url_env": issue_report.env_public_url(),
+            "attach_bundle": attach_bundle,
+            "bundle_max_mb": bundle_max_mb,
+            "host_exposure": exposure,
+            **await _repo_privacy(kind, repo, base_url, token_env, attach_bundle, exposure),
         }
     )
+
+
+async def _repo_privacy(
+    kind: str, repo: str, base_url: str, token_env: str, attach_bundle: bool, exposure: str = host_exposure.INTERNET
+) -> dict:
+    """For the panel, whether debug bundles will upload, so the admin sees it up front:
+
+    ``repo_visibility`` (``"private" | "public" | "unknown" | None``) and its error;
+    ``bundle_allowed`` / ``bundle_via`` / ``bundle_reason`` (``host_exposure.bundle_destination``);
+    ``host_internal`` / ``host_addresses`` / ``host_check_error`` (the DNS check, run only for a
+    public repository whose host is marked internal-only). Asked only when bundles are on and the
+    token is set (all ``None`` otherwise)."""
+
+    out: dict = {
+        "repo_visibility": None,
+        "repo_visibility_error": None,
+        "bundle_allowed": None,
+        "bundle_via": None,
+        "bundle_reason": None,
+        "host_internal": None,
+        "host_addresses": None,
+        "host_check_error": None,
+        "host_exposure_caveat": host_exposure.SPLIT_HORIZON_CAVEAT,
+    }
+    token = os.environ.get(token_env) if token_env else None
+    if not attach_bundle or kind in ("", "disabled") or not repo or not token:
+        return out
+    try:
+        client = issue_client.build_client(kind, repo=repo, token=token, base_url=base_url or None)
+        private = await client.repo_is_private()
+    except Exception as exc:  # noqa: BLE001 - shown to the admin, never fatal
+        # The panel gets a fixed message (by HTTP status) and an error id; the exception's text is
+        # logged under that id, never returned.
+        error_id = secrets.token_hex(6)
+        logger.warning("issue-target: repository visibility check failed (error id %s): %s", error_id, exc)
+        status = exc.status if isinstance(exc, issue_client.IssueClientError) else None
+        message = _VISIBILITY_ERRORS.get(status, "the forge could not be asked")
+        out.update(
+            repo_visibility="unknown",
+            repo_visibility_error=f"{message} (error id {error_id})",
+            bundle_allowed=False,
+        )
+        out["bundle_reason"] = f"could not tell whether {repo} is private"
+        return out
+    out["repo_visibility"] = "private" if private else "public"
+
+    class _Known:
+        async def repo_is_private(self) -> bool:
+            return private
+
+    dest = await host_exposure.bundle_destination(
+        _Known(), repo=repo, base_url=base_url or client.base_url, host_exposure=exposure
+    )
+    out.update(bundle_allowed=dest.allowed, bundle_via=dest.via, bundle_reason=dest.reason)
+    if dest.host_check is not None:
+        out.update(
+            host_internal=dest.host_check.internal,
+            host_addresses=list(dest.host_check.addresses),
+            host_check_error=dest.host_check.reason or None,
+        )
+    return out
+
+
+#: What the panel says when the repository visibility check fails, by the forge's HTTP status.
+_VISIBILITY_ERRORS = {
+    401: "the forge refused the token (HTTP 401)",
+    403: "the token may not read the repository (HTTP 403)",
+    404: "the repository was not found (HTTP 404)",
+    None: "the forge could not be asked (configuration or network error)",
+}
 
 
 @router.put("/audit/issue-target")
@@ -410,7 +593,10 @@ async def admin_issue_target_set(
     """Overwrite the four issue-target settings atomically.
 
     Body: ``{"kind": "github"|"forgejo"|"disabled", "repo": "owner/name",
-             "base_url": "...", "token_env_name": "..."}``.
+             "base_url": "...", "token_env_name": "..."}``, plus optionally ``attach_bundle``,
+    ``bundle_max_mb`` and ``host_exposure`` (``"internet"`` | ``"internal"``: the admin's word
+    that the forge host is LAN/VPN-only, which with a passing DNS check lets bundles go to a
+    public repository; see ``host_exposure`` for the split-horizon limitation).
 
     We never accept a raw ``token`` field here — credentials live
     in env vars (sourced from k8s Secrets); the operator changes
@@ -432,11 +618,16 @@ async def admin_issue_target_set(
     if public_url and not public_url.startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="public_url must be an http(s) URL")
     if kind != "disabled":
-        if not repo or "/" not in repo:
+        if not repo or issue_client.repo_problem(repo):
             raise HTTPException(
                 status_code=400,
-                detail="repo must be 'owner/name' when kind is not disabled",
+                detail="repo must be 'owner/name' (letters, digits, '_', '.', '-') when kind is not disabled",
             )
+        # The forge base URL is where the server sends requests (with the token): checked here,
+        # and again by the client before any request (see ``issue_client.base_url_problem``).
+        problem = issue_client.base_url_problem(base_url) if base_url else None
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
         if kind == "forgejo" and not base_url:
             raise HTTPException(
                 status_code=400,
@@ -452,7 +643,29 @@ async def admin_issue_target_set(
     await db_module.set_setting(pool, _ISSUE_BASE_URL_KEY, base_url, updated_by=user.sub)
     await db_module.set_setting(pool, _ISSUE_TOKEN_ENV_KEY, token_env, updated_by=user.sub)
     await db_module.set_setting(pool, _ISSUE_PUBLIC_URL_KEY, public_url, updated_by=user.sub)
+    # Debug-bundle settings: only written when the body carries them, so an older client that
+    # does not know them leaves them as they were.
+    if "attach_bundle" in body:
+        on = bool(body.get("attach_bundle"))
+        await db_module.set_setting(pool, _ISSUE_BUNDLE_KEY, "true" if on else "false", updated_by=user.sub)
+    if "host_exposure" in body:
+        raw = (body.get("host_exposure") or host_exposure.INTERNET).strip().lower()
+        if raw not in host_exposure.HOST_EXPOSURES:
+            raise HTTPException(
+                status_code=400, detail=f"host_exposure must be one of {list(host_exposure.HOST_EXPOSURES)}"
+            )
+        await db_module.set_setting(pool, _ISSUE_HOST_EXPOSURE_KEY, raw, updated_by=user.sub)
+    if body.get("bundle_max_mb") is not None:
+        try:
+            max_mb = int(body["bundle_max_mb"])
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="bundle_max_mb must be a whole number of MB")
+        if not 1 <= max_mb <= _BUNDLE_MAX_MB_LIMIT:
+            raise HTTPException(status_code=400, detail=f"bundle_max_mb must be 1 to {_BUNDLE_MAX_MB_LIMIT}")
+        await db_module.set_setting(pool, _ISSUE_BUNDLE_MAX_MB_KEY, str(max_mb), updated_by=user.sub)
     token_present = bool(token_env and os.environ.get(token_env))
+    attach_bundle, bundle_max_mb = await _bundle_settings(pool)
+    exposure = await _host_exposure_setting(pool)
     return JSONResponse(
         {
             "kind": kind,
@@ -462,6 +675,10 @@ async def admin_issue_target_set(
             "token_present": token_present,
             "public_url": public_url,
             "public_url_env": issue_report.env_public_url(),
+            "attach_bundle": attach_bundle,
+            "bundle_max_mb": bundle_max_mb,
+            "host_exposure": exposure,
+            **await _repo_privacy(kind, repo, base_url, token_env, attach_bundle, exposure),
         }
     )
 
@@ -495,7 +712,7 @@ async def admin_audit_run_sync_issues(
     async def _kick() -> None:
         claimed = await db_module.claim_audit_run_for_issue_bot(pool)
         if claimed is not None:
-            await run_issue_bot_for(pool, claimed, _storage_of(request))
+            await run_issue_bot_for(pool, claimed, _storage_of(request), _jobs_of(request))
 
     background_tasks.add_task(_kick)
     return JSONResponse({"id": run_id, "status": "queued"}, status_code=202)
@@ -527,7 +744,7 @@ async def admin_audit_log_sync_issue(
     async def _kick() -> None:
         claimed = await db_module.claim_failed_conversion_for_issue_bot(pool)
         if claimed is not None:
-            await run_issue_bot_for_conversion(pool, claimed, _storage_of(request))
+            await run_issue_bot_for_conversion(pool, claimed, _storage_of(request), _jobs_of(request))
 
     background_tasks.add_task(_kick)
     return JSONResponse({"id": audit_id, "status": "queued"}, status_code=202)
@@ -543,7 +760,6 @@ _FP_RE = re.compile(r"^[0-9a-f]{16}$")
 
 
 def _forge_client(cfg: dict):
-    from .. import issue_client
 
     return issue_client.build_client(cfg["kind"], repo=cfg["repo"], token=cfg["token"], base_url=cfg["base_url"])
 
@@ -581,6 +797,10 @@ async def start_issue_recheck(
     fingerprints' cells resolve to (``audit_issue.recheck_cells``), shared by every
     fingerprint with cells there, each fingerprint's cells recorded against its run.
 
+    A failing user/project row with no failure-corpus copy gets one first
+    (``failure_capture.capture_missing_for_recheck``, bounded per request), so a row that
+    failed before capture covered its path is re-run from the corpus rather than skipped.
+
     A fingerprint already being rechecked is left alone (``busy``); one with no cell that
     can be re-run is reported (``no_cells``) without a run. The returned ``skipped`` lists,
     per fingerprint, the cells that cannot be re-run and why."""
@@ -591,6 +811,9 @@ async def start_issue_recheck(
     while await db_module.backfill_audit_log_issue_fps(pool) > 0:
         pass
     busy = await db_module.pending_recheck_fps(pool, fps)
+    # Rows whose failure-time capture never happened get their copy now, shared budget for
+    # the whole request; the re-run still reads only the failure corpus.
+    capture_budget = failure_capture.RecheckCaptureBudget()
     runs: dict[tuple[str, str | None], dict] = {}
     skipped: dict[str, list[str]] = {}
     no_cells: list[str] = []
@@ -598,6 +821,7 @@ async def start_issue_recheck(
         if fp in busy:
             continue
         rows = await db_module.list_issue_fp_rows(pool, fp)
+        await failure_capture.capture_missing_for_recheck(ctx.storage, pool, db_module, rows, budget=capture_budget)
         groups, why = audit_issue.recheck_cells(rows, failure_slug=failure_capture.slug())
         if why:
             skipped[fp] = why

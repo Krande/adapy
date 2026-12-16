@@ -2,7 +2,7 @@
 // scrolls, but NOT when its own max-h scrollport scrolls: a long cell/space row menu (30+ items)
 // runs past 80vh, and scrolling it to reach "Rename…", "Mirror…" or "Delete" used to close it
 // before the item could be clicked -- for a user's mouse wheel and for Playwright's own
-// scroll-into-view alike (adapy-plugins e2e: `row-menu-dismisses-reaching-deep-item`).
+// scroll-into-view alike (a downstream e2e test: `row-menu-dismisses-reaching-deep-item`).
 //
 // Mounted with react-dom/client over fixtures/miniDom, whose window records its listeners, so a
 // capture-phase "scroll" is dispatched straight to them with the target a real one would carry.

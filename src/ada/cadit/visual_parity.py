@@ -167,6 +167,7 @@ def load_assembly_auto(path: str | Path) -> "Assembly":
     round-trip exports through. STEP uses ``reader="auto"`` (streaming fast-path,
     OCC fallback) so a large source doesn't force an OCC load."""
     import ada
+    from ada.core.source_formats import GENIE_SOURCE_EXTS
 
     p = Path(path)
     ext = p.suffix.lower()
@@ -176,7 +177,7 @@ def load_assembly_auto(path: str | Path) -> "Assembly":
         return ada.from_step(p, reader="auto")
     if ext in (".sat", ".acis"):
         return ada.from_acis(p)
-    if ext == ".xml":
+    if ext in GENIE_SOURCE_EXTS:  # a concept XML or a GeniE workspace (.gnx)
         return ada.from_genie_xml(p)
     if ext in (".fem", ".inp", ".sif", ".sin"):
         asm = ada.from_fem(p)
@@ -320,13 +321,13 @@ def _measure_cad_scene(path: Path) -> "_GeomMeasure":
     # measure it as empty instead of letting to_gltf raise on an empty scene.
     if not any(True for _ in asm.get_all_physical_objects()):
         return _GeomMeasure(0.0, 0.0, 0, True)
+    from ada.visit.glb_export import is_empty_glb
+
     buf = _io.BytesIO()
-    try:
-        asm.to_gltf(buf, merge_meshes=True)
-    except ValueError as ex:  # trimesh: "Can't export empty scenes!"
-        if "empty scen" in str(ex).lower():
-            return _GeomMeasure(0.0, 0.0, 0, True)
-        raise
+    asm.to_gltf(buf, merge_meshes=True)
+    # Nothing to draw: to_gltf writes an empty GLB, which is "no renderable geometry" here.
+    if is_empty_glb(buf.getvalue()):
+        return _GeomMeasure(0.0, 0.0, 0, True)
     buf.seek(0)
     scene = trimesh.load(buf, file_type="glb", process=False)
     return _measure_scene(scene)

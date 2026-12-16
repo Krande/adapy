@@ -232,11 +232,11 @@ def contacts_work(opts: dict, storage, progress: Callable[[str, float], None], c
     register_builtin_specs()
     try:
         registered = get_registered(spec_name)
-    except KeyError as exc:
-        raise ContactsJobError(
-            f"spec {spec_name!r} is not registered in this process -- it must be importable on the pool "
-            "a detail for it is routed to"
-        ) from exc
+    except KeyError:
+        # Routed here although this worker never registered that spec (the API refuses a spec no
+        # live worker advertises, but the one that did may have gone, or not be the one that took
+        # the job). Not a failed run: its clashes are left without that spec and reported.
+        return _spec_unavailable_outputs(run, spec_name, ids, opts)
 
     progress("geometry", 0.1)
     check_geometry_unchanged(run, storage)
@@ -292,4 +292,34 @@ def contacts_work(opts: dict, storage, progress: Callable[[str, float], None], c
         for s in made["subjects"]:
             s["members"] = [list(m) for m in s["members"]]
         out["subjects"] = json.dumps(made).encode("utf-8")
+    return out
+
+
+def _spec_unavailable_outputs(run, spec_name: str, ids: list[str], opts: dict) -> dict[str, bytes]:
+    """A detail's outputs when its spec is not registered on this worker: nothing built, and every
+    requested clash reported as not built for that reason (``not_built`` kind ``"unavailable"``),
+    as the clashes that do not bind to rebuilt members are -- the run and its other clashes are
+    untouched."""
+    from ada import Part
+    from ada.topo_model.takeoff import _joints_takeoff
+    from ada.visit.glb_export import EMPTY_GLB
+
+    reason = f"spec {spec_name!r} is not registered on the worker that ran this detail"
+    logger.warning(f"clash contacts: {reason}; {len(ids)} clash(es) of run {run.run_id} left without it")
+    stats = {
+        "joints": _joints_takeoff(Part("Joints")),
+        "built_by": {},
+        "skipped": [f"{cid}: {reason}" for cid in ids],
+        "not_built": [
+            {"joint_id": cid, "kind": "unavailable", "spec": spec_name, "reason": reason, "declined": []} for cid in ids
+        ],
+        "weld_failures": [],
+        "duplicate_welds": [],
+        "connections": [],
+        "spec_unavailable": spec_name,
+        "run_id": run.run_id,
+    }
+    out = {"glb": EMPTY_GLB, "stats": json.dumps(stats).encode("utf-8")}
+    if opts.get("make_subjects") and opts.get("detail_id"):
+        out["subjects"] = json.dumps({"subjects": [], "errors": []}).encode("utf-8")
     return out

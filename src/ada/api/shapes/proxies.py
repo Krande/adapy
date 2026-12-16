@@ -53,7 +53,8 @@ class ShapeProxy(Shape):
     def ngeom_blob(self):
         """The stored NGEOM buffer, for consumers that feed adacpp directly
         (tessellation, stream export) without hydrating. ``None`` when the shape
-        was stored from Python-built geometry (pickle kind)."""
+        was stored from Python-built geometry (pickle kind) or carries a pending unit
+        scale (the buffer is in the source unit; ``solid_geom()`` is scaled)."""
         return self._shape_store.ngeom_blob(self._store_index)
 
     def is_bare_curve(self) -> bool:
@@ -68,21 +69,37 @@ class ShapeProxy(Shape):
     @units.setter
     def units(self, value):
         # Mirrors Shape.units but treats the proxy as always-having-geometry: the
-        # base setter keys on ``self._geom is not None``, which is always False
-        # here and would silently skip the scaling.
+        # base setter keys on ``self._geom is not None``, which is always False here.
         if isinstance(value, str):
             value = Units.from_str(value)
         if value != self._units:
-            from ada.occ.utils import transform_shape
-
-            scale_factor = Units.get_scale_factor(self._units, value)
-            # transform_shape returns an OCC body; after a unit conversion the OCC
-            # cache is the source of truth, exactly as on the base class.
-            self._occ_cache = transform_shape(self.solid_occ(), scale_factor)
-
             if self.metadata.get("ifc_source") is True:
                 raise NotImplementedError()
 
+            from ada.geom.scaling import scale_geometry
+
+            scale_factor = Units.get_scale_factor(self._units, value)
+            self.placement = self.placement.with_scaled_origin(scale_factor)
+            if self._pinned_geom is None and self._shape_store.record(self._store_index).kind == "ngeom":
+                # An NGEOM shape rescales lazily: a new entry sharing the buffer, scaled at
+                # hydration -- no decode now (a millimetre STEP read into a metre model
+                # rescales every solid on import).
+                self._store_index = self._shape_store.add_scaled(self._store_index, scale_factor)
+                self._drop_cad_bodies()
+                self._bbox = None
+                self._units = value
+                return
+            scaled = scale_geometry(self.geom, scale_factor)
+            # The store keeps the scaled tree as a new lossless (pickle-kind) entry and
+            # this proxy moves to it: no NGEOM re-encode (which can lower geometry), and
+            # another proxy still pointing at the old entry -- a copy -- is unaffected.
+            # The new entry has no NGEOM buffer, so blob consumers fall back to
+            # solid_geom() and see the scaled body.
+            self._store_index = self._shape_store.add_geometry(scaled)
+            if self._pinned_geom is not None:
+                self._pinned_geom = scaled
+            self._drop_cad_bodies()
+            self._bbox = None
             self._units = value
 
     def __repr__(self):

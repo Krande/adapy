@@ -725,7 +725,7 @@ installed.
 
 ```bash
 ada viewers
-ada serve api --viewer asa
+ada serve api --viewer my-shell
 ```
 
 ## `ada viewer`

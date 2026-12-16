@@ -209,7 +209,7 @@ async def api_scope_convert(
         job_id=job.job_id,
     )
     # Without a queue no worker moves that row on; the server does, when the job ends.
-    audit_local_job_outcome(request, ctx.jobs, job.job_id)
+    audit_local_job_outcome(request, ctx.jobs, job.job_id, storage=ctx.storage)
     payload = dict(job.payload)
     payload.setdefault("source_key", source_key)
     payload.setdefault("target_format", target_format)
@@ -307,7 +307,7 @@ async def api_scope_utility(
         status="queued",
         job_id=job.job_id,
     )
-    audit_local_job_outcome(request, ctx.jobs, job.job_id)
+    audit_local_job_outcome(request, ctx.jobs, job.job_id, storage=ctx.storage)
     payload = dict(job.payload)
     payload.setdefault("source_key", source_key)
     payload.setdefault("target_format", "utility")
