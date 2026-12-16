@@ -56,14 +56,13 @@ jobs:
 
       - name: Start the pull request's checks
         # A PR opened with GITHUB_TOKEN starts no pull_request workflows; a push over the deploy key does.
-        if: ${{ !env.RELEASE_WATCH_TOKEN }}
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_WATCH_TOKEN: ${{ secrets.RELEASE_WATCH_TOKEN }}
           BRANCH: deputy/release-watch/adacpp
         run: |
           pr=$(gh pr list --head "$BRANCH" --state open --json number,headRefOid --jq '.[0] // empty')
           [ -n "$pr" ] || { echo "No open bump PR."; exit 0; }
+          sleep 30  # let a PR opened with RELEASE_WATCH_TOKEN register its own runs first
           sha=$(echo "$pr" | jq -r .headRefOid)
           runs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs" --jq .total_count)
           [ "$runs" = "0" ] || { echo "Checks already ran on $sha."; exit 0; }
