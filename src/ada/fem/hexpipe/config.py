@@ -188,6 +188,12 @@ class PartitionConfig:
         None,
         "slice beam/tube solids along the front/back planes of thin collar/flange plates welded to their sides",
     )
+    plate_envelope_beam_perp: bool = _f(
+        False,
+        None,
+        "cut thick extruded solids along the front/back planes of thin plates landing on their planar side "
+        "faces (off: the sweep and mesher loops cut only the cells that need it)",
+    )
     plate_envelope_span: float = _f(
         0.60,
         None,
