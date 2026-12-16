@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.203.2 (2026-12-16)
+
+### Bug Fixes
+
+- Packaged test-run mark warnings; CLI HTTP client (ada files, build upload, viewer remote) on the
+  standard library ([#675](https://github.com/Krande/adapy/pull/675),
+  [`765ec25`](https://github.com/Krande/adapy/commit/765ec25ba888a95950461dc30e1c240a4aa0d49c))
+
+
 ## v0.203.1 (2026-12-15)
 
 ### Bug Fixes
