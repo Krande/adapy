@@ -113,6 +113,84 @@ def defect_candidates(vt, tp, d, cell_pts=None) -> list:
     return out[:11]
 
 
+def cad_sweep_candidates(vt, tp, d, topo, kink_deg: float = 1.0) -> list:
+    """[(point, normal, anchor, "cap_imprint")] for a cell this mesher sweeps but a CAD system's swept
+    mesher does not: planes along the sweep direction through straight edges two faces of one cap share,
+
+    * where the two faces meet at a kink (their normals differ by more than ``kink_deg``: a cap that is
+      flat on one side of the edge and tapered on the other), longest first;
+    * through an edge along the sweep direction where two side faces meet at a slight kink (between
+      ``kink_deg`` and 20 degrees: an almost rectangular cross-section with a fifth corner), the plane
+      across the two faces; then
+    * when both caps are several faces, the shared edges of the cap with fewer faces (a neighbour's cut
+      that ends on the cell: carried on through it, each piece ends on one face)."""
+    d = np.asarray(d, float) / np.linalg.norm(d)
+    cos_k = float(np.cos(np.radians(kink_deg)))
+
+    def shared(side):
+        owners: dict[int, list[int]] = {}
+        for f in side:
+            for loop in vt.loops[vt.vf_face[f]]:
+                for e, _ in loop:
+                    owners.setdefault(e, []).append(f)
+        return {e: fs for e, fs in owners.items() if len(fs) >= 2 and vt.ve_curve[e] is None}
+
+    def normal(f):
+        face = topo.faces.get(vt.vf_face[f]) if hasattr(topo.faces, "get") else topo.faces[vt.vf_face[f]]
+        n = None if face is None else getattr(face, "normal", None)
+        if n is None or not getattr(face, "planar", False):
+            return None
+        n = np.asarray(n, float)
+        ln = float(np.linalg.norm(n))
+        return None if ln < 1e-12 else n / ln
+
+    def plane(e):
+        a, b = np.asarray(vt.cpts[vt.ve_a[e]][0], float), np.asarray(vt.cpts[vt.ve_b[e]][0], float)
+        n = np.cross(b - a, d)
+        ln = float(np.linalg.norm(n))
+        return None if ln < 1e-9 else (ln, a, n / ln, 0.5 * (a + b))
+
+    kinks, plain = [], []
+    few = tp.top if len(tp.top) <= len(tp.bottom) else tp.bottom
+    both = min(len(tp.bottom), len(tp.top)) >= 2
+    for side in (tp.bottom, tp.top):
+        if len(side) < 2:
+            continue
+        for e, fs in shared(side).items():
+            p = plane(e)
+            if p is None:
+                continue
+            ns = [normal(f) for f in fs[:2]]
+            if ns[0] is not None and ns[1] is not None and abs(float(ns[0] @ ns[1])) < cos_k:
+                kinks.append(p)
+            elif both and side is few:
+                plain.append(p)
+    owners: dict[int, list[int]] = {}
+    for f in tp.sides:
+        for loop in vt.loops[vt.vf_face[f]]:
+            for e, _ in loop:
+                owners.setdefault(e, []).append(f)
+    cos_max = float(np.cos(np.radians(20.0)))
+    for e, fs in owners.items():
+        if len(fs) != 2 or vt.ve_curve[e] is not None:
+            continue
+        a, b = np.asarray(vt.cpts[vt.ve_a[e]][0], float), np.asarray(vt.cpts[vt.ve_b[e]][0], float)
+        t = b - a
+        lt = float(np.linalg.norm(t))
+        n1, n2 = normal(fs[0]), normal(fs[1])
+        if lt < 1e-9 or n1 is None or n2 is None or abs(float(t @ d)) < 0.9 * lt:
+            continue
+        c = float(n1 @ n2)
+        if not (cos_max < c < cos_k):
+            continue
+        n = np.cross(t / lt, n1 + n2)
+        ln = float(np.linalg.norm(n))
+        if ln > 1e-9:
+            kinks.append((lt, a, n / ln, 0.5 * (a + b)))
+    out = sorted(kinks, key=lambda x: -x[0]) + sorted(plain, key=lambda x: -x[0])
+    return [(a, n, mid, "cap_imprint") for _, a, n, mid in out[:8]]
+
+
 def _arc_span(e) -> float:
     """The angle a circle edge spans (start -> mid -> end)."""
     c = e["centre"]
@@ -385,6 +463,14 @@ def mesher_loop(kernel, state, body: str, d, st: dict, cfg=None, removed=(), opt
                 hole_cache[v] = cs
             if cs:
                 todo.append((m_, v, kernel.inside_point(state.shape(v)), cs))
+        if pc.cad_sweep_cuts:
+            have = {x[1] for x in todo}
+            for v, tp in _tps.items():
+                if v in have or v not in vols or state.volume(v) < pc.side_min_vol:
+                    continue
+                cs = cad_sweep_candidates(vt, tp, d, topo, float(pc.cad_sweep_kink_deg))
+                if cs:
+                    todo.append((state.volume(v), v, kernel.inside_point(state.shape(v)), cs))
         todo.sort(key=lambda x: -x[0])
         progress = 0
         for _, v, at, cs in todo:
