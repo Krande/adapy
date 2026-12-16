@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.203.4 (2026-12-16)
+
+### Bug Fixes
+
+- Read a SIN once for its GLB, from its record index when stored; route clash details by spec;
+  parity-check .gnx sources ([#681](https://github.com/Krande/adapy/pull/681),
+  [`61167f0`](https://github.com/Krande/adapy/commit/61167f012824c396062ed84f2a3614135259ed48))
+
+
 ## v0.203.3 (2026-12-16)
 
 ### Bug Fixes
