@@ -209,18 +209,6 @@ adds at most `even_caps_max_added` intervals. The outcome is `stats["cap_parity"
 `raised`, `intervals_added`, `odd_after`, `odd_large_after`). Caps left odd keep a few triangles
 (wedge columns).
 
-`stats["cad_sweep"]` (`mesh/cad_sweep.py`) says whether a CAD system's swept mesher would take the
-partition as it is. Such a mesher works a cell at a time, from the cap of several faces to the cap of
-one face, and that face takes the mesh the sweep leaves on it. The report counts the cells with several
-faces on both caps (`no_technique`), the faces two sweeps push a mesh onto from the two sides
-(`double_driven`: two cells with footprints on their outer caps that face each other through cells with
-one face on each cap; cutting the face in two does not help, carrying one footprint through to the
-other does) and the pushed faces that are a side face of another cell (`driven_side`). This mesher
-needs none of that: it projects one cap mesh through a whole stack. `PartitionConfig.cad_sweep_cuts`
-(off) cuts a cell at a slight kink between two of its side faces or two faces of a cap, and carries a
-neighbour's cut through a cell with several faces on both caps: fewer cells without a technique, more
-cells.
-
 A narrow free cap has no room for inner nodes (`ladder_caps_width`: twice its area over its
 perimeter, in boundary intervals), and gmsh's mesh of one is a row of skewed quads. Such a cap is
 meshed as a ladder (`MeshConfig.ladder_caps`): rungs from one side to the other, placed by dynamic

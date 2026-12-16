@@ -1439,12 +1439,6 @@ def mesh_cells(
     ]
     stats["cap_repairs"] = dict(zip(("nodes_moved", "quads_split"), M.cap_repairs))
     stats["cap_parity"] = dict(getattr(M, "parity_info", None) or {})
-    try:
-        from .cad_sweep import cad_sweep_report
-
-        stats["cad_sweep"] = cad_sweep_report(M.tps)
-    except Exception as exc:  # noqa: BLE001 - a report only: the mesh stands without it
-        stats["cad_sweep"] = {"error": str(exc)[:160]}
     stats["cap_retries"] = cap_retries
     stats["sweep_info"] = per_cell
     stats["mesher"] = "toposweep"

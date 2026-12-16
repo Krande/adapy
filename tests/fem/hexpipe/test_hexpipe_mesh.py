@@ -332,36 +332,3 @@ def test_ladder_cap_meshes_a_narrow_strip_without_inner_nodes():
     els2, _ = _ladder_cap(np.roll(Q, -k, axis=0) + np.array([3.0, -2.0]))
     as_sets = {frozenset(e) for e in els}
     assert {frozenset((i + k) % len(Q) for i in e) for e in els2} == as_sets
-
-
-def test_cad_sweep_report_finds_two_drivers_that_face_each_other():
-    """Cells stacked through the thickness: A (three faces outside, one inside), B, C (one face on each
-    cap), D (one inside, three outside). A pushes its mesh onto A|B, D onto C|D; they meet in the stack.
-    One driver only: nothing to report. A cell with several faces on both caps has no technique."""
-    from types import SimpleNamespace as NS
-
-    from ada.fem.hexpipe.mesh.cad_sweep import cad_sweep_report
-
-    def prism(bottom, top, sides=()):
-        return NS(bottom=list(bottom), top=list(top), sides=list(sides))
-
-    stack = {
-        "A": prism(["a1", "a2", "a3"], ["ab"]),
-        "B": prism(["ab"], ["bc"]),
-        "C": prism(["bc"], ["cd"]),
-        "D": prism(["cd"], ["d1", "d2", "d3"]),
-    }
-    rep = cad_sweep_report(stack)
-    assert rep["cells"] == {"driver": 2, "pass": 2, "no_technique": 0}
-    assert rep["drivers"] == ["A", "D"] and rep["double_driven"]
-    assert all(x["drivers"] == ["A", "D"] for x in rep["double_driven"])
-    assert {x["face"] for x in rep["double_driven"]} <= {"ab", "bc", "cd"}
-
-    one = dict(stack, D=prism(["cd"], ["d1"]))
-    rep = cad_sweep_report(one)
-    assert not rep["double_driven"] and not rep["no_technique"] and not rep["driven_side"]
-
-    # the pushed face is a side face of a cell beside the stack; a cell with two faces on both caps
-    rep = cad_sweep_report(dict(one, E=prism(["e1"], ["e2"], sides=["ab"]), F=prism(["f1", "f2"], ["f3", "f4"])))
-    assert rep["driven_side"] == [{"face": "ab", "cell": "A", "side_of": ["E"]}]
-    assert rep["no_technique"] == ["F"]

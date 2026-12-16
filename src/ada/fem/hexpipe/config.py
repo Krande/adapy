@@ -146,13 +146,6 @@ class PartitionConfig:
     cap_corner_min_vol: float = _f(1e-4, "CAE_CAP_CORNER_MIN_VOL")
     cap_corner_width: float = _f(5e-3, "CAE_CAP_CORNER_WIDTH")
     cap_imprint_cuts: bool = _f(True, "CAE_CAP_IMPRINT_CUTS")
-    cad_sweep_cuts: bool = _f(
-        False,
-        None,
-        "also cut the cells a CAD system's swept mesher refuses: at a kink between two faces of a cap, and along "
-        "the shared edges of a cap when both caps are several faces (for a cellular export; more cells)",
-    )
-    cad_sweep_kink_deg: float = _f(1.0, None, "two faces of a cap meet at a kink when their normals differ by more")
     side_iters: int = _f(4, "CAE_SIDE_ITERS")
     side_min: float = _f(5e-3, "CAE_SIDE_MIN")
     side_min_vol: float = _f(2e-6, "CAE_SIDE_MIN_VOL")
