@@ -526,7 +526,11 @@ async def _import_fea_object_upload(
     partition, mesh, and solver result assets are unpacked into an isolated ``_fea_objects/``
     prefix and the manifest is rewritten to point at those unpacked keys.
     """
-    from ada.simulation.fea_object import FeaAnalysis, FeaAnalysisError, unpack_adafea_bundle
+    from ada.simulation.fea_object import (
+        FeaAnalysis,
+        FeaAnalysisError,
+        unpack_adafea_bundle,
+    )
 
     if data[:4] == b"PK\x03\x04":
         try:

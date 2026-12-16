@@ -279,7 +279,12 @@ def test_self_contained_adafea_bundle_download_and_mesh_bound_warnings(client, s
     import json
     import zipfile
 
-    from ada.simulation.fea_object import BUNDLE_MANIFEST_NAME, BUNDLE_SCHEMA, FeaAnalysis, mesh_bound_conditions
+    from ada.simulation.fea_object import (
+        BUNDLE_MANIFEST_NAME,
+        BUNDLE_SCHEMA,
+        FeaAnalysis,
+        mesh_bound_conditions,
+    )
 
     base = store / SCOPE_DIR / "_fea_objects" / "node"
     base.mkdir(parents=True)

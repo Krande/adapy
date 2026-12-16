@@ -815,7 +815,9 @@ def unpack_adafea_bundle(
 
         obj = FeaAnalysis.from_dict(raw)
         bundle = raw.get("bundle") if isinstance(raw, Mapping) else None
-        files_map = bundle.get("files") if isinstance(bundle, Mapping) and isinstance(bundle.get("files"), Mapping) else {}
+        files_map = (
+            bundle.get("files") if isinstance(bundle, Mapping) and isinstance(bundle.get("files"), Mapping) else {}
+        )
         include_mesh = bool(bundle.get("include_mesh", True)) if isinstance(bundle, Mapping) else True
         include_results = bool(bundle.get("include_results", True)) if isinstance(bundle, Mapping) else True
 
