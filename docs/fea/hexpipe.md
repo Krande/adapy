@@ -218,6 +218,12 @@ is when its smallest corner sine reaches `ladder_caps_q`; otherwise gmsh meshes 
 the mesh with fewer corners under 45 degrees is kept. Costs are integers and ties go by position,
 so two congruent caps get the same mesh.
 
+Every free cap is then polished (`MeshConfig.cap_polish_q`, 0: off): the inner nodes of the elements
+whose worst corner sine is below that value are moved by a pattern search that only ever raises the
+worst corner of the elements on the node, and never stretches an element beyond 2.5 (or what it
+already was). Boundary nodes and the elements themselves stay as they are, so the neighbours'
+meshes are not affected.
+
 gmsh's free cap mesh depends on how the cap is handed to it: the order in which the curves are
 made, their sense, where each loop starts and the plane's origin. These all follow the geometry,
 not the cells' order or ids: curves are made in a canonical geometric order and sense, loops run

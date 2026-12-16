@@ -426,12 +426,13 @@ def _q2_fast(xs, ys):
     return min(vals) if csum >= 0.0 else min(-v for v in vals)
 
 
-def _cap_repair(elems, X2, fixed, qmin):
+def _cap_repair(elems, X2, fixed, qmin, split: bool = True):
     """Repair the elements of a free cap mesh whose worst corner sine is below ``qmin``. (1) their inner nodes
     (and their neighbours') are moved by a pattern search that only ever raises the worst quality of the
     elements on the node; (2) a quad still below is split along the diagonal that gives the better triangles
     when those are better than the quad (a quad with three nodes on a straight boundary has a zero Jacobian
     whatever the inner nodes do). ``X2``: {node: 2D position}, updated in place; ``fixed``: boundary nodes.
+    ``split`` False: the nodes are moved only (a polish of a cap that is good enough to keep).
     Returns (elements, moved nodes, number of quads split)."""
     inc = defaultdict(list)
     for k, el in enumerate(elems):
@@ -443,6 +444,12 @@ def _cap_repair(elems, X2, fixed, qmin):
     def q(k):
         el = elems[k]
         return _q2_fast([px[n] for n in el], [py[n] for n in el])
+
+    def stretch(k):
+        """Longest over shortest edge of element ``k``."""
+        el = elems[k]
+        ls = [math.hypot(px[el[i]] - px[el[i - 1]], py[el[i]] - py[el[i - 1]]) for i in range(len(el))]
+        return max(ls) / max(min(ls), 1e-300)
 
     bad = [k for k in range(len(elems)) if q(k) < qmin]
     moved = set()
@@ -475,6 +482,8 @@ def _cap_repair(elems, X2, fixed, qmin):
                 inv_nb = 1.0 / len(nb)
                 h = sum(math.hypot(px[m] - x0, py[m] - y0) for m in nb) * inv_nb
                 best, bx, by = q0, x0, y0
+                # (a polish must not buy its corners with stretched elements)
+                s_lim = 0.0 if split else max(2.5, max(stretch(k) for k in inc_n))
                 cands = [(sum(px[m] for m in nb) * inv_nb, sum(py[m] for m in nb) * inv_nb)]
                 for step in (0.3, 0.14, 0.05):
                     sh = step * h
@@ -483,7 +492,7 @@ def _cap_repair(elems, X2, fixed, qmin):
                 for cx, cy in cands:
                     px[n], py[n] = cx, cy
                     qn = min(q(k) for k in inc_n)
-                    if qn > best + 1e-9:
+                    if qn > best + 1e-9 and (split or max(stretch(k) for k in inc_n) <= s_lim):
                         best, bx, by = qn, cx, cy
                 px[n], py[n] = bx, by
                 if best > q0 + 1e-9:
@@ -493,6 +502,8 @@ def _cap_repair(elems, X2, fixed, qmin):
                 break
         for n in moved:
             X2[n] = np.array([px[n], py[n]])
+    if not split:
+        return list(elems), moved, 0
     out, nsplit = [], 0
     badset = set(bad)
     for k, el in enumerate(elems):
@@ -616,6 +627,7 @@ class Mesher:
         self.cap_variant = None
         self.last_fresh = 1
         self.cap_repairs = [0, 0]
+        self.cap_polished = 0
         self.flat_splits = 0
         self.recombine_fallbacks = 0
         self.ladder_caps = 0
@@ -1559,6 +1571,15 @@ class Mesher:
                     self.N.x[n] = org + X2[n][0] * e1 + X2[n][1] * e2
                 self.cap_repairs[0] += len(moved)
                 self.cap_repairs[1] += nsplit
+        polish = float(getattr(self.opts, "cap_polish_q", 0.0) or 0.0)
+        if polish > 0 and not tri_only and 2 <= len(elems) <= 2500:
+            # every free cap: its inner nodes are moved where that raises the worst corner sine of an element
+            # below ``cap_polish_q`` (the corners a solver flags are those under 45 degrees: sine 0.707)
+            X2 = {n: np.array([(self.N.x[n] - org) @ e1, (self.N.x[n] - org) @ e2]) for el in elems for n in el}
+            _, moved, _ = _cap_repair(elems, X2, set(bn), polish, split=False)
+            for n in moved:
+                self.N.x[n] = org + X2[n][0] * e1 + X2[n][1] * e2
+            self.cap_polished += len(moved)
         # a quad with a (nearly) straight corner - two of its edges on a smooth boundary, e.g. at the tangent
         # end of an arc - has a zero Jacobian there whatever the inner nodes do. With ``flat_corner_deg`` > 0 it
         # is split along the diagonal from that corner into two triangles (two wedges per layer); off by

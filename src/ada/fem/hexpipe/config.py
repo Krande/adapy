@@ -259,6 +259,11 @@ class MeshConfig:
     max_source_faces: int = _f(8, "TOPO_MAX_SOURCE_FACES")
     short_edge_rel: float = _f(0.1, "TOPO_SHORT_EDGE_REL")
     cap_repair_q: float = _f(0.25, "TOPO_CAP_REPAIR_Q")
+    cap_polish_q: float = _f(
+        0.75,
+        None,
+        "free caps: inner nodes are moved to raise the worst corner sine of the elements below this; 0: off",
+    )
     seam_deg: float = _f(45.0, "TOPO_SEAM_DEG")
     flat_corner_deg: float = _f(0.0, "TOPO_FLAT_CORNER_DEG")
     min_scaled_jacobian: float = _f(0.1, "TOPO_MIN_SJ")

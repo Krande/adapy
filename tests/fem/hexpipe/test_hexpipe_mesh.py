@@ -332,3 +332,24 @@ def test_ladder_cap_meshes_a_narrow_strip_without_inner_nodes():
     els2, _ = _ladder_cap(np.roll(Q, -k, axis=0) + np.array([3.0, -2.0]))
     as_sets = {frozenset(e) for e in els}
     assert {frozenset((i + k) % len(Q) for i in e) for e in els2} == as_sets
+
+
+def test_cap_polish_moves_inner_nodes_only_and_splits_nothing():
+    """A 2 x 2 patch of quads with its middle node pushed into a corner: the polish moves that node back
+    (the worst corner sine rises), keeps the boundary nodes and the elements."""
+    from ada.fem.hexpipe.mesh.sweep_mesher import _cap_repair, _q2
+
+    pts = {i + 3 * j: np.array([float(i), float(j)]) for j in range(3) for i in range(3)}
+    pts[4] = np.array([1.75, 1.7])
+    elems = [(0, 1, 4, 3), (1, 2, 5, 4), (3, 4, 7, 6), (4, 5, 8, 7)]
+    fixed = set(pts) - {4}
+
+    def worst(X):
+        return min(_q2(np.array([X[n] for n in el])) for el in elems)
+
+    before = {n: p.copy() for n, p in pts.items()}
+    q0 = worst(pts)
+    out, moved, nsplit = _cap_repair(elems, pts, fixed, 0.75, split=False)
+    assert out == elems and nsplit == 0 and moved == {4}
+    assert all(np.array_equal(pts[n], before[n]) for n in fixed)
+    assert worst(pts) > max(q0, 0.75) - 1e-9 and q0 < 0.5
