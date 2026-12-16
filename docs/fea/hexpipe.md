@@ -209,6 +209,13 @@ adds at most `even_caps_max_added` intervals. The outcome is `stats["cap_parity"
 `raised`, `intervals_added`, `odd_after`, `odd_large_after`). Caps left odd keep a few triangles
 (wedge columns).
 
+The nodes of an edge sit at equal steps unless the edge faces, across a side face, a chain of
+several edges: a cell met by other cells on one cap only. The single edge then takes the positions
+of the chain's nodes, slid onto it along the sweep direction (seed breakpoints), so the columns of
+the side face run along the sweep and the cap of the single edge gets the shapes of the cap across.
+A single edge facing a single edge with breakpoints takes them too, which carries them through a
+stack of cells. This holds for straight and curved edges; a closed edge keeps its equal steps.
+
 A narrow free cap has no room for inner nodes (`ladder_caps_width`: twice its area over its
 perimeter, in boundary intervals), and gmsh's mesh of one is a row of skewed quads. Such a cap is
 meshed as a ladder (`MeshConfig.ladder_caps`): rungs from one side to the other, placed by dynamic

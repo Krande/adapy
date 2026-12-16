@@ -244,6 +244,39 @@ def test_cusp_tip_curved_flank_single_span_and_eparam_propagation(kernel):
     assert sjs and float(np.concatenate(sjs).min()) > 0.095
 
 
+def test_curved_edge_takes_the_seed_breakpoints_of_the_chain_across(kernel):
+    """A curved strip in two storeys, the upper one cut in two: the arcs of the lower storey's free cap
+    are single edges facing two arcs each across a side face. Their nodes sit under the upper arcs'
+    nodes (the cut is not at an equal step), so the columns of the lower storey run along the sweep."""
+    from ada.geom.booleans import BoolOpEnum
+
+    bk = kernel.backend
+    r_in, r_out, h = 0.30, 0.33, 0.06
+
+    ring = bk.boolean(BoolOpEnum.DIFFERENCE, bk.make_cylinder(r_out, 2 * h), bk.make_cylinder(r_in, 2 * h))
+
+    lower = bk.boolean(BoolOpEnum.INTERSECTION, ring, _box(bk, 0.4, 0.4, h))
+    left = bk.boolean(BoolOpEnum.INTERSECTION, ring, _box(bk, 0.12, 0.4, h, at=(0.0, 0.0, h)))
+    right = bk.boolean(BoolOpEnum.INTERSECTION, ring, _box(bk, 0.28, 0.4, h, at=(0.12, 0.0, h)))
+    cells = list(bk.fragment([bk.solids(x)[0] for x in (lower, left, right)], 0.0).pieces)
+    assert len(cells) == 3
+    cfg = HexPipeConfig().replace(mesh={"element_size": 0.05, "order": 1, "refine_cuts": False})
+    m = mesh_cells({"s": kernel.cells_to_brep(cells)}, kernel=kernel, cfg=cfg, dirs={"s": (0.0, 0.0, 1.0)})
+    assert m.meshed_fraction == pytest.approx(1.0)
+    X = np.asarray(m.nodes)
+    for r in (r_in, r_out):
+        on = np.abs(np.hypot(X[:, 0], X[:, 1]) - r) < 1e-5
+        at = []
+        for z in (0.0, h):
+            P = X[on & (np.abs(X[:, 2] - z) < 1e-7)]
+            at.append(np.sort(np.arctan2(P[:, 1], P[:, 0])))
+        assert len(at[0]) == len(at[1]) > 4
+        assert np.allclose(at[0], at[1], atol=1e-6)
+        cut = float(np.arccos(0.12 / r))  # (where the upper storey is cut: no equal step of the lower arc)
+        assert np.min(np.abs(np.linspace(0.0, np.pi / 2, len(at[0])) - cut)) > 1e-3
+        assert np.min(np.abs(at[0] - cut)) < 1e-6
+
+
 def test_short_nearly_straight_curved_stub_collapses(kernel):
     """classify_rounds collapses a tiny nearly-straight curved cap edge stub (< short_rel * size
     with negligible sagitta) just like a straight short edge."""

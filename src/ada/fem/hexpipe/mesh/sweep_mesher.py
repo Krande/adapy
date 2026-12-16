@@ -1115,7 +1115,7 @@ class Mesher:
             if vt.ve_curve[e] is None:
                 X = np.array([vt.rep[vt.ve_a[e]], vt.rep[vt.ve_b[e]]], float)
             else:
-                X = np.asarray(vt.points(e, 256), float)
+                X = np.asarray(vt.points(e, 2048), float)  # (an arc of a quarter turn: 0.02 um off the curve)
             s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(X, axis=0), axis=1))])
             self._ecurve[e] = (X, s / s[-1] if s[-1] > 0 else s)
         return self._ecurve[e]
