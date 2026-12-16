@@ -1340,7 +1340,10 @@ class Mesher:
                 seg = np.linalg.norm(np.roll(Qr, -1, axis=0) - Qr, axis=1)
                 ar2 = 0.5 * abs(float(np.sum(Qr[:, 0] * np.roll(Qr[:, 1], -1) - np.roll(Qr[:, 0], -1) * Qr[:, 1])))
                 h_loc = max(float(np.median(seg)), 1e-12)
-                if 2.0 * ar2 / max(float(seg.sum()), 1e-12) <= float(getattr(self.opts, "ladder_caps_width", 0.8)) * h_loc:
+                if (
+                    2.0 * ar2 / max(float(seg.sum()), 1e-12)
+                    <= float(getattr(self.opts, "ladder_caps_width", 0.8)) * h_loc
+                ):
                     got = _ladder_cap(Qr)
                     if got is not None:
                         ladder = ([tuple(ring[i] for i in el) for el in got[0]], got[1])

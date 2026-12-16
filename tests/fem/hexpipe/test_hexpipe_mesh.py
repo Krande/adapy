@@ -304,3 +304,31 @@ def test_odd_free_cap_gets_an_even_seed_count_and_no_wedges(kernel):
 def test_plate_envelope_cross_cuts_of_thick_solids_are_opt_in():
     assert HexPipeConfig().partition.plate_envelope_beam_perp is False
     assert MeshConfig().even_caps is True
+
+
+def test_ladder_cap_meshes_a_narrow_strip_without_inner_nodes():
+    """A strip one interval wide: rungs across it. Equal counts on the two sides give quads only; one
+    more interval on a side costs one triangle; the elements tile the polygon."""
+    from ada.fem.hexpipe.mesh.sweep_mesher import _ladder_cap, _q2d
+
+    def strip(n_bottom, n_top, shear=0.0):
+        bottom = [(x, 0.0) for x in np.linspace(0.0, 1.0, n_bottom + 1)]
+        top = [(x + shear, 0.1) for x in np.linspace(1.0, 0.0, n_top + 1)]
+        return np.array(bottom + top)
+
+    def area(P):
+        return 0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]))
+
+    Q = strip(10, 10)
+    els, qmin = _ladder_cap(Q)
+    assert [len(e) for e in els] == [4] * 10 and qmin == pytest.approx(1.0)
+    Q = strip(10, 9, shear=0.03)
+    els, qmin = _ladder_cap(Q)
+    assert sorted(len(e) for e in els) == [3] + [4] * 9
+    assert sum(area(Q[list(e)]) for e in els) == pytest.approx(area(Q))
+    assert qmin > 0.5 and all(float(_q2d(Q[list(e)])) > 0.5 for e in els)
+    # the same strip somewhere else, its loop starting at another node: the same mesh
+    k = 7
+    els2, _ = _ladder_cap(np.roll(Q, -k, axis=0) + np.array([3.0, -2.0]))
+    as_sets = {frozenset(e) for e in els}
+    assert {frozenset((i + k) % len(Q) for i in e) for e in els2} == as_sets

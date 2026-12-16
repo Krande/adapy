@@ -209,6 +209,15 @@ adds at most `even_caps_max_added` intervals. The outcome is `stats["cap_parity"
 `raised`, `intervals_added`, `odd_after`, `odd_large_after`). Caps left odd keep a few triangles
 (wedge columns).
 
+A narrow free cap has no room for inner nodes (`ladder_caps_width`: twice its area over its
+perimeter, in boundary intervals), and gmsh's mesh of one is a row of skewed quads. Such a cap is
+meshed as a ladder (`MeshConfig.ladder_caps`): rungs from one side to the other, placed by dynamic
+programming over the boundary nodes (a quad on a rung, a triangle where one side has a node more, a
+quad around a corner), the sum of the elements' corner defects the least. The ladder is taken as it
+is when its smallest corner sine reaches `ladder_caps_q`; otherwise gmsh meshes the cap as well and
+the mesh with fewer corners under 45 degrees is kept. Costs are integers and ties go by position,
+so two congruent caps get the same mesh.
+
 gmsh's free cap mesh depends on how the cap is handed to it: the order in which the curves are
 made, their sense, where each loop starts and the plane's origin. These all follow the geometry,
 not the cells' order or ids: curves are made in a canonical geometric order and sense, loops run
