@@ -230,9 +230,11 @@ from .issue_bot import (
     set_issue_recheck_verdict,
 )
 from .issue_reports import (
+    count_issue_reports_since,
     get_issue_report,
     insert_issue_report,
     list_issue_reports,
+    list_user_failures,
     set_issue_report_post,
 )
 from .metrics import (
@@ -539,6 +541,8 @@ __all__ = [
     "insert_issue_report",
     "get_issue_report",
     "list_issue_reports",
+    "list_user_failures",
+    "count_issue_reports_since",
     "set_issue_report_post",
     "aggregate_conversion_metrics",
     "aggregate_view_load_metrics",

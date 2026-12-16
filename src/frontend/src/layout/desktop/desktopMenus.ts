@@ -140,7 +140,7 @@ export function desktopMenus({ modes, workspaces, shells, themes }: DesktopMenuI
     },
     {
       label: "Help",
-      items: [C.shortcuts, SEP, panel(P.serverInfo), panel(P.wsStatus), SEP, C.reportIssue, C.about],
+      items: [C.shortcuts, SEP, panel(P.serverInfo), panel(P.wsStatus), SEP, C.feedback, C.reportIssue, C.about],
     },
   );
   return menus;

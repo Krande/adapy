@@ -4,10 +4,14 @@
 
 import React, {Suspense} from "react";
 
+import {useRecording} from "@/utils/feedback/recordingState";
+
 import {closeCoreDialog, useCoreDialog, type CoreDialogRequest} from "./coreDialogs";
 
 const AboutDialog = React.lazy(() => import("@/components/ui/AboutDialog"));
 const ReportIssueDialog = React.lazy(() => import("@/components/ui/ReportIssueDialog"));
+const FeedbackPanel = React.lazy(() => import("@/components/feedback/FeedbackPanel"));
+const RecordingIndicator = React.lazy(() => import("@/components/feedback/RecordingIndicator").then((m) => ({default: m.RecordingIndicator})));
 const ExportDialog = React.lazy(() => import("@/components/export/ExportDialog"));
 const ObjectColourDialog = React.lazy(() => import("@/components/ui/ObjectColourDialog"));
 
@@ -15,13 +19,23 @@ const ObjectColourDialog = React.lazy(() => import("@/components/ui/ObjectColour
  *  About or Export to open, but it has the palette, whose "Set colour of selection…" opens a dialog. */
 export const CoreDialogsHost: React.FC<{only?: readonly CoreDialogRequest["kind"][]}> = ({only}) => {
     const open = useCoreDialog();
-    if (!open || (only && !only.includes(open.kind))) return null;
+    const recording = useRecording().active;
+    // The Feedback panel's recording bar stays while the panel is closed for the user to act.
+    const bar = recording ? (
+        <Suspense fallback={null}>
+            <RecordingIndicator />
+        </Suspense>
+    ) : null;
+    if (!open || (only && !only.includes(open.kind))) return bar;
     return (
         <Suspense fallback={null}>
+            {bar}
             {open.kind === "about" ? (
                 <AboutDialog onClose={closeCoreDialog} />
             ) : open.kind === "report-issue" ? (
                 <ReportIssueDialog onClose={closeCoreDialog} />
+            ) : open.kind === "feedback" ? (
+                <FeedbackPanel onClose={closeCoreDialog} tab={open.tab} category={open.category} />
             ) : open.kind === "object-colour" ? (
                 <ObjectColourDialog onClose={closeCoreDialog} />
             ) : (

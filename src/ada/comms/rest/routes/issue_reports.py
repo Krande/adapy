@@ -244,8 +244,10 @@ async def admin_issue_report_asset(
     request: Request,
     ctx: RestContext = Depends(rest_context),
 ) -> Response:
+    from .. import feedback as fb
+
     pool = require_pool(request)
-    if name not in ir.ASSET_NAMES:
+    if name not in ir.ASSET_NAMES and fb.content_type(name) is None:
         raise HTTPException(status_code=404, detail="no such attachment")
     row = await _row_or_404(pool, report_id)
     headers = {"Content-Disposition": f'attachment; filename="report-{row["id"][:8]}-{name}"'}
@@ -258,7 +260,11 @@ async def admin_issue_report_asset(
         data = await ctx.storage.get_bytes(_report_scope(), entry["key"])
     except Exception as exc:  # noqa: BLE001 - deleted from the corpus meanwhile
         raise HTTPException(status_code=404, detail="the attachment is gone from storage") from exc
-    return Response(data, media_type=_CONTENT_TYPES[name], headers=headers)
+    return Response(
+        data,
+        media_type=_CONTENT_TYPES.get(name) or fb.content_type(name),
+        headers={**headers, "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @admin_router.post("/issue-reports/{report_id}/post")
@@ -269,4 +275,8 @@ async def admin_repost_issue_report(report_id: str, request: Request) -> JSONRes
         raise HTTPException(
             status_code=409, detail=f"already posted: {row.get('issue_url') or row.get('issue_number')}"
         )
+    from .feedback import is_feedback_row, post_feedback_issue
+
+    if is_feedback_row(row):
+        return JSONResponse(await post_feedback_issue(pool, row))
     return JSONResponse(await post_report_issue(pool, row))

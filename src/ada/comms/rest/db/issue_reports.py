@@ -14,13 +14,13 @@ import asyncpg
 from ._common import _loads_jsonb
 
 _LIST_COLUMNS = (
-    "id, created_at, user_sub, user_name, summary, post_status, post_error, issue_number, issue_url, "
+    "id, created_at, user_sub, user_name, summary, category, post_status, post_error, issue_number, issue_url, "
     "jsonb_array_length(trail) AS trail_len, jsonb_array_length(console_errors) AS console_len, assets"
 )
 
 _ALL_COLUMNS = (
     "id, created_at, user_sub, user_name, user_email, summary, what_happened, expected, steps, trail, "
-    "console_errors, env, model, assets, post_status, post_error, issue_number, issue_url"
+    "console_errors, env, model, assets, category, post_status, post_error, issue_number, issue_url"
 )
 
 
@@ -35,6 +35,7 @@ def _list_row(r) -> dict:
         "user_sub": r["user_sub"],
         "user_name": r["user_name"],
         "summary": r["summary"],
+        "category": r["category"],
         "post_status": r["post_status"],
         "post_error": r["post_error"],
         "issue_number": r["issue_number"],
@@ -61,6 +62,7 @@ def _full_row(r) -> dict:
         "env": _loads_jsonb(r["env"]) or {},
         "model": _loads_jsonb(r["model"]),
         "assets": _loads_jsonb(r["assets"]) or {},
+        "category": r["category"],
         "post_status": r["post_status"],
         "post_error": r["post_error"],
         "issue_number": r["issue_number"],
@@ -84,14 +86,15 @@ async def insert_issue_report(
     env: dict,
     model: Optional[dict],
     assets: dict,
+    category: str = "bug",
 ) -> dict:
-    """Store one report; the stored row."""
+    """Store one report; the stored row. ``category``: the Feedback panel's (``feedback.CATEGORIES``)."""
     r = await pool.fetchrow(
         f"""
         INSERT INTO issue_reports
             (id, user_sub, user_name, user_email, summary, what_happened, expected, steps,
-             trail, console_errors, env, model, assets)
-        VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb)
+             trail, console_errors, env, model, assets, category)
+        VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14)
         RETURNING {_ALL_COLUMNS}
         """,
         report_id,
@@ -107,6 +110,7 @@ async def insert_issue_report(
         json.dumps(env),
         json.dumps(model) if model is not None else None,
         json.dumps(assets),
+        category,
     )
     return _full_row(r)
 
@@ -116,13 +120,71 @@ async def get_issue_report(pool: asyncpg.Pool, report_id: str) -> Optional[dict]
     return _full_row(r) if r is not None else None
 
 
-async def list_issue_reports(pool: asyncpg.Pool, *, limit: int = 100, offset: int = 0) -> list[dict]:
-    rows = await pool.fetch(
-        f"SELECT {_LIST_COLUMNS} FROM issue_reports ORDER BY created_at DESC LIMIT $1 OFFSET $2",
-        limit,
-        offset,
-    )
+async def list_issue_reports(
+    pool: asyncpg.Pool, *, limit: int = 100, offset: int = 0, user_sub: Optional[str] = None
+) -> list[dict]:
+    """The newest reports first; only ``user_sub``'s when given (the Feedback panel's own log)."""
+    if user_sub is None:
+        rows = await pool.fetch(
+            f"SELECT {_LIST_COLUMNS} FROM issue_reports ORDER BY created_at DESC LIMIT $1 OFFSET $2",
+            limit,
+            offset,
+        )
+    else:
+        rows = await pool.fetch(
+            f"SELECT {_LIST_COLUMNS} FROM issue_reports WHERE user_sub = $3 ORDER BY created_at DESC LIMIT $1 OFFSET $2",
+            limit,
+            offset,
+            user_sub,
+        )
     return [_list_row(r) for r in rows]
+
+
+async def count_issue_reports_since(pool: asyncpg.Pool, user_sub: str, seconds: int) -> int:
+    """How many reports ``user_sub`` filed in the last ``seconds``: the Feedback panel's rate limit."""
+    n = await pool.fetchval(
+        "SELECT COUNT(*) FROM issue_reports WHERE user_sub = $1 AND created_at > NOW() - make_interval(secs => $2)",
+        user_sub,
+        float(seconds),
+    )
+    return int(n or 0)
+
+
+async def list_user_failures(
+    pool: asyncpg.Pool, *, user_sub: Optional[str], days: int = 90, limit: int = 50
+) -> list[dict]:
+    """The automatic failure reports a user's own work raised: failed conversions in ``audit_log``
+    the issue bot fingerprinted, one row per fingerprint (the latest), newest first. Every user's
+    when ``user_sub`` is None (an admin's view)."""
+    rows = await pool.fetch(
+        """
+        SELECT DISTINCT ON (issue_fp) id, ts, user_sub, key, target_format, status, issue_fp,
+               COUNT(*) OVER (PARTITION BY issue_fp) AS occurrences
+          FROM audit_log
+         WHERE issue_fp IS NOT NULL
+           AND status IN ('error', 'failed')
+           AND ts > NOW() - make_interval(days => $1)
+           AND ($2::text IS NULL OR user_sub = $2)
+         ORDER BY issue_fp, ts DESC
+        """,
+        int(days),
+        user_sub,
+    )
+    out = [
+        {
+            "id": int(r["id"]),
+            "ts": _iso(r["ts"]),
+            "user_sub": r["user_sub"],
+            "key": r["key"],
+            "target_format": r["target_format"],
+            "status": r["status"],
+            "fp": r["issue_fp"],
+            "occurrences": int(r["occurrences"]),
+        }
+        for r in rows
+    ]
+    out.sort(key=lambda r: r["ts"] or "", reverse=True)
+    return out[:limit]
 
 
 async def set_issue_report_post(

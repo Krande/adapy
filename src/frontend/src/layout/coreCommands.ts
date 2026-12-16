@@ -56,6 +56,7 @@ import {useFemConceptsStore} from "@/state/femConceptsStore";
 import {useMassOverlayStore} from "@/state/massStore";
 import {useTableNavStore} from "@/state/tableNavStore";
 import {clearMeasurements, useMeasureStore} from "@/state/measureStore";
+import {feedbackOffered} from "@/utils/feedback/draftStore";
 import {feModelLoaded, hasFemConcepts} from "@/components/simulation/simPanelTabs";
 import {beamSolidsToggleState} from "@/utils/scene/fea/streaming/beamSolidsToggle";
 import {getActiveFeaViewportController} from "@/utils/scene/fea/feaViewportRegistry";
@@ -731,8 +732,18 @@ export function coreCommandSpecs(): CommandSpec[] {
       label: "Report an issue…",
       group: "Help",
       keywords: ["bug", "problem", "feedback"],
-      run: () => openCoreDialog({kind: "report-issue"}),
+      // Where the server offers the Feedback panel, a report is a bug sent from it (its log shows
+      // what became of it); else the issue-report dialog.
+      run: () => openCoreDialog(feedbackOffered() ? {kind: "feedback", category: "bug"} : {kind: "report-issue"}),
       disabledReason: () => (runtime.isRestMode() ? null : "Reports go to a server; this viewer is not connected to one"),
+    },
+    {
+      id: ID.feedback,
+      label: "Feedback…",
+      group: "Help",
+      keywords: ["bug", "feature request", "question", "report", "my feedback"],
+      when: feedbackOffered,
+      run: () => openCoreDialog({kind: "feedback"}),
     },
     // The marking menu (`./MarkingMenu`) and the tool rail (`./ToolRail`).
     {
