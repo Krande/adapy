@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.203.1 (2026-12-15)
+
+### Bug Fixes
+
+- **audit**: Issue bot on Forgejo + bundles on internal hosts; STEP length units; code-scanning
+  fixes ([#677](https://github.com/Krande/adapy/pull/677),
+  [`7e92067`](https://github.com/Krande/adapy/commit/7e920673754358d67031a3fd5f7d79a3d02316c9))
+
+
 ## v0.203.0 (2026-12-15)
 
 ### Features
