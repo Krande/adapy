@@ -259,6 +259,11 @@ class MeshConfig:
     max_source_faces: int = _f(8, "TOPO_MAX_SOURCE_FACES")
     short_edge_rel: float = _f(0.1, "TOPO_SHORT_EDGE_REL")
     cap_repair_q: float = _f(0.25, "TOPO_CAP_REPAIR_Q")
+    cusp_align: float = _f(
+        0.12,
+        None,
+        "cap outline cusps: nodes face each other across a sliver narrower than this many element sizes; 0: off",
+    )
     cap_polish_q: float = _f(
         0.75,
         None,

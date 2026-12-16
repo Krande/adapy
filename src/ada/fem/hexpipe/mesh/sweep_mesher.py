@@ -1087,26 +1087,188 @@ class Mesher:
                 for w, (single, multi) in enumerate(((ch[0], ch[2]), (ch[2], ch[0]))):
                     if len(single) == 1 and multi and vt.ve_a[single[0][0]] != vt.ve_b[single[0][0]]:
                         jobs.append(((v, f_, w), single[0][0], list(multi), d / nd))
-        for _ in range(8):
-            changed = False
-            for many in (True, False):
-                for key, e, multi, d in jobs:
-                    if (len(multi) >= 2) != many or src.get(e, key) != key:
+
+        def carry():
+            for _ in range(8):
+                changed = False
+                for many in (True, False):
+                    for key, e, multi, d in jobs:
+                        if (len(multi) >= 2) != many or src.get(e, key) != key:
+                            continue
+                        if not many and (
+                            multi[0][0] not in self.eparam or src.get(multi[0][0]) == (key[0], key[1], 1 - key[2])
+                        ):
+                            continue  # (nothing to take, or the other edge took its positions from this one)
+                        if sum(self.ndiv[x] for x, _ in multi) != self.ndiv[e] or self.ndiv[e] < 2:
+                            continue
+                        t = self._slid_positions(e, multi, d)
+                        if t is None or (e in self.eparam and np.allclose(self.eparam[e], t, atol=1e-9)):
+                            continue
+                        self.eparam[e] = t
+                        src[e] = key
+                        changed = True
+                if not changed:
+                    break
+
+        carry()
+        if self._align_cusps(src):
+            carry()  # (through the stacks of the edges that moved)
+
+    def _align_cusps(self, src) -> int:
+        """Nodes across the gap of a cusp of a cap's outline: the number of edges whose nodes moved.
+
+        Where two consecutive edges of a cap leave their common vertex nearly along each other (an
+        arc tangent to a line, a taper), the cap between them is a sliver: narrower than
+        ``cusp_align`` element sizes for some length. Its elements are good only when the nodes of
+        the two edges face each other. The side with fewer nodes in that length takes, node by node,
+        the position across from the nearest node of the other side (no node moves further than
+        half its interval, nor closer than 0.3 intervals to the next one). Edges that have seed
+        breakpoints already keep them."""
+        vt = self.vt
+        w_rel = float(getattr(self.opts, "cusp_align", 0.0) or 0.0)
+        if w_rel <= 0:
+            return 0
+        fsize: dict = {}
+        for v, tp in self.tps.items():
+            for f in list(tp.bottom) + list(tp.top):
+                fsize[f] = min(fsize.get(f, np.inf), float(self.size.get(v, self.opts.element_size)))
+        moved = 0
+        self.cusp_info = info = {"cusps": 0, "edges": 0, "nodes": 0}
+
+        def chain(lp, i, step, size):
+            """[(edge, forward from the vertex)] and the polyline away from the cusp vertex."""
+            out, X, m = [], None, len(lp)
+            for k in range(m - 1):
+                e, dr = lp[(i + step * k) % m] if step > 0 else lp[(i - 1 - k) % m]
+                fw = (dr > 0) == (step > 0)
+                P = self._edge_curve(e)[0]
+                P = P if fw else P[::-1]
+                if X is not None:
+                    a, b = X[-1] - X[-2], P[min(1, len(P) - 1)] - P[0]
+                    if a @ b < 0.94 * np.linalg.norm(a) * np.linalg.norm(b):
+                        break  # (the outline turns: the sliver ends here)
+                out.append((e, fw, 0.0 if X is None else float(np.linalg.norm(np.diff(X, axis=0), axis=1).sum())))
+                X = P if X is None else np.vstack([X, P[1:]])
+                if float(np.linalg.norm(np.diff(X, axis=0), axis=1).sum()) > 12 * size:
+                    break
+            return out, X
+
+        def project(Q, X):
+            """Arc length along polyline X of the points nearest to Q, and the distances."""
+            A, B = X[:-1], X[1:]
+            seg = B - A
+            ln = np.linalg.norm(seg, axis=1)
+            u = np.clip(((Q[:, None, :] - A[None]) * seg[None]).sum(2) / np.maximum(ln * ln, 1e-300)[None], 0.0, 1.0)
+            dist = np.linalg.norm(Q[:, None, :] - (A[None] + u[:, :, None] * seg[None]), axis=2)
+            k = np.argmin(dist, axis=1)
+            i = np.arange(len(Q))
+            s0 = np.concatenate([[0.0], np.cumsum(ln)])
+            return s0[k] + u[i, k] * ln[k], dist[i, k]
+
+        def nodes(ch, pend):
+            """[(arc length from the vertex, is a vertex)] of the nodes of a side, the cusp vertex left out."""
+            out = []
+            for e, fw, s0 in ch:
+                L = float(vt.ve_len[e])
+                t = pend[e][0] if e in pend else self.eparam.get(e)
+                t = np.linspace(0.0, 1.0, self.ndiv[e] + 1) if t is None else t
+                out += [(s0 + (x if fw else 1.0 - x) * L, False) for x in t[1:-1]]
+                out.append((s0 + L, True))
+            return out
+
+        def across(side, S, X_from, X_to, only_vertices):
+            """Where the nodes of one side (within S) are across on the other: lengths along it."""
+            ss_ = [x for x, v_ in side if x <= S + 1e-9 and (v_ or not only_vertices)]
+            if not ss_:
+                return np.zeros(0)
+            s_f = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(X_from, axis=0), axis=1))])
+            Q = np.stack([np.interp(ss_, s_f, X_from[:, k]) for k in range(3)], axis=1)
+            return np.sort(project(Q, X_to)[0])
+
+        def snap(ch, S, cand, pend):
+            """Move the free nodes of a side (within S) onto the nearest of ``cand``."""
+            for e, fw, s0 in ch:
+                n = self.ndiv[e]
+                if n < 2 or e in src or (e in self.eparam and e not in pend) or not len(cand):
+                    continue
+                L = float(vt.ve_len[e])
+                h = L / n
+                new, lock = pend.get(e) or (np.linspace(0.0, 1.0, n + 1), frozenset())
+                new, lock = new.copy(), set(lock)
+                prev = s0
+                for j in range(1, n) if fw else range(n - 1, 0, -1):
+                    s_j = s0 + (new[j] if fw else 1.0 - new[j]) * L
+                    if j not in lock:
+                        if s_j > S:
+                            break
+                        c = cand[(cand > prev + 0.3 * h) & (cand < s0 + L - 0.3 * h)]
+                        if len(c):
+                            c_ = float(c[int(np.argmin(np.abs(c - s_j)))])
+                            if 1e-9 < abs(c_ - s_j) <= 0.5 * h:
+                                x = (c_ - s0) / L
+                                new[j] = x if fw else 1.0 - x
+                                lock.add(j)
+                                s_j = c_
+                            elif abs(c_ - s_j) <= 1e-9:
+                                lock.add(j)
+                    prev = s_j
+                if np.all(np.diff(new) > 0.2 / n):
+                    pend[e] = (new, frozenset(lock))
+
+        seen = set()
+        for f in sorted(fsize):
+            size = fsize[f]
+            w = w_rel * size
+            for lp in vt.loops[vt.vf_face[f]]:
+                if len(lp) < 3:
+                    continue
+                for i in range(len(lp)):
+                    ea, eb = lp[i - 1][0], lp[i][0]
+                    if ea == eb or (min(ea, eb), max(ea, eb)) in seen:
                         continue
-                    if not many and (
-                        multi[0][0] not in self.eparam or src.get(multi[0][0]) == (key[0], key[1], 1 - key[2])
-                    ):
-                        continue  # (nothing to take, or the other edge took its positions from this one)
-                    if sum(self.ndiv[x] for x, _ in multi) != self.ndiv[e] or self.ndiv[e] < 2:
+                    if vt.ve_a[ea] == vt.ve_b[ea] or vt.ve_a[eb] == vt.ve_b[eb]:
                         continue
-                    t = self._slid_positions(e, multi, d)
-                    if t is None or (e in self.eparam and np.allclose(self.eparam[e], t, atol=1e-9)):
+                    cA, XA = chain(lp, i, -1, size)
+                    cB, XB = chain(lp, i, 1, size)
+                    if not cA or not cB or {e for e, _, _ in cA} & {e for e, _, _ in cB}:
                         continue
-                    self.eparam[e] = t
-                    src[e] = key
-                    changed = True
-            if not changed:
-                break
+                    # the sliver: from the vertex for as long as the two sides stay within w
+                    sA = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(XA, axis=0), axis=1))])
+                    n_s = max(8, int(sA[-1] / (0.1 * size)))
+                    ss = np.linspace(0.0, sA[-1], n_s + 1)[1:]
+                    QA = np.stack([np.interp(ss, sA, XA[:, k]) for k in range(3)], axis=1)
+                    sB, gap = project(QA, XB)
+                    far = np.nonzero(gap > w)[0]
+                    k_end = int(far[0]) if len(far) else len(ss)
+                    if k_end == 0 or ss[k_end - 1] < 0.6 * size:
+                        continue  # (an ordinary corner)
+                    S_a, S_b = float(ss[k_end - 1]), float(sB[k_end - 1])
+                    seen.add((min(ea, eb), max(ea, eb)))
+                    info["cusps"] += 1
+                    pend: dict = {}
+                    # the vertices of either side first: they cannot move, the nodes across can
+                    snap(cA, S_a, across(nodes(cB, pend), S_b, XB, XA, True), pend)
+                    snap(cB, S_b, across(nodes(cA, pend), S_a, XA, XB, True), pend)
+                    # then the side with fewer nodes takes the positions of the other side's nodes
+                    nA = [x for x in nodes(cA, pend) if x[0] <= S_a + 1e-9]
+                    nB = [x for x in nodes(cB, pend) if x[0] <= S_b + 1e-9]
+                    a_few = len(nA) < len(nB)
+                    if len(nA) == len(nB):  # (a tie goes by the geometry, not by the loop's sense)
+                        la = tuple(np.round(XA[min(len(XA) - 1, 1)], 6).tolist())
+                        lb = tuple(np.round(XB[min(len(XB) - 1, 1)], 6).tolist())
+                        a_few = (vt.ve_curve[ea] is None, la) >= (vt.ve_curve[eb] is None, lb)
+                    if a_few:
+                        snap(cA, S_a, across(nodes(cB, pend), S_b, XB, XA, False), pend)
+                    else:
+                        snap(cB, S_b, across(nodes(cA, pend), S_a, XA, XB, False), pend)
+                    for e, (new, lock) in sorted(pend.items()):
+                        if lock and not np.allclose(new, np.linspace(0.0, 1.0, len(new)), atol=1e-9):
+                            self.eparam[e] = new
+                            src[e] = ("cusp", f)
+                            moved += 1
+                            info["edges"] += 1
+                            info["nodes"] += len(lock)
+        return moved
 
     def _edge_curve(self, e):
         """(points, fractions of the length) of a fine polyline along edge e, from a to b."""

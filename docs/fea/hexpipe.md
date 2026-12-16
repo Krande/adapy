@@ -216,6 +216,13 @@ the side face run along the sweep and the cap of the single edge gets the shapes
 A single edge facing a single edge with breakpoints takes them too, which carries them through a
 stack of cells. This holds for straight and curved edges; a closed edge keeps its equal steps.
 
+Where two consecutive edges of a cap's outline leave their common vertex nearly along each other (an
+arc tangent to a line, a taper), the cap between them is a sliver, and its elements are good only
+when the nodes of the two sides face each other. For as long as the sides stay within
+`MeshConfig.cusp_align` element sizes (0: off), nodes are moved across from the other side's
+vertices first, then the side with fewer nodes takes the positions across from the other side's
+nodes. No node moves further than half its interval, the seed counts stay as they are, and edges
+that have breakpoints already keep them. `Mesher.cusp_info` counts the cusps, edges and nodes.
 A narrow free cap has no room for inner nodes (`ladder_caps_width`: twice its area over its
 perimeter, in boundary intervals), and gmsh's mesh of one is a row of skewed quads. Such a cap is
 meshed as a ladder (`MeshConfig.ladder_caps`): rungs from one side to the other, placed by dynamic

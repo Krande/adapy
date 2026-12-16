@@ -277,6 +277,42 @@ def test_curved_edge_takes_the_seed_breakpoints_of_the_chain_across(kernel):
         assert np.min(np.abs(at[0] - cut)) < 1e-6
 
 
+def test_nodes_face_each_other_across_a_cusp_of_a_cap(kernel):
+    """A cap with a corner of four degrees: a sliver. One of its two sides has a vertex 115 mm from
+    the corner (two cells meet there on the other side of it), where the sliver is 8 mm wide; the
+    other side gets a node across from that vertex instead of one at an equal step."""
+    bk = kernel.backend
+    h, x_v = 0.05, 0.115
+
+    def prism(pts):
+        return bk.extrude(bk.polygon_face([(x, y, 0.0) for x, y in pts]), (0.0, 0.0, h))
+
+    p = (x_v, 0.07 * x_v)
+    tip = prism([(0.0, 0.0), (0.3, 0.0), (0.3, 0.021)])
+    n1 = prism([(0.0, 0.0), p, (x_v, 0.05), (0.0, 0.05)])
+    n2 = prism([p, (0.3, 0.021), (0.3, 0.05), (x_v, 0.05)])
+    cells = list(bk.fragment([bk.solids(x)[0] for x in (tip, n1, n2)], 0.0).pieces)
+    assert len(cells) == 3
+    xs = {}
+    for w in (0.0, 0.3):
+        cfg = HexPipeConfig().replace(
+            mesh={
+                "element_size": 0.05,
+                "order": 1,
+                "refine_cuts": False,
+                "cusp_align": w,
+                "min_scaled_jacobian": 0.0,  # (the corner itself is as sharp as it is)
+            }
+        )
+        m = mesh_cells({"s": kernel.cells_to_brep(cells)}, kernel=kernel, cfg=cfg, dirs={"s": (0.0, 0.0, 1.0)})
+        assert m.meshed_fraction == pytest.approx(1.0)
+        X = np.asarray(m.nodes)
+        xs[w] = np.sort(X[(np.abs(X[:, 1]) < 1e-9) & (np.abs(X[:, 2]) < 1e-9), 0])
+    assert len(xs[0.0]) == len(xs[0.3])  # (the seed counts are as they were)
+    assert np.min(np.abs(xs[0.0] - x_v)) > 0.01
+    assert np.min(np.abs(xs[0.3] - x_v)) < 1e-4
+
+
 def test_short_nearly_straight_curved_stub_collapses(kernel):
     """classify_rounds collapses a tiny nearly-straight curved cap edge stub (< short_rel * size
     with negligible sagitta) just like a straight short edge."""
