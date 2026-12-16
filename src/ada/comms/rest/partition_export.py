@@ -626,10 +626,11 @@ def _cached_partition_sat(root: pathlib.Path, run_id: str) -> tuple[pathlib.Path
 
     try:
         from adacpp import cad as c
+
+        from ada.cad.adacpp_backend import AdacppBackend
+        from ada.cadit.sat.write.cellular import export_cellular_sat
     except ImportError as e:
-        raise FeedError(f"the cellular ACIS export needs adacpp: {e}", status=501) from None
-    from ada.cad.adacpp_backend import AdacppBackend
-    from ada.cadit.sat.write.cellular import export_cellular_sat
+        raise FeedError(f"the cellular ACIS export needs adacpp and cadit: {e}", status=501) from None
 
     step_text = step_src.read_text(encoding="utf-8", errors="surrogateescape")
     shapes, _ = _read_bodies(c, step_text, None)
