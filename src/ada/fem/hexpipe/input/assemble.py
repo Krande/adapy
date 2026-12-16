@@ -15,6 +15,7 @@ from ..config import HexPipeConfig
 from ..geom.facade import Kernel
 from .overlaps import drop_degenerate_cells, kink_trim, layer_split, resolve_overlaps
 from .snaps import ReconstructState, short_name
+from .solid_align import align_end_faces_to_neighbors
 
 
 def _micro_edges(bk, cell, lim: float) -> list:
@@ -31,6 +32,7 @@ def single_part(
     meta: dict | None = None,
     state: ReconstructState | None = None,
     resolve: bool | None = None,
+    resolved_out: dict[str, str] | None = None,
 ) -> tuple[list, dict[str, list[int]], dict[str, str], dict, list[dict]]:
     """Fuse all bodies into one shared-face part.
 
@@ -88,6 +90,46 @@ def single_part(
 
     if do_resolve:
         shp, argn, changed = resolve_overlaps(kernel, shp, argn, cells, per_arg, v_in, meta, cfg, state, ovcut)
+        if changed:
+            # Unify coplanar/coaxial split faces left behind by overlap boolean cuts so phantom
+            # seam edges (e.g. an 8 um split seam adjacent to another body) do not enter partitioning.
+            unify_fn = getattr(bk, "unify_coplanar_faces", None)
+            if unify_fn is not None:
+                for i_u, s_u in enumerate(shp):
+                    try:
+                        n_f0 = len(bk.faces(s_u))
+                        su = unify_fn(s_u)
+                        if (
+                            len(bk.faces(su)) < n_f0
+                            and bk.is_valid(su)
+                            and bk.shell_closed(su)
+                            and abs(float(bk.volume(su)) - float(bk.volume(s_u)))
+                            <= 1e-7 * max(float(bk.volume(s_u)), 1e-12)
+                        ):
+                            shp[i_u] = su
+                    except Exception:  # noqa: BLE001
+                        pass
+            # Align any kink/butt seams newly exposed after overlap trimming (e.g. plate-to-solid kinks).
+            by_cnt: dict[str, int] = {}
+            for n_ in argn:
+                by_cnt[n_] = by_cnt.get(n_, 0) + 1
+            single_idx = {n_: i for i, n_ in enumerate(argn) if by_cnt[n_] == 1}
+            if len(single_idx) >= 2:
+                post_map = {n_: bk.serialize(shp[i]) for n_, i in single_idx.items()}
+                post_before = dict(post_map)
+                post_recs: list[dict] = []
+                align_end_faces_to_neighbors(kernel, post_map, post_recs)
+                if post_recs:
+                    for n_, br_ in post_map.items():
+                        if br_ != post_before[n_]:
+                            shp[single_idx[n_]] = bk.deserialize_brep(br_)
+                    ovcut.extend(post_recs)
+        if resolved_out is not None:
+            by_res: dict[str, list] = {}
+            for s_, n_ in zip(shp, argn):
+                by_res.setdefault(n_, []).append(s_)
+            for n_, sols_ in by_res.items():
+                resolved_out[n_] = kernel.cells_to_brep(sols_) if len(sols_) > 1 else bk.serialize(sols_[0])
         if changed:
             fr = bk.fragment(shp, rc.fuse_fuzzy)
             cells = list(fr.pieces)

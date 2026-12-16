@@ -808,6 +808,7 @@ def snap_coplanar(
     cache: dict[tuple, dict] = {}
     d0: dict[tuple[str, str], float] = {}
     bbox = {n: np.asarray(be.bbox(s), float) for n, s in shapes.items()}
+    retargeted: dict[int, tuple[str, int]] = {}
 
     while True:
         # a. consistent moves, face by face
@@ -846,7 +847,16 @@ def snap_coplanar(
                         moves_of[name] = mv
             for a, b in face_contacts:
                 if (a in planned) != (b in planned):
-                    withdraw(a if a in planned else b, "contact_partner")
+                    live, dead = (a, b) if a in planned else (b, a)
+                    cl_live = clusters[planned[live]]
+                    if (
+                        cl_live.id in retargeted
+                        and dead in fidx
+                        and _dev(faces[fidx[dead]].points, np.asarray(cl_live.normal, float), cl_live.d)
+                        <= max(3e-5, acfg.coplanar_exact)
+                    ):
+                        continue
+                    withdraw(live, "contact_partner")
                     changed = True
                 elif a in planned and planned[a] != planned[b]:
                     withdraw(a, "contact_partner")
@@ -958,6 +968,110 @@ def snap_coplanar(
                         vfaces = vfaces_a if vname == a else vfaces_b
                         victim = (vname, "interface_mismatch", vfaces or None)
         if victim is None:
+            # When part of a cluster was refused and stays on its original plane, snapping the
+            # remaining movable members to the old area-weighted mean leaves a micron step between
+            # the two subsets. Re-target the movable members directly onto the refused anchor plane
+            # whenever the refused faces are mutually coplanar and within coplanar_max_move.
+            retarget_bodies: set[str] = set()
+            for cl, members in zip(clusters, members_of):
+                if cl.status != "planned":
+                    continue
+                hard_refused = [
+                    m
+                    for m in members
+                    if (faces[m].body, faces[m].index) in withdrawn
+                    and withdrawn[(faces[m].body, faces[m].index)] != "contact_partner"
+                ]
+                movable_m = [
+                    m
+                    for m in members
+                    if (faces[m].body, faces[m].index) in planned
+                    or withdrawn.get((faces[m].body, faces[m].index)) == "contact_partner"
+                ]
+                if not movable_m or not hard_refused:
+                    continue
+                ref_faces = [faces[m] for m in hard_refused]
+                # Use the largest refused face's exact plane as anchor if all hard-refused faces lie
+                # within 30 um of it (so a tiny 3-21 um vertex residual on a small refused partner
+                # does not block snapping the rest of the cluster flush onto the governing refused plane).
+                ref_dom = max(ref_faces, key=lambda f: f.area)
+                anc_key = (ref_dom.body, ref_dom.index)
+                if retargeted.get(cl.id) == anc_key:
+                    continue
+                n_anc, d_anc = ref_dom.normal, ref_dom.d
+                if (
+                    max(_dev(f.points, n_anc, d_anc) for f in ref_faces) > max(3e-5, acfg.coplanar_exact)
+                    or max(_angle(f.normal, n_anc) for f in ref_faces) > 1e-4
+                ):
+                    continue
+                if max(_dev(faces[m].points, n_anc, d_anc) for m in movable_m) > acfg.coplanar_max_move:
+                    continue
+                if max(_dev(faces[m].points, n_anc, d_anc) for m in movable_m) <= acfg.coplanar_exact:
+                    continue
+                cl.normal = tuple(float(x) for x in n_anc)
+                cl.d = float(d_anc)
+                retargeted[cl.id] = anc_key
+                for m in movable_m:
+                    fk = (faces[m].body, faces[m].index)
+                    if withdrawn.get(fk) == "contact_partner":
+                        withdrawn.pop(fk, None)
+                        planned[fk] = cl.id
+                    retarget_bodies.add(faces[m].body)
+            if not retarget_bodies and native:
+                # If a cluster still has faces that failed native replace_face_planes (e.g. a planar
+                # face tangent to a convex fillet cylinder whose apex sits 1-15 um on one side of
+                # the target plane), test nudging the cluster plane by up to 30 um onto the feasible
+                # side of the refused face(s) so every member of the cluster can snap flush together.
+                for cl, members in zip(clusters, members_of):
+                    if cl.status != "planned":
+                        continue
+                    rf_m = [m for m in members if withdrawn.get((faces[m].body, faces[m].index)) == "rebuild_failed"]
+                    if not rf_m:
+                        continue
+                    n_cl = np.asarray(cl.normal, float)
+                    d_cl = float(cl.d)
+                    if max(_dev(faces[m].points, n_cl, d_cl) for m in rf_m) > max(3e-5, acfg.coplanar_exact):
+                        continue
+                    # Candidate feasible offsets just past each unique vertex projection of rf_m
+                    # (sorted nearest to d_cl first) so a 1-2 um inward step past a tangent fillet
+                    # apex is found even when another vertex on a refused face sits slightly further.
+                    projs = np.concatenate([faces[m].points @ n_cl for m in rf_m])
+                    uniq_p = sorted({round(float(v), 7) for v in projs})
+                    raw_cands = [v + 2e-7 for v in uniq_p] + [v - 2e-7 for v in uniq_p]
+                    cands = sorted(raw_cands, key=lambda x: abs(x - d_cl))
+                    for d_try in cands:
+                        if abs(d_try - d_cl) > max(3e-5, acfg.coplanar_exact) or abs(d_try - d_cl) <= 1e-8:
+                            continue
+                        nudge_key = ("__nudge__", int(round(d_try * 1e7)))
+                        if retargeted.get(cl.id) == nudge_key:
+                            continue
+                        if max(_dev(faces[m].points, n_cl, d_try) for m in members) > acfg.coplanar_max_move:
+                            continue
+                        ok_all = True
+                        for m in rf_m:
+                            b_m, fi_m = faces[m].body, faces[m].index
+                            try:
+                                r_m = be.replace_face_planes(info[b_m].shape, [(fi_m, (d_try * n_cl, n_cl))], 1e-7)
+                                if not (be.is_valid(r_m) and be.shell_closed(r_m)):
+                                    ok_all = False
+                                    break
+                            except Exception:  # noqa: BLE001
+                                ok_all = False
+                                break
+                        if ok_all:
+                            cl.d = float(d_try)
+                            retargeted[cl.id] = nudge_key
+                            for m in members:
+                                fk = (faces[m].body, faces[m].index)
+                                if fk in withdrawn:
+                                    withdrawn.pop(fk, None)
+                                    planned[fk] = cl.id
+                                retarget_bodies.add(faces[m].body)
+                            break
+            if retarget_bodies:
+                for ck in [ck for ck in cache if ck[0] in retarget_bodies]:
+                    cache.pop(ck, None)
+                continue
             break
         name, why = victim[0], victim[1]
         vfaces = victim[2] if len(victim) > 2 else None

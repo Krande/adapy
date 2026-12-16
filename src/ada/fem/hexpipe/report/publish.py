@@ -529,12 +529,17 @@ def publish_run(
         itopo = _input_topo_glb_bytes(k, output.raw_bodies)
         if itopo is not None:
             _put("input_topo.glb", itopo)
-    if write_glb and output.reconstruct is not None and output.reconstruct.body_breps:
+    reg_breps = (
+        (output.reconstruct.resolved_body_breps or output.reconstruct.body_breps)
+        if output.reconstruct is not None
+        else {}
+    )
+    if write_glb and reg_breps:
         _put(
             "input_adjusted.glb",
-            input_glb_bytes(k, output.reconstruct.body_breps, output.body_records, f"{tag} adjusted"),
+            input_glb_bytes(k, reg_breps, output.body_records, f"{tag} adjusted"),
         )
-        atopo = _input_topo_glb_bytes(k, output.reconstruct.body_breps)
+        atopo = _input_topo_glb_bytes(k, reg_breps)
         if atopo is not None:
             _put("input_adjusted_topo.glb", atopo)
 
@@ -561,12 +566,12 @@ def publish_run(
             except Exception as exc:  # noqa: BLE001
                 step_files_log["input.step"] = {"writer": k.name, "error": str(exc)[:200]}
 
-        # input_regularised.step + input_regularised.json
-        if output.reconstruct is not None and output.reconstruct.body_breps:
+        # input_regularised.step + input_regularised.json (overlap-free bodies when resolved)
+        if reg_breps:
             try:
                 data, rec = bodies_step_bytes(
                     k,
-                    output.reconstruct.body_breps,
+                    reg_breps,
                     unit=step_unit,
                     names_mode=step_names,
                     bases=bases,
@@ -605,9 +610,7 @@ def publish_run(
                     rec = export_nonmanifold_partition(k, output.partition.cells, step_path=p_step, unit=step_unit)
                     if p_step.is_file():
                         _put("partition.step", p_step.read_bytes())
-                    step_files_log["partition.step"] = {
-                        kk: vv for kk, vv in rec.items() if kk not in ("brep", "ok")
-                    }
+                    step_files_log["partition.step"] = {kk: vv for kk, vv in rec.items() if kk not in ("brep", "ok")}
             except Exception as exc:  # noqa: BLE001
                 step_files_log["partition.step"] = {"writer": k.name, "error": str(exc)[:200]}
 

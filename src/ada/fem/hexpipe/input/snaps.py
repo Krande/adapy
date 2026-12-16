@@ -14,6 +14,8 @@ from typing import Any, Sequence
 import numpy as np
 from shapely.geometry import LineString, Point, Polygon
 
+from ada.geom.booleans import BoolOpEnum
+
 from ..config import HexPipeConfig, ReconstructConfig
 from ..geom.facade import Kernel
 from ..models import PlateSpec, SolidSpec
@@ -201,6 +203,8 @@ def _rot_contacts(
     rc: ReconstructConfig,
     solids: Sequence[SolidSpec],
     cache: dict[str, np.ndarray | None],
+    *,
+    tiny_rot: bool = False,
 ):
     bk = kernel.backend
     P, F = state.P, state.F
@@ -247,6 +251,17 @@ def _rot_contacts(
             continue
         fn = F.get(n)
         tee_ok = fn is not None and abs(float(fa.n @ fn.n)) <= rc.perp
+        soft_contact = False
+        if tiny_rot:
+            if fn is None:
+                # Solid end face aligned downstream by align_end_faces_to_neighbors
+                soft_contact = True
+            else:
+                try:
+                    # Penetrating design overlap resolved downstream by overlap_cut
+                    soft_contact = float(bk.volume(bk.boolean(BoolOpEnum.INTERSECTION, ha, hn))) > 1e-6
+                except Exception:  # noqa: BLE001
+                    soft_contact = False
         for f in bk.faces(hn):
             if float(bk.distance(f, ha)) > rc.tol:
                 continue
@@ -263,7 +278,7 @@ def _rot_contacts(
                 if c_ > 1 - 1e-9:
                     repair = min(abs(float(nq @ of - dq)) for nq, dq in fn.planes()) < 1e-6
                 elif c_ < 1e-6 and len(fv):
-                    ext = footprint(P[n]).exterior
+                    ext = footprint(P[n]).boundary
                     repair = all(ext.distance(Point(*fn.uv(v))) < 1e-5 for v in fv)
             pts = [
                 p
@@ -271,7 +286,8 @@ def _rot_contacts(
                 if (nf is None or abs(float(nf @ (p - of))) <= reach) and float(bk.distance(probe(p), f)) <= reach
             ]
             pts += [v for v in fv if float(bk.distance(probe(v), ha)) <= reach]
-            out += [(p, nf, rc.tol / 2.0 if repair else rc.rot_open, short_name(n)) for p in pts]
+            allow_tol = rc.tol / 2.0 if repair else (max(rc.rot_open, 0.25 * rc.tol) if soft_contact else rc.rot_open)
+            out += [(p, nf, allow_tol, short_name(n)) for p in pts]
     return out
 
 
@@ -360,6 +376,8 @@ def orientation_snaps(
             if not (1e-9 < abs(float(fa.n @ F[b].n)) <= rc.perp):
                 continue
             pts = touch(a, b) + (touch(b, a) if rc.rot_mode != "multi" else [])
+            if not pts and rc.rot_mode == "multi":
+                pts = touch(b, a)
             if pts:
                 hits_.append((b, pts))
         if not hits_:
@@ -389,7 +407,7 @@ def orientation_snaps(
         kept_: Any = {}
         rule_ = "centroid of the partner contact vertices"
         cons_ = (
-            _rot_contacts(a, state, kernel, rc, solids, rot_cache)
+            _rot_contacts(a, state, kernel, rc, solids, rot_cache, tiny_rot=(np.degrees(ang) <= 0.25))
             if kernel is not None and rc.rot_open >= 0 and ang > 1e-12
             else []
         )

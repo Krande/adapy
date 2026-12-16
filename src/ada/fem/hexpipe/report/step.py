@@ -595,13 +595,14 @@ def export_nonmanifold_partition(
     *,
     brep_path: str | Path | None = None,
     step_path: str | Path | None = None,
+    sat_path: str | Path | None = None,
     tolerance: float = 1e-5,
     unit: str = "m",
     schema: str = "AP214",
 ) -> dict[str, Any]:
     """Glue all partitioned cells into a valid non-manifold composite geometry (shared internal
-    faces via ``non_manifold_merge(..., glue=True)``) and export as lossless OCCT ``.brep`` and/or
-    AP214 STEP."""
+    faces via ``non_manifold_merge(..., glue=True)``) and export as lossless OCCT ``.brep``,
+    AP214 STEP, and/or ACIS Cellular Topology ``.sat``."""
     bk = kernel.backend
     cells: list = []
     vol_in = 0.0
@@ -670,6 +671,13 @@ def export_nonmanifold_partition(
             "header": step_header(sp.read_text(encoding="utf-8", errors="replace")),
         }
 
+    sat_rec: dict[str, Any] | None = None
+    if sat_path is not None:
+        from ada.cadit.sat.write.cellular import export_cellular_sat
+
+        sat_unit = "mm" if unit == "mm" else "m"
+        sat_rec = export_cellular_sat(bk, merged, sat_path, unit=sat_unit)
+
     return {
         "ok": bool(chk.valid and sol_valid and sol_closed and len(m_solids) >= len(cells)),
         "glued": glued,
@@ -687,6 +695,7 @@ def export_nonmanifold_partition(
         "max_tolerance": float(bk.max_tolerance(merged)),
         "brep": str(brep_path) if brep_path is not None else None,
         "step": step_rec,
+        "sat": sat_rec,
     }
 
 
