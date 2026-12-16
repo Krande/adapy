@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.205.0 (2026-12-16)
+
+### Features
+
+- **fea**: Publish partition.step and self-contained .adafea bundle download
+  ([#666](https://github.com/Krande/adapy/pull/666),
+  [`02f6922`](https://github.com/Krande/adapy/commit/02f6922c7cd6e67459d7ad443ebca614ea31d863))
+
+
 ## v0.204.0 (2026-12-16)
 
 ### Features
