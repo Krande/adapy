@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 5609edad24b6633dc734c16ed83827b45fc0ffb916ef63919ea2db9df8efa04e
-bundle-sha256 a65036316607d5c84ec5cbaf8eb326529f46d8a6dc327ef70ca17acc5d976c24
+inputs-sha256 caebb848f284777c0c6ab61a5748fb703498314820e67035144a22305fca05ed
+bundle-sha256 2916643eb2e64d09576b86a55d1eb40d61f95bdec6066953c438d411781b4867
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.4
 pin:ADACPP_RENDER_REF e4e732e13061a445932a4c5b902a1f8b98fc0b6e
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -399,7 +399,7 @@ src/frontend/src/components/options/ThemeOptions.tsx 8618a055be1703f11b016d67f15
 src/frontend/src/components/options/ToolbarButtonsOptions.tsx ae1d801ecd0dc769f65e64b1b56a5b4863dd0604
 src/frontend/src/components/options/localJobs.ts 1c42ee43514a4093f54652fe18618718e73adb0e
 src/frontend/src/components/options/useLocalJobs.ts a1ac1da32cdee0bd04062794a9214614d700f0f8
-src/frontend/src/components/partition/DownloadInput.tsx 733b11c79ff3be8a23de116b3488a0fc17ece87a
+src/frontend/src/components/partition/DownloadInput.tsx c84747db4c9be5f6575175b105fb791abf221328
 src/frontend/src/components/partition/FaceOpsDialog.tsx 6dc6aaabea46a980aace1ad6d15548b1fdf5a168
 src/frontend/src/components/partition/FeedBar.tsx 3ffb20b0275266eacda8cd00bf5007de0fd01959
 src/frontend/src/components/partition/IgnorePanel.tsx 3b9a26a7cb35a40028101940bfc17dde8e8d68de
