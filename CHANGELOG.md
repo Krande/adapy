@@ -1,6 +1,14 @@
 # CHANGELOG
 
 
+## v0.204.0 (2026-12-16)
+
+### Features
+
+- **hexpipe**: Plate extraction from solids ([#679](https://github.com/Krande/adapy/pull/679),
+  [`c409418`](https://github.com/Krande/adapy/commit/c4094183151e3f2a27ef0eeb5a07504582f3a07c))
+
+
 ## v0.203.4 (2026-12-16)
 
 ### Bug Fixes
