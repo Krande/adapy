@@ -27,4 +27,4 @@ def create_sat_from_beams(part: Part) -> SATRefs:
 
 
 def make_ints_if_possible(lst: list[float] | ada.Point | ada.Direction) -> list[float | int]:
-    return [int(x) if x.is_integer() else x for x in lst]
+    return [int(x) if isinstance(x, int) or float(x).is_integer() else x for x in lst]
