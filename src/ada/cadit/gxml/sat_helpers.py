@@ -40,23 +40,30 @@ def xml_elem_to_sat_text(sat_el: ET.Element) -> str:
     return sat_text_of_body(body, f"<{sat_el.tag}>", member).replace("\r", "")
 
 
+def _iter_sat_bodies_text(xml_root):
+    """The SAT text of each geometry element, one after the other. An element's text ends with its body's
+    End-of-ACIS-data marker and often no line break, which put the next body's header on the marker's line: a line
+    break goes between two bodies (the text of one body is left as it is)."""
+    previous = None
+    for el in [*xml_root.iterfind(".//sat_embedded"), *xml_root.iterfind(".//sat_embedded_sequence")]:
+        text = xml_elem_to_sat_text(el)
+        if previous is not None and not previous.endswith("\n"):
+            yield "\n"
+        yield text
+        previous = text
+
+
 def write_xml_sat_text_to_file(xml_file, out_file):
+    """Write the SAT text of every geometry element of a GeniE XML to ``out_file``, one body after the other (the
+    SAT reader reads each body into a store of its own, ``ada.cadit.sat.store.SatReaderFactory``)."""
     xml_root = read_genie_xml_root(xml_file)
     with open(out_file, "w") as f:
-        for sat_geometry_el in xml_root.iterfind(".//sat_embedded"):
-            f.write(xml_elem_to_sat_text(sat_geometry_el))
-        for sat_geometry_seq in xml_root.iterfind(".//sat_embedded_sequence"):
-            f.write(xml_elem_to_sat_text(sat_geometry_seq))
+        for text in _iter_sat_bodies_text(xml_root):
+            f.write(text)
 
 
 def get_sat_text_from_xml(xml_file):
+    """The SAT text of every geometry element of a GeniE XML, one body after the other. Each body numbers its records
+    from 0: split it with ``ada.cadit.sat.bodies.split_sat_bodies`` before reading the records."""
     xml_root = read_genie_xml_root(xml_file)
-    sat_text = ""
-
-    for sat_geometry_el in xml_root.findall(".//sat_embedded"):
-        sat_text += xml_elem_to_sat_text(sat_geometry_el)
-
-    for sat_geometry_seq in xml_root.findall(".//sat_embedded_sequence"):
-        sat_text += xml_elem_to_sat_text(sat_geometry_seq)
-
-    return sat_text.replace("\r", "")
+    return "".join(_iter_sat_bodies_text(xml_root)).replace("\r", "")

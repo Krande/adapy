@@ -81,6 +81,9 @@ class AcisToAdaConverter:
         self.parser = parser
         self.entities = parser.entities
         self._converted_cache: Dict[int, any] = {}
+        # A file of several ACIS bodies: each body's references resolve in its own entities, so each is
+        # converted by a converter of its own and the results are joined.
+        self._body_converters = [AcisToAdaConverter(p) for p in getattr(parser, "body_parsers", None) or []]
 
     def convert_all_faces(self) -> List[Tuple[str, geo_su.SURFACE_GEOM_TYPES]]:
         """
@@ -89,6 +92,8 @@ class AcisToAdaConverter:
         Returns:
             List of (face_name, geometry) tuples
         """
+        if self._body_converters:
+            return [r for c in self._body_converters for r in c.convert_all_faces()]
         results = []
         faces = self.parser.get_faces()
 
@@ -749,6 +754,8 @@ class AcisToAdaConverter:
         Returns:
             List of (body_name, [geometries]) tuples
         """
+        if self._body_converters:
+            return [r for c in self._body_converters for r in c.convert_all_bodies()]
         results = []
         bodies = self.parser.get_bodies()
 
@@ -823,6 +830,8 @@ class AcisToAdaConverter:
         no surface to mesh and is not a beam, so nothing is fabricated). One entry per
         body: ``(name, [curve, ...])``.
         """
+        if self._body_converters:
+            return [r for c in self._body_converters for r in c.convert_all_wire_bodies()]
         results = []
         for body in self.parser.get_bodies():
             try:

@@ -567,3 +567,38 @@ def shell_orientations_bulk(pts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np
     rot1 = np.stack([x1, y1, z1], axis=1)
     rotf = np.stack([xf, yf, zf], axis=1)
     return ok, rot1, rotf
+
+
+#: How far the linear part of a placement matrix may be from a rotation (max |RᵀR/s² - I|) and still be taken as one.
+#: Placement axes are rounded to the configured precision (``roundoff``), which leaves a frame turned by an angle whose
+#: axes don't fit in those decimals up to ~1e-7 off a true rotation. A stretch or shear is far more than this.
+RIGID_TOLERANCE = 1e-6
+
+
+def nearest_rigid_transform(matrix: np.ndarray, tol: float = RIGID_TOLERANCE) -> np.ndarray:
+    """``matrix`` (4x4) with its linear part replaced by the nearest rotation times its uniform scale, when it is
+    within ``tol`` of one; otherwise ``matrix`` unchanged.
+
+    For a CAD kernel, which takes only a rigid or uniform-scale transform and refuses one a rounding away from it.
+    What is further away (a real stretch or shear) is passed on as it is, so the kernel still refuses it.
+    """
+    m = np.asarray(matrix, dtype=float)
+    lin = m[:3, :3]
+    gram = lin.T @ lin
+    scale2 = float(np.trace(gram)) / 3.0
+    if scale2 <= 0.0:
+        return m
+    off = float(np.abs(gram / scale2 - np.eye(3)).max())
+    if off == 0.0 or off > tol:
+        return m
+    u, _, vt = np.linalg.svd(lin)
+    rot = u @ vt
+    if np.linalg.det(rot) < 0.0:
+        # keep a reflection a reflection (the sign of the input's determinant)
+        u[:, -1] = -u[:, -1]
+        rot = u @ vt
+    # a scale a rounding away from 1 is none (a placement's): the result is a rotation, not one scaled by 1 + 1e-9
+    scale = 1.0 if abs(scale2 - 1.0) <= tol else np.sqrt(scale2)
+    out = m.copy()
+    out[:3, :3] = rot * scale
+    return out

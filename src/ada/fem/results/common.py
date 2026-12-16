@@ -12,8 +12,8 @@ from ada.core.guid import create_guid
 from ada.fem.formats.general import FEATypes
 from ada.fem.results.field_data import ElementFieldData, NodalFieldData, NodalFieldType
 from ada.fem.shapes.definitions import LineShapes, ShellShapes, SolidShapes
-from ada.visit.gltf.graph import GraphNode, GraphStore
-from ada.visit.gltf.meshes import GroupReference, MergedMesh, MeshType
+from ada.visit.gltf.graph import GraphNode, GraphNodeBlock, GraphStore, GroupRanges
+from ada.visit.gltf.meshes import MergedMesh, MeshType
 
 if TYPE_CHECKING:
     import trimesh
@@ -146,6 +146,57 @@ class FemNodes:
         if isinstance(row_indices, Iterable) is False:
             row_indices = [row_indices]
         return [Node(self.coords[int(r)], int(self.identifiers[int(r)])) for r in row_indices]
+
+
+def _ids_to_rows(node_refs: np.ndarray, identifiers: np.ndarray) -> np.ndarray:
+    """``node_refs`` with every node id that is in ``identifiers`` replaced by its row there
+    (the last row, when an id repeats), ids not found left as they are -- a copy."""
+    out = np.array(node_refs, copy=True)
+    ids = np.asarray(identifiers)
+    if out.size == 0 or ids.size == 0:
+        return out
+    order = np.argsort(ids, kind="stable")
+    ids_sorted = ids[order]
+    pos = np.searchsorted(ids_sorted, out, side="right") - 1
+    pos_safe = np.clip(pos, 0, ids_sorted.size - 1)
+    found = (pos >= 0) & (ids_sorted[pos_safe] == out)
+    out[found] = order[pos_safe[found]]
+    return out
+
+
+def _block_edges_and_faces(el_type, nodes: np.ndarray, has_faces: bool):
+    """``(edges, edge counts, faces, face counts)`` of a block of elements of one type: the
+    flat node rows of every element's edges (pairs) and faces (triangles), in element order,
+    and how many of them each element has. ``faces`` is None without ``has_faces``."""
+    from ada.fem.shapes import ElemShape
+
+    nodes = np.asarray(nodes)
+    if nodes.ndim == 2 and nodes.dtype != object:
+        # One element type, so one set of positions for all: index the whole block at once.
+        ElemShape(el_type, nodes[0])  # refuses a node count the type does not have
+        template = ElemShape(el_type, np.arange(nodes.shape[1]))
+        edge_pos = np.asarray(template.edges, dtype=np.intp)
+        edges = nodes[:, edge_pos].ravel()
+        edge_counts = np.full(len(nodes), edge_pos.size, dtype=np.int64)
+        if not has_faces:
+            return edges, edge_counts, None, None
+        face_pos = np.asarray(template.get_faces(), dtype=np.intp)
+        faces = nodes[:, face_pos].ravel()
+        return edges, edge_counts, faces, np.full(len(nodes), face_pos.size, dtype=np.int64)
+    # Ragged node lists: element by element.
+    edges_l, faces_l, edge_counts, face_counts = [], [], [], []
+    for elem in nodes:
+        shape = ElemShape(el_type, elem)
+        new_edges = shape.edges
+        edges_l += new_edges
+        edge_counts.append(len(new_edges))
+        if has_faces:
+            new_faces = shape.get_faces()
+            faces_l += new_faces
+            face_counts.append(len(new_faces))
+    edges = np.array(edges_l)
+    faces = np.array(faces_l) if has_faces else None
+    return edges, np.asarray(edge_counts, dtype=np.int64), faces, np.asarray(face_counts, dtype=np.int64)
 
 
 @dataclass
@@ -411,7 +462,6 @@ class Mesh:
         points_color: Color | None = None,
         solid_bm_color: Color | None = None,
     ) -> MeshStore:
-        from ada.fem.shapes import ElemShape
         from ada.fem.shapes import definitions as shape_def
         from ada.visit.colors import Color
 
@@ -437,16 +487,19 @@ class Mesh:
             GraphNode(parent_name + "_po", graph.next_node_id(), hash=create_guid(), parent=parent_node)
         )
 
-        nmap = {x: i for i, x in enumerate(self.nodes.identifiers)}
-        keys = np.array(list(nmap.keys()))
-
+        # The mesh straight from the node and element arrays, a block at a time: an element type's
+        # edges and faces are the same node positions of every element, so they are one indexing of
+        # the block's node array. Elements and nodes are named in the hierarchy as arrays (a
+        # GraphNodeBlock: no GraphNode, no guid each) with their draw ranges (GroupRanges), the ids
+        # handed out in the order a node each would have had them.
         coords = self.nodes.coords.flatten()
-        edges = []
-        faces = []
+        edge_parts: list[np.ndarray] = []
+        face_parts: list[np.ndarray] = []
+        n_edge_idx = 0
+        n_face_idx = 0
 
-        po_groups = []
-        sh_groups = []
-        li_groups = []
+        sh_groups: list[GroupRanges] = []
+        li_groups: list[GroupRanges] = []
 
         unrenderable: dict[str, int] = {}
         for cell_block in self.elements:
@@ -456,56 +509,57 @@ class Mesh:
             if not shape_def.is_renderable(el_type):
                 unrenderable[str(el_type)] = unrenderable.get(str(el_type), 0) + len(cell_block.node_refs)
                 continue
+            if use_solid_beams and isinstance(el_type, (shape_def.LineShapes, shape_def.ConnectorTypes)):
+                continue
+            if len(cell_block.node_refs) == 0:
+                continue
 
             if cell_block.node_refs_are_indices:
                 nodes_copy = cell_block.node_refs
             else:
-                nodes_copy = cell_block.node_refs.copy()
-                nodes_copy[np.isin(nodes_copy, keys)] = np.vectorize(nmap.get)(nodes_copy[np.isin(nodes_copy, keys)])
-            if use_solid_beams and isinstance(el_type, (shape_def.LineShapes, shape_def.ConnectorTypes)):
-                continue
+                nodes_copy = _ids_to_rows(cell_block.node_refs, self.nodes.identifiers)
+
+            has_faces = shape_def.has_faces(el_type)
+            edges, edge_counts, faces, face_counts = _block_edges_and_faces(el_type, nodes_copy, has_faces)
+            edge_parts.append(edges)
+            n_el = len(edge_counts)
 
             # Named by the number people read (see ElementBlock.labels).
-            el_idmap = {i: x for i, x in enumerate(cell_block.shown_ids())}
-
-            for elem_ref, elem in enumerate(nodes_copy, start=0):
-                elem_id = el_idmap[elem_ref]
-                elem_shape = ElemShape(el_type, elem)
-
-                new_edges = elem_shape.edges
-                edges += new_edges
-
-                if line_node is not None:
-
-                    li_s = len(edges)
-                    node = graph.add_node(
-                        GraphNode(f"Li{elem_id}", graph.next_node_id(), hash=create_guid(), parent=line_node)
-                    )
-                    li_groups.append(GroupReference(node, li_s, len(new_edges)))
-
-                if not shape_def.has_faces(el_type):
-                    continue
-
-                face_s = len(faces)
-                new_faces = elem_shape.get_faces()
-                faces += new_faces
-                node = graph.add_node(
-                    GraphNode(f"EL{elem_id}", graph.next_node_id(), hash=create_guid(), parent=face_node)
-                )
-                sh_groups.append(GroupReference(node, face_s, len(new_faces)))
+            labels = np.asarray(cell_block.shown_ids())
+            per_elem = int(line_node is not None) + int(has_faces)
+            first_id = graph.reserve_node_ids(per_elem * n_el)
+            elem_ids = first_id + np.arange(n_el, dtype=np.int64) * per_elem
+            if line_node is not None:
+                graph.add_node_block(GraphNodeBlock("Li", labels, elem_ids, line_node))
+                # As drawn before: the range starts where the element's edges end.
+                li_groups.append(GroupRanges(elem_ids, n_edge_idx + np.cumsum(edge_counts), edge_counts))
+                elem_ids = elem_ids + 1
+            n_edge_idx += int(edges.size)
+            if has_faces:
+                graph.add_node_block(GraphNodeBlock("EL", labels, elem_ids, face_node))
+                sh_groups.append(GroupRanges(elem_ids, n_face_idx + np.cumsum(face_counts) - face_counts, face_counts))
+                face_parts.append(faces)
+                n_face_idx += int(faces.size)
 
         report_unrenderable(unrenderable)
 
-        node_shown = self.node_label_map() or {}
-        for i, n in enumerate(sorted(self.nodes.identifiers)):
-            node = graph.add_node(
-                GraphNode(f"P{node_shown.get(int(n), int(n))}", graph.next_node_id(), parent=points_node)
-            )
-            po_groups.append(GroupReference(node, i, 1))
+        node_ids = np.sort(np.asarray(self.nodes.identifiers))
+        node_shown = self.node_label_map()
+        if node_shown:
+            node_labels = np.asarray([node_shown.get(int(n), int(n)) for n in node_ids.tolist()], dtype=np.int64)
+        else:
+            node_labels = node_ids.astype(np.int64)
+        first_id = graph.reserve_node_ids(node_ids.size)
+        point_ids = first_id + np.arange(node_ids.size, dtype=np.int64)
+        graph.add_node_block(GraphNodeBlock("P", node_labels, point_ids, points_node))
+        po_groups = [GroupRanges(point_ids, np.arange(node_ids.size), np.ones(node_ids.size, dtype=np.int64))]
 
-        edges_mesh = MergedMesh(np.array(edges), coords, None, line_color, MeshType.LINES, groups=li_groups)
+        edges_all = np.concatenate(edge_parts) if edge_parts else np.array([])
+        faces_all = np.concatenate(face_parts) if face_parts else np.array([])
+        del edge_parts, face_parts
+        edges_mesh = MergedMesh(edges_all, coords, None, line_color, MeshType.LINES, groups=li_groups)
         points_mesh = MergedMesh(None, coords, None, points_color, MeshType.POINTS, groups=po_groups)
-        face_mesh = MergedMesh(np.array(faces), coords, None, shell_color, MeshType.TRIANGLES, groups=sh_groups)
+        face_mesh = MergedMesh(faces_all, coords, None, shell_color, MeshType.TRIANGLES, groups=sh_groups)
 
         bm_solid_mesh = None
         line_elems = self.get_line_elems() if self.elem_data is not None else []

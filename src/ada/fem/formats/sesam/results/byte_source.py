@@ -393,22 +393,31 @@ class PagedByteSource:
         """
         word_idx = np.asarray(word_idx, dtype=np.int64)
         out = np.empty(word_idx.shape[0], dtype=np.float32)
-        if word_idx.size == 0:
+        n = word_idx.size
+        if n == 0:
             return out
-        byte_off = word_idx << 2
-        pages = byte_off >> self.page_bits
-        order = np.argsort(pages, kind="stable")
-        pages_sorted = pages[order]
-        boundaries = np.flatnonzero(np.diff(pages_sorted)) + 1
-        seg_starts = np.concatenate(([0], boundaries))
-        seg_ends = np.concatenate((boundaries, [order.size]))
-        for s, e in zip(seg_starts, seg_ends):
-            pg = int(pages_sorted[s])
-            sel = order[s:e]
+        # Indices in file order -- a record's words, a run of pointers -- need no sort, and
+        # nothing index-sized is made but ``out``; otherwise one stable sort (by word, so
+        # by page) and the sorted words. A record read of tens of millions of words is
+        # several hundred MB of index arrays more without this.
+        if n == 1 or bool((word_idx[1:] >= word_idx[:-1]).all()):
+            order, words = None, word_idx
+        else:
+            order = np.argsort(word_idx, kind="stable")
+            words = word_idx[order]
+        shift = self.page_bits - 2  # words per page: 1 << shift
+        pos = 0
+        while pos < n:
+            pg = int(words[pos]) >> shift
+            end = int(np.searchsorted(words, (pg + 1) << shift, side="left"))
             page = self._page(pg)
             page_f32 = np.frombuffer(page, dtype=np.float32, count=len(page) // 4)
-            within_word = (byte_off[sel] - (pg << self.page_bits)) >> 2
-            out[sel] = page_f32[within_word]
+            values = page_f32[words[pos:end] - (pg << shift)]
+            if order is None:
+                out[pos:end] = values
+            else:
+                out[order[pos:end]] = values
+            pos = end
         return out
 
     def release(self, lo: int, hi: int) -> None:
