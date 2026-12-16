@@ -337,7 +337,7 @@ _RELEASE = re.compile(r"^release:([A-Za-z0-9_.+-]{1,80})$")
 
 
 def releases(labels: list[str]) -> list[str]:
-    """The ``release:<package>-<version>`` labels' values, e.g. ``adapy-plugins-1.4.0``."""
+    """The ``release:<package>-<version>`` labels' values, e.g. ``plugins-1.4.0``."""
     return [m[1] for x in labels if (m := _RELEASE.match(x or ""))]
 
 

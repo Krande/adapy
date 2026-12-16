@@ -263,19 +263,15 @@ def test_the_trace_is_redacted_again_on_the_server():
     )
 
 
-def test_status_reads_the_factory_labels():
+def test_status_reads_the_triage_and_release_labels():
     s = fb.issue_status
     assert s("open", None, [])["code"] == "open"
     assert s("open", None, ["triage:fix"])["code"] == "triaged"
     assert s("open", None, ["triage:not-ours"])["code"] == "not_ours"
     assert s("open", None, ["triage:recheck"])["code"] == "recheck"
     assert s("open", None, ["triage:fix", "status:in-progress"])["code"] == "in_progress"
-    st = s("open", None, ["triage:fix", "status:fix-in-release", "release:adapy-plugins-1.4.0"])
-    assert (
-        st["code"] == "fix_in_release"
-        and st["release"] == ["adapy-plugins-1.4.0"]
-        and "adapy-plugins-1.4.0" in st["label"]
-    )
+    st = s("open", None, ["triage:fix", "status:fix-in-release", "release:plugins-1.4.0"])
+    assert st["code"] == "fix_in_release" and st["release"] == ["plugins-1.4.0"] and "plugins-1.4.0" in st["label"]
     assert s("closed", "completed", ["status:released", "release:ada-py-0.207.0"])["code"] == "released"
     assert s("closed", "completed", [])["code"] == "fixed"
     assert s("closed", "not_planned", ["triage:duplicate"])["code"] == "duplicate"
@@ -438,7 +434,7 @@ def test_the_log_shows_own_items_with_their_status(tmp_path, fdb):
         app.state.db_pool = object()
         _as(app, _user())
         mine = client.post("/api/feedback", json=_feedback()).json()["id"]
-        forge.issues[7].labels.extend(["triage:fix", "status:fix-in-release", "release:adapy-plugins-1.4.0"])
+        forge.issues[7].labels.extend(["triage:fix", "status:fix-in-release", "release:plugins-1.4.0"])
         _as(app, _user(sub="member-2"))
         client.post("/api/feedback", json=_feedback(category="feature", what_happened="Please add a section box"))
 
@@ -447,7 +443,7 @@ def test_the_log_shows_own_items_with_their_status(tmp_path, fdb):
         items = {i["id"]: i for i in log["items"]}
         assert set(items) == {mine, f"fp:{fp}"}  # not member-2's
         fbk = items[mine]
-        assert fbk["status"]["code"] == "fix_in_release" and fbk["status"]["release"] == ["adapy-plugins-1.4.0"]
+        assert fbk["status"]["code"] == "fix_in_release" and fbk["status"]["release"] == ["plugins-1.4.0"]
         # A member of a private repository's instance gets no link to the tracker.
         assert fbk["issue"]["url"] is None and fbk["issue"]["number"] == 7
         crash = items[f"fp:{fp}"]

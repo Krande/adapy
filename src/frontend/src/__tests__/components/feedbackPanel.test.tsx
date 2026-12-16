@@ -117,8 +117,8 @@ test("the log shows each item's status, release and link only when given", () =>
     {
       kind: "feedback" as const, id: "a", at: "2026-01-01T00:00:00Z", title: "Hull hole", category: "bug" as const, user: null,
       attachments: ["image-1.png"],
-      issue: { number: 7, state: "open", url: null, labels: [], status: { code: "fix_in_release" as const, label: "Fix expected in release (adapy-plugins-1.4.0)", release: ["adapy-plugins-1.4.0"], tags: ["Triaged: to be fixed"] } },
-      status: { code: "fix_in_release" as const, label: "Fix expected in release (adapy-plugins-1.4.0)", release: ["adapy-plugins-1.4.0"], tags: ["Triaged: to be fixed"] },
+      issue: { number: 7, state: "open", url: null, labels: [], status: { code: "fix_in_release" as const, label: "Fix expected in release (plugins-1.4.0)", release: ["plugins-1.4.0"], tags: ["Triaged: to be fixed"] } },
+      status: { code: "fix_in_release" as const, label: "Fix expected in release (plugins-1.4.0)", release: ["plugins-1.4.0"], tags: ["Triaged: to be fixed"] },
     },
     {
       kind: "crash" as const, id: "fp:1", at: "2026-01-02T00:00:00Z", title: "Conversion to glb failed: a.ifc", category: "crash" as const, user: "u2",
@@ -128,7 +128,7 @@ test("the log shows each item's status, release and link only when given", () =>
     },
   ];
   const html = renderToStaticMarkup(<FeedbackLogList items={items} everyone={false} onOpenAsset={() => {}} />);
-  assert.ok(html.includes('data-status="fix_in_release"') && html.includes('data-release="adapy-plugins-1.4.0"'));
+  assert.ok(html.includes('data-status="fix_in_release"') && html.includes('data-release="plugins-1.4.0"'));
   assert.ok(html.includes("issue #7") && !html.includes("issues/7"));
   assert.ok(html.includes('href="https://forge.example.com/o/r/issues/3"') && html.includes("3×"));
   assert.ok(html.includes("Automatic failure report") && html.includes("image-1.png"));
