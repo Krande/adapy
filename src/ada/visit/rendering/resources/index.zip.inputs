@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 510d21a7b2dcae1b6556d9e326b8efd1c6f769fbc0f57adccd0b65b70700705f
-bundle-sha256 bd5e202e8e46b74ca13285d640d7edd5d3f51b89754109beff1ac6df60f89f61
+inputs-sha256 c88b685935570dd5ec7fc2378156d7e1087bc08ef2d22c58870056d17cf10d96
+bundle-sha256 f4c4152a47483798da80b504c086d3bbdd3d1a87b7b8742883d506663a1d5e36
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.4
 pin:ADACPP_RENDER_REF e4e732e13061a445932a4c5b902a1f8b98fc0b6e
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -88,7 +88,7 @@ src/frontend/src/components/admin/FileTreeView.tsx 689e90726a7cca1153b6737043e53
 src/frontend/src/components/admin/FrontendLoadsTab.tsx 8e1cf5e460276a15c088790592518f4749f02ae9
 src/frontend/src/components/admin/GeometryCompareGallery.tsx 97b6fa5a181b114b126720d0ec5536eafab3e443
 src/frontend/src/components/admin/IssueReportsTab.tsx 9d764127dc8d0998c9cbabcbc4431823974fbf97
-src/frontend/src/components/admin/IssueTargetTab.tsx 07e0c605399f8ba20a74abfdd73791eafc51eac7
+src/frontend/src/components/admin/IssueTargetTab.tsx 46fd224fbd1f8099eae7efb5f8bc99bd4cd97fb8
 src/frontend/src/components/admin/PerformanceTab.tsx c1eabffedb806f09303295fc7df7dc2576c0ac04
 src/frontend/src/components/admin/PluginAccessTab.tsx 8bd46e7d4c3a9347e2f4100b2a801717be6b806e
 src/frontend/src/components/admin/PluginOptionsForm.tsx 7360c8c4104c2d5594a2aa0f33dceaf31aeaed20
@@ -847,7 +847,7 @@ src/frontend/src/plugins/urlParams.ts 6ce1057ed16b5b6197e66321ff5a96ffc875a10f
 src/frontend/src/register.tsx e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 src/frontend/src/runtime/config.ts 5ee15ee9ed8c110bd4ae258b0b5f4fa26a8b257e
 src/frontend/src/runtime/embedBuild.ts 758922ca736eb6fd788427d63975a7b8c985458b
-src/frontend/src/services/api/adminAudit.ts c1e890f3728f75cd740baefd4d96f4078f97f2d2
+src/frontend/src/services/api/adminAudit.ts ce4fa9f81be35a2c6fcf93c6e451800ce9bc4e1f
 src/frontend/src/services/api/adminCorpus.ts e7cc208203c431713f308f9c7b51b9d7db2cef0a
 src/frontend/src/services/api/adminDb.ts a3f17a907ab8db6647fac717741869982748b9dd
 src/frontend/src/services/api/adminProjects.ts 9b17e65014ad038a75bf4146d78dc1873679dd56

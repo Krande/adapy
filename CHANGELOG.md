@@ -1,6 +1,34 @@
 # CHANGELOG
 
 
+## v0.203.3 (2026-12-16)
+
+### Bug Fixes
+
+- Conversions that stopped on multi-part decks, skewed placements, B-spline sweeps, ACIS bodies,
+  offset beams, primitive clashes and empty models; less SIN and FE GLB memory
+  ([#676](https://github.com/Krande/adapy/pull/676),
+  [`01974ae`](https://github.com/Krande/adapy/commit/01974ae529d108405313875241e37bc12169b6ae))
+
+
+## v0.203.2 (2026-12-16)
+
+### Bug Fixes
+
+- Packaged test-run mark warnings; CLI HTTP client (ada files, build upload, viewer remote) on the
+  standard library ([#675](https://github.com/Krande/adapy/pull/675),
+  [`765ec25`](https://github.com/Krande/adapy/commit/765ec25ba888a95950461dc30e1c240a4aa0d49c))
+
+
+## v0.203.1 (2026-12-15)
+
+### Bug Fixes
+
+- **audit**: Issue bot on Forgejo + bundles on internal hosts; STEP length units; code-scanning
+  fixes ([#677](https://github.com/Krande/adapy/pull/677),
+  [`7e92067`](https://github.com/Krande/adapy/commit/7e920673754358d67031a3fd5f7d79a3d02316c9))
+
+
 ## v0.203.0 (2026-12-15)
 
 ### Features

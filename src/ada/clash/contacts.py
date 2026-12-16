@@ -384,6 +384,7 @@ def annotate_applicable(
     ``min_contact_width_ratio``; ``ada.clash.contact_criteria``) -- again for a run measured by
     :func:`check_glb`, now with the rebuilt members' walls, and for the first time for a run a
     browser measured. ``provenance["below_min_area"]`` / ``["below_min_width"]`` count what they drop."""
+    from ada.api.connections.spec import MemberKind
     from ada.clash.builtin_specs import register_builtin_specs
     from ada.clash.match import applicable_specs
 
@@ -417,7 +418,9 @@ def annotate_applicable(
         else:
             roles = mesh_roles(record)
             counts["mesh" if roles is not None else "unresolved"] += 1
-        if found is None:
+        if found is None or any(MemberKind.of(m) is None for m in found.members):
+            # A member that does not bind, or one that is no beam or plate (a primitive, a pipe, ...): no
+            # connection spec binds to it, so the clash is left without specs and counted unbound.
             unbound += 1
             records.append(replace(record, applicable=(), roles=roles))
             continue

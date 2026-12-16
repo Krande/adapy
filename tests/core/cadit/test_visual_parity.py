@@ -377,6 +377,19 @@ def test_measure_produced_file_reads_glb_directly(tmp_path):
     assert m.empty is False
 
 
+def test_an_empty_glb_measures_as_no_renderable_geometry(tmp_path, monkeypatch):
+    """to_gltf writes a model with nothing to draw as an empty GLB; the measurement counts it as empty explicitly."""
+    import ada
+    from ada.cadit import visual_parity
+
+    # a physical object, so the measurement goes through to_gltf, but one that draws nothing
+    model = ada.Assembly("a") / (ada.Part("p") / ada.Shape("no_geom", None))
+    assert any(True for _ in model.get_all_physical_objects())
+    monkeypatch.setattr(visual_parity, "load_assembly_auto", lambda path: model)
+    measure = visual_parity._measure_cad_scene(tmp_path / "unused.ifc")
+    assert measure.empty is True
+
+
 def test_parity_of_a_genie_workspace_source(tmp_path):
     """A ``.gnx`` (a GeniE workspace) is loaded as its concept model, as a ``.xml`` is: the
     parity check of one used to fail with "no loader for source suffix '.gnx'"."""

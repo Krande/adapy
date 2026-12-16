@@ -86,6 +86,9 @@ class SceneConverter:
     _procedural_doc: dict | None = field(default=None, init=False, repr=False)
     _procedural_doc_done: bool = field(default=False, init=False, repr=False)
 
+    # Line sets written from their segment arrays by the export under way (see build_glb).
+    _pending_line_segments: dict = field(default_factory=dict, init=False, repr=False)
+
     def __post_init__(self):
         from ada.extension.design_and_analysis_extension_schema import (
             AdaDesignAndAnalysisExtension,
@@ -213,15 +216,101 @@ class SceneConverter:
     def build_glb(self) -> bytes:
         """Build scene as GLB"""
         scene = self.build_processed_scene()
+        if len(scene.geometry) == 0:
+            # nothing to draw: trimesh refuses an empty scene, and the model is still a valid (empty) glTF
+            from ada.visit.glb_export import empty_scene_glb
+
+            return empty_scene_glb(getattr(self.source, "name", None))
         if self.params.force_y_is_up:
             from_z_to_y_is_up(scene)
 
-        data = scene.export(
-            file_type="glb",
-            buffer_postprocessor=self.buffer_postprocessor,
-            tree_postprocessor=self.tree_postprocessor,
-        )
+        # Line sets held as segment arrays are written from the arrays (see _write_line_segments):
+        # trimesh would make, and then discretise, a Line object per segment.
+        swapped = self._stand_in_line_segments(scene)
+        try:
+            data = scene.export(
+                file_type="glb",
+                buffer_postprocessor=self.buffer_postprocessor,
+                tree_postprocessor=self.tree_postprocessor,
+            )
+        finally:
+            for name, geometry in swapped.items():
+                scene.geometry[name] = geometry
+            self._pending_line_segments = {}
         return data
+
+    def _stand_in_line_segments(self, scene: trimesh.Scene) -> dict:
+        """Put a one-segment path in place of every unread :class:`LineSegmentsPath3D` of
+        ``scene`` and keep the real one to be written by :meth:`_write_line_segments`; return
+        the replaced geometries by name (put back after the export)."""
+        from trimesh.path import Path3D
+        from trimesh.path.entities import Line
+
+        from ada.visit.gltf.store import line_segments_path_class
+
+        cls = line_segments_path_class()
+        swapped = {}
+        self._pending_line_segments = {}
+        for name, geometry in list(scene.geometry.items()):
+            if not isinstance(geometry, cls) or geometry.segments is None or len(geometry.segments) == 0:
+                continue
+            first = np.asarray(geometry.vertices)[geometry.segments[0]]
+            stand_in = Path3D(entities=[Line([0, 1])], vertices=first, metadata=dict(geometry.metadata), process=False)
+            swapped[name] = geometry
+            self._pending_line_segments[name] = geometry
+            scene.geometry[name] = stand_in
+        return swapped
+
+    def _write_line_segments(self, buffer_items, tree) -> None:
+        """Give each stood-in line set's POSITION accessor its real positions: the bytes, count
+        and bounds trimesh writes for a path of these segments (see build_glb)."""
+        pending = getattr(self, "_pending_line_segments", None)
+        if not pending:
+            return
+        # Here (before trimesh lists them) accessors and buffers are IndexedDicts: keyed by
+        # content hash, indexed by position.
+        accessors = tree["accessors"]
+        acc_keys = list(accessors.keys())
+        uses: dict[int, int] = {}
+        for mesh in tree.get("meshes", []):
+            for prim in mesh.get("primitives", []):
+                for acc in prim.get("attributes", {}).values():
+                    uses[acc] = uses.get(acc, 0) + 1
+        view_uses: dict[int, int] = {}
+        for acc in accessors.values():
+            if "bufferView" in acc:
+                view_uses[acc["bufferView"]] = view_uses.get(acc["bufferView"], 0) + 1
+        buffer_keys = list(buffer_items.keys())
+        for mesh in tree.get("meshes", []):
+            geometry = pending.get(mesh.get("name"))
+            if geometry is None:
+                continue
+            prim = mesh["primitives"][0]
+            positions = geometry.line_positions()
+            data = positions.tobytes()
+            acc_idx = prim["attributes"]["POSITION"]
+            view = accessors[acc_keys[acc_idx]].get("bufferView")
+            blob = {"componentType": 5126, "type": "VEC3", "byteOffset": 0}
+            if uses.get(acc_idx, 0) == 1 and view is not None and view_uses.get(view, 0) == 1:
+                # The stand-in's own accessor and bytes: replace them where they are.
+                buffer_items[buffer_keys[view]] = data
+                acc_key = acc_keys[acc_idx]
+            else:
+                # Shared with another primitive (the same stand-in bytes): new bytes, new accessor.
+                buf_key = acc_key = f"_line_segments_{mesh.get('name')}"
+                while buf_key in buffer_items:
+                    buf_key += "_"
+                while acc_key in accessors:
+                    acc_key += "_"
+                buffer_items[buf_key] = data
+                view = len(buffer_items) - 1
+                prim["attributes"]["POSITION"] = len(accessors)
+            blob["bufferView"] = view
+            blob["count"] = int(len(positions))
+            blob["max"] = positions.max(axis=0).astype(np.float32).tolist()
+            blob["min"] = positions.min(axis=0).astype(np.float32).tolist()
+            accessors[acc_key] = blob
+        self._pending_line_segments = {}
 
     def build_encoded_glb(self) -> str:
         """Build and encode scene as base64 GLB"""
@@ -292,6 +381,8 @@ class SceneConverter:
         return self._LINEAGE_PLACEHOLDER_BASE + len(self._lineage_buffer_queue) - 1
 
     def buffer_postprocessor(self, buffer_items, tree):
+        # First: what comes after (animation morph targets) sizes itself on these positions.
+        self._write_line_segments(buffer_items, tree)
         for idx, animation in enumerate(self.animations):
             animation.process(buffer_items, tree, morph_target_index=idx, num_morph_targets=len(self.animations))
         self._consume_lineage_buffers(buffer_items)

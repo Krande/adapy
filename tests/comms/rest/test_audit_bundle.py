@@ -7,6 +7,7 @@ import asyncio
 import io
 import json
 import zipfile
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -400,7 +401,7 @@ def test_github_creates_the_draft_release_once_and_uploads_to_it(monkeypatch):
             return _Resp([{"tag_name": "v1", "draft": False}])
         if method == "POST" and url.endswith("/releases"):
             assert kw["json"]["draft"] is True
-            return _Resp({"id": 9, "upload_url": "https://uploads.example/repos/o/r/releases/9/assets{?name,label}"})
+            return _Resp({"id": 9, "upload_url": "https://uploads.github.com/repos/o/r/releases/9/assets{?name,label}"})
         return _Resp({"browser_download_url": f"https://dl/{kw['params']['name']}"})
 
     monkeypatch.setattr(client, "_request", request)
@@ -408,9 +409,36 @@ def test_github_creates_the_draft_release_once_and_uploads_to_it(monkeypatch):
     b = asyncio.run(client.upload_bundle(2, name="b.zip", data=b"2"))
     assert (a, b) == ("https://dl/a.zip", "https://dl/b.zip")
     assert [c[0] for c in calls].count("GET") == 1, "the release is looked up once per client"
-    uploads = [c for c in calls if c[1].startswith("https://uploads.example")]
-    assert [u[1] for u in uploads] == ["https://uploads.example/repos/o/r/releases/9/assets"] * 2
+    uploads = [c for c in calls if urlsplit(c[1]).hostname == "uploads.github.com"]
+    assert [u[1] for u in uploads] == ["https://uploads.github.com/repos/o/r/releases/9/assets"] * 2
     assert uploads[0][2]["headers"]["Content-Type"] == "application/zip"
+
+
+@pytest.mark.parametrize(
+    "upload_url",
+    [
+        "https://attacker.example/repos/o/r/releases/9/assets{?name}",
+        "http://uploads.github.com/repos/o/r/releases/9/assets",
+        "https://uploads.github.com:8443/x",
+        "https://uploads.github.com.attacker.example/x",
+    ],
+)
+def test_github_refuses_an_upload_url_on_another_origin(monkeypatch, upload_url):
+    """An absolute URL from a forge response is followed only on the base's origin (or GitHub's
+    uploads host): a release pointing elsewhere gets no request, and no bundle bytes."""
+    client = issue_client.GitHubClient(repo="o/r", token="t")
+    calls = []
+
+    async def request(method, url, **kw):
+        calls.append((method, url))
+        if method == "GET":
+            return _Resp([{"tag_name": issue_client.BUNDLE_RELEASE_TAG, "draft": True, "upload_url": upload_url}])
+        raise AssertionError(f"unexpected {method} {url}")
+
+    monkeypatch.setattr(client, "_request", request)
+    with pytest.raises(IssueClientError, match="another origin"):
+        asyncio.run(client.upload_bundle(1, name="a.zip", data=b"1"))
+    assert [m for m, _ in calls] == ["GET"]
 
 
 def test_forgejo_attaches_the_zip_to_the_issue(monkeypatch):

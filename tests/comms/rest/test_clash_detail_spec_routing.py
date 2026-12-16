@@ -24,6 +24,7 @@ from ada.api.connections.spec import (
     register_connection,
 )
 from ada.clash.sidecar import ContactRecord, ContactRun, contact_id
+from ada.visit.glb_export import EMPTY_GLB
 
 PARENT_ONLY = "test.parent_only_gusset"
 #: A clash's id is its members' (``ada.clash.sidecar.contact_id``).
@@ -129,12 +130,13 @@ def test_a_detail_with_a_spec_this_worker_lacks_reports_its_clashes_instead_of_f
     (nb,) = stats["not_built"]
     assert nb["joint_id"] == CLASH_ID and nb["kind"] == "unavailable" and "'acme.not_here'" in nb["reason"]
     assert json.loads(out["subjects"]) == {"subjects": [], "errors": []}
-    # A valid, empty GLB.
+    # A valid, empty GLB: the one every writer hands back for a model with nothing to draw.
     glb = out["glb"]
+    assert glb == EMPTY_GLB
     magic, version, length = struct.unpack_from("<4sII", glb)
     assert (magic, version, length) == (b"glTF", 2, len(glb))
     n, kind = struct.unpack_from("<I4s", glb, 12)
-    assert kind == b"JSON" and json.loads(glb[20 : 20 + n])["scenes"] == [{"name": "Joints", "nodes": []}]
+    assert kind == b"JSON" and json.loads(glb[20 : 20 + n])["scenes"] == [{}]
 
 
 @pytest.fixture

@@ -93,3 +93,50 @@ def test_applicable_specs_are_resolved_against_the_rebuilt_members(tmp_path):
     assert all("spec" in a for a in c.applicable)
     # Round-trips with the specs in it.
     assert parse_run(annotated.to_json()).contacts[0].applicable == c.applicable
+
+
+def _beam_plate_and_cylinder():
+    """A beam whose end is 5 mm into a plate, and a cylinder through another beam's web."""
+    plate = ada.Plate("pl", [(0, 0), (2, 0), (2, 2), (0, 2)], 0.02)
+    beam = ada.Beam("bm", (1, 1, 0.015), (1, 1, 2), "IPE300")
+    beam2 = ada.Beam("bm2", (5, 0, 0), (5, 0, 3), "IPE300")
+    cyl = ada.PrimCyl("cyl", (5, 0, 1), (5, 0.5, 1), 0.1)
+    return ada.Assembly("a") / (ada.Part("p") / [plate, beam, beam2, cyl])
+
+
+@pytest.fixture
+def beam_on_plate_spec(monkeypatch):
+    """A connection spec for a beam landing on a plate (no built-in one is)."""
+    from ada.api.connections import spec as spec_mod
+    from ada.api.connections.spec import (
+        ConnectionSpec,
+        MemberCriteria,
+        MemberKind,
+        MemberRole,
+        RegisteredConnection,
+    )
+
+    spec = ConnectionSpec(
+        name="test-beam-on-plate",
+        roles=(
+            MemberCriteria(role=MemberRole.LANDING, kind=MemberKind.PLATE),
+            MemberCriteria(role=MemberRole.INCOMING, kind=MemberKind.BEAM),
+        ),
+    )
+    monkeypatch.setitem(spec_mod._REGISTRY, spec.name, RegisteredConnection(spec=spec, fn=lambda *a, **k: None))
+    return spec
+
+
+def test_a_clash_with_a_primitive_gets_no_specs_and_the_others_still_do(tmp_path, beam_on_plate_spec):
+    """A primitive is no connection member: its clash is left without specs (unbound) instead of
+    stopping the annotation of every clash with a TypeError."""
+    model = _beam_plate_and_cylinder()
+    run = _run(model, tmp_path)
+    assert sorted(sorted(run.names(c)) for c in run.contacts) == [["bm", "pl"], ["bm2", "cyl"]]
+
+    annotated, unbound = contacts.annotate_applicable(run, model)
+    assert unbound == 1
+    assert annotated.provenance["applicability"] == {"resolved": 1, "unbound": 1}
+    by_names = {tuple(sorted(run.names(c))): c for c in annotated.contacts}
+    assert [a["spec"] for a in by_names[("bm", "pl")].applicable] == [beam_on_plate_spec.name]
+    assert by_names[("bm2", "cyl")].applicable == ()

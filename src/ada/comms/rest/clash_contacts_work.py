@@ -295,18 +295,6 @@ def contacts_work(opts: dict, storage, progress: Callable[[str, float], None], c
     return out
 
 
-def _empty_glb() -> bytes:
-    """A valid GLB of one empty scene (an exporter refuses to write one with nothing in it)."""
-    import struct
-
-    doc = json.dumps(
-        {"asset": {"version": "2.0", "generator": "adapy"}, "scene": 0, "scenes": [{"name": "Joints", "nodes": []}]},
-        separators=(",", ":"),
-    ).encode("utf-8")
-    doc += b" " * (-len(doc) % 4)
-    return struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(doc)) + struct.pack("<I4s", len(doc), b"JSON") + doc
-
-
 def _spec_unavailable_outputs(run, spec_name: str, ids: list[str], opts: dict) -> dict[str, bytes]:
     """A detail's outputs when its spec is not registered on this worker: nothing built, and every
     requested clash reported as not built for that reason (``not_built`` kind ``"unavailable"``),
@@ -314,6 +302,7 @@ def _spec_unavailable_outputs(run, spec_name: str, ids: list[str], opts: dict) -
     untouched."""
     from ada import Part
     from ada.topo_model.takeoff import _joints_takeoff
+    from ada.visit.glb_export import EMPTY_GLB
 
     reason = f"spec {spec_name!r} is not registered on the worker that ran this detail"
     logger.warning(f"clash contacts: {reason}; {len(ids)} clash(es) of run {run.run_id} left without it")
@@ -330,7 +319,7 @@ def _spec_unavailable_outputs(run, spec_name: str, ids: list[str], opts: dict) -
         "spec_unavailable": spec_name,
         "run_id": run.run_id,
     }
-    out = {"glb": _empty_glb(), "stats": json.dumps(stats).encode("utf-8")}
+    out = {"glb": EMPTY_GLB, "stats": json.dumps(stats).encode("utf-8")}
     if opts.get("make_subjects") and opts.get("detail_id"):
         out["subjects"] = json.dumps({"subjects": [], "errors": []}).encode("utf-8")
     return out

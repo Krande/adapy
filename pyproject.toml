@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ada-py"
-version = "0.203.0"
+version = "0.203.3"
 license = "GPL-3.0-or-later"
 authors = [
     { name = "Kristoffer H. Andersen", email = "kristoffer_andersen@outlook.com" },
@@ -163,33 +163,10 @@ skip_glob = [
 asyncio_default_fixture_loop_scope = "session"
 testpaths = ["tests"]
 pythonpath = ["src"]
-markers = [
-    # REST tests whose assertions specifically exercise the adacpp NGEOM streaming tessellator
-    # (tessellate_stream). Run under the viewer-api-tests-adacpp env (`test-rest-adacpp`); they
-    # also pass under OCC via the object-path fallback in the plain viewer-api-tests leg.
-    "adacpp_stream: REST test exercising the adacpp streaming tessellation path",
-    # Needs the pythonocc kernel: either as the subject under test, or as the other half of a
-    # cross-kernel comparison. Applied automatically from the fixtures a test asks for
-    # (tests/conftest.py's `pytest_collection_modifyitems`), so it cannot drift from reality.
-    # The default suite DESELECTS these (`-m "not pyocc"`); `pixi run test-compat` selects them
-    # in an env carrying both kernels, where a missing one fails rather than skips.
-    "pyocc: test requiring the pythonocc kernel (run by the compat leg, not the default suite)",
-    # medcoupling has no macOS build on conda-forge, so these are deselected there rather than
-    # skipped -- a skip would report a hole in every macOS run for a package that cannot exist.
-    "medcoupling: test requiring the medcoupling MED reader (linux/windows only)",
-    # The mirror of `pyocc`: a test whose subject is the adacpp kernel, deselected in the
-    # pythonocc-only envs rather than skipped there.
-    "adacpp: test requiring the adacpp kernel",
-    # Calls ifcopenshell's geometry kernel (ifcopenshell.geom.iterator / create_shape) directly.
-    # When tests/conftest.py's session probe finds that kernel crashing the interpreter (the
-    # conda-forge 0.9.0 macOS build), these SKIP instead of killing the run; indirect callers are
-    # caught by the same probe's runtime guard. What FAILS in that case is
-    # tests/core/cadit/ifc/test_ifcopenshell_geometry_health.py.
-    # Drives a real browser through Playwright (tests/full/frontend). Applied automatically to every
-    # test whose module imports Playwright, and deselected off Linux: the browser tests run on Linux only.
-    "browser: Playwright browser test (Linux only; deselected elsewhere)",
-    "ifcgeom: test calling ifcopenshell's geometry kernel (skipped when the session probe finds it crashing)",
-]
+# The custom marks are registered in tests/conftest.py (`pytest_configure`), not here: the
+# conda-forge feedstock runs the packaged tests/ tree without this file, so a marker list here
+# leaves every marked test warning `PytestUnknownMarkWarning` there.
+
 # This is meant to stop and catch any unintended hangs
 timeout = 600
 timeout_method = "thread"

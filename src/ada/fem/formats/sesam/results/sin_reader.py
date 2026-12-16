@@ -814,7 +814,21 @@ def _trim_zero_based_extra_slot(pointer_table: Any, dims: tuple) -> Any:
     return pointer_table[:-1]
 
 
-def _finish_type_block(source: ByteSource, h: _BlockHeader, pointer_table: Any, words: "list | None") -> TypeBlock:
+def _finish_type_block(
+    source: ByteSource,
+    h: _BlockHeader,
+    pointer_table: Any,
+    words: "list | None",
+    *,
+    nfields: Any = None,
+    firsts: Any = None,
+) -> TypeBlock:
+    """The :class:`TypeBlock` of ``h`` and its (cut) ``pointer_table``.
+
+    The NFIELD and first data words read with the table (on a range source) come either as
+    ``words``, the ``(nfields, firsts)`` pieces :func:`_first_invalid` collects, or as the
+    two arrays ``nfields`` and ``firsts`` aligned with the table, cut or longer. NFIELD may
+    be float32 (NaN where a slot has none) or uint16 (0 where it has none)."""
     pointer_table = _trim_stale_packed_tail(pointer_table, h.type_flag, list(h.dims))
     pointer_table = _trim_zero_based_extra_slot(pointer_table, h.dims)
     total_records = int(pointer_table.size)
@@ -837,18 +851,31 @@ def _finish_type_block(source: ByteSource, h: _BlockHeader, pointer_table: Any, 
         import numpy as np
 
         if words:
-            nfields = np.concatenate([w[0] for w in words])[:total_records]
-            firsts = np.concatenate([w[1] for w in words])[:total_records]
+            nfields = np.concatenate([w[0] for w in words])
+            firsts = np.concatenate([w[1] for w in words])
         else:
             nfields = firsts = np.empty(0, dtype=np.float32)
-        if nfields.size == total_records:
-            if h.name.startswith("RV"):
-                block._case_index = _CaseIndex.from_words(pointer_table, nfields, firsts, source.size())
-            elif h.name in _PREFETCH_TABLES:
-                # Every record's NFIELD, for the whole-table reads that would gather them again (only
-                # the tables read whole: a load table of millions of records is never read).
-                block._nfields = nfields
+    if nfields is not None and nfields.size >= total_records:
+        if h.name.startswith("RV"):
+            block._case_index = _CaseIndex.from_words(
+                pointer_table, nfields[:total_records], firsts[:total_records], source.size()
+            )
+        elif h.name in _PREFETCH_TABLES:
+            # Every record's NFIELD, for the whole-table reads that would gather them again (only
+            # the tables read whole: a load table of millions of records is never read).
+            block._nfields = _nfield_floats(nfields[:total_records])
     return block
+
+
+def _nfield_floats(nfields: Any) -> Any:
+    """NFIELD words as float32, NaN where a slot has none (uint16 keeps 0 there)."""
+    import numpy as np
+
+    if nfields.dtype == np.float32:
+        return nfields
+    out = nfields.astype(np.float32)
+    out[nfields == 0] = np.nan
+    return out
 
 
 def _read_candidate_slots(source: ByteSource, offset: int, max_slots: int) -> Any:
@@ -901,26 +928,36 @@ def _read_pointer_tables(
     cutoff of each table is the first slot found invalid, in slot order -- the same as a
     linear scan's, since validity is a property of the slot alone. Past it, only the few
     in-file slots before the first outside one are read, never the rest of a capped table.
+
+    Memory is the pointer tables plus, for the tables that keep them, a first word
+    (float32) and an NFIELD (uint16) per slot: a run is held as its slot range, and the
+    words of every other table are checked and dropped step by step. Each block is built,
+    and its working arrays freed, before the next.
     """
     import heapq
 
     import numpy as np
 
     file_end = source.size()
+    last_word = file_end // 4
     tables = [_read_candidate_slots(source, h.pointer_table_offset, h.read_cap) for h in headers]
-    nfields = [np.full(t.size, np.nan, dtype=np.float32) for t in tables]
-    firsts = [np.full(t.size, np.nan, dtype=np.float32) for t in tables]
-    # Monotone runs of the non-zero slots of every table: (table, slot positions of the run).
-    heap: list = []
+    # The words a table keeps (see _finish_type_block): an RV* table's case index, a
+    # whole-read table's NFIELD. The others need only their cutoff.
+    keeps = [h.name.startswith("RV") or h.name in _PREFETCH_TABLES for h in headers]
+    nfields = [np.zeros(t.size, dtype=np.uint16) if k else None for t, k in zip(tables, keeps)]
+    firsts = [np.full(t.size, np.nan, dtype=np.float32) if k else None for t, k in zip(tables, keeps)]
+    # The first invalid slot found so far, per table: a slot pointing outside the file can
+    # only be the last one read (_read_candidate_slots stops there).
+    cuts = [int(t.size) - 1 if t.size and not (0 <= int(t[-1]) <= last_word) else int(t.size) for t in tables]
+    # Monotone runs of the in-file slots of every table, as slot ranges [lo, hi).
     runs: list = []
     for ti, t in enumerate(tables):
-        pos = np.flatnonzero((t >= 1) & (t <= file_end // 4))
-        if pos.size == 0:
-            continue
-        breaks = np.flatnonzero(np.diff(t[pos]) < 0) + 1
-        for run in np.split(pos, breaks):
-            runs.append((ti, run))
-            heap.append((int(tables[ti][run[0]]), len(runs) - 1, 0))
+        runs += [(ti, lo, hi) for lo, hi in _monotone_runs(t, last_word)]
+    heap: list = []
+    for ri, (ti, lo, hi) in enumerate(runs):
+        nxt = _next_step(tables[ti], lo, hi, last_word)
+        if nxt is not None:
+            heap.append((nxt[0], ri, nxt[1]))
     heapq.heapify(heap)
     # The record words of the static result tables (RDPOINTS above all: one record per
     # element, spread over the whole result area), read in the same pass while their pages
@@ -932,11 +969,10 @@ def _read_pointer_tables(
     case_records: list[list] = [[] for _ in headers]
     case_word: list = [None if c in (None, "first") else int(c) for c in case_of]
 
-    def gather_records_of(ptrs, nf, keep):
-        with np.errstate(invalid="ignore"):
-            like = (nf == nf.astype(np.int32).astype(np.float32)) & (nf >= 1.0) & (nf <= 1024.0)
+    def gather_records_of(ptrs, nf, like):
+        # ``like``: the slots to read whose NFIELD is plausible (``real`` below, narrowed).
         n_data = np.where(like, nf, 1).astype(np.int64) - 1
-        ok = like & keep & (n_data > 0) & (ptrs * 4 + n_data * 4 <= file_end)
+        ok = like & (n_data > 0) & (ptrs * 4 + n_data * 4 <= file_end)
         if not ok.any():
             return None
         nd = n_data[ok].astype(np.intp)
@@ -946,57 +982,111 @@ def _read_pointer_tables(
 
     while heap:
         _, ri, k = heapq.heappop(heap)
-        ti, run = runs[ri]
-        sel = run[k : k + _PTR_FINE_SLOTS]
-        ptrs = tables[ti][sel]
-        has_first = ptrs * 4 + 4 <= file_end
-        first_idx = np.where(has_first, ptrs, 0)
-        both = source.gather_f32(np.concatenate((ptrs - 1, first_idx)))
-        nfields[ti][sel] = both[: sel.size]
-        firsts[ti][sel] = np.where(has_first, both[sel.size :], np.nan)
-        if prefetch[ti]:
-            got = gather_records_of(ptrs, both[: sel.size], np.ones(sel.size, dtype=bool))
-            if got is not None:
-                records[ti].append((sel[got[0]], got[1], got[2]))
-        if case_of[ti] is not None:
-            fw = firsts[ti][sel]
-            if case_of[ti] == "first":
-                # Only words of records (a plausible NFIELD): the in-file slots read past a
-                # table's cutoff are not records, and their "first word" is anything.
-                nf = both[: sel.size]
-                with np.errstate(invalid="ignore"):
-                    real = (nf == nf.astype(np.int32).astype(np.float32)) & (nf >= 1.0) & (nf <= 1024.0)
-                    real &= np.isfinite(fw) & (fw >= 1.0) & (fw == np.floor(fw))
-                finite = fw[real]
-                low = int(finite.min()) if finite.size else None
-                if low is not None and (case_word[ti] is None or low < case_word[ti]):
-                    case_word[ti] = low
-                    case_records[ti] = []
-            if case_word[ti] is not None:
-                got = gather_records_of(ptrs, both[: sel.size], fw == case_word[ti])
+        ti, _, hi = runs[ri]
+        end = min(k + _PTR_FINE_SLOTS, hi)
+        seg = tables[ti][k:end]
+        in_file = (seg >= 1) & (seg <= last_word)
+        sel = np.flatnonzero(in_file) + k
+        if k < cuts[ti]:
+            ptrs = seg[in_file]
+            has_first = ptrs * 4 + 4 <= file_end
+            first_idx = np.where(has_first, ptrs, 0)
+            both = source.gather_f32(np.concatenate((ptrs - 1, first_idx)))
+            nf, fw = both[: sel.size], np.where(has_first, both[sel.size :], np.nan).astype(np.float32)
+            with np.errstate(invalid="ignore"):
+                real = (nf == nf.astype(np.int32).astype(np.float32)) & (nf >= 1.0) & (nf <= 1024.0)
+            if not real.all():
+                cuts[ti] = min(cuts[ti], int(sel[int(np.argmax(~real))]))
+            if keeps[ti]:
+                nfields[ti][sel] = np.where(real, nf, 0).astype(np.uint16)
+                firsts[ti][sel] = fw
+            if prefetch[ti]:
+                got = gather_records_of(ptrs, nf, real)
                 if got is not None:
-                    case_records[ti].append((sel[got[0]], got[1], got[2]))
-        k += sel.size
-        if k < run.size:
-            heapq.heappush(heap, (int(tables[ti][run[k]]), ri, k))
+                    records[ti].append((sel[got[0]], got[1], got[2]))
+            if case_of[ti] is not None:
+                # (One reduction first: most steps hold no word below the case kept so far. A
+                # record at the file's end has no first word, NaN, which would make it NaN.)
+                if case_of[ti] == "first" and (
+                    case_word[ti] is None
+                    or float(np.min(fw, where=real & np.isfinite(fw), initial=np.inf)) < case_word[ti]
+                ):
+                    # Only words of records (a plausible NFIELD): the in-file slots read past a
+                    # table's cutoff are not records, and their "first word" is anything.
+                    with np.errstate(invalid="ignore"):
+                        first_real = real & np.isfinite(fw) & (fw >= 1.0) & (fw == np.floor(fw))
+                    finite = fw[first_real]
+                    low = int(finite.min()) if finite.size else None
+                    if low is not None and (case_word[ti] is None or low < case_word[ti]):
+                        case_word[ti] = low
+                        case_records[ti] = []
+                in_case = real & (fw == case_word[ti]) if case_word[ti] is not None else None
+                if in_case is not None and in_case.any():
+                    got = gather_records_of(ptrs, nf, in_case)
+                    if got is not None:
+                        case_records[ti].append((sel[got[0]], got[1], got[2]))
+        nxt = _next_step(tables[ti], end, hi, last_word) if end < cuts[ti] else None
+        if nxt is not None:
+            heapq.heappush(heap, (nxt[0], ri, nxt[1]))
+    del heap, runs
 
     blocks = []
-    for h, t, nf, fw, recs, crecs, cword in zip(headers, tables, nfields, firsts, records, case_records, case_word):
-        nonzero = t != 0
-        in_bounds = (t >= 1) & (t <= file_end // 4)
-        with np.errstate(invalid="ignore"):
-            nfield_int = nf.astype(np.int32).astype(np.float32)
-        nfield_like = (nf == nfield_int) & (nf >= 1.0) & (nf <= 1024.0)
-        invalid = nonzero & ~(in_bounds & nfield_like)
-        cut = int(np.argmax(invalid)) if invalid.any() else int(t.size)
-        nf_kept = np.where(in_bounds[:cut], nf[:cut], np.nan).astype(np.float32)
-        block = _finish_type_block(source, h, t[:cut], [(nf_kept, fw[:cut])])
-        if recs:
-            block._record_cache = _record_cache(recs, cut)
-        if crecs and cword is not None:
-            block._case_cache = (int(cword), *_record_cache(crecs, cut))
+    for i, h in enumerate(headers):
+        t, cut = tables[i], cuts[i]
+        tables[i] = None
+        nf, fw = nfields[i], firsts[i]
+        nfields[i] = firsts[i] = None
+        if nf is not None:
+            nf, fw = nf[:cut], fw[:cut]
+        block = _finish_type_block(source, h, t[:cut], None, nfields=nf, firsts=fw)
+        del t, nf, fw
+        if records[i]:
+            block._record_cache = _record_cache(records[i], cut)
+        records[i] = None
+        if case_records[i] and case_word[i] is not None:
+            block._case_cache = (int(case_word[i]), *_record_cache(case_records[i], cut))
+        case_records[i] = None
         blocks.append(block)
     return blocks
+
+
+def _monotone_runs(table: Any, last_word: int) -> "list[tuple[int, int]]":
+    """The slot ranges ``[lo, hi)`` over which ``table``'s in-file pointers never decrease:
+    each starts at an in-file slot and ends where the next one starts (or at the table's
+    end). Found a ``_PTR_READ_SLOTS`` piece at a time, so no slot-sized array is made."""
+    import numpy as np
+
+    starts: list[int] = []
+    prev = None
+    for base in range(0, int(table.size), _PTR_READ_SLOTS):
+        seg = table[base : base + _PTR_READ_SLOTS]
+        pos = np.flatnonzero((seg >= 1) & (seg <= last_word))
+        if pos.size == 0:
+            continue
+        vals = seg[pos]
+        drops = np.flatnonzero(np.diff(vals) < 0) + 1
+        if prev is None or int(vals[0]) < prev:
+            starts.append(base + int(pos[0]))
+        starts += (base + pos[drops]).tolist()
+        prev = int(vals[-1])
+    ends = starts[1:] + [int(table.size)]
+    return list(zip(starts, ends))
+
+
+def _next_step(table: Any, lo: int, hi: int, last_word: int) -> "tuple[int, int] | None":
+    """``(pointer, slot)`` of the first in-file slot of ``table[lo:hi]``, or None. Its
+    pointer is the smallest of the rest of a monotone run: the run's place in the walk."""
+    import numpy as np
+
+    window = _PTR_FINE_SLOTS  # widened while it finds nothing (a sparse stretch)
+    while lo < hi:
+        seg = table[lo : min(lo + window, hi)]
+        pos = np.flatnonzero((seg >= 1) & (seg <= last_word))
+        if pos.size:
+            return int(seg[pos[0]]), lo + int(pos[0])
+        lo += seg.size
+        window = min(window * 4, _PTR_READ_SLOTS)
+    return None
 
 
 #: Static tables whose records :func:`_read_pointer_tables` reads with their pointer
@@ -1007,20 +1097,22 @@ _PREFETCH_TABLES = frozenset({"RDPOINTS", "RDRESREF", "RDSTRESS", "RDIELCOR", "R
 
 def _record_cache(recs: list, cut: int):
     """``(slots, n_data, words)`` of the records gathered with a pointer table, in slot
-    order and below its cutoff: what a whole-table read of the block yields, in order."""
+    order and below its cutoff: what a whole-table read of the block yields, in order.
+
+    Each piece of ``recs`` holds the records of one step of a monotone run, a slot range
+    no other piece overlaps, in slot order: ordering the pieces orders the records."""
     import numpy as np
 
+    recs = sorted(recs, key=lambda r: int(r[0][0]))
     slots = np.concatenate([r[0] for r in recs])
-    nd = np.concatenate([r[1] for r in recs]).astype(np.intp)
-    words = np.concatenate([r[2] for r in recs])
-    starts = np.cumsum(nd) - nd
-    order = np.argsort(slots, kind="stable")
-    order = order[slots[order] < cut]
-    nd_o = nd[order]
-    offsets = np.cumsum(nd_o) - nd_o
-    within = np.arange(int(nd_o.sum()), dtype=np.int64) - np.repeat(offsets, nd_o)
-    words_o = words[np.repeat(starts[order], nd_o) + within]
-    return slots[order], nd_o.astype(np.int64), np.asarray(words_o, dtype=np.float32)
+    nd = np.concatenate([r[1] for r in recs]).astype(np.int64)
+    words = np.concatenate([r[2] for r in recs]).astype(np.float32, copy=False)
+    del recs
+    keep = int(np.searchsorted(slots, cut))
+    if keep < slots.size:
+        n_words = int(nd[:keep].sum())
+        slots, nd, words = slots[:keep].copy(), nd[:keep].copy(), words[:n_words].copy()
+    return slots, nd, words
 
 
 def _cached_case(block: Any, index: Any, word: int):
@@ -1087,6 +1179,18 @@ def _prefilter_pointers(source: ByteSource, pointers: Any, file_end: int, where_
     return ptrs[keep]
 
 
+def _case_keys(firsts: Any) -> Any:
+    """First data words as integer case keys (truncated, as ``astype`` does): int32 when
+    every word fits, else int64."""
+    import numpy as np
+
+    if firsts.size == 0:
+        return firsts.astype(np.int64)
+    with np.errstate(invalid="ignore"):
+        fits = bool(np.isfinite(firsts).all()) and -(2.0**31) <= float(firsts.min()) and float(firsts.max()) < 2.0**31
+    return firsts.astype(np.int32 if fits else np.int64)
+
+
 @dataclass
 class _CaseIndex:
     """A block's records grouped by first data word, built in one pass over the block.
@@ -1128,20 +1232,27 @@ class _CaseIndex:
     @classmethod
     def from_words(cls, pointer_table: Any, nfields: Any, firsts: Any, file_end: int) -> "_CaseIndex":
         """The index from the NFIELD and first data words the pointer-table read
-        collected (see :func:`_first_invalid`), aligned with ``pointer_table`` -- no read."""
+        collected (see :func:`_first_invalid`), aligned with ``pointer_table`` -- no read.
+        ``nfields``: float32 (NaN where a slot has none) or uint16 (0 where it has none)."""
         import numpy as np
 
         ptrs = np.asarray(pointer_table, dtype=np.int64)
         in_file = (ptrs >= 1) & (ptrs <= file_end // 4)
-        nz = ptrs[in_file]
-        if nz.size == 0:
-            return cls(nz, {}, None, None)
-        nf = np.asarray(nfields, dtype=np.float32)[in_file]
-        nfield = float(nf[0]) if np.all(nf == nf[0]) else None
-        has_first = in_file & (ptrs * 4 + 4 <= file_end)
-        first = np.asarray(firsts, dtype=np.float32)[has_first].astype(np.int64)
-        widths = np.asarray(nfields, dtype=np.float32)[has_first].astype(np.uint16)
-        return cls._grouped(ptrs[has_first], first, nfield, int(nz.min()), widths)
+        if not in_file.any():
+            return cls(np.empty(0, dtype=np.int64), {}, None, None)
+        min_pointer = int(np.min(ptrs, where=in_file, initial=np.iinfo(np.int64).max))
+        nf = np.asarray(nfields)
+        nf0 = nf[int(np.argmax(in_file))]
+        nfield = float(nf0) if bool(((nf == nf0) | ~in_file).all()) else None
+        has_first = in_file & (ptrs <= (file_end - 4) // 4)
+        del in_file
+        firsts = np.asarray(firsts, dtype=np.float32)
+        if has_first.all():  # the usual table: no copies to select its slots
+            first, widths, testable = _case_keys(firsts), nf.astype(np.uint16), ptrs
+        else:
+            first, widths, testable = _case_keys(firsts[has_first]), nf[has_first].astype(np.uint16), ptrs[has_first]
+        del has_first
+        return cls._grouped(testable, first, nfield, min_pointer, widths)
 
     @classmethod
     def _grouped(
@@ -1149,12 +1260,19 @@ class _CaseIndex:
     ) -> "_CaseIndex":
         import numpy as np
 
-        order = np.argsort(first, kind="stable")
-        keys, starts, counts = np.unique(first[order], return_index=True, return_counts=True)
-        spans = {int(k): (int(s), int(s + c)) for k, s, c in zip(keys, starts, counts)}
+        if testable.size and int(testable.max()) <= np.iinfo(np.int32).max:
+            testable = testable.astype(np.int32)  # half the memory; widened again per case
+        # A table written case by case is in case order already: then no sort, no copies.
+        order = None if bool((first[1:] >= first[:-1]).all()) else np.argsort(first, kind="stable")
+        keys_sorted = first if order is None else first[order]
+        bounds = np.flatnonzero(keys_sorted[1:] != keys_sorted[:-1]) + 1
+        starts = np.concatenate(([0], bounds)) if keys_sorted.size else bounds
+        ends = np.concatenate((bounds, [keys_sorted.size])) if keys_sorted.size else bounds
+        spans = {int(keys_sorted[s]): (int(s), int(e)) for s, e in zip(starts, ends)}
+        del keys_sorted, first
+        if order is None:
+            return cls(testable, spans, nfield, min_pointer, widths)
         pointers = testable[order]
-        if pointers.size and int(pointers.max()) <= np.iinfo(np.int32).max:
-            pointers = pointers.astype(np.int32)  # half the memory; widened again per case
         return cls(pointers, spans, nfield, min_pointer, None if widths is None else widths[order])
 
     def case_nfields(self, word: int) -> Any:

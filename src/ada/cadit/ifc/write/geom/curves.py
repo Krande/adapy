@@ -293,6 +293,8 @@ def write_curve(curve: geo_cu.CURVE_GEOM_TYPES, f: ifcopenshell.file) -> ifcopen
         return circle_curve(curve, f)
     elif isinstance(curve, geo_cu.Ellipse):
         return create_ellipse(curve, f)
+    elif isinstance(curve, geo_cu.RationalBSplineCurveWithKnots):  # a subclass: before the plain one, or its
+        return rational_b_spline_curve_with_knots(curve, f)  # weights are dropped (an arc becomes a parabola)
     elif isinstance(curve, geo_cu.BSplineCurveWithKnots):
         return b_spline_curve_with_knots(curve, f)
     elif isinstance(curve, geo_cu.TrimmedCurve):
@@ -310,6 +312,8 @@ def _basis_curve(curve: geo_cu.CURVE_GEOM_TYPES, f: ifcopenshell.file) -> ifcope
         return circle_curve(curve, f)
     elif isinstance(curve, geo_cu.Ellipse):
         return create_ellipse(curve, f)
+    elif isinstance(curve, geo_cu.RationalBSplineCurveWithKnots):  # a subclass: before the plain one, or its
+        return rational_b_spline_curve_with_knots(curve, f)  # weights are dropped (an arc becomes a parabola)
     elif isinstance(curve, geo_cu.BSplineCurveWithKnots):
         return b_spline_curve_with_knots(curve, f)
     raise NotImplementedError(f"Unsupported trimmed-curve basis type: {type(curve)}")

@@ -327,10 +327,14 @@ class BackendGeom(Root):
         The geometry builders (``solid_geom``/``shell_geom``/``line_geom`` and the ``*_occ`` bodies) work in the
         local system of the object. Anything that needs world coordinates applies this transform, once.
         """
+        from ada.core.vector_transforms import nearest_rigid_transform
+
         place_abs = self.placement.get_absolute_placement(include_rotations=True)
         if place_abs.is_identity(use_absolute_placement=False):
             return None
-        return place_abs.get_matrix4x4()
+        # The placement axes are rounded (``roundoff``), which leaves a frame at a skewed angle a little off a true
+        # rotation, and a CAD kernel refuses a transform that is not rigid. Snapped back to the nearest rotation.
+        return nearest_rigid_transform(place_abs.get_matrix4x4())
 
     def shape_global(self, geom_repr: GeomRepr | str = GeomRepr.SOLID) -> ShapeHandle:
         """The CAD body of this object (see :meth:`shape`) in world coordinates"""

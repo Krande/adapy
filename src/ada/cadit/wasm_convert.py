@@ -100,8 +100,9 @@ _NO_GEOMETRY_MSG = (
 
 
 def _is_empty_scene(exc: Exception) -> bool:
-    # trimesh raises ValueError("Can't export empty scenes!") when the
-    # tessellated scene has zero geometry (the source had no faces/solids).
+    # trimesh raises ValueError("Can't export empty scenes!") when the tessellated scene has zero geometry (the
+    # source had no faces/solids) and is exported straight through trimesh (OBJ/STL). The GLB path does not raise:
+    # see ada.visit.glb_export.is_empty_glb.
     return isinstance(exc, ValueError) and "empty scene" in str(exc).lower()
 
 
@@ -141,7 +142,7 @@ def _assembly_glb(asm, prog: ConversionProgress | None = None, meshopt: bool = T
     tessellation when the export takes that leg instead.
     """
     from ada.cadit.ngeom.export import report_record_progress
-    from ada.visit.glb_export import export_glb
+    from ada.visit.glb_export import export_glb, is_empty_glb
     from ada.visit.render_params import RenderParams
     from ada.visit.tessellate import report_tessellation_progress
 
@@ -155,13 +156,12 @@ def _assembly_glb(asm, prog: ConversionProgress | None = None, meshopt: bool = T
         else:
             counted(done, total)
 
-    try:
-        with report_tessellation_progress(_tessellation_reporter(prog)), report_record_progress(records):
-            out = export_glb(asm, None, params=RenderParams(stream_from_ifc_store=False), meshopt=meshopt)
-    except ValueError as exc:
-        if _is_empty_scene(exc):
-            raise RuntimeError(_NO_GEOMETRY_MSG) from exc
-        raise
+    with report_tessellation_progress(_tessellation_reporter(prog)), report_record_progress(records):
+        out = export_glb(asm, None, params=RenderParams(stream_from_ifc_store=False), meshopt=meshopt)
+    # export_glb writes a model with nothing to draw as an empty GLB. A FILE conversion of such a source is refused
+    # instead: an empty file handed back, with only a log line to say why, is a silent loss.
+    if is_empty_glb(out):
+        raise RuntimeError(_NO_GEOMETRY_MSG)
     prog("writing GLB", _TESS_END)
     return out
 
@@ -265,6 +265,7 @@ def _step_to_glb_native(src: str, meshopt: bool = True) -> bytes | None:
     import os
 
     from ada.cadit.step.native_step_to_glb import (
+        NativeStepUnitUnsupported,
         native_adacpp_available,
         native_step_to_glb,
     )
@@ -274,7 +275,17 @@ def _step_to_glb_native(src: str, meshopt: bool = True) -> bytes | None:
         return None
     out_path = new_temp_path(suffix=".glb")
     try:
-        native_step_to_glb(src, out_path, meshopt=meshopt)
+        try:
+            native_step_to_glb(src, out_path, meshopt=meshopt)
+        except NativeStepUnitUnsupported as exc:
+            # A length unit the native writer can't scale (inch, a conversion-based millimetre):
+            # the streaming pipeline -- the worker's fallback too -- reads it and keeps the same
+            # viewer GLB structure (the OCAF path below has no id_hierarchy).
+            from ada.cadit.step.stream_to_glb import stream_step_to_glb
+            from ada.config import logger
+
+            logger.info("wasm_convert: %s; using the streaming STEP->GLB pipeline", exc)
+            stream_step_to_glb(src, out_path, tolerant=True)
         with open(out_path, "rb") as fh:
             return fh.read()
     except Exception as exc:  # noqa: BLE001 - the OCAF path below is the fallback, as on the worker

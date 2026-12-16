@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from ada import FEM, Assembly
 
 
-def centroid_shift_global(elem: Elem) -> np.ndarray:
+def centroid_shift_global(elem: Elem, axis: np.ndarray | None = None) -> np.ndarray:
     """Where the section's centroid sits relative to its profile origin, as a global vector.
 
     An eccentricity (Sesam GECCEN, ``EccPoint.ecc_vector``) runs from the node to the section
@@ -18,6 +18,8 @@ def centroid_shift_global(elem: Elem) -> np.ndarray:
     a T they are not, and the node of the offset member is ``node + ecc - this``.
 
     Zero for anything that is not a sectioned line element, and for sections with no correction.
+    ``axis`` is the member's axis where it is not the line between the element's nodes (a member whose
+    length comes only from its end offsets).
     """
     from ada.api.beams.justification import section_centroid_offset_local
 
@@ -28,7 +30,10 @@ def centroid_shift_global(elem: Elem) -> np.ndarray:
     dz = float(section_centroid_offset_local(section, strict=False)[2])
     if dz == 0.0:
         return np.zeros(3)
-    xvec = np.asarray(elem.nodes[-1].p, dtype=float) - np.asarray(elem.nodes[0].p, dtype=float)
+    if axis is not None:
+        xvec = np.asarray(axis, dtype=float)
+    else:
+        xvec = np.asarray(elem.nodes[-1].p, dtype=float) - np.asarray(elem.nodes[0].p, dtype=float)
     length = float(np.linalg.norm(xvec))
     if length == 0.0:
         return np.zeros(3)

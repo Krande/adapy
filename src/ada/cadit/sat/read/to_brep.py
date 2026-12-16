@@ -412,11 +412,20 @@ def sat_store_bodies(sat_store: SatStore) -> list[AcisRecord]:
     return [r for r in sat_store.iter() if r.type == "body"]
 
 
+def sat_factory_to_brep(factory) -> BRepStore:
+    """The B-rep store of the ACIS body a :class:`~ada.cadit.sat.store.SatReaderFactory` read. Of a file of several
+    bodies, the first: the store mirrors one body's records (their ids are the source's), which is said."""
+    factory._ensure_loaded()
+    if len(factory.sat_stores) > 1:
+        logger.warning(
+            f"{factory.sat_file} holds {len(factory.sat_stores)} ACIS bodies; the topology store mirrors the first "
+            "only (the objects are read from all of them)"
+        )
+    return sat_store_to_brep(factory.sat_store)
+
+
 def genie_xml_to_brep(xml_path) -> BRepStore:
     """Convenience: build a store straight from a Genie concept XML."""
     from ada.cadit.gxml.store import GxmlStore
 
-    gs = GxmlStore(xml_path)
-    if len(gs.sat_factory.sat_store.sat_records) == 0:
-        gs.sat_factory.load_sat_data_from_file()
-    return sat_store_to_brep(gs.sat_factory.sat_store)
+    return sat_factory_to_brep(GxmlStore(xml_path).sat_factory)

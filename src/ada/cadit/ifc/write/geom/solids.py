@@ -7,11 +7,18 @@ from ada.cadit.ifc.write.geom.placement import (
     ifc_placement_from_axis3d,
     point,
 )
+from ada.config import logger
 from ada.geom import curves as geo_cu
 from ada.geom import solids as geo_so
 from ada.geom import surfaces as geo_su
 
-from .curves import circle_curve, indexed_poly_curve, poly_line
+from .curves import (
+    b_spline_curve_with_knots,
+    circle_curve,
+    indexed_poly_curve,
+    poly_line,
+    rational_b_spline_curve_with_knots,
+)
 from .surfaces import arbitrary_profile_def, create_closed_shell
 
 
@@ -33,7 +40,28 @@ def _directrix(curve: geo_cu.CURVE_GEOM_TYPES, f: ifcopenshell.file) -> ifcopens
         return poly_line(curve, f)
     elif isinstance(curve, geo_cu.Circle):
         return circle_curve(curve, f)
+    elif isinstance(curve, geo_cu.BSplineCurveWithKnots):
+        return _b_spline_directrix(curve, f)
     raise NotImplementedError(f"Unsupported directrix curve type: {type(curve)}")
+
+
+#: Points a B-spline directrix is sampled into where the schema has no B-spline with knots (IFC2X3).
+SPLINE_DIRECTRIX_SAMPLES = 64
+
+
+def _b_spline_directrix(curve: geo_cu.BSplineCurveWithKnots, f: ifcopenshell.file) -> ifcopenshell.entity_instance:
+    """A B-spline directrix as the exact curve (IFC4 on), rational with its weights (an arc as a degree-2 rational
+    B-spline); IFC2X3 has no B-spline with knots, so there it is a polyline through points sampled on the curve,
+    which is said."""
+    if f.schema == "IFC2X3":
+        logger.warning(
+            f"IFC2X3 has no {type(curve).__name__}: the sweep directrix is written as a polyline through "
+            f"{SPLINE_DIRECTRIX_SAMPLES} points on the curve"
+        )
+        return poly_line(geo_cu.PolyLine(list(curve.sample(SPLINE_DIRECTRIX_SAMPLES))), f)
+    if isinstance(curve, geo_cu.RationalBSplineCurveWithKnots):
+        return rational_b_spline_curve_with_knots(curve, f)
+    return b_spline_curve_with_knots(curve, f)
 
 
 def fixed_reference_swept_area_solid(
