@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.207.0 (2026-12-16)
+
+### Features
+
+- **viewer**: Feedback panel with records, attachments and a log of one's own reports
+  ([#686](https://github.com/Krande/adapy/pull/686),
+  [`43ab765`](https://github.com/Krande/adapy/commit/43ab765757a24f3007d039ee1c1766bf0910e8d1))
+
+
 ## v0.206.1 (2026-12-16)
 
 ### Bug Fixes
