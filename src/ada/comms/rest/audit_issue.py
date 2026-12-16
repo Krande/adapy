@@ -405,8 +405,12 @@ def issue_body(
     root_cause: str | None = None,
     log_link: str | None = None,
     occurrence: str | None = None,
+    worker_image: str | None = None,
 ) -> str:
     """Markdown body for a freshly-opened issue.
+
+    ``worker_image`` is the worker build (image tag) the failure ran on, so a triager can rerun
+    on the same build.
 
     ``root_cause`` is the job log's tail, given when the message itself names no reason
     (:func:`reason_missing`); ``log_link`` the admin download of the whole log. ``occurrence``
@@ -433,6 +437,8 @@ def issue_body(
     parts.append(f"**First seen in {source_label}:** `{run_id}`")
     if run_started_at:
         parts.append(f"**Failure observed:** {run_started_at}")
+    if worker_image:
+        parts.append(f"**Worker image:** `{worker_image}`")
     if admin_link:
         parts.append(f"**Instance:** [admin issues panel]({admin_link}) (admin sign-in required)")
     if error_msg:
@@ -517,6 +523,7 @@ def comment_body(
     sanitized_source: str,
     run_started_at: str | None,
     source_label: str = "audit run",
+    worker_image: str | None = None,
 ) -> str:
     """Comment posted on an existing audit-fp issue when the
     fingerprint reproduces. Short by design — a triager wants the
@@ -526,10 +533,11 @@ def comment_body(
     conversion `<id>`" for ad-hoc failures vs the original "audit
     run" phrasing for batch sweeps."""
     when = f" at {run_started_at}" if run_started_at else ""
+    image = f"\n- Worker image: `{worker_image}`" if worker_image else ""
     return (
         f"Reproduced in {source_label} `{run_id}`{when}.\n\n"
         f"- Source: `{sanitized_source}`\n"
-        f"- Fingerprint: `{fp}`"
+        f"- Fingerprint: `{fp}`" + image
     )
 
 
@@ -838,6 +846,7 @@ async def sync_run_issues(
             "traceback": job.get("traceback"),
             "root_cause": root_cause,
             "log_link": log_link,
+            "worker_image": job.get("worker_image_tag"),
             "occurrences": [what],
             # Every failing row of this fingerprint in the sync, for a debug bundle.
             "jobs": [job],
@@ -945,6 +954,7 @@ async def _sync_one(
                     sanitized_source=ctx["sanitized_source"],
                     run_started_at=when,
                     source_label=source_label,
+                    worker_image=ctx.get("worker_image"),
                 ),
             )
             outcome = "reopened"
@@ -979,6 +989,7 @@ async def _sync_one(
                 admin_link=admin_link,
                 root_cause=ctx.get("root_cause"),
                 log_link=ctx.get("log_link"),
+                worker_image=ctx.get("worker_image"),
             ),
         ),
         labels=[
