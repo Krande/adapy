@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.206.0 (2026-12-16)
+
+### Features
+
+- **partition**: Add cellular ACIS (.sat) export option to Download input
+  ([#683](https://github.com/Krande/adapy/pull/683),
+  [`4c753b0`](https://github.com/Krande/adapy/commit/4c753b0c16b88fd08a079e8fe4cb683d2254f1b9))
+
+
 ## v0.205.1 (2026-12-16)
 
 ### Bug Fixes
