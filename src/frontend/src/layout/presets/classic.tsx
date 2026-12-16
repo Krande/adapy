@@ -54,6 +54,8 @@ import type {PanelAction, PanelEnv, PanelId, PanelProps, RegisteredPanel} from "
 import type {PanelState} from "../panelStates";
 import {PLUGIN_MENU_COLUMN_ORDER, PLUGIN_TOOLBAR_ORDER} from "../pluginPanels";
 import {getPanel, listPanels, listToolbarPanels} from "../registry";
+import {classicBarIds} from "../elements";
+import {openCommandPalette} from "../CommandPalette";
 import {hide, isPanelOpen, reveal, toggle} from "../reveal";
 import {CLASSIC_TOOLBAR, CLASSIC_ZONE_DEFS, classicDefaults, classicMounts, toolbarPresence} from "./classicRules";
 import {PANEL_TOGGLE_ATTR, ZONE_ATTR} from "../zoneKeys";
@@ -144,6 +146,25 @@ export function ToolbarButton({
   );
 }
 
+/** Opens the command palette; shown on a phone only (`sm:hidden`), where there is no Ctrl+K. */
+export function PaletteButton() {
+  return (
+    <button
+      type="button"
+      className={navBtnClass(false, "sm:hidden")}
+      onClick={() => openCommandPalette()}
+      title="Search commands"
+      aria-label="Search commands"
+      data-palette-button=""
+    >
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="6.5" />
+        <path d="M16 16l4.5 4.5" />
+      </svg>
+    </button>
+  );
+}
+
 function ClassicToolbar() {
   const {env} = useLayout();
   const customisable = useCustomisablePanels();
@@ -152,7 +173,10 @@ function ClassicToolbar() {
   // Buttons the user turned off (Settings > Theme) leave the row; their panels stay as they are.
   const hidden = useToolbarButtonsStore((s) => s.hidden);
   const shown = (id: PanelId) => isToolbarButtonShown(hidden, id);
-  const panels = listToolbarPanels().filter((p) => p.owner === CORE_PANEL_OWNER && shown(p.id));
+  // Which panels: core's elements placed on the bar (`../coreElements`, the list the Desktop rail and
+  // the palette's Panels group read too); their order: each panel's own `toolbar.order`.
+  const bar = new Set(classicBarIds());
+  const panels = listToolbarPanels().filter((p) => bar.has(p.id) && p.owner === CORE_PANEL_OWNER && shown(p.id));
   const states = usePanelStates(panels, env);
   // Pinned, outside the scrolling row: the Options button (the way to Settings) at the start, and
   // the connection status menu (its dropdown would be clipped by a scroll box) and the minimised
@@ -183,8 +207,9 @@ function ClassicToolbar() {
         <PluginTopBarButtons navBtnClass={(active) => navBtnClass(active)} isShown={shown} />
         {after.map(button)}
       </div>
+      {/* The palette, on a phone: no keyboard there for Ctrl+K. A wider screen opens it with Ctrl+K. */}
+      <PaletteButton />
       {end.map(button)}
-      {/* No palette button: Ctrl+K opens it, and the shortcuts dialog lists it. */}
       {customisable && <MinimisedTray />}
       {menuAt && <ToolbarButtonMenu at={menuAt} close={() => setMenuAt(null)} />}
     </div>

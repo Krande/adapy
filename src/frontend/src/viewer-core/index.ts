@@ -923,7 +923,23 @@
 //          it keeps today's `adapy-default`-only behaviour.
 //   1.49.0 Registry ownership (see PLUGIN_API_VERSION's 1.49.0 note): commands, viewport HUDs and
 //          job finishers stay with the owner that registered them.
-export const VIEWER_CORE_API_VERSION = "1.49.0";
+//   1.50.0 The element contract, on a new entry point `@/viewer-core/elements` (dependency-free):
+//          `ElementSpec` / `defineElement` (id, title, icon, job, hint, variants, defaults, reads,
+//          drives, mobile, anchors, when), `registerElement` / `unregisterElement` /
+//          `listElements` / `getElement`, and core's own elements (`CORE_ELEMENTS`: the classic
+//          top bar's panels and the core tools, each with its job). An element compiles to the
+//          registries that already exist (a `body` variant to a panel, a `render` variant to a
+//          viewport overlay or a status-bar item, a `command` variant to a rail tool); the classic
+//          top bar (`classicBarIds`), the Desktop UI's rail (`railToolsOf`; `DESKTOP_RAIL_TOOLS` is
+//          now derived, and gains the panels' toggles and Section) and the palette's Panels group
+//          (`panelElements`) read the one list. `PluginSpec.elements`. On the root: `CommandSpec.kind`
+//          (`action | toggle | setting | navigate`, `commandKind`) and `CommandSpec.job`
+//          (`commandJob`); `runCommand(id, {source})` records where each run came from
+//          (`CommandRunSource`), `runListedCommand`, `recentCommandIds`, `subscribeCommandRuns`.
+//          Behaviour change: core's own UI mounts the shortcuts dialog and every core dialog, so
+//          Help -> Keyboard shortcuts, About, Feedback, Report an issue and Export work from its
+//          palette. Otherwise additive.
+export const VIEWER_CORE_API_VERSION = "1.50.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —
@@ -1125,8 +1141,22 @@ export { SHELL_MODE_PARAM, setShellModeBadge, shellModeBadge } from "@/layout/sh
 export type { PanelOverride } from "@/layout/registry";
 export type { FixedSize, GroupArrangement } from "@/layout/splitTree";
 // Commands (menus, palette, keys share them) and HUDs over the view (dependency-free).
-export { commandChord, commandRank, getCommand, listCommands, matchCommand, registerCommand, runCommand, unregisterCommand } from "@/layout/commands";
-export type { CommandSpec, RegisteredCommand } from "@/layout/commands";
+export {
+  commandChord,
+  commandJob,
+  commandKind,
+  commandRank,
+  getCommand,
+  listCommands,
+  matchCommand,
+  recentCommandIds,
+  registerCommand,
+  runCommand,
+  runListedCommand,
+  subscribeCommandRuns,
+  unregisterCommand,
+} from "@/layout/commands";
+export type { CommandKind, CommandRun, CommandRunSource, CommandSpec, RegisteredCommand } from "@/layout/commands";
 // Core's own commands, by id (registered for every composed shell), for a shell's menus.
 export { CAMERA_VIEWS, CORE_COMMAND_IDS, cameraViewCommandId, themeCommandId, uiShellCommandId, workspaceCommandId } from "@/layout/coreCommandIds";
 export type { CameraView, CoreCommandId } from "@/layout/coreCommandIds";

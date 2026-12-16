@@ -71,7 +71,7 @@ test("running the 3D mouse command asks for the device inside the key press or c
   // ...and the palette runs the command in the same turn it closes itself, without awaiting.
   const palette = readFileSync(new URL("../../layout/CommandPalette.tsx", import.meta.url), "utf8");
   const choose = palette.slice(palette.indexOf("const choose ="), palette.indexOf("return (", palette.indexOf("const choose =")));
-  assert.match(choose, /onClose\(\);\s*run\(c\);/);
+  assert.match(choose, /onClose\(\);\s*run\(c(, "palette")?\);/);
   assert.doesNotMatch(choose, /await|async|setTimeout|\.then\(/);
   // The device module's request does its first await only on requestDevice itself.
   const dev = readFileSync(new URL("../../utils/spacemouse/spaceMouseDevice.ts", import.meta.url), "utf8");

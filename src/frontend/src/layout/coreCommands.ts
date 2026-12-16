@@ -1336,6 +1336,7 @@ export function coreCommandSpecs(): CommandSpec[] {
       id: themeCommandId(id),
       label: preset.name,
       group: "Theme",
+      kind: "setting",
       checked: () => {
         const t = useThemeStore.getState();
         return t.preset === id && !t.customBg && !t.customText;

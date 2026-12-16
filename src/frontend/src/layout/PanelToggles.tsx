@@ -11,12 +11,13 @@ import {CORE_PANEL_OWNER, corePanelEnv, registerCorePanels} from "./corePanels";
 import {usePanelStates} from "./LayoutHost";
 import type {PanelId, RegisteredPanel} from "./panel";
 import {getPanel, listToolbarPanels} from "./registry";
+import {classicBarIds} from "./elements";
 import {toggle} from "./reveal";
 import {CLASSIC_TOOLBAR} from "./presets/classicRules";
 import {PANEL_TOGGLE_ATTR} from "./zoneKeys";
 
 export interface PanelTogglesProps {
-  /** The panels, in order. Default: core's top-bar panels (plugin buttons have their own host). */
+  /** The panels, in order. Default: core's top-bar panels, its elements placed on the bar (plugin buttons have their own host). */
   ids?: readonly PanelId[];
   /** A button's classes by open state. Default: core's top-bar buttons. */
   buttonClass?: (open: boolean) => string;
@@ -25,9 +26,11 @@ export interface PanelTogglesProps {
 export function PanelToggles({ids, buttonClass = (open) => navBtnClass(open)}: PanelTogglesProps) {
   registerCorePanels();
   const env = useMemo(() => corePanelEnv(), []);
+  // The classic top bar's panels: core's elements placed on the bar (`./coreElements`).
+  const bar = new Set(classicBarIds());
   const panels: RegisteredPanel[] = ids
     ? ids.map((id) => getPanel(id)).filter((p): p is RegisteredPanel => !!p)
-    : listToolbarPanels().filter((p) => p.owner === CORE_PANEL_OWNER);
+    : listToolbarPanels().filter((p) => p.owner === CORE_PANEL_OWNER && bar.has(p.id));
   const states = usePanelStates(panels, env);
   return (
     <>

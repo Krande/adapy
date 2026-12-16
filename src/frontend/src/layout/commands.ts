@@ -7,6 +7,8 @@
 
 import type React from "react";
 
+import type { ElementJob } from "./elements";
+
 import type { PanelId, PanelTab } from "./panel";
 import { basePanelTitle, isTopLevelPanel, listPanels } from "./registry";
 import { activeShellMode, listShellModes, setShellMode } from "./shellModes";
@@ -68,6 +70,55 @@ export interface CommandSpec {
   modes?: readonly string[];
   /** The shell modes it does NOT apply to (the rest of `modes`). */
   exceptModes?: readonly string[];
+  /**
+   * What running it does: acts once (`action`), flips a state (`toggle`), sets a setting's value
+   * (`setting`; the palette keeps these behind its `>` scope), or goes somewhere -- a panel, a
+   * mode, a page (`navigate`). Default: `commandKind`'s guess (`toggle` with `checked`, else `action`).
+   */
+  kind?: CommandKind;
+  /** The job it belongs to (the palette's headings). Default: `commandJob`'s guess from its group. */
+  job?: ElementJob;
+}
+
+export type CommandKind = "action" | "toggle" | "setting" | "navigate";
+
+/** Where a command was run from: recorded with each run (recents, and the usage signals to come). */
+export type CommandRunSource = "palette" | "click" | "shortcut" | "rail" | "radial" | "menu" | "element" | "api";
+
+/** A command's kind: its own, else `navigate` for a panel or mode command, `toggle` with `checked`, else `action`. */
+export function commandKind(c: Pick<CommandSpec, "id" | "kind" | "checked">): CommandKind {
+  if (c.kind) return c.kind;
+  if (c.id.startsWith("panel:") || c.id.startsWith("mode:")) return "navigate";
+  return c.checked ? "toggle" : "action";
+}
+
+/** The job each of core's palette groups belongs to, for a command that names none. */
+const GROUP_JOBS: Readonly<Record<string, ElementJob>> = {
+  File: "files",
+  Edit: "tree",
+  Selection: "tree",
+  View: "tools",
+  Section: "cut-measure",
+  Measure: "cut-measure",
+  Results: "results",
+  Animation: "results",
+  FEA: "results",
+  Build: "tools",
+  Window: "commands",
+  Workspaces: "commands",
+  Modes: "commands",
+  Theme: "commands",
+  "User interface": "commands",
+  "Command palette": "commands",
+  Help: "help",
+};
+
+/** A command's job: its own, else its group's, else `tools` (and `commands` for a setting). */
+export function commandJob(c: Pick<CommandSpec, "id" | "kind" | "checked" | "group" | "job">): ElementJob {
+  if (c.job) return c.job;
+  const g = c.group ? GROUP_JOBS[c.group] : undefined;
+  if (g) return g;
+  return commandKind(c) === "setting" ? "commands" : "tools";
 }
 
 /** Whether a command applies in the active shell mode (`modes` / `exceptModes`). */
@@ -120,7 +171,7 @@ export function registerCommand(spec: CommandSpec, owner: string): boolean {
   if (spec.keys) {
     const when = () => gateOpen(spec) && inActiveMode(spec) && (!spec.when || spec.when());
     registerShortcut(
-      { id: `cmd:${spec.id}`, keys: spec.keys, label: spec.label, group: spec.group, run: () => void runCommand(spec.id), when },
+      { id: `cmd:${spec.id}`, keys: spec.keys, label: spec.label, group: spec.group, run: () => void runCommand(spec.id, { source: "shortcut" }), when },
       owner,
     );
   }
@@ -229,18 +280,120 @@ export function commandsOwnedBy(owner: string): RegisteredCommand[] {
   return [..._commands.values()].filter((c) => c.owner === owner);
 }
 
-/** Run a registered command when it is offered and runnable. False otherwise (or when it threw). */
-export function runCommand(id: string): boolean {
+/**
+ * Run a registered command when it is offered and runnable. False otherwise (or when it threw).
+ * `source` says where from (default `api`); each run is recorded (`recentCommandIds`, `subscribeCommandRuns`).
+ */
+export function runCommand(id: string, opts: { source?: CommandRunSource } = {}): boolean {
   const c = _commands.get(id);
   if (!c || !gateOpen(c)) return false;
   try {
     if (c.when && !c.when()) return false;
     if (c.disabledReason?.()) return false;
     c.run();
+    noteRun(id, opts.source ?? "api");
     return true;
   } catch (err) {
     console.error(`[layout] command "${id}" threw`, err);
     return false;
+  }
+}
+
+/**
+ * Run a command as a list offered it (`listCommands`): a registered one through `runCommand`,
+ * core's panel and mode commands (not registered) directly -- both recorded with `source`.
+ * False when it cannot run now.
+ */
+export function runListedCommand(c: Pick<RegisteredCommand, "id" | "run" | "disabledReason">, source: CommandRunSource): boolean {
+  if (_commands.has(c.id)) return runCommand(c.id, { source });
+  try {
+    if (c.disabledReason?.()) return false;
+    c.run();
+    noteRun(c.id, source);
+    return true;
+  } catch (err) {
+    console.error(`[layout] command "${c.id}" threw`, err);
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Runs: what was run, from where. Kept in memory, and the recent ids in the browser so the palette's
+// recents survive a reload. Ids only -- never a file, a model or a selection.
+// ---------------------------------------------------------------------------
+
+export interface CommandRun {
+  id: string;
+  source: CommandRunSource;
+  /** `Date.now()` of the run. */
+  at: number;
+}
+
+/** How many recent ids are kept. */
+export const RECENT_COMMANDS_MAX = 20;
+const RECENTS_KEY = "ada:recent-commands";
+
+const runListeners = new Set<(run: CommandRun) => void>();
+let recents: string[] | null = null;
+
+function storage(): Storage | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function loadRecents(): string[] {
+  if (recents) return recents;
+  try {
+    const raw = JSON.parse(storage()?.getItem(RECENTS_KEY) ?? "[]");
+    recents = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string").slice(0, RECENT_COMMANDS_MAX) : [];
+  } catch {
+    recents = [];
+  }
+  return recents;
+}
+
+function noteRun(id: string, source: CommandRunSource): void {
+  // Opening the palette is not something to offer again from inside it.
+  if (id !== "core:command-palette") {
+    recents = [id, ...loadRecents().filter((r) => r !== id)].slice(0, RECENT_COMMANDS_MAX);
+    try {
+      storage()?.setItem(RECENTS_KEY, JSON.stringify(recents));
+    } catch {
+      /* private mode, quota: recents stay in memory */
+    }
+  }
+  const run: CommandRun = { id, source, at: Date.now() };
+  // TODO(E2): forward as `command.ran {id, source}` on the core event bus once it lands.
+  for (const l of runListeners) {
+    try {
+      l(run);
+    } catch (err) {
+      console.warn("[layout] a command-run listener threw", err);
+    }
+  }
+}
+
+/** The ids of the commands run most recently, newest first. */
+export function recentCommandIds(limit = RECENT_COMMANDS_MAX): string[] {
+  return loadRecents().slice(0, limit);
+}
+
+/** Called after every command run (id and source); returns the unsubscribe. */
+export function subscribeCommandRuns(cb: (run: CommandRun) => void): () => void {
+  runListeners.add(cb);
+  return () => runListeners.delete(cb);
+}
+
+/** Forget the recent commands -- unit tests, and a user's "clear history". */
+export function clearRecentCommands(): void {
+  recents = [];
+  try {
+    storage()?.removeItem(RECENTS_KEY);
+  } catch {
+    /* ignore */
   }
 }
 
@@ -304,11 +457,11 @@ registerShortcutSource(() => {
     const id = sid.slice(4);
     const own = _commands.get(id);
     if (own) {
-      out.push({ id: sid, keys: chord, label: own.label, group: own.group, owner: own.owner, run: () => runCommand(id), when: own.when });
+      out.push({ id: sid, keys: chord, label: own.label, group: own.group, owner: own.owner, run: () => runCommand(id, { source: "shortcut" }), when: own.when });
       continue;
     }
     const core = coreCommands(togglePanel, isPanelOpen).find((c) => c.id === id);
-    if (core) out.push({ id: sid, keys: chord, label: core.label, group: core.group, owner: core.owner, run: () => core.run(), when: core.when });
+    if (core) out.push({ id: sid, keys: chord, label: core.label, group: core.group, owner: core.owner, run: () => void runListedCommand(core, "shortcut"), when: core.when });
   }
   return out;
 });

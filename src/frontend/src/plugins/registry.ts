@@ -14,6 +14,7 @@
 import { registerUiShell } from "./uiShells";
 import { panelSpecFromSlot } from "@/layout/pluginPanels";
 import { registerPanel, removePanelsOwnedBy } from "@/layout/registry";
+import { listElements, registerElement, unregisterElement } from "@/layout/elements";
 import { isPlacedElsewhere } from "@/layout/placedElsewhere";
 import { accessGateOf, isGateOpen, noteGatedRegistration } from "./pluginAccess";
 import type { AdaPluginContext, PanelSlot, PluginModeSpec, PluginRegion, PluginSpec, RegisteredPlugin, RenderableFileProvider, ResultSidecarLoader, SceneColorFieldProvider, SimulationProviderUi, StorageAssetType, StorageAssetTypeArgs, UrlParamHandler } from "./registryTypes/slots";
@@ -889,7 +890,11 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          re-installed). `registerJobFinisher(kind, fn, owner?)` takes an owner for that; one
 //          registered without an owner is replaced by nothing. A plugin that needs to know asks
 //          for the return value (`undefined` on an older core).
-export const PLUGIN_API_VERSION = "1.49.0";
+//   1.50.0 `PluginSpec.elements`: UI elements with a job and variants (`@/viewer-core/elements`),
+//          compiled to the panel and viewport-overlay registries under the plugin as owner, ids
+//          namespaced like panels. `CommandSpec.kind` / `job`, and the run source of
+//          `runCommand(id, {source})`. See VIEWER_CORE_API_VERSION 1.50.0.
+export const PLUGIN_API_VERSION = "1.50.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(
@@ -1056,6 +1061,8 @@ export function registerPlugin(spec: PluginSpec): void {
     return !isActive(p, _contextFactory(id));
   };
   for (const slot of panels) registerPanel(panelSpecFromSlot(id, slot, isUnavailable), id);
+  // Elements compile to the same registries, under the plugin as owner.
+  for (const el of spec.elements ?? []) registerElement({ ...el, id: namespaced(id, el.id) }, id);
 }
 
 let _contextFactory: ((pluginId: string) => AdaPluginContext) | null = null;
@@ -1100,7 +1107,10 @@ export function getPlugin(id: string): RegisteredPlugin | undefined {
 
 /** Clear the registry — for unit tests only. */
 export function resetRegistry(): void {
-  for (const id of _registry.keys()) removePanelsOwnedBy(id);
+  for (const id of _registry.keys()) {
+    for (const el of listElements()) if (el.owner === id) unregisterElement(el.id);
+    removePanelsOwnedBy(id);
+  }
   _registry.clear();
 }
 

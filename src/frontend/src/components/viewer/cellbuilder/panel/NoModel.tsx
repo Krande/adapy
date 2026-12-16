@@ -18,7 +18,7 @@ export const NoModel: React.FC = () => (
       <PanelHeaderActions />
     </div>
     <p className="text-gray-400">Start a model here, or open a saved one from the Storage panel (its + menu starts one from a template).</p>
-    <button type="button" className={`${btn} self-start`} onClick={() => void runCommand(CORE_COMMAND_IDS.builderNew)}>
+    <button type="button" className={`${btn} self-start`} onClick={() => void runCommand(CORE_COMMAND_IDS.builderNew, {source: "click"})}>
       New procedural model…
     </button>
   </div>

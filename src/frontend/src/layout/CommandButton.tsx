@@ -70,7 +70,7 @@ export function CommandButton({id, label, icon, pressed, onPress, className, chi
       aria-pressed={checked === undefined ? undefined : checked}
       disabled={!!reason}
       data-command={id}
-      onClick={() => (onPress ? onPress() : void runCommand(id))}
+      onClick={() => (onPress ? onPress() : void runCommand(id, {source: "click"}))}
     >
       {Icon && <Icon />}
       {children}

@@ -12,9 +12,9 @@
 // registration (and its tests) costs no scene or store code: the chrome loads
 // only when this shell is the active one.
 
-import { CORE_COMMAND_IDS, cameraViewCommandId } from "../coreCommandIds";
 import { CORE_PANEL_IDS } from "../corePanelIds";
-import { RAIL_SEPARATOR } from "../toolRailModel";
+import { railToolsOf } from "../elements";
+import { CORE_ELEMENTS } from "../coreElements";
 import { SHELL_BAR } from "../statusItems";
 import { Mode } from "../modes";
 import type { GridNode } from "../splitTree";
@@ -170,41 +170,13 @@ export const DESKTOP_GRID: GridNode = desktopGrid(true);
 export const DESKTOP_RESULTS_GRID: GridNode = desktopGrid(false);
 
 /**
- * The tool rail down the left edge, outside the docks: opening files, the
- * camera, visibility, selection, display, history. Users add, remove and
- * reorder tools; theirs is kept per shell (`LayoutPrefs.rail`).
+ * The tool rail down the left edge, outside the docks: core's elements placed on a rail
+ * (`../coreElements`), by job -- files, the tree and selection, properties, the camera and display,
+ * cut and measure, results, history -- each panel as its toggle. The classic top bar and the
+ * palette's Panels group read the same list. Users add, remove and reorder tools; theirs is kept
+ * per shell (`LayoutPrefs.rail`).
  */
-export const DESKTOP_RAIL_TOOLS: readonly string[] = [
-  CORE_COMMAND_IDS.openFile,
-  // Storage, docked with the tree in every mode (a mode without a group for it would float it).
-  `panel:${CORE_PANEL_IDS.storage}`,
-  RAIL_SEPARATOR,
-  CORE_COMMAND_IDS.fitAll,
-  CORE_COMMAND_IDS.fitSelection,
-  CORE_COMMAND_IDS.resetCamera,
-  cameraViewCommandId("isometric"),
-  RAIL_SEPARATOR,
-  CORE_COMMAND_IDS.hideSelected,
-  CORE_COMMAND_IDS.hideOthers,
-  CORE_COMMAND_IDS.showAll,
-  RAIL_SEPARATOR,
-  CORE_COMMAND_IDS.measure,
-  RAIL_SEPARATOR,
-  CORE_COMMAND_IDS.selectAll,
-  CORE_COMMAND_IDS.clearSelection,
-  CORE_COMMAND_IDS.selectParent,
-  CORE_COMMAND_IDS.selectChild,
-  CORE_COMMAND_IDS.selectPrevSibling,
-  CORE_COMMAND_IDS.selectNextSibling,
-  RAIL_SEPARATOR,
-  CORE_COMMAND_IDS.edges,
-  CORE_COMMAND_IDS.colorLegend,
-  CORE_COMMAND_IDS.dataDock,
-  CORE_COMMAND_IDS.feaClearIsolation,
-  RAIL_SEPARATOR,
-  CORE_COMMAND_IDS.undo,
-  CORE_COMMAND_IDS.redo,
-];
+export const DESKTOP_RAIL_TOOLS: readonly string[] = railToolsOf(CORE_ELEMENTS);
 
 /** Where plugin panels that name a dock go, the first time they are seen. */
 const DOCKS = { left: DESKTOP_GROUPS.left, right: DESKTOP_GROUPS.rightBottom, bottom: DESKTOP_GROUPS.bottom };

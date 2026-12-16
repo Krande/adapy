@@ -466,6 +466,48 @@ not stored. On `@/viewer-core/layout`: `ToolRail`, `ToolRailCustomiseDialog`,
 `railTools`, `tidyRail`, `moveRailTool`, `addRailTool`, `removeRailTool`, `migrateRailPrefs`.
 Main window only: a pop-out window draws no shell chrome.
 
+A rail can also be built from **elements** (`@/viewer-core/elements`, 1.50.0): `railToolsOf(list)`
+takes every element placed on a rail, in list order, with a line wherever the job changes. The
+Desktop UI's `DESKTOP_RAIL_TOOLS` is exactly `railToolsOf(CORE_ELEMENTS)`.
+
+### Elements: one list for the bar, the rail and the palette
+
+An element (`ElementSpec`, checked by `defineElement`) is one piece of UI with the **job** it does
+(`files`, `tree`, `properties`, `tools`, `cut-measure`, `results`, `status`, `commands`, `help`)
+and the **variants** it can be shown as, each with the placements it fits (`dock`, `float`,
+`rail`, `edge`, `corner`, `bar`, `radial`, `sheet`, `overlay`). It is a manifest over the
+registries above, not a new one:
+
+| Variant field | Compiles to |
+|---|---|
+| `panel: <id>` | an already registered panel; its `panel:<id>` command |
+| `body` | `registerPanel` under the element's id |
+| `render` (corner / overlay) | `registerViewportOverlay` (the default variant) |
+| `render` (bar) | `elementStatusItem(el)`, a `StatusBarItem` for a shell's `statusItems` |
+| `command` | a command id: what a rail, radial or bar button runs |
+
+`reads` names the core topics it follows, `drives` the commands it runs (the facade test checks
+core's against `CORE_COMMAND_IDS` and `CORE_PANEL_IDS`), `anchors` the named sub-targets a tour
+may point at, `mobile` its phone variant, `when` whether it is offered at all.
+
+`CORE_ELEMENTS` lists the classic top bar's panels and core's tools, ordered by job. The classic
+top bar (`classicBarIds`; each panel keeps its own `toolbar.order`), the Desktop rail
+(`railToolsOf`) and variant B of the palette's Panels group (`panelElements`) all read it, and a
+test holds the three to the same ids. A plugin adds its own with `registerPlugin({elements})`
+(ids namespaced like panels) or `registerElement(spec, owner)`.
+
+Commands carry a `kind` (`action`, `toggle`, `setting`, `navigate`; `commandKind` guesses one
+when it is left out) and a `job` (`commandJob`, else from the group). `runCommand(id, {source})`
+records where each run came from (`palette`, `click`, `shortcut`, `rail`, `radial`, `menu`,
+`element`, `api`): `recentCommandIds()` and `subscribeCommandRuns(cb)`.
+
+The palette has two variants while they are compared, picked by the setting "Command palette:
+…" (Ctrl+K, `>` scope) or `?palette=a|b` for one page load: **A**, today's single list, is the
+default; **B** shows, on an empty query, the recent commands, the Panels, each job's tools,
+Tours and one "Settings: <group>…" entry per settings group, and keeps every setting's values
+behind the `>` scope (`> camera`). Each row of B says where else its command lives: its key,
+the top bar, the rail, a menu.
+
 ### Multi-window dashboards
 
 Panels can be spread over several browser windows of the same browser, on

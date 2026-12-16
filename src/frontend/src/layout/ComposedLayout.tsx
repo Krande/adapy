@@ -60,9 +60,6 @@ function replacePanelInGrid(node: GridNode, from: string, to: string): GridNode 
 /** Which loaded models the active mode draws: lazy, as it reads the scene's stores. */
 const ModeSceneScope = React.lazy(() => import("./ModeSceneScope").then((m) => ({default: m.ModeSceneScope})));
 
-/** The core dialogs a command of the palette opens in every layout, menus or not. */
-const PALETTE_DIALOGS = ["object-colour"] as const;
-
 /** Who holds the FEA model undeformed for a mode that shows no deformation. */
 const MODE_DEFORMATION_OWNER = "shell-mode";
 
@@ -478,10 +475,12 @@ export default function ComposedLayout({spec, children}: {spec: UiShellSpec | nu
       {/* Core's rail's customise dialog (Window -> Customise tool rail…, the rail's own button). */}
       {spec && tools && <ToolRailCustomiseHost shell={spec.id} config={tools} />}
 
-      {/* The shortcuts dialog, for a menu's "Keyboard shortcuts" (`core:shortcuts`). */}
-      {spec && <ShortcutsDialogHost />}
-      {/* Help -> About and File -> Export (`core:about`, `core:export-*`). */}
-      {spec ? <CoreDialogsHost /> : <CoreDialogsHost only={PALETTE_DIALOGS} />}
+      {/* The shortcuts dialog, for a menu's or the palette's "Keyboard shortcuts" (`core:shortcuts`).
+          In every UI, core's own included: the palette offers the command there too. */}
+      <ShortcutsDialogHost />
+      {/* Help -> About, Feedback, Report an issue, File -> Export (`core:about`, `core:export-*`),
+          in every UI: core's own UI has no menus, but its palette runs the same commands. */}
+      <CoreDialogsHost />
     </div>
   );
 }

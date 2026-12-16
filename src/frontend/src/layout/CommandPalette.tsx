@@ -7,25 +7,40 @@ import React, {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 
 
 import {OverlayPortal} from "@/components/ui/OverlayPortal";
 
-import {activeUiShellId, activeUiShellVersion, getUiShell, subscribeActiveUiShell, type UiShellSpec} from "@/plugins/uiShells";
+import {CORE_UI_SHELL_ID, activeUiShellId, activeUiShellVersion, getUiShell, listUiShells, subscribeActiveUiShell, type UiShellSpec} from "@/plugins/uiShells";
 
 import {
   commandChord,
   commandsVersion,
-  getCommand,
   listCommands,
-  commandRank,
-  matchCommand,
+  recentCommandIds,
   registerCommand,
-  runCommand,
+  runListedCommand,
   subscribeCommands,
   unregisterCommand,
+  type CommandRunSource,
   type RegisteredCommand,
 } from "./commands";
+import {classicBarIds, elementsVersion, listElements, subscribeElements} from "./elements";
+import {
+  PALETTE_VARIANTS,
+  firstRunnableRow,
+  flatRows,
+  paletteSectionsA,
+  paletteSectionsB,
+  type PaletteContext,
+  type PaletteRow,
+  type PaletteSection,
+  type PaletteVariant,
+} from "./paletteModel";
+import {paletteVariant, setPaletteVariant, subscribePaletteVariant} from "./paletteVariant";
+import {railConfig} from "./toolRailModel";
+import {DESKTOP_UI_SHELL_ID} from "./desktop/desktopShell";
+import {desktopMenus, menuCommandIds} from "./desktop/desktopMenus";
 import {installShortcutDispatcher} from "./shortcutDispatch";
 import {bindCoreShortcuts, coreShortcutKeys} from "./shortcuts";
 import {isPanelOpen, toggle} from "./reveal";
-import {shellModesVersion, subscribeShellModes} from "./shellModes";
+import {listShellModes, shellModesVersion, subscribeShellModes} from "./shellModes";
 
 // ---------------------------------------------------------------------------
 // Open / closed, as a tiny external store: a header button, a key and a menu all open it.
@@ -66,10 +81,9 @@ function useCommands(): RegisteredCommand[] {
   return useMemo(() => listCommands({toggle: (id) => void toggle(id), isOpen: isPanelOpen}), [v, m]);
 }
 
-/** Run one command, registered or core's (a panel's or a mode's). */
-function run(c: RegisteredCommand): void {
-  if (getCommand(c.id)) runCommand(c.id);
-  else c.run();
+/** Run one command, registered or core's (a panel's or a mode's), recording where from. */
+function run(c: RegisteredCommand, source: CommandRunSource): void {
+  runListedCommand(c, source);
 }
 
 /** Draws the palette while it is open. Core mounts one under its root (`CorePaletteHost`); a shell mounts none of its own. */
@@ -115,6 +129,21 @@ export function CorePaletteHost() {
       {id: COMMAND_PALETTE_COMMAND, label: "Command palette", group: "View", shortcut: COMMAND_PALETTE_SHORTCUT, keys: extraKeys, run: openCommandPalette},
       "core",
     );
+    for (const v of PALETTE_VARIANTS) {
+      registerCommand(
+        {
+          id: paletteVariantCommandId(v),
+          label: `Command palette: ${PALETTE_VARIANT_LABELS[v]}`,
+          group: "Command palette",
+          kind: "setting",
+          keywords: ["palette", "ctrl+k", "layout", "recents", "jobs"],
+          checked: () => paletteVariant() === v,
+          watch: subscribePaletteVariant,
+          run: () => setPaletteVariant(v),
+        },
+        "core",
+      );
+    }
     const unbind = bindCoreShortcuts({[COMMAND_PALETTE_SHORTCUT]: {run: () => void openCommandPalette()}});
     // The listener, also where no layout or canvas installs it (a shell with a root of its own).
     const release = installShortcutDispatcher();
@@ -122,10 +151,33 @@ export function CorePaletteHost() {
       release();
       unbind();
       unregisterCommand(COMMAND_PALETTE_COMMAND);
+      for (const v of PALETTE_VARIANTS) unregisterCommand(paletteVariantCommandId(v));
       closeCommandPalette();
     };
   }, [on, extraKeys]);
   return on ? <CommandPaletteHost /> : null;
+}
+
+/** The command that picks palette variant `v` (a setting: behind `>` in variant B). */
+export const paletteVariantCommandId = (v: PaletteVariant): string => `core:palette-variant.${v}`;
+
+const PALETTE_VARIANT_LABELS: Record<PaletteVariant, string> = {a: "one list (A)", b: "recents and jobs (B)"};
+
+/** Where else a command lives in the active UI: its rail, its menus, the classic top bar. */
+export function paletteHomesContext(shellId: string = activeUiShellId()): Pick<PaletteContext, "railIds" | "menuIds" | "barIds" | "chord"> {
+  const spec = getUiShell(shellId);
+  const rail = railConfig(spec?.chrome?.rail);
+  const menus =
+    shellId === DESKTOP_UI_SHELL_ID
+      ? new Set(menuCommandIds(desktopMenus({modes: listShellModes(), workspaces: [], shells: listUiShells(), themes: []})))
+      : undefined;
+  const classic = shellId === CORE_UI_SHELL_ID || !spec?.chrome;
+  return {
+    railIds: rail ? new Set(rail.tools) : undefined,
+    menuIds: menus,
+    barIds: classic ? new Set(classicBarIds().map((id) => `panel:${id}`)) : undefined,
+    chord: commandChord,
+  };
 }
 
 /** Where the highlight starts in `hits`: the first command that can run (the first hit when none can). */
@@ -140,41 +192,61 @@ export function paletteStatus(hit: Pick<RegisteredCommand, "label" | "disabledRe
   return hit && why ? `${hit.label}: ${why}` : "";
 }
 
+function usePaletteVariant(): PaletteVariant {
+  return useSyncExternalStore(subscribePaletteVariant, paletteVariant, paletteVariant);
+}
+
+/** A row's text: a command's label, a settings group's "Settings: <group>…". */
+const rowLabel = (r: PaletteRow) => (r.kind === "command" ? r.command.label : r.label);
+
 function CommandPalette({onClose}: {onClose(): void}) {
   const all = useCommands();
+  const variant = usePaletteVariant();
+  const ev = useSyncExternalStore(subscribeElements, elementsVersion, elementsVersion);
+  const shell = useSyncExternalStore(subscribeActiveUiShell, activeUiShellVersion, activeUiShellVersion);
   const [query, setQuery] = useState("");
   const [at, setAt] = useState(0);
   /** Enter on a command that cannot run: its reason flashes on the status line instead of nothing happening. */
   const [refused, setRefused] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => input.current?.focus(), []);
-  const hits = useMemo(
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const homes = useMemo(() => paletteHomesContext(), [shell]);
+  const sections: PaletteSection[] = useMemo(
     () =>
-      all
-        .map((c) => ({c, rank: commandRank(query, c)}))
-        .filter((x): x is {c: RegisteredCommand; rank: number} => x.rank !== null)
-        .sort((a, b) => a.rank - b.rank || a.c.label.localeCompare(b.c.label))
-        .slice(0, 50)
-        .map((x) => x.c),
-    [all, query],
+      variant === "b"
+        ? paletteSectionsB(all, query, {...homes, recent: recentCommandIds(), elements: listElements()})
+        : paletteSectionsA(all, query, homes),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [all, query, variant, homes, ev],
   );
+  const rows = useMemo(() => flatRows(sections), [sections]);
   // A new query starts on the best match that can run, so Enter does something.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => setAt(firstRunnableHit(hits)), [query]);
+  useEffect(() => setAt(firstRunnableRow(rows)), [query, variant]);
   // The flash is about the command Enter was pressed on; moving on calms it.
   useEffect(() => setRefused(0), [at, query]);
   /** Where the mouse was last seen over the list; null until it has been seen once. */
   const pointer = useRef<{x: number; y: number} | null>(null);
-  const choose = (c: RegisteredCommand | undefined) => {
-    if (!c) return;
+  const choose = (r: PaletteRow | undefined) => {
+    if (!r) return;
+    if (r.kind === "scope") {
+      // A settings group opens the `>` scope on it, in the palette.
+      setQuery(`${r.query} `);
+      input.current?.focus();
+      return;
+    }
+    const c = r.command;
     if (c.disabledReason?.()) {
       setRefused((n) => n + 1);
       return;
     }
     onClose();
-    run(c);
+    run(c, "palette");
   };
-  const status = paletteStatus(hits[at]);
+  const hit = rows[at];
+  const status = hit?.kind === "command" ? paletteStatus(hit.command) : "";
+  let index = -1;
   return (
     <OverlayPortal>
       <div className="fixed inset-0 z-[90] flex items-start justify-center bg-black/50 p-4 pt-[12vh]" onClick={onClose}>
@@ -182,21 +254,22 @@ function CommandPalette({onClose}: {onClose(): void}) {
           role="dialog"
           aria-modal="true"
           aria-label="Command palette"
+          data-palette-variant={variant}
           className="flex w-full max-w-xl flex-col overflow-hidden rounded-md border border-[var(--ada-window-border,#374151)] bg-[var(--ada-window-bg,#111827)] text-[var(--ada-panel-text)] shadow-2xl"
           onClick={(e) => e.stopPropagation()}
         >
           <input
             ref={input}
             value={query}
-            placeholder="Type a command"
+            placeholder={variant === "b" ? "Type a command, or > for settings" : "Type a command"}
             aria-label="Command"
             className="border-b border-[var(--ada-window-border,#374151)] bg-transparent px-3 py-2 text-sm outline-none"
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Escape") onClose();
-              else if (e.key === "ArrowDown") setAt((i) => Math.min(hits.length - 1, i + 1));
+              else if (e.key === "ArrowDown") setAt((i) => Math.min(rows.length - 1, i + 1));
               else if (e.key === "ArrowUp") setAt((i) => Math.max(0, i - 1));
-              else if (e.key === "Enter") choose(hits[at]);
+              else if (e.key === "Enter") choose(rows[at]);
               else return;
               e.preventDefault();
             }}
@@ -212,33 +285,59 @@ function CommandPalette({onClose}: {onClose(): void}) {
             {status}
           </div>
           <ul role="listbox" aria-label="Commands" className="max-h-[50vh] overflow-y-auto py-1">
-            {hits.length === 0 && <li className="px-3 py-2 text-xs text-gray-400">No command matches.</li>}
-            {hits.map((c, i) => {
-              const why = c.disabledReason?.() ?? null;
-              return (
-                <li
-                  key={c.id}
-                  role="option"
-                  aria-selected={i === at}
-                  aria-disabled={!!why}
-                  title={why ?? undefined}
-                  className={`flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm ${i === at ? "bg-[var(--ada-tab-active-bg,#374151)]" : ""} ${why ? "opacity-50" : ""}`}
-                  // Only a mouse that actually moved picks a row. A cursor resting where the list
-                  // appears must not: the browser reports a move for it as rows are laid out under
-                  // it, and Enter would then run that row instead of the best match.
-                  onMouseMove={(e) => {
-                    const last = pointer.current;
-                    pointer.current = {x: e.clientX, y: e.clientY};
-                    if (last && (last.x !== e.clientX || last.y !== e.clientY)) setAt(i);
-                  }}
-                  onClick={() => choose(c)}
-                >
-                  <span className="w-20 shrink-0 truncate text-xs text-gray-400">{c.group ?? "Commands"}</span>
-                  <span className="flex-1 truncate">{c.label}</span>
-                  {commandChord(c) && <kbd className="text-xs text-gray-400">{commandChord(c)}</kbd>}
-                </li>
-              );
-            })}
+            {rows.length === 0 && <li className="px-3 py-2 text-xs text-gray-400">No command matches.</li>}
+            {sections.map((sec) => (
+              <React.Fragment key={sec.id}>
+                {sec.title && sec.rows.length > 0 && (
+                  <li role="presentation" data-palette-section={sec.id} className="px-3 pb-0.5 pt-2 text-[10px] font-semibold uppercase tracking-wide text-gray-400">
+                    {sec.title}
+                  </li>
+                )}
+                {sec.rows.map((r) => {
+                  const i = ++index;
+                  const c = r.kind === "command" ? r.command : null;
+                  const why = c?.disabledReason?.() ?? null;
+                  return (
+                    <li
+                      key={`${sec.id}/${r.id}`}
+                      role="option"
+                      aria-selected={i === at}
+                      aria-disabled={!!why}
+                      data-palette-row={r.id}
+                      title={why ?? undefined}
+                      className={`flex cursor-pointer items-center gap-2 px-3 py-1.5 text-sm ${i === at ? "bg-[var(--ada-tab-active-bg,#374151)]" : ""} ${why ? "opacity-50" : ""}`}
+                      // Only a mouse that actually moved picks a row. A cursor resting where the list
+                      // appears must not: the browser reports a move for it as rows are laid out under
+                      // it, and Enter would then run that row instead of the best match.
+                      onMouseMove={(e) => {
+                        const last = pointer.current;
+                        pointer.current = {x: e.clientX, y: e.clientY};
+                        if (last && (last.x !== e.clientX || last.y !== e.clientY)) setAt(i);
+                      }}
+                      onClick={() => choose(r)}
+                    >
+                      <span className="w-20 shrink-0 truncate text-xs text-gray-400">{c ? (c.group ?? "Commands") : "Settings"}</span>
+                      <span className="flex-1 truncate">{rowLabel(r)}</span>
+                      {r.kind === "scope" && <span className="text-xs text-gray-400">{r.count}</span>}
+                      {r.kind === "command" &&
+                        (variant === "b"
+                          ? r.homes.map((h) =>
+                              h.kind === "key" ? (
+                                <kbd key="key" className="text-xs text-gray-400">
+                                  {h.label}
+                                </kbd>
+                              ) : (
+                                <span key={h.kind} data-palette-home={h.kind} className="rounded-sm border border-[var(--ada-window-border,#374151)] px-1 text-[10px] text-gray-400">
+                                  {h.label}
+                                </span>
+                              ),
+                            )
+                          : commandChord(r.command) && <kbd className="text-xs text-gray-400">{commandChord(r.command)}</kbd>)}
+                    </li>
+                  );
+                })}
+              </React.Fragment>
+            ))}
           </ul>
         </div>
       </div>
@@ -412,7 +511,7 @@ export function MenuList({
               onClick={() => {
                 if (why !== null) return;
                 close();
-                if (c) run(c);
+                if (c) run(c, "menu");
                 else own!.run();
               }}
             >

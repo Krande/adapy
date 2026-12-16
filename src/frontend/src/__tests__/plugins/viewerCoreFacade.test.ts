@@ -181,6 +181,42 @@ test("the root entry point re-exports only the dependency-free leaves", () => {
   );
 });
 
+test("the @/viewer-core/elements entry point is dependency-free and re-exports only its leaves", async () => {
+  // Same property as the root: a plugin that only DECLARES elements imports it under plain node.
+  const el = await import("@/viewer-core/elements");
+  assert.equal(typeof el.defineElement, "function");
+  assert.equal(typeof el.registerElement, "function");
+  assert.ok(el.CORE_ELEMENTS.length > 0);
+  const specs = importSpecifiers(readFileSync(join(facadeDir, "elements.ts"), "utf8"));
+  assert.deepEqual(
+    specs.filter((s) => !["@/layout/elements", "@/layout/coreElements"].includes(s)),
+    [],
+    "@/viewer-core/elements re-exports the element modules only",
+  );
+});
+
+test("core's elements name real commands and panels in `drives`, and real topics in `reads`", async () => {
+  // What an element says it runs and follows is part of the contract a shell or tour reads; a
+  // renamed command id or a topic that does not exist must fail here, not as a dead button.
+  const el = await import("@/viewer-core/elements");
+  const root = await import("@/viewer-core");
+  const commands = new Set<string>(Object.values(root.CORE_COMMAND_IDS as Record<string, string>));
+  const panels = new Set<string>(Object.values(root.CORE_PANEL_IDS as Record<string, string>));
+  const bad: string[] = [];
+  for (const e of el.CORE_ELEMENTS) {
+    for (const d of e.drives ?? []) {
+      const ok = d.startsWith("panel:") ? panels.has(d.slice("panel:".length)) : commands.has(d);
+      if (!ok) bad.push(`${e.id} drives ${d}`);
+    }
+    for (const t of e.reads ?? []) if (!el.CORE_TOPICS.includes(t)) bad.push(`${e.id} reads ${t}`);
+    for (const v of Object.values(e.variants)) {
+      if (v.panel && !panels.has(v.panel)) bad.push(`${e.id} shows unknown panel ${v.panel}`);
+      if (v.command && !commands.has(v.command)) bad.push(`${e.id} runs unknown command ${v.command}`);
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
 test("every facade entry point declares the contract version exactly once", () => {
   const decls = walk(facadeDir).filter((f) =>
     /export const VIEWER_CORE_API_VERSION/.test(readFileSync(f, "utf8")),

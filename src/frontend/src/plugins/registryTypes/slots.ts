@@ -6,6 +6,7 @@
 import type React from "react";
 import type { AdaViewerStores } from "@/state/AdaViewerContext";
 import type { UiShellSpec } from "../uiShells";
+import type { ElementSpec } from "@/layout/elements";
 import type { ModeBehaviour, ModeGroupId, ModeId } from "@/layout/modes";
 import type { PluginModes } from "../pluginModes";
 import type { PluginAppearance } from "../pluginAppearance";
@@ -673,6 +674,12 @@ export interface PluginSpec {
   // that core mounts INSTEAD of its own shell (see `./uiShells`). Orthogonal to
   // the slots above — a plugin can do either, both, or neither.
   uiShells?: UiShellSpec[];
+  /**
+   * UI elements (1.50.0, `@/viewer-core/elements`): each with its job and its variants, compiled to
+   * the registries above (a `body` variant is a panel, a `render` variant a HUD), and listed beside
+   * core's in the palette and the catalogue. Ids are namespaced like panels (`<plugin>:<id>`).
+   */
+  elements?: readonly ElementSpec[];
   /**
    * Scope-gated (1.41.0): `"scope"` keeps the plugin off until an admin turns it on for the open scope
    * or for the user (Admin > Plugins); `{gate: "<id>"}` does the same under a gate id several

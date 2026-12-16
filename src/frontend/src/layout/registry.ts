@@ -211,6 +211,14 @@ export function removePanelsOwnedBy(ownerId: PanelOwnerId): void {
   for (const [id, p] of _panels) if (p.owner === ownerId) _panels.delete(id);
 }
 
+/** Drop the panel `id` when `ownerId` registered it (an element unregistered); whether it was dropped. */
+export function removePanelOwnedBy(id: PanelId, ownerId: PanelOwnerId): boolean {
+  const p = _panels.get(id);
+  if (!p || p.owner !== ownerId) return false;
+  _panels.delete(id);
+  return true;
+}
+
 /** Clear the registry -- unit tests only. */
 export function resetPanelRegistry(): void {
   _panels.clear();

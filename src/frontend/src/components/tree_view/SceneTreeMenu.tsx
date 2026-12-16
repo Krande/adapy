@@ -161,7 +161,7 @@ const SceneTreeMenu: React.FC<SceneMenuState & {onClose: () => void}> = ({row, r
         {
             key: "colour",
             label: `Set colour${what}…`,
-            onClick: () => runCommand(CORE_COMMAND_IDS.setObjectColour),
+            onClick: () => runCommand(CORE_COMMAND_IDS.setObjectColour, {source: "click"}),
             disabled: total === 0,
             title: noGeometry ?? "A colour for the selection, in place of the model's own",
             separatorBefore: true,

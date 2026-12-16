@@ -371,7 +371,8 @@ export function openSettingsTab(tab: SettingsSectionId): void {
 export function optionCommandSpecs(): CommandSpec[] {
   const out: CommandSpec[] = [];
   for (const d of optionDescriptors()) {
-    const common = {group: d.group, keywords: [...(d.keywords ?? []), "setting", d.id.replace(/-/g, " ")], when: d.when, disabledReason: d.disabledReason};
+    // A setting's value (the palette keeps these behind its `>` scope, `./paletteModel`).
+    const common = {group: d.group, kind: "setting" as const, keywords: [...(d.keywords ?? []), "setting", d.id.replace(/-/g, " ")], when: d.when, disabledReason: d.disabledReason};
     if (d.kind === "toggle") {
       out.push({...common, id: optionCommandId(d.id), label: d.title, checked: () => d.get(), run: () => d.set(!d.get())});
     } else if (d.kind === "choice") {
@@ -448,7 +449,7 @@ export function optionCommandSpecs(): CommandSpec[] {
   );
   for (const name of COLORMAP_NAMES) {
     out.push({
-      id: `core:fea-colormap.${name}`, label: `Result colour map: ${name}`, group: "Results", keywords: ["fea", "colormap", "palette", "legend", "colour", "color"],
+      id: `core:fea-colormap.${name}`, label: `Result colour map: ${name}`, group: "Results", kind: "setting", keywords: ["fea", "colormap", "palette", "legend", "colour", "color"],
       checked: () => useFeaAnimationStore.getState().colormap === name,
       disabledReason: () => (useFeaAnimationStore.getState().sessionActive ? null : "No result is loaded"),
       run: () => feaControlActions().setColormap(name),

@@ -242,7 +242,7 @@ export const BuildTab: React.FC<{
       {/* Grid step, snap distance, select mode and the move / resize options live on the
           Settings window's "Grid & snapping" page; this links to it. */}
       <Section title="Grid & snapping">
-        <GridSnappingLink onOpen={() => runCommand(CORE_COMMAND_IDS.builderGridSettings)} />
+        <GridSnappingLink onOpen={() => runCommand(CORE_COMMAND_IDS.builderGridSettings, {source: "click"})} />
       </Section>
 
       {showComponentList && (

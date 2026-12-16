@@ -125,7 +125,16 @@ export function openShortcutsDialog(): void {
   setExternalOpen(true);
 }
 
-/** Mount once (a shell's chrome does) to draw the dialog `openShortcutsDialog` opens. */
+/** Whether `openShortcutsDialog` has the dialog open (tests; a host asks through the hook below). */
+export function isShortcutsDialogOpen(): boolean {
+  return externalOpen;
+}
+
+export function closeShortcutsDialog(): void {
+  setExternalOpen(false);
+}
+
+/** Mount once (core's composed layout does, in every UI) to draw the dialog `openShortcutsDialog` opens. */
 export const ShortcutsDialogHost: React.FC = () => {
   const open = React.useSyncExternalStore(
     (cb) => {
