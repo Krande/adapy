@@ -1,116 +1,5 @@
 [
   {
-    "commit": "f5a2968c6bae60541cb8f5d449c6f2d526d8ee35",
-    "commit_short": "f5a2968",
-    "message": "feat: faster Pyodide cold start: trimesh off the import ada path, install progress counted by the job watchdog (#625)",
-    "author": "Kristoffer Andersen",
-    "date": "2026-11-30T21:17:11+01:00",
-    "total_duration": 97.8585,
-    "total_calls": 738589,
-    "stats": [
-      {
-        "function": "<built-in method builtins.exec> (~:0)",
-        "calls": 1272,
-        "duration": 15.660142810000002
-      },
-      {
-        "function": "<module> (<string>:1)",
-        "calls": 1,
-        "duration": 15.660105915
-      },
-      {
-        "function": "test_bench_batch_tessellate (tests/profiling/test_cad_backend_bench.py:63)",
-        "calls": 1,
-        "duration": 4.97987512
-      },
-      {
-        "function": "run (tests/profiling/test_cad_backend_bench.py:73)",
-        "calls": 6,
-        "duration": 4.845745553
-      },
-      {
-        "function": "batch_tessellate (src/ada/visit/tessellate.py:1232)",
-        "calls": 1446,
-        "duration": 4.845276881
-      },
-      {
-        "function": "__truediv__ (src/ada/api/spatial/part.py:2094)",
-        "calls": 8,
-        "duration": 4.824764539
-      },
-      {
-        "function": "_batch_tessellate_local (src/ada/visit/tessellate.py:1256)",
-        "calls": 2880,
-        "duration": 4.742408868
-      },
-      {
-        "function": "tessellate_geom (src/ada/visit/tessellate.py:942)",
-        "calls": 1440,
-        "duration": 4.3627575510000005
-      },
-      {
-        "function": "test_build_big_ifc_pipe (tests/profiling/test_ifc_creation.py:48)",
-        "calls": 1,
-        "duration": 4.215748514
-      },
-      {
-        "function": "tessellate_occ_geom (src/ada/visit/tessellate.py:796)",
-        "calls": 1440,
-        "duration": 3.9656350820000004
-      },
-      {
-        "function": "tessellate_shape (src/ada/visit/tessellate.py:666)",
-        "calls": 1440,
-        "duration": 3.9551038760000004
-      },
-      {
-        "function": "add_object (src/ada/api/spatial/part.py:309)",
-        "calls": 1201,
-        "duration": 3.4396332060000003
-      },
-      {
-        "function": "add_pipe (src/ada/api/spatial/part.py:164)",
-        "calls": 200,
-        "duration": 3.4248065380000003
-      },
-      {
-        "function": "tessellate (src/ada/cad/__init__.py:1513)",
-        "calls": 1440,
-        "duration": 3.216072651
-      },
-      {
-        "function": "add_section (src/ada/api/spatial/part.py:294)",
-        "calls": 801,
-        "duration": 2.961573467
-      },
-      {
-        "function": "add (src/ada/api/containers/sections.py:139)",
-        "calls": 805,
-        "duration": 2.960412673
-      },
-      {
-        "function": "equal_props (src/ada/sections/concept.py:118)",
-        "calls": 241399,
-        "duration": 2.7279355950000004
-      },
-      {
-        "function": "unique_props (src/ada/sections/concept.py:125)",
-        "calls": 482798,
-        "duration": 2.495765109
-      },
-      {
-        "function": "to_ifc (src/ada/api/spatial/assembly.py:486)",
-        "calls": 5,
-        "duration": 2.336173923
-      },
-      {
-        "function": "sync (src/ada/cadit/ifc/store.py:200)",
-        "calls": 5,
-        "duration": 2.23858121
-      }
-    ]
-  },
-  {
     "commit": "272af9b4cdc448ebb295cbebee63a658085dc250",
     "commit_short": "272af9b",
     "message": "0.185.0",
@@ -11096,6 +10985,117 @@
         "function": "unique_props (src/ada/sections/concept.py:125)",
         "calls": 482798,
         "duration": 3.204480067
+      }
+    ]
+  },
+  {
+    "commit": "65b5ee4011643253cfd3fa4d4b99578cf4761d50",
+    "commit_short": "65b5ee4",
+    "message": "0.207.0",
+    "author": "semantic-release",
+    "date": "2026-12-16T16:47:40Z",
+    "total_duration": 88.167,
+    "total_calls": 738586,
+    "stats": [
+      {
+        "function": "<built-in method builtins.exec> (~:0)",
+        "calls": 1269,
+        "duration": 14.425660251
+      },
+      {
+        "function": "<module> (<string>:1)",
+        "calls": 1,
+        "duration": 14.425622034000002
+      },
+      {
+        "function": "test_bench_batch_tessellate (tests/profiling/test_cad_backend_bench.py:63)",
+        "calls": 1,
+        "duration": 4.484077922
+      },
+      {
+        "function": "__truediv__ (src/ada/api/spatial/part.py:2148)",
+        "calls": 8,
+        "duration": 4.375581095
+      },
+      {
+        "function": "run (tests/profiling/test_cad_backend_bench.py:73)",
+        "calls": 6,
+        "duration": 4.3629487440000005
+      },
+      {
+        "function": "batch_tessellate (src/ada/visit/tessellate.py:1242)",
+        "calls": 1446,
+        "duration": 4.360254939
+      },
+      {
+        "function": "_batch_tessellate_local (src/ada/visit/tessellate.py:1266)",
+        "calls": 2880,
+        "duration": 4.259193045
+      },
+      {
+        "function": "tessellate_geom (src/ada/visit/tessellate.py:952)",
+        "calls": 1440,
+        "duration": 3.847552909
+      },
+      {
+        "function": "test_build_big_ifc_pipe (tests/profiling/test_ifc_creation.py:48)",
+        "calls": 1,
+        "duration": 3.781791998
+      },
+      {
+        "function": "tessellate_occ_geom (src/ada/visit/tessellate.py:806)",
+        "calls": 1440,
+        "duration": 3.443815336
+      },
+      {
+        "function": "tessellate_shape (src/ada/visit/tessellate.py:667)",
+        "calls": 1440,
+        "duration": 3.4329054300000004
+      },
+      {
+        "function": "add_object (src/ada/api/spatial/part.py:308)",
+        "calls": 1201,
+        "duration": 3.135090094
+      },
+      {
+        "function": "add_pipe (src/ada/api/spatial/part.py:163)",
+        "calls": 200,
+        "duration": 3.1216057380000004
+      },
+      {
+        "function": "tessellate (src/ada/cad/adacpp_backend.py:1507)",
+        "calls": 1440,
+        "duration": 2.7486965430000003
+      },
+      {
+        "function": "add_section (src/ada/api/spatial/part.py:293)",
+        "calls": 801,
+        "duration": 2.7006504660000004
+      },
+      {
+        "function": "add (src/ada/api/containers/sections.py:139)",
+        "calls": 805,
+        "duration": 2.699716279
+      },
+      {
+        "function": "equal_props (src/ada/sections/concept.py:118)",
+        "calls": 241399,
+        "duration": 2.4964796760000003
+      },
+      {
+        "function": "unique_props (src/ada/sections/concept.py:125)",
+        "calls": 482798,
+        "duration": 2.3137645200000003
+      },
+      {
+        "function": "to_ifc (src/ada/api/spatial/assembly.py:498)",
+        "calls": 5,
+        "duration": 1.918958326
+      },
+      {
+        "function": "sync (src/ada/cadit/ifc/store.py:200)",
+        "calls": 5,
+        "duration": 1.8326023580000002
       }
     ]
   }
