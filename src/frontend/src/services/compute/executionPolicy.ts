@@ -21,11 +21,13 @@
 // this statically, and those must stay out of the embed bundle.
 
 import type {WorkerAccessPolicy} from "@/services/api/auth";
+import {runtime} from "@/runtime/config";
 import {useExecutionPolicyStore, useExecutionPreferenceStore} from "@/state/executionPolicyStore";
 import {
     applyPreference,
     defaultExecutionPolicy,
     ENGINE_LABELS,
+    engineLabel,
     lookupOrder,
     WILDCARD,
     type ExecEngine,
@@ -50,9 +52,13 @@ export interface ResolveOptions {
     supports?: (engine: ExecEngine) => boolean;
 }
 
-/** The effective policy now: the one /api/me returned, or the defaults. */
+/** The effective policy now: the one /api/me returned, or the defaults -- the LOCAL-first
+ * ones (`window.LOCAL_JOBS`) while that answer hasn't arrived yet, e.g. the very first
+ * compile of a freshly opened local viewer. Once /api/me answers, its policy (itself
+ * LOCAL-aware; see the server's `execution_policy.load_effective_policy`) takes over and
+ * this fallback no longer matters. */
 export function effectivePolicy(): ExecutionPolicyDoc {
-    return useExecutionPolicyStore.getState().policy ?? defaultExecutionPolicy();
+    return useExecutionPolicyStore.getState().policy ?? defaultExecutionPolicy({local: runtime.localJobs()});
 }
 
 function workerAllowed(opts: ResolveOptions): boolean {

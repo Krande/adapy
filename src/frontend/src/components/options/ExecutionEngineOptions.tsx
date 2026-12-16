@@ -2,12 +2,13 @@ import React, {useEffect} from "react";
 
 import {allowedEngines, engineOrder} from "@/services/compute/executionPolicy";
 import {
-    ENGINE_LABELS,
+    engineLabel,
     EXEC_OPERATIONS,
     OPERATION_LABELS,
     type ExecEngine,
 } from "@/services/compute/executionPolicyModel";
 import {hasAnyWorkerAccess, loadWorkerAccess, useWorkerAccessStore} from "@/services/compute/workerAccess";
+import {runtime} from "@/runtime/config";
 import {useExecutionPolicyStore, useExecutionPreferenceStore} from "@/state/executionPolicyStore";
 
 // Where each kind of work runs. An administrator sets the engines each operation
@@ -25,6 +26,7 @@ const ExecutionEngineOptions: React.FC = () => {
     const policy = useExecutionPolicyStore((s) => s.policy);
     const access = useWorkerAccessStore((s) => s.policy);
     const loaded = useWorkerAccessStore((s) => s.loaded);
+    const localJobs = runtime.localJobs();
     useEffect(() => {
         void loadWorkerAccess(true);
     }, []);
@@ -52,12 +54,12 @@ const ExecutionEngineOptions: React.FC = () => {
                             <option value="">As configured</option>
                             {allowed.map((engine) => (
                                 <option key={engine} value={engine}>
-                                    {ENGINE_LABELS[engine]} first
+                                    {engineLabel(engine, {localJobs})} first
                                 </option>
                             ))}
                         </select>
                         <span className="text-[11px] text-gray-500">
-                            {order.length ? order.map((e) => ENGINE_LABELS[e]).join(" → ") : "no engine allowed"}
+                            {order.length ? order.map((e) => engineLabel(e, {localJobs})).join(" → ") : "no engine allowed"}
                             {" (by default; some file types have their own order)"}
                         </span>
                     </label>

@@ -18,10 +18,12 @@ import {modelMaxX} from "./bounds";
 import {placedCells} from "@/utils/cellbuilder/include";
 import {makeStartCompileJob} from "./compileJobRunner";
 import {NoAllowedEngineError, planExecution} from "@/services/compute/executionPolicy";
+import {engineLabel} from "@/services/compute/executionPolicyModel";
 import {refreshAccessIfStale} from "@/services/compute/workerAccess";
 import {browserEngineRoute} from "@/services/compute/proceduralBrowserEngine";
 import {loadPluginWheelsManifest} from "@/utils/pyodide/pluginWheels";
 import {isUserCancel, markCancelled, registerBrowserJob, throwIfCancelled} from "@/services/compute/browserJobs";
+import {runtime} from "@/runtime/config";
 
 export interface JobsSlice {
   autoCompile: boolean;
@@ -310,11 +312,18 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
     }
     await refreshAccessIfStale();
     const plan = planExecution("procedural_compile", get().selectedEngine || "*", (e) => e === "pyodide");
+    const localJobs = runtime.localJobs();
     for (const engine of plan.engines) {
-      if (engine === "worker") return { runOnWorker: plan.browserPath };
+      if (engine === "worker") {
+        console.info(`[execution] procedural compile (${label}): running on ${engineLabel("worker", { localJobs })}`);
+        return { runOnWorker: plan.browserPath };
+      }
       if (engine !== "pyodide") continue;
       const outcome = await runBrowserCompile(label, lod);
-      if (outcome === "done") return "done";
+      if (outcome === "done") {
+        console.info(`[execution] procedural compile (${label}): ran on ${engineLabel("pyodide", { localJobs })}`);
+        return "done";
+      }
       if (outcome === "cancelled") return null; // killed by the user: never the next engine
       if (outcome === "server-only") return { runOnWorker: false };
       // "error": the next engine in the order, if any (the failure toast stays).

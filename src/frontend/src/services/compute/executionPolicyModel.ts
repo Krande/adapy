@@ -72,6 +72,16 @@ export const ENGINE_LABELS: Record<ExecEngine, string> = {
     worker: "Server worker",
 };
 
+/** ``ENGINE_LABELS[engine]``, except "worker" on a LOCAL deployment (``window.LOCAL_JOBS``):
+ * there it is this server's own Python (no separate worker pool, no network hop), so "Server
+ * worker" would be actively misleading. The one helper every "worker" label goes through
+ * (optionCommands.ts, the Settings execution-engine dropdown, the per-engine run log) so the
+ * wording can't drift between them. */
+export function engineLabel(engine: ExecEngine, opts: {localJobs?: boolean} = {}): string {
+    if (engine === "worker" && opts.localJobs) return "Local Python";
+    return ENGINE_LABELS[engine];
+}
+
 /** What a qualifier names for each operation (the admin editor's placeholder). */
 export const QUALIFIER_HINTS: Record<ExecOperation, string> = {
     convert: ".ext",
@@ -87,6 +97,16 @@ export const QUALIFIER_HINTS: Record<ExecOperation, string> = {
 
 const BROWSER_FIRST: ExecEngine[] = ["pyodide", "worker"];
 const NATIVE_FIRST: ExecEngine[] = ["native", "pyodide", "worker"];
+// A LOCAL deployment (no server policy has arrived yet and `window.LOCAL_JOBS` is true --
+// see executionPolicy.ts's `effectivePolicy`) has no network hop to a worker: "worker" is
+// the server's own Python, cheaper to reach than installing Pyodide for these three. Mirrors
+// the server's `execution_policy.LOCAL_FIRST_OPERATIONS` / `_LOCAL_FIRST`.
+const LOCAL_FIRST: ExecEngine[] = ["worker", "pyodide"];
+export const LOCAL_FIRST_OPERATIONS: ReadonlySet<ExecOperation> = new Set([
+    "procedural_compile",
+    "plugin_job",
+    "procedural_io",
+]);
 
 /** Today's routing: the browser first (adacpp's native module first for STEP/IFC),
  * the worker pool after it. Same as the server's DEFAULT_POLICY. */
@@ -105,10 +125,17 @@ export const DEFAULT_EXECUTION_POLICY: Readonly<Record<ExecOperation, Readonly<R
     core_job: {"*": BROWSER_FIRST, fem_quality: ["native"]},
 };
 
-/** A deep, mutable copy of the defaults. */
-export function defaultExecutionPolicy(): Record<ExecOperation, Record<string, ExecEngine[]>> {
+/** A deep, mutable copy of the defaults. ``local`` (no server policy has arrived yet and
+ * this is a LOCAL deployment) puts "worker" first for `LOCAL_FIRST_OPERATIONS`, mirroring
+ * the server's own local-mode default (`execution_policy.default_policy(local=True)`); every
+ * other row, and the default `local: false`, is unchanged. */
+export function defaultExecutionPolicy(opts: {local?: boolean} = {}): Record<ExecOperation, Record<string, ExecEngine[]>> {
     const out = {} as Record<ExecOperation, Record<string, ExecEngine[]>>;
     for (const op of EXEC_OPERATIONS) {
+        if (opts.local && LOCAL_FIRST_OPERATIONS.has(op)) {
+            out[op] = {"*": [...LOCAL_FIRST]};
+            continue;
+        }
         out[op] = {};
         for (const [q, engines] of Object.entries(DEFAULT_EXECUTION_POLICY[op])) out[op][q] = [...engines];
     }

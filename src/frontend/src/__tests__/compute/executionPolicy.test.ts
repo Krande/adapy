@@ -89,6 +89,28 @@ describe("policy model", () => {
     assert.equal(model.sourceQualifier("dir.v2/noext"), "*");
     assert.equal(model.sourceQualifier("x.step"), ".step");
   });
+
+  it("local defaults put the worker first for procedural_compile / plugin_job / procedural_io", () => {
+    const d = model.defaultExecutionPolicy({ local: true });
+    for (const op of ["procedural_compile", "plugin_job", "procedural_io"] as const) {
+      assert.deepEqual(d[op], { "*": ["worker", "pyodide"] });
+    }
+    // Every other operation, and the cloud default, is unaffected.
+    for (const op of model.EXEC_OPERATIONS) {
+      if (["procedural_compile", "plugin_job", "procedural_io"].includes(op)) continue;
+      assert.deepEqual(d[op], model.defaultExecutionPolicy()[op]);
+    }
+    assert.deepEqual(model.defaultExecutionPolicy(), model.defaultExecutionPolicy({ local: false }));
+  });
+
+  it("labels the worker 'Local Python' only on a LOCAL deployment", () => {
+    assert.equal(model.engineLabel("worker"), "Server worker");
+    assert.equal(model.engineLabel("worker", { localJobs: false }), "Server worker");
+    assert.equal(model.engineLabel("worker", { localJobs: true }), "Local Python");
+    // Never changes the browser engines' labels.
+    assert.equal(model.engineLabel("pyodide", { localJobs: true }), "Pyodide");
+    assert.equal(model.engineLabel("native", { localJobs: true }), "Native wasm");
+  });
 });
 
 describe("resolver", () => {
@@ -104,6 +126,26 @@ describe("resolver", () => {
   it("uses the defaults until /api/me answered", () => {
     assert.deepEqual(ep.engineOrder("read", ".step", { workerAccess: GLOBAL }), ["native", "pyodide", "worker"]);
     assert.deepEqual(ep.engineOrder("read", ".obj", { workerAccess: NONE }), ["pyodide"]);
+  });
+
+  it("falls back to the LOCAL-first defaults when window.LOCAL_JOBS is set and no policy has arrived", () => {
+    const g = globalThis as unknown as { window?: { LOCAL_JOBS?: boolean } };
+    const hadWindow = "window" in globalThis;
+    const previous = g.window;
+    try {
+      g.window = { LOCAL_JOBS: true };
+      assert.deepEqual(ep.effectivePolicy().procedural_compile, { "*": ["worker", "pyodide"] });
+      assert.deepEqual(ep.engineOrder("plugin_job", "*", { workerAccess: GLOBAL }), ["worker", "pyodide"]);
+      // Once a real policy has arrived it wins outright, local or not.
+      useExecutionPolicyStore.setState({ policy: { plugin_job: { "*": ["pyodide"] } } });
+      assert.deepEqual(ep.effectivePolicy().plugin_job, { "*": ["pyodide"] });
+      useExecutionPolicyStore.setState({ policy: null });
+      g.window = { LOCAL_JOBS: false };
+      assert.deepEqual(ep.effectivePolicy().procedural_compile, { "*": ["pyodide", "worker"] });
+    } finally {
+      if (hadWindow) g.window = previous;
+      else delete g.window;
+    }
   });
 
   it("puts the user's preferred engine first, only among the allowed ones", () => {

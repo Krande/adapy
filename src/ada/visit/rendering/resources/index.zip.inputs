@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 6400da1922c2fd78d40b0cb920ed221a4c536d29fef5d733f6521085b500ad37
-bundle-sha256 d2b4be82085680bf72abd9d1fce1d777ca9680403372c0db5bb245285e502c97
+inputs-sha256 3630ff5c2f739ba7d59d599b01f2f2e9b680dff5df60010152d6b8fd2eb9bfd8
+bundle-sha256 8f84585fc180b98b28f6bc704c754b97527702367c330df40810c0263a2e3fad
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.5
 pin:ADACPP_RENDER_REF e4e732e13061a445932a4c5b902a1f8b98fc0b6e
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -389,7 +389,7 @@ src/frontend/src/components/options/CameraControlsOptions.tsx 7759f365ea805b9ffa
 src/frontend/src/components/options/ComputeOptions.tsx 8d64e8756ea22bca73f1e90aee4b1e9eb639a7e7
 src/frontend/src/components/options/ControlsProfileOptions.tsx 3fbd52a698814d75d1a6ccca0c912e89103f3281
 src/frontend/src/components/options/DisplayOptions.tsx 0373e5295c469c87e55cd30edbd737d9cc94eb8a
-src/frontend/src/components/options/ExecutionEngineOptions.tsx e6691a097c7d7c257e258bbeacfb73b1c8289a4c
+src/frontend/src/components/options/ExecutionEngineOptions.tsx eb18a72733aca6ca12fac682fef5a4ced7f7eb69
 src/frontend/src/components/options/ExternalControlsOptions.tsx 8053ff8f7f3e8b3036110d56f5199032fd63ea3a
 src/frontend/src/components/options/LayoutOptions.tsx 4285b3ac0adc879220f92ae212c631aac63e39a9
 src/frontend/src/components/options/LocalJobsOptions.tsx 477061414b8bf3e2751b2bf5a32f8d736ba8cc14
@@ -509,7 +509,7 @@ src/frontend/src/components/tree_view/TreeViewComponent.tsx efa25e2816c946542c62
 src/frontend/src/components/tree_view/feaRowMenu.ts a7f6f27333563af4f5a62c212b11e345ae096b0b
 src/frontend/src/components/tree_view/treeDrawerWidth.ts 29fe84648dc536b1ae016b61d49e77b3d8f0ebe9
 src/frontend/src/components/tree_view/treeGlyphs.tsx 8cc8152869fa4026b1294ef59f2974b94a47a0e6
-src/frontend/src/components/ui/AboutDialog.tsx e3e3f3dd811d34431d932c73b53b97378d8ae1d1
+src/frontend/src/components/ui/AboutDialog.tsx 04aed595173721278dcdeb86445a5b463f4d1f95
 src/frontend/src/components/ui/AppDialogs.tsx 9765fbeb46379650a2367511d55f9ecc6563c07f
 src/frontend/src/components/ui/CollapsibleSection.tsx 3dab84baa713624a2cf2929864484ab7fca7f246
 src/frontend/src/components/ui/FloatingWindow.tsx ca52bba2b08f44a8d7019b07211e86ff46e58a55
@@ -757,7 +757,7 @@ src/frontend/src/layout/markingMenuState.ts f9b0937230ffe716a196f8aa5b65ebfaed3a
 src/frontend/src/layout/measureActions.ts 54fdd419b53fa4d27e5034110c9aa17a9263c9e2
 src/frontend/src/layout/modeRequirements.ts dd3d65fc3176ae6f1b0e1f38dbd46836b64a7bc4
 src/frontend/src/layout/modes.ts 7256cc17818f19100406410d572befefc493f5b1
-src/frontend/src/layout/optionCommands.ts cefb8f756b8b73dbcd2674423f5418c7e4b1cbaa
+src/frontend/src/layout/optionCommands.ts fac2cc44b6d053fea01db8ce5c91c2b5275fdc9f
 src/frontend/src/layout/panel.ts e0ce17bb21c36ea42a56b5e5ae8f981ec1cf1ed8
 src/frontend/src/layout/panelActions.ts 2e121b00e28e5c1e5a0061aa8723e2a881e5b40f
 src/frontend/src/layout/panelStates.ts 0784b5edc483e5ff3d5fefb78b43a431a5c1a255
@@ -917,8 +917,8 @@ src/frontend/src/services/compute/assetBuild.ts 10dfaff9a88b9c81c5956077f6adb005
 src/frontend/src/services/compute/browserBeamSolids.ts 7c1002ad36deb0e5be941a862fd5d6e8b9882391
 src/frontend/src/services/compute/browserJobs.ts 6da5bef1408050129890c6687e268250f80e9512
 src/frontend/src/services/compute/coreJobs.ts 4b3a9d8ecbed8a9ad7f2ed473c7bd6d300fbdf79
-src/frontend/src/services/compute/executionPolicy.ts 63ff4ac1a407271502a10506f3a0d3b40072b22c
-src/frontend/src/services/compute/executionPolicyModel.ts e26882684b828efbe920d5dd2fca7913eedf4bfd
+src/frontend/src/services/compute/executionPolicy.ts d653067148c01483c541596c5f3940f2de578768
+src/frontend/src/services/compute/executionPolicyModel.ts db9d162b6ea6bc28c4edfded02be2e33593477bb
 src/frontend/src/services/compute/localArtefactStore.ts 09d09788709dcebdd484488077dfbc2485cb7da8
 src/frontend/src/services/compute/pluginJobRouter.ts 973ecb22b2d161c192d13d8cec1c5709e7acbf1e
 src/frontend/src/services/compute/pluginPrewarm.ts 990a4b97c32a71bc6c9d36274531efde2ee9a3ea
@@ -1060,7 +1060,7 @@ src/frontend/src/state/cellbuilder/fieldHelp.ts 92ca4f5686aa7a4546ffc9202e722a17
 src/frontend/src/state/cellbuilder/groupViewStore.ts fde31e90a377894102ca6614fb35ac7798668574
 src/frontend/src/state/cellbuilder/historySlice.ts ea5c326cff3dab27428b1cd167833aaf7fec2438
 src/frontend/src/state/cellbuilder/index.ts 10940a7ca26784d3ae0864c6cdf2bb04dbb60e78
-src/frontend/src/state/cellbuilder/jobsSlice.ts 06e15ba9c153386d0f6ee0eb30edd9bcad348722
+src/frontend/src/state/cellbuilder/jobsSlice.ts e7f61a8d4c7998c3cfb6e3eaf327e9e495b4ed46
 src/frontend/src/state/cellbuilder/loftCells.ts 73255b57c593140150fb926989ac77d0a3a85832
 src/frontend/src/state/cellbuilder/loftProfile.ts 79ccc5a476324294aaa14c615621371fb7c48c00
 src/frontend/src/state/cellbuilder/loftSlice.ts 212a59af274334747862942cec570cc0965892a6
