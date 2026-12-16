@@ -67,6 +67,34 @@ class GlbExportReport:
 _LAST: GlbExportReport | None = None
 
 
+def _empty_glb() -> bytes:
+    """A valid GLB holding one scene with nothing in it: the glTF of a model with no drawable geometry. (The
+    scene states no ``nodes``: glTF requires at least one where the list is given.)"""
+    import json
+    import struct
+
+    doc = {"asset": {"version": "2.0", "generator": "ada-py"}, "scene": 0, "scenes": [{}]}
+    chunk = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+    chunk += b" " * (-len(chunk) % 4)  # the JSON chunk is padded with spaces to 4 bytes
+    return struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(chunk)) + struct.pack("<I4s", len(chunk), b"JSON") + chunk
+
+
+#: What a model with nothing to draw becomes (trimesh refuses to export an empty scene).
+EMPTY_GLB = _empty_glb()
+
+
+def is_empty_glb(data: bytes | None) -> bool:
+    """Whether ``data`` is :data:`EMPTY_GLB`: the GLB of a model with nothing to draw. Tested on the bytes a caller
+    holds, so a file conversion can refuse such a source rather than hand back an empty file."""
+    return data == EMPTY_GLB
+
+
+def empty_scene_glb(name: str | None) -> bytes:
+    """:data:`EMPTY_GLB`, and a warning that ``name`` has no geometry to draw."""
+    logger.warning(f"{name or 'the model'!r} has no drawable geometry: written as a GLB with an empty scene")
+    return EMPTY_GLB
+
+
 def last_report() -> GlbExportReport | None:
     """The report of the last :func:`export_glb` in this process (diagnostics and tests)."""
     return _LAST
@@ -504,6 +532,8 @@ def export_glb(
                 raise RuntimeError(f"native GLB writer requested but unavailable: {reason}")
             logger.debug("GLB export through the scene writer: %s", reason)
             data = _write_scene(model, params, merge_meshes, extra_meshes)
+        if data == EMPTY_GLB:
+            report.stats["empty_scene"] = True
 
     _LAST = report
     if dest is None:

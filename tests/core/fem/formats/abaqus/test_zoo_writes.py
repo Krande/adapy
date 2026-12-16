@@ -63,7 +63,7 @@ def _write(name: str, fem_format: str, tmp_path):
     return deck.read_text()
 
 
-@pytest.mark.parametrize("name", _cases(ABAQUS_GAPS))
+@pytest.mark.parametrize("name", list(_cases(ABAQUS_GAPS)))
 def test_the_abaqus_writer_writes_every_zoo_model(name, tmp_path):
     text = _write(name, "abaqus", tmp_path)
     keywords = {b.keyword for b in tokenize(text)}
@@ -73,7 +73,7 @@ def test_the_abaqus_writer_writes_every_zoo_model(name, tmp_path):
     assert "INCLUDE" not in keywords
 
 
-@pytest.mark.parametrize("name", _cases(ABAQUS_GAPS))
+@pytest.mark.parametrize("name", list(_cases(ABAQUS_GAPS)))
 def test_the_abaqus_writer_called_directly_writes_every_zoo_model(name, tmp_path):
     """No part merge: the writer sees the model's own parts, instances and assembly data."""
     write_abaqus(ZOO[name](), name, tmp_path)
@@ -83,7 +83,7 @@ def test_the_abaqus_writer_called_directly_writes_every_zoo_model(name, tmp_path
     assert "INCLUDE" not in keywords
 
 
-@pytest.mark.parametrize("name", _cases(CALCULIX_GAPS))
+@pytest.mark.parametrize("name", list(_cases(CALCULIX_GAPS)))
 def test_the_calculix_writer_writes_every_zoo_model_it_supports(name, tmp_path):
     text = _write(name, "calculix", tmp_path)
     assert "NODE" in {b.keyword for b in tokenize(text)}

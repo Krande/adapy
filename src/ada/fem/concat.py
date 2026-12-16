@@ -243,7 +243,11 @@ def concatenate_fem_to_single_part(assembly: "Assembly") -> "Part | None":
     return merged_part
 
 
-def single_part_assembly(assembly: "Assembly", id_offsets: "dict[str, tuple[int, int]] | None" = None) -> "Assembly":
+def single_part_assembly(
+    assembly: "Assembly",
+    id_offsets: "dict[str, tuple[int, int]] | None" = None,
+    omit_unmerged: bool = False,
+) -> "Assembly":
     """A temporary assembly holding one part: the non-destructive merge of every FEM-bearing part
     of ``assembly``, for the writers that write one part (Sesam, Code_Aster, CalculiX, ...).
 
@@ -260,6 +264,12 @@ def single_part_assembly(assembly: "Assembly", id_offsets: "dict[str, tuple[int,
     itself (Sesam's superelement prefixes) gets those ids, with every set, mass, eccentricity
     and hinge re-keyed to them.
 
+    ``omit_unmerged``: what the merge does not carry at all (predefined fields, an initial state,
+    contact interactions, fluid cavities, other elements on a part with no nodes) is left out and
+    recorded as omitted in the conversion report instead of refused. For a model conversion, which
+    writes the mesh and its data and runs no analysis; an analysis written without them would run
+    a different problem, so that is refused (the default).
+
     Returns ``assembly`` itself when at most one part has nodes and the assembly's own FEM holds no point mass or
     spring (:func:`carries_elements`): one part with those is merged too, so they reach the one part written."""
     from ada import Assembly
@@ -268,7 +278,9 @@ def single_part_assembly(assembly: "Assembly", id_offsets: "dict[str, tuple[int,
     if not parts or (len(parts) == 1 and not carries_elements(assembly)):
         return assembly
     write_assembly = Assembly(assembly.name, units=assembly.units)
-    merged_part, top_steps = _merge(assembly, parts, top_fem=write_assembly.fem, id_offsets=id_offsets)
+    merged_part, top_steps = _merge(
+        assembly, parts, top_fem=write_assembly.fem, id_offsets=id_offsets, omit_unmerged=omit_unmerged
+    )
     write_assembly.add_part(merged_part)
     write_assembly.fem.steps = top_steps
     return write_assembly
@@ -315,7 +327,9 @@ def _names_a_set(obj) -> bool:
     return False
 
 
-def _merge(assembly: "Part", parts: "list[Part]", top_fem, id_offsets=None) -> "tuple[Part, list]":
+def _merge(
+    assembly: "Part", parts: "list[Part]", top_fem, id_offsets=None, omit_unmerged: bool = False
+) -> "tuple[Part, list]":
     """The merge behind :func:`concatenate_fem_to_single_part` (``top_fem=None``: the assembly's own
     FEM is left where it is) and :func:`single_part_assembly` (``top_fem``: the FEM that receives
     the assembly's re-keyed steps; its other data goes onto the merged part)."""
@@ -335,7 +349,7 @@ def _merge(assembly: "Part", parts: "list[Part]", top_fem, id_offsets=None) -> "
         if id(p) not in merged_ids and p.fem is not None and (top_fem is not None or p is not assembly)
     ]
     for p in parts + carriers:
-        _refuse_what_the_merge_does_not_carry(p, is_carrier=id(p) not in merged_ids)
+        _refuse_what_the_merge_does_not_carry(p, is_carrier=id(p) not in merged_ids, omit=omit_unmerged)
 
     # Disambiguate set names with the source instance name when those are all distinct
     # (Abaqus multi-instance decks); otherwise fall back to the always-unique part name.
@@ -1001,26 +1015,40 @@ def carries_elements(assembly) -> bool:
     return fem is not None and len(fem.nodes) == 0 and bool(_carried_elems(fem))
 
 
-def _refuse_what_the_merge_does_not_carry(p, *, is_carrier: bool) -> None:
-    """Data a merge would otherwise drop without a word."""
+def _refuse_what_the_merge_does_not_carry(p, *, is_carrier: bool, omit: bool = False) -> None:
+    """Data a merge would otherwise drop without a word: refused by name, or with ``omit`` left out and
+    recorded per item as omitted in the conversion report (a model conversion, :func:`single_part_assembly`)."""
     fem = p.fem
-    dropped = []
-    if fem.predefined_fields:
-        dropped += [f"predefined field {n!r}" for n in fem.predefined_fields]
+    dropped: list[tuple[str, str]] = []
+    dropped += [("predefined field", n) for n in fem.predefined_fields]
     if fem.initial_state is not None:
-        dropped.append(f"initial state {fem.initial_state.name!r}")
-    if fem.interactions:
-        dropped += [f"interaction {n!r}" for n in fem.interactions]
-    if fem.fluid_cavities:
-        dropped += [f"fluid cavity {n!r}" for n in fem.fluid_cavities]
+        dropped.append(("initial state", fem.initial_state.name))
+    dropped += [("interaction", n) for n in fem.interactions]
+    dropped += [("fluid cavity", n) for n in fem.fluid_cavities]
+    other = []
     if is_carrier:
         # Point masses and springs on a part with no nodes of its own are carried, re-keyed onto the parts' nodes
         # (_carried_elems); any other element there (a beam or shell on other parts' nodes) is not.
         carried = {id(e) for e in _carried_elems(fem)}
         other = [e for e in fem.elements if id(e) not in carried]
+    if not dropped and not other:
+        return
+    if omit:
+        report = conversion_report.current()
+        for label, name in dropped:
+            report.omitted(_STAGE, label, f"{p.name}/{name}", "merging the model into one part does not carry it")
         if other:
-            dropped.append(f"{len(other)} element(s) other than point masses and springs on other parts' nodes")
-    if dropped:
-        raise DoesNotSupportMultiPart(
-            f"{p.name!r} holds {', '.join(dropped)}, which merging the model into one part does not carry"
-        )
+            report.omitted(
+                _STAGE,
+                "element",
+                p.name,
+                "elements other than point masses and springs on other parts' nodes are not carried by the merge",
+                count=len(other),
+            )
+        return
+    held = [f"{label} {name!r}" for label, name in dropped]
+    if other:
+        held.append(f"{len(other)} element(s) other than point masses and springs on other parts' nodes")
+    raise DoesNotSupportMultiPart(
+        f"{p.name!r} holds {', '.join(held)}, which merging the model into one part does not carry"
+    )

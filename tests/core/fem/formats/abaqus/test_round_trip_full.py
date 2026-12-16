@@ -54,7 +54,7 @@ def _write_read(model: ada.Assembly, tmp_path: pathlib.Path) -> ada.Assembly:
     return ada.from_fem(next(tmp_path.rglob("rt.inp")), "abaqus")
 
 
-@pytest.mark.parametrize("name", _cases())
+@pytest.mark.parametrize("name", list(_cases()))
 def test_every_zoo_model_round_trips_whole(name, tmp_path):
     model = ZOO[name]()
     original = canonical(model)  # before writing: to_fem may reorganise the model it is given

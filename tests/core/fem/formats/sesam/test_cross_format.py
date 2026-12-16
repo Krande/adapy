@@ -169,7 +169,7 @@ def _cases():
         yield pytest.param(name, marks=marks, id=name)
 
 
-@pytest.mark.parametrize("name", _cases())
+@pytest.mark.parametrize("name", list(_cases()))
 def test_abaqus_to_sesam_and_back(name, tmp_path):
     source = _abaqus_round(ZOO[name](), tmp_path / "abaqus", "src")
     original = canonical(source)

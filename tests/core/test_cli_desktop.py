@@ -609,6 +609,8 @@ def _rewrite(text, backend, dev):
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
+    if not (_FRONTEND / "vite.desktop-proxy.mjs").is_file():
+        pytest.skip("src/frontend is not shipped with the installed package's tests")
     script = (
         "import {rewriteConfigJs as r} from './vite.desktop-proxy.mjs';"
         "const [t,b,d]=JSON.parse(process.argv[1]);process.stdout.write(r(t,b,d));"

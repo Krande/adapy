@@ -1024,13 +1024,13 @@ class Part(BackendGeom):
         materials so the streamed plates share the exporter's material identity
         (else a post-consolidation ``materials.add`` would mint a fresh copy).
         """
-        from ada.fem.formats.utils import line_elem_to_beam
+        from ada.fem.formats.utils import iter_line_elems_as_beams
 
         if self.fem is None:
             return
         if beams:
-            for elem in self.fem.elements.lines:
-                yield line_elem_to_beam(elem, self)
+            # an element with no length is left out and reported, not left to stop the model's conversion
+            yield from iter_line_elems_as_beams(self.fem.elements.lines, self)
         if not plates:
             return
         if merge_strategy is None:

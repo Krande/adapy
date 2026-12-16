@@ -7,6 +7,8 @@ declare today.
 
 from __future__ import annotations
 
+import pytest
+
 import ada
 from ada.api.connections.spec import (
     AngleRange,
@@ -151,3 +153,19 @@ def test_capability_defaults_to_none_when_capability_of_is_not_given():
     reg = RegisteredConnection(spec=_TWO_BEAM_SPEC, fn=lambda **kw: None)
     result = applicable_specs([b1, b2], landing=b1, registered=[reg])
     assert result[0].capability is None
+
+
+def test_a_member_that_is_no_beam_or_plate_binds_no_spec():
+    """A primitive among the members: no spec binds, and no TypeError from the kind check."""
+    from ada.clash.match import bindings_for_spec
+
+    beam = ada.Beam("bm", (0, 0, 0), (0, 0, 3), "IPE300")
+    cyl = ada.PrimCyl("cyl", (0, 0, 1), (0, 0.5, 1), 0.1)
+    spec = ConnectionSpec(
+        name="any-two",
+        roles=(MemberCriteria(role=MemberRole.LANDING), MemberCriteria(role=MemberRole.INCOMING, kind=MemberKind.BEAM)),
+    )
+    assert bindings_for_spec(spec, [beam, cyl]) == []
+    assert MemberKind.of(cyl) is None and MemberKind.of(beam) is MemberKind.BEAM
+    with pytest.raises(TypeError, match="Unsupported member type"):
+        MemberKind.from_ada_type(cyl)

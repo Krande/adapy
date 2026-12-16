@@ -6,6 +6,7 @@ Core parser for reading and parsing ACIS SAT files into structured entity models
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
 from typing import Dict, List, Optional, TextIO
 
@@ -101,6 +102,9 @@ class AcisSatParser:
         self.entities: Dict[int, AcisEntity] = {}
         self._raw_lines: List[str] = []
         self._current_line_no = 0
+        #: One parser per ACIS body of a file holding several (each body numbers its records from 0, so each has
+        #: its own ``entities``); empty for a file of one body, which this parser holds itself.
+        self.body_parsers: List[AcisSatParser] = []
 
     def parse(self) -> Dict[int, AcisEntity]:
         """
@@ -111,16 +115,35 @@ class AcisSatParser:
         """
         logger.info(f"Parsing ACIS SAT file: {self.sat_file}")
 
+        from ada.cadit.sat.bodies import split_sat_bodies
+
         with open(self.sat_file, "r", encoding="utf-8", errors="ignore") as f:
-            # Parse header
-            self.header = self._parse_header(f)
-            logger.info(f"ACIS Version: {self.header.acis_version}")
+            bodies = split_sat_bodies(f)
 
-            # Parse entities
-            self._parse_entities(f)
+        if len(bodies) <= 1:
+            self._parse_text(bodies[0] if bodies else "")
+            logger.info(f"Parsed {len(self.entities)} entities")
+            return self.entities
 
-        logger.info(f"Parsed {len(self.entities)} entities")
+        # Several bodies: record numbers restart in each, so each is parsed on its own (in one table keyed on
+        # them, a later body's entities replaced an earlier one's). ``entities`` is the first body's.
+        self.body_parsers = []
+        for text in bodies:
+            sub = AcisSatParser(self.sat_file)
+            sub._parse_text(text)
+            self.body_parsers.append(sub)
+        self.header = self.body_parsers[0].header
+        self.entities = self.body_parsers[0].entities
+        n = sum(len(b.entities) for b in self.body_parsers)
+        logger.info(f"Parsed {n} entities in {len(bodies)} ACIS bodies")
         return self.entities
+
+    def _parse_text(self, text: str) -> None:
+        """Parse one body's text: its header, then its entities."""
+        f = io.StringIO(text)
+        self.header = self._parse_header(f)
+        logger.info(f"ACIS Version: {self.header.acis_version}")
+        self._parse_entities(f)
 
     def _parse_header(self, f: TextIO) -> AcisHeader:
         """Parse the SAT file header (first 3 lines)."""
@@ -888,9 +911,14 @@ class AcisSatParser:
         return self.entities.get(ref)
 
     def get_bodies(self) -> List[AcisBody]:
-        """Get all body entities."""
+        """Get all body entities (of every ACIS body, for a file holding several: resolve their references with
+        their own body's parser, :attr:`body_parsers`)."""
+        if self.body_parsers:
+            return [b for p in self.body_parsers for b in p.get_bodies()]
         return [e for e in self.entities.values() if isinstance(e, AcisBody)]
 
     def get_faces(self) -> List[AcisFace]:
-        """Get all face entities."""
+        """Get all face entities (of every ACIS body, as :meth:`get_bodies`)."""
+        if self.body_parsers:
+            return [fc for p in self.body_parsers for fc in p.get_faces()]
         return [e for e in self.entities.values() if isinstance(e, AcisFace)]

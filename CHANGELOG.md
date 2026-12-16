@@ -1,6 +1,34 @@
 # CHANGELOG
 
 
+## v0.203.4 (2026-12-16)
+
+### Bug Fixes
+
+- Read a SIN once for its GLB, from its record index when stored; route clash details by spec;
+  parity-check .gnx sources ([#681](https://github.com/Krande/adapy/pull/681),
+  [`61167f0`](https://github.com/Krande/adapy/commit/61167f012824c396062ed84f2a3614135259ed48))
+
+
+## v0.203.3 (2026-12-16)
+
+### Bug Fixes
+
+- Conversions that stopped on multi-part decks, skewed placements, B-spline sweeps, ACIS bodies,
+  offset beams, primitive clashes and empty models; less SIN and FE GLB memory
+  ([#676](https://github.com/Krande/adapy/pull/676),
+  [`01974ae`](https://github.com/Krande/adapy/commit/01974ae529d108405313875241e37bc12169b6ae))
+
+
+## v0.203.2 (2026-12-16)
+
+### Bug Fixes
+
+- Packaged test-run mark warnings; CLI HTTP client (ada files, build upload, viewer remote) on the
+  standard library ([#675](https://github.com/Krande/adapy/pull/675),
+  [`765ec25`](https://github.com/Krande/adapy/commit/765ec25ba888a95950461dc30e1c240a4aa0d49c))
+
+
 ## v0.203.1 (2026-12-15)
 
 ### Bug Fixes
