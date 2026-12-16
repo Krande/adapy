@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 14a5ade8d7909f0412cc51ead34b9a10d9c5ca57a31a3d4e5f906601c2316afc
-bundle-sha256 335f6a1500809e206e66034c04379ffd7099fce5eff8a351c2f57ebaf2276b50
+inputs-sha256 eece22f0e76b443c06a90662bbff8b9667bf02c5eef25efad14207cf84d60f08
+bundle-sha256 ed87bcc49155ebf6107f454923df16c2ba928c2dc787e46ffa9e6e13791c0a32
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.4
 pin:ADACPP_RENDER_REF e4e732e13061a445932a4c5b902a1f8b98fc0b6e
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -826,8 +826,8 @@ src/frontend/src/plugins/pluginSimulations.ts 6864fa7fe3d17ac5a981588261bfa41b86
 src/frontend/src/plugins/pluginTimeline.ts 321a5f5dfa9818b23500a03d1a2495e33131f24a
 src/frontend/src/plugins/pluginUiStore.ts 964311171a9ea8c32114d52b7f901abc2c24f16b
 src/frontend/src/plugins/propertyProviders.ts 0b4cd1fcadaef8183cf2ef30d3b35025914822dd
-src/frontend/src/plugins/registry.generated.css 4adfa3142ada6cbc6a4260066f412fcee8cfd742
-src/frontend/src/plugins/registry.generated.ts 8ed1c7d10dc810f89fafc4c45f76d04826c9c93b
+src/frontend/src/plugins/registry.generated.css 65b0f00a8c6dd85ec7550f5e38bd7d4679f56066
+src/frontend/src/plugins/registry.generated.ts a16322ca6cc5ded5f53b9333634397e460569d5e
 src/frontend/src/plugins/registry.ts 8e3da207f1a1b6d181bfe484d2dd085dde4ace1f
 src/frontend/src/plugins/registryTypes/playback.ts 3971fca8b3a69ab0b9d4e0b5055d0240a2fff3c0
 src/frontend/src/plugins/registryTypes/scene.ts ae5dea8afa772897d36aeacda821440bf716e930
