@@ -271,6 +271,13 @@ class MeshConfig:
         None,
         "conformally fill remaining non-sweepable cells with pyramid and tet elements in the final pass",
     )
+    even_caps: bool = _f(
+        True,
+        None,
+        "raise one seed of a cap whose boundary count is odd (no all-quad mesh exists) when that leaves fewer odd caps",
+    )
+    even_caps_min: int = _f(8, None, "caps with this many boundary intervals or fewer keep an odd count")
+    even_caps_max_added: int = _f(48, None, "largest number of intervals one parity change may add over all edges")
     close_gap: bool = _f(True, "TOPO_CLOSE_GAP")
     side_stack: bool = _f(True, "TOPO_SIDE_STACK")
     refine_cuts: bool = _f(True, "TOPO_REFINE_CUTS", "turn mesher refusals into cut proposals")

@@ -804,10 +804,129 @@ class Mesher:
             self.nl[v] = total(tp.rails[0])
         self._build_eparam()
 
+    def _even_caps(self):
+        """Make the boundary seed count of the caps even where a single extra interval does it.
+
+        A region has an all-quad mesh only when its boundary has an even number of intervals; a cap with
+        an odd count is left with triangles (wedge columns) by any recombination. The balanced seeds are
+        taken as they are; for a cap with an odd count one of its edges gets one more interval, the
+        equalities of the sweep (rails, storeys, side faces: bottom chain = top chain) are restored by
+        raising the other chains, and the change is kept when fewer caps are odd afterwards. Small caps
+        (``even_caps_min`` intervals or fewer, e.g. a triangle with one interval per edge) are not
+        targets: one wedge column is the better mesh there. The result is reported in ``parity_info``."""
+        vt = self.vt
+        ndiv = self.ndiv
+        min_nb = int(getattr(self.opts, "even_caps_min", 8))
+        max_added = int(getattr(self.opts, "even_caps_max_added", 48))
+        cons: list[tuple[tuple, tuple]] = []
+        for v, tp in self.tps.items():
+            rails = [tuple(int(e) for e in r) for r in tp.rails]
+            for r in rails[1:]:
+                cons.append((rails[0], r))
+            for r1, r2 in list(tp.rail_pairs) + list(tp.inner_pairs) + list(self.extra_pairs.get(v, ())):
+                cons.append((tuple(int(e) for e in r1), tuple(int(e) for e in r2)))
+            for ch in tp.sides.values():
+                cons.append((tuple(int(e) for e, _ in ch[0]), tuple(int(e) for e, _ in ch[2])))
+        # (a constraint the balance left open is not this pass's to close; one chain inside the other cannot move)
+        cons = [
+            (a, b)
+            for a, b in dict.fromkeys(cons)
+            if a and b and sum(ndiv[e] for e in a) == sum(ndiv[e] for e in b) and not (set(a) & set(b))
+        ]
+        by_edge = defaultdict(list)
+        for i, (a, b) in enumerate(cons):
+            for e in set(a) | set(b):
+                by_edge[e].append(i)
+        faces: dict[int, list[int]] = {}
+        for tp in self.tps.values():
+            for f in tp.bottom + tp.top:
+                rf = vt.vf_face[f]
+                if rf not in faces:
+                    faces[rf] = [int(e) for loop in vt.loops[rf] for e, _ in loop]
+        by_edge_f = defaultdict(set)
+        for rf, es in faces.items():
+            for e in es:
+                by_edge_f[e].add(rf)
+        ve_len = vt.ve_len
+
+        def weight(e, n):  # (the edge whose intervals are longest takes the extra one)
+            return float(ve_len[e]) / n
+
+        def trial(e0):
+            nd = {e0: ndiv[e0] + 1}
+            work = list(by_edge[e0])
+            steps = 0
+            while work:
+                a, b = cons[work.pop()]
+                ta = sum(nd.get(e, ndiv[e]) for e in a)
+                tb = sum(nd.get(e, ndiv[e]) for e in b)
+                if ta == tb:
+                    continue
+                dst = b if ta > tb else a
+                for _ in range(abs(ta - tb)):
+                    e = max(dst, key=lambda x: weight(x, nd.get(x, ndiv[x])))
+                    nd[e] = nd.get(e, ndiv[e]) + 1
+                    work.extend(by_edge[e])
+                steps += 1
+                if steps > 4000 or sum(n - ndiv[e] for e, n in nd.items()) > max_added:
+                    return None
+            return nd
+
+        def is_odd(rf, nd=None):
+            if nd is None:
+                return sum(ndiv[e] for e in faces[rf]) % 2 == 1
+            return sum(nd.get(e, ndiv[e]) for e in faces[rf]) % 2 == 1
+
+        odd = {rf for rf in faces if is_odd(rf)}
+        info = {"odd_before": len(odd), "raised": 0, "intervals_added": 0}
+        skip: set[int] = set()
+        while True:
+            targets = sorted(
+                (rf for rf in odd if rf not in skip and len(faces[rf]) and sum(ndiv[e] for e in faces[rf]) > min_nb),
+                key=lambda rf: (-sum(ndiv[e] for e in faces[rf]), rf),
+            )
+            if not targets:
+                break
+            rf = targets[0]
+            best = None
+            cands = sorted(set(faces[rf]), key=lambda e: (-weight(e, ndiv[e]), e))
+            for e0 in cands[:12]:
+                if vt.ve_a[e0] == vt.ve_b[e0]:
+                    continue  # (a closed edge: a full circle keeps its count)
+                nd = trial(e0)
+                if nd is None:
+                    continue
+                touched = set().union(*(by_edge_f[e] for e in nd))
+                now_odd = {x for x in touched if is_odd(x, nd)}
+                gain = len(odd & touched) - len(now_odd)
+                # (a small cap turned odd costs one wedge column; a large one is what this pass removes)
+                big_new = sum(1 for x in now_odd - odd if sum(nd.get(e, ndiv[e]) for e in faces[x]) > min_nb)
+                added = sum(n - ndiv[e] for e, n in nd.items())
+                if gain <= 0 or rf in now_odd:
+                    continue
+                key = (big_new, -gain, added)
+                if best is None or key < best[0]:
+                    best = (key, nd, touched, now_odd)
+            if best is None:
+                skip.add(rf)
+                continue
+            _, nd, touched, now_odd = best
+            info["raised"] += 1
+            info["intervals_added"] += sum(n - ndiv[e] for e, n in nd.items())
+            ndiv.update(nd)
+            odd = (odd - touched) | now_odd
+        info["odd_after"] = len(odd)
+        info["odd_large_after"] = sum(1 for rf in odd if sum(ndiv[e] for e in faces[rf]) > min_nb)
+        self.parity_info = info
+        for v, tp in self.tps.items():
+            self.nl[v] = sum(ndiv[e] for e in tp.rails[0])
+
     def _build_eparam(self):
         # a single cap edge facing a chain of several edges across a side face takes the chain's vertices as
         # seed breakpoints (slid onto it), so the side face's columns stay close to the sweep direction
         vt = self.vt
+        if getattr(self.opts, "even_caps", True):
+            self._even_caps()
         self.eparam = {}
         for v, tp in self.tps.items():
             for ch in tp.sides.values():
@@ -1201,8 +1320,10 @@ class Mesher:
             gmsh.option.setNumber("Mesh.Smoothing", int(bool(self.opts.cap_smoothing)))
             try:
                 gmsh.model.mesh.generate(2)
-            except Exception:  # (the recombination failed: gmsh's simple one; algorithm mesh.cap.recombine_fallback)
+            except Exception as exc:  # (the recombination failed: gmsh's simple one; algorithm mesh.cap.recombine_fallback)
                 self.recombine_fallbacks += 1
+                self._dbg_fb = getattr(self, "_dbg_fb", [])
+                self._dbg_fb.append((n_bseg, [n - 1 for _, n in trans], str(exc)[:200], gmsh.logger.getLastError()))
                 gmsh.model.mesh.clear()
                 gmsh.option.setNumber("Mesh.RecombinationAlgorithm", 1)
                 gmsh.model.mesh.generate(2)
@@ -1310,6 +1431,8 @@ class Mesher:
     def sweep(self, v, flip=False, sj_gate: float | None = None):
         vt, tp, N = self.vt, self.tps[v], self.N
         min_sj = float(self.opts.min_scaled_jacobian if sj_gate is None else sj_gate)
+        # (this attempt's own finding: a sharp corner seen on an earlier cell must not steer this cell's retries)
+        self.last_sharp = False
         nl = self.nl[v]
         if any(sum(self.ndiv[e] for e in r) != nl for r in tp.rails):
             raise RuntimeError("layer counts differ between the cell's rails")
