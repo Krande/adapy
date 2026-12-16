@@ -1,0 +1,17 @@
+{
+  "name": "@adapy-plugins/element-demo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Example element: a selection-count chip over the 3D view that reads only the core state surface (@/viewer-core/state). Dormant unless enabled (?plugins=element-demo).",
+  "main": "./src/register.tsx",
+  "module": "./src/register.tsx",
+  "types": "./src/register.tsx",
+  "exports": {
+    ".": {
+      "types": "./src/register.tsx",
+      "import": "./src/register.tsx"
+    },
+    "./manifest": "./plugin.manifest.json"
+  }
+}

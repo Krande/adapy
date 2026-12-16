@@ -7,6 +7,7 @@ import {useLineageStore} from './lineageStore';
 import {loadedSourceGroups, useModelSessionStore} from './modelSession';
 import {noteSceneContent, setSceneOffset, useSceneFrameStore, type SceneOffset} from './sceneFrameStore';
 import {setSourceExtension} from './sourceExtensions';
+import {emitCoreEvent} from '@/coreState/events';
 
 export interface ModelState {
     modelUrl: string | null;
@@ -247,6 +248,15 @@ useModelState.subscribe((s, prev) => {
     // source leaving, by whatever route, releases it.
     if (s.loadedSourceNames !== prev.loadedSourceNames && (s.loadedSourceNames.size > 0) !== (prev.loadedSourceNames.size > 0)) {
         noteSceneContent(s.loadedSourceNames.size > 0);
+    }
+    // `model.loaded` (@/viewer-core/state): every load path -- a replace, an overlay, a viewport
+    // that holds its models itself -- ends by adding the source's name here, so this is the one
+    // place that sees them all. Once per name that joins the set.
+    if (s.loadedSourceNames !== prev.loadedSourceNames) {
+        const count = s.loadedSourceNames.size;
+        for (const name of s.loadedSourceNames) {
+            if (!prev.loadedSourceNames.has(name)) emitCoreEvent('model.loaded', {sourceName: name, count});
+        }
     }
 });
 

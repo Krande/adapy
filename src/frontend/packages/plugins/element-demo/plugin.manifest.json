@@ -1,0 +1,10 @@
+{
+  "id": "element-demo",
+  "version": "0.1.0",
+  "coreApiRange": ">=1.50 <2.0",
+  "schemaVersion": 1,
+  "frontend": "@adapy-plugins/element-demo",
+  "backend": null,
+  "slots": ["viewportOverlays"],
+  "sidecarPrefix": "element-demo"
+}

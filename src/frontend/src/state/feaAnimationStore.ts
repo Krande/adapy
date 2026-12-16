@@ -1,5 +1,7 @@
 import {create} from "zustand";
 
+import {emitCoreEvent} from "@/coreState/events";
+
 import type * as THREE from "three";
 import type {FeaManifest} from "@/services/viewerApi";
 import type {PreloadProgress} from "@/utils/scene/fea/streaming/prefetch";
@@ -436,3 +438,11 @@ export const useFeaAnimationStore = create<FeaAnimationState>((set) => ({
             autoRange: null,
         })),
 }));
+
+// `result.step` (@/viewer-core/state): the step slider, play, step back / forward, a pop-out's
+// controls and a newly applied field all end in `stepIndex` (and its field) here.
+useFeaAnimationStore.subscribe((s, prev) => {
+    if (!s.sessionActive) return;
+    if (s.stepIndex === prev.stepIndex && s.fieldName === prev.fieldName && s.sourceName === prev.sourceName && s.sessionActive === prev.sessionActive) return;
+    emitCoreEvent("result.step", {sourceName: s.sourceName, fieldName: s.fieldName, stepIndex: s.stepIndex, stepCount: s.nSteps});
+});

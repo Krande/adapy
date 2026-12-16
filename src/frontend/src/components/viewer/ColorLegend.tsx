@@ -1,9 +1,9 @@
 import React, {useMemo, useState} from "react";
 
-import {useColorStore} from "@/state/colorLegendStore";
-import {usePluginColorScaleStore} from "@/state/pluginColorScaleStore";
+// Reads the result and the legend through the core state surface (`@/viewer-core/state`) only,
+// no raw store: the proof that a core element needs none (see docs/CORE_STATE.md).
+import {useResult} from "@/viewer-core/state";
 import {cssScaleColor, type ColorScale} from "@/utils/colorScale";
-import {useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {getColormap} from "@/utils/scene/fea/colormaps";
 import {
     bandedColormap,
@@ -48,27 +48,22 @@ const ColorLegend: React.FC<ColorLegendProps> = ({placement = "overlay"}) => {
     // top button row). Other phone legends start as a one-line strip; desktop is
     // unchanged.
     const [expanded, setExpanded] = useState(false);
-    const {min, max, step, colorPalette, showLegend} = useColorStore();
-    const pluginScale = usePluginColorScaleStore((s) => s.scale);
+    const result = useResult();
+    const {min, max, tickCount: step, palette: colorPalette, visible: showLegend, pluginScale} = result.legend;
     const {
-        sessionActive,
+        active: sessionActive,
         manifest,
-        fieldName,
+        field,
         reduction,
         stepIndex,
-        resultColorsVisible,
+        colorsVisible: resultColorsVisible,
         layer,
         ipReduction,
         colormap,
         contour,
-        legendScopeLabel,
-        resultPointMarkersVisible,
-    } = useFeaAnimationStore();
-
-    const field = useMemo(
-        () => manifest?.fields.find((candidate) => candidate.name_canonical === fieldName) ?? null,
-        [manifest, fieldName],
-    );
+        scopeLabel: legendScopeLabel,
+        pointMarkersVisible: resultPointMarkersVisible,
+    } = result;
     // A model property (thickness, material, section) is drawn in its own
     // scheme, not the result colormap - see propertyColors.ts - and the legend
     // follows the painter: its own colours, no bands, no pinned range, no case.

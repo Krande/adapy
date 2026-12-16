@@ -17,7 +17,7 @@ import {getViewerRuntime} from "@/state/viewerRuntime";
 import {VIEWPORT_INPUT_ATTR} from "@/viewport/input";
 
 import {CommandGlyph, ViewIcon} from "./commandIcons";
-import {commandChord, getCommand, listCommands, runCommand, type RegisteredCommand} from "./commands";
+import {commandChord, getCommand, listCommands, runCommand, runListedCommand, type RegisteredCommand} from "./commands";
 import {selectionCount} from "./coreCommands";
 import {
   MARKING_RADIUS_PX,
@@ -274,8 +274,11 @@ const LIST_ROW_PX = 26;
 
 /** Run a command offered now: a registered one through `runCommand`, core's panel and mode commands directly. */
 function runSlot(id: string, byId: ReadonlyMap<string, RegisteredCommand>): void {
-  if (getCommand(id)) runCommand(id);
-  else byId.get(id)?.run();
+  if (getCommand(id)) runCommand(id, {source: "radial"});
+  else {
+    const c = byId.get(id);
+    if (c) runListedCommand(c, "radial");
+  }
 }
 
 /**

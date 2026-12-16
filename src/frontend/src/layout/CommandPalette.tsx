@@ -12,16 +12,16 @@ import {activeUiShellId, activeUiShellVersion, getUiShell, subscribeActiveUiShel
 import {
   commandChord,
   commandsVersion,
-  getCommand,
   listCommands,
   commandRank,
   matchCommand,
   registerCommand,
-  runCommand,
+  runListedCommand,
   subscribeCommands,
   unregisterCommand,
   type RegisteredCommand,
 } from "./commands";
+import type {CommandSource} from "@/coreState/events";
 import {installShortcutDispatcher} from "./shortcutDispatch";
 import {bindCoreShortcuts, coreShortcutKeys} from "./shortcuts";
 import {isPanelOpen, toggle} from "./reveal";
@@ -67,9 +67,8 @@ function useCommands(): RegisteredCommand[] {
 }
 
 /** Run one command, registered or core's (a panel's or a mode's). */
-function run(c: RegisteredCommand): void {
-  if (getCommand(c.id)) runCommand(c.id);
-  else c.run();
+function run(c: RegisteredCommand, source: CommandSource = "palette"): void {
+  runListedCommand(c, source);
 }
 
 /** Draws the palette while it is open. Core mounts one under its root (`CorePaletteHost`); a shell mounts none of its own. */
@@ -412,7 +411,7 @@ export function MenuList({
               onClick={() => {
                 if (why !== null) return;
                 close();
-                if (c) run(c);
+                if (c) run(c, "menu");
                 else own!.run();
               }}
             >

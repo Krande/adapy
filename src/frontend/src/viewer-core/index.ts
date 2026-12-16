@@ -33,6 +33,10 @@
 //   `@/viewer-core/plugins`  the slot HOSTS a shell mounts so OTHER plugins'
 //                            panels appear in its chrome. Separate because the
 //                            plugin context pulls in the FEA streaming module.
+//   `@/viewer-core/state`    read-only snapshots of the core state (selection,
+//                            models, visibility, tool, section, result, scope)
+//                            and the core event bus -- what an element reads
+//                            instead of core's raw stores.
 //   `@/viewer-core/layout`   core's panel contents (each panel without its
 //                            classic frame), the shared panel chrome, and the
 //                            layout host. Separate because the contents are
@@ -923,7 +927,15 @@
 //          it keeps today's `adapy-default`-only behaviour.
 //   1.49.0 Registry ownership (see PLUGIN_API_VERSION's 1.49.0 note): commands, viewport HUDs and
 //          job finishers stay with the owner that registered them.
-export const VIEWER_CORE_API_VERSION = "1.49.0";
+//   1.50.0 The `@/viewer-core/state` entry: read-only snapshots of the core state, one per topic
+//          (`useSelection`, `useModels`, `useVisibility`, `useActiveTool`, `useSection`,
+//          `useResult`, `useScope`, and the matching `get*` getters), the typed event bus
+//          (`events.on` / `off` / `once`: `selection.changed`, `model.loaded`,
+//          `visibility.changed`, `tool.changed`, `measure.completed`, `section.changed`,
+//          `result.step`, `element.placed` -- declared, not yet emitted -- and `command.ran`), and
+//          `core`, all of it on one object. `runCommand` takes an optional `{source}`, which
+//          `command.ran` reports. Additive. See docs/CORE_STATE.md.
+export const VIEWER_CORE_API_VERSION = "1.50.0";
 
 // ---------------------------------------------------------------------------
 // Plugin declaration. `registerPlugin` is how a package announces itself —

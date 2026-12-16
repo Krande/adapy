@@ -65,3 +65,4 @@ adacpp-src/
 src/frontend/packages/plugins/*
 !src/frontend/packages/plugins/demo/
 !src/frontend/packages/plugins/ui-alt/
+!src/frontend/packages/plugins/element-demo/

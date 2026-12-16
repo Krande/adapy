@@ -44,6 +44,7 @@ Four entry points, split by **dependency weight**:
 | `@/viewer-core/app` | `AdaViewerProvider`, stores/refs, `viewerApi`, `runtime`, scope, theme, `requestRender`, file classification, `ErrorBoundary`, `UiShellSwitcher` | Touches the DOM / creates stores at import. |
 | `@/viewer-core/scene` | `CanvasWrapper`, `useUrlParamLoad`, load/unload handlers, FEA mesh + selection, camera / visibility ops, `ResizableTreeView`, `ColorLegend` | Pulls the 3D + FEA-streaming code; a canvas-less shell profile (`/convert`, `/admin`) must be able to skip it. |
 | `@/viewer-core/plugins` | `PluginPanelRegion`, `PluginTopBarButtons`, `PluginColorFields`, `makePluginContext`, slot getters, sidecar loaders | Only a shell needs these — they let *other* plugins' panels appear in its chrome. The plugin context pulls the FEA module. |
+| `@/viewer-core/state` | Read-only snapshots of the core state (`useSelection`, `useModels`, `useVisibility`, `useActiveTool`, `useSection`, `useResult`, `useScope` and their getters) and the core event bus (`events.on/off/once`). See [CORE_STATE.md](CORE_STATE.md). | What an element reads instead of core's raw stores; reads the stores, so not dependency-free. |
 
 `VIEWER_CORE_API_VERSION` is bumped on a breaking change to anything exported
 from those four, the same way `PLUGIN_API_VERSION` covers the slot interfaces. A

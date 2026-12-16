@@ -21,7 +21,7 @@ import {useVisibilityStore} from "@/state/visibilityStore";
 
 import {MenuList, type MenuItemDef} from "./CommandPalette";
 import {CommandGlyph, CustomiseIcon} from "./commandIcons";
-import {commandChord, commandsVersion, getCommand, inActiveMode, listCommands, matchCommand, runCommand, subscribeCommands, type RegisteredCommand} from "./commands";
+import {commandChord, commandsVersion, getCommand, inActiveMode, listCommands, matchCommand, runCommand, runListedCommand, subscribeCommands, type RegisteredCommand} from "./commands";
 import {layoutStore} from "./layoutStore";
 import {isPanelOpen, toggle} from "./reveal";
 import {shellModesVersion, subscribeShellModes} from "./shellModes";
@@ -153,8 +153,8 @@ function useToolStates(
 
 /** Run a command offered now: a registered one through `runCommand`, core's panel and mode commands directly. */
 function runTool(c: RegisteredCommand): void {
-  if (getCommand(c.id)) runCommand(c.id);
-  else if (!safe(c.disabledReason, null)) c.run();
+  if (getCommand(c.id)) runCommand(c.id, {source: "rail"});
+  else if (!safe(c.disabledReason, null)) runListedCommand({id: c.id, run: () => c.run()}, "rail");
 }
 
 const RAIL =

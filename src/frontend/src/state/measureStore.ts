@@ -4,6 +4,8 @@
 // three.js. Measurements are no part of the undo history and never touch the selection.
 import {create} from "zustand";
 
+import {emitCoreEvent} from "@/coreState/events";
+
 import type {Vec3} from "@/utils/measure/measureMath";
 import type {SnapKind, SnapResult} from "@/utils/measure/snap";
 
@@ -113,3 +115,27 @@ export function clearMeasurements(): void {
     if (!s.measurements.length && !s.pending.length && !s.hover) return;
     useMeasureStore.setState({measurements: [], pending: [], hover: null, notice: null});
 }
+
+/** The tool in hand as the core state names it (`useActiveTool().id`): "select" while no measure
+ *  tool is, else "measure.<tool>". */
+export function activeToolIdOf(tool: MeasureTool | null): string {
+    return tool ? `measure.${tool}` : "select";
+}
+
+// `tool.changed` and `measure.completed` (@/viewer-core/state), from the state itself: the Measure
+// tab, a command, a key or a pop-out all end here.
+useMeasureStore.subscribe((s, prev) => {
+    if (s.tool !== prev.tool) emitCoreEvent("tool.changed", {id: activeToolIdOf(s.tool), previous: activeToolIdOf(prev.tool)});
+    if (s.measurements !== prev.measurements && s.measurements.length) {
+        // Ids only grow: a measurement newer than every one before is a finished one.
+        const seen = prev.measurements.reduce((max, m) => Math.max(max, m.id), 0);
+        for (const m of s.measurements) {
+            if (m.id <= seen) continue;
+            emitCoreEvent("measure.completed", () => ({
+                id: m.id,
+                tool: m.tool,
+                points: m.points.map((p) => [p.model[0], p.model[1], p.model[2]] as const),
+            }));
+        }
+    }
+});

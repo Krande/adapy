@@ -889,7 +889,10 @@ export type { SelectedObjectBox } from "@/viewport/api/viewportApi";
 //          re-installed). `registerJobFinisher(kind, fn, owner?)` takes an owner for that; one
 //          registered without an owner is replaced by nothing. A plugin that needs to know asks
 //          for the return value (`undefined` on an older core).
-export const PLUGIN_API_VERSION = "1.49.0";
+//   1.50.0 Kept in step with VIEWER_CORE_API_VERSION 1.50.0: the `@/viewer-core/state` entry
+//          (read-only core state snapshots and the core event bus). A plugin that reads the state
+//          or listens to `command.ran` declares `coreApiRange: ">=1.50 <2.0"`.
+export const PLUGIN_API_VERSION = "1.50.0";
 
 /** What the Simulations panel writes on a run's open-result button. */
 export function openResultButtonLabel(

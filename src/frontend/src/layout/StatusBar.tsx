@@ -11,13 +11,13 @@ import React from "react";
 import {runtime} from "@/runtime/config";
 import {hasEmbeddedDoc, useCellBuilderStore} from "@/state/cellBuilderStore";
 import {useModelState} from "@/state/modelState";
-import {useSelectionCount} from "@/viewport/api/useViewportSelection";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 import {useWebsocketStatusStore} from "@/state/websocketStatusStore";
 import {useFeedbackConfig} from "@/utils/feedback/draftStore";
 import {useRecording} from "@/utils/feedback/recordingState";
 
 import {openCoreDialog} from "./coreDialogs";
+import {SelectionStatusItem} from "./SelectionStatusItem";
 
 import {useShellMode} from "./ShellModeSwitcher";
 import {SHELL_BAR, isCoreStatusItem, type CoreStatusItemId, type StatusBarItem, type StatusItemSpec} from "./statusItems";
@@ -55,10 +55,8 @@ const ModelsItem: React.FC = () => {
   return <StatusItem>{plural(models, "model")} loaded</StatusItem>;
 };
 
-const SelectionItem: React.FC = () => {
-  const selected = useSelectionCount();
-  return <StatusItem>{selected ? `${plural(selected, "object")} selected` : "Nothing selected"}</StatusItem>;
-};
+// Reads the selection through `@/viewer-core/state` only (`./SelectionStatusItem`).
+const SelectionItem: React.FC = () => <SelectionStatusItem frame={StatusItem} />;
 
 const ModeItem: React.FC = () => {
   const {modes, active} = useShellMode();

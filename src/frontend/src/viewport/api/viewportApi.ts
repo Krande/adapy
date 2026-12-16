@@ -9,6 +9,7 @@
 import type {ViewportResults} from "./resultLayer";
 import type {BeginFrameCapture} from "./frameCapture";
 import {type CameraView} from "@/layout/coreCommandIds";
+import {emitCoreEvent, onCoreEventDemand} from "@/coreState/events";
 import type {BillboardLayer, Point3} from "./billboards";
 import type {OverlayLayer} from "./overlayLayer";
 import type {ImageLayer} from "./imageLayer";
@@ -315,6 +316,17 @@ export function setActiveViewport(viewport: ViewportApi): () => void {
         listeners.forEach((l) => l());
     };
 }
+
+// `selection.changed` (@/viewer-core/state): the one place every selection change passes --
+// whichever viewport is on screen, whatever changed it (a click, the tree, a box, a command, undo).
+// A viewport taking another's place changes the selection on screen too. Attached only while
+// someone listens, so a viewport's selection carries no listener of ours otherwise.
+const emitSelectionChanged = (): void =>
+    emitCoreEvent("selection.changed", () => {
+        const count = active?.selectionCount?.() ?? 0;
+        return {count, primary: count ? (active?.selection?.()[0] ?? null) : null};
+    });
+onCoreEventDemand("selection.changed", () => subscribeSelection(emitSelectionChanged));
 
 /** Called whenever the viewport on screen changes. Returns the unsubscribe function. */
 export function onActiveViewportChange(listener: () => void): () => void {

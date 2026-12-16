@@ -17,6 +17,7 @@ import { isPanelOpen, revealPanel, toggle as togglePanel } from "./reveal";
 import { isGateOpen, noteGatedRegistration, subscribePluginAccess } from "@/plugins/pluginAccess";
 import { setPanelActionCommandSink } from "./cleanPanels";
 import { coreShortcutKeys, registerShortcut, registerShortcutSource, shortcutOverrides, unregisterShortcut, type ShortcutKeys } from "./shortcuts";
+import { emitCoreEvent, type CommandSource } from "@/coreState/events";
 
 export interface CommandSpec {
   /** Unique, e.g. `"my-shell:file.open"`. A later registration under the same id replaces it. */
@@ -120,7 +121,7 @@ export function registerCommand(spec: CommandSpec, owner: string): boolean {
   if (spec.keys) {
     const when = () => gateOpen(spec) && inActiveMode(spec) && (!spec.when || spec.when());
     registerShortcut(
-      { id: `cmd:${spec.id}`, keys: spec.keys, label: spec.label, group: spec.group, run: () => void runCommand(spec.id), when },
+      { id: `cmd:${spec.id}`, keys: spec.keys, label: spec.label, group: spec.group, run: () => void runCommand(spec.id, { source: "shortcut" }), when },
       owner,
     );
   }
@@ -229,19 +230,44 @@ export function commandsOwnedBy(owner: string): RegisteredCommand[] {
   return [..._commands.values()].filter((c) => c.owner === owner);
 }
 
-/** Run a registered command when it is offered and runnable. False otherwise (or when it threw). */
-export function runCommand(id: string): boolean {
+export interface RunCommandOptions {
+  /** Where it was run from, as `command.ran` reports it (`@/viewer-core/state`). Default "api". */
+  source?: CommandSource;
+}
+
+/** Run a registered command when it is offered and runnable. False otherwise (or when it threw).
+ *  A run that went through emits `command.ran` with `opts.source`. */
+export function runCommand(id: string, opts?: RunCommandOptions): boolean {
   const c = _commands.get(id);
   if (!c || !gateOpen(c)) return false;
   try {
     if (c.when && !c.when()) return false;
     if (c.disabledReason?.()) return false;
     c.run();
-    return true;
   } catch (err) {
     console.error(`[layout] command "${id}" threw`, err);
     return false;
   }
+  emitCoreEvent("command.ran", { id, source: opts?.source ?? "api" });
+  return true;
+}
+
+/**
+ * Run a command a list offered (the palette, a menu, the tool rail, the marking menu): a registered
+ * one through `runCommand`, core's panel and mode commands (listed, never registered) directly.
+ * Either way `command.ran` reports it, from `source`. False when it was not runnable or threw.
+ */
+export function runListedCommand(c: Pick<CommandSpec, "id" | "run" | "disabledReason">, source: CommandSource): boolean {
+  if (_commands.has(c.id)) return runCommand(c.id, { source });
+  try {
+    if (c.disabledReason?.()) return false;
+    c.run();
+  } catch (err) {
+    console.error(`[layout] command "${c.id}" threw`, err);
+    return false;
+  }
+  emitCoreEvent("command.ran", { id: c.id, source });
+  return true;
 }
 
 /** Ranks `label` for a palette query: lower is better, null when it does not match. */
@@ -304,11 +330,11 @@ registerShortcutSource(() => {
     const id = sid.slice(4);
     const own = _commands.get(id);
     if (own) {
-      out.push({ id: sid, keys: chord, label: own.label, group: own.group, owner: own.owner, run: () => runCommand(id), when: own.when });
+      out.push({ id: sid, keys: chord, label: own.label, group: own.group, owner: own.owner, run: () => runCommand(id, { source: "shortcut" }), when: own.when });
       continue;
     }
     const core = coreCommands(togglePanel, isPanelOpen).find((c) => c.id === id);
-    if (core) out.push({ id: sid, keys: chord, label: core.label, group: core.group, owner: core.owner, run: () => core.run(), when: core.when });
+    if (core) out.push({ id: sid, keys: chord, label: core.label, group: core.group, owner: core.owner, run: () => void runListedCommand(core, "shortcut"), when: core.when });
   }
   return out;
 });

@@ -1,6 +1,8 @@
 // No three.js in this module or what it imports: both viewports read the planes from here.
 import {create} from "zustand";
 
+import {emitCoreEvent} from "@/coreState/events";
+
 import type {ViewerActionKind} from "./viewerHistoryStore";
 import {activeViewport} from "@/viewport/api/viewportApi";
 import {recordViewerAction} from "@/utils/scene/viewerHistory";
@@ -112,3 +114,14 @@ export const useSectionStore = create<SectionState>((set) => ({
     setCapColor: (capColor) => set({capColor}),
     clearAll: () => recorded("plane-clear", () => set({planes: [], activeId: null})),
 }));
+
+// `section.changed` (@/viewer-core/state): every add, remove, move (each step of a gizmo drag),
+// flip, switch and change of the active plane, from any shell, key or undo.
+useSectionStore.subscribe((s, prev) => {
+    if (s.planes === prev.planes && s.activeId === prev.activeId) return;
+    emitCoreEvent("section.changed", () => ({
+        count: s.planes.length,
+        enabled: s.planes.filter((p) => p.enabled).length,
+        activeId: s.activeId,
+    }));
+});
