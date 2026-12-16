@@ -19,6 +19,8 @@ streaming path on the large reference assembly (same products, placements, trian
 
 from __future__ import annotations
 
+import functools
+import itertools
 import pathlib
 from typing import TYPE_CHECKING
 
@@ -36,16 +38,49 @@ if TYPE_CHECKING:
 _NATIVE_DEFAULT_TRACK = "libtess2"
 
 
+# The first adacpp whose native STEP reader resolves a CONVERSION_BASED_UNIT length unit itself
+# (adacpp#113): from here on the kernel is the one source of truth for the file's length unit.
+_NATIVE_LENGTH_UNITS_MIN = (0, 58, 5)
+
+
 class NativeStepUnitUnsupported(RuntimeError):
-    """The file's length unit is one adacpp's native STEP->GLB does not convert to metres."""
+    """The file's length unit is one this adacpp's native STEP->GLB does not convert to metres."""
+
+
+@functools.lru_cache(maxsize=1)
+def _native_resolves_conversion_based_units() -> bool:
+    """True when the installed adacpp converts every declared length unit to metres itself.
+
+    adapy's own environments (pixi.toml) and the browser's wasm base image both pin ada-cpp
+    >= 0.58.5, so there this is always True and nothing is pre-scanned. It stays a check, not an
+    assumption, because adapy can still be installed next to an older ada-cpp (its packages do not
+    pin a kernel floor), and that kernel would silently write an inch file 25.4x too small. A
+    version that cannot be read (a source build without package metadata) is trusted."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        raw = version("ada-cpp")
+    except PackageNotFoundError:
+        return True
+    parts = []
+    for piece in raw.split(".")[:3]:
+        digits = "".join(itertools.takewhile(str.isdigit, piece))
+        if not digits:
+            break
+        parts.append(int(digits))
+    if not parts:
+        return True
+    return tuple(parts) >= _NATIVE_LENGTH_UNITS_MIN
 
 
 def _refuse_conversion_based_length_unit(step_path) -> None:
-    """adacpp's native STEP->GLB scales by the file's SI length unit only: a
+    """Before adacpp 0.58.5 the native STEP->GLB scaled by the file's SI length unit only: a
     ``CONVERSION_BASED_UNIT`` length (inch, foot, a named millimetre defined through a
-    ``LENGTH_MEASURE_WITH_UNIT``) is ignored or mis-read, so the GLB comes out in the wrong
-    size (glTF is metres). Refuse such a file so the callers' fallbacks (the streaming
-    pipeline, the OCAF reader) convert it -- they read the unit correctly."""
+    ``LENGTH_MEASURE_WITH_UNIT``) was ignored or mis-read, so the GLB came out in the wrong
+    size (glTF is metres). With such a kernel, refuse the file so the callers' fallbacks (the
+    streaming pipeline, the OCAF reader) convert it. With 0.58.5 or later this does nothing."""
+    if _native_resolves_conversion_based_units():
+        return
     from ada.cadit.step.read.stream_reader import (
         detect_step_length_unit_scale,
         step_length_unit_is_conversion_based,
@@ -110,7 +145,8 @@ def native_step_to_glb(
     Explicit ``deflection`` / ``angular_deg`` / ``pipeline`` arguments win over it.
 
     Raises :class:`NativeStepUnitUnsupported` for a file whose length unit is a
-    ``CONVERSION_BASED_UNIT``, which the native writer would not scale to metres.
+    ``CONVERSION_BASED_UNIT`` when the installed adacpp predates 0.58.5 (adacpp#113) and so
+    would not scale it to metres; from 0.58.5 the kernel reads every length unit itself.
     """
     import adacpp
 

@@ -188,31 +188,79 @@ def _glb_bounds(glb: bytes, tmp_path) -> np.ndarray:
 
 @pytest.mark.parametrize("unit", ["m", "mm", "inch"])
 def test_glb_conversions_in_metres(unit_files, unit, tmp_path):
-    """The worker's and the browser's STEP->GLB stay in metres for every declared unit -- the
-    adacpp native writer refuses a CONVERSION_BASED_UNIT length (it would not scale it) and
-    the conversion falls back to the streaming pipeline."""
+    """The worker's and the browser's STEP->GLB stay in metres for every declared unit -- with
+    adacpp >= 0.58.5 the native writer resolves a CONVERSION_BASED_UNIT itself (adacpp#113), so
+    its own GLB is in metres and nothing falls back."""
     pytest.importorskip("adacpp")
     import pathlib
 
     from ada.cadit import wasm_convert
     from ada.cadit.step.native_step_to_glb import (
-        NativeStepUnitUnsupported,
+        _native_resolves_conversion_based_units,
         native_adacpp_available,
         native_step_to_glb,
     )
     from ada.comms.rest.converters.ada_export import _via_ada
 
     src = unit_files[unit]
-    if unit == "inch" and native_adacpp_available():
-        with pytest.raises(NativeStepUnitUnsupported):
-            native_step_to_glb(src, tmp_path / "native.glb")
+    glbs = []
+    if native_adacpp_available():
+        assert _native_resolves_conversion_based_units(), "adapy pins ada-cpp >= 0.58.5"
+        native = tmp_path / "native.glb"
+        native_step_to_glb(src, native)
+        glbs.append(("native", native.read_bytes()))
 
     res = _via_ada(src, ".stp", "glb", lambda *_a, **_k: None)
-    worker = bytes(res) if isinstance(res, (bytes, bytearray)) else pathlib.Path(res).read_bytes()
-    browser = bytes(wasm_convert.run("step", "stp", "glb", str(src)))
-    for label, glb in (("worker", worker), ("browser", browser)):
+    glbs.append(("worker", bytes(res) if isinstance(res, (bytes, bytearray)) else pathlib.Path(res).read_bytes()))
+    glbs.append(("browser", bytes(wasm_convert.run("step", "stp", "glb", str(src)))))
+    for label, glb in glbs:
         got = _glb_bounds(glb, tmp_path)
         assert np.allclose(got, EXPECTED_BOUNDS, rtol=1e-5, atol=1e-6), f"{label}/{unit}: {got.tolist()}"
+
+
+def test_native_glb_conversion_based_millimetre(example_files, tmp_path):
+    """A millimetre declared as ``CONVERSION_BASED_UNIT('MILLIMETRE', 1.0 mm)`` comes out of the
+    native writer in metres: the plate is a few centimetres across, not tens of metres."""
+    pytest.importorskip("adacpp")
+    from ada.cadit.step.native_step_to_glb import (
+        native_adacpp_available,
+        native_step_to_glb,
+    )
+
+    if not native_adacpp_available():
+        pytest.skip("adacpp native STEP->GLB not available")
+    out = tmp_path / "plate.glb"
+    native_step_to_glb(example_files / "step_files" / "plate_3_curved.stp", out)
+    lo, hi = _glb_bounds(out.read_bytes(), tmp_path)
+    assert 0.0 < float(np.max(hi - lo)) < 1.0, (lo.tolist(), hi.tolist())
+
+
+@pytest.mark.parametrize(
+    ("installed", "resolves"),
+    [("0.58.5", True), ("0.59.0", True), ("1.0.0rc1", True), ("0.58.4", False), ("0.44.0", False)],
+)
+def test_native_unit_gate_by_kernel_version(monkeypatch, installed, resolves):
+    """Only a kernel older than 0.58.5 has the inch file refused (and converted by the fallback);
+    from 0.58.5 the kernel is the one source of truth and nothing is pre-scanned."""
+    import importlib.metadata
+
+    from ada.cadit.step import native_step_to_glb as n
+
+    monkeypatch.setattr(importlib.metadata, "version", lambda _name: installed)
+    n._native_resolves_conversion_based_units.cache_clear()
+    try:
+        assert n._native_resolves_conversion_based_units() is resolves
+    finally:
+        n._native_resolves_conversion_based_units.cache_clear()
+
+
+def test_older_kernel_refuses_conversion_based_unit(unit_files, monkeypatch):
+    from ada.cadit.step import native_step_to_glb as n
+
+    monkeypatch.setattr(n, "_native_resolves_conversion_based_units", lambda: False)
+    with pytest.raises(n.NativeStepUnitUnsupported):
+        n._refuse_conversion_based_length_unit(unit_files["inch"])
+    n._refuse_conversion_based_length_unit(unit_files["mm"])  # an SI unit is never refused
 
 
 # --------------------------------------------------------------------------- #
