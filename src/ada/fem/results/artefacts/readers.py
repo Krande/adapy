@@ -67,7 +67,7 @@ def _make_sif_reader(path: pathlib.Path) -> "FEAStreamReader":
 SIN_MATERIALISE_MAX_ROWS = 2_000_000
 
 
-def _sin_too_big_to_materialise(path: pathlib.Path, max_rows: int | None = None, super_element=None) -> bool:
+def _sin_too_big_to_materialise(path: pathlib.Path, max_rows: int | None = None, super_element=None, sin=None) -> bool:
     """Whether reading ``path`` whole would hold more than ``max_rows`` result rows.
 
     Cheap: the record counts come from the pointer tables, the stored cases from
@@ -78,6 +78,9 @@ def _sin_too_big_to_materialise(path: pathlib.Path, max_rows: int | None = None,
 
     ``super_element`` sizes that superelement of an assembly SIN (see
     :func:`_make_sin_reader`); None sizes the default one.
+
+    ``sin``: the file, open already (and left open); sized as opened, so with no
+    ``super_element``.
     """
     from ada.fem.formats.sesam.results.read_sin import (
         _RV_TYPE_NAMES,
@@ -88,7 +91,7 @@ def _sin_too_big_to_materialise(path: pathlib.Path, max_rows: int | None = None,
 
     limit = SIN_MATERIALISE_MAX_ROWS if max_rows is None else max_rows
     try:
-        with open_sin(str(path), super_element=super_element) as sin:
+        with _opened(sin) if sin is not None else open_sin(str(path), super_element=super_element) as sin:
             rows = sum(
                 int(np.count_nonzero(sin.type_blocks[name].pointer_table))
                 for name in _RV_TYPE_NAMES
@@ -109,7 +112,16 @@ def _sin_too_big_to_materialise(path: pathlib.Path, max_rows: int | None = None,
     return rows * (len(stored) + unstored) / len(stored) > limit
 
 
-def _make_sin_reader(path: pathlib.Path, steps: "Iterable[int] | None" = None, super_element=None) -> "FEAStreamReader":
+def _opened(sin):
+    """``sin`` as a context manager that leaves it open (its owner closes it)."""
+    import contextlib
+
+    return contextlib.nullcontext(sin)
+
+
+def _make_sin_reader(
+    path: pathlib.Path, steps: "Iterable[int] | None" = None, super_element=None, sin=None
+) -> "FEAStreamReader":
     # Pure-Python Sesam Norsam-binary reader (see
     # ada.fem.formats.sesam.results.read_sin). No Prepost.exe shell-out
     # and no SIF text intermediate — feeds the streaming bake directly.
@@ -142,6 +154,10 @@ def _make_sin_reader(path: pathlib.Path, steps: "Iterable[int] | None" = None, s
     # exists to bound memory; the values need disk space instead
     # (ADA_FIELD_CACHE_DIR, else the temp directory). Off, the size check picks as
     # before. The streamer still wins when forced on or for chosen ``steps``.
+    #
+    # ``sin``: the file, opened already by the caller (open_sin, no superelement
+    # chosen); the reader reads from it and closes it, instead of opening the file
+    # again.
     import os
 
     choice = os.environ.get("ADA_FEA_SIN_STREAMER", "").strip().lower()
@@ -152,12 +168,14 @@ def _make_sin_reader(path: pathlib.Path, steps: "Iterable[int] | None" = None, s
         or (
             choice not in {"0", "false", "no", "off"}
             and not field_cache
-            and _sin_too_big_to_materialise(path, super_element=super_element)
+            and _sin_too_big_to_materialise(path, super_element=super_element, sin=sin)
         )
     ):
         from ada.fem.formats.sesam.results.read_sin import SinStreamReader
         from ada.fem.formats.sesam.results.sin_reader import open_sin
 
+        if sin is not None:
+            return SinStreamReader(sin, steps=steps, super_element=super_element)
         return SinStreamReader(open_sin(str(path), super_element=super_element), steps=steps)
 
     # Read in two halves (read_sin_file_deferred): the mesh, sets and case names
@@ -167,16 +185,20 @@ def _make_sin_reader(path: pathlib.Path, steps: "Iterable[int] | None" = None, s
     # read_sin_file, which this used to call.
     from ada.fem.formats.sesam.results.read_sin import read_sin_file_deferred
 
-    result, load, close = read_sin_file_deferred(path, super_element=super_element, field_cache=field_cache)
+    result, load, close = read_sin_file_deferred(
+        sin if sin is not None else path, super_element=super_element, field_cache=field_cache
+    )
     return FEAResultStreamAdapter(result, load_results=load, on_close=close)
 
 
-def _sin_lazy_base_steps(path: pathlib.Path) -> "list[int] | None":
+def _sin_lazy_base_steps(path: pathlib.Path, sin=None) -> "list[int] | None":
     """The stored cases of a SIN whose load combinations are not stored, else None.
 
     Cheap: each RV* record's first word and the RDRESCMB recipes -- no result
     value is read. ``None`` when there is nothing to leave out (no combination,
     or every one stored) or no stored case to superpose from.
+
+    ``sin``: the file, open already (and left open).
     """
     from ada.fem.formats.sesam.results.read_sin import (
         SinReader,
@@ -184,7 +206,7 @@ def _sin_lazy_base_steps(path: pathlib.Path) -> "list[int] | None":
     )
     from ada.fem.formats.sesam.results.sin_reader import open_sin
 
-    with open_sin(str(path)) as sin:
+    with _opened(sin) if sin is not None else open_sin(str(path)) as sin:
         combinations = read_result_combination_terms(sin)
         if not combinations:
             return None
@@ -209,19 +231,24 @@ def register_lazy_case_planner(suffix: str, planner: _LazyPlanner) -> None:
     _LAZY_PLANNERS[suffix] = planner
 
 
-def lazy_base_steps(src_path: os.PathLike) -> "list[int | float] | None":
+def lazy_base_steps(src_path: os.PathLike, *, sin=None) -> "list[int | float] | None":
     """The steps of a lazy base bake of ``src_path``, or None for a whole bake.
 
     A source that stores its basic load cases and defines its combinations as
     recipes bakes the basic cases only; the combinations are materialised on
     request from the baked strides (see :mod:`.combine`). A planner that fails
     leaves the bake whole -- the old behaviour, never a broken bake.
+
+    ``sin``: a Sesam SIN's file, open already (see :func:`open_sin_source`), for a
+    planner that takes it; it is left open.
     """
     src_path = pathlib.Path(src_path)
     planner = _LAZY_PLANNERS.get(src_path.suffix.lower())
     if planner is None:
         return None
     try:
+        if sin is not None and _takes_keyword(planner, "sin"):
+            return planner(src_path, sin=sin)
         return planner(src_path)
     except Exception:  # noqa: BLE001 - advice; the reader proper reports a bad file
         from ada.config import get_logger
@@ -364,8 +391,27 @@ def is_fea_artefact_source(src_key_or_path) -> bool:
     return suffix in fea_artefact_extensions()
 
 
+def open_sin_source(src_path: os.PathLike):
+    """A Sesam SIN source opened once (``open_sin``) for a bake to share -- its record
+    index, its lazy-case plan and its reader (:func:`make_stream_reader` ``sin=``) --
+    instead of each opening the file again; None for any other source, or a SIN that
+    does not open (the reader proper then reports why)."""
+    src_path = pathlib.Path(src_path)
+    if src_path.suffix.lower() != ".sin":
+        return None
+    try:
+        from ada.fem.formats.sesam.results.sin_reader import open_sin
+
+        return open_sin(str(src_path))
+    except Exception:  # noqa: BLE001 - see the docstring
+        from ada.config import get_logger
+
+        get_logger().debug("SIN %s not opened ahead of its reader", src_path, exc_info=True)
+        return None
+
+
 def make_stream_reader(
-    src_path: os.PathLike, *, steps: Iterable[int] | None = None, super_element=None
+    src_path: os.PathLike, *, steps: Iterable[int] | None = None, super_element=None, sin=None
 ) -> FEAStreamReader:
     """Open the right streaming reader for a source file's extension.
 
@@ -382,7 +428,11 @@ def make_stream_reader(
     ``super_element``: on a Sesam superelement assembly SIN, which
     superelement to read (a type number, ``(type, instance)`` or a label such
     as ``"SEL10.IND1"``). Passed to a factory that takes it (``.sin`` does);
-    other formats hold one model per file and ignore it."""
+    other formats hold one model per file and ignore it.
+
+    ``sin``: a Sesam SIN's file, opened already (see :func:`open_sin_source`). A
+    factory that takes it (``.sin`` does) reads from it and owns it from then on;
+    for any other, it is closed and the file opened again."""
 
     _ensure_builtin_stream_readers()
     src_path = pathlib.Path(src_path)
@@ -395,6 +445,11 @@ def make_stream_reader(
     extra = {}
     if super_element is not None and _takes_keyword(factory, "super_element"):
         extra["super_element"] = super_element
+    if sin is not None:
+        if _takes_keyword(factory, "sin"):
+            extra["sin"] = sin
+        else:
+            sin.close()
     if steps is None:
         return factory(src_path, **extra)
     steps = normalize_steps(steps)

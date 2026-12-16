@@ -375,3 +375,25 @@ def test_measure_produced_file_reads_glb_directly(tmp_path):
     assert m.tris > 0 and m.area > 0
     assert abs(m.bbox - (2**2 + 1**2 + 3**2) ** 0.5) < 1e-6
     assert m.empty is False
+
+
+def test_parity_of_a_genie_workspace_source(tmp_path):
+    """A ``.gnx`` (a GeniE workspace) is loaded as its concept model, as a ``.xml`` is: the
+    parity check of one used to fail with "no loader for source suffix '.gnx'"."""
+    from ada.cadit.gxml.write.write_gnx import write_gnx
+    from ada.cadit.visual_parity import load_assembly_auto, parity_for_source_file
+
+    asm = _model()
+    gnx = write_gnx(asm, tmp_path / "model.gnx")
+    xml = tmp_path / "model.xml"
+    asm.to_genie_xml(xml)
+
+    from_gnx, from_xml = load_assembly_auto(gnx), load_assembly_auto(xml)
+    def objects(a) -> list[str]:
+        return sorted(o.name for o in a.get_all_physical_objects())
+
+    assert objects(from_gnx) == objects(from_xml) and len(objects(from_gnx)) == 4
+
+    r = parity_for_source_file(gnx, ("ifc", "xml", "step"))
+    assert r.errors == {} and r.mismatches == {}
+    assert r.consistent is True and r.expected == 4

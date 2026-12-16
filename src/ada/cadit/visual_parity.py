@@ -167,6 +167,7 @@ def load_assembly_auto(path: str | Path) -> "Assembly":
     round-trip exports through. STEP uses ``reader="auto"`` (streaming fast-path,
     OCC fallback) so a large source doesn't force an OCC load."""
     import ada
+    from ada.core.source_formats import GENIE_SOURCE_EXTS
 
     p = Path(path)
     ext = p.suffix.lower()
@@ -176,7 +177,7 @@ def load_assembly_auto(path: str | Path) -> "Assembly":
         return ada.from_step(p, reader="auto")
     if ext in (".sat", ".acis"):
         return ada.from_acis(p)
-    if ext == ".xml":
+    if ext in GENIE_SOURCE_EXTS:  # a concept XML or a GeniE workspace (.gnx)
         return ada.from_genie_xml(p)
     if ext in (".fem", ".inp", ".sif", ".sin"):
         asm = ada.from_fem(p)

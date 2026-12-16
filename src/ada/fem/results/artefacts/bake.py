@@ -152,17 +152,28 @@ def bake_fea_artefacts_from_source(
     ``write_source_index`` (default on): a ``.sin`` source's record index is written beside
     the bake and listed as the manifest's ``source_index`` (see :func:`_write_source_index`)."""
 
+    from .readers import open_sin_source
+
     src_path = pathlib.Path(src_path)
     src = src_key or src_path.stem
-    source_index = _write_source_index(src_path, out_dir, on_artefact) if write_source_index else None
-    if steps is None and lazy_combinations:
-        from .readers import lazy_base_steps
+    # A SIN is opened once: its record index, its lazy-case plan and the reader all come from
+    # this one open file (the reader owns and closes it).
+    sin = open_sin_source(src_path)
+    try:
+        source_index = _write_source_index(src_path, out_dir, on_artefact, sin=sin) if write_source_index else None
+        if steps is None and lazy_combinations:
+            from .readers import lazy_base_steps
 
-        base = lazy_base_steps(src_path)
-        if base is not None:
-            steps = base
-            steps_hint = steps_hint or LAZY_BASE_HINT
-    with make_stream_reader(src_path, steps=steps) as reader:
+            base = lazy_base_steps(src_path, sin=sin)
+            if base is not None:
+                steps = base
+                steps_hint = steps_hint or LAZY_BASE_HINT
+        reader = make_stream_reader(src_path, steps=steps, sin=sin)
+    except BaseException:
+        if sin is not None:
+            sin.close()
+        raise
+    with reader:
         return bake_artefacts(
             reader,
             out_dir,
@@ -182,11 +193,14 @@ def bake_fea_artefacts_from_source(
         )
 
 
-def _write_source_index(src_path: pathlib.Path, out_dir, on_artefact) -> dict | None:
+def _write_source_index(src_path: pathlib.Path, out_dir, on_artefact, sin=None) -> dict | None:
     """A Sesam SIN's record index beside the bake (``fea.sin_index.bin``), emitted first: a
     browser that later bakes one case of this source on request opens it from there instead
     of scanning the whole file (:mod:`ada.fem.formats.sesam.results.sin_index`). Other
-    formats have none; a SIN whose index cannot be built bakes without one."""
+    formats have none; a SIN whose index cannot be built bakes without one.
+
+    ``sin``: the file the bake reads, open already: the index is built from it (and it is
+    left open, as it was) instead of from another open of the file."""
     if src_path.suffix.lower() != ".sin":
         return None
     try:
@@ -194,8 +208,11 @@ def _write_source_index(src_path: pathlib.Path, out_dir, on_artefact) -> dict | 
         from ada.fem.formats.sesam.results.sin_reader import open_sin
 
         pathlib.Path(out_dir).mkdir(parents=True, exist_ok=True)
-        with open_sin(str(src_path)) as sin:
-            written = write_index_artefact(sin, out_dir)
+        if sin is not None:
+            written = _index_of_open(sin, out_dir, write_index_artefact)
+        else:
+            with open_sin(str(src_path)) as opened:
+                written = write_index_artefact(opened, out_dir)
     except Exception:  # noqa: BLE001 - an optimisation for later readers, never a failed bake
         from ada.config import get_logger
 
@@ -207,6 +224,20 @@ def _write_source_index(src_path: pathlib.Path, out_dir, on_artefact) -> dict | 
     if on_artefact is not None:
         on_artefact(path)
     return entry
+
+
+def _index_of_open(sin, out_dir, write):
+    """``write(sin, out_dir)``, leaving ``sin`` with the superelements it had decoded: indexing
+    decodes every one (when adacpp does not build the index), and a bake that reads one
+    superelement should not hold every other one's pointer tables while it runs."""
+    decoded = set(sin.super_elements)
+    active = sin._active_iref
+    try:
+        return write(sin, out_dir)
+    finally:
+        for iref in set(sin.super_elements) - decoded:
+            if iref != active:
+                del sin.super_elements[iref]
 
 
 #: The ``baked_steps_hint`` of a lazy base bake: what a viewer that does not

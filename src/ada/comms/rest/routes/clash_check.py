@@ -714,17 +714,29 @@ async def _submit_group_check(
 
 
 async def _spec_capability(ctx: RestContext, spec_name: str) -> str | None:
-    """The capability to route a ``clash_detail`` job to: ``None`` for a built-in (it runs on
-    the default pool -- ``ada.clash.builtin_specs``), else whatever the live ``connection_specs``
-    heartbeat currently advertises for this exact spec name. An unresolvable non-builtin name is
-    left as ``None`` too: the default pool will then fail the job with a clear "spec not
-    registered here" error (see ``formats/clash_detail.py``) rather than this route guessing at a
-    pool that may not exist.
+    """The capability to route a detail job to: ``None`` for a built-in (it runs on the default
+    pool -- ``ada.clash.builtin_specs``), else whatever the live ``connection_specs`` heartbeat
+    currently advertises for this exact spec name (``None`` there: the default pool, where the
+    worker that advertised it serves).
+
+    A non-builtin name no live worker advertises is refused here (409, naming that spec) rather
+    than enqueued for the default pool: no worker there has registered it, so the job would only
+    come back saying so. A queue-less server has no pool to ask: it checks its own registry when
+    the job is submitted (``local_jobs.require_local_spec``).
     """
-    if spec_name in BUILTIN_SPEC_NAMES:
+    if spec_name in BUILTIN_SPEC_NAMES or ctx.jobs.kind == "local":
         return None
     specs = await ctx.jobs.advertised_specs("connection_specs")
     entry = specs.get(spec_name)
+    if entry is None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"spec {spec_name!r} is not registered on any live worker, so no worker could detail "
+                "with it. Start a worker that carries it (its package installed, or named in "
+                "ADA_WORKER_PRELOAD), or choose another spec."
+            ),
+        )
     cap = (entry or {}).get("capability")
     return capability_token(cap) if isinstance(cap, str) and cap.strip() else None
 

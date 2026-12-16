@@ -798,7 +798,9 @@ def fea_result_to_glb(src: str, on_progress=None) -> bytes:
 
     Mirrors the worker's default (step, field) pick so an auto-convert produces
     something viewable. SIN uses the cheap metadata path to choose a step
-    before loading, avoiding materialising every step of a many-mode deck.
+    before loading, avoiding materialising every step of a many-mode deck,
+    and reads that step from the same open file (keeping the first case's
+    records as the open passes them), so the file is walked once.
     """
     import os
 
@@ -806,15 +808,18 @@ def fea_result_to_glb(src: str, on_progress=None) -> bytes:
     prog("reading FEA result", 0.02)
     is_sin = os.path.splitext(src)[1].lower() == ".sin"
     if is_sin:
-        from ada.fem.formats.sesam.results.read_sin import (
-            read_sin_file,
-            read_sin_metadata,
-        )
+        from ada.fem.formats.sesam.results.read_sin import read_sin_file, sin_metadata
+        from ada.fem.formats.sesam.results.sin_index import open_sin_once
 
-        meta = read_sin_metadata(src)
-        if not meta.fields or not meta.steps:
-            raise RuntimeError("SIN result has no RV* result fields")
-        result = read_sin_file(src, step=int(meta.steps[0]))
+        sin, _ = open_sin_once(src, prefetch_case="first")
+        try:
+            meta = sin_metadata(sin)
+            if not meta.fields or not meta.steps:
+                raise RuntimeError("SIN result has no RV* result fields")
+        except BaseException:
+            sin.close()
+            raise
+        result = read_sin_file(sin, step=int(meta.steps[0]))  # closes sin
     else:
         from ada.fem.formats.sesam.results.read_sif import read_sif_file
 
