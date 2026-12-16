@@ -23,8 +23,10 @@ here; a user report (``issue_report``) is where such steps are written down.
 Errors, tracebacks and logs are redacted like the issue body (``issue_report.redact``): a failure
 inside a presigned download quotes the link, signature included.
 
-Opt-in per instance (Admin > Issue target), and only ever uploaded to a private repository: the
-input file may be proprietary. See ``routes.admin_audit_perf.bundle_attacher``.
+Opt-in per instance (Admin > Issue target), and only ever uploaded to a private repository, or to
+a public one whose forge host is internal-only (asserted by the admin and verified by DNS, see
+``host_exposure``): the input file may be proprietary. See
+``routes.admin_audit_perf.bundle_attacher``.
 """
 
 from __future__ import annotations
@@ -37,6 +39,8 @@ import secrets
 import zipfile
 from datetime import datetime, timezone
 from typing import Awaitable, Callable
+
+from ada.config import logger
 
 from .failure_capture import failure_scope
 from .issue_report import redact
@@ -460,6 +464,8 @@ def job_options(*, cfg: dict, number: int, fp: str, ctx: dict, run: dict) -> dic
             "repo": cfg["repo"],
             "base_url": cfg.get("base_url"),
             "token_env": cfg["token_env"],
+            # The assertion as the sync saw it; the worker also re-reads the live setting.
+            "host_exposure": cfg.get("host_exposure") or "internet",
         },
         "issue": int(number),
         "fp": fp,
@@ -476,11 +482,14 @@ class BundleJobError(RuntimeError):
 
 
 async def run_bundle_job(opts: dict, *, storage, db_pool, env=None) -> str:
-    """The worker side of a bundle job: read the rows, build the zip, check the repository is
-    still private, upload, link it in the issue. Returns the download URL."""
+    """The worker side of a bundle job: read the rows, build the zip, check the destination is
+    still allowed (a private repository, or a public one on a host that is marked internal-only
+    both in the job and in the live setting, and that resolves only to internal addresses right
+    now), upload, link it in the issue. Returns the download URL."""
     import os
 
     from . import db as db_module
+    from . import host_exposure
     from .issue_client import build_client
 
     env = os.environ if env is None else env
@@ -495,8 +504,25 @@ async def run_bundle_job(opts: dict, *, storage, db_pool, env=None) -> str:
     if db_pool is None:
         raise BundleJobError("this worker has no database: it cannot read the audit rows of a bundle")
     client = build_client(forge["kind"], repo=forge["repo"], token=token, base_url=forge.get("base_url"))
-    if not await client.repo_is_private():
-        raise BundleJobError(f"{forge['repo']} is not a private repository: no bundle uploaded")
+    # The assertion must hold both when the job was queued and now: an admin who switches it off
+    # stops queued uploads too. A setting that cannot be read counts as "internet".
+    exposure = host_exposure.normalize_exposure(forge.get("host_exposure"))
+    if exposure == host_exposure.INTERNAL:
+        try:
+            live = await db_module.get_setting(db_pool, host_exposure.HOST_EXPOSURE_SETTING)
+        except Exception as exc:  # noqa: BLE001 - fail closed
+            logger.warning("issue-bundle: could not read %s (%s)", host_exposure.HOST_EXPOSURE_SETTING, exc)
+            live = None
+        exposure = host_exposure.normalize_exposure(live)
+    dest = await host_exposure.bundle_destination(
+        client,
+        repo=forge["repo"],
+        base_url=forge.get("base_url") or getattr(client, "base_url", None),
+        host_exposure=exposure,
+    )
+    host_exposure.log_destination("bundle job", dest)
+    if not dest.allowed:
+        raise BundleJobError(f"{dest.reason}: no bundle uploaded")
     rows = await db_module.audit_rows_for_bundle(db_pool, opts.get("row_ids") or [])
     if not rows:
         raise BundleJobError("none of the bundle's audit rows exist any more")
