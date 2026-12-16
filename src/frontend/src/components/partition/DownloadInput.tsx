@@ -3,7 +3,9 @@
 // bodies the run ignored (off by default, as the partition input), with the counts and the bodies'
 // health, then downloads the server's named export (`/api/dev/partition-feed/runs/<id>/export`).
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+
+import { AnchoredPopover } from "@/components/common/AnchoredPopover";
 
 import {
   adjustmentsText,
@@ -77,7 +79,7 @@ export function DownloadInputPrompt({
   const flagged = result && (result.faceted.length || result.invalid.length || result.surfaces.length);
   const adjustments = geometry === "adjusted" && result ? adjustmentsText(result) : "";
   return (
-    <div className="absolute z-50 mt-1 w-80 max-w-[90vw] p-2 rounded border border-gray-600 bg-gray-800 shadow-lg flex flex-col gap-2 text-xs" data-testid="download-input">
+    <div className="w-80 max-w-[90vw] p-2 rounded border border-gray-600 bg-gray-800 shadow-lg flex flex-col gap-2 text-xs text-gray-100" data-testid="download-input">
       <div className="text-sm text-gray-100">Download input</div>
       {counts ? (
         <div className="text-gray-400" data-testid="download-input-counts">
@@ -174,7 +176,9 @@ export function DownloadInputPrompt({
 
 /** The run-feed bar's "Download input…" button and its prompt. */
 export function DownloadInputButton({ run }: { run: FeedRun | undefined }) {
+  const anchorRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
   const [format, setFormat] = useState<InputExportFormat>("step");
   const [geometry, setGeometry] = useState<InputExportGeometry>("adjusted");
   const [includeIgnored, setIncludeIgnored] = useState(false);
@@ -186,23 +190,26 @@ export function DownloadInputButton({ run }: { run: FeedRun | undefined }) {
     run.files.some(
       (f) => f === "input.step" || f === "input_regularised.step" || f === "input_all.step" || f === "partition.step" || f === "partition.sat",
     );
-  const withIgnored = !!run && geometry !== "partitioned" && includeIgnored && !includeIgnoredBlocked(run);
+  const effectiveGeometry: InputExportGeometry = geometry === "partitioned" && run && partitionedExportBlocked(run) ? "adjusted" : geometry;
+  const effectiveFormat: InputExportFormat = effectiveGeometry === "partitioned" ? "sat" : format === "sat" ? "step" : format;
+  const withIgnored = !!run && effectiveGeometry !== "partitioned" && includeIgnored && !includeIgnoredBlocked(run);
   const runId = run?.run_id;
   // The check also builds (and caches) the clean STEP or cellular ACIS SAT, so the download after it is immediate.
   useEffect(() => {
     if (!open || !runId || !hasInput) return;
     let live = true;
     setCheck("checking");
-    fetchInputExportCheck(runId, withIgnored, geometry)
+    fetchInputExportCheck(runId, withIgnored, effectiveGeometry)
       .then((c) => live && setCheck(c))
       .catch((e) => live && setCheck({ error: e instanceof Error ? e.message : String(e) }));
     return () => {
       live = false;
     };
-  }, [open, runId, hasInput, withIgnored, geometry]);
+  }, [open, runId, hasInput, withIgnored, effectiveGeometry]);
   return (
     <span className="relative">
       <button
+        ref={anchorRef}
         className={btn}
         disabled={!hasInput}
         title={!run ? "Open a partition run first" : hasInput ? "Download input bodies (STEP / IFC) or partitioned cellular ACIS (.sat) for CAE" : "This run has no input or partitioned geometry"}
@@ -212,27 +219,29 @@ export function DownloadInputButton({ run }: { run: FeedRun | undefined }) {
         Download input…
       </button>
       {open && run ? (
-        <DownloadInputPrompt
-          run={run}
-          format={format}
-          geometry={geometry}
-          includeIgnored={includeIgnored}
-          busy={busy}
-          note={note}
-          check={check}
-          onFormat={setFormat}
-          onGeometry={setGeometry}
-          onIncludeIgnored={setIncludeIgnored}
-          onClose={() => setOpen(false)}
-          onDownload={() => {
-            setBusy(true);
-            setNote(null);
-            downloadInputExport(run.run_id, format, withIgnored, geometry)
-              .then(() => setOpen(false))
-              .catch((e) => setNote(e instanceof Error ? e.message : String(e)))
-              .finally(() => setBusy(false));
-          }}
-        />
+        <AnchoredPopover anchorRef={anchorRef} onClose={close} ariaLabel="Download input">
+          <DownloadInputPrompt
+            run={run}
+            format={effectiveFormat}
+            geometry={effectiveGeometry}
+            includeIgnored={includeIgnored}
+            busy={busy}
+            note={note}
+            check={check}
+            onFormat={setFormat}
+            onGeometry={setGeometry}
+            onIncludeIgnored={setIncludeIgnored}
+            onClose={close}
+            onDownload={() => {
+              setBusy(true);
+              setNote(null);
+              downloadInputExport(run.run_id, effectiveFormat, withIgnored, effectiveGeometry)
+                .then(() => setOpen(false))
+                .catch((e) => setNote(e instanceof Error ? e.message : String(e)))
+                .finally(() => setBusy(false));
+            }}
+          />
+        </AnchoredPopover>
       ) : null}
     </span>
   );
