@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 aba1d9a273a4c95ed5a6030e4110458b92254b23248965e76866467a4cbd3053
-bundle-sha256 8a493022e11ee0beb05127ccb39612cf853f210d611641e0cdf78a948169a0c9
+inputs-sha256 9ec7b2bf0602e511db9efaa8317ba9338b44b43bfb921f20993b76da0fe4f10f
+bundle-sha256 27c68bc6ceeef4dc24fcb207439bda14bbef6e780fc6ad7df0dd216944a475f3
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.5
 pin:ADACPP_RENDER_REF e4e732e13061a445932a4c5b902a1f8b98fc0b6e
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -509,7 +509,7 @@ src/frontend/src/components/tree_view/TreeViewComponent.tsx efa25e2816c946542c62
 src/frontend/src/components/tree_view/feaRowMenu.ts a7f6f27333563af4f5a62c212b11e345ae096b0b
 src/frontend/src/components/tree_view/treeDrawerWidth.ts 29fe84648dc536b1ae016b61d49e77b3d8f0ebe9
 src/frontend/src/components/tree_view/treeGlyphs.tsx 8cc8152869fa4026b1294ef59f2974b94a47a0e6
-src/frontend/src/components/ui/AboutDialog.tsx e3e3f3dd811d34431d932c73b53b97378d8ae1d1
+src/frontend/src/components/ui/AboutDialog.tsx cceb4d50a11836d86d66bfa737e96c7c10ee15b3
 src/frontend/src/components/ui/AppDialogs.tsx 9765fbeb46379650a2367511d55f9ecc6563c07f
 src/frontend/src/components/ui/CollapsibleSection.tsx 3dab84baa713624a2cf2929864484ab7fca7f246
 src/frontend/src/components/ui/FloatingWindow.tsx ca52bba2b08f44a8d7019b07211e86ff46e58a55
@@ -920,9 +920,9 @@ src/frontend/src/services/compute/coreJobs.ts 4b3a9d8ecbed8a9ad7f2ed473c7bd6d300
 src/frontend/src/services/compute/executionPolicy.ts e7428024f1623fcf6c9d7fe43b2bfcf848731c0c
 src/frontend/src/services/compute/executionPolicyModel.ts b9a072103a07314c14b4a037ab2736e7efde5e89
 src/frontend/src/services/compute/localArtefactStore.ts 09d09788709dcebdd484488077dfbc2485cb7da8
-src/frontend/src/services/compute/pluginJobRouter.ts 973ecb22b2d161c192d13d8cec1c5709e7acbf1e
+src/frontend/src/services/compute/pluginJobRouter.ts 4b6814b73848bd36fa6b305bd452914fbbaa60a9
 src/frontend/src/services/compute/pluginPrewarm.ts 34e5b6b92095564420f3bd5e0ccf44172424c162
-src/frontend/src/services/compute/proceduralBrowserEngine.ts 84eb1b9a6b3c544d4b7387d1b7b8f7240a91b5c8
+src/frontend/src/services/compute/proceduralBrowserEngine.ts dbf31851ea17736e00797dce2f049fa132be622b
 src/frontend/src/services/compute/proceduralIo.ts 9d57916f109c2d41b662829b057ef1010f53fe29
 src/frontend/src/services/compute/workerAccess.ts 7c4cbc6291d324d3cea2ab51e976c1b2fec6225c
 src/frontend/src/services/connectionScopes.ts 62aad2eeeb80610b74e844e1dcbbe8fcb3e7915a
@@ -1047,7 +1047,7 @@ src/frontend/src/state/cellbuilder/catalogsSlice.ts b896c2486c62d66b6b8d4d4d2c1e
 src/frontend/src/state/cellbuilder/cellFrame.ts 25ddd8ba8c6611dfd198c710008553079715b49a
 src/frontend/src/state/cellbuilder/cellsSlice.ts 4ec6767574fe8d7b021a9a5d488438d995a68832
 src/frontend/src/state/cellbuilder/compileFailures.ts 3e7f66bb03877ae41eac30a4a662443f8ec4e3ff
-src/frontend/src/state/cellbuilder/compileJobRunner.ts 78aff0fc8da25e3f0391b5bd41500e62d7a07aaa
+src/frontend/src/state/cellbuilder/compileJobRunner.ts 97d25e4dc52d30c3e6f620d383bf861282e94492
 src/frontend/src/state/cellbuilder/compiledResult.ts 1ddbb2a4285fd7650fa935b0b29adfd085ffbdbb
 src/frontend/src/state/cellbuilder/detailingSlice.ts 3ce217e0b5dffbb14f5ffef3092aec7727ed4586
 src/frontend/src/state/cellbuilder/dexpiImport.ts d52c75a09bd8b981b55d190dcd4744a051c09f28
@@ -1060,7 +1060,7 @@ src/frontend/src/state/cellbuilder/fieldHelp.ts 92ca4f5686aa7a4546ffc9202e722a17
 src/frontend/src/state/cellbuilder/groupViewStore.ts fde31e90a377894102ca6614fb35ac7798668574
 src/frontend/src/state/cellbuilder/historySlice.ts ea5c326cff3dab27428b1cd167833aaf7fec2438
 src/frontend/src/state/cellbuilder/index.ts 10940a7ca26784d3ae0864c6cdf2bb04dbb60e78
-src/frontend/src/state/cellbuilder/jobsSlice.ts ee8acae39101b67eeb0d6c30a2eca15a1d1beead
+src/frontend/src/state/cellbuilder/jobsSlice.ts 2587e242d61f59be79bc193ae5c654ba13a16c17
 src/frontend/src/state/cellbuilder/loftCells.ts 73255b57c593140150fb926989ac77d0a3a85832
 src/frontend/src/state/cellbuilder/loftProfile.ts 79ccc5a476324294aaa14c615621371fb7c48c00
 src/frontend/src/state/cellbuilder/loftSlice.ts 212a59af274334747862942cec570cc0965892a6
