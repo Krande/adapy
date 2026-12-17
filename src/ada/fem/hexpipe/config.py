@@ -188,6 +188,12 @@ class PartitionConfig:
         None,
         "slice beam/tube solids along the front/back planes of thin collar/flange plates welded to their sides",
     )
+    plate_envelope_beam_perp: bool = _f(
+        False,
+        None,
+        "cut thick extruded solids along the front/back planes of thin plates landing on their planar side "
+        "faces (off: the sweep and mesher loops cut only the cells that need it)",
+    )
     plate_envelope_span: float = _f(
         0.60,
         None,
@@ -253,6 +259,16 @@ class MeshConfig:
     max_source_faces: int = _f(8, "TOPO_MAX_SOURCE_FACES")
     short_edge_rel: float = _f(0.1, "TOPO_SHORT_EDGE_REL")
     cap_repair_q: float = _f(0.25, "TOPO_CAP_REPAIR_Q")
+    cusp_align: float = _f(
+        0.12,
+        None,
+        "cap outline cusps: nodes face each other across a sliver narrower than this many element sizes; 0: off",
+    )
+    cap_polish_q: float = _f(
+        0.75,
+        None,
+        "free caps: inner nodes are moved to raise the worst corner sine of the elements below this; 0: off",
+    )
     seam_deg: float = _f(45.0, "TOPO_SEAM_DEG")
     flat_corner_deg: float = _f(0.0, "TOPO_FLAT_CORNER_DEG")
     min_scaled_jacobian: float = _f(0.1, "TOPO_MIN_SJ")
@@ -271,6 +287,20 @@ class MeshConfig:
         None,
         "conformally fill remaining non-sweepable cells with pyramid and tet elements in the final pass",
     )
+    even_caps: bool = _f(
+        True,
+        None,
+        "raise one seed of a cap whose boundary count is odd (no all-quad mesh exists) when that leaves fewer odd caps",
+    )
+    ladder_caps: bool = _f(
+        True, None, "mesh a narrow free cap (no room for inner nodes) as a ladder of rungs, without gmsh"
+    )
+    ladder_caps_width: float = _f(
+        1.2, None, "a cap is narrow when 2 x area / perimeter is at most this many boundary intervals"
+    )
+    ladder_caps_q: float = _f(0.7, None, "smallest corner sine of the ladder for it to be taken")
+    even_caps_min: int = _f(8, None, "caps with this many boundary intervals or fewer keep an odd count")
+    even_caps_max_added: int = _f(48, None, "largest number of intervals one parity change may add over all edges")
     close_gap: bool = _f(True, "TOPO_CLOSE_GAP")
     side_stack: bool = _f(True, "TOPO_SIDE_STACK")
     refine_cuts: bool = _f(True, "TOPO_REFINE_CUTS", "turn mesher refusals into cut proposals")

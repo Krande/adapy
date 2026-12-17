@@ -1547,7 +1547,11 @@ def test_plate_envelope_beam_perp_cuts_thick_extruded_solid(kernel):
         "stiff_r": (1.0, 0.0, 0.0),
     }
 
-    out, changed, st = apply_plate_envelope_cuts(kernel, bodies, dirs, HexPipeConfig())
+    # (off by default: the sweep and mesher loops cut only the cells that need it)
+    out0, changed0, _ = apply_plate_envelope_cuts(kernel, bodies, dirs, HexPipeConfig())
+    assert "extruded" not in changed0 and len(kernel.cells_from_brep(out0["extruded"])) == 1
+    cfg = HexPipeConfig().replace(partition={"plate_envelope_beam_perp": True})
+    out, changed, st = apply_plate_envelope_cuts(kernel, bodies, dirs, cfg)
     assert "extruded" in changed
     cells = kernel.cells_from_brep(out["extruded"])
     assert len(cells) == 3
