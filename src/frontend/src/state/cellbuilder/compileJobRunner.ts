@@ -40,6 +40,10 @@ export function makeStartCompileJob(set: CellBuilderSet, get: CellBuilderGet) {
       derived_key: string;
       cached?: boolean;
     }>,
+    /** Called once when THIS run ends in an error (the submission, or the job once polled),
+     * never for a superseded run. The job keeps being polled after this function returns, so a
+     * caller that must react to a failure (jobsSlice's own-worker retry on Pyodide) does it here. */
+    onError?: (error: string) => void,
   ): Promise<void> => {
     // Claimed up front, synchronously: this run is the key's current one until (if ever) a
     // later call for the same label claims it instead.
@@ -57,6 +61,10 @@ export function makeStartCompileJob(set: CellBuilderSet, get: CellBuilderGet) {
     // later run's own claim out from under it.
     const release = () => {
       if (isCurrent()) currentRunByKey.delete(toastKey);
+    };
+    // Before `release()`, which ends `isCurrent()`.
+    const notifyError = (error: string) => {
+      if (isCurrent()) onError?.(error);
     };
     writeToast(label, {
       status: "queued",
@@ -224,6 +232,7 @@ export function makeStartCompileJob(set: CellBuilderSet, get: CellBuilderGet) {
               stage: st.stage || "",
               error: st.error ?? "compile failed",
             });
+            notifyError(st.error ?? "compile failed");
             release();
             // A failed compile still persists its log (errors are inspectable).
             void fetchCompileLog(cur.derivedKey || "", jobId);
@@ -250,12 +259,14 @@ export function makeStartCompileJob(set: CellBuilderSet, get: CellBuilderGet) {
               compileJob: { ...cur, status: "error", error: "job is no longer known to the server" },
             });
             writeToast(label, { status: "error", error: "job is no longer known to the server" });
+            notifyError("job is no longer known to the server");
             release();
             return;
           }
           const error = e instanceof Error ? e.message : String(e);
           set({ compileJob: { ...cur, status: "error", error } });
           writeToast(label, { status: "error", error });
+          notifyError(error);
           release();
         }
       };
@@ -264,6 +275,7 @@ export function makeStartCompileJob(set: CellBuilderSet, get: CellBuilderGet) {
       const error = e instanceof Error ? e.message : String(e);
       set({ compileJob: { jobId: null, derivedKey: "", status: "error", error } });
       writeToast(label, { status: "error", error });
+      notifyError(error);
       release();
     }
   };

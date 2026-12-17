@@ -18,11 +18,22 @@ export const ABOUT_LINKS: readonly {label: string; href: string}[] = [
     {label: "Report an issue", href: "https://github.com/Krande/adapy/issues"},
 ];
 
+/** An own worker's facts about the server process (``/api/config``'s ``localRuntime``; never
+ * present for a shared pool or a remote page -- see ``ada.comms.rest.local_runtime``). */
+export interface LocalRuntimeFacts {
+    python: {executable: string; prefix: string};
+    bundle: {name: string; folder: string | null};
+    plugins: readonly {name: string; version: string; editable: boolean}[];
+}
+
 /** What /api/config says about the server (the fields the dialog shows). */
 export interface ServerFacts {
     viewerImageTag?: string | null;
     workerImageTag?: string | null;
     adapyBuildRef?: string | null;
+    /** Whose worker "worker" is: the runtime rows are shown on an own worker only. */
+    workerScope?: string | null;
+    localRuntime?: LocalRuntimeFacts | null;
 }
 
 export interface AboutInput {
@@ -62,6 +73,17 @@ export function aboutRows(i: AboutInput): [string, string][] {
             if (tag(i.server.adapyBuildRef)) rows.push(["Built from", tag(i.server.adapyBuildRef)]);
             if (!tag(i.server.viewerImageTag) && !tag(i.server.workerImageTag) && !tag(i.server.adapyBuildRef)) {
                 rows.push(["Server", "no version reported (a development server)"]);
+            }
+            const local = i.server.workerScope === "own" ? i.server.localRuntime : null;
+            if (local) {
+                rows.push(["Running on", `${local.python.executable} (Local Python)`]);
+                rows.push(["Viewer bundle", local.bundle.folder ? `${local.bundle.name} (${local.bundle.folder})` : local.bundle.name]);
+                rows.push([
+                    "Plugin packages",
+                    local.plugins.length
+                        ? local.plugins.map((p) => `${p.name} ${p.version}${p.editable ? " (editable)" : ""}`).join(", ")
+                        : "none installed",
+                ]);
             }
         }
     }

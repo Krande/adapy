@@ -21,7 +21,7 @@ import {NoAllowedEngineError, planExecution} from "@/services/compute/executionP
 import {engineLabel} from "@/services/compute/executionPolicyModel";
 import {runtime} from "@/runtime/config";
 import {refreshAccessIfStale} from "@/services/compute/workerAccess";
-import {browserEngineRoute} from "@/services/compute/proceduralBrowserEngine";
+import {browserEngineRoute, ownWorkerSupportsEngine} from "@/services/compute/proceduralBrowserEngine";
 import {loadPluginWheelsManifest} from "@/utils/pyodide/pluginWheels";
 import {isUserCancel, markCancelled, registerBrowserJob, throwIfCancelled} from "@/services/compute/browserJobs";
 
@@ -97,6 +97,12 @@ export interface JobsSlice {
 }
 
 // The toast label of a browser build; the detail LOD gets its own toast.
+/** routeBuild's answer when the build goes to the server: see routeBuild. */
+interface ServerBuildRoute {
+  runOnWorker: boolean;
+  pyodideFallback: boolean;
+}
+
 const browserLabel = (name: string, lod: "sim" | "detail"): string =>
   lod === "detail" ? `${name} (detail, browser)` : `${name} (browser)`;
 
@@ -293,13 +299,21 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
   // baked plugin wheel registers, with no detailing engine selected: see
   // browserEngineRoute), and an engine that cannot run in a browser ("server-only")
   // has no browser path either: those go to the worker unjudged, for everyone.
+  //
+  // An OWN worker's order puts the worker first, but its installed Python runs only the
+  // engines it has (ownWorkerSupportsEngine), whatever a baked Pyodide wheel lets the browser
+  // run. So there the worker is skipped for an engine it cannot run when Pyodide comes later in
+  // the order, and a worker build that fails anyway is retried once on Pyodide
+  // (`pyodideFallback`, see retryOnPyodideAfterOwnWorkerFailure). Neither applies to a shared
+  // pool, whose order is the admin's to set and whose workers may run what this check cannot see.
+  //
   // Returns "done" (built in the browser), the server build to start (runOnWorker:
-  // an explicit worker choice), or null (nothing the policy allows could build it;
-  // the error is shown).
+  // an explicit worker choice; pyodideFallback: retry a failure on Pyodide), or null
+  // (nothing the policy allows could build it; the error is shown).
   const routeBuild = async (
     lod: "sim" | "detail",
     label: string,
-  ): Promise<"done" | { runOnWorker: boolean } | null> => {
+  ): Promise<"done" | ServerBuildRoute | null> => {
     if (lod === "detail") {
       const route = browserEngineRoute({
         slug: get().selectedEngine,
@@ -308,16 +322,21 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
         lod,
         detailing: get().selectedDetailing,
       });
-      if (route.kind === "server-only") return { runOnWorker: false };
+      if (route.kind === "server-only") return { runOnWorker: false, pyodideFallback: false };
     }
     await refreshAccessIfStale();
     const plan = planExecution("procedural_compile", get().selectedEngine || "*", (e) => e === "pyodide");
     // Each compile logs the engine it ran on ("This computer (installed Python)" on an own worker).
     const workerScope = runtime.workerScope();
-    for (const engine of plan.engines) {
+    for (const [i, engine] of plan.engines.entries()) {
       if (engine === "worker") {
+        const pyodideNext = workerScope === "own" && plan.browserPath && plan.engines.slice(i + 1).includes("pyodide");
+        if (pyodideNext && !ownWorkerSupportsEngine(get().selectedEngine, get().engines, { localJobs: runtime.localJobs() })) {
+          console.info(`[execution] procedural compile (${label}): ${engineLabel("worker", { workerScope })} does not have this engine; trying ${engineLabel("pyodide", { workerScope })}`);
+          continue;
+        }
         console.info(`[execution] procedural compile (${label}): running on ${engineLabel("worker", { workerScope })}`);
-        return { runOnWorker: plan.browserPath };
+        return { runOnWorker: plan.browserPath, pyodideFallback: pyodideNext };
       }
       if (engine !== "pyodide") continue;
       const outcome = await runBrowserCompile(label, lod);
@@ -326,7 +345,7 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
         return "done";
       }
       if (outcome === "cancelled") return null; // killed by the user: never the next engine
-      if (outcome === "server-only") return { runOnWorker: false };
+      if (outcome === "server-only") return { runOnWorker: false, pyodideFallback: false };
       // "error": the next engine in the order, if any (the failure toast stays).
     }
     if (plan.engines.length === 0) {
@@ -335,6 +354,34 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
       setProceduralToast(label, { status: "error", error, stage: "no execution engine allowed" });
     }
     return null;
+  };
+
+  // startCompileJob's `onError` for a worker build routeBuild marked `pyodideFallback` (an own
+  // worker, Pyodide next in the order): the build failed on the installed Python (the engine
+  // imports but its run fails, or the job never found it), so it is retried once on Pyodide
+  // instead of leaving the worker's error as the answer. Only while that failed build is still
+  // the current one: a newer build supersedes the retry.
+  const retryOnPyodideAfterOwnWorkerFailure = (
+    lod: "sim" | "detail",
+    label: string,
+    route: ServerBuildRoute,
+  ): ((error: string) => void) | undefined => {
+    if (!route.pyodideFallback) return undefined;
+    return (error) => {
+      const failed = get().compileJob;
+      if (!failed || failed.status !== "error") return;
+      const workerScope = runtime.workerScope();
+      console.info(
+        `[execution] procedural compile (${label}): ${engineLabel("worker", { workerScope })} failed (${error}); trying ${engineLabel("pyodide", { workerScope })}`,
+      );
+      void runBrowserCompile(label, lod).then((outcome) => {
+        // "server-only": Pyodide found no route after all, and its cleanup cleared compileJob
+        // without an error of its own; put the worker's failure back so the build does not look
+        // like it never ran. "error" leaves the browser's (fresher) failure; "done" the result;
+        // "cancelled" (the user's Kill) is final.
+        if (outcome === "server-only") set({ compileJob: failed });
+      });
+    };
   };
 
   return {
@@ -396,6 +443,7 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
             detailingOptions: get().detailingOptionsPayload(),
             runOnWorker: route.runOnWorker,
           }),
+          retryOnPyodideAfterOwnWorkerFailure(lod, browserLabel(active.name, lod), route),
         );
       })();
       inFlightCompiles.set(key, run);
@@ -432,6 +480,7 @@ export const createJobsSlice: CellBuilderSlice<JobsSlice> = (set, get) => {
             runOnWorker: route.runOnWorker,
           },
         ),
+        retryOnPyodideAfterOwnWorkerFailure(lod, browserLabel(active.name, lod), route),
       );
     },
 

@@ -235,6 +235,49 @@ describe("runProceduralIo", () => {
     assert.equal(out.value, "unjudged");
     assert.equal(browser, 0);
   });
+
+  // An own worker's default order puts the worker first for procedural_io too. runWithFallback
+  // already tries the next engine on any thrown error, whichever is first; these lock that in for
+  // the case it matters on an own worker: the installed Python lacks an engine a baked wheel has.
+  it("a worker-first order runs supported work on the worker, never touching the browser", async () => {
+    useWorkerAccessStore.setState({ policy: GLOBAL, loaded: true });
+    useExecutionPolicyStore.setState({
+      policy: model.completePolicy({ procedural_io: { "*": ["worker", "pyodide"] } }),
+    });
+    let browser = 0;
+    const out = await io.runProceduralIo(
+      task("propose_relocations"),
+      {
+        browser: async () => `browser ${++browser}`,
+        worker: async (explicit) => `worker explicit=${explicit}`,
+      },
+      quiet,
+    );
+    assert.equal(out.value, "worker explicit=true");
+    assert.equal(browser, 0);
+  });
+
+  it("a worker-first order retries in the browser when the worker lacks the engine", async () => {
+    useWorkerAccessStore.setState({ policy: GLOBAL, loaded: true });
+    useExecutionPolicyStore.setState({
+      policy: model.completePolicy({ procedural_io: { "wheel-engine": ["worker", "pyodide"] } }),
+    });
+    const out = await io.runProceduralIo(
+      task("export_xlsx", { slug: "wheel-engine" }),
+      {
+        browser: async (route) => `browser:${route.engineId}`,
+        worker: async () => {
+          throw new Error("procedural engine 'wheel-engine' is neither registered in scope nor advertised here");
+        },
+      },
+      quiet,
+    );
+    assert.equal(out.value, "browser:wheel-engine");
+    assert.equal(out.engine, "pyodide");
+    assert.deepEqual(out.fallbacks, [
+      { engine: "worker", reason: "procedural engine 'wheel-engine' is neither registered in scope nor advertised here" },
+    ]);
+  });
 });
 
 describe("catalog equipment", () => {
