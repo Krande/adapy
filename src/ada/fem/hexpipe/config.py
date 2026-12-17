@@ -163,6 +163,12 @@ class PartitionConfig:
         None,
         "source-cap face limit for clean many-to-one prisms (single target face) during partitioning",
     )
+    cap_minority: bool = _f(
+        True,
+        None,
+        "a cell whose two caps both carry imprints is cut along the imprints of the cap with fewer unmatched "
+        "vertices only; False: along the edges of either cap, most unmatched vertices first",
+    )
     plate_envelope_cuts: bool = _f(
         True,
         None,

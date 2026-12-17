@@ -170,7 +170,7 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
                 done_cells.add(cell)
                 continue
             ckeys: list = []
-            caps_ = cap_features(cg, pr, du, tol, ckeys)[:8]
+            caps_ = cap_features(cg, pr, du, tol, ckeys, bool(getattr(cfg, "cap_minority", True)))[:8]
             cands_ = [(a_, False, k_) for a_, k_ in zip(caps_, ckeys)]
             arcs_loaded = False
 

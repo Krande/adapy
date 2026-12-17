@@ -191,3 +191,31 @@ def test_import_rules():
                 names = [node.module or ""]
             bad += [f"{py.name}: {n}" for n in names if n.split(".")[0] in ("gmsh", "OCC", "OCP", "adacpp")]
     assert not bad
+
+
+def test_sweep_loop_cuts_along_the_cap_with_fewer_imprints(kernel):
+    """A plate with three long ribs on its top and a short one across them on its bottom: the cuts follow the
+    bottom rib's two imprint lines only (three cells, each with a plain bottom that the top sweeps
+    onto); without the rule the top's imprints are cut as well."""
+    from ada.fem.hexpipe.config import HexPipeConfig
+    from ada.fem.hexpipe.conform.imprint import ImprintJob, run_imprint
+
+    bk = kernel.backend
+    plate = kernel.cells_to_brep([_box(bk, 0.6, 1.0, 0.02)])
+    nbs = [
+        (i + 1, f"top{i}", kernel.cells_to_brep([_box(bk, 0.02, 1.0, 0.2, at=(x, 0.0, 0.02))]))
+        for i, x in enumerate((0.15, 0.3, 0.45))
+    ]
+    nbs.append((4, "bottom", kernel.cells_to_brep([_box(bk, 0.6, 0.02, 0.2, at=(0.0, 0.49, -0.2))])))
+    imp = run_imprint(ImprintJob("plate", plate, nbs, 0, "imprint", 0.0, 1e-5), kernel)
+
+    def cut(**pc):
+        cfg = HexPipeConfig().replace(partition=pc) if pc else HexPipeConfig()
+        res = run_plate_job(PlateJob("plate", [imp.cells], (0.0, 0.0, 1.0)), kernel, cfg)
+        return res, [np.abs(np.asarray(c["plane"]["normal"], float)).round(6).tolist() for c in res.stats["cuts"]]
+
+    res, normals = cut()
+    assert len(res.cells) == 3
+    assert normals == [[0.0, 1.0, 0.0]] * 2
+    res_old, _ = cut(cap_minority=False)
+    assert len(res_old.cells) > 3
