@@ -4,6 +4,8 @@
 // is loaded with N and with 4N models over a stand-in renderer and the counts are compared: four
 // times the models may be four times the work, not sixteen.
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {join} from "node:path";
 import {test} from "node:test";
 
 // Every comparison a collator makes is counted: the object list is sorted with one.
@@ -69,6 +71,14 @@ test("the per-object work of a bulk load grows with the models loaded, not with 
         asked(large.calls) <= LINEAR * asked(small.calls),
         `renderer calls: ${asked(large.calls)} for ${LARGE} models, ${asked(small.calls)} for ${SMALL}`,
     );
+});
+
+test("the viewport asks the scene how many objects it has, never for the list, when a model arrives", () => {
+    // NativeViewport.tsx runs once per loaded model (its load effect, `scene.onChange`): reading
+    // `scene.objects` there makes and sorts the list per model again, however lazy the scene is.
+    const source = readFileSync(join(process.cwd(), "src/viewport/native/NativeViewport.tsx"), "utf8");
+    assert.match(source, /scene\.objectCount/);
+    assert.doesNotMatch(source, /scene\.objects\b/, "NativeViewport.tsx reads the scene's object list");
 });
 
 test("unloading models one by one is not a sort of what is left per model either", () => {
