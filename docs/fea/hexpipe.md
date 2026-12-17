@@ -333,6 +333,16 @@ extends cutters past coplanar host faces, cuts them, optionally removes cut sliv
    - `contact_check` verifies that no unmodified input contact opened into a gap (both pair-level
      and locally at contact sites for rigidly moved bodies).
 
+Two plates that meet at a kink are both extended to the line where their outer faces meet, so they
+overlap there. By default the overlap goes to one plate (`overlap_cut`) and the other is notched
+around its square end: it laps `t * tan(angle / 2)` over the first plate's inner face, a strip a few
+millimetres wide that no sweep of the notched plate's end fits. With `reconstruct.kink_miter_deg`
+(0: off) the overlap is divided at the mitre plane instead, through the outer line and the line
+where the inner faces meet, when each end then leans at most that many degrees from its plate's
+normal (`kink_miter`; a lean below `classify.topo_sweep.SIDE_TILT_DEG` is still a side face of the
+sweep). Where the first plate is wider than its partner (two partners with a web between them), what
+it keeps beyond the mitre plane goes to the body it shares most face with, so its end is one plane.
+
 `fixtures.py` provides the four synthetic gate assemblies (`stiffened_panel`, `gusset_brace`,
 `tube_stub`, `tapered_splice`) built solely through `Kernel`.
 
@@ -371,5 +381,17 @@ pub = publish_run(out, DirFeedStore("feed"), tag="panel", validate_step=True)
      flattening and round-trip verification.
    - `report.validity` implements `input_validity@2` checks and safe tolerance tightening through
      `CadBackend` (no gmsh imports).
+   - `report.sliver_audit` audits a partition for the features no good element fits in, across all
+     bodies: `audit_cells(kernel, {body: cells}, dirs)` lists strips between two nearly parallel
+     edges of one face (closer than `tol`, default 15 mm, over more than `tol`), edges shorter than
+     `short`, faces narrower than `tol` and corners below `angle_deg`, each with its position, size,
+     length and bodies; a feature seen from two cells or two bodies is one finding. On a side face
+     of a body with a sweep direction only edges along the direction pair up (the face's height is
+     the plate's thickness). `attribute([(label, findings), ...], {label: cut records})` takes the
+     audits of a run's successive states (the fused model, after the envelope cuts, after the sweep
+     rounds, the final partition) and gives each finding of the last state its origin: the first
+     state that has it, and the cut of that stage whose plane holds one of its edges.
+     `origin_table(rows, bad_points)` sums findings and length per origin and counts the bad
+     elements within 30 mm of each.
 4. **CLI (`cli.py`):** `python -m ada.fem.hexpipe.cli --fixture stiffened_panel --feed-dir <dir> --publish`
    (or `--specs <path.json|pkl>`, `--config <cfg.json>`, `--from-env` via `HexPipeConfig.from_env()`).

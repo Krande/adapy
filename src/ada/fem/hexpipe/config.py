@@ -69,6 +69,13 @@ class ReconstructConfig:
     overlap: float = _f(0.006, "RC_OVERLAP")
     overlap_rule: str = _f("thicker", "RC_OVERLAP_RULE")
     resolve_overlaps: bool = _f(True, "RC_RESOLVE_OVERLAPS")
+    kink_miter_deg: float = _f(
+        0.0,
+        None,
+        "two plates that overlap at a kink share the overlap along the mitre plane (their outer line to their "
+        "inner line) when each end then leans at most this many degrees from its plate's normal; 0: the overlap "
+        "goes to one plate and the other is notched around it",
+    )
     fit_solids: bool = _f(True, "RC_FIT_SOLIDS", "exact arc refit of faceted bodies")
     condition_solids: bool = _f(True, "RC_CONDITION_SOLIDS")
     contact_check: bool = _f(True, "RC_CONTACT_CHECK")
