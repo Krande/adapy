@@ -193,6 +193,7 @@ export function optionDescriptors(): OptionDescriptor[] {
     perfToggle("webgpu-point-pick", "WebGPU: point picking through adacpp", "adacppPointPick", "setAdacppPointPick", ["webgpu", "adacpp", "points", "pick"]),
     perfToggle("webgpu-capture", "WebGPU: screenshots and animation export from the WebGPU image", "adacppCapture", "setAdacppCapture", ["webgpu", "adacpp", "screenshot", "export"]),
     perfToggle("webgpu-no-webgl", "WebGPU only: no WebGL renderer (reload required)", "adacppNoWebGL", "setAdacppNoWebGL", ["webgpu", "adacpp", "webgl"]),
+    perfToggle("webgpu-feature-edges", "WebGPU viewport: feature edges (next loaded model)", "nativeFeatureEdges", "setNativeFeatureEdges", ["webgpu", "edges", "outline", "lines"]),
     {kind: "choice", id: "material", title: "Material", group: "Performance", keywords: ["pbr", "lambert", "standard", "shading", ...GEN],
       setters: ["setMaterialMode"], choices: [{value: "standard", label: "MeshStandard (PBR)"}, {value: "lambert", label: "MeshLambert (cheap)"}],
       get: () => perf().materialMode, set: (v) => perf().setMaterialMode(v as ReturnType<typeof perf>["materialMode"])},
