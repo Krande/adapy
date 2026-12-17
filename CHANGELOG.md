@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.209.1 (2026-12-17)
+
+### Bug Fixes
+
+- **viewer**: Give Feedback a visible place in the classic UI
+  ([#693](https://github.com/Krande/adapy/pull/693),
+  [`6d672a3`](https://github.com/Krande/adapy/commit/6d672a37c123f1387d1faed25d33aa8592165675))
+
+
 ## v0.209.0 (2026-12-17)
 
 ### Chores
