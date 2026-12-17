@@ -57,6 +57,28 @@ export function bakedEngineWheel(manifest: PluginWheelsManifest, slug: string | 
   return Boolean(plugins[slug as string]?.register);
 }
 
+/** Whether a LOCAL deployment's own worker (``local_jobs`` -- this same process's Python,
+ * no queue, no remote capability pool) can run engine `slug` AT ALL.
+ *
+ * A "baked" `browserEngineRoute` says the BROWSER can run `slug` (a Pyodide wheel in this
+ * bundle registers it) -- that is true whether or not the slug is listed here, and says
+ * nothing about the server. The local worker, by contrast, only ever runs the default
+ * engine, a built-in, or one THIS PROCESS registered itself at import time
+ * (`origin: "local"`, see `ProceduralEngineSummary`): an engine listed with `origin: "db"`
+ * (needs a database) or `"worker"` (a REMOTE capability pool's advertisement) cannot run on
+ * a queue-less local server, and an engine not listed here at all is one only a baked
+ * Pyodide wheel ever heard of. Used to decide whether the local-first execution-policy
+ * default (procedural_compile / procedural_io / plugin_job) may actually try the worker, or
+ * must skip straight to Pyodide -- see jobsSlice.ts's `routeBuild`.
+ *
+ * Cloud deployments never call this: a real worker pool there may well run a `"worker"` or
+ * `"db"` origin engine, and the execution policy's cloud order is unaffected regardless. */
+export function localWorkerSupportsEngine(slug: string | null | undefined, engines: readonly ListedEngine[]): boolean {
+  if (isDefault(slug)) return true;
+  const listed = engines.find((e) => e.slug === slug);
+  return listed?.origin === "builtin" || listed?.origin === "local";
+}
+
 /** Where the browser compiles this engine, or why it cannot. */
 export function browserEngineRoute(input: BrowserEngineInput): BrowserEngineRoute {
   const {slug, engines, manifest, lod} = input;

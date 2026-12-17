@@ -158,6 +158,133 @@ describe("pluginJobRouter worker access & browser-first routing", () => {
     assert.equal(submitted.length, 1);
   });
 
+  it("a LOCAL deployment's worker-first order runs supported work on the worker, no browser call", async () => {
+    const g = globalThis as unknown as { window?: { LOCAL_JOBS?: boolean } };
+    const previous = g.window;
+    try {
+      g.window = { LOCAL_JOBS: true };
+      const manifestFetch = (async () =>
+        new Response(JSON.stringify({ plugins: { "local-plugin-a": { wheel: "x-1.0-py3-none-any.whl" } } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })) as typeof fetch;
+      await loadPluginWheelsManifest(manifestFetch, true);
+      let browserCalls = 0;
+      const runInBrowser = (async () => {
+        browserCalls++;
+        throw new Error("must not run: the worker supports this plugin");
+      }) as never;
+      const submitted: Array<{ runOnWorker?: boolean }> = [];
+      const submitToWorker = (async (_id: string, _body: unknown, opts?: { runOnWorker?: boolean }) => {
+        submitted.push({ runOnWorker: opts?.runOnWorker });
+        return { job_id: "job-1", derived_key: "out.json" };
+      }) as never;
+      const out = await dispatchPluginJob({
+        pluginId: "local-plugin-a",
+        scope: "shared" as never,
+        options: {},
+        workerAccess: { enabled: true, allowed_capabilities: [], effective_all: true },
+        order: ["worker", "pyodide"],
+        runInBrowser,
+        submitToWorker,
+      });
+      assert.equal(out.execution, "worker");
+      assert.equal(submitted.length, 1);
+      assert.equal(browserCalls, 0);
+    } finally {
+      g.window = previous;
+    }
+  });
+
+  it("a LOCAL deployment retries on Pyodide once when the worker-first order's worker call fails", async () => {
+    const g = globalThis as unknown as { window?: { LOCAL_JOBS?: boolean } };
+    const previous = g.window;
+    try {
+      g.window = { LOCAL_JOBS: true };
+      const manifestFetch = (async () =>
+        new Response(JSON.stringify({ plugins: { "local-plugin-b": { wheel: "x-1.0-py3-none-any.whl" } } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })) as typeof fetch;
+      await loadPluginWheelsManifest(manifestFetch, true);
+      const submitToWorker = (async () => {
+        throw new Error("procedural engine 'x' is neither registered in scope nor advertised here");
+      }) as never;
+      const runInBrowser = (async () => ({ summary: { ok: true }, localArtefacts: [] })) as never;
+      const logs: string[] = [];
+      const out = await dispatchPluginJob({
+        pluginId: "local-plugin-b",
+        scope: "shared" as never,
+        options: {},
+        workerAccess: { enabled: true, allowed_capabilities: [], effective_all: true },
+        order: ["worker", "pyodide"],
+        runInBrowser,
+        submitToWorker,
+        onLog: (m) => logs.push(m),
+      });
+      assert.equal(out.execution, "browser");
+      assert.match(
+        logs.join("\n"),
+        /Local Python failed \(procedural engine 'x' is neither registered in scope nor advertised here\); trying Pyodide/,
+      );
+    } finally {
+      g.window = previous;
+    }
+  });
+
+  it("never retries on Pyodide for the user's own explicit 'Run on Worker', or for a cloud deployment", async () => {
+    const manifestFetch = (async () =>
+      new Response(JSON.stringify({ plugins: { "local-plugin-c": { wheel: "x-1.0-py3-none-any.whl" } } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+    await loadPluginWheelsManifest(manifestFetch, true);
+    const submitToWorker = (async () => {
+      throw new Error("the local server does not have this plugin");
+    }) as never;
+    const runInBrowser = (async () => {
+      throw new Error("must not run");
+    }) as never;
+
+    // The user's own explicit choice, even in local mode: the worker's failure is theirs to see.
+    const g = globalThis as unknown as { window?: { LOCAL_JOBS?: boolean } };
+    const previous = g.window;
+    try {
+      g.window = { LOCAL_JOBS: true };
+      await assert.rejects(
+        dispatchPluginJob({
+          pluginId: "local-plugin-c",
+          scope: "shared" as never,
+          options: {},
+          workerAccess: { enabled: true, allowed_capabilities: [], effective_all: true },
+          preferWorker: true,
+          order: ["pyodide", "worker"],
+          runInBrowser,
+          submitToWorker,
+        }),
+        /the local server does not have this plugin/,
+      );
+
+      // Not the user's choice, but not a local deployment either (cloud order unchanged):
+      // a real worker pool's failure is not silently retried in the browser.
+      g.window = { LOCAL_JOBS: false };
+      await assert.rejects(
+        dispatchPluginJob({
+          pluginId: "local-plugin-c",
+          scope: "shared" as never,
+          options: {},
+          workerAccess: { enabled: true, allowed_capabilities: [], effective_all: true },
+          order: ["worker", "pyodide"],
+          runInBrowser,
+          submitToWorker,
+        }),
+        /the local server does not have this plugin/,
+      );
+    } finally {
+      g.window = previous;
+    }
+  });
+
   it("loads plugin-wheels-manifest.json and reports WASM capability", async () => {
     const fakeFetch = (async () =>
       new Response(

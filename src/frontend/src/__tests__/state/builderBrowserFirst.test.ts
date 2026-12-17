@@ -45,15 +45,47 @@ test("the policy order decides; server-only builds stay unjudged worker jobs", (
   // The detail LOD asks browserEngineRoute first; with no browser path it is an unjudged worker job.
   assert.match(
     b,
-    /if \(lod === "detail"\) \{[\s\S]*?browserEngineRoute\(\{[\s\S]*?lod,[\s\S]*?if \(route\.kind === "server-only"\) return \{ runOnWorker: false \};/,
+    /if \(lod === "detail"\) \{[\s\S]*?browserEngineRoute\(\{[\s\S]*?lod,[\s\S]*?if \(route\.kind === "server-only"\) return \{ runOnWorker: false, pyodideFallback: false \};/,
   );
   assert.ok(b.indexOf("browserEngineRoute(") < b.indexOf("refreshAccessIfStale()"), "detail is judged before the policy");
   assert.match(b, /planExecution\("procedural_compile", get\(\)\.selectedEngine \|\| "\*"/);
+  // A LOCAL deployment's worker is only this process's own Python: before trying it, check it
+  // actually registered the selected engine itself (localWorkerSupportsEngine), else skip to
+  // the next engine in the order (Pyodide) instead of dispatching to a worker that cannot do it.
+  assert.match(
+    b,
+    /if \(localJobs && !localWorkerSupportsEngine\(get\(\)\.selectedEngine, get\(\)\.engines\)\) \{[\s\S]*?continue;/,
+  );
   // A compile that goes to the worker logs the engine it ran on (named "Local Python" for a
   // LOCAL deployment, "Server worker" otherwise -- executionPolicyModel.ts's engineLabel).
-  assert.match(b, /if \(engine === "worker"\) \{[\s\S]*?console\.info\([\s\S]*?engineLabel\("worker", \{ localJobs \}\)[\s\S]*?return \{ runOnWorker: plan\.browserPath \};/);
+  assert.match(
+    b,
+    /if \(engine === "worker"\) \{[\s\S]*?console\.info\([\s\S]*?engineLabel\("worker", \{ localJobs \}\)[\s\S]*?return \{ runOnWorker: plan\.browserPath, pyodideFallback \};/,
+  );
   assert.match(b, /await runBrowserCompile\(label, lod\)/);
-  assert.match(b, /if \(outcome === "server-only"\) return \{ runOnWorker: false \};/);
+  assert.match(b, /if \(outcome === "server-only"\) return \{ runOnWorker: false, pyodideFallback: false \};/);
+});
+
+test("a failed LOCAL worker build retries once on Pyodide before the error is shown", () => {
+  const start = jobs.indexOf("const retryOnPyodideAfterLocalWorkerFailure = async");
+  assert.ok(start >= 0);
+  const end = jobs.indexOf("\n  return {\n    autoCompile:", start);
+  const b = jobs.slice(start, end);
+  // Never for a cloud deployment, and never without a Pyodide leg actually in the order.
+  assert.match(b, /if \(!route\.runOnWorker \|\| !route\.pyodideFallback \|\| !runtime\.localJobs\(\)\) return;/);
+  // Only a build that actually ended in error is worth retrying.
+  assert.match(b, /if \(!failed \|\| failed\.status !== "error"\) return;/);
+  assert.match(b, /const outcome = await runBrowserCompile\(label, lod\);/);
+  // A "server-only" retry outcome clears `compileJob` (toServer()) without an error of its
+  // own: put the worker's original failure back rather than leave the build looking like it
+  // never ran. A real browser failure ("error") is left as the (fresher) answer instead.
+  assert.match(b, /if \(outcome === "server-only"\) set\(\{ compileJob: failed \}\);/);
+  assert.ok(!/if \(outcome === "error"\) set\(\{ compileJob: failed \}\)/.test(b));
+  // Both compile() and compilePreview() call it after starting the (possibly worker) job.
+  for (const name of ["compile", "compilePreview"]) {
+    const bodyText = body(name);
+    assert.match(bodyText, /await retryOnPyodideAfterLocalWorkerFailure\(lod, browserLabel\(active\.name, lod\), route\);/);
+  }
 });
 
 test("the browser build is shown first and stored on the server in the background", () => {

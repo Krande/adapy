@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 3630ff5c2f739ba7d59d599b01f2f2e9b680dff5df60010152d6b8fd2eb9bfd8
-bundle-sha256 8f84585fc180b98b28f6bc704c754b97527702367c330df40810c0263a2e3fad
+inputs-sha256 182c9244754a3ba15f153524c5b8fd3aa8a8b27bbd0c295dc03fbc2171e5754f
+bundle-sha256 e553e38be72c76c15e9fbe2e93a94f0642b8208f8fa3f4f317ba17f496854753
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.5
 pin:ADACPP_RENDER_REF e4e732e13061a445932a4c5b902a1f8b98fc0b6e
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -920,9 +920,9 @@ src/frontend/src/services/compute/coreJobs.ts 4b3a9d8ecbed8a9ad7f2ed473c7bd6d300
 src/frontend/src/services/compute/executionPolicy.ts d653067148c01483c541596c5f3940f2de578768
 src/frontend/src/services/compute/executionPolicyModel.ts db9d162b6ea6bc28c4edfded02be2e33593477bb
 src/frontend/src/services/compute/localArtefactStore.ts 09d09788709dcebdd484488077dfbc2485cb7da8
-src/frontend/src/services/compute/pluginJobRouter.ts 973ecb22b2d161c192d13d8cec1c5709e7acbf1e
+src/frontend/src/services/compute/pluginJobRouter.ts 275d4fefbbd25ce3e585dfd4392f10b1f51e2c51
 src/frontend/src/services/compute/pluginPrewarm.ts 990a4b97c32a71bc6c9d36274531efde2ee9a3ea
-src/frontend/src/services/compute/proceduralBrowserEngine.ts 84eb1b9a6b3c544d4b7387d1b7b8f7240a91b5c8
+src/frontend/src/services/compute/proceduralBrowserEngine.ts 49a870d658da2d62df7a2cf30cbbe04a264981e9
 src/frontend/src/services/compute/proceduralIo.ts 9d57916f109c2d41b662829b057ef1010f53fe29
 src/frontend/src/services/compute/workerAccess.ts dac06a83c02d2e730a666207b0065630a03a9b28
 src/frontend/src/services/connectionScopes.ts 62aad2eeeb80610b74e844e1dcbbe8fcb3e7915a
@@ -1060,7 +1060,7 @@ src/frontend/src/state/cellbuilder/fieldHelp.ts 92ca4f5686aa7a4546ffc9202e722a17
 src/frontend/src/state/cellbuilder/groupViewStore.ts fde31e90a377894102ca6614fb35ac7798668574
 src/frontend/src/state/cellbuilder/historySlice.ts ea5c326cff3dab27428b1cd167833aaf7fec2438
 src/frontend/src/state/cellbuilder/index.ts 10940a7ca26784d3ae0864c6cdf2bb04dbb60e78
-src/frontend/src/state/cellbuilder/jobsSlice.ts e7f61a8d4c7998c3cfb6e3eaf327e9e495b4ed46
+src/frontend/src/state/cellbuilder/jobsSlice.ts bc820626665f8ab7a6f0d04538d8a9c32b540cd6
 src/frontend/src/state/cellbuilder/loftCells.ts 73255b57c593140150fb926989ac77d0a3a85832
 src/frontend/src/state/cellbuilder/loftProfile.ts 79ccc5a476324294aaa14c615621371fb7c48c00
 src/frontend/src/state/cellbuilder/loftSlice.ts 212a59af274334747862942cec570cc0965892a6

@@ -235,6 +235,52 @@ describe("runProceduralIo", () => {
     assert.equal(out.value, "unjudged");
     assert.equal(browser, 0);
   });
+
+  // A LOCAL deployment's default order puts "worker" first for procedural_io too (it is this
+  // process's own Python, nothing to dial) -- execution_policy.py's LOCAL_FIRST_OPERATIONS.
+  // runWithFallback (executionPolicy.ts) already retries the NEXT engine on any thrown error,
+  // whichever engine is first: these two tests lock that generic behaviour in for the
+  // specific failure the review flagged (the local worker genuinely cannot run an engine a
+  // baked Pyodide wheel can), rather than relying on it staying true by accident.
+  it("a LOCAL-first order runs supported work on the worker, never touching the browser", async () => {
+    useWorkerAccessStore.setState({ policy: GLOBAL, loaded: true });
+    useExecutionPolicyStore.setState({
+      policy: model.completePolicy({ procedural_io: { "*": ["worker", "pyodide"] } }),
+    });
+    let browser = 0;
+    const out = await io.runProceduralIo(
+      task("propose_relocations"),
+      {
+        browser: async () => `browser ${++browser}`,
+        worker: async (explicit) => `worker explicit=${explicit}`,
+      },
+      quiet,
+    );
+    assert.equal(out.value, "worker explicit=true");
+    assert.equal(browser, 0);
+  });
+
+  it("a LOCAL-first order retries on the browser when the worker fails (the local server lacks the engine)", async () => {
+    useWorkerAccessStore.setState({ policy: GLOBAL, loaded: true });
+    useExecutionPolicyStore.setState({
+      policy: model.completePolicy({ procedural_io: { "wheel-engine": ["worker", "pyodide"] } }),
+    });
+    const out = await io.runProceduralIo(
+      task("export_xlsx", { slug: "wheel-engine" }),
+      {
+        browser: async (route) => `browser:${route.engineId}`,
+        worker: async () => {
+          throw new Error("procedural engine 'wheel-engine' is neither registered in scope nor advertised here");
+        },
+      },
+      quiet,
+    );
+    assert.equal(out.value, "browser:wheel-engine");
+    assert.equal(out.engine, "pyodide");
+    assert.deepEqual(out.fallbacks, [
+      { engine: "worker", reason: "procedural engine 'wheel-engine' is neither registered in scope nor advertised here" },
+    ]);
+  });
 });
 
 describe("catalog equipment", () => {

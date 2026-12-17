@@ -26,6 +26,7 @@ import {
   throwIfCancelled,
 } from "./browserJobs";
 import { engineOrder, type ExecEngine } from "./executionPolicy";
+import { engineLabel } from "./executionPolicyModel";
 
 let browserPluginRuns = 0;
 import { localArtefactStore, type LocalArtefactStore } from "./localArtefactStore";
@@ -181,7 +182,31 @@ export async function dispatchPluginJob(params: {
   };
 
   if (decision.target === "worker") {
-    return toWorker(decision.explicit === true);
+    // A LOCAL deployment's default order puts the worker first for the same reason
+    // execution_policy.py does (procedural_compile's jobsSlice.ts has the full story): it is
+    // this same process's own Python, nothing to dial. But that worker is ALSO only this
+    // process's own Python -- it cannot run a plugin it never imported, even one a baked
+    // Pyodide wheel lets the BROWSER run. Unlike procedural_compile there is no cheap,
+    // reliable "is this plugin registered here" signal to check up front (no local/builtin
+    // origin on a plugin spec), so the safety net is reactive instead: when the order (not
+    // the user's own "Run on Worker") chose the worker and the browser could have run it too,
+    // a worker failure retries once on Pyodide before giving up -- never for a cloud
+    // deployment (gated on `runtime.localJobs()`), and never overriding the user's own
+    // explicit choice (`params.preferWorker`), whose failure is theirs to see.
+    const localRetry = !params.preferWorker && wasmCapable && runtime.localJobs();
+    if (!localRetry) return toWorker(decision.explicit === true);
+    try {
+      return await toWorker(decision.explicit === true);
+    } catch (err) {
+      if ((err as { name?: string })?.name === "AbortError") throw err;
+      const reason = err instanceof Error ? err.message : String(err);
+      (params.onLog ?? ((m: string) => console.info(m)))(
+        `[execution] plugin_job ${params.pluginId}: ${engineLabel("worker", { localJobs: true })} failed (${reason}); trying ${engineLabel("pyodide", { localJobs: true })}`,
+      );
+      // Fall through to the browser path below -- a fresh attempt, not a different function,
+      // so a failure there goes through the exact same cleanup and (cloud) worker-fallback
+      // logic any other browser run does.
+    }
   }
 
   const token = getAccessToken();
@@ -232,8 +257,9 @@ export async function dispatchPluginJob(params: {
     if ((err as { name?: string })?.name === "AbortError" || !next.includes("worker")) throw err;
     if (!canUseWorker(params.workerAccess, params.capability)) throw err;
     const reason = err instanceof Error ? err.message : String(err);
+    const localJobs = runtime.localJobs();
     (params.onLog ?? ((m: string) => console.info(m)))(
-      `[execution] plugin_job ${params.pluginId}: Pyodide failed (${reason}); trying Server worker`,
+      `[execution] plugin_job ${params.pluginId}: ${engineLabel("pyodide", { localJobs })} failed (${reason}); trying ${engineLabel("worker", { localJobs })}`,
     );
     return toWorker(true);
   } finally {

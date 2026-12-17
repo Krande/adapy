@@ -10,6 +10,7 @@ import {
     bakedEngineWheel,
     browserEngineRoute,
     engineAvailability,
+    localWorkerSupportsEngine,
     type ListedEngine,
 } from "../../services/compute/proceduralBrowserEngine";
 import type {PluginWheelsManifest} from "../../utils/pyodide/pluginWheels";
@@ -101,6 +102,23 @@ test("the Engine dropdown labels an engine by where it compiles, not by who regi
     assert.equal(by("local-engine"), "this server");
     const m: PluginWheelsManifest = {plugins: {"local-engine": {wheel: "l-1.0-py3-none-any.whl", register: "l.register"}}};
     assert.equal(by("local-engine", m), "browser or this server");
+});
+
+test("localWorkerSupportsEngine: only the default, a built-in, or one this process registered itself", () => {
+    // The default engine and a built-in: every process has these, local or not.
+    for (const slug of [null, "", "adapy-default", "demo-builtin"]) {
+        assert.equal(localWorkerSupportsEngine(slug, engines), true, slug ?? "(default)");
+    }
+    // Registered by THIS process (origin "local"): proof it is importable here.
+    assert.equal(localWorkerSupportsEngine("local-engine", engines), true);
+    // A remote capability worker's advertisement, or a database row: neither says this
+    // process -- specifically -- has the package, whatever a baked Pyodide wheel promises
+    // the browser (browserEngineRoute's "baked" does not require either kind of listing).
+    assert.equal(localWorkerSupportsEngine("other-engine", engines), false);
+    assert.equal(localWorkerSupportsEngine("db-engine", engines), false);
+    // Not listed at all here (a Pyodide-only baked wheel the server never heard of).
+    assert.equal(localWorkerSupportsEngine("ghost-engine", engines), false);
+    assert.equal(localWorkerSupportsEngine("demo-engine", []), false);
 });
 
 test("bakedEngineWheel matches the manifest key only", () => {
