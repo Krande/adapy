@@ -3,12 +3,14 @@
 // `glbBounds`, one `loadPreparedGlb`. And only when it was prepared for exactly the placement the
 // load has now: anything else is read from the file, as before. Counted over a stand-in renderer.
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {join} from "node:path";
 import {test} from "node:test";
 
 await import("../fixtures/panelRealm");
 const {nativeSceneStandIn} = await import("../fixtures/nativeSceneStandIn");
 const {resetSceneFrame, sceneOffset, useSceneFrameStore, pinSceneFrame} = await import("@/state/sceneFrameStore");
-const {FEATURE_EDGE_ANGLE_DEG, nativeFeatureEdgeAngle} = await import("@/viewport/native/glbPrepare");
+const {FEATURE_EDGE_ANGLE_DEG, glbReadOptions, nativeFeatureEdgeAngle} = await import("@/viewport/native/glbPrepare");
 type PreparedGlb = import("@/viewport/native/glbPrepare").PreparedGlb;
 
 // Far from the origin, so the frame the first model establishes is not the zero offset.
@@ -138,9 +140,39 @@ test("a blob the renderer refuses falls back to the file, and the model is in th
     assert.deepEqual(stand.loads[1].offset, [...sceneOffset()!]);
 });
 
-test("a renderer module older than prepared loads reads every file", () => {
-    const stand = bulkLoad(true, {preparedLoads: false});
+test("a renderer module older than prepared loads reads every file, without a word", () => {
+    const warn = console.warn;
+    let warned = 0;
+    console.warn = () => void warned++;
+    let stand: Stand;
+    try {
+        stand = bulkLoad(true, {preparedLoads: false});
+    } finally {
+        console.warn = warn;
+    }
     assert.equal(count(stand, "loadGlb"), MODELS);
     assert.equal(count(stand, "loadPreparedGlb"), 0);
     assert.equal(stand.scene.objectCount, MODELS);
+    assert.equal(warned, 0, "an older module is not a failure to report per model");
+});
+
+test("a file read on the main thread is read with the options a worker prepares it with", () => {
+    resetSceneFrame();
+    const stand = nativeSceneStandIn(FIRST);
+    stand.scene.load(bytes, "m0", {});
+    const offset = [...sceneOffset()!] as [number, number, number];
+    const {effects: _effects, ...read} = stand.loads[0] as Record<string, unknown>;
+    assert.deepEqual(read, glbReadOptions(nativeFeatureEdgeAngle(), offset, false), "loadGlb and prepareGlb must be given the same options, or a prepared model is another model");
+});
+
+test("the viewport hands the scene the blob that came with the model, and the bulk load prepares and lets go", () => {
+    const viewport = readFileSync(join(process.cwd(), "src/viewport/native/NativeViewport.tsx"), "utf8");
+    assert.match(viewport, /scene\.load\(model\.bytes, key, \{[^}]*prepared: model\.takePrepared\?\.\(\)[^}]*\}\)/);
+    // loads.ts pulls in the stores and the scene: its wiring is read, not run.
+    const loads = readFileSync(join(process.cwd(), "src/components/asset_browser/assetsTab/loads.ts"), "utf8");
+    const bulk = loads.slice(loads.indexOf("async function loadEach("));
+    assert.match(bulk, /const endPreparing = beginGlbPreparing\(\)/);
+    assert.match(bulk, /preparedAhead<[^>]*>\(\s*downloadedAhead</, "a model is prepared after it is downloaded, as part of preparing its node");
+    assert.match(bulk, /await prepareGlbAhead\(p\.url, glb, /);
+    assert.match(bulk, /finally \{[\s\S]*dropPreparedGlbs\(ahead\);[\s\S]*endPreparing\(\);/, "the workers end with the bulk load, cancelled or not");
 });
