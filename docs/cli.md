@@ -367,6 +367,16 @@ they produce to a viewer. The three subcommands share `--config` (default
 `ada build run-and-upload`
 :   Chain the two. This is the one to use in CI.
 
+Each artefact gets a `.build.json` sidecar recording the commit and branch
+it was built from; uploads land under `versions/<branch>/<commit>/`. adapy
+does not run `git` to find them: pass `--commit` and `--branch` (and
+`--dirty` for a build from uncommitted changes), or let them default to the
+CI environment: `ADA_BUILD_COMMIT` / `ADA_BUILD_BRANCH` / `ADA_BUILD_DIRTY`
+first, then `GITHUB_SHA` / `GITHUB_REF_NAME` (GitHub and Forgejo Actions),
+`FORGEJO_SHA` / `FORGEJO_REF_NAME` and `CI_COMMIT_SHA` / `CI_COMMIT_BRANCH`
+(GitLab). A build run inside a container needs those variables passed into
+it. No remote URL is recorded.
+
 Uploading needs a target and a credential, read from `ADAPY_VIEWER_URL` and
 `ADAPY_VIEWER_TOKEN` (the newer `ADAPY_API_BASE` / `ADAPY_API_TOKEN` pair
 is accepted too, and wins when both are set). A `.env` in the working

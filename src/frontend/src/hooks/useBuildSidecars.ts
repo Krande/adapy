@@ -3,13 +3,16 @@ import {ServerFileEntry} from "@/state/serverInfoStore";
 import {scopeUrlPart, useScopeStore} from "@/state/scopeStore";
 import {viewerApi} from "@/services/viewerApi";
 
+// Provenance the build's caller supplied (adapy runs no git itself).
+// schema_version 1 sidecars also carried parents/author (and a remote URL,
+// no longer recorded); schema_version 2 has commit/branch/is_dirty and the
+// build time as ``timestamp``.
 export interface GitProvenance {
     commit: string;
-    parents: string[];
+    parents?: string[];
     branch: string;
-    author: string;
+    author?: string;
     timestamp: string;     // ISO-8601
-    remote_url: string;
     is_dirty: boolean;
 }
 

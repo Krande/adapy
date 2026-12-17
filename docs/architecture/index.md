@@ -112,7 +112,7 @@ FE models. Everything ends in `visit` (GLB scenes) or in files written by intero
 | `ada.topology`, `ada.topo_model` | A domain-free cell-graph toolkit (grid, blueprint, routing, design rules) and a demo engine on top of it. |
 | `ada.procedural_modelling`, `ada.param_models` | Decorator-registered procedures exposed as CLIs and to the viewer; example parametric models. |
 | `ada.plugins` | The Python plugin registry (backends, artefact contributors, external model providers), the twin of the frontend plugin registry. |
-| `ada.build` | `ada-build` orchestration: run `publish()` outputs, record git provenance, upload. |
+| `ada.build` | `ada-build` orchestration: run `publish()` outputs, record the commit/branch the caller supplies, upload. |
 | `ada.core`, `ada.calc`, `ada.drawings`, `ada.serialize` | Utilities (vectors, guids, curves, file system), beam hand calculations, SVG drawings, xlsx serialisation. |
 | `ada.config` | `Config`: a singleton settings tree (file < `ADA_*` environment variables). |
 
