@@ -60,8 +60,8 @@ function replacePanelInGrid(node: GridNode, from: string, to: string): GridNode 
 /** Which loaded models the active mode draws: lazy, as it reads the scene's stores. */
 const ModeSceneScope = React.lazy(() => import("./ModeSceneScope").then((m) => ({default: m.ModeSceneScope})));
 
-/** The core dialogs a command of the palette opens in every layout, menus or not. */
-const PALETTE_DIALOGS = ["object-colour"] as const;
+/** The core dialogs a command of the palette (or the top bar's Feedback button) opens in every layout, menus or not. */
+export const PALETTE_DIALOGS = ["object-colour", "feedback", "report-issue"] as const;
 
 /** Who holds the FEA model undeformed for a mode that shows no deformation. */
 const MODE_DEFORMATION_OWNER = "shell-mode";

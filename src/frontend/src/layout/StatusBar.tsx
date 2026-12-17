@@ -14,8 +14,7 @@ import {useModelState} from "@/state/modelState";
 import {useSelectionCount} from "@/viewport/api/useViewportSelection";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 import {useWebsocketStatusStore} from "@/state/websocketStatusStore";
-import {useFeedbackConfig} from "@/utils/feedback/draftStore";
-import {useRecording} from "@/utils/feedback/recordingState";
+import {FEEDBACK_BUTTON_TITLE, RecordingDot, useFeedbackOffered} from "@/components/feedback/FeedbackButton";
 
 import {openCoreDialog} from "./coreDialogs";
 
@@ -100,22 +99,17 @@ const CompileItem: React.FC = () => {
 /** The Feedback button: only where the server offers the panel (an admin switched it on, and an
  *  issue tracker is set up). Shows a dot while a recording runs. */
 const FeedbackItem: React.FC = () => {
-  const offered = useFeedbackConfig((s) => s.config?.enabled === true);
-  const load = useFeedbackConfig((s) => s.load);
-  const recording = useRecording().active;
-  React.useEffect(() => {
-    if (runtime.isRestMode()) void load();
-  }, [load]);
+  const offered = useFeedbackOffered();
   if (!offered) return null;
   return (
     <button
       type="button"
       className="flex items-center gap-1 rounded-sm px-1.5 hover:bg-white/10"
-      title="Send feedback, or see the status of what you sent"
+      title={FEEDBACK_BUTTON_TITLE}
       data-feedback-button=""
       onClick={() => openCoreDialog({kind: "feedback"})}
     >
-      {recording && <span aria-hidden="true" className="inline-block h-2 w-2 animate-pulse rounded-full bg-red-500" />}
+      <RecordingDot />
       Feedback
     </button>
   );
