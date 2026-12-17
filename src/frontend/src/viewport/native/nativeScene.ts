@@ -32,6 +32,7 @@ import {glbObjectReader, type GlbObjectReader} from "@/utils/glb/glbObjectTriang
 import {computeEdgeArrays} from "@/utils/mesh_select/edgeCore";
 import {boundingSphere, clipRangeFor, DEFAULT_VIEW, framePose, namedViewPose, ORTHO_FIT_BOX_MARGIN, ORTHO_FIT_MARGIN, orthoFramePose, selectionFramePose} from "@/viewport/api/cameraFrame";
 import {followProjection} from "@/state/projectionStore";
+import {loadClock, loadPhase} from "@/utils/scene/loadTimeline";
 import {GROUND_GRID, groundGridLines} from "@/viewport/api/groundGrid";
 import {InstanceFlag, SegmentFlag, Topology, type AdacppModule, type AdacppStats, type CameraPoseInfo, type GpuDeviceLike, type LoadedGlbObjects, type RawPick, type WebRendererApi} from "@/viewport/adacpp/types";
 
@@ -150,6 +151,8 @@ interface LoadedModel {
      *  read from again when they are asked for (`objectFeatureEdges`), and the reader made of it on
      *  first use (null when the file could not be read). A result model has none. */
     file?: Uint8Array;
+    /** How many of its objects draw something themselves; counted once (`rebuild`). */
+    pickable?: number;
     reader?: GlbObjectReader | null;
     /** Feature edges already found, by object id (a few, the ones measured on lately). */
     edges?: Map<string, Float32Array | null>;
@@ -254,7 +257,9 @@ export class NativeScene {
     // loaded, and the loop keeps drawing for as long as the renderer says something still moves.
     private effectsSince = 0;
     private timelineTime: number | null = null;
-    private objectList: NativeObject[] = [];
+    /** The pickable objects by path; null until asked for since the models last changed. */
+    private objectList: NativeObject[] | null = [];
+    private pickableCount = 0;
     private readonly selected = new Set<string>();
     private readonly hidden = new TrackedSet();
     private dirty = true;
@@ -501,7 +506,10 @@ export class NativeScene {
             // them. Their look (tone mapping, bloom, environment) stays the viewer's setting.
             const effects = this.drawsEffects;
             const featureEdgeAngleDeg = options.featureEdgeAngleDeg ?? (usePerfStore.getState().nativeFeatureEdges ? FEATURE_EDGE_ANGLE_DEG : 0);
+            // The renderer's own share of a load (read, edges, upload): see utils/scene/loadTimeline.ts.
+            const began = loadClock();
             loaded = this.renderer.loadGlb(p, file.byteLength, {featureEdgeAngleDeg, lineColor: EDGE_COLOR, sectionCaps: true, offset, animations, effects});
+            loadPhase("native:loadGlb", began, options.sourceName);
         } finally {
             this.module._free(p);
         }
@@ -985,7 +993,7 @@ export class NativeScene {
     /** The objects drawn whose own name is `name`, with their boxes in the world. */
     objectsNamed(name: string): {key: string; box: Bounds}[] {
         const out: {key: string; box: Bounds}[] = [];
-        for (const o of this.objectList) {
+        for (const o of this.objects) {
             if (o.path[o.path.length - 1] !== name) continue;
             const box = this.boxOf(o.id);
             if (box) out.push({key: o.id, box});
@@ -1009,21 +1017,44 @@ export class NativeScene {
         notifyModelAnimationChange();
     }
 
-    /** The list of pickable objects and the box around everything, from the models on screen. */
+    /** The models on screen changed: the box around everything and the count of pickable objects,
+     *  now. THE LIST ITSELF IS NOT MADE HERE: it is every object of every model with its path,
+     *  sorted by a collator, and making it after each model of a bulk load was a sort of the whole
+     *  scene per model -- 28 s of a 90 s load of 144 models. It is made when it is next read
+     *  (`objects`), which loading a model does not do. */
     private rebuild(): void {
+        let box: Bounds | null = null;
+        let count = 0;
+        for (const model of this.models.values()) {
+            // A result model's objects come and go with its layers: counted each time.
+            if (model.pickable === undefined || model.resultSegments) {
+                const offsets = model.table.segmentOffsets;
+                let n = 0;
+                for (let i = 0; i < model.table.count; i++) if (offsets[i + 1] > offsets[i]) n++;
+                model.pickable = n;
+            }
+            count += model.pickable;
+            const b = model.bounds;
+            box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.min(box[2], b[2]), Math.max(box[3], b[3]), Math.max(box[4], b[4]), Math.max(box[5], b[5])] : [...b];
+        }
+        this.objectList = null;
+        this.pickableCount = count;
+        this.bounds = box;
+    }
+
+    /** The list of pickable objects of the models on screen: the models' objects by path, then a
+     *  result's elements. */
+    private listObjects(): NativeObject[] {
         const sortable: {obj: NativeObject; key: string}[] = [];
         // A result's elements, kept in the order they were given: there can be hundreds of
         // thousands, and their ids are numbers that sorting as text would not put in order anyway.
         const unsorted: NativeObject[] = [];
-        let box: Bounds | null = null;
         for (const model of this.models.values()) {
             const table = model.table;
             if (model.resultSegments) {
                 for (let i = 0; i < table.count; i++) {
                     if (table.segmentOffsets[i + 1] > table.segmentOffsets[i]) unsorted.push({id: model.keys[i], path: [table.ids[i]]});
                 }
-                const b = model.bounds;
-                box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.min(box[2], b[2]), Math.max(box[3], b[3]), Math.max(box[4], b[4]), Math.max(box[5], b[5])] : [...b];
                 continue;
             }
             // The list is of what can be picked: the objects that draw something themselves.
@@ -1033,14 +1064,11 @@ export class NativeScene {
                 for (let o = i; o >= 0; o = table.parents[o]) path.unshift(table.names[o] || table.ids[o]);
                 sortable.push({obj: {id: model.keys[i], path}, key: path.join("/")});
             }
-            const b = model.bounds;
-            box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.min(box[2], b[2]), Math.max(box[3], b[3]), Math.max(box[4], b[4]), Math.max(box[5], b[5])] : [...b];
         }
         const compare = NativeScene.PATH_COLLATOR.compare;
         sortable.sort((x, y) => compare(x.key, y.key));
-        this.objectList = sortable.map((s) => s.obj);
-        if (unsorted.length) this.objectList = this.objectList.length ? this.objectList.concat(unsorted) : unsorted;
-        this.bounds = box;
+        const list = sortable.map((s) => s.obj);
+        return unsorted.length ? (list.length ? list.concat(unsorted) : unsorted) : list;
     }
 
     /** The box (min xyz, max xyz) of object `key`, with everything below it; null when nothing of it is drawn. */
@@ -1068,6 +1096,7 @@ export class NativeScene {
             this.where.clear();
             this.segments = new Map();
             this.objectList = [];
+            this.pickableCount = 0;
             this.selected.clear();
             this.hidden.clear();
             this.statesDirty = false;
@@ -1157,8 +1186,15 @@ export class NativeScene {
         this.resultLayers.clear();
     }
 
+    /** Every pickable object on screen, by path. Made on the first read after the models changed
+     *  (see `rebuild`); `objectCount` answers "how many" without making it. */
     get objects(): readonly NativeObject[] {
-        return this.objectList;
+        return (this.objectList ??= this.listObjects());
+    }
+
+    /** How many pickable objects are on screen: `objects.length`, without the list. */
+    get objectCount(): number {
+        return this.pickableCount;
     }
 
     isSelected(id: string): boolean {
@@ -1735,7 +1771,7 @@ export class NativeScene {
     showComplement(): void {
         const keep = new Set(this.hidden);
         this.hidden.clear();
-        for (const o of this.objectList) if (!keep.has(o.id)) this.hidden.add(o.id);
+        for (const o of this.objects) if (!keep.has(o.id)) this.hidden.add(o.id);
         this.selected.clear();
         this.pushStates();
     }
@@ -1767,13 +1803,13 @@ export class NativeScene {
     isolate(ids: readonly string[]): void {
         const keep = new Set(ids);
         this.hidden.clear();
-        for (const o of this.objectList) if (!keep.has(o.id)) this.hidden.add(o.id);
+        for (const o of this.objects) if (!keep.has(o.id)) this.hidden.add(o.id);
         this.pushStates();
     }
 
     /** Hide every object that is not selected. */
     hideOthers(): void {
-        for (const o of this.objectList) if (!this.selected.has(o.id)) this.hidden.add(o.id);
+        for (const o of this.objects) if (!this.selected.has(o.id)) this.hidden.add(o.id);
         this.pushStates();
     }
 

@@ -23,6 +23,7 @@ import {bindBoxSelectionGizmo} from "./boxSelectionGizmo";
 import {createNativeViewportApi} from "./nativeViewportApi";
 import {bindNativeHistory} from "./nativeViewportHistory";
 import {nativeLoadOptions, useNativeViewport} from "./nativeModel";
+import {loadClock, loadPhase} from "@/utils/scene/loadTimeline";
 import {glbBufferViews} from "@/utils/glb/glbBufferView";
 import {takeConceptClick} from "@/utils/fem/conceptPicking";
 import {takeClashClick} from "@/utils/scene/clashOverlayPicks";
@@ -49,8 +50,8 @@ const NativeViewport: React.FC = () => {
             scene.onChange = () => {
                 setVersion((v) => v + 1);
                 // Performance > Renderer shows the count; it changes only when the objects do.
-                if (useNativeViewport.getState().objectCount !== scene.objects.length) {
-                    useNativeViewport.setState({objectCount: scene.objects.length});
+                if (useNativeViewport.getState().objectCount !== scene.objectCount) {
+                    useNativeViewport.setState({objectCount: scene.objectCount});
                 }
             };
             scene.onFailure = fail;
@@ -174,10 +175,13 @@ const NativeViewport: React.FC = () => {
         if (!scene || !model || state !== "active") return;
         try {
             const key = `native-${model.seq}`;
-            const options = nativeLoadOptions(model, scene.objects.length > 0);
+            const options = nativeLoadOptions(model, scene.objectCount > 0);
             const added = options.add;
+            let t = loadClock();
             scene.load(model.bytes, key, options);
-            useNativeViewport.setState({loadError: null, objectCount: scene.objects.length});
+            loadPhase("native:scene", t, model.sourceName);
+            t = loadClock();
+            useNativeViewport.setState({loadError: null, objectCount: scene.objectCount});
             // The Scene tree and the object info list and name this model from here on.
             // The scene read the file's JSON to find the objects without a colour: its extras are
             // handed on parsed, so the panels' side does not parse them a second time.
@@ -187,6 +191,7 @@ const NativeViewport: React.FC = () => {
                 sceneExtras: extras ? "" : scene.sceneExtras, ...(extras ? {extras} : {}),
                 adaExtData: scene.adaExtData, bufferView: glbBufferViews(model.bytes),
             });
+            loadPhase("native:panels", t, model.sourceName);
         } catch (err) {
             useNativeViewport.setState({loadError: err instanceof Error ? err.message : String(err)});
         }
