@@ -140,6 +140,15 @@ the one with shorter cuts. The rule cuts with one rectangle per edge through the
 takes the plan only when a trial split gives the planned pieces; a twin plans its own cell (the
 rectangles are not mirrored). A planned piece with one face on a cap that still does not sweep is
 held back by a side face: the sweep loop leaves it to the mesher loop.
+A side-face cut of the mesher loop is a plane along the sweep direction through a vertex of the
+refused side face. Where an oblique line crosses the side face, that vertex lies on one cap while
+the other cap carries an imprint line a few millimetres beside the plane (the edge of a plate
+landing there): the cut then leaves a strip between the two, and the landing plate is cut again at
+the strip's edge. With `partition.side_cut_beside` (a distance, 15 mm by default; 0: off) such a cut is made along the
+imprint line instead, when a straight cap edge inside the cell runs parallel to the plane, closer
+than that distance and beside the plane's section over more than that distance
+(`mesher_loop.cap_edge_beside`). An edge at the cell's own end does not count: there the cut is made
+as before.
 
 Each cut is recorded in `stats["cuts"]` with its plane, the points of its section pieces (where a
 mirror twin finds its cells) and a stable algorithm id in the `algorithm` field

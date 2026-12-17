@@ -155,6 +155,12 @@ class PartitionConfig:
     cap_imprint_cuts: bool = _f(True, "CAE_CAP_IMPRINT_CUTS")
     side_iters: int = _f(4, "CAE_SIDE_ITERS")
     side_min: float = _f(5e-3, "CAE_SIDE_MIN")
+    side_cut_beside: float = _f(
+        0.015,
+        None,
+        "a side-face cut of the mesher loop that would run closer than this beside a parallel cap edge of "
+        "its cell (an imprint line inside the cell, not the cell's end) is made along that edge instead; 0: off",
+    )
     side_min_vol: float = _f(2e-6, "CAE_SIDE_MIN_VOL")
     side_seconds: float = _f(300.0, "CAE_SIDE_SECONDS")
     solid_levels: bool = _f(True, "CAE_SOLID_LEVELS")

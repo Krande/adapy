@@ -113,6 +113,50 @@ def defect_candidates(vt, tp, d, cell_pts=None) -> list:
     return out[:11]
 
 
+def cap_edge_beside(kernel, shape, p0, n, d, tol: float, pts=None, min_t: float = 0.0):
+    """The straight edge of ``shape`` across ``d`` (a cap edge) that the plane (``p0``, ``n``) along
+    ``d`` would run beside: parallel to the plane, off it by less than ``tol``, and beside the plane's
+    section of the cell over more than ``tol``. ``(signed offset along n, the edge's middle)`` of the
+    nearest such edge, or None. ``pts``: points of the cell; with them only an edge inside the cell
+    counts (the plane through it has the cell on both sides, at least ``min_t`` deep)."""
+    n = np.asarray(n, float) / np.linalg.norm(n)
+    d = np.asarray(d, float) / np.linalg.norm(d)
+    u = np.cross(n, d)
+    p0 = np.asarray(p0, float)
+    try:
+        sec = kernel.section(shape, p0, n).faces
+        S = np.vstack([np.asarray(kernel.backend.vertex_points(f), float).reshape(-1, 3) for f in sec])
+    except Exception:  # noqa: BLE001 - no section: nothing to run beside
+        return None
+    if not len(S):
+        return None
+    lo, hi = float((S @ u).min()), float((S @ u).max())
+    best = None
+    for e in kernel.backend.edge_infos(shape):
+        if e.kind != "line" or e.start is None or e.end is None:
+            continue
+        a, b = np.asarray(e.start, float), np.asarray(e.end, float)
+        ln = float(np.linalg.norm(b - a))
+        if ln <= tol:
+            continue
+        t = (b - a) / ln
+        if abs(float(t @ d)) > 1e-3 or abs(float(t @ n)) > 0.02:
+            continue
+        s = float((0.5 * (a + b) - p0) @ n)
+        if not 1e-4 < abs(s) < tol:
+            continue
+        ea, eb = sorted((float(a @ u), float(b @ u)))
+        if min(eb, hi) - max(ea, lo) <= tol:
+            continue
+        if pts is not None and len(pts):
+            crosses, thin = crossing(pts, p0 + s * n, n, SIDE_EPS)
+            if not crosses or thin < min_t:
+                continue
+        if best is None or abs(s) < abs(best[0]):
+            best = (s, 0.5 * (a + b))
+    return best
+
+
 def _arc_span(e) -> float:
     """The angle a circle edge spans (start -> mid -> end)."""
     c = e["centre"]
@@ -284,6 +328,7 @@ def mesher_loop(kernel, state, body: str, d, st: dict, cfg=None, removed=(), opt
     lsize = float(mc.layer_size or esize)
     vtol = float(mc.vt or VT_DEFAULT)
     min_t = float(pc.side_min)
+    snap = float(pc.side_cut_beside)
     ob_ = int(pc.opt_budget if opt_budget is None else opt_budget)
     t0 = time.perf_counter()
     ms = {"cuts": 0, "side_cuts": 0, "cap_cuts": 0, "tried": 0, "rounds": 0, "thin_rejects": 0, "refused": 0}
@@ -403,6 +448,13 @@ def mesher_loop(kernel, state, body: str, d, st: dict, cfg=None, removed=(), opt
             if not len(P):
                 continue
             for p0, n, anchor, src in cs:
+                if snap > 0 and src == "side_face" and abs(float(n @ du)) < 1e-3:
+                    # (a plane along d through a side face's vertex that would run beside a parallel cap edge
+                    # inside the cell leaves a strip between the two: the cut is made along that edge instead)
+                    near_ = cap_edge_beside(kernel, state.shape(cell), p0, n, du, snap, P, min_t)
+                    if near_ is not None:
+                        p0, anchor = p0 + near_[0] * n, near_[1]
+                        ms["side_snaps"] = ms.get("side_snaps", 0) + 1
                 nn = n if n[int(np.argmax(np.abs(n)))] > 0 else -n
                 key = (tuple(np.round(nn, 5)), round(float(p0 @ nn), 4), tuple(np.round(at, 3)))
                 if key in tried:

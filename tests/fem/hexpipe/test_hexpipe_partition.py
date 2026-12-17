@@ -253,3 +253,33 @@ def test_cap_plan_boxes_a_short_rib_in(kernel):
     )
     assert lengths == [0.02, 0.4, 0.4]  # (each cut as long as the edge it follows)
     assert len(cut().cells) > 2
+
+
+def test_side_cut_beside_a_cap_edge(kernel):
+    """A plane along d that would run 6 mm beside a parallel cap edge of the cell is found with the
+    edge's offset (the mesher loop cuts along the edge instead); 12 mm away with a 10 mm limit is not."""
+    from ada.fem.hexpipe.partition.rules.mesher_loop import cap_edge_beside
+
+    bk = kernel.backend
+    # (a 20 mm plate, 0.2 x 0.1, with a 5 mm step in its top face at x = 0.106)
+    prof = [
+        (0.0, 0.0, 0.0),
+        (0.2, 0.0, 0.0),
+        (0.2, 0.0, 0.02),
+        (0.106, 0.0, 0.02),
+        (0.106, 0.0, 0.015),
+        (0.0, 0.0, 0.015),
+    ]
+    cell = bk.extrude(bk.polygon_face(prof), (0.0, 0.1, 0.0))
+    d, n = (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)
+    got = cap_edge_beside(kernel, cell, (0.1, 0.05, 0.0), n, d, 0.015)
+    assert got is not None and got[0] == pytest.approx(0.006, abs=1e-9) and got[1][0] == pytest.approx(0.106)
+    assert cap_edge_beside(kernel, cell, (0.094, 0.05, 0.0), n, d, 0.010) is None
+    assert cap_edge_beside(kernel, cell, (0.106, 0.05, 0.0), n, d, 0.015) is None  # (through the edge itself)
+    assert cap_edge_beside(kernel, cell, (0.05, 0.05, 0.0), n, d, 0.015) is None
+    # (beside the cell's own end: found from the edges alone, not when only an edge inside the cell counts)
+    end = cap_edge_beside(kernel, cell, (0.19, 0.05, 0.0), n, d, 0.015)
+    assert end is not None and end[0] == pytest.approx(0.01, abs=1e-9)
+    pts = np.asarray(bk.vertex_points(cell), float).reshape(-1, 3)
+    assert cap_edge_beside(kernel, cell, (0.19, 0.05, 0.0), n, d, 0.015, pts, 0.005) is None
+    assert cap_edge_beside(kernel, cell, (0.1, 0.05, 0.0), n, d, 0.015, pts, 0.005)[0] == pytest.approx(0.006, abs=1e-9)
