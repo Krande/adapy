@@ -1,6 +1,7 @@
-"""Mesh quality (pure numpy): the scaled Jacobian at the corners (straight-sided serendipity elements
-share it with their linear corner element), the edge aspect ratio, the mesh skin and its
-conformity, and the strict node check on the faces two meshed cells share."""
+"""Mesh quality: the scaled Jacobian at the corners (straight-sided serendipity elements share it
+with their linear corner element), the edge aspect ratio, the mesh skin and its conformity, and the
+strict node check on the faces two meshed cells share. Numpy throughout; :func:`element_quality`
+uses adacpp's native metrics instead when ``ada.cad``'s adacpp backend has them."""
 
 from __future__ import annotations
 
@@ -42,23 +43,39 @@ def scaled_jacobian(topo: str, P: np.ndarray) -> np.ndarray:
     return out
 
 
+def _native_kernel():
+    """The adacpp backend behind the pipeline's facade (``geom.facade.Kernel``), built once; None
+    when adacpp is not installed. Native work reaches adacpp through ``ada.cad``, never by import."""
+    global _NATIVE
+    if _NATIVE is _UNSET:
+        from ..geom.facade import Kernel
+
+        try:
+            _NATIVE = Kernel("adacpp")
+        except ImportError:
+            _NATIVE = None
+    return _NATIVE
+
+
+_UNSET = object()
+_NATIVE: object = _UNSET
+
+
 def element_quality(nodes: np.ndarray, conn: np.ndarray, etype: str) -> dict[str, np.ndarray]:
     """Per-element ``{sj, ar, inverted}`` of one block (``nodes`` (n, 3), ``conn`` 0-based node
     indices in gmsh order, ``etype`` a mesh-vol type such as ``hex8``): the min corner scaled
     Jacobian, the longest over the shortest corner edge, and ``sj <= 0``.
 
-    adacpp's native ``mesh_quality`` when it has the element type -- the same code as the browser's
-    ``adacpp_meshq`` module -- else the same metrics in numpy (pyramids, or no adacpp)."""
+    adacpp's native ``mesh_quality`` (through ``ada.cad``'s adacpp backend) when it has the element
+    type -- the same code as the browser's ``adacpp_meshq`` module -- else the same metrics in numpy
+    (pyramids, an adacpp build without it, or no adacpp)."""
     nodes = np.ascontiguousarray(nodes, dtype=np.float64).reshape(-1, 3)
     conn = np.ascontiguousarray(conn, dtype=np.int32)
     if not len(conn):
         return {"sj": np.zeros(0), "ar": np.zeros(0), "inverted": np.zeros(0, dtype=np.uint8)}
-    try:
-        from adacpp.cad import mesh_quality as native
-    except ImportError:
-        native = None
-    if native is not None and not etype.startswith("pyramid"):
-        q = native(nodes, conn, etype)
+    kernel = None if etype.startswith("pyramid") else _native_kernel()
+    q = kernel.mesh_quality(nodes, conn, etype) if kernel is not None else None
+    if q is not None:
         return {
             "sj": np.asarray(q["sj"], dtype=np.float64),
             "ar": np.asarray(q["ar"], dtype=np.float64),
