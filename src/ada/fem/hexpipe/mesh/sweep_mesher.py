@@ -227,6 +227,130 @@ def _solve_laplace(n_int, edges_ii, edges_ib, deg, rhs_b):
     return x
 
 
+def _q2d(P) -> np.ndarray:
+    """The smallest corner sine of planar elements ``P`` (..., k, 2), counter-clockwise, k = 3 or 4; a triangle's
+    is scaled to 1 for the equilateral one. Zero or less: a flat, reflex or inverted corner."""
+    a = P - np.roll(P, 1, axis=-2)
+    b = np.roll(P, -1, axis=-2) - P
+    cr = a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
+    den = np.maximum(np.hypot(a[..., 0], a[..., 1]) * np.hypot(b[..., 0], b[..., 1]), 1e-300)
+    q = (cr / den).min(axis=-1)
+    return np.minimum(q / 0.8660254037844386, 1.0) if P.shape[-2] == 3 else q
+
+
+def _ladder_cap(Q: np.ndarray, tri_cost: float = 0.15, q_floor: float = 0.05):
+    """A mesh without inner nodes of the narrow simple polygon ``Q`` (n, 2), counter-clockwise: rungs from one
+    side to the other, placed by dynamic programming. From a start node the boundary is walked both ways; a
+    step is a quad on a rung (one node on along each side), a triangle (one side only) or a quad around a
+    corner (two nodes on along one side). The sum of (1 - q)^2 over the elements (q: :func:`_q2d`) plus
+    ``tri_cost`` per triangle is minimised over the start nodes tried (the sharpest corners and the two nodes
+    furthest apart). Returns (elements as index tuples, their smallest q) or None."""
+    n = len(Q)
+    if n < 4 or n > 240:
+        return None
+    v1 = Q - np.roll(Q, 1, axis=0)
+    v2 = np.roll(Q, -1, axis=0) - Q
+    turn = np.abs(np.arctan2(v1[:, 0] * v2[:, 1] - v1[:, 1] * v2[:, 0], (v1 * v2).sum(axis=1)))
+    # (integer costs and a geometric order of the starts: two congruent caps get the same mesh, whatever the
+    # noise in their coordinates and wherever their loops begin)
+    Qk = np.round(Q - Q.min(axis=0), 7)
+    order = sorted(range(n), key=lambda i: (-round(float(turn[i]), 4), Qk[i, 0], Qk[i, 1]))
+    starts = [i for i in order[:6] if turn[i] > 0.35]
+    d2 = np.round(((Q[:, None, :] - Q[None, :, :]) ** 2).sum(axis=2), 10)
+    far = np.argwhere(d2 >= d2.max() - 1e-10)
+    starts += sorted({int(x) for x in far.ravel()}, key=lambda i: (Qk[i, 0], Qk[i, 1]))[:2]
+    area = 0.5 * float(np.sum(Q[:, 0] * np.roll(Q[:, 1], -1) - np.roll(Q[:, 0], -1) * Q[:, 1]))
+    band = 6 + n // 8
+    ii, jj = np.meshgrid(np.arange(n + 1), np.arange(n + 1), indexing="ij")
+    inf = 1 << 50
+    ext = Q.max(axis=0) - Q.min(axis=0)
+    t_dir = np.array([1.0, 0.37]) if ext[0] >= ext[1] else np.array([0.37, 1.0])
+    t_len = max(float(ext @ t_dir), 1e-12)
+    best = None
+    for s in dict.fromkeys(starts):
+        a0, a1, a2 = Q[(s + ii) % n], Q[(s + ii + 1) % n], Q[(s + ii + 2) % n]
+        b0, b1, b2 = Q[(s - jj) % n], Q[(s - jj - 1) % n], Q[(s - jj - 2) % n]
+        tot = ii + jj
+
+        def cost(P, tri, ok):
+            q = _q2d(P)
+            c = (1.0 - q) ** 2
+            if tri:  # (dearer along the polygon: where a triangle is as good in two places, the place is the same
+                # for two caps that differ by a little in their boundary nodes)
+                c = c + tri_cost * (1.0 + ((P.mean(axis=-2) - Q.min(axis=0)) @ t_dir) / t_len)
+            c = np.round(c * 1e5).astype(np.int64)
+            return np.where(ok & (q > q_floor), c, inf)
+
+        point = tot == 0
+        # (move, di, dj, cost grid); "q": the rung quad, a triangle where the two sides start or meet again
+        c_q = cost(np.stack([a0, a1, b1, b0], axis=-2), False, (tot + 2 < n) & ~point)
+        c_q = np.minimum(c_q, cost(np.stack([a0, a1, b1], axis=-2), True, point))
+        c_q = np.minimum(c_q, cost(np.stack([a0, a1, b0], axis=-2), True, (tot + 2 == n) & ~point))
+        c_ta = cost(np.stack([a0, a1, b0], axis=-2), True, (tot + 1 < n) & ~point)
+        c_tb = cost(np.stack([a0, b1, b0], axis=-2), True, (tot + 1 < n) & ~point)
+        c_qa = cost(np.stack([a0, a1, a2, b0], axis=-2), False, (tot + 2 < n) & ~point)
+        c_qb = cost(np.stack([a0, b2, b1, b0], axis=-2), False, (tot + 2 < n) & ~point)
+        moves = ((1, 1, c_q), (1, 0, c_ta), (0, 1, c_tb), (2, 0, c_qa), (0, 2, c_qb))
+        D = {(0, 0): (0, None), (0, 1): (0, None)}
+        end = None
+        for t in range(0, n + 1):
+            for i in range(max(0, (t - band) // 2), min(t, (t + band) // 2) + 1):
+                j = t - i
+                cur = D.get((i, j))
+                if cur is None:
+                    continue
+                if t >= n - 1:
+                    if t == n - 1 or (i, j) != (0, 0):
+                        if end is None or cur[0] < end[0]:
+                            end = (cur[0], (i, j))
+                    if t == n:
+                        continue
+                for k, (di, dj, cg) in enumerate(moves):
+                    c = int(cg[i, j])
+                    if c >= inf:
+                        continue
+                    key = (i + di, j + dj)
+                    if key[0] + key[1] > n:
+                        continue
+                    old = D.get(key)
+                    if old is None or cur[0] + c < old[0]:
+                        D[key] = (cur[0] + c, (i, j, k))
+        if end is None or (best is not None and end[0] >= best[0]):
+            continue
+        els = []
+        key = end[1]
+        while D[key][1] is not None:
+            i, j, k = D[key][1]
+            A = [(s + i + x) % n for x in range(3)]
+            B = [(s - j - x) % n for x in range(3)]
+            if k == 0:
+                el = (A[0], A[1], B[1], B[0])
+                if i + j == 0:
+                    el = (A[0], A[1], B[1])
+                elif i + j + 2 == n:
+                    el = (A[0], A[1], B[0])
+            elif k == 1:
+                el = (A[0], A[1], B[0])
+            elif k == 2:
+                el = (A[0], B[1], B[0])
+            elif k == 3:
+                el = (A[0], A[1], A[2], B[0])
+            else:
+                el = (A[0], B[2], B[1], B[0])
+            els.append(el)
+            key = (i, j)
+        got = 0.0
+        qmin = 1.0
+        for el in els:
+            P = Q[list(el)]
+            got += 0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]))
+            qmin = min(qmin, float(_q2d(P)))
+        if abs(got - area) > 1e-9 * max(abs(area), 1e-12) + 1e-14:
+            continue  # (the elements overlap or leave a gap: not a mesh of the polygon)
+        best = (end[0], els[::-1], qmin)
+    return None if best is None else (best[1], best[2])
+
+
 def _has_crossing(polys: list[np.ndarray]) -> bool:
     """True when any two non-adjacent segments of the 2D boundary loop(s) cross."""
     segs_a, segs_b, owners = [], [], []
@@ -302,12 +426,13 @@ def _q2_fast(xs, ys):
     return min(vals) if csum >= 0.0 else min(-v for v in vals)
 
 
-def _cap_repair(elems, X2, fixed, qmin):
+def _cap_repair(elems, X2, fixed, qmin, split: bool = True):
     """Repair the elements of a free cap mesh whose worst corner sine is below ``qmin``. (1) their inner nodes
     (and their neighbours') are moved by a pattern search that only ever raises the worst quality of the
     elements on the node; (2) a quad still below is split along the diagonal that gives the better triangles
     when those are better than the quad (a quad with three nodes on a straight boundary has a zero Jacobian
     whatever the inner nodes do). ``X2``: {node: 2D position}, updated in place; ``fixed``: boundary nodes.
+    ``split`` False: the nodes are moved only (a polish of a cap that is good enough to keep).
     Returns (elements, moved nodes, number of quads split)."""
     inc = defaultdict(list)
     for k, el in enumerate(elems):
@@ -319,6 +444,12 @@ def _cap_repair(elems, X2, fixed, qmin):
     def q(k):
         el = elems[k]
         return _q2_fast([px[n] for n in el], [py[n] for n in el])
+
+    def stretch(k):
+        """Longest over shortest edge of element ``k``."""
+        el = elems[k]
+        ls = [math.hypot(px[el[i]] - px[el[i - 1]], py[el[i]] - py[el[i - 1]]) for i in range(len(el))]
+        return max(ls) / max(min(ls), 1e-300)
 
     bad = [k for k in range(len(elems)) if q(k) < qmin]
     moved = set()
@@ -351,6 +482,8 @@ def _cap_repair(elems, X2, fixed, qmin):
                 inv_nb = 1.0 / len(nb)
                 h = sum(math.hypot(px[m] - x0, py[m] - y0) for m in nb) * inv_nb
                 best, bx, by = q0, x0, y0
+                # (a polish must not buy its corners with stretched elements)
+                s_lim = 0.0 if split else max(2.5, max(stretch(k) for k in inc_n))
                 cands = [(sum(px[m] for m in nb) * inv_nb, sum(py[m] for m in nb) * inv_nb)]
                 for step in (0.3, 0.14, 0.05):
                     sh = step * h
@@ -359,7 +492,7 @@ def _cap_repair(elems, X2, fixed, qmin):
                 for cx, cy in cands:
                     px[n], py[n] = cx, cy
                     qn = min(q(k) for k in inc_n)
-                    if qn > best + 1e-9:
+                    if qn > best + 1e-9 and (split or max(stretch(k) for k in inc_n) <= s_lim):
                         best, bx, by = qn, cx, cy
                 px[n], py[n] = bx, by
                 if best > q0 + 1e-9:
@@ -369,6 +502,8 @@ def _cap_repair(elems, X2, fixed, qmin):
                 break
         for n in moved:
             X2[n] = np.array([px[n], py[n]])
+    if not split:
+        return list(elems), moved, 0
     out, nsplit = [], 0
     badset = set(bad)
     for k, el in enumerate(elems):
@@ -492,8 +627,10 @@ class Mesher:
         self.cap_variant = None
         self.last_fresh = 1
         self.cap_repairs = [0, 0]
+        self.cap_polished = 0
         self.flat_splits = 0
         self.recombine_fallbacks = 0
+        self.ladder_caps = 0
         self.N = _Nodes()
         self.cnode = {}
         self.enodes = {}
@@ -804,78 +941,390 @@ class Mesher:
             self.nl[v] = total(tp.rails[0])
         self._build_eparam()
 
-    def _build_eparam(self):
-        # a single cap edge facing a chain of several edges across a side face takes the chain's vertices as
-        # seed breakpoints (slid onto it), so the side face's columns stay close to the sweep direction
+    def _even_caps(self):
+        """Make the boundary seed count of the caps even where a single extra interval does it.
+
+        A region has an all-quad mesh only when its boundary has an even number of intervals; a cap with
+        an odd count is left with triangles (wedge columns) by any recombination. The balanced seeds are
+        taken as they are; for a cap with an odd count one of its edges gets one more interval, the
+        equalities of the sweep (rails, storeys, side faces: bottom chain = top chain) are restored by
+        raising the other chains, and the change is kept when fewer caps are odd afterwards. Small caps
+        (``even_caps_min`` intervals or fewer, e.g. a triangle with one interval per edge) are not
+        targets: one wedge column is the better mesh there. The result is reported in ``parity_info``."""
         vt = self.vt
-        self.eparam = {}
+        ndiv = self.ndiv
+        min_nb = int(getattr(self.opts, "even_caps_min", 8))
+        max_added = int(getattr(self.opts, "even_caps_max_added", 48))
+        cons: list[tuple[tuple, tuple]] = []
         for v, tp in self.tps.items():
+            rails = [tuple(int(e) for e in r) for r in tp.rails]
+            for r in rails[1:]:
+                cons.append((rails[0], r))
+            for r1, r2 in list(tp.rail_pairs) + list(tp.inner_pairs) + list(self.extra_pairs.get(v, ())):
+                cons.append((tuple(int(e) for e in r1), tuple(int(e) for e in r2)))
             for ch in tp.sides.values():
-                for single, multi in ((ch[0], ch[2]), (ch[2], ch[0])):
-                    if len(single) != 1 or len(multi) < 2:
-                        continue
-                    e = single[0][0]
-                    if (
-                        e in self.eparam
-                        or vt.ve_curve[e] is not None
-                        or any(vt.ve_curve[x] is not None for x, _ in multi)
-                    ):
-                        continue
-                    a, b = vt.rep[vt.ve_a[e]], vt.rep[vt.ve_b[e]]
-                    u = b - a
-                    L2 = float(u @ u)
-                    pieces = []
-                    for x, _ in multi:
-                        t0_, t1_ = sorted(
-                            (
-                                float((vt.rep[vt.ve_a[x]] - a) @ u) / L2,
-                                float((vt.rep[vt.ve_b[x]] - a) @ u) / L2,
-                            )
-                        )
-                        pieces.append((t0_, t1_, self.ndiv[x]))
-                    pieces.sort()
-                    if sum(p[2] for p in pieces) != self.ndiv[e] or any(p[1] - p[0] <= 1e-6 for p in pieces):
-                        continue
-                    ts = [
-                        np.linspace(
-                            max(p[0], 0.0) if i else 0.0,
-                            min(p[1], 1.0) if i < len(pieces) - 1 else 1.0,
-                            p[2] + 1,
-                        )
-                        for i, p in enumerate(pieces)
-                    ]
-                    t = np.concatenate([ts[0]] + [x[1:] for x in ts[1:]])
-                    if np.all(np.diff(t) > 1e-9):
-                        self.eparam[e] = t
-        # Propagate non-uniform edge parameterizations across adjacent 1:1 straight side-face
-        # pairs so opposing structured faces on thin/adjacent plates stay aligned node-for-node.
-        if self.eparam:
-            pairs: list[tuple[int, int]] = []
-            for tp in self.tps.values():
-                for ch in tp.sides.values():
-                    if len(ch[0]) == 1 and len(ch[2]) == 1:
-                        e1, e2 = ch[0][0][0], ch[2][0][0]
-                        if (
-                            e1 != e2
-                            and vt.ve_curve[e1] is None
-                            and vt.ve_curve[e2] is None
-                            and self.ndiv[e1] == self.ndiv[e2]
-                        ):
-                            pairs.append((e1, e2))
-            for _ in range(len(pairs) + 1):
+                cons.append((tuple(int(e) for e, _ in ch[0]), tuple(int(e) for e, _ in ch[2])))
+        # (a constraint the balance left open is not this pass's to close; one chain inside the other cannot move)
+        cons = [
+            (a, b)
+            for a, b in dict.fromkeys(cons)
+            if a and b and sum(ndiv[e] for e in a) == sum(ndiv[e] for e in b) and not (set(a) & set(b))
+        ]
+        by_edge = defaultdict(list)
+        for i, (a, b) in enumerate(cons):
+            for e in set(a) | set(b):
+                by_edge[e].append(i)
+        faces: dict[int, list[int]] = {}
+        for tp in self.tps.values():
+            for f in tp.bottom + tp.top:
+                rf = vt.vf_face[f]
+                if rf not in faces:
+                    faces[rf] = [int(e) for loop in vt.loops[rf] for e, _ in loop]
+        by_edge_f = defaultdict(set)
+        for rf, es in faces.items():
+            for e in es:
+                by_edge_f[e].add(rf)
+        ve_len = vt.ve_len
+
+        def weight(e, n):  # (the edge whose intervals are longest takes the extra one)
+            return float(ve_len[e]) / n
+
+        def trial(e0):
+            nd = {e0: ndiv[e0] + 1}
+            work = list(by_edge[e0])
+            steps = 0
+            while work:
+                a, b = cons[work.pop()]
+                ta = sum(nd.get(e, ndiv[e]) for e in a)
+                tb = sum(nd.get(e, ndiv[e]) for e in b)
+                if ta == tb:
+                    continue
+                dst = b if ta > tb else a
+                for _ in range(abs(ta - tb)):
+                    e = max(dst, key=lambda x: weight(x, nd.get(x, ndiv[x])))
+                    nd[e] = nd.get(e, ndiv[e]) + 1
+                    work.extend(by_edge[e])
+                steps += 1
+                if steps > 4000 or sum(n - ndiv[e] for e, n in nd.items()) > max_added:
+                    return None
+            return nd
+
+        def is_odd(rf, nd=None):
+            if nd is None:
+                return sum(ndiv[e] for e in faces[rf]) % 2 == 1
+            return sum(nd.get(e, ndiv[e]) for e in faces[rf]) % 2 == 1
+
+        odd = {rf for rf in faces if is_odd(rf)}
+        info = {"odd_before": len(odd), "raised": 0, "intervals_added": 0}
+        skip: set[int] = set()
+        while True:
+            targets = sorted(
+                (rf for rf in odd if rf not in skip and len(faces[rf]) and sum(ndiv[e] for e in faces[rf]) > min_nb),
+                key=lambda rf: (-sum(ndiv[e] for e in faces[rf]), rf),
+            )
+            if not targets:
+                break
+            rf = targets[0]
+            best = None
+            cands = sorted(set(faces[rf]), key=lambda e: (-weight(e, ndiv[e]), e))
+            for e0 in cands[:12]:
+                if vt.ve_a[e0] == vt.ve_b[e0]:
+                    continue  # (a closed edge: a full circle keeps its count)
+                nd = trial(e0)
+                if nd is None:
+                    continue
+                touched = set().union(*(by_edge_f[e] for e in nd))
+                now_odd = {x for x in touched if is_odd(x, nd)}
+                gain = len(odd & touched) - len(now_odd)
+                # (a small cap turned odd costs one wedge column; a large one is what this pass removes)
+                big_new = sum(1 for x in now_odd - odd if sum(nd.get(e, ndiv[e]) for e in faces[x]) > min_nb)
+                added = sum(n - ndiv[e] for e, n in nd.items())
+                if gain <= 0 or rf in now_odd:
+                    continue
+                key = (big_new, -gain, added)
+                if best is None or key < best[0]:
+                    best = (key, nd, touched, now_odd)
+            if best is None:
+                skip.add(rf)
+                continue
+            _, nd, touched, now_odd = best
+            info["raised"] += 1
+            info["intervals_added"] += sum(n - ndiv[e] for e, n in nd.items())
+            ndiv.update(nd)
+            odd = (odd - touched) | now_odd
+        info["odd_after"] = len(odd)
+        info["odd_large_after"] = sum(1 for rf in odd if sum(ndiv[e] for e in faces[rf]) > min_nb)
+        self.parity_info = info
+        for v, tp in self.tps.items():
+            self.nl[v] = sum(ndiv[e] for e in tp.rails[0])
+
+    def _build_eparam(self):
+        """Seed breakpoints: where the nodes of an edge sit when they are not at equal steps.
+
+        Across a side face the columns run from a node of the bottom chain to the node of the same
+        number on the top chain. When one of the chains is a single edge and the other one is several
+        edges (the side face is met by other cells on one cap only), the single edge takes the
+        positions of the other chain's nodes, slid onto it along the sweep direction, so the columns
+        stay along the sweep and the cap of the single edge gets the same shapes as the cap across.
+        A single edge facing a single edge that has breakpoints takes them as well, which carries
+        them through a stack of cells. Straight and curved edges alike; a closed edge keeps its equal
+        steps. ``eparam[e]``: the positions as fractions of the edge's length, from its a end."""
+        vt = self.vt
+        if getattr(self.opts, "even_caps", True):
+            self._even_caps()
+        self.eparam = {}
+        self._ecurve = {}
+        src: dict[int, tuple] = {}
+        jobs = []
+        for v in sorted(self.tps):
+            tp = self.tps[v]
+            d = np.asarray(tp.d, float)
+            nd = float(np.linalg.norm(d))
+            if nd <= 0:
+                continue
+            for f_ in sorted(tp.sides):
+                ch = tp.sides[f_]
+                for w, (single, multi) in enumerate(((ch[0], ch[2]), (ch[2], ch[0]))):
+                    if len(single) == 1 and multi and vt.ve_a[single[0][0]] != vt.ve_b[single[0][0]]:
+                        jobs.append(((v, f_, w), single[0][0], list(multi), d / nd))
+
+        def carry():
+            for _ in range(8):
                 changed = False
-                for e1, e2 in pairs:
-                    for src_e, dst_e in ((e1, e2), (e2, e1)):
-                        if src_e in self.eparam and dst_e not in self.eparam:
-                            u1 = vt.rep[vt.ve_b[src_e]] - vt.rep[vt.ve_a[src_e]]
-                            u2 = vt.rep[vt.ve_b[dst_e]] - vt.rep[vt.ve_a[dst_e]]
-                            if float(u1 @ u2) >= 0.0:
-                                self.eparam[dst_e] = self.eparam[src_e].copy()
-                            else:
-                                self.eparam[dst_e] = 1.0 - self.eparam[src_e][::-1]
-                            changed = True
+                for many in (True, False):
+                    for key, e, multi, d in jobs:
+                        if (len(multi) >= 2) != many or src.get(e, key) != key:
+                            continue
+                        if not many and (
+                            multi[0][0] not in self.eparam or src.get(multi[0][0]) == (key[0], key[1], 1 - key[2])
+                        ):
+                            continue  # (nothing to take, or the other edge took its positions from this one)
+                        if sum(self.ndiv[x] for x, _ in multi) != self.ndiv[e] or self.ndiv[e] < 2:
+                            continue
+                        t = self._slid_positions(e, multi, d)
+                        if t is None or (e in self.eparam and np.allclose(self.eparam[e], t, atol=1e-9)):
+                            continue
+                        self.eparam[e] = t
+                        src[e] = key
+                        changed = True
                 if not changed:
                     break
+
+        carry()
+        if self._align_cusps(src):
+            carry()  # (through the stacks of the edges that moved)
+
+    def _align_cusps(self, src) -> int:
+        """Nodes across the gap of a cusp of a cap's outline: the number of edges whose nodes moved.
+
+        Where two consecutive edges of a cap leave their common vertex nearly along each other (an
+        arc tangent to a line, a taper), the cap between them is a sliver: narrower than
+        ``cusp_align`` element sizes for some length. Its elements are good only when the nodes of
+        the two edges face each other. The side with fewer nodes in that length takes, node by node,
+        the position across from the nearest node of the other side (no node moves further than
+        half its interval, nor closer than 0.3 intervals to the next one). Edges that have seed
+        breakpoints already keep them."""
+        vt = self.vt
+        w_rel = float(getattr(self.opts, "cusp_align", 0.0) or 0.0)
+        if w_rel <= 0:
+            return 0
+        fsize: dict = {}
+        for v, tp in self.tps.items():
+            for f in list(tp.bottom) + list(tp.top):
+                fsize[f] = min(fsize.get(f, np.inf), float(self.size.get(v, self.opts.element_size)))
+        moved = 0
+        self.cusp_info = info = {"cusps": 0, "edges": 0, "nodes": 0}
+
+        def chain(lp, i, step, size):
+            """[(edge, forward from the vertex)] and the polyline away from the cusp vertex."""
+            out, X, m = [], None, len(lp)
+            for k in range(m - 1):
+                e, dr = lp[(i + step * k) % m] if step > 0 else lp[(i - 1 - k) % m]
+                fw = (dr > 0) == (step > 0)
+                P = self._edge_curve(e)[0]
+                P = P if fw else P[::-1]
+                if X is not None:
+                    a, b = X[-1] - X[-2], P[min(1, len(P) - 1)] - P[0]
+                    if a @ b < 0.94 * np.linalg.norm(a) * np.linalg.norm(b):
+                        break  # (the outline turns: the sliver ends here)
+                out.append((e, fw, 0.0 if X is None else float(np.linalg.norm(np.diff(X, axis=0), axis=1).sum())))
+                X = P if X is None else np.vstack([X, P[1:]])
+                if float(np.linalg.norm(np.diff(X, axis=0), axis=1).sum()) > 12 * size:
+                    break
+            return out, X
+
+        def project(Q, X):
+            """Arc length along polyline X of the points nearest to Q, and the distances."""
+            A, B = X[:-1], X[1:]
+            seg = B - A
+            ln = np.linalg.norm(seg, axis=1)
+            u = np.clip(((Q[:, None, :] - A[None]) * seg[None]).sum(2) / np.maximum(ln * ln, 1e-300)[None], 0.0, 1.0)
+            dist = np.linalg.norm(Q[:, None, :] - (A[None] + u[:, :, None] * seg[None]), axis=2)
+            k = np.argmin(dist, axis=1)
+            i = np.arange(len(Q))
+            s0 = np.concatenate([[0.0], np.cumsum(ln)])
+            return s0[k] + u[i, k] * ln[k], dist[i, k]
+
+        def nodes(ch, pend):
+            """[(arc length from the vertex, is a vertex)] of the nodes of a side, the cusp vertex left out."""
+            out = []
+            for e, fw, s0 in ch:
+                L = float(vt.ve_len[e])
+                t = pend[e][0] if e in pend else self.eparam.get(e)
+                t = np.linspace(0.0, 1.0, self.ndiv[e] + 1) if t is None else t
+                out += [(s0 + (x if fw else 1.0 - x) * L, False) for x in t[1:-1]]
+                out.append((s0 + L, True))
+            return out
+
+        def across(side, S, X_from, X_to, only_vertices):
+            """Where the nodes of one side (within S) are across on the other: lengths along it."""
+            ss_ = [x for x, v_ in side if x <= S + 1e-9 and (v_ or not only_vertices)]
+            if not ss_:
+                return np.zeros(0)
+            s_f = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(X_from, axis=0), axis=1))])
+            Q = np.stack([np.interp(ss_, s_f, X_from[:, k]) for k in range(3)], axis=1)
+            return np.sort(project(Q, X_to)[0])
+
+        def snap(ch, S, cand, pend):
+            """Move the free nodes of a side (within S) onto the nearest of ``cand``."""
+            for e, fw, s0 in ch:
+                n = self.ndiv[e]
+                if n < 2 or e in src or (e in self.eparam and e not in pend) or not len(cand):
+                    continue
+                L = float(vt.ve_len[e])
+                h = L / n
+                new, lock = pend.get(e) or (np.linspace(0.0, 1.0, n + 1), frozenset())
+                new, lock = new.copy(), set(lock)
+                prev = s0
+                for j in range(1, n) if fw else range(n - 1, 0, -1):
+                    s_j = s0 + (new[j] if fw else 1.0 - new[j]) * L
+                    if j not in lock:
+                        if s_j > S:
+                            break
+                        c = cand[(cand > prev + 0.3 * h) & (cand < s0 + L - 0.3 * h)]
+                        if len(c):
+                            c_ = float(c[int(np.argmin(np.abs(c - s_j)))])
+                            if 1e-9 < abs(c_ - s_j) <= 0.5 * h:
+                                x = (c_ - s0) / L
+                                new[j] = x if fw else 1.0 - x
+                                lock.add(j)
+                                s_j = c_
+                            elif abs(c_ - s_j) <= 1e-9:
+                                lock.add(j)
+                    prev = s_j
+                if np.all(np.diff(new) > 0.2 / n):
+                    pend[e] = (new, frozenset(lock))
+
+        seen = set()
+        for f in sorted(fsize):
+            size = fsize[f]
+            w = w_rel * size
+            for lp in vt.loops[vt.vf_face[f]]:
+                if len(lp) < 3:
+                    continue
+                for i in range(len(lp)):
+                    ea, eb = lp[i - 1][0], lp[i][0]
+                    if ea == eb or (min(ea, eb), max(ea, eb)) in seen:
+                        continue
+                    if vt.ve_a[ea] == vt.ve_b[ea] or vt.ve_a[eb] == vt.ve_b[eb]:
+                        continue
+                    cA, XA = chain(lp, i, -1, size)
+                    cB, XB = chain(lp, i, 1, size)
+                    if not cA or not cB or {e for e, _, _ in cA} & {e for e, _, _ in cB}:
+                        continue
+                    # the sliver: from the vertex for as long as the two sides stay within w
+                    sA = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(XA, axis=0), axis=1))])
+                    n_s = max(8, int(sA[-1] / (0.1 * size)))
+                    ss = np.linspace(0.0, sA[-1], n_s + 1)[1:]
+                    QA = np.stack([np.interp(ss, sA, XA[:, k]) for k in range(3)], axis=1)
+                    sB, gap = project(QA, XB)
+                    far = np.nonzero(gap > w)[0]
+                    k_end = int(far[0]) if len(far) else len(ss)
+                    if k_end == 0 or ss[k_end - 1] < 0.6 * size:
+                        continue  # (an ordinary corner)
+                    S_a, S_b = float(ss[k_end - 1]), float(sB[k_end - 1])
+                    seen.add((min(ea, eb), max(ea, eb)))
+                    info["cusps"] += 1
+                    pend: dict = {}
+                    # the vertices of either side first: they cannot move, the nodes across can
+                    snap(cA, S_a, across(nodes(cB, pend), S_b, XB, XA, True), pend)
+                    snap(cB, S_b, across(nodes(cA, pend), S_a, XA, XB, True), pend)
+                    # then the side with fewer nodes takes the positions of the other side's nodes
+                    nA = [x for x in nodes(cA, pend) if x[0] <= S_a + 1e-9]
+                    nB = [x for x in nodes(cB, pend) if x[0] <= S_b + 1e-9]
+                    a_few = len(nA) < len(nB)
+                    if len(nA) == len(nB):  # (a tie goes by the geometry, not by the loop's sense)
+                        la = tuple(np.round(XA[min(len(XA) - 1, 1)], 6).tolist())
+                        lb = tuple(np.round(XB[min(len(XB) - 1, 1)], 6).tolist())
+                        a_few = (vt.ve_curve[ea] is None, la) >= (vt.ve_curve[eb] is None, lb)
+                    if a_few:
+                        snap(cA, S_a, across(nodes(cB, pend), S_b, XB, XA, False), pend)
+                    else:
+                        snap(cB, S_b, across(nodes(cA, pend), S_a, XA, XB, False), pend)
+                    for e, (new, lock) in sorted(pend.items()):
+                        if lock and not np.allclose(new, np.linspace(0.0, 1.0, len(new)), atol=1e-9):
+                            self.eparam[e] = new
+                            src[e] = ("cusp", f)
+                            moved += 1
+                            info["edges"] += 1
+                            info["nodes"] += len(lock)
+        return moved
+
+    def _edge_curve(self, e):
+        """(points, fractions of the length) of a fine polyline along edge e, from a to b."""
+        if e not in self._ecurve:
+            vt = self.vt
+            if vt.ve_curve[e] is None:
+                X = np.array([vt.rep[vt.ve_a[e]], vt.rep[vt.ve_b[e]]], float)
+            else:
+                X = np.asarray(vt.points(e, 2048), float)  # (an arc of a quarter turn: 0.02 um off the curve)
+            s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(X, axis=0), axis=1))])
+            self._ecurve[e] = (X, s / s[-1] if s[-1] > 0 else s)
+        return self._ecurve[e]
+
+    def _edge_points(self, e):
+        """The node positions along edge e from a to b (no nodes are made)."""
+        vt = self.vt
+        n = self.ndiv[e]
+        if e in self.eparam:
+            X, s = self._edge_curve(e)
+            t = self.eparam[e]
+            return np.stack([np.interp(t, s, X[:, k]) for k in range(3)], axis=1)
+        if vt.ve_curve[e] is None:  # (straight: sampled from its canonically first end, so the node
+            # coordinates do not depend on which cell made the edge)
+            a, b = vt.rep[vt.ve_a[e]], vt.rep[vt.ve_b[e]]
+            t = np.linspace(0, 1, n + 1)[:, None]
+            rv = tuple(np.round(b, 7).tolist()) < tuple(np.round(a, 7).tolist())
+            return (b + t * (a - b))[::-1] if rv else a + t * (b - a)
+        return np.asarray(vt.points(e, n), float)
+
+    def _slid_positions(self, e, multi, d):
+        """The positions on edge e (fractions of its length) of the nodes of the chain ``multi``, slid
+        along ``d``; None when they do not come out in order."""
+        P = []
+        for x, dr in multi:
+            Q = self._edge_points(x)
+            Q = Q if dr > 0 else Q[::-1]
+            P += list(Q if not P else Q[1:])
+        P = np.asarray(P, float)
+        if len(P) != self.ndiv[e] + 1:
+            return None
+        X, s = self._edge_curve(e)
+        Xp = X - np.outer(X @ d, d)
+        Pp = P - np.outer(P @ d, d)
+        A, B = Xp[:-1], Xp[1:]
+        seg = B - A
+        L2 = np.maximum((seg * seg).sum(1), 1e-300)
+        u = np.clip(((Pp[:, None, :] - A[None]) * seg[None]).sum(2) / L2[None], 0.0, 1.0)
+        dist = np.linalg.norm(Pp[:, None, :] - (A[None] + u[:, :, None] * seg[None]), axis=2)
+        k = np.argmin(dist, axis=1)
+        i = np.arange(len(P))
+        t = s[k] + u[i, k] * (s[k + 1] - s[k])
+        if t[0] > t[-1]:
+            t = t[::-1]
+        t[0], t[-1] = 0.0, 1.0  # (the ends are the edge's own, also where a slanted side face ends beside them)
+
+        return t if np.all(np.diff(t) > 1e-6) else None
 
     # -- nodes
     def cn(self, c):
@@ -886,18 +1335,8 @@ class Mesher:
     def en(self, e):
         """Node ids along virtual edge e, from a to b."""
         if e not in self.enodes:
-            n = self.ndiv[e]
-            if e in self.eparam:
-                a, b = self.vt.rep[self.vt.ve_a[e]], self.vt.rep[self.vt.ve_b[e]]
-                pts = a + self.eparam[e][:, None] * (b - a)
-            elif self.vt.ve_curve[e] is None:  # (straight: sampled from its canonically first end, so the
-                # node coordinates do not depend on which cell made the edge)
-                a, b = self.vt.rep[self.vt.ve_a[e]], self.vt.rep[self.vt.ve_b[e]]
-                t = np.linspace(0, 1, n + 1)[:, None]
-                rv = tuple(np.round(b, 7).tolist()) < tuple(np.round(a, 7).tolist())
-                pts = (b + t * (a - b))[::-1] if rv else a + t * (b - a)
-            else:
-                pts = self.vt.points(e, n)
+            pts = self._edge_points(e)
+
             self.enodes[e] = (
                 [self.cn(self.vt.ve_a[e])] + [self.N.add(p) for p in pts[1:-1]] + [self.cn(self.vt.ve_b[e])]
             )
@@ -1084,6 +1523,30 @@ class Mesher:
         tri_only = bool(self.cap_variant and len(self.cap_variant) > 3 and self.cap_variant[3] == "tri")
         if len(loops) == 1 and not tri_only and self._try_structured_cap(f, loops[0], org, e1, e2, uv):
             return
+        # a narrow cap (no room for inner nodes) is meshed as a ladder: rungs across, no gmsh
+        ladder = None
+        if len(loops) == 1 and not tri_only and getattr(self.opts, "ladder_caps", True):
+            ring = []
+            for e, d in loops[0]:
+                ns = self.en(e) if d > 0 else self.en(e)[::-1]
+                ring += ns[:-1]
+            if len(set(ring)) == len(ring):
+                Qr = np.array([uv[n] for n in ring], dtype=np.float64)
+                seg = np.linalg.norm(np.roll(Qr, -1, axis=0) - Qr, axis=1)
+                ar2 = 0.5 * abs(float(np.sum(Qr[:, 0] * np.roll(Qr[:, 1], -1) - np.roll(Qr[:, 0], -1) * Qr[:, 1])))
+                h_loc = max(float(np.median(seg)), 1e-12)
+                if (
+                    2.0 * ar2 / max(float(seg.sum()), 1e-12)
+                    <= float(getattr(self.opts, "ladder_caps_width", 0.8)) * h_loc
+                ):
+                    got = _ladder_cap(Qr)
+                    if got is not None:
+                        ladder = ([tuple(ring[i] for i in el) for el in got[0]], got[1])
+                        if got[1] >= float(getattr(self.opts, "ladder_caps_q", 0.7)):
+                            self.fmesh[f] = ladder[0]
+                            self.fkind[f] = "free"
+                            self.ladder_caps += 1
+                            return
         elems = []
         with scratch_model("fb_free") as gmsh:
             geo = gmsh.model.geo
@@ -1230,6 +1693,20 @@ class Mesher:
                     if nper:
                         for row in np.asarray(conn, dtype=np.int64).reshape(-1, nper):
                             elems.append(tuple(g2n[int(t)] for t in row))
+        if ladder is not None and elems:
+            # (gmsh's mesh and the ladder: the one with fewer corners under 45 degrees, then the better worst corner)
+            def _score(els):
+                qs = []
+                for el in els:
+                    P_ = np.array([((self.N.x[n] - org) @ e1, (self.N.x[n] - org) @ e2) for n in el])
+                    if float(np.sum(P_[:, 0] * np.roll(P_[:, 1], -1) - np.roll(P_[:, 0], -1) * P_[:, 1])) < 0.0:
+                        P_ = P_[::-1]
+                    qs.append(float(_q2d(P_)))
+                return (sum(1 for q_ in qs if q_ < 0.7071), -min(qs))
+
+            if _score(ladder[0]) < _score(elems):
+                elems = ladder[0]
+                self.ladder_caps += 1
         if not elems:
             raise RuntimeError("free cap mesh: no elements")
         if len(var_) > 3 and var_[3] == "repair" and len(elems) <= 2500:
@@ -1277,6 +1754,15 @@ class Mesher:
                     self.N.x[n] = org + X2[n][0] * e1 + X2[n][1] * e2
                 self.cap_repairs[0] += len(moved)
                 self.cap_repairs[1] += nsplit
+        polish = float(getattr(self.opts, "cap_polish_q", 0.0) or 0.0)
+        if polish > 0 and not tri_only and 2 <= len(elems) <= 2500:
+            # every free cap: its inner nodes are moved where that raises the worst corner sine of an element
+            # below ``cap_polish_q`` (the corners a solver flags are those under 45 degrees: sine 0.707)
+            X2 = {n: np.array([(self.N.x[n] - org) @ e1, (self.N.x[n] - org) @ e2]) for el in elems for n in el}
+            _, moved, _ = _cap_repair(elems, X2, set(bn), polish, split=False)
+            for n in moved:
+                self.N.x[n] = org + X2[n][0] * e1 + X2[n][1] * e2
+            self.cap_polished += len(moved)
         # a quad with a (nearly) straight corner - two of its edges on a smooth boundary, e.g. at the tangent
         # end of an arc - has a zero Jacobian there whatever the inner nodes do. With ``flat_corner_deg`` > 0 it
         # is split along the diagonal from that corner into two triangles (two wedges per layer); off by
@@ -1310,6 +1796,8 @@ class Mesher:
     def sweep(self, v, flip=False, sj_gate: float | None = None):
         vt, tp, N = self.vt, self.tps[v], self.N
         min_sj = float(self.opts.min_scaled_jacobian if sj_gate is None else sj_gate)
+        # (this attempt's own finding: a sharp corner seen on an earlier cell must not steer this cell's retries)
+        self.last_sharp = False
         nl = self.nl[v]
         if any(sum(self.ndiv[e] for e in r) != nl for r in tp.rails):
             raise RuntimeError("layer counts differ between the cell's rails")
