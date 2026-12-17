@@ -256,17 +256,14 @@ class PlaneCut(JournalOp):
     method: str | None = None
     point: Vec3 | None = None
     normal: Vec3 | None = None
-    points: tuple[Vec3, ...] = ()
     cells: tuple[Ref, ...] = ()
 
     @classmethod
     def _typed(cls, params, targets):
-        pts = params.get("points") if isinstance(params.get("points"), (list, tuple)) else ()
         return {
             "method": _str(params.get("method")),
             "point": _vec(params.get("point")),
             "normal": _vec(params.get("normal")),
-            "points": tuple(p for p in (_vec(x) for x in pts) if p is not None),
             "cells": _refs(params.get("cells")),
         }
 

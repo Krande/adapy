@@ -930,31 +930,6 @@ def mesh_cells(
                     if w not in visited_rev and not _reaches(u2, w):
                         prereq[w].add(u2)
 
-    # A cell that either cap may drive, once it waits for a neighbour on one cap, delivers its other
-    # cap: the cells with a cap there wait for it. Otherwise one of them meshes that face first and
-    # the cell between is left with two prescribed caps.
-    for _pass in range(len(tps)):
-        added = False
-        for u in sorted(tps):
-            tp_u = tps[u]
-            if tp_u.source_top is not None or not prereq[u]:
-                continue
-            fed = set()
-            for p in prereq[u]:
-                tp_p = tps.get(p)
-                if tp_p is not None:
-                    fed.update(tp_p.bottom + tp_p.top)
-            in_b = any(f in fed for f in tp_u.bottom)
-            in_t = any(f in fed for f in tp_u.top)
-            if in_b == in_t:
-                continue
-            for f in tp_u.top if in_b else tp_u.bottom:
-                for v in (*src_of_vf.get(f, ()), *cap_of_vf.get(f, ())):
-                    if v != u and u not in prereq[v] and not _reaches(u, v):
-                        prereq[v].add(u)
-                        added = True
-        if not added:
-            break
     # Synchronize seed counts on geometrically matching edges across opposite multi-face caps of
     # any single swept cell (e.g. a wall plate whose front and back caps carry identical opposing
     # rib imprints that belong to different seed chains on the two sides of the wall).
@@ -1463,7 +1438,6 @@ def mesh_cells(
         for a in forced_info
     ]
     stats["cap_repairs"] = dict(zip(("nodes_moved", "quads_split"), M.cap_repairs))
-    stats["cap_parity"] = dict(getattr(M, "parity_info", None) or {})
     stats["cap_retries"] = cap_retries
     stats["sweep_info"] = per_cell
     stats["mesher"] = "toposweep"

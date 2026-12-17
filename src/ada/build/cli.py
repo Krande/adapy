@@ -8,6 +8,10 @@ PUTs each ``(artefact, build.json)`` pair to adapy-viewer's REST API
 under ``project:<slug>`` scope, keyed by ``versions/<branch>/<commit>``.
 
 ``ada-build run-and-upload`` chains the two for CI use.
+
+adapy runs no ``git`` commands: the commit, branch and dirty flag recorded
+in each sidecar come from ``--commit`` / ``--branch`` / ``--dirty`` or from
+the CI environment (see ``ada.build._provenance``).
 """
 from __future__ import annotations
 
@@ -17,7 +21,8 @@ import logging
 import pathlib
 import sys
 
-from ada.build import _git, _runner, _upload
+from ada.build import _provenance, _runner, _upload
+from ada_cli.build_args import add_provenance_args
 
 logger = logging.getLogger(__name__)
 
@@ -26,10 +31,10 @@ def _build_json(
     project_id: str,
     entrypoint_name: str,
     artefact_name: str,
-    git: _git.GitProvenance,
+    git: _provenance.BuildProvenance,
 ) -> dict:
     return {
-        "schema_version": 1,
+        "schema_version": _provenance.SCHEMA_VERSION,
         "project_id": project_id,
         "entrypoint": entrypoint_name,
         "artefact": artefact_name,
@@ -60,7 +65,15 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"unknown entrypoint: {args.entrypoint}", file=sys.stderr)
         return 2
 
-    git = _git.extract(repo_root)
+    try:
+        git = _provenance.resolve(
+            commit=getattr(args, "commit", None),
+            branch=getattr(args, "branch", None),
+            dirty=True if getattr(args, "dirty", False) else None,
+        )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     output_root = pathlib.Path(args.output_dir).resolve()
 
     total = 0
@@ -189,6 +202,7 @@ def main(argv: list[str] | None = None) -> int:
             default=".ada-build",
             help="Where to stage produced artefacts (default: .ada-build).",
         )
+        add_provenance_args(p)
 
     run = sub.add_parser("run", help="Run entrypoints declared in ada_config.toml")
     _add_common(run)

@@ -350,3 +350,72 @@ def test_viewer_http_factory_fake_still_injects(monkeypatch, capsys):
 def test_query_params_encode_like_httpx():
     url = _http._with_params("http://h/p?a=1", {"b": True, "c": None, "d": [1, 2], "e": "x y"})
     assert url == "http://h/p?a=1&b=true&c=&d=1&d=2&e=x+y"
+
+
+def test_build_upload_strips_the_remote_url_of_an_older_sidecar(server, tmp_path):
+    """Sidecars written while adapy still ran git carried the clone URL, credentials included."""
+    from ada.build import _upload
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "model.glb").write_bytes(b"glb")
+    meta = {
+        "schema_version": 1,
+        "artefact": "model.glb",
+        "git": {
+            "branch": "feat/x",
+            "commit": "abc123",
+            "author": "dev@example.com",
+            "remote_url": "https://ci:s3cr3t@git.example.com/org/repo.git",
+            "is_dirty": False,
+        },
+    }
+    (out / "model.glb.build.json").write_text(json.dumps(meta))
+    key = "versions/feat__x/abc123/model.glb"
+    scope = "/api/scopes/project:demo"
+    server.raw("PUT", f"{scope}/blobs/{key}", b"")
+    server.raw("PUT", f"{scope}/blobs/{key}.build.json", b"{}")
+
+    assert _upload.upload_output_dir(out, "demo", _upload.UploadConfig.from_env()) == 1
+
+    by_path = {(r["method"], r["path"]): r for r in server.requests}
+    body = by_path[("PUT", f"{scope}/blobs/{key}.build.json")]["body"]
+    assert b"s3cr3t" not in body and b"remote_url" not in body
+    sent = json.loads(body)
+    assert sent["git"] == {"branch": "feat/x", "commit": "abc123", "author": "dev@example.com", "is_dirty": False}
+    # The local file is left as it was.
+    assert "remote_url" in json.loads((out / "model.glb.build.json").read_text())["git"]
+
+
+def test_build_upload_percent_encodes_the_blob_key(server, tmp_path):
+    """A space or '#' in a branch/artefact name must stay in the key, not cut the URL short."""
+    from ada.build import _upload
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "a b#1.glb").write_bytes(b"glb")
+    meta = {"artefact": "a b#1.glb", "git": {"branch": "feat/x y#2", "commit": "abc123"}}
+    (out / "a b#1.glb.build.json").write_text(json.dumps(meta))
+    encoded = "versions/feat__x%20y%232/abc123/a%20b%231.glb"
+    scope = "/api/scopes/project:demo"
+    server.raw("PUT", f"{scope}/blobs/{encoded}", b"")
+    server.raw("PUT", f"{scope}/blobs/{encoded}.build.json", b"{}")
+
+    assert _upload.upload_output_dir(out, "demo", _upload.UploadConfig.from_env()) == 1
+
+    assert sorted(r["path"] for r in server.requests) == [
+        f"{scope}/blobs/{encoded}",
+        f"{scope}/blobs/{encoded}.build.json",
+    ]
+
+
+def test_build_upload_quotes_the_scope_and_refuses_dot_segments():
+    from ada.build import _upload
+
+    cfg = _upload.UploadConfig(base_url="http://h", token="t")
+    assert _upload._blob_url(cfg, "my proj", "versions/m/c/x.glb") == (
+        "http://h/api/scopes/project:my%20proj/blobs/versions/m/c/x.glb"
+    )
+    for key in ("versions/../c/x.glb", "versions/./c/x.glb", "versions/m/c/.."):
+        with pytest.raises(ValueError):
+            _upload._blob_url(cfg, "demo", key)
