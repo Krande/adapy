@@ -176,6 +176,12 @@ class PartitionConfig:
         "a cell whose two caps both carry imprints is cut along the imprints of the cap with fewer unmatched "
         "vertices only; False: along the edges of either cap, most unmatched vertices first",
     )
+    cap_plan: bool = _f(
+        False,
+        None,
+        "a cell whose two flat caps both carry imprints is cut in one split along the imprint edges of one cap, "
+        "each cut as long as its edge (partition.cap_plan), before the sweep loop",
+    )
     plate_envelope_cuts: bool = _f(
         True,
         None,

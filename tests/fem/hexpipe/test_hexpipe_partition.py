@@ -219,3 +219,37 @@ def test_sweep_loop_cuts_along_the_cap_with_fewer_imprints(kernel):
     assert normals == [[0.0, 1.0, 0.0]] * 2
     res_old, _ = cut(cap_minority=False)
     assert len(res_old.cells) > 3
+
+
+def test_cap_plan_boxes_a_short_rib_in(kernel):
+    """A plate with three long ribs on its top and one short rib on its bottom that starts at the
+    plate's edge and crosses the first of them: the plan cuts the short rib's footprint out along its
+    own three edges (two cells: each has one face on the bottom and sweeps onto it). The sweep loop
+    cuts whole planes along those edges instead."""
+    from ada.fem.hexpipe.config import HexPipeConfig
+    from ada.fem.hexpipe.conform.imprint import ImprintJob, run_imprint
+
+    bk = kernel.backend
+    plate = kernel.cells_to_brep([_box(bk, 0.6, 1.0, 0.02)])
+    nbs = [
+        (i + 1, f"top{i}", kernel.cells_to_brep([_box(bk, 0.6, 0.02, 0.2, at=(0.0, y, 0.02))]))
+        for i, y in enumerate((0.2, 0.6, 0.8))
+    ]
+    nbs.append((4, "bottom", kernel.cells_to_brep([_box(bk, 0.02, 0.4, 0.2, at=(0.29, 0.0, -0.2))])))
+    imp = run_imprint(ImprintJob("plate", plate, nbs, 0, "imprint", 0.0, 1e-5), kernel)
+
+    def cut(**pc):
+        cfg = HexPipeConfig().replace(partition=pc) if pc else HexPipeConfig()
+        return run_plate_job(PlateJob("plate", [imp.cells], (0.0, 0.0, 1.0)), kernel, cfg)
+
+    res = cut(cap_plan=True)
+    assert len(res.cells) == 2
+    assert _algos(res) == [ALGORITHMS["cap_plan"]] * 3
+    assert res.stats["cap_plan"]["cuts"] == 1 and res.stats["cap_plan"]["pieces"] == 2
+    assert res.stats["sweep_loop"]["leftovers"] == 0
+    assert res.volume_out == pytest.approx(res.volume_in, rel=1e-6)
+    lengths = sorted(
+        round(float(np.linalg.norm(np.subtract(c["rect"][1], c["rect"][0]))), 6) for c in res.stats["cuts"]
+    )
+    assert lengths == [0.02, 0.4, 0.4]  # (each cut as long as the edge it follows)
+    assert len(cut().cells) > 2

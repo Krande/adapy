@@ -65,6 +65,7 @@ ALGORITHMS: dict[str, tuple[str, tuple[str, ...]]] = {
         "Partition: sweep loop",
         ("partition.sweep_loop.cusp", "partition.sweep_loop.arc_vertex", "partition.sweep_loop.cap_defect"),
     ),
+    "partition_cap_plan": ("Partition: planned cap cuts", ("partition.cap_plan",)),
     "partition_mesher_loop": (
         "Partition: mesher loop",
         (

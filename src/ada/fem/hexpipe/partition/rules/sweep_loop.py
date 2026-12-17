@@ -104,6 +104,7 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
     ob_ = int(cfg.opt_budget if opt_budget is None else opt_budget)
     soft_ = float(cfg.loop_seconds)
     m2o = int(getattr(cfg, "many_to_one_cap", 0))
+    planned = set((st.get("cap_plan") or {}).get("piece_ids") or ())  # (the pieces of the planned cap cuts)
     d = np.asarray(d, float)
     du = d / np.linalg.norm(d)
     geoms: dict[int, CellGeom] = {}
@@ -152,6 +153,8 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
                     pieces, touched = split(state, cell, sec, st)
                     forget(touched)
                     if pieces and len(pieces) >= 2:
+                        if cell in planned:
+                            planned.update(pieces)
                         cut_record(st, "plane3", body, p0, n, at_, True, ALGORITHMS["cusp"], pieces)
                         ss["cusp_cuts"] = ss.get("cusp_cuts", 0) + 1
                         ss["cuts"] += 1
@@ -169,6 +172,13 @@ def sweep_loop(kernel, state, body: str, d, st: dict, tol: float, cfg=None, remo
             if not len(P):
                 done_cells.add(cell)
                 continue
+            if cell in planned and pr.bottom and pr.top and "side face" in pr.reason:
+                if min(len(pr.bottom), len(pr.top)) == 1 and max(len(pr.bottom), len(pr.top)) <= max(m2o, 1):
+                    # (a planned piece with one face on a cap needs no cut along a cap edge: what keeps it
+                    # from sweeping is a side face, and those are the mesher loop's)
+                    ss["side_only"] = ss.get("side_only", 0) + 1
+                    done_cells.add(cell)
+                    continue
             ckeys: list = []
             caps_ = cap_features(cg, pr, du, tol, ckeys, bool(getattr(cfg, "cap_minority", True)))[:8]
             cands_ = [(a_, False, k_) for a_, k_ in zip(caps_, ckeys)]

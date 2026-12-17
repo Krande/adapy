@@ -118,6 +118,7 @@ The rules, in the order a sweep job runs them (`partition.rules`):
 | `solid_levels` | a body without a sweep direction that is a layered prism: planes normal to its axis where a side face ends inside a cell | `solid_level_*` |
 | `refine` | the mesher's cut proposals for the cells it refused (whole plane, or a local rectangle with an `extent`) | `RefineConfig` |
 | `mirror` | the mirror twin's cuts, mirrored (`find_mirror_pairs`, `mirror_cut`) | `mirror_*`, `sweep_min` |
+| `cap_plan` | a cell whose two caps both carry imprints, planned in the plane across the sweep direction (`partition.cap_plan`): the faces of one cap are kept and cut apart along their own edges, each cut as long as its edge, all in one split | `cap_plan` (off by default), `many_to_one_cap` |
 | `sweep_loop` | per cell that is not a sweepable prism: cusp cuts, arc-block planes, cap-defect planes | `sweep_iters`, `sweep_min`, `arc_cuts`, `cusp_cuts`, `cusp_*`, `opt_budget`, `loop_seconds` |
 | `mesher_loop` | the cells the mesher's own classification refuses: side-face islands and steps, unmatched cap imprints, sharp cap corners | `side_*`, `cap_*`, `MeshConfig` sizes |
 | `journal` | the journal's `extend_face` planes and `partition_cells_by_plane` cuts (phase `"journal"`) | `extend_min` |
@@ -127,6 +128,18 @@ the plates that land on it (`plate_envelope_*`: thickness transitions, collars, 
 Its cross cuts of thick extruded solids (`plate_envelope_beam_perp`) are off by default: they slice
 the whole solid at every landing plate, whether or not a cell needs it, and the sweep and mesher
 loops cut only the cells that do.
+
+The plan of `cap_plan` (`partition.cap_plan.plan_cell`, no kernel) reads the two caps as two maps of
+one outline. A cut along the sweep direction draws its line on both maps, so the cuts that cost
+least are lines one map already has. For each cap as *base* it keeps the base's faces and decides
+which stay together: a base face with a line of the other cap inside it is a piece of its own (one
+face on the base, which the other cap sweeps onto); base faces without one stay together across
+edges the other cap has too (equal caps, at most 8 faces) or does not touch (the other cap is one
+face). The cuts are the base's edges between two pieces. The base with fewer pieces is taken, then
+the one with shorter cuts. The rule cuts with one rectangle per edge through the cell's height and
+takes the plan only when a trial split gives the planned pieces; a twin plans its own cell (the
+rectangles are not mirrored). A planned piece with one face on a cap that still does not sweep is
+held back by a side face: the sweep loop leaves it to the mesher loop.
 
 Each cut is recorded in `stats["cuts"]` with its plane, the points of its section pieces (where a
 mirror twin finds its cells) and a stable algorithm id in the `algorithm` field
