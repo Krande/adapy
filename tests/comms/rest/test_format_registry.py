@@ -71,6 +71,10 @@ CHAIN_KINDS = [
     ("fea_envelope", True),
     # Synthetic: an FEA object's decks for one solver; it reads the object and its mesh itself.
     ("fea_object_export", True),
+    # Synthetic: FEM > Partition's run reads its specs document, its quality job a run's mesh,
+    # each through storage itself.
+    ("fem_partition", True),
+    ("fem_quality", True),
     ("parity", False),
     ("clash_check", False),
     ("clash_detail", False),

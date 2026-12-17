@@ -160,6 +160,39 @@ def test_viewer_url_opens_a_file_from_the_personal_scope():
     assert d.viewer_url(base, "my model.ifc") == base + "?scope=user%3Ame&file=my+model.ifc"
 
 
+def test_viewer_url_carries_the_access_token_once():
+    base = "http://127.0.0.1:38600/"
+    assert d.viewer_url(base, token="t0k") == base + "?ada_token=t0k"
+    assert d.viewer_url(base, "a.glb", "t0k") == base + "?scope=user%3Ame&file=a.glb&ada_token=t0k"
+
+
+def test_local_access_token_is_made_once_and_kept_private(tmp_path):
+    first = d.local_access_token(tmp_path)
+    assert len(first) >= 32
+    assert d.local_access_token(tmp_path) == first
+    path = tmp_path / d.ACCESS_TOKEN_FILE
+    assert path.read_text().strip() == first
+    if hasattr(__import__("os"), "geteuid"):
+        assert path.stat().st_mode & 0o077 == 0
+    # No temp files left behind.
+    assert sorted(p.name for p in tmp_path.iterdir()) == [d.ACCESS_TOKEN_FILE]
+
+
+def test_probe_sends_the_access_token(monkeypatch):
+    seen = {}
+
+    def fake_fetch(port, host=d.LOCAL_HOST, timeout=d.PROBE_TIMEOUT_S, token=None):
+        seen["token"] = token
+        return {"transport": "rest", "apiBase": "/api", "localShutdown": {"available": True}}
+
+    with socket.socket() as srv:
+        srv.bind((d.LOCAL_HOST, 0))
+        srv.listen(1)
+        monkeypatch.setattr(d, "_fetch_config", fake_fetch)
+        assert d.probe_port(srv.getsockname()[1], token="t0k") == "ours"
+    assert seen["token"] == "t0k"
+
+
 def test_live_clients_prunes_dead_entries(tmp_path, monkeypatch):
     monkeypatch.setattr(d, "cache_root", lambda *a, **k: tmp_path)
     clients = tmp_path / "clients" / "38600"

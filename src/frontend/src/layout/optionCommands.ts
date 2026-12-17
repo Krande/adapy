@@ -18,7 +18,8 @@ import {useComputeStore, COMPUTE_MODES, type ComputeMode} from "@/state/computeS
 import {CAMERA_ACTIONS, CAMERA_PRESETS, CAMERA_PRESET_IDS, MOUSE_BUTTONS, ONE_FINGER_ACTIONS, TWO_FINGER_ACTIONS, presetOf} from "@/utils/camera/cameraMapping";
 import {appearanceIsDefault, useAppearanceStore} from "@/state/appearanceStore";
 import {useExecutionPreferenceStore} from "@/state/executionPolicyStore";
-import {ENGINE_LABELS, EXEC_ENGINES, EXEC_OPERATIONS, OPERATION_LABELS, type ExecEngine} from "@/services/compute/executionPolicyModel";
+import {engineLabel, EXEC_ENGINES, EXEC_OPERATIONS, OPERATION_LABELS, type ExecEngine} from "@/services/compute/executionPolicyModel";
+import {runtime} from "@/runtime/config";
 import {useFeaAnimationStore} from "@/state/feaAnimationStore";
 import {useModelState} from "@/state/modelState";
 import {useOptionsStore} from "@/state/optionsStore";
@@ -283,7 +284,7 @@ export function optionDescriptors(): OptionDescriptor[] {
       kind: "choice", id: `execution-engine-${op}`, title: `Execution engine: ${OPERATION_LABELS[op]}`, group: "Execution",
       keywords: ["pyodide", "wasm", "native", "browser", "worker", "server", "convert", "engine", ...GEN],
       setters: i === 0 ? ["setPreferred"] : [],
-      choices: [{value: "default", label: "As configured"}, ...EXEC_ENGINES.map((e) => ({value: e, label: ENGINE_LABELS[e]}))],
+      choices: [{value: "default", label: "As configured"}, ...EXEC_ENGINES.map((e) => ({value: e, label: engineLabel(e, {workerScope: runtime.workerScope()})}))],
       get: () => useExecutionPreferenceStore.getState().preferred[op] ?? "default",
       set: (v) => useExecutionPreferenceStore.getState().setPreferred(op, v === "default" ? null : (v as ExecEngine)),
     })),

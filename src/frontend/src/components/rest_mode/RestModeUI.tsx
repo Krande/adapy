@@ -69,11 +69,14 @@ const RestModeUI: React.FC<{toastAnchor?: ToastAnchor}> = ({toastAnchor}) => {
     // Pre-warm, in the background, the in-browser (Pyodide) stacks this user's execution policy
     // and preference run before the worker: the procedural compile, file reads (the CAD stack),
     // FEA bakes. A stack the policy sends to the worker first installs on first use instead.
+    // Only once the server's policy is in (/api/me): the defaults before it are the shared ones,
+    // which on the user's own worker would prewarm stacks its installed Python runs first.
     const policy = useExecutionPolicyStore((s) => s.policy);
+    const policyLoaded = useExecutionPolicyStore((s) => s.loaded);
     const preferred = useExecutionPreferenceStore((s) => s.preferred);
-    const prewarmStacks = selectPrewarmStacks((op) =>
-        engineOrder(op, "*", {policy, preference: preferred[op] ?? null}),
-    ).join(",");
+    const prewarmStacks = policyLoaded
+        ? selectPrewarmStacks((op) => engineOrder(op, "*", {policy, preference: preferred[op] ?? null})).join(",")
+        : "";
     useEffect(() => {
         if (prewarmStacks) prewarmPyodide(undefined, {stacks: prewarmStacks.split(",")});
     }, [prewarmStacks]);

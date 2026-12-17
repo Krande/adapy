@@ -8,7 +8,10 @@
 // order runs Pyodide before (or without) the worker. Plugins they depend on come
 // with them. When: at idle after the page settles, and again whenever the scope's
 // plugin access or the execution policy changes; each plugin is sent once per
-// worker, and a job that starts first shares the same install.
+// worker, and a job that starts first shares the same install. Not before the
+// execution policy has arrived from the server (/api/me): until then the order in
+// hand is the shared default, which on the user's own worker would install Pyodide
+// plugins that the installed Python runs first.
 
 import { getPlugin } from "@/plugins/registry";
 import { isGateOpen, subscribePluginAccess } from "@/plugins/pluginAccess";
@@ -76,6 +79,8 @@ export function startPluginPrewarm(opts: { idle?: Idle; onLog?: (msg: string) =>
     idle(() => {
       pending = false;
       if (stopped) return;
+      // Re-scheduled by the policy store's update when /api/me answers.
+      if (!useExecutionPolicyStore.getState().loaded) return;
       void loadPluginWheelsManifest().then((manifest) => {
         if (stopped) return;
         const ids = prewarmCandidates(manifest);

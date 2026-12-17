@@ -83,6 +83,7 @@ def test_the_schema_has_one_branch_per_action_for_a_command_and_a_batch(client):
         "open_detail_model",
         "load_saved_group",
         "find_objects",
+        "open_file",
         "get_state",
     }
 
@@ -106,6 +107,23 @@ def test_commands_are_validated_and_filled_in():
         {"action": "camera", "eye": [1, 2, 3]},
         {"action": "camera", "view": "sideways"},
         {"action": "get_state", "extra": 1},
+    ):
+        with pytest.raises(ValueError):
+            parse_command(bad)
+
+
+def test_open_file_names_a_stored_file():
+    assert parse_command({"action": "open_file", "file": "beam.glb"}) == {
+        "action": "open_file",
+        "file": "beam.glb",
+        "scope": None,
+        "replace": False,
+    }
+    assert parse_command({"action": "open_file", "file": "r.feashow", "scope": "user:me", "replace": True})["replace"]
+    for bad in (
+        {"action": "open_file"},
+        {"action": "open_file", "file": ""},
+        {"action": "open_file", "file": "x" * 1025},
     ):
         with pytest.raises(ValueError):
             parse_command(bad)

@@ -88,6 +88,24 @@ export const realViewerControlDeps: ViewerControlDeps = {
     requestRender();
     await new Promise((resolve) => setTimeout(resolve, 50));
   },
+  openFile: async (scope, file, replace) => {
+    const scopes = useScopeStore.getState();
+    if (!scopes.current || scopeUrlPart(scopes.current) !== scope) {
+      const target = scopes.available.find((s) => scopeUrlPart(s) === scope);
+      if (!target) throw new Error(`no scope ${scope} in this viewer`);
+      scopes.setCurrent(target);
+    }
+    if (replace) {
+      const { clearScene } = await import("@/utils/scene/handlers/clear_scene");
+      await clearScene({ reason: "open_file replaces the scene" });
+    } else if (useModelState.getState().loadedSourceNames.has(file)) {
+      // Uploaded again under the same name (show() of the same model): read it again.
+      const { unload_any_source } = await import("@/utils/scene/handlers/unload_any_source");
+      await unload_any_source(file);
+    }
+    const { open_source_in_scene } = await import("@/utils/scene/handlers/open_source_in_scene");
+    await open_source_in_scene(file);
+  },
 };
 
 /** Calls `changed` whenever what a state report says may have changed: the selection, the loaded

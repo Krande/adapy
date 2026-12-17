@@ -237,32 +237,34 @@ async def api_equipment_types_infer_bbox(
     scope_obj: Scope = Depends(scope_from_path),
     ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
-    """Enqueue a worker job to read the linked CAD asset, infer the bbox
-    into the doc and render a preview GLB for the sidecar viewer.
+    """Run the ``equipment_bbox`` job: read the linked CAD asset, infer the bbox into the doc and
+    render a preview GLB for the sidecar viewer.
 
-    A local viewer (no queue, no database) has no worker: it infers here, in a
-    thread, and answers ``{"job_id": null, "status": "done", "bbox", "derived_key"}``
-    once the bbox is in the doc and the preview is stored."""
+    Through the job transport on every server: a worker writes the bbox to the database; a
+    queue-less server runs the same handler in a job process and applies the bbox to its own
+    catalog store (files, or its database) before the job reads done. Either way the answer is a
+    job to poll."""
     from ..catalog import equipment_preview_glb_key
+    from ..job_transport import JobRequest
 
     store = _catalogs(request, ctx)
     row = await _get_equipment_in_scope(store, type_id, scope_obj)
     if not row.get("cad_key"):
         raise HTTPException(status_code=400, detail="equipment type has no linked CAD asset to infer from")
+    ctx.jobs.require("bbox_inference")
     # The type's Z-up assumption (default True = verbatim) travels to the
     # worker so inference measures/previews in the frame the user selected.
     cad_z_up = bool((row.get("doc") or {}).get("cad_z_up", True))
     derived_key = equipment_preview_glb_key(type_id)
-    if not ctx.queue.enabled and getattr(request.app.state, "db_pool", None) is None:
-        bbox = await _infer_bbox_here(ctx, store, scope_obj, type_id, row["cad_key"], cad_z_up, derived_key)
-        return JSONResponse({"job_id": None, "status": "done", "bbox": bbox, "derived_key": derived_key})
-    if not ctx.queue.enabled:
-        raise HTTPException(status_code=503, detail="bbox inference disabled (no NATS configured)")
-    from ..job_transport import JobRequest
 
-    # Through the transport like every other job (it was the one enqueue that skipped the
-    # worker-access gate): judged when the viewer chose the worker, a claim when it asked to infer
-    # in the browser (``browser_jobs``).
+    async def _apply_bbox(result: dict) -> None:
+        bbox = result.get("bbox")
+        if not isinstance(bbox, dict):
+            raise ValueError("the job reported no bbox")
+        await store.apply_inferred_bbox(scope_obj, type_id, bbox)
+
+    # Judged when the viewer chose the worker, a claim when it asked to infer in the browser
+    # (``browser_jobs``; a queue-less server runs it here either way).
     job = await ctx.jobs.submit(
         JobRequest(
             source_key=f"_synthetic/equipment/{type_id}/bbox",
@@ -271,35 +273,7 @@ async def api_equipment_types_infer_bbox(
             feature="bbox_inference",
             conversion_options={"type_id": type_id, "cad_key": row["cad_key"], "cad_z_up": cad_z_up},
             derived_key=derived_key,
+            inprocess_inputs={"on_result": _apply_bbox},
         )
     )
     return JSONResponse({**job_fields(job), "derived_key": derived_key})
-
-
-async def _infer_bbox_here(
-    ctx: RestContext, store, scope_obj: Scope, type_id: str, cad_key: str, z_up: bool, derived_key: str
-):
-    """The ``equipment_bbox`` job's work (formats/equipment.py), in this process."""
-    import asyncio
-    import logging
-    import pathlib
-
-    try:
-        from ..formats.equipment import _infer_equipment_geometry
-    except ImportError as exc:  # a slim install without the CAD readers
-        raise HTTPException(status_code=503, detail=f"bbox inference unavailable here: {exc}")
-    try:
-        data = await ctx.storage.get_bytes(scope_obj, cad_key)
-    except Exception:
-        raise HTTPException(status_code=404, detail=f"CAD asset not found in scope: {cad_key}")
-    ext = pathlib.PurePosixPath(cad_key).suffix.lower()
-    try:
-        bbox, preview = await asyncio.get_running_loop().run_in_executor(
-            None, lambda: _infer_equipment_geometry(data, ext, z_up=z_up)
-        )
-    except Exception as exc:  # noqa: BLE001 -- the reader's message is what the user needs
-        logging.getLogger(__name__).exception("local equipment_bbox failed for %s", type_id)
-        raise HTTPException(status_code=422, detail=f"could not infer a bounding box: {exc}")
-    await ctx.storage.put_bytes(scope_obj, derived_key, preview, content_encoding="gzip")
-    await store.apply_inferred_bbox(scope_obj, type_id, bbox)
-    return bbox

@@ -8,12 +8,15 @@ Two transports, one set of commands:
   ``--url`` / ``ADAPY_API_BASE``, ``--token`` / ``ADAPY_API_TOKEN``, ``--scope`` / ``ADAPY_API_SCOPE``).
   The server must allow viewer control (``ADA_VIEWER_CONTROL``) and the tab must have External
   controls on.
-* **local** -- the desktop viewer's websocket server (``ada view``; ``ws://localhost:8765``): the
-  command goes to a viewer as ``VIEWER_COMMAND`` (``ada.comms.viewer_wire``), relayed by the
-  server, and its ``VIEWER_ANSWER`` comes back by request id.
+* **local** -- this user's local viewer (the one ``show()``, ``ada view`` and ``ada desktop`` run): the
+  same REST API on ``http://127.0.0.1:PORT``, with the user's access token
+  (``ada_cli.desktop.find_local_viewer``). ``--port`` as for ``ada desktop``.
+* **wsock** (deprecated) -- the websocket viewer's server (``ws://localhost:8765``): the command goes to
+  a viewer as ``VIEWER_COMMAND`` (``ada.comms.viewer_wire``), relayed by the server, and its
+  ``VIEWER_ANSWER`` comes back by request id.
 
 ``--via auto`` (the default) picks **remote when a viewer URL is configured** (``--url`` or one of the
-URL variables), else **local**; ``--via remote`` / ``--via local`` force one.
+URL variables), else **local**; ``--via remote`` / ``--via local`` / ``--via wsock`` force one.
 
 Exit codes: 0 when every targeted tab answered ``done``; 1 when the server refused (no viewer open,
 viewer control disabled, ...) or any tab answered ``error``, closed (``gone``) or did not answer in
@@ -31,7 +34,7 @@ from typing import Any, Callable
 
 from ada_cli import CliUsageError
 
-#: The local websocket server the desktop viewer runs (``ada view``).
+#: The websocket viewer's server (``--via wsock``, deprecated).
 DEFAULT_WS_HOST = "localhost"
 DEFAULT_WS_PORT = 8765
 DEFAULT_WAIT_S = 10.0
@@ -53,9 +56,10 @@ class ViewerFailure(Exception):
 class RemoteViewer:
     """The hosted viewer's REST API."""
 
-    def __init__(self, base_url: str, token: str, http: Any) -> None:
+    def __init__(self, base_url: str, token: str, http: Any, headers: dict[str, str] | None = None) -> None:
         self.base = base_url.rstrip("/")
         self.headers = {"Authorization": f"Bearer {token}"} if token else {}
+        self.headers.update(headers or {})
         self.http = http
 
     def _call(self, method: str, path: str, *, timeout: float = 30.0, **kw) -> Any:
@@ -94,7 +98,8 @@ class RemoteViewer:
 
 
 class LocalViewer:
-    """The desktop viewer through its websocket server: a session is a viewer's instance id."""
+    """The websocket viewer through its server (``--via wsock``, deprecated): a session is a viewer's
+    instance id."""
 
     def __init__(self, client: Any) -> None:
         self.client = client
@@ -205,26 +210,56 @@ def _via(args: argparse.Namespace) -> str:
     return "remote" if url else "local"
 
 
+def _http() -> Any:
+    if HTTP_FACTORY is not None:
+        return HTTP_FACTORY()
+    from ada_cli._http import Client
+
+    return Client()
+
+
 def _remote(args: argparse.Namespace) -> tuple[RemoteViewer, str]:
     from ada_cli import resolve_remote_config
 
     url, token, scope = resolve_remote_config(args.url, args.token, getattr(args, "scope", None))
     if not url:
         raise CliUsageError("no viewer URL: pass --url or set ADAPY_API_BASE (or use --via local)")
-    if HTTP_FACTORY is not None:
-        http = HTTP_FACTORY()
-    else:
-        from ada_cli._http import Client
+    return RemoteViewer(url, token, _http()), scope or "user:me"
 
-        http = Client()
-    return RemoteViewer(url, token, http), scope or "user:me"
+
+#: Replaced in tests: ``(port) -> (port, access token) | None``, this user's running local viewer.
+LOCAL_VIEWER_FINDER: Callable[[int | None], tuple[int, str] | None] | None = None
+
+
+def _local(args: argparse.Namespace) -> tuple[RemoteViewer, str]:
+    """This user's local viewer, over the same REST API as a hosted one."""
+    from ada_cli import desktop
+
+    finder = LOCAL_VIEWER_FINDER or desktop.find_local_viewer
+    found = finder(getattr(args, "port", None))
+    if found is None:
+        raise ViewerFailure(
+            "no local viewer of yours is running; open one with `ada view FILE`, `ada desktop` or show(), "
+            "or pass --url for a hosted one"
+        )
+    port, token = found
+    viewer = RemoteViewer(f"http://{desktop.LOCAL_HOST}:{port}", "", _http(), {desktop.ACCESS_HEADER: token})
+    return viewer, "user:me"
 
 
 def _with_viewer(args: argparse.Namespace, fn: Callable[[Any, str], Any]) -> Any:
     """Run ``fn(viewer, scope)`` on the transport ``--via`` picks."""
-    if _via(args) == "remote":
+    via = _via(args)
+    if via == "remote":
         viewer, scope = _remote(args)
         return fn(viewer, scope)
+    if via == "local":
+        viewer, scope = _local(args)
+        return fn(viewer, getattr(args, "scope", None) or scope)
+    print(
+        "ada viewer: --via wsock (the websocket viewer) is deprecated; the local viewer is `--via local`",
+        file=sys.stderr,
+    )
     factory = WS_CLIENT_FACTORY or _WsClient
     try:
         client = factory(args.ws_host, args.ws_port)
@@ -477,9 +512,9 @@ def cmd_schema(args: argparse.Namespace) -> int:
 
 
 def _need_remote(args: argparse.Namespace, what: str) -> tuple[RemoteViewer, str]:
-    if args.via == "local":
-        raise CliUsageError(f"{what} reads the hosted viewer's stored clash data: it needs --via remote (or auto)")
-    viewer, scope = _remote(args)
+    if args.via == "wsock":
+        raise CliUsageError(f"{what} reads stored clash data over REST: it needs --via remote, local or auto")
+    viewer, scope = _local(args) if _via(args) == "local" else _remote(args)
     return viewer, args.scope or scope
 
 
@@ -571,19 +606,27 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         help="Drive your open viewer (focus a joint, select, camera, open a detail model) and read clash results.",
         description=(
             "Drive your open viewer and read what the clash pipeline stored. Remote (a hosted viewer's REST API, "
-            "with the URL/token of the other remote commands) when a viewer URL is configured, else the desktop "
-            "viewer's websocket server; --via forces one."
+            "with the URL/token of the other remote commands) when a viewer URL is configured, else your local "
+            "viewer (the one `ada view`, `ada desktop` and show() run); --via forces one (wsock: the deprecated "
+            "websocket viewer)."
         ),
     )
     vsub = viewer.add_subparsers(dest="viewer_command", required=True)
 
     def common(p: argparse.ArgumentParser, *, tab: bool = True) -> argparse.ArgumentParser:
-        p.add_argument("--via", choices=("auto", "remote", "local"), default="auto", help="Transport (default auto).")
+        p.add_argument(
+            "--via", choices=("auto", "remote", "local", "wsock"), default="auto", help="Transport (default auto)."
+        )
+        p.add_argument(
+            "--port", type=int, default=None, help="--via local: the local viewer's port (default as `ada desktop`)."
+        )
         p.add_argument("--url", default=None, help="Hosted viewer URL (default: $ADAPY_API_BASE).")
         p.add_argument("--token", default=None, help="Bearer token (default: $ADAPY_API_TOKEN).")
-        p.add_argument("--ws-host", default=DEFAULT_WS_HOST, help=f"Local websocket server host ({DEFAULT_WS_HOST}).")
         p.add_argument(
-            "--ws-port", type=int, default=DEFAULT_WS_PORT, help=f"Local websocket server port ({DEFAULT_WS_PORT})."
+            "--ws-host", default=DEFAULT_WS_HOST, help=f"--via wsock: the websocket server's host ({DEFAULT_WS_HOST})."
+        )
+        p.add_argument(
+            "--ws-port", type=int, default=DEFAULT_WS_PORT, help=f"--via wsock: the websocket port ({DEFAULT_WS_PORT})."
         )
         p.add_argument("--json", action="store_true", help="Print the raw answer as JSON.")
         p.add_argument(

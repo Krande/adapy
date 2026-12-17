@@ -19,29 +19,21 @@ redundant, and the message names the disagreeing field either way.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 import threading
 import time
 import traceback as tb_module
-from datetime import datetime, timezone
 
 import asyncpg
 
-from ada.assets.build import (
-    BuildError,
-    BuildProvenance,
-    BuildSummary,
-    NothingToBuild,
-    parse_build_summary,
-    validate_build_summary,
-)
+from ada.assets.build import BuildError, BuildSummary, NothingToBuild
 from ada.assets.builders import (
     AssetBuilderError,
     BuildRequest,
     asset_builder,
+    empty_build_summary,
+    finish_build_summary,
     invoke_builder,
-    unhonoured_exclusions_warning,
 )
 from ada.config import logger
 
@@ -164,21 +156,9 @@ async def _run_asset_build(
             poller.cancel()
 
     try:
-        summary = result if isinstance(result, BuildSummary) else parse_build_summary(result)
-        validate_build_summary(
-            summary,
-            provider=request.provider,
-            collection=request.collection,
-            subject=request.subject,
-            revision=request.revision,
-            node=request.node,
-            fingerprint=request.fingerprint,
-            derived_prefix=derived_prefix,
+        summary = finish_build_summary(
+            result, honoured, request, derived_prefix=derived_prefix, exclude_nodes=exclude_nodes
         )
-        if not honoured:
-            summary = dataclasses.replace(
-                summary, warnings=(*summary.warnings, unhonoured_exclusions_warning(exclude_nodes))
-            )
     except BuildError as exc:
         logger.error("worker: asset_build %s produced a summary core refused: %s", job_id, exc)
         await queue.update(job_id, status=JOB_STATUS_ERROR, stage="validate", error=str(exc))
@@ -238,23 +218,7 @@ async def _store_empty(
     """Finish a build whose builder found nothing to draw: an ``empty`` summary at the derived key,
     the job done, the audit row skipped with the reason."""
     job_id = job.job_id
-    summary = BuildSummary(
-        ok=False,
-        glb_key="",
-        provenance=BuildProvenance(
-            provider=request.provider,
-            collection=request.collection,
-            subject=request.subject,
-            revision=request.revision,
-            node=request.node,
-            fingerprint=request.fingerprint,
-            built_at=datetime.now(timezone.utc).isoformat(),
-            hierarchy_source=request.hierarchy_source,
-            provider_version=opts.get("provider_version"),
-        ),
-        error=reason,
-        empty=True,
-    )
+    summary = empty_build_summary(request, reason, provider_version=opts.get("provider_version"))
     try:
         await storage.put_bytes(
             scope, job.derived_key, json.dumps(summary.to_dict()).encode("utf-8"), content_encoding="gzip"

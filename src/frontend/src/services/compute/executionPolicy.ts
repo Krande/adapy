@@ -21,11 +21,12 @@
 // this statically, and those must stay out of the embed bundle.
 
 import type {WorkerAccessPolicy} from "@/services/api/auth";
+import {runtime} from "@/runtime/config";
 import {useExecutionPolicyStore, useExecutionPreferenceStore} from "@/state/executionPolicyStore";
 import {
     applyPreference,
     defaultExecutionPolicy,
-    ENGINE_LABELS,
+    engineLabel,
     lookupOrder,
     WILDCARD,
     type ExecEngine,
@@ -50,7 +51,15 @@ export interface ResolveOptions {
     supports?: (engine: ExecEngine) => boolean;
 }
 
-/** The effective policy now: the one /api/me returned, or the defaults. */
+/** An engine's name in the log: "worker" is the installed Python on an own worker. */
+function nameOf(engine: ExecEngine): string {
+    return engineLabel(engine, {workerScope: runtime.workerScope()});
+}
+
+/** The effective policy now: the one /api/me returned, or the shared defaults (no answer yet,
+ * or a page without an API, e.g. the embed). The page keeps no rule about the worker scope: an
+ * own worker's order comes from the server in that answer, and work that would be steered by the
+ * fallback before it arrives (the prewarm) waits for it (`useExecutionPolicyStore.loaded`). */
 export function effectivePolicy(): ExecutionPolicyDoc {
     return useExecutionPolicyStore.getState().policy ?? defaultExecutionPolicy();
 }
@@ -175,8 +184,8 @@ export async function runWithFallback<T>(
                 fallbacks: [...fallbacks],
             });
             if (fallbacks.length) {
-                const tried = fallbacks.map((f) => `${ENGINE_LABELS[f.engine]} (${f.reason})`).join(", ");
-                log(`[execution] ${label}: ran on ${ENGINE_LABELS[engine]} after ${tried}`);
+                const tried = fallbacks.map((f) => `${nameOf(f.engine)} (${f.reason})`).join(", ");
+                log(`[execution] ${label}: ran on ${nameOf(engine)} after ${tried}`);
             }
             return {value, engine, fallbacks};
         } catch (err) {
@@ -185,7 +194,7 @@ export async function runWithFallback<T>(
             const reason = reasonOf(err);
             fallbacks.push({engine, reason});
             if (i + 1 < runnable.length) {
-                log(`[execution] ${label}: ${ENGINE_LABELS[engine]} failed (${reason}); trying ${ENGINE_LABELS[runnable[i + 1]]}`);
+                log(`[execution] ${label}: ${nameOf(engine)} failed (${reason}); trying ${nameOf(runnable[i + 1])}`);
             }
         }
     }

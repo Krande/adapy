@@ -6,7 +6,8 @@ that cannot handle the input and falling back to the next one when an engine fai
 
 * ``native``  -- adacpp's embind wasm modules in the browser (no Python runtime),
 * ``pyodide`` -- in-browser Python,
-* ``worker``  -- the server worker pool.
+* ``worker``  -- the server worker pool; on an OWN worker (``ADA_VIEWER_WORKER_SCOPE=own``),
+  the user's own machine and its installed Python (:func:`default_policy`).
 
 The policy DOCUMENT is a JSON object keyed by operation, then by qualifier::
 
@@ -53,11 +54,12 @@ import copy
 import logging
 import pathlib
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from fastapi import HTTPException
 
 from . import db as db_module
+from .config import WORKER_SCOPE_OWN, WORKER_SCOPE_SHARED, WORKER_SCOPES
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +98,8 @@ CORE_JOB_FAMILIES: dict[str, str] = {
     "utilities": "utility",
     # FEA partitioning (ADA Studio's FEM > Partition mode): the partition (fuse, cuts, classify,
     # topology GLB), its hex mesh and the mesh-quality metrics. The browser runs them first
-    # (adacpp wasm / Pyodide, gmsh included), the worker after it.
+    # (adacpp wasm / Pyodide, gmsh included), the worker after it (formats/fem_partition.py,
+    # submitted by routes/fem_jobs.py).
     "fem_partition": "fem_partition",
     "fem_mesh": "fem_mesh",
     "fem_quality": "fem_quality",
@@ -123,18 +126,68 @@ DEFAULT_POLICY: dict[str, dict[str, list[str]]] = {
     "procedural_io": {"*": _BROWSER_FIRST},
     "asset_build": {"*": _BROWSER_FIRST},
     # FEM > Partition's mesh quality runs in the browser's native wasm module (adacpp_meshq), never
-    # through Pyodide; there is no worker leg for it.
-    "core_job": {"*": _BROWSER_FIRST, "fem_quality": ["native"]},
+    # through Pyodide; the worker after it runs the same adacpp code natively (formats/fem_partition.py).
+    "core_job": {"*": _BROWSER_FIRST, "fem_quality": ["native", "worker"]},
 }
+
+
+#: The job features behind each operation: the inverse of :func:`job_operation` (a test keeps
+#: the two in step). An own worker's default can put the worker first for an operation only
+#: when this server runs every one of them itself (:func:`default_policy`).
+OPERATION_FEATURES: dict[str, frozenset[str]] = {
+    "convert": frozenset({"conversion"}),
+    "read": frozenset({"conversion"}),
+    "fea_bake": frozenset({"bake", "result_meta"}),
+    "fea_index": frozenset({"bake"}),
+    "procedural_compile": frozenset({"procedural_build"}),
+    "plugin_job": frozenset({"plugin_jobs"}),
+    "procedural_io": PROCEDURAL_IO_FEATURES,
+    "asset_build": frozenset({"asset_build"}),
+    "core_job": frozenset(CORE_JOB_FAMILIES),
+}
+
+#: The operations an OWN worker runs before the browser by default: all of them. On the user's
+#: own machine the installed packages do the work (no round trip, nothing for Pyodide to fetch),
+#: and a queue-less server runs every job feature of every operation itself. ``convert`` / ``read``
+#: included: there the worker goes ahead of the native wasm module too. Each operation still goes
+#: worker-first only when the server's transport runs all of its job features (:func:`default_policy`).
+OWN_WORKER_FIRST_OPERATIONS: frozenset[str] = frozenset(OPERATIONS)
 
 
 class ExecutionPolicyError(ValueError):
     """A policy document that does not validate. The message says what is wrong."""
 
 
-def default_policy() -> dict[str, dict[str, list[str]]]:
-    """A fresh copy of :data:`DEFAULT_POLICY` (safe to mutate)."""
-    return copy.deepcopy(DEFAULT_POLICY)
+def _worker_first(engines: list[str]) -> list[str]:
+    """``engines`` with "worker" moved to the front; unchanged when it is not listed."""
+    if "worker" not in engines:
+        return list(engines)
+    return ["worker", *(e for e in engines if e != "worker")]
+
+
+def default_policy(
+    scope: str = WORKER_SCOPE_SHARED, *, supports: Callable[[str], bool] | None = None
+) -> dict[str, dict[str, list[str]]]:
+    """The default policy for a worker ``scope`` (``Settings.worker_scope``), as a fresh copy.
+
+    ``"shared"`` (a hosted worker pool) is :data:`DEFAULT_POLICY`. ``"own"`` (the user's own
+    machine) is the same table with "worker" moved to the front of each row of the
+    :data:`OWN_WORKER_FIRST_OPERATIONS` whose job features (:data:`OPERATION_FEATURES`) this
+    server's job transport runs: ``supports`` is that transport's ``supports`` (``ctx.jobs``),
+    required for ``"own"`` so the table follows what the server can actually do rather than a
+    second hand-kept list. An own row only reorders its shared row, so which engines an
+    operation may use -- what the server enforces -- does not depend on the scope."""
+    out = copy.deepcopy(DEFAULT_POLICY)
+    if scope == WORKER_SCOPE_SHARED:
+        return out
+    if scope != WORKER_SCOPE_OWN:
+        raise ValueError(f"unknown worker scope {scope!r} (expected one of {', '.join(WORKER_SCOPES)})")
+    if supports is None:
+        raise TypeError("an own worker's default policy needs the job transport's supports()")
+    for op in OWN_WORKER_FIRST_OPERATIONS:
+        if all(supports(feature) for feature in OPERATION_FEATURES[op]):
+            out[op] = {q: _worker_first(engines) for q, engines in out[op].items()}
+    return out
 
 
 def normalise_qualifier(operation: str, qualifier: str) -> str:
@@ -225,23 +278,30 @@ def merge_policy(base: Mapping, override: Mapping | None) -> dict[str, dict[str,
     return out
 
 
-def complete_policy(doc: Mapping | None) -> dict[str, dict[str, list[str]]]:
+def complete_policy(doc: Mapping | None, defaults: Mapping | None = None) -> dict[str, dict[str, list[str]]]:
     """A stored global document made whole: an operation it does not name keeps its
     default table, and an operation without a ``"*"`` row gets the default one, so
     every lookup has an answer. Qualifier rows of a named operation are the
-    document's own (an administrator can remove a default ``.ifc`` row)."""
-    out = default_policy()
+    document's own (an administrator can remove a default ``.ifc`` row).
+
+    ``defaults`` is the table the gaps are filled from: this deployment's
+    :func:`default_policy` for its worker scope; the shared one when not given. An
+    administrator's stored ``"*"`` row always wins over it."""
+    base = default_policy() if defaults is None else defaults
+    out = {op: {q: list(e) for q, e in rows.items()} for op, rows in base.items()}
     for op, rows in (doc or {}).items():
         table = {q: list(e) for q, e in rows.items()}
-        table.setdefault(WILDCARD, list(DEFAULT_POLICY[op][WILDCARD]))
+        table.setdefault(WILDCARD, list(base[op][WILDCARD]))
         out[op] = table
     return out
 
 
-def effective_policy(global_doc: Mapping | None, override: Mapping | None) -> dict[str, dict[str, list[str]]]:
-    """The policy one user runs under: the completed global document, overlaid per
-    row by that user's override."""
-    return merge_policy(complete_policy(global_doc), override)
+def effective_policy(
+    global_doc: Mapping | None, override: Mapping | None, defaults: Mapping | None = None
+) -> dict[str, dict[str, list[str]]]:
+    """The policy one user runs under: the completed global document (gaps filled from
+    ``defaults``, see :func:`complete_policy`), overlaid per row by that user's override."""
+    return merge_policy(complete_policy(global_doc, defaults), override)
 
 
 def lookup(policy: Mapping, operation: str, qualifier: str | None) -> list[str]:
@@ -332,16 +392,26 @@ def browser_permitted(policy: Mapping, operation: str, qualifier: str | None) ->
     return "pyodide" in lookup(policy, operation, qualifier)
 
 
-async def load_effective_policy(pool, user_sub: str | None) -> dict[str, dict[str, list[str]]]:
-    """The effective policy for ``user_sub``; the defaults without a database."""
+async def load_effective_policy(
+    pool, user_sub: str | None, defaults: Mapping | None = None
+) -> dict[str, dict[str, list[str]]]:
+    """The effective policy for ``user_sub``; ``defaults`` (this deployment's
+    :func:`default_policy`, the shared one when not given) without a database."""
     if pool is None:
-        return default_policy()
+        return complete_policy(None, defaults)
     global_row = await db_module.get_execution_policy(pool)
     override_row = await db_module.get_user_execution_policy(pool, user_sub) if user_sub else None
     return effective_policy(
         stored_policy(global_row["policy"]) if global_row else None,
         stored_policy(override_row["policy"]) if override_row else None,
+        defaults,
     )
+
+
+def deployment_default_policy(settings, jobs) -> dict[str, dict[str, list[str]]]:
+    """This deployment's defaults: :func:`default_policy` for its worker scope
+    (``settings.worker_scope``), built from what its job transport (``jobs``) runs."""
+    return default_policy(getattr(settings, "worker_scope", WORKER_SCOPE_SHARED), supports=jobs.supports)
 
 
 async def require_execution_policy(

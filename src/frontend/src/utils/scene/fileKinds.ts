@@ -34,6 +34,8 @@ export function isStreamingFEAResult(name: string): boolean {
     // clickable + tree), so FE-mesh viewing is one path. They stay legacy-convertible on the
     // /convert page (like .sif).
     if (lower.endsWith(".inp") || lower.endsWith(".fem") || lower.endsWith(".med")) return true;
+    // A result shown from Python (`result.show()` on the local viewer): its bake is uploaded with it.
+    if (lower.endsWith(".feashow")) return true;
     for (const e of runtime.streamingOnlyExts()) {
         const norm = e.startsWith(".") ? e.toLowerCase() : `.${e.toLowerCase()}`;
         if (lower.endsWith(norm)) return true;

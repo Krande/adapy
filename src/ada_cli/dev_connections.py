@@ -178,18 +178,7 @@ def run(args: argparse.Namespace) -> int:
     data.mkdir(parents=True, exist_ok=True)
     token = secrets.token_urlsafe(24)
 
-    env = dict(os.environ)
-    env.update(
-        ADA_VIEWER_STORAGE_KIND="local",
-        ADA_VIEWER_LOCAL_PATH=str(data),
-        ADA_VIEWER_HOST=desktop.LOCAL_HOST,
-        ADA_VIEWER_PORT=str(port),
-        ADA_VIEWER_LOCAL_SHUTDOWN_TOKEN=token,
-        ADA_VIEWER_AUTH_ENABLED="false",
-    )
-    env.pop("ADA_VIEWER_NATS_URL", None)
-    if static is not None:
-        env["ADA_VIEWER_STATIC_PATH"] = str(static)
+    env = desktop.local_server_env(os.environ, data=data, port=port, token=token, static=static)
 
     binary = None
     if not (args.no_window or args.browser):

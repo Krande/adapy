@@ -106,6 +106,10 @@ async def api_config(request: Request, ctx: RestContext = Depends(rest_context))
             "apiBase": "/api",
             "convertEnabled": convert_enabled(queue, ctx.jobs, conversion_matrix),
             "localJobs": ctx.jobs.kind == "local",
+            # Whose worker "worker" is (ADA_VIEWER_WORKER_SCOPE): "shared" (a hosted pool) or "own"
+            # (the user's own machine). The page names the engine by it; which engine runs first
+            # comes from the execution policy in /api/me, never from this.
+            "workerScope": settings.worker_scope,
             "utilities": utilities,
             "auth": {
                 "enabled": settings.auth.enabled,
@@ -203,6 +207,10 @@ async def config_js(request: Request, ctx: RestContext = Depends(rest_context)) 
         body += f"window.ADA_VIEWER_CONTROL = {_json.dumps(settings.viewer_control)};\n"
     if app.state.dev_connections is not None:
         body += "window.ADA_DEV_CONNECTIONS = true;\n"
+    # Whose worker "worker" is (ADA_VIEWER_WORKER_SCOPE; /api/config's workerScope), for the
+    # engine's label. Emitted only for an own worker, so a hosted deployment's config.js is as before.
+    if settings.worker_scope != "shared":
+        body += f"window.ADA_WORKER_SCOPE = {_json.dumps(settings.worker_scope)};\n"
     # What a local (desktop) viewer lacks, so the page does not ask for it: no database (the
     # admin/audit routes 503) and a local store (no presigned URLs). Emitted only when lacking.
     if getattr(app.state, "db_pool", None) is None:

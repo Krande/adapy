@@ -1,7 +1,7 @@
 import React, {useEffect, useMemo, useState} from "react";
 
 import {ApiError, viewerApi} from "@/services/viewerApi";
-import {defaultExecutionPolicy} from "@/services/compute/executionPolicyModel";
+import type {ExecutionPolicyDoc} from "@/services/compute/executionPolicyModel";
 import {loadWorkerAccess} from "@/services/compute/workerAccess";
 import {fmtTimestamp} from "../scheduleFormat";
 import ExecutionPolicyTable from "./ExecutionPolicyTable";
@@ -25,11 +25,15 @@ const ExecutionPolicyTab: React.FC = () => {
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    // The server's defaults for THIS deployment (its worker scope: a shared pool or the user's own
+    // machine), which "Reset to defaults" brings back. Null until the first answer.
+    const [defaults, setDefaults] = useState<ExecutionPolicyDoc | null>(null);
 
     const apply = (body: Awaited<ReturnType<typeof viewerApi.adminGetExecutionPolicy>>) => {
         const next = rowsFromPolicy(body.policy);
         setRows(next);
         setSaved(next);
+        setDefaults(body.defaults);
         setMeta({stored: body.stored, updated_by: body.updated_by, updated_at: body.updated_at});
     };
 
@@ -51,7 +55,7 @@ const ExecutionPolicyTab: React.FC = () => {
 
     const errors = useMemo(() => rowErrors(rows), [rows]);
     const dirty = !samePolicy(policyFromRows(rows), policyFromRows(saved));
-    const atDefaults = samePolicy(policyFromRows(rows), defaultExecutionPolicy());
+    const atDefaults = defaults !== null && samePolicy(policyFromRows(rows), defaults);
 
     const save = async (policy: ReturnType<typeof policyFromRows> | null) => {
         setSaving(true);

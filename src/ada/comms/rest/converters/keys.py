@@ -71,8 +71,19 @@ FEA_ARTEFACT_SOURCE_EXTS: frozenset[str] = frozenset(
     # must accept and serve it even with no abaqus worker online. Unlike the others it is not a
     # built-in worker reader — a worker bakes it only where the abaqus plug-in registered it.
     # The native .odb export stays worker-only (advertised by the abaqus pool).
-    {".rmed", ".sif", ".sin", ".inp", ".fem", ".med", ".radanim", ".sqlite"}
+    # .feashow is a result shown from Python (see FEA_SHOW_EXT): its artefacts are uploaded, never baked here.
+    {".rmed", ".sif", ".sin", ".inp", ".fem", ".med", ".radanim", ".sqlite", ".feashow"}
 )
+
+#: A result shown from Python on the local viewer (``ada.visit.local_runtime.upload_fea_bake``): a
+#: small JSON marker whose ``_derived/<key>.fea/`` artefacts are the bake ``show()`` made and uploaded.
+#: There is nothing to bake it from again, so a missing or outdated bake is reported, not re-baked.
+FEA_SHOW_EXT = ".feashow"
+
+
+def is_fea_show_source(key) -> bool:
+    return pathlib.PurePosixPath(str(key)).suffix.lower() == FEA_SHOW_EXT
+
 
 # Union of source extensions the legacy /convert pipeline knows how
 # to handle (any target). Computed at the bottom of this module from
@@ -576,7 +587,12 @@ def is_image_asset_key(key: str) -> bool:
 
 def is_supported_source(key: str) -> bool:
     ext = _ext(key)
-    return ext in ConverterRegistry.all_sources() or ext in _BUNDLE_EXTS or ext in _STREAMING_FEA_EXTS
+    return (
+        ext in ConverterRegistry.all_sources()
+        or ext in _BUNDLE_EXTS
+        or ext in _STREAMING_FEA_EXTS
+        or ext == FEA_SHOW_EXT
+    )
 
 
 def supported_targets_for(source_key: str) -> list[str]:

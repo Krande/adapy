@@ -42,6 +42,7 @@ export type ViewerCommand =
       frame?: boolean;
     }
   | { action: "find_objects"; names: string[]; file?: string | null }
+  | { action: "open_file"; file: string; scope?: string | null; replace?: boolean }
   | { action: "get_state" };
 
 export const VIEWER_ACTIONS = [
@@ -52,6 +53,7 @@ export const VIEWER_ACTIONS = [
   "open_detail_model",
   "load_saved_group",
   "find_objects",
+  "open_file",
   "get_state",
 ] as const;
 
@@ -105,6 +107,10 @@ export interface ViewerControlDeps {
   waitMs?: { load?: number; select?: number };
   /** Let the scene catch up with a change (a frame), before reading it back. */
   settle(): Promise<void>;
+  /** Open the stored source `file` of `scope` in the scene, as a `?file=` link does: switch to the
+   *  scope, clear the scene first when `replace`, else unload `file` if it is loaded (so a file
+   *  uploaded again under the same name is read again), then load it. */
+  openFile(scope: string, file: string, replace: boolean): Promise<void>;
 }
 
 export class ViewerCommandError extends Error {}
@@ -370,6 +376,13 @@ async function findObjects(deps: ViewerControlDeps, c: Extract<ViewerCommand, { 
   return { found, missing };
 }
 
+async function openFile(deps: ViewerControlDeps, c: Extract<ViewerCommand, { action: "open_file" }>) {
+  const scope = needScope(deps, c.scope);
+  await deps.openFile(scope, c.file, c.replace === true);
+  await deps.settle();
+  return { file: c.file, scope, loaded: deps.loadedSources().includes(c.file) };
+}
+
 /** One command of a batch, as its answer reports it. */
 export interface ViewerBatchStep {
   index: number;
@@ -424,6 +437,8 @@ export async function runViewerCommand(deps: ViewerControlDeps, command: ViewerC
       return loadGroup(deps, command);
     case "find_objects":
       return findObjects(deps, command);
+    case "open_file":
+      return openFile(deps, command);
     case "get_state":
       return null;
     default:

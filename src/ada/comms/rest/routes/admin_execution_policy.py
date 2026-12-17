@@ -18,7 +18,7 @@ from .. import auth as auth_module
 from .. import db as db_module
 from .. import execution_policy as ep
 from ..auth import User
-from .deps import require_pool
+from .deps import RestContext, require_pool, rest_context
 
 router = APIRouter()
 
@@ -36,30 +36,33 @@ def _validated(doc: dict | None) -> dict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-def _vocabulary() -> dict:
+def _vocabulary(defaults: dict) -> dict:
+    # ``defaults`` is THIS deployment's table (its worker scope, see
+    # ep.deployment_default_policy): what "Reset to defaults" brings back, which the admin tab
+    # compares against rather than keeping a copy of its own.
     return {
         "operations": list(ep.OPERATIONS),
         "engines": list(ep.ENGINES),
-        "defaults": ep.default_policy(),
+        "defaults": defaults,
     }
 
 
-def _global_body(row: dict | None) -> dict:
+def _global_body(row: dict | None, defaults: dict) -> dict:
     stored = ep.stored_policy(row["policy"]) if row else None
     return {
-        "policy": ep.complete_policy(stored),
+        "policy": ep.complete_policy(stored, defaults),
         "stored": row is not None,
         "updated_by": row["updated_by"] if row else None,
         "updated_at": row["updated_at"] if row else None,
-        **_vocabulary(),
+        **_vocabulary(defaults),
     }
 
 
 @router.get("/execution-policy")
-async def admin_get_execution_policy(request: Request) -> JSONResponse:
+async def admin_get_execution_policy(request: Request, ctx: RestContext = Depends(rest_context)) -> JSONResponse:
     pool = getattr(request.app.state, "db_pool", None)
     row = await db_module.get_execution_policy(pool) if pool is not None else None
-    return JSONResponse(_global_body(row))
+    return JSONResponse(_global_body(row, ep.deployment_default_policy(ctx.settings, ctx.jobs)))
 
 
 @router.put("/execution-policy")
@@ -67,34 +70,40 @@ async def admin_put_execution_policy(
     body: ExecutionPolicyUpdate,
     request: Request,
     admin: User = Depends(auth_module.require_admin),
+    ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     pool = require_pool(request)
+    defaults = ep.deployment_default_policy(ctx.settings, ctx.jobs)
     if body.policy is None:
         await db_module.delete_execution_policy(pool)
-        return JSONResponse(_global_body(None))
+        return JSONResponse(_global_body(None, defaults))
     doc = _validated(body.policy)
     row = await db_module.set_execution_policy(pool, doc, updated_by=admin.sub)
-    return JSONResponse(_global_body(row))
+    return JSONResponse(_global_body(row, defaults))
 
 
-async def _user_body(pool, user_sub: str, row: dict | None) -> dict:
+async def _user_body(pool, user_sub: str, row: dict | None, defaults: dict) -> dict:
     override = ep.stored_policy(row["policy"]) if row else {}
     global_row = await db_module.get_execution_policy(pool)
     return {
         "user_sub": user_sub,
         "override": override,
-        "effective": ep.effective_policy(ep.stored_policy(global_row["policy"]) if global_row else None, override),
+        "effective": ep.effective_policy(
+            ep.stored_policy(global_row["policy"]) if global_row else None, override, defaults
+        ),
         "updated_by": row["updated_by"] if row else None,
         "updated_at": row["updated_at"] if row else None,
-        **_vocabulary(),
+        **_vocabulary(defaults),
     }
 
 
 @router.get("/users/{user_sub}/execution-policy")
-async def admin_get_user_execution_policy(user_sub: str, request: Request) -> JSONResponse:
+async def admin_get_user_execution_policy(
+    user_sub: str, request: Request, ctx: RestContext = Depends(rest_context)
+) -> JSONResponse:
     pool = require_pool(request)
     row = await db_module.get_user_execution_policy(pool, user_sub)
-    return JSONResponse(await _user_body(pool, user_sub, row))
+    return JSONResponse(await _user_body(pool, user_sub, row, ep.deployment_default_policy(ctx.settings, ctx.jobs)))
 
 
 @router.put("/users/{user_sub}/execution-policy")
@@ -103,11 +112,13 @@ async def admin_put_user_execution_policy(
     body: ExecutionPolicyUpdate,
     request: Request,
     admin: User = Depends(auth_module.require_admin),
+    ctx: RestContext = Depends(rest_context),
 ) -> JSONResponse:
     pool = require_pool(request)
+    defaults = ep.deployment_default_policy(ctx.settings, ctx.jobs)
     doc = _validated(body.policy)
     if not doc:
         await db_module.delete_user_execution_policy(pool, user_sub)
-        return JSONResponse(await _user_body(pool, user_sub, None))
+        return JSONResponse(await _user_body(pool, user_sub, None, defaults))
     row = await db_module.set_user_execution_policy(pool, user_sub, doc, updated_by=admin.sub)
-    return JSONResponse(await _user_body(pool, user_sub, row))
+    return JSONResponse(await _user_body(pool, user_sub, row, defaults))

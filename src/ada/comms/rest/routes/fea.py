@@ -46,6 +46,7 @@ from ..converter import (
     fea_stamp_is_current,
     is_fea_artefact_source,
     is_fea_result_key,
+    is_fea_show_source,
 )
 from ..fea_case_upload import (
     CASE_OVERLAY_NAME,
@@ -631,6 +632,15 @@ async def api_scope_fea_manifest(
     # served forever. Answered from the stamp (or the manifest's head), never
     # from a parse of the manifest -- see _check_cached_manifest.
     cached = await _check_cached_manifest(ctx, scope_obj, source_key, keep_stream=True)
+    if is_fea_show_source(source_key):
+        # Shown from Python: its bake was uploaded, and there is nothing here to bake it from again.
+        # An outdated bake still shows the results it holds.
+        if cached is not None and cached.stale != "unreadable manifest":
+            return await _manifest_response(ctx, scope_obj, cached)
+        raise HTTPException(
+            status_code=409,
+            detail=f"{source_key} is a result shown from Python and its bake is missing; show it again (result.show())",
+        )
     if cached is not None:
         stale = cached.stale
         if stale is None:
