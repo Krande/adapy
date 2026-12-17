@@ -8,7 +8,12 @@ PUTs each ``(artefact, build.json)`` pair to adapy-viewer's REST API
 under ``project:<slug>`` scope, keyed by ``versions/<branch>/<commit>``.
 
 ``ada-build run-and-upload`` chains the two for CI use.
+
+adapy runs no ``git`` commands: the commit, branch and dirty flag recorded
+in each sidecar come from ``--commit`` / ``--branch`` / ``--dirty`` or from
+the CI environment (see ``ada.build._provenance``).
 """
+
 from __future__ import annotations
 
 import argparse
@@ -17,7 +22,8 @@ import logging
 import pathlib
 import sys
 
-from ada.build import _git, _runner, _upload
+from ada.build import _provenance, _runner, _upload
+from ada_cli.build_args import add_provenance_args
 
 logger = logging.getLogger(__name__)
 
@@ -26,10 +32,10 @@ def _build_json(
     project_id: str,
     entrypoint_name: str,
     artefact_name: str,
-    git: _git.GitProvenance,
+    git: _provenance.BuildProvenance,
 ) -> dict:
     return {
-        "schema_version": 1,
+        "schema_version": _provenance.SCHEMA_VERSION,
         "project_id": project_id,
         "entrypoint": entrypoint_name,
         "artefact": artefact_name,
@@ -46,11 +52,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     repo_root = config_path.parent
     project = _runner.load(config_path)
 
-    selected = (
-        [e for e in project.entrypoints if e.name == args.entrypoint]
-        if args.entrypoint
-        else project.entrypoints
-    )
+    selected = [e for e in project.entrypoints if e.name == args.entrypoint] if args.entrypoint else project.entrypoints
     # ``connections`` is the reserved name for the built-in bake
     # invoked by the [[connections]] block below; it isn't a real
     # user-declared entrypoint so the unknown-entrypoint guard has
@@ -60,15 +62,21 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"unknown entrypoint: {args.entrypoint}", file=sys.stderr)
         return 2
 
-    git = _git.extract(repo_root)
+    try:
+        git = _provenance.resolve(
+            commit=getattr(args, "commit", None),
+            branch=getattr(args, "branch", None),
+            dirty=True if getattr(args, "dirty", False) else None,
+        )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     output_root = pathlib.Path(args.output_dir).resolve()
 
     total = 0
     for entry in selected:
         out_dir = output_root / entry.name
-        artefacts = _runner.run_entrypoint(
-            entry, project.project_id, repo_root, out_dir
-        )
+        artefacts = _runner.run_entrypoint(entry, project.project_id, repo_root, out_dir)
         for a in artefacts:
             sidecar = a.path.with_suffix(a.path.suffix + ".build.json")
             sidecar.write_text(
@@ -88,13 +96,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     # (alongside the user entrypoints) or when the filter explicitly
     # targets the synthetic ``connections`` name. Skipped silently
     # when no ``[[connections]]`` blocks were declared.
-    run_connections = bool(project.connection_packages) and (
-        not args.entrypoint or args.entrypoint == "connections"
-    )
+    run_connections = bool(project.connection_packages) and (not args.entrypoint or args.entrypoint == "connections")
     if args.entrypoint == "connections" and not project.connection_packages:
         print(
-            "--entrypoint=connections but no [[connections]] blocks in "
-            f"{config_path} — nothing to bake.",
+            "--entrypoint=connections but no [[connections]] blocks in " f"{config_path} — nothing to bake.",
             file=sys.stderr,
         )
         return 2
@@ -113,9 +118,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         # without rebuilding the importlib plumbing inside _run_callable.
         connections_bake._PENDING_PACKAGES = list(project.connection_packages)
         try:
-            artefacts = _runner.run_entrypoint(
-                synthetic, project.project_id, repo_root, out_dir
-            )
+            artefacts = _runner.run_entrypoint(synthetic, project.project_id, repo_root, out_dir)
         finally:
             connections_bake._PENDING_PACKAGES = []
 
@@ -135,6 +138,32 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+#: Where the upload target and credential are read from: the current names first, then the legacy ones.
+UPLOAD_URL_VARS = ("ADAPY_API_BASE", "ADAPY_BASE_URL", "ADAPY_VIEWER_URL")
+UPLOAD_TOKEN_VARS = ("ADAPY_API_TOKEN", "ADAPY_VIEWER_TOKEN")
+
+
+def _upload_config() -> _upload.UploadConfig | None:
+    """The upload target from the environment, or None after printing what is missing.
+
+    A missing URL or token is a usage error (exit 2), not a skipped upload: a CI job that
+    lost its secret must not pass as if it had uploaded."""
+    cfg = _upload.UploadConfig.from_env()
+    if cfg is not None:
+        return cfg
+    from ada_cli import resolve_remote_config
+
+    url, token, _ = resolve_remote_config()
+    missing = [names for names, value in ((UPLOAD_URL_VARS, url), (UPLOAD_TOKEN_VARS, token)) if not value]
+    for names in missing:
+        print(
+            f"ada build: error: no upload {'URL' if names is UPLOAD_URL_VARS else 'token'}: set {names[0]}"
+            f" (or the legacy {' / '.join(names[1:])})",
+            file=sys.stderr,
+        )
+    return None
+
+
 def cmd_upload(args: argparse.Namespace) -> int:
     config_path = pathlib.Path(args.config).resolve()
     if not config_path.exists():
@@ -142,13 +171,9 @@ def cmd_upload(args: argparse.Namespace) -> int:
         return 2
     project = _runner.load(config_path)
 
-    cfg = _upload.UploadConfig.from_env()
+    cfg = _upload_config()
     if cfg is None:
-        print(
-            "ADAPY_VIEWER_URL or ADAPY_VIEWER_TOKEN not set — skipping upload.",
-            file=sys.stderr,
-        )
-        return 0
+        return 2
 
     output_root = pathlib.Path(args.output_dir).resolve()
     if not output_root.exists():
@@ -161,6 +186,10 @@ def cmd_upload(args: argparse.Namespace) -> int:
 
 
 def cmd_run_and_upload(args: argparse.Namespace) -> int:
+    # Checked before the run, so a CI job without its upload secret fails at once
+    # rather than after building everything (cmd_upload checks again; the env does not change).
+    if _upload_config() is None:
+        return 2
     rc = cmd_run(args)
     if rc != 0:
         return rc
@@ -189,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
             default=".ada-build",
             help="Where to stage produced artefacts (default: .ada-build).",
         )
+        add_provenance_args(p)
 
     run = sub.add_parser("run", help="Run entrypoints declared in ada_config.toml")
     _add_common(run)
@@ -196,8 +226,8 @@ def main(argv: list[str] | None = None) -> int:
 
     upload = sub.add_parser(
         "upload",
-        help="Upload artefacts under the output dir to adapy-viewer "
-        "(needs ADAPY_VIEWER_URL + ADAPY_VIEWER_TOKEN).",
+        help="Upload artefacts under the output dir to adapy-viewer (needs ADAPY_API_BASE + ADAPY_API_TOKEN,"
+        " or the legacy ADAPY_VIEWER_URL + ADAPY_VIEWER_TOKEN).",
     )
     _add_common(upload)
     upload.set_defaults(func=cmd_upload)

@@ -98,6 +98,11 @@ class LocalJob:
     cpus: tuple[int, ...] = ()
     #: When the local queue let it start (``time.time()``); None while it waits.
     run_started_at: float | None = None
+    #: What the server does with the job's ``result`` before the job reads done: a worker job
+    #: whose outcome a worker writes to the database itself (an equipment type's inferred bbox)
+    #: reports it instead from a job process, which has none, and this server applies it through
+    #: its own store (``start_worker_job``'s ``on_result``). Raising fails the job.
+    on_result: Callable[[dict[str, Any]], None] | None = field(default=None, repr=False)
 
     def as_json(self) -> dict[str, Any]:
         """The shape ``GET /api/convert/{job_id}`` returns for a queued job."""
@@ -456,7 +461,18 @@ def _apply_update(job: LocalJob, fields: dict[str, Any]) -> None:
         job.error = fields["error"]
     if fields.get("artefacts_ready") is not None:
         job.artefacts_ready = dict(fields["artefacts_ready"])
+    if isinstance(fields.get("result"), dict):
+        job.result = dict(fields["result"])
     status = fields.get("status")
+    if status == STATUS_DONE and job.on_result is not None:
+        # Applied BEFORE the job reads done, so a poller that sees done also sees what it changed.
+        try:
+            job.on_result(job.result or {})
+        except Exception as exc:  # noqa: BLE001 -- the job's outcome could not be applied: its error
+            logger.exception("local job %s: could not apply its result", job.job_id)
+            job.error = f"the job's result could not be applied: {type(exc).__name__}: {exc}"
+            job.status, job.stage = STATUS_ERROR, "error"
+            return
     if status in (STATUS_DONE, STATUS_ERROR, STATUS_CANCELLED):
         job.status = status
 
@@ -656,6 +672,7 @@ def start_worker_job(
     force_rebuild: bool = False,
     model_row: dict[str, Any] | None = None,
     light: bool = False,
+    on_result: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> LocalJob:
     """Run one job of a worker's kind -- a conversion, a FEA bake, a utility, a component build,
     a procedural IFC / Genie export -- in a child process of this server, through the worker's
@@ -706,6 +723,8 @@ def start_worker_job(
         derived_key=derived_key,
         stage="queued",
     )
+    if on_result is not None:
+        job.on_result = _on_server_loop(on_result)
     registry.add(job)
     from dataclasses import asdict
 
@@ -721,6 +740,21 @@ def start_worker_job(
         daemon=True,
     ).start()
     return job
+
+
+#: How long applying a job's result on the server may take before the job fails for it.
+ON_RESULT_TIMEOUT_S = 60.0
+
+
+def _on_server_loop(apply: Callable[[dict[str, Any]], Awaitable[None]]) -> Callable[[dict[str, Any]], None]:
+    """``apply`` as a blocking call the job's relay thread makes: run on the server's event loop
+    (the one running now), where the stores it writes through live."""
+    loop = asyncio.get_running_loop()
+
+    def _call(result: dict[str, Any]) -> None:
+        asyncio.run_coroutine_threadsafe(apply(result), loop).result(timeout=ON_RESULT_TIMEOUT_S)
+
+    return _call
 
 
 def require_local_spec(spec_name: str) -> None:
@@ -1031,6 +1065,7 @@ def start_asset_build(
     storage: Any,
     scope: Any,
     exclude_nodes: Any = (),
+    provider_version: str | None = None,
 ) -> LocalJob:
     """Run an ``asset_build`` in a thread -- the queue-less half of Decision 1's ``build`` kind.
 
@@ -1044,16 +1079,12 @@ def start_asset_build(
     Raises ``LookupError`` before returning when no builder here serves the capability -- a 501
     the caller can read beats a job id that errors two polls later.
     """
-    from ada.assets.build import (
-        BuildError,
-        BuildSummary,
-        parse_build_summary,
-        validate_build_summary,
-    )
+    from ada.assets.build import BuildError, NothingToBuild
     from ada.assets.builders import (
         asset_builder,
+        empty_build_summary,
+        finish_build_summary,
         invoke_builder,
-        unhonoured_exclusions_warning,
     )
 
     builder = asset_builder(capability)  # LookupError if this process does not serve it
@@ -1076,49 +1107,52 @@ def start_asset_build(
     def _on_progress(stage: str, frac: float) -> None:
         _apply_update(job, {"stage": str(stage), "progress": frac})
 
+    def _store(summary: Any, *, stage: str) -> None:
+        _apply_update(job, {"stage": "upload", "progress": 0.95})
+        payload = summary.to_dict()
+        sync_storage.put_bytes(derived_key, json.dumps(payload).encode("utf-8"), content_encoding="gzip")
+        job.result = payload
+        _apply_update(job, {"status": STATUS_DONE, "stage": stage, "progress": 1.0})
+
     def _run() -> None:
+        # The worker's handler (formats/asset_build.py) in a thread: the same builder call, the
+        # same summary (``finish_build_summary``), and the same answer for a node with nothing to
+        # draw (``empty_build_summary``).
         try:
-            result, honoured = invoke_builder(
-                builder,
-                options,
-                exclude_nodes=excluded,
-                request=request,
-                storage=sync_storage,
-                scope=scope,
-                derived_prefix=derived_prefix,
-                on_progress=_on_progress,
-                cancel_event=job.cancel_event,
-            )
+            try:
+                result, honoured = invoke_builder(
+                    builder,
+                    options,
+                    exclude_nodes=excluded,
+                    request=request,
+                    storage=sync_storage,
+                    scope=scope,
+                    derived_prefix=derived_prefix,
+                    on_progress=_on_progress,
+                    cancel_event=job.cancel_event,
+                )
+            except NothingToBuild as exc:
+                if job.status != STATUS_RUNNING:
+                    return
+                logger.info("local asset build %s has nothing to draw: %s", job.job_id, exc)
+                _store(empty_build_summary(request, str(exc), provider_version=provider_version), stage="empty")
+                return
             if job.status != STATUS_RUNNING:
                 return
             if job.cancel_event.is_set():
                 _apply_update(job, {"status": STATUS_CANCELLED, "stage": "cancelled"})
                 return
-            summary = result if isinstance(result, BuildSummary) else parse_build_summary(result)
-            validate_build_summary(
-                summary,
-                provider=request.provider,
-                collection=request.collection,
-                subject=request.subject,
-                revision=request.revision,
-                node=request.node,
-                fingerprint=request.fingerprint,
-                derived_prefix=derived_prefix,
+            summary = finish_build_summary(
+                result, honoured, request, derived_prefix=derived_prefix, exclude_nodes=excluded
             )
-            _apply_update(job, {"stage": "upload", "progress": 0.95})
-            payload = summary.to_dict()
-            if not honoured:
-                payload["warnings"] = [*payload.get("warnings", []), unhonoured_exclusions_warning(excluded)]
-            sync_storage.put_bytes(derived_key, json.dumps(payload).encode("utf-8"), content_encoding="gzip")
-            job.result = payload
-            _apply_update(job, {"status": STATUS_DONE, "stage": "done", "progress": 1.0})
+            _store(summary, stage="ready")
         except BuildError as exc:
             # A summary core refuses is the builder's bug, and it must not reach the store: the
             # browser would then validate a blob it did not ask for and blame the wrong side.
             if job.status != STATUS_RUNNING:
                 return
             logger.error("local asset build %s refused its own summary: %s", job.job_id, exc)
-            _apply_update(job, {"error": str(exc), "status": STATUS_ERROR, "stage": "error"})
+            _apply_update(job, {"error": str(exc), "status": STATUS_ERROR, "stage": "validate"})
         except Exception as exc:  # noqa: BLE001 — the build's failure is data, not ours
             if job.status != STATUS_RUNNING:
                 return

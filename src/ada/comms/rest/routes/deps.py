@@ -918,6 +918,7 @@ SOURCE_FORMAT_NAMES: dict[str, str] = {
     ".off": "OFF",
     ".gltf": "glTF",
     ".glb": "glTF (binary)",
+    ".feashow": "Result shown from Python",
     ".xml": "Genie XML",
     ".gnx": "Genie workspace",
     ".inp": "Abaqus input",

@@ -201,9 +201,15 @@ class BackendGeom(Root):
         auto_embed_glb_in_notebook=True,
         force_ws=False,
         always_use_external_viewer=False,
+        runtime: str | None = None,
     ):
         """
-        Show model using either the react or trimesh renderer and set up WebSocket connection
+        Show the model in the viewer (``renderer="react"``) or in trimesh's window.
+
+        The react viewer is the local viewer by default (``ada.visit.local_runtime``): the per-user
+        local REST server, started if it is not running, with the model put into its personal scope
+        and opened in a viewer tab (one already open loads it). A notebook shows the viewer page with
+        the model inlined in its output instead.
 
         :param renderer: The renderer to use, 'react' or 'trimesh' ('pygfx' is removed and shows with 'react').
         :param host: The host to run the WebSocket server on.
@@ -223,6 +229,10 @@ class BackendGeom(Root):
         :param auto_embed_glb_in_notebook: Whether to automatically embed the GLB in Jupyter Notebook.
         :param force_ws: Whether to force the use of WebSocket for rendering.
         :param always_use_external_viewer: Whether to always use an external viewer for rendering.
+        :param runtime: ``"local"`` (the local viewer, the default), ``"static"`` (the viewer page with
+            the model inlined, served from this process) or ``"wsock"`` (the websocket viewer,
+            deprecated; ``host``, ``ws_port``, ``server_exe``, ``server_args``, ``run_ws_in_thread``,
+            ``liveness_timeout`` and ``force_ws`` only apply to it). None reads ``$ADA_VIEWER_RUNTIME``.
         """
         from ada.comms.fb_wrap_model_gen import SceneDC, SceneOperationsDC
         from ada.visit.renderer_manager import RendererManager, RenderParams
@@ -236,6 +246,7 @@ class BackendGeom(Root):
             run_ws_in_thread=run_ws_in_thread,
             ping_timeout=liveness_timeout,
             embed_glb=embed_glb,
+            runtime=runtime,
         )
 
         if params_override is None:

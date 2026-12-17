@@ -158,6 +158,117 @@ describe("pluginJobRouter worker access & browser-first routing", () => {
     assert.equal(submitted.length, 1);
   });
 
+  // An own worker (ADA_VIEWER_WORKER_SCOPE=own) puts the worker first, but its installed Python
+  // only runs the plugins it imported: a worker failure the ORDER chose is retried on Pyodide.
+  const withWorkerScope = async (scope: "own" | "shared", run: () => Promise<void>) => {
+    const g = globalThis as unknown as { window?: { ADA_WORKER_SCOPE?: string } };
+    const previous = g.window;
+    try {
+      g.window = { ADA_WORKER_SCOPE: scope };
+      await run();
+    } finally {
+      g.window = previous;
+    }
+  };
+  const bakeManifest = (pluginId: string) =>
+    loadPluginWheelsManifest(
+      (async () =>
+        new Response(JSON.stringify({ plugins: { [pluginId]: { wheel: "x-1.0-py3-none-any.whl" } } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })) as typeof fetch,
+      true,
+    );
+  const ALL_ACCESS = { enabled: true, allowed_capabilities: [], effective_all: true };
+
+  it("an own worker's worker-first order runs supported work on the worker, no browser call", async () => {
+    await withWorkerScope("own", async () => {
+      await bakeManifest("own-plugin-a");
+      let browserCalls = 0;
+      const runInBrowser = (async () => {
+        browserCalls++;
+        throw new Error("must not run: the worker ran it");
+      }) as never;
+      const submitted: Array<{ runOnWorker?: boolean }> = [];
+      const submitToWorker = (async (_id: string, _body: unknown, opts?: { runOnWorker?: boolean }) => {
+        submitted.push({ runOnWorker: opts?.runOnWorker });
+        return { job_id: "job-1", derived_key: "out.json" };
+      }) as never;
+      const out = await dispatchPluginJob({
+        pluginId: "own-plugin-a",
+        scope: "shared" as never,
+        options: {},
+        workerAccess: ALL_ACCESS,
+        order: ["worker", "pyodide"],
+        runInBrowser,
+        submitToWorker,
+      });
+      assert.equal(out.execution, "worker");
+      assert.deepEqual(submitted, [{ runOnWorker: true }]);
+      assert.equal(browserCalls, 0);
+    });
+  });
+
+  it("an own worker retries on Pyodide once when the order's worker submission fails", async () => {
+    await withWorkerScope("own", async () => {
+      await bakeManifest("own-plugin-b");
+      let submits = 0;
+      const submitToWorker = (async () => {
+        submits++;
+        throw new Error("plugin 'own-plugin-b' is not installed here");
+      }) as never;
+      const runInBrowser = (async () => ({ summary: { ok: true }, localArtefacts: [] })) as never;
+      const logs: string[] = [];
+      const out = await dispatchPluginJob({
+        pluginId: "own-plugin-b",
+        scope: "shared" as never,
+        options: {},
+        workerAccess: ALL_ACCESS,
+        order: ["worker", "pyodide"],
+        runInBrowser,
+        submitToWorker,
+        onLog: (m) => logs.push(m),
+      });
+      assert.equal(out.execution, "browser");
+      assert.equal(submits, 1);
+      assert.match(
+        logs.join("\n"),
+        /This computer \(installed Python\) failed \(plugin 'own-plugin-b' is not installed here\); trying Pyodide/,
+      );
+    });
+  });
+
+  it("never retries on Pyodide for an explicit 'Run on Worker', a shared pool, or an order without Pyodide", async () => {
+    await bakeManifest("own-plugin-c");
+    const submitToWorker = (async () => {
+      throw new Error("the worker does not have this plugin");
+    }) as never;
+    const runInBrowser = (async () => {
+      throw new Error("must not run");
+    }) as never;
+    const dispatch = (over: Partial<Parameters<typeof dispatchPluginJob>[0]>) =>
+      dispatchPluginJob({
+        pluginId: "own-plugin-c",
+        scope: "shared" as never,
+        options: {},
+        workerAccess: ALL_ACCESS,
+        order: ["worker", "pyodide"],
+        runInBrowser,
+        submitToWorker,
+        ...over,
+      });
+    await withWorkerScope("own", async () => {
+      // The user's own choice: the worker's failure is theirs to see.
+      await assert.rejects(dispatch({ preferWorker: true, order: ["pyodide", "worker"] }), /does not have this plugin/);
+      // The policy does not let Pyodide run it after the worker.
+      await assert.rejects(dispatch({ order: ["worker"] }), /does not have this plugin/);
+    });
+    // A shared pool: the admin's worker-first order is not second-guessed.
+    await withWorkerScope("shared", async () => {
+      await assert.rejects(dispatch({}), /does not have this plugin/);
+    });
+  });
+
   it("loads plugin-wheels-manifest.json and reports WASM capability", async () => {
     const fakeFetch = (async () =>
       new Response(

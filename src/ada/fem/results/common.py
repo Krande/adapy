@@ -1063,6 +1063,7 @@ class FEAResult:
         stream: bool | None = None,
         render_backend: RenderBackend | None = None,
         derived: "Iterable[str] | dict[str, dict] | None" = None,
+        runtime: str | None = None,
     ):
         """Show the result in the viewer.
 
@@ -1081,6 +1082,12 @@ class FEAResult:
         ``render_backend`` picks what draws in a viewer this opens: ``"three"`` (three.js) or
         ``"webgpu"`` (the adacpp WebGPU renderer, which falls back to three.js where the browser has
         no WebGPU). None keeps the viewer's own choice, as does a viewer already open.
+
+        ``runtime``: the viewer, as for ``Part.show()`` (``ada.visit.local_runtime``): ``"local"`` (the
+        default, the local viewer), ``"static"`` (the page with the result inlined, not streamed) or
+        ``"wsock"`` (the websocket viewer, deprecated); None reads ``$ADA_VIEWER_RUNTIME``. ``host``,
+        ``port``, ``server_exe``, ``server_args``, ``run_ws_in_thread`` and ``ping_timeout`` only apply to
+        ``"wsock"``.
         """
         from ada.visit.renderer_manager import RendererManager, resolve_renderer
 
@@ -1089,6 +1096,13 @@ class FEAResult:
             from ada.visit.utils import in_notebook
 
             stream = renderer == "react" and not force_embed_glb and params_override is None and not in_notebook()
+        if stream:
+            from ada.visit.local_runtime import resolve_runtime
+
+            runtime = resolve_runtime(runtime)
+            if runtime == "static":
+                # The inlined page cannot stream: the result goes in as one GLB.
+                stream, force_embed_glb = False, True
         if stream:
             from ada.fem.results.show_streaming import show_streaming
 
@@ -1101,6 +1115,7 @@ class FEAResult:
                 run_ws_in_thread=run_ws_in_thread,
                 render_backend=render_backend,
                 derived=derived,
+                runtime=runtime,
             )
         if derived:
             raise ValueError("derived fields are shown by the streaming viewer (stream=True)")
@@ -1115,6 +1130,7 @@ class FEAResult:
             run_ws_in_thread=run_ws_in_thread,
             ping_timeout=ping_timeout,
             render_backend=render_backend,
+            runtime=runtime,
         )
 
         from ada.visit.render_params import FEARenderParams, RenderParams

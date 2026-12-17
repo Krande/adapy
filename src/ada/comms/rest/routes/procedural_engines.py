@@ -435,11 +435,12 @@ async def api_procedural_engines_update(
             detail={"message": "revision conflict", "current_revision": current["revision"] if current else None},
         )
     # A kind:wheel engine needs its wheel (re)built from the repo whenever the
-    # manifest changes; enqueue the build worker (it clones + builds + stores
+    # manifest changes; enqueue the build worker (it fetches + builds + stores
     # the wheel under _engines/ and records wheel_key). force so a manifest
     # edit at an unchanged spot still rebuilds. Through the transport like every
-    # other job: the build is server-only (git + pip in a worker image), has no
-    # browser path, and so is never an explicit worker choice to judge.
+    # other job: the build is server-only (a source-archive fetch + pip in a
+    # worker image), has no browser path, and so is never an explicit worker
+    # choice to judge.
     if normalized.get("kind") == "wheel" and ctx.jobs.supports("engine_build"):
         from ..job_transport import JobRequest
         from ..procedural import engine_wheel_dir

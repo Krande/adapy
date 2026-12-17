@@ -19,6 +19,7 @@ import argparse
 import os
 import pathlib
 import sys
+from urllib.parse import quote
 
 # 30-minute ceiling matches ada-build's upload timeout; both directions
 # can take a while on modest connections for sub-GB artefacts.
@@ -62,6 +63,27 @@ def _config(args: argparse.Namespace) -> tuple[str, str, str]:
     return base_url, token, scope
 
 
+def _scope_path(scope: str) -> str:
+    """``scope`` as one URL path segment (``project:x`` keeps its colon; ``/``, ``?``, ``#``, ``%`` are encoded)."""
+    return quote(scope, safe=":")
+
+
+def _bad_key(key: str) -> str | None:
+    """Why ``key`` can't be addressed, or None: a ``.`` / ``..`` segment would be resolved away by the
+    URL (or a proxy in front of it) and could reach another key."""
+    if any(seg in (".", "..") for seg in key.split("/")):
+        return f"invalid key (no '.' or '..' path segments): {key}"
+    return None
+
+
+def _key_path(key: str) -> str:
+    """``key`` as URL path segments: each one percent-encoded, the ``/`` between them kept."""
+    bad = _bad_key(key)
+    if bad:
+        raise ValueError(bad)
+    return quote(key, safe="/")
+
+
 def _auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
@@ -70,7 +92,7 @@ def cmd_list(args: argparse.Namespace) -> int:
     from ada_cli._http import Client
 
     base_url, token, scope = _config(args)
-    url = f"{base_url}/api/scopes/{scope}/files"
+    url = f"{base_url}/api/scopes/{_scope_path(scope)}/files"
     with Client(timeout=60) as client:
         resp = client.get(url, headers=_auth(token))
     if resp.status_code >= 400:
@@ -96,13 +118,17 @@ def cmd_delete(args: argparse.Namespace) -> int:
     if not keys and not args.prefix:
         print("nothing to delete (give one or more keys and/or --prefix)", file=sys.stderr)
         return 2
+    for k in keys:
+        if bad := _bad_key(k):
+            print(bad, file=sys.stderr)
+            return 2
 
     from ada_cli._http import Client
 
     base_url, token, scope = _config(args)
     with Client(timeout=120) as client:
         if args.prefix:
-            resp = client.get(f"{base_url}/api/scopes/{scope}/files", headers=_auth(token))
+            resp = client.get(f"{base_url}/api/scopes/{_scope_path(scope)}/files", headers=_auth(token))
             if resp.status_code >= 400:
                 print(f"list failed: {resp.status_code} {resp.text}", file=sys.stderr)
                 return 1
@@ -120,7 +146,13 @@ def cmd_delete(args: argparse.Namespace) -> int:
                 return 1
         rc = 0
         for k in keys:
-            resp = client.delete(f"{base_url}/api/scopes/{scope}/blobs/{k}", headers=_auth(token))
+            if bad := _bad_key(k):  # a listed key (--prefix) the URL can't address safely
+                print(f"delete skipped: {bad}", file=sys.stderr)
+                rc = 1
+                continue
+            resp = client.delete(
+                f"{base_url}/api/scopes/{_scope_path(scope)}/blobs/{_key_path(k)}", headers=_auth(token)
+            )
             if resp.status_code >= 400:
                 print(f"delete failed: {k}: {resp.status_code} {resp.text}", file=sys.stderr)
                 rc = 1
@@ -134,6 +166,9 @@ def cmd_download(args: argparse.Namespace) -> int:
 
     base_url, token, scope = _config(args)
     key = args.key.strip().lstrip("/")
+    if bad := _bad_key(key):
+        print(bad, file=sys.stderr)
+        return 2
     dest = pathlib.Path(args.dest) if args.dest else pathlib.Path(key.rsplit("/", 1)[-1])
     if dest.is_dir():
         dest = dest / key.rsplit("/", 1)[-1]
@@ -145,7 +180,7 @@ def cmd_download(args: argparse.Namespace) -> int:
             return _download_via_api(client, base_url, token, scope, key, dest)
 
         url_resp = client.post(
-            f"{base_url}/api/scopes/{scope}/download-url",
+            f"{base_url}/api/scopes/{_scope_path(scope)}/download-url",
             json={"key": key},
             headers={**_auth(token), "Content-Type": "application/json"},
         )
@@ -197,7 +232,7 @@ def _download_via_api(
     key: str,
     dest: pathlib.Path,
 ) -> int:
-    url = f"{base_url}/api/scopes/{scope}/blobs/{key}"
+    url = f"{base_url}/api/scopes/{_scope_path(scope)}/blobs/{_key_path(key)}"
     with client.stream("GET", url, headers=_auth(token)) as resp:
         if resp.status_code == 404:
             print(f"not found: {key}", file=sys.stderr)
@@ -224,12 +259,15 @@ def cmd_upload(args: argparse.Namespace) -> int:
 
     base_url, token, scope = _config(args)
     key = (args.key or src.name).strip().lstrip("/")
+    if bad := _bad_key(key):
+        print(bad, file=sys.stderr)
+        return 2
     size = src.stat().st_size
 
     with Client(timeout=_TRANSFER_TIMEOUT_SECONDS) as client:
         if not args.via_api:
             url_resp = client.post(
-                f"{base_url}/api/scopes/{scope}/upload-url",
+                f"{base_url}/api/scopes/{_scope_path(scope)}/upload-url",
                 json={"key": key},
                 headers={**_auth(token), "Content-Type": "application/json"},
             )
@@ -277,7 +315,7 @@ def cmd_upload(args: argparse.Namespace) -> int:
                     print(f"  gzip-at-rest: {size} -> {put_size} bytes ({put_size / max(1, size):.2f}x)")
                 # Finalise: audit row + auto-conversion enqueue happen server-side here.
                 done = client.post(
-                    f"{base_url}/api/scopes/{scope}/upload-complete",
+                    f"{base_url}/api/scopes/{_scope_path(scope)}/upload-complete",
                     json={"key": key},
                     headers={**_auth(token), "Content-Type": "application/json"},
                 )
@@ -292,7 +330,7 @@ def cmd_upload(args: argparse.Namespace) -> int:
 
         with src.open("rb") as fh:
             resp = client.put(
-                f"{base_url}/api/scopes/{scope}/blobs/{key}",
+                f"{base_url}/api/scopes/{_scope_path(scope)}/blobs/{_key_path(key)}",
                 content=fh,
                 headers={**_auth(token), "Content-Length": str(size)},
             )

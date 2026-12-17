@@ -122,6 +122,11 @@ function fakeDeps(over: Partial<ViewerControlDeps> = {}) {
     isSelectable: (file) => loaded.has(file),
     onSceneChange: () => () => {},
     settle: async () => {},
+    openFile: async (scope, file, replace) => {
+      log.push(`openFile:${scope}:${file}:${replace}`);
+      if (replace) loaded.clear();
+      loaded.add(file);
+    },
     ...over,
   };
   return { deps, log, vp, clash, loaded };
@@ -392,4 +397,27 @@ test("a load that never becomes selectable fails with the timeout", async () => 
     /detail model 20260101T000000000Z-0123abcd: _clash\/details\/.*model\.glb did not become selectable by name within 0\.1 s/,
   );
   await assert.rejects(run(deps, { action: "load_saved_group", group_id: "g-frame" }), /saved group g-frame: .* did not become selectable/);
+});
+
+test("open_file opens a stored file in the scope it names, replacing the scene when asked", async () => {
+  const { deps, log, loaded } = fakeDeps();
+  assert.deepEqual(await run(deps, { action: "open_file", file: "beam.glb", scope: "project:p1", replace: true }), {
+    file: "beam.glb",
+    scope: "project:p1",
+    loaded: true,
+  });
+  assert.deepEqual([...loaded], ["beam.glb"]);
+  // Default: the viewer's own scope, added to what is loaded.
+  await run(deps, { action: "open_file", file: "deck.glb" });
+  assert.deepEqual(log.slice(-2), ["openFile:project:p1:beam.glb:true", "openFile:user:me:deck.glb:false"]);
+  assert.deepEqual([...loaded].sort(), ["beam.glb", "deck.glb"]);
+});
+
+test("open_file reports a file that did not end up loaded", async () => {
+  const { deps } = fakeDeps({ openFile: async () => {} });
+  assert.deepEqual(await run(deps, { action: "open_file", file: "nothing.glb" }), {
+    file: "nothing.glb",
+    scope: "user:me",
+    loaded: false,
+  });
 });

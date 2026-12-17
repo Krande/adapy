@@ -11,30 +11,19 @@ if TYPE_CHECKING:
     from ada.comms.wsock.server import ConnectedClient, WebSocketAsyncServer
 
 
-def _known_paths(server: WebSocketAsyncServer) -> set[pathlib.Path]:
-    """The files this server has listed to its viewers (and the GLB/IFC sidecars they carry)."""
-    out: set[pathlib.Path] = set()
-    stack = list(server.scene.file_objects)
-    while stack:
-        fo = stack.pop()
-        if fo is None:
-            continue
-        if fo.filepath:
-            out.add(pathlib.Path(fo.filepath).resolve())
-        stack += [fo.glb_file, fo.ifcsqlite_file]
-    return out
-
-
 def start_local_app(server: WebSocketAsyncServer, client: ConnectedClient, message: MessageDC) -> None:
-    """Open a file the server listed in its scene with the app the OS associates with it.
+    """Open a file the server listed itself with the app the OS associates with it.
 
-    Only such a file: the path comes from the client, and opening whatever a client names would let
-    any page that reaches the socket run a file of its choosing."""
+    Only such a file (see ``SceneBackend.listed_paths``): the path comes from the client, and opening
+    whatever a client names would let any page that reaches the socket open a file of its choosing.
+    Entries a client added to the scene (UPDATE_SERVER, and the GLB/SQLite files it attached) never
+    count, so a client cannot widen what may be opened."""
     from ada.comms.msg_handling.on_error_reply import on_error_reply
 
     requested = message.server.start_file_in_local_app.filepath
-    if not requested or pathlib.Path(requested).resolve() not in _known_paths(server):
+    resolved = pathlib.Path(requested).resolve() if requested else None
+    if resolved is None or resolved not in server.scene.listed_paths:
         logger.warning(f"Refused to open {requested!r}: not a file this server listed")
         on_error_reply(server, client, f"not a file this server listed: {requested}", request_message=message)
         return
-    os.startfile(requested)
+    os.startfile(str(resolved))

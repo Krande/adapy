@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import pathlib
 import traceback as tb_module
 
 import asyncpg
@@ -17,15 +18,31 @@ from ..worker.audit import _audit_done
 from .registry import JobContext, SourceFormatHandler, SyntheticFormatHandler
 
 
-def _engine_deploy_key_path(secret_name: str | None) -> str | None:
-    """Filesystem path of the SSH deploy key for an external engine, or None for a
-    public repo. The manifest names a secret; the deployment mounts that key file
-    and points ``ENGINE_DEPLOY_KEY_<SECRET>`` at it (secret name uppercased,
-    non-alnum -> ``_``). None when unset — the clone then runs without a key."""
+def _secret_env_suffix(secret_name: str) -> str:
+    return "".join(c.upper() if c.isalnum() else "_" for c in secret_name)
+
+
+def _engine_repo_token(secret_name: str | None) -> str | None:
+    """The HTTPS access token for an external engine's private repository, or None
+    for a public one. The manifest names a secret; the deployment mounts the token
+    as a file and points ``ENGINE_REPO_TOKEN_<SECRET>`` at it (secret name
+    uppercased, non-alnum -> ``_``).
+
+    The source is fetched as an HTTPS archive, so an SSH deploy key (the older
+    ``ENGINE_DEPLOY_KEY_<SECRET>``) can no longer be used: that is reported rather
+    than silently fetching without credentials."""
     if not secret_name:
         return None
-    env = "ENGINE_DEPLOY_KEY_" + "".join(c.upper() if c.isalnum() else "_" for c in secret_name)
-    return os.environ.get(env)
+    suffix = _secret_env_suffix(secret_name)
+    token_path = os.environ.get("ENGINE_REPO_TOKEN_" + suffix)
+    if token_path:
+        return pathlib.Path(token_path).read_text(encoding="utf-8").strip() or None
+    if os.environ.get("ENGINE_DEPLOY_KEY_" + suffix):
+        raise RuntimeError(
+            f"ENGINE_DEPLOY_KEY_{suffix} is an SSH deploy key; engine sources are now fetched over HTTPS. "
+            f"Mount a read-only access token and set ENGINE_REPO_TOKEN_{suffix} to its path."
+        )
+    return None
 
 
 async def _run_procedural_engine_build(
@@ -37,7 +54,7 @@ async def _run_procedural_engine_build(
     db_pool: "asyncpg.Pool | None",
     started_at: float,
 ) -> None:
-    """Build a ``kind:wheel`` procedural engine's wheel from its git repo and
+    """Build a ``kind:wheel`` procedural engine's wheel from its repository's source archive and
     store it under the hidden ``_engines/`` prefix.
 
     ``conversion_options`` carries ``{"engine_id"}``; the manifest (repo_url/ref/
@@ -75,7 +92,11 @@ async def _run_procedural_engine_build(
     if not repo_url:
         await _fail("build", "engine manifest is missing repo_url")
         return
-    ssh_key_path = _engine_deploy_key_path(doc.get("deploy_key_secret"))
+    try:
+        token = _engine_repo_token(doc.get("deploy_key_secret"))
+    except (OSError, RuntimeError) as exc:
+        await _fail("build", str(exc))
+        return
 
     from ..engine_build import build_engine_wheel
     from ..procedural import engine_wheel_key
@@ -83,9 +104,7 @@ async def _run_procedural_engine_build(
     loop = asyncio.get_running_loop()
     try:
         await queue.update(job_id, stage="build", progress=0.30)
-        filename, wheel_bytes = await loop.run_in_executor(
-            None, lambda: build_engine_wheel(repo_url, ref, ssh_key_path=ssh_key_path)
-        )
+        filename, wheel_bytes = await loop.run_in_executor(None, lambda: build_engine_wheel(repo_url, ref, token=token))
     except Exception as exc:
         logger.exception("worker: procedural_engine_build failed for %s", engine_id)
         await _fail("build", str(exc), tb_module.format_exc())

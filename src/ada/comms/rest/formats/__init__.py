@@ -22,6 +22,7 @@ from . import (
     export_selection,
     fea,
     fea_object,
+    fem_partition,
     geometry_compare,
     issue_bundle,
     parity,
@@ -95,6 +96,10 @@ register(fea.FeaCaseHandler())
 register(fea.FeaEnvelopeHandler())
 # Synthetic: an ADA Studio FEA object's decks for one solver; it reads the object and its mesh itself.
 register(fea_object.FeaObjectExportHandler())
+# Synthetic: FEM > Partition's partition run (its source is a specs document it reads itself) and
+# the quality of a run's mesh.
+register(fem_partition.FemPartitionHandler())
+register(fem_partition.FemQualityHandler())
 register(parity.ParityHandler())
 register(clash_check.ClashCheckHandler())
 register(clash_detail.ClashDetailHandler())

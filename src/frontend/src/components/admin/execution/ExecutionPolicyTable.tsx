@@ -1,7 +1,8 @@
 import React, {useState} from "react";
 
+import {runtime} from "@/runtime/config";
 import {
-    ENGINE_LABELS,
+    engineLabel,
     EXEC_OPERATIONS,
     OPERATION_LABELS,
     QUALIFIER_HINTS,
@@ -100,7 +101,7 @@ const ExecutionPolicyTable: React.FC<{
                                                 className={`inline-flex items-center gap-0.5 border rounded-sm px-1 py-0.5 ${ENGINE_CHIP[engine]}`}
                                             >
                                                 <span className="text-[10px] text-gray-400 mr-0.5">{j + 1}</span>
-                                                {ENGINE_LABELS[engine]}
+                                                {engineLabel(engine, {workerScope: runtime.workerScope()})}
                                                 <ChipButton
                                                     label="earlier"
                                                     disabled={disabled || j === 0}
@@ -131,9 +132,9 @@ const ExecutionPolicyTable: React.FC<{
                                                 disabled={disabled}
                                                 onClick={() => set(toggleEngine(row.engines, engine))}
                                                 className="border border-dashed border-gray-600 text-gray-400 hover:text-white rounded-sm px-1 py-0.5 disabled:opacity-50"
-                                                title={`Add ${ENGINE_LABELS[engine]} at the end`}
+                                                title={`Add ${engineLabel(engine, {workerScope: runtime.workerScope()})} at the end`}
                                             >
-                                                + {ENGINE_LABELS[engine]}
+                                                + {engineLabel(engine, {workerScope: runtime.workerScope()})}
                                             </button>
                                         ))}
                                     </div>

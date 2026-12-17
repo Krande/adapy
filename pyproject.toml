@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ada-py"
-version = "0.207.1"
+version = "0.209.2"
 license = "GPL-3.0-or-later"
 authors = [
     { name = "Kristoffer H. Andersen", email = "kristoffer_andersen@outlook.com" },
@@ -119,6 +119,25 @@ ada = [
 
 [tool.black]
 line-length = 120
+# Explicit, because black's default exclude skips every directory named `build`, and with it the
+# `src/ada/build` package. Setting `exclude` also stops black reading .gitignore, so this lists
+# black's own defaults (minus `build`) and the generated / environment paths .gitignore covers.
+exclude = '''
+(
+  /(
+      \.git | \.hg | \.svn | \.mypy_cache | \.nox | \.tox | \.venv | venv | \.direnv | \.eggs
+    | \.vscode | __pypackages__ | buck-out | _build | \.pytest_cache | \.ruff_cache
+    | \.ipynb_checkpoints | __pycache__ | \.pixi | node_modules | \.benchmarks | \.claude
+    | temp | \.temp | output | htmlcov | junit | dist | dist-[^/]* | dist_pyodide | [^/]*\.egg-info
+    | adacpp-src | audit_repro[^/]*
+  )/
+  | ^/build/
+  | ^/site/
+  | ^/files/dexpi_files/_external/
+  | ^/src/frontend/public/(wheels|wasm)/
+  | ^/src/frontend/packages/plugins/
+)
+'''
 
 [tool.ruff]
 line-length = 120
@@ -150,7 +169,8 @@ src_paths = ["src"]
 skip = [".pixi", "node_modules", "temp", "examples"]
 # files/dexpi_files/_external/ is the official DEXPI corpus fetched on demand by
 # scripts/codegen/fetch_dexpi_testcases.py -- third-party CC BY 4.0 code, git-ignored and not ours to
-# format. black and ruff skip it via .gitignore; isort does not read .gitignore, so it is named here.
+# format. ruff skips it via .gitignore and black via its exclude; isort does not read .gitignore, so
+# it is named here.
 skip_glob = [
     "**/node_modules/**",
     "**/temp/**",

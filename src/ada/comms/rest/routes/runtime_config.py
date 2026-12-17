@@ -16,7 +16,9 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from .. import local_shutdown
+from ..config import WORKER_SCOPE_OWN
 from ..converter import legacy_convert_exts
+from ..local_runtime import local_runtime_info
 from .deps import (
     RestContext,
     convert_enabled,
@@ -106,6 +108,21 @@ async def api_config(request: Request, ctx: RestContext = Depends(rest_context))
             "apiBase": "/api",
             "convertEnabled": convert_enabled(queue, ctx.jobs, conversion_matrix),
             "localJobs": ctx.jobs.kind == "local",
+            # Whose worker "worker" is (ADA_VIEWER_WORKER_SCOPE): "shared" (a hosted pool) or "own"
+            # (the user's own machine). The page names the engine by it; which engine runs first
+            # comes from the execution policy in /api/me, never from this.
+            "workerScope": settings.worker_scope,
+            # The python running this server, the viewer bundle it serves and its installed plugin
+            # packages (ada.comms.rest.local_runtime; Help -> About's "Running on"). An own worker
+            # only, never a shared pool's business to report, and even there only to a local page:
+            # this route is unauthenticated, so a remote page reverse-proxied to a local viewer must
+            # not read the server's python path or package list. The same loopback-client +
+            # loopback-Host check local_shutdown uses, for the same reason.
+            "localRuntime": (
+                local_runtime_info(settings.static_path)
+                if settings.worker_scope == WORKER_SCOPE_OWN and local_shutdown.request_is_local(request)
+                else None
+            ),
             "utilities": utilities,
             "auth": {
                 "enabled": settings.auth.enabled,
@@ -203,6 +220,10 @@ async def config_js(request: Request, ctx: RestContext = Depends(rest_context)) 
         body += f"window.ADA_VIEWER_CONTROL = {_json.dumps(settings.viewer_control)};\n"
     if app.state.dev_connections is not None:
         body += "window.ADA_DEV_CONNECTIONS = true;\n"
+    # Whose worker "worker" is (ADA_VIEWER_WORKER_SCOPE; /api/config's workerScope), for the
+    # engine's label. Emitted only for an own worker, so a hosted deployment's config.js is as before.
+    if settings.worker_scope != "shared":
+        body += f"window.ADA_WORKER_SCOPE = {_json.dumps(settings.worker_scope)};\n"
     # What a local (desktop) viewer lacks, so the page does not ask for it: no database (the
     # admin/audit routes 503) and a local store (no presigned URLs). Emitted only when lacking.
     if getattr(app.state, "db_pool", None) is None:

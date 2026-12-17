@@ -1,6 +1,66 @@
 # CHANGELOG
 
 
+## v0.209.2 (2026-12-17)
+
+### Bug Fixes
+
+- Local WebSocket server hardening, silent geometry drops, config and FEM edge cases
+  ([#694](https://github.com/Krande/adapy/pull/694),
+  [`2580ad4`](https://github.com/Krande/adapy/commit/2580ad4ca0c00c56226a2b6429eb41ad7a77edaf))
+
+
+## v0.209.1 (2026-12-17)
+
+### Bug Fixes
+
+- **viewer**: Give Feedback a visible place in the classic UI
+  ([#693](https://github.com/Krande/adapy/pull/693),
+  [`6d672a3`](https://github.com/Krande/adapy/commit/6d672a37c123f1387d1faed25d33aa8592165675))
+
+
+## v0.209.0 (2026-12-17)
+
+### Chores
+
+- Make the shellSwitchInPlace test wait for the lazy layout load instead of a fixed number of ticks
+  ([#691](https://github.com/Krande/adapy/pull/691),
+  [`4c6df48`](https://github.com/Krande/adapy/commit/4c6df48f779ded16f1794fa70ffa7a0f5cbcf196))
+
+### Features
+
+- **viewer**: Own-worker runtime facts in About, and Pyodide fallback when the own worker can't run
+  an engine or plugin ([#692](https://github.com/Krande/adapy/pull/692),
+  [`f356be5`](https://github.com/Krande/adapy/commit/f356be57333116971075bcf09c3a64d4621dd72e))
+
+
+## v0.208.1 (2026-12-17)
+
+### Bug Fixes
+
+- **hexpipe**: Restore the sweep retry, cap seed and ladder cap work that #688 reverted
+  ([#690](https://github.com/Krande/adapy/pull/690),
+  [`a9f4f25`](https://github.com/Krande/adapy/commit/a9f4f25a13703ed1bfd29383206853c2ca280c7e))
+
+
+## v0.208.0 (2026-12-17)
+
+### Features
+
+- Own-worker scope with worker-first defaults, a local worker leg for every operation, and show() on
+  the local REST viewer ([#689](https://github.com/Krande/adapy/pull/689),
+  [`5a48cfa`](https://github.com/Krande/adapy/commit/5a48cfac0045bb513c924836a9fc4926296f8979))
+
+
+## v0.207.2 (2026-12-17)
+
+### Bug Fixes
+
+- Stop running git from adapy, and percent-encode scope and blob keys in CLI URLs
+  ([#688](https://github.com/Krande/adapy/pull/688),
+  [`c387617`](https://github.com/Krande/adapy/commit/c387617879aaa08558153676cafd7c53fe2ba106))
+
+
 ## v0.207.1 (2026-12-17)
 
 ### Bug Fixes

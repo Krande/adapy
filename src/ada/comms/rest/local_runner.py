@@ -53,6 +53,10 @@ class PipeQueue:
     (chaining a job onto another pool) has no meaning without one, and says so."""
 
     enabled = False
+    #: The server applies what a handler reports as the job's ``result`` (``local_jobs``'s
+    #: ``on_result``): a handler that would write its outcome to a worker's database (which this
+    #: process has none of) reports it instead.
+    applies_results = True
 
     def __init__(self, job: Any, out: IO[str]) -> None:
         self._job = job

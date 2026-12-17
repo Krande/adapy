@@ -34,6 +34,8 @@ uses different names.
 ```bash
 helm install viewer ./deploy/helm/adapy-viewer \
   --set garage.enabled=true \
+  --set garage.rpcSecret="$(openssl rand -hex 32)" \
+  --set garage.adminToken="$(openssl rand -base64 32)" \
   --set storage.s3.bucket=models \
   --set storage.s3.accessKeyId=local-dev \
   --set storage.s3.secretAccessKey=local-dev-secret
@@ -44,9 +46,24 @@ is wired automatically to the in-cluster Garage service. You still
 need to create a bucket and upload GLBs into it after the pod is up
 (see Garage's docs).
 
-> **Note.** The bundled Garage is intended for dev/demo. It runs as a
-> single replica with a placeholder admin token. Replace
-> `garage.adminToken` and `garage.rpcSecret` for anything production-y.
+Garage's RPC secret and admin token have no defaults: rendering fails
+unless both `garage.rpcSecret` and `garage.adminToken` are set, or
+`garage.existingSecret` names a Secret holding them (keys
+`garage.existingSecretRpcSecretKey`, default `rpc-secret`, and
+`garage.existingSecretAdminTokenKey`, default `admin-token`). Either way
+Garage reads them from that Secret as `GARAGE_RPC_SECRET` /
+`GARAGE_ADMIN_TOKEN`; they are not written into its ConfigMap.
+
+```bash
+kubectl create secret generic viewer-garage \
+  --from-literal=rpc-secret="$(openssl rand -hex 32)" \
+  --from-literal=admin-token="$(openssl rand -base64 32)"
+helm install viewer ./deploy/helm/adapy-viewer \
+  --set garage.enabled=true --set garage.existingSecret=viewer-garage ...
+```
+
+> **Note.** The bundled Garage is intended for dev/demo: it runs as a
+> single replica.
 
 ## Local-FS mode (no S3)
 

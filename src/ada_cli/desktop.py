@@ -7,8 +7,10 @@
    on it and leave its lifetime to that launch (it waits for this window before it stops). If something
    else holds the port, fall back to a free one and say what that costs.
 3. Otherwise start the local viewer (``python -m ada.comms.rest``: local storage, no login, no queue)
-   as a child of this process with a per-launch shutdown token, and wait until ``/api/config`` answers.
-4. Optionally hand FILE to it (``PUT`` into the personal scope) and open the viewer on ``?file=``.
+   as a child of this process with a per-launch shutdown token and this user's access token (see
+   :func:`local_access_token`), and wait until ``/api/config`` answers.
+4. Optionally hand FILE to it (``PUT`` into the personal scope) and open the viewer on ``?file=``; the
+   link carries the access token once, and the viewer swaps it for a cookie.
 5. Start the shell on that URL. When the last window closes (and every attached ``ada desktop`` has
    ended), stop the viewer: ``POST /api/local/shutdown`` with the token, then terminate, then kill.
    On Windows a job object also ends the viewer and the shell if this process is killed outright.
@@ -70,10 +72,24 @@ FILE_SCOPE = "user:me"
 #: ``ADA_VIEWER_BUNDLE`` values that mean the built-in viewer (mirrors ada.comms.viewer_bundles).
 BUILTIN_BUNDLES = frozenset({"", "builtin", "core", "default"})
 
+#: The file holding this user's access token for local viewers (in :func:`config_root`).
+ACCESS_TOKEN_FILE = "local-access-token"
+#: Mirrors ``ada.comms.rest.local_access`` (not imported: see the module docstring).
+ENV_ACCESS_TOKEN = "ADA_VIEWER_LOCAL_ACCESS_TOKEN"
+ACCESS_HEADER = "X-Ada-Local-Token"
+ACCESS_QUERY = "ada_token"
+
 HEALTH_TIMEOUT_S = 90.0
 STOP_GRACE_S = 8.0
 PROBE_TIMEOUT_S = 1.5
+#: Mirrors ada.comms.rest.config.DEFAULT_HOST (not imported: see the module docstring); a test
+#: keeps the two in step.
 LOCAL_HOST = "127.0.0.1"
+#: ``ADA_VIEWER_WORKER_SCOPE`` and its value for a server on the user's own machine (mirrors
+#: ada.comms.rest.config's ENV_WORKER_SCOPE / WORKER_SCOPE_OWN, which a test keeps in step): its
+#: "worker" engine is this machine's installed Python, which then runs first where it can.
+ENV_WORKER_SCOPE = "ADA_VIEWER_WORKER_SCOPE"
+WORKER_SCOPE_OWN = "own"
 
 # -- dev mode (``--dev``) -----------------------------------------------------
 #: The Vite dev server listens on the viewer port plus this, so it is per-user and stable too.
@@ -134,6 +150,43 @@ def data_root(environ: Mapping[str, str] | None = None, platform: str | None = N
     return _platform_dirs(os.environ if environ is None else environ, platform or sys.platform)[1]
 
 
+def local_access_token(root: pathlib.Path | None = None) -> str:
+    """This user's access token for the local viewers they start: made once, kept in a file only they
+    can read (mode 0600; on Windows the profile directory's ACL), and the same for every launch so
+    the cookie a browser got from one launch link keeps working. Other users of the machine cannot
+    read it, so they cannot use a viewer this user started (``ada.comms.rest.local_access``)."""
+    path = (root or config_root()) / ACCESS_TOKEN_FILE
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+        if token:
+            return token
+    except FileNotFoundError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    token = secrets.token_urlsafe(32)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, token.encode("utf-8"))
+    finally:
+        os.close(fd)
+    try:
+        # Two first launches at once: the first one to land wins, and both use its token.
+        if os.name == "nt":
+            os.rename(tmp, path)
+        else:
+            os.link(tmp, path)
+    except FileExistsError:
+        pass
+    finally:
+        tmp.unlink(missing_ok=True)
+    return path.read_text(encoding="utf-8").strip()
+
+
+def access_headers(token: str | None) -> dict[str, str]:
+    return {ACCESS_HEADER: token} if token else {}
+
+
 # ── the port ──────────────────────────────────────────────────────────────
 
 
@@ -186,19 +239,25 @@ def is_own_viewer(config: object) -> bool:
     )
 
 
-def _fetch_config(port: int, host: str = LOCAL_HOST, timeout: float = PROBE_TIMEOUT_S) -> object:
-    with urllib.request.urlopen(f"http://{host}:{port}/api/config", timeout=timeout) as r:
+def _fetch_config(
+    port: int, host: str = LOCAL_HOST, timeout: float = PROBE_TIMEOUT_S, token: str | None = None
+) -> object:
+    req = urllib.request.Request(f"http://{host}:{port}/api/config", headers=access_headers(token))
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8"))
 
 
-def probe_port(port: int, host: str = LOCAL_HOST) -> str:
-    """``"free"``, ``"ours"`` (a local viewer answers, see :func:`is_own_viewer`) or ``"taken"``."""
+def probe_port(port: int, host: str = LOCAL_HOST, token: str | None = None) -> str:
+    """``"free"``, ``"ours"`` (a local viewer answers, see :func:`is_own_viewer`) or ``"taken"``.
+
+    ``token``: this user's access token, sent along. A viewer another user started refuses it (401),
+    so it counts as taken, as it should."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(PROBE_TIMEOUT_S)
         listening = s.connect_ex((host, port)) == 0
     if listening:
         try:
-            return "ours" if is_own_viewer(_fetch_config(port, host)) else "taken"
+            return "ours" if is_own_viewer(_fetch_config(port, host, token=token)) else "taken"
         except (urllib.error.URLError, OSError, ValueError):
             return "taken"
     # Nothing listens, but the port may still be unusable (a Windows excluded port range, a socket
@@ -337,6 +396,40 @@ def static_dir(zip_path: pathlib.Path, root: pathlib.Path | None = None) -> path
     return out
 
 
+def local_server_env(
+    environ: Mapping[str, str],
+    *,
+    data: pathlib.Path,
+    port: int,
+    token: str | None = None,
+    static: pathlib.Path | None = None,
+    access_token: str | None = None,
+) -> dict[str, str]:
+    """The environment of a viewer server started on the user's own machine (``ada desktop``,
+    its ``--dev`` mode, ``ada dev connections``): ``environ`` with local storage under ``data``,
+    loopback on ``port``, no login, no job queue (jobs run in-process and no hosted infrastructure
+    is reached), the user's own worker scope, the per-launch shutdown ``token``, this user's
+    ``access_token`` (:func:`local_access_token`) and the ``static`` directory to serve when given.
+    The one place the launchers (and ``show()``'s local viewer) say what a local server is."""
+    env = dict(environ)
+    env.update(
+        ADA_VIEWER_STORAGE_KIND="local",
+        ADA_VIEWER_LOCAL_PATH=str(data),
+        ADA_VIEWER_HOST=LOCAL_HOST,
+        ADA_VIEWER_PORT=str(port),
+        ADA_VIEWER_AUTH_ENABLED="false",
+    )
+    env[ENV_WORKER_SCOPE] = WORKER_SCOPE_OWN
+    if token is not None:
+        env["ADA_VIEWER_LOCAL_SHUTDOWN_TOKEN"] = token
+    if access_token is not None:
+        env[ENV_ACCESS_TOKEN] = access_token
+    env.pop("ADA_VIEWER_NATS_URL", None)
+    if static is not None:
+        env["ADA_VIEWER_STATIC_PATH"] = str(static)
+    return env
+
+
 def _uses_installed_bundle(environ: Mapping[str, str]) -> bool:
     return environ.get("ADA_VIEWER_BUNDLE", "").strip().lower() not in BUILTIN_BUNDLES
 
@@ -366,17 +459,66 @@ def resolve_static(args: argparse.Namespace, environ: Mapping[str, str]) -> path
     return static_dir(z)
 
 
+# ── this user's running local viewer ──────────────────────────────────────
+
+#: Where the port a ``show()`` last started a local viewer on is kept (in :func:`cache_root`): the
+#: per-user port may have been taken by another program, and the next show() should find that one.
+LOCAL_VIEWER_STATE = "local-viewer.json"
+
+
+def last_local_viewer_port() -> int | None:
+    try:
+        port = int(json.loads((cache_root() / LOCAL_VIEWER_STATE).read_text(encoding="utf-8")).get("port"))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    return port if 1 <= port <= 65535 else None
+
+
+def remember_local_viewer_port(port: int) -> None:
+    path = cache_root() / LOCAL_VIEWER_STATE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"port": port}), encoding="utf-8")
+    except OSError:
+        pass  # only a hint for the next show()
+
+
+def local_viewer_ports(port: int | None = None) -> list[int]:
+    """Where this user's local viewer may be: ``port`` (else ``$ADA_DESKTOP_PORT``, else the user's
+    port), then the port a show() last fell back to."""
+    requested, _ = requested_port(port)
+    ports = [requested]
+    last = last_local_viewer_port()
+    if port is None and last and last != requested:
+        ports.append(last)
+    return ports
+
+
+def find_local_viewer(port: int | None = None) -> tuple[int, str] | None:
+    """``(port, access token)`` of this user's running local viewer (``ada desktop`` or ``show()``
+    started it), or None."""
+    token = local_access_token()
+    for p in local_viewer_ports(port):
+        if probe_port(p, token=token) == "ours":
+            return p, token
+    return None
+
+
 # ── a file to open ────────────────────────────────────────────────────────
 
 
-def viewer_url(base: str, file_key: str | None = None) -> str:
-    """The URL the window opens: the viewer, or the viewer loading ``file_key`` from the personal scope."""
-    if not file_key:
-        return base
-    return base + "?" + urllib.parse.urlencode({"scope": FILE_SCOPE, "file": file_key})
+def viewer_url(base: str, file_key: str | None = None, token: str | None = None) -> str:
+    """The URL the window opens: the viewer, or the viewer loading ``file_key`` from the personal scope.
+
+    ``token``: the access token, which the viewer swaps for a cookie on arrival (and drops from the
+    address)."""
+    params = {"scope": FILE_SCOPE, "file": file_key} if file_key else {}
+    if token:
+        params[ACCESS_QUERY] = token
+    return base + ("?" + urllib.parse.urlencode(params) if params else "")
 
 
-def upload_file(base: str, path: pathlib.Path) -> str:
+def upload_file(base: str, path: pathlib.Path, token: str | None = None) -> str:
     """Put ``path`` into the local viewer's personal scope under its file name; returns the key.
 
     The viewer then loads it exactly as one uploaded from the page. A file the viewer has no reader for
@@ -386,7 +528,8 @@ def upload_file(base: str, path: pathlib.Path) -> str:
     url = f"{base}api/scopes/{FILE_SCOPE}/blobs/{urllib.parse.quote(key)}"
     size = path.stat().st_size
     with path.open("rb") as fh:
-        req = urllib.request.Request(url, data=fh, method="PUT", headers={"Content-Length": str(size)})
+        headers = {"Content-Length": str(size), **access_headers(token)}
+        req = urllib.request.Request(url, data=fh, method="PUT", headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=600) as r:
                 r.read()
@@ -508,13 +651,20 @@ class _Job:
             self._k32.AssignProcessToJobObject(self.handle, int(proc._handle))  # noqa: SLF001
 
 
-def wait_healthy(base: str, server: subprocess.Popen, timeout: float = HEALTH_TIMEOUT_S) -> float:
+def wait_healthy(
+    base: str,
+    server: subprocess.Popen,
+    timeout: float = HEALTH_TIMEOUT_S,
+    token: str | None = None,
+    log_hint: str = "see its log above",
+) -> float:
     t0 = time.monotonic()
+    req = urllib.request.Request(base + "api/config", headers=access_headers(token))
     while time.monotonic() - t0 < timeout:
         if server.poll() is not None:
-            raise DesktopError(f"the viewer exited during startup (code {server.returncode}); see its log above")
+            raise DesktopError(f"the viewer exited during startup (code {server.returncode}); {log_hint}")
         try:
-            with urllib.request.urlopen(base + "api/config", timeout=1.0) as r:
+            with urllib.request.urlopen(req, timeout=1.0) as r:
                 if r.status == 200:
                     return time.monotonic() - t0
         except (urllib.error.URLError, OSError):
@@ -523,13 +673,15 @@ def wait_healthy(base: str, server: subprocess.Popen, timeout: float = HEALTH_TI
     raise DesktopError(f"the viewer did not answer {base}api/config within {timeout:.0f}s")
 
 
-def stop_server(server: subprocess.Popen, base: str, token: str) -> str:
+def stop_server(server: subprocess.Popen, base: str, token: str, access_token: str | None = None) -> str:
     """Stop the viewer, gently first; returns how it ended."""
     if server.poll() is not None:
         return "already-exited"
     try:
         req = urllib.request.Request(
-            base + "api/local/shutdown", method="POST", headers={"X-Ada-Local-Shutdown": token}
+            base + "api/local/shutdown",
+            method="POST",
+            headers={"X-Ada-Local-Shutdown": token, **access_headers(access_token)},
         )
         urllib.request.urlopen(req, timeout=3).read()
         server.wait(timeout=STOP_GRACE_S)
@@ -645,7 +797,7 @@ def run_dev(args: argparse.Namespace) -> int:
     external = frontend_url_or_error(args.frontend_url) if args.frontend_url else None
 
     port, source = requested_port(args.port)
-    choice = choose_port(port)
+    choice = choose_port(port, probe=lambda p: probe_port(p, token=local_access_token()))
     if choice.attach:
         raise DesktopError(f"a viewer is already running on port {choice.port}; close it, or pass --port N")
     if choice.fallback_from is not None:
@@ -654,16 +806,8 @@ def run_dev(args: argparse.Namespace) -> int:
     data = pathlib.Path(args.data) if args.data else data_root()
     data.mkdir(parents=True, exist_ok=True)
 
-    env = dict(os.environ)
-    env.update(
-        ADA_VIEWER_STORAGE_KIND="local",
-        ADA_VIEWER_LOCAL_PATH=str(data),
-        ADA_VIEWER_HOST=LOCAL_HOST,
-        ADA_VIEWER_PORT=str(choice.port),
-        ADA_VIEWER_AUTH_ENABLED="false",
-        PYTHONPATH=os.pathsep.join([str(src)] + ([env_pp] if (env_pp := os.environ.get("PYTHONPATH")) else [])),
-    )
-    env.pop("ADA_VIEWER_NATS_URL", None)
+    env = local_server_env(os.environ, data=data, port=choice.port)
+    env["PYTHONPATH"] = os.pathsep.join([str(src)] + ([env_pp] if (env_pp := os.environ.get("PYTHONPATH")) else []))
 
     job = _Job()
     procs: list[subprocess.Popen] = []
@@ -1282,11 +1426,11 @@ def _open_file_arg(args: argparse.Namespace) -> pathlib.Path | None:
     return path
 
 
-def _key_or_warn(base: str, path: pathlib.Path | None) -> str | None:
+def _key_or_warn(base: str, path: pathlib.Path | None, token: str | None = None) -> str | None:
     if path is None:
         return None
     try:
-        return upload_file(base, path)
+        return upload_file(base, path, token)
     except (DesktopError, urllib.error.URLError, OSError) as e:
         print(f"ada desktop: warning: opening the viewer without {path.name}: {e}", file=sys.stderr, flush=True)
         return None
@@ -1312,7 +1456,8 @@ def _attach(choice: PortChoice, args: argparse.Namespace, binary: pathlib.Path |
             file=sys.stderr,
             flush=True,
         )
-    url = viewer_url(base, _key_or_warn(base, _open_file_arg(args)))
+    access = local_access_token()
+    url = viewer_url(base, _key_or_warn(base, _open_file_arg(args), access), access)
     if binary is None:  # --no-window
         _print(f"ada desktop: a viewer is already running at {base}")
         _print(f"viewer: {url}")
@@ -1353,7 +1498,8 @@ def run(args: argparse.Namespace) -> int:
     file_path = _open_file_arg(args)
     binary = None if args.no_window else find_binary(args.binary)
     port, source = requested_port(args.port)
-    choice = choose_port(port)
+    access = local_access_token()
+    choice = choose_port(port, probe=lambda p: probe_port(p, token=access))
     if choice.attach:
         return _attach(choice, args, binary)
     if choice.fallback_from is not None:
@@ -1366,19 +1512,10 @@ def run(args: argparse.Namespace) -> int:
     data = pathlib.Path(args.data) if args.data else data_root()
     data.mkdir(parents=True, exist_ok=True)
 
-    env = dict(environ)
-    env.update(
-        ADA_VIEWER_STORAGE_KIND="local",
-        ADA_VIEWER_LOCAL_PATH=str(data),
-        ADA_VIEWER_HOST=LOCAL_HOST,
-        ADA_VIEWER_PORT=str(choice.port),
-        ADA_VIEWER_LOCAL_SHUTDOWN_TOKEN=token,
-        ADA_VIEWER_AUTH_ENABLED="false",
-    )
-    # No queue: jobs run in-process, and no hosted infrastructure is reached.
-    env.pop("ADA_VIEWER_NATS_URL", None)
-    if static is not None:
-        env["ADA_VIEWER_STATIC_PATH"] = str(static)
+    env = local_server_env(environ, data=data, port=choice.port, token=token, static=static, access_token=access)
+    # So `show()` (and `ada viewer`) can hand a model to this window: the page connects for
+    # commands unless its user switches External controls off.
+    env.setdefault("ADA_VIEWER_CONTROL", "auto")
 
     job = _Job()
     server = subprocess.Popen([sys.executable, "-m", "ada.comms.rest"], env=env)
@@ -1386,10 +1523,10 @@ def run(args: argparse.Namespace) -> int:
     how = None
     rc = 0
     try:
-        ready = wait_healthy(base, server)
+        ready = wait_healthy(base, server, token=access)
         if args.timing:
             _print(f"[timing] viewer ready after {ready:.2f}s (start to ready {time.monotonic() - t_start:.2f}s)")
-        url = viewer_url(base, _key_or_warn(base, file_path))
+        url = viewer_url(base, _key_or_warn(base, file_path, access), access)
         _print(f"viewer: {url}")
         if binary is None:
             _print("ada desktop: --no-window: press Ctrl+C to stop the viewer")
@@ -1406,7 +1543,7 @@ def run(args: argparse.Namespace) -> int:
         rc = 130
     finally:
         t0 = time.monotonic()
-        how = stop_server(server, base, token)
+        how = stop_server(server, base, token, access)
         if args.timing:
             _print(f"[timing] viewer stopped via {how} in {time.monotonic() - t0:.2f}s")
     return rc

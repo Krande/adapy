@@ -85,7 +85,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const src = (p: string) => readFileSync(resolve(here, "../..", p), "utf8");
 
 test("the classic top bar filters both core and plugin buttons by the setting", () => {
-  const classic = src("layout/presets/classic.tsx");
+  const classic = src("layout/presets/classicToolbar.tsx");
   assert.match(classic, /useToolbarButtonsStore\(\(s\) => s\.hidden\)/);
   assert.match(classic, /p\.owner === CORE_PANEL_OWNER && shown\(p\.id\)/);
   assert.match(classic, /<PluginTopBarButtons .*isShown=\{shown\} \/>/);
@@ -102,8 +102,7 @@ test("the setting is in the Settings window's Theme tab", () => {
 });
 
 test("on a narrow screen the button row scrolls sideways with no scrollbar; Options and the status menu stay pinned", () => {
-  const classic = src("layout/presets/classic.tsx");
-  const bar = classic.slice(classic.indexOf("function ClassicToolbar()"), classic.indexOf("// The menu column."));
+  const bar = src("layout/presets/classicToolbar.tsx");
   const row = /<div className="([^"]*)" data-toolbar-scroll="">([\s\S]*?)<\/div>/.exec(bar);
   assert.ok(row, "the scrolling row");
   for (const cls of ["overflow-x-auto", "scrollbar-none", "min-w-0", "[&>*]:shrink-0"]) assert.ok(row[1].split(" ").includes(cls), cls);

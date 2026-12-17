@@ -1,5 +1,23 @@
 {{- if .Values.garage.enabled }}
+{{- if and (not .Values.garage.existingSecret) (or (not .Values.garage.rpcSecret) (not .Values.garage.adminToken)) -}}
+{{- fail "garage.enabled=true requires garage.existingSecret, or both garage.rpcSecret and garage.adminToken, to be set" -}}
+{{- end -}}
 {{- $garageName := include "adapy-viewer.garageFullname" . -}}
+{{- $garageSecret := include "adapy-viewer.garageSecretName" . -}}
+{{- $rpcSecretKey := ternary .Values.garage.existingSecretRpcSecretKey "rpc-secret" (not (empty .Values.garage.existingSecret)) -}}
+{{- $adminTokenKey := ternary .Values.garage.existingSecretAdminTokenKey "admin-token" (not (empty .Values.garage.existingSecret)) -}}
+{{- if not .Values.garage.existingSecret }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $garageSecret }}
+  labels: {{- include "adapy-viewer.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  {{ $rpcSecretKey }}: {{ .Values.garage.rpcSecret | quote }}
+  {{ $adminTokenKey }}: {{ .Values.garage.adminToken | quote }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -16,7 +34,7 @@ data:
 
     rpc_bind_addr = "[::]:{{ .Values.garage.service.rpcPort }}"
     rpc_public_addr = "{{ $garageName }}:{{ .Values.garage.service.rpcPort }}"
-    rpc_secret = "{{ .Values.garage.rpcSecret }}"
+    # rpc_secret and admin_token: GARAGE_RPC_SECRET / GARAGE_ADMIN_TOKEN, from a Secret.
 
     [s3_api]
     s3_region = "{{ .Values.storage.s3.region }}"
@@ -25,7 +43,6 @@ data:
 
     [admin]
     api_bind_addr = "[::]:{{ .Values.garage.service.adminPort }}"
-    admin_token = "{{ .Values.garage.adminToken }}"
 ---
 apiVersion: v1
 kind: Service
@@ -82,6 +99,11 @@ spec:
       labels:
         app.kubernetes.io/name: {{ include "adapy-viewer.name" . }}-garage
         app.kubernetes.io/instance: {{ .Release.Name }}
+      {{- if not .Values.garage.existingSecret }}
+      annotations:
+        # Restart Garage when the chart-rendered secret changes.
+        checksum/secret: {{ printf "%s/%s" .Values.garage.rpcSecret .Values.garage.adminToken | sha256sum }}
+      {{- end }}
     spec:
       containers:
         - name: garage
@@ -94,6 +116,17 @@ spec:
               containerPort: {{ .Values.garage.service.rpcPort }}
             - name: admin
               containerPort: {{ .Values.garage.service.adminPort }}
+          env:
+            - name: GARAGE_RPC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $garageSecret }}
+                  key: {{ $rpcSecretKey }}
+            - name: GARAGE_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $garageSecret }}
+                  key: {{ $adminTokenKey }}
           volumeMounts:
             - name: config
               mountPath: /etc/garage.toml

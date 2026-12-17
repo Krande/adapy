@@ -72,6 +72,18 @@ export const ENGINE_LABELS: Record<ExecEngine, string> = {
     worker: "Server worker",
 };
 
+/** "worker" on the user's own machine (`ADA_VIEWER_WORKER_SCOPE=own`): the Python installed there,
+ * not a server pool. Not "native", which is adacpp's wasm module in the browser. */
+export const OWN_WORKER_LABEL = "This computer (installed Python)";
+
+/** `ENGINE_LABELS[engine]`, except "worker" on an own worker (`runtime.workerScope()`), where
+ * "Server worker" would be wrong. Every label of an engine a user sees goes through this one
+ * helper, so the wording cannot drift between the settings, the palette and the logs. */
+export function engineLabel(engine: ExecEngine, opts: {workerScope?: "shared" | "own"} = {}): string {
+    if (engine === "worker" && opts.workerScope === "own") return OWN_WORKER_LABEL;
+    return ENGINE_LABELS[engine];
+}
+
 /** What a qualifier names for each operation (the admin editor's placeholder). */
 export const QUALIFIER_HINTS: Record<ExecOperation, string> = {
     convert: ".ext",
@@ -101,8 +113,9 @@ export const DEFAULT_EXECUTION_POLICY: Readonly<Record<ExecOperation, Readonly<R
     plugin_job: {"*": BROWSER_FIRST},
     procedural_io: {"*": BROWSER_FIRST},
     asset_build: {"*": BROWSER_FIRST},
-    // FEM > Partition's mesh quality: the native wasm module (adacpp_meshq) only, never Pyodide.
-    core_job: {"*": BROWSER_FIRST, fem_quality: ["native"]},
+    // FEM > Partition's mesh quality: the native wasm module (adacpp_meshq), never Pyodide; the
+    // worker after it runs the same adacpp code natively.
+    core_job: {"*": BROWSER_FIRST, fem_quality: ["native", "worker"]},
 };
 
 /** A deep, mutable copy of the defaults. */

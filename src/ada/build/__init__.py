@@ -2,12 +2,14 @@
 
 Lets a downstream project declare which files an entrypoint produces.
 The ``ada-build`` CLI sets up a build context, calls the entrypoint,
-collects whatever it ``publish()``-es, then computes git provenance and
-(eventually) uploads to adapy-viewer.
+collects whatever it ``publish()``-es, records the provenance its caller
+supplies (commit, branch; adapy runs no ``git`` itself) and uploads to
+adapy-viewer.
 
 Outside an active ``ada-build`` context, ``publish()`` is a no-op with a
 warning so entrypoints stay runnable as plain scripts during dev.
 """
+
 from __future__ import annotations
 
 import logging
@@ -43,9 +45,7 @@ class BuildContext:
     artefacts: list[BuildArtefact] = field(default_factory=list)
 
 
-_active_context: ContextVar[Optional[BuildContext]] = ContextVar(
-    "ada_build_context", default=None
-)
+_active_context: ContextVar[Optional[BuildContext]] = ContextVar("ada_build_context", default=None)
 
 
 def current_context() -> Optional[BuildContext]:
@@ -85,6 +85,4 @@ def publish(
 
     artefact_name = name or p.name
     ctx.artefacts.append(BuildArtefact(path=p, name=artefact_name, format=fmt))
-    logger.info(
-        "Registered artefact: %s (format=%s, source=%s)", artefact_name, fmt, p
-    )
+    logger.info("Registered artefact: %s (format=%s, source=%s)", artefact_name, fmt, p)

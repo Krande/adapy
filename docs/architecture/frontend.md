@@ -6,7 +6,7 @@ code ships in four forms:
 | Form | Build | Where it runs |
 |---|---|---|
 | Hosted SPA | `npm run build:serve` (inside `Dockerfile.viewer`) | Served by the REST API, talks to `/api/*` |
-| Local viewer | `npm run build` → `embed-script.cjs` inlines JS + CSS into one HTML → `ada/visit/rendering/resources/index.zip` | `obj.show()` from any Python script: served by `ada.comms.web.serve` and fed by the local `wsock` server, in a browser tab |
+| Local viewer | `npm run build` → `embed-script.cjs` inlines JS + CSS into one HTML → `ada/visit/rendering/resources/index.zip` | `obj.show()` from any Python script, `ada view` and `ada desktop`: served by the user's local REST viewer (`ada.visit.local_runtime`), which loads the model from its storage; without the server's packages, served by `ada.comms.web.serve` with the GLB inlined |
 | Inline viewer | the same `index.zip` bundle | `obj.show()` in Jupyter: an `<iframe srcdoc>` in the cell output with the GLB inlined (`window.B64GLTF`) |
 | Embeddable viewer | `vite.config.embed.ts` | `mountViewer(element, {modelBytes, camera, showControls})` → `{dispose()}`; several per page (`embed/viewerInstances.ts`), used by the paradoc FEA report |
 

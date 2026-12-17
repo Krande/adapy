@@ -199,6 +199,115 @@ async def test_credentials_reach_nats_connect(monkeypatch):
     assert seen["opts"]["max_reconnect_attempts"] < 0
 
 
+# --- bringing an existing stream forward -----------------------------
+
+
+class _StreamInfo:
+    def __init__(self, subjects):
+        self.config = type("Cfg", (), {"subjects": subjects})()
+
+
+class _ExistingStreamJS(_FakeJS):
+    """A stream that already exists (add_stream -> BadRequest) and cannot be updated."""
+
+    def __init__(self, *, subjects, delete_error=None):
+        super().__init__()
+        self._subjects = subjects
+        self._delete_error = delete_error
+
+    async def add_stream(self, *a, **kw):
+        from nats.js.errors import BadRequestError
+
+        self.calls.append("add_stream")
+        raise BadRequestError()
+
+    async def update_stream(self, *a, **kw):
+        self.calls.append("update_stream")
+        raise PermissionError("permissions violation for $JS.API.STREAM.UPDATE.S")
+
+    async def stream_info(self, name):
+        self.calls.append("stream_info")
+        return _StreamInfo(self._subjects)
+
+    async def delete_consumer(self, *a, **kw):
+        self.calls.append("delete_consumer")
+        if self._delete_error is not None:
+            raise self._delete_error
+
+
+@pytest.fixture
+def ada_log(monkeypatch, caplog):
+    """caplog, with adapy's logger (which does not propagate to the root one) handed its handler."""
+    from ada.config import logger
+
+    monkeypatch.setattr(logger, "handlers", [*logger.handlers, caplog.handler])
+    return caplog
+
+
+@pytest.mark.asyncio
+async def test_a_failed_stream_update_without_the_wildcard_fails_connect(monkeypatch, ada_log):
+    caplog = ada_log
+    js = _ExistingStreamJS(subjects=["subj"])
+    _patch_connect(monkeypatch, js)
+    q = JobQueue(_cfg())
+
+    with caplog.at_level("ERROR", logger="ada"):
+        with pytest.raises(RuntimeError, match=r"'S'.*'subj\.>'"):
+            await q.connect(manage=True)
+
+    # The update's own failure is logged with the stream and the subjects it wanted.
+    (record,) = [r for r in caplog.records if "could not update stream" in r.getMessage()]
+    assert record.levelname == "ERROR"
+    assert "'S'" in record.getMessage() and "subj.>" in record.getMessage()
+    assert "permissions violation" in caplog.text
+    # Not connected: /readyz keeps the pod out of service and the app retries.
+    assert not q.connected
+    assert "create_key_value" not in js.calls
+
+
+@pytest.mark.asyncio
+async def test_a_failed_stream_update_is_tolerated_when_the_wildcard_is_there(monkeypatch, ada_log):
+    caplog = ada_log
+    js = _ExistingStreamJS(subjects=["subj", "subj.>"])
+    _patch_connect(monkeypatch, js)
+    q = JobQueue(_cfg())
+
+    with caplog.at_level("ERROR", logger="ada"):
+        await q.connect(manage=True)
+
+    assert q.connected
+    assert "stream_info" in js.calls
+    assert "could not update stream" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_legacy_consumer_that_is_not_there_is_not_logged(monkeypatch, ada_log):
+    caplog = ada_log
+    js = _ExistingStreamJS(subjects=["subj", "subj.>"], delete_error=NotFoundError())
+    _patch_connect(monkeypatch, js)
+
+    with caplog.at_level("WARNING", logger="ada"):
+        await JobQueue(_cfg()).connect(manage=True)
+
+    assert "legacy consumer" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_failed_legacy_consumer_delete_is_logged(monkeypatch, ada_log):
+    caplog = ada_log
+    js = _ExistingStreamJS(subjects=["subj", "subj.>"], delete_error=TimeoutError("no responders"))
+    _patch_connect(monkeypatch, js)
+    q = JobQueue(_cfg())
+
+    with caplog.at_level("WARNING", logger="ada"):
+        await q.connect(manage=True)
+
+    assert q.connected
+    (record,) = [r for r in caplog.records if "legacy consumer" in r.getMessage()]
+    assert record.levelname == "WARNING"
+    assert "'d'" in record.getMessage() and "'S'" in record.getMessage()
+
+
 # --- settings --------------------------------------------------------
 
 

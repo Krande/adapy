@@ -90,6 +90,9 @@ TransportFeature = Literal[
     "export_search",
     "export_selection",
     "fea_export",
+    "fem_mesh",
+    "fem_partition",
+    "fem_quality",
     "geometry_compare",
     "job_status_report",
     "plugin_jobs",
@@ -112,7 +115,7 @@ FEATURE_UNAVAILABLE_DETAIL: dict[str, str] = {
     "bbox_inference": "bbox inference disabled (no NATS configured)",
     "component_build": "component build disabled (no NATS configured)",
     "conversion": "conversion disabled (no NATS configured)",
-    # A kind:wheel procedural engine's wheel build (git clone + pip wheel in a worker image).
+    # A kind:wheel procedural engine's wheel build (source-archive fetch + pip wheel in a worker image).
     "engine_build": "engine wheel builds disabled (no NATS configured)",
     # An admin audit sweep's conversions: they measure worker pools and write their results to
     # audit rows, so they need both. Worded as the conversion gate the routes always answered.
@@ -125,6 +128,9 @@ FEATURE_UNAVAILABLE_DETAIL: dict[str, str] = {
     "export_search": "search-result export disabled (no NATS configured)",
     "export_selection": "selection export disabled (no NATS configured)",
     "fea_export": "FEA object export disabled (no NATS configured)",
+    "fem_mesh": "FEM meshing disabled (no NATS configured)",
+    "fem_partition": "FEM partitioning disabled (no NATS configured)",
+    "fem_quality": "FEM mesh quality disabled (no NATS configured)",
     "geometry_compare": "geometry comparison disabled (no NATS configured)",
     "plugin_jobs": "plugin jobs disabled (no NATS configured)",
     "procedural_build": "procedural build disabled (no NATS configured)",
@@ -161,16 +167,30 @@ FEATURE_UNAVAILABLE_DETAIL: dict[str, str] = {
 #: ``procedural_export``, ``procedural_import`` and ``procedural_relocations`` with
 #: ``procedural_build``: the same engines write and read their workbooks in this process, on a
 #: model kept in the file store (``local_jobs.start_procedural_model_job`` / ``start_procedural_import``).
+#: ``bbox_inference`` too: the worker's ``equipment_bbox`` handler measures the linked CAD file in a
+#: job process, and this server applies the bbox to its own catalog store before the job reads done
+#: (``local_jobs.start_worker_job``'s ``on_result``).
+#: ``fem_partition``, ``fem_mesh`` and ``fem_quality``: FEM > Partition's partition run, its hex
+#: mesh and the mesh-quality metrics are the worker's handlers (``formats/fem_partition.py``),
+#: which need only ada's own partition engine and adacpp, both here.
+#:
+#: Together these are every job feature an operation of the execution policy submits
+#: (``execution_policy.OPERATIONS``): on a user's own computer the installed packages do all the
+#: work, and the browser's Pyodide is never needed.
 LOCAL_FEATURES: frozenset[str] = frozenset(
     {
         "asset_build",
         "asset_publish",
         "bake",
+        "bbox_inference",
         "clash_check",
         "clash_detail",
         "component_build",
         "conversion",
         "export_selection",
+        "fem_mesh",
+        "fem_partition",
+        "fem_quality",
         "plugin_jobs",
         "procedural_build",
         "procedural_export",
@@ -188,6 +208,10 @@ LOCAL_FEATURES: frozenset[str] = frozenset(
 _WORKER_PROCESS_KINDS: dict[str, frozenset[str]] = {
     "utilities": frozenset({"utility"}),
     "component_build": frozenset({"component_build"}),
+    "bbox_inference": frozenset({"equipment_bbox"}),
+    "fem_partition": frozenset({"fem_partition"}),
+    "fem_mesh": frozenset({"fem_partition"}),
+    "fem_quality": frozenset({"fem_quality"}),
 }
 
 
@@ -237,6 +261,8 @@ class JobRequest:
     #: (a worker reads the row from postgres; a local viewer's model is a storage file the
     #: route just read). ``db_pool`` is the route's pool or None: a server with a database
     #: but no queue compiles against the same catalogs its catalog fingerprint describes.
+    #: ``on_result`` (a worker kind run in a job process): ``async (result) -> None``, applying
+    #: what a worker writes to its database itself (``local_jobs.start_worker_job``).
     #: Never sent to a queue: :class:`QueueJobTransport` ignores it.
     inprocess_inputs: dict[str, Any] | None = None
     #: Optional explicit caller for worker-pool access enforcement. When None,
@@ -732,6 +758,7 @@ class LocalJobTransport(_BaseTransport):
                 field_name=req.field_name,
                 conversion_options=req.conversion_options,
                 force_rebuild=req.force_rebuild,
+                on_result=(req.inprocess_inputs or {}).get("on_result"),
             )
         except LookupError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
@@ -761,11 +788,13 @@ class LocalJobTransport(_BaseTransport):
                 request=request,
                 capability=opts.get("capability") or "",
                 options=opts.get("options") or {},
-                derived_prefix=opts.get("derived_prefix") or "",
+                # As the worker's handler: core's prefix, else the derived key's folder.
+                derived_prefix=opts.get("derived_prefix") or (req.derived_key or "").rsplit("/", 1)[0],
                 derived_key=req.derived_key or "",
                 storage=self._storage,
                 scope=req.scope,
                 exclude_nodes=opts.get("exclude_nodes") or (),
+                provider_version=opts.get("provider_version"),
             )
         except LookupError as exc:
             # No builder HERE for that capability: 501 (this process cannot), not 503 (this

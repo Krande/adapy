@@ -50,7 +50,7 @@ def test_defaults_are_todays_routing():
     for op in ("fea_bake", "procedural_compile", "plugin_job", "procedural_io", "asset_build"):
         assert d[op] == {"*": ["pyodide", "worker"]}
     # Mesh quality runs in the browser's native wasm module only.
-    assert d["core_job"] == {"*": ["pyodide", "worker"], "fem_quality": ["native"]}
+    assert d["core_job"] == {"*": ["pyodide", "worker"], "fem_quality": ["native", "worker"]}
     # A result file's record index reads the whole file: the worker reads it over the store's
     # network, the browser over the user's link.
     assert d["fea_index"] == {"*": ["worker", "pyodide"]}
@@ -531,3 +531,173 @@ def test_migration_058_creates_both_tables():
     assert "CREATE TABLE IF NOT EXISTS execution_policy" in sql
     assert "CREATE TABLE IF NOT EXISTS user_execution_policy" in sql
     assert "REFERENCES users(sub) ON DELETE CASCADE" in sql
+
+
+# ---------------------------------------------------------------------------
+# Worker scope: a shared pool (the default) or the user's own machine
+# ---------------------------------------------------------------------------
+
+_OWN_FIRST = ep.OPERATIONS
+
+
+def _all_features(_feature: str) -> bool:
+    return True
+
+
+def _local_supports():
+    from ada.comms.rest.job_transport import LOCAL_FEATURES
+
+    return lambda feature: feature in LOCAL_FEATURES
+
+
+@pytest.mark.parametrize(
+    "supports",
+    [_all_features, _local_supports(), lambda _f: False],
+    ids=["every-feature", "local-transport", "no-feature"],
+)
+def test_each_own_row_is_a_permutation_of_the_shared_row(supports):
+    """The scope only reorders: which engines an operation may use (what the server enforces)
+    is the same on a shared and an own worker."""
+    shared = ep.default_policy("shared")
+    own = ep.default_policy("own", supports=supports)
+    assert set(own) == set(shared) == set(ep.OPERATIONS)
+    for op in ep.OPERATIONS:
+        assert set(own[op]) == set(shared[op]), op
+        for q, engines in shared[op].items():
+            assert sorted(own[op][q]) == sorted(engines), (op, q)
+            assert len(own[op][q]) == len(set(own[op][q])), (op, q)
+
+
+def test_own_defaults_put_the_installed_python_first_in_every_row():
+    shared = ep.default_policy()
+    assert shared == ep.DEFAULT_POLICY == ep.default_policy("shared")
+    own = ep.default_policy("own", supports=_all_features)
+    assert set(ep.OWN_WORKER_FIRST_OPERATIONS) == set(ep.OPERATIONS)
+    for op in _OWN_FIRST:
+        assert own[op]["*"] == ["worker", "pyodide"], op
+        for q, engines in own[op].items():
+            assert engines[0] == "worker", (op, q)
+    # Mesh quality: the installed adacpp first, the browser's native module after it.
+    assert own["core_job"]["fem_quality"] == ["worker", "native"]
+    # STEP/IFC: the installed Python ahead of the native wasm module too.
+    for op in ("convert", "read"):
+        assert own[op][".ifc"] == ["worker", "native", "pyodide"], op
+    # A copy: mutating it leaves the module default alone.
+    own["plugin_job"]["*"].append("native")
+    assert ep.DEFAULT_POLICY["plugin_job"]["*"] == ["pyodide", "worker"]
+
+
+def test_the_own_table_follows_what_the_job_transport_runs():
+    # A queue-less server runs every operation's jobs itself, so a desktop viewer gets them all worker-first.
+    own = ep.default_policy("own", supports=_local_supports())
+    for op in _OWN_FIRST:
+        assert own[op]["*"][0] == "worker", op
+    # An operation whose jobs this server cannot run keeps the browser first.
+    no_plugins = ep.default_policy("own", supports=lambda f: f != "plugin_jobs")
+    assert no_plugins["plugin_job"] == ep.DEFAULT_POLICY["plugin_job"]
+    assert no_plugins["procedural_compile"] == {"*": ["worker", "pyodide"]}
+    # procedural_io needs every one of its features.
+    no_import = ep.default_policy("own", supports=lambda f: f != "procedural_import")
+    assert no_import["procedural_io"] == ep.DEFAULT_POLICY["procedural_io"]
+
+
+def test_default_policy_refuses_an_unknown_scope_and_an_own_scope_without_a_transport():
+    with pytest.raises(ValueError, match="unknown worker scope"):
+        ep.default_policy("mine")
+    with pytest.raises(TypeError, match="supports"):
+        ep.default_policy("own")
+
+
+def test_operation_features_invert_job_operation():
+    assert set(ep.OPERATION_FEATURES) == set(ep.OPERATIONS)
+    requested = {"read": "read", "fea_index": "fea_index"}
+    for op, features in ep.OPERATION_FEATURES.items():
+        assert features, op
+        for feature in features:
+            got = ep.job_operation(feature, requested=requested.get(op))
+            assert got is not None and got[0] == op, (op, feature, got)
+
+
+def test_complete_and_effective_policy_fill_gaps_from_the_scoped_table():
+    own = ep.default_policy("own", supports=_all_features)
+    # An operation the stored document does not name keeps the own default.
+    full = ep.complete_policy({"read": {".ifc": ["worker"]}}, own)
+    assert full["procedural_compile"] == {"*": ["worker", "pyodide"]}
+    assert full["convert"] == own["convert"]
+    assert full["read"] == {"*": ["worker", "pyodide"], ".ifc": ["worker"]}
+    # A named operation without a "*" row gets the own "*" row ...
+    full = ep.complete_policy({"plugin_job": {"example-plugin": ["pyodide"]}}, own)
+    assert full["plugin_job"] == {"*": ["worker", "pyodide"], "example-plugin": ["pyodide"]}
+    # ... and a stored "*" row wins over it.
+    full = ep.complete_policy({"plugin_job": {"*": ["pyodide"]}}, own)
+    assert full["plugin_job"] == {"*": ["pyodide"]}
+    # The completed table is a copy.
+    full["procedural_compile"]["*"].append("native")
+    assert own["procedural_compile"]["*"] == ["worker", "pyodide"]
+
+    eff = ep.effective_policy({"procedural_io": {"wheel-engine": ["pyodide"]}}, None, own)
+    assert eff["procedural_io"] == {"*": ["worker", "pyodide"], "wheel-engine": ["pyodide"]}
+    assert ep.effective_policy(None, None, own) == own
+    # Without a table: the shared one, as before.
+    assert ep.complete_policy(None) == ep.default_policy()
+
+
+@pytest.mark.asyncio
+async def test_load_effective_policy_takes_the_scoped_defaults(policy_db):
+    own = ep.default_policy("own", supports=_all_features)
+    assert await ep.load_effective_policy(None, "user-1", own) == own
+    assert await ep.load_effective_policy(None, "user-1") == ep.default_policy()
+    # With a database too: the stored document is completed from the scoped table.
+    policy_db["global"] = {"convert": {"*": ["worker"]}}
+    eff = await ep.load_effective_policy(object(), "user-1", own)
+    assert eff["procedural_compile"] == {"*": ["worker", "pyodide"]}
+    assert eff["convert"] == {"*": ["worker"]}
+    shared = await ep.load_effective_policy(object(), "user-1")
+    assert shared["procedural_compile"] == {"*": ["pyodide", "worker"]}
+
+
+def _scoped_settings(tmp_path, *, worker_scope: str, queue_url):
+    import dataclasses
+
+    base = _settings(tmp_path)
+    return dataclasses.replace(base, worker_scope=worker_scope, queue=dataclasses.replace(base.queue, url=queue_url))
+
+
+def test_an_own_worker_reaches_the_page_through_me_and_the_admin_tab(tmp_path, route_db):
+    app = create_app(_scoped_settings(tmp_path, worker_scope="own", queue_url=None))
+    assert app.state.rest.jobs.kind == "local"
+    own = ep.default_policy("own", supports=app.state.rest.jobs.supports)
+    assert own["procedural_compile"] == {"*": ["worker", "pyodide"]}
+    with TestClient(app) as client:
+        body = client.get("/api/admin/execution-policy").json()
+        assert body["stored"] is False
+        assert body["policy"] == own
+        assert body["defaults"] == own
+        assert client.get("/api/me").json()["execution_policy"] == own
+
+        config = client.get("/api/config").json()
+        assert config["workerScope"] == "own"
+        assert 'window.ADA_WORKER_SCOPE = "own";' in client.get("/config.js").text
+
+        # With a database: a stored document is completed from the own table.
+        app.state.db_pool = object()
+        route_db["global"] = {"convert": {"*": ["worker"]}}
+        body = client.get("/api/admin/execution-policy").json()
+        assert body["policy"]["procedural_compile"] == {"*": ["worker", "pyodide"]}
+        assert body["policy"]["convert"] == {"*": ["worker"]}
+        assert client.get("/api/me").json()["execution_policy"]["plugin_job"] == {"*": ["worker", "pyodide"]}
+        r = client.put("/api/admin/users/eng-1/execution-policy", json={"policy": {"convert": {".ifc": ["pyodide"]}}})
+        assert r.json()["effective"]["procedural_io"] == {"*": ["worker", "pyodide"]}
+        r = client.put("/api/admin/execution-policy", json={"policy": None})
+        assert r.json()["policy"] == own
+
+
+def test_a_shared_worker_keeps_the_browser_first_whatever_its_transport(tmp_path, route_db):
+    # Queue-less, but not declared the user's own: the scope is a setting, not inferred.
+    app = create_app(_scoped_settings(tmp_path, worker_scope="shared", queue_url=None))
+    assert app.state.rest.jobs.kind == "local"
+    with TestClient(app) as client:
+        assert client.get("/api/admin/execution-policy").json()["policy"] == ep.default_policy()
+        assert client.get("/api/me").json()["execution_policy"] == ep.default_policy()
+        assert client.get("/api/config").json()["workerScope"] == "shared"
+        assert "ADA_WORKER_SCOPE" not in client.get("/config.js").text

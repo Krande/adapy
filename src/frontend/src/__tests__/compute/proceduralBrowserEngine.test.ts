@@ -10,6 +10,7 @@ import {
     bakedEngineWheel,
     browserEngineRoute,
     engineAvailability,
+    ownWorkerSupportsEngine,
     type ListedEngine,
 } from "../../services/compute/proceduralBrowserEngine";
 import type {PluginWheelsManifest} from "../../utils/pyodide/pluginWheels";
@@ -101,6 +102,28 @@ test("the Engine dropdown labels an engine by where it compiles, not by who regi
     assert.equal(by("local-engine"), "this server");
     const m: PluginWheelsManifest = {plugins: {"local-engine": {wheel: "l-1.0-py3-none-any.whl", register: "l.register"}}};
     assert.equal(by("local-engine", m), "browser or this server");
+});
+
+test("ownWorkerSupportsEngine: what an own worker's installed Python can run", () => {
+    const queueLess = {localJobs: true};
+    const queued = {localJobs: false};
+    // The default engine and a built-in: every adapy has these.
+    for (const slug of [null, "", "adapy-default", "demo-builtin"]) {
+        assert.equal(ownWorkerSupportsEngine(slug, engines, queueLess), true, slug ?? "(default)");
+        assert.equal(ownWorkerSupportsEngine(slug, engines, queued), true, slug ?? "(default)");
+    }
+    // Registered by the server process itself (origin "local"): importable there.
+    assert.equal(ownWorkerSupportsEngine("local-engine", engines, queueLess), true);
+    // Without a queue the server process is the worker: a pool's advertisement or a database row
+    // does not say it has the package, whatever a baked Pyodide wheel promises the browser.
+    assert.equal(ownWorkerSupportsEngine("other-engine", engines, queueLess), false);
+    assert.equal(ownWorkerSupportsEngine("db-engine", engines, queueLess), false);
+    // Behind a queue, the own worker's pool advertises what it runs.
+    assert.equal(ownWorkerSupportsEngine("other-engine", engines, queued), true);
+    // Not listed at all (only a baked wheel knows it): never.
+    assert.equal(ownWorkerSupportsEngine("ghost-engine", engines, queueLess), false);
+    assert.equal(ownWorkerSupportsEngine("ghost-engine", engines, queued), false);
+    assert.equal(ownWorkerSupportsEngine("demo-engine", [], queued), false);
 });
 
 test("bakedEngineWheel matches the manifest key only", () => {

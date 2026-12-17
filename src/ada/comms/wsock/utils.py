@@ -42,13 +42,18 @@ def ping_ws_server(host: str, port: int) -> bool:
     return is_port_open(host, port)
 
 
-def ensure_ws_server(host: str = "localhost", port: int = 8765, wait_seconds: float = 3.0) -> bool:
+def ensure_ws_server(
+    host: str = "localhost", port: int = 8765, wait_seconds: float = 3.0, allow_file_origin: bool = False
+) -> bool:
     """
     Ensure a single background websocket server is running.
 
     Spawns a fully detached background process that will persist independently
     of the parent process. On Windows, uses DETACHED_PROCESS and CREATE_NEW_PROCESS_GROUP
     flags. On Unix, uses start_new_session to properly detach.
+
+    ``allow_file_origin`` admits the Origin ``null`` a page opened from a file sends (the viewer
+    plain ``show()`` opens); leave it off unless that page is what the server is for.
 
     Returns True if a server is already running or was successfully started; False otherwise.
     """
@@ -58,6 +63,8 @@ def ensure_ws_server(host: str = "localhost", port: int = 8765, wait_seconds: fl
 
     # Spawn a detached background process: python -m ada.comms.wsock.cli --host ... --port ...
     cmd = [sys.executable, "-m", "ada.comms.wsock.cli", "--host", host, "--port", str(port)]
+    if allow_file_origin:
+        cmd.append("--allow-file-origin")
     logger.info(f"Starting WebSocket server with command: {' '.join(cmd)}")
 
     # On Windows, detach the process using creationflags
@@ -134,6 +141,7 @@ def start_ws_async_server(
     server_args: list[str] = None,
     run_in_thread=True,
     override_binder_check=False,
+    allow_file_origin=False,
 ) -> None:
     """
     Ensure a WebSocket server is running, starting one if necessary.
@@ -148,6 +156,9 @@ def start_ws_async_server(
         server_args: Optional arguments for the server (used only for terminal launch mode).
         run_in_thread: If True, run the server in a background thread instead of a detached process.
         override_binder_check: If True, skip binder environment detection.
+        allow_file_origin: If True, the server admits the Origin ``null`` of a page opened from a
+            file (the viewer plain ``show()`` opens). Any web page can send that Origin from a
+            sandboxed iframe, so pass it only when the server is there for such a page.
     """
     from ada.comms.wsock.cli import WS_ASYNC_SERVER_PY
 
@@ -177,9 +188,11 @@ def start_ws_async_server(
 
     if run_in_thread:
         # Use fully detached background process (default mode)
-        ensure_ws_server(host, port)
+        ensure_ws_server(host, port, allow_file_origin=allow_file_origin)
     else:
         # Alternatively, launch in a new terminal window (good for debugging)
+        if allow_file_origin and server_exe == WS_ASYNC_SERVER_PY:
+            server_args = [*(server_args or []), "--allow-file-origin"]
         start_external_ws_server(server_exe, server_args)
 
         # Wait briefly until the server is reachable

@@ -46,6 +46,7 @@ from typing import Any
 
 from ada.config import logger
 
+from .config import DEFAULT_HOST
 from .dev_connections import (
     SSE_HEARTBEAT_S,
     DevConnections,
@@ -477,7 +478,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def make_server(
-    host: str = "127.0.0.1",
+    host: str = DEFAULT_HOST,
     port: int = 0,
     *,
     library: str | None = None,
@@ -493,7 +494,7 @@ def make_server(
 
 
 def main() -> int:
-    host = os.environ.get("ADA_VIEWER_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    host = os.environ.get("ADA_VIEWER_HOST", DEFAULT_HOST).strip() or DEFAULT_HOST
     port = int(os.environ.get("ADA_VIEWER_PORT", "8080"))
     library = configured_path()
     if not library:

@@ -667,7 +667,7 @@ def _cmd_view(args: argparse.Namespace) -> None:
         result = _load_results(args.input, super_element)
         if getattr(args, "stats", False):
             print(result.stats(), flush=True)
-        result.show(renderer=args.renderer, host=args.host, port=args.ws_port)
+        result.show(renderer=args.renderer, host=args.host, port=args.ws_port, runtime=getattr(args, "runtime", None))
         return
 
     if super_element:
@@ -681,7 +681,7 @@ def _cmd_view(args: argparse.Namespace) -> None:
         split=args.split,
         limit=args.limit,
     )
-    model.show(renderer=args.renderer, host=args.host, ws_port=args.ws_port)
+    model.show(renderer=args.renderer, host=args.host, ws_port=args.ws_port, runtime=getattr(args, "runtime", None))
 
 
 def _cmd_results_stats(args: argparse.Namespace) -> int:
@@ -739,5 +739,7 @@ def _cmd_results_compare(args: argparse.Namespace) -> int:
     print(repr(comparison))
     print(comparison.stats(rtol=rtol, max_rows=args.max_rows or None), flush=True)
     if args.show:
-        comparison.show(renderer=args.renderer, host=args.host, port=args.ws_port)
+        comparison.show(
+            renderer=args.renderer, host=args.host, port=args.ws_port, runtime=getattr(args, "runtime", None)
+        )
     return 0

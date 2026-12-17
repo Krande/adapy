@@ -37,6 +37,15 @@ def resolve_renderer(renderer: str) -> Renderer:
 
 
 class RendererManager:
+    """Shows a model in the viewer.
+
+    ``runtime`` picks the viewer (``ada.visit.local_runtime``): ``"local"`` (the default; the per-user
+    local REST viewer), ``"static"`` (the viewer page with the model inlined, served from this
+    process) or ``"wsock"`` (the websocket viewer, deprecated). None reads ``$ADA_VIEWER_RUNTIME``.
+    A notebook shows the inlined page in its output whatever the runtime. ``host``, ``ws_port``,
+    ``server_exe``, ``server_args``, ``run_ws_in_thread`` and ``ping_timeout`` only apply to
+    ``"wsock"``."""
+
     def __init__(
         self,
         renderer: Renderer = "react",
@@ -48,8 +57,10 @@ class RendererManager:
         ping_timeout=1,
         embed_glb: bool = False,
         render_backend: RenderBackend | None = None,
+        runtime: str | None = None,
     ):
         self.renderer = resolve_renderer(renderer)
+        self.runtime = runtime
         # The viewer's draw backend for a viewer this opens; None keeps the one it last used.
         self.render_backend = render_backend
         self.host = host
@@ -83,6 +94,9 @@ class RendererManager:
             host=self.host,
             port=self.ws_port,
             run_in_thread=self.run_ws_in_thread,
+            # Outside a notebook the viewer is opened from a file (Origin "null"); a notebook's
+            # viewer is an iframe of the notebook page and carries that page's Origin.
+            allow_file_origin=not self.is_in_notebook(),
         )
 
     def is_in_notebook(self):
@@ -145,10 +159,6 @@ class RendererManager:
             )
 
     def _render(self, obj, params, force_ws, auto_embed_glb_in_notebook, force_embed_glb, always_use_external_viewer):
-        import trimesh
-
-        from ada import Assembly
-        from ada.comms.wsock.client_sync import WebSocketClientSync
         from ada.visit.rendering.renderer_react import RendererReact
 
         converter = SceneConverter(obj, params)
@@ -196,6 +206,61 @@ class RendererManager:
                     gltf_tree_postprocessor=params.gltf_tree_postprocessor,
                 )
 
+        from ada.visit.local_runtime import resolve_runtime
+
+        runtime = resolve_runtime("wsock" if force_ws else self.runtime)
+        if isinstance(obj, MeshDC) and runtime != "wsock":
+            # Appending a bare mesh to a live scene is the websocket viewer's message; nothing else has it.
+            warnings.warn(
+                "showing a MeshDC appends it over the websocket viewer, which is deprecated",
+                DeprecationWarning,
+                stacklevel=4,
+            )
+            runtime = "wsock"
+        if runtime == "local" and not params.serve_html:
+            try:
+                return self._render_local(obj, params, converter, native_glb)
+            except Exception as e:  # noqa: BLE001 - any failure to reach the viewer falls back the same way
+                from ada.config import logger
+
+                logger.warning(
+                    f"show(): the local viewer could not show {getattr(obj, 'name', obj)!r} ({e}); "
+                    "showing the static page instead"
+                )
+                runtime = "static"
+        if runtime == "static" or (params.serve_html and runtime != "wsock"):
+            return renderer_obj.serve_html(
+                web_port=params.serve_web_port,
+                ws_port=params.serve_ws_port,
+                embed_base64_glb=encoded_glb(),
+                force_ws=False,
+                gltf_buffer_postprocessor=params.gltf_buffer_postprocessor,
+                gltf_tree_postprocessor=params.gltf_tree_postprocessor,
+            )
+        return self._render_wsock(obj, params, converter, native_glb, encoded_glb, force_ws, always_use_external_viewer)
+
+    def _render_local(self, obj, params: RenderParams, converter: SceneConverter, native_glb: bytes | None):
+        """Show ``obj`` in the local REST viewer (``ada.visit.local_runtime``)."""
+        from ada.comms.fb_wrap_model_gen import SceneOperationsDC
+        from ada.visit.local_runtime import show_glb
+
+        glb = native_glb if native_glb is not None else converter.build_glb()
+        if params.gltf_export_to_file is not None:
+            out = pathlib.Path(params.gltf_export_to_file)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(glb)
+        replace = params.scene is None or params.scene.operation != SceneOperationsDC.ADD
+        show_glb(glb, _scene_name(obj), replace=replace, render_backend=self.render_backend)
+        return None
+
+    def _render_wsock(self, obj, params, converter, native_glb, encoded_glb, force_ws, always_use_external_viewer):
+        """The websocket viewer (``ada.comms.wsock``): deprecated, kept as an opt-in."""
+
+        from ada import Assembly
+        from ada.comms.wsock.client_sync import WebSocketClientSync
+        from ada.visit.rendering.renderer_react import RendererReact
+
+        renderer_obj = RendererReact()
         # Set up the renderer and WebSocket server
         self.start_server()
         if params.serve_html:
@@ -223,10 +288,7 @@ class RendererManager:
             elif native_glb is None:
                 scene = converter.build_processed_scene()
 
-            if isinstance(obj, trimesh.Scene):
-                scene_name = obj.source.file_name.split(".")[0] if obj.source.file_name is not None else "Scene"
-            else:
-                scene_name = obj.name if hasattr(obj, "name") else "Scene"
+            scene_name = _scene_name(obj)
 
             # Send the scene to the WebSocket client: the record writer's finished GLB as it is, or the
             # scene writer's trimesh scene with this converter's postprocessors.
@@ -311,6 +373,15 @@ class RendererManager:
                 target_id=target_id,
             )
         return scene
+
+
+def _scene_name(obj) -> str:
+    import trimesh
+
+    if isinstance(obj, trimesh.Scene):
+        file_name = getattr(obj.source, "file_name", None)
+        return file_name.split(".")[0] if file_name is not None else "Scene"
+    return getattr(obj, "name", None) or "Scene"
 
 
 class GltfTreePostProcessor:

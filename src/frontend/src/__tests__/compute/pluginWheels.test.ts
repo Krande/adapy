@@ -422,3 +422,29 @@ describe("selectPrewarmStacks", () => {
         for (const [stack] of P.PREWARM_STACK_OPERATIONS) assert.match(block[1], new RegExp(`\\n\\s+${stack}: `), stack);
     });
 });
+
+describe("startPluginPrewarm", () => {
+    it("waits for the server's execution policy before it looks at the manifest", async () => {
+        const {useExecutionPolicyStore} = await import("@/state/executionPolicyStore");
+        const g = globalThis as unknown as {fetch: typeof fetch};
+        const previous = g.fetch;
+        let fetched = 0;
+        g.fetch = (async () => {
+            fetched += 1;
+            return {ok: false} as Response;
+        }) as typeof fetch;
+        useExecutionPolicyStore.setState({policy: null, loaded: false});
+        const stop = P.startPluginPrewarm({idle: (cb) => cb()});
+        try {
+            // Before /api/me answers, the order in hand is the shared default: nothing is chosen by it.
+            assert.equal(fetched, 0);
+            useExecutionPolicyStore.getState().setPolicy({plugin_job: {"*": ["worker", "pyodide"]}});
+            assert.equal(useExecutionPolicyStore.getState().loaded, true);
+            assert.equal(fetched, 1);
+        } finally {
+            stop();
+            g.fetch = previous;
+            useExecutionPolicyStore.setState({policy: null, loaded: false});
+        }
+    });
+});

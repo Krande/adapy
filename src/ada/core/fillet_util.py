@@ -17,13 +17,14 @@ def fillet_polyline(points: list[ada.Point], radii: dict[int, float], discretiza
     Args:
         points:          List of ada.Point (each a length-3 ndarray).
         radii:           Mapping from point-index to fillet radius.
-        discretization:  Number of points per fillet arc (>=1).
+        discretization:  Number of points per fillet arc (>=2: the arc start and end are
+                        always included).
 
     Returns:
         New list of ada.Point, with specified fillets applied.
     """
-    if discretization < 1:
-        raise ValueError("discretization must be at least 1")
+    if discretization < 2:
+        raise ValueError(f"discretization must be at least 2 (arc start and end points), got {discretization}")
 
     # detect+strip duplicate endpoint for closed loop
     if np.array_equal(points[0], points[-1]):

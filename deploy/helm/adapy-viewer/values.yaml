@@ -382,11 +382,18 @@ garage:
     enabled: true
     size: 10Gi
     storageClass: ""
-  ## Garage admin token used by the chart to bootstrap a layout/bucket.
-  ## Replace in production; this default is a placeholder so dev/demo
-  ## works without extra setup.
-  rpcSecret: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd
-  adminToken: garage-admin-token-change-me
+  ## Garage's RPC secret (shared by its nodes; 32 random bytes, hex:
+  ## `openssl rand -hex 32`) and its admin API token (`openssl rand -base64 32`).
+  ## No defaults: with garage.enabled, either set both here or name an
+  ## existing Secret holding them (preferred for any non-toy deployment);
+  ## rendering fails otherwise. Either way they reach Garage as the
+  ## GARAGE_RPC_SECRET / GARAGE_ADMIN_TOKEN environment variables from a
+  ## Secret, never through the ConfigMap holding garage.toml.
+  rpcSecret: ""
+  adminToken: ""
+  existingSecret: ""
+  existingSecretRpcSecretKey: rpc-secret
+  existingSecretAdminTokenKey: admin-token
   service:
     s3Port: 3900
     rpcPort: 3901

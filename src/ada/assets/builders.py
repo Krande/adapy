@@ -132,6 +132,63 @@ class BuildRequest:
     hierarchy_source: str
 
 
+def finish_build_summary(result: Any, honoured: bool, request: BuildRequest, *, derived_prefix: str, exclude_nodes=()):
+    """A builder's answer as the summary core stores: parsed, its provenance checked against
+    ``request`` (``BuildError`` when it answers a different request) and the exclusions warning
+    added when the builder could not honour them. One implementation for the worker's
+    ``asset_build`` handler and a queue-less server's thread, so the two store the same thing."""
+    import dataclasses
+
+    from ada.assets.build import (
+        BuildSummary,
+        parse_build_summary,
+        validate_build_summary,
+    )
+
+    summary = result if isinstance(result, BuildSummary) else parse_build_summary(result)
+    validate_build_summary(
+        summary,
+        provider=request.provider,
+        collection=request.collection,
+        subject=request.subject,
+        revision=request.revision,
+        node=request.node,
+        fingerprint=request.fingerprint,
+        derived_prefix=derived_prefix,
+    )
+    if not honoured:
+        summary = dataclasses.replace(
+            summary, warnings=(*summary.warnings, unhonoured_exclusions_warning(list(exclude_nodes)))
+        )
+    return summary
+
+
+def empty_build_summary(request: BuildRequest, reason: str, *, provider_version: str | None = None):
+    """The summary of a build whose builder found nothing to draw (``NothingToBuild``): stored
+    where the GLB would have gone, so a repeat reads it instead of building again."""
+    from datetime import datetime, timezone
+
+    from ada.assets.build import BuildProvenance, BuildSummary
+
+    return BuildSummary(
+        ok=False,
+        glb_key="",
+        provenance=BuildProvenance(
+            provider=request.provider,
+            collection=request.collection,
+            subject=request.subject,
+            revision=request.revision,
+            node=request.node,
+            fingerprint=request.fingerprint,
+            built_at=datetime.now(timezone.utc).isoformat(),
+            hierarchy_source=request.hierarchy_source,
+            provider_version=provider_version,
+        ),
+        error=reason,
+        empty=True,
+    )
+
+
 @dataclass(frozen=True)
 class _Entry:
     factory: Callable[[], AssetBuilder]

@@ -257,7 +257,7 @@ def test_the_schema_and_the_clash_read_outs(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "column_1 (landing), brace_1 (incoming)" in out and "specs: provider.high" in out
     assert main(["viewer", "joints", "--via", "remote", "--url", URL, "--ids", "ffffffffffff"]) == 1
-    assert main(["viewer", "joints", "--via", "local"]) == 2
+    assert main(["viewer", "joints", "--via", "wsock"]) == 2
     assert main(["viewer", "detail", "20990101T000000000Z-ffffffff", "--via", "remote", "--url", URL]) == 1
 
 
@@ -313,10 +313,10 @@ def _desktop_viewer(port: int, answer, instance_id: int = 4242):
 
 
 def test_the_desktop_viewer_through_its_websocket_server(ws_server, capsys):
-    local = ["--via", "local", "--ws-port", str(ws_server), "--wait", "10"]
+    local = ["--via", "wsock", "--ws-port", str(ws_server), "--wait", "10"]
     ws = _desktop_viewer(ws_server, _ok)
     try:
-        assert main(["viewer", "sessions", "--via", "local", "--ws-port", str(ws_server)]) == 0
+        assert main(["viewer", "sessions", "--via", "wsock", "--ws-port", str(ws_server)]) == 0
         assert "4242" in capsys.readouterr().out
         assert main(["viewer", "select", "column_1", *local]) == 0
         assert "done" in capsys.readouterr().out
@@ -331,14 +331,14 @@ def test_the_desktop_viewer_through_its_websocket_server(ws_server, capsys):
 def test_the_desktop_viewer_refusing_is_exit_1(ws_server, capsys):
     ws = _desktop_viewer(ws_server, lambda p: {"ok": False, "error": "external controls are off in this viewer"})
     try:
-        assert main(["viewer", "clear-selection", "--via", "local", "--ws-port", str(ws_server)]) == 1
+        assert main(["viewer", "clear-selection", "--via", "wsock", "--ws-port", str(ws_server)]) == 1
         assert "external controls are off" in capsys.readouterr().out
     finally:
         ws.close()
 
 
-def test_no_desktop_server_is_exit_1(capsys):
-    assert main(["viewer", "sessions", "--via", "local", "--ws-port", "1"]) == 1
+def test_no_websocket_server_is_exit_1(capsys):
+    assert main(["viewer", "sessions", "--via", "wsock", "--ws-port", "1"]) == 1
     assert "no websocket server" in capsys.readouterr().err
 
 
@@ -375,3 +375,73 @@ def test_saved_groups_listed_and_loaded_by_name_or_id(tmp_path, monkeypatch, cap
     assert tab.received[-1]["command"]["group_id"] == "g1"
     assert main(_remote("open-detail", "20260101T000000000Z-0123abcd", "--with-source")) == 0
     assert tab.received[-1]["command"]["with_source"] is True
+
+
+# ── the local viewer over REST (--via local) ─────────────────────────────────────────────────────
+
+LOCAL_TOKEN = "local-t0k"
+LOCAL_BASE = "http://127.0.0.1:38999"
+
+
+def _local_http(tmp_path, monkeypatch, found=(38999, LOCAL_TOKEN)) -> TestClient:
+    """A local viewer as `show()` starts one: the guard on, with an access token."""
+    import dataclasses
+
+    from ada.comms.rest.local_access import LocalAccess
+
+    store = tmp_path / "store"
+    (store / "users/local-dev").mkdir(parents=True)
+    settings = dataclasses.replace(
+        _settings(store, "auto"), local_access=LocalAccess(enabled=True, token=LOCAL_TOKEN), port=38999
+    )
+    client = TestClient(create_app(settings), base_url=LOCAL_BASE)
+    client.__enter__()
+    monkeypatch.setattr(cli_viewer, "HTTP_FACTORY", lambda: client)
+    monkeypatch.setattr(cli_viewer, "LOCAL_VIEWER_FINDER", lambda port: found)
+    return client
+
+
+def test_the_local_viewer_is_driven_over_rest_with_the_users_token(tmp_path, monkeypatch, capsys):
+    http = _local_http(tmp_path, monkeypatch)
+    headers = {"X-Ada-Local-Token": LOCAL_TOKEN}
+    received: list = []
+    ready = threading.Event()
+
+    def tab():
+        ticket = http.post("/api/viewer/ws-ticket", json={"client": {"title": "tab"}}, headers=headers).json()["ticket"]
+        with http.websocket_connect(f"ws://127.0.0.1:38999/api/viewer/ws?ticket={ticket}", headers=headers) as ws:
+            ready.set()
+            msg = read(ws.receive_bytes())
+            received.append(payload_of(msg))
+            ws.send_bytes(answer_message(msg.request_id, _ok(payload_of(msg))))
+
+    t = threading.Thread(target=tab, daemon=True)
+    t.start()
+    assert ready.wait(10)
+    assert main(["viewer", "select", "column_1", "--via", "local", "--wait", "10"]) == 0
+    t.join(10)
+    assert "done" in capsys.readouterr().out
+    assert received == [{"command": {"action": "select", "names": ["column_1"], "file": None, "frame": True}}]
+    # Without the token the same server answers nothing.
+    assert http.get("/api/viewer/sessions").status_code == 401
+
+
+def test_auto_is_the_local_viewer_without_a_url(tmp_path, monkeypatch, capsys):
+    _local_http(tmp_path, monkeypatch)
+    assert main(["viewer", "sessions"]) == 0
+
+
+def test_stored_clash_data_is_read_from_the_local_viewer_too(tmp_path, monkeypatch, capsys):
+    _local_http(tmp_path, monkeypatch)
+    assert main(["viewer", "groups", "--via", "local"]) == 0
+
+
+def test_no_local_viewer_running_is_exit_1(tmp_path, monkeypatch, capsys):
+    _local_http(tmp_path, monkeypatch, found=None)
+    assert main(["viewer", "sessions", "--via", "local"]) == 1
+    assert "no local viewer of yours is running" in capsys.readouterr().err
+
+
+def test_the_websocket_transport_says_it_is_deprecated(capsys):
+    assert main(["viewer", "sessions", "--via", "wsock", "--ws-port", "1"]) == 1
+    assert "deprecated" in capsys.readouterr().err

@@ -12,6 +12,7 @@ ADAPY_VIEWER_* pair — see ``ada_cli.resolve_remote_config``):
     ADAPY_API_TOKEN / ADAPY_VIEWER_TOKEN — 30-day CI bearer minted by the
                                            POST /api/admin/projects/{id}/ci-bot endpoint
 """
+
 from __future__ import annotations
 
 import json
@@ -19,6 +20,8 @@ import logging
 import pathlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from ada.build import _provenance
 
 if TYPE_CHECKING:
     from ada_cli._http import Client
@@ -67,6 +70,30 @@ def _relative_key(branch: str, commit: str, filename: str) -> str:
     return f"versions/{_encode_branch(branch)}/{commit}/{filename}"
 
 
+def _scope_path(project_slug: str) -> str:
+    """``/api/scopes/<scope>`` with the scope percent-encoded (``:`` kept).
+
+    Same encoding as ``ada files`` (``ada_cli.files``), so both clients address
+    a scope identically.
+    """
+    from ada_cli.files import _scope_path as _quote_scope
+
+    return "/api/scopes/" + _quote_scope(f"project:{project_slug}")
+
+
+def _blob_url(cfg: UploadConfig, project_slug: str, rel_key: str) -> str:
+    """The ``/blobs/<key>`` URL with the key percent-encoded (``/`` kept).
+
+    A branch or artefact name may hold characters that mean something in a URL
+    (`` ``, ``#``, ``?``, ``%``); unquoted they would cut the key short or send it
+    somewhere else. ``.`` / ``..`` segments raise ``ValueError``: a client or proxy
+    may normalise them away and so write outside ``versions/<branch>/<commit>/``.
+    """
+    from ada_cli.files import _key_path
+
+    return f"{cfg.base_url}{_scope_path(project_slug)}/blobs/{_key_path(rel_key)}"
+
+
 def _put_blob_direct(
     client: Client,
     cfg: UploadConfig,
@@ -75,7 +102,7 @@ def _put_blob_direct(
     file_path: pathlib.Path,
     content_type: str,
 ) -> None:
-    url = f"{cfg.base_url}/api/scopes/project:{project_slug}/blobs/{rel_key}"
+    url = _blob_url(cfg, project_slug, rel_key)
     size = file_path.stat().st_size
     with file_path.open("rb") as fh:
         # Streamed from the file with an explicit Content-Length: never held in memory whole.
@@ -89,9 +116,7 @@ def _put_blob_direct(
             },
         )
     if resp.status_code >= 400:
-        raise RuntimeError(
-            f"upload failed for {rel_key}: {resp.status_code} {resp.text}"
-        )
+        raise RuntimeError(f"upload failed for {rel_key}: {resp.status_code} {resp.text}")
 
 
 def _put_blob_presigned(
@@ -111,7 +136,7 @@ def _put_blob_presigned(
     #   3. POST /upload-complete so the server can audit-log the write
     #      and trigger any downstream conversion. Without this the
     #      object lands but the server never notices.
-    scope_path = f"/api/scopes/project:{project_slug}"
+    scope_path = _scope_path(project_slug)
     presign_resp = client.post(
         f"{cfg.base_url}{scope_path}/upload-url",
         headers={
@@ -121,10 +146,7 @@ def _put_blob_presigned(
         json={"key": rel_key},
     )
     if presign_resp.status_code >= 400:
-        raise RuntimeError(
-            f"presign failed for {rel_key}: "
-            f"{presign_resp.status_code} {presign_resp.text}"
-        )
+        raise RuntimeError(f"presign failed for {rel_key}: " f"{presign_resp.status_code} {presign_resp.text}")
     presigned_url = presign_resp.json()["url"]
 
     size = file_path.stat().st_size
@@ -138,10 +160,7 @@ def _put_blob_presigned(
             headers={"Content-Length": str(size)},
         )
     if put_resp.status_code >= 400:
-        raise RuntimeError(
-            f"presigned PUT failed for {rel_key}: "
-            f"{put_resp.status_code} {put_resp.text}"
-        )
+        raise RuntimeError(f"presigned PUT failed for {rel_key}: " f"{put_resp.status_code} {put_resp.text}")
 
     complete_resp = client.post(
         f"{cfg.base_url}{scope_path}/upload-complete",
@@ -153,8 +172,7 @@ def _put_blob_presigned(
     )
     if complete_resp.status_code >= 400:
         raise RuntimeError(
-            f"upload-complete failed for {rel_key}: "
-            f"{complete_resp.status_code} {complete_resp.text}"
+            f"upload-complete failed for {rel_key}: " f"{complete_resp.status_code} {complete_resp.text}"
         )
 
 
@@ -170,9 +188,27 @@ def _put_blob(
     if size > _DIRECT_PUT_THRESHOLD_BYTES:
         _put_blob_presigned(client, cfg, project_slug, rel_key, file_path)
     else:
-        _put_blob_direct(
-            client, cfg, project_slug, rel_key, file_path, content_type
-        )
+        _put_blob_direct(client, cfg, project_slug, rel_key, file_path, content_type)
+
+
+def _put_json_direct(
+    client: Client,
+    cfg: UploadConfig,
+    project_slug: str,
+    rel_key: str,
+    payload: bytes,
+) -> None:
+    url = _blob_url(cfg, project_slug, rel_key)
+    resp = client.put(
+        url,
+        content=payload,
+        headers={
+            "Authorization": f"Bearer {cfg.token}",
+            "Content-Type": "application/json",
+        },
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"upload failed for {rel_key}: {resp.status_code} {resp.text}")
 
 
 def upload_output_dir(
@@ -206,31 +242,29 @@ def upload_output_dir(
     with Client(timeout=_UPLOAD_TIMEOUT_SECONDS) as client:
         for artefact, sidecar, meta in pairs:
             artefact_name = meta["artefact"]
-            branch = meta["git"]["branch"]
-            commit = meta["git"]["commit"]
+            branch, commit = _provenance.branch_and_commit(meta)
             if not branch or not commit:
                 raise RuntimeError(
-                    f"sidecar {sidecar} missing branch or commit; "
-                    "run inside a CI checkout or set the FORGEJO_REF_NAME / "
-                    "GITHUB_REF_NAME env var for detached-HEAD builds"
+                    f"sidecar {sidecar} missing branch or commit; pass "
+                    "--branch/--commit to `ada build run`, or set "
+                    "ADA_BUILD_BRANCH/ADA_BUILD_COMMIT (GITHUB_REF_NAME/"
+                    "GITHUB_SHA and their Forgejo/GitLab equivalents work too)"
                 )
 
             blob_key = _relative_key(branch, commit, artefact_name)
             sidecar_key = blob_key + sidecar_suffix
 
-            content_type = (
-                "model/gltf-binary"
-                if artefact.suffix.lower() == ".glb"
-                else "application/octet-stream"
-            )
+            content_type = "model/gltf-binary" if artefact.suffix.lower() == ".glb" else "application/octet-stream"
             _put_blob(client, cfg, project_slug, blob_key, artefact, content_type)
-            _put_blob(
+            # Uploaded from a sanitised copy, not the file: sidecars written
+            # by older adapy versions carried the clone's remote URL, which
+            # can embed credentials.
+            _put_json_direct(
                 client,
                 cfg,
                 project_slug,
                 sidecar_key,
-                sidecar,
-                "application/json",
+                json.dumps(_provenance.sanitize_sidecar(meta), indent=2).encode("utf-8"),
             )
             print(f"  uploaded {blob_key}")
             print(f"  uploaded {sidecar_key}")
