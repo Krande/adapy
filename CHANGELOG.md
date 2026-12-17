@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.208.1 (2026-12-17)
+
+### Bug Fixes
+
+- **hexpipe**: Restore the sweep retry, cap seed and ladder cap work that #688 reverted
+  ([#690](https://github.com/Krande/adapy/pull/690),
+  [`a9f4f25`](https://github.com/Krande/adapy/commit/a9f4f25a13703ed1bfd29383206853c2ca280c7e))
+
+
 ## v0.208.0 (2026-12-17)
 
 ### Features
