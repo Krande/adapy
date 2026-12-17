@@ -141,8 +141,8 @@ def test_repeat_is_cached_once_the_summary_blob_exists(client_and_revision, tmp_
     client, revision, scope_root = client_and_revision
     derived_key = _expected_derived_key(revision)
 
-    # Simulate a completed build: the route only checks existence for the cache short-circuit, so
-    # writing any bytes at the key it would have composed is enough to answer from the store.
+    # Simulate a completed build: a summary at the key the route would have composed is enough to
+    # answer from the store.
     dest = scope_root / derived_key
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(b'{"schema":"ada.assets/build@1","ok":true}')
@@ -153,6 +153,26 @@ def test_repeat_is_cached_once_the_summary_blob_exists(client_and_revision, tmp_
     assert body["derived_key"] == derived_key
     assert body["cached"] is True
     assert body["job_id"] is None
+    # The summary rides along, so a viewer loading many built nodes asks once per node, not twice.
+    assert body["summary"] == {"schema": "ada.assets/build@1", "ok": True}
+
+
+def test_a_cached_summary_the_server_cannot_read_is_left_for_the_viewer_to_report(client_and_revision):
+    client, revision, scope_root = client_and_revision
+    dest = scope_root / _expected_derived_key(revision)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(b"not json")
+
+    body = client.post(_build_url(), json={"provider": "published", "collection": COLLECTION, "node": "pump-b"}).json()
+    assert body["cached"] is True
+    assert "summary" not in body
+
+
+def test_a_build_that_is_not_cached_carries_no_summary(client_and_revision):
+    client, _, _ = client_and_revision
+    body = client.post(_build_url(), json={"provider": "published", "collection": COLLECTION, "node": "pump-b"}).json()
+    assert body["cached"] is False
+    assert "summary" not in body
 
 
 def test_a_mesh_claim_is_409(client_and_revision):
@@ -274,3 +294,58 @@ def test_force_true_re_enqueues_even_when_a_summary_already_exists(client_and_re
     assert body["derived_key"] == derived_key
     assert body["cached"] is False
     assert body["job_id"] is not None
+
+
+# -- what a build leaves out: which tree is read -------------------------------------------------
+
+
+def _exclusions_of(monkeypatch, children: dict) -> tuple[tuple, list[str]]:
+    """``_build_exclusions`` of node ``site`` whose own publish carries a spine with ``children``,
+    and the subjects whose newest revision was looked up on the way."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from ada.comms.rest.routes import assets as routes
+
+    spine = SimpleNamespace(
+        slice_=SimpleNamespace(rows=[["site", None], ["deck", "site"]], column={"id": 0, "parent": 1}.__getitem__),
+        children=children,
+    )
+    listed: list[str] = []
+
+    async def spine_cached(ctx, scope, key, subject):
+        return spine
+
+    async def overlaid(*args):
+        return None
+
+    async def subjects(*args):
+        return {}
+
+    async def latest(ctx, scope, collection, subject):
+        listed.append(subject)
+        return "20260101T000000Z"
+
+    monkeypatch.setattr(routes, "_spine_cached", spine_cached)
+    monkeypatch.setattr(routes, "_overlaid_spine", overlaid)
+    monkeypatch.setattr(routes, "_collection_subjects", subjects)
+    monkeypatch.setattr(routes, "_latest_complete_revision", latest)
+    manifest = SimpleNamespace(
+        subject="site", artefacts=[SimpleNamespace(role="hierarchy", file="hierarchy.json", key=None)]
+    )
+    out = asyncio.run(routes._build_exclusions(None, None, COLLECTION, "site", manifest, "20260101T000000Z"))
+    return out, listed
+
+
+def test_a_subject_whose_own_spine_answers_does_not_look_up_the_collection_index(monkeypatch):
+    # The index's newest revision is a storage listing, the same for every node of the collection:
+    # a bulk load of N built nodes used to pay for it N times, and it was the slowest step of each.
+    out, listed = _exclusions_of(monkeypatch, {"site": [1]})
+    assert out == ([], [])
+    assert listed == []
+
+
+def test_a_subject_whose_own_spine_holds_nothing_under_the_node_falls_back_to_the_index(monkeypatch):
+    out, listed = _exclusions_of(monkeypatch, {})
+    assert out == ([], [])
+    assert listed == [COLLECTION]
