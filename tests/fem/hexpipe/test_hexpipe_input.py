@@ -210,6 +210,116 @@ def test_angled_projection_and_kink_extension(kernel):
     assert res2.checks["invalid_cells"] == []
 
 
+def test_kink_miter_plane():
+    from ada.fem.hexpipe.input.overlaps import kink_miter_plane
+
+    t, ang = 0.02, math.radians(40.0)
+    na, nb = np.array([0.0, 0.0, 1.0]), np.array([-math.sin(ang), 0.0, math.cos(ang)])
+    ma, mb = (na, t, 0.0), (nb, t, 0.0)  # (two 20 mm plates through the origin line, 40 deg apart)
+
+    def line(sa, sb, y):  # (a point of the line where a face of A meets a face of B)
+        al, be = np.linalg.solve(np.array([[1.0, na @ nb], [na @ nb, 1.0]]), np.array([sa * t / 2, sb * t / 2]))
+        return al * na + be * nb + np.array([0.0, y, 0.0])
+
+    outer, inner = [line(1, 1, y) for y in (0.0, 0.3)], [line(-1, -1, y) for y in (0.0, 0.3)]
+    square_end = [inner[0] + 0.004 * np.array([1.0, 0.0, 0.0]), inner[1] + 0.004 * np.array([1.0, 0.0, 0.0])]
+    p0, m, ta, tb = kink_miter_plane(ma, mb, outer + inner + square_end, 24.0)
+    assert ta == pytest.approx(20.0, abs=1e-9) and tb == pytest.approx(20.0, abs=1e-9)
+    assert all(abs(float((q - p0) @ m)) < 1e-12 for q in outer + inner)  # (through both lines)
+    assert abs(float(m @ np.array([0.0, 1.0, 0.0]))) < 1e-12
+    assert kink_miter_plane(ma, mb, outer + inner, 19.0) is None  # (the ends would lean too far)
+    crossing = outer + inner + [line(1, -1, 0.0), line(-1, 1, 0.0)]
+    assert kink_miter_plane(ma, mb, crossing, 24.0) is None  # (two plates that cross: no kink)
+    assert kink_miter_plane(ma, (na, t, 0.01), outer, 24.0) is None  # (parallel plates)
+
+
+def test_kink_overlap_is_mitred(kernel):
+    """Two plates at a 20 deg kink: with ``kink_miter_deg`` 0 the overlap goes to one plate and the
+    other is notched around its square end (a strip a few millimetres wide on the first plate's face);
+    with a limit above the lean both end at the mitre plane."""
+    from ada.fem.hexpipe.report.sliver_audit import audit_cells
+
+    ang = math.radians(20.0)
+    p1 = PlateSpec("plate_a", (0.0, 0.0, 0.0), X, Z, 0.016, rect(0.5, 0.4))
+    p2 = PlateSpec(
+        "plate_b",
+        (0.505, 0.0, 0.0),
+        (math.cos(ang), 0.0, math.sin(ang)),
+        (-math.sin(ang), 0.0, math.cos(ang)),
+        0.016,
+        rect(0.5, 0.4),
+    )
+    out = {}
+    for deg in (0.0, 24.0, 5.0):
+        cfg = HexPipeConfig().replace(reconstruct={"kink_miter_deg": deg})
+        res = reconstruct_input([p1, p2], [], kernel, cfg)
+        assert res.checks["open_shells"] == [] and res.checks["invalid_cells"] == []
+        kinds = [a["kind"] for a in res.adjustments if not a.get("status")]
+        cells = {n: kernel.cells_from_brep(b) for n, b in res.cell_breps.items()}
+        vol = sum(float(kernel.backend.volume(c)) for s in cells.values() for c in s)
+        fs = audit_cells(kernel, cells)
+        lap = [f for f in fs if f.kind == "narrow_face" and 1e-3 < f.size < 0.01 and f.length > 0.3]
+        out[deg] = (kinds.count("kink_miter"), len(lap), vol, sum(len(s) for s in cells.values()))
+    assert out[0.0][0] == 0 and out[0.0][1] >= 1  # (the notch's lap face)
+    assert out[24.0][0] == 1 and out[24.0][1] == 0
+    assert out[5.0][0] == 0  # (the ends would lean 10 deg: past the limit, the overlap goes to one plate)
+    assert out[24.0][2] == pytest.approx(out[0.0][2], rel=1e-9) and out[24.0][3] == out[0.0][3] == 2
+
+
+def test_kink_miter_gives_the_end_between_two_partners_to_the_web(kernel):
+    """A wide plate kinks into two narrower ones with a web between them: the wide plate's end is one
+    plane over its whole width; what it had beyond the mitre plane at the web goes to the web."""
+    from ada.fem.hexpipe.input.overlaps import resolve_overlaps
+
+    bk = kernel.backend
+    t, th, length = 0.02, math.radians(30.0), 0.5
+    nb = np.array([math.sin(th), 0.0, math.cos(th)])
+    db = np.array([math.cos(th), 0.0, -math.sin(th)])
+    p1 = np.array([0.0, 0.0, t])  # (the outer line: the top faces meet)
+    p2 = p1 + length * db
+    p3, p4 = p2 - t * nb, p1 - t * nb
+    inner = np.array([-t * math.tan(th / 2), 0.0, 0.0])  # (the inner line: the bottom faces meet)
+
+    def prism(pts, y0, y1):
+        face = bk.polygon_face([(float(p[0]), y0, float(p[2])) for p in pts])
+        return bk.extrude(face, (0.0, y1 - y0, 0.0))
+
+    wide = prism([np.array(p, float) for p in ((-0.5, 0, 0), (0, 0, 0), (0, 0, t), (-0.5, 0, t))], 0.0, 0.4)
+    shp = [
+        wide,
+        prism([p1, p2, p3, p4], 0.0, 0.19),
+        prism([p1, p2, p3, p4], 0.21, 0.4),
+        prism([p1, p2, p3, inner, np.zeros(3)], 0.19, 0.21),  # (the web, around the wide plate's square end)
+    ]
+    argn = ["wide", "left", "right", "web"]
+    mid_b = float(nb @ p1) - t / 2
+    meta = {"wide": ((0.0, 0.0, 1.0), t, t / 2), "left": (nb, t, mid_b), "right": (nb, t, mid_b)}
+    v_in = {n: float(bk.volume(s)) for n, s in zip(argn, shp)}
+    fr = bk.fragment(shp, 0.0)
+    cells, per_arg = list(fr.pieces), [fr.image_ids(i) for i in range(len(shp))]
+    res = {}
+    for deg in (0.0, 24.0):
+        cfg = HexPipeConfig().replace(reconstruct={"kink_miter_deg": deg})
+        adj: list = []
+        out, names, changed = resolve_overlaps(
+            kernel, list(shp), list(argn), cells, per_arg, v_in, meta, cfg, None, adj
+        )
+        assert changed and names == argn and all(bk.is_valid(s) for s in out)
+        res[deg] = (dict(zip(names, out)), [a for a in adj if not a.get("status")])
+        assert sum(float(bk.volume(s)) for s in out) == pytest.approx(sum(v_in.values()) - 2 * 2.036e-5, rel=1e-4)
+    assert [a["kind"] for a in res[0.0][1]] == ["overlap_cut", "overlap_cut"]
+    by, adj = res[24.0]
+    assert [a["kind"] for a in adj] == ["kink_miter"] * 3 and adj[2]["bodies"] == ["wide", "web"]
+    m = np.cross([0.0, 1.0, 0.0], (inner - p1) / np.linalg.norm(inner - p1))  # (the mitre plane's normal)
+    for name, side in (("wide", 1.0), ("left", -1.0), ("right", -1.0), ("web", -1.0)):
+        sd = (np.asarray(bk.vertex_points(by[name]), float) - p1) @ m
+        assert float((side * sd).min()) > -1e-9, name  # (every body on its side of the mitre plane)
+    # the web's faces across the kink are whole (no seam where the wide plate's end was)
+    y_faces = [f for f in bk.face_infos(by["web"]) if f.kind == "plane" and abs(f.normal[1]) > 0.99]
+    assert len(y_faces) == 2
+    assert float(bk.volume(by["web"])) == pytest.approx(v_in["web"] + 0.02 * 0.5 * t * t * math.tan(th / 2), rel=1e-6)
+
+
 def test_layer_split_and_overlap_cut(kernel):
     # two centred parallel touching plates of unequal thickness: 20 mm and 10 mm
     thick = PlateSpec("thick", (0.0, 0.0, 0.0), X, Z, 0.020, rect(0.5, 0.4), z_offset=-0.010)

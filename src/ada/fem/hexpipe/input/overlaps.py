@@ -146,6 +146,171 @@ def layer_split(
     return out_s, out_n
 
 
+def kink_miter_plane(ma, mb, verts, max_tilt_deg: float, tol: float = 2e-5):
+    """The mitre plane of two plates that overlap at a kink: through the line where their outer faces
+    meet and the line where their inner faces meet. ``ma``, ``mb``: ``(normal, thickness, mid offset)``
+    of the plates; ``verts``: the vertices of their overlap. Returns ``(point, normal, tilt_a, tilt_b)``
+    (tilts in degrees: how far the plane leans from each plate's normal), or None when the overlap is
+    not a kink's (it must reach exactly two of the four lines where a face plane of one plate meets one
+    of the other, a pair on opposite faces of both plates) or a tilt exceeds ``max_tilt_deg``."""
+    na, nb = np.asarray(ma[0], float), np.asarray(mb[0], float)
+    na, nb = na / np.linalg.norm(na), nb / np.linalg.norm(nb)
+    c = float(na @ nb)
+    if abs(c) > 1.0 - 1e-6:
+        return None
+    V = np.asarray(verts, float).reshape(-1, 3)
+    if not len(V):
+        return None
+    lines = set()
+    for sa in (-1, 1):
+        for sb in (-1, 1):
+            on_a = np.abs(V @ na - (ma[2] + sa * ma[1] / 2.0)) <= tol
+            on_b = np.abs(V @ nb - (mb[2] + sb * mb[1] / 2.0)) <= tol
+            if (on_a & on_b).any():
+                lines.add((sa, sb))
+    if len(lines) != 2:
+        return None
+    (sa1, sb1), (sa2, sb2) = sorted(lines)
+    if sa1 != -sa2 or sb1 != -sb2:
+        return None
+
+    def point(sa, sb):  # (the point of the line in the plane spanned by the two normals)
+        ca, cb = ma[2] + sa * ma[1] / 2.0, mb[2] + sb * mb[1] / 2.0
+        al, be = np.linalg.solve(np.array([[1.0, c], [c, 1.0]]), np.array([ca, cb]))
+        return al * na + be * nb
+
+    p1, p2 = point(sa1, sb1), point(sa2, sb2)
+    w = p2 - p1
+    lw = float(np.linalg.norm(w))
+    if lw < 1e-9:
+        return None
+    w /= lw
+    e = np.cross(na, nb)
+    e /= np.linalg.norm(e)
+    m = np.cross(e, w)
+    m /= np.linalg.norm(m)
+    ta = float(np.degrees(np.arccos(min(1.0, abs(float(w @ na))))))
+    tb = float(np.degrees(np.arccos(min(1.0, abs(float(w @ nb))))))
+    if max(ta, tb) > max_tilt_deg:
+        return None
+    p0 = p1 + float((V.mean(0) - p1) @ e) * e  # (on the plane, at the overlap)
+    return p0, m, ta, tb
+
+
+def _kink_miter(kernel: Kernel, shp, new_shp, a_: int, b_: int, ma, mb, max_tilt_deg: float):
+    """Divide the overlap of the kinked plates ``a_`` and ``b_`` along their mitre plane: each plate
+    loses the half on the other's side. Returns ``((new a, dv), (new b, dv), info)`` or None (no kink,
+    or a cut that does not check out: the caller gives the overlap to one plate as before)."""
+    bk = kernel.backend
+    if new_shp[a_] is None or new_shp[b_] is None:
+        return None
+
+    def solids(s, vmin):
+        return [q for q in (bk.solids(s) or ([s] if bk.shape_type(s) == "solid" else [])) if float(bk.volume(q)) > vmin]
+
+    sols = solids(bk.boolean(BoolOpEnum.INTERSECTION, shp[a_], shp[b_]), 1e-12)
+    if len(sols) != 1:
+        return None
+    ov = sols[0]
+    mp = kink_miter_plane(ma, mb, np.asarray(bk.vertex_points(ov), float).reshape(-1, 3), max_tilt_deg)
+    if mp is None:
+        return None
+    p0, m, ta, tb = mp
+    side_a = float((np.asarray(bk.center_of_mass(shp[a_]), float) - p0) @ m)
+    side_b = float((np.asarray(bk.center_of_mass(shp[b_]), float) - p0) @ m)
+    if side_a * side_b >= 0:
+        return None
+    halves, flips = {}, {}
+    for flip in (False, True):
+        hs = solids(bk.boolean(BoolOpEnum.INTERSECTION, ov, bk.make_halfspace(p0.tolist(), m.tolist(), flip)), 1e-13)
+        if len(hs) != 1:
+            return None
+        s = float((np.asarray(bk.center_of_mass(hs[0]), float) - p0) @ m)
+        halves["a" if s * side_a > 0 else "b"] = hs[0]
+        flips["a" if s * side_a > 0 else "b"] = flip
+    if len(halves) != 2:
+        return None
+    out = []
+    for i, other in ((a_, "b"), (b_, "a")):
+        v0 = float(bk.volume(new_shp[i]))
+        cut = bk.boolean(BoolOpEnum.DIFFERENCE, new_shp[i], halves[other])
+        rem = v0 - float(bk.volume(cut))
+        sl = 1e-9 + 2e-6 * v0
+        if not (
+            bk.is_valid(cut)
+            and len(solids(cut, 1e-12)) == 1
+            and -sl <= rem <= 1.02 * float(bk.volume(halves[other])) + sl
+        ):
+            return None
+        out.append((cut, -rem))
+    info = {"tilts": [ta, tb], "locator": [float(x) for x in bk.center_of_mass(ov)], "plane": (p0, m), "flips": flips}
+    return out[0], out[1], info
+
+
+def _miter_end(kernel: Kernel, new_shp: list, i: int, p0, m, flip: bool, mo, tol: float = 2e-5):
+    """What plate ``i`` still has beyond the mitre plane after its kink overlap was divided there (its
+    end where no partner plate lies, between two partner plates say) goes to the body it shares most
+    face with, so that the plate's end is one plane over its whole width. ``flip``: the half space
+    beyond the plane; ``mo``: the partner plate's ``(normal, thickness, mid offset)`` (a piece must lie
+    within its faces). Returns ``[(receiver index, volume)]``; ``new_shp`` is updated in place."""
+    bk = kernel.backend
+
+    def solids(s, vmin):
+        return [q for q in (bk.solids(s) or ([s] if bk.shape_type(s) == "solid" else [])) if float(bk.volume(q)) > vmin]
+
+    def area(s):
+        return float(sum(fi.area for fi in bk.face_infos(s)))
+
+    moved = []
+    no = np.asarray(mo[0], float)
+    far = solids(bk.boolean(BoolOpEnum.INTERSECTION, new_shp[i], bk.make_halfspace(list(p0), list(m), flip)), 1e-13)
+    for nub in far:
+        V = np.asarray(bk.vertex_points(nub), float).reshape(-1, 3)
+        vn = float(bk.volume(nub))
+        if not len(V) or float(np.abs(V @ no - mo[2]).max()) > mo[1] / 2.0 + tol:
+            continue  # (not the plate's end at this kink)
+        if vn > 0.05 * float(bk.volume(new_shp[i])):
+            continue
+        bn = np.asarray(bk.bbox(nub), float)
+        best = None
+        for j, s in enumerate(new_shp):
+            if j == i or s is None:
+                continue
+            bj = np.asarray(bk.bbox(s), float)
+            if np.any(bj[:3] > bn[3:] + tol) or np.any(bj[3:] < bn[:3] - tol):
+                continue
+            try:
+                un = solids(bk.boolean(BoolOpEnum.UNION, s, nub), 1e-13)
+            except Exception:  # noqa: BLE001 - no union: not this body
+                continue
+            vj = float(bk.volume(s))
+            if len(un) != 1 or not bk.is_valid(un[0]) or abs(float(bk.volume(un[0])) - vj - vn) > 1e-9 + 2e-6 * vj:
+                continue
+            shared = 0.5 * (area(s) + area(nub) - area(un[0]))
+            if shared > 1e-8 and (best is None or shared > best[0] + 1e-10):
+                best = (shared, j, un[0])
+        if best is None:
+            continue
+        v0 = float(bk.volume(new_shp[i]))
+        rest = solids(bk.boolean(BoolOpEnum.DIFFERENCE, new_shp[i], nub), 1e-12)
+        if len(rest) != 1 or not bk.is_valid(rest[0]) or abs(v0 - vn - float(bk.volume(rest[0]))) > 1e-9 + 2e-6 * v0:
+            continue
+        _sh, j, un = best
+        unify = getattr(bk, "unify_coplanar_faces", None)
+        if unify is not None:
+            try:
+                uu = unify(un)
+                if bk.is_valid(uu) and abs(float(bk.volume(uu)) - float(bk.volume(un))) <= 1e-9 + 2e-6 * float(
+                    bk.volume(un)
+                ):
+                    un = uu
+            except Exception:  # noqa: BLE001 - the union as it is
+                pass
+        new_shp[i], new_shp[j] = rest[0], un
+        moved.append((j, vn))
+    return moved
+
+
 def resolve_overlaps(
     kernel: Kernel,
     shp: list,
@@ -193,6 +358,7 @@ def resolve_overlaps(
         return v_in[argn[a_]] > v_in[argn[b_]]
 
     new_shp, new_argn = list(shp), list(argn)
+    miters = []
     for a_, b_ in sorted(pairs):
         w, l_ = (a_, b_) if wins(a_, b_) else (b_, a_)
         v0_ = float(bk.volume(new_shp[l_])) if new_shp[l_] is not None else 0.0
@@ -209,6 +375,35 @@ def resolve_overlaps(
                 }
             )
             continue
+        ma_, mb_ = meta.get(argn[a_]), meta.get(argn[b_])
+        if (
+            rc.kink_miter_deg > 0
+            and ma_
+            and mb_
+            and not (state is not None and state.is_vetoed("kink_miter", argn[a_], argn[b_]))
+        ):
+            try:
+                km = _kink_miter(kernel, shp, new_shp, a_, b_, ma_, mb_, float(rc.kink_miter_deg))
+            except Exception:  # noqa: BLE001 - no mitre: the overlap goes to one plate
+                km = None
+            if km is not None:
+                (new_shp[a_], dva), (new_shp[b_], dvb), info = km
+                miters.append((a_, b_, info["plane"], info["flips"]))
+                ovcut.append(
+                    {
+                        "kind": "kink_miter",
+                        "bodies": [short_name(argn[a_]), short_name(argn[b_])],
+                        "volume_delta": dva,
+                        "volume_deltas": {short_name(argn[a_]): dva, short_name(argn[b_]): dvb},
+                        "max_move": None,
+                        "locator": info["locator"],
+                        "why": (
+                            f"kink overlap {expect[(a_, b_)]:.3e} m3 divided at the mitre plane (outer line to inner "
+                            f"line): the ends lean {info['tilts'][0]:.1f} and {info['tilts'][1]:.1f} deg"
+                        ),
+                    }
+                )
+                continue
         try:
             cut_ = bk.boolean(BoolOpEnum.DIFFERENCE, new_shp[l_], shp[w])
             rem_ = v0_ - float(bk.volume(cut_))
@@ -259,6 +454,27 @@ def resolve_overlaps(
                         "status": "failed",
                         "bodies": [short_name(argn[l_]), short_name(argn[w])],
                         "why": str(exc)[:120],
+                    }
+                )
+    for a_, b_, (p0_, m_), flips_ in miters:  # (a plate's end beyond its mitre plane where no partner lies)
+        for i_, o_, far_ in ((a_, b_, "b"), (b_, a_, "a")):
+            try:
+                moved = _miter_end(kernel, new_shp, i_, p0_, m_, flips_[far_], meta[argn[o_]])
+            except Exception:  # noqa: BLE001 - the end stays as it is
+                moved = []
+            for j_, vol_ in moved:
+                ovcut.append(
+                    {
+                        "kind": "kink_miter",
+                        "bodies": [short_name(argn[i_]), short_name(argn[j_])],
+                        "volume_delta": -vol_,
+                        "volume_deltas": {short_name(argn[i_]): -vol_, short_name(argn[j_]): vol_},
+                        "max_move": None,
+                        "locator": [float(x) for x in p0_],
+                        "why": (
+                            f"end of {short_name(argn[i_])} beyond its mitre plane with {short_name(argn[o_])} "
+                            f"({vol_ * 1e6:.4f} cm3) given to {short_name(argn[j_])}: the end is one plane"
+                        ),
                     }
                 )
     out_shp, out_argn = [], []

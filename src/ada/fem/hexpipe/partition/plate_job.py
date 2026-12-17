@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..geom.facade import Kernel
+from .rules.cap_plan import cap_plan_cuts
 from .rules.journal import extend_cuts, user_plane_cuts
 from .rules.mesher_loop import mesher_loop
 from .rules.mirror import apply_mirror_cuts
@@ -81,13 +82,15 @@ def _sweep_phase(kernel, state, job: PlateJob, st: dict, cfg) -> None:
         apply_mirror_cuts(kernel, state, job.body, job.mirror_cuts, st, pc)
     if not job.mirror_only and d is not None:
         if not job.solid_levels:  # (a layered solid along its level axis: the mesher's cuts only)
+            if pc.cap_plan:
+                cap_plan_cuts(kernel, state, job.body, d, st, pc)
             sweep_loop(kernel, state, job.body, d, st, job.tol, pc, job.removed, job.opt_budget)
         mesher_loop(kernel, state, job.body, d, st, cfg, job.removed, job.opt_budget)
     if len(state.ids()) >= 2:
         from ..conform.slivers import merge_wafer_cells
 
         merge_wafer_cells(kernel, state, job.body, d, cfg, st)
-    for k in ("refine", "mirror"):
+    for k in ("refine", "mirror", "cap_plan"):
         if st.get(k):
             ss = st.setdefault("sweep_loop", {"cuts": 0, "tried": 0, "thin_rejects": 0})
             ss["cuts"] = ss.get("cuts", 0) + st[k]["cuts"]
