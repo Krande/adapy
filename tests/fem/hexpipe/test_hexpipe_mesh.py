@@ -521,3 +521,22 @@ def test_cap_polish_moves_inner_nodes_only_and_splits_nothing():
     assert out == elems and nsplit == 0 and moved == {4}
     assert all(np.array_equal(pts[n], before[n]) for n in fixed)
     assert worst(pts) > max(q0, 0.75) - 1e-9 and q0 < 0.5
+
+
+def test_seed_edges_tied_to_the_other_chain():
+    """A side face whose top chain holds an edge that the bottom chain follows through two other
+    cells: raising that edge raises both chains alike, so it is not the one to close their gap.
+
+    Edges: 0 = 1 + 2 (a side face of one neighbour), 1 = 3 and 0 = 4 (the two side faces of a cell
+    swept across), and the face in question, 5 + 6 + 3 against 4 + 7. Its gap must go to 5 or 6."""
+    from ada.fem.hexpipe.mesh.sweep_mesher import _tied_edges
+
+    chains = [([0], [1, 2]), ([1], [3]), ([0], [4]), ([5, 6, 3], [4, 7])]
+    assert _tied_edges(chains, []) == {3}
+    # without the cell swept across, nothing ties edge 3 to the other chain
+    assert _tied_edges([chains[0], chains[3]], []) == set()
+    # a chain all of whose edges are tied keeps them all (there is no other edge to raise)
+    assert _tied_edges(chains[:3] + [([9], [3]), ([3, 9], [4, 7])], []) == set()
+    # rails: all of a cell's rails carry the same count, so a single-edge rail follows the others
+    assert _tied_edges([([8, 9], [10, 11])], [[[8], [12]]]) == set()
+    assert _tied_edges([([8, 9], [10, 11]), ([12], [10])], [[[8], [12]]]) == {8, 10}

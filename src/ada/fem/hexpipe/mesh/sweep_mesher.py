@@ -26,6 +26,8 @@ from .quality import _EDGES, _FACES, scaled_jacobian
 
 DENSE_MAX = 1500  # inner nodes up to which the Laplace system is solved densely
 SEED_ROUNDS = 80  # balancing rounds before the cells that keep raising counts are dropped
+TIED_REACH = 400  # edges followed from one edge when looking for a count tied to the other chain
+TIED_LIFT = 0.01  # the lift priority of an edge whose count is tied to the chain it should catch up with
 
 
 def _min_weight_bijection(cost: np.ndarray) -> list[tuple[int, int]]:
@@ -610,6 +612,59 @@ def _hot_scc_culprits(links, hot_edges):
     return []
 
 
+def _tied_edges(chains: list, rails: list) -> set:
+    """The edges that cannot close the gap of a chain pair they are in. ``chains``: the pairs
+    ``(a, b)`` of edge chains that must carry the same count; ``rails``: per cell its rails, all with
+    the same count.
+
+    Counts are only ever raised. Raising an edge raises every chain it is in, and where the chain's
+    partner is a single edge, that edge follows with the same amount. An edge of ``a`` whose raise
+    arrives, through other pairs, at an edge of ``b`` raises both sides of ``(a, b)`` alike: the gap
+    stays, and each balancing round adds one interval until another edge of ``a`` becomes the
+    coarser one. Such an edge is returned when its chain has another edge that can take the raise."""
+    follow: dict = defaultdict(list)  # edge -> (edge that follows it, the pair that says so)
+    for c, (a, b) in enumerate(chains):
+        for x, y in ((a, b), (b, a)):
+            if len(y) == 1:
+                for e in x:
+                    if e != y[0]:
+                        follow[e].append((y[0], c))
+    for k, rs in enumerate(rails):
+        single = [r[0] for r in rs if len(r) == 1]
+        if not single:
+            continue
+        for r in rs:
+            for e in r:
+                if e != single[0]:
+                    follow[e].append((single[0], -1 - k))
+        for s0, s1 in zip(single, single[1:] + single[:1]):
+            if s0 != s1:
+                follow[s0].append((s1, -1 - k))
+
+    def reaches(e: int, goal: set, skip: int) -> bool:
+        seen, stack = {e}, [e]
+        while stack and len(seen) < TIED_REACH:
+            for y, c in follow.get(stack.pop(), ()):
+                if c == skip or y in seen:
+                    continue
+                if y in goal:
+                    return True
+                seen.add(y)
+                stack.append(y)
+        return False
+
+    tied: set = set()
+    for c, (a, b) in enumerate(chains):
+        for x, y in ((a, b), (b, a)):
+            if len(x) < 2:
+                continue
+            goal = set(y) - set(x)
+            hit = [e for e in x if e not in goal and e in follow and reaches(e, goal, c)]
+            if len(hit) < len(set(x)):
+                tied.update(hit)
+    return tied
+
+
 class Mesher:
     """The mesher of one virtual topology ``vt``: ``cells`` {cell: an object with ``id`` and
     ``volume``}, ``tps`` {cell: its TopoPrism}, ``opts`` a :class:`~ada.fem.hexpipe.config.MeshConfig`.
@@ -745,8 +800,19 @@ class Mesher:
                 n = max(n, 8 if vt.ve_a[e] == vt.ve_b[e] else 2)
             base[e] = n
 
+        # an edge whose count is tied to the chain it would have to catch up with is the last to be raised
+        chains, rails_of = [], []
+        for v, tp in self.tps.items():
+            rails_of.append([list(r) for r in tp.rails])
+            for r1, r2 in list(tp.rail_pairs) + list(tp.inner_pairs) + list(self.extra_pairs.get(v, ())):
+                chains.append((list(r1), list(r2)))
+            for ch in tp.sides.values():
+                chains.append(([e for e, _ in ch[0]], [e for e, _ in ch[2]]))
+        self.seed_tied = _tied_edges(chains, rails_of)
         lift_len = [
-            (0.01 if (e in cusp_flanks or e in cusp_straight) else 1.0) * float(vt.ve_len[e])
+            (0.01 if (e in cusp_flanks or e in cusp_straight) else 1.0)
+            * (TIED_LIFT if e in self.seed_tied else 1.0)
+            * float(vt.ve_len[e])
             for e in range(len(vt.ve_a))
         ]
 
@@ -1761,6 +1827,7 @@ class Mesher:
             gmsh.option.setNumber("Mesh.MeshSizeMin", 0)
             gmsh.option.setNumber("Mesh.Algorithm", var_[0])
             gmsh.option.setNumber("Mesh.RecombinationAlgorithm", 1 if n_bseg > 800 else var_[1])
+            gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", int(bool(self.opts.cap_size_from_boundary)))
             gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
             gmsh.option.setNumber("Mesh.MeshOnlyVisible", 0)
             gmsh.option.setNumber("Mesh.Smoothing", int(bool(self.opts.cap_smoothing)))
