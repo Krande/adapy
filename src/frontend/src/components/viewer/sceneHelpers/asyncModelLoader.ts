@@ -5,7 +5,9 @@ import {GLTF, GLTFLoader} from "three/examples/jsm/loaders/GLTFLoader";
 // (vendored meshoptimizer 1.1) emits the v1 vertex codec by default, which the
 // 0.18 decoder rejects with "malformed buffer". The 1.1 decoder reads both v0/v1.
 import {MeshoptDecoder} from "meshoptimizer";
+import {LoaderUtils} from "three";
 import {dracoLoader} from "./dracoDecoder";
+import {takePrefetchedModel} from "@/utils/scene/modelPrefetch";
 import {useConversionStore} from "@/state/conversionStore";
 import type {LoadMetricsRecorder} from "@/utils/scene/loadMetrics";
 
@@ -100,7 +102,7 @@ export function loadGLTF(
   // next stage), not once per chunk the network delivers: each telling re-renders it.
   let shown = "";
 
-  return new Promise((resolve, reject) => {
+  const download = () => new Promise<GLTF>((resolve, reject) => {
     loader.load(
       modelUrl,
       (gltf) => {
@@ -139,4 +141,24 @@ export function loadGLTF(
       },
     );
   });
+
+  // Downloaded ahead of this load's turn (a bulk load, utils/scene/modelPrefetch.ts): the bytes are
+  // here, so only the parse is left. Nothing downloaded ahead, or a download that failed: the
+  // loader fetches the URL itself, as before.
+  return (async () => {
+    const buffer = await takePrefetchedModel(modelUrl);
+    if (!buffer) return await download();
+    try {
+      metrics?.markDownloadDone();
+      set("running", 1, `Processing ${name}…`);
+      // The path relative resources resolve against, as `loader.load` derives it from the URL.
+      const gltf = await loader.parseAsync(buffer, LoaderUtils.extractUrlBase(modelUrl));
+      metrics?.markParseDone();
+      useConversionStore.getState().clearJob(LOAD_KEY);
+      return gltf;
+    } catch (err) {
+      set("error", 0, "Load failed", String(err));
+      throw err;
+    }
+  })();
 }

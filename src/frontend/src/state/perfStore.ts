@@ -39,6 +39,10 @@ export interface PerfState {
     // and no WebGLRenderer constructed for the main viewport at all (read at construction: reload
     // required, like `antialias`). Implies the three above. If WebGPU fails, WebGL is started then.
     adacppNoWebGL: boolean;
+    // The three.js-free viewport draws each model's feature edges (boundaries and folds over 30 degrees)
+    // as a line overlay. The renderer draws every edge segment every frame, hidden or not, so on a scene
+    // of tens of millions of triangles the edges cost more than the faces. Read when a model is loaded.
+    nativeFeatureEdges: boolean;
 
     // FEA material gating ----------------------------------------------------
     materialMode: MaterialMode;
@@ -102,6 +106,7 @@ export interface PerfState {
     setAdacppPointPick: (v: boolean) => void;
     setAdacppCapture: (v: boolean) => void;
     setAdacppNoWebGL: (v: boolean) => void;
+    setNativeFeatureEdges: (v: boolean) => void;
     setMaterialMode: (v: MaterialMode) => void;
     setSolidsBackfaceCull: (v: boolean) => void;
     setSolidsSmoothShading: (v: boolean) => void;
@@ -142,6 +147,7 @@ export const usePerfStore = create<PerfState>()(
             adacppPointPick: false,
             adacppCapture: false,
             adacppNoWebGL: false,
+            nativeFeatureEdges: true,
 
             materialMode: "standard",
             solidsBackfaceCull: false,
@@ -171,6 +177,7 @@ export const usePerfStore = create<PerfState>()(
             setAdacppPointPick: (v) => set({adacppPointPick: v}),
             setAdacppCapture: (v) => set({adacppCapture: v}),
             setAdacppNoWebGL: (v) => set({adacppNoWebGL: v}),
+            setNativeFeatureEdges: (v) => set({nativeFeatureEdges: v}),
             setMaterialMode: (v) => set({materialMode: v}),
             setSolidsBackfaceCull: (v) => set({solidsBackfaceCull: v}),
             setSolidsSmoothShading: (v) => set({solidsSmoothShading: v}),

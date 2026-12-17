@@ -3,6 +3,8 @@
 // this module: the loader and the options panel read it without pulling the viewport's chunk in.
 import {create} from "zustand";
 
+import {takePrefetchedModel} from "@/utils/scene/modelPrefetch";
+
 export type NativeViewportState = "off" | "starting" | "active" | "failed";
 
 export interface NativeModel {
@@ -90,9 +92,14 @@ export async function showInNativeViewport(
     translate?: boolean,
     isAbandoned?: () => boolean,
 ): Promise<void> {
-    const response = await fetch(url, requestHeaders ? {headers: requestHeaders} : undefined);
-    if (!response.ok) throw new Error(`loading the model failed: ${response.status} ${response.statusText}`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
+    // Downloaded ahead of its turn by a bulk load (utils/scene/modelPrefetch.ts), else fetched now.
+    let buffer = await takePrefetchedModel(url);
+    if (!buffer) {
+        const response = await fetch(url, requestHeaders ? {headers: requestHeaders} : undefined);
+        if (!response.ok) throw new Error(`loading the model failed: ${response.status} ${response.statusText}`);
+        buffer = await response.arrayBuffer();
+    }
+    const bytes = new Uint8Array(buffer);
     if (isAbandoned?.()) return;
     useNativeViewport.setState({model: {bytes, sourceName, displayName, placement, posable, keepCamera, translate, seq: ++seq}});
 }

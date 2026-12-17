@@ -500,7 +500,7 @@ export class NativeScene {
             // The file's visual effects ("ada_effects" in its scene extras), where the module draws
             // them. Their look (tone mapping, bloom, environment) stays the viewer's setting.
             const effects = this.drawsEffects;
-            const featureEdgeAngleDeg = options.featureEdgeAngleDeg ?? FEATURE_EDGE_ANGLE_DEG;
+            const featureEdgeAngleDeg = options.featureEdgeAngleDeg ?? (usePerfStore.getState().nativeFeatureEdges ? FEATURE_EDGE_ANGLE_DEG : 0);
             loaded = this.renderer.loadGlb(p, file.byteLength, {featureEdgeAngleDeg, lineColor: EDGE_COLOR, sectionCaps: true, offset, animations, effects});
         } finally {
             this.module._free(p);

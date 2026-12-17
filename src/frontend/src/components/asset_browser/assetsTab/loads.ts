@@ -8,6 +8,8 @@ import type { AssetView } from "@/assets/assetView";
 import { assetSourceName, LoadCancelled, loadPrepared, NothingToDraw, parseDeliveryClaim, prepareNode, type PreparedNode } from "@/assets/delivery";
 import { rowFacts, type RowBadge } from "@/assets/rowFacts";
 import { beginBulkLoad, endBulkLoad } from "@/utils/scene/loadingView";
+import { dropPrefetchedModels, prefetchModel } from "@/utils/scene/modelPrefetch";
+import { authHeader } from "@/services/api/client";
 import type { TreeNodeData } from "@/components/tree_view/CustomNode";
 import { makePluginContextStandalone } from "@/plugins";
 import { assetsApi } from "@/services/api/assets";
@@ -426,11 +428,29 @@ async function loadEach(scope: string, collection: string, controls: readonly As
         return;
     }
     const session = beginBulkLoad(scope, `assets:${collection}`);
+    // A node is "prepared" once its model's bytes are HERE, not once its URL is known: the models
+    // go into the scene one at a time, and a download that only started at a model's turn left the
+    // network idle while the model before it was parsed (utils/scene/modelPrefetch.ts). The window
+    // below therefore also bounds how many downloads run, and how many models' bytes are held.
+    const ahead = new Set<string>();
+    const downloaded = controls.map(
+        (control): AssetLoadControl => ({
+            ...control,
+            prepare: async (o) => {
+                const p = await control.prepare(o);
+                ahead.add(p.url);
+                await prefetchModel(p.url, {headers: p.headers ?? (p.viaBlobRoute ? authHeader() : undefined), signal: o?.signal});
+                return p;
+            },
+        }),
+    );
     try {
         // Prepared side by side, as many as the build workers can take, and put into the scene
         // one at a time in the order they are ready (bulkLoad.ts).
-        await loadAsPrepared<PreparedNode, AssetLoadControl, Operation>(controls, op, prepareWindow());
+        await loadAsPrepared<PreparedNode, AssetLoadControl, Operation>(downloaded, op, prepareWindow());
     } finally {
+        // Cancelled part-way, or a node already in the scene: bytes nobody loaded are let go.
+        dropPrefetchedModels(ahead);
         endBulkLoad(session);
     }
 }
