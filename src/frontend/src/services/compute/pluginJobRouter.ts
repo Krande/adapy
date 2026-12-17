@@ -26,6 +26,7 @@ import {
   throwIfCancelled,
 } from "./browserJobs";
 import { engineOrder, type ExecEngine } from "./executionPolicy";
+import { engineLabel } from "./executionPolicyModel";
 
 let browserPluginRuns = 0;
 import { localArtefactStore, type LocalArtefactStore } from "./localArtefactStore";
@@ -181,7 +182,27 @@ export async function dispatchPluginJob(params: {
   };
 
   if (decision.target === "worker") {
-    return toWorker(decision.explicit === true);
+    // An OWN worker's order puts the worker first, but its installed Python runs only the plugins
+    // it has imported, whatever a baked Pyodide wheel lets the browser run, and there is no cheap
+    // way to ask up front. So when the ORDER chose the worker (never the user's own "Run on
+    // Worker", whose failure is theirs to see), the browser could run it and the policy lists
+    // Pyodide after the worker, a failed submission is retried once in the browser. A shared
+    // pool's order is the admin's to set: its failures are not second-guessed.
+    const workerScope = runtime.workerScope();
+    const pyodideNext = order.slice(order.indexOf("worker") + 1).includes("pyodide");
+    const retryInBrowser = workerScope === "own" && !params.preferWorker && wasmCapable && pyodideNext;
+    if (!retryInBrowser) return toWorker(decision.explicit === true);
+    try {
+      return await toWorker(decision.explicit === true);
+    } catch (err) {
+      if ((err as { name?: string })?.name === "AbortError") throw err;
+      const reason = err instanceof Error ? err.message : String(err);
+      (params.onLog ?? ((m: string) => console.info(m)))(
+        `[execution] plugin_job ${params.pluginId}: ${engineLabel("worker", { workerScope })} failed (${reason}); trying ${engineLabel("pyodide", { workerScope })}`,
+      );
+      // On to the browser run below, with its own cleanup; its failure goes no further (the
+      // worker is not after Pyodide in this order).
+    }
   }
 
   const token = getAccessToken();
@@ -233,7 +254,7 @@ export async function dispatchPluginJob(params: {
     if (!canUseWorker(params.workerAccess, params.capability)) throw err;
     const reason = err instanceof Error ? err.message : String(err);
     (params.onLog ?? ((m: string) => console.info(m)))(
-      `[execution] plugin_job ${params.pluginId}: Pyodide failed (${reason}); trying Server worker`,
+      `[execution] plugin_job ${params.pluginId}: Pyodide failed (${reason}); trying ${engineLabel("worker", { workerScope: runtime.workerScope() })}`,
     );
     return toWorker(true);
   } finally {

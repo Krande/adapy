@@ -197,6 +197,31 @@ test("About: the build, the API versions, the UI and the connection; the server'
   assert.equal(new Map(aboutRows({ ...baseAbout, adapyVersion: "", frontendSha: "", uniqueVersionId: "" })).get("Viewer"), "development build");
 });
 
+test("About: an own worker's runtime facts ('Running on'), never for a shared pool", () => {
+  const rest = { ...baseAbout, rest: true };
+  const localRuntime = {
+    python: { executable: "/opt/env/bin/python", prefix: "/opt/env" },
+    bundle: { name: "builtin", folder: "/opt/env/share/viewer" },
+    plugins: [
+      { name: "example-plugin-a", version: "1.2.3", editable: true },
+      { name: "example-plugin-b", version: "4.5.6", editable: false },
+    ],
+  };
+  const own = new Map(aboutRows({ ...rest, server: { workerScope: "own", localRuntime } }));
+  assert.equal(own.get("Running on"), "/opt/env/bin/python (Local Python)");
+  assert.equal(own.get("Viewer bundle"), "builtin (/opt/env/share/viewer)");
+  assert.equal(own.get("Plugin packages"), "example-plugin-a 1.2.3 (editable), example-plugin-b 4.5.6");
+  const bare = new Map(
+    aboutRows({ ...rest, server: { workerScope: "own", localRuntime: { ...localRuntime, bundle: { name: "builtin", folder: null }, plugins: [] } } }),
+  );
+  assert.equal(bare.get("Viewer bundle"), "builtin");
+  assert.equal(bare.get("Plugin packages"), "none installed");
+  // A shared pool: no runtime rows, even if a server sent the block anyway.
+  const shared = new Map(aboutRows({ ...rest, server: { workerScope: "shared", localRuntime } }));
+  assert.equal(shared.has("Running on"), false);
+  assert.equal(new Map(aboutRows({ ...rest, server: { workerScope: "own", localRuntime: null } })).has("Running on"), false);
+});
+
 test("About's markup: the rows and the documentation links, opened in a new tab", () => {
   const html = renderToStaticMarkup(React.createElement(AboutContent, { input: baseAbout }));
   assert.match(html, /<dt[^>]*>Viewer<\/dt><dd[^>]*>0\.135\.0 \(abc1234\)<\/dd>/);

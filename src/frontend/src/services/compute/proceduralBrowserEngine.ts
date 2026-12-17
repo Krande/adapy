@@ -57,6 +57,28 @@ export function bakedEngineWheel(manifest: PluginWheelsManifest, slug: string | 
   return Boolean(plugins[slug as string]?.register);
 }
 
+/** Whether an OWN worker (``workerScope === "own"``: the user's machine and its installed
+ * Python) can run engine `slug`, so that its worker-first order may try it before Pyodide.
+ *
+ * A "baked" `browserEngineRoute` says the BROWSER can run `slug` (a Pyodide wheel in this bundle
+ * registers it); it says nothing about the installed Python. Without a queue (`localJobs`) the
+ * worker is the server process itself, which runs only the default engine, a built-in, or an
+ * engine it registered itself (`origin: "local"`): an engine listed as `"db"` or `"worker"`, or
+ * not listed at all (only a baked wheel knows it), is not one it can import. Behind a queue the
+ * own worker's pool advertises what it runs, so any listed engine counts; an unlisted one still
+ * does not. A shared pool never asks: its order puts the browser first. */
+export function ownWorkerSupportsEngine(
+  slug: string | null | undefined,
+  engines: readonly ListedEngine[],
+  opts: {localJobs: boolean},
+): boolean {
+  if (isDefault(slug)) return true;
+  const listed = engines.find((e) => e.slug === slug);
+  if (!listed) return false;
+  if (listed.origin === "builtin" || listed.origin === "local") return true;
+  return !opts.localJobs;
+}
+
 /** Where the browser compiles this engine, or why it cannot. */
 export function browserEngineRoute(input: BrowserEngineInput): BrowserEngineRoute {
   const {slug, engines, manifest, lod} = input;
