@@ -201,6 +201,11 @@ export function acquireSharedRenderer(
     return pending;
 }
 
+/** The shared renderer's module when it is up, without starting it: to ask what this build can do. */
+export function sharedRendererModule(): AdacppModule | null {
+    return sharedActive?.module ?? null;
+}
+
 /** Mount `canvas` as `container`'s first child and start a renderer on the shared device. When
  *  `start` throws, removes `canvas` without destroying the shared device (other viewports may still
  *  be rendering on it). */

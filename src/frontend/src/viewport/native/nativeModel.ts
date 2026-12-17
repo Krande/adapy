@@ -4,6 +4,7 @@
 import {create} from "zustand";
 
 import {takePrefetchedModel} from "@/utils/scene/modelPrefetch";
+import {hasPreparedGlb, takePreparedGlb, type PreparedGlb} from "./glbPrepare";
 
 export type NativeViewportState = "off" | "starting" | "active" | "failed";
 
@@ -22,6 +23,9 @@ export interface NativeModel {
      *  model's own box. Takes over from `keepCamera` for that decision when given (see
      *  `nativeScene.load`'s `reuseOffset`); `keepCamera` is still the auto-fit decision. */
     translate?: boolean;
+    /** The file as a worker prepared it for the renderer (glbPrepare.ts), when a bulk load did:
+     *  handed over once, to the scene's load, and not kept here with the model. */
+    takePrepared?: () => PreparedGlb | null;
     /** Bumped per load, so the same file loaded again is still a change. */
     seq: number;
 }
@@ -100,6 +104,16 @@ export async function showInNativeViewport(
         buffer = await response.arrayBuffer();
     }
     const bytes = new Uint8Array(buffer);
+    // Prepared for the renderer ahead of its turn too (a bulk load, glbPrepare.ts): waited for when
+    // a worker is still at it, which leaves this thread free meanwhile.
+    let prepared = hasPreparedGlb(url) ? await takePreparedGlb(url) : null;
     if (isAbandoned?.()) return;
-    useNativeViewport.setState({model: {bytes, sourceName, displayName, placement, posable, keepCamera, translate, seq: ++seq}});
+    const takePrepared = prepared
+        ? () => {
+              const once = prepared;
+              prepared = null;
+              return once;
+          }
+        : undefined;
+    useNativeViewport.setState({model: {bytes, sourceName, displayName, placement, posable, keepCamera, translate, takePrepared, seq: ++seq}});
 }

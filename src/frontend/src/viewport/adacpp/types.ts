@@ -159,6 +159,10 @@ export interface WebRendererApi {
     render(): void;
     /** A GLB through adacpp's own reader (the one the offscreen posters use); its bytes at `bytes`. */
     loadGlb(bytes: number, length: number, opts: LoadGlbOptions): LoadedGlb;
+    /** Upload what `module.prepareGlb` answered (its bytes at `blob`, 8-byte aligned): the same
+     *  result as `loadGlb` of that file with those options. Throws for bytes that are not a prepared
+     *  GLB of this build. Absent on a module that predates it. */
+    loadPreparedGlb?(blob: number, length: number, opts: Pick<LoadGlbOptions, "effects" | "effectsLook">): LoadedGlb;
     addGeometry(
         topology: number,
         positions: number,
@@ -356,6 +360,13 @@ export interface AdacppModule {
     /** The box (min xyz, max xyz, double precision) of a GLB in the heap, without loading it; inverted
      *  when it draws nothing. Absent on a module that predates it. */
     glbBounds?(bytes: number, length: number, yUp: boolean): number[];
+    /** The half of `loadGlb` that needs no GPU device (read, feature edges, meshlets), for a module
+     *  instance in a Web Worker: a GLB in the heap as a blob `WebRenderer.loadPreparedGlb` uploads.
+     *  `opts` are `loadGlb`'s (`effects` is not read); the offset is baked into the vertices here.
+     *  The array owns a buffer of its own. Null when the file must go through `loadGlb` (it has
+     *  animations and `opts.animations` asks for them); throws as `loadGlb` for an unreadable file.
+     *  Absent on a module that predates it. */
+    prepareGlb?(bytes: number, length: number, opts: LoadGlbOptions): Uint8Array | null;
 }
 
 // The slice of the WebGPU DOM API this module touches. TypeScript's lib.dom does not ship WebGPU

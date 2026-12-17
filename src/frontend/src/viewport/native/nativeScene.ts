@@ -33,13 +33,12 @@ import {computeEdgeArrays} from "@/utils/mesh_select/edgeCore";
 import {boundingSphere, clipRangeFor, DEFAULT_VIEW, framePose, namedViewPose, ORTHO_FIT_BOX_MARGIN, ORTHO_FIT_MARGIN, orthoFramePose, selectionFramePose} from "@/viewport/api/cameraFrame";
 import {followProjection} from "@/state/projectionStore";
 import {loadClock, loadPhase} from "@/utils/scene/loadTimeline";
+import {FEATURE_EDGE_ANGLE_DEG, glbReadOptions, nativeFeatureEdgeAngle, type PreparedGlb} from "./glbPrepare";
 import {GROUND_GRID, groundGridLines} from "@/viewport/api/groundGrid";
-import {InstanceFlag, SegmentFlag, Topology, type AdacppModule, type AdacppStats, type CameraPoseInfo, type GpuDeviceLike, type LoadedGlbObjects, type RawPick, type WebRendererApi} from "@/viewport/adacpp/types";
+import {InstanceFlag, SegmentFlag, Topology, type AdacppModule, type AdacppStats, type CameraPoseInfo, type GpuDeviceLike, type LoadedGlb, type LoadedGlbObjects, type RawPick, type WebRendererApi} from "@/viewport/adacpp/types";
 
 /** The selection colour, as the three.js viewport has it. */
 const SELECTED = (0 | (0 << 8) | (255 << 16) | (255 << 24)) >>> 0;
-const FEATURE_EDGE_ANGLE_DEG = 30;
-const EDGE_COLOR: [number, number, number, number] = [0, 0, 0, 1];
 /** A press released within this many pixels of where it went down is a click, not a drag. */
 const TAP_SLOP_PX = 6;
 /** Two clicks this close in time and place are a double-click: as on the three.js viewport. */
@@ -453,11 +452,15 @@ export class NativeScene {
 
     /** Show a GLB, known to the rest of the viewer as `modelKey`: instead of what is on screen, or with
      *  `add` beside it (a model already loaded under that key is replaced). Objects are known by
-     *  `objectKey(modelKey, id)`. Throws when the GLB has nothing to draw. */
+     *  `objectKey(modelKey, id)`. Throws when the GLB has nothing to draw.
+     *
+     *  `prepared`: the same file as a worker prepared it (glbPrepare.ts). It is uploaded instead of
+     *  reading `bytes` when it was prepared with what this load reads the file with -- the offset
+     *  of the frame it joins, the feature-edge angle -- and is otherwise ignored. */
     load(
         bytes: Uint8Array,
         modelKey = "",
-        options: {add?: boolean; sourceName?: string; posable?: boolean; keepCamera?: boolean; translate?: boolean; featureEdgeAngleDeg?: number} = {},
+        options: {add?: boolean; sourceName?: string; posable?: boolean; keepCamera?: boolean; translate?: boolean; featureEdgeAngleDeg?: number; prepared?: PreparedGlb | null} = {},
     ): void {
         // A model whose nodes are placed from outside: every node is kept an instance of its own
         // (utils/glb/glbPosable.ts). What is read below is that file; `bytes` stays the caller's.
@@ -493,25 +496,31 @@ export class NativeScene {
         this.sceneExtras = "";
         this.extData = "";
         this.parsedExtras = null;
-        const p = this.module._malloc(file.byteLength);
-        this.module.HEAPU8.set(file, p >>> 0);
-        let loaded;
-        try {
-            const offset = this.place(p, file.byteLength, reuseFrame);
-            // A file with node animations keeps each moving node an instance of its own, which the
-            // renderer then places by time. Asked for only when the file names animations, so every
-            // other model is read exactly as before.
-            const animations = this.playsAnimations && (posable !== null || glbNamesAnimations(bytes));
-            // The file's visual effects ("ada_effects" in its scene extras), where the module draws
-            // them. Their look (tone mapping, bloom, environment) stays the viewer's setting.
-            const effects = this.drawsEffects;
-            const featureEdgeAngleDeg = options.featureEdgeAngleDeg ?? (usePerfStore.getState().nativeFeatureEdges ? FEATURE_EDGE_ANGLE_DEG : 0);
-            // The renderer's own share of a load (read, edges, upload): see utils/scene/loadTimeline.ts.
-            const began = loadClock();
-            loaded = this.renderer.loadGlb(p, file.byteLength, {featureEdgeAngleDeg, lineColor: EDGE_COLOR, sectionCaps: true, offset, animations, effects});
-            loadPhase("native:loadGlb", began, options.sourceName);
-        } finally {
-            this.module._free(p);
+        // A file with node animations keeps each moving node an instance of its own, which the
+        // renderer then places by time. Asked for only when the file names animations, so every
+        // other model is read exactly as before.
+        const animations = this.playsAnimations && (posable !== null || glbNamesAnimations(bytes));
+        // The file's visual effects ("ada_effects" in its scene extras), where the module draws
+        // them. Their look (tone mapping, bloom, environment) stays the viewer's setting.
+        const effects = this.drawsEffects;
+        const featureEdgeAngleDeg = options.featureEdgeAngleDeg ?? nativeFeatureEdgeAngle();
+        let loaded: LoadedGlb | null = null;
+        const prepared = options.prepared;
+        if (prepared && !animations && prepared.featureEdgeAngleDeg === featureEdgeAngleDeg && this.joinsFrameAt(reuseFrame, prepared.offset)) {
+            loaded = this.loadPrepared(prepared.blob, reuseFrame, effects, options.sourceName);
+        }
+        if (!loaded) {
+            const p = this.module._malloc(file.byteLength);
+            this.module.HEAPU8.set(file, p >>> 0);
+            try {
+                const offset = this.place(p, file.byteLength, reuseFrame);
+                // The renderer's own share of a load (read, edges, upload): see utils/scene/loadTimeline.ts.
+                const began = loadClock();
+                loaded = this.renderer.loadGlb(p, file.byteLength, {...glbReadOptions(featureEdgeAngleDeg, offset, animations), effects});
+                loadPhase("native:loadGlb", began, options.sourceName);
+            } finally {
+                this.module._free(p);
+            }
         }
         if (!loaded.geometries.length) {
             this.rebuild();
@@ -576,6 +585,37 @@ export class NativeScene {
         else {
             if (uncoloured) this.markStatesDirty();
             this.onChange?.();
+        }
+    }
+
+    /** Whether a load that joins the frame when `reuse` is placed at exactly `offset`: what a model
+     *  prepared ahead was prepared for. False while the load would establish a frame of its own. */
+    private joinsFrameAt(reuse: boolean, offset: readonly number[]): boolean {
+        const frame = useSceneFrameStore.getState();
+        const o = reuse || frame.pins.size > 0 ? frame.offset : null;
+        return !!o && o[0] === offset[0] && o[1] === offset[1] && o[2] === offset[2];
+    }
+
+    /** Upload a model prepared in a worker, in the frame it was prepared for (`joinsFrameAt`): no
+     *  read of the file on this thread, its bounds included. Null when the renderer does not take it
+     *  (an older module, a blob of another build): the caller then reads the file itself. */
+    private loadPrepared(blob: Uint8Array, reuse: boolean, effects: boolean, sourceName?: string): LoadedGlb | null {
+        if (typeof this.renderer.loadPreparedGlb !== "function") return null;
+        const began = loadClock();
+        const p = this.module._malloc(blob.byteLength);
+        if (!p) return null;
+        try {
+            this.module.HEAPU8.set(blob, p >>> 0);
+            const loaded = this.renderer.loadPreparedGlb(p, blob.byteLength, {effects}) ?? null;
+            // Joined, as a direct load joins it: the frame has content from here on.
+            if (loaded) this.place(0, 0, reuse);
+            return loaded;
+        } catch (err) {
+            console.warn("[adacpp-native] a prepared model was not taken, reading the file instead:", err);
+            return null;
+        } finally {
+            this.module._free(p);
+            loadPhase("native:loadPrepared", began, sourceName);
         }
     }
 

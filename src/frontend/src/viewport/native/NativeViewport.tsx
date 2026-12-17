@@ -178,7 +178,7 @@ const NativeViewport: React.FC = () => {
             const options = nativeLoadOptions(model, scene.objectCount > 0);
             const added = options.add;
             let t = loadClock();
-            scene.load(model.bytes, key, options);
+            scene.load(model.bytes, key, {...options, prepared: model.takePrepared?.()});
             loadPhase("native:scene", t, model.sourceName);
             t = loadClock();
             useNativeViewport.setState({loadError: null, objectCount: scene.objectCount});
