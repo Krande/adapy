@@ -1,6 +1,15 @@
 # CHANGELOG
 
 
+## v0.208.0 (2026-12-17)
+
+### Features
+
+- Own-worker scope with worker-first defaults, a local worker leg for every operation, and show() on
+  the local REST viewer ([#689](https://github.com/Krande/adapy/pull/689),
+  [`5a48cfa`](https://github.com/Krande/adapy/commit/5a48cfac0045bb513c924836a9fc4926296f8979))
+
+
 ## v0.207.2 (2026-12-17)
 
 ### Bug Fixes
