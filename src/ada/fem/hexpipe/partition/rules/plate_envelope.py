@@ -977,7 +977,7 @@ def apply_plate_envelope_cuts(
         beam_span = eq_q["thickness"] if eq_q is not None else q_thick
         if beam_axis is None and do_collars:
             beam_axis, beam_span = _infer_solid_axis(kernel, shs_q)
-        do_beam_perp = bool(beam_axis is not None and beam_span > 0.15 and do_collars and pc.plate_envelope_beam_perp)
+        do_beam_perp = bool(beam_axis is not None and beam_span > 0.15 and do_collars)
         if (
             not do_flat
             and not do_local_sec

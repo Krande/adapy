@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 04494ce183d7eb82516a61b48487ce9a2400bed7ff2d597294f738215c175271
-bundle-sha256 1cbfcb1de3c6ba179cbaf2ba45914cd2837d42ca342636b07665088a4a5a87e8
+inputs-sha256 6400da1922c2fd78d40b0cb920ed221a4c536d29fef5d733f6521085b500ad37
+bundle-sha256 d2b4be82085680bf72abd9d1fce1d777ca9680403372c0db5bb245285e502c97
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.5
 pin:ADACPP_RENDER_REF e4e732e13061a445932a4c5b902a1f8b98fc0b6e
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -682,7 +682,7 @@ src/frontend/src/globals.d.ts 40589b986f8a7e44df4260dd1f3f4b1e03a58fcc
 src/frontend/src/hooks/deepLinkCarry.ts 6c5fb83cd013f75061ac359218d982bcba81de56
 src/frontend/src/hooks/deepLinkParams.ts ab0c23d8f4035629a00dc9899ff1158cc8030d9a
 src/frontend/src/hooks/proceduralDeepLink.ts 61ebd4e552b7eff5df997e3130671c0db09bf9e1
-src/frontend/src/hooks/useBuildSidecars.ts cc89fe81e1ae26ca1e847be820926f587f726bc1
+src/frontend/src/hooks/useBuildSidecars.ts 3ba65b71fb68ea724a2ef06c5871fdee8bca6c9e
 src/frontend/src/hooks/useCompressionSweepPoll.ts 16f66e6e348dca9e5dd5dcba6c40d80e684b4d8b
 src/frontend/src/hooks/useConnectionBuilderBoot.ts 78bff819f10901b49723bf85129277b437da3c5e
 src/frontend/src/hooks/useElementLinks.ts a19e0fb6aa85d685e904c4925f28940fb76e9384

@@ -1,15 +1,6 @@
 # CHANGELOG
 
 
-## v0.207.1 (2026-12-17)
-
-### Bug Fixes
-
-- **hexpipe**: Sweep retry state, even cap seeds, ladder caps, fewer partition cells
-  ([#684](https://github.com/Krande/adapy/pull/684),
-  [`641c0cf`](https://github.com/Krande/adapy/commit/641c0cfd3e342c1871d423455fc26d84176f1fc3))
-
-
 ## v0.207.0 (2026-12-16)
 
 ### Features

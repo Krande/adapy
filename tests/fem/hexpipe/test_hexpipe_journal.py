@@ -303,18 +303,3 @@ def test_dir_store_and_latest_feedback(tmp_path):
         {"upsert": [{"match": "name", "value": "bracket", "reason": "not meshed"}]}, user="tester"
     )
     assert [e["value"] for e in out["entries"]] == ["bracket"]
-
-
-def test_plane_cut_of_the_journal_reaches_the_partition():
-    from ada.fem.hexpipe.pipeline import _plane_cuts_from_plan
-
-    op = {
-        "id": "pc",
-        "op": "partition_cells_by_plane",
-        "params": {"point": [0.0, 0.0, 1.0], "normal": [0.0, 0.0, 1.0], "cells": [[0.1, 0.1, 1.0]]},
-    }
-    three = dict(op, id="p3", params=dict(op["params"], points=[[0, 0, 1], [1, 0, 1], [0, 1, 1]]))
-    cuts = _plane_cuts_from_plan(jr.apply_journal([("j", [op, three])]))
-    assert [c["feature"] for c in cuts] == ["pc", "p3"]
-    assert cuts[0]["point"] == [0.0, 0.0, 1.0] and cuts[0]["points"] is None and cuts[0]["cells"] == [[0.1, 0.1, 1.0]]
-    assert cuts[1]["points"] == [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]]
