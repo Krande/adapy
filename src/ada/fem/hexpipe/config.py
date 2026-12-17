@@ -338,6 +338,14 @@ class MeshConfig:
     order: int = _f(2, None, "2: second order (hex20 / wedge15, serendipity); 1: linear")
     surface_algorithm: int = _f(6, None, "gmsh Mesh.Algorithm of the free cap meshes")
     recombine_algorithm: int = _f(2, None, "gmsh Mesh.RecombinationAlgorithm of the free cap meshes")
+    cap_size_from_boundary: bool = _f(
+        True,
+        None,
+        "A free cap mesh takes its inner element size from the seeds on its boundary (gmsh "
+        "Mesh.MeshSizeExtendFromBoundary). Off: the inside of a cap is meshed at the cell's size whatever its "
+        "boundary carries, which gives fewer elements in a large cap with many short edges and a faster change "
+        "of size next to them.",
+    )
     threads: int = _f(1, None, "gmsh threads")
     interface_check: typing.Literal["geometric", "shared_face"] = _f(
         "geometric",

@@ -138,7 +138,10 @@ edges the other cap has too (equal caps, at most 8 faces) or does not touch (the
 face). The cuts are the base's edges between two pieces. The base with fewer pieces is taken, then
 the one with shorter cuts. The rule cuts with one rectangle per edge through the cell's height and
 takes the plan only when a trial split gives the planned pieces; a twin plans its own cell (the
-rectangles are not mirrored). A planned piece with one face on a cap that still does not sweep is
+rectangles are not mirrored). The plan does not depend on the order or the orientation of the faces
+(a group over the face limit is divided starting from the faces far from the cap's centre, or from
+those with the shortest outline, whichever gives fewer parts), so the two cells of a mirrored pair
+get plans that mirror each other. A planned piece with one face on a cap that still does not sweep is
 held back by a side face: the sweep loop leaves it to the mesher loop.
 A side-face cut of the mesher loop is a plane along the sweep direction through a vertex of the
 refused side face. Where an oblique line crosses the side face, that vertex lies on one cap while
@@ -217,7 +220,15 @@ Each cell is read with the `MESHER` sweep rule (`classify.topo_sweep`, the virtu
 `MeshConfig.vt`), its edges are seeded so that every side face balances, and the side faces are
 structured before any cap is meshed. A swept cell's source cap is meshed free by gmsh
 (`surface_algorithm`, `recombine_algorithm`) and swept layer by layer to the target cap; a cap a
-neighbour has meshed already is reused node for node. A cell whose swept elements fail the quality
+neighbour has meshed already is reused node for node. With `cap_size_from_boundary` (on by default)
+the inside of a free cap takes its element size from the seeds on its boundary; off, it is meshed at
+the cell's size, which gives fewer elements in a large cap with many short edges.
+
+The seed counts are only ever raised: a chain with fewer intervals than its partner gets more, on
+the edge with the longest intervals. An edge whose count is tied to the partner chain is left for
+last (`sweep_mesher._tied_edges`): where raising an edge raises, through the equalities of other
+cells, an edge of the partner by the same amount, the gap stays and every balancing round would add
+one more interval to it. A cell whose swept elements fail the quality
 gate (`min_scaled_jacobian`, `max_aspect_ratio`) is tried again from the other cap and then, with
 `cell_retry`, with the cap's bad elements repaired, another algorithm and a triangle cap
 (`cell_retry_tri`). The retries of a cell follow that cell's own attempts only: a sharp cap corner
