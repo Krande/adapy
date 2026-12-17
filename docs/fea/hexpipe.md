@@ -122,6 +122,12 @@ The rules, in the order a sweep job runs them (`partition.rules`):
 | `mesher_loop` | the cells the mesher's own classification refuses: side-face islands and steps, unmatched cap imprints, sharp cap corners | `side_*`, `cap_*`, `MeshConfig` sizes |
 | `journal` | the journal's `extend_face` planes and `partition_cells_by_plane` cuts (phase `"journal"`) | `extend_min` |
 
+Before the sweep rounds the `plate_envelope` phase cuts a body along the front and back planes of
+the plates that land on it (`plate_envelope_*`: thickness transitions, collars, enclosing flats).
+Its cross cuts of thick extruded solids (`plate_envelope_beam_perp`) are off by default: they slice
+the whole solid at every landing plate, whether or not a cell needs it, and the sweep and mesher
+loops cut only the cells that do.
+
 Each cut is recorded in `stats["cuts"]` with its plane, the points of its section pieces (where a
 mirror twin finds its cells) and a stable algorithm id in the `algorithm` field
 (`partition.split.ALGORITHMS`, e.g. `partition.sweep_loop.arc_vertex`,
@@ -192,7 +198,45 @@ structured before any cap is meshed. A swept cell's source cap is meshed free by
 neighbour has meshed already is reused node for node. A cell whose swept elements fail the quality
 gate (`min_scaled_jacobian`, `max_aspect_ratio`) is tried again from the other cap and then, with
 `cell_retry`, with the cap's bad elements repaired, another algorithm and a triangle cap
-(`cell_retry_tri`).
+(`cell_retry_tri`). The retries of a cell follow that cell's own attempts only: a sharp cap corner
+found on an earlier cell does not send a later cell to the triangle cap.
+
+A cap has an all-quad mesh only when its boundary has an even number of intervals. After the seed
+counts are balanced, `MeshConfig.even_caps` raises single chains by one interval (and the chains
+the sweep ties to them: rails, storeys, bottom and top of a side face) wherever that leaves fewer
+caps with an odd count; caps of `even_caps_min` intervals or fewer are not targets, and one change
+adds at most `even_caps_max_added` intervals. The outcome is `stats["cap_parity"]` (`odd_before`,
+`raised`, `intervals_added`, `odd_after`, `odd_large_after`). Caps left odd keep a few triangles
+(wedge columns).
+
+The nodes of an edge sit at equal steps unless the edge faces, across a side face, a chain of
+several edges: a cell met by other cells on one cap only. The single edge then takes the positions
+of the chain's nodes, slid onto it along the sweep direction (seed breakpoints), so the columns of
+the side face run along the sweep and the cap of the single edge gets the shapes of the cap across.
+A single edge facing a single edge with breakpoints takes them too, which carries them through a
+stack of cells. This holds for straight and curved edges; a closed edge keeps its equal steps.
+
+Where two consecutive edges of a cap's outline leave their common vertex nearly along each other (an
+arc tangent to a line, a taper), the cap between them is a sliver, and its elements are good only
+when the nodes of the two sides face each other. For as long as the sides stay within
+`MeshConfig.cusp_align` element sizes (0: off), nodes are moved across from the other side's
+vertices first, then the side with fewer nodes takes the positions across from the other side's
+nodes. No node moves further than half its interval, the seed counts stay as they are, and edges
+that have breakpoints already keep them. `Mesher.cusp_info` counts the cusps, edges and nodes.
+A narrow free cap has no room for inner nodes (`ladder_caps_width`: twice its area over its
+perimeter, in boundary intervals), and gmsh's mesh of one is a row of skewed quads. Such a cap is
+meshed as a ladder (`MeshConfig.ladder_caps`): rungs from one side to the other, placed by dynamic
+programming over the boundary nodes (a quad on a rung, a triangle where one side has a node more, a
+quad around a corner), the sum of the elements' corner defects the least. The ladder is taken as it
+is when its smallest corner sine reaches `ladder_caps_q`; otherwise gmsh meshes the cap as well and
+the mesh with fewer corners under 45 degrees is kept. Costs are integers and ties go by position,
+so two congruent caps get the same mesh.
+
+Every free cap is then polished (`MeshConfig.cap_polish_q`, 0: off): the inner nodes of the elements
+whose worst corner sine is below that value are moved by a pattern search that only ever raises the
+worst corner of the elements on the node, and never stretches an element beyond 2.5 (or what it
+already was). Boundary nodes and the elements themselves stay as they are, so the neighbours'
+meshes are not affected.
 
 gmsh's free cap mesh depends on how the cap is handed to it: the order in which the curves are
 made, their sense, where each loop starts and the plane's origin. These all follow the geometry,
