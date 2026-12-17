@@ -117,15 +117,15 @@ test("the REST transport is unaffected by the read-only gate", async () => {
   const { RESTProceduralModelCapability } = await import(
     "@/services/capabilities/rest_capabilities"
   );
-  const { WSProceduralModelCapability } = await import(
-    "@/services/capabilities/ws_capabilities"
+  const { embeddedProceduralModelCapability } = await import(
+    "@/services/capabilities/embedded_capabilities"
   );
 
   // isReadOnly(s) === !s.active || !capabilities.procedural.canEdit
   const isReadOnly = (active: unknown | null, canEdit: boolean) => !active || !canEdit;
 
   const rest = new RESTProceduralModelCapability();
-  const ws = new WSProceduralModelCapability();
+  const ws = embeddedProceduralModelCapability();
 
   assert.equal(
     isReadOnly({ modelId: "m" }, rest.canEdit),
@@ -135,7 +135,7 @@ test("the REST transport is unaffected by the read-only gate", async () => {
   assert.equal(
     isReadOnly(null, ws.canEdit),
     true,
-    "an embedded doc over the websocket is read-only until a save verb exists",
+    "an embedded doc on the static page is read-only",
   );
   // The seam is what flips: when a save verb lands over the websocket, canEdit
   // becomes true and every control gated on this returns, with no panel change.

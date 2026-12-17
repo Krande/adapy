@@ -13,7 +13,6 @@ import { TargetType } from "@/flatbuffers/commands/target-type";
 import { Message } from "@/flatbuffers/wsock/message";
 import { viewerSocketUrl } from "@/services/api/viewerControl";
 import type { ViewerControlDeps } from "@/services/viewerControl/commands";
-import { answerDesktopCommand, EXTERNAL_CONTROLS_OFF } from "@/services/viewerControl/desktop";
 import { startViewerSocket, type SocketLike } from "@/services/viewerControl/socket";
 import { parseBytes } from "@/services/viewerControl/wire";
 import type { ViewportApi } from "@/viewport/api/viewportApi";
@@ -154,31 +153,6 @@ test("the hosted viewer's socket: a ticket, the socket, state on open, and each 
 
   stop();
   assert.equal(sockets[1].closed, 1000);
-});
-
-test("the desktop viewer answers a relayed command to the client that sent it -- or refuses it while off", async () => {
-  const d = deps();
-  const sent: Message[] = [];
-  const io = (enabled: boolean) => ({
-    enabled: () => enabled,
-    deps: async () => d.deps,
-    send: async (bytes: Uint8Array) => void sent.push(parseBytes(bytes.slice())),
-    instanceId: () => 42,
-  });
-  const message = parseBytes(commandBytes("c9", { command: { action: "camera", fit: "all" } }, 7));
-  await answerDesktopCommand(message, io(true));
-  await answerDesktopCommand(message, io(false));
-  const [ok, refused] = sent;
-  for (const m of [ok, refused]) {
-    assert.equal(m.commandType(), CommandType.VIEWER_ANSWER);
-    assert.equal(m.requestId(), "c9");
-    assert.equal(m.targetGroup(), TargetType.LOCAL);
-    assert.equal(m.targetId(), 7, "back to the local client that sent it");
-    assert.equal(m.instanceId(), 42);
-  }
-  assert.equal(JSON.parse(ok.payloadJson()!).ok, true);
-  assert.deepEqual(JSON.parse(refused.payloadJson()!), { ok: false, error: EXTERNAL_CONTROLS_OFF, result: null, state: null });
-  assert.deepEqual(d.log, ["fitAll"], "the refused command never ran");
 });
 
 test("the socket's URL is on the API's origin, ws for http and wss for https", () => {

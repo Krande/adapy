@@ -7,7 +7,8 @@ The same `ada` library runs behind two server set-ups:
   (`ada.visit.local_runtime`, `ada_cli/desktop.py`), put what they show into the user's scope
   and open it in the viewer; a guard (`rest/local_access.py`) refuses foreign hosts, origins and
   other users of the machine. The single-process WebSocket server (`ada.comms.wsock`) that
-  `obj.show()` used to start is a deprecated opt-in (`runtime="wsock"`).
+  `obj.show()` once started was removed; `runtime="static"` (and a notebook) show a page with the
+  model inlined instead.
 - **Hosted:** a FastAPI REST service (`ada.comms.rest`) with a NATS JetStream job queue, a pool
   of workers, object storage, an optional PostgreSQL database and OIDC login.
 
@@ -198,32 +199,15 @@ sequenceDiagram
   child, so a crash or memory blow-up cannot take the worker down. RSS, CPU and IO are
   sampled for the audit records.
 
-## WebSocket server (`ada.comms.wsock`, deprecated)
-
-Only `show(runtime="wsock")`, `ADA_VIEWER_RUNTIME=wsock` and `ada viewer --via wsock` still use it.
-
-```mermaid
-flowchart LR
-    PY["Python: obj.show() / renderer"] --> SRV["wsock/server.py<br/>WebSocketAsyncServer"]
-    SRV <-- "FlatBuffer wsock.Message" --> FE["viewer<br/>utils/comms/ws_comms.ts"]
-    SRV --> H["msg_handling/default_on_message.py<br/>branch on CommandTypeDC"]
-    H --> C1["update_scene · update_server"]
-    H --> C2["list / view / delete_file_object"]
-    H --> C3["run_procedure · list_procedures<br/>load / save_procedural_model"]
-    H --> C4["mesh_info_callback · shutdown_server<br/>start_local_app"]
-    WEB["web/serve.py<br/>serves the SPA, injects WS port"] --> FE
-
-    click SRV href "https://github.com/Krande/adapy/blob/main/src/ada/comms/wsock/server.py" "WebSocketAsyncServer"
-    click H href "https://github.com/Krande/adapy/blob/main/src/ada/comms/msg_handling/default_on_message.py" "Message dispatch"
-    click WEB href "https://github.com/Krande/adapy/blob/main/src/ada/comms/web/serve.py" "Static SPA server"
-    click FE href "architecture/frontend/" "The viewer"
-```
+## FlatBuffer messages
 
 The messages are defined once in `src/flatbuffers/schemas/*.fbs` (root: `message.fbs`).
 `src/flatbuffers/update_flatbuffers.py` runs `flatc` and the generators that write the Python
 dataclasses, serialisers and deserialisers (`src/ada/comms/fb/`) and the TypeScript bindings
-(`src/frontend/src/flatbuffers/`). The REST `/api/rpc` endpoint accepts the same envelope, so
-the frontend can use either transport.
+(`src/frontend/src/flatbuffers/`). The REST `/api/rpc` endpoint carries the envelope, and viewer
+control rides it over `/api/viewer/ws`. Command types the removed WebSocket server answered
+(scene push, procedures, mesh info, shutdown, FEA sources, kernel calls, ...) stay in the schema as
+retired values: the REST endpoint refuses them with an ERROR reply.
 
 ## Domain services
 

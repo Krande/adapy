@@ -80,17 +80,13 @@ class Procedure:
         )
 
     def get_component_output_dir(self):
-        from ada.comms.wsock.scene_model import SceneBackend
-
-        temp_dir = SceneBackend.get_temp_dir()
+        temp_dir = _temp_dir()
         component_dir = temp_dir / "components"
 
         return component_dir / self.name
 
     def get_procedure_output_dir(self) -> pathlib.Path:
-        from ada.comms.wsock.scene_model import SceneBackend
-
-        temp_dir = SceneBackend.get_temp_dir()
+        temp_dir = _temp_dir()
         return temp_dir / "procedural" / self.name
 
     def get_procedure_output(self, input_file_name: str):
@@ -118,6 +114,14 @@ class Procedure:
             return self.get_procedure_output_dir()
         else:
             return self.get_component_output_dir()
+
+
+def _temp_dir() -> pathlib.Path:
+    """Where procedures write their output: ``Config().websockets_server_temp_dir``, else ``./temp``."""
+    from ada.config import Config
+
+    configured = Config().websockets_server_temp_dir
+    return configured if configured is not None else pathlib.Path("temp")
 
 
 def make_param_value(param: ParameterDC) -> str | list[str]:

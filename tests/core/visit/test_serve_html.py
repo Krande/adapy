@@ -62,6 +62,6 @@ def test_embedding_for_one_render_does_not_stick_to_the_manager(monkeypatch):
     manager = RendererManager()
     monkeypatch.setattr(manager, "is_in_notebook", lambda: False)
     box = ada.Part("p") / ada.PrimBox("b", (0, 0, 0), (1, 1, 1))
-    manager._render(box, RenderParams(), False, True, True, False)
+    manager._render(box, RenderParams(), True, True, False)
     assert calls and calls[0], "rendered embedded"
     assert manager.embed_glb is False

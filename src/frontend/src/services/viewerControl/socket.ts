@@ -89,7 +89,7 @@ export function startViewerSocket(deps: ViewerControlDeps, io: ViewerSocketIO, o
     chain = chain.then(async () => {
       const answer = await answerPayload(deps, payload);
       if (from && from.readyState === OPEN) {
-        from.send(answerBytes(requestId, answer, { kind: "server" }));
+        from.send(answerBytes(requestId, answer));
         lastState = JSON.stringify(answer.state);
       }
     });

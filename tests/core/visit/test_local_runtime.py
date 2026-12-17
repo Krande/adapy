@@ -29,9 +29,12 @@ def test_the_environment_picks_when_the_call_does_not(no_env, monkeypatch):
     assert lr.resolve_runtime("local") == "local"
 
 
-def test_the_websocket_viewer_is_a_deprecated_opt_in(no_env):
-    with pytest.warns(DeprecationWarning, match="deprecated"):
-        assert lr.resolve_runtime("wsock") == "wsock"
+def test_the_removed_websocket_viewer_is_refused(no_env, monkeypatch):
+    with pytest.raises(ValueError, match="websocket viewer was removed"):
+        lr.resolve_runtime("wsock")
+    monkeypatch.setenv(lr.ENV_RUNTIME, "wsock")
+    with pytest.raises(ValueError, match="websocket viewer was removed"):
+        lr.resolve_runtime()
 
 
 def test_without_the_server_stack_the_static_page_is_shown(monkeypatch):
@@ -182,17 +185,6 @@ def test_a_notebook_keeps_the_inlined_page(recorded, monkeypatch):
     monkeypatch.setattr(RendererReact, "get_notebook_renderer_widget", lambda self, **kw: ("widget", kw))
     out = m.render(_box(), RenderParams())
     assert out[0] == "widget" and out[1]["embed_base64_glb"]
-    assert recorded["local"] == []
-
-
-def test_the_websocket_viewer_needs_asking_and_warns(recorded, monkeypatch):
-    seen = []
-    monkeypatch.setattr(RendererManager, "_render_wsock", lambda self, *a: seen.append("wsock"))
-    with pytest.warns(DeprecationWarning):
-        _manager(runtime="wsock").render(_box(), RenderParams())
-    with pytest.warns(DeprecationWarning):
-        _manager().render(_box(), RenderParams(), force_ws=True)
-    assert seen == ["wsock", "wsock"]
     assert recorded["local"] == []
 
 

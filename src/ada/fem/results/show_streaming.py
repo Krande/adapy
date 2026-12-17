@@ -1,16 +1,12 @@
 """``FEAResult.show()`` as the REST viewer shows a result: mesh first, fields on request.
 
-The older path baked every nodal step into one GLB as animations and pushed it
-over the websocket in one message: element fields were not sent at all, and a
-large model outgrew the server's message limit. This bakes the result once
+The older path baked every nodal step into one GLB as animations: element fields
+were not sent at all, and a large model outgrew a single message. This bakes the result once
 (:func:`~ada.fem.results.artefacts.bake_artefacts`: manifest, mesh GLB, one blob
 per field) and hands the bake to the local viewer (``ada.visit.local_runtime``):
 the files go into its storage as the artefacts of a ``<name>.feashow`` source, and
 the viewer opens that source with the same streaming loader it uses for any
 result -- the manifest, the mesh, then one step of one field at a time.
-
-With ``runtime="wsock"`` (deprecated) the bake is registered with the websocket
-server instead (``ada.comms.msg_handling.fea_sources``).
 
 Bakes are cached under the system temp directory, keyed by what they were made
 from, so showing the same result file again reuses its bake.
@@ -103,8 +99,7 @@ def bake_for_show(result: FEAResult, derived=None) -> tuple[pathlib.Path, str]:
     work_dir.mkdir(parents=True)
     logger.info(f"Baking {result.name!r} for the viewer into {out_dir}")
     try:
-        # The same bake the REST viewer gets. Its compact beam solids are expanded through
-        # the viewer's compute capability -- over the websocket, by this Python process.
+        # The same bake the REST viewer gets.
         if lazy:
             # A result read case by case (to_fem(..., lazy=True), from_fem_res(path, lazy=True)) holds no
             # fields: the bake reads its file, a case at a time, as the REST viewer's does, and the derived
@@ -127,54 +122,18 @@ def bake_for_show(result: FEAResult, derived=None) -> tuple[pathlib.Path, str]:
 
 def show_streaming(
     result: FEAResult,
-    host: str = "localhost",
-    port: int = 8765,
-    server_exe: pathlib.Path = None,
-    server_args: list[str] = None,
-    run_ws_in_thread: bool = False,
     render_backend: RenderBackend | None = None,
     derived=None,
-    runtime: str = "local",
 ) -> None:
     """Bake ``result`` and open it in the local viewer (started if needed).
 
     ``render_backend`` picks what draws in a viewer this opens (``"webgpu"``: the adacpp renderer); a
-    viewer already open keeps its own. ``runtime="wsock"`` (deprecated) uses the websocket viewer;
-    ``host``, ``port``, ``server_exe``, ``server_args`` and ``run_ws_in_thread`` only apply there."""
+    viewer already open keeps its own."""
     if not getattr(result, "executed", True):
         raise ValueError(f"{result.name}: the analysis has not run; result.execute() runs it")
     bake_dir, bake_id = bake_for_show(result, derived)
-    if runtime != "wsock":
-        from ada.visit.local_runtime import connect, upload_fea_bake
+    from ada.visit.local_runtime import connect, upload_fea_bake
 
-        viewer = connect()
-        key = upload_fea_bake(viewer, bake_dir, result.name or "fea", bake_id)
-        viewer.open(key, replace=True, render_backend=render_backend)
-        return
-    _show_on_websocket_viewer(
-        result, bake_dir, bake_id, host, port, server_exe, server_args, run_ws_in_thread, render_backend
-    )
-
-
-def _show_on_websocket_viewer(
-    result, bake_dir, bake_id, host, port, server_exe, server_args, run_ws_in_thread, render_backend
-) -> None:
-    from ada.comms.wsock.client_sync import WebSocketClientSync
-    from ada.visit.renderer_manager import RendererManager
-
-    manager = RendererManager(
-        renderer="react",
-        host=host,
-        ws_port=port,
-        server_exe=server_exe,
-        server_args=server_args,
-        run_ws_in_thread=run_ws_in_thread,
-        render_backend=render_backend,
-        runtime="wsock",
-    )
-    manager.start_server()
-    with WebSocketClientSync(host, port) as wc:
-        manager.ensure_liveness(wc)
-        # Registered after the viewer is (being) opened: the server pushes the open to
-        # every viewer connected now, and to one that connects later.
-        wc.register_fea_source(result.name or "fea", str(bake_dir), bake_id=bake_id, open_in_viewer=True)
+    viewer = connect()
+    key = upload_fea_bake(viewer, bake_dir, result.name or "fea", bake_id)
+    viewer.open(key, replace=True, render_backend=render_backend)

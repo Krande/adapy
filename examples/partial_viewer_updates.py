@@ -9,10 +9,10 @@ def main():
 
     # These should append to the existing scene
     bm2 = ada.Beam("bm2", (0, 1, 0), (1, 1, 0), "IPE300")
-    bm2.show(params_override=RenderParams(scene=SceneDC(operation=SceneOperationsDC.ADD)), liveness_timeout=1000)
+    bm2.show(params_override=RenderParams(scene=SceneDC(operation=SceneOperationsDC.ADD)))
 
     bm3 = ada.Beam("bm3", (0, 2, 1), (1, 2, 0), "IPE300")
-    bm3.show(params_override=RenderParams(scene=SceneDC(operation=SceneOperationsDC.ADD)), liveness_timeout=1000)
+    bm3.show(params_override=RenderParams(scene=SceneDC(operation=SceneOperationsDC.ADD)))
 
 
 if __name__ == "__main__":

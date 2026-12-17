@@ -38,8 +38,9 @@ window.addEventListener("vite:preloadError", (event) => {
 // This also registers the built-in UI shell that `UiShellHost` mounts below.
 loadPlugins();
 
-// Start websocket / REST transport lazily so flatbuffer/message handlers stay off the critical startup path.
-if (!runtime.websocketDeactivated()) {
+// Start the REST transport lazily so flatbuffer/message handlers stay off the critical startup path.
+// A page with no server (the static page with the model inlined, or a bare index.html) has nothing to connect to.
+if (runtime.isRestMode() && !runtime.websocketDeactivated()) {
   void import("./utils/websocket/initWebSocket").then((m) => m.initWebSocket());
 }
 

@@ -44,8 +44,6 @@ export interface AboutInput {
     adapyBuildRef: string;
     rest: boolean;
     apiBase: string;
-    websocketOff: boolean;
-    websocketPort: number;
     shellLabel: string;
     /** null: not asked (not a REST viewer) or not answered yet; "error": the server did not answer. */
     server: ServerFacts | "error" | null;
@@ -60,7 +58,7 @@ export function aboutRows(i: AboutInput): [string, string][] {
         ["User interface", i.shellLabel],
         [
             "Connection",
-            i.rest ? `Server (REST, ${i.apiBase})` : i.websocketOff ? "None (no server)" : `Local (WebSocket, port ${i.websocketPort})`,
+            i.rest ? `Server (REST, ${i.apiBase})` : "None (no server)",
         ],
     ];
     if (i.rest) {
@@ -99,8 +97,6 @@ function currentInput(server: AboutInput["server"]): AboutInput {
         adapyBuildRef: runtime.adapyBuildRef(),
         rest: runtime.isRestMode(),
         apiBase: runtime.apiBase(),
-        websocketOff: runtime.websocketDeactivated(),
-        websocketPort: runtime.websocketPort(),
         shellLabel: getUiShell(activeUiShellId())?.label ?? activeUiShellId(),
         server,
     };

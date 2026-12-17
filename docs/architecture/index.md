@@ -37,7 +37,6 @@ flowchart LR
 
     subgraph platform["Viewer platform · ada.comms"]
         direction TB
-        WS["wsock<br/>WebSocket + FlatBuffers"]
         REST["rest<br/>FastAPI API"]
         WORKER["rest/worker<br/>job workers"]
     end
@@ -63,7 +62,6 @@ flowchart LR
 
     PY --> lib
     CLI --> REST
-    BROWSER <-- "WS (desktop/notebook)" --> WS
     BROWSER <-- "HTTPS" --> REST
     REST -- "jobs" --> NATS --> WORKER
     platform --> lib
@@ -78,7 +76,6 @@ flowchart LR
     click GEOM href "architecture/geometry_and_visualisation/" "Kernel-free ada.geom and the ada.cad backend layer"
     click VISIT href "architecture/geometry_and_visualisation/#from-model-to-glb" "SceneConverter: models, FE meshes and results to GLB"
     click DOMAIN href "architecture/platform/#domain-services" "Asset store, clash/joint detection, plugins"
-    click WS href "architecture/platform/#desktop-websocket-server-adacommswsock" "Desktop/notebook server: FlatBuffer messages over a WebSocket"
     click REST href "architecture/platform/#rest-api-adacommsrest" "FastAPI service: projects, storage, assets, FEA, clash, admin"
     click WORKER href "architecture/platform/#jobs" "Workers pull jobs from NATS by capability"
     click NATS href "architecture/platform/#jobs" "WORK_QUEUE stream + KV bucket for job status and the worker registry"
@@ -106,7 +103,7 @@ FE models. Everything ends in `visit` (GLB scenes) or in files written by intero
 | `ada.fem` | The FE model (`FEM`, elements, sets, sections, steps, loads, constraints), concept-level FEM, gmsh meshing, shapes, solver `formats`, and `results` (including the viewer artefact bake). |
 | `ada.visit` | Visualisation: `SceneConverter` → GLB, tessellation, glTF graph/optimisation, offscreen and notebook renderers. |
 | `ada.extension` | Pydantic models generated from `src/gltf_extension_schema` for the `ADA_EXT_data` glTF extension. |
-| `ada.comms` | Servers: `wsock` (FlatBuffers WebSocket), `rest` (FastAPI app, worker, jobs, storage, DB), `fb` (generated FlatBuffers bindings), `msg_handling`. |
+| `ada.comms` | Servers: `rest` (FastAPI app, worker, jobs, storage, DB), `fb` (generated FlatBuffers bindings), `msg_handling`. |
 | `ada.assets` | A tree-shaped asset store fed by providers (publish, index, geometry roll-up, hierarchy projection). |
 | `ada.clash` | Joint identification, typing and grouping between members, possibly across published assets. |
 | `ada.topology`, `ada.topo_model` | A domain-free cell-graph toolkit (grid, blueprint, routing, design rules) and a demo engine on top of it. |

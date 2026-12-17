@@ -1,8 +1,6 @@
 import {create} from "zustand";
 
-// Pure UI / behaviour flags. Side-effects (e.g. opening or tearing
-// down the transport when enableWebsocket toggles) live in
-// services/transport.ts so the store has no transport coupling.
+// Pure UI / behaviour flags.
 
 export type OptionsState = {
     /** @deprecated The Options panel's flag. Ask `isPanelOpen("core:options")` (`@/viewer-core`); open and close it with `reveal` / `hide`. */
@@ -13,7 +11,6 @@ export type OptionsState = {
     showMeshStats: boolean;
     hideTessellationEdges: boolean;
     lockTranslation: boolean;
-    enableWebsocket: boolean;
       pointSize: number;
     pointSizeAbsolute: boolean;
     useGpuPointPicking: boolean;
@@ -44,7 +41,6 @@ export type OptionsState = {
     setShowMeshStats: (value: boolean) => void;
     setHideTessellationEdges: (value: boolean) => void;
     setLockTranslation: (value: boolean) => void;
-    setEnableWebsocket: (value: boolean) => void;
       setPointSize: (value: number) => void;
     setPointSizeAbsolute: (value: boolean) => void;
     setUseGpuPointPicking: (value: boolean) => void;
@@ -62,7 +58,6 @@ export const useOptionsStore = create<OptionsState>((set) => ({
     showMeshStats: true,
     hideTessellationEdges: true,
     lockTranslation: false,
-    enableWebsocket: true,
     pointSize: 0.01,
     pointSizeAbsolute: true,
     useGpuPointPicking: true,
@@ -78,7 +73,6 @@ export const useOptionsStore = create<OptionsState>((set) => ({
     setShowMeshStats: (v) => set({showMeshStats: v}),
     setHideTessellationEdges: (v) => set({hideTessellationEdges: v}),
     setLockTranslation: (v) => set({lockTranslation: v}),
-    setEnableWebsocket: (v) => set({enableWebsocket: v}),
     setPointSize: (v) => set({pointSize: v}),
     setPointSizeAbsolute: (v) => set({pointSizeAbsolute: v}),
     setUseGpuPointPicking: (v) => set({useGpuPointPicking: v}),

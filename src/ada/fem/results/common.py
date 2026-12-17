@@ -1049,15 +1049,8 @@ class FEAResult:
         warp_scale: float = 1.0,
         cfunc=None,
         renderer: Literal["react"] = "react",
-        host="localhost",
-        port=8765,
-        server_exe: pathlib.Path = None,
-        server_args: list[str] = None,
-        run_ws_in_thread=False,
-        unique_id=None,
         purpose: FilePurposeDC | None = None,
         params_override: RenderParams = None,
-        ping_timeout=1,
         force_embed_glb=False,
         apply_transform=False,
         stream: bool | None = None,
@@ -1084,10 +1077,8 @@ class FEAResult:
         no WebGPU). None keeps the viewer's own choice, as does a viewer already open.
 
         ``runtime``: the viewer, as for ``Part.show()`` (``ada.visit.local_runtime``): ``"local"`` (the
-        default, the local viewer), ``"static"`` (the page with the result inlined, not streamed) or
-        ``"wsock"`` (the websocket viewer, deprecated); None reads ``$ADA_VIEWER_RUNTIME``. ``host``,
-        ``port``, ``server_exe``, ``server_args``, ``run_ws_in_thread`` and ``ping_timeout`` only apply to
-        ``"wsock"``.
+        default, the local viewer), ``"static"`` (the page with the result inlined, not streamed); None reads
+        ``$ADA_VIEWER_RUNTIME``.
         """
         from ada.visit.renderer_manager import RendererManager, resolve_renderer
 
@@ -1106,32 +1097,11 @@ class FEAResult:
         if stream:
             from ada.fem.results.show_streaming import show_streaming
 
-            return show_streaming(
-                self,
-                host=host,
-                port=port,
-                server_exe=server_exe,
-                server_args=server_args,
-                run_ws_in_thread=run_ws_in_thread,
-                render_backend=render_backend,
-                derived=derived,
-                runtime=runtime,
-            )
+            return show_streaming(self, render_backend=render_backend, derived=derived)
         if derived:
             raise ValueError("derived fields are shown by the streaming viewer (stream=True)")
 
-        # Use RendererManager to handle renderer setup and WebSocket connection
-        renderer_manager = RendererManager(
-            renderer=renderer,
-            host=host,
-            ws_port=port,
-            server_exe=server_exe,
-            server_args=server_args,
-            run_ws_in_thread=run_ws_in_thread,
-            ping_timeout=ping_timeout,
-            render_backend=render_backend,
-            runtime=runtime,
-        )
+        renderer_manager = RendererManager(renderer=renderer, render_backend=render_backend, runtime=runtime)
 
         from ada.visit.render_params import FEARenderParams, RenderParams
 
@@ -1148,16 +1118,13 @@ class FEAResult:
             purpose = FilePurposeDC.ANALYSIS
         if params_override is None:
             params_override = RenderParams(
-                unique_id=unique_id,
                 auto_sync_ifc_store=False,
                 stream_from_ifc_store=False,
-                add_ifc_backend=False,
                 purpose=purpose,
                 fea_params=fea_params,
                 apply_transform=apply_transform,
             )
 
-        # Set up the renderer and WebSocket server
         renderer_instance = renderer_manager.render(self, params_override, force_embed_glb=force_embed_glb)
         return renderer_instance
 

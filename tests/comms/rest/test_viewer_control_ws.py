@@ -11,7 +11,6 @@ from __future__ import annotations
 import os
 import tempfile
 import threading
-from dataclasses import dataclass, field
 
 os.environ.setdefault("ADA_VIEWER_STORAGE_KIND", "local")
 os.environ.setdefault("ADA_VIEWER_LOCAL_PATH", tempfile.mkdtemp(prefix="ada-test-viewer-ws-"))
@@ -20,11 +19,7 @@ import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from starlette.websockets import WebSocketDisconnect  # noqa: E402
 
-from ada.comms.fb_wrap_model_gen import (  # noqa: E402
-    CommandTypeDC,
-    MessageDC,
-    TargetTypeDC,
-)
+from ada.comms.fb_wrap_model_gen import CommandTypeDC  # noqa: E402
 from ada.comms.rest import auth as auth_module  # noqa: E402
 from ada.comms.rest.app import create_app  # noqa: E402
 from ada.comms.rest.auth import User  # noqa: E402
@@ -36,7 +31,6 @@ from ada.comms.rest.config import (  # noqa: E402
 )
 from ada.comms.viewer_wire import (  # noqa: E402
     answer_message,
-    command_message,
     payload_of,
     read,
     state_message,
@@ -215,52 +209,3 @@ def test_another_user_can_neither_drive_nor_read_a_tab(client):
         assert client.post("/api/viewer/commands", json={"command": FOCUS, "session_id": sid}).status_code == 404
         assert client.get(f"/api/viewer/commands/{cid}").status_code == 404
         client.who["user"] = ALICE
-
-
-# ── the desktop websocket server ─────────────────────────────────────────────────────────────────
-
-
-@dataclass
-class _Client:
-    instance_id: int = 5
-    group_type: TargetTypeDC = TargetTypeDC.WEB
-
-
-@dataclass
-class _Server:
-    instance_id: int = 99
-    debug: bool = False
-    sent: list = field(default_factory=list)
-
-    def send_message_threadsafe(self, client, payload: bytes) -> None:
-        self.sent.append(payload)
-
-
-def test_the_desktop_server_keeps_each_viewers_state_and_only_relays_the_rest():
-    from ada.comms.msg_handling.default_on_message import default_on_message
-    from ada.comms.msg_handling.viewer_control import viewer_states
-
-    server, viewer, script = _Server(), _Client(instance_id=5), _Client(instance_id=7, group_type=TargetTypeDC.LOCAL)
-    default_on_message(server, viewer, state_message({"scope": "user:me"}, instance_id=5))
-    assert viewer_states(server) == {5: {"scope": "user:me"}}
-    # A command on its way to a viewer, and its answer on its way back: relayed, not answered here.
-    default_on_message(server, script, command_message("c1", {"command": FOCUS}, instance_id=7, target_id=5))
-    default_on_message(server, viewer, answer_message("c1", {"ok": True}, instance_id=5, target_id=7))
-    assert server.sent == []
-
-
-def test_the_desktop_server_refuses_a_command_addressed_to_itself():
-    from ada.comms.fb_wrap_serializer import serialize_root_message
-    from ada.comms.msg_handling.default_on_message import default_on_message
-
-    server = _Server()
-    message = MessageDC(
-        command_type=CommandTypeDC.VIEWER_COMMAND,
-        target_group=TargetTypeDC.SERVER,
-        request_id="c1",
-        payload_json='{"command": {"action": "get_state"}}',
-    )
-    default_on_message(server, _Client(group_type=TargetTypeDC.LOCAL), serialize_root_message(message))
-    (reply,) = [read(b) for b in server.sent]
-    assert reply.command_type == CommandTypeDC.ERROR and reply.request_id == "c1"
-    assert "target_group WEB" in reply.server_reply.error.message

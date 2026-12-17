@@ -510,16 +510,13 @@ def _add_viewer_opts(p: argparse.ArgumentParser, renderers: tuple[str, ...]) -> 
     p.add_argument("--renderer", default="react", choices=renderers)
     p.add_argument(
         "--runtime",
-        choices=("local", "static", "wsock"),
+        choices=("local", "static"),
         default=None,
         help=(
             "The viewer: local (default; the per-user local viewer, started if needed, as `ada desktop` "
-            "runs it), static (the viewer page with the model inlined) or wsock (the websocket viewer, "
-            "deprecated). Default: $ADA_VIEWER_RUNTIME, else local."
+            "runs it) or static (the viewer page with the model inlined). Default: $ADA_VIEWER_RUNTIME, else local."
         ),
     )
-    p.add_argument("--host", default="localhost", help="--runtime wsock only: the websocket server's host.")
-    p.add_argument("--ws-port", type=int, default=8765, help="--runtime wsock only: the websocket port.")
 
 
 def _add_view(sub: argparse._SubParsersAction) -> None:

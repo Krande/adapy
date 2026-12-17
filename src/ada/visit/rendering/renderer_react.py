@@ -79,11 +79,11 @@ class RendererReact:
 
         hash_file.write_text(hash_content)
 
-    def show(self, target_id=None, render_backend: RenderBackend | None = None) -> None | HTML:
+    def show(self, render_backend: RenderBackend | None = None) -> None | HTML:
         import webbrowser
 
         if in_notebook():
-            return self.get_notebook_renderer_widget(target_id=target_id)
+            return self.get_notebook_renderer_widget()
         else:
             html_path = self.local_html_path if render_backend is None else self._backend_launcher(render_backend)
             url = html_path.resolve().as_uri()  # Converts to 'file:///...' format
@@ -105,28 +105,20 @@ class RendererReact:
 
     def get_html_with_injected_data(
         self,
-        target_id: int | None = None,
-        ws_port: int | None = None,
         embed_trimesh_scene: trimesh.Scene | None = None,
         embed_base64_glb: str = None,
-        force_ws: bool = False,
-        target_instance=None,
         gltf_buffer_postprocessor=None,
         gltf_tree_postprocessor=None,
     ) -> str:
+        """The viewer page with the model inlined (``window.B64GLTF``), the static embed.
+
+        The page shows that model and talks to no server (``window.DEACTIVATE_WS``)."""
         import base64
 
         html_content = self.local_html_path.read_text(encoding="utf-8")
         html_content = _strip_absolute_asset_tags(html_content)
 
         html_inject_str = ""
-        if target_id is not None:
-            html_inject_str += f"<script>window.WEBSOCKET_ID = {target_id};</script>\n"
-        if ws_port is not None:
-            html_inject_str += f"<script>window.WEBSOCKET_PORT = {ws_port};</script>"
-        if target_instance is not None:
-            html_inject_str += f"\n<script>window.TARGET_INSTANCE_ID = {target_instance};</script>"
-
         if embed_trimesh_scene is not None or embed_base64_glb is not None:
             if gltf_tree_postprocessor is not None:
                 logger.debug("gltf_tree_postprocessor")
@@ -144,10 +136,8 @@ class RendererReact:
                 encoded = embed_base64_glb
             # replace keyword with our scene data
             html_inject_str += f'<script>window.B64GLTF = "{encoded}";</script>'
-            if not force_ws:
-                html_inject_str += "<script>window.DEACTIVATE_WS = true;</script>"
+            html_inject_str += "<script>window.DEACTIVATE_WS = true;</script>"
 
-        # Inject the unique ID into the HTML content
         html_content = html_content.replace("<!--STARTUP_CONFIG_PLACEHOLDER-->", html_inject_str)
 
         return html_content
@@ -155,11 +145,8 @@ class RendererReact:
     def serve_html(
         self,
         web_port=5174,
-        ws_port=8765,
-        target_id: int | None = None,
         embed_trimesh_scene: trimesh.Scene | None = None,
         embed_base64_glb: str = None,
-        force_ws=False,
         gltf_buffer_postprocessor=None,
         gltf_tree_postprocessor=None,
         open_browser: bool = True,
@@ -173,12 +160,9 @@ class RendererReact:
         from ada.comms.web.serve import start_serving
 
         kwargs = dict(
-            ws_port=ws_port,
-            unique_id=target_id,
             embed_trimesh_scene=embed_trimesh_scene,
             embed_base64_glb=embed_base64_glb,
             renderer_obj=self,
-            force_ws=force_ws,
             gltf_buffer_postprocessor=gltf_buffer_postprocessor,
             gltf_tree_postprocessor=gltf_tree_postprocessor,
             non_blocking=True,
@@ -195,19 +179,14 @@ class RendererReact:
     def get_notebook_renderer_widget(
         self,
         height: int = 500,
-        target_id: int | None = None,
-        ws_port: int | None = None,
         embed_trimesh_scene: trimesh.Scene | None = None,
         embed_base64_glb: str = None,
-        force_ws=False,
     ) -> HTML:
         import html
 
         from IPython import display
 
-        html_content = self.get_html_with_injected_data(
-            target_id, ws_port, embed_trimesh_scene, embed_base64_glb=embed_base64_glb, force_ws=force_ws
-        )
+        html_content = self.get_html_with_injected_data(embed_trimesh_scene, embed_base64_glb=embed_base64_glb)
 
         # Escape and embed the HTML in the srcdoc of the iframe
         srcdoc = html.escape(html_content)

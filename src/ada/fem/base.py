@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import pathlib
 from dataclasses import dataclass, field
 from itertools import chain
 from typing import TYPE_CHECKING, Dict, Iterable, List, Literal, Union
@@ -414,33 +413,16 @@ class FEM:
     def show(
         self,
         renderer: Literal["react"] = "react",
-        host="localhost",
-        port=8765,
-        server_exe: pathlib.Path = None,
-        server_args: list[str] = None,
-        run_ws_in_thread=False,
-        unique_id=None,
         purpose: FilePurposeDC | None = None,
         params_override: RenderParams = None,
         solid_beams=True,
-        ping_timeout=1,
         runtime: str | None = None,
     ) -> None:
         """Show the mesh in the viewer; ``runtime`` as for ``Part.show()`` (default the local viewer)."""
         from ada.visit.render_params import FEARenderParams, RenderParams
         from ada.visit.renderer_manager import RendererManager
 
-        # Use RendererManager to handle renderer setup and WebSocket connection
-        renderer_manager = RendererManager(
-            renderer=renderer,
-            host=host,
-            ws_port=port,
-            server_exe=server_exe,
-            server_args=server_args,
-            run_ws_in_thread=run_ws_in_thread,
-            ping_timeout=ping_timeout,
-            runtime=runtime,
-        )
+        renderer_manager = RendererManager(renderer=renderer, runtime=runtime)
 
         if purpose is None:
             from ada.comms.fb_wrap_model_gen import FilePurposeDC
@@ -448,9 +430,8 @@ class FEM:
             purpose = FilePurposeDC.ANALYSIS
         if params_override is None:
             fea_params = FEARenderParams(solid_beams=solid_beams)
-            params_override = RenderParams(unique_id=unique_id, purpose=purpose, fea_params=fea_params)
+            params_override = RenderParams(purpose=purpose, fea_params=fea_params)
 
-        # Set up the renderer and WebSocket server
         renderer_instance = renderer_manager.render(self, params_override)
         return renderer_instance
 

@@ -308,12 +308,9 @@ ada view run.rmed --from code_aster              # the mesh alone
 
 `--runtime`
 :   `local` (default), `static` (the viewer page with the model inlined, served from this
-    process until Ctrl+C) or `wsock` (the websocket viewer, deprecated). Default
+    process until Ctrl+C). Default
     `$ADA_VIEWER_RUNTIME`, else `local`. The port of the local viewer is `$ADA_DESKTOP_PORT`, else
     your fixed port, as for `ada desktop`.
-
-`--host`, `--ws-port`
-:   `--runtime wsock` only: the websocket server's host (`localhost`) and port (`8765`).
 
 `--split`, `--limit`, `--log-file`
 :   As for `ada convert`.
@@ -355,7 +352,7 @@ as `ada view` does.
     named fields, `--rtol` sets the relative difference above which a field
     counts as differing (default `1e-5`), `--max-rows` caps the table (default
     50, `0` for all), and `--no-show` stops after printing. `--renderer`
-    (`react`), `--host` and `--ws-port` are as for `ada view`.
+    (`react`) is as for `ada view`.
 
 ```bash
 ada results stats run.SIN
@@ -786,8 +783,7 @@ and read what the clash pipeline stored. See the
 is configured (`--url`, or `ADAPY_API_BASE` / `ADAPY_BASE_URL` / `ADAPY_VIEWER_URL`, with the
 token from `--token` / `ADAPY_API_TOKEN`), and otherwise your local viewer (the one `ada view`,
 `ada desktop` and `show()` run; `--port`, else `$ADA_DESKTOP_PORT`, else your fixed port), with your
-access token. `--via remote` or `--via local` forces one; `--via wsock` (deprecated) is the
-websocket viewer's server (`--ws-host`, `--ws-port`; default `localhost:8765`). A hosted server must
+access token. `--via remote` or `--via local` forces one. A hosted server must
 allow it (`ADA_VIEWER_CONTROL`; the local viewer does), and a tab takes part only with its
 *External controls* switch on.
 

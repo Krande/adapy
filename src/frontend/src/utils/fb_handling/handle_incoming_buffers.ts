@@ -2,10 +2,7 @@
 import {Message} from '@/flatbuffers/wsock';
 import {CommandType} from '@/flatbuffers/commands';
 import * as flatbuffers from 'flatbuffers';
-import {reply_ping} from './reply_ping';
 import {update_scene_from_message} from '../scene/handlers/update_scene_from_message';
-import {open_fea_source_from_message} from '../scene/handlers/open_fea_source_from_message';
-import {receive_mesh_info_reply} from '../mesh_select/handlers/receive_mesh_info_reply';
 import {receive_list_of_files_from_server} from '../server_info/handlers/receive_list_of_files_from_server';
 import {useWebsocketStatusStore} from '@/state/websocketStatusStore';
 
@@ -17,38 +14,6 @@ export async function handleFlatbufferMessage(buffer: ArrayBuffer): Promise<void
         const commandType = message.commandType();
 
         switch (commandType) {
-            case CommandType.PING:
-                await reply_ping(message);
-                break;
-
-            case CommandType.UPDATE_SCENE:
-                await update_scene_from_message(message);
-                break;
-
-            case CommandType.MESH_INFO_REPLY:
-                await receive_mesh_info_reply(message);
-                break;
-
-            case CommandType.OPEN_FEA_SOURCE:
-                await open_fea_source_from_message(message);
-                break;
-
-            case CommandType.VIEWER_COMMAND: {
-                // A local client driving this viewer through the websocket server (external controls).
-                const [{answerDesktopCommand}, {externalControlsEnabled}, {comms}] = await Promise.all([
-                    import('@/services/viewerControl/desktop'),
-                    import('@/state/externalControlsStore'),
-                    import('../comms'),
-                ]);
-                await answerDesktopCommand(message, {
-                    enabled: externalControlsEnabled,
-                    deps: async () => (await import('@/services/viewerControl/realDeps')).realViewerControlDeps,
-                    send: (bytes) => comms.sendCommand(bytes),
-                    instanceId: () => comms.getInstanceId(),
-                });
-                break;
-            }
-
             case CommandType.LIST_WEB_CLIENTS: {
                 const clients = [];
                 const clientCount = message.webClientsLength();
@@ -73,9 +38,6 @@ export async function handleFlatbufferMessage(buffer: ArrayBuffer): Promise<void
                 const replyTo = message.serverReply()?.replyTo();
                 console.log(replyTo);
                 switch (replyTo) {
-                    case CommandType.MESH_INFO_CALLBACK:
-                        await receive_mesh_info_reply(message);
-                        break;
                     case CommandType.VIEW_FILE_OBJECT:
                         console.log('VIEW_FILE_OBJECT Server Reply message received');
                         await update_scene_from_message(message);

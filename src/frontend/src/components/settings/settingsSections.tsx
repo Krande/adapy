@@ -107,12 +107,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     {id: "conversion", title: "Execution engine", available: restOnly, render: () => <ExecutionEngineOptions/>},
     // A server with no job queue runs every job itself: how many at once, and the CPU they share.
     {id: "jobs", title: "Local jobs", available: () => runtime.localJobs(), render: () => <LocalJobsOptions/>},
-    // Letting an agent drive this tab: on a hosted viewer only where the server allows it (ADA_VIEWER_CONTROL);
-    // on the desktop viewer always (a local script, through its own websocket server).
+    // Letting an agent drive this tab: only where the server allows it (ADA_VIEWER_CONTROL).
     {
         id: "external-controls",
         title: "External controls",
-        available: () => !runtime.isRestMode() || runtime.viewerControl(),
+        available: () => runtime.viewerControl(),
         render: () => <ExternalControlsOptions/>,
     },
 ];
