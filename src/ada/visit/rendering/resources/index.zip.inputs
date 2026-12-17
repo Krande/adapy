@@ -1,8 +1,8 @@
 # The inputs src/ada/visit/rendering/resources/index.zip was built from, and its own hash. Do not edit.
 # Refresh with `pixi run wbuild` (rebuilds the bundle and rewrites this), then commit both.
 # Checked by `pixi run check-bundle-inputs` and by CI. See scripts/packaging/bundle_inputs.py.
-inputs-sha256 aba1d9a273a4c95ed5a6030e4110458b92254b23248965e76866467a4cbd3053
-bundle-sha256 8a493022e11ee0beb05127ccb39612cf853f210d611641e0cdf78a948169a0c9
+inputs-sha256 8c526ee7fce543d934935ada76812ff568ff489c4dc93f998ed7b6f842e13c8b
+bundle-sha256 520d7e6f63d707cf15b7b834171a88031291071773ec4f486c932d3ead360a16
 pin:ADACPP_BASE_IMAGE ghcr.io/krande/adacpp-wasm-base:0.58.5
 pin:ADACPP_RENDER_REF e4e732e13061a445932a4c5b902a1f8b98fc0b6e
 src/frontend/clean.cjs 548054390de442a02ca36bd4de94f25095f10ae9
@@ -257,6 +257,7 @@ src/frontend/src/components/feaSetup/FeaSetupPanel.tsx 0714761481739bc8b7316279f
 src/frontend/src/components/feaSetup/FeaSetupStage.tsx 7370f8a744575fb3fff2275c68c2a4dc2b61be4d
 src/frontend/src/components/feaSetup/FeaSetupToolbar.tsx e005e409a650bee641c6318fc85f89ccfcb02118
 src/frontend/src/components/feaSetup/FeaSetupViewport.tsx b016b9503d3cb1af0c713b53206e5fc0d1413541
+src/frontend/src/components/feedback/FeedbackButton.tsx e5d830c94b5f77083f185f2cdfd133b98789c2f7
 src/frontend/src/components/feedback/FeedbackPanel.tsx b4aae94cc60ede2f71f778c696d7aa68898690f2
 src/frontend/src/components/feedback/MarkupEditor.tsx b20d0507174dab32d9f3e17ae678f2b7e2939c80
 src/frontend/src/components/feedback/RecordingIndicator.tsx 1f431b49632bca03b1d0f4f611dfdbe06fed8eca
@@ -700,7 +701,7 @@ src/frontend/src/layout/CellBuilderOverlays.tsx 9fadfabeb6f0d95597805eaae5653636
 src/frontend/src/layout/ColorByLegend.tsx 53c61c67bcb5929d586a774717ef7fc14e5508c2
 src/frontend/src/layout/CommandButton.tsx 6b723d47d96bf4aab535891593d236e85f97fc56
 src/frontend/src/layout/CommandPalette.tsx 4b9c57969e0724062e5a9f9d531637df348e5e07
-src/frontend/src/layout/ComposedLayout.tsx 39517b31fefdda33b1405ef67f293ab833b4c9a4
+src/frontend/src/layout/ComposedLayout.tsx 6db83ba00f87a09a1ee4a5f15b8d1b2efea2c3c7
 src/frontend/src/layout/CoreDialogsHost.tsx 5173ad81d645198dd748b48d4171d73af8bd7328
 src/frontend/src/layout/FloatLayer.tsx 3ae568a25aa7761ee4574e4683ddc08917d01c7f
 src/frontend/src/layout/LayoutHost.tsx 67eb1a931d197dcfe01e66fcb9cefacc3f1d980d
@@ -722,7 +723,7 @@ src/frontend/src/layout/SharedAppRoot.tsx a855301e2eb4f1a1d9f2dc40215800f8bee2cd
 src/frontend/src/layout/ShellModeSwitcher.tsx 8cf83552db3bedc66282842bca2345fd80fad4d3
 src/frontend/src/layout/ShortcutKeys.tsx 01bcdd71bc217b2320bfb1a6e95d369e3137d7cc
 src/frontend/src/layout/SplitButton.tsx 1302e13d96ff1459b4fa8d2270fc68c63faad599
-src/frontend/src/layout/StatusBar.tsx b249b6928eb9725a0cb1ce007a9f6cf0171341b0
+src/frontend/src/layout/StatusBar.tsx 153d893cef350322b70f4c9576d9607841407f9f
 src/frontend/src/layout/ToolRail.tsx be55f44c0595b74e01c370fc92a0a7ddf97e6f6d
 src/frontend/src/layout/ViewportOverlayLayer.tsx 81e77f0c860a2168fca317b43ffb24a93804b479
 src/frontend/src/layout/bindings.ts bfb1c3d02d4973f91c64abbb1e129df7b59cfad8
@@ -765,12 +766,13 @@ src/frontend/src/layout/placedElsewhere.ts d08317f5a5457309141e5c83df7530ff2a0d0
 src/frontend/src/layout/playbackActions.ts 86c82a5af334cb65d607f5aac3b21c00960acbc6
 src/frontend/src/layout/pluginPanels.ts 780245ea58f86a1c42d7707c77467bf6f9c3b423
 src/frontend/src/layout/popout.ts 4c16398d3cabfbaecf7a68f8469aed87e82c7405
-src/frontend/src/layout/presets/classic.tsx e25552221172a2af8f1e54b42c9b9816d9f4e2fb
+src/frontend/src/layout/presets/classic.tsx c1595c438b8fb8e52ead9c6fd69fcce72f418e88
 src/frontend/src/layout/presets/classicGrid.tsx 907905ed98462317e94eaf30195f1451935f48f3
 src/frontend/src/layout/presets/classicMemory.ts 572734caabfa35cbf205b26e1555205742cefce9
 src/frontend/src/layout/presets/classicPlace.tsx 97f3af13a45b8081e480338c78c562392e7a4be0
 src/frontend/src/layout/presets/classicRules.tsx 25a53a180a6372f6d10d13a04301432a8eefd983
 src/frontend/src/layout/presets/classicShell.ts 3304de35b3eb5f7a0e1b7b7122e321d41ba6bf8f
+src/frontend/src/layout/presets/classicToolbar.tsx d883878c2c2478445ace4898f4b11ecbc1d2b316
 src/frontend/src/layout/presets/classicUndock.tsx fd46a1ed6396267254bd43399c02eda1fcb91dd2
 src/frontend/src/layout/presets/columnSlot.tsx 0267e5751b413379ed23fba94f933c5dcb6f00ed
 src/frontend/src/layout/presets/groupCompact.ts da1c46651c483556cb6dd2fd1c6694e4b65741f9
