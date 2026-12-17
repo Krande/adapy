@@ -112,3 +112,28 @@ def test_curved_pad_edges_are_cut_edges():
     plan = plan_cell(bottom, _strips([0.0, 1.0, 4.0]))
     assert plan.base == "b" and len(plan.groups) == 2 and len(plan.cuts) == 2
     assert plan.length == pytest.approx(2 * np.pi * 0.3, rel=1e-2)
+
+
+def test_a_mirrored_cap_gets_the_mirrored_plan():
+    """The two of a mirrored pair of cells are planned alike, whatever the order of their faces: the
+    large group is split in the same parts, and the cuts are each other's mirror image."""
+    xs = np.linspace(0.0, 3.0, 13).tolist()
+    bottom = _strips(xs) + [_rect(3.0, 0.0, 4.0, 2.0) + _rect(3.2, 0.5, 3.6, 1.0), _rect(3.2, 0.5, 3.6, 1.0)]
+    top = _strips(xs + [3.4, 4.0])
+
+    def mirrored(cap):
+        return [[np.c_[4.0 - p[::-1, 0], p[::-1, 1]] for p in es] for es in cap][::-1]
+
+    def cuts(plan, cap, flip):
+        out = []
+        for f, j in plan.cuts:
+            p = np.array(cap[f][j], float)
+            if flip:
+                p[:, 0] = 4.0 - p[:, 0]
+            out.append(tuple(np.round(sorted(p.tolist()), 6).ravel().tolist()))
+        return sorted(out)
+
+    one = plan_base(bottom, top, "b")
+    two = plan_base(mirrored(bottom), mirrored(top), "b")
+    assert sorted(len(g) for g in one.groups) == sorted(len(g) for g in two.groups) == [1, 1, 4, 8]
+    assert cuts(one, bottom, False) == cuts(two, mirrored(bottom), True)

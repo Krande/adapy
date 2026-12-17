@@ -118,6 +118,27 @@ def _resample(p: np.ndarray, n: int) -> np.ndarray:
     return np.c_[np.interp(t, s, p[:, 0]), np.interp(t, s, p[:, 1])]
 
 
+def _centre(segs: np.ndarray) -> tuple:
+    """The centre of the segments' lines and their total length."""
+    ln = np.linalg.norm(segs[:, 2:] - segs[:, :2], axis=1)
+    tot = float(ln.sum()) or 1.0
+    return (0.5 * (segs[:, 2:] + segs[:, :2]) * ln[:, None]).sum(axis=0) / tot, tot
+
+
+def _ranks(fsegs: list) -> list:
+    """Orders of the faces that a mirrored or turned copy of the cap has too, so the two of a
+    mirrored pair of cells are planned alike: the faces far from the cap's centre first, or those
+    with a short outline first; the face's number only between faces alike in both."""
+    mid = _centre(np.vstack(fsegs))[0]
+    far, short = [], []
+    for f, segs in enumerate(fsegs):
+        c, tot = _centre(segs)
+        away = round(float(np.linalg.norm(c - mid)), 4)
+        far.append((-away, round(tot, 4), f))
+        short.append((round(tot, 4), -away, f))
+    return [far, short]
+
+
 def _inner(faces) -> dict:
     """The cap's inner edges: {key: [(face, position), (face, position)]} of the edges two faces share."""
     at: dict = {}
@@ -140,6 +161,7 @@ def plan_base(base, other, name: str = "b", max_faces: int = 0, max_group: int =
     o_each = [_segments([p]) for p in o_edges]
     n = len(base)
     fsegs = [_segments(es) for es in base]
+    ranks = _ranks(fsegs)
     dirty = []
     for f in range(n):
         x0, y0 = fsegs[f][:, [0, 2]].min(), fsegs[f][:, [1, 3]].min()
@@ -178,18 +200,22 @@ def plan_base(base, other, name: str = "b", max_faces: int = 0, max_group: int =
             if state[k] == kind and len(fs) == 2 and fs[0] in adj and fs[1] in adj:
                 adj[fs[0]].add(fs[1])
                 adj[fs[1]].add(fs[0])
-        left, out = set(g), []
-        while left:  # (depth first, so what is left of a ring or a chain stays in one part)
-            part, stack = [], [min(left)]
-            while stack and len(part) < limit:
-                x = stack.pop()
-                if x not in left:
-                    continue
-                left.discard(x)
-                part.append(x)
-                stack += sorted(adj[x] & left, reverse=True)
-            out.append(sorted(part))
-        return out
+        best = None
+        for rank in ranks:  # (the order with the fewest parts)
+            left, out = set(g), []
+            while left:  # (depth first, so what is left of a ring or a chain stays in one part)
+                part, stack = [], [min(left, key=rank.__getitem__)]
+                while stack and len(part) < limit:
+                    x = stack.pop()
+                    if x not in left:
+                        continue
+                    left.discard(x)
+                    part.append(x)
+                    stack += sorted(adj[x] & left, key=rank.__getitem__, reverse=True)
+                out.append(sorted(part))
+            if best is None or len(out) < len(best):
+                best = out
+        return best
 
     def groups_over(kind: str, nodes: set, limit: int) -> list:
         par = {f: f for f in nodes}
@@ -259,4 +285,4 @@ def plan_cell(bottom, top, max_faces: int = 0, bases: str = "bt", max_group: int
     plans = [p for p in plans if p is not None and len(p.groups) >= 2]
     if not plans:
         return None
-    return min(plans, key=lambda p: (len(p.groups), round(p.length, 6), p.base))
+    return min(plans, key=lambda p: (len(p.groups), round(p.length, 6), len(p.cuts), p.base))
