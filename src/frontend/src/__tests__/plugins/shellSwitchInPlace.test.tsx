@@ -46,6 +46,16 @@ const flush = () => act(async () => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
 });
 
+/**
+ * Flushes until `ready()` holds. For what rests on a real module load (a `React.lazy(() => import(...))`),
+ * whose duration depends on the machine's load, so no fixed number of ticks is enough. It waits for the
+ * event the test is about, not for a time: the test's own assertions follow it unchanged, and if the event
+ * never comes the test runner's timeout ends the test.
+ */
+async function flushUntil(ready: () => boolean) {
+  while (!ready()) await flush();
+}
+
 function header(attr: string) {
   return () => Promise.resolve({ default: () => React.createElement("div", { [attr]: "" }) });
 }
@@ -464,7 +474,8 @@ test("switching Docked -> Classic -> Docked through the real lazy-ComposedLayout
   const el = dom.container();
   const root = createRoot(el as unknown as Element);
   await act(async () => root.render(React.createElement(UiShellHost, { coreRoot: () => Promise.resolve({ default: FakeCoreRoot }) })));
-  await flush();
+  // The lazy ComposedLayout is a real module load: wait for it to land.
+  await flushUntil(() => bodySeen.mounts > 0);
   assert.equal(bodySeen.mounts, 1, "the body (where the canvas lives) mounted once on boot");
   assert.equal(headerSeen.mounts, 0, "Classic: no Docked header yet");
 
