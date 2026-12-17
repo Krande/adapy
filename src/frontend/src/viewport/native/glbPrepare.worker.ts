@@ -27,6 +27,7 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 
 scope.onmessage = async (ev) => {
     const {id, glb, opts} = ev.data;
+    const asked = performance.now();
     let module: AdacppModule;
     try {
         module = await startModule();
@@ -36,6 +37,7 @@ scope.onmessage = async (ev) => {
     if (typeof module.prepareGlb !== "function") {
         return scope.postMessage({id, ok: false, unsupported: true, error: "the renderer module is older than this viewer (no prepareGlb)"});
     }
+    const started = performance.now();
     try {
         const p = module._malloc(glb.byteLength);
         if (!p) throw new Error("out of memory");
@@ -49,7 +51,8 @@ scope.onmessage = async (ev) => {
         // Its own buffer by contract; a view into the heap could not be handed over.
         if (blob && blob.buffer === module.HEAPU8.buffer) blob = blob.slice();
         const heap = module.HEAPU8.buffer.byteLength;
-        scope.postMessage({id, ok: true, blob, heap}, blob ? [blob.buffer as ArrayBuffer] : []);
+        const ms = {boot: started - asked, work: performance.now() - started};
+        scope.postMessage({id, ok: true, blob, heap, ms}, blob ? [blob.buffer as ArrayBuffer] : []);
     } catch (err) {
         scope.postMessage({id, ok: false, error: message(err)});
     }

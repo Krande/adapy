@@ -50,7 +50,7 @@ export interface PreparedGlb {
 
 /** What a worker answers (glbPrepare.worker.ts). `blob` null: this file goes through `loadGlb`. */
 export type PrepareReply =
-    | {id: number; ok: true; blob: Uint8Array | null; heap: number}
+    | {id: number; ok: true; blob: Uint8Array | null; heap: number; ms?: {boot: number; work: number}}
     | {id: number; ok: false; error: string; unsupported?: boolean};
 
 /** The slice of a Worker the pool uses (a test hands in its own). */
@@ -77,15 +77,33 @@ interface Task {
     label?: string;
     ticket?: {cancelled: boolean};
     began: number;
-    watchdog?: ReturnType<typeof setTimeout>;
     resolve: (blob: Uint8Array | null) => void;
 }
 
-/** At most `size` workers, each preparing one GLB at a time, in the order asked. Workers are made
- *  when there is work for them. `prepare` never rejects: null means "load this one directly". */
+/** A worker and the jobs sent to it, in the order it will answer them: the first is the one it is
+ *  preparing, the rest wait in its own message queue. */
+interface Lane {
+    worker: PrepareWorker;
+    tasks: Task[];
+    /** Its heap grew past the limit: it gets no more jobs and ends once it has answered its last. */
+    retiring: boolean;
+    watchdog?: ReturnType<typeof setTimeout>;
+}
+
+/** How many jobs a worker of the page's pool has at once: the one it prepares and the one after.
+ *
+ *  TWO, BECAUSE THE NEXT JOB MUST NOT WAIT FOR THE MAIN THREAD. With one, a worker that finished
+ *  stood idle until this thread had read its answer and posted the next file -- and during a bulk
+ *  load this thread is the busy one (uploads, the tree, frames). Measured on a 144-model load, four
+ *  workers held their turn for 47 s to do 29 s of work. A job already in the worker's queue starts
+ *  the moment the one before it ends. */
+export const JOBS_PER_WORKER = 2;
+
+/** At most `size` workers, each given up to `depth` GLBs at a time and preparing them one after
+ *  another, in the order asked. Workers are made when there is work for them, and every worker has
+ *  a job before any has two. `prepare` never rejects: null means "load this one directly". */
 export class GlbPreparePool {
-    private readonly idle: PrepareWorker[] = [];
-    private readonly busy = new Map<PrepareWorker, Task>();
+    private readonly lanes: Lane[] = [];
     private readonly queue: Task[] = [];
     private failures = 0;
     private serial = 0;
@@ -96,11 +114,12 @@ export class GlbPreparePool {
         readonly size: number,
         private readonly make: () => PrepareWorker,
         private readonly recycleHeapBytes = RECYCLE_HEAP_BYTES,
+        private readonly depth = 1,
     ) {}
 
     /** Workers alive now (idle or preparing). */
     get workers(): number {
-        return this.idle.length + this.busy.size;
+        return this.lanes.length;
     }
 
     /** `glb` is copied to the worker, not handed over: the load still reads it on this thread.
@@ -116,11 +135,24 @@ export class GlbPreparePool {
     /** End every worker; what was being prepared, or waited for it, is answered null. */
     terminate(): void {
         for (const task of this.queue.splice(0)) task.resolve(null);
-        for (const [worker, task] of [...this.busy]) {
-            this.end(worker);
-            task.resolve(null);
+        for (const lane of [...this.lanes]) {
+            const tasks = lane.tasks.splice(0);
+            this.end(lane);
+            for (const task of tasks) task.resolve(null);
         }
-        for (const worker of this.idle.splice(0)) this.end(worker);
+    }
+
+    /** The worker the next job goes to: one with nothing to do, else a new one, else the one with
+     *  the fewest jobs that still has room. */
+    private next(): Lane | null {
+        let best: Lane | null = null;
+        for (const lane of this.lanes) {
+            if (lane.retiring || lane.tasks.length >= this.depth) continue;
+            if (!best || lane.tasks.length < best.tasks.length) best = lane;
+        }
+        if (best && !best.tasks.length) return best;
+        if (this.lanes.length < this.size) return this.start();
+        return best;
     }
 
     private pump(): void {
@@ -129,22 +161,35 @@ export class GlbPreparePool {
                 this.queue.shift()!.resolve(null);
                 continue;
             }
-            const worker = this.idle.pop() ?? (this.busy.size < this.size ? this.start() : null);
-            if (!worker) return;
+            const lane = this.next();
+            if (!lane) return;
             const task = this.queue.shift()!;
-            task.began = loadClock();
-            this.busy.set(worker, task);
-            task.watchdog = setTimeout(() => this.lost(worker, "no answer"), ANSWER_WITHIN_MS);
-            (task.watchdog as {unref?: () => void}).unref?.();
+            lane.tasks.push(task);
+            if (lane.tasks.length === 1) this.arm(lane);
             try {
-                worker.postMessage({id: task.id, glb: task.glb, opts: task.opts});
+                lane.worker.postMessage({id: task.id, glb: task.glb, opts: task.opts});
             } catch (err) {
-                this.lost(worker, err instanceof Error ? err.message : String(err));
+                // Not sent. Behind another job, only this one is loaded directly; alone, the worker
+                // is taken for lost.
+                if (lane.tasks.length > 1) {
+                    lane.tasks.pop();
+                    task.resolve(null);
+                } else this.lost(lane, err instanceof Error ? err.message : String(err));
             }
         }
     }
 
-    private start(): PrepareWorker | null {
+    /** The job at the front of `lane` is the one its worker prepares from now. */
+    private arm(lane: Lane): void {
+        clearTimeout(lane.watchdog);
+        const task = lane.tasks[0];
+        if (!task) return;
+        task.began = loadClock();
+        lane.watchdog = setTimeout(() => this.lost(lane, "no answer"), ANSWER_WITHIN_MS);
+        (lane.watchdog as {unref?: () => void}).unref?.();
+    }
+
+    private start(): Lane | null {
         let worker: PrepareWorker;
         try {
             worker = this.make();
@@ -152,48 +197,60 @@ export class GlbPreparePool {
             this.disable(`no worker could be started: ${err instanceof Error ? err.message : String(err)}`);
             return null;
         }
-        worker.onmessage = (ev) => this.answered(worker, ev.data);
-        worker.onerror = (ev) => this.lost(worker, ev?.message || "uncaught error in the worker");
-        worker.onmessageerror = () => this.lost(worker, "a message from the worker could not be read");
-        return worker;
+        const lane: Lane = {worker, tasks: [], retiring: false};
+        worker.onmessage = (ev) => this.answered(lane, ev.data);
+        worker.onerror = (ev) => this.lost(lane, ev?.message || "uncaught error in the worker");
+        worker.onmessageerror = () => this.lost(lane, "a message from the worker could not be read");
+        this.lanes.push(lane);
+        return lane;
     }
 
-    private answered(worker: PrepareWorker, reply: PrepareReply): void {
-        const task = this.busy.get(worker);
+    private answered(lane: Lane, reply: PrepareReply): void {
+        const task = lane.tasks[0];
         if (!task || task.id !== reply.id) return;
-        clearTimeout(task.watchdog);
-        this.busy.delete(worker);
+        lane.tasks.shift();
         loadPhase("native:prepare", task.began, task.label);
+        if (reply.ok && reply.ms) {
+            // The worker's own account of the job: starting its module, then reading the file. What
+            // is left of `native:prepare` is the hand-over, there and back.
+            const now = loadClock();
+            if (reply.ms.boot >= 1) loadPhase("native:prepare:boot", now - reply.ms.work - reply.ms.boot, task.label);
+            loadPhase("native:prepare:work", now - reply.ms.work, task.label);
+        }
         if (reply.ok) {
             this.failures = 0;
-            if (reply.heap > this.recycleHeapBytes) this.end(worker);
-            else this.idle.push(worker);
+            if (reply.heap > this.recycleHeapBytes) lane.retiring = true;
+            if (lane.retiring && !lane.tasks.length) this.end(lane);
+            else this.arm(lane);
             task.resolve(reply.blob);
         } else if (reply.unsupported) {
-            this.end(worker);
+            this.requeue(lane);
             task.resolve(null);
             this.disable(reply.error);
         } else {
             // An unreadable file: the direct load reports it. A module that aborted is gone for good,
             // and from here the two cannot be told apart, so the worker is not used again.
-            this.end(worker);
+            this.requeue(lane);
             task.resolve(null);
         }
         this.pump();
     }
 
     /** The worker died under its job (a crash, out of memory): the job is loaded directly. */
-    private lost(worker: PrepareWorker, reason: string): void {
-        const task = this.busy.get(worker);
-        clearTimeout(task?.watchdog);
-        this.busy.delete(worker);
-        const at = this.idle.indexOf(worker);
-        if (at >= 0) this.idle.splice(at, 1);
-        this.end(worker);
+    private lost(lane: Lane, reason: string): void {
+        if (!this.lanes.includes(lane)) return;
+        const task = lane.tasks.shift();
+        this.requeue(lane);
         console.warn(`[glb-prepare] a worker stopped (${reason})${task?.label ? ` on ${task.label}` : ""}: loaded directly`);
         task?.resolve(null);
         if (++this.failures >= MAX_FAILURES) this.disable(`${this.failures} workers stopped in a row (${reason})`);
         else this.pump();
+    }
+
+    /** End `lane`'s worker; the jobs it had not started go back to the front of the queue. */
+    private requeue(lane: Lane): void {
+        this.queue.unshift(...lane.tasks.splice(0));
+        this.end(lane);
     }
 
     private disable(reason: string): void {
@@ -203,12 +260,13 @@ export class GlbPreparePool {
         this.terminate();
     }
 
-    private end(worker: PrepareWorker): void {
-        clearTimeout(this.busy.get(worker)?.watchdog);
-        this.busy.delete(worker);
-        worker.onmessage = worker.onerror = worker.onmessageerror = null;
+    private end(lane: Lane): void {
+        const at = this.lanes.indexOf(lane);
+        if (at >= 0) this.lanes.splice(at, 1);
+        clearTimeout(lane.watchdog);
+        lane.worker.onmessage = lane.worker.onerror = lane.worker.onmessageerror = null;
         try {
-            worker.terminate();
+            lane.worker.terminate();
         } catch {
             // already gone
         }
@@ -242,6 +300,8 @@ interface Backend {
     supported: () => boolean;
     size: () => number;
     make: () => PrepareWorker;
+    /** Jobs a worker has at once (GlbPreparePool's `depth`); one when absent. */
+    depth?: number;
 }
 
 const pageBackend: Backend = {
@@ -251,6 +311,7 @@ const pageBackend: Backend = {
         !(globalThis as {ADACPP_RENDER_INLINE?: unknown}).ADACPP_RENDER_INLINE &&
         typeof sharedRendererModule()?.prepareGlb === "function",
     size: () => prepareWorkerCount(),
+    depth: JOBS_PER_WORKER,
     make: () => new Worker(new URL("./glbPrepare.worker.ts", import.meta.url), {type: "module"}) as unknown as PrepareWorker,
 };
 let backend = pageBackend;
@@ -284,7 +345,7 @@ function frameOffset(): Offset | null {
 function start(entry: Ahead, glb: ArrayBuffer, label: string | undefined, offset: Offset): void {
     entry.parked = null;
     const size = backend.size();
-    pool ??= new GlbPreparePool(size, backend.make);
+    pool ??= new GlbPreparePool(size, backend.make, RECYCLE_HEAP_BYTES, backend.depth ?? 1);
     const featureEdgeAngleDeg = nativeFeatureEdgeAngle();
     void pool.prepare(glb, glbReadOptions(featureEdgeAngleDeg, offset, false), label, entry.ticket).then((blob) => {
         if (pool?.disabled) disabled = pool.disabled;

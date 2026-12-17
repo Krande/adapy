@@ -186,6 +186,104 @@ test("ending the pool answers what was waiting, and a cancelled job is never sen
     assert.equal(w.made[0].terminated, true);
 });
 
+// --- two jobs a worker: the next one is with the worker before it has answered -------------------
+
+/** Stand-in workers that keep the jobs sent to them in a queue of their own, as a real one does. */
+function queueingWorkers() {
+    const made: QueueingWorker[] = [];
+    class QueueingWorker implements PrepareWorker {
+        onmessage: PrepareWorker["onmessage"] = null;
+        onerror: PrepareWorker["onerror"] = null;
+        onmessageerror: PrepareWorker["onmessageerror"] = null;
+        terminated = false;
+        jobs: {id: number; glb: ArrayBuffer; opts: LoadGlbOptions}[] = [];
+        peak = 0;
+        postMessage(message: {id: number; glb: ArrayBuffer; opts: LoadGlbOptions}) {
+            assert.equal(this.terminated, false, "a job was sent to a worker that was ended");
+            this.jobs.push(message);
+            this.peak = Math.max(this.peak, this.jobs.length);
+        }
+        terminate() {
+            this.terminated = true;
+        }
+        files() {
+            return this.jobs.map((j) => new Uint8Array(j.glb)[0]);
+        }
+        answer(heap = 1 << 20) {
+            const job = this.jobs.shift()!;
+            this.onmessage?.({data: {id: job.id, ok: true, blob: new Uint8Array([new Uint8Array(job.glb)[0], 0xb1]), heap}});
+        }
+        crash(message = "out of memory") {
+            this.jobs = [];
+            this.onerror?.({message});
+        }
+    }
+    return {made, make: () => (made.push(new QueueingWorker()), made.at(-1)!)};
+}
+
+test("with two jobs a worker, every worker has a job before any has two, and none ever has three", async () => {
+    const w = queueingWorkers();
+    const pool = new GlbPreparePool(2, w.make, undefined, 2);
+    const results = Array.from({length: 7}, (_, i) => pool.prepare(glb(i), opts));
+    assert.equal(w.made.length, 2);
+    assert.deepEqual(w.made.map((x) => x.files()), [[0, 2], [1, 3]], "the second job of each follows the first of all");
+    // A worker that answers already has its next job: nothing waits for this thread to send one.
+    w.made[0].answer();
+    assert.deepEqual(w.made[0].files(), [2, 4]);
+    for (let guard = 0; guard < 20 && w.made.some((x) => x.jobs.length); guard++) {
+        for (const worker of w.made) if (worker.jobs.length) worker.answer();
+        await settle();
+    }
+    assert.deepEqual((await Promise.all(results)).map((b) => b![0]), [0, 1, 2, 3, 4, 5, 6], "each model gets its own blob");
+    assert.deepEqual(w.made.map((x) => x.peak), [2, 2]);
+    assert.equal(w.made.length, 2, "no more workers than the pool's size were ever made");
+});
+
+test("a worker over the heap limit answers the job already with it, gets no other, and is then ended", async () => {
+    const w = queueingWorkers();
+    const pool = new GlbPreparePool(1, w.make, 100, 2);
+    const results = [0, 1, 2].map((i) => pool.prepare(glb(i), opts));
+    assert.deepEqual(w.made[0].files(), [0, 1]);
+    w.made[0].answer(101);
+    assert.equal((await results[0])![0], 0);
+    assert.equal(w.made[0].terminated, false, "the job it had been sent is still its to answer");
+    assert.deepEqual(w.made[0].files(), [1], "a worker on its way out is sent nothing more");
+    assert.equal(w.made.length, 1, "and no worker is started beside it: the pool's size is a bound on heaps");
+    w.made[0].answer(101);
+    assert.equal((await results[1])![0], 1);
+    assert.equal(w.made[0].terminated, true);
+    assert.deepEqual(w.made[1].files(), [2], "the model that waited goes to a fresh worker");
+    w.made[1].answer(100);
+    assert.equal((await results[2])![0], 2);
+    assert.equal(pool.workers, 1);
+});
+
+test("a worker that dies with a job waiting behind costs only the job it was on", async () => {
+    const w = queueingWorkers();
+    const pool = new GlbPreparePool(1, w.make, undefined, 2);
+    const results = [0, 1, 2].map((i) => pool.prepare(glb(i), opts));
+    assert.deepEqual(w.made[0].files(), [0, 1]);
+    const {warned} = await quietly(() => w.made[0].crash());
+    assert.equal(warned, 1);
+    assert.equal(await soon(results[0]), null, "the model the worker died on is loaded directly");
+    assert.equal(w.made[0].terminated, true);
+    assert.deepEqual(w.made[1].files(), [1, 2], "the one that waited behind it is prepared first, by another worker");
+    w.made[1].answer();
+    w.made[1].answer();
+    assert.deepEqual((await Promise.all(results.slice(1))).map((b) => b![0]), [1, 2]);
+    assert.equal(pool.disabled, null);
+});
+
+test("ending the pool answers every job a worker had, the one it was on and the one behind", async () => {
+    const w = queueingWorkers();
+    const pool = new GlbPreparePool(1, w.make, undefined, 2);
+    const results = [0, 1, 2].map((i) => pool.prepare(glb(i), opts));
+    pool.terminate();
+    assert.deepEqual(await soon(Promise.all(results)), [null, null, null]);
+    assert.equal(w.made[0].terminated, true);
+    assert.equal(pool.workers, 0);
+});
+
 test("half the processors prepare models, four at most, and the stored count overrides it", () => {
     assert.equal(prepareWorkerCount(64, null), 4);
     assert.equal(prepareWorkerCount(8, null), 4);
