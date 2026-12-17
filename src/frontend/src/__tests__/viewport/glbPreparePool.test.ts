@@ -29,6 +29,9 @@ const {showInNativeViewport, useNativeViewport} = await import("@/viewport/nativ
 const {usePerfStore} = await import("@/state/perfStore");
 
 const settle = () => new Promise((r) => setImmediate(r));
+/** What `work` resolved with, or "pending" when it has not by now: a load must never wait on it. */
+const soon = <T>(work: Promise<T>): Promise<T | "pending"> =>
+    Promise.race([work, settle().then(settle).then(() => "pending" as const)]);
 const quietly = async <T>(work: () => T | Promise<T>): Promise<{value: T; warned: number}> => {
     const warn = console.warn;
     let warned = 0;
@@ -105,7 +108,7 @@ test("a worker that dies costs its own model only: that one is loaded directly, 
     const results = [0, 1, 2, 3].map((i) => pool.prepare(glb(i), opts));
     const {warned} = await quietly(() => w.made[0].crash());
     assert.equal(warned, 1);
-    assert.equal(await results[0], null, "the model the worker died on is answered null");
+    assert.equal(await soon(results[0]), null, "the model the worker died on is answered null");
     assert.equal(w.made[0].terminated, true);
     for (let guard = 0; guard < 20 && w.busy().length; guard++) {
         w.busy()[0].answer();
@@ -122,7 +125,7 @@ test("workers that keep dying end the pool: every model is then loaded directly,
     await quietly(async () => {
         for (let i = 0; i < 3; i++) w.busy()[0].crash();
     });
-    assert.deepEqual(await Promise.all(results), [null, null, null, null, null]);
+    assert.deepEqual(await soon(Promise.all(results)), [null, null, null, null, null]);
     assert.ok(pool.disabled, "the pool says why it stopped");
     assert.equal(await pool.prepare(glb(9), opts), null);
     assert.equal(w.alive().length, 0);
@@ -134,7 +137,7 @@ test("a module that cannot prepare (older, or it does not start in a worker) end
     const pool = new GlbPreparePool(2, w.make);
     const results = [0, 1, 2].map((i) => pool.prepare(glb(i), opts));
     await quietly(() => w.made[0].answer(0, {ok: false, unsupported: true, error: "no prepareGlb"} as Partial<PrepareReply>));
-    assert.deepEqual(await Promise.all(results), [null, null, null]);
+    assert.deepEqual(await soon(Promise.all(results)), [null, null, null]);
     assert.match(pool.disabled ?? "", /no prepareGlb/);
     assert.equal(w.alive().length, 0);
 });
@@ -291,19 +294,19 @@ function animatedGlb(): ArrayBuffer {
 test("nothing is prepared for an animated model, outside a bulk load, or where the module cannot", async () => {
     begin();
     setSceneOffset([0, 0, 0]);
-    await prepareGlbAhead("u/animated", animatedGlb());
+    assert.equal(await soon(prepareGlbAhead("u/animated", animatedGlb())), undefined);
     assert.equal(w.made.length, 0, "a file with animations goes through loadGlb");
     end!();
     assert.equal(glbPreparingAvailable(), false);
-    await prepareGlbAhead("u/late", glb(1));
+    assert.equal(await soon(prepareGlbAhead("u/late", glb(1))), undefined);
     assert.equal(w.made.length, 0, "no bulk load is running");
     begin(2, false);
     setSceneOffset([0, 0, 0]);
-    await prepareGlbAhead("u/old", glb(1));
+    assert.equal(await soon(prepareGlbAhead("u/old", glb(1))), undefined);
     assert.equal(w.made.length, 0, "the page's module has no prepareGlb");
     begin(0);
     setSceneOffset([0, 0, 0]);
-    await prepareGlbAhead("u/off", glb(1));
+    assert.equal(await soon(prepareGlbAhead("u/off", glb(1))), undefined);
     assert.equal(w.made.length, 0, "preparing is switched off");
     assert.equal(glbPreparingState().ahead, 0);
 });
