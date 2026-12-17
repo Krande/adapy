@@ -66,6 +66,7 @@ export const CORE_COMMAND_IDS = {
   about: "core:about",
   /** Report an issue: kept in the server's admin issue-report log, linked from the issue tracker. */
   reportIssue: "core:report-issue",
+  feedback: "core:feedback",
   newWindow: "core:new-window",
   resetLayout: "core:reset-layout",
   /** Lock the panel arrangement (UI freeze): checked while frozen; offered where the shell does not opt out (`UiShellChrome.uiFreeze`). */

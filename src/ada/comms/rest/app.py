@@ -676,6 +676,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .routes.issue_reports import router as issue_reports_router
 
     api.include_router(issue_reports_router)
+    # The Feedback panel (routes/feedback.py): ``/feedback...``, offered when an admin switched it on.
+    from .routes.feedback import router as feedback_router
+
+    api.include_router(feedback_router)
 
     app.include_router(api)
 
@@ -738,6 +742,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .routes.issue_reports import admin_router as admin_issue_reports_router
 
     admin.include_router(admin_issue_reports_router)
+    from .routes.feedback import admin_router as admin_feedback_router
+
+    admin.include_router(admin_feedback_router)
 
     app.include_router(admin)
 

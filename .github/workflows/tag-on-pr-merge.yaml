@@ -68,7 +68,7 @@ jobs:
           git config user.email "semantic-release@users.noreply.github.com"
 
       - name: Tag + release per the merged PR's release label
-        uses: Krande/deputy@v0.12.0
+        uses: Krande/deputy@v0.13.0
         with:
           command: tag-on-merge
           github-token: ${{ secrets.GITHUB_TOKEN }}

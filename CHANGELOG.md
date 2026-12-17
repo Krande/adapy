@@ -1,6 +1,33 @@
 # CHANGELOG
 
 
+## v0.207.0 (2026-12-16)
+
+### Features
+
+- **viewer**: Feedback panel with records, attachments and a log of one's own reports
+  ([#686](https://github.com/Krande/adapy/pull/686),
+  [`43ab765`](https://github.com/Krande/adapy/commit/43ab765757a24f3007d039ee1c1766bf0910e8d1))
+
+
+## v0.206.1 (2026-12-16)
+
+### Bug Fixes
+
+- Adacpp 0.58.5 (STEP length units in the browser) and a release-watch for adacpp
+  ([#685](https://github.com/Krande/adapy/pull/685),
+  [`c1ec21f`](https://github.com/Krande/adapy/commit/c1ec21fb83cef7980bf606e2c5dee2e6643e67bd))
+
+
+## v0.206.0 (2026-12-16)
+
+### Features
+
+- **partition**: Add cellular ACIS (.sat) export option to Download input
+  ([#683](https://github.com/Krande/adapy/pull/683),
+  [`4c753b0`](https://github.com/Krande/adapy/commit/4c753b0c16b88fd08a079e8fe4cb683d2254f1b9))
+
+
 ## v0.205.1 (2026-12-16)
 
 ### Bug Fixes

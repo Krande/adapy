@@ -14,6 +14,10 @@ import {useModelState} from "@/state/modelState";
 import {useSelectionCount} from "@/viewport/api/useViewportSelection";
 import {useViewerHistoryStore} from "@/state/viewerHistoryStore";
 import {useWebsocketStatusStore} from "@/state/websocketStatusStore";
+import {useFeedbackConfig} from "@/utils/feedback/draftStore";
+import {useRecording} from "@/utils/feedback/recordingState";
+
+import {openCoreDialog} from "./coreDialogs";
 
 import {useShellMode} from "./ShellModeSwitcher";
 import {SHELL_BAR, isCoreStatusItem, type CoreStatusItemId, type StatusBarItem, type StatusItemSpec} from "./statusItems";
@@ -93,6 +97,30 @@ const CompileItem: React.FC = () => {
   );
 };
 
+/** The Feedback button: only where the server offers the panel (an admin switched it on, and an
+ *  issue tracker is set up). Shows a dot while a recording runs. */
+const FeedbackItem: React.FC = () => {
+  const offered = useFeedbackConfig((s) => s.config?.enabled === true);
+  const load = useFeedbackConfig((s) => s.load);
+  const recording = useRecording().active;
+  React.useEffect(() => {
+    if (runtime.isRestMode()) void load();
+  }, [load]);
+  if (!offered) return null;
+  return (
+    <button
+      type="button"
+      className="flex items-center gap-1 rounded-sm px-1.5 hover:bg-white/10"
+      title="Send feedback, or see the status of what you sent"
+      data-feedback-button=""
+      onClick={() => openCoreDialog({kind: "feedback"})}
+    >
+      {recording && <span aria-hidden="true" className="inline-block h-2 w-2 animate-pulse rounded-full bg-red-500" />}
+      Feedback
+    </button>
+  );
+};
+
 const VersionItem: React.FC = () => {
   const v = runtime.adapyVersion();
   return v ? (
@@ -110,6 +138,7 @@ export const CORE_STATUS_ITEMS: Readonly<Record<CoreStatusItemId, StatusBarItem>
   mode: {id: "mode", content: <ModeItem />},
   undo: {id: "undo", content: <UndoItem />},
   compile: {id: "compile", content: <CompileItem />},
+  feedback: {id: "feedback", content: <FeedbackItem />, end: true},
   version: {id: "version", content: <VersionItem />, end: true},
 };
 
@@ -133,7 +162,7 @@ export interface StatusBarProps {
   className?: string;
 }
 
-const DEFAULT_ITEMS: readonly StatusItemSpec[] = ["connection", "models", "selection", "mode", "compile", "undo", "version"];
+const DEFAULT_ITEMS: readonly StatusItemSpec[] = ["connection", "models", "selection", "mode", "compile", "undo", "feedback", "version"];
 
 /** The status bar: the items in order, those marked `end` after the spare room. */
 export const StatusBar: React.FC<StatusBarProps> = ({items = DEFAULT_ITEMS, className}) => {

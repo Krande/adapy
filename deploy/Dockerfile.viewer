@@ -59,13 +59,15 @@
 # batch `replace_face_planes`, `balance_sweep_seeds`, and `unify_coplanar_faces` (adacpp#106).
 # 0.58.1 adds Tier 3 WebGPU renderer, WGSL shader, GLB, and WASM optimizations (adacpp#107).
 # 0.58.3 draws feature edges at their faces' depth and caps double-sided solids (adacpp#111);
-# 0.58.4 brings overlay faces in front of the faces they lie on (adacpp#112).
+# 0.58.4 brings overlay faces in front of the faces they lie on (adacpp#112); 0.58.5 resolves
+# CONVERSION_BASED_UNIT length units in the native STEP reader (adacpp#113), so an inch STEP file
+# converted in the browser comes out in metres.
 #
 # KEEP IN STEP WITH `ada-cpp` in pixi.toml, so the module running in the browser
 # and the package in the conda envs are the same adacpp release. They drifted
 # once already (this said 0.25.3 while pixi.toml had moved to 0.29), which is
 # survivable only until the browser needs a verb the older base lacks.
-ARG ADACPP_BASE_IMAGE=ghcr.io/krande/adacpp-wasm-base:0.58.4
+ARG ADACPP_BASE_IMAGE=ghcr.io/krande/adacpp-wasm-base:0.58.5
 FROM ${ADACPP_BASE_IMAGE} AS adacpp-wheel
 
 # Stage 0b: build the pure-python adapy wheel for pyodide. The browser

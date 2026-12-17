@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useState} from "react";
 import {IssueTargetConfig, viewerApi} from "@/services/viewerApi";
 import InfoIcon from "@/components/icons/InfoIcon";
 import AuditIssuesSection from "./AuditIssuesSection";
+import FeedbackSwitchSection from "./FeedbackSwitchSection";
 
 // Admin tab — configure where the audit-bot publishes failure
 // issues (the admin audit-panel design notes).
@@ -454,6 +455,8 @@ const IssueTargetTab: React.FC = () => {
                         <span className="text-xs text-red-400" role="alert">{saveErr}</span>
                     )}
                 </div>
+                {/* Remounted on save: it reads whether the target is ready. */}
+                <FeedbackSwitchSection key={savedAt ?? 0}/>
             </div>
             {cfg.kind !== "disabled" && cfg.token_present && <AuditIssuesSection/>}
         </div>

@@ -44,14 +44,15 @@ from typing import Literal
 from .partition_feed import FeedError, _read_json, _run_dir
 from .partition_trace import algorithm_of_kind
 
-ExportFormat = Literal["step", "ifc"]
+ExportFormat = Literal["step", "ifc", "sat"]
 Ignored = Literal["include", "exclude"]
-FORMATS = ("step", "ifc")
+FORMATS = ("step", "ifc", "sat")
 IGNORED = ("include", "exclude")
-MEDIA = {"step": "model/step", "ifc": "application/x-step"}
-Geometry = Literal["adjusted", "raw"]
-GEOMETRIES = ("adjusted", "raw")
+MEDIA = {"step": "model/step", "ifc": "application/x-step", "sat": "text/plain"}
+Geometry = Literal["adjusted", "raw", "partitioned"]
+GEOMETRIES = ("adjusted", "raw", "partitioned")
 REGULARISED, INPUT, INPUT_ALL = "input_regularised.step", "input.step", "input_all.step"
+PARTITION_SAT, PARTITION_STEP = "partition.sat", "partition.step"
 #: The names JSON beside each STEP.
 NAMES_FILE = {REGULARISED: "input_regularised.json", INPUT_ALL: "input_all.json", INPUT: None}
 
@@ -60,7 +61,9 @@ _REF = re.compile(r"#(\d+)")
 
 
 def export_name(run_id: str, fmt: str, ignored: str, geometry: str = "adjusted") -> str:
-    """``<run>_input_<adjusted|raw>[_with_ignored].step|ifc``."""
+    """``<run>_input_<adjusted|raw>[_with_ignored].step|ifc`` or ``<run>_partitioned_cells.sat``."""
+    if geometry == "partitioned" or fmt == "sat":
+        return f"{run_id}_partitioned_cells.{fmt}"
     return f"{run_id}_input_{geometry}{'_with_ignored' if ignored == 'include' else ''}.{fmt}"
 
 
@@ -565,6 +568,128 @@ def _atomic_write(path: pathlib.Path, data: bytes) -> None:
     tmp.replace(path)
 
 
+def _cached_partition_sat(root: pathlib.Path, run_id: str) -> tuple[pathlib.Path, pathlib.Path]:
+    """The partitioned model as a single ACIS 2000 cellular topology ``.sat`` file (importable into
+    Abaqus/CAE with all cells and shared internal faces intact) and its check JSON, cached under
+    ``<feed>/cache/export/<run>/``.
+
+    Uses ``partition.sat`` directly when the run already published it; otherwise reads the solids of
+    ``partition.step``, glues shared internal faces via ``non_manifold_merge(..., glue=True)``, and
+    writes cellular ACIS 2000 ``.sat`` via :func:`ada.cadit.sat.write.cellular.export_cellular_sat`.
+    """
+    import hashlib
+    import json
+
+    run_dir = _run_dir(root, run_id)
+    sat_src = run_dir / PARTITION_SAT
+    step_src = run_dir / PARTITION_STEP
+    if not sat_src.is_file() and not step_src.is_file():
+        raise FeedError(
+            f"run {run_id!r} has no partitioned model (no {PARTITION_SAT} or {PARTITION_STEP})",
+            status=404,
+        )
+    src = sat_src if sat_src.is_file() else step_src
+    stamps = f"{src.name}:{src.stat().st_size}-{src.stat().st_mtime_ns}|sat|v{_CACHE_VERSION}"
+    key = f"partitioned.exclude.{hashlib.sha1(stamps.encode()).hexdigest()[:16]}"
+    folder = root / "cache" / "export" / run_id
+    sat_out, check_out = folder / f"{key}.sat", folder / f"{key}.check.json"
+    if sat_out.is_file() and check_out.is_file():
+        return sat_out, check_out
+
+    if sat_src.is_file():
+        data = sat_src.read_bytes()
+        text = data.decode("utf-8", errors="replace")
+        n_cells = len(re.findall(r"(?m)^(?:-?\d+\s+)?cell3d-cell\b", text))
+        n_shared = len(re.findall(r"(?m)^(?:-?\d+\s+)?face\b.*\b(?:forward|reversed)\s+double\s+in\b", text))
+        n_boundary = len(re.findall(r"(?m)^(?:-?\d+\s+)?face\b.*\b(?:forward|reversed)\s+single\b", text))
+        summary = {
+            "bodies": n_cells,
+            "cells": n_cells,
+            "shared_internal_faces": n_shared,
+            "boundary_faces": n_boundary,
+            "faceted": [],
+            "invalid": [],
+            "surfaces": [],
+            "short_edges": [],
+            "duplicate_faces": [],
+            "rows": [],
+            "geometry": "partitioned",
+            "source_files": [PARTITION_SAT],
+            "ignored_raw": False,
+        }
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in folder.glob("partitioned.exclude.*"):
+            old.unlink(missing_ok=True)
+        _atomic_write(sat_out, data)
+        _atomic_write(check_out, json.dumps(summary).encode())
+        return sat_out, check_out
+
+    try:
+        from adacpp import cad as c
+
+        from ada.cad.adacpp_backend import AdacppBackend
+        from ada.cadit.sat.write.cellular import export_cellular_sat
+    except ImportError as e:
+        raise FeedError(f"the cellular ACIS export needs adacpp and cadit: {e}", status=501) from None
+
+    step_text = step_src.read_text(encoding="utf-8", errors="surrogateescape")
+    shapes, _ = _read_bodies(c, step_text, None)
+    bk = AdacppBackend()
+    # read_step_shapes may return both the root compound and each individual solid; deduplicate to
+    # single-solid entries (falling back to unpacking the compound when only one compound is returned).
+    solids = [bk.solids(d.shape)[0] for d in shapes if len(bk.solids(d.shape)) == 1]
+    if not solids:
+        solids = [s for d in shapes for s in bk.solids(d.shape)]
+    if not solids:
+        raise FeedError(f"run {run_id!r} {PARTITION_STEP} holds no solids", status=409)
+
+    merged = None
+    last_err: Exception | None = None
+    for tol_m in (0.0, 1e-6, 1e-5):
+        try:
+            cand = bk.non_manifold_merge(solids, tolerance=tol_m, glue=True)
+            if len(bk.solids(cand)) >= len(solids):
+                merged = cand
+                break
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+    if merged is None:
+        raise FeedError(f"failed to glue {PARTITION_STEP} cells for ACIS export: {last_err}", status=500)
+
+    with tempfile.TemporaryDirectory(prefix="ada-feed-sat-") as tmp:
+        tmp_sat = pathlib.Path(tmp) / "partition.sat"
+        try:
+            rec = export_cellular_sat(bk, merged, tmp_sat, unit="m")
+        except Exception as exc:  # noqa: BLE001
+            raise FeedError(f"failed to write cellular ACIS SAT: {exc}", status=500) from None
+        data = tmp_sat.read_bytes()
+
+    boxes = [c.bbox(s, False) for s in solids]
+    extent = max(max(b[k + 3] for b in boxes) - min(b[k] for b in boxes) for k in range(3)) if boxes else 0.0
+    summary = {
+        "bodies": int(rec["cells"]),
+        "cells": int(rec["cells"]),
+        "shared_internal_faces": int(rec["shared_internal_faces"]),
+        "boundary_faces": int(rec["boundary_faces"]),
+        "faceted": [],
+        "invalid": [],
+        "surfaces": [],
+        "short_edges": [],
+        "duplicate_faces": [],
+        "rows": [],
+        "extent_m": extent,
+        "geometry": "partitioned",
+        "source_files": [PARTITION_STEP],
+        "ignored_raw": False,
+    }
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob("partitioned.exclude.*"):
+        old.unlink(missing_ok=True)
+    _atomic_write(sat_out, data)
+    _atomic_write(check_out, json.dumps(summary).encode())
+    return sat_out, check_out
+
+
 def _validate(fmt: str | None, ignored: str, geometry: str) -> None:
     if fmt is not None and fmt not in FORMATS:
         raise FeedError(f"format must be one of {FORMATS}")
@@ -572,6 +697,10 @@ def _validate(fmt: str | None, ignored: str, geometry: str) -> None:
         raise FeedError(f"ignored must be one of {IGNORED}")
     if geometry not in GEOMETRIES:
         raise FeedError(f"geometry must be one of {GEOMETRIES}")
+    if fmt == "sat" and geometry != "partitioned":
+        raise FeedError("ACIS (.sat) export is available for partitioned geometry only")
+    if geometry == "partitioned" and fmt is not None and fmt != "sat":
+        raise FeedError("partitioned cellular export uses ACIS (.sat) format")
 
 
 def export_check(root: pathlib.Path, run_id: str, ignored: str, geometry: str = "adjusted") -> dict:
@@ -581,15 +710,20 @@ def export_check(root: pathlib.Path, run_id: str, ignored: str, geometry: str = 
     import json
 
     _validate(None, ignored, geometry)
+    if geometry == "partitioned":
+        return json.loads(_cached_partition_sat(root, run_id)[1].read_text(encoding="utf-8"))
     return json.loads(_cached(root, run_id, geometry, ignored)[1].read_text(encoding="utf-8"))
 
 
 def export_input(
     root: pathlib.Path, run_id: str, fmt: str, ignored: str, geometry: str = "adjusted"
 ) -> tuple[bytes, str, str]:
-    """The run's input as ``fmt``: ``(content, file name, media type)``. Both formats come from the
-    clean STEP (:func:`_cached`), so the IFC has the same bodies and metres as the STEP."""
+    """The run's input as ``fmt``: ``(content, file name, media type)``. Both STEP/IFC come from the
+    clean STEP (:func:`_cached`); cellular ACIS ``sat`` comes from :func:`_cached_partition_sat`."""
     _validate(fmt, ignored, geometry)
+    if fmt == "sat":
+        sat_path = _cached_partition_sat(root, run_id)[0]
+        return sat_path.read_bytes(), export_name(run_id, "sat", "exclude", "partitioned"), MEDIA["sat"]
     step = _cached(root, run_id, geometry, ignored)[0].read_bytes()
     name = export_name(run_id, fmt, ignored, geometry)
     if fmt == "step":

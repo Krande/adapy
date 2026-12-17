@@ -316,7 +316,7 @@ export function desktopUiShellSpec(): UiShellSpec {
     chrome: {
       header: () => import("./DesktopHeader"),
       // Core's status bar, composed from core's items and one of its own (`StatusBar`).
-      statusItems: ["connection", "models", "selection", "mode", "compile", "undo", "version", { id: "ui", text: "Desktop UI", muted: true, end: true }],
+      statusItems: ["connection", "models", "selection", "mode", "compile", "undo", "feedback", "version", { id: "ui", text: "Desktop UI", muted: true, end: true }],
       pageHeader: () => import("./DesktopPageHeader"),
       rail: { tools: DESKTOP_RAIL_TOOLS },
       // Core's wheel (hold the right button over the view, or Shift+E); on unless the user turns it off.

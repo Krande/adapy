@@ -412,7 +412,9 @@ class ReportFacts:
         )
 
 
-def report_issue_body(*, report_id: str, created_at: str | None, facts: ReportFacts, link: str | None) -> str:
+def report_issue_body(
+    *, report_id: str, created_at: str | None, facts: ReportFacts, link: str | None, footer: str | None = None
+) -> str:
     """The forge issue's body: versions, what was captured (counts only), and the deep link.
 
     Deliberately leaves out the user, their free text beyond the title, the open models, the
@@ -464,9 +466,12 @@ def report_issue_body(*, report_id: str, created_at: str | None, facts: ReportFa
     lines.append("")
     lines.append("---")
     lines.append(
-        "_Opened from the viewer's issue reporter. The description, the action trail, console errors, "
-        "the open models and any attachments are kept in the instance's admin issue-report log, "
-        "behind the link above; this issue deliberately carries none of them._"
+        footer
+        or (
+            "_Opened from the viewer's issue reporter. The description, the action trail, console errors, "
+            "the open models and any attachments are kept in the instance's admin issue-report log, "
+            "behind the link above; this issue deliberately carries none of them._"
+        )
     )
     return "\n".join(lines)
 
