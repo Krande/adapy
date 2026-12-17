@@ -51,6 +51,15 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         metavar="ACTION",
         help="Run this action without asking (repeatable). Default: every request asks y/n.",
     )
+    p.add_argument(
+        "--work-root",
+        default=None,
+        metavar="DIR",
+        help=(
+            "The folder a request may name as its output folder (anything else is refused). "
+            "Default: $ADA_BRIDGE_WORK_ROOT, else ~/ada-bridge."
+        ),
+    )
     p.add_argument("--no-keyring", action="store_true", help="Keep the pairing credential in memory only.")
     p.add_argument("--forget", action="store_true", help="Forget this studio's stored pairing first, and pair again.")
     p.set_defaults(func=cmd_start)
@@ -99,9 +108,19 @@ def cmd_start(args: argparse.Namespace) -> int:
     if args.forget:
         creds.delete(studio)
     token = args.token or os.environ.get("ADAPY_API_TOKEN", "").strip() or None
+    from ada.comms.local_bridge.actions import work_root
+
+    root = work_root(args.work_root)
     client = BridgeClient(
-        studio, actions, token=token, auto_approve=set(args.auto_approve), credentials=creds, state=state
+        studio,
+        actions,
+        token=token,
+        auto_approve=set(args.auto_approve),
+        credentials=creds,
+        state=state,
+        work_root=root,
     )
+    print(f"ada client: output folders a request names must be inside {root}")
     print(f"ada client: connecting to {studio} ...")
     try:
         return asyncio.run(client.run())

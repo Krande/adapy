@@ -318,6 +318,24 @@ class StreamResult:
     content_encoding: str | None
 
 
+class InvalidKey(ValueError):
+    """A storage key that could name something outside its scope on a filesystem store."""
+
+
+def check_key(key: str) -> str:
+    """``key`` when it is a plain relative storage key; raises :class:`InvalidKey` otherwise.
+
+    The object store refuses ``..`` itself, but not everything reaches a file through it: a
+    filesystem store opens a key's own file (:meth:`Storage.local_path`), where ``..`` climbs out of
+    the store and, on Windows, a backslash separates folders. So no key may hold a ``.`` or ``..``
+    segment, a backslash or a NUL, whoever made it."""
+    if "\\" in key or "\x00" in key:
+        raise InvalidKey(f"invalid key {key!r}: backslashes and NUL are not allowed")
+    if any(part in (".", "..") for part in key.split("/")):
+        raise InvalidKey(f"invalid key {key!r}: '.' and '..' are not allowed")
+    return key
+
+
 class Storage:
     def __init__(self, store, prefix: str, presign_store=None, *, presign_secret: str | None = None) -> None:
         # `store` is whichever obstore backend implementation we built.
@@ -444,7 +462,7 @@ class Storage:
 
     def _full_key(self, scope: Scope, key: str) -> str:
         prefix = self._scope_prefix(scope)
-        key = key.lstrip("/")
+        key = check_key(key.lstrip("/"))
         if not prefix:
             return key
         return f"{prefix}/{key}"

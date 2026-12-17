@@ -232,3 +232,68 @@ def test_what_a_click_shows_travels_in_the_glb(recorded):
     meta = {k: v for o in objects for k, v in (o.get("object_metadata") or {}).items()}
     assert meta["bm1"]["type"] == "Beam"
     assert "IPE300" in json.dumps(meta["bm1"])
+
+
+# ── no file:// page ───────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def opened(monkeypatch, no_env):
+    """The URLs show() hands the browser. A ``file://`` page (``RendererReact.show``) has Origin
+    "null", which the local server refuses; only the deprecated websocket viewer opens one."""
+    urls: list[str] = []
+    monkeypatch.setattr("webbrowser.open", urls.append)
+
+    def file_page(self, *a, **kw):
+        raise AssertionError("show() opened a file:// page")
+
+    monkeypatch.setattr(RendererReact, "show", file_page)
+    return urls
+
+
+class _ViewerWithoutTab(lr.LocalViewer):
+    def put(self, key, data, scope=lr.SCOPE):
+        return key
+
+    def open_in_tab(self, file_key, scope=lr.SCOPE, replace=True):
+        return False
+
+
+def test_show_opens_the_local_viewer_over_http(opened, monkeypatch):
+    monkeypatch.setattr(lr, "connect", lambda port=None, **kw: _ViewerWithoutTab(38600, "t0k"))
+    _manager().render(_box(), RenderParams())
+    (url,) = opened
+    assert url.startswith("http://127.0.0.1:38600/?") and url.endswith("&ada_token=t0k")
+
+
+def test_a_results_show_opens_the_local_viewer_over_http(opened, monkeypatch, tmp_path):
+    from ada.fem.results import show_streaming
+
+    bake = tmp_path / "bake"
+    bake.mkdir()
+    monkeypatch.setattr(show_streaming, "bake_for_show", lambda result, derived=None: (bake, "b1"))
+    monkeypatch.setattr(lr, "connect", lambda port=None, **kw: _ViewerWithoutTab(38600, "t0k"))
+    monkeypatch.setattr(lr, "upload_fea_bake", lambda viewer, bake_dir, name, bake_id: "r.feashow")
+
+    class _Result:
+        name = "r"
+        executed = True
+
+    show_streaming.show_streaming(_Result(), runtime=lr.resolve_runtime())
+    (url,) = opened
+    assert url.startswith("http://127.0.0.1:38600/?") and "file=r.feashow" in url
+
+
+def test_the_fallback_page_is_served_over_http_too(opened, monkeypatch):
+    def unreachable(*a, **kw):
+        raise lr.LocalViewerError("no")
+
+    monkeypatch.setattr(lr, "show_glb", unreachable)
+    served = _manager().render(_box(), RenderParams(serve_web_port=0))
+    server, thread = served
+    try:
+        (url,) = opened
+        assert url == f"http://localhost:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        thread.join(10)

@@ -18,6 +18,7 @@ logged or written to a file.
 
 ACTIONS. Only those installed packages register (:mod:`.actions`), with the params validated against
 the action's schema; each request is shown here and needs a "y" unless ``--auto-approve`` names it.
+A directory a request names is confined to the work root (``--work-root``; see :mod:`.actions`).
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ from .actions import (
     LocalAction,
     prepare_params,
 )
+from .actions import work_root as default_work_root
 from .schema import SchemaError
 
 __all__ = ["BridgeClient", "CredentialStore", "StateFile", "studio_ws_url"]
@@ -235,6 +237,7 @@ class BridgeClient:
         state: StateFile | None = None,
         approve_timeout_s: float = APPROVE_TIMEOUT_S,
         reconnect: bool = True,
+        work_root: str | os.PathLike | None = None,
     ) -> None:
         self.studio = normalise_studio(studio_url)
         self.actions = actions
@@ -246,6 +249,8 @@ class BridgeClient:
         self.state = state
         self.approve_timeout_s = approve_timeout_s
         self.reconnect = reconnect
+        #: Where a request's directory params may point (``actions.work_root``; None: the default).
+        self.work_root = default_work_root(work_root)
         self.stopping = asyncio.Event()
         self._running: dict[str, threading.Event] = {}
         self._prompt_lock = asyncio.Lock()
@@ -510,7 +515,7 @@ class BridgeClient:
             await self._answer(request_id, {"ok": False, "status": "error", "error": f"unknown action {name!r}"})
             return
         try:
-            params = prepare_params(action, payload.get("params") or {}, self.studio)
+            params = prepare_params(action, payload.get("params") or {}, self.studio, self.work_root)
         except SchemaError as exc:
             self.out(f"{tag} refused {name}: invalid params: {exc}")
             await self._answer(request_id, {"ok": False, "status": "error", "error": f"invalid params: {exc}"})

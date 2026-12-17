@@ -874,6 +874,13 @@ under the `ada.local_actions` entry-point group, with the params checked against
 schema. Every request is printed and waits for a `y` in the terminal, unless `--auto-approve ACTION`
 (repeatable) names its action.
 
+**Where it writes.** A request comes from a web page, so the page does not choose where on your
+computer an action writes: an output folder it names (`output_dir`, or a param the schema marks
+`"format": "local-dir"`) must lie inside the bridge's work root, `--work-root DIR`, else
+`ADA_BRIDGE_WORK_ROOT`, else `~/ada-bridge`. A relative folder is taken inside it; one outside it
+(`..`, an absolute path elsewhere, a link out) is refused before you are asked. Left empty, the
+action uses its own default.
+
 **Whose computer.** On a studio with login the bridge pairs first: it prints a short code to enter
 in the viewer's *Local bridge* panel while signed in, and receives a read-only credential for you.
 It is kept in the OS keyring when `keyring` is installed (`--no-keyring`: memory only; `--forget`:
@@ -881,7 +888,8 @@ pair again), and never printed or written to a file. `--token` / `ADAPY_API_TOKE
 skips pairing. A studio without login (local development) needs neither.
 
 `ada client start`
-:   Connect and serve requests. `--studio`, `--token`, `--auto-approve`, `--no-keyring`, `--forget`.
+:   Connect and serve requests. `--studio`, `--token`, `--auto-approve`, `--work-root`, `--no-keyring`,
+    `--forget`.
 
 `ada client status`
 :   Whether a bridge runs here, to which studio, connected or not. `--actions` lists the local
