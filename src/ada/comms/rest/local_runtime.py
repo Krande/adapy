@@ -11,6 +11,7 @@ About row, a status-bar badge), so a failure reads as "nothing to report" rather
 
 from __future__ import annotations
 
+import functools
 import json
 import sys
 from importlib.metadata import Distribution, distributions
@@ -46,11 +47,9 @@ def _editable(dist: Distribution) -> bool:
     return bool((info.get("dir_info") or {}).get("editable"))
 
 
-def installed_plugin_packages() -> list[dict]:
-    """The distributions that register an ``ada.plugins`` entry point, one row per
-    distribution (several plugins can ship from one package): ``{name, version, editable}``,
-    sorted by name. ``[]`` when entry-point discovery is unavailable or fails -- this is
-    display-only, never a reason to fail the request."""
+def _scan_installed_plugin_packages() -> list[dict]:
+    """The real scan: every installed distribution, read from disk. Only
+    :func:`installed_plugin_packages` (cached) calls this directly."""
     seen: dict[str, dict] = {}
     try:
         for dist in distributions():
@@ -67,6 +66,24 @@ def installed_plugin_packages() -> list[dict]:
     except Exception:  # noqa: BLE001 -- see module docstring
         return []
     return sorted(seen.values(), key=lambda row: row["name"].lower())
+
+
+@functools.lru_cache(maxsize=1)
+def installed_plugin_packages() -> list[dict]:
+    """The distributions that register an ``ada.plugins`` entry point, one row per
+    distribution (several plugins can ship from one package): ``{name, version, editable}``,
+    sorted by name. ``[]`` when entry-point discovery is unavailable or fails -- this is
+    display-only, never a reason to fail the request.
+
+    Cached for the life of the process (``lru_cache(maxsize=1)``, no arguments to vary on):
+    a server's installed distributions do not change while it runs, and this call was
+    re-scanning every distribution on disk on EVERY ``/api/config`` request -- every page
+    load, from the request-handling coroutine itself. Once warm this is a dict lookup, cheap
+    enough to stay inline rather than a thread hop; the one real scan still runs inline on
+    whichever request is first to ask (display-only, so a slow first answer is fine).
+    Call ``installed_plugin_packages.cache_clear()`` to force a re-scan (tests only; a real
+    server's installed set cannot change under it)."""
+    return _scan_installed_plugin_packages()
 
 
 def local_runtime_info(static_path: str = "") -> dict:

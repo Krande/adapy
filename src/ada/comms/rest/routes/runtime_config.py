@@ -108,9 +108,19 @@ async def api_config(request: Request, ctx: RestContext = Depends(rest_context))
             "convertEnabled": convert_enabled(queue, ctx.jobs, conversion_matrix),
             "localJobs": ctx.jobs.kind == "local",
             # The python running this server, the viewer bundle it serves and its installed
-            # plugin packages -- a LOCAL (queue-less) deployment only, never the cloud's business
-            # to report (see ada.comms.rest.local_runtime).
-            "localRuntime": local_runtime_info(settings.static_path) if ctx.jobs.kind == "local" else None,
+            # plugin packages -- a LOCAL (queue-less, no database) deployment only, never the
+            # cloud's business to report (see ada.comms.rest.local_runtime), and even there only
+            # to a local page: this route is unauthenticated (see the module docstring), so a
+            # remote page must not be able to read the server's python path or package list by
+            # asking a reverse-proxied /api/config to pretend it's local. Same loopback-client +
+            # loopback-Host check local_shutdown.py uses for the same reason.
+            "localRuntime": (
+                local_runtime_info(settings.static_path)
+                if ctx.jobs.kind == "local"
+                and getattr(request.app.state, "db_pool", None) is None
+                and local_shutdown.request_is_local(request)
+                else None
+            ),
             "utilities": utilities,
             "auth": {
                 "enabled": settings.auth.enabled,
